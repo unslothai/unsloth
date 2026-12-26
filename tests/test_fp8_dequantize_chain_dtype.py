@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A dequantizing FP8 load (CPU, GPU below sm_89) passes unscaled fused-expert tensors through Fp8Dequantize's
-chain path in the checkpoint dtype: a float32 load kept bf16 expert stacks."""
+"""Dequantizing FP8 loads pass unscaled fused-expert tensors through in the checkpoint dtype."""
 
 import importlib.util
 import pathlib

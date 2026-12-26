@@ -53,7 +53,6 @@ def _clear_offline_environment(monkeypatch, tmp_path):
         },
     )
     monkeypatch.setattr(worker, "url_exists", lambda url: False)
-    # Per-process memo and the environment's lock file: each test is its own process here.
     from utils import kernel_install, ssm_runtime
 
     monkeypatch.setattr(ssm_runtime, "_FAILED_INSTALLS", set())
@@ -66,7 +65,7 @@ def _clear_offline_environment(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse = True)
 def _restore_fla_tilelang_environment():
-    """monkeypatch.delenv on an absent var records no undo, so the guard's setdefault leaks it."""
+    """delenv on an absent var records no undo, so the guard's setdefault would leak it."""
     names = ("FLA_TILELANG", worker._FAST_PATH_HOOKS_SKIP_ENV)
     saved = {name: os.environ.get(name) for name in names}
     yield
@@ -95,7 +94,6 @@ def _missing_flash_attn_import():
 
 
 def _flash_attn_import_until_installed(state: dict[str, bool]):
-    """Stub flash_attn that imports only once state['installed'] is set, as installers verify imports."""
     real_import = builtins.__import__
 
     def fake_import(
@@ -108,7 +106,7 @@ def _flash_attn_import_until_installed(state: dict[str, bool]):
         if name == "flash_attn":
             if not state.get("installed"):
                 raise ImportError
-            # Fake module, not a real import, so the host's flash_attn cannot decide.
+            # A fake module, so the host's flash_attn cannot decide.
             return types.ModuleType("flash_attn")
         return real_import(name, globals, locals, fromlist, level)
 
@@ -133,8 +131,6 @@ def _missing_module_import(missing: str):
 
 
 class TestIsImportableIsolated:
-    """The probe runs in a child so a bad native extension cannot take the worker with it."""
-
     def test_clean_exit_is_importable(self, monkeypatch):
         monkeypatch.setattr(worker._sp, "run", lambda *a, **k: subprocess.CompletedProcess(a[0], 0))
         assert worker._is_importable_isolated("flash_attn") is True
@@ -144,7 +140,6 @@ class TestIsImportableIsolated:
         assert worker._is_importable_isolated("flash_attn") is False
 
     def test_fatal_signal_is_not_importable(self, monkeypatch):
-        # SIGSEGV in the extension's initialiser: rc -11, and no Python exception to catch.
         monkeypatch.setattr(
             worker._sp, "run", lambda *a, **k: subprocess.CompletedProcess(a[0], -11)
         )
@@ -167,14 +162,11 @@ class TestIsImportableIsolated:
         monkeypatch.setattr(worker._sp, "run", _record)
         worker._is_importable_isolated("flash_attn")
 
-        # argv, not string-formatted into the -c body.
         assert captured[0][-1] == "flash_attn"
         assert "import flash_attn" not in " ".join(captured[0])
 
 
 class TestNoExitLeavesAnUnusableInstall:
-    """Every failed exit must discard the flash-attn distribution, since the metadata gate imports it."""
-
     def _run(self, monkeypatch, *, run_side_effect):
         removals: list[list[str]] = []
 
@@ -186,7 +178,7 @@ class TestNoExitLeavesAnUnusableInstall:
 
         monkeypatch.setattr(builtins, "__import__", _missing_flash_attn_import())
         monkeypatch.setattr(worker, "_is_importable_isolated", lambda name: False)
-        # Metadata says it is installed, which is exactly the state that must not survive.
+        # Metadata reporting it installed is the state that must not survive.
         monkeypatch.setattr(worker, "_distribution_present", lambda name: True)
         monkeypatch.setattr(worker, "flash_attn_wheel_url", lambda env: None)
         monkeypatch.setattr(worker, "url_exists", lambda url: False)
@@ -212,7 +204,7 @@ class TestNoExitLeavesAnUnusableInstall:
         assert removals, "a non-zero fallback exit must not leave the distribution installed"
 
     def test_a_timed_out_fallback_still_cleans_up(self, monkeypatch):
-        """Only the ROCm source build sets a timeout, so this is the path that can raise."""
+        """Only the ROCm source build sets a timeout, so only it can raise here."""
         removals: list[list[str]] = []
 
         def _spy(cmd, **kwargs):
@@ -255,7 +247,6 @@ class TestNoExitLeavesAnUnusableInstall:
         assert removals, "a timed-out build must not leave the distribution installed"
 
     def test_nothing_installed_means_nothing_to_remove(self, monkeypatch):
-        """The discard is state-based, so a clean failure does not run a pointless uninstall."""
         removals: list[list[str]] = []
 
         def _spy(cmd, **_kwargs):
@@ -283,7 +274,6 @@ class TestNoExitLeavesAnUnusableInstall:
         assert removals == []
 
     def test_a_working_package_is_never_touched(self, monkeypatch):
-        """The guard runs before the cleanup, so an install that works is left alone."""
         calls: list[list[str]] = []
         monkeypatch.setattr(worker, "_is_importable", lambda name: True)
         monkeypatch.setattr(worker._sp, "run", lambda cmd, **kw: calls.append(list(cmd)))
@@ -349,7 +339,7 @@ def test_runtime_flash_attn_prefers_prebuilt_wheel(monkeypatch):
 @linux_only
 @pytest.mark.parametrize("uv_path", ["/usr/bin/uv", None], ids = ["uv", "pip"])
 def test_runtime_flash_attn_rejected_wheel_is_removed_without_source_build(monkeypatch, uv_path):
-    """Wrong-arch wheels exit 0 yet fail to import; rejected ones count as uninstalled."""
+    """Wrong-arch wheels exit 0 yet fail to import."""
     statuses: list[str] = []
     calls: list[list[str]] = []
     state = {"installed": False}
@@ -400,17 +390,12 @@ def test_runtime_flash_attn_rejected_wheel_is_removed_without_source_build(monke
 
 @linux_only
 def test_runtime_flash_attn_rejected_wheel_is_not_reported_installed(monkeypatch):
-    """A no-op fallback must not be read as success.
-
-    pip exits 0 on "Requirement already satisfied" and uv on "Would make no changes", so
-    the exit code alone would report the rejected wheel as a working install.
-    """
+    """pip and uv exit 0 when already satisfied, so rc alone would report a rejected wheel as working."""
     statuses: list[str] = []
 
     monkeypatch.delenv(worker._FLASH_ATTN_SKIP_ENV, raising = False)
     monkeypatch.setattr(builtins, "__import__", _missing_flash_attn_import())
     monkeypatch.setattr(worker, "_is_importable_isolated", lambda name: False)
-    # The discard is state-based, so state installed-but-broken explicitly.
     monkeypatch.setattr(worker, "_distribution_present", lambda name: True)
     monkeypatch.setattr(
         worker,
@@ -429,7 +414,6 @@ def test_runtime_flash_attn_rejected_wheel_is_not_reported_installed(monkeypatch
         lambda *args, **kwargs: [("pip", subprocess.CompletedProcess(["pip"], 0, ""))],
     )
     monkeypatch.setattr(worker.shutil, "which", lambda name: None)
-    # The fallback "succeeds" the way an already-satisfied install does: rc=0, nothing done.
     monkeypatch.setattr(
         worker._sp,
         "run",
@@ -452,7 +436,6 @@ def test_runtime_flash_attn_rejected_wheel_is_not_reported_installed(monkeypatch
 
 @linux_only
 def test_runtime_flash_attn_says_so_when_the_rejected_install_cannot_be_removed(monkeypatch):
-    """A distribution still on disk is not the same state as never having installed one."""
     statuses: list[str] = []
 
     monkeypatch.delenv(worker._FLASH_ATTN_SKIP_ENV, raising = False)
@@ -467,7 +450,6 @@ def test_runtime_flash_attn_says_so_when_the_rejected_install_cannot_be_removed(
         "_send_status",
         lambda queue, message: statuses.append(message),
     )
-    # Install exits 0; every uninstall attempt fails (read-only or locked site-packages).
     monkeypatch.setattr(
         worker._sp,
         "run",
@@ -630,7 +612,7 @@ def test_causal_conv1d_fast_path_preserves_wheel_first_install_args(monkeypatch)
 
 @not_on_windows
 def test_causal_conv1d_fast_path_includes_qwen3_6_variants(monkeypatch):
-    # The native kernel: zoo's Triton conv has no decode update and a sequence-sized dW scratch.
+    # zoo's Triton conv has no decode update and a sequence-sized dW scratch.
     install_mock = mock.Mock(return_value = True)
     monkeypatch.setattr(worker, "_install_package_wheel_first", install_mock)
 
@@ -642,18 +624,15 @@ def test_causal_conv1d_fast_path_includes_qwen3_6_variants(monkeypatch):
 def test_mamba_ssm_follows_the_resolved_answer_not_the_name(monkeypatch):
     install_mock = mock.Mock(return_value = True)
     monkeypatch.setattr(worker, "_install_package_wheel_first", install_mock)
-    # Not the sm80 floor under test: keep a GPU-less runner from skipping the optional family.
+    # Keeps a GPU-less runner from skipping the optional family on the sm80 floor.
     monkeypatch.setattr("utils.ssm_runtime._mamba_ssm_floor_reason", lambda: None)
     monkeypatch.setattr(worker, "_is_importable", lambda name: False)
-    # A real hybrid whose id lacks the substrings (resolved from its config) still installs.
     worker._ensure_mamba_ssm(
         event_queue = [], model_name = "nvidia/NVIDIA-Nemotron-Nano-9B-v2", required = True
     )
     assert install_mock.call_count == 1
-    # A config that says otherwise wins over an SSM-looking name.
     worker._ensure_mamba_ssm(event_queue = [], model_name = "tiiuae/Falcon-H1-0.5B", required = False)
     assert install_mock.call_count == 1
-    # The Mamba-1 family is detected by name now as well.
     worker._ensure_mamba_ssm(event_queue = [], model_name = "ai21labs/Jamba-v0.1")
     assert install_mock.call_count == 2
 
@@ -683,15 +662,11 @@ def test_mamba_ssm_path_preserves_wheel_first_install_args(monkeypatch):
 
 
 class _FakeQueue(list):
-    """List with `.put` so worker._send_status can send into it in tests."""
-
     def put(self, item):
         self.append(item)
 
 
 def _make_fake_gate(initial_return: bool):
-    """Stands in for transformers' lru_cache-decorated gates, which callers reset through cache_clear."""
-
     class Gate:
         def __init__(self, initial: bool) -> None:
             self.next_return = initial
@@ -709,7 +684,6 @@ def _make_fake_gate(initial_return: bool):
 
 
 def _patch_iu_gate(monkeypatch, conv_gate):
-    """Drop a fake causal-conv1d gate onto transformers.utils.import_utils."""
     from transformers.utils import import_utils as _iu
     monkeypatch.setattr(_iu, "is_causal_conv1d_available", conv_gate)
 
@@ -758,7 +732,6 @@ def test_hook_installs_when_gate_returns_false(monkeypatch):
 
 
 def test_hook_skips_install_when_gate_already_true(monkeypatch):
-    """Gate already True -> zero install work."""
     conv_gate = _make_fake_gate(initial_return = True)
     _patch_iu_gate(monkeypatch, conv_gate)
 
@@ -859,11 +832,10 @@ def test_hook_clears_lru_cache_before_first_check(monkeypatch):
 
 
 def test_hook_rewrites_previously_imported_module_bindings(monkeypatch):
-    """Rebinding import_utils alone misses modules that did a from-import, so sys.modules is swept too."""
+    """Modules that did a from-import need the sys.modules sweep."""
     conv_gate = _make_fake_gate(initial_return = False)
     _patch_iu_gate(monkeypatch, conv_gate)
 
-    # Fake modeling module that did `from ... import is_causal_conv1d_available`.
     fake_mod = sys.modules.setdefault(
         "_test_fake_modeling_falcon_h1", type(sys)("_test_fake_modeling_falcon_h1")
     )
@@ -888,8 +860,6 @@ def test_hook_rewrites_previously_imported_module_bindings(monkeypatch):
 
 
 def test_hook_skips_when_import_utils_unavailable(monkeypatch):
-    """If transformers.utils.import_utils can't be imported, the hook
-    installer must log and return cleanly rather than crash the worker."""
     real_import = builtins.__import__
 
     def fake_import(name, *a, **kw):
@@ -907,13 +877,12 @@ def test_hook_skips_when_import_utils_unavailable(monkeypatch):
 
 
 def test_hook_trusts_installer_bool_not_metadata(monkeypatch):
-    """The hook trusts the installer's bool, not the metadata gate, so a broken import falls back."""
     conv_gate = _make_fake_gate(initial_return = False)
     _patch_iu_gate(monkeypatch, conv_gate)
 
     def _bad_install(**kw):
         conv_gate.next_return = True
-        return False  # but deep import is broken
+        return False
 
     fake_install = mock.Mock(side_effect = _bad_install)
     monkeypatch.setattr(worker, "_install_package_wheel_first", fake_install)
@@ -926,13 +895,12 @@ def test_hook_trusts_installer_bool_not_metadata(monkeypatch):
 
     from transformers.utils import import_utils as _iu
 
-    # Hook MUST return False (installer's verdict), not True (metadata lies).
     assert _iu.is_causal_conv1d_available() is False
     fake_install.assert_called_once()
 
 
 def test_rebind_does_not_trigger_module_getattr(monkeypatch):
-    """The rebind sweep reads __dict__, not getattr, so the lazy __getattr__ emits no warnings."""
+    """The sweep reads __dict__, not getattr, so lazy __getattr__ emits no warnings."""
     original = object()
     replacement = object()
 
@@ -946,8 +914,6 @@ def test_rebind_does_not_trigger_module_getattr(monkeypatch):
     lazy = _GetattrTripwire("_lazy_test_module")
     sys.modules["_lazy_test_module"] = lazy
     try:
-        # No `is_causal_conv1d_available` in __dict__, so the sweep must NOT
-        # trip the tripwire.
         worker._rebind_in_already_imported_modules(
             attr_name = "is_causal_conv1d_available",
             old_obj = original,
@@ -961,11 +927,10 @@ def test_rebind_does_not_trigger_module_getattr(monkeypatch):
 
 
 def test_run_training_process_eagerly_installs_causal_conv1d_in_normal_mode():
-    """The eager causal_conv1d install must run in normal mode, as SSM files never reach the hook."""
+    """The eager install must run in normal mode, as SSM files never reach the hook."""
     import inspect
 
     src = inspect.getsource(worker.run_training_process)
-    # Match the calls, not their formatting, so wrapping or a new keyword cannot break this.
     assert "_ensure_causal_conv1d_fast_path(" in src
     assert "_install_fast_path_hooks(" in src
     eager_pos = src.find("_ensure_causal_conv1d_fast_path(")
@@ -984,10 +949,7 @@ _NEVER_PIP_INSTALLED = ("flash-linear-attention", "fla-core", "tilelang", "apach
 @not_on_windows
 @pytest.mark.parametrize("uv_path", ["/usr/bin/uv", None], ids = ["uv", "no-uv"])
 def test_no_install_path_pips_flash_linear_attention_or_tilelang(monkeypatch, uv_path):
-    """Every pip argv the worker builds, and none of them may name the vendored stack.
-
-    Parametrized over uv: the pip and the uv branch of every installer build different argvs.
-    """
+    """The pip and uv installer branches build different argvs."""
     calls: list[list[str]] = []
 
     def fake_run(cmd, **kwargs):
@@ -1048,7 +1010,6 @@ _FLA_PROBE_CALLS = ("importlib.util.find_spec", "importlib.metadata.version")
 
 
 def _attribute_chain(node: ast.AST) -> str:
-    """Dotted source spelling of a call target, e.g. `importlib.util.find_spec`."""
     parts: list[str] = []
     while isinstance(node, ast.Attribute):
         parts.append(node.attr)
@@ -1060,7 +1021,6 @@ def _attribute_chain(node: ast.AST) -> str:
 
 
 def test_worker_source_never_pins_the_vendored_stack():
-    """worker.py may name the stack in a log line or an import probe, never in a pip spec."""
     tree = ast.parse(inspect.getsource(worker))
     probe_arguments = {
         id(call.args[0])
@@ -1082,7 +1042,6 @@ def test_worker_source_never_pins_the_vendored_stack():
 
 
 def _stub_fla_modules(monkeypatch):
-    """Register a walkable `fla` package exposing the two submodules the probe imports."""
     fla = types.ModuleType("fla")
     fla.__path__ = []
     for name in ("fla", "fla.modules", "fla.ops", "fla.ops.gated_delta_rule"):
@@ -1090,14 +1049,12 @@ def _stub_fla_modules(monkeypatch):
 
 
 def test_flash_linear_attention_importable_true_when_vendored_fla_imports(monkeypatch):
-    """unsloth_zoo injects the vendored kernels as `fla`; the probe must report them present."""
     _stub_fla_modules(monkeypatch)
 
     assert worker._flash_linear_attention_importable() is True
 
 
 def test_flash_linear_attention_importable_false_and_warns_when_import_raises(monkeypatch):
-    """No fla at all: the probe answers False and says the run drops to the pure-torch path."""
     for name in ("fla", "fla.modules", "fla.ops", "fla.ops.gated_delta_rule"):
         monkeypatch.setitem(sys.modules, name, None)
     # worker.logger is a structlog BoundLogger, so caplog never sees it.
@@ -1109,18 +1066,16 @@ def test_flash_linear_attention_importable_false_and_warns_when_import_raises(mo
 
 
 def _force_torch_hip(monkeypatch, hip: str | None):
-    """Make the guard's lazily imported torch look like a ROCm (or CUDA) build."""
     import torch
-
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
-    # __version__ too: on a ROCm host its rocm tag would keep the guard active in the CUDA case.
+    # On a ROCm host the rocm tag in __version__ would keep the guard active in the CUDA case.
     monkeypatch.setattr(
         torch, "__version__", "2.12.1+rocm6.4" if hip else "2.12.1+cu130", raising = False
     )
 
 
 def test_install_fast_path_hooks_sets_fla_tilelang_zero_on_hip(monkeypatch):
-    """tilelang 0.1.8 has no HIP GEMM, so a pre-existing pip tilelang must not be dispatched to."""
+    """tilelang 0.1.8 has no HIP GEMM."""
     monkeypatch.delenv("FLA_TILELANG", raising = False)
     monkeypatch.delenv(worker._FAST_PATH_HOOKS_SKIP_ENV, raising = False)
     _force_torch_hip(monkeypatch, "6.4.43483")
@@ -1133,7 +1088,6 @@ def test_install_fast_path_hooks_sets_fla_tilelang_zero_on_hip(monkeypatch):
 
 
 def test_install_fast_path_hooks_guards_tilelang_even_when_hooks_are_skipped(monkeypatch):
-    """The opt-out skips the hooks, not the ROCm / tvm-ffi protection."""
     monkeypatch.delenv("FLA_TILELANG", raising = False)
     monkeypatch.setenv(worker._FAST_PATH_HOOKS_SKIP_ENV, "1")
     _force_torch_hip(monkeypatch, "6.4.43483")
@@ -1162,7 +1116,6 @@ def test_install_fast_path_hooks_sets_fla_tilelang_zero_on_rocm_tagged_torch(mon
 
 
 def _force_tvm_ffi(monkeypatch, *, tilelang_present: bool, tvm_ffi_version: str | None):
-    """Fake the two probes _guard_fla_tilelang uses to spot a leftover TileLang stack."""
     real_find_spec = worker.importlib.util.find_spec
     real_version = worker.importlib.metadata.version
 
@@ -1196,7 +1149,7 @@ def _force_tvm_ffi(monkeypatch, *, tilelang_present: bool, tvm_ffi_version: str 
 def test_guard_fla_tilelang_disables_only_for_a_broken_tvm_ffi_with_tilelang(
     monkeypatch, tilelang_present, tvm_ffi_version, expected
 ):
-    """apache-tvm-ffi 0.1.10/0.1.11 fault under TileLang; only that pair may flip the env."""
+    """apache-tvm-ffi 0.1.10 and 0.1.11 fault under TileLang."""
     monkeypatch.delenv("FLA_TILELANG", raising = False)
     _force_torch_hip(monkeypatch, None)
     _force_tvm_ffi(monkeypatch, tilelang_present = tilelang_present, tvm_ffi_version = tvm_ffi_version)
@@ -1207,7 +1160,6 @@ def test_guard_fla_tilelang_disables_only_for_a_broken_tvm_ffi_with_tilelang(
 
 
 def test_guard_fla_tilelang_respects_user_override_on_a_broken_tvm_ffi(monkeypatch):
-    """A user who set FLA_TILELANG=1 keeps it even with the faulting tvm-ffi installed."""
     monkeypatch.setenv("FLA_TILELANG", "1")
     _force_torch_hip(monkeypatch, None)
     _force_tvm_ffi(monkeypatch, tilelang_present = True, tvm_ffi_version = "0.1.10")
@@ -1218,7 +1170,6 @@ def test_guard_fla_tilelang_respects_user_override_on_a_broken_tvm_ffi(monkeypat
 
 
 def test_guard_fla_tilelang_does_not_log_disabling_under_a_user_override(monkeypatch):
-    """setdefault is a no-op when FLA_TILELANG=1 is preset, so a disabling line would be a lie."""
     monkeypatch.setenv("FLA_TILELANG", "1")
     _force_torch_hip(monkeypatch, None)
     _force_tvm_ffi(monkeypatch, tilelang_present = True, tvm_ffi_version = "0.1.10")
@@ -1233,7 +1184,7 @@ def test_guard_fla_tilelang_does_not_log_disabling_under_a_user_override(monkeyp
 
 
 def test_install_fast_path_hooks_respects_user_fla_tilelang_override(monkeypatch):
-    """If the user set FLA_TILELANG (even on HIP), don't overwrite; they may have a HIP-aware fork."""
+    """A user-set FLA_TILELANG may target a HIP-aware fork."""
     monkeypatch.setenv("FLA_TILELANG", "1")
     monkeypatch.delenv(worker._FAST_PATH_HOOKS_SKIP_ENV, raising = False)
     _force_torch_hip(monkeypatch, "6.4.43483")
@@ -1246,11 +1197,10 @@ def test_install_fast_path_hooks_respects_user_fla_tilelang_override(monkeypatch
 
 
 def test_install_fast_path_hooks_does_not_set_fla_tilelang_on_cuda(monkeypatch):
-    """CUDA path must NOT set FLA_TILELANG (tilelang is wanted there)."""
     monkeypatch.delenv("FLA_TILELANG", raising = False)
     monkeypatch.delenv(worker._FAST_PATH_HOOKS_SKIP_ENV, raising = False)
     _force_torch_hip(monkeypatch, None)
-    # Pin the second probe too, so a tilelang that happens to be in the test venv can't flip it.
+    # Pin the second probe too, so a tilelang in the test venv can't flip the result.
     _force_tvm_ffi(monkeypatch, tilelang_present = False, tvm_ffi_version = None)
     _patch_iu_gate(monkeypatch, _make_fake_gate(initial_return = True))
     monkeypatch.setattr(worker, "_install_package_wheel_first", lambda **kw: True)
@@ -1261,7 +1211,6 @@ def test_install_fast_path_hooks_does_not_set_fla_tilelang_on_cuda(monkeypatch):
 
 
 def _isdir_for_layout(*existing: str):
-    """Fake os.path.isdir that reports only the given absolute paths as directories."""
     valid = set(existing)
 
     def fake_isdir(path: str) -> bool:
@@ -1271,8 +1220,7 @@ def _isdir_for_layout(*existing: str):
 
 
 def test_hipcc_gcc_install_dir_picks_highest_with_headers(monkeypatch):
-    """gcc-14 has runtime but no /usr/include/c++/14; loop falls through
-    to gcc-13 which has both. The exact Ubuntu 24.04 layout."""
+    """gcc-14 lacks /usr/include/c++/14, as on stock Ubuntu 24.04."""
     monkeypatch.setattr(sys, "platform", "linux")
     import platform as _platform
 
@@ -1282,7 +1230,6 @@ def test_hipcc_gcc_install_dir_picks_highest_with_headers(monkeypatch):
         "isdir",
         _isdir_for_layout(
             "/usr/lib/gcc/x86_64-linux-gnu/14/include",
-            # no /usr/include/c++/14 (typical Ubuntu 24.04 default)
             "/usr/lib/gcc/x86_64-linux-gnu/13/include",
             "/usr/include/c++/13",
         ),
@@ -1291,7 +1238,6 @@ def test_hipcc_gcc_install_dir_picks_highest_with_headers(monkeypatch):
 
 
 def test_hipcc_gcc_install_dir_picks_14_when_headers_exist(monkeypatch):
-    """If the user has libstdc++-14-dev installed, prefer gcc-14."""
     monkeypatch.setattr(sys, "platform", "linux")
     import platform as _platform
 
@@ -1308,7 +1254,6 @@ def test_hipcc_gcc_install_dir_picks_14_when_headers_exist(monkeypatch):
 
 
 def test_hipcc_gcc_install_dir_returns_none_when_no_match(monkeypatch):
-    """No gcc dir has both halves: return None rather than guess and break the build."""
     monkeypatch.setattr(sys, "platform", "linux")
     import platform as _platform
 
@@ -1318,7 +1263,6 @@ def test_hipcc_gcc_install_dir_returns_none_when_no_match(monkeypatch):
 
 
 def test_hipcc_gcc_install_dir_returns_none_on_non_linux(monkeypatch):
-    """Don't probe gcc layout on macOS / Windows — early-return."""
     monkeypatch.setattr(sys, "platform", "darwin")
 
     def _isdir_should_not_be_called(_path):
@@ -1338,9 +1282,6 @@ def test_hipcc_gcc_install_dir_returns_none_on_non_x86_64(monkeypatch):
 
 
 def _make_hip_install_env(monkeypatch, *, gcc_dir: str | None):
-    """Scaffolding for end-to-end tests of the HIP source-build branch of
-    _install_package_wheel_first: package not installed, no prebuilt
-    wheel, hipcc on PATH, fake env reports HIP torch."""
     monkeypatch.setattr(builtins, "__import__", _missing_module_import("causal_conv1d"))
     monkeypatch.setattr(
         worker,
@@ -1364,8 +1305,6 @@ def _make_hip_install_env(monkeypatch, *, gcc_dir: str | None):
 
 
 def test_install_injects_gcc_install_dir_on_hip_source_build(monkeypatch):
-    """HIP source-build with no user-set HIPCC_COMPILE_FLAGS_APPEND →
-    subprocess env carries --gcc-install-dir=<detected path>."""
     monkeypatch.delenv("HIPCC_COMPILE_FLAGS_APPEND", raising = False)
     _make_hip_install_env(monkeypatch, gcc_dir = "/usr/lib/gcc/x86_64-linux-gnu/13")
 
@@ -1395,8 +1334,6 @@ def test_install_injects_gcc_install_dir_on_hip_source_build(monkeypatch):
 
 
 def test_install_appends_to_existing_hipcc_compile_flags(monkeypatch):
-    """User has HIPCC_COMPILE_FLAGS_APPEND='-O3 -DFOO' → final value keeps
-    the user's flags AND appends --gcc-install-dir."""
     monkeypatch.setenv("HIPCC_COMPILE_FLAGS_APPEND", "-O3 -DFOO")
     _make_hip_install_env(monkeypatch, gcc_dir = "/usr/lib/gcc/x86_64-linux-gnu/13")
 
@@ -1425,7 +1362,7 @@ def test_install_appends_to_existing_hipcc_compile_flags(monkeypatch):
 
 
 def test_install_respects_user_gcc_install_dir(monkeypatch):
-    """Leave a user --gcc-install-dir alone, or two competing flags reach the clang command."""
+    """A second --gcc-install-dir flag would compete with the user's in the clang command."""
     monkeypatch.setenv(
         "HIPCC_COMPILE_FLAGS_APPEND",
         "--gcc-install-dir=/opt/custom/gcc-13",
@@ -1455,7 +1392,6 @@ def test_install_respects_user_gcc_install_dir(monkeypatch):
 
 
 def test_install_does_not_inject_env_on_cuda(monkeypatch):
-    """CUDA path (no hip_version in env) → no HIP flag injected."""
     monkeypatch.delenv("HIPCC_COMPILE_FLAGS_APPEND", raising = False)
     monkeypatch.setattr(builtins, "__import__", _missing_module_import("causal_conv1d"))
     monkeypatch.setattr(
@@ -1497,7 +1433,7 @@ def test_install_does_not_inject_env_on_cuda(monkeypatch):
         release_base_url = "https://example.com",
     )
 
-    # env is always passed (to force UTF-8), but never the HIP flag.
+    # env is always passed, to force UTF-8.
     assert "HIPCC_COMPILE_FLAGS_APPEND" not in captured
 
 
@@ -1522,7 +1458,6 @@ def test_windows_mamba_ssm_needs_triton(monkeypatch):
     install_mock = mock.Mock(return_value = True)
     monkeypatch.setattr(worker, "_install_package_wheel_first", install_mock)
     monkeypatch.setattr(worker.importlib.util, "find_spec", lambda name, *a: None)
-    # A family with a torch path skips it; one that needs it stops (its own test below).
     worker._ensure_mamba_ssm(
         event_queue = [], model_name = "ai21labs/Jamba-v0.1", required = True, essential = False
     )
@@ -1598,7 +1533,7 @@ def test_windows_never_falls_back_to_pypi(monkeypatch, wheel_url, exists):
         monkeypatch, wheel_url = wheel_url, exists = exists, importable_after_install = True
     )
     assert ok is False and installed is False
-    assert runs == []  # no pip / uv install from PyPI
+    assert runs == []
 
 
 def test_windows_rejected_wheel_does_not_fall_back_to_pypi(monkeypatch):
@@ -1684,8 +1619,7 @@ def test_rocm_long_context_still_installs_flash_attn(monkeypatch):
     assert install_mock.called
 
 
-# An unanswered HEAD (a proxy refusing HEAD but serving the download) is not "unpublished": setup
-# always tried the wheel then, and only a real download / import failure falls back.
+# An unanswered HEAD (a proxy may refuse HEAD yet serve the download) is not "unpublished".
 
 
 def test_windows_an_unanswered_head_still_downloads_the_wheel(monkeypatch):
@@ -1701,7 +1635,6 @@ def test_windows_an_unanswered_head_still_downloads_the_wheel(monkeypatch):
 
 def test_linux_an_unanswered_head_installs_the_wheel_not_a_source_build(monkeypatch):
     monkeypatch.setattr(worker.sys, "platform", "linux")
-    # A cell upstream publishes, so the resolver names a wheel.
     monkeypatch.setattr(
         worker,
         "probe_torch_wheel_env",
@@ -1738,8 +1671,7 @@ def test_linux_an_unanswered_head_installs_the_wheel_not_a_source_build(monkeypa
     assert len(installs) == 1 and builds == []
 
 
-# Optional mamba-ssm (Mamba, Jamba, Zamba, Bamba...): a prebuilt wheel or the torch path, never a
-# source build; the families that cannot load without it keep the source fallback.
+# Optional mamba-ssm never source-builds; families that cannot load without it keep that fallback.
 
 
 @pytest.mark.parametrize("essential", [False, True])
@@ -1777,7 +1709,6 @@ def test_optional_mamba_ssm_is_skipped_below_the_setup_floor(monkeypatch):
 
 
 def test_a_required_hybrid_on_a_t4_still_installs_mamba_ssm(monkeypatch):
-    # Hybrids (Nemotron-H, Falcon-H1, Granite-4.0-H) need mamba_ssm on any GPU, floor or not.
     install = mock.Mock()
     monkeypatch.setattr(worker, "_is_importable", lambda name: False)
     monkeypatch.setattr(
@@ -1876,8 +1807,7 @@ def test_no_pinned_source_build_on_torch_213_and_later(monkeypatch, torch_mm):
     assert any("cannot be built from source" in message for message in statuses)
 
 
-# Training stays best effort as at 9f5b13325, even for the hybrids that need mamba-ssm: their
-# native transformers path can run without it, so a failed install never stops the run here.
+# Training is best effort: a failed mamba-ssm install never stops the run, even for hybrids.
 
 
 def test_a_required_hybrid_without_mamba_ssm_does_not_stop_training(monkeypatch):
@@ -1904,7 +1834,7 @@ def test_a_required_hybrid_on_windows_without_triton_does_not_stop_training(monk
 @pytest.mark.parametrize(
     "essential, env",
     [
-        (False, {"cuda_version": "12.8"}),  # optional: the torch path
+        (False, {"cuda_version": "12.8"}),
         (True, {"cuda_version": "", "hip_version": ""}),  # CPU / XPU torch: nothing to install
     ],
 )
@@ -1918,7 +1848,7 @@ def test_no_stop_for_optional_families_or_a_non_cuda_torch(monkeypatch, essentia
 
 
 def test_the_eager_install_and_the_hook_share_one_failed_attempt(monkeypatch):
-    # A failed (possibly 30-minute HIP) build is never retried in the same worker or process.
+    # A failed build (HIP may take 30 minutes) is never retried in the same process.
     attempts = []
     monkeypatch.setattr(worker, "_is_importable", lambda name: False)
     monkeypatch.setattr(
@@ -1966,10 +1896,6 @@ def test_training_waits_long_only_for_a_required_kernel(monkeypatch, required, b
         event_queue = [], required = required, **worker._pinned_kernel_kwargs(worker.MAMBA_SSM)
     )
     assert seen["wait_seconds"] == budget
-
-
-# Real ROCm gfx1151: the training block compiled mamba-ssm from source for a Mamba2 model (60 s)
-# where the inference path stayed wheel-only. Driven as the hardware harness drives it.
 
 
 def _hip_mamba2_host(monkeypatch, tmp_path):

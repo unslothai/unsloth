@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""
-Inference subprocess entry point.
-
-Each session runs in a persistent spawn subprocess, giving a clean interpreter
-with no stale module state (solves transformers version-switching). It stays
-alive while a model is loaded, taking commands (generate, load, unload) via
-mp.Queue, and exits on shutdown or unload. Pattern follows core/training/worker.py.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -49,8 +40,6 @@ _SLOTS = 256
 
 
 class StopLedger:
-    """The request ids the parent has stopped, and whether the worker reads them."""
-
     def __init__(self, ctx: Any):
         self._lock = ctx.Lock()
         self._slots = ctx.Array("c", _SLOTS * _ID_BYTES, lock = False)
@@ -58,7 +47,6 @@ class StopLedger:
         self._written = ctx.Value("l", 0, lock = False)
 
     def worker_reads_this(self) -> None:
-        """Said once by the worker, as it enters the loop that reads names from here."""
         self._read_by_worker.value = 1
 
     def read_by_worker(self) -> bool:
@@ -97,7 +85,6 @@ class StopLedger:
 
 
 def _entry(request_id: Optional[str]) -> Optional[bytes]:
-    """One slot's worth of bytes, or None for an id no slot could hold."""
     if not request_id:
         return None
     entry = str(request_id).encode("utf-8", "replace")
@@ -107,7 +94,7 @@ def _entry(request_id: Optional[str]) -> Optional[bytes]:
 
 
 class PendingTeardowns:
-    """How many commands that end everything are on their way to the worker."""
+    """Counts the commands on their way to the worker that end everything."""
 
     def __init__(self, ctx: Any):
         self._count = ctx.Value("l", 0)
@@ -123,7 +110,7 @@ class PendingTeardowns:
         self._counted_off()
 
     def _counted_off(self) -> None:
-        """One fewer on its way, clamped: the two ends are different processes."""
+        """Clamped because the two ends are different processes."""
         with self._count.get_lock():
             self._count.value = max(0, self._count.value - 1)
 
@@ -136,7 +123,6 @@ class RowRefused(Exception):
 
 
 def narrow_load_reason(cmd: dict) -> Optional[str]:
-    """Why no batch of either kind may take this command, or None."""
     width = int(cmd.get("parallel_slots") or 1)
     if width <= 1:
         return "this load decodes one reply at a time"
@@ -153,7 +139,6 @@ install_openblas_runtime_cap()
 _SHARE_OBJECT_MAX_BYTES = 1 << 20
 _SHARE_OBJECT_ERROR_SIZE = -1
 
-# studio/backend root, prepended to sys.path so the spawned subprocess can import utils/core.
 _BACKEND_PATH = str(Path(__file__).resolve().parent.parent.parent)
 
 
@@ -181,7 +166,7 @@ def _native_audio_security_targets_or_error(
 
 
 def _recorded_local_base(model_name) -> "tuple[str | None, bool]":
-    """Reuses the resolver's disk reads; an unavailable reader counts as needing the Hub (fails closed)."""
+    """An unavailable reader counts as needing the Hub (fails closed)."""
     try:
         _ensure_backend_on_path()
         from utils.transformers_version import recorded_local_base
@@ -191,7 +176,7 @@ def _recorded_local_base(model_name) -> "tuple[str | None, bool]":
 
 
 def _hub_targets_are_local(*targets) -> bool:
-    """True when every non-empty target is local; an unresolvable one or unavailable is_local_path counts as remote, since a skipped probe costs retry backoff."""
+    """An unresolvable target counts as remote, since a skipped probe costs retry backoff."""
     try:
         _ensure_backend_on_path()
         from utils.paths import is_local_path
@@ -209,7 +194,7 @@ def _hub_targets_are_local(*targets) -> bool:
 
 
 def _activate_transformers_version(model_name: str, hf_token: str | None = None) -> None:
-    """Activate the correct transformers version BEFORE any ML imports."""
+    """Must run before any ML import."""
     _ensure_backend_on_path()
 
     from utils.transformers_version import activate_transformers_for_subprocess
@@ -245,8 +230,7 @@ def _size_field(size, key) -> int:
 
 
 def _active_image_side(backend) -> int:
-    """800 px, raised to the loaded model's own declared side (Gemma 3 896, Pixtral 1024, Mistral
-    Small 3.1 1540), at most 2048. Never lowered: Mllama / LLaVA-NeXT tile beyond their 336-560 px."""
+    """800 px, raised to the model's declared side (max 2048); never lower: Mllama / LLaVA-NeXT tile beyond theirs."""
     if _active_model_is_deepseek_ocr(backend):
         from core.inference.model_ids import DEEPSEEK_OCR_MAX_IMAGE_SIDE
         return DEEPSEEK_OCR_MAX_IMAGE_SIDE
@@ -268,7 +252,6 @@ def _active_image_side(backend) -> int:
 
 
 def _resize_image(img, max_size: int = _CHAT_IMAGE_SIDE):
-    """Resize image while maintaining aspect ratio."""
     if img is None:
         return None
     if img.size[0] > max_size or img.size[1] > max_size:
@@ -281,7 +264,6 @@ def _resize_image(img, max_size: int = _CHAT_IMAGE_SIDE):
 
 
 def _send_response(resp_queue: Any, response: dict) -> None:
-    """Send a response to the parent process; stamps ``ts`` if absent."""
     response.setdefault("ts", time.time())
     try:
         resp_queue.put(response)
@@ -290,7 +272,7 @@ def _send_response(resp_queue: Any, response: dict) -> None:
 
 
 def _exit_after_shutdown(resp_queue: Any) -> None:
-    """Models are unloaded and acked; interpreter shutdown can stall 10s+ on Windows CUDA (#16330)."""
+    """Call once models are unloaded and acked; interpreter shutdown can stall 10s+ on Windows CUDA (#16330)."""
     try:
         resp_queue.close()
         resp_queue.join_thread()
@@ -326,7 +308,6 @@ def _decode_share_object(data: Any) -> Any:
 
 
 def _clean_token(value: str | None) -> str | None:
-    """Normalize an HF token: blank or whitespace-only becomes None."""
     return value if value and value.strip() else None
 
 
@@ -361,7 +342,7 @@ _NEMOTRON_TRUST_SUBSTRINGS = ("nemotron_h", "nemotron-h", "nemotron-3-nano")
 
 
 def _needs_nemotron_trust(model_name: str, hf_token: str | None = None) -> bool:
-    """Needs an unsloth/ or nvidia/ namespace and a genuine Hub repo (not a local path or spoofed name) so Llama-Nemotron is never matched."""
+    """Requires a genuine unsloth/ or nvidia/ Hub repo, so a local path or spoofed name is never trusted."""
     mn = model_name.lower()
     if not (
         any(sub in mn for sub in _NEMOTRON_TRUST_SUBSTRINGS)
@@ -375,7 +356,7 @@ def _needs_nemotron_trust(model_name: str, hf_token: str | None = None) -> bool:
 
 
 def _resolve_lora_4bit(mc, load_in_4bit: bool) -> bool:
-    """Recorded unsloth_load_in_4bit wins; else lora full precision, qlora 4-bit; unknown method forces off unless base is -bnb-4bit; missing config keeps value."""
+    """The adapter's recorded unsloth_load_in_4bit wins over its training method."""
     from utils.models.checkpoints import is_full_finetune_output
 
     if load_in_4bit and not mc.is_lora and is_full_finetune_output(mc.path):
@@ -433,17 +414,7 @@ def _ensure_ssm_kernels(
     hf_token: str | None = None,
     trust_remote_code: bool | None = None,
 ) -> bool:
-    """Install the SSM kernels the given model(s) lazy-import in from_pretrained; no-op for
-    non-SSM models, idempotent. *targets* are ``(probe_identifier, config_target)`` pairs: the
-    kernels are decided from the config at ``config_target`` (the resolved base, or a local
-    adapter's recorded base), the name only when there is none. Call BEFORE importing
-    transformers, which snapshots its optional-backend gates at import.
-
-    Returns True on success. Returns False after sending a 'loaded' failure: on a fatal mamba-ssm
-    failure, or when a kernel was newly installed after this process already imported the model's
-    modeling module, whose captured kernel functions only a fresh worker picks up (the
-    orchestrator respawns once on ``SSM_RESTART_REQUIRED``).
-    """
+    """Call before importing transformers, which snapshots its backend gates; False: failure already sent."""
     try:
         from utils.ssm_runtime import modeling_modules_needing_restart, provision_ssm_kernels
     except Exception as exc:
@@ -453,8 +424,7 @@ def _ensure_ssm_kernels(
     _ssm_status = lambda m: _send_response(resp_queue, {"type": "status", "message": m})
     try:
         for probe, config_target in dict.fromkeys(t for t in targets if t and t[0]):
-            # trust_remote_code decides whether an auto_map model loads its remote code, and so
-            # whether a missing mamba-ssm refuses the load (see ssm_runtime.mamba_ssm_is_fatal).
+            # trust_remote_code decides whether a missing mamba-ssm refuses the load.
             kernels, installed = provision_ssm_kernels(
                 probe,
                 config_target or probe,
@@ -470,8 +440,7 @@ def _ensure_ssm_kernels(
             if stale:
                 from utils.ssm_runtime import REMOVED_PREFIX
 
-                # "removed mamba_ssm" entries mark an uninstall, which changes the kernels as much
-                # as an install does; say which happened.
+                # "removed mamba_ssm" entries mark an uninstall, which changes the kernels too.
                 changes = ", ".join(
                     f"Removed {name[len(REMOVED_PREFIX):]}"
                     if name.startswith(REMOVED_PREFIX)
@@ -526,7 +495,7 @@ def _run_security_gates(
     """compute_subdirs=False keeps the preflight from importing transformers before SSM kernels install."""
     targets = list(dict.fromkeys(t for t in targets if t))
 
-    # Poisoned pickles deserialize even without trust_remote_code: scan every load (LoRA: the base).
+    # Poisoned pickles deserialize even without trust_remote_code, so scan every load.
     from utils.security import evaluate_file_security
 
     from utils.security import load_scan_target
@@ -561,6 +530,10 @@ def _run_security_gates(
             )
             return False
 
+    from core.inference import science_packages
+
+    status = lambda message: _send_response(resp_queue, {"type": "status", "message": message})
+    refusal = None
     # Block CRITICAL/HIGH auto_map code unless pinned-approved; adapter + base share one fingerprint.
     if trust_remote_code:
         from utils.security import evaluate_remote_code_consent_for_targets
@@ -585,25 +558,18 @@ def _run_security_gates(
                 },
             )
             return False
-        from core.inference.science_packages import add_what_model_code_imports
-
-        refusal = add_what_model_code_imports(_rc)
-        if refusal:
-            _send_response(
-                resp_queue,
-                {
-                    "type": "loaded",
-                    "success": False,
-                    "message": refusal,
-                },
-            )
-            return False
+        refusal = science_packages.add_what_model_code_imports(_rc, status)
+    refusal = refusal or science_packages.add_what_model_types_import(
+        scoped_targets, hf_token, status
+    )
+    if refusal:
+        _send_response(resp_queue, {"type": "loaded", "success": False, "message": refusal})
+        return False
 
     return True
 
 
 def _worker_reclaimable_gpu_gb(config: dict) -> dict[str, float] | None:
-    """Live allocator-owned VRAM this disposable worker will release."""
     resolved_gpu_ids = config.get("resolved_gpu_ids")
     device_backend = str(config.get("device_backend") or "")
     if not resolved_gpu_ids or device_backend not in ("cuda", "xpu"):
@@ -699,7 +665,6 @@ def _token_env_keys() -> tuple:
 
 
 def _restore_token_environment() -> None:
-    """Undo an earlier load's anonymous scrub (the token may have been replaced since)."""
     global _TOKEN_ENV_BEFORE_ANONYMOUS_LOAD
     saved, _TOKEN_ENV_BEFORE_ANONYMOUS_LOAD = _TOKEN_ENV_BEFORE_ANONYMOUS_LOAD, None
     for key, value in (saved or {}).items():
@@ -739,7 +704,7 @@ def _in_token_rejection_scope(handler):
 
 
 def _loaded_auto_map(backend, mc) -> bool | None:
-    """Whether the opened MLX snapshot declares remote code; None when it is not the requested repo (adapter, precision folder, bnb substitute)."""
+    """None when the opened MLX snapshot is not the requested repo."""
     if getattr(backend, "device", None) != "mlx" or mc.is_lora or getattr(mc, "gguf_variant", None):
         return None
     try:
@@ -812,7 +777,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
         ):
             return
 
-        # Install SSM kernels for a LoRA's base (resolved only now) and in-process loads; skip on MLX; probe the base, not the adapter id or local path.
+        # Probe the LoRA's base, not the adapter id or local path.
         if getattr(backend, "device", None) != "mlx":
             from utils.ssm_runtime import ssm_probe_identifier
 
@@ -828,7 +793,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
             if not _ensure_ssm_kernels(ssm_targets, resp_queue, hf_token, trust_remote_code):
                 return
 
-        # Heartbeat keeps the parent's deadline alive; a no-progress Xet download is a stall that triggers HTTP respawn; watch model and LoRA base repos.
+        # The heartbeat keeps the parent's deadline alive; a stalled Xet download triggers an HTTP respawn.
         from core.inference.model_ids import mlx_bnb_substitutions
         from utils.hf_xet_fallback import start_watchdog
 
@@ -878,6 +843,8 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                 "trust_remote_code": trust_remote_code,
                 "gpu_ids": config.get("resolved_gpu_ids"),
             }
+            if config.get("lora_base_precision") and getattr(backend, "device", None) != "mlx":
+                load_kwargs["lora_base_precision"] = config["lora_base_precision"]
             if config.get("audio_codec_path") is not None:
                 load_kwargs["audio_codec_path"] = config["audio_codec_path"]
             if getattr(backend, "device", None) == "mlx":
@@ -923,7 +890,6 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                 "is_vision": mc.is_vision,
                 "is_lora": mc.is_lora,
                 "is_gguf": False,
-                # MLX backend sets device="mlx"; lets the UI tag MLX models.
                 "is_mlx": getattr(backend, "device", None) == "mlx",
                 "loaded_auto_map": _loaded_auto_map(backend, mc),
                 "is_audio": getattr(mc, "is_audio", False),
@@ -951,7 +917,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         model_info[_ctx_field] = int(_ctx_value)
                 except Exception as _ctx_exc:
                     logger.warning("%s forward failed: %s", _ctx_field, _ctx_exc)
-            # The checkpoint actually loaded (an adapter's base, an MLX precision folder), not the repo asked for.
+            # The checkpoint actually loaded (such as an adapter's base), not the repo asked for.
             model_info["model_type"] = _loaded_model_type(_entry.get("model"))
             # Tri-state: None means the backend does not answer, not False.
             if _entry.get("context_length_enforced") is not None:
@@ -996,7 +962,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
             # MLX decides at load: an mlx-lm text build reads no images, an mlx-vlm-only tower does.
             if model_info["is_mlx"] and isinstance(_entry.get("is_vision"), bool):
                 model_info["is_vision"] = _entry["is_vision"]
-            # Resolved MLX runtime knobs; only the backend knows what it honored.
+            # Only the backend knows which MLX runtime knobs it honored.
             model_info.update(
                 {
                     k: _entry[k]
@@ -1037,7 +1003,6 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                     if k in _entry
                 }
             )
-            # Forward chat_template_info so the parent can classify capabilities.
             try:
                 _tpl_info = _entry.get("chat_template_info")
                 _mapped_tpl = None
@@ -1121,7 +1086,7 @@ def _drain_skip_generate(
     *,
     audio: bool = False,
 ) -> bool:
-    """Skips a queued generate during unload after an immediate terminal reply, and reports it skipped so the caller neither clears the cancel nor runs it."""
+    """When True the reply was already sent: the caller must neither clear the cancel nor run the command."""
     if drain_event is None or not drain_event.is_set():
         return False
     request_id = cmd.get("request_id", "")
@@ -1174,6 +1139,39 @@ class _Stops:
         return self._ledger is not None and self._ledger.snapshot(self._written)[1] is not None
 
 
+class _RequestStop:
+    """Once stopped, stays stopped: the next request clears the shared event while this one may still prefill.
+    The parent sets that event only after a first token; before it, a stop is in the ledger alone."""
+
+    def __init__(
+        self,
+        cancel_event,
+        stop_ledger = None,
+        request_id: str = "",
+    ):
+        self._cancel_event = cancel_event
+        self._ledger = stop_ledger
+        self._request_id = request_id
+        self._written = 0
+        self._stopped = False
+
+    def is_set(self) -> bool:
+        if not self._stopped and (self._cancel_event.is_set() or self._named()):
+            self._stopped = True
+        return self._stopped
+
+    def _named(self) -> bool:
+        if self._ledger is None:
+            return False
+        written, stopped = self._ledger.snapshot(self._written)
+        named = stopped is not None and self._request_id in stopped
+        self._written = written
+        return named
+
+    def set(self) -> None:
+        self._stopped = True
+
+
 class _StopWhileItRuns:
     def __init__(self, cancel_event, stops, request_id: str):
         self._cancel_event = cancel_event
@@ -1223,7 +1221,7 @@ def _abandon_one(cmd: dict, resp_queue: Any) -> None:
 
 
 def _prepare_generate_audio(cmd, resp_queue: Any, cancel_event, drain_event) -> bool:
-    """Checks the unload drain on both sides of the cancel clear so a racing unload's cancel survives; parent signals cancel only after audio_started."""
+    """Parent cancels only after audio_started; drain is checked before and after clear so an unload's cancel survives."""
     if _drain_skip_generate(cmd, resp_queue, drain_event, audio = True):
         return False
     cancel_event.clear()
@@ -1244,7 +1242,7 @@ def _backend_declares(
     name: str,
     method: str = "generate_chat_response",
 ) -> bool:
-    """A signature check, not a capability claim: a **kwargs backend reads False; failing closed only drops the option, never crashes."""
+    """A **kwargs backend reads False; failing closed only drops the option."""
     generate = getattr(backend, method, None)
     if generate is None:
         return False
@@ -1262,8 +1260,7 @@ def _dispatch_generate(backend, cmd: dict, resp_queue: Any, cancel_event) -> Non
 
 
 def _screenshot_request(backend, tools) -> bool:
-    """Whether a request offering the computer tool can afford precise screenshots: its images reach
-    the processor as taken, since the parent caps all other images."""
+    """True if a computer-tool request can afford precise screenshots: its images reach the processor as taken."""
     from core.inference.computer_use import COMPUTER_TOOL_NAME
     from core.inference.computer_use.budget import affords_precision
 
@@ -1354,9 +1351,8 @@ def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
 
 
 def _handle_generate(backend, cmd: dict, resp_queue: Any, cancel_event) -> None:
-    """cancel_event is polled between tokens, never during prefill; batching passes a record plus the shared event, one-at-a-time the shared event alone."""
+    """cancel_event is polled between tokens, and between layers while Transformers reads the prompt."""
     request_id = cmd.get("request_id", "")
-    # Scoped to this request: cleared when it ends.
     frames = bool(cmd.get("diffusion_frames")) and hasattr(backend, "diffusion_frame_sink")
     if frames:
         backend.diffusion_frame_sink = lambda frame: _send_response(
@@ -1406,7 +1402,7 @@ def _handle_generate(backend, cmd: dict, resp_queue: Any, cancel_event) -> None:
             {
                 "type": "gen_done",
                 "request_id": request_id,
-                # Stats: usage/timings from MLX and safetensors, "truncated" from safetensors; None if neither.
+                # Usage/timings come from MLX and safetensors, "truncated" from safetensors; None if neither.
                 "stats": getattr(backend, "last_generation_stats", None),
             },
         )
@@ -1441,7 +1437,6 @@ _COMPLETION_OPTIONS = (
 
 
 def _completion_generator(backend, cmd: dict, cancel_event):
-    """A raw-prompt completion, which only a backend with ``generate_completion`` serves."""
     if not callable(getattr(backend, "generate_completion", None)):
         raise RuntimeError("The loaded backend does not serve raw-prompt completions.")
     return backend.generate_completion(
@@ -1459,7 +1454,6 @@ def _completion_generator(backend, cmd: dict, cancel_event):
 
 
 def _handle_resolve_prompt(backend, cmd: dict, resp_queue: Any) -> None:
-    """Resolve a raw completion prompt to token ids with the loaded tokenizer."""
     reply = {"type": "resolve_prompt_response", "request_id": cmd.get("request_id")}
     resolve = getattr(backend, "resolve_completion_prompt", None)
     if not callable(resolve):
@@ -1510,7 +1504,6 @@ def _audio_clips(cmd: dict) -> list:
 
 
 def _handle_count_tokens(backend, cmd: dict, resp_queue: Any) -> None:
-    """Count prompt tokens for the loaded model and reply with the total."""
     try:
         screenshots = _screenshot_request(backend, cmd.get("tools"))
         count = backend.count_chat_tokens(
@@ -1547,18 +1540,19 @@ def _handle_count_tokens(backend, cmd: dict, resp_queue: Any) -> None:
 
 
 def _handle_image_tokens(backend, cmd: dict, resp_queue: Any) -> None:
-    """Tokens one computer-use screenshot of (width, height) costs; no ``tokens`` when unsupported."""
+    """The reply has no ``tokens`` when unsupported."""
     reply = {"type": "image_tokens_response", "request_id": cmd.get("request_id")}
     try:
         if _backend_declares(backend, "computer_use"):
-            reply["tokens"] = backend.image_tokens(int(cmd["width"]), int(cmd["height"]))
+            photo = {} if cmd.get("screenshot", True) else {"screenshot": False}
+            reply["tokens"] = backend.image_tokens(int(cmd["width"]), int(cmd["height"]), **photo)
     except Exception as exc:
         reply["error"] = str(exc)
     _send_response(resp_queue, reply)
 
 
 def _decline_count_tokens(cmd: dict, resp_queue: Any, reason: str) -> None:
-    """Answer a count this backend cannot serve; dropping it costs the caller its timeout."""
+    """Dropping an unservable count would cost the caller its timeout."""
     _send_response(
         resp_queue,
         {
@@ -1570,7 +1564,6 @@ def _decline_count_tokens(cmd: dict, resp_queue: Any, reason: str) -> None:
 
 
 def _load_can_batch(backend) -> bool:
-    """Whether this load serves several replies at once at all."""
     fixed = getattr(backend, "batch_unavailable_reason", None)
     resident = getattr(backend, "resident_unavailable_reason", None)
     return (callable(fixed) and fixed([{}, {}]) is None) or (
@@ -1708,8 +1701,6 @@ class _MLXIdleWarmth:
 
 
 class _ResidentBatch:
-    """The replies an MLX worker is decoding at once."""
-
     def __init__(self, backend, resp_queue: Any):
         self.backend = backend
         self.resp_queue = resp_queue
@@ -1852,7 +1843,7 @@ class _ResidentBatch:
         self._close_if_empty()
 
     def _fail_row(self, request_id: str, exc: BaseException) -> bool:
-        """Answer a request whose own decode failed, the batch decoding on. False where it gave up the batch."""
+        """Fail one request while the batch decodes on. False where it gave up the batch."""
         if request_id not in self._owed:
             return True
         logger.error("A batched reply failed: %s", exc, exc_info = exc)
@@ -1867,7 +1858,7 @@ class _ResidentBatch:
         return taken_back
 
     def _fail_all(self, exc: BaseException) -> None:
-        """Give up on the batch: every request in it is owed an error, not silence."""
+        """Every request in the batch is owed an error, not silence."""
         stack = traceback.format_exc(limit = 20)
         for request_id in list(self._owed):
             self._fail(request_id, exc, stack)
@@ -1928,7 +1919,7 @@ class _ResidentBatch:
         *,
         cancelled: bool = False,
     ) -> None:
-        """Answer a request's gen_done; cancelled when it ends with its batch, not a reply."""
+        """cancelled marks a request that ends with its batch, not a reply."""
         stats = self._take_stats((request_id, None))
         self._forget(request_id, withdraw = False)
         event = {"type": "gen_done", "request_id": request_id, "stats": stats}
@@ -1969,7 +1960,6 @@ def _handle_order(handle):
 
 
 def _handle_share_object(backend, cmd: dict, resp_queue: Any) -> None:
-    """Share a small Python object across MLX distributed ranks."""
     request_id = cmd.get("request_id", "")
     group = getattr(backend, "_distributed_group", None)
     rank = int(getattr(backend, "_distributed_rank", 0) or 0)
@@ -2041,7 +2031,7 @@ def _audio_runtime(backend) -> dict:
 
 
 def _handle_generate_audio(backend, cmd: dict, resp_queue: Any, cancel_event) -> None:
-    """Handle TTS audio generation, returning WAV bytes and sample_rate; a separation returns stem paths under output_dir so its audio never crosses the queue."""
+    """A separation returns stem paths under output_dir so its audio never crosses the queue."""
     request_id = cmd.get("request_id", "")
     try:
         logger.info("Starting audio generation for request_id=%s", request_id)
@@ -2100,7 +2090,6 @@ def _handle_generate_audio(backend, cmd: dict, resp_queue: Any, cancel_event) ->
             **extra,
         )
 
-        # Send WAV bytes as base64 (bytes can't go through mp.Queue directly).
         done = {
             "type": "audio_done",
             "request_id": request_id,
@@ -2122,7 +2111,7 @@ def _handle_generate_audio(backend, cmd: dict, resp_queue: Any, cancel_event) ->
             "type": "audio_error",
             "request_id": request_id,
             "error": str(exc),
-            # Flag a shared-event cancel (unload, training, arbiter) so the orchestrator does not report HTTP 500.
+            # Flag a shared-event cancel so the orchestrator does not report HTTP 500.
             "cancelled": bool(cancel_event is not None and cancel_event.is_set()),
             "stack": traceback.format_exc(limit = 20),
             **_audio_runtime(backend),
@@ -2141,7 +2130,6 @@ def _handle_generate_audio(backend, cmd: dict, resp_queue: Any, cancel_event) ->
 
 
 def _handle_generate_audio_input(backend, cmd: dict, resp_queue: Any, cancel_event) -> None:
-    """Handle audio input generation (ASR/Whisper) — streams text tokens back."""
     request_id = cmd.get("request_id", "")
 
     try:
@@ -2153,7 +2141,6 @@ def _handle_generate_audio_input(backend, cmd: dict, resp_queue: Any, cancel_eve
         else:
             clips = [np.array(cmd["audio_data"], dtype = np.float32)]
         audio_array = clips[0]
-        # Passed only when present, so single-clip calls are unchanged.
         extra_audio_kwargs = {"extra_audio_arrays": clips[1:]} if len(clips) > 1 else {}
 
         audio_type = cmd.get("audio_type")
@@ -2181,11 +2168,9 @@ def _handle_generate_audio_input(backend, cmd: dict, resp_queue: Any, cancel_eve
                 "repetition_penalty": cmd.get("repetition_penalty", 1.0),
                 "cancel_event": cancel_event,
             }
-            # Forward only when present, as the "generate" branch does.
             use_adapter = cmd.get("use_adapter")
             if use_adapter is not None:
                 audio_kwargs["use_adapter"] = use_adapter
-            # MLX-only here too, for the reason the text branch gates it.
             if "stop" in cmd and _backend_declares(
                 backend, "stop", "generate_audio_input_response"
             ):
@@ -2235,7 +2220,6 @@ def _handle_generate_audio_input(backend, cmd: dict, resp_queue: Any, cancel_eve
             {
                 "type": "gen_done",
                 "request_id": request_id,
-                # Same channel as the text path; the ASR backends reset it per run.
                 "stats": getattr(backend, "last_generation_stats", None),
             },
         )
@@ -2302,16 +2286,16 @@ def run_inference_process(
     stop_ledger = None,
     pending_teardowns = None,
 ) -> None:
-    """Runs the command loop until shutdown; drain_event is never cleared so cancels survive the queue; stop_ledger and pending_teardowns are read, not received."""
+    """drain_event is never cleared, so cancels survive the queue."""
     _apply_worker_hf_token_environment(config)
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
-    os.environ["PYTHONWARNINGS"] = "ignore"  # Suppress warnings at C-level before imports
+    os.environ["PYTHONWARNINGS"] = "ignore"
 
     if config.get("disable_xet"):
         os.environ["HF_HUB_DISABLE_XET"] = "1"
         logger.info("Xet transport disabled (HF_HUB_DISABLE_XET=1)")
 
-    # Offline auto-detect, run before any HF import: child_env scrubs the parent's scoped guard, so probe here; skipped for filesystem-only loads.
+    # Offline auto-detect before any HF import: child_env scrubs the parent's scoped guard, so probe here.
     _probe_model = config["model_name"]
     _probe_base, _probe_needs_hub = _recorded_local_base(_probe_model)
     _probed_offline = None
@@ -2331,7 +2315,7 @@ def run_inference_process(
             if not _offline and not hf_probe_disabled():
                 from utils.transformers_version import hf_endpoint_unreachable
 
-                # Lifetime flag: only a definite no-egress answer counts, not a transient 502 or slow proxy, which must not strand the worker offline.
+                # Lifetime flag: a transient 502 or slow proxy must not strand the worker offline.
                 _offline = hf_endpoint_unreachable(
                     gateway_errors_offline = False,
                     proxy_timeouts_offline = False,
@@ -2344,7 +2328,7 @@ def run_inference_process(
                     "Hugging Face endpoint unreachable; HF_HUB_OFFLINE=1 for this worker."
                 )
         except Exception:
-            pass  # fail open: the load decides as it does today
+            pass  # fail open: the load decides
 
     import warnings
     from loggers.config import LogConfig
@@ -2356,7 +2340,7 @@ def run_inference_process(
         service_name = "unsloth-studio-inference-worker",
         env = os.getenv("ENVIRONMENT_TYPE", "production"),
     )
-    # Must follow setup_logging: unmarked stdlib lastResort tracebacks look like a crash to the parent.
+    # Must follow setup_logging: unmarked lastResort tracebacks look like a crash to the parent.
     from utils.worker_stderr import mark_log_record_continuations
 
     mark_log_record_continuations()
@@ -2377,7 +2361,7 @@ def run_inference_process(
     # The route marks an audio.cpp GGUF, which a bare Hub id does not reveal without a header read.
     _native_audio_worker = bool(config.get("audio_cpp")) or is_native_audio_model(model_name)
 
-    # Before detect_hardware(), whose probe leaves a CUDA context; the route skips the arbiter because this load reserves no GPU.
+    # Must run before detect_hardware(), whose probe leaves a CUDA context.
     if _native_audio_worker:
         from core.inference.audio_device import (
             audio_device_forces_cpu,
@@ -2390,7 +2374,7 @@ def run_inference_process(
     _ensure_backend_on_path()
 
     if is_apple_silicon() and not _audio_cpp_worker:
-        # Non-fatal: fall through with the installed version, but log the cause rather than swallow it.
+        # Non-fatal: fall through with the installed version.
         try:
             _activate_transformers_version(model_name, _config_hf_token(config))
         except Exception as exc:
@@ -2400,6 +2384,13 @@ def run_inference_process(
                 model_name,
                 exc,
             )
+
+    # install() imports huggingface_hub, which must come from the activated sidecar.
+    from utils.hub_http_timeout import install as bound_hub_reads
+
+    _hub_bounded = is_apple_silicon() and not _native_audio_worker
+    if _hub_bounded:
+        bound_hub_reads()
 
     from utils.hardware import hardware as _hw
     from utils.utils import hf_env_offline
@@ -2439,7 +2430,7 @@ def run_inference_process(
                 group, rank, size = _init_mlx_distributed()
                 config["_mlx_distributed_group"] = group
                 if size <= 1:
-                    # A singleton group (no MLX distributed support or bad launch env) hangs nonzero ranks in share_distributed_object, so fail the load.
+                    # A singleton group hangs nonzero ranks in share_distributed_object, so fail the load.
                     raise RuntimeError(
                         "MLX distributed launch requested but initialized a singleton "
                         "group (size 1). Ensure the installed MLX has distributed "
@@ -2544,7 +2535,7 @@ def run_inference_process(
                         continue
                     batch.close()
                     cancel_event.clear()
-                    # Re-check drain after the clear: the parent sets drain_event then cancel_event, so a skip here avoids running the outgoing model and stalling the switch.
+                    # The parent sets drain_event before cancel_event, so re-check drain after clearing the cancel.
                     if _drain_skip_generate(cmd, resp_queue, drain_event):
                         continue
                     if _teardown_skip(cmd, resp_queue, pending_teardowns):
@@ -2601,7 +2592,7 @@ def run_inference_process(
                             "error": "Text-to-speech is not supported for this model on the MLX backend.",
                             # Lets the parent raise a typed error, not a generic 500.
                             "code": AUDIO_UNSUPPORTED_CODE,
-                            # Only some TTS families ship GGUF, so the non-MLX host is the general fix; GGUF is conditional.
+                            # Only some TTS families ship GGUF, so the non-MLX host is the general fix.
                             "hint": (
                                 "Run it on a non-MLX host, or load a GGUF build of it "
                                 "if one is published -- llama.cpp carries the "
@@ -2688,7 +2679,7 @@ def run_inference_process(
                     batch.close()
                     return
                 else:
-                    # As in the GPU loop: dropping a command silently costs the caller its whole timeout.
+                    # Dropping a command silently costs the caller its whole timeout.
                     logger.warning("Unknown MLX command type: %s", cmd_type)
                     _send_response(
                         resp_queue,
@@ -2715,20 +2706,23 @@ def run_inference_process(
             from core._msvc_env import gate_torch_compile_on_windows
             gate_torch_compile_on_windows(logger)
         elif sys.platform.startswith("linux"):
-            from core._linux_cc import ensure_linux_c_compiler
+            from core._linux_cc import ensure_linux_c_compiler, tell_when_downloading
             ensure_linux_c_compiler(logger)
+            tell_when_downloading(
+                lambda text: _send_response(resp_queue, {"type": "status", "message": text})
+            )
 
         # Stub torchao on Windows ROCm before ANY transformers import (incl. _resolve_base_model).
         from core._torchao_stub import install_torchao_windows_rocm_stub
 
         install_torchao_windows_rocm_stub()
 
-        # Windows ROCm and gfx11 on Linux miscompute fused SDPA at head dim > 256 (Gemma 4 global layers): use math.
+        # Windows ROCm and gfx11 on Linux miscompute fused SDPA at head dim > 256: use math.
         from core._rocm_wide_head_sdpa import install_rocm_wide_head_sdpa_guard
 
         install_rocm_wide_head_sdpa_guard(logger)
 
-    # Resolve the base once before activation, gates and install; _lora_base is set only for a genuine adapter, never a full fine-tune's base.
+    # _lora_base is set only for a genuine adapter, never a full fine-tune's base.
     import json as _json
 
     _ensure_backend_on_path()
@@ -2755,7 +2749,7 @@ def run_inference_process(
     with remote_lora_base_scope():
         if not _lora_base:
             _lora_base = _remote_lora_base(model_name, hf_token = _hf_token)
-        # LoRA base, else a full fine-tune's recorded base (its name reveals SSM/sidecar arch).
+        # A full fine-tune's name may hide its SSM/sidecar arch, so use its recorded base.
         _base = _lora_base or _resolve_base_model(model_name)
 
         try:
@@ -2771,8 +2765,10 @@ def run_inference_process(
                 },
             )
             return
+    if not _audio_cpp_worker and not _hub_bounded:
+        bound_hub_reads()
 
-    # Gates (model and genuine LoRA base only, never a full fine-tune's base), then SSM kernels, both before the transformers import, which snapshots backends.
+    # Gates (model and genuine LoRA base only), then SSM kernels, both before transformers snapshots backends.
     _gate_targets = _native_audio_security_targets_or_error(model_name, _hf_token, resp_queue)
     if _gate_targets is None:
         return
@@ -2871,7 +2867,6 @@ def run_inference_process(
         )
         return
 
-    # Command loop; the parent sets mp.Event cancel_event to cancel generation, with no queue polling.
     logger.info("Inference subprocess ready, entering command loop")
 
     while True:
@@ -2890,14 +2885,15 @@ def run_inference_process(
         logger.info("Received command: %s", cmd_type)
 
         try:
+            stop = _RequestStop(cancel_event, stop_ledger, cmd.get("request_id", ""))
             if cmd_type == "generate":
                 if _drain_skip_generate(cmd, resp_queue, drain_event):
                     continue
                 cancel_event.clear()
-                # Re-check drain after the clear: the parent sets drain_event then cancel_event, so a skip here avoids running the outgoing model and stalling the switch.
+                # The parent sets drain_event before cancel_event, so re-check drain after clearing the cancel.
                 if _drain_skip_generate(cmd, resp_queue, drain_event):
                     continue
-                _dispatch_generate(backend, cmd, resp_queue, cancel_event)
+                _dispatch_generate(backend, cmd, resp_queue, stop)
 
             elif cmd_type == "count_tokens":
                 _handle_count_tokens(backend, cmd, resp_queue)
@@ -2922,11 +2918,11 @@ def run_inference_process(
             elif cmd_type == "generate_audio":
                 if not _prepare_generate_audio(cmd, resp_queue, cancel_event, drain_event):
                     continue
-                _handle_generate_audio(backend, cmd, resp_queue, cancel_event)
+                _handle_generate_audio(backend, cmd, resp_queue, stop)
 
             elif cmd_type == "generate_audio_input":
                 cancel_event.clear()
-                _handle_generate_audio_input(backend, cmd, resp_queue, cancel_event)
+                _handle_generate_audio_input(backend, cmd, resp_queue, stop)
 
             elif cmd_type == "unload":
                 _handle_unload(backend, cmd, resp_queue)

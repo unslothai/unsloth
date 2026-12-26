@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""uses the real DDGS selector so fan-out cannot hide tier-resolution errors."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -18,8 +16,6 @@ TIER2 = ("grokipedia", "google", "yahoo")
 
 
 class _Recorder:
-    """Records every text engine ddgs decides to run, and installs their behaviour."""
-
     def __init__(self, monkeypatch):
         self._monkeypatch = monkeypatch
         self.calls = []
@@ -43,7 +39,7 @@ class _Recorder:
 
     def install(self, behaviour_for):
         for name, cls in ENGINES["text"].items():
-            # Stub __init__: a real engine raises Invalid impersonate on the py<3.10 ddgs pin.
+            # A real engine raises Invalid impersonate on the py<3.10 ddgs pin.
             self._monkeypatch.setattr(cls, "__init__", lambda self, *a, **k: None, raising = False)
             self._monkeypatch.setattr(cls, "search", self._search_for(name, behaviour_for(name)))
 
@@ -56,7 +52,7 @@ class _Recorder:
 def engine_calls(monkeypatch):
     from ddgs.ddgs import DDGS
 
-    # disable the 9.14.4 DHT cache because a hit skips every engine.
+    # A 9.14.4 DHT cache hit skips every engine.
     if callable(getattr(DDGS, "_get_network_client", None)):
         monkeypatch.setattr(DDGS, "_get_network_client", lambda self: None)
     monkeypatch.setattr(tools, "_wikipedia_search", lambda *args: [])
@@ -68,7 +64,6 @@ def _names(recorder):
 
 
 def _require_two_tiers():
-    """skip if upstream resolves fewer than two tiers; 9.14.4 has every tier-two engine and 9.8.0 only Yahoo."""
     resolved = tools._resolve_engine_tiers(ENGINES["text"])
     if len(resolved) < 2:
         pytest.skip(f"installed ddgs resolves only {len(resolved)} tier(s): {resolved}")
@@ -143,8 +138,7 @@ def test_every_tier_empty_reports_no_results_and_never_widens(engine_calls):
 def test_an_engine_absent_from_the_registry_does_not_reopen_auto(
     monkeypatch, engine_calls, missing
 ):
-    """9.8.0 raises KeyError on an unknown name and re-runs as auto; 9.14.4 keeps the valid ones.
-    Either way the query must not reach an engine outside the tiers."""
+    """9.8.0 raises KeyError on an unknown name and re-runs as auto."""
     engine_calls.install(lambda name: "results")
     for name in missing:
         monkeypatch.delitem(ENGINES["text"], name, raising = False)
@@ -155,7 +149,7 @@ def test_an_engine_absent_from_the_registry_does_not_reopen_auto(
 
     contacted = set(_names(engine_calls))
     assert "yandex" not in contacted
-    # Equality, not a subset: a subset passed intermittently on the shuffling code.
+    # A subset check passed intermittently on the shuffling code.
     assert (
         contacted == expected
     ), f"expected exactly the resolved tier 1 {expected}, got {contacted}"
@@ -181,13 +175,11 @@ def test_disabled_engines_are_dropped_from_a_tier(monkeypatch, engine_calls):
 
     contacted = set(_names(engine_calls))
     assert "duckduckgo" not in contacted
-    # Subset, not just "no yandex", which passed intermittently on the shuffling code.
     assert contacted <= set(TIER1) - {"duckduckgo"}, f"an engine outside tier 1 ran: {contacted}"
     assert "yandex" not in contacted
 
 
 def test_the_caller_timeout_is_one_budget_for_both_tiers(monkeypatch, engine_calls):
-    """tier 2 must receive the remaining timeout because a fresh budget doubles the caller's limit."""
     from ddgs.ddgs import DDGS
 
     budgets = []
@@ -214,13 +206,12 @@ def test_the_caller_timeout_is_one_budget_for_both_tiers(monkeypatch, engine_cal
             clock.now += 1
 
     monkeypatch.setattr(DDGS, "text", timed_text)
-    # timeout belongs to the executor, not the model-provided tool arguments.
     result = tools.execute_tool("web_search", {"query": "unsloth"}, timeout = 3)
 
     assert "URL:" in result
     assert searched_tiers == tools._resolve_engine_tiers(ENGINES["text"])
     assert set(_names(engine_calls)) & set(TIER2), "the second tier must actually run"
-    # the initial client and first tier get three seconds; the second tier gets the two seconds left.
+    # The initial client and tier one get 3s; tier two gets the 2s left.
     assert budgets == [3, 3, 2]
 
 

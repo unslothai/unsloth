@@ -1,4 +1,5 @@
-"""_fix_pad_token delegates to unsloth_zoo's fix_pad_token, and is a no-op on older unsloth_zoo."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""_fix_pad_token delegates to unsloth_zoo, and is a no-op on older unsloth_zoo."""
 
 import ast
 import os
@@ -14,7 +15,6 @@ WANTED = {
 
 
 def _load_pad_helpers():
-    """Exec only the pad-token helpers with a stub logger (no heavy imports)."""
     tree = ast.parse(open(TOK_PATH, encoding = "utf-8").read())
     nodes = []
     for node in tree.body:

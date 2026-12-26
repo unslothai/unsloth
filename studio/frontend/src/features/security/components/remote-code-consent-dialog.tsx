@@ -194,7 +194,7 @@ function fillSlots(template: string, slots: Record<string, ReactNode>): ReactNod
     );
 }
 
-/** Consent dialog for trust_remote_code loads; CRITICAL is a hard block. Mounted once. */
+/** CRITICAL is a hard block. Mounted once. */
 export function RemoteCodeConsentDialog() {
   const open = useRemoteCodeConsentDialogStore((s) => s.open);
   const scan = useRemoteCodeConsentDialogStore((s) => s.scan);
@@ -227,9 +227,7 @@ export function RemoteCodeConsentDialog() {
     >
       <AlertDialogContent className="max-w-2xl">
         <AlertDialogHeader className="min-w-0">
-          {/* w-full: AlertDialogHeader is a grid with place-items-center, which
-              otherwise sizes this row to its content and lets a wide code snippet
-              push past the dialog. Filling the track keeps everything inside. */}
+          {/* w-full: the header grid would size this row to content, letting wide code overflow. */}
           <div className="flex w-full min-w-0 items-start gap-3">
             <div
               className={cn(
@@ -244,9 +242,6 @@ export function RemoteCodeConsentDialog() {
                 className="size-5"
               />
             </div>
-            {/* Title, description and scan results share one column to the right
-                of the icon, so the body aligns under the title instead of jumping
-                back to the dialog's left padding. */}
             <div className="min-w-0 flex-1 space-y-3">
               <div className="space-y-1">
                 <AlertDialogTitle>

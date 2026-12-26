@@ -192,8 +192,7 @@ export function ProfilePersonalizationPanel() {
     }
   };
 
-  // The avatar store write re-renders widely, so mark the pick locally first and commit next frame.
-  // Boxed because null is a valid pick.
+  // Avatar store writes re-render widely, so mark the pick locally first and commit next frame.
   const [pendingAvatar, setPendingAvatar] = useState<{
     value: string | null;
   } | null>(null);
@@ -275,8 +274,7 @@ export function ProfilePersonalizationPanel() {
             <DialogContent
               className="max-h-[85vh] w-[calc(460px*var(--ui-space-scale,1))] max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto overscroll-contain rounded-[28px] p-7 pt-10 [--scroll-radius:28px] [scrollbar-width:none]! [&::-webkit-scrollbar]:w-0! [&::-webkit-scrollbar]:hidden"
               data-profile-avatar-picker=""
-              // Radix takes Escape in the capture phase, before the field sees it: while
-              // renaming, Escape cancels the edit and keeps the sheet open.
+              // Radix takes Escape first; while renaming it must only cancel the edit.
               onEscapeKeyDown={(e) => {
                 if (!editingName) return;
                 e.preventDefault();
@@ -408,8 +406,6 @@ export function ProfilePersonalizationPanel() {
           </Dialog>
         </div>
 
-        {/* Name fields sit beside the picture. These are not SettingsRows, so
-            data-settings-label is set by hand for settings search. */}
         <div className="flex min-w-0 flex-1 flex-col gap-3">
           <div
             data-settings-label={t("settings.profile.displayName")}

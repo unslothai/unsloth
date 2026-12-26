@@ -340,8 +340,6 @@ export function RecentDictationsView({
                   {t("settings.voice.recents.dictationColumn")}
                 </span>
                 <span className="hidden w-40 shrink-0 items-center gap-1.5 sm:flex">
-                  {/* Spacer matching the row's chat-link icon slot so the
-                      header starts exactly where the dates start. */}
                   <span className="size-3.5 shrink-0" />
                   {t("settings.voice.recents.dateColumn")}
                 </span>
@@ -381,8 +379,7 @@ export function RecentDictationsView({
                       </span>
                     </span>
                     <span className="hidden w-40 shrink-0 items-center gap-1.5 text-left text-xs text-muted-foreground tabular-nums sm:flex">
-                      {/* Fixed icon slot keeps every date starting at the
-                          same column whether or not a chat is linked. */}
+                      {/* Fixed icon slot keeps dates aligned with or without a chat. */}
                       <span className="flex size-3.5 shrink-0 items-center justify-center">
                         {dictation.chatId ? (
                           <HugeiconsIcon

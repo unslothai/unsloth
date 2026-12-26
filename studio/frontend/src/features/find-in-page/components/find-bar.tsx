@@ -27,7 +27,6 @@ import {
 export type FindBarProps = {
   query: string;
   setQuery: (query: string) => void;
-  /** What it searches: the chat (null), or a find target's id. */
   scope: string | null;
   setScope: (scope: string | null) => void;
   close: () => void;
@@ -110,7 +109,7 @@ export default function FindBar({
   });
   const chat = useFindInPage(target ? "" : settledQuery, queryPending);
   const page = useTargetFind(target, settledQuery);
-  // A target that can only step (a native page) reports no count; its walk stays open.
+  // A native page reports no count; keep its walk open.
   const pageCount = page.count ?? (settledQuery ? 1 : 0);
   const { count, active, capped, truncated, next, previous } = target
     ? { ...page, count: pageCount }
@@ -174,12 +173,12 @@ export default function FindBar({
     queryPending,
     settledQuery,
   ]);
-  // Declared above the focus effect so it reads `activeElement` before the field takes it.
+  // Must stay above the focus effect, to read activeElement first.
   const barRef = useRef<HTMLDivElement>(null);
   const originRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const active = document.activeElement as HTMLElement | null;
-    // StrictMode replays this effect, so take the first answer and never the bar's own input.
+    // StrictMode replays this: keep the first non-bar focus.
     if (
       originRef.current === null &&
       active !== null &&
@@ -196,7 +195,7 @@ export default function FindBar({
     };
   }, []);
 
-  // Capture on window so closing the bar cannot trigger another Escape action.
+  // Capture phase, so closing the bar triggers no other Escape action.
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || isImeComposing(event)) return;
@@ -220,7 +219,6 @@ export default function FindBar({
   }, [focusToken, restoreSelection]);
 
   const searching = query.length > 0;
-  // A pending query has no count yet; `stepWhenSettled` queues the press until it arrives.
   const canStep = searching && (count > 0 || queryPending);
   const counter =
     searching && !queryPending && !uncounted
@@ -228,7 +226,6 @@ export default function FindBar({
       : "";
 
   return (
-    // `data-find-skip` keeps the bar out of its own index.
     <div
       ref={barRef}
       data-find-skip=""
@@ -251,7 +248,7 @@ export default function FindBar({
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
-            // An IME candidate commit Enter arrives here too and must not walk.
+            // IME commit Enter must not walk.
             if (isImeComposing(event.nativeEvent)) return;
             event.preventDefault();
             stepWhenSettled(event.shiftKey ? -1 : 1);

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for training gated models through public Unsloth mirrors."""
-
 from __future__ import annotations
 
 import importlib
@@ -46,7 +44,6 @@ _stub_if_missing("unsloth", ("FastLanguageModel", "FastVisionModel", "is_bfloat1
 _stub_if_missing("unsloth.chat_templates", ("get_chat_template",))
 _stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
 
-# core.training.trainer imports torch at module scope; skip rather than error.
 pytest.importorskip("torch", reason = "core.training.trainer imports torch at module scope")
 
 import core.training.trainer as trainer_mod  # noqa: E402
@@ -75,8 +72,7 @@ _TABLES = (
 
 @pytest.fixture(autouse = True)
 def _clear_mirror_caches():
-    # Both lookups are lru_cached; clear between tests. getattr: the mapper fixture swaps
-    # _mapper_tables for an uncached lambda.
+    # The mapper fixture swaps _mapper_tables for an uncached lambda, hence getattr.
     def clear():
         for lookup in (unsloth_mirror._mapper_tables, unsloth_mirror._bad_mappings):
             getattr(lookup, "cache_clear", lambda: None)()
@@ -88,10 +84,10 @@ def _clear_mirror_caches():
 
 @pytest.fixture(autouse = True)
 def _torch_trainer(monkeypatch):
-    # Apple Silicon makes UnslothTrainer.__new__ return _MLXTrainerAdapter; these pin Torch.
+    # On Apple Silicon UnslothTrainer() returns the MLX adapter; these tests pin Torch.
     import core.training.training as training_mod
 
-    # Patch the definition AND trainer.py's copy; a single patch leaves one on the real answer.
+    # Patch trainer.py's copy too, or it keeps the real answer.
     for module in (training_mod, trainer_mod):
         monkeypatch.setattr(
             module, "should_use_mlx_training_backend", lambda *a, **kw: False, raising = False
@@ -108,7 +104,6 @@ def mapper(monkeypatch):
     [
         ("google/gemma-3-270m-it", False, "unsloth/gemma-3-270m-it"),
         ("Google/Gemma-3-270M-it", False, "unsloth/gemma-3-270m-it"),
-        # A 4-bit load resolves through the 4-bit table, which can map a different model.
         ("google/gemma-3-270m-it", True, "unsloth/gemma-3-270m-it-unsloth-bnb-4bit"),
         ("meta-llama/Meta-Llama-3-70B-Instruct", True, "unsloth/llama-3-70b-instruct-bnb-4bit"),
         ("meta-llama/Meta-Llama-3-70B-Instruct", False, None),
@@ -130,7 +125,6 @@ def test_mirror_is_the_repo_the_loader_substitutes(mapper, name, load_in_4bit, m
 @pytest.mark.parametrize(
     "name,mirror",
     [
-        # get_model_name corrects these; the uncorrected name does not exist on the Hub.
         ("Qwen/Qwen3-30B-A3B", "unsloth/Qwen3-30B-A3B"),
         ("Qwen/Qwen3-30B-A3B-Base", "unsloth/Qwen3-30B-A3B-Base"),
         ("Qwen/Qwen3-32B", "unsloth/Qwen3-32B-bnb-4bit"),
@@ -141,7 +135,6 @@ def test_the_loader_corrections_are_applied_to_the_mirror(name, mirror):
 
 
 def test_corrections_are_read_from_the_real_loader_source():
-    # Parsed out of loader_utils.py, so the table cannot drift from the loader.
     corrections = unsloth_mirror._bad_mappings()
     assert corrections
     assert all(key == key.lower() for key in corrections)
@@ -151,9 +144,9 @@ def test_corrections_are_read_from_the_real_loader_source():
 @pytest.mark.parametrize(
     "source",
     [
-        "BAD_MAPPINGS = {compute(): 'x'}\n",  # an entry that is not readable as data
-        "BAD_MAPPINGS = build()\n",  # not a dict literal at all
-        "",  # no BAD_MAPPINGS in the file
+        "BAD_MAPPINGS = {compute(): 'x'}\n",
+        "BAD_MAPPINGS = build()\n",
+        "",
     ],
 )
 def test_unreadable_corrections_redirect_nothing(mapper, monkeypatch, tmp_path, source):
@@ -233,7 +226,7 @@ def test_pre_detect_reads_the_repo_the_loader_fetches(
     monkeypatch.setattr(trainer_mod, "detect_audio_type_checked", probe)
     monkeypatch.setattr(trainer_mod, "is_vision_model", vision)
     monkeypatch.setattr(transformers, "AutoTokenizer", _Tokenizer, raising = False)
-    # Stub bitsandbytes usable: the 4-bit row reads the 4-bit table, which a CPU host cannot.
+    # Stub bitsandbytes usable: a CPU host cannot read the 4-bit table otherwise.
     monkeypatch.setattr(trainer_mod, "_bitsandbytes_allows_4bit", lambda: True)
 
     trainer = trainer_mod.UnslothTrainer()
@@ -329,7 +322,6 @@ def test_gated_repo_without_access_or_a_public_copy_is_refused(mapper, monkeypat
     [
         ("google/gemma-3-270m-it", "manual", _http_error(401)),
         ("google/gemma-2-2b-jpn-it", "manual", 200),
-        # Timeouts and server errors are inconclusive.
         ("google/gemma-2-2b-jpn-it", "auto", TimeoutError("timed out")),
         ("google/gemma-2-2b-jpn-it", "manual", _http_error(500)),
         ("org/public-model", False, _http_error(401)),
@@ -345,7 +337,6 @@ def test_gated_check_admits_what_the_worker_can_load(mapper, monkeypatch, model,
 
 
 def test_a_transient_auth_check_failure_is_retried_then_fails_open(mapper, monkeypatch):
-    # A single timeout must not admit the run.
     class _Flaky(_Session):
         def get(self, url, **kwargs):
             self.urls.append(url)
@@ -398,7 +389,7 @@ def test_a_4bit_public_copy_admits_a_gated_upstream(mapper, monkeypatch):
 
 
 def test_a_mirror_in_either_load_mode_admits_the_model(mapper, monkeypatch):
-    # Either mode admits a mirror: this process cannot tell which mode the worker uses.
+    # This process cannot tell which load mode the worker uses.
     session = _Session(_http_error(401))
     _route(monkeypatch, gated = "manual", session = session)
 
@@ -418,7 +409,7 @@ def test_a_gated_model_with_no_mirror_in_any_mode_is_still_refused(mapper, monke
 
 
 def test_the_start_route_does_not_pass_a_guessed_load_mode(mapper, monkeypatch):
-    # Signature guard: a 4th positional argument broke stubs in other tests.
+    # A 4th positional argument broke stubs in other tests.
     import inspect
 
     params = list(inspect.signature(tr._remote_untrainable_model_format).parameters)
@@ -450,7 +441,6 @@ def test_the_start_route_does_not_pass_a_guessed_load_mode(mapper, monkeypatch):
 
 
 def test_a_full_finetune_of_a_gated_unmirrored_model_is_still_refused(mapper, monkeypatch):
-    # Without torch the 16-bit flips can't be derived; unmirrored in either mode means refused.
     session = _Session(_http_error(401))
     _route(monkeypatch, gated = "manual", session = session)
     monkeypatch.setattr(tr, "hf_env_offline", lambda: False)
@@ -473,7 +463,6 @@ def test_a_full_finetune_of_a_gated_unmirrored_model_is_still_refused(mapper, mo
     "config_4bit,sidecar,expected",
     [
         (True, False, True),
-        # Load flipped to 16-bit, so pre-detect must read the 16-bit mirror.
         (True, True, False),
         (False, False, False),
         (False, True, False),
@@ -535,7 +524,6 @@ def test_load_model_gate_checks_the_repo_the_loader_fetches(mapper, monkeypatch)
 
 
 def test_mlx_has_no_mirror_so_the_check_still_runs(mapper, monkeypatch):
-    # The MLX loader never consults the Torch mapper, so a Torch mapping proves nothing there.
     import core.training.training as training_mod
 
     session = _Session(_http_error(401))
@@ -560,7 +548,7 @@ def test_mlx_pre_detect_reads_the_repo_the_mlx_loader_fetches(mapper, monkeypatc
 
 
 def test_an_unreadable_mapper_admits_instead_of_refusing(monkeypatch):
-    # find_spec can find no models/mapper.py; unknown must admit, like an unanswered auth check.
+    # Unknown mapper must admit, like an unanswered auth check.
     monkeypatch.setattr(unsloth_mirror.importlib.util, "find_spec", lambda name: None)
     unsloth_mirror._mapper_tables.cache_clear()
     unsloth_mirror._bad_mappings.cache_clear()
@@ -576,7 +564,6 @@ def test_an_unreadable_mapper_admits_instead_of_refusing(monkeypatch):
 
 
 def test_an_embedding_run_has_no_mirror_so_the_check_still_runs(mapper, monkeypatch):
-    # Embedding training loads the name as given, so the mapper never runs.
     session = _Session(_http_error(401))
     _route(monkeypatch, gated = "manual", session = session)
 
@@ -614,7 +601,6 @@ def test_the_start_route_passes_the_embedding_flag(mapper, monkeypatch):
 
 
 def test_the_security_scan_covers_the_repo_the_loader_substitutes(mapper, monkeypatch):
-    # Scan the mapped download target, not just the picked name.
     import core.training.worker as worker_mod
 
     scanned: list[str] = []
@@ -646,7 +632,7 @@ def test_the_security_scan_covers_the_repo_the_loader_substitutes(mapper, monkey
 
 
 def test_the_security_scan_covers_both_load_modes(mapper, monkeypatch):
-    # The sidecar and bnb fallback cannot be read here (runs before torch); scan both candidates.
+    # Runs before torch, so the sidecar and bnb fallback are unreadable; scan both modes.
     import core.training.worker as worker_mod
     import utils.security as security_mod
 
@@ -684,13 +670,12 @@ def test_the_security_scan_covers_both_load_modes(mapper, monkeypatch):
 
 
 def test_the_security_scan_imports_nothing_heavy():
-    # Must not import core.training.trainer: it would initialise torch before the patches.
+    # Importing core.training.trainer here would initialise torch before the patches.
     import ast
     import pathlib as _pathlib
 
     import core.training.worker as worker_mod
 
-    # From the module, not a relative path: pytest runs from different cwds.
     src = _pathlib.Path(worker_mod.__file__).read_text()
     fn = next(
         node
@@ -711,11 +696,8 @@ def test_the_security_scan_imports_nothing_heavy():
 @pytest.mark.parametrize(
     "name,load_in_4bit,mirror",
     [
-        # Verified against get_model_name: 16-bit resolves through INT_TO_FLOAT_MAPPER...
         ("unsloth/gemma-3-270m-it-unsloth-bnb-4bit", False, "unsloth/gemma-3-270m-it"),
-        # ...while 4-bit keeps it, and BAD_MAPPINGS lands on a different repo.
         ("unsloth/Qwen3-30B-A3B-unsloth-bnb-4bit", True, "unsloth/Qwen3-30B-A3B"),
-        # An id the loader really does leave alone still answers None.
         ("unsloth/gemma-3-270m-it-unsloth-bnb-4bit", True, None),
         ("unsloth/gemma-3-270m-it", False, None),
     ],
@@ -726,7 +708,6 @@ def test_an_unsloth_id_is_not_a_fixed_point(mapper, name, load_in_4bit, mirror):
 
 @pytest.mark.parametrize("config_key", ["is_embedding", "mlx"])
 def test_the_scan_does_not_expand_mirrors_off_the_torch_path(mapper, monkeypatch, config_key):
-    # MLX and embedding runs never use this mapper, so scanning a mirror there is wrong.
     import core.training.training as training_mod
     import core.training.worker as worker_mod
     import utils.security as security_mod
@@ -763,7 +744,7 @@ def test_the_scan_does_not_expand_mirrors_off_the_torch_path(mapper, monkeypatch
 
 
 def test_a_configured_16bit_load_does_not_scan_the_4bit_mirror(mapper, monkeypatch):
-    # Mode fallbacks only run downwards, so a 16-bit load never fetches the 4-bit mirror repo.
+    # Mode fallbacks only run downwards.
     import core.training.worker as worker_mod
     import utils.security as security_mod
 
@@ -800,8 +781,7 @@ def test_a_configured_16bit_load_does_not_scan_the_4bit_mirror(mapper, monkeypat
 
 
 def test_the_scan_covers_the_repo_left_after_the_4bit_suffix_is_stripped(mapper, monkeypatch):
-    # Without ALLOW_PREQUANTIZED_MODELS (ROCm, bnb < 0.49.2) loader.py strips the suffix off
-    # the mapped name and downloads that repo.
+    # Without ALLOW_PREQUANTIZED_MODELS, loader.py strips the suffix and downloads that repo.
     import core.training.worker as worker_mod
     import utils.security as security_mod
 
@@ -848,7 +828,7 @@ def test_the_suffix_strip_matches_the_loader(name, stripped):
 
     import core.training.worker as worker_mod
 
-    # load the pure helper without importing the gpu stack into backend-only tests.
+    # Loads the helper without importing the GPU stack.
     loader_path = Path(__file__).resolve().parents[3] / "unsloth" / "models" / "loader.py"
     loader_tree = ast.parse(loader_path.read_text(encoding = "utf-8"))
     helper = next(
@@ -866,7 +846,6 @@ def test_the_suffix_strip_matches_the_loader(name, stripped):
 
 @pytest.mark.parametrize("backend", ["mlx", "embedding"])
 def test_an_unreadable_mapper_does_not_admit_a_non_torch_backend(monkeypatch, backend):
-    # MLX and embedding fetch the picked repo, so the auth check is the only guard there.
     import core.training.training as training_mod
     import utils.models.unsloth_mirror as mirror_mod
 

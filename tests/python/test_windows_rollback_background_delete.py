@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""install.ps1 deletes a committed venv rollback in a separate process.
-
-The foreground delete cost 30-40 s after "Setup Complete" on a Studio-only update. These
-pin that the commit returns at once, prints nothing new, does not hold a caller's output
-pipe open (the desktop app reads the installer's stdout to EOF), that the tree is gone
-shortly after, that a later run's sweep never collides with a running deletion, and that
-the sweep removes what a stopped deletion left behind.
-"""
-
 from __future__ import annotations
 
 import os
@@ -56,7 +47,6 @@ def _blocks() -> str:
 def _prelude() -> str:
     return (
         '$ErrorActionPreference = "Stop"\n'
-        # Captured stdout = exactly what the installer would print.
         'function substep { param([string]$Text, [string]$Color) Write-Output ("SUBSTEP " + $Text) }\n'
         "function Write-StudioLine { param([string]$Message, [string]$ForegroundColor) "
         'Write-Output ("LINE " + $Message) }\n'
@@ -163,7 +153,7 @@ def test_rollback_is_deleted_in_the_background(tmp_path: Path, shell: str):
     deleter_pid = int(match.group(1))
     assert commit_ms < 5000, out
 
-    # A later run sweeping now must not touch the tree while its deleter is alive.
+    # A later run's sweep must not touch the tree while its deleter is alive.
     sweep_out, _ = _run(shell, "Remove-StaleStudioVenvRollbacks\nWrite-Output 'MARK swept'\n", home)
     assert [l for l in sweep_out.splitlines() if l and not l.startswith("MARK ")] == [], sweep_out
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// First, before typescript-eslint loads: it needs the TypeScript 6 API (see the script).
+// Load first: typescript-eslint needs the TypeScript 6 API.
 import "./scripts/eslint-typescript6.cjs";
 
 import js from "@eslint/js";

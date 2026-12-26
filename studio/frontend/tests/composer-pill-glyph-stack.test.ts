@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-// A positioned slot got its own WebKit layer and snapped a pixel during the plus animation.
+// A positioned slot snapped a pixel in WebKit.
 
 const CSS = readSrc("index.css");
 

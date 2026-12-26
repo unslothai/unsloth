@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Switch } from "@/components/ui/switch";
-// Direct path, not the barrel: the barrel re-exports the page, defeating its lazy route.
+// Direct path: the barrel re-exports the page, defeating its lazy route.
 import { useApiMonitorOverlayStore } from "@/features/api-monitor/overlay-store";
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
@@ -50,7 +50,6 @@ export function MonitorLink({
       hideHeading={hideHeading}
     >
       <div className={cn("flex flex-col", hideHeading ? undefined : "pt-3")}>
-        {/* In a shared section the card needs its own title, as the rows beside it have. */}
         {hideHeading ? (
           <SettingsRow
             label={t("settings.resources.liveMonitor.apiTitle")}
@@ -98,7 +97,6 @@ export function MonitorLink({
           />
         </button>
 
-        {/* Where the panel's own "stop opening this" gets turned back on. */}
         <SettingsRow
           label={t("settings.resources.liveMonitor.autoOpen")}
           description={t("settings.resources.liveMonitor.autoOpenDescription")}

@@ -9,13 +9,12 @@ import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { useRouterState } from "@tanstack/react-router";
 import { type RefObject, useEffect, useRef, useState } from "react";
 
-// Own headers, and Chat's thread is too big to query on every scroll.
 const OWN_HEADER = new Set(["/chat", "/images", "/video", "/audio"]);
 
 function useCoveredPageTitle(
   bar: RefObject<HTMLElement | null>,
 ): string | null {
-  // Not pathname: the hub opens a model by search param alone.
+  // Not pathname: hub models open by search param.
   const href = useRouterState({ select: (s) => s.location.href });
   const ownHeader = useRouterState({
     select: (s) => OWN_HEADER.has(s.location.pathname),
@@ -37,7 +36,7 @@ function useCoveredPageTitle(
       ].find(
         (el) =>
           el.getBoundingClientRect().top < top &&
-          // The hub's list stays mounted behind an open model.
+          // Hub list stays mounted under a model.
           getComputedStyle(el).visibility !== "hidden",
       );
       setTitle(

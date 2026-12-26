@@ -18,7 +18,7 @@ const SEEK_STEP_SECONDS = 5;
 export interface ABSide {
   label: string;
   src?: string;
-  /** Server URL to draw bars from when `src` is an object URL, which cannot be fetched again. */
+  /** Server URL for bars when `src` is an unfetchable object URL. */
   fileUrl?: string;
   unavailable?: string;
 }
@@ -55,7 +55,6 @@ export function ABCompare({
   const current = shownSide === "a" ? a : b;
   const src = current.unavailable ? undefined : current.src;
   const barsFor = (s: ABSide) => (s.unavailable || !s.src ? null : (s.fileUrl ?? s.src));
-  // Both sides at once, so switching reuses each decode instead of fetching it again.
   const peaks = useClipPeaks([barsFor(a), barsFor(b)]);
   const barsSrc = src ? barsFor(current) : null;
   const bars = barsSrc ? (peaks[barsSrc] ?? null) : null;
@@ -118,7 +117,6 @@ export function ABCompare({
       setPosition(seek);
     }
     if (resume) {
-      // Autoplay rules may refuse.
       audio.play().catch(() => undefined);
     }
   }, []);
@@ -126,7 +124,6 @@ export function ABCompare({
   const reason = a.unavailable ?? b.unavailable;
   return (
     <div className="grid w-full gap-2">
-      {/* Margin, not padding: padding would stretch the switch's own track back to the card edge. */}
       <div className={CLIPS_TITLE_INSET}>
       <PillTabs
         ariaLabel={ariaLabel}

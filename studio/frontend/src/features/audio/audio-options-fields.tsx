@@ -30,8 +30,6 @@ function OptionHint({ text }: { text?: string | null }) {
   ) : null;
 }
 
-/** One control per declared option, drawn from the type alone: a switch, a slider when the
- *  range is bounded and has a default (else a number box), a select, or a text box. */
 export function AudioOptionFields({
   specs,
   values,

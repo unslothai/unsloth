@@ -391,8 +391,7 @@ export function ExportPage() {
     };
   }, []);
 
-  // Apply the ?run= deep link once its run appears in the checkpoint list: select the run and
-  // default to GGUF. The main checkpoint is auto-selected below, after the model-change effect.
+  // The main checkpoint is auto-selected below, after the model-change effect.
   const { run: preselectRun, imageLora: preselectImageLora } = useSearch({
     from: "/export",
   });
@@ -889,16 +888,13 @@ export function ExportPage() {
     customSaveDirectory,
     defaultSaveDirectory,
   );
-  // Each merged format uploads a full model to the repo root, so several to one repo would collide.
-  // GGUF method exporting an adapter checkpoint as a GGUF LoRA; reuses the LoRA export path.
   const ggufAsLora =
     exportMethod === "gguf" &&
     ggufTarget === "lora" &&
     effectiveIsAdapter &&
     !isMacHost;
 
-  // REAP prunes the full model before a merged or full-model GGUF export (torch backends only).
-  // REAP merges the adapter, which the trained QAT scheme export needs kept.
+  // REAP prunes before merged or full-model GGUF export; it merges the adapter, so not QAT.
   const qatSelected =
     exportMethod === "merged" && selectedFormats.includes("qat");
   const reapMethodApplies =
@@ -911,8 +907,7 @@ export function ExportPage() {
     (exportMethod === "merged" || (exportMethod === "gguf" && !ggufAsLora));
   const showReap =
     !!moeInfo && reapAllowedSparsities(moeInfo).length > 0 && reapMethodApplies;
-  // With REAP on, a merged / full-model GGUF export started before the new source's probe
-  // answers would go out unpruned. Other methods never send REAP, so they never wait.
+  // With REAP on, merged or full-model GGUF export must await the probe, or goes unpruned.
   const reapPending =
     reapMethodApplies &&
     reapProbePending(reapSettings, moeProbeKey, moeState?.key);

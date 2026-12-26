@@ -35,7 +35,6 @@ function draftOf(value: ChatBackgroundValue): Draft {
   return { x: x / 100, y: y / 100, zoom: value.zoom };
 }
 
-/** The page area the wallpaper paints (CSS px); the preview renders it scaled down. */
 function pageArea(fade: boolean): { w: number; h: number } {
   const w = Math.max(1, window.innerWidth);
   const h = fade
@@ -44,7 +43,6 @@ function pageArea(fade: boolean): { w: number; h: number } {
   return { w, h: Math.max(1, h) };
 }
 
-/** Frames the wallpaper: drag, scroll or pinch to zoom; edits stay a draft until Apply. */
 export function WallpaperAdjustDialog({
   open,
   onOpenChange,
@@ -61,15 +59,13 @@ export function WallpaperAdjustDialog({
   const [dragging, setDragging] = useState(false);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
-  // State, not a ref: the preview mounts in the portal after `open` flips, so effects key on it.
+  // State, not a ref: the preview portal mounts after open flips, so effects key on it.
   const [preview, setPreview] = useState<HTMLDivElement | null>(null);
-  // Last pointer position: moves apply to the current draft, so a mid-drag zoom is kept.
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   const pinch = useRef<number | null>(null);
-  // Touch pinch without WebKit gesture events: pointers down, and spread and zoom at the second finger.
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const touchPinch = useRef<{ dist: number; zoom: number } | null>(null);
-  // Effect state, not a memo: StrictMode would revoke a memoized URL and blank the preview.
+  // Not a memo: StrictMode would revoke a memoized URL and blank the preview.
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     const next = URL.createObjectURL(value.blob);
@@ -77,7 +73,6 @@ export function WallpaperAdjustDialog({
     return () => URL.revokeObjectURL(next);
   }, [value.blob]);
   const [area, setArea] = useState(() => pageArea(fade));
-  // Follows resizes and rotation while open.
   useEffect(() => {
     if (!open) {
       return;
@@ -122,7 +117,6 @@ export function WallpaperAdjustDialog({
 
   // Preview px per page px; geometry runs in page px, where Apply's values live.
   const scale = box ? box.w / area.w : 1;
-  // The drawn size before zoom, in page px: imageBox ignores position for size.
   const drawn = natural
     ? imageBox(area.w, area.h, natural.w, natural.h, value.sizing, "50% 50%")
     : null;
@@ -151,7 +145,6 @@ export function WallpaperAdjustDialog({
           y: dragPosition(from.y, dy / scale, area.h, drawn.h, from.zoom / 100),
         }
       : from;
-  // A lifted finger ends a pinch; the other finger carries on dragging.
   const release = (event: { pointerId: number }) => {
     pointers.current.delete(event.pointerId);
     if (pointers.current.size < 2) {
@@ -172,7 +165,7 @@ export function WallpaperAdjustDialog({
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
-  // Native listeners: React's wheel is passive (no preventDefault), and WebKit pinches as gesture events.
+  // Native listeners: React's wheel is passive, and WebKit pinches as gesture events.
   useEffect(() => {
     const node = preview;
     if (!node) {
@@ -185,7 +178,7 @@ export function WallpaperAdjustDialog({
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const lines = event.deltaMode === 1 ? 40 : 1;
-      // A trackpad pinch arrives as a ctrl+wheel with small deltas: weight it more.
+      // A trackpad pinch arrives as ctrl+wheel with small deltas, so weight it more.
       const rate = event.ctrlKey ? 0.01 : 0.0025;
       const factor = Math.exp(
         Math.max(-2, Math.min(2, -event.deltaY * lines * rate)),
@@ -258,7 +251,6 @@ export function WallpaperAdjustDialog({
           style={
             {
               aspectRatio: String(aspect),
-              // At most 300px tall, so a portrait window gets a narrow preview.
               width: `min(100%, calc(300px * ${aspect} * var(--ui-space-scale, 1)))`,
             } as CSSProperties
           }
@@ -266,7 +258,7 @@ export function WallpaperAdjustDialog({
             if (event.button !== 0 || !ready) {
               return;
             }
-            // Stops a text selection; focus by hand, as the default focus is cancelled too.
+            // The cancelled default also blocks focus, so focus by hand.
             event.preventDefault();
             window.getSelection()?.removeAllRanges();
             event.currentTarget.focus({ preventScroll: true });
@@ -291,7 +283,7 @@ export function WallpaperAdjustDialog({
             };
             setDragging(true);
           }}
-          // Selection starts from mousedown's default, which a cancelled pointerdown does not stop everywhere.
+          // A cancelled pointerdown does not stop mousedown selection everywhere.
           onMouseDown={(event) => event.preventDefault()}
           onPointerMove={(event) => {
             if (pointers.current.has(event.pointerId)) {
@@ -327,7 +319,6 @@ export function WallpaperAdjustDialog({
           onPointerCancel={release}
           onKeyDown={(event) => {
             const step = event.shiftKey ? NUDGE * 3 : NUDGE;
-            // The image moves the way the arrow points.
             const delta = new Map([
               ["ArrowLeft", [-step, 0]],
               ["ArrowRight", [step, 0]],

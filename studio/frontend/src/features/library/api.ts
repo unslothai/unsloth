@@ -13,6 +13,7 @@ export type LibrarySource = "uploaded" | "generated";
 
 export interface LibraryItem {
   id: string;
+  versions?: string[];
   name: string;
   fileName?: string;
   source: LibrarySource;
@@ -196,10 +197,12 @@ export async function moveLibraryLocation(
   return { locations: body.locations, leftBehind: body.leftBehind ?? null };
 }
 
-export async function deleteLibraryItem(id: string, fingerprint?: string): Promise<void> {
-  await ensureOk(
+export async function deleteLibraryItem(id: string, fingerprint?: string): Promise<string[]> {
+  const response = await ensureOk(
     await sendWrite("/api/library/items/delete", jsonInit("POST", { id, fingerprint })),
   );
+  // A desktop app can be newer than the backend it opens.
+  return ((await response.json()) as { versions?: string[] }).versions ?? [id];
 }
 
 export interface LibraryUploadBatch {
@@ -332,6 +335,12 @@ export async function fetchLibraryStreamUrl(item: LibraryItem): Promise<string> 
   const { url } = (await response.json()) as { url?: string };
   if (!url) throw new Error(translate("library.toast.noMediaLink"));
   return apiUrl(url);
+}
+
+export async function fetchLibraryPeaks(item: LibraryItem): Promise<number[]> {
+  const params = new URLSearchParams({ id: item.id });
+  const response = await ensureOk(await authFetch(`/api/library/items/peaks?${params}`));
+  return ((await response.json()) as { peaks: number[] }).peaks;
 }
 
 export async function fetchLibraryThumbnail(item: LibraryItem): Promise<Blob> {

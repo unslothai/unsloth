@@ -1460,6 +1460,29 @@ def test_moving_the_models_folder_forgets_the_old_roots_sizes(
     assert module._described(definition, refresh = False)["size_bytes"] == 7
 
 
+def test_moving_the_models_folder_into_a_cache_blocks_its_clear_at_once(
+    tmp_path, monkeypatch, isolated_caches
+):
+    from utils import cache_inventory as module
+    from utils import hf_cache_settings
+
+    uv = tmp_path / "uv-cache"
+    _write(uv / "wheel", "w" * 40)
+    monkeypatch.setenv("UV_CACHE_DIR", str(uv))
+    monkeypatch.setattr(module, "_probed_cache_dirs", {"pip": None, "npm": None})
+    monkeypatch.setattr(module, "_size_cache", {})
+    homes = [tmp_path / "models"]
+    monkeypatch.setattr(module, "_hf_homes", lambda: list(homes))
+
+    def uv_row(**kwargs):
+        return next(row for row in module.cache_inventory(**kwargs)["caches"] if row["key"] == "uv")
+
+    assert uv_row()["purgeable"] is True
+    homes.append(uv / "models")
+    hf_cache_settings._invalidate_cache_views()
+    assert uv_row(refresh = True, group = "models")["purgeable"] is False
+
+
 def test_setting_the_cache_home_invalidates_the_inventory(monkeypatch):
     import hub.utils.hf_cache_state as hf_cache_state
     import hub.utils.inventory_scan as inventory_scan
@@ -1591,9 +1614,9 @@ def test_a_whole_hub_clear_waits_for_a_draining_image_load(monkeypatch):
         loading_repo_ids = tuple,
         draining_repo_ids = lambda: ("black-forest-labs/FLUX.2-klein-4B",),
     )
-    router = types.ModuleType("core.inference.diffusion_engine_router")
-    router.get_active_diffusion_engine = lambda: draining
-    monkeypatch.setitem(sys.modules, "core.inference.diffusion_engine_router", router)
+    from core.inference import media_keepwarm
+
+    monkeypatch.setitem(media_keepwarm._ENGINES, media_keepwarm.DIFFUSION, lambda: draining)
 
     assert any_model_load_blocks_cache_clear() == (
         "An Images model load is still unwinding; wait for it to finish"

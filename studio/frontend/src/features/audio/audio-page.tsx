@@ -93,6 +93,7 @@ import { useAudioModelSlot } from "./hooks/use-audio-model-slot";
 import { useCloneGeneration } from "./hooks/use-clone-generation";
 import { useConvertGeneration } from "./hooks/use-convert-generation";
 import { adoptEditSource, useEditGeneration } from "./hooks/use-edit-generation";
+import { useGenerationRun } from "./hooks/use-generation-run";
 import { useSeparateGeneration } from "./hooks/use-separate-generation";
 import { useSpeakConnection } from "./hooks/use-speak-connection";
 import { useSpeechGeneration } from "./hooks/use-speech-generation";
@@ -353,8 +354,7 @@ export function AudioPage({
     } catch {
       if (generation !== ttsStatusRefreshGeneration.current) return;
       setAudioSlotModel(null);
-      // Do not leave Generate enabled against residency the backend can no longer confirm. A later
-      // refresh adopts the recovered runtime.
+      // Never leave Generate enabled on unconfirmed residency.
       setStatus(null);
     }
   }, []);
@@ -585,6 +585,24 @@ export function AudioPage({
     if (busy === "generating") setAnnouncement("");
   }, [busy]);
 
+  const runGeneration = useGenerationRun({
+    busyRef,
+    setBusy,
+    updateGenerationPhase,
+    generateAbort,
+    setMode,
+    setAdvancedOpen,
+    refreshStatus,
+    activeRef,
+    modeRef,
+    refreshGallery,
+    selectClip: selectGeneratedClip,
+    setFallbackClip,
+    setSelectedId,
+    pendingTranscribeRelease,
+    replayQueuedTtsPick,
+  });
+
   const speakConnection = useSpeakConnection(active && mode === "speak" && ttsWorkflow === "speak");
   const connection =
     mode === "speak" && ttsWorkflow === "speak"
@@ -630,41 +648,17 @@ export function AudioPage({
   } = useSpeechGeneration({
     workflow: ttsWorkflow === "music" ? "music" : "speak",
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
+    runGeneration,
     refreshGallery,
     selectClip: selectGeneratedClip,
     setFallbackClip,
     setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
     connection,
   });
 
   const music = useMusicGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     lyrics: prompt,
     description: audioInstructions,
     advancedOptionSpecs,
@@ -699,19 +693,7 @@ export function AudioPage({
     busy,
     busyRef,
     setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     audioOptionValues,
     sttRepo: cloneSttRepo,
     sttReady: cloneSttReady,
@@ -719,61 +701,20 @@ export function AudioPage({
   });
   const convert = useConvertGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     audioOptionValues,
     sttRepo: cloneSttRepo,
   });
   const edit = useEditGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     audioOptionValues,
     sttRepo: cloneSttRepo,
   });
   const separate = useSeparateGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    refreshStatus,
-    activeRef,
-    modeRef,
+    runGeneration,
     audioDevice,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
     audioOptionValues,
   });
   const generationPresentation = audioGenerationPresentation(
@@ -1104,8 +1045,7 @@ export function AudioPage({
       }
       if (rememberedModelIsGone(id, inventory)) forgetModel(id);
     }
-    // A listing newer than the delete was just judged, so the marker is spent; kept, a package
-    // marker would forget a folder downloaded again later.
+    // A kept marker would forget a package folder downloaded again later.
     for (const repoId of settledDeleteMarkers(deleted, inventory)) {
       deleted.delete(repoId);
     }
@@ -1610,8 +1550,7 @@ export function AudioPage({
     if (!source) return;
     const target = transcribeTarget;
     alignerDownload.runWithAligner(transcribeOptions.request.timestamps, () => {
-      // The download can outlast the click: run only while Transcribe still shows the same audio
-      // and model, so a connection picked meanwhile never receives audio nobody sent it.
+      // The download can outlast the click: run only if Transcribe shows the same audio and model.
       if (
         !activeRef.current ||
         modeRef.current !== "transcribe" ||
@@ -1842,7 +1781,7 @@ export function AudioPage({
       {...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}
       style={railRootStyle}
       ref={pageRootRef}
-      className="diffusion-surface @container relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-(--studio-content-top-inset,0px)"
+      className="diffusion-surface @container relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
     >
       <MediaRailResizeHandle kind="audio" placement="page" className="hidden @[50rem]:block" />
       {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
@@ -1867,9 +1806,7 @@ export function AudioPage({
           toast.success(`Saved ${voice.name}. Pick it under Saved voice next time.`);
         }}
       />
-      {/* Keep the tabs centered over the preview at every width. The model rail holds at its
-          (draggable) width when space permits and shrinks only to preserve the controls. */}
-      <div className="pointer-events-none relative z-40 grid h-(--studio-chat-header-height,48px) shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(13rem,1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
+      <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(13rem,1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
         <div
           className={cn(
             "pointer-events-none flex h-full min-w-0 items-start overflow-hidden pr-3 @[50rem]:border-r @[50rem]:border-border/60",
@@ -1877,12 +1814,12 @@ export function AudioPage({
             ? "pl-12"
             : // Collapsed desktop sidebar: clear the titlebar buttons, as Chat does.
               !pinned && isTauri
-              ? "pl-(--studio-collapsed-chat-controls-inset,0.75rem)"
-              : "pl-(--studio-media-header-left-inset,1.5rem)",
+              ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
+              : "pl-[var(--studio-media-header-left-inset,1.5rem)]",
           )}
         >
           {/* A long resident model name must yield to the mode pill instead of painting over it. */}
-          <div className="pointer-events-auto flex min-w-0 max-w-full items-center gap-2 overflow-hidden pt-(--studio-chat-header-padding-top,11px)">
+          <div className="pointer-events-auto flex min-w-0 max-w-full items-center gap-2 overflow-hidden pt-[var(--studio-chat-header-padding-top,11px)]">
             <ModelSelector
               triggerDataTour="audio-model"
               models={selectorModels}
@@ -1943,7 +1880,7 @@ export function AudioPage({
                   : undefined
               }
               variant="ghost"
-              className="ml-1.5 max-w-full overflow-hidden pl-2.5! pr-1.5! h-(--studio-chat-control-height,34px)!"
+              className="ml-1.5 max-w-full overflow-hidden !pl-2.5 !pr-1.5 !h-[var(--studio-chat-control-height,34px)]"
               task={HUB_TASKS_BY_MODE[mode]}
               // Separate's models are folders of one repo tagged text-to-speech, so no Hub task filter finds them.
               hubRepo={pageWorkflow === "separate" ? AUDIO_CPP_REPO : undefined}
@@ -1980,7 +1917,7 @@ export function AudioPage({
                 void navigateSelf({ to: "/studio" });
               }}
               fit={true}
-              className="h-[calc(34px*var(--ui-space-scale,1))] [&>button]:h-[calc(34px*var(--ui-space-scale,1))] [&>button]:px-7 @[68rem]:[&>button]:px-14 in-data-media-header-tight:[&>button]:px-4 @max-[30rem]:[&>button]:px-2.5 @max-[30rem]:[&>button>[data-pill-tab-label]]:sr-only"
+              className="h-[calc(34px*var(--ui-space-scale,1))] [&>button]:h-[calc(34px*var(--ui-space-scale,1))] [&>button]:px-7 @[68rem]:[&>button]:px-14 [[data-media-header-tight]_&]:[&>button]:px-4 @max-[30rem]:[&>button]:px-2.5 @max-[30rem]:[&>button>[data-pill-tab-label]]:sr-only"
               tabs={[
                 {
                   value: "create",
@@ -2005,7 +1942,7 @@ export function AudioPage({
               ]}
             />
           </div>
-          <MediaHeaderActions className="pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0)))]">
+          <MediaHeaderActions className="pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]">
             {connection || (mode === "transcribe" && transcribeConnection) ? null : (
               <UseViaApiButton
                 workflow={pageWorkflow}
@@ -2030,7 +1967,7 @@ export function AudioPage({
             ref={attachSettingsScroll}
             onScroll={onSettingsScroll}
             className={cn(
-              "hover-scrollbar flex min-h-0 flex-col gap-4 px-10 max-sm:px-5 pt-9 pb-6 @[50rem]:overflow-y-auto @[50rem]:[scrollbar-gutter:stable] @[50rem]:pr-[calc(var(--spacing)*10-var(--classic-scrollbar-width,0))]",
+              "hover-scrollbar flex min-h-0 flex-col gap-4 px-10 max-sm:px-5 pt-9 pb-6 @[50rem]:overflow-y-auto @[50rem]:[scrollbar-gutter:stable] @[50rem]:pr-[calc(var(--spacing)*10-var(--classic-scrollbar-width,0px))]",
               "flex-1",
               mode === "speak"
                 ? "panel-scroll-fade-action"
@@ -2045,13 +1982,13 @@ export function AudioPage({
                   workflow={pageWorkflow}
                   onSelect={transitionWorkflow}
                 />
-                <p className="text-ui-12/snug text-muted-foreground">
+                <p className="text-xs leading-snug text-muted-foreground">
                   {workflowTab.hint}
                 </p>
                 {capabilityReady || capabilityLine === null ? null : (
                   <p
                     className={cn(
-                      "mt-2 rounded-lg bg-wash-5 px-3 py-2 text-ui-12/normal text-muted-foreground",
+                      "mt-2 rounded-lg bg-wash-5 px-3 py-2 text-ui-12 leading-normal text-muted-foreground",
                       // Side by side, the note under Generate says the same thing in view; stacked, it is a scroll away.
                       generateBlocker?.reason === capabilityLine && "@[50rem]:hidden",
                     )}

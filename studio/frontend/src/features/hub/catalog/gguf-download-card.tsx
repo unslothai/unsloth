@@ -632,11 +632,6 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
             "hover:bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)] dark:hover:bg-[color-mix(in_srgb,var(--accent)_55%,transparent)]",
       )}
     >
-      {/* Status (On device / Partial) sits beside the quant on the
-          left so the model's identity reads as one unit; only the size pins
-          right. No per-row "GGUF" tag: every row here is a GGUF quant and the
-          trigger already labels it, so repeating it only stole the room the
-          quant label needs (it would otherwise truncate to "q…"). */}
       <span className="flex min-w-0 flex-1 items-center gap-2">
         <QuantBadge
           quant={item.label}
@@ -741,8 +736,7 @@ export function GgufDownloadCard({
   configureIntent?: number;
   runPending?: boolean;
   onChange?: () => void;
-  /** False for diffusion/audio/video GGUFs, which use a different planner; the llama.cpp
-   *  estimator would give a confident wrong verdict. */
+  /** False for diffusion/audio/video GGUFs: the llama.cpp estimate would be wrong. */
   showMemoryBar?: boolean;
   mediaPage?: MediaStudioPage;
 }) {
@@ -1082,8 +1076,7 @@ export function GgufDownloadCard({
   const updateTargetLabel = updateTargetVariant
     ? ggufVariantDisplayLabel(updateTargetVariant)
     : updateTarget;
-  // Run as a managed download so it gets normal progress and cancel. Only changed blobs are
-  // pulled, so the cached version stays runnable until the new one lands.
+  // Only changed blobs are pulled, so the cached version stays runnable meanwhile.
   const handleConfirmUpdate = useCallback(() => {
     if (!updateTarget) return;
     const variant = updateTarget;
@@ -1179,6 +1172,8 @@ export function GgufDownloadCard({
         job={job}
         tone="danger"
         message={error ?? "No GGUF quantizations found in this repository."}
+        actionLabel={error ? "Reload" : undefined}
+        onAction={error ? () => void refresh() : undefined}
       />
     );
   }
@@ -1352,8 +1347,7 @@ export function GgufDownloadCard({
           </PopoverContent>
         </Popover>
 
-        {/* Options only resolve managed HF-cache repos, so skip local paths;
-            they also only apply to quants actually on disk. */}
+        {/* Options resolve only managed HF-cache repos and quants on disk. */}
         {selected &&
           Boolean(selected.downloaded || selected.partial) &&
           !/^([/\\~.]|[A-Za-z]:)/.test(repoId) && (

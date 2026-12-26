@@ -956,8 +956,7 @@ export function ProjectsPage({
               className="group/project-row relative flex items-center gap-3 rounded-md px-5 py-4 max-sm:gap-1 max-sm:px-1 max-sm:py-3 text-left transition-colors duration-150 hover:bg-muted/70 dark:hover:bg-[rgb(255_255_255_/_calc(0.055*var(--contrast-wash-gain,1)))]"
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
-                {/* A real button holding only text. Giving the whole row the button role made
-                    its pin and menu presentational children: one control where there are four. */}
+                {/* Only the text is a button: a row with the button role makes its pin and menu presentational. */}
                 <button
                   type="button"
                   onClick={() => openProject(project.id)}
@@ -1130,8 +1129,6 @@ export function ProjectsPage({
                             />
                           ) : null}
                           <span className="flex-1" />
-                          {/* Same widths as a project row, so the columns line up under it, and
-                              gone with it below sm, where a nested row has no room for both. */}
                           <span className="hidden w-40 shrink-0 sm:block">
                             {formatUpdated(chat.updatedAt, t, locale)}
                           </span>

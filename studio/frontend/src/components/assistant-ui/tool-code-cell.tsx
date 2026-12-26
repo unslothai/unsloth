@@ -22,9 +22,8 @@ const SHIKI_THEME = ["github-light", "github-dark"] as [
   "github-light",
   "github-dark",
 ];
-/** Within this many px of the bottom counts as following the stream. */
 const PIN_SLACK_PX = 40;
-/** Lines per keyed block: a streamed token re-lays out one block, not the whole script (#20376). */
+/** Keyed blocks stop each token re-laying out the whole script (#20376). */
 export const STREAMING_BLOCK_LINES = 16;
 
 export function streamingBlocks(text: string): { key: number; text: string }[] {
@@ -38,7 +37,7 @@ export function streamingBlocks(text: string): { key: number; text: string }[] {
   }
   return blocks;
 }
-// Module constants: Streamdown's memo compares plugins by identity, so a fresh object re-parses.
+// Streamdown re-parses on a new plugins object.
 const STREAMDOWN_PLUGINS = { code: codePlugin };
 const STREAMDOWN_CONTROLS = { code: false };
 
@@ -57,7 +56,7 @@ export function CopyBtn({ text }: { text: string }) {
 }
 
 function DownloadBtn({ code, name }: { code: string; name: string }) {
-  // A bare blob anchor is silently dropped by WebView2; the shared boundary gives Tauri a save chooser.
+  // WebView2 silently drops a bare blob anchor download.
   const download = useCallback(() => {
     void downloadFile(code, name, "text/plain;charset=utf-8").catch((error) => {
       if (!isDownloadCancelled(error)) {
@@ -73,7 +72,6 @@ function DownloadBtn({ code, name }: { code: string; name: string }) {
   );
 }
 
-/** Shiki tokenizes only once the block nears the viewport; immediate without IntersectionObserver. */
 function HighlightedCode({
   code: source,
   language,
@@ -124,7 +122,6 @@ function HighlightedCode({
     }
   };
 
-  // Skip shiki while the model is writing (it re-tokenizes every fragment) and on payloads too big.
   const highlight =
     nearViewport && !plain && source.length <= MAX_HIGHLIGHT_CHARS;
 
@@ -144,11 +141,10 @@ function HighlightedCode({
           {markdown}
         </Streamdown>
       ) : (
-        // A div, not a <pre>: the container's [&_pre]:!p-0 would shift content when shiki swaps in.
+        // A <pre> would shift content on shiki swap, due to [&_pre]:!p-0.
         <div className="whitespace-pre p-3 font-mono text-xs text-muted-foreground">
           {plain
             ? streamingBlocks(source).map((block, i, all) => (
-                // A div drops a trailing blank row; a <br> keeps it and copies as the newline it stands for.
                 <div key={block.key}>
                   {block.text}
                   {i < all.length - 1 && block.text.endsWith("\n") ? <br /> : null}
@@ -161,8 +157,6 @@ function HighlightedCode({
   );
 }
 
-/** Python ends a line (and a comment) at a lone carriage return, a browser does not: show ␍, and for Python
- *  also break the row there. Bash does not end a line at CR, so its card only marks it. Display only. */
 function showCarriageReturns(code: string, language: string): string {
   return code.replace(/\r(?!\n)/g, language === "python" ? "␍\n" : "␍");
 }
@@ -191,7 +185,7 @@ export function ToolCodeCell({
           <DownloadBtn code={code} name={downloadName} />
         </div>
       </div>
-      {/* Display only: Copy and Download above keep the code as it runs. */}
+      {/* Display only; Copy and Download keep the original. */}
       <HighlightedCode
         code={showCarriageReturns(escapeBidiControls(code), language)}
         language={language}

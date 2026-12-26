@@ -203,17 +203,13 @@ export function DiscoverList({
                 )
               }
             />
-            {/* searchFailure, not `online`: that is the backoff TTL, which
-                lapses on a timer, so the notice and its Retry vanished before
-                anything had proved recovery. The cause clears on success. It
-                covers the avatar and card case too, which marks the same origin
-                without the listing ever failing. */}
+            {/* searchFailure, not `online`: that backoff lapses on a timer before recovery is proven. */}
             {(hasMore || searchError || searchFailure) && (
               <DiscoverFetchMoreFooter
                 hasActiveFilters={hasActiveFilters}
                 isLoadingMore={isLoadingMore}
                 onFetchMore={onFetchMore}
-                // searchFailure too: infinite scroll is gated on reachability, so the button would be inert.
+                // Infinite scroll is gated on reachability, so searchFailure must count here too.
                 failed={Boolean(searchError || searchFailure)}
                 failureText={searchFailure?.message ?? searchError ?? ""}
                 onRetry={onRetry}
@@ -254,7 +250,7 @@ export function DiscoverList({
         )
       ) : suppressEmptyState ? null : (
         <NetworkErrorState
-          // The raw SDK error includes the request URL (with the query), so prefer the classified one.
+          // The raw SDK error includes the request URL and query, so prefer the classified one.
           message={searchFailure ? "" : (searchError ?? "")}
           failure={searchFailure}
           onRetry={onRetry}
@@ -376,7 +372,7 @@ export function DownloadedList({
     [inventoryItems, pinnedIds, isDataset],
   );
   const pinnedItems = inventoryItems.slice(0, pinnedCount);
-  // By cell: two formats of one repo share a pin key. No datasets: pin keys carry no repo type.
+  // By cell: formats of a repo share a pin key; no datasets, as pin keys lack repo type.
   const pinKeyByRow = new Map<string, string>();
   for (const item of pinnedItems) {
     const id = isDataset ? null : inventoryPinId(item.row);
@@ -508,8 +504,6 @@ export function DownloadedList({
             <HugeiconsIcon icon={StarIcon} className="size-3.5" />
             Favorites
           </div>
-          {/* Pinned rows are few, so render them as a plain grid matching the
-              virtualized list's lane count and row spacing. */}
           <div
             style={{
               display: "grid",

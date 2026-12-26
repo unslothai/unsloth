@@ -49,7 +49,7 @@ export function CitationBadge({
 }: {
   citation: Citation;
   index: number;
-  /** Every page cited from this document, when the badge stands for all of them. */
+  /** Every page cited from the document, when the badge stands for all of them. */
   pages?: readonly number[];
 }) {
   const label = citationLabel(citation, pages);
@@ -90,14 +90,12 @@ export function CitationBadge({
   );
 }
 
-// The app's Library icon, as in the sidebar.
 const LibraryGlyph = (
   props: Omit<ComponentProps<typeof HugeiconsIcon>, "icon">,
 ) => <HugeiconsIcon icon={LibrariesIcon} strokeWidth={1.75} {...props} />;
 
-// Longer queries get a scroll box rather than a line of text.
 const QUERY_INLINE_MAX = 80;
-// The model picks top_k with no ceiling, so a huge search could cite very many documents.
+// The model picks top_k with no ceiling, so very many documents may be cited.
 const DOCUMENTS_SHOWN = 20;
 
 const KnowledgeBaseToolUIImpl: ToolCallMessagePartComponent = ({
@@ -111,7 +109,6 @@ const KnowledgeBaseToolUIImpl: ToolCallMessagePartComponent = ({
 
   const resultText = result == null ? "" : stringifyToolResult(result);
   const citations = useMemo(() => parseCitations(result), [result]);
-  // The documents behind the passages, listed in the expanded card.
   const documents = useMemo(
     () => topCitationPerDocument(citations),
     [citations],
@@ -123,7 +120,7 @@ const KnowledgeBaseToolUIImpl: ToolCallMessagePartComponent = ({
   );
   const [showAll, setShowAll] = useState(false);
   const shown = showAll ? documents : documents.slice(0, DOCUMENTS_SHOWN);
-  // Empty chunks are not passages, so this can sit below the summary's count.
+  // Empty chunks are not passages, so this can be below the summary's count.
   const passageCount = useMemo(
     () => citations.filter(isPassage).length,
     [citations],
@@ -133,7 +130,7 @@ const KnowledgeBaseToolUIImpl: ToolCallMessagePartComponent = ({
   const hasText = useAuiState(({ message }) =>
     partsHaveNonEmptyText(message.content),
   );
-  // What is being approved lives inside the content, while Allow/Deny render outside it.
+  // Approval details are inside the content; Allow/Deny render outside it.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
   const [open, setOpen] = useToolActivityOpen(isRunning, hasText);
 
@@ -164,7 +161,7 @@ const KnowledgeBaseToolUIImpl: ToolCallMessagePartComponent = ({
             </span>
           </div>
         ) : (
-          // Outcome first, then the full query: the one-line header may clip it in every outcome.
+          // The full query is repeated because the one-line header may clip it.
           <div className="flex flex-col gap-2 text-sm text-muted-foreground">
             {citations.length > 0 ? (
               <>

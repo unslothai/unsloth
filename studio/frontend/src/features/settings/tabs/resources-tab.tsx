@@ -268,8 +268,7 @@ function deviceOrdinal(device: GpuDevice): number | undefined {
   return device.visible_ordinal ?? device.index;
 }
 
-/** OS-enumerated GPU this PyTorch cannot open; `index` is vendor-local, NOT a pin. Kept off
- * SystemGpuInfo so fit budgets and the device picker never see an unusable card. */
+/** GPU this PyTorch cannot open; `index` is vendor-local, NOT a pin. */
 interface PhysicalGpuDevice {
   vendor?: string;
   index?: number;
@@ -287,8 +286,7 @@ interface GpuTorchMismatch {
   permission_hint_only?: boolean;
 }
 
-/** /api/system's `gpu.driver_warning`: a Windows AMD driver with the idle-eviction bug
- * (ROCm/TheRock#7221). "critical" when the host has more than one GPU. */
+/** Windows AMD driver idle-eviction bug (ROCm/TheRock#7221). */
 interface GpuDriverWarning {
   driver_version?: string;
   severity?: "warning" | "critical";
@@ -338,8 +336,6 @@ export function ResourcesTab() {
     wantsModelRows,
   );
   const detailMetrics = selectedDetailMetrics(storedDetailMetrics);
-  // always fetch once: the switch is persisted now, so gating the hook on it
-  // would leave a session that opens with it off reading zeros forever.
   const systemInfo = useSystemInfo({
     pollMs: liveUpdates ? POLL_MS : undefined,
   });
@@ -588,8 +584,7 @@ export function ResourcesTab() {
           .join(" · ")
     : null;
   const unknownLabel = t("settings.resources.environment.unknown");
-  // Disk readings are decimal GB, as are cache sizes once divided by 1e9.
-  // A models folder on another drive takes the Hugging Face caches under it (hub, Xet, ...) off the system disk.
+  // Disk readings are decimal GB, as are cache sizes divided by 1e9.
   const modelsRoot = hfCache?.cacheHome.replace(/[\\/]+$/, "");
   const onSystemDisk = (paths: string[]) =>
     !(
@@ -699,8 +694,7 @@ export function ResourcesTab() {
     : npuCard(npuStatus, loadedModels, systemInfo.npu_load_percent);
   // The placeholder's cpu backend and empty package list are not facts about the host either.
   const hostReading = (value: string) => (hostUnread ? unknownLabel : value);
-  // systemInfo.gpu, not displayedGpu: a Vulkan llama.cpp makes displayedGpu use the inference
-  // inventory, hiding the training problem.
+  // Not displayedGpu: a Vulkan llama.cpp makes it use inference inventory, hiding training issues.
   const gpuInventory = hostUnread
     ? null
     : ((systemInfo.gpu ?? null) as GpuPhysicalInventory | null);
@@ -1017,9 +1011,6 @@ export function ResourcesTab() {
           </div>
         ) : null}
         <IgpuCarveoutTipRow />
-        {/* Physically present, torch-unusable cards. Their own block, above the
-            device rows and visually separate from them, because nothing here is
-            selectable: the rows below are what a model can be loaded onto. */}
         {gpuMismatch ? (
           <div className="flex flex-col gap-2 border-b border-border/60 py-3">
             {gpuMismatchMessage && (
