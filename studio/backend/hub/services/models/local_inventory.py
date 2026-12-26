@@ -14,10 +14,20 @@ import stat
 import threading
 import time
 from collections import OrderedDict
+from itertools import islice
 from pathlib import Path
 from typing import List, NamedTuple, Optional
 
 from loggers import get_logger
+from utils.scan_listing import (
+    ScanEntry,
+    folder_entries,
+    scan_exists,
+    scan_is_dir,
+    scan_resolve,
+    scan_stat,
+    tree_entries,
+)
 from utils.scan_memo import in_scan_memo
 
 from hub.schemas.inventory import LocalModelInfo, LocalModelListResponse, ModelFormat
@@ -144,14 +154,14 @@ def _has_immediate_model_weight(
     path: Path, *, probe_limit: int = _MODEL_SIGNAL_PROBE_LIMIT
 ) -> bool:
     try:
-        for index, entry in enumerate(path.iterdir(), start = 1):
-            if index > probe_limit:
-                break
-            try:
-                if entry.is_file() and _is_immediate_model_weight_file(entry):
-                    return True
-            except OSError:
-                continue
+        # Not folder_entries(): a folder that is no model can be huge.
+        with os.scandir(path) as entries:
+            for entry in map(ScanEntry, islice(entries, probe_limit)):
+                try:
+                    if _is_immediate_model_weight_file(entry.path) and entry.is_file():
+                        return True
+                except OSError:
+                    continue
     except OSError:
         return False
     return False
@@ -161,7 +171,7 @@ def _has_immediate_model_signal(
     path: Path, *, probe_limit: int = _MODEL_SIGNAL_PROBE_LIMIT
 ) -> bool:
     try:
-        if (path / "config.json").exists() or (path / "adapter_config.json").exists():
+        if scan_exists(path / "config.json") or scan_exists(path / "adapter_config.json"):
             return True
     except OSError:
         return False
@@ -176,7 +186,7 @@ def _is_model_directory_for_scan(path: Path, *, entry_limit: int | None) -> bool
     if entry_limit is None:
         return _is_model_directory(path)
     try:
-        has_config = has_checkpoint_config(path) or (path / "adapter_config.json").exists()
+        has_config = has_checkpoint_config(path) or scan_exists(path / "adapter_config.json")
     except OSError:
         return False
     return has_config and _has_immediate_model_weight(path)
@@ -255,26 +265,27 @@ def _payload_evidence(scan_path: Path) -> tuple[bool, bool, tuple]:
     """Returns (weights could be torn, quants could be torn, fingerprint of every file)."""
     weights = quants = False
     fingerprint = []
-    for dirpath, _dirnames, filenames in os.walk(scan_path):
-        for name in filenames:
-            path = os.path.join(dirpath, name)
-            try:
-                st = os.stat(path)
-                entry = (path, st.st_size, st.st_mtime_ns, st.st_ino)
-                empty = st.st_size <= 0
-            except OSError:
-                entry = (path, -1, -1, -1)
-                empty = True
-            fingerprint.append(entry)
-            lower = name.lower()
-            torn = _SHARD_EVIDENCE_RE.search(name) is not None or (
-                empty and lower.endswith(_PAYLOAD_SUFFIXES)
-            )
-            if torn:
-                if lower.endswith(".gguf"):
-                    quants = True
-                else:
-                    weights = True
+    # The listing the verdict is judged from, so a kept verdict never belongs to other files.
+    for entry in tree_entries(scan_path):
+        path = str(entry.path)
+        try:
+            if entry.is_dir():
+                continue
+            st = entry.stat()
+            fingerprint.append((path, st.st_size, st.st_mtime_ns, st.st_ino))
+            empty = st.st_size <= 0
+        except OSError:
+            fingerprint.append((path, -1, -1, -1))
+            empty = True
+        lower = entry.name.lower()
+        torn = _SHARD_EVIDENCE_RE.search(lower) is not None or (
+            empty and lower.endswith(_PAYLOAD_SUFFIXES)
+        )
+        if torn:
+            if lower.endswith(".gguf"):
+                quants = True
+            else:
+                weights = True
     return weights, quants, tuple(sorted(fingerprint))
 
 
@@ -358,7 +369,7 @@ def _apply_payload_partial(scan_path: Path, rows: List[LocalModelInfo]) -> List[
         if split_set_is_loadable(scan_path):
             return rows
         return _apply_format_aware_partial(rows, snapshot_partial = False, gguf_partial = True)
-    if not scan_path.is_dir():
+    if not scan_is_dir(scan_path):
         return rows
     judged = {row.model_format for row in rows} - {"unknown"}
     if not judged:
@@ -517,7 +528,9 @@ def _an_older_snapshot_holds_a_gguf(path: Path) -> bool:
     """A newer snapshot with only a drafter or mmproj must not hide an older whole GGUF."""
     repo_dir = path.parent.parent if path.parent.name == "snapshots" else path
     try:
-        snapshots = [entry for entry in (repo_dir / "snapshots").iterdir() if entry.is_dir()]
+        snapshots = [
+            entry.path for entry in folder_entries(repo_dir / "snapshots") if entry.is_dir()
+        ]
     except OSError:
         return False
     return any(
@@ -564,10 +577,8 @@ def _safe_is_dir(path: Path) -> bool:
 def _hf_repo_dir_has_content(repo_dir: Path) -> bool:
     blobs_dir = repo_dir / "blobs"
     try:
-        if blobs_dir.is_dir():
-            for entry in blobs_dir.iterdir():
-                if entry.is_file() or entry.is_symlink():
-                    return True
+        if any(entry.is_file() or entry.is_symlink() for entry in folder_entries(blobs_dir)):
+            return True
     except OSError:
         pass
     return _hf_snapshots_hold_files(repo_dir)
@@ -788,7 +799,7 @@ def _scan_hf_cache(
             )
         newest = hf_cache_scan.resolve_hf_cache_realpath(repo_dir)
         if stranded:
-            resolved = str(stranded.resolve())
+            resolved = str(scan_resolve(stranded))
         elif newest:
             resolved = str(hf_cache_scan.main_or_newest_checkpoint(repo_dir, Path(newest)))
         else:

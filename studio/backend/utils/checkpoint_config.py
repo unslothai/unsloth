@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from loggers import get_logger
+from utils.scan_listing import scan_exists, scan_is_file
 
 logger = get_logger(__name__)
 
@@ -36,7 +37,7 @@ def reads_mistral_releases() -> bool:
 def mistral_release_config(root) -> dict:
     root = Path(root)
     try:
-        if (root / "config.json").exists() or not (root / RELEASE_PARAMS).is_file():
+        if scan_exists(root / "config.json") or not scan_is_file(root / RELEASE_PARAMS):
             return {}
         read = _release_reader()
         config = read(root) if read else None
@@ -50,7 +51,7 @@ def mistral_release_config(root) -> dict:
 def read_checkpoint_config(root) -> Optional[dict]:
     """Raises OSError or ValueError on an unreadable config."""
     path = Path(root) / "config.json"
-    if not path.is_file():
+    if not scan_is_file(path):
         return mistral_release_config(root) or None
     config = json.loads(path.read_text(encoding = "utf-8"))
     return config if isinstance(config, dict) else None
@@ -64,4 +65,4 @@ def holds_mistral_release(root) -> bool:
 
 
 def has_checkpoint_config(root) -> bool:
-    return (Path(root) / "config.json").is_file() or holds_mistral_release(root)
+    return scan_is_file(Path(root) / "config.json") or holds_mistral_release(root)

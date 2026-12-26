@@ -13,7 +13,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Hashable, NamedTuple, Optional, TypeVar
 
-from utils.scan_memo import memoized, scan_memo_active
+from utils.scan_memo import memoized, scan_memo_active, scan_started_ns
 
 _MAX_ENTRIES = 4096
 # A change this soon after the signature can share its timestamp (coarse clocks, FAT 2 s).
@@ -270,6 +270,8 @@ def cached_verdict(key: Hashable, repo_dir: Path, compute: Callable[[], _V]) -> 
     repo = os.path.normpath(os.fspath(repo_dir))
     key = (key, repo)
     now = time.time_ns()
+    # compute() may read listings this scan took earlier, so a change since its start is not kept.
+    listed_ns = min(now, scan_started_ns() or now)
     with _lock:
         entry = _entries.get(key)
         generation = _generation
@@ -288,7 +290,7 @@ def cached_verdict(key: Hashable, repo_dir: Path, compute: Callable[[], _V]) -> 
     except _Unstable:
         walked = before = None
     verdict = compute()
-    if walked is None or before is None or _newest(before) > now - _RACY_NS:
+    if walked is None or before is None or _newest(before) > listed_ns - _RACY_NS:
         return verdict
     if not _trusted_devices(_devices(before)):
         return verdict

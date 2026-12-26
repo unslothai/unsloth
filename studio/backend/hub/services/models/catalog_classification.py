@@ -24,6 +24,7 @@ from utils.gguf_archs import (
     is_speech_gguf_architecture,
 )
 from utils.paths.path_utils import file_contents_available_locally
+from utils.scan_listing import relative_name
 
 
 _DIFFUSION_GGUF_ARCHS = _gguf_archs.DIFFUSION_IMAGE_GGUF_ARCHS
@@ -384,7 +385,7 @@ def _is_trailing_split_shard(name: str) -> bool:
 
 def _task_classify_sort_key(root: Path, path: Path) -> tuple[str, str]:
     try:
-        relative = path.relative_to(root).as_posix()
+        relative = relative_name(path, root)
     except ValueError:
         relative = path.name
     return (relative.lower(), relative)

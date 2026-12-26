@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import time
 from pathlib import Path
 from typing import List, Literal, Optional
@@ -34,6 +35,7 @@ from utils.checkpoint_config import (
     mistral_release_config,
 )
 from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
+from utils.scan_listing import folder_entries, scan_is_dir, scan_is_file, scan_stat, tree_entries
 
 ModelType = Literal["text", "vision", "audio", "embeddings"]
 LocalModelSource = Literal[
@@ -44,7 +46,7 @@ LocalModelSource = Literal[
 def _safe_is_dir(path) -> bool:
     # Python >= 3.12 is_dir() raises PermissionError, and folder scans probe root-owned dirs.
     try:
-        return Path(path).is_dir()
+        return scan_is_dir(Path(path))
     except OSError:
         return False
 
@@ -124,9 +126,9 @@ def _diffusers_pipeline_artifact_kind(path: Optional[Path]) -> Optional[LocalArt
 def _is_diffusers_pipeline_dir(path: Path) -> bool:
     # An interrupted copy is still one pipeline; completeness gates only artifact_kind.
     try:
-        return (path / "model_index.json").is_file() or (
+        return scan_is_file(path / "model_index.json") or scan_is_file(
             path / "modular_model_index.json"
-        ).is_file()
+        )
     except OSError:
         return False
 
@@ -305,7 +307,7 @@ def _read_local_json_object(path: Path) -> dict:
     """Never raises: one unreadable file must not fail the whole scan."""
     try:
         # is_file() also skips a FIFO, whose read would block the scan forever.
-        if not path.is_file() or path.stat().st_size > _MAX_LOCAL_JSON_BYTES:
+        if not scan_is_file(path) or scan_stat(path).st_size > _MAX_LOCAL_JSON_BYTES:
             return {}
         data = json.loads(path.read_text(encoding = "utf-8"))
         return data if isinstance(data, dict) else {}
@@ -337,7 +339,7 @@ def _local_transformers_can_chat(path: Path) -> Optional[bool]:
 
     # SentenceTransformers exports have this even when config names a reusable encoder class.
     try:
-        if (path / "modules.json").is_file():
+        if scan_is_file(path / "modules.json"):
             return False
     except OSError:
         return None
@@ -491,8 +493,10 @@ def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
     try:
         path = Path(gguf_path)
         # The row's own folder is the root: no custom-folder registry lookup while listing.
-        found = str(path) if path.is_file() else detect_gguf_model(str(path), model_root = str(path))
-        if not found and path.is_dir():
+        found = (
+            str(path) if scan_is_file(path) else detect_gguf_model(str(path), model_root = str(path))
+        )
+        if not found and scan_is_dir(path):
             found = _nested_training_gguf(path)
         # Never open a cloud placeholder: reading its header recalls the whole file.
         if not found or not file_contents_available_locally(found):
@@ -736,41 +740,37 @@ def _iter_gguf_paths(root: Path, deadline: Optional[float] = None):
             return
         current = stack.pop()
         try:
-            entries = list(current.iterdir())
+            entries = folder_entries(current)
         except OSError:
             continue
-        for path in entries:
+        for entry in entries:
             if deadline is not None and time.monotonic() >= deadline:
                 return
             try:
-                if path.is_dir() and not path.is_symlink():
-                    stack.append(path)
-                elif path.is_file() and _is_gguf_filename(path.name):
-                    if is_appledouble_metadata(path):
+                if entry.is_dir() and not entry.is_symlink():
+                    stack.append(entry.path)
+                elif _is_gguf_filename(entry.name) and entry.is_file():
+                    if is_appledouble_metadata(entry.path):
                         continue
-                    yield path
+                    yield entry.path
             except OSError:
                 continue
 
 
 def _iter_immediate_files(path: Path, *, include_symlinks: bool = False) -> list[Path]:
-    if path.is_file():
-        return [path]
-    if not path.is_dir():
-        return []
     try:
         return [
-            entry
-            for entry in path.iterdir()
+            entry.path
+            for entry in folder_entries(path)
             if entry.is_file() or (include_symlinks and entry.is_symlink())
         ]
     except OSError:
-        return []
+        return [path] if path.is_file() else []
 
 
 def _iter_hf_cache_model_files(path: Path) -> list[Path]:
     files = _iter_immediate_files(path, include_symlinks = True)
-    if not path.is_dir():
+    if not scan_is_dir(path):
         return files
     if any(
         _is_main_gguf_filename(entry.name)
@@ -781,11 +781,11 @@ def _iter_hf_cache_model_files(path: Path) -> list[Path]:
         return files
     try:
         bounded: list[Path] = []
-        for index, entry in enumerate(path.rglob("*"), start = 1):
+        for index, entry in enumerate(tree_entries(path), start = 1):
             if index > _HF_CACHE_MODEL_FILE_PROBE_LIMIT:
                 break
             if entry.is_file() or entry.is_symlink():
-                bounded.append(entry)
+                bounded.append(entry.path)
         return bounded
     except OSError:
         return []
@@ -793,8 +793,9 @@ def _iter_hf_cache_model_files(path: Path) -> list[Path]:
 
 def _file_size_bytes(path: Path) -> int:
     try:
-        if path.is_file() or path.is_symlink():
-            return path.stat().st_size
+        info = scan_stat(path)
+        if stat.S_ISREG(info.st_mode) or path.is_symlink():
+            return info.st_size
     except OSError:
         return 0
     return 0
@@ -934,7 +935,9 @@ def _local_model_info(
     )
     semantic_id = model_id or str(load_path)
     if artifact_kind is None and model_format in {"safetensors", "checkpoint"}:
-        artifact_kind = "single_file_checkpoint" if scan_path.is_file() else "transformers_model"
+        artifact_kind = (
+            "single_file_checkpoint" if scan_is_file(scan_path) else "transformers_model"
+        )
     elif artifact_kind is None:
         artifact_kind = model_format if model_format in {"gguf", "adapter"} else "unknown"
     return LocalModelInfo(
@@ -1015,13 +1018,13 @@ def _classify_local_path(
         scan_path,
         include_symlinks = include_broken_snapshot_symlinks,
     )
-    if not gguf_files and source == "hf_cache" and scan_path.is_dir():
+    if not gguf_files and source == "hf_cache" and scan_is_dir(scan_path):
         gguf_files = _quant_folder_gguf_files(scan_path, files)
     if gguf_files:
         gguf_size_bytes = _sum_file_sizes(gguf_files)
         variant = (
             gguf_variant_key(gguf_files[0].name)
-            if scan_path.is_file() and len(gguf_files) == 1
+            if len(gguf_files) == 1 and scan_is_file(scan_path)
             else None
         )
         rows.append(
@@ -1034,7 +1037,7 @@ def _classify_local_path(
                 model_id = model_id,
                 updated_at = updated_at,
                 partial = partial,
-                requires_variant = scan_path.is_dir(),
+                requires_variant = scan_is_dir(scan_path),
                 format_variant = variant,
                 size_bytes = gguf_size_bytes,
                 active_cache = active_cache,
@@ -1048,9 +1051,9 @@ def _classify_local_path(
         files = [
             f for f in files if f.suffix.lower() != ".safetensors" or not is_image_lora_file(f)
         ]
-    has_config = has_checkpoint_config(scan_path) if scan_path.is_dir() else False
+    has_config = has_checkpoint_config(scan_path) if scan_is_dir(scan_path) else False
     has_adapter_config = (
-        (scan_path / "adapter_config.json").is_file() if scan_path.is_dir() else False
+        scan_is_file(scan_path / "adapter_config.json") if scan_is_dir(scan_path) else False
     )
     adapter_config = _read_adapter_config(scan_path) if has_adapter_config else {}
     adapter_base_model = _clean_optional_string(adapter_config.get("base_model_name_or_path"))

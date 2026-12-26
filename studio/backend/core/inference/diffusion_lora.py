@@ -27,6 +27,7 @@ from .diffusion_families import DIFFUSION_CANCELLED_MSG
 from .sd_cpp_args import strip_lora_tags
 from .sd_cpp_lora_copies import KeptLoraCopies, file_identity
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.scan_listing import is_unlisted
 
 _ALL_EXTS = (".safetensors", ".gguf")
 # Sidecar kind marking the weight beside it as an image LoRA, not model weights.
@@ -380,8 +381,11 @@ def _same_ends(
 
 
 def _sidecar_data(weight_path: Path) -> Optional[dict]:
+    sidecar = weight_path.with_suffix(".json")
+    if is_unlisted(sidecar):
+        return None
     try:
-        data = json.loads(weight_path.with_suffix(".json").read_text(encoding = "utf-8"))
+        data = json.loads(sidecar.read_text(encoding = "utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None

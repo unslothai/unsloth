@@ -13,6 +13,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Iterable, Iterator, Optional
 
 from utils.checkpoint_config import mistral_release_config
+from utils.scan_listing import folder_entries, scan_resolve, scan_stat, tree_entries
 from utils.scan_memo import memoized
 
 
@@ -207,12 +208,12 @@ def resolve_destructive_case_matches(target: str, candidates: Iterable[str]) -> 
 
 def _blob_dir_is_partial(blobs_dir: Path) -> bool:
     try:
-        for blob in blobs_dir.iterdir():
-            if blob.is_file() and blob.name.endswith(INCOMPLETE_SUFFIX):
-                return True
+        return any(
+            blob.name.endswith(INCOMPLETE_SUFFIX) and blob.is_file()
+            for blob in folder_entries(blobs_dir)
+        )
     except OSError:
         return False
-    return False
 
 
 def blob_bytes_present(path: Path) -> int:
@@ -275,11 +276,11 @@ def _windows_allocated_size(path: Path) -> Optional[int]:
 def snapshot_selection_key(snapshot: Path) -> tuple[float, str]:
     """mtime alone can tie; every selector must break ties by path alike."""
     try:
-        mtime = snapshot.stat().st_mtime
+        mtime = scan_stat(snapshot).st_mtime
     except OSError:
         mtime = 0.0
     try:
-        return mtime, str(snapshot.resolve())
+        return mtime, str(scan_resolve(snapshot))
     except (OSError, RuntimeError, ValueError):
         return mtime, str(snapshot)
 
@@ -293,11 +294,9 @@ def latest_snapshot_dir(repo_dir: Path) -> Optional[Path]:
 def _latest_snapshot_dir(repo_dir: Path) -> Optional[Path]:
     snapshots_dir = repo_dir / "snapshots"
     try:
-        if not snapshots_dir.is_dir():
-            return None
-        snapshots = [entry for entry in snapshots_dir.iterdir() if entry.is_dir()]
-        if not snapshots:
-            return None
+        snapshots = [entry.path for entry in folder_entries(snapshots_dir) if entry.is_dir()]
+        if len(snapshots) < 2:
+            return snapshots[0] if snapshots else None
         return max(snapshots, key = snapshot_selection_key)
     except OSError:
         return None
@@ -522,12 +521,9 @@ def latest_snapshot_from_cache_path(
 def snapshot_has_broken_symlinks(snapshot: Path) -> bool:
     """Checks this snapshot's links only: shared blobs/ partials may belong to another revision."""
     try:
-        for entry in snapshot.rglob("*"):
-            if entry.is_symlink() and not entry.exists():
-                return True
+        return any(entry.is_broken_link() for entry in tree_entries(snapshot))
     except OSError:
         return False
-    return False
 
 
 def _repo_dir_has_broken_snapshot_symlinks(repo_dir: Path) -> bool:
