@@ -7,7 +7,6 @@ from __future__ import annotations
 import ast
 import importlib.util
 import inspect
-import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,18 +16,26 @@ import pytest
 RL_PY = Path(importlib.util.find_spec("unsloth").origin).parent / "models" / "rl.py"
 
 
+PREFERENCE_TRAINERS = ("dpo_trainer", "kto_trainer", "orpo_trainer", "cpo_trainer")
+
+
 def _clamp_snippet():
-    src = RL_PY.read_text(encoding = "utf-8")
-    m = re.search(
-        r'elif trainer_file in \("dpo_trainer", "kto_trainer", "orpo_trainer", "cpo_trainer"\):\n(.*?)\n        \)\n',
-        src,
-        re.S,
-    )
-    assert m, "no preference-trainer max_length clamp in rl.py"
-    body = m.group(1).split("extra_args += (", 1)[1]
-    return "".join(
-        ast.literal_eval(line.strip()) for line in body.splitlines() if line.strip().startswith('"')
-    )
+    # Clamp only: the branch also adds an unsloth import, which needs torch.
+    found = [
+        node.value.value
+        for branch in ast.walk(ast.parse(RL_PY.read_text(encoding = "utf-8")))
+        if isinstance(branch, ast.If)
+        and ast.unparse(branch.test) == f"trainer_file in {PREFERENCE_TRAINERS}"
+        for node in branch.body
+        if isinstance(node, ast.AugAssign)
+        and ast.unparse(node.target) == "extra_args"
+        and isinstance(node.value, ast.Constant)
+        and "args.max_length = " in node.value.value
+    ]
+    assert (
+        len(found) == 1
+    ), f"expected one preference-trainer max_length clamp in rl.py, found {len(found)}"
+    return found[0]
 
 
 def _run(
