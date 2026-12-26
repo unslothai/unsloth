@@ -92,22 +92,26 @@ def test_every_card_and_type_has_its_limits():
 
 
 @pytest.mark.parametrize(
-    "N, K, ggml_type, lora, rows",
+    "capability, N, K, ggml_type, lora, rows",
     (
-        (3072, 3072, 8, True, (2, 16)),
-        (9216, 3072, 8, True, (0, 0)),
-        (9216, 3072, 12, True, (1, 16)),
-        (512, 3072, 12, True, (1, 32)),
+        (120, 3072, 3072, 8, True, ((2, 16),)),
+        (120, 9216, 3072, 8, True, ()),
+        (120, 9216, 3072, 12, True, ((1, 16),)),
+        (120, 512, 3072, 12, True, ((1, 32),)),
+        (89, 8192, 2560, 23, True, ((1, 8), (17, 32))),
+        (89, 9216, 3072, 23, True, ((2, 8), (17, 32))),
     ),
 )
-def test_a_layer_asks_only_for_the_rows_that_pay(monkeypatch, N, K, ggml_type, lora, rows):
+def test_a_layer_asks_only_for_the_rows_that_pay(
+    monkeypatch, capability, N, K, ggml_type, lora, rows
+):
     monkeypatch.setattr(G, "_ENV", "1")
     monkeypatch.setattr(G, "_most_rows", lambda index: 32)
-    monkeypatch.setattr(G.C, "arch", lambda index: 120)
+    monkeypatch.setattr(G.C, "arch", lambda index: capability)
     assert G.rows_that_pay(N, K, ggml_type, lora, 0) == rows
     assert D._lora_rows(0, ggml_type, N, K, 16) == rows
     monkeypatch.setattr(G, "_most_rows", lambda index: 0)
-    assert D._lora_rows(0, ggml_type, N, K, 16) == (0, 0)
+    assert D._lora_rows(0, ggml_type, N, K, 16) == ()
 
 
 def test_a_card_that_was_not_timed_keeps_its_route(monkeypatch):
@@ -383,7 +387,7 @@ def test_only_recorded_steps_take_the_one_launch_route(monkeypatch):
         assert asked() == 32
     assert asked() == 0
     layer = _lora_layer(12, 512, 2048, "cpu")
-    layer.__dict__[D._ROWS] = {"default": (1, 32)}
+    layer.__dict__[D._ROWS] = {"default": ((1, 32),)}
     x = types.SimpleNamespace(dim = lambda: 3, shape = (4, 1, 2048), is_cuda = True, dtype = DTYPE)
     x.device = torch.device("cpu")
     took = []
@@ -460,9 +464,16 @@ def test_a_compiled_layer_has_a_version_of_its_own_for_recorded_steps(lora):
             assert len(graphs) == count
 
 
+@pytest.mark.parametrize("gap", (False, True))
 @pytest.mark.parametrize("dynamic", (None, True))
-def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynamic):
-    """A block split at the hook lost its check for a recorded step: later plain steps ran the pieces."""
+def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynamic, gap):
+    """A block split at the hook lost its check for a recorded step: later plain steps ran the pieces. Row counts
+    between two ranges that pay keep PEFT's forward in the graph, all others take the kernel in every layer."""
+    monkeypatch.setattr(G, "_ENV", "1")
+    monkeypatch.setattr(G, "_most_rows", lambda index: 32)
+    monkeypatch.setattr(G.C, "arch", lambda index: 89)
+    ranges = D._lora_rows(0, 23, 8192, 2560 if gap else 1280, 16)
+    assert ranges == (((1, 8), (17, 32)) if gap else ((1, 32),))
     source = inspect.getsource(D._with_lora)
     assert (
         source.count("or not x.is_cuda") == 1
@@ -484,7 +495,7 @@ def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynami
 
     block, graphs = Block().eval(), []
     for layer in (block.up, block.down):
-        layer.__dict__[D._ROWS] = {"default": (1, 32)}
+        layer.__dict__[D._ROWS] = {"default": ranges}
 
     def backend(graph, inputs):
         graphs.append(sum("gguf_lora_step" in str(node.target) for node in graph.graph.nodes))
@@ -492,12 +503,14 @@ def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynami
 
     run = torch.compile(block, backend = backend, dynamic = dynamic)
     with torch.no_grad():
-        for rows in (4, 3):
+        for rows in (4, 3, 12, 20):
+            count = 0 if gap and rows == 12 else 2
             x = torch.randn(rows, 1, 512, dtype = DTYPE)
             plain, before = run(x), len(graphs)
             with _recorded_step():
                 run(x)
-            assert graphs[before:] in ([2], [])  # one graph, both layers in it
+            assert graphs[before:] in ([count], [])  # one graph, both layers in it
+            assert graphs[before:] == [0] or count
             for layer in (block.up, block.down):
                 D._own_launches(layer.base_layer)
             taken, again = len(graphs), run(x)

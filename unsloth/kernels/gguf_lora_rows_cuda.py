@@ -522,17 +522,16 @@ def _pays(M, N, K, ggml_type, lora, capability):
 
 
 def rows_that_pay(N, K, ggml_type, lora, index):
-    """(fewest, most) rows for which card `index` may take this weight's products, (0, 0) for none."""
+    """((fewest, most), ...) rows for which card `index` takes this weight's products, neighbours joined."""
     limit = _most_rows(index)
     capability = C.arch(index) if limit else 0
-    rows = [
-        (first, min(last, limit))
-        for first, last in ((1, 1), (2, 8), (9, 16), (17, 32))
-        if first <= limit and _pays(first, N, K, ggml_type, lora, capability)
-    ]
-    if not rows:
-        return 0, 0
-    return rows[0][0], limit if limit > 32 else rows[-1][1]
+    ranges = []
+    for first, last in ((1, 1), (2, 8), (9, 16), (17, MAX_ROWS)):
+        if first <= limit and _pays(first, N, K, ggml_type, lora, capability):
+            if ranges and ranges[-1][1] == first - 1:
+                first = ranges.pop()[0]
+            ranges.append((first, min(last, limit)))
+    return tuple(ranges)
 
 
 @functools.lru_cache(maxsize = None)
