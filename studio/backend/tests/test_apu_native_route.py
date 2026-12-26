@@ -135,6 +135,8 @@ def _real_windows_pc(ryzen, monkeypatch, gb):
     "gb, repo, name, mib, native",
     [
         (24, "vantagewithai/Krea-2-Turbo-GGUF", "krea2_turbo-Q3_K_M.gguf", 5736, True),
+        # 280 MiB more than HIP lets a program use there.
+        (24, "vantagewithai/Krea-2-Turbo-GGUF", "krea2_turbo-Q4_K_M.gguf", 7139, False),
         (16, "vantagewithai/Krea-2-Turbo-GGUF", "krea2_turbo-Q3_K_M.gguf", 5736, False),
         (32, "vantagewithai/Krea-2-Turbo-GGUF", "krea2_turbo-Q4_K_M.gguf", 7139, False),
         (24, "unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf", 6611, True),
