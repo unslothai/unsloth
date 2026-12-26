@@ -1540,6 +1540,9 @@ def _quant_ident(state):
 
 def _host_embedding(model):
     """Host-RAM input embedding, or None. Graphs cannot record its lookup; _fill_embeds runs it before each replay."""
+    received = getattr(model, "_unsloth_stage_input", None)
+    if received is not None:
+        return received  # a pipeline stage after the first (pp_driver): the hidden states the stage before sent
     if os.environ.get("UNSLOTH_DECODE_HOST_EMBEDDING_GRAPHS", "1") == "0":
         return None
     from ._generic_decode_graphs import _offloaded_input_embedding

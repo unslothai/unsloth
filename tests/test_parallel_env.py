@@ -601,7 +601,11 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
         (dict(cp = 2, cp_backend = "ring", sm = 7), "cp backend", "cp_backend=ulysses"),
         (dict(cp = 2, cp_backend = "ring", windowed = True), "cp x attention", "cp_backend=ulysses"),
         (dict(cp = 2, torch = (2, 6)), "cp x torch", "upgrade torch"),
-        (dict(pp = 2, trainer = "grpo"), "pp x trainer", "drop pp"),
+        (
+            dict(pp = 2, dp = 2, fsdp2 = True, trainer = "dpo"),
+            "pp x trainer",
+            "pp alone, with tp or with DDP replicas",
+        ),
         (dict(pp = 2, mode = "full"), "pp x mode", "use LoRA, or UNSLOTH_FSDP2=1"),
         (dict(tp = 2, vllm = True), "pp / tp x vLLM", "fast_inference = False"),
     ],
@@ -894,7 +898,7 @@ def test_an_older_torch_refusal_offers_eager_only_where_eager_runs(mode, eager_r
     "query, axis",
     [
         (dict(cp = 2, cp_backend = "ulysses", attention = "flex_sparse"), "cp x attention"),
-        (dict(tp = 2, mode = "nvfp4"), "tp / pp x precision"),
+        (dict(pp = 2, mode = "nvfp4"), "pp x precision"),
         (dict(pp = 2, pp_schedule = "interleaved"), "pp x schedule"),
     ],
 )
@@ -1122,7 +1126,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         for c in caps.CELLS
         if c.name.startswith("MoE ")
         and not c.name.endswith((", block compile", ", Unsloth checkpoint", ", multimodal"))
-        and ", two stages" not in c.name
+        and " stages" not in c.name
         and ", two ranks" not in c.name
     ]
     assert len(moe) == len(caps.MOE_FAMILIES) * 4 * 2 * 9
@@ -1205,7 +1209,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
             if family.startswith("qwen4") and mode == "lora":
                 continue  # ran with Unsloth's checkpointing: tests/test_cp_tp_rl_gloo.py
             gc = dataclasses.replace(q, memory = "unsloth_offload")
-            if mode == "lora" and family in caps._MOE_PP2_FAMILIES:
+            if mode == "lora" and family in caps._MOE_CP2_FAMILIES:
                 assert caps.cell_status(gc)[0] == "supported", (family, caps.cell_status(gc))
                 gc = dataclasses.replace(gc, cp = 4)
             # The rest ran without checkpointing: Unsloth's checkpoint stays unadvertised there.
@@ -1268,8 +1272,9 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     with pytest.raises(NotImplementedError, match = r"^Unsloth: pp x mode"):
         caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**moe_q, "mode": "full"}))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(pp = 4, pp_schedule = "gpipe", memory = "gc", **moe_q))
-    caps.check(_q(pp = 2, pp_schedule = "gpipe", memory = "gc", **moe_q))  # two stages: proven
+        caps.check(_q(pp = 3, pp_schedule = "gpipe", memory = "gc", **moe_q))
+    for stages in (2, 4):  # proven
+        caps.check(_q(pp = stages, pp_schedule = "gpipe", memory = "gc", **moe_q))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
         caps.check(_q(pp = 2, dp = 2, pp_schedule = "gpipe", **moe_q))
     # Tensor parallel MoE runs (main's tp_native support): reported, not refused.
@@ -1834,7 +1839,7 @@ def test_pp_checkpoint_load_releases_the_replica_first(monkeypatch):
     assert order == ["release", "load"]
 
 
-def test_pp_env_refuses_sft_loss_types_the_pipeline_skips():
+def test_pp_env_runs_sft_loss_types_the_schedule_skips_in_the_trainers_step():
     # Failing before: SFTConfig(loss_type = "dft") was accepted, and the pipeline step (plain causal LM loss)
     # silently trained with NLL instead of DFT.
     import types
@@ -1847,10 +1852,11 @@ def test_pp_env_refuses_sft_loss_types_the_pipeline_skips():
         pytest.skip("TRL < 0.23 has no SFTConfig.loss_type")
     layout = types.SimpleNamespace(env_vars = "UNSLOTH_PP_SIZE=2")
     dft = trl.SFTConfig(output_dir = "unused", report_to = "none", loss_type = "dft")
-    with pytest.raises(NotImplementedError, match = "loss_type"):
-        pp_env.pp_trainer_refusals(trl.SFTTrainer, dft, layout)
+    pp_env.pp_trainer_refusals(trl.SFTTrainer, dft, layout)
+    assert "loss_type" in pp_env.driver_reason(trl.SFTTrainer, dft)
     nll = trl.SFTConfig(output_dir = "unused", report_to = "none")
     pp_env.pp_trainer_refusals(trl.SFTTrainer, nll, layout)
+    assert pp_env.driver_reason(trl.SFTTrainer, nll) is None
 
 
 def test_repeated_parallelize_keeps_inherited_variables(clean_env):
@@ -2210,3 +2216,13 @@ def test_portable_size_vote_uses_no_float64_tensor(clean_env):
     model.bias.requires_grad_(False)
     assert portable_resume.portable_size_decision(model) == (True, None)
     assert seen == [torch.int64]
+
+
+def test_full_finetuning_on_tensor_parallel_fsdp2_replicas_is_refused_by_the_table():
+    from unsloth import parallel_capabilities as caps
+
+    layout = dict(tp = 2, dp = 2, mode = "full")
+    with pytest.raises(NotImplementedError, match = r"^Unsloth: tp x mode: .*UNSLOTH_FSDP2=0"):
+        caps.check(_q(fsdp2 = True, **layout))
+    caps.check(_q(fsdp2 = False, **layout))
+    caps.check(_q(fsdp2 = True, **{**layout, "mode": "lora"}))

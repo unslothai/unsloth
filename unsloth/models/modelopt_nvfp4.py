@@ -257,7 +257,10 @@ def modelopt_nvfp4_plan(config) -> Optional[dict]:
         ignore = quant.get("exclude_modules")
     if ignore is None:
         ignore = block.get("exclude_modules")
-    ignore = _ct_ignore(ignore or [], config)
+    # Muse-Spark: `exclude_modules` holds parts of names, `modules_to_not_convert` the modules they stand for.
+    ignore = _ct_ignore(
+        list(ignore or []) + list(quant.get("modules_to_not_convert") or []), config
+    )
     if mixed is not None:
         # Only the listed NVFP4 modules are packed: every other Linear keeps its 16-bit checkpoint weight.
         ignore.append(_only_these_linears([n for n, a in mixed.items() if a == "NVFP4"], config))
