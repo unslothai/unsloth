@@ -10465,8 +10465,7 @@ def _oom_kills() -> "int | None":
 
 
 def _killed_note(proc) -> str:
-    """Says why a program ended with SIGKILL (-9, or 137 from a shell). The code alone is no sign: `kill -9`, `timeout
-    -s KILL` and the sandbox CPU limit leave the same one, but only a kill for memory raises the kernel's count."""
+    """Exit code -9 or 137 alone does not prove a memory kill."""
     before = getattr(proc, "_unsloth_oom_kills", None)
     if before is None or proc.returncode not in (-9, 137) or (_oom_kills() or 0) <= before:
         return ""
@@ -12754,7 +12753,11 @@ def _get_workdir(session_id: str | None = None) -> str:
         elif session_id:
             workdir = _ensure_session_dir(sandbox_root_path, session_id)
         else:
-            workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
+            # Until the marker exists, a parallel call sees this folder as the user's and makes another.
+            with _assign_lock:
+                workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
+                os.makedirs(workdir, exist_ok = True)
+                _claim_sandbox(workdir, "_default")
         created = not os.path.isdir(workdir)
         if project_workdir:
             from storage.studio_db import require_project_directory
@@ -12763,8 +12766,6 @@ def _get_workdir(session_id: str | None = None) -> str:
             require_project_directory(workdir)
         else:
             os.makedirs(workdir, exist_ok = True)
-        if not project_workdir and not session_id:
-            _claim_sandbox(workdir, "_default")
         # Only a root we just created: the override can name a shared directory.
         if not root_existed or not (os.environ.get("UNSLOTH_STUDIO_SANDBOX_HOME") or "").strip():
             try:
@@ -12779,8 +12780,8 @@ def _get_workdir(session_id: str | None = None) -> str:
                 os.chmod(workdir, 0o700)
             except OSError:
                 pass
-        _workdirs[key] = workdir
-    return _workdirs[key]
+        _workdirs[key] = cached = workdir
+    return cached
 
 
 def get_sandbox_workdir(session_id: str | None = None) -> str:
@@ -16788,8 +16789,10 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
         return "Error: query is empty."
     try:
         from storage import rag_db
+
         if not rag_db.RAG_AVAILABLE:
             return "Knowledge base search is unavailable on this server."
+        from core.rag.document_query import picked_kb_ids
         from core.rag.tool import search_knowledge_base_with_sources
     except Exception as exc:  # noqa: BLE001
         logger.warning("RAG tool unavailable: %s", exc)
@@ -16798,7 +16801,7 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
     top_k = _kb_top_k((arguments or {}).get("top_k")) or _kb_top_k(scope.get("default_top_k"))
     text, sources = search_knowledge_base_with_sources(
         query = str(query),
-        scope_kb_id = scope.get("kb_id"),
+        scope_kb_id = picked_kb_ids(scope),
         scope_thread_id = scope.get("thread_id"),
         scope_project_id = scope.get("project_id"),
         top_k = top_k,
@@ -17108,14 +17111,22 @@ _DOCUMENT_MOVED_NOTE = (
 
 
 def _document_copies(conversation: list[dict], document: str) -> list[tuple[dict, str]]:
-    return [
-        (msg, _DOCUMENT_MOVED_NOTE + msg["content"][len(document) :])
-        for msg in conversation
-        if msg.get("role") == "tool"
-        and msg.get("name") == "search_knowledge_base"
-        and isinstance(msg.get("content"), str)
-        and msg["content"].startswith(document)
-    ]
+    from core.rag.citation_numbers import first_citation, renumber
+
+    copies = []
+    for msg in conversation:
+        content = msg.get("content")
+        if (
+            msg.get("role") != "tool"
+            or msg.get("name") != "search_knowledge_base"
+            or not isinstance(content, str)
+        ):
+            continue
+        sent = renumber(document, (), first_citation(content) - 1)
+        if content.startswith(sent):
+            # What follows the attachments is project passages that nothing newer repeats.
+            copies.append((msg, _DOCUMENT_MOVED_NOTE + content[len(sent) :]))
+    return copies
 
 
 def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) -> list[dict]:
@@ -17159,6 +17170,25 @@ def _last_searchable_text(messages):
         if text and not instruction_pin.is_thin_query(text):
             return text
     return None
+
+
+_FOLLOW_UP_QUESTIONS = 2
+_FOLLOW_UP_CHARS = 300
+_FOLLOW_UP_FLOOR_SLACK = 0.08
+
+
+def _earlier_questions(conversation: list[dict]) -> list[str]:
+    from core.inference import instruction_pin
+
+    out: list[str] = []
+    users = [m for m in conversation if m.get("role") == "user"]
+    for message in reversed(users[:-1]):
+        text = _last_user_text([message])[:_FOLLOW_UP_CHARS]
+        if text and text not in out and not instruction_pin.is_thin_query(text):
+            out.append(text)
+            if len(out) == _FOLLOW_UP_QUESTIONS:
+                break
+    return out
 
 
 def _last_user_text(conversation: list[dict]) -> str:
@@ -17269,6 +17299,7 @@ def build_conversation_recall(
     top_k: int | None = None,
     branch_messages: list[dict] | None = None,
     query_messages: list[dict] | None = None,
+    call_prefix: str = "conv_recall_",
 ) -> dict | None:
     """style=inline avoids forged tool_calls, which break strict templates."""
     if not thread_id:
@@ -17332,7 +17363,7 @@ def build_conversation_recall(
         }
     built = build_synthetic_search_exchange(
         tool_name = "search_conversation",
-        call_prefix = "conv_recall_",
+        call_prefix = call_prefix,
         status_label = "Recalling earlier conversation",
         query = query,
         text = text,
@@ -17349,16 +17380,17 @@ def rag_autoinject_reaches_retrieval(
     """Token counting shares this; the score floor is left out because only the search settles it."""
     if not rag_scope:
         return False, False
+    from core.rag.document_query import picked_kb_ids
+
     enabled = rag_scope.get("autoinject")
     if enabled is None:
         enabled = _autoinject_enabled()
     thread_id = rag_scope.get("thread_id")
-    whole_doc_requested = (
-        bool(thread_id) and not rag_scope.get("kb_id") and _thread_whole_doc_enabled(rag_scope)
-    )
+    kb_ids = picked_kb_ids(rag_scope)
+    whole_doc_requested = bool(thread_id) and not kb_ids and _thread_whole_doc_enabled(rag_scope)
     if not enabled and not whole_doc_requested:
         return False, False
-    if not (rag_scope.get("kb_id") or rag_scope.get("project_id") or thread_id):
+    if not (kb_ids or rag_scope.get("project_id") or thread_id):
         return False, False
     if not _last_user_text(conversation):
         return False, False
@@ -17491,6 +17523,7 @@ def _build_rag_autoinject(
     query = _last_user_text(conversation)
     try:
         from core.inference import instruction_pin
+        from core.rag.document_query import picked_kb_ids
         from core.rag.tool import (
             document_opening,
             render_sources,
@@ -17506,6 +17539,10 @@ def _build_rag_autoinject(
 
     floor_override = rag_scope.get("autoinject_min_score")
     floor = float(floor_override) if floor_override is not None else _autoinject_floor()
+    context = _earlier_questions(conversation)
+    if context:
+        floor = max(0.0, floor - _FOLLOW_UP_FLOOR_SLACK)
+    kb_ids = picked_kb_ids(rag_scope)
     lean_k = _autoinject_top_k()
     sidebar_k = _opt_int(rag_scope.get("default_top_k"))
     # Zero or below would make the search return its own default count.
@@ -17597,6 +17634,7 @@ def _build_rag_autoinject(
                         scope_project_id = project_id,
                         top_k = top_k,
                         min_dense_score = floor,
+                        context = context,
                         # A long document may be shortened later by the stored text of its passages.
                         column_names = not long_document,
                         **_scope_retrieval_kwargs(rag_scope),
@@ -17617,7 +17655,7 @@ def _build_rag_autoinject(
     def retrieve(*, max_tokens = None, **scope):
         if rag_scope.get("column_names") is False:
             scope["column_names"] = False
-        found = search_for_autoinject(query = query, top_k = top_k, **scope)
+        found = search_for_autoinject(query = query, top_k = top_k, context = context, **scope)
         return _trim(found[0], found[1], max_tokens) if found else None
 
     thread_docs = _thread_document_ids(thread_id) if whole_doc_requested and text is None else set()
@@ -17702,7 +17740,7 @@ def _build_rag_autoinject(
                         found = _trim(render_sources(merged), merged, budget) or found
             else:
                 found = retrieve(
-                    scope_kb_id = rag_scope.get("kb_id"),
+                    scope_kb_id = kb_ids,
                     scope_thread_id = thread_id,
                     scope_project_id = rag_scope.get("project_id"),
                     min_dense_score = floor,
@@ -17714,7 +17752,12 @@ def _build_rag_autoinject(
                     bool(found)
                     and thread_docs is not None
                     and any(s.get("documentId") in thread_docs for s in found[1])
+                    and _strong_thread_match()
                 )
+                if found and thread_docs and not grounded and rag_scope.get("project_id"):
+                    others = [s for s in found[1] if s.get("documentId") not in thread_docs]
+                    if len(others) < len(found[1]):
+                        found = (render_sources(others), others) if others else None
                 if (
                     whole_doc_requested
                     and (not found or rag_scope.get("project_id"))
@@ -17730,13 +17773,9 @@ def _build_rag_autoinject(
                             found = (render_sources(merged), merged)
                     elif thread_found:
                         found = thread_found
-                if (
-                    not found
-                    and rag_scope.get("kb_id")
-                    and not instruction_pin.is_thin_query(query)
-                ):
+                if not found and kb_ids and not instruction_pin.is_thin_query(query):
                     found = retrieve(
-                        scope_kb_id = rag_scope["kb_id"],
+                        scope_kb_id = kb_ids,
                         min_dense_score = None,
                         **_scope_retrieval_kwargs(rag_scope),
                     )
@@ -17773,6 +17812,18 @@ def _build_rag_autoinject(
         text, sources = found
     if text is None:
         return None
+    from core.rag.citation_numbers import cite_reminder, first_citation, last_citation, renumber
+
+    # A file sent again keeps its numbers, which earlier replies cite.
+    resent = len(document[1]) if whole_document and copies else 0
+    text = renumber(
+        text,
+        sources,
+        last_citation(conversation),
+        resent = resent,
+        first = first_citation(copies[-1][0]["content"]) if resent else 1,
+    )
+    text += cite_reminder(sources)
 
     built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
@@ -24508,6 +24559,11 @@ def _appended_by_the_loop(text: str) -> float:
     return _text_token_cost(TOOL_ERROR_NUDGE, _window_context_tokens())
 
 
+# One plain `sed -n 'A,Bp' FILE`, the whole command.
+_SED_READ = re.compile(
+    r"""\s*(sed[ \t]+-n[ \t]+(['"]?))(\d{1,12})(,(?:\d+|\$)p\2[ \t]+[^\s'"|;&<>()$`*?\\\[\]{}#!]+)\s*"""
+)
+
 _FAILURE_LINE = re.compile(r"^(?:fail(?:ed|ure)?|error|fatal|panic)\b", re.I | re.M | re.ASCII)
 
 
@@ -24524,6 +24580,7 @@ def _truncate(
     reader: str | None = None,
     task = None,
     failed_command: bool = False,
+    file_read: "re.Match | None" = None,
 ) -> str:
     if limit is None:
         limit = _tool_result_char_budget()
@@ -24606,6 +24663,12 @@ def _truncate(
         total = text.count("\n") + 1 + omitted[1]
         resume = f"sed -n '{shown + 1},{shown + max(1, shown)}p' {spill}"
         where = f"showing lines 1-{shown} of {total}"
+        if file_read and shown and _posix_tools_available():
+            # Counted in the file, and the saved copy not named: models mix the numbers of one with the other.
+            return (
+                f"{preview}\n\n... (truncated to {limit} chars for the model; {where}, {size} chars total "
+                f"-- continue with:\n  {file_read[1]}{int(file_read[3]) + shown}{file_read[4]})"
+            ) + hint
     else:
         # Cut mid-line: resume by byte offset, which is what `tail -c` counts.
         offset = len(head.encode("utf-8", "surrogatepass"))
@@ -27343,6 +27406,10 @@ def _bash_exec(
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
+        # A note or an exit code in front would shift the lines, as does a lone \r, read as a line end.
+        ends = getattr(proc.stdout, "newlines", None)
+        same_lines = result == output and "\r" not in (ends if isinstance(ends, tuple) else (ends,))
+        file_read = _SED_READ.fullmatch(command) if same_lines else None
         if proc.returncode != 0:
             hint += add_what_a_run_lacked(result, cancel_event)
         result = _defuse_sentinels(result)
@@ -27355,6 +27422,7 @@ def _bash_exec(
                 omitted = omitted,
                 task = task,
                 failed_command = proc.returncode != 0,
+                file_read = file_read,
             )
             if result.strip()
             else "(no output)" + hint

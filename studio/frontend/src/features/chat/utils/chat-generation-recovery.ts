@@ -691,7 +691,7 @@ export function generationNeedsRecovery(
   metadata: Record<string, unknown>,
 ): boolean {
   const status = String(metadata.generationStatus) as StoredGenerationStatus;
-  // Ignore a follower's give-up flag on terminal runs: they aren't listed active and would stay running forever.
+  // A follower's give-up flag is ignored on terminal runs, else they stay running forever.
   if (metadata.generationLocallyInterrupted === true && !TERMINAL.has(status)) {
     return false;
   }
@@ -914,7 +914,7 @@ export function threadHasDurableGenerationRun(threadId: string): boolean {
   return false;
 }
 
-/** Only /chat-runs/active proves a run live; stored "running" can be stale. */
+/** Only /chat-runs/active proves a run live. */
 const serverActiveGenerationRuns = new Map<string, string>();
 
 /** Call only after a successful read; a failed read is not an empty list. */

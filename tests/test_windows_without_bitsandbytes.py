@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Windows without the bitsandbytes package: each way a script can ask for it runs on Unsloth's stand-in, or ends in one
-line that says `pip install bitsandbytes`. Every case is a process of its own, in an environment without the package."""
+"""Windows without bitsandbytes: each way a script asks for it runs on Unsloth's stand-in or ends
+in one line saying `pip install bitsandbytes`.
+"""
 
 import importlib.machinery
 import json
@@ -10,13 +11,13 @@ import subprocess
 import sys
 
 import pytest
-import torch
+from real_accelerator import has_real_cuda
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _package():
-    # Not find_spec: a conftest that imported unsloth has registered the stand-in.
+    # Not find_spec: a conftest importing unsloth registered the stand-in.
     return importlib.machinery.PathFinder.find_spec("bitsandbytes") is not None
 
 
@@ -52,7 +53,7 @@ def run(
     path = ROOT,
     **env,
 ):
-    # None of the switches conftest sets: it turns off, for one, running without a graphics card.
+    # No conftest switches: one turns off running without a graphics card.
     full = {k: v for k, v in os.environ.items() if not k.startswith(("UNSLOTH_", "BNB_"))}
     full.update(PYTHONPATH = path, PYTHONUTF8 = "1", HF_HUB_OFFLINE = "1", WANDB_DISABLED = "true", **env)
     p = subprocess.run(
@@ -140,7 +141,7 @@ print("OUT " + json.dumps(out))
         ), out
 
 
-# What Studio's installer wrote into the environment of an AMD PC while it still installed the package.
+# What Studio's installer wrote to an AMD PC's environment when it still installed the package.
 OLD_SITECUSTOMIZE = """# BEGIN Unsloth BNB_ROCM_VERSION
 import os as _unsloth_os
 _unsloth_existing_bnb_rocm = _unsloth_os.environ.get('BNB_ROCM_VERSION')
@@ -238,7 +239,7 @@ def test_what_needs_the_package_says_how_to_get_it(tmp_path, code, extra):
     assert any("pip install" in line and "bitsandbytes" in line for line in last), "\n".join(last)
 
 
-@pytest.mark.skipif(torch.cuda.is_available(), reason = "a card keeps no decoded weights in RAM")
+@pytest.mark.skipif(has_real_cuda(), reason = "a card keeps no decoded weights in RAM")
 def test_out_of_ram_drops_the_kept_weights_then_says_what_helps(tmp_path):
     body = f"""import unsloth, json{TINY}
 import bitsandbytes.functional as F

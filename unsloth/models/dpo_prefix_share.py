@@ -805,8 +805,7 @@ def _other_texts_move(
     keep,
     scope = contextlib.nullcontext,
 ) -> bool:
-    """The flat row twice, the second time with other tokens in its first text. Shapes and kernels are the same, so a
-    text that does not see the first one keeps every bit: this tells a leak from rounding."""
+    """If editing the first text moves another, it is a leak, not rounding."""
     at = layout.gather.view(layout.rows, layout.L)
     keep = keep.to(at.device)
     first = at[0][keep[0]]
@@ -839,8 +838,7 @@ def _rows_agree(
     seen,
     scope = contextlib.nullcontext,
 ) -> bool:
-    """One token far off in a row that agrees on average is rounding of another row length (RTX 3060, RTX 3090), unless
-    the texts see each other."""
+    """A far-off token in a row agreeing on average is rounding, unless the texts see each other."""
     if not seen["mean_rel"] <= _VERIFY_MEAN_TOL:
         return False
     if seen["max_rel"] <= _VERIFY_MAX_TOL:

@@ -34,7 +34,7 @@ def test_synced_gpus_decodes_over_a_growing_cache(synced):
 
     def spy(*args, **kw):
         seen.update(kw)
-        return kw["input_ids"]  # synced_gpus needs a process group; check only the cache choice.
+        return kw["input_ids"]  # synced_gpus needs a process group; check only cache choice.
 
     model._old_generate = spy
     ids = torch.randint(3, 64, (1, 8), generator = torch.Generator().manual_seed(0))

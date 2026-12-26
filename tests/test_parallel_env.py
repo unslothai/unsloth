@@ -1210,14 +1210,23 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         NotImplementedError, match = r"x pp' lacks .*Qwen2-MoE and Ernie 4.5 MoE only"
     ):
         caps.check(
-            _q(pp = 2, pp_schedule = "gpipe", router_aux_loss = True, **{**moe_q, "family": "qwen3_next"})
+            _q(pp = 2, pp_schedule = "gpipe", router_aux_loss = True, **{**moe_q, "family": "glm4_moe"})
         )
     with pytest.raises(NotImplementedError, match = r"x pp' lacks .*no gloo parity run"):
-        caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**moe_q, "family": "qwen3_next"}))
+        caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**moe_q, "family": "glm4_moe"}))
     for family in ("mixtral", "olmoe", "qwen2_moe", "ernie4_5_moe"):
         for aux in (True, False):
             pp_q = _q(pp = 2, pp_schedule = "1f1b", router_aux_loss = aux, **{**moe_q, "family": family})
             assert caps.cell_status(pp_q)[0] == "supported", (family, aux)
+    for family, aux in (("qwen3_next", True), ("qwen3_next", False), ("muse_spark", False)):
+        query = {**moe_q, "family": family, "router_aux_loss": aux}
+        caps.check(_q(pp = 2, pp_schedule = "1f1b", **query))
+        with pytest.raises(NotImplementedError, match = "proven over two stages only"):
+            caps.check(_q(pp = 4, pp_schedule = "1f1b", **query))
+    with pytest.raises(NotImplementedError, match = r"runs with router_aux_loss_coef = 0.0"):
+        caps.check(
+            _q(pp = 2, pp_schedule = "1f1b", router_aux_loss = True, **{**moe_q, "family": "muse_spark"})
+        )
     gpt_oss_q = {**moe_q, "family": "gpt_oss", "attention": "eager", "windowed": True}
     for extra in ({}, {"memory": "gc"}, {"memory": "unsloth_offload", "mode": "qlora"}):
         query = _q(pp = 2, pp_schedule = "gpipe", **{**gpt_oss_q, **extra})
@@ -1245,8 +1254,9 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         caps.check(_q(pp = 3, pp_schedule = "gpipe", memory = "gc", **moe_q))
     for stages in (2, 4):
         caps.check(_q(pp = stages, pp_schedule = "gpipe", memory = "gc", **moe_q))
+    caps.check(_q(pp = 2, dp = 2, pp_schedule = "gpipe", memory = "gc", **moe_q))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(pp = 2, dp = 2, pp_schedule = "gpipe", **moe_q))
+        caps.check(_q(pp = 4, dp = 2, pp_schedule = "gpipe", **moe_q))
     assert caps.cell_status(_q(tp = 2, **moe_q))[0] == "unverified"
     caps.check(_q(tp = 2, **moe_q))
     assert caps.cell_status(_q(dp = 2, fsdp2 = True, router_aux_loss = True, **moe_q))[0] == "supported"

@@ -25,7 +25,6 @@ export function upgradeInstallVersion(
   return null;
 }
 
-/** A PyPI release auto-installs unless its scan needs consent; main and custom-code installs always ask. */
 export function canAutoInstallUpgrade(
   upgrade: TransformersUpgradeInfo | null | undefined,
   trustRemoteCodeFallback: boolean,
@@ -55,7 +54,7 @@ export function upgradeDialogActions({
     installable,
     fromMain,
     devOnly: !installable && !installBlocked && Boolean(upgrade?.supported_in_main),
-    // Hide this button mid-install, since using it would abandon the install.
+    // Hide this button mid-install: using it would abandon the install.
     customCode: trustRemoteCodeFallback && phase !== "installing",
   };
 }

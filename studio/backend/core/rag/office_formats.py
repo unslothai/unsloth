@@ -754,6 +754,10 @@ def _drawing_lines(root: ET.Element) -> list[str]:
                 if line:
                     lines.append(line)
             in_table.update(node.iter(_q("a", "p")))
+        elif node.tag == _q("c", "title"):
+            text = node.findtext("c:tx/c:strRef/c:strCache/c:pt/c:v", "", _NS)
+            if text.strip():
+                lines.append(text)
         elif node.tag == _q("a", "p") and node not in in_table:
             text = _numbered_paragraph(node, lists)
             if text.strip():
@@ -1457,6 +1461,8 @@ def _rtf_text(data: str) -> str:
             if word == "bin":
                 # A negative \bin length would rewind and loop forever.
                 pos = min(len(data), pos + max(int(arg or 0), 0))
+                # \bin and its data count as one Unicode fallback character.
+                to_skip = max(to_skip - 1, 0)
                 continue
             if word == "ansicpg" and arg:
                 document_codepage = _rtf_codec(arg) or document_codepage

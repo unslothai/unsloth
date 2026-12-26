@@ -38,7 +38,6 @@ function formatErrorBody(body: unknown, depth: number): string | null {
   };
   const formatted = formatFastApiDetail(payload.detail);
   if (formatted) return formatted;
-  // The envelope may be nested in `detail`.
   if (
     depth < MAX_ERROR_BODY_DEPTH &&
     payload.detail &&
