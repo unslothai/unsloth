@@ -889,7 +889,6 @@ class PrequantSource:
     fallback_filenames: tuple[str, ...] = ()
     # Family-declared names are real; derived ones are guesses that may 404.
     declared_filenames: tuple[str, ...] = ()
-    # Set by the server for a file the user picked (diffusion_own_files): read in place of the repo's.
     local_file: Optional[str] = None
 
     @property

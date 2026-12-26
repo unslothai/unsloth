@@ -11295,7 +11295,6 @@ class DiffusionBackend:
                 )
                 repo_id = own_file_base(own, base_repo)
             except ValueError as exc:
-                # Reported, as below: a load would unload the current model first and then refuse.
                 return {
                     "entries": [],
                     "total_bytes": 0,

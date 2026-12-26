@@ -13,7 +13,6 @@ class OwnPrequantFile(str):
 
     scheme: str
     base: str
-    # The pick as the user made it: the loaded model, reloads and account checks go by these.
     folder: str
     filename: str
     # What the prequant sources call this container: the rotated INT8 layout is told by its name.
@@ -35,7 +34,7 @@ def _official_base(base: Any) -> bool:
 
 
 def own_prequant_file(folder: Optional[str], filename: Optional[str]) -> Optional[OwnPrequantFile]:
-    """Reads the header alone, never a pickle; None unless the file is one of ours."""
+    """Reads the header alone, never a pickle."""
     if not folder or not str(filename or "").lower().endswith(".safetensors"):
         return None
     from .diffusion_families import canonical_base, resolve_local_gguf_child
