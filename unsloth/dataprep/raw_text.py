@@ -92,12 +92,57 @@ class RawTextDataLoader:
             return [self._read_file_by_format(file_path, file_format)]
         return self._read_records(file_path, file_format)
 
+    @staticmethod
+    def _document_batches(documents):
+        batch, chars = [], 0
+        for text in documents:
+            if not text or not text.strip():
+                continue
+            if batch and (len(batch) >= 256 or chars + len(text) > 256_000):
+                yield batch
+                batch, chars = [], 0
+            batch.append(text)
+            chars += len(text)
+        if batch:
+            yield batch
+
+    def _encode_batch(self, batch):
+        try:
+            encoded = self.tokenizer(batch, add_special_tokens = False, return_attention_mask = False)
+            ids = encoded["input_ids"]
+            if len(ids) == len(batch) and all(
+                isinstance(row, list) and (not row or isinstance(row[0], int)) for row in ids
+            ):
+                return ids
+        except (TypeError, ValueError, KeyError, AttributeError, NotImplementedError):
+            pass
+        return None
+
     def _chunk_documents(self, documents, return_tokenized):
         chunks = []
-        for document in documents:
-            chunks.extend(
-                self.smart_chunk_text(document, self.chunk_size, self.stride, return_tokenized)
-            )
+        batchable = (
+            getattr(self.smart_chunk_text, "__func__", None) is RawTextDataLoader.smart_chunk_text
+            and getattr(self.tokenizer, "is_fast", False)
+            and 0 <= self.stride < self.chunk_size
+        )
+        batches = self._document_batches(documents) if batchable else (documents,)
+        for batch in batches:
+            ids = None
+            if batchable and len(batch) > 1:
+                ids = self._encode_batch(batch)
+                batchable = ids is not None
+            if ids is None:
+                for text in batch:
+                    chunks.extend(
+                        self.smart_chunk_text(text, self.chunk_size, self.stride, return_tokenized)
+                    )
+            else:
+                for text, tokens in zip(batch, ids):
+                    chunks.extend(
+                        self._chunk_tokens(
+                            text, tokens, self.chunk_size, self.stride, return_tokenized
+                        )
+                    )
         return chunks
 
     def chunk_text(
@@ -163,13 +208,6 @@ class RawTextDataLoader:
         if not text or not text.strip():
             return []
 
-        # Tokenized rows are never re-tokenized, so BOS is added here and takes a chunk_size slot.
-        bos = self._bos_prefix() if return_tokenized and chunk_size > 2 else []
-        bos_id = bos[0] if bos else None
-        if bos:
-            chunk_size -= 1
-            stride = min(stride, chunk_size - 1)
-
         tokenized = self.tokenizer(text, return_tensors = "pt", add_special_tokens = False)
         tokens = tokenized["input_ids"]
 
@@ -178,6 +216,16 @@ class RawTextDataLoader:
                 tokens = tokens[0]
         elif isinstance(tokens, int):
             tokens = list(range(tokens))
+
+        return self._chunk_tokens(text, tokens, chunk_size, stride, return_tokenized)
+
+    def _chunk_tokens(self, text, tokens, chunk_size, stride, return_tokenized):
+        # Tokenized rows are never re-tokenized, so BOS is added here and takes a chunk_size slot.
+        bos = self._bos_prefix() if return_tokenized and chunk_size > 2 else []
+        bos_id = bos[0] if bos else None
+        if bos:
+            chunk_size -= 1
+            stride = min(stride, chunk_size - 1)
 
         # A literal leading BOS is re-added below; keeping it would spend a second slot.
         if bos and len(tokens) and int(tokens[0]) == bos_id:
