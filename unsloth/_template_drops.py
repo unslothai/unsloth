@@ -27,6 +27,8 @@ _LABELS = {
     "reasoning": "reasoning (reasoning_content)",
     "inline": "reasoning (<think> in the answer)",
 }
+# The prompt of the model opens a think block, the training row of an answer without reasoning has none.
+_NO_THINK_BLOCK = "no_think_block"
 _REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking")
 _probing = threading.local()
 _open_files = {}
@@ -44,7 +46,11 @@ def _answer(text, **fields):
 def dropped_by_template(chat_template, render):
     """The kinds of text this template leaves out. A template that raises instead tells the user itself."""
 
-    def shown(row, tools = None):
+    def shown(
+        row,
+        tools = None,
+        **kwargs,
+    ):
         parts = [
             {
                 **m,
@@ -58,7 +64,12 @@ def dropped_by_template(chat_template, render):
         for turns in (row, parts):
             try:
                 text = render(
-                    [turns], tools = tools, chat_template = chat_template, bos_token = "", eos_token = ""
+                    [turns],
+                    tools = tools,
+                    chat_template = chat_template,
+                    bos_token = "",
+                    eos_token = "",
+                    **kwargs,
                 )[0][0]
             except Exception:
                 continue
@@ -95,6 +106,10 @@ def dropped_by_template(chat_template, render):
                 [_user("Uone"), _answer("Aone", reasoning_content = "Tone")], "Tone"
             ),
             "inline": missing([_user("Uone"), _answer("<think>\nTone\n</think>\n\nAone")], "Tone"),
+            _NO_THINK_BLOCK: (shown(chat[:1], add_generation_prompt = True) or "")
+            .rstrip()
+            .endswith("<think>")
+            and missing(chat[:2], "<think>"),
         }
     finally:
         _probing.on = False
@@ -117,8 +132,10 @@ def _dropped_from(row, tools, dropped):
     last = row[-1]
     if any(last.get(name) for name in _REASONING_FIELDS):
         kinds.add("reasoning")
-    elif isinstance(last.get("content"), str) and "</think>" in last["content"]:
+    elif "</think>" in str(last.get("content")):
         kinds.add("inline")
+    else:
+        kinds.add(_NO_THINK_BLOCK)
     return kinds & dropped
 
 
@@ -147,6 +164,10 @@ def note_dropped_text(conversations, tools, chat_template, render):
     lines = []
     for row in rows:
         kinds = _dropped_from(row, tools, dropped)
+        if path is None:
+            kinds -= {_NO_THINK_BLOCK}
+        elif _NO_THINK_BLOCK in dropped:
+            kinds |= {"all"}
         if kinds:
             # Some rows are rendered twice (samples, prompt probes): the text says which.
             lines.append(
@@ -186,10 +207,18 @@ def _warn(template, counts):
         for kind in _LABELS
         if kind in counts
     ]
-    logger.warning(
-        f"Unsloth: {template} leaves out text of your dataset: {', '.join(parts)}. The model is trained without it. "
-        "Use a model whose chat template supports it, or set another one with get_chat_template."
-    )
+    if parts:
+        logger.warning(
+            f"Unsloth: {template} leaves out text of your dataset: {', '.join(parts)}. The model is trained without "
+            "it. Use a model whose chat template supports it, or set another one with get_chat_template."
+        )
+    total, plain = counts.get("all", 0), counts.get(_NO_THINK_BLOCK, 0)
+    if plain * 2 > total:
+        logger.warning(
+            f"Unsloth: {plain:,} of {total:,} chats in your dataset have no reasoning, but the prompt of this model "
+            "opens a <think> block. After training it may answer without closing that block. Train with reasoning in "
+            "the answers, or use a model that does not think."
+        )
 
 
 @contextlib.contextmanager

@@ -112,6 +112,25 @@ def test_reasoning_of_the_last_answer(warnings_, answer, label):
     assert label in warnings_[0]
 
 
+@pytest.mark.parametrize("without, warns", [(6, True), (5, False)])
+def test_most_rows_have_no_reasoning_but_the_prompt_opens_a_think_block(warnings_, without, warns):
+    template = PLAIN.replace("'<assistant>' }}", "'<assistant><think>' }}")
+    plain = _rows(10, calls = 0)
+    rows = [
+        row if i < without else [row[0], {"role": "assistant", "content": f"<think>R{i}</think>A"}]
+        for i, row in enumerate(plain)
+    ]
+    # Whoever renders the text sees no total, so nothing is said there.
+    _tokenizer(template).apply_chat_template(rows, tokenize = False)
+    assert warnings_ == []
+    for prompt in (template, PLAIN):
+        with drops.counting_dropped_text("some/model"):
+            _tokenizer(prompt).apply_chat_template(rows, tokenize = False)
+    assert [f"{without} of 10 chats in your dataset have no reasoning" in m for m in warnings_] == (
+        [True] if warns else []
+    )
+
+
 def test_the_trainer_warns(warnings_, tmp_path):
     transformers = pytest.importorskip("transformers")
     from trl import SFTConfig, SFTTrainer
