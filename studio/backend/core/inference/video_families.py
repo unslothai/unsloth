@@ -1704,11 +1704,12 @@ _LTX25_DISTILLED = re.compile(r"(?<![a-z0-9])distill")
 
 
 def _ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
-    """The first name with an LTX version decides: the pick comes before its base repo."""
+    """The pick comes before its base repo, and a file name before the folders it lies in."""
     for identifier in identifiers:
-        version = ltx_name_version(model_identity(identifier))
-        if version is not None:
-            return version
+        for segment in reversed(re.split(r"[\\/]", model_identity(identifier))):
+            version = ltx_name_version(segment)
+            if version is not None:
+                return version
     return None
 
 

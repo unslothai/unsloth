@@ -5417,7 +5417,7 @@ function VideoGenerator({
 
           <SliderField
             label="Steps"
-            hint="Denoising steps. Distilled models want very few (8); the full base model wants more (40)."
+            hint="Denoising steps. Distilled models want very few (8); the full base model wants more (30 to 40)."
             value={steps}
             min={1}
             max={100}

@@ -73,6 +73,8 @@ def test_ltx2_keeps_its_single_stage_recipe():
         ((None, "distilled/ltx-2.3-22b-distilled-Q4_K_M.gguf", "unsloth/LTX-2.3-GGUF"), (8, 1.0)),
         ((None, "ltx-2-19b-dev-Q4_K_M.gguf", "unsloth/LTX-2-GGUF", "Lightricks/LTX-2"), (40, 4.0)),
         ((None, "ltx-2-19b-dev.safetensors", "someone/LTX-2.3-and-LTX-2"), (40, 4.0)),
+        ((None, "LTX-2.3/ltx-2-19b-dev.safetensors", "someone/LTX-2.3"), (40, 4.0)),
+        ((None, "LTX-2/ltx-2.3-22b-dev.safetensors", "someone/LTX-2"), (30, 4.0)),
         ((None, "model.gguf", "/models/ltx-2.3/mine", "Lightricks/LTX-2"), (40, 4.0)),
     ],
 )

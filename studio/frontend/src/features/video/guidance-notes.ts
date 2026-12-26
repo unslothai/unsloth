@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Every video pipeline runs the negative prompt only above guidance 1. */
+/** At guidance 1 no video pipeline reads the negative prompt; below 1 it would steer towards it, or be ignored. */
 export function usesNegativePrompt(guidance: number): boolean {
   return guidance > 1;
 }
@@ -19,6 +19,6 @@ export function negativePromptHint(defaultGuidance: number | null | undefined): 
 
 export function guidanceNote(defaultGuidance: number | null | undefined, guidance: number): string | null {
   return isDistilled(defaultGuidance) && guidance > 1
-    ? "This model is made for guidance 1. Higher values take about twice as long and often overdrive the colors."
+    ? "This model is made for guidance 1. Higher values can take twice as long and overdrive the colors."
     : null;
 }
