@@ -124,7 +124,7 @@ export function externalModelCapabilities({
       canRunCode &&
       (savedPill("codeToolsEnabled", CHAT_CODE_TOOLS_ENABLED_KEY, checkpoint) ??
         false),
-    // Off by default: Anthropic bills per fetch.
+    // Default Fetch off (Anthropic bills per fetch); deliberate opt-in.
     webFetchToolsEnabled:
       supportsBuiltinWebFetch &&
       (savedPill(
