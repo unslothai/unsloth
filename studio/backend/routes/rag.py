@@ -1229,7 +1229,6 @@ def _scanned_page_text(
     from core.rag import captioner, parsers, pdf_ocr
 
     scanned = [page.page_number for page in pages if page.needs_ocr]
-    # pdf_ocr.ocr_pages takes MUPDF_LOCK even for no pages, stalling text-only reads behind ingestion OCR.
     if not scanned:
         return {}, [], len(pages)
     wanted = scanned[: config.OCR_MAX_PAGES]

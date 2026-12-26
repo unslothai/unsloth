@@ -66,6 +66,9 @@ _EXPERT_COUNT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
 _ACTIVATION_SHARE = 0.2
 # Qwen4-35B in 4-bit on a 24 GB card reserved 22.2 GiB over 48 steps; _ACTIVATION_SHARE would allow only 20.7.
 _EP_ACTIVATION_SHARE = 0.27
+# The GGUF sizes count every expert adapter (a prequantized bitsandbytes stack's are undercounted): the same run less
+# those is 5.2 GiB.
+_EP_GGUF_ACTIVATION_SHARE = 0.22
 # Layers' worth of slots that offload_layers = N keeps on the GPU: the running layer and prefetch_depth (2) more.
 _EP_SWAP_SLOTS = 3
 _LORA_RANK = 16  # get_peft_model's default r
@@ -473,6 +476,146 @@ def _gguf_route(call):
             else "which shards it after the load"
         ),
     )
+
+
+_EP_AUTO_GGUF = {
+    "qwen3moe": "qwen3_moe", "qwen35moe": "qwen3_5_moe", "qwen4exp": "qwen4_exp", "gemma4": "gemma4",
+}  # fmt: skip
+_GGUF_EXPERT_STACK = re.compile(r"blk\.\d+\.ffn_(gate|up|down|gate_up)_exps\.weight$")
+_GGUF_TABLES = ("per_layer_token_embd.weight",)
+
+
+def _gguf_moe_sizes(
+    architecture,
+    tensors,
+    dtype_bytes = 2,
+    lora_rank = _LORA_RANK,
+    tables = True,
+):
+    counts, weights, lora, expert_weights, expert_lora, gates = set(), 0, 0, 0, 0, {}
+    for name, shape, nbytes, unpacked in tensors:
+        if tables and architecture == "qwen4exp" and name in _GGUF_TABLES:
+            continue
+        block = name.startswith("blk.")
+        held = (
+            int(nbytes)
+            if block and not unpacked
+            else max(int(nbytes), math.prod(shape) * dtype_bytes)
+        )
+        weights += held
+        stack = _GGUF_EXPERT_STACK.match(name)
+        if stack is not None and len(shape) == 3:
+            counts.add(int(shape[0]))
+            adapter = lora_rank * math.prod(shape[:1]) * (int(shape[1]) + int(shape[2]))
+            if stack[1] in ("gate", "up"):
+                # The load joins gate and up into one gate_up_proj: one adapter input, not two.
+                other = gates.setdefault(name.split(".ffn_")[0], [])
+                if other:
+                    adapter -= lora_rank * int(shape[0]) * int(shape[2])
+                other.append(name)
+            expert_weights += held
+            expert_lora += adapter
+            lora += adapter
+        elif (
+            block
+            and len(shape) == 2
+            and not unpacked
+            and "norm" not in name
+            and "gate_inp" not in name
+        ):
+            lora += lora_rank * (int(shape[0]) + int(shape[1]))
+    if len(counts) != 1 or min(counts) < 2:
+        return None
+    return counts.pop(), weights, lora, expert_weights, expert_lora
+
+
+def _gguf_moe_header(call):
+    from .models import gguf_packed
+
+    name = call.get("model_name") or call.get("pretrained_model_name_or_path")
+    keys = ("token", "revision", "cache_dir", "local_files_only", "subfolder")
+    paths = gguf_packed._gguf_local_paths(name, call["gguf_file"], {k: call.get(k) for k in keys})
+    with gguf_packed._gguf_reader_types():
+        header, _ = gguf_packed._merged_header(paths[0])
+    unpacked = gguf_packed._UNPACKED_TYPES
+    types = {t.name: int(t.ggml_type) for t in header.tensors}
+
+    def dense(name):
+        # Joined gate / up experts of two types are padded or dequantized: 16-bit covers both.
+        other = name.replace("_gate_exps.", "_up_exps.")
+        if other == name:
+            other = name.replace("_up_exps.", "_gate_exps.")
+        return types[name] in unpacked or types.get(other, types[name]) != types[name]
+
+    return header.architecture, [
+        (t.name, tuple(t.shape), int(t.nbytes), dense(t.name)) for t in header.tensors
+    ]
+
+
+def _ep_bf16_lora(expert_bytes, adapter_bytes, base):
+    import torch
+
+    if not torch.cuda.is_available():
+        return False
+    from .models.loader import _auto_bf16_lora_choice
+    from .optimizers.bf16_stochastic_rounding import bf16_stochastic_rounding_enabled
+
+    if not bf16_stochastic_rounding_enabled():
+        return False
+    enabled = os.environ.get("UNSLOTH_AUTO_BF16_LORA", "1").strip().lower() not in _FALSY
+    free = _budget()[0] - base - adapter_bytes
+    return _auto_bf16_lora_choice(
+        expert_bytes, adapter_bytes, max(free, 1), torch.cuda.is_bf16_supported(), enabled
+    )
+
+
+def _gguf_moe_estimate(call, probe):
+    if not call.get("gguf_packed") or not _ep_auto_enabled() or call.get("fast_inference"):
+        return None
+    if not _fsdp2_keeps_packed():
+        return None  # FSDP2 is no fallback on this torch: _gguf_route takes DDP
+    if any(
+        os.environ.get(env, "") not in ("", "0")
+        for env in ("UNSLOTH_FORCE_FLOAT32", "UNSLOTH_FORCE_CUSTOM_DTYPE")
+    ):
+        return None
+    try:
+        if _ep_load_refusal({k: v for k, v in call.items() if k != "config"}, None) is not None:
+            return None
+        architecture, tensors = _gguf_moe_header(call)
+        if architecture not in _EP_AUTO_GGUF or not _fused_experts_transformers():
+            return None
+        mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
+        loaded = _loaded_dtype(call.get("dtype") or call.get("torch_dtype"), _loader_precision()[0])
+        sizes = _gguf_moe_sizes(
+            architecture, tensors, 4 if loaded == "float32" else 2, tables = mode != "gpu"
+        )
+        if sizes is None:
+            return None
+        from .models.ep_native import ep_size_for
+
+        experts, weights, lora, expert_weights, expert_lora = sizes
+        ep = ep_size_for(experts, _world(os.environ))
+    except Exception:
+        return None
+    probe["refusal"] = "a gguf_file load is not sized for block swap"
+    full_state = training_state_bytes(lora, grad_itemsize = 4)
+    if ep is not None:
+        mine = lora - expert_lora + expert_lora // ep
+        base = weights - expert_weights + expert_weights // ep
+        adapters = 4 * mine
+        state = training_state_bytes(mine, grad_itemsize = 4) - 4 * (expert_lora // ep)
+        if loaded != "float16" and _ep_bf16_lora(4 * (expert_lora // ep), adapters, base):
+            adapters, state = adapters // 2, state // 2
+        probe["ep"] = dict(
+            size = ep,
+            experts = experts,
+            weights = base + adapters,
+            state = state,
+            share = _EP_GGUF_ACTIVATION_SHARE,
+            refusal = "it is not measured with packed GGUF experts",
+        )
+    return weights + 4 * lora, full_state, 0
 
 
 class _NvmlPciInfo(ctypes.Structure):
@@ -896,8 +1039,9 @@ def _resolve(
         ep = (offload or {}).get("ep")
         if ep is not None:
             ep_fits, ep_need = decide(
-                ep["weights"], ep["state"], capacity, total, share = _EP_ACTIVATION_SHARE
-            )
+                ep["weights"], ep["state"], capacity, total,
+                share = ep.get("share", _EP_ACTIVATION_SHARE),
+            )  # fmt: skip
             entry.update(
                 ep_size = ep["size"] if ep_fits else None,
                 ep_experts = ep["experts"],
@@ -1396,7 +1540,10 @@ def _peft_base(name, call, revision):
         )
     except Exception:
         return None
-    return getattr(config, "base_model_name_or_path", None) or None
+    base = getattr(config, "base_model_name_or_path", None) or None
+    from ._fp8_adapter import fp8_copy_source
+
+    return (fp8_copy_source(base) or {}).get("model_name", base)
 
 
 def _loader_precision():
@@ -1832,6 +1979,9 @@ def resolve_for_load(loader, args, kwargs):
                     "offload_layers = 'auto' on a gguf_packed = True load streams decoder layers from host RAM "
                     "(block swap), so the weights need no sharding and DDP is used",
                 )
+            sized = _gguf_moe_estimate(call, probe)
+            if sized is not None:
+                return sized
             _gguf_route(call)
         probe["refusal"] = _block_swap_refusal(call)
         if call.get("quantization_config") is not None or call.get("load_in_fp8") not in (

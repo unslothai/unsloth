@@ -27,7 +27,7 @@ from core.inference.audio_cpp_models import AudioCppModel
 from core.inference.audio_cpp_failures import classify_audio_cpp_failure
 from core.inference.audio_errors import sanitize_runtime_tail
 from loggers import get_logger
-from utils import binary_scan
+from utils import binary_scan, gpu_stop
 from utils.prebuilt.child_env import isolate_home, scrub_env
 from utils.rocm_blas_env import strip_torch_blas_env
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs
@@ -792,6 +792,8 @@ class AudioCppServer:
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout = timeout)
         done = threading.Event()
         outcome: dict = {}
+        pid = getattr(getattr(self, "process", None), "pid", None)
+        gpu_stop.begin_work(pid)
 
         def round_trip() -> None:
             try:
@@ -832,6 +834,7 @@ class AudioCppServer:
                         raise AudioCppRequestCancelledError("Request cancelled.")
             if "error" in outcome:
                 raise outcome["error"]
+            gpu_stop.end_work(pid)
             return outcome["result"]
         except AudioCppRequestCancelledError:
             raise
@@ -921,6 +924,7 @@ class AudioCppServer:
                     shutil.rmtree(self._config_dir, ignore_errors = True)
                     return
         forget_pid(process.pid)
+        gpu_stop.wake_card_if_it_worked(process.pid)
         shutil.rmtree(self._config_dir, ignore_errors = True)
 
 

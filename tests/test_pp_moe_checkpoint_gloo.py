@@ -426,7 +426,8 @@ def test_the_default_run_is_supported(mode, memory, compile):
 
 def test_what_no_run_covers_stays_refused():
     for kw in (
-        {"pp": 4},
+        {"pp": 3},
+        {"pp": 4, "mode": "qlora"},
         {"compile": "block", "torch": (2, 12)},
         {"compile": "block", "packing": True},
         {"compile": "block", "pp": 4},
