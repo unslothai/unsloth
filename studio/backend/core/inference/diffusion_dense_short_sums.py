@@ -283,7 +283,9 @@ def is_short_sum_linear(module: Any) -> bool:
 
 
 def _flipped(linear: Any) -> bool:
-    return int(getattr(linear, _FLAG_ATTR)) != 0
+    """Whether the weight holds scaled fp16; at another address it was replaced by a plain bf16 one."""
+    flag = int(getattr(linear, _FLAG_ATTR))
+    return flag != 0 and flag == linear.weight.data_ptr()
 
 
 def _as_fp16(w: Any) -> Any:
@@ -361,11 +363,12 @@ class _Group:
             whole = self.members[0][0]()
             if self.kept is None:
                 return False
-            if whole is None:
-                # the joined layer is gone, its parts live on
+            if whole is None or not _flipped(whole):
+                # the joined layer or its weight is gone, its parts live on
                 with torch.inference_mode():
                     for linear, _first in self.linears():
-                        linear.weight.data.copy_(self.exact(linear))
+                        if _flipped(linear):
+                            linear.weight.data.copy_(self.exact(linear))
                         getattr(linear, _FLAG_ATTR).zero_()
                 self.kept = None
                 return True

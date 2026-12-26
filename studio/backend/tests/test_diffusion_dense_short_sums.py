@@ -315,6 +315,10 @@ def test_a_replaced_weight_runs_the_stock_product(card):
     engage(root)
     up.weight.data = host
     assert torch.equal(up(x), want)
+    assert torch.equal(root.state_dict()["blocks.0.up.weight"], host)
+    assert torch.equal(copy.deepcopy(root).blocks[0].up.weight, host)
+    ds.give_back(pipe_of(root))
+    assert torch.equal(up.weight, host) and torch.equal(up(x), want)
 
 
 @pytest.mark.parametrize("disarm", [True, False])
