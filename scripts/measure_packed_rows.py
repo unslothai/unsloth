@@ -1,17 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Which causal LM classes of Transformers keep packed documents apart, measured on tiny random copies on the CPU.
+"""Which causal LM classes of Transformers keep packed documents apart, measured on tiny random copies.
 
-    python scripts/measure_packed_rows.py measure OUT.json [--shard I/N]   # once per Transformers version
+    python scripts/measure_packed_rows.py measure OUT.json [--shard I/N]   # once per Transformers version, CPU
+    python scripts/measure_packed_rows.py loaded OUT.json [--shard I/N]    # then on a GPU: adds to OUT.json
     python scripts/measure_packed_rows.py write OUT.json [OUT.json ...]    # unsloth/_packed_rows_measured.py
 
 `write` keeps what it does not measure again, so a new Transformers version needs only its own OUT.json. A class goes
-on the list when it is clean with sdpa and eager (or with eager alone if it has no sdpa) on every version measured."""
+on the list when it is clean with sdpa and eager (or with eager alone if it has no sdpa) and as Unsloth loads it, on
+every version measured. `loaded` matters because Unsloth replaces parts of some classes: its gpt-oss mixes documents,
+the one of Transformers does not."""
 
 import argparse
 import gc
 import json
+import os
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 VOCAB = 160
@@ -189,9 +196,10 @@ def second_document_moves(model):
     """Largest change of the second document's logits when the first one changes: (packed, without a border)."""
     import torch
 
+    device = next(model.parameters()).device
     generator = torch.Generator().manual_seed(1)
-    a, a2, b = (torch.randint(10, VOCAB, (n,), generator = generator) for n in (12, 12, 9))
-    packed = torch.cat([torch.arange(12), torch.arange(9)])[None]
+    a, a2, b = (torch.randint(10, VOCAB, (n,), generator = generator).to(device) for n in (12, 12, 9))
+    packed = torch.cat([torch.arange(12), torch.arange(9)])[None].to(device)
 
     def moves(position_ids):
         with torch.no_grad():
@@ -205,7 +213,7 @@ def second_document_moves(model):
             )
         return float((x.float() - y.float()).abs().max())
 
-    return moves(packed), moves(torch.arange(21)[None])
+    return moves(packed), moves(torch.arange(21, device = device)[None])
 
 
 def tiny_model(name, model_type, implementation):
@@ -266,9 +274,66 @@ def measure(name, model_type):
     return out
 
 
+def _tiny_tokenizer():
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    special = ["<pad>", "<s>", "</s>", "<unk>"]
+    words = special + [f"w{i}" for i in range(len(special), VOCAB)]
+    tokenizer = Tokenizer(models.WordLevel({w: i for i, w in enumerate(words)}, unk_token = "<unk>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    return PreTrainedTokenizerFast(
+        tokenizer_object = tokenizer,
+        pad_token = "<pad>",
+        bos_token = "<s>",
+        eos_token = "</s>",
+        unk_token = "<unk>",
+    )
+
+
+def measure_loaded(name, model_type):
+    """The class as FastLanguageModel hands it out, in train mode. In a process of its own: the patches stay."""
+    os.environ["UNSLOTH_RETURN_LOGITS"] = "1"
+    import torch
+    from unsloth import FastLanguageModel
+    from unsloth._packed_rows import _packed_rows_verdict
+
+    if not torch.cuda.is_available():
+        # On a CPU Unsloth leaves gpt-oss as it is, so it looks clean there.
+        raise SystemExit("`loaded` needs a GPU")
+
+    with tempfile.TemporaryDirectory() as folder:
+        folder = os.path.join(folder, f"tiny-{model_type.replace('_', '-')}")
+        tiny_model(name, model_type, "eager").save_pretrained(folder)
+        _tiny_tokenizer().save_pretrained(folder)
+        model, _ = FastLanguageModel.from_pretrained(
+            folder, max_seq_length = 256, dtype = torch.float32, load_in_4bit = False
+        )
+    model.train()
+    verdict = _packed_rows_verdict(model, model.config)
+    moved, control = second_document_moves(model)
+    if verdict == "as_is" and moved <= _LIMIT * control and control > 0:
+        return "clean"
+    return f"loaded by Unsloth: {verdict}, moves {moved:.2g} of {control:.2g}"
+
+
+def _loaded_in_a_process(name, model_type):
+    command = [sys.executable, __file__, "one", name, model_type]
+    try:
+        run = subprocess.run(command, capture_output = True, text = True, timeout = 600)
+    except subprocess.TimeoutExpired:
+        return "loaded by Unsloth: no answer after 600 s"
+    answer = [line[8:] for line in run.stdout.splitlines() if line.startswith("ANSWER: ")]
+    if run.returncode == 0 and answer:
+        return answer[-1]
+    error = (run.stderr.strip().splitlines() or ["no output"])[-1]
+    return f"loaded by Unsloth: stopped, {error[:200]}"
+
+
 def is_clean(result):
     no_sdpa = "does not support an attention implementation" in result["sdpa"]
-    return result["eager"] == "clean" and (result["sdpa"] == "clean" or no_sdpa)
+    stock = result["eager"] == "clean" and (result["sdpa"] == "clean" or no_sdpa)
+    return stock and result.get("loaded") == "clean"
 
 
 def write(paths, target = TARGET):
@@ -286,14 +351,16 @@ def write(paths, target = TARGET):
                     apart.add(name)
             else:
                 apart.discard(name)
-                why = next(v for v in (result["eager"], result["sdpa"]) if v != "clean")
+                loaded = result.get("loaded", "not measured as Unsloth loads it")
+                stock = [v for v in (result["eager"], result["sdpa"]) if v != "clean"]
+                why = stock[0] if stock and not is_clean({**result, "loaded": "clean"}) else loaded
                 other[name] = " ".join(why.split())[:90]
     lines = [
         "# SPDX-License-Identifier: AGPL-3.0-only",
         "# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.",
         "",
         '"""Written by scripts/measure_packed_rows.py: do not edit. Which causal LM classes of Transformers keep packed',
-        'documents apart with sdpa and eager attention, on tiny random copies."""',
+        'documents apart, with sdpa and eager attention and as Unsloth loads them, on tiny random copies."""',
         "",
         "MEASURED_WITH = " + json.dumps(sorted(versions)),
         "",
@@ -315,23 +382,44 @@ def write(paths, target = TARGET):
 def main():
     parser = argparse.ArgumentParser(description = __doc__.splitlines()[0])
     commands = parser.add_subparsers(dest = "command", required = True)
-    run = commands.add_parser("measure")
-    run.add_argument("out")
-    run.add_argument("--shard", default = "0/1")
+    for command in ("measure", "loaded"):
+        run = commands.add_parser(command)
+        run.add_argument("out")
+        run.add_argument("--shard", default = "0/1")
     commands.add_parser("write").add_argument("results", nargs = "+")
+    one = commands.add_parser("one")
+    one.add_argument("name")
+    one.add_argument("model_type")
     args = parser.parse_args()
     if args.command == "write":
         return write(args.results)
     import unsloth  # noqa: F401
     import transformers
 
+    if args.command == "one":
+        return print("ANSWER: " + measure_loaded(args.name, args.model_type), flush = True)
     index, count = map(int, args.shard.split("/"))
-    classes = {}
+    out = Path(args.out)
+    data = {"transformers": transformers.__version__, "classes": {}}
+    if args.command == "loaded":
+        import torch
+
+        if not torch.cuda.is_available():
+            raise SystemExit(
+                "`loaded` needs a GPU: on a CPU Unsloth leaves some classes as they are"
+            )
+        data = json.loads(out.read_text(encoding = "utf-8"))
+        if data["transformers"] != transformers.__version__:
+            raise SystemExit(f"{out} was measured with Transformers {data['transformers']}")
     for name, model_type in sorted(causal_lm_classes().items())[index::count]:
-        classes[name] = measure(name, model_type)
-        print(name, classes[name], flush = True)
-        data = {"transformers": transformers.__version__, "classes": classes}
-        Path(args.out).write_text(json.dumps(data, indent = 1), encoding = "utf-8", newline = "\n")
+        if args.command == "measure":
+            data["classes"][name] = measure(name, model_type)
+        elif is_clean({**data["classes"][name], "loaded": "clean"}):
+            data["classes"][name]["loaded"] = _loaded_in_a_process(name, model_type)
+        else:
+            continue
+        print(name, data["classes"][name], flush = True)
+        out.write_text(json.dumps(data, indent = 1), encoding = "utf-8", newline = "\n")
 
 
 if __name__ == "__main__":
