@@ -107,8 +107,11 @@ def _answer_text(value: Any, column: Any = None) -> str:
         return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
         value = _single_answer(value)
-    if isinstance(value, dict) and "content" not in value:
-        answer = value.get("value", value.get("text"))
+    if isinstance(value, dict) and value.get("content") is None:
+        # Arrow fills missing fields in a struct with null.
+        answer = value.get("value")
+        if answer is None:
+            answer = value.get("text")
         value = _nested_answer(value) if answer is None else answer
     if isinstance(value, (list, tuple)) and value and not isinstance(value[0], dict):
         value = next((v for v in value if v is not None and str(v).strip()), None)
