@@ -89,7 +89,7 @@ test("a recording belongs to the unsent chat it was given to, and to a chat once
 
 test("unsent files are not put into the saved chat that is about to show", () => {
   const key = inBox("useDraftFiles(", ", draftScope");
-  const box = { incognito: false, draftQueryId: null, requestedThread: "local", composerIdentity: "local", composerDraftClosed: () => false, draftThreadId: "__new__", draftKey: "slot" };
+  const box = { requestedThread: "local", composerIdentity: "local", composerDraftClosed: () => false, draftThreadId: "__new__", shownDraftKey: "slot" };
   assert.equal(key(box), "slot");
   assert.equal(key({ ...box, requestedThread: "saved" }), null);
 });

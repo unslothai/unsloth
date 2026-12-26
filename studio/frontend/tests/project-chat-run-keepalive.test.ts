@@ -108,7 +108,7 @@ test("a switch that never opens releases its nonce", () => {
   );
   assert.match(
     switchSource,
-    /if \(\s*switchStateNow\.attempt === attempt &&\s*switchStateNow\.activeNonce === nonce\s*\) \{\s*switchStateNow\.activeNonce = null;\s*\}/,
+    /if \(\s*switchStateNow\.attempt === attempt &&\s*switchStateNow\.activeNonce === nonce\s*\) \{\s*switchStateNow\.activeNonce = null;[^}]*\}/,
   );
   assert.match(switchSource, /const attempt = switchState\.attempt \+ 1;/);
   assert.match(
