@@ -2785,7 +2785,8 @@ def test_prompt_switches_stay_off_elsewhere(tmp_path, linux, case):
         (_but(IQ3_12, ctx = "131072", target = "1104"), ROOM),
         (IQ3_16, ROOM_16_IQ3),
         (_but(Q4_16, free = 15000), ROOM_16),
-        (_but(IQ3_16, free = 15000), ROOM_16_IQ3),
+        (_but(IQ3_16, free = 14849), ROOM_16_IQ3),
+        (_but(IQ3_16, free = 15360), ROOM_16_IQ3),
     ],
 )
 def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
