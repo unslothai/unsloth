@@ -179,6 +179,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   type SetStateAction,
+  Fragment,
   createContext,
   memo,
   useCallback,
@@ -1263,7 +1264,6 @@ interface ModelRowProps {
   optionProps?: ModelRowOptionProps;
   onArrowDownIntoChildren?: () => boolean;
   capabilities?: ModelCapabilities;
-  hideOwner?: boolean;
   downloaded?: boolean;
   partial?: boolean;
   /** Undefined reads as not resumable, so the mark never promises a resume. */
@@ -1294,7 +1294,6 @@ const ModelRowView = memo(function ModelRowView({
   optionProps,
   onArrowDownIntoChildren,
   capabilities,
-  hideOwner,
   downloaded,
   partial,
   partialResumable,
@@ -1326,7 +1325,7 @@ const ModelRowView = memo(function ModelRowView({
       : null;
 
   const { owner, name } = splitRepoLabel(label);
-  const showOwner = !!owner && !hideOwner && !isUnslothOwner(owner);
+  const showOwner = !!owner && !isUnslothOwner(owner);
   const parsed = parseMetaTokens(meta);
   const paramLabel = parsed.param ?? extractParamLabel(name) ?? null;
   const caps = capabilities ?? detectCapabilities({ id: label });
@@ -1716,6 +1715,7 @@ interface DeviceRowActions {
     repoId: string,
     quant: string,
     expectedBytes: number,
+    cachePath?: string | null,
   ) => Promise<void> | void;
   reportVision: (repoId: string, hasVision: boolean) => void;
   focusOption: (optionKey: string) => void;
@@ -1996,8 +1996,15 @@ function renderDeviceGgufExpander({
       systemRamGb={expander.systemRamGb}
       budgetKnown={expander.budgetKnown}
       variantActions={{
-        onUpdate: (quant, expectedBytes) =>
-          actions.get().updateGgufVariant(c.repo_id, quant, expectedBytes),
+        onUpdate: (quant, expectedBytes, cachePath) =>
+          actions
+            .get()
+            .updateGgufVariant(
+              c.repo_id,
+              quant,
+              expectedBytes,
+              cachePath ?? c.cache_path,
+            ),
         updateDisabled,
         onDelete: async (quant, cachePath, together) => {
           const a = actions.get();
@@ -2764,7 +2771,11 @@ function GgufVariantExpander({
   onConfigure?: (id: string, meta: ModelSelectorChangeMeta) => void;
   sourceOverride?: ModelSelectorChangeMeta["source"];
   variantActions?: {
-    onUpdate?: (quant: string, expectedBytes: number) => Promise<void> | void;
+    onUpdate?: (
+      quant: string,
+      expectedBytes: number,
+      cachePath?: string | null,
+    ) => Promise<void> | void;
     updateTitle?: string;
     renderUpdateDescription?: (quant: string) => ReactNode;
     getUpdateSuccessMessage?: (quant: string) => string;
@@ -3433,7 +3444,11 @@ function GgufVariantExpander({
                         variant: v.quant,
                         disabled: updateDisabled,
                         onConfirm: () =>
-                          onUpdateVariant(v.quant, expectedBytes),
+                          onUpdateVariant(
+                            v.quant,
+                            expectedBytes,
+                            v.cache_ref ?? v.cache_path,
+                          ),
                         onUpdated: () => setRefreshKey((key) => key + 1),
                       }
                     : undefined
@@ -4467,14 +4482,21 @@ export function HubModelPicker({
     void pickerInventory.refreshInventory();
   }, [pickerInventory.refreshInventory]);
 
-  const startManagedUpdate = useCallback(
-    (repoId: string, variant: string, expectedBytes: number) => {
+  const updateGgufVariant = useCallback(
+    (
+      repoId: string,
+      variant: string,
+      expectedBytes: number,
+      cachePath?: string | null,
+    ) => {
       return downloadManager
         .requestStart({
           kind: "model",
           repoId,
           variant,
           expectedBytes,
+          // Update the copy on disk, not whatever folder new downloads go to.
+          ...(cachePath ? { updateCachePath: cachePath } : { downloadDir: null }),
         })
         .then((outcome) => {
           if (outcome === "conflict") {
@@ -4489,12 +4511,6 @@ export function HubModelPicker({
         });
     },
     [],
-  );
-
-  const updateGgufVariant = useCallback(
-    (repoId: string, quant: string, expectedBytes: number) =>
-      startManagedUpdate(repoId, quant, expectedBytes),
-    [startManagedUpdate],
   );
 
   useEffect(() => {
@@ -4993,7 +5009,22 @@ export function HubModelPicker({
     diffusionLoad,
   ]);
 
-  // A listing row wins over its curated seed.
+  const listedRowById = useMemo(() => {
+    const map = new Map<string, HfModelResult>();
+    for (const r of [...results, ...recommendedSearch.results]) {
+      if (r.totalParams) map.set(r.id, r);
+    }
+    return map;
+  }, [results, recommendedSearch.results]);
+  const rowTotalParams = useCallback(
+    (row: { id: string; totalParams?: number }) =>
+      listedRowById.get(row.id)?.totalParams ??
+      row.totalParams ??
+      (catalog ? curatedTotalParamsFor(row.id, catalog) : undefined),
+    [listedRowById, catalog],
+  );
+
+  // The first list naming a repo wins; the seeds keep the chip of a curated row no listing returns.
   const recommendedMeta = useMemo(() => {
     const map = new Map<
       string,
@@ -5045,6 +5076,16 @@ export function HubModelPicker({
       ...catalogSeedRows,
       ...communityBrowse.results,
       ...moreRows,
+      ...results,
+      ...communityQuerySearch.results,
+      ...recommendedIds.map(
+        (id): HfModelResult => ({
+          id,
+          downloads: 0,
+          likes: 0,
+          isGguf: isKnownGgufRepo(id),
+        }),
+      ),
     ]) {
       if (map.has(r.id)) continue;
       const rowGpu = gpuFor(r.id);
@@ -5053,7 +5094,10 @@ export function HubModelPicker({
         ? rowGpu
         : loadScopedGpu(inferenceGpu, Boolean(task));
       const isG = isKnownGgufRepo(r.id);
-      const ggufParams = r.totalParams ?? paramsFromId(r.id);
+      const totalParams = rowTotalParams(r);
+      const ggufParams = totalParams ?? paramsFromId(r.id);
+      const checkpointBytes =
+        r.estimatedSizeBytes ?? listedRowById.get(r.id)?.estimatedSizeBytes;
       const meta = isG
         ? [
             ggufParams ? formatCompact(ggufParams) : null,
@@ -5066,11 +5110,9 @@ export function HubModelPicker({
             .filter(Boolean)
             .join(" · ")
         : [
-            r.totalParams
-              ? formatCompact(r.totalParams)
-              : extractParamLabel(r.id),
+            totalParams ? formatCompact(totalParams) : extractParamLabel(r.id),
             isMlxId(r.id, hasMlxCardTag(r)) ? "MLX" : "Safetensors",
-            r.estimatedSizeBytes ? compactBytes(r.estimatedSizeBytes) : null,
+            checkpointBytes ? compactBytes(checkpointBytes) : null,
           ]
             .filter(Boolean)
             .join(" · ") || null;
@@ -5115,8 +5157,9 @@ export function HubModelPicker({
         });
         continue;
       }
-      const est = r.totalParams
-        ? estimateLoadingVram(r.totalParams, "qlora")
+      // Audio checkpoints load in 16-bit: the Audio page sends load_in_4bit false.
+      const est = totalParams
+        ? estimateLoadingVram(totalParams, audioTaskPicker ? "full" : "qlora")
         : 0;
       map.set(r.id, { meta, status: checkpointFit(est, diffusionLoad ? rowGpu : gpu, !task), est });
     }
@@ -5128,8 +5171,13 @@ export function HubModelPicker({
     communityBrowse.results,
     catalogSeedRows,
     moreRows,
-    catalog,
+    results,
+    communityQuerySearch.results,
+    recommendedIds,
+    listedRowById,
+    rowTotalParams,
     catalogFit,
+    audioTaskPicker,
     task,
     isKnownGgufRepo,
     gpu,
@@ -6190,14 +6238,6 @@ export function HubModelPicker({
     [keptFirstCachedModelRows, pinnedSet],
   );
 
-  const recommendedParamCountById = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const r of [...results, ...recommendedSearch.results]) {
-      if (r.totalParams) map.set(r.id, r.totalParams);
-    }
-    return map;
-  }, [results, recommendedSearch.results]);
-
   // Shared so a curated id one list drops cannot return via the other.
   const searchRowFits = useCallback(
     (row: {
@@ -6212,10 +6252,7 @@ export function HubModelPicker({
         {
           ...row,
           // A repo no listing returns must still be sizable or `requireKnown` hides it.
-          totalParams:
-            row.totalParams ??
-            recommendedParamCountById.get(row.id) ??
-            (catalog ? curatedTotalParamsFor(row.id, catalog) : undefined),
+          totalParams: rowTotalParams(row),
         },
         {
           isGguf: isKnownGgufRepo(row.id),
@@ -6240,7 +6277,7 @@ export function HubModelPicker({
       gpuFor,
       inferenceGpu,
       isKnownGgufRepo,
-      recommendedParamCountById,
+      rowTotalParams,
       task,
     ],
   );
@@ -6715,85 +6752,6 @@ export function HubModelPicker({
     selectedOptionKey: selectedHubOptionKey,
   });
 
-  const metricsById = useMemo(
-    () =>
-      new Map(
-        results
-          .filter((result) => result.totalParams || result.estimatedSizeBytes)
-          .map((result) => [
-            result.id,
-            result.estimatedSizeBytes
-              ? `~${compactBytes(result.estimatedSizeBytes)}`
-              : formatCompact(result.totalParams!),
-          ]),
-      ),
-    [results],
-  );
-
-  const vramMap = useMemo(() => {
-    const map = new Map<
-      string,
-      { est: number; status: VramFitStatus | null; detail: string | null }
-    >();
-    for (const r of results) {
-      const detail = r.totalParams ? formatCompact(r.totalParams) : null;
-      if (r.totalParams) {
-        const est = estimateLoadingVram(r.totalParams, "qlora");
-        const rowGpu = diffusionLoad ? gpuFor(r.id) : gpu;
-        map.set(r.id, { est, status: checkpointFit(est, rowGpu, !task), detail });
-      } else {
-        map.set(r.id, { est: 0, status: null, detail });
-      }
-    }
-    return map;
-  }, [results, gpu, gpuFor, diffusionLoad, task]);
-
-  const recommendedVramMap = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        est: number;
-        status: PickerFitStatus | null;
-        detail: string | null;
-        budget?: CuratedBudget;
-        ramGb?: number;
-      }
-    >();
-    for (const id of filteredRecommendedIds) {
-      if (isKnownGgufRepo(id)) continue;
-      const rowGpu = gpuFor(id);
-      const totalParams = recommendedParamCountById.get(id) ?? paramsFromId(id);
-      // Searching must not change a row's device verdict.
-      const curatedFit = catalogFit(id, artifactBudget(rowGpu));
-      if (catalog && curatedFit !== undefined) {
-        const params = totalParams ?? curatedTotalParamsFor(id, catalog);
-        map.set(id, {
-          est: curatedFit.sizeGb ? Math.round(curatedFit.sizeGb) : 0,
-          status: curatedFit.status,
-          detail: params ? formatCompact(params) : null,
-          budget: curatedBudget(curatedFit),
-          ramGb: "ramGb" in curatedFit ? curatedFit.ramGb : undefined,
-        });
-        continue;
-      }
-      if (totalParams) {
-        const est = estimateLoadingVram(totalParams, "qlora");
-        const detail = formatCompact(totalParams);
-        const estGpu = diffusionLoad ? rowGpu : gpu;
-        map.set(id, { est, status: checkpointFit(est, estGpu, !task), detail });
-      }
-    }
-    return map;
-  }, [
-    filteredRecommendedIds,
-    recommendedParamCountById,
-    isKnownGgufRepo,
-    catalog,
-    catalogFit,
-    task,
-    gpu,
-  ]);
-
   const searchHasMore =
     hasMore || (communityDiscoveryEnabled && communityQuerySearch.hasMore);
   const searchIsLoadingMore =
@@ -7114,6 +7072,105 @@ export function HubModelPicker({
     );
   };
 
+  const renderHubGgufExpander = (id: string, optionKey: string) => (
+    <GgufVariantExpander
+      diffusionLoad={diffusionLoad}
+      imageLoad={imageLoad}
+      hostPooledMemory={gpu.loadDeviceSharesHostMemory}
+      gpuCount={expanderGpuCount}
+      repoId={id}
+      loadedQuants={loadedQuantsFor(id)}
+      pipelineTag={pipelineTagById.get(id) ?? null}
+      onSelect={onSelect}
+      resolveDownloadFootprint={resolveDownloadFootprint}
+      onConfigure={onConfigure}
+      hfToken={hfToken || undefined}
+      parentOptionKey={optionKey}
+      onNavigatePastStart={() => hubModelList.focusOption(optionKey)}
+      onNavigatePastEnd={() => hubModelList.moveFocus(optionKey, "next")}
+      gpuGb={mediaGpuGb(id) ?? expanderGpuGb}
+      systemRamGb={expanderRamGb || undefined}
+      budgetKnown={expanderBudgetGpu.budgetKnown}
+      variantActions={{
+        onUpdate: (quant, expectedBytes, cachePath) =>
+          updateGgufVariant(id, quant, expectedBytes, cachePath),
+        updateDisabled: loadedModelId === id,
+        onDelete: async (quant, cachePath, together) => {
+          await deleteCachedModel(
+            id,
+            quant,
+            hfToken || undefined,
+            cachePath ?? undefined,
+            false,
+            together,
+          );
+          prunePinnedQuantValidation(id, quant);
+          refreshCachedLists();
+        },
+      }}
+    />
+  );
+
+  const renderHubListRow = (
+    id: string,
+    list: "recommended" | "search-recommended" | "search-hf",
+  ) => {
+    const info = recommendedMeta.get(id);
+    const more = moreById.get(id.toLowerCase());
+    const { name, tags } = curatedRow(id);
+    const isG = isKnownGgufRepo(id);
+    const optionKey = makeModelOptionKey(list, id);
+    const expanded = expandedGguf === id;
+    return (
+      <div key={id}>
+        {renderHubModelRow(
+          id,
+          <ModelRow
+            label={more?.name ?? name}
+            tags={tags}
+            hubUrl={hubRepoUrl(id)}
+            tooltipText={
+              more?.description ? (
+                <>
+                  <span className="block break-words">{more.name}</span>
+                  <span className="block text-ui-10 mt-1">
+                    {more.description}
+                  </span>
+                </>
+              ) : undefined
+            }
+            alignMeta="hub"
+            showSize={hubRowsShowSize || Boolean(more)}
+            downloaded={cachedIdFor(id) !== null}
+            partial={isPartialRow(id)}
+            partialResumable={partialResumableSet.has(id.toLowerCase())}
+            capabilities={capsById.get(id)}
+            meta={info?.meta ?? (isG ? "GGUF" : extractParamLabel(id))}
+            selected={isValueRow(id)}
+            loaded={isRuntimeLoadedModel(
+              loadedModelId,
+              activeGgufVariant,
+              id,
+              isG ? "required" : "none",
+              aliasesOf(id),
+            )}
+            optionProps={hubModelList.getOptionProps(optionKey, isValueRow(id))}
+            onClick={() => handleModelClick(id)}
+            vramStatus={info?.status ?? null}
+            vramEst={info?.est}
+            vramBudget={info?.budget}
+            offloadRamGb={info?.ramGb}
+            gpuGb={mediaGpuGb(id) ?? (isG ? expanderGpuGb : expanderSystemGpuGb)}
+            onArrowDownIntoChildren={
+              expanded ? () => focusFirstChildOption(optionKey) : undefined
+            }
+          />,
+        )}
+        {expanded && renderHubGgufExpander(id, optionKey)}
+      </div>
+    );
+  };
+
   const renderPinnedDragRow = (
     drag: ReturnType<typeof usePinnedRowDrag>,
     key: string,
@@ -7241,7 +7298,6 @@ export function HubModelPicker({
             <ModelRow
               label={entry.id}
               tooltipText={entry.id}
-              hideOwner={isUnslothOwned(entry.id)}
               alignMeta="hub"
               meta={quant ? "GGUF" : extractParamLabel(entry.id)}
               tags={quant ? [ggufQuantChipLabel(quant)] : undefined}
@@ -7311,41 +7367,7 @@ export function HubModelPicker({
             )}
           </span>
         </div>
-        {expanded && (
-          <GgufVariantExpander
-            diffusionLoad={diffusionLoad}
-            imageLoad={imageLoad}
-            hostPooledMemory={gpu.loadDeviceSharesHostMemory}
-            gpuCount={expanderGpuCount}
-            repoId={entry.id}
-            loadedQuants={loadedQuantsFor(entry.id)}
-            pipelineTag={pipelineTagById.get(entry.id) ?? null}
-            onSelect={onSelect}
-            resolveDownloadFootprint={resolveDownloadFootprint}
-            onConfigure={onConfigure}
-            hfToken={hfToken || undefined}
-            parentOptionKey={optionKey}
-            onNavigatePastStart={() => hubModelList.focusOption(optionKey)}
-            onNavigatePastEnd={() => hubModelList.moveFocus(optionKey, "next")}
-            gpuGb={mediaGpuGb(entry.id) ?? expanderGpuGb}
-            systemRamGb={expanderRamGb || undefined}
-            budgetKnown={expanderBudgetGpu.budgetKnown}
-            variantActions={{
-              onDelete: async (variantQuant, cachePath, together) => {
-                await deleteCachedModel(
-                  entry.id,
-                  variantQuant,
-                  hfToken || undefined,
-                  cachePath ?? undefined,
-                  false,
-                  together,
-                );
-                prunePinnedQuantValidation(entry.id, variantQuant);
-                refreshCachedLists();
-              },
-            }}
-          />
-        )}
+        {expanded && renderHubGgufExpander(entry.id, optionKey)}
       </div>
     );
   };
@@ -8720,7 +8742,6 @@ export function HubModelPicker({
                     ) : (
                       [...recommendedRows, ...moreRows].map((r, index) => {
                         const id = r.id;
-                        const more = moreById.get(id.toLowerCase());
                         const moreLabel =
                           index === recommendedRows.length && moreModels ? (
                             <ListLabel key="more-models" divider>
@@ -8728,117 +8749,11 @@ export function HubModelPicker({
                             </ListLabel>
                           ) : null;
                         if (loadedRowIds.has(id.toLowerCase())) return moreLabel;
-                        const info = recommendedMeta.get(id);
-                        const isG = isKnownGgufRepo(id);
-                        const optionKey = makeModelOptionKey("recommended", id);
                         return (
-                          <div key={id}>
+                          <Fragment key={id}>
                             {moreLabel}
-                            {renderHubModelRow(
-                              id,
-                              <ModelRow
-                                label={more?.name ?? curatedRow(id).name}
-                                tags={curatedRow(id).tags}
-                                hubUrl={hubRepoUrl(id)}
-                                tooltipText={
-                                  more?.description ? (
-                                    <>
-                                      <span className="block break-words">
-                                        {more.name}
-                                      </span>
-                                      <span className="block text-ui-10 mt-1">
-                                        {more.description}
-                                      </span>
-                                    </>
-                                  ) : undefined
-                                }
-                                alignMeta="hub"
-                                showSize={hubRowsShowSize || Boolean(more)}
-                                // Without the owner a community row reads as an unsloth upload.
-                                hideOwner={isUnslothOwned(id)}
-                                downloaded={cachedIdFor(id) !== null}
-                                partial={isPartialRow(id)}
-                                partialResumable={partialResumableSet.has(
-                                  id.toLowerCase(),
-                                )}
-                                capabilities={capsById.get(id)}
-                                meta={
-                                  info?.meta ??
-                                  (isG ? "GGUF" : extractParamLabel(id))
-                                }
-                                selected={isValueRow(id)}
-                                loaded={isRuntimeLoadedModel(
-                                  loadedModelId,
-                                  activeGgufVariant,
-                                  id,
-                                  isG ? "required" : "none",
-                                  aliasesOf(id),
-                                )}
-                                optionProps={hubModelList.getOptionProps(
-                                  optionKey,
-                                  isValueRow(id),
-                                )}
-                                onClick={() => {
-                                  if (isG) {
-                                    setExpandedGguf((prev) =>
-                                      prev === id ? null : id,
-                                    );
-                                  } else {
-                                    handleModelClick(id);
-                                  }
-                                }}
-                                vramStatus={info?.status ?? null}
-                                vramEst={info?.est}
-                                vramBudget={info?.budget}
-                                offloadRamGb={info?.ramGb}
-                                gpuGb={mediaGpuGb(id) ?? (isG ? expanderGpuGb : expanderSystemGpuGb)}
-                                onArrowDownIntoChildren={
-                                  expandedGguf === id
-                                    ? () => focusFirstChildOption(optionKey)
-                                    : undefined
-                                }
-                              />,
-                            )}
-                            {expandedGguf === id && (
-                              <GgufVariantExpander
-                                diffusionLoad={diffusionLoad}
-                                imageLoad={imageLoad}
-                                hostPooledMemory={gpu.loadDeviceSharesHostMemory}
-                                gpuCount={expanderGpuCount}
-                                repoId={id}
-                                loadedQuants={loadedQuantsFor(id)}
-                                pipelineTag={pipelineTagById.get(id) ?? null}
-                                onSelect={onSelect}
-                                resolveDownloadFootprint={resolveDownloadFootprint}
-                                onConfigure={onConfigure}
-                                hfToken={hfToken || undefined}
-                                parentOptionKey={optionKey}
-                                onNavigatePastStart={() =>
-                                  hubModelList.focusOption(optionKey)
-                                }
-                                onNavigatePastEnd={() =>
-                                  hubModelList.moveFocus(optionKey, "next")
-                                }
-                                gpuGb={mediaGpuGb(id) ?? expanderGpuGb}
-                                systemRamGb={expanderRamGb || undefined}
-                                budgetKnown={expanderBudgetGpu.budgetKnown}
-                                variantActions={{
-                                  onDelete: async (quant, cachePath, together) => {
-                                    await deleteCachedModel(
-                                      id,
-                                      quant,
-                                      hfToken || undefined,
-                                      cachePath ?? undefined,
-                                      false,
-                                      together,
-                                    );
-                                    prunePinnedQuantValidation(id, quant);
-                                    refreshCachedLists();
-                                  },
-                                }}
-                              />
-                            )}
-                          </div>
+                            {renderHubListRow(id, "recommended")}
+                          </Fragment>
                         );
                       })
                     )}
@@ -8859,130 +8774,9 @@ export function HubModelPicker({
                 section === "recommended" &&
                 filteredRecommendedIds.length > 0 ? (
                   <>
-                    {filteredRecommendedIds.map((id) => {
-                      const vram = recommendedVramMap.get(id);
-                      const optionKey = makeModelOptionKey(
-                        "search-recommended",
-                        id,
-                      );
-                      return (
-                        <div key={id}>
-                          {renderHubModelRow(
-                            id,
-                            <ModelRow
-                              label={
-                                moreById.get(id.toLowerCase())?.name ??
-                                curatedRow(id).name
-                              }
-                              tags={curatedRow(id).tags}
-                              hubUrl={hubRepoUrl(id)}
-                              alignMeta="hub"
-                              showSize={hubRowsShowSize}
-                              downloaded={cachedIdFor(id) !== null}
-                              partial={isPartialRow(id)}
-                              partialResumable={partialResumableSet.has(
-                                id.toLowerCase(),
-                              )}
-                              capabilities={capsById.get(id)}
-                              meta={
-                                isKnownGgufRepo(id)
-                                  ? (recommendedMeta.get(id)?.meta ?? "GGUF")
-                                  : (vram?.detail ?? extractParamLabel(id))
-                              }
-                              selected={isValueRow(id)}
-                              loaded={isRuntimeLoadedModel(
-                                loadedModelId,
-                                activeGgufVariant,
-                                id,
-                                isKnownGgufRepo(id) ? "required" : "none",
-                                aliasesOf(id),
-                              )}
-                              optionProps={hubModelList.getOptionProps(
-                                optionKey,
-                                isValueRow(id),
-                              )}
-                              onClick={() => {
-                                if (isKnownGgufRepo(id)) {
-                                  setExpandedGguf((prev) =>
-                                    prev === id ? null : id,
-                                  );
-                                } else {
-                                  handleModelClick(id);
-                                }
-                              }}
-                              vramStatus={
-                                isKnownGgufRepo(id)
-                                  ? null
-                                  : (vram?.status ?? null)
-                              }
-                              vramEst={
-                                isKnownGgufRepo(id) ? undefined : vram?.est
-                              }
-                              vramBudget={
-                                isKnownGgufRepo(id) ? undefined : vram?.budget
-                              }
-                              offloadRamGb={
-                                isKnownGgufRepo(id) ? undefined : vram?.ramGb
-                              }
-                              gpuGb={
-                                mediaGpuGb(id) ??
-                                (isKnownGgufRepo(id)
-                                  ? expanderGpuGb
-                                  : expanderSystemGpuGb)
-                              }
-                              onArrowDownIntoChildren={
-                                expandedGguf === id
-                                  ? () => {
-                                      const focused =
-                                        focusFirstChildOption(optionKey);
-                                      return focused;
-                                    }
-                                  : undefined
-                              }
-                            />,
-                          )}
-                          {expandedGguf === id && (
-                            <GgufVariantExpander
-                              diffusionLoad={diffusionLoad}
-                              imageLoad={imageLoad}
-                              hostPooledMemory={gpu.loadDeviceSharesHostMemory}
-                              gpuCount={expanderGpuCount}
-                              repoId={id}
-                              loadedQuants={loadedQuantsFor(id)}
-                              pipelineTag={pipelineTagById.get(id) ?? null}
-                              onSelect={onSelect}
-                              resolveDownloadFootprint={resolveDownloadFootprint}
-                              onConfigure={onConfigure}
-                              hfToken={hfToken || undefined}
-                              parentOptionKey={optionKey}
-                              onNavigatePastStart={() =>
-                                hubModelList.focusOption(optionKey)
-                              }
-                              onNavigatePastEnd={() =>
-                                hubModelList.moveFocus(optionKey, "next")
-                              }
-                              gpuGb={mediaGpuGb(id) ?? expanderGpuGb}
-                              systemRamGb={expanderRamGb || undefined}
-                              budgetKnown={expanderBudgetGpu.budgetKnown}
-                              variantActions={{
-                                onDelete: async (quant, cachePath, together) => {
-                                  await deleteCachedModel(
-                                    id,
-                                    quant,
-                                    hfToken || undefined,
-                                    cachePath ?? undefined,
-                                    false,
-                                    together,
-                                  );
-                                  prunePinnedQuantValidation(id, quant);
-                                  refreshCachedLists();
-                                },
-                              }}
-                            />
-                          )}
-                        </div>
-                      );
-                    })}
+                    {filteredRecommendedIds.map((id) =>
+                      renderHubListRow(id, "search-recommended"),
+                    )}
                   </>
                 ) : null}
 
@@ -9010,125 +8804,7 @@ export function HubModelPicker({
                         </div>
                       )
                     ) : (
-                      searchRowIds.map((id) => {
-                        const vram = vramMap.get(id);
-                        const isSearchGguf = isKnownGgufRepo(id);
-                        const optionKey = makeModelOptionKey("search-hf", id);
-                        return (
-                          <div key={id}>
-                            {renderHubModelRow(
-                              id,
-                              <ModelRow
-                                label={curatedRow(id).name}
-                                tags={curatedRow(id).tags}
-                                hubUrl={hubRepoUrl(id)}
-                                alignMeta="hub"
-                                showSize={hubRowsShowSize}
-                                partial={isPartialRow(id)}
-                                partialResumable={partialResumableSet.has(
-                                  id.toLowerCase(),
-                                )}
-                                capabilities={capsById.get(id)}
-                                meta={
-                                  isSearchGguf
-                                    ? "GGUF"
-                                    : [
-                                        metricsById.get(id) ??
-                                          extractParamLabel(id),
-                                        isMlxId(
-                                          id,
-                                          taggedMlxIds.has(id.toLowerCase()),
-                                        )
-                                          ? "MLX"
-                                          : "Safetensors",
-                                      ]
-                                        .filter(Boolean)
-                                        .join(" · ")
-                                }
-                                selected={isValueRow(id)}
-                                loaded={isRuntimeLoadedModel(
-                                  loadedModelId,
-                                  activeGgufVariant,
-                                  id,
-                                  isSearchGguf ? "required" : "none",
-                                  aliasesOf(id),
-                                )}
-                                optionProps={hubModelList.getOptionProps(
-                                  optionKey,
-                                  isValueRow(id),
-                                )}
-                                onClick={() => {
-                                  if (isSearchGguf) {
-                                    setExpandedGguf((prev) =>
-                                      prev === id ? null : id,
-                                    );
-                                  } else {
-                                    handleModelClick(id);
-                                  }
-                                }}
-                                vramStatus={
-                                  isSearchGguf ? null : (vram?.status ?? null)
-                                }
-                                vramEst={isSearchGguf ? undefined : vram?.est}
-                                gpuGb={
-                                  mediaGpuGb(id) ??
-                                  (isSearchGguf
-                                    ? expanderGpuGb
-                                    : expanderSystemGpuGb)
-                                }
-                                onArrowDownIntoChildren={
-                                  expandedGguf === id
-                                    ? () => {
-                                        const focused =
-                                          focusFirstChildOption(optionKey);
-                                        return focused;
-                                      }
-                                    : undefined
-                                }
-                              />,
-                            )}
-                            {expandedGguf === id && (
-                              <GgufVariantExpander
-                                diffusionLoad={diffusionLoad}
-                                imageLoad={imageLoad}
-                                hostPooledMemory={gpu.loadDeviceSharesHostMemory}
-                                gpuCount={expanderGpuCount}
-                                repoId={id}
-                                loadedQuants={loadedQuantsFor(id)}
-                                pipelineTag={pipelineTagById.get(id) ?? null}
-                                onSelect={onSelect}
-                                resolveDownloadFootprint={resolveDownloadFootprint}
-                                onConfigure={onConfigure}
-                                hfToken={hfToken || undefined}
-                                parentOptionKey={optionKey}
-                                onNavigatePastStart={() =>
-                                  hubModelList.focusOption(optionKey)
-                                }
-                                onNavigatePastEnd={() =>
-                                  hubModelList.moveFocus(optionKey, "next")
-                                }
-                                gpuGb={mediaGpuGb(id) ?? expanderGpuGb}
-                                systemRamGb={expanderRamGb || undefined}
-                                budgetKnown={expanderBudgetGpu.budgetKnown}
-                                variantActions={{
-                                  onDelete: async (quant, cachePath, together) => {
-                                    await deleteCachedModel(
-                                      id,
-                                      quant,
-                                      hfToken || undefined,
-                                      cachePath ?? undefined,
-                                      false,
-                                      together,
-                                    );
-                                    prunePinnedQuantValidation(id, quant);
-                                    refreshCachedLists();
-                                  },
-                                }}
-                              />
-                            )}
-                          </div>
-                        );
-                      })
+                      searchRowIds.map((id) => renderHubListRow(id, "search-hf"))
                     )}
                     <div ref={sentinelRef} className="h-px" />
                     {searchIsLoadingMore ? (
