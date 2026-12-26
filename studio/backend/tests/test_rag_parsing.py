@@ -632,7 +632,10 @@ def _page_of_lists(
     doc = pymupdf.open()
     page = doc.new_page()
     for rule in rules:
-        page.draw_rect(rule, color = None, fill = (0, 0, 0))
+        if rule[3] - rule[1] > 3:
+            page.draw_quad(pymupdf.Rect(rule).quad)
+        else:
+            page.draw_rect(rule, color = None, fill = (0, 0, 0))
     for x, texts, *place in columns:
         top, step = place or (100, 15)
         for i, text in enumerate(texts):
@@ -796,8 +799,10 @@ def test_pdf_markdown_keeps_the_amounts_of_a_ruled_table_out_of_the_address_besi
     address = (40, ["Acme Limited", "Rose Street 14", "London", "United Kingdom"])
     table = (306, ["501", "519", "503", "526"]), (406, _NAIL_PRICES)
     rules = [(300, 89 + 15 * i, 500, 90 + 15 * i) for i in range(5)]
-    lines = _page_of_lists(tmp_path, monkeypatch, address, *table, rules = rules)
-    assert set(lines) >= {*address[1], *_NAIL_PRICES}
+    rows = [(300, 89 + 15 * i, 500, 104 + 15 * i) for i in range(4)]
+    for drawn in (rules, rows):
+        lines = _page_of_lists(tmp_path, monkeypatch, address, *table, rules = drawn)
+        assert set(lines) >= {*address[1], *_NAIL_PRICES}
     boxes = [(400, top, 500, bottom) for _, top, _, bottom in rules]
     lines = _page_of_lists(tmp_path, monkeypatch, (40, _NAILS), table[1], rules = boxes)
     assert lines == ["Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"]

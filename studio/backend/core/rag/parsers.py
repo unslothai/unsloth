@@ -769,6 +769,19 @@ def _graphics_bboxes(rects: list) -> list:
     return boxes
 
 
+def _drawn_edges(item) -> list[tuple]:
+    if item[0] == "l":
+        return [item[1:3]]
+    if item[0] == "re":
+        x0, y0, x1, y1 = item[1]
+        ul, ur, ll, lr = (x0, y0), (x1, y0), (x0, y1), (x1, y1)
+    elif item[0] == "qu":
+        ul, ur, ll, lr = item[1]
+    else:
+        return []
+    return [(ul, ll), (ll, lr), (lr, ur), (ur, ul)]
+
+
 def _no_lined_table_possible(page) -> bool:
     """Must stay an upper bound: lines_strict needs 3+ vertical and 3+ horizontal edges for a 2x2 table."""
     if page.rotation != 0:
@@ -790,18 +803,8 @@ def _no_lined_table_possible(page) -> bool:
         rects.append(path["rect"])
         items = path["items"]
         for item in items:
-            if item[0] == "l":
-                line(item[1], item[2])
-            elif item[0] == "re":
-                rx0, ry0, rx1, ry1 = item[1]
-                if abs(ry1 - ry0) >= 1:
-                    v += 2
-                if abs(rx1 - rx0) >= 1:
-                    h += 2
-            elif item[0] == "qu":
-                ul, ur, ll, lr = item[1]
-                for a, b in ((ul, ll), (ll, lr), (lr, ur), (ur, ul)):
-                    line(a, b)
+            for a, b in _drawn_edges(item):
+                line(a, b)
         if path.get("closePath", True) and items and items[0][0] == "l" and items[-1][0] == "l":
             line(items[-1][2], items[0][1])
         if v >= 3 and h >= 3:
@@ -1089,23 +1092,17 @@ def _meets(line: _PdfLine, extent: tuple[float, float]) -> bool:
 
 def _flat_rules(page) -> list[list[float]]:
     rules = []
-    for path in page.get_drawings():
-        for kind, *points in path["items"]:
-            if kind == "l":
-                (x0, y0), (x1, y1) = points
-                edges = [(min(x0, x1), y0, max(x0, x1), y1)]
-            elif kind == "re":
-                x0, y0, x1, y1 = points[0]
-                edges = [
-                    (x0, y0, x1, y1),
-                    *([(x0, y0, x1, y0), (x0, y1, x1, y1)] if path["color"] else []),
-                ]
-            else:
+    for path in page.get_cdrawings():
+        for item in path["items"]:
+            edges = _drawn_edges(item)
+            heights = [y for edge in edges for _, y in edge]
+            # A filled shape taller than a rule is a background.
+            if len(edges) == 4 and path["type"] == "f" and max(heights) - min(heights) > 3:
                 continue
             rules += [
-                [(top + bottom) / 2, x0, x1]
-                for x0, top, x1, bottom in edges
-                if abs(bottom - top) <= 3
+                [(ay + by) / 2, min(ax, bx), max(ax, bx)]
+                for (ax, ay), (bx, by) in edges
+                if abs(by - ay) <= 3 and ax != bx
             ]
     joined = []
     for at, left, right in sorted(rules):
