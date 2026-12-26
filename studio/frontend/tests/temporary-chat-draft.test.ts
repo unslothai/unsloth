@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 
+import { DraftScopedAttachmentAdapter } from "../src/features/chat/draft-attachment-adapter.ts";
 import * as accept from "../src/features/chat/open-document-accept.ts";
 import * as guards from "../src/features/chat/utils/composer-send-guard.ts";
 import * as draftPick from "../src/features/chat/utils/draft-project-pick.ts";
@@ -101,6 +102,12 @@ const toggleCode = compiled(`${slice(page, "const toggleIncognito = useCallback(
 const shown = () => { ${slice(page, "  const newChatsShown = useRef", " setIncognito]);")} };
 return { toggleIncognito, shown };`);
 
+const provider = readSrc("features/chat/runtime-provider.tsx");
+const ownerCode = compiled(`${slice(provider, "function getAttachmentDraft(", "\n}\n")}
+${slice(provider, "function useTemporaryEnds(", "\n}\n")}
+const temporaryEnds = typeof useTemporaryEnds === "function" ? useTemporaryEnds(aui) : null;
+return ${slice(provider, "() => {\n        const { id, remoteId }", "\n        };\n      }")};`);
+
 type Shown = { id: string; file: File };
 type Search = { new?: string; thread?: string; project?: string };
 let tabs = 0;
@@ -143,8 +150,7 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
       props.text = text;
     },
     async addAttachment(file: File) {
-      await reading;
-      show([...props.attachments, { id: String((ids += 1)), file }]);
+      for await (const added of attachments.add({ file })) show([...props.attachments, added as unknown as Shown]);
     },
     attachment: ({ id }: { id: string }) => ({
       remove: async () => {
@@ -166,6 +172,29 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
     },
   };
   const aui = { composer: () => composer, threadListItem: () => ({ getState: () => ({ remoteId: props.remoteId }) }) };
+  const flagListeners: ((state: object, prev: object) => void)[] = [];
+  const owner = new Function("aui", "newThreadSwitchStateRef", "isChatThreadDeleted", "isThreadIncognito", "detached", "useRef", "useEffect", "useChatRuntimeStore", ownerCode)(
+    { threadListItem: () => ({ getState: () => ({ id: props.runtimeId, remoteId: props.remoteId }) }) },
+    { current: { draftAttempt: 0 } },
+    () => false,
+    (id: string) => temporaryThreads.has(id),
+    false,
+    (current: unknown) => ({ current }),
+    (effect: () => void) => effect(),
+    { getState: () => ({ incognito: props.incognito }), subscribe: (listener: (typeof flagListeners)[number]) => void flagListeners.push(listener) },
+  );
+  const attachments = new DraftScopedAttachmentAdapter(
+    {
+      accept: "*",
+      add: async ({ file }: { file: File }) => {
+        await reading;
+        return { id: String((ids += 1)), file } as never;
+      },
+      remove: async () => {},
+      send: async () => assert.fail("sent"),
+    },
+    owner,
+  );
   const { useDraftFiles } = loadWithStubs<{ useDraftFiles: unknown }>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
     "@assistant-ui/react": { useAui: () => aui },
     react,
@@ -199,6 +228,7 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
   let send: () => void;
   async function update(changes: Partial<typeof props> = {}) {
     if (changes.share && !props.share) drafts.adoptCurrentDraft();
+    if (changes.incognito !== undefined) setIncognito(changes.incognito, props.keepsChat);
     Object.assign(props, changes);
     for (let page = [props.active, props.search.new, props.incognito]; page.some((dep, at) => dep !== pageShown[at]); ) {
       pageShown = page;
@@ -219,7 +249,11 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
       quiet = dirty ? 0 : quiet + 1;
     }
   }
-  const setIncognito = (incognito: boolean, keepsChat = false) => void Object.assign(props, { incognito, keepsChat });
+  const setIncognito = (incognito: boolean, keepsChat = false) => {
+    const prev = { incognito: props.incognito };
+    Object.assign(props, { incognito, keepsChat });
+    for (const listener of flagListeners) listener({ incognito }, prev);
+  };
   const chatPage = () =>
     run(toggleCode, {
       search: props.search,
@@ -384,6 +418,29 @@ test("turning on Temporary while the saved files are still being added shows eac
   for (const { file } of tab.props.attachments) assert.ok((await file.arrayBuffer()).byteLength > 0, "readable without its record");
 });
 
+for (const [leave, how] of [
+  ["Temporary is turned off", (tab: Awaited<ReturnType<typeof openTab>>) => tab.press()],
+  ["another page is opened", (tab: Awaited<ReturnType<typeof openTab>>) => tab.open({})],
+] as const)
+  test(`a file of a reopened temporary draft that is still being added when ${leave} is not stored`, async () => {
+    const tab = await withPrivateDraft();
+    await tab.press();
+    await tab.attach(file("only while temporary.pdf"));
+    const address = tab.props.search;
+    await tab.newChat("nonce-2");
+    written.length = 0;
+    const finish = tab.readSlowly();
+    await tab.back(address);
+    await how(tab);
+    finish();
+    await tab.update();
+    tab.save();
+    assert.deepEqual(tab.shown(), leave.startsWith("Temporary") ? PRIVATE : [""]);
+    assert.ok(!written.includes("only while temporary.pdf"));
+    await tab.rebuild();
+    assert.deepEqual(tab.shown(), leave.startsWith("Temporary") ? PRIVATE : [""], "and nothing else was lost");
+  });
+
 for (const [place, search, saved] of [
   ["another page or Compare", {}, undefined],
   ["an older chat", { thread: "old" }, "old"],
@@ -439,6 +496,19 @@ test("turning Temporary off keeps a file another tab saved without any text", as
   await mine.press();
   mine.save();
   assert.deepEqual(stored().filter((value) => value.endsWith(".pdf")).sort(), ["other.pdf", "private.pdf"]);
+});
+
+test("turning Temporary off shows a file another tab saved when this one had none", async () => {
+  const [other, mine] = [await openTab(), await openTab()];
+  await mine.type("private question");
+  mine.save();
+  await mine.press();
+  await other.attach(file("other.pdf"));
+  await mine.press();
+  assert.deepEqual(mine.shown(), ["other.pdf", "private question"]);
+  await mine.attach(file("added.txt"));
+  mine.save();
+  assert.deepEqual(stored().sort(), ["added.txt", "other.pdf", "private question"]);
 });
 
 test("turning Temporary off after sharing was turned on keeps the draft another tab shares", async () => {
@@ -605,7 +675,6 @@ test("in a chat with messages the button starts a clean one and leaves the New c
 });
 
 test("an archive, a document without text and a scanned PDF are known as files only the python tool can open", async () => {
-  const provider = readSrc("features/chat/runtime-provider.tsx");
   const { addWhileReading, dropReading } = loadWithStubs<Record<string, unknown>>(new URL("../src/features/chat/add-while-reading.ts", import.meta.url), {
     sonner: { toast: { error() {}, warning() {} } },
     "./attachment-failure": { failedAttachment: () => assert.fail("refused") },

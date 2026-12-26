@@ -150,11 +150,11 @@ export function returnDraftFiles(key: string, files: Promise<readonly File[]>): 
     key,
     files.then(async (mine) => {
       const savedAt = savedAts.get(key);
-      const there = mine.length > 0 ? await savedDraftFiles(key) : [];
+      const there = await savedDraftFiles(key);
       // What another tab saved there since stays, next to these.
       const theirs = savedAts.get(key) === savedAt ? [] : there;
       if (mine.length > 0) void keepDraftFiles(key, [...theirs, ...mine]);
-      else kept.set(key, mine);
+      else kept.set(key, theirs);
     }),
   );
 }

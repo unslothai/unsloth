@@ -152,7 +152,7 @@ function harness(
     | "adapter add"
     | "destination refused"
     | "no delay" = "native read",
-  { disabled = false, names = [undefined] as Array<string | undefined> } = {},
+  { disabled = false, temporary = false, names = [undefined] as Array<string | undefined> } = {},
 ) {
   const { useNativeIntentStore: store } = loadWithStubs<
     typeof import("../src/features/native-intents/store.ts")
@@ -179,6 +179,7 @@ function harness(
   const errors: string[] = [];
   const cancelled: string[] = [];
   const cancelledAdds = new WeakSet<File>();
+  let incognito = temporary;
   const aui = {
     composer: () => ({
       addAttachment: async (file: File) => {
@@ -201,7 +202,7 @@ function harness(
           firstAdd = false;
           blocked();
           await readGate;
-          if (ownerFor(destination) !== owner) {
+          if (ownerFor(destination) !== owner || incognito !== temporary) {
             cancelledAdds.add(file);
             return;
           }
@@ -231,6 +232,7 @@ function harness(
       "@/features/chat/draft-attachment-adapter": {
         wasAttachmentAddCancelled: (file: File) => cancelledAdds.has(file),
       },
+      "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ incognito }) } },
       "@/features/chat/utils/image-input-support": {
         ImageInputUnavailableError,
       },
@@ -306,6 +308,9 @@ function harness(
       return reads;
     },
     mount,
+    turnTemporaryOff() {
+      incognito = false;
+    },
     enable() {
       gated = false;
       render();
@@ -530,3 +535,17 @@ test("OpenDocument: an image the chat cannot take does not lose a later document
     h.cleanup();
   }
 });
+
+for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const)
+  for (const stage of ["native read", "adapter add"] as const)
+    test(`${kind} dropped on a temporary chat does not land in the ordinary one that follows during ${stage}`, async () => {
+      const h = harness(kind, stage, { temporary: true });
+      try {
+        await h.suspended;
+        h.turnTemporaryOff();
+        await h.finishRead();
+        assert.deepEqual([h.attached, h.pending(original.key), h.cancelled], [[], [], [original.key]]);
+      } finally {
+        h.cleanup();
+      }
+    });

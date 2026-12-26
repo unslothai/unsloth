@@ -68,6 +68,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     }
     const run = { scope, adding: [] as File[] };
     restoring.current = run;
+    restored.current = null;
     const current = () => restoring.current === run && latestScope.current === scope;
     onRestoring(!draftFilesRead(key));
     const timer = window.setTimeout(() => current() && onRestoring(false), MAX_WAIT_MS);

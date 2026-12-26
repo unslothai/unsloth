@@ -4,6 +4,7 @@
 "use client";
 
 import { wasAttachmentAddCancelled } from "@/features/chat/draft-attachment-adapter";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { ImageInputUnavailableError } from "@/features/chat/utils/image-input-support";
 import {
   type NativeIntent,
@@ -108,6 +109,8 @@ export function useNativeAttachmentDrain(
               requeue(intents.slice(index));
               return;
             }
+            const temporary = useChatRuntimeStore.getState().incognito;
+            const temporaryEnded = () => temporary && !useChatRuntimeStore.getState().incognito;
             let file: File;
             try {
               file = await nativeAttachmentIntentToFile(intent);
@@ -126,6 +129,10 @@ export function useNativeAttachmentDrain(
               requeue(intents.slice(index));
               return;
             }
+            if (temporaryEnded()) {
+              cancelQueuedSend();
+              continue;
+            }
             try {
               await aui.composer().addAttachment(file);
             } catch (error) {
@@ -136,6 +143,11 @@ export function useNativeAttachmentDrain(
               continue;
             }
             if (!wasAttachmentAddCancelled(file)) continue;
+            // It was for a temporary chat, so it is not tried again in what followed.
+            if (temporaryEnded()) {
+              cancelQueuedSend();
+              continue;
+            }
             // Same owner and key means destination refused; retry once.
             const sameDestination =
               stillThisComposer() && latest.current.targetKey === targetKey;

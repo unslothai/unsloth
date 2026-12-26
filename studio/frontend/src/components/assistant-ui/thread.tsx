@@ -4269,6 +4269,7 @@ const Composer: FC<{
     const composer = aui.composer();
     if (!composer.getState().isEditing) return;
     if (restoredPasteScopeRef.current === draftScope) return;
+    restoredPasteScopeRef.current = undefined;
     if (pasteKeyShownRef.current !== shownDraftKey) {
       const { current: left } = pasteKeyShownRef;
       // At once: the draft shown next saves whatever is still in the box.

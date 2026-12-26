@@ -2583,6 +2583,27 @@ function createPersistedRunAdapter(
   };
 }
 
+/** Counts the times this chat stopped being temporary: a file still being added must not land in what follows. */
+function useTemporaryEnds(aui: ReturnType<typeof useAui>): { readonly current: number } {
+  const ends = useRef(0);
+  useEffect(
+    () =>
+      useChatRuntimeStore.subscribe((state, prev) => {
+        if (!prev.incognito || state.incognito) return;
+        try {
+          const { remoteId } = aui.threadListItem().getState();
+          // Saved to history, it goes on as the same chat.
+          if (remoteId && !isThreadIncognito(remoteId)) return;
+        } catch {
+          // The chat is gone.
+        }
+        ends.current += 1;
+      }),
+    [aui],
+  );
+  return ends;
+}
+
 function useStudioRuntimeAdapters(
   modelType: ModelType,
   pairId?: string,
@@ -3264,6 +3285,7 @@ function useStudioRuntimeAdapters(
   );
 
   const dictation = useMemo(() => new StudioDictationAdapter(), []);
+  const temporaryEnds = useTemporaryEnds(aui);
   const speech = useMemo(
     () =>
       StudioSpeechSynthesisAdapter.isSupported()
@@ -3308,7 +3330,10 @@ function useStudioRuntimeAdapters(
         const draftAttempt = switchState?.draftAttempt;
         // Saved background runtimes must not replace the foreground draft's token.
         const draft = remoteId ? undefined : getAttachmentDraft(switchState, id);
+        const temporary = !detached && useChatRuntimeStore.getState().incognito;
+        const endsAtStart = temporaryEnds.current;
         return () => {
+          if (temporary && temporaryEnds.current !== endsAtStart) return false;
           let current: ReturnType<ReturnType<typeof aui.threadListItem>["getState"]>;
           try {
             current = aui.threadListItem().getState();
@@ -3325,7 +3350,7 @@ function useStudioRuntimeAdapters(
         };
       },
     );
-  }, [aui, newThreadSwitchStateRef, detached]);
+  }, [aui, newThreadSwitchStateRef, detached, temporaryEnds]);
   const adapters = useMemo(
     () => ({ history, dictation, speech, attachments }),
     [history, dictation, speech, attachments],
