@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The ARM half of .github/workflows/prebuilt-cuda-wheels.yml.
-
-* linux_aarch64 builds all three packages for torch 2.13 / 2.14 (upstream's aarch64 wheels stop
-  at 2.10); win_arm64 builds causal-conv1d and mamba-ssm for NVIDIA's torch 2.14.0+cu134 and
-  2.15.0+cu135 only, since NVIDIA publishes flash-attn for them and no other CUDA torch exists
-  there, each with the CUDA toolkit its +cuNNN tag names (13.4.1 and 13.5.0);
-* ARM is opt-in: the default dispatch plans exactly the x86_64 cells it planned before;
-* the x86_64 GPU runner never gets an aarch64 wheel;
-* the CUDA redist installer checks a pinned manifest and every archive against it;
-* the binary check catches an x64 extension under an arm64 name and a glibc above the floor.
-"""
+"""ARM half of prebuilt-cuda-wheels.yml; ARM is opt-in in the default dispatch."""
 
 from __future__ import annotations
 
@@ -96,8 +86,6 @@ class TestMatrix:
         assert "triton" in mamba["smoke_exclude"].split()
 
     def test_win_arm64_builds_torch_215_cu135_with_the_cuda_135_toolkit(self):
-        """NVIDIA's index publishes torch 2.15.0+cu135 for win_arm64, built with CUDA 13.5, whose
-        redist carries a windows-arm64 archive for every component the toolkit step installs."""
         cells = pw.build_matrix(platforms = "win_arm64", torches = "2.14.0,2.15.0")
         by_torch = {}
         for cell in cells:

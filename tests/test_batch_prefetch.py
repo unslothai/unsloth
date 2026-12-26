@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import importlib.util
+import inspect
 import pathlib
 import random
 import sys
@@ -104,7 +105,7 @@ def make(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "skip_first_batches", module.skip_first_batches)
 
     class Prefetching(Trainer):
-        pass
+        evaluation_loop = inspect.unwrap(Trainer.evaluation_loop)
 
     # unsloth may have wrapped Trainer already: switch that wrapper off.
     installed_by_unsloth = sys.modules.get("unsloth.models._batch_prefetch")
@@ -119,6 +120,13 @@ def make(tmp_path, monkeypatch):
         return installed(self, *args, **kwargs)
 
     Prefetching.train = train_in_mode
+    looped = Prefetching.evaluation_loop
+
+    def evaluate_in_mode(self, *args, **kwargs):
+        monkeypatch.setenv("UNSLOTH_BATCH_PREFETCH", self.mode)
+        return looped(self, *args, **kwargs)
+
+    Prefetching.evaluation_loop = evaluate_in_mode
 
     def build(
         mode,
@@ -314,6 +322,110 @@ def test_a_first_random_draw_on_the_thread_ends_the_prefetch(make):
     assert calls[2:10] == [False] * 8 and all(calls[13:]) and len(calls) == 40
 
 
+@pytest.mark.parametrize("data", [Rows, Stream])
+@pytest.mark.parametrize("batch", [1, 4])
+def test_evaluate_and_predict_give_the_same_result(make, data, batch):
+    results = {}
+    for mode in ("0", "1"):
+        trainer = make(mode, evaluate = data(), per_device_eval_batch_size = batch)
+        metrics = trainer.evaluate()
+        out = trainer.predict(data(15))
+        results[mode] = (
+            metrics["eval_loss"],
+            out.metrics["test_loss"],
+            out.predictions,
+            out.label_ids,
+        )
+        seen = trainer.data_collator.seen
+        results[mode] += (torch.cat(seen).numpy(),)
+        assert trainer.data_collator.threads == ({True} if mode == "0" else {True, False})
+        assert not trainer.data_collator.overlaps
+        assert not alive()
+        names = [type(c).__name__ for c in trainer.callback_handler.callbacks]
+        assert not [n for n in names if "Prefetch" in n]
+    for before, after in zip(*results.values()):
+        assert (before == after).all() if hasattr(before, "shape") else before == after
+
+
+def test_evaluation_during_training_changes_nothing(make):
+    options = {"eval_strategy": "steps", "eval_steps": 2, "per_device_eval_batch_size": 3}
+    base, head = (make(mode, evaluate = Rows(13), **options) for mode in ("0", "1"))
+    train(base)
+    train(head)
+    # Training batches wait while an evaluation runs, so only the order of building differs.
+    assert losses(base) == losses(head) and losses(base)
+    for x, y in zip(base.model.parameters(), head.model.parameters()):
+        assert torch.equal(x, y)
+    scores = [
+        [r["eval_loss"] for r in t.state.log_history if "eval_loss" in r] for t in (base, head)
+    ]
+    assert scores[0] == scores[1] and scores[0]
+    assert head.data_collator.threads == {True, False}
+
+
+def test_an_evaluation_error_comes_with_its_message_and_leaves_nothing(make):
+    trainer = make("1", evaluate = Rows(20, fail_at = 17), per_device_eval_batch_size = 2)
+    with pytest.raises(ValueError, match = "row 17 is broken"):
+        trainer.evaluate()
+    assert len(trainer.data_collator.seen) == 8 and not alive()
+    assert not [c for c in trainer.callback_handler.callbacks if "Prefetch" in type(c).__name__]
+    trainer.eval_dataset = Rows(20)
+    assert trainer.evaluate()["eval_loss"] > 0
+
+
+def test_metrics_of_each_batch_find_the_collator_idle(make):
+    collator, busy = Collator(0.01), []
+    trainer = make(
+        "1",
+        evaluate = Rows(20),
+        collator = collator,
+        per_device_eval_batch_size = 2,
+        batch_eval_metrics = True,
+    )
+
+    def compute_metrics(prediction, compute_result):
+        busy.append(collator.inside)
+        return {"rows": len(prediction.predictions)}
+
+    trainer.compute_metrics = compute_metrics
+    trainer.evaluate()
+    assert len(busy) == 10 and not any(busy)
+    assert collator.threads == {True, False}
+
+
+def test_random_numbers_in_evaluation_stay_on_the_main_thread(make):
+    torch.manual_seed(5)
+    trainer = make("1", evaluate = Rows(20), collator = Collator(draw = True))
+    trainer.args.per_device_eval_batch_size = 2
+    prefetch.STATS["ahead"] = 0
+    trainer.evaluate()
+    assert trainer.data_collator.threads == {True} and prefetch.STATS["ahead"] == 0
+
+
+def _timed_collator(monkeypatch):
+    """A collator on a clock where only batches take time: on the real one a busy machine makes fast batches slow."""
+    clock = [0.0]
+    fake_time = types.SimpleNamespace(perf_counter = lambda: clock[0], monotonic = time.monotonic)
+    monkeypatch.setattr(prefetch, "time", fake_time)
+
+    class Timed(Collator):
+        def __call__(self, rows):
+            clock[0] += self.seconds
+            return super().__call__(rows)
+
+    return Timed
+
+
+def test_auto_evaluation_starts_only_when_batches_wait(make, monkeypatch):
+    monkeypatch.setattr(prefetch, "_wanted", lambda trainer: "auto")
+    Timed = _timed_collator(monkeypatch)
+    for seconds, threads in ((0.001, {True}), (0.02, {True}), (0.03, {True, False})):
+        trainer = make("auto", evaluate = Rows(20), collator = Timed(seconds))
+        trainer.args.per_device_eval_batch_size = 2
+        trainer.evaluate()
+        assert trainer.data_collator.threads == threads
+
+
 def test_arrays_and_images_count_towards_the_ram_limit():
     np = pytest.importorskip("numpy")
     image = pytest.importorskip("PIL.Image").new("RGB", (20, 10))
@@ -352,21 +464,40 @@ def test_only_one_step_ahead_and_nothing_for_a_step_that_never_comes(make):
 
 def test_auto_starts_only_when_steps_wait(make, monkeypatch):
     monkeypatch.setattr(prefetch, "_wanted", lambda trainer: "auto")
-    # Only batches take time on this clock: on the real one a busy machine makes fast batches slow.
-    clock = [0.0]
-    fake_time = types.SimpleNamespace(perf_counter = lambda: clock[0], monotonic = time.monotonic)
-    monkeypatch.setattr(prefetch, "time", fake_time)
-
-    class Timed(Collator):
-        def __call__(self, rows):
-            clock[0] += self.seconds
-            return super().__call__(rows)
-
-    fast, slow = Timed(0.001), Timed(0.02)  # 3 batches per step, the limit is 0.005 s
-    for collator in (fast, slow):
+    Timed = _timed_collator(monkeypatch)
+    fast, small, slow = Timed(0.001), Timed(0.02), Timed(0.03)  # the limit is 0.025 s for a batch
+    for collator in (fast, small, slow):
         make("auto", Rows(60), collator, num_train_epochs = 1).train()
-    assert fast.threads == {True}
+    assert fast.threads == small.threads == {True}
     assert slow.threads == {True, False}
+
+
+@pytest.mark.parametrize(
+    "waits, batches, step, starts",
+    [
+        # Measured waits. RTX 3090 with a slow CPU: the thread made these steps up to 5% slower ...
+        ([0.0095] * 20, 1, 0.381, False),
+        ([0.0184] * 20, 1, 0.388, False),
+        ([0.0159] * 20, 1, 0.2315, False),
+        # ... and these up to 26% faster, as with 4 batches a step on an RTX 5060 Ti and on a T4.
+        ([0.0625] * 20, 1, 0.297, True),
+        ([0.134] * 20, 4, 1.122, True),
+        ([0.285] * 20, 4, 6.311, True),
+        # Less than 1% of the step, and single slow reads.
+        ([0.13] * 20, 4, 14.4, False),
+        ([0.002, 0.2, 0.2, 0.002, 0.2] * 4, 1, 0.3, False),
+    ],
+)
+def test_auto_weighs_the_wait_for_each_batch(monkeypatch, waits, batches, step, starts):
+    now = [0.0]
+    monkeypatch.setattr(prefetch.time, "perf_counter", lambda: now[0])
+    run = prefetch._Run("auto", 1)
+    for wait in waits:
+        for _ in range(batches):
+            run.note_inline(wait / batches, {"x": torch.zeros(1)}, False)
+        now[0] += step
+        run.step_end()
+    assert run.engaged is starts
 
 
 def test_auto_leaves_cpu_training_and_worker_processes_alone(make, monkeypatch):

@@ -89,7 +89,7 @@ interface SettingsPanelProps {
   searchEntry?: string;
 }
 
-// Loaded on first view so panels do not run before first paint; also drives the prefetch.
+// Panels load on first view so they do not run before first paint.
 const TAB_LOADERS = {
   accounts: () =>
     import("./tabs/accounts-tab").then((m) => ({ default: m.AccountsTab })),
@@ -148,7 +148,6 @@ const TAB_LOADERS = {
     import("./tabs/about-tab").then((m) => ({ default: m.AboutTab })),
 } satisfies Record<SettingsTab, () => Promise<{ default: FC<SettingsPanelProps> }>>;
 
-// Arrived panel modules (render without suspending) and requests in flight.
 const loadedTabs: Partial<Record<SettingsTab, FC<SettingsPanelProps>>> = {};
 const tabRequests: Partial<
   Record<SettingsTab, Promise<{ default: FC<SettingsPanelProps> }>>
@@ -163,7 +162,7 @@ function loadTab(id: SettingsTab): Promise<{ default: FC<SettingsPanelProps> }> 
         return m;
       },
       (error: unknown) => {
-        // Not kept: a failed prefetch must not become the panel's own load, which tries afresh.
+        // Cleared so a failed prefetch does not become the panel's own load.
         tabRequests[id] = undefined;
         throw error;
       },
@@ -173,7 +172,6 @@ function loadTab(id: SettingsTab): Promise<{ default: FC<SettingsPanelProps> }> 
   return request;
 }
 
-// It warms panels nobody asked for yet, so a failed chunk must not surface as a rejection.
 function prefetchTab(id: SettingsTab): boolean {
   if (loadedTabs[id] || tabRequests[id]) {
     return false;
@@ -191,17 +189,11 @@ function lazyTabs(): Record<SettingsTab, ComponentType<SettingsPanelProps>> {
 }
 
 const LAZY_TABS = lazyTabs();
-// Panels already shown once; a first view paints the dialog first and the panel right after.
 const shownTabs = new Set<SettingsTab>();
-// Past the first paint and the chat's history load.
 const STARTUP_PREFETCH_DELAY_MS = 3000;
-// The other panels load once per page, one per idle slot after an open.
 const tabsLeftToPrefetch: SettingsTab[] = Object.keys(TAB_LOADERS) as SettingsTab[];
 
-/** Marks the panel that has committed, from inside Suspense: while a panel is still loading its
- *  fallback replaces this whole subtree, so the marker is absent. A hidden empty element (no box,
- *  no text) rather than an effect on the pane: the pane's ref is not attached yet when a child's
- *  layout effect runs on first open. The long-chat gate's Settings sweep waits on it. */
+/** Marks a committed panel (absent during Suspense fallback); the long-chat gate's Settings sweep waits on it. */
 function PanelCommitted({ tab, children }: { tab: SettingsTab; children: ReactNode }) {
   useLayoutEffect(() => {
     shownTabs.add(tab);
@@ -226,10 +218,7 @@ interface PanelBoundaryState {
   failed: boolean;
 }
 
-/**
- * Nothing above this root dialog catches a failed panel import. Reload rather than retry: the
- * module map caches the failure (whatwg/html#6768), while no-store index.html gets new chunk names.
- */
+/** Reload, not retry: the module map caches a failed import (whatwg/html#6768). */
 class SettingsPanelBoundary extends Component<
   PanelBoundaryProps,
   PanelBoundaryState
@@ -240,7 +229,6 @@ class SettingsPanelBoundary extends Component<
     return { failed: true };
   }
 
-  // One panel's failure must not hold the other tabs.
   static getDerivedStateFromProps(
     props: PanelBoundaryProps,
     state: PanelBoundaryState,
@@ -402,7 +390,6 @@ const TABS: TabDef[] = [
   { id: "about", labelKey: "settings.tabs.about", icon: HelpCircleIcon },
 ];
 
-/** Rail groups; within one, tabs keep their TABS order. */
 export const SETTINGS_NAV_GROUPS: {
   headingKey: TranslationKey | null;
   ids: SettingsTab[];
@@ -437,7 +424,7 @@ export const SETTINGS_NAV_GROUPS: {
 ];
 
 
-/** Stack below sm (608px: 640px less the 2rem margin) scaled by the UI. */
+/** 608px is sm (640px) less the 2rem margin, scaled by the UI. */
 function useStackedLayout(): boolean {
   const width = 608 * useUiSpaceScale();
   const query = `(width < ${width + 32}px)`;
@@ -466,7 +453,6 @@ interface SettingsPanelPaneProps {
   scrollRef: RefObject<HTMLDivElement | null>;
 }
 
-/** The active tab's panel, mounted with the dialog content and memoised against its re-renders. */
 const SettingsPanelPane = memo(function SettingsPanelPane({
   activeTab,
   isOwner,
@@ -482,15 +468,13 @@ const SettingsPanelPane = memo(function SettingsPanelPane({
     shownTabs.has(requestedTab) ? undefined : null,
   );
   const panelTab = deferredTab === null ? null : resolveSettingsTab(deferredTab, isOwner);
-  // A module that has already arrived renders directly: lazy() would still suspend once on it.
-  // Picked once per tab while mounted, so the panel's component type never changes under it.
+  // lazy() would suspend even on a loaded module; memoised to keep the component type stable.
   const Tab = useMemo(
     () => (panelTab === null ? null : (loadedTabs[panelTab] ?? LAZY_TABS[panelTab])),
     [panelTab],
   );
 
-  // Shared scroller: reset per tab. panelTab, not activeTab, so the old panel does not jump mid-defer.
-  // Not on mount or for the first panel: the scroller mounts with the dialog, already at the top.
+  // Reset on panelTab, not activeTab, so the old panel does not jump mid-defer.
   const scrolledTabRef = useRef(panelTab);
   useLayoutEffect(() => {
     const previous = scrolledTabRef.current;
@@ -503,7 +487,6 @@ const SettingsPanelPane = memo(function SettingsPanelPane({
     }
   }, [panelTab, scrollRef]);
 
-  // Panels render deferred and load lazily, so observe until the target row exists.
   useEffect(() => {
     if (!pendingScroll) {
       return;
@@ -553,7 +536,6 @@ const SettingsPanelPane = memo(function SettingsPanelPane({
     return null;
   }
   return (
-    // Only a panel's first view waits, so a promptly arriving panel never flashes the fallback.
     <SettingsPanelBoundary
       tab={panelTab}
       message={t("settings.dialog.panelFailed")}
@@ -585,7 +567,6 @@ export function SettingsDialog() {
   const hubSource = useHubSource();
   const canUpgradeToFullInstall = useFullInstallUpgrade() !== null;
   const { attach: attachRail, onScroll: onRailScroll, className: railFadeClass } = useScrollFades();
-  // The list's own scroll bar width, so the tab pills keep equal side insets with or without one.
   const railRef = useCallback(
     (node: HTMLElement | null) => {
       attachRail(node);
@@ -609,7 +590,6 @@ export function SettingsDialog() {
     [attachRail],
   );
   const visibleTabs = useMemo(() => TABS.filter((tab) => settingsTabVisible(tab.id, isOwner)), [isOwner]);
-  // A group whose every tab is hidden (a managed account) drops its heading too.
   const navGroups = useMemo(
     () =>
       SETTINGS_NAV_GROUPS.map((group) => ({
@@ -628,7 +608,6 @@ export function SettingsDialog() {
   const listShown = !stacked || browsing;
   const panelShown = !stacked || !browsing;
   const backRef = useRef<HTMLButtonElement | null>(null);
-  // A window that narrows (a turned phone) keeps its open panel.
   useEffect(() => {
     if (open && browsing && !stacked) {
       setActiveTab(activeTab);
@@ -639,7 +618,6 @@ export function SettingsDialog() {
   const reduced = useReducedMotion();
   const [query, setQuery] = useState("");
 
-  // On idle after startup: prefetch the opening tab and the shortcuts list.
   useEffect(() => {
     let cancelIdle: (() => void) | undefined;
     const timer = window.setTimeout(() => {
@@ -654,14 +632,12 @@ export function SettingsDialog() {
     };
   }, [isOwner]);
 
-  // Prefetch other panels on idle once opened; nothing runs while closed.
   useEffect(() => {
     if (!open || tabsLeftToPrefetch.length === 0) {
       return;
     }
     let cancel: (() => void) | undefined;
     const next = () => {
-      // Panels already loaded or loading cost no slot.
       for (let id = tabsLeftToPrefetch.shift(); id; id = tabsLeftToPrefetch.shift()) {
         if (prefetchTab(id)) {
           break;
@@ -727,7 +703,6 @@ export function SettingsDialog() {
 
   const [pendingScroll, setPendingScroll] = useState<PendingScroll | null>(null);
   const clearPendingScroll = useCallback(() => setPendingScroll(null), []);
-  // Last result opened; the query stays so the list can be reused.
   const [openedResult, setOpenedResult] = useState<{
     tab: SettingsTab;
     entry?: string;
@@ -739,7 +714,6 @@ export function SettingsDialog() {
     setOpenedResult({ tab, entry });
     setPendingScroll(entry ? { tab, entry } : null);
   };
-  // A panel link can switch tabs, so mark the opened row only while its tab is shown.
   const currentResult = openedResult?.tab === activeTab ? openedResult : null;
   const clearSearch = () => {
     setQuery("");
@@ -799,7 +773,6 @@ export function SettingsDialog() {
     return true;
   }, []);
 
-  // Tab changes while open (a search result, a deep link): focus follows the active tab.
   useEffect(() => {
     if (!open) {
       return;
@@ -919,11 +892,8 @@ export function SettingsDialog() {
           }}
           className={cn(
             "settings-surface !max-w-[min(1060px,calc(100vw-2rem))] h-[min(820px,calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))] w-[min(1060px,calc(100vw-2rem))] p-0 overflow-hidden",
-            // Soft shadow, no outline ring.
             "shadow-border rounded-3xl ring-0",
-            // Same chrome-subtracted height the shared DialogContent uses at this
-            // breakpoint: a plain h-dvh wins tailwind-merge and would hang the surface
-            // (and its overflow-hidden bottom edge) below the window. 0px on web.
+            // A plain h-dvh wins tailwind-merge and would hang the surface below the window chrome.
             "max-sm:h-[calc(100dvh-var(--studio-window-chrome-top,0px))] max-sm:w-dvw max-sm:!max-w-none max-sm:rounded-none",
             "3xl:w-[min(1220px,calc(100vw-2rem))] 3xl:!max-w-[min(1220px,calc(100vw-2rem))] 3xl:h-[min(960px,calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))]",
           )}
@@ -938,8 +908,6 @@ export function SettingsDialog() {
             data-stacked={stacked || undefined}
             className="group/settings relative flex h-full min-h-0 min-w-0 w-full data-stacked:flex-col"
           >
-            {/* Match the app shell: tabs on the sidebar fill, content on the
-                page fill, so both track the active palette. */}
             <aside
               hidden={!listShown}
               className={cn(
@@ -947,7 +915,6 @@ export function SettingsDialog() {
                 !stacked && "md:max-lg:w-[min(calc(208px*var(--ui-space-scale,1)),50%)]",
               )}
             >
-              {/* Visual only: the dialog's sr-only DialogTitle already names it. */}
               <p
                 aria-hidden={true}
                 className="shrink-0 px-3 pt-3 pb-3 text-lg font-semibold text-sidebar-foreground group-data-stacked/settings:pt-2 group-data-stacked/settings:text-xl"
@@ -1043,8 +1010,7 @@ export function SettingsDialog() {
                 ref={railRef}
                 onScroll={onRailScroll}
                 className={cn(
-                  // Scroll bar at the panel edge: right padding gives back --rail-scrollbar, left
-                  // widens to match.
+                  // Right padding gives back --rail-scrollbar so the scroll bar sits at the panel edge.
                   "hover-scrollbar settings-rail-fade -mx-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto py-1 pl-[max(calc(var(--spacing)*3),var(--rail-scrollbar,0px))] pr-[max(0px,calc(var(--spacing)*3-var(--rail-scrollbar,0px)))]",
                   railFadeClass,
                   results !== null && "hidden",
@@ -1090,7 +1056,7 @@ export function SettingsDialog() {
             </button>
 
             <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background" hidden={!panelShown}>
-              {/* The pane is the page colour, not the dialog's card, so its dropdowns glow in --background. */}
+              {/* Dropdowns on this page-coloured pane glow in --background, not the card colour. */}
               <DropdownGlowContext.Provider value={null}>
                 {stacked && (
                   <div className="flex h-[calc(54px*var(--ui-space-scale,1))] shrink-0 items-center px-2">
@@ -1108,7 +1074,6 @@ export function SettingsDialog() {
                 <div
                   ref={mainScrollRef}
                   data-settings-main-scroll=""
-                  // Native bar hidden (index.css); the drawn thumb overlays the edge.
                   className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-12 py-6 group-data-stacked/settings:px-5 group-data-stacked/settings:pt-2"
                 >
                   <SettingsPanelPane

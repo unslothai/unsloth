@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Preference, RL, and distillation hidden-state scorers (_unsloth_gkd_dense_head, fused_head,
-and dpo.py:_output_head) must unwrap an unhooked PEFT ModulesToSaveWrapper to its active nn.Linear
-(or original_module under disable_adapter() / AdapterOffTeacher), keeping chunked/fused hidden-state
-scoring active with exact forward/backward parity."""
-
 import os
 import types
 import pytest
@@ -48,7 +43,7 @@ def _make_peft_mts(tied: bool):
         tie_word_embeddings = tied,
     )
     base = LlamaForCausalLM(cfg)
-    # Mark forward as supporting UNSLOTH_RETURN_HIDDEN_STATES like Unsloth's fast forward.
+    # Mimics Unsloth's fast forward, which honours UNSLOTH_RETURN_HIDDEN_STATES.
     orig_fwd = base.forward
 
     def fast_fwd(*args, **kwargs):
@@ -73,7 +68,7 @@ def _make_peft_mts(tied: bool):
     )
     model = peft.get_peft_model(base, lora_cfg)
     with torch.no_grad():
-        # Perturb the active adapter head/embedding so active != original_module.
+        # Perturb the active adapter so it differs from original_module.
         for name, param in model.named_parameters():
             if param.requires_grad:
                 param.add_(0.35 * torch.randn_like(param))
@@ -104,7 +99,7 @@ def test_modules_to_save_and_adapter_off_teacher_resolve_dense_head(monkeypatch,
     assert fused_head(teacher)[0] is base_linear
     assert dpo_mod._output_head(dummy_trainer, teacher)[1][0] is base_linear.weight
 
-    # A hook on the outer ModulesToSaveWrapper (e.g. PEFT per-example adapter_names) must decline.
+    # A hook on the outer ModulesToSaveWrapper must make all three decline.
     handle = wrapper.register_forward_pre_hook(lambda mod, args: None)
     try:
         assert _unsloth_gkd_dense_head(model) is None
@@ -127,7 +122,6 @@ def test_hidden_state_scoring_and_opd_exact_parity_with_modules_to_save(monkeypa
     comp_ids = torch.tensor([[9, 10, 11, 3], [12, 13, 3, 0]])
     comp_mask = torch.tensor([[1, 1, 1, 1], [1, 1, 1, 0]])
 
-    # Fused hidden-state route vs UNSLOTH_FUSED_LINEAR=0 full-logits reference for BOTH student and AdapterOffTeacher.
     monkeypatch.setenv("UNSLOTH_FUSED_LINEAR", "1")
     assert fused_head(model)[0] is not None
     assert fused_head(teacher)[0] is not None
@@ -152,7 +146,7 @@ def test_hidden_state_scoring_and_opd_exact_parity_with_modules_to_save(monkeypa
     torch.testing.assert_close(t_fused, t_dense, rtol = 1e-5, atol = 1e-5)
     assert not torch.allclose(s_fused, t_fused)
 
-    # Differentiable backward parity: fused score_hidden_states trains modules_to_save.default.weight, never original_module.
+    # Backward must train modules_to_save.default.weight, never original_module.
     monkeypatch.setenv("UNSLOTH_FUSED_LINEAR", "1")
     hidden = torch.randn(2, 4, 32, requires_grad = True)
     targets = comp_ids.clone()

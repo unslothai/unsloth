@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -28,7 +29,7 @@ test("every control's top edge meets the title's cap top, whatever the control",
     css,
     /\[data-title-line-control\] \{\s*display: flex;\s*align-items: flex-start;\s*padding-top: var\(--ui-title-cap-inset\);\s*\}/,
   );
-  // A per-control-type rule misclassified a dropdown whose trigger replaced Button's data-slot.
+  // A per-control-type rule misclassifies dropdown triggers.
   assert.doesNotMatch(css, /\[data-title-line-control\]:has\(/);
   assert.match(
     css,

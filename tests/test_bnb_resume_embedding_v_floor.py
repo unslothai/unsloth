@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Resuming 32-bit embedding moments needs the 8-bit kernel's second-moment floor, or rare rows move by lr * m / eps."""
+"""Resumed rare embedding rows need the 8-bit second-moment floor."""
 
 import importlib.util
 import os
@@ -31,7 +31,7 @@ def _load(monkeypatch, path, name):
 def modules(monkeypatch):
     monkeypatch.delenv("UNSLOTH_OWN_8BIT_OPTIM", raising = False)
     monkeypatch.delenv("UNSLOTH_OWN_8BIT_EMBEDDING_STATE", raising = False)
-    # By path (importing unsloth needs a GPU stack); the relative fsdp2_bnb_optim import resolves via the stub package.
+    # Load by path because importing unsloth needs a GPU stack.
     pkg = types.ModuleType(_PKG)
     pkg.__path__ = [MODELS]
     monkeypatch.setitem(sys.modules, _PKG, pkg)

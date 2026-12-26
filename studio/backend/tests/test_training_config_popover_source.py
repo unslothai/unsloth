@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The live progress popover must read the run's saved config, not the editable form store."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -37,19 +35,17 @@ def test_live_view_fetches_as_soon_as_the_job_id_exists():
 
 
 def test_live_view_retries_the_transient_row_miss():
-    # A lookup racing the row commit can 404; the retry must be explicit and bounded.
+    # A lookup racing the row commit can 404.
     src = _read("live-training-view.tsx")
     assert "RUN_CONFIG_FETCH_RETRIES" in src
     assert "RUN_CONFIG_FETCH_RETRY_MS" in src
     assert "setFetchAttempt(" in src
     assert "attempts >= RUN_CONFIG_FETCH_RETRIES" in src
-    # The budget is keyed by job so a new run always starts fresh.
     assert "fetchAttempt?.jobId === jobId ? fetchAttempt.count : 0" in src
     assert "clearTimeout(retryTimer)" in src
 
 
 def test_live_view_prefers_saved_training_method():
-    # Method label / LoRA rows come from the run snapshot, not the editable form.
     src = _read("live-training-view.tsx")
     assert "runConfigOverride?.trainingMethod ?? config.trainingMethod" in src
 
@@ -62,7 +58,6 @@ def test_history_view_uses_the_shared_mapper():
 
 def test_shared_mapper_matches_backend_config_keys():
     src = _read("sections/run-config-override.ts")
-    # Pin the key set so a silent rename breaks loudly.
     for key in (
         "training_type",
         "load_in_4bit",

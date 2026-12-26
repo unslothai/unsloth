@@ -16,8 +16,6 @@ from typing import Any, Optional
 
 @dataclass(frozen = True)
 class DiffusionDeviceTarget:
-    """Resolved torch device + compute dtype + per-backend capability flags."""
-
     device: str
     dtype: Any
     backend: str
@@ -35,7 +33,6 @@ class DiffusionDeviceTarget:
 
     @property
     def torch_device(self) -> str:
-        """The device string to PLACE weights on, indexed when one card was selected."""
         return f"{self.device}:{self.ordinal}" if self.ordinal is not None else self.device
 
     def as_public_dict(self) -> dict[str, Any]:
@@ -58,7 +55,7 @@ def force_float32_rope(
     *,
     logger: Any = None,
 ) -> int:
-    """Metal has no float64, so RoPE tables drop their float64 intermediate; a no-op where float64 works."""
+    """Metal has no float64, so RoPE tables drop their float64 intermediate."""
     if target.supports_float64:
         return 0
     changed = 0
@@ -75,7 +72,6 @@ def force_float32_rope(
     return changed
 
 
-# Downsample shortcuts that zero-pad only the frame axis in front, to a multiple of ``factor_t``.
 _FRAME_PAD_CLASSES = frozenset({"QwenImage21AvgDown3D", "AvgDown3D"})
 
 
@@ -90,7 +86,6 @@ def _prepend_zero_frames(module: Any, args: tuple) -> Optional[tuple]:
     return (torch.cat([zeros, x], dim = 2), *args[1:])
 
 
-# Same causal ``_padding`` + F.pad forward: Wan 2.x and the Qwen-Image VAE.
 _CAUSAL_PAD_CLASSES = frozenset({"WanCausalConv3d", "QwenImageCausalConv3d"})
 
 
@@ -132,8 +127,7 @@ def _zero_buffer_qwen_conv(
     x: Any,
     cache_x: Any = None,
 ) -> Any:
-    """Qwen-Image VAE: the zero buffer only on one-frame, no-cache calls (the measured image path); multi-frame
-    and cached calls keep the stock forward, whose MPS numerics against the zero buffer are unmeasured."""
+    """Multi-frame and cached calls keep the stock forward: their MPS numerics here are unmeasured."""
     if cache_x is not None or x.dim() != 5 or x.shape[2] != 1:
         return type(module).forward(module, x, cache_x)
     return _zero_buffer_causal_conv(module, x, cache_x)
@@ -141,14 +135,11 @@ def _zero_buffer_qwen_conv(
 
 _CAUSAL_PAD_FORWARDS = {"QwenImageCausalConv3d": _zero_buffer_qwen_conv}
 
-# MiniMax-H3's VAE conv (and the image VAE's copy of it): spatial F.pad, then the causal frames as a second F.pad.
 _H3_CAUSAL_CLASSES = frozenset({"MiniMaxH3VideoCausalConv3d", "MiniMaxH3ImageCausalConv3d"})
 
 
 def h3_causal_pad(x: Any, spatial: int, mode: str, front: int) -> Any:
-    """The H3 conv input: ``spatial`` pixels each side in ``mode``, then ``front`` zero frames concatenated ahead.
-    The same values as the stock frame-axis F.pad, which on MPS (torch 2.13) returns wrong data for a 5-D tensor:
-    max |diff| 3.1 against CPU on a [1, 64, 5, 256, 544] decoder activation, 99.8% of elements off."""
+    """Concatenates the zero frames: on MPS (torch 2.13) a 5-D frame-axis F.pad returns wrong data."""
     import torch
     import torch.nn.functional as F
 
@@ -160,7 +151,6 @@ def h3_causal_pad(x: Any, spatial: int, mode: str, front: int) -> Any:
 
 
 def _cat_front_h3_conv(module: Any, hidden_states: Any) -> Any:
-    """``MiniMaxH3VideoCausalConv3d.forward`` with the causal zero frames concatenated instead of F.pad-ed."""
     front = int(getattr(module, "temporal_padding", 0) or 0)
     if front <= 0 or hidden_states.dim() != 5:
         return type(module).forward(module, hidden_states)
@@ -172,7 +162,6 @@ def _cat_front_h3_conv(module: Any, hidden_states: Any) -> Any:
     if getattr(module.__dict__.get("_conv_forward"), "_unsloth_mps_pertap", False) and tuple(
         module.padding
     ) == (0, 0, 0):
-        # video_vae_mps_pertap's wrap: the same F.conv3d (padding 0, zeros mode) or its per-tap form
         return module._conv_forward(padded, module.weight, module.bias)
     return F.conv3d(
         padded,
@@ -190,7 +179,7 @@ def install_frame_pad_fix(
     *,
     logger: Any = None,
 ) -> int:
-    """MPS F.pad returns wrong data for large 5-D frame-axis pads, so shortcuts concatenate zero frames."""
+    """On MPS F.pad returns wrong data for large 5-D frame-axis pads."""
     if target.device != "mps":
         return 0
     patched = 0
@@ -268,7 +257,7 @@ def install_vae_sync(
 
 
 VAE_BF16_DECODE_ENV = "UNSLOTH_VIDEO_VAE_BF16_DECODE"
-# RDNA3 / RDNA3.5 / RDNA4: bf16 WMMA. Measured on gfx1151 (Strix Halo); RDNA2 and older have no bf16 matrix path.
+# RDNA3 and RDNA4 have bf16 WMMA; RDNA2 and older have no bf16 matrix path.
 _ROCM_BF16_DECODE_ARCH_PREFIXES = ("gfx11", "gfx12")
 
 
@@ -300,7 +289,7 @@ VAE_BF16_DECODE_MODES = ("weights", "autocast")
 
 
 def _vae_bf16_decode_request(gate: str) -> tuple[str, bool]:
-    """(mode, forced) for a non-off UNSLOTH_VIDEO_VAE_BF16_DECODE; unknown values cast weights, "1" also forces."""
+    """For a non-off UNSLOTH_VIDEO_VAE_BF16_DECODE: unknown values mean "weights" mode, and "1" also forces it."""
     if gate in VAE_BF16_DECODE_MODES:
         return gate, False
     return "weights", gate in _VAE_BF16_FORCE
@@ -324,7 +313,6 @@ def install_rocm_vae_bf16_decode(
     *,
     logger: Any = None,
 ) -> Optional[str]:
-    """fp32 Wan VAE decode is very slow on ROCm gfx11/12; UNSLOTH_VIDEO_VAE_BF16_DECODE selects bf16."""
     gate = os.environ.get(VAE_BF16_DECODE_ENV, "auto").strip().lower()
     if gate in _VAE_BF16_OFF or target.device != "cuda":
         return None
@@ -332,7 +320,7 @@ def install_rocm_vae_bf16_decode(
     decode = getattr(vae, "decode", None)
     if not callable(decode) or getattr(decode, "_unsloth_bf16_decode", False):
         return None
-    # NVIDIA's fp16 decode (diffusion_speed) owns the decoder dtype and recasts it to fp32 on a non-finite output.
+    # NVIDIA's fp16 decode owns the decoder dtype and recasts it to fp32 on non-finite output.
     if getattr(vae, "_unsloth_half_decode", False):
         return None
     import torch
@@ -357,14 +345,14 @@ def install_rocm_vae_bf16_decode(
         if isinstance(m, torch.nn.Module)
     ]
     if mode == "weights" and not parts:
-        mode = "autocast"  # no separable decode half: cast nothing
+        mode = "autocast"
 
     # Decode sits in a mutable slot so a compiled guard under this cast can be rewrapped.
     slot = types.SimpleNamespace(decode = decode)
     if mode == "weights":
         for part in parts:
             part.to(torch.bfloat16)
-            # A path that reaches the decoder without vae.decode (a custom tiled / untiled decode) still gets bf16.
+            # Covers paths that reach the decoder without vae.decode, such as custom tiled decode.
             part.register_forward_pre_hook(_cast_float_args(torch, torch.bfloat16))
 
         def _bf16_decode(z: Any, *args: Any, **kwargs: Any) -> Any:
@@ -390,7 +378,6 @@ def install_rocm_vae_bf16_decode(
 
 
 def _studio_device_is(studio_device: Any, device_type: Any, name: str) -> bool:
-    """True if ``studio_device`` equals ``DeviceType.<name>`` (when that member exists)."""
     member = getattr(device_type, name, None)
     return member is not None and studio_device == member
 
@@ -398,28 +385,7 @@ def _studio_device_is(studio_device: Any, device_type: Any, name: str) -> bool:
 def resolve_selected_cuda_ordinal(
     gpu_ids: Optional[list[int]], *, allow_ranking: bool = True
 ) -> Optional[int]:
-    """The torch ordinal one diffusion load should run on, or None for automatic.
-
-    ``gpu_ids`` carries PHYSICAL ids, as chat, training and the UI use. Torch indexes only the
-    parent-visible subset, so under a ``CUDA_VISIBLE_DEVICES`` mask the two differ in value and
-    order (``4,5`` -> torch 0,1; ``1,0`` reverses them), hence going through the hardware layer
-    that owns the mask.
-
-    Neither engine shards a checkpoint, so several cards resolve to one PRIMARY card (the
-    multi-GPU layer, diffusion_multigpu, may place companions or a denoiser replica on the
-    others, see :func:`resolve_selected_cuda_ordinals`): most free VRAM wins, as ``auto_select_gpu_ids`` already does for training, ties to the lowest ordinal. Taking
-    the FIRST id instead would land on ordinal 0 whenever everything is selected, i.e. the small
-    card on the mixed boxes this exists for. Resolved ONCE per load and carried, never re-derived:
-    free VRAM moves the moment the checkpoint lands.
-
-    Raises ValueError for a selection this host cannot honour, so the load is refused with a
-    reason rather than quietly running somewhere the user did not choose.
-
-    ``allow_ranking = False`` drops only the free-VRAM probe, for a caller that must not open a
-    CUDA context (the plan routes while a trainer holds the cards). Validation and translation
-    still run -- they read the mask and nvidia-smi -- so the single card the UI sends resolves and
-    only a multi-card pick comes back None.
-    """
+    """Torch ordinal for one diffusion load; resolve once per load and carry it, since free VRAM moves."""
     ordinals = resolve_selected_cuda_ordinals(gpu_ids)
     if not ordinals:
         return None
@@ -443,7 +409,6 @@ RANK_OUTGOING_ENV = "UNSLOTH_DIFFUSION_RANK_OUTGOING"
 
 
 def _outgoing_vram_bytes() -> dict[int, int]:
-    """{physical GPU id: bytes} of the models this load unloads first. Never raises."""
     if (os.environ.get(RANK_OUTGOING_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return {}
     try:
@@ -458,16 +423,14 @@ RANK_FASTER_ENV = "UNSLOTH_DIFFUSION_RANK_FASTER"
 _FASTER_CARD_ROOM = 0.9
 # bf16 and INT8 run natively from Ampere on; an older card down to here renders the same.
 _AMPERE = (8, 0)
-# Memory speed alone misleads: a 3090 has 1.4x an RTX 5070's and is no faster on FLUX.3 klein.
+# Memory speed alone misleads when comparing against an older card.
 _OLDER_CARD_COMPUTE = 1.25
 _NEWER_CORES = ("fp8", "nvfp4", "mxfp8")
-# MiniMax-H3-Image and the MiniMax-H3 GGUF run every block on the first card, whatever the second one has free.
+# MiniMax-H3-Image and the MiniMax-H3 GGUF run every block on the first card, whatever the second has free.
 _NEVER_CUT_MIB = 1 << 40
 
 
 def _gguf_mib(request: Any, fam: Any, bf16_gb: float) -> tuple[int, int]:
-    """(least, most) MiB of a GGUF denoiser, which stays packed on the card: its file, or before the download a guess
-    from its name."""
     from .diffusion_auto_policy import _MIB_PER_GB, _QUANT_STEADY_FACTOR
     from .diffusion_gguf_route import _GGUF_BITS_RE, gguf_quant_token
     from .diffusion_memory import estimate_gguf_resident_mib, file_size_mib
@@ -486,7 +449,7 @@ def _gguf_mib(request: Any, fam: Any, bf16_gb: float) -> tuple[int, int]:
     bits = 16 if dense else int(bits.group(1)) if bits else 0
     if not bits:
         return 0, int(bf16_gb * _QUANT_STEADY_FACTOR["int8"] * _MIB_PER_GB)
-    # Bits per weight over all our files: those that keep layers dense (Z-Image Q4_0 6.0, Q4_K_M 5.0) store more.
+    # Bits per weight; files that keep layers dense store more.
     if dense:
         least, most = 0.98 * bits, 1.01 * bits
     elif token.endswith(("_M", "_XL")):
@@ -498,7 +461,7 @@ def _gguf_mib(request: Any, fam: Any, bf16_gb: float) -> tuple[int, int]:
 
 
 def _h3_encoder_fits_ram(request: Any, small: bool) -> bool:
-    """RAM can hold MiniMax-H3's text encoder beside the streamed denoiser, so no second card has to."""
+    """RAM can hold MiniMax-H3's text encoder beside the streamed denoiser."""
     from .diffusion_memory import _available_system_memory_mib
     from .diffusion_minimax_h3_image import dit_gb_for, h3_image_te_scheme, te_gb_for
 
@@ -576,7 +539,6 @@ def card_rule(request: Any, fam: Any) -> dict[str, Any]:
         if gguf:
             from .diffusion import _references_unpriced
 
-            # On top the planner asks for the decoder, two reserves and the measured working memory (FLUX.2 klein: not).
             least, most = _gguf_mib(request, fam, sizes[0])
             beside = int(sizes[2] * _MIB_PER_GB) + 2 * DISCRETE_RESERVE_FLOOR_MIB
             measured = calibrated_image_activation(fam.name)
@@ -607,11 +569,7 @@ def _faster_card(
     links: Optional[dict[int, int]] = None,
     quiet: bool = False,
 ) -> int:
-    """``chosen`` (an nvidia-smi index), or a faster rival (chat's rule, #25189) with 0.9x its room, and either twice
-    the room or room for the denoiser (``need_mib``): a cut across two cards leaves the first card fewer blocks.
-    A denoiser too large for all cards together (``split_mib``) streams on the first one alone, so the rival also takes
-    that, unless its PCIe link is slower. ``needs_helper``: a second card has to hold the text encoder, which a loader
-    refuses to a card older than the first."""
+    """needs_helper: a second card must hold the text encoder; a loader refuses one older than the first."""
     if (os.environ.get(RANK_FASTER_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return chosen
 
@@ -687,9 +645,6 @@ def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
 
 
 def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
-    """Every torch ordinal of the selection, in ascending order (validated and translated through the mask exactly as
-    :func:`resolve_selected_cuda_ordinal` does). Empty for no selection; raises ValueError for one this host cannot
-    honour. The multi-GPU layer (diffusion_multigpu) uses the cards beyond the primary."""
     wanted = sorted({int(gpu_id) for gpu_id in gpu_ids or ()})
     if not wanted:
         return []
@@ -702,7 +657,6 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
         raise ValueError(f"GPU selection is unavailable on this host: {exc}") from exc
     allowed = resolve_requested_gpu_ids(wanted)
     visible = get_parent_visible_gpu_ids()
-    # Patched forwards mirroring diffusers semantics with a fused fast path, e.g. addcmul(input, t1, t2) == input + t1 * t2
     ordinals = [visible.index(gpu_id) for gpu_id in allowed if gpu_id in visible]
     if not ordinals:
         raise ValueError(
@@ -713,9 +667,7 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
 
 
 def physical_gpu_id_for_ordinal(ordinal: Optional[int]) -> Optional[int]:
-    """The PHYSICAL GPU id (the UI's and ``gpu_ids``' index space) of torch ``ordinal``, the inverse of
-    :func:`resolve_selected_cuda_ordinals`: under ``CUDA_VISIBLE_DEVICES=1,0`` ordinal 0 is physical 1. None when the
-    ordinal is unknown or the mask cannot be read as numeric ids; never raises (status reads it)."""
+    """Physical ids are the UI's index space; under CUDA_VISIBLE_DEVICES=1,0 ordinal 0 is physical 1."""
     if ordinal is None:
         return None
     try:
@@ -729,9 +681,7 @@ def physical_gpu_id_for_ordinal(ordinal: Optional[int]) -> Optional[int]:
 
 
 _UNPLANNED = object()
-# Set by an auto-switch for its locality check and the load it starts (both copy this context), so free VRAM
-# moving in between cannot rank the load onto a card whose precision picks an artifact the check never saw.
-# A pinned None is a decision too (keep the current device), so the backend fallbacks honour it.
+# Pins the locality check and its load to one card; a pinned None means keep the current device.
 _PLANNED_ORDINAL: ContextVar[Any] = ContextVar("media_planned_gpu_ordinal", default = _UNPLANNED)
 
 # Free-VRAM readings this close are noise, so the lower ordinal keeps an idle uniform host on card 0.
@@ -741,21 +691,7 @@ _PINNED_AWAY_FROM_ZERO = False
 
 
 def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
-    """The torch ordinal an AUTOMATIC diffusion load should run on, or None to keep the current device.
-
-    Bare "cuda" is the current device, PCI slot 0 under Studio's PCI_BUS_ID order, so on a multi-GPU host
-    the load budgeted against that card alone and offloaded to RAM beside an idle bigger one (#8235). Neither
-    engine shards, so this picks ONE card: most free VRAM, like ``auto_select_gpu_ids`` and Ollama's
-    single-GPU fit, ties to the lowest ordinal. nvidia-smi only, no CUDA context per card; keyed by the parent-visible list.
-
-    None when card 0 wins (ties included) on identical cards, on one visible card (unchanged),
-    a UUID/MIG mask (no physical ids), ROCm (an APU's free reading is the
-    shared host pool, which would outrank a discrete card), a CUDA order other than nvidia-smi's (its rows are
-    then not torch's ordinals), an integrated GPU (its rows are a carve-out or N/A, and its real budget is the
-    shared host pool), missing nvidia-smi telemetry and any failure. Never raises. Only cards at least as
-    capable as the current one compete for the most room; :func:`_faster_card` may then move
-    to a faster one with enough room.
-    """
+    """Ordinal for an automatic diffusion load; None keeps the current device."""
     planned = _PLANNED_ORDINAL.get()
     if planned is not _UNPLANNED:
         return planned
@@ -827,14 +763,12 @@ def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
         _faster_card(visible[winner], free, totals_by_index, room, caps, links = links, **rule)
     )
     if winner:
-        # Physical rows hide MIG slices (CUDA ordinals are slices or absent before R570), so a
-        # row-ranked winner is not a CUDA card; unknown MIG status or MIG in the set keeps card 0.
+        # Physical rows hide MIG slices, so a row-ranked winner may not be a CUDA ordinal.
         mig = hw._nvidia_mig_gpu_indices_or_none()
         if mig is None or set(visible) & mig:
             return 0
         return winner
-    # Card 0 won: identical cards (same capability and size) return None, while mixed cards or a
-    # pooled thread elsewhere keep 0 explicit so preflight and load read the ranked card.
+    # Mixed cards or a thread pinned elsewhere keep 0 explicit so preflight and load agree.
     if _PINNED_AWAY_FROM_ZERO:
         return 0
     totals = {d.get("vram_total_gb") for d in devices if d.get("index") in visible}
@@ -851,7 +785,6 @@ _SMI_ROWS: ContextVar[Optional[dict]] = ContextVar("unsloth_diffusion_smi_rows",
 
 @contextmanager
 def smi_rows_snapshot():
-    """smi_free_total_mib and smi_util_pct share one nvidia-smi reading inside this block; failures are not cached."""
     token = _SMI_ROWS.set({})
     try:
         yield
@@ -876,11 +809,7 @@ def _smi_rows(hw: Any) -> Optional[dict]:
 def smi_free_total_mib(
     ordinal: int, *, unreserved: bool = False
 ) -> tuple[Optional[int], Optional[int]]:
-    """(free, total) MiB of torch ordinal ``ordinal`` from nvidia-smi, so a card can be sized without a CUDA context
-    on it. (None, None) wherever ``resolve_auto_cuda_ordinal`` would not trust the rows (ROCm, a CUDA order other
-    than nvidia-smi's, a mask naming no card, an integrated or MIG card, missing telemetry). An R570+ MIG instance
-    ordinal is sized from that instance's own slice row, or (None, None) when it was not read. Total minus used counts
-    what the driver reserves as free (413 MiB on an RTX 5090); ``unreserved`` reads memory.free instead. Never raises."""
+    """unreserved reads memory.free, since total minus used counts driver-reserved memory as free."""
     try:
         from utils.hardware import hardware as hw
 
@@ -916,8 +845,6 @@ def smi_free_total_mib(
 
 
 def smi_util_pct(ordinal: int) -> Optional[float]:
-    """nvidia-smi utilization.gpu (percent) of torch ordinal ``ordinal``, without a CUDA context; None wherever
-    :func:`smi_free_total_mib` would not trust the rows. Never raises."""
     try:
         from utils.hardware import hardware as hw
 
@@ -938,17 +865,13 @@ def smi_util_pct(ordinal: int) -> Optional[float]:
 
 
 def auto_cuda_ranking_possible_cached() -> Optional[bool]:
-    """``auto_cuda_ranking_possible`` when it can be answered from state already in memory, else None.
-
-    For the event loop: a cold device detection, an uncounted unmasked host or a non-numeric mask may run
-    nvidia-smi, so those go to a worker thread instead.
-    """
+    """For the event loop: None means the answer may run nvidia-smi, so ask a worker thread."""
     try:
         from utils.hardware import hardware as hw
 
         if hw.DEVICE is None:
             return None
-        # Memory only: get_device() waits on _DETECT_LOCK in detection; runs on the event loop.
+        # get_device() would wait on _DETECT_LOCK during detection.
         if hw.IS_ROCM or hw.DEVICE != hw.DeviceType.CUDA:
             return False
         if not hw.DETECTION_COMPLETE.is_set():
@@ -961,12 +884,10 @@ def auto_cuda_ranking_possible_cached() -> Optional[bool]:
                 "ROCR_VISIBLE_DEVICES",
             } & set(os.environ):
                 return None
-            # The count in memory: get_physical_gpu_count() may re-read nvidia-smi, the worker gate does.
             return hw._physical_gpu_count >= 2
         if not all(token.strip().isdigit() for token in mask.split(",") if token.strip()):
             return None
-        # get_parent_visible_gpu_ids' CUDA rule, without its get_device(): an empty entry ends the
-        # list and a repeat empties it.
+        # Must match get_parent_visible_gpu_ids: an empty entry ends the list, a repeat empties it.
         ids: list[int] = []
         for token in (token.strip() for token in mask.split(",")):
             if not token:
@@ -980,11 +901,7 @@ def auto_cuda_ranking_possible_cached() -> Optional[bool]:
 
 
 def auto_cuda_ranking_possible() -> bool:
-    """Whether an automatic load could pick another card: NVIDIA CUDA with 2+ parent-visible GPUs.
-
-    Read from the cached device and mask only (no torch, no capability or dtype probe), so zero / one GPU,
-    ROCm, XPU, MPS and CPU keep the pre-ranking fast path. Never raises.
-    """
+    """Reads the cached device and mask only: no torch, no capability or dtype probe."""
     try:
         from utils.hardware import hardware as hw
 
@@ -998,7 +915,6 @@ def auto_cuda_ranking_possible() -> bool:
 
 
 def auto_cuda_ordinal_for_load(**rule: Any) -> Optional[int]:
-    """``resolve_auto_cuda_ordinal`` behind the cheap gate and the CUDA target check, for automatic loads."""
     planned = _PLANNED_ORDINAL.get()
     if planned is not _UNPLANNED:
         return planned
@@ -1011,7 +927,6 @@ def auto_cuda_ordinal_for_load(**rule: Any) -> Optional[int]:
 
 @contextmanager
 def diffusion_device_scope(ordinal: Optional[int]):
-    """Restores the prior CUDA device so a pooled worker's pin does not leak into the next request."""
     if ordinal is None:
         yield
         return
@@ -1033,14 +948,13 @@ def diffusion_device_scope(ordinal: Optional[int]):
 
 
 def apply_diffusion_device_ordinal(target: DiffusionDeviceTarget) -> None:
-    """Thread-local, so each loading or running thread must call it; offload reads the current device."""
+    """Thread-local: each loading or running thread must call it."""
     if not target.is_cuda_torch_device:
         return
     pin_cuda_ordinal(target.ordinal)
 
 
 def pin_cuda_ordinal(ordinal: Optional[int]) -> None:
-    """``torch.cuda.set_device``, thread-local, never fatal. A no-op for None."""
     global _PINNED_AWAY_FROM_ZERO
     if ordinal is None:
         return
@@ -1054,7 +968,6 @@ def pin_cuda_ordinal(ordinal: Optional[int]) -> None:
 
 
 def placed_cuda_ordinal(target: DiffusionDeviceTarget) -> Optional[int]:
-    """Returns the card weights actually sit on; a pooled worker's pin would go stale."""
     if not target.is_cuda_torch_device:
         return None
     if target.ordinal is not None:
@@ -1067,7 +980,6 @@ def placed_cuda_ordinal(target: DiffusionDeviceTarget) -> Optional[int]:
 
 
 def resolve_diffusion_device_target(*, ordinal: Optional[int] = None) -> DiffusionDeviceTarget:
-    """Honours ordinal only on CUDA/ROCm; a missing torch yields a torch-free CPU target, not a crash."""
     try:
         import torch
     except Exception:
@@ -1118,8 +1030,7 @@ def resolve_diffusion_device_target(*, ordinal: Optional[int] = None) -> Diffusi
 
 
 def diffusion_target_is_cpu() -> bool:
-    """``resolve_diffusion_device_target().backend == "cpu"`` without its dtype probes, which initialise CUDA / MPS in
-    the server: a status poll asks this. Never raises; an unreadable probe reads as not cpu."""
+    """Avoids the dtype probes, which initialise CUDA / MPS in the server."""
     try:
         import torch
     except Exception:
@@ -1161,16 +1072,12 @@ def diffusion_target_is_cpu() -> bool:
 def diffusion_device_target_from_torch_device(
     torch_device: str, dtype: Any
 ) -> DiffusionDeviceTarget:
-    """Reconstruct a target from a (device, dtype) pair, so a caller overriding the tuple (the
-    ``_pick_device_and_dtype`` shim / monkeypatch path) can still recover the capability flags."""
     device, _, index = str(torch_device).partition(":")
     if device == "cuda":
         try:
             import torch
 
             from .rocm_bf16 import is_rocm_torch
-
-            # Tag-aware: AMD SDK / Radeon wheels leave torch.version.hip unset.
             is_rocm = is_rocm_torch(torch)
         except Exception:
             is_rocm = False
@@ -1182,7 +1089,6 @@ def diffusion_device_target_from_torch_device(
             supports_model_cpu_offload = True,
             supports_default_torch_compile = (not is_rocm) or _rocm_compile_allowed(),
             supports_pinned_transfer = True,
-            # An overriding caller's "cuda:1" is a device choice to keep, not one to drop back to ordinal 0.
             ordinal = int(index) if index.isdigit() else None,
         )
     if device == "xpu":
@@ -1199,7 +1105,6 @@ def diffusion_device_target_from_torch_device(
             supports_model_cpu_offload = True,
             supports_default_torch_compile = False,
             supports_pinned_transfer = False,
-            # float64_device() (VAE tiling blend weights) comes through here, not _xpu_target.
             supports_float64 = _xpu_has_fp64(xpu, int(index) if index.isdigit() else None)
             if xpu is not None
             else True,
@@ -1219,13 +1124,11 @@ def diffusion_device_target_from_torch_device(
 
 
 def float64_device(device: Any) -> Any:
-    """Device to build float64 values on before moving the result to ``device``: itself, or CPU when it has no float64."""
     target = diffusion_device_target_from_torch_device(str(device), None)
     return device if target.supports_float64 else "cpu"
 
 
 def _rocm_compile_allowed() -> bool:
-    """Kill switch only; the install probe runs at compile time (``diffusion_rocm_compile``)."""
     try:
         from .diffusion_rocm_compile import rocm_compile_allowed
         return rocm_compile_allowed()
@@ -1271,12 +1174,11 @@ def _cuda_or_rocm_target(
     )
 
 
-# Arc A-series has no fp64 ("Required aspect fp64"); 0 skips the probe.
+# Arc A-series has no fp64; 0 skips the probe.
 XPU_FP64_PROBE_ENV = "UNSLOTH_DIFFUSION_XPU_FP64_PROBE"
 
 
 def _xpu_has_fp64(xpu: Any, index: Optional[int] = None) -> bool:
-    """True when the probe is off or unanswerable."""
     if (os.environ.get(XPU_FP64_PROBE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return True
     try:
@@ -1306,14 +1208,11 @@ def _xpu_target(torch: Any) -> DiffusionDeviceTarget:
 
 
 _MPS_BF16_LOCK = threading.Lock()
-# (torch module, answer): keyed on the module so a stand-in torch gets its own probe.
 _mps_bf16_probe: Optional[tuple[Any, bool]] = None
 
 
 def _mps_supports_bfloat16(torch: Any) -> bool:
-    """bfloat16 probe (macOS 14+; older raises): tiny forced compute, not a macOS / chip guess. Run once per process
-    under a lock: status polls resolve the target from several threads, and concurrent MPS ops crash the process
-    (pytorch/pytorch#197805)."""
+    """Locked: concurrent MPS ops crash the process (pytorch/pytorch#197805)."""
     global _mps_bf16_probe
     cached = _mps_bf16_probe
     if cached is not None and cached[0] is torch:
@@ -1331,9 +1230,8 @@ def _mps_supports_bfloat16(torch: Any) -> bool:
 
 
 MPS_HIGH_WATERMARK_ENV = "PYTORCH_MPS_HIGH_WATERMARK_RATIO"
-# torch's accepted range for the high watermark ratio (MPSAllocator default_high_watermark_upper_bound).
 _MPS_RATIO_MAX = 2.0
-# Room left outside the cap for macOS, the window server and this process's own CPU-side memory.
+# Room left outside the cap for macOS and CPU-side memory.
 _MPS_CAP_OS_RESERVE_MIN = 1536 * 1024**2
 _MPS_CAP_OS_RESERVE_FRAC = 0.10
 
@@ -1341,8 +1239,7 @@ _MPS_CAP_OS_RESERVE_FRAC = 0.10
 def mps_high_watermark_ratio(
     recommended_bytes: Optional[int], total_ram_bytes: Optional[int]
 ) -> Optional[float]:
-    """Caps Metal at RAM minus OS reserve, not below the working set (None if unread); 0.0 lifts it
-    (torch's 1.7x default swaps); finite caps raise OOM that backoff and tile retry handle."""
+    """Finite caps raise an OOM that backoff and tile retry handle; torch's 1.7x default swaps."""
     try:
         recommended = int(recommended_bytes or 0)
         total = int(total_ram_bytes or 0)
@@ -1370,7 +1267,7 @@ def _total_ram_bytes() -> Optional[int]:
 def _mps_cap_disabled() -> bool:
     if MPS_HIGH_WATERMARK_ENV in os.environ and os.environ.get(MPS_HIGH_WATERMARK_ENV) != "0.0":
         return True
-    # The oversized-load opt-in asks to run past the unified-memory guard, so it keeps the unbounded allocator too.
+    # The oversized-load opt-in runs past the unified-memory guard, so it also keeps the unbounded allocator.
     return os.environ.get("UNSLOTH_DIFFUSION_ALLOW_OVERSIZED_LOAD", "").strip().lower() in (
         "1",
         "true",
@@ -1380,10 +1277,7 @@ def _mps_cap_disabled() -> bool:
 
 
 def apply_mps_memory_cap(torch: Any, logger: Any = None) -> Optional[float]:
-    """Cap MPS allocations below physical RAM (``mps_high_watermark_ratio``). Returns the ratio set, or None when
-    nothing was changed: a user-set PYTORCH_MPS_HIGH_WATERMARK_RATIO, the oversized-load opt-in, or torch without
-    ``recommended_max_memory`` (< 2.5) / ``set_per_process_memory_fraction``. Set at runtime because the allocator
-    may already exist (its env reading is one-shot), and best-effort: a failure keeps today's allocator."""
+    """Set at runtime because the allocator reads its env once and may already exist."""
     if _mps_cap_disabled():
         return None
     try:
@@ -1415,12 +1309,9 @@ def _mps_or_cpu_target(torch: Any) -> DiffusionDeviceTarget:
 
     if mps_available:
         user_ratio = MPS_HIGH_WATERMARK_ENV in os.environ
-        # torch reads PYTORCH_MPS_HIGH_WATERMARK_RATIO once, when the allocator is built (the probe below, or an earlier
-        # recommended_max_memory() reading). 0.0 here only lifts torch's 1.7x-of-working-set default, which sits above
-        # physical RAM; apply_mps_memory_cap() then sets the finite cap. setdefault respects an override.
+        # torch reads this once, when the allocator is built; apply_mps_memory_cap() sets the finite cap.
         os.environ.setdefault(MPS_HIGH_WATERMARK_ENV, "0.0")
-        # Prefer bfloat16 (macOS 14+, fp32's exponent range), else float32; never silent float16,
-        # DiT activations overflow it (Z-Image MLP peaks near 9e5 -> inf -> NaN).
+        # Never silent float16: DiT activations overflow it to inf, then NaN.
         dtype = torch.bfloat16 if _mps_supports_bfloat16(torch) else torch.float32
         if not user_ratio:
             apply_mps_memory_cap(torch)
@@ -1438,8 +1329,7 @@ def _mps_or_cpu_target(torch: Any) -> DiffusionDeviceTarget:
 
 
 def apply_cpu_render_threads(device: Any) -> Optional[int]:
-    """Match torch CPU threads to sd.cpp's ``_default_threads``; per thread, so call from the render thread. An explicit
-    OMP_NUM_THREADS / MKL_NUM_THREADS (torch sizes its intra-op pool from them) is kept, as configure_cpu_threads does."""
+    """Torch threads are per thread, so call this from the render thread."""
     if str(device).split(":")[0] != "cpu":
         return None
     if any(os.environ.get(name, "").strip() for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS")):
@@ -1459,7 +1349,6 @@ def apply_cpu_render_threads(device: Any) -> Optional[int]:
 
 
 def _cpu_target(torch: Any, dtype: Any = None) -> DiffusionDeviceTarget:
-    # torch is None on the no-torch CPU fallback; leave dtype=None rather than crash.
     if dtype is None and torch is not None:
         dtype = torch.float32
     return DiffusionDeviceTarget(

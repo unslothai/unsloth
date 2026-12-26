@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Own module so Chat and node tests can import it without the Translate page.
-
-// Hy-MT2 stays listed: a copy still on disk is a translation model, not a chat model.
+// Hy-MT2 on disk is still translation-only.
 export const TRANSLATION_ONLY_REPOS = [
   "unslothai/Hy-MT3-1.8B-GGUF",
   "unslothai/Hy-MT3-7B-GGUF",
@@ -26,7 +24,6 @@ export function isTranslationOnlyRepo(id: string | null | undefined): boolean {
   );
 }
 
-/** Chat reads the slot Translate loaded into as empty, unless the user picked that model in Chat. */
 export function isTranslationHeldSlot(
   activeModel: string | null | undefined,
   chatSelection: string | null | undefined,

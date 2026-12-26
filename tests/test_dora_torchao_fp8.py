@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA on weights that load_in_fp8 converted: torchao's Float8Tensor has no storage of its own, and the norm cache read
-its address. The first training step stopped, eager and compiled."""
+"""torchao's Float8Tensor has no storage, which broke DoRA's norm cache."""
 
 import importlib.util
 import os
@@ -63,7 +62,7 @@ def _model():
 def _step(model, run):
     x = torch.randn(3, 64, dtype = torch.bfloat16, generator = torch.Generator().manual_seed(1))
     outputs = []
-    for _ in range(2):  # the second pass is the one a cache would serve
+    for _ in range(2):  # a cache would serve the second pass
         model.zero_grad(set_to_none = True)
         out = run(x)
         out.float().square().mean().backward()

@@ -163,8 +163,7 @@ def _parents(path: str):
 
 
 def _own_blender(path) -> Optional[str]:
-    """Anything on 127.0.0.1 can answer the bridge port and Studio later runs this path: the canonical path of an
-    own blender* executable, else None (a symlink or a writable parent could be swapped after the check)."""
+    """Anything local can answer the bridge port, and Studio runs this path."""
     if not hasattr(os, "getuid") or not isinstance(path, str) or not os.path.isabs(path):
         return None  # no POSIX owner to check (Windows): never adopt a reported path
     try:

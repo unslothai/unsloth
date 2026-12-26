@@ -5,7 +5,6 @@ from urllib.parse import quote
 
 
 def attachment_disposition(filename: str, fallback: str) -> str:
-    """An attachment header with an ASCII ``filename`` for old clients and the real name in ``filename*``."""
     ascii_name = "".join(
         ch if 32 <= ord(ch) < 127 and ch not in {'"', "\\"} else "_" for ch in filename
     )

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A 32 GB RDNA4 card (gfx1201) and offloaded ROCm LTX-2.5 loads read the hosted
-LTX-2.5-INT8-ConvRot.safetensors DiT as native W8A8 Linears (act_int8=True, rot_group=256) under both AUTO (when the
-42 GB bf16 DiT offloads on 32-48 GB cards) and explicit int8, skipping the 42 GB dense shards and at-load weight-only
-build while keeping unified-memory / 64+ GB resident AUTO on bf16."""
-
 from __future__ import annotations
 
 import json
@@ -111,7 +106,7 @@ def _setup_rocm(
 @pytest.mark.parametrize(
     "arch, vram_gib",
     [
-        ("gfx1201", 32),  # Radeon AI PRO R9700 32 GB
+        ("gfx1201", 32),
         ("gfx1201", 48),  # 48 GB (bf16 offloads, hosted int8 stays resident)
     ],
 )
@@ -133,7 +128,7 @@ def test_discrete_rdna_planner_stages_hosted_convrot_under_auto_and_explicit_int
     )
     assert got == V.DENOISER_SEED_DECLINED
     assert out == ["int8"]
-    # Pricing uses the 25.11 GB hosted file rather than the 42.0 GB dense bf16 DiT.
+    # Pricing uses the 25.11 GB hosted file, not the 42.0 GB dense bf16 DiT.
     assert V._video_hosted_read_dit_gb(
         _fam(),
         target = target,
@@ -148,7 +143,7 @@ def test_discrete_rdna_planner_stages_hosted_convrot_under_auto_and_explicit_int
 @pytest.mark.parametrize("arch", ["gfx1200", "gfx1201"])  # RX 9060 XT, RX 9070
 @pytest.mark.parametrize("requested", [None, "auto", "int8"])
 def test_a_16gb_card_keeps_its_own_build(monkeypatch, arch, requested):
-    """Its later clips took 1.7 to 2.7 times as long with the hosted file."""
+    """16 GB cards were slower with the hosted file."""
     target, _ = _setup_rocm(monkeypatch, arch = arch, vram_gib = 16)
     backend = V.VideoBackend.__new__(V.VideoBackend)
     backend._state = None
@@ -168,13 +163,13 @@ def test_a_16gb_card_keeps_its_own_build(monkeypatch, arch, requested):
 @pytest.mark.parametrize(
     "arch, vram_gib, unified",
     [
-        ("gfx1151", 96, True),  # Strix Halo Linux unified memory: bf16 stays resident
+        ("gfx1151", 96, True),
         (
             "gfx1151",
             77,
             True,
         ),  # Strix Halo Windows unified memory: handled by unified guard / R10j, not offload
-        ("gfx1201", 64, False),  # 64 GB discrete card: bf16 DiT fits resident
+        ("gfx1201", 64, False),
     ],
 )
 @pytest.mark.parametrize("requested", [None, "auto"])
@@ -263,7 +258,7 @@ def test_offloaded_native_cache_spec_matches_hosted_convrot_w8a8(
 
 @pytest.mark.parametrize("requested", ["auto", "int8"])
 def test_a_build_from_dense_shards_stays_weight_only(monkeypatch, requested):
-    """A LoRA, another base or an offline load reads no hosted file: it keeps main's build and its cache entry."""
+    """A LoRA, another base or an offline load reads no hosted file and keeps its cache entry."""
     target, _ = _setup_rocm(monkeypatch, arch = "gfx1201", vram_gib = 32)
     spec = V._video_native_cache_spec(
         _fam(),
@@ -387,9 +382,6 @@ def _plan_files(backend, **asked) -> list[str]:
 def test_download_plan_on_windows_rocm_stubbed_torchao_drops_42gb_dense_shards_only_for_convrot(
     monkeypatch, tmp_path
 ):
-    """On Windows ROCm (torchao stubbed) + R9700 32 GB, download_plan under
-    default Auto stages LTX-2.5-INT8-ConvRot.safetensors (25.11 GB) and drops the 42.02 GB dense transformer shards,
-    while refusing unrotated / pickle fallbacks when ConvRot is absent."""
     _setup_rocm(monkeypatch, arch = "gfx1201", vram_gib = 32)
     monkeypatch.setattr(tq, "is_stubbed", lambda name: name == "torchao")
     monkeypatch.setattr(PQ, "restricted_prequant_load_supported", lambda *a, **k: False)
@@ -401,7 +393,6 @@ def test_download_plan_on_windows_rocm_stubbed_torchao_drops_42gb_dense_shards_o
     backend = V.VideoBackend.__new__(V.VideoBackend)
     backend._state = None
 
-    # 1) Hosted ConvRot present: stages 25.11 GB ConvRot file, skips 42 GB dense transformer shards.
     monkeypatch.setattr(
         "huggingface_hub.HfApi",
         lambda token = None: _FakeHfApi([(PLAIN, 25_110_000_000), (CONVROT, 25_110_000_000)]),
@@ -410,7 +401,7 @@ def test_download_plan_on_windows_rocm_stubbed_torchao_drops_42gb_dense_shards_o
     assert CONVROT in all_files
     assert not any(f.startswith(DENSE) for f in all_files)
 
-    # A LoRA merges into the dense DiT, and Precision Off runs it: the dense shards alone.
+    # A LoRA merges into the dense DiT, and Precision Off runs it.
     for asked in (
         {"loras": [{"id": "someone/lora", "weight": 1.0}]},
         {"transformer_quant": "none"},
@@ -418,7 +409,7 @@ def test_download_plan_on_windows_rocm_stubbed_torchao_drops_42gb_dense_shards_o
         files = _plan_files(backend, **asked)
         assert any(f.startswith(DENSE) for f in files) and CONVROT not in files
 
-    # 2) Only unrotated safetensors + pickle on Hub under stubbed torchao: refuses prequant and keeps dense shards.
+    # Under stubbed torchao, unrotated safetensors and pickle prequants are refused.
     monkeypatch.setattr(
         "huggingface_hub.HfApi",
         lambda token = None: _FakeHfApi([(PLAIN, 25_110_000_000), (PICKLE, 25_110_000_000)]),
@@ -429,9 +420,6 @@ def test_download_plan_on_windows_rocm_stubbed_torchao_drops_42gb_dense_shards_o
 
 
 def test_load_native_from_hosted_builds_rotated_w8a8_ltx25_transformer(monkeypatch, tmp_path):
-    """End-to-end CPU check: a miniature LTX2VideoTransformer3DModel serialized in the hosted INT8-ConvRot safetensors
-    layout loads via load_native_from_hosted with the discrete-RDNA offloaded Auto spec (act_int8=True, rot_group=256)
-    into NativeWeightOnlyLinear(act_int8=True, rot_group=256) layers and matches the rotated W8A8 build bit-for-bit."""
     from safetensors.torch import save_file
 
     from core.inference.diffusion_convrot import (

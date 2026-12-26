@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Page fetches are bounded like page requests: queued fetches keep their request bodies."""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,7 +29,6 @@ def test_page_fetches_hold_a_slot_until_their_worker_ends(monkeypatch):
     slots = threading.BoundedSemaphore(1)
     monkeypatch.setattr(browser_mod, "_FETCH_SLOTS", slots, raising = False)
     release, finished = threading.Event(), threading.Event()
-    # Never hang the suite: the stalled worker gives up after a few seconds either way.
     threading.Timer(5, release.set).start()
 
     def stalled(
@@ -55,7 +52,7 @@ def test_page_fetches_hold_a_slot_until_their_worker_ends(monkeypatch):
     with pytest.raises(HTTPException) as caught:
         call(_Client(disconnected = True))
     assert caught.value.status_code == 499
-    # The first fetch's worker is still stuck on the site: a second one is refused, not queued.
+    # The first fetch's worker is still stuck on the site: a second is refused, not queued.
     with pytest.raises(HTTPException) as caught:
         call(_Client())
     assert caught.value.status_code == 503

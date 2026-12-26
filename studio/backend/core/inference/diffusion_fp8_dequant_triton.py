@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton kernel for ``diffusion_fp8_dequant`` (module level: a compiled kernel resolves ``tl`` via globals)."""
+"""Kernels stay at module level: Triton resolves tl via globals."""
 
 import triton
 import triton.language as tl
@@ -9,19 +9,18 @@ import triton.language as tl
 
 @triton.jit
 def _fp16_bits(value):
-    """float32 -> float16 bits, round to nearest even by integer ops (overflow to inf, subnormals kept), as torch
-    casts on every device; ROCm's own conversion differs."""
+    """float32 -> float16 bits, round to nearest even as torch casts; ROCm's own conversion differs."""
     u = value.to(tl.uint32, bitcast = True)
     sign = (u >> 16) & 0x8000
     a = u & 0x7FFFFFFF
     r = a - (112 << 23)
     normal = (r + 0x0FFF + ((r >> 13) & 1)) >> 13
-    # below 2**-14: the subnormal count, |x| * 2**24 rounded to the nearest even integer (exact scaling, one add)
+    # below 2**-14: |x| * 2**24 rounded to nearest even
     scaled = (a.to(tl.float32, bitcast = True) * 16777216.0 + 8388608.0) - 8388608.0
     sub = scaled.to(tl.uint32)
     bits = tl.where(a >= 0x38800000, normal, sub)
     bits = tl.where(a >= 0x477FF000, 0x7C00, bits)
-    # NaN: quieted, top payload bits kept, as the hardware conversion torch uses
+    # NaN: quieted, top payload bits kept, as torch casts
     bits = tl.where(a > 0x7F800000, 0x7E00 | ((a >> 13) & 0x3FF), bits)
     return (bits | sign).to(tl.uint16)
 
@@ -76,7 +75,6 @@ def dequant_rows_kernel(
         out = out.to(tl.bfloat16, bitcast = True)
     else:
         if out_ptr.dtype.element_ty == tl.float16:
-            # nearest even by integer ops: ROCm's own fp32 -> fp16 conversion differs from torch's
             out = _fp16_bits(prod).to(tl.float16, bitcast = True)
         else:
             out = prod.to(out_ptr.dtype.element_ty)

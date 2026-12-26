@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Mirrors model pins (chat picker and RAG embedding) to the account's studio.db: an account switch
-// clears "unsloth*" localStorage keys.
-
 export type PinList = "pinned" | "connected" | "embedding";
 
 const URL = "/api/settings/pinned-models";
@@ -14,13 +11,13 @@ const STORAGE_KEYS: Record<PinList, string> = {
 };
 
 const restorers: Partial<Record<PinList, () => void>> = {};
-// Writes wait for hydration: a fresh browser's empty list must not land over the account's pins.
+// Writes wait for hydration so an empty list cannot overwrite the account's pins.
 let hydrated = false;
 let pending: Partial<Record<PinList, string[]>> = {};
 let queue: Promise<void> = Promise.resolve();
 
 async function request(init?: RequestInit): Promise<Response> {
-  // Imported on first use, so the stores stay importable where there is no auth module to load.
+  // Lazy so stores import where there is no auth module.
   const { authFetch } = await import("@/features/auth");
   return authFetch(URL, init);
 }
@@ -65,7 +62,6 @@ function readLocal(key: string): string[] | null {
   }
 }
 
-/** Once per load after auth: restore a list the browser lacks, seed one the server lacks; if both have one, the browser's wins. */
 export async function hydratePins(): Promise<void> {
   if (hydrated) return;
   let server: Partial<Record<PinList, string[] | null>>;

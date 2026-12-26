@@ -19,7 +19,7 @@ _PEAK = 1000 / 203
 
 
 def tagged_rgb_kwargs(frame: Any) -> dict:
-    """PyAV < 17 ignores a frame's matrix and range tags unless given two different ranges."""
+    """PyAV < 17 ignores matrix and range tags unless given two different ranges."""
     if os.environ.get(DECODE_BT709_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return {}
     try:
@@ -36,7 +36,6 @@ def tagged_rgb_kwargs(frame: Any) -> dict:
 
 @functools.lru_cache(maxsize = 2)
 def _hdr_table(transfer: int) -> Any:
-    """SDR colours for a 64-step grid of HLG or PQ code values, laid out as the picture FFmpeg's haldclut takes."""
     import numpy as np
 
     code = np.arange(64) / 63
@@ -49,10 +48,10 @@ def _hdr_table(transfer: int) -> Any:
         light = np.minimum(light * 10000 / 203, _PEAK)
     blue, green, red = np.meshgrid(light, light, light, indexing = "ij")
     rgb = np.stack([red, green, blue], -1)
-    if transfer == _HLG:  # the BT.2100 system gamma at 1000 nits
+    if transfer == _HLG:
         luma = rgb @ [0.2627, 0.6780, 0.0593]
         rgb *= np.maximum(luma / _PEAK, 1e-9)[..., None] ** 0.2
-    # Reference White Tone Mapping (SMPTE ST 2094-50 annex C), as Chrome draws HDR video
+    # Reference White Tone Mapping (SMPTE ST 2094-50 annex C)
     peak = rgb.max(-1, keepdims = True)
     t = np.sqrt(1.69 + 4 * (_PEAK - 2.3) * np.maximum(peak - 1, 0)) - 1.3
     t = np.minimum(t / (2 * (_PEAK - 2.3)), 1)
@@ -84,8 +83,7 @@ def hdr_transfer(stream: Any) -> int:
 
 @contextlib.contextmanager
 def filter_graph() -> Any:
-    """A graph to add filters to, configured on exit. From PyAV 18.1.1 a graph and its filters hold each other, so a dropped
-    one keeps its FFmpeg threads until the garbage collector runs; emptying its own records frees it with its last use."""
+    """Configures the graph on exit, then empties it: PyAV 18.1.1+ cycles keep FFmpeg threads alive until GC."""
     import av.filter
 
     graph = av.filter.Graph()
@@ -94,12 +92,12 @@ def filter_graph() -> Any:
         graph.configure()
     finally:
         for held in gc.get_referents(graph):
-            if isinstance(held, (dict, list)):  # 18.1.1 also lists the input filters
+            if isinstance(held, (dict, list)):
                 held.clear()
 
 
 def _hdr_graph(transfer: int, width: int, height: int) -> tuple:
-    """Returns (graph, frame input, output); keep all three referenced."""
+    """Keep all three results referenced."""
     from fractions import Fraction
 
     import av
@@ -140,7 +138,7 @@ def sdr_image(image: Any, stream: Any) -> Any:
 
     import av
 
-    # Taken out while in use, so another thread builds its own and a graph that failed is dropped.
+    # Popped while in use, so another thread builds its own and a failed graph is dropped.
     key = (os.getpid(), transfer, *image.size)
     held, count = _idle_graph.pop(key, None) or (_hdr_graph(*key[1:]), 0)
     frame = av.VideoFrame.from_image(image.convert("RGB"))
@@ -155,9 +153,9 @@ def sdr_image(image: Any, stream: Any) -> Any:
 
 def copy_color_tags(source: Any, target: Any) -> None:
     if not str(getattr(source, "pix_fmt", None) or "").startswith("yuv"):
-        return  # RGB-coded clip: its "gbr" matrix label on yuv420p breaks the VP9 encoder
+        return  # A "gbr" matrix label on yuv420p breaks the VP9 encoder.
     names = ["color_primaries", "color_trc", "colorspace"]
-    # PyAV 15.1 turns full-range yuvj into limited range on the way to yuv420p, so "full" could be a wrong label.
+    # PyAV 15.1 turns full-range yuvj into limited range.
     if getattr(source, "color_range", None) != _RANGE_JPEG:
         names.append("color_range")
     for name in names:

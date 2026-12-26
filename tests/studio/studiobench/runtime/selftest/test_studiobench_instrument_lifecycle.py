@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Removing a failed instrument from the list being iterated makes Python silently skip the next."""
+"""Removing from the list being iterated makes Python silently skip the next instrument."""
 
 import sys
 from pathlib import Path
@@ -29,8 +29,6 @@ class _Ctx:
 
 
 class _Instrument:
-    """Records which lifecycle hooks it was actually given."""
-
     def __init__(
         self,
         name,
@@ -76,7 +74,6 @@ def test_an_instrument_after_a_failing_one_still_gets_its_hook():
 
 
 def test_the_failing_instrument_is_still_dropped():
-    """The control: the fix must not cost `_safe` its whole reason for existing."""
     heap, keys = _Instrument("heap", raises = True), _Instrument("input")
     s = _session([heap, keys])
 

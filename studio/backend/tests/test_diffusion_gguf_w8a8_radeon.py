@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 multiply of GGUF denoisers on gfx1200, gfx1201 and gfx1151 Radeon GPUs. The CPU stands in for the card:
-the RDNA kernels are replaced by their own reference maths."""
+"""The CPU stands in for the Radeon; RDNA kernels are replaced by reference maths."""
 
 from __future__ import annotations
 
@@ -157,7 +156,7 @@ def test_the_forward_equals_the_radeon_int8_linear_of_the_unpacked_weight(w8, ra
         want = rdna.reference_mm_stock(xq, xs, wq, ws, b, torch.bfloat16)
         assert out.dtype == torch.bfloat16 and torch.equal(out.reshape(-1, 1024), want)
         assert 0 < float((out.float() - stock.float()).norm() / stock.float().norm()) < 0.02
-        rdna._STATE["broken"] = "a launch failed"  # the slow stock INT8 maths is never used here
+        rdna._STATE["broken"] = "a launch failed"  # slow stock INT8 is never used here
         assert torch.equal(lin(x), stock) and w8.call_count() == 1
 
 

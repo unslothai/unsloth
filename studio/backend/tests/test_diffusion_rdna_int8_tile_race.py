@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RDNA W8A8 int8 GEMM tile race: dispatch, race verdicts, fallbacks (CPU, fake launches and timings), and every
-race tile against today's tile and the reference maths in the Triton interpreter."""
-
 from __future__ import annotations
 
 import contextlib
@@ -72,7 +69,7 @@ def env(monkeypatch):
         if cfg in box["oom"]:
             raise RuntimeError("Triton Error [HIP]: Code: 2, Messsage: out of memory")
         if cfg in box["skip"]:
-            out[1:].fill_(1.0)  # leaves row 0 unwritten
+            out[1:].fill_(1.0)
             return
         out.fill_(1.0)
         if cfg in box["wrong"]:
@@ -100,7 +97,7 @@ def test_faster_bit_identical_tile_wins_and_is_reused(env):
     env["ms"] = {"today": 10.0, FAST: 8.0, SLOW: 9.0}
     assert _call(env) == FAST
     n = len(env["launches"])
-    assert _call(env) == FAST and len(env["launches"]) == n  # decided once per key
+    assert _call(env) == FAST and len(env["launches"]) == n
     assert race.report()["races"] == 1
     ((_, key, rec),) = env["store"].puts
     assert key == KEY and rec["pick"] == list(FAST)
@@ -175,7 +172,7 @@ def test_small_rows_cpu_tensors_and_the_probe_never_race(env):
     with race.suspended():
         assert _call(env) is None
     assert env["launches"] == []
-    assert _call(env) == FAST  # after the probe, the same key races
+    assert _call(env) == FAST
 
 
 def test_capture_defers_the_race(env, monkeypatch):
@@ -189,7 +186,7 @@ def test_capture_defers_the_race(env, monkeypatch):
 def test_keys_split_by_bucket_dtype_bias(env):
     env["ms"] = {"today": 10.0, FAST: 1.0}
     _call(env, m = 4118)
-    _call(env, m = 4200)  # same 4096 bucket
+    _call(env, m = 4200)
     _call(env, m = 8300)
     _call(env, bias = torch.zeros(256))
     assert race.report()["races"] == 3
@@ -260,7 +257,7 @@ def test_launch_mm_dispatches_the_raced_tile(monkeypatch):
 
 
 def test_tile_that_leaves_output_unwritten_never_wins(env):
-    # the scratch it writes into held the previous candidate's correct output: still rejected
+    # The scratch still holds the previous candidate's correct output when this one runs.
     env["ms"] = {"today": 10.0, FAST: 9.0, SLOW: 5.0}
     env["skip"].add(SLOW)
     assert _call(env) == FAST
@@ -331,7 +328,7 @@ def test_reject_drops_only_that_pick(env):
     env["ms"] = {"today": 10.0, FAST: 1.0}
     assert _call(env) == FAST
     out = torch.empty(4118, 256, dtype = torch.bfloat16)
-    race.reject(0, SLOW, out, 4118, 256, 512, None)  # not the key's pick: no change
+    race.reject(0, SLOW, out, 4118, 256, 512, None)
     assert _call(env) == FAST
     race.reject(0, FAST, out, 4118, 256, 512, None)
     assert _call(env) is None and race.report()["rejected"] == 1
@@ -412,7 +409,7 @@ def test_race_tiles_match_today_in_interpreter(tmp_path):
     ):
         pytest.skip("Triton interpreter unavailable")
     if "INTERP_UNSUPPORTED" in proc.stdout:
-        # Triton 3.6's interpreter rejects today's large tile too (gfx1151 Studio venv); 3.8's runs every tile
+        # Triton 3.6's interpreter rejects today's large tile too; 3.8's runs every tile.
         pytest.skip(proc.stdout.strip()[-300:])
     assert "INTERP_OK" in proc.stdout, proc.stderr[-3000:]
 
@@ -463,7 +460,6 @@ def test_wrapped_hip_oom_does_not_mark_the_int8_gemm_broken(monkeypatch):
 
 
 def test_preraced_keys_keep_today_without_a_race(env, monkeypatch):
-    # gfx1151 ships "today's tile" verdicts for the FLUX.3 Klein shapes: no candidate runs, nothing is stored
     monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
     monkeypatch.setitem(race.PRERACED_TODAY, "gfx1151", frozenset({KEY}))
     env["ms"] = {"today": 10.0, FAST: 5.0}
@@ -477,10 +473,10 @@ def test_preraced_keys_are_per_arch_and_per_key(env, monkeypatch):
     monkeypatch.setitem(race.PRERACED_TODAY, "gfx1151", frozenset({KEY}))
     env["ms"] = {"today": 10.0, FAST: 5.0}
     monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1201")
-    assert _call(env) == FAST  # another arch races
+    assert _call(env) == FAST
     race.reset()
     monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
-    assert _call(env, n = 512) == FAST  # another shape races
+    assert _call(env, n = 512) == FAST
 
 
 @pytest.mark.parametrize(
@@ -529,7 +525,6 @@ def test_forced_race_ignores_the_preraced_table(env, monkeypatch):
 
 
 def test_shipped_preraced_keys_name_todays_gfx1151_tile():
-    # each shipped key carries the tile gfx1151 builds today for its shape, so the verdict keeps the default build
     keys = race.PRERACED_TODAY["gfx1151"]
     assert len(keys) == 22
     flux3 = ((3072, 3072), (18432, 3072), (3072, 9216))
@@ -552,11 +547,11 @@ def test_shipped_preraced_keys_name_todays_gfx1151_tile():
         assert dt == "torch.bfloat16" and b == f"bias{int(k == 5120)}"
         cfg = rdna._mm_cfg(int(mb[1:]), k, "gfx1151")
         live = race._skey((0, n, k, int(mb[1:]), "torch.bfloat16", k == 5120), cfg)
-        # the short-K tile runs with redirected lanes by default; _preraced_today matches without that suffix
+        # The short-K tile adds |zero_tail by default; _preraced_today matches without it.
         assert live.removesuffix("|zero_tail") == skey
 
 
-# Rows of real MiniMax-H3 clips: 1344x768 without a reference, 864x480 with one and with two 5 s reference videos.
+# Row counts of real MiniMax-H3 clips.
 LONG_ROWS = (37_727, 58_815, 102_213)
 H3_VIDEO_SHAPES = ((7168, 5376), (5376, 7168), (28672, 5376), (5376, 14336))
 
@@ -618,9 +613,7 @@ def test_the_row_limit_can_be_switched_off(env, monkeypatch):
 def test_h3_video_never_races_its_long_clips_on_gfx1151(env, monkeypatch, m):
     ran = []
 
-    def launch(
-        *a,
-    ):  # ends a race at its first launch: its outputs would take up to 11.7 GB here too
+    def launch(*a):  # Ends a race at its first launch: its outputs would take up to 11.7 GB.
         ran.append(a[7:])
         raise RuntimeError("raced")
 
@@ -639,7 +632,6 @@ def test_a_queued_unit_gets_the_limited_rows(env, monkeypatch):
 
 
 def test_the_layer_writes_every_row_after_a_limited_race(env, monkeypatch):
-    """Through the layer's own GEMM entry, with the reference maths behind every tile."""
     rows = []
 
     def tile(cfg, xq, xs, wq, ws, bias, out, m, n, k):

@@ -233,6 +233,39 @@ def _gemma3_config(layers):
     )
 
 
+def _qwen3_vl_config(layers):
+    from transformers import Qwen3VLConfig
+
+    text = dict(
+        vocab_size = VOCAB,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = layers,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        rope_scaling = dict(rope_type = "default", mrope_section = [2, 1, 1], mrope_interleaved = True),
+        pad_token_id = 0,
+    )
+    vision = dict(
+        depth = 1,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_heads = 2,
+        out_hidden_size = 32,
+        patch_size = 4,
+        deepstack_visual_indexes = [0],
+        num_position_embeddings = 16,
+    )
+    return Qwen3VLConfig(
+        text_config = text,
+        vision_config = vision,
+        vision_start_token_id = 122,
+        vision_end_token_id = 123,
+        **MEDIA_TOKENS,
+    )
+
+
 def config_for(arch, layers = 4):
     if arch.startswith("gemma4") and arch != "gemma4_unified":
         layers = 6 if arch == "gemma4_e2b" else layers
@@ -244,6 +277,7 @@ def config_for(arch, layers = 4):
         "qwen3_5": _qwen3_5_config,
         "gemma4_unified": _gemma4_unified_config,
         "muse_glimmer": _muse_glimmer_config,
+        "qwen3_vl": _qwen3_vl_config,
     }[arch](layers)
 
 

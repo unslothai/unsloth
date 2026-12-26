@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Full (gen 2) GC once the server is idle after a diffusion load or compile, not on a later render (~0.45 s)."""
+"""Full (gen 2) GC once the server is idle after a diffusion load or compile."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ _logger: list = [None]
 FLUSH_DELAY_S = 0.25
 _WORK: list = [0, 0.0]
 _LIGHT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-# Called with True when a non-GET request starts, False when one ends (diffusion_batch_idle_race preempts on it).
+# Called with True when a non-GET request starts, False when one ends.
 _WORK_LISTENERS: list = []
 
 
@@ -35,10 +35,7 @@ def _off() -> bool:
 
 
 HOLD_GC_ENV = "UNSLOTH_DIFFUSION_HOLD_GC"
-# A load and its first picture build about a million long-lived objects, so Python runs several full collections there.
-# Each stops every thread for 0.1 to 0.3 s and frees next to nothing. The idle collection above does it once instead.
-# Generations 0 and 1 keep running: only the third threshold moves (CPython 3.11 to 3.13; 3.14.0 to 3.14.4 ignore it).
-# No gc.freeze(): it also pins live models in a cycle, and load_pipeline's own closure cells, so they never free.
+# Raise only the gen-2 GC threshold (3.14.0-3.14.4 ignore it); no gc.freeze(), which pins models in cycles.
 HOLD_THRESHOLD = 1_000_000
 HOLD_LIMIT_S = 300.0
 _HOLD: list = [0, None, None]  # holders, the threshold to give back, the time limit's timer
@@ -59,13 +56,13 @@ def _give_threshold_back_locked() -> None:
     if timer is not None:
         timer.cancel()
     current = gc.get_threshold()
-    if saved is not None and current[2] == HOLD_THRESHOLD:  # else something changed it meanwhile
+    if saved is not None and current[2] == HOLD_THRESHOLD:
         gc.set_threshold(*current[:2], saved)
 
 
 def _hold_limit(box: list) -> None:
     with _LOCK:
-        if _HOLD[2] is box[0]:  # a later hold has its own timer
+        if _HOLD[2] is box[0]:
             _give_threshold_back_locked()
 
 
@@ -86,18 +83,14 @@ def _start_limit_locked() -> bool:
 
 @contextmanager
 def hold_full_gc() -> Iterator[None]:
-    """No automatic full collection while the block runs, nor after it until the idle collection has run: the one owed
-    by then would stop the next picture instead. HOLD_LIMIT_S at most (a slow download, a hung load, no idle moment).
-    Process-wide, so holders are counted; an explicit gc.collect() works as always."""
+    """No automatic full GC in the block or until the idle collection (HOLD_LIMIT_S at most); holders are counted."""
     import gc
 
     with _LOCK:
         _HOLD[0] += 1
         current = gc.get_threshold()
         if _HOLD[0] == 1 and not _hold_off() and current[0]:
-            if (
-                _HOLD[1] is not None and current[2] == HOLD_THRESHOLD
-            ):  # held for the idle collection
+            if _HOLD[1] is not None and current[2] == HOLD_THRESHOLD:
                 _start_limit_locked()
             elif 0 < current[2] < HOLD_THRESHOLD and _start_limit_locked():
                 _HOLD[1] = current[2]
@@ -116,8 +109,6 @@ def hold_full_gc() -> Iterator[None]:
 
 
 def quiet_load_request(begin: Callable) -> Callable:
-    """The request that starts a load: a video's checks already import most of the stack there."""
-
     @functools.wraps(begin)
     def beginning(*args: Any, **kwargs: Any) -> Any:
         with hold_full_gc():
@@ -127,8 +118,6 @@ def quiet_load_request(begin: Callable) -> Callable:
 
 
 def quiet_load(load: Callable) -> Callable:
-    """A backend's load worker without automatic full collections; the next render is the model's first."""
-
     @functools.wraps(load)
     def loading(*args: Any, **kwargs: Any) -> Any:
         with hold_full_gc():
@@ -141,8 +130,6 @@ def quiet_load(load: Callable) -> Callable:
 
 
 def quiet_first_render(generate: Callable) -> Callable:
-    """The first render after a load (it traces and compiles) without automatic full collections."""
-
     @functools.wraps(generate)
     def rendering(*args: Any, **kwargs: Any) -> Any:
         if not _FIRST_RENDER[0]:
@@ -163,7 +150,6 @@ def _dynamo_graph_count() -> int:
 
 
 def register_busy(check: Callable[[], bool]) -> None:
-    """A bound method (held weakly) or function returning True while a generation or load runs or waits."""
     ref = weakref.WeakMethod(check) if hasattr(check, "__self__") else (lambda: check)
     with _LOCK:
         _BUSY.append(ref)
@@ -192,7 +178,6 @@ def arm_after_load(logger: Any = None) -> bool:
 
 
 def arm_if_compiled(logger: Any = None) -> bool:
-    """Owe a collection if torch.compile built a graph since the last collection; a no-op until one has run."""
     if _SETTLED_GRAPHS[0] is None or _dynamo_graph_count() == _SETTLED_GRAPHS[0] or _off():
         return False
     with _LOCK:
@@ -249,7 +234,6 @@ def add_work_listener(listener: Callable[[bool], None]) -> None:
 
 
 def work_in_flight() -> int:
-    """Non-GET requests in flight now."""
     with _LOCK:
         return int(_WORK[0])
 
@@ -279,7 +263,7 @@ def _work_end() -> None:
 
 
 def _wait_for_quiet() -> None:
-    """A delay timed from the scheduling request (often a poll) is not enough: wait for the last non-GET request."""
+    """A delay timed from the scheduling request is not enough: wait for the last non-GET request."""
     import time
 
     if FLUSH_DELAY_S > 0:

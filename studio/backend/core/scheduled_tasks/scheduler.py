@@ -955,8 +955,6 @@ async def _plan_swap(task: dict, model: str, unattended: bool, carried: Optional
 
 
 def _require_still_away(swap: _Swap) -> None:
-    """Raise model_busy once someone came back since the swap was planned: an inference request ended,
-    a model load landed, or a request is running beside this run."""
     from core.inference.llama_keepwarm import attended_stamp, other_inference_request_count
     if attended_stamp() != swap.attended or other_inference_request_count(
         current_request_counted = True
@@ -989,8 +987,7 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
         with unattended_activity():
             current = loaded_identity()
             if not _primary_serves(swap.model) and _model_is_loaded(swap.model):
-                # Primary is never replaced; unload runs in its own task so its context variable
-                # cannot stick.
+                # Unload runs in its own task so its context variable cannot stick.
                 await asyncio.ensure_future(
                     _unload_model_impl(UnloadRequest(model_path = swap.model), swap.subject)
                 )
@@ -1074,8 +1071,7 @@ def _tool_fields(task: dict, run: dict) -> dict:
     if "computer" in tools:
         enabled.append(COMPUTER_TOOL_NAME)
     if not enabled and not mcp_enabled:
-        # Both opt-outs: --enable-tools overrides enable_tools, and an omitted enabled_tools
-        # means every built-in, python and terminal included.
+        # Both opt-outs: --enable-tools overrides enable_tools, and omitted enabled_tools means every built-in tool.
         return {"tool_choice": "none", "enabled_tools": []}
     fields: dict = {
         "enable_tools": True,

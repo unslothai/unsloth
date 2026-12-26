@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Moments and codes saved with non-contiguous strides load contiguous and step like contiguous copies."""
 
 import pytest
 import torch
@@ -110,7 +95,7 @@ def test_strided_8bit_codes_step_like_contiguous(device, dtype):
 def test_strided_parameter_steps_like_contiguous(bits, device, dtype, monkeypatch):
     got, p = _optimizer(bits, device, dtype, strided_param = True)
     want, q = _optimizer(bits, device, dtype)
-    # A strided weight takes the torch path, 1 ULP off the native CPU step: compare on the same path.
+    # A strided weight takes the torch path, 1 ULP off the native CPU step.
     monkeypatch.setattr(adamw_4bit, "_NATIVE_CPU_STEP", [None])
     got._use_triton = want._use_triton = False
     _load(got, _moments())

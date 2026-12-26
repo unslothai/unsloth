@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`from_pretrained(..., gguf_file = ...)` checks shared by the GPU, CPU and MLX entry points.
-
-No torch / transformers import at module level: the MLX branch of `unsloth/__init__.py` uses this too.
-"""
+"""No torch / transformers import at module level: the MLX branch of unsloth/__init__.py uses this too."""
 
 import functools
 import importlib.util
@@ -32,8 +29,7 @@ __all__ = [
 # transformers' own floor for reading GGUF files.
 GGUF_MIN_VERSION = "0.10.0"
 
-# Files a tokenizer builds its vocabulary from. tokenizer_config.json alone is not one: transformers 5 then
-# builds an empty tokenizer (vocab 1).
+# tokenizer_config.json alone is not enough: transformers 5 then builds an empty tokenizer.
 _TOKENIZER_VOCAB_FILES = (
     "tokenizer.json",
     "tokenizer.model",
@@ -60,8 +56,7 @@ def _gguf_version():
 
 
 def require_gguf_package(gguf_file):
-    """transformers needs the `gguf` package to read a GGUF file, and Unsloth does not install it by default.
-    Raise one clear error before anything downloads instead of transformers' ImportError after the weights."""
+    """Raises if the gguf package is missing or too old, before any download; transformers raises only after it."""
     if not gguf_file:
         return
     installed = _gguf_version() if importlib.util.find_spec("gguf") is not None else None
@@ -81,14 +76,12 @@ def require_gguf_package(gguf_file):
     )
 
 
-# GGML_MAX_DIMS: since December 2026 llama.cpp (llama-quantize, llama-gguf-split) writes this many dimensions for
-# every tensor, so a weight of (4096, 2048) is stored as (4096, 2048, 1, 1). It used to leave the ones out.
+# GGML_MAX_DIMS: since December 2026 llama.cpp pads every tensor's shape with ones to this many dimensions.
 _GGML_MAX_DIMS = 4
 
 
 def drop_padded_dims(shapes):
-    """One file's tensor shapes, ggml order (columns first), without the ones llama.cpp pads them with. A file with
-    any shorter shape was not written that way and is returned as it is."""
+    """Shapes are in ggml order (columns first); a file with any shorter shape was not padded."""
     shapes = [tuple(int(d) for d in shape) for shape in shapes]
     if any(len(shape) != _GGML_MAX_DIMS for shape in shapes):
         return shapes
@@ -141,8 +134,7 @@ def _patch_transformers_reader(module):
 
 
 def read_padded_ggufs():
-    """transformers and the `gguf` package take the padded shapes literally, so a GGUF quantized by a current llama.cpp
-    fails to load ("cannot reshape array", size mismatches). Make both read it like every older file."""
+    """transformers and gguf take llama.cpp's padded shapes literally and fail to load the file."""
     try:
         from gguf.gguf_reader import GGUFReader
         _patch_gguf_package_reader(GGUFReader)
@@ -156,9 +148,7 @@ def read_padded_ggufs():
 
 
 def refuse_gguf_on_mlx(model_name, gguf_file):
-    """Apple Silicon's MLX loader (mlx-lm) reads safetensors only. Without this it drops `gguf_file`: a GGUF-only
-    repo fails with "No safetensors found", a .gguf path with NotADirectoryError, and a repo holding both silently
-    loads and 4-bit quantizes the safetensors instead of the GGUF that was asked for."""
+    """mlx-lm reads safetensors only and would silently load those beside the GGUF."""
     if not gguf_file and not is_gguf_path(model_name):
         return
     asked = f"gguf_file = {gguf_file!r}" if gguf_file else f"{os.fspath(model_name)!r}"
@@ -176,10 +166,7 @@ def refuse_gguf_on_mlx(model_name, gguf_file):
 
 
 def refuse_gguf_fast_inference(model_name, gguf_file, fast_inference):
-    """`fast_inference = True` hands vLLM only the repo or folder name: it has no `gguf_file` argument, so vLLM would
-    load the safetensors beside the GGUF (a different checkpoint) or fail on a GGUF-only repo, and the training model
-    shares vLLM's weights, which Unsloth cannot read back from vLLM's GGUF-quantized layers. Refuse the pair before
-    anything loads instead of training on weights that are not the GGUF that was asked for."""
+    """vLLM has no gguf_file argument and would load the safetensors beside the GGUF, a different checkpoint."""
     if not fast_inference or (not gguf_file and not is_gguf_path(model_name)):
         return
     asked = f"gguf_file = {gguf_file!r}" if gguf_file else f"{os.fspath(model_name)!r}"
@@ -213,8 +200,7 @@ def has_tokenizer_files(
     subfolder = None,
     local_files_only = False,
 ):
-    """Whether a local folder or Hub repo ships a tokenizer vocabulary. GGUF repos often ship only config.json
-    next to the .gguf files, whose metadata holds the tokenizer."""
+    """GGUF repos often ship only config.json; the .gguf metadata holds the tokenizer."""
     names = [os.path.join(subfolder, f) if subfolder else f for f in _TOKENIZER_VOCAB_FILES]
     if os.path.isdir(model_name):
         return any(os.path.isfile(os.path.join(model_name, n)) for n in names)
@@ -264,7 +250,7 @@ def _is_network_share(path):
         )
 
 
-# Separate file: PEFT warns about unknown keys inside adapter_config.json. Studio writes an absolute path there instead.
+# Separate file: PEFT warns about unknown keys inside adapter_config.json.
 ADAPTER_GGUF_RECORD = "unsloth_gguf.json"
 ADAPTER_GGUF_FILE_KEY = "unsloth_gguf_file"
 
@@ -377,8 +363,7 @@ def _recorded_gguf_on_disk(
 
 
 def recorded_gguf_retry_kwargs(model_name, kwargs):
-    """`kwargs` + the recorded `gguf_file` / `gguf_packed` when `model_name` is an adapter trained on a GGUF of a
-    GGUF-only base (or, offline, the recorded file is already on disk), else None. An explicit `gguf_packed` wins."""
+    """None unless the adapter's base is GGUF-only or, offline, the recorded GGUF file is already on disk."""
     if not isinstance(model_name, (str, os.PathLike)):
         return None
     where = (
@@ -404,7 +389,8 @@ def recorded_gguf_retry_kwargs(model_name, kwargs):
     return {
         **kwargs,
         "gguf_file": recorded["gguf_file"],
-        "gguf_packed": recorded["gguf_packed"] if packed is None else packed,
+        # None, not a recorded False: only the user's own False refuses a GGUF that now loads packed.
+        "gguf_packed": (recorded["gguf_packed"] or None) if packed is None else packed,
     }
 
 
@@ -415,7 +401,7 @@ def gguf_only_base_hint(
     cache_dir = None,
     local_files_only = False,
 ):
-    """A message naming `gguf_file` when `model_name`, or its adapter's base, holds only GGUF weights; else None."""
+    """A message naming gguf_file when the repo or its adapter's base holds only GGUF weights, else None."""
     adapter = adapter_base(model_name, token, revision, cache_dir, local_files_only)
     base = adapter or model_name
     # `revision` is the adapter's when `model_name` is an adapter; else it is this repo's.
@@ -465,9 +451,7 @@ def load_gguf_tokenizer_if_missing(
     local_files_only = False,
     **tokenizer_kwargs,
 ):
-    """The tokenizer read from the GGUF's metadata when the repo has no tokenizer files of its own, else None
-    (load the repo's tokenizer as usual). Without `gguf_file` the tokenizer load ignores the GGUF: transformers 5
-    returns an empty tokenizer (vocab 1, so every forward fails on 0 tokens) and 4.57 raises."""
+    """If the repo has no tokenizer files, loading without gguf_file gives an empty tokenizer or raises."""
     if not gguf_file or not isinstance(model_name, str):
         return None
     hub_kwargs = dict(revision = revision, token = token, cache_dir = cache_dir, subfolder = subfolder)
@@ -487,9 +471,7 @@ def load_gguf_tokenizer_if_missing(
                 model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
             )
     except Exception as error:
-        # Packed-only architectures (qwen4exp) read only inside the packed loader's config scope; Studio asks first.
-        # transformers' own reader also builds configs its model class refuses (Gemma 4 E2B: per-layer feed forward
-        # widths become a list intermediate_size), which the packed scope's mapping reads: retry there once.
+        # transformers' own reader builds configs some model classes refuse; the packed scope's mapping reads them.
         packed_only = _packed_only_arch(error)
         scope = _packed_config_scope()
         if scope is None:
@@ -510,7 +492,7 @@ def load_gguf_tokenizer_if_missing(
 
 
 def cache_original_tokenizer(gguf_path, token = None):
-    """Before a local-files-only load of `gguf_path`, caches the original tokenizer.json it may need; errors are ignored."""
+    """Call before a local-files-only load of gguf_path, which may need the original tokenizer.json."""
     try:
         _gguf_packed()._cache_original_tokenizer(gguf_path, token)
     except Exception:
@@ -583,8 +565,7 @@ def _packed_only_arch(error):
 
 
 def _drop_tokens_outside_the_gguf(tokenizer):
-    """Drop non-special added tokens past the GGUF's vocabulary (GPT-2's `<|endoftext|>` on Llama 3): they resize the
-    embedding, so every LoRA save carries a full copy that llama.cpp's converter refuses."""
+    """Drops non-special added tokens past the GGUF vocabulary: llama.cpp refuses LoRAs with a resized embedding."""
     import json
 
     try:

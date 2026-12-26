@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Merged QAT-LoRA checks every adapter it trains, not only those present at install: an adapter added later with
-add_adapter (DoRA, lora_dropout > 0, lora_bias) would have its magnitude, dropout or bias left out of the merged
-weight Q(W + s B A) while PEFT still adds them on top, so it raises instead of training silently."""
+"""Adapters added later with DoRA, dropout or lora_bias must raise, not silently train wrong."""
 
 import pytest
 import torch

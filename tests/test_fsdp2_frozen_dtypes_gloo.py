@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA under FSDP2 puts float32 adapters next to frozen 16-bit weights in one unit. torch < 2.8
-asserts one dtype over every parameter of a unit, frozen ones included; `unify_frozen_dtypes`
-upcasts the frozen ones there. Two gloo ranks on CPU, real `fully_shard`, no accelerate needed.
-"""
+"""torch < 2.8 asserts one dtype over a unit's parameters, frozen ones included."""
 
 from __future__ import annotations
 
@@ -27,7 +24,7 @@ _FSDP2_PY = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "models" /
 
 
 def _fsdp2_module():
-    # By path, so this runs on torch versions the rest of unsloth's imports do not cover.
+    # Loaded by path to run on torch versions unsloth's other imports do not cover.
     spec = importlib.util.spec_from_file_location("_unsloth_fsdp2_under_test", _FSDP2_PY)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -90,7 +87,6 @@ def _run(unify, tmp_path):
 def test_frozen_16bit_weights_next_to_float32_adapters_shard_and_train(tmp_path):
     upcast, frozen_checked, result = _run(True, tmp_path)
     assert result == "ok", result
-    # Only torch < 2.8 needs (and gets) the upcast; newer torch keeps the frozen weights 16-bit.
     assert upcast is frozen_checked
     old_torch = tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 8)
     assert frozen_checked is old_torch

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Mirrors _DIFFUSION_DATASET_IMAGE_EXTS, _CLIP_EXTS and _TEXT_EXTS in backend/routes/training.py.
+// Mirrors backend/routes/training.py.
 export const DATASET_IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".bmp"];
 export const DATASET_CLIP_EXTS = [".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"];
 export const DATASET_MEDIA_EXTS = [...DATASET_IMAGE_EXTS, ...DATASET_CLIP_EXTS];
@@ -12,10 +12,10 @@ const ACCEPTED = new Set([...DATASET_MEDIA_EXTS, ...DATASET_TEXT_EXTS]);
 
 const METADATA_SCAN_BYTES = 1024 * 1024;
 
-// starlette caps a multipart body at 1000 file parts, so send in slices.
+// starlette caps a multipart body at 1000 file parts.
 export const DATASET_UPLOAD_CHUNK = 500;
 
-/** Casefold-equal names stay in one request (the backend only compares within one) and go first. */
+/** The backend only compares casefold-equal names within one request. */
 export function chunkDatasetUpload(files: File[], maxBytes: number): File[][] {
   const groups = new Map<string, File[]>();
   for (const file of files) {
@@ -24,7 +24,6 @@ export function chunkDatasetUpload(files: File[], maxBytes: number): File[][] {
     if (group) group.push(file);
     else groups.set(key, [file]);
   }
-  // Case-variant sets go first so the backend refusal lands before anything is committed.
   const all = [...groups.values()];
   const chunks: File[][] = [];
   let current: File[] = [];
@@ -45,7 +44,6 @@ export function chunkDatasetUpload(files: File[], maxBytes: number): File[][] {
   return chunks;
 }
 
-/** Uploads accumulate, so a 413'd chunk leaves earlier chunks on disk. */
 export function oversizedChunk(chunks: File[][], maxBytes: number): string | null {
   for (const chunk of chunks) {
     if (chunk.reduce((sum, f) => sum + f.size, 0) > maxBytes) return destinationName(chunk[0]);
@@ -53,7 +51,6 @@ export function oversizedChunk(chunks: File[][], maxBytes: number): string | nul
   return null;
 }
 
-/** A folder pick flattens the tree, so rows keyed on subfolder paths match no caption. */
 export async function metadataKeyedOnSubfolders(files: File[]): Promise<string | null> {
   for (const file of files) {
     if (!file.name.toLowerCase().endsWith(".jsonl")) continue;
@@ -83,21 +80,18 @@ export async function metadataKeyedOnSubfolders(files: File[]): Promise<string |
   return null;
 }
 
-// Matches Python str.strip() (str.isspace() over the BMP), which differs from trim(). NUL is
-// stripped separately.
+// Matches Python str.strip(), which differs from trim().
 const PY_SPACE_CLASS =
   "\\t\\n\\v\\f\\r\\u001c-\\u001f\\u0020\\u0085\\u00a0\\u1680" +
   "\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const PY_STRIP = new RegExp(`^[${PY_SPACE_CLASS}]+|[${PY_SPACE_CLASS}]+$`, "g");
 
-/** Matches the normalisation in training.py. */
 export function destinationName(file: File): string {
   const base = file.name.replace(/\\/g, "/").split("/").pop() ?? "";
   // biome-ignore lint/suspicious/noControlCharactersInRegex: the backend strips nulls here too
   return base.replace(PY_STRIP, "").replace(/\0/g, "");
 }
 
-// Mirrors Path(name).suffix.lower(): ".png" has no suffix.
 function extensionOf(name: string): string {
   const dot = name.lastIndexOf(".");
   return dot < 1 ? "" : name.slice(dot).toLowerCase();
@@ -118,13 +112,13 @@ function isHidden(name: string): boolean {
   return name.startsWith(".");
 }
 
-// A dataset folder holds a .thumbs cache whose jpegs would re-upload as training images.
+// Skip hidden paths: a dataset folder's .thumbs jpegs would re-upload as training images.
 function inHiddenPath(file: File): boolean {
   const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
   return relative ? relative.split("/").slice(1).some(isHidden) : false;
 }
 
-/** Mirrors `_shares_sidecar`: only an extension-case pair of one spelling is exempt. */
+// Mirrors _shares_sidecar in routes/training.py.
 function sharesSidecar(other: string, name: string): boolean {
   const otherExt = extensionOf(other);
   if (other === name || !DATASET_MEDIA_EXTS.includes(otherExt)) return false;
@@ -167,7 +161,6 @@ export function selectDatasetFiles(input: File[]): DatasetFileSelection {
       skipped += 1;
       continue;
     }
-    // Matched exactly: only the backend knows whether the filesystem folds case.
     const path = displayPath(file);
     const previous = seen.get(storedName(dest));
     if (previous !== undefined) {
@@ -176,7 +169,7 @@ export function selectDatasetFiles(input: File[]): DatasetFileSelection {
     }
     const isImage = DATASET_IMAGE_EXTS.includes(ext);
     const isClip = DATASET_CLIP_EXTS.includes(ext);
-    // Every accepted variant is compared, since the exemption is not transitive.
+    // Compare every variant: the exemption is not transitive.
     if (isImage || isClip) {
       const key = dest.slice(0, dest.length - ext.length).toLowerCase();
       const variants = mediaStems.get(key) ?? [];
@@ -198,7 +191,6 @@ export function selectDatasetFiles(input: File[]): DatasetFileSelection {
   return { files, imageCount, clipCount, captionCount, skipped, collisions };
 }
 
-/** On a chunked top-up the backend 400 lands after earlier slices were already written. */
 export function existingStemClash(files: File[], existing: string[]): DatasetCollision | null {
   for (const file of files) {
     const dest = destinationName(file);
@@ -221,8 +213,6 @@ export function datasetNamesForCreation(info: {
   return info?.dataset_names?.map((name) => ({ name })) ?? info?.datasets ?? [];
 }
 
-// exact spelling: the upload sends the typed name, and a case variant is a separate folder on a
-// case-sensitive filesystem.
 export function isDatasetContinuation(name: string, continuationName: string | null): boolean {
   return continuationName !== null && name.trim() === continuationName;
 }
@@ -235,7 +225,6 @@ export function freeDatasetName(datasets: { name: string }[]): string {
   return name;
 }
 
-// readEntries yields at most 100 entries per call and ends with an empty batch.
 function readAllEntries(reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> {
   return new Promise((resolve, reject) => {
     const all: FileSystemEntry[] = [];
@@ -281,13 +270,12 @@ export async function filesFromDataTransfer(transfer: DataTransfer): Promise<Fil
     const entry = item.webkitGetAsEntry?.();
     if (entry) entries.push(entry);
   }
-  // Must run synchronously: the drag data store is protected once drop yields.
+  // Run synchronously: drag data is protected once drop yields.
   if (entries.length === 0) return Array.from(transfer.files ?? []);
   if (entries.length < fileItems) {
     throw new Error("Some dropped items could not be read.");
   }
   const out: File[] = [];
-  // No partial result: a half-walked folder would upload as if it were the whole dataset.
   for (const entry of entries) await walkEntry(entry, out);
   return out;
 }

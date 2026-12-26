@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An offloaded Wan2.2-T2V-A14B int8 load reads the hosted torchao W8A8 pickle pair as native Linears through
-main's hosted reader (``diffusion_native_hosted``) instead of fetching and quantising both dense experts."""
+"""Offloaded A14B int8 loads read the hosted pickle pair natively."""
 
 from __future__ import annotations
 

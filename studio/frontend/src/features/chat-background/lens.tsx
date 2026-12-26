@@ -11,11 +11,10 @@ import { STATIC_GLASS_ATTR, glassLayer } from "./static-glass";
 
 const HOST_FLAG = "data-glass-lens-host";
 
-// React rewrites a text-only element with textContent, which would delete a portaled lens.
+// React rewrites a text-only element via textContent, deleting a portaled lens.
 const textOnly = (el: HTMLElement) =>
   [...el.childNodes].every((n) => n.nodeType === Node.TEXT_NODE || (n as Element).classList?.contains("glass-lens"));
 
-// Beside the pinned strip the panel's glass is the strip's, so its lens reads the strip.
 const STRIP_PANEL =
   'html[data-glass][data-sidebar-glass-frame][data-chat-wallpaper-workspace-ready]:not(.webkit-legacy-compositor) aside[data-chat-settings-layout="docked"]';
 const glassSource = (host: HTMLElement): HTMLElement =>
@@ -23,8 +22,6 @@ const glassSource = (host: HTMLElement): HTMLElement =>
     document.querySelector<HTMLElement>('[data-slot="sidebar-container"][data-windows-glass-frame]')) ||
   host;
 
-// Only surfaces drawing glass right now: Glass menus off, an opaque sheet or a split card has no backdrop filter.
-// The composer keeps its lens without one, as on main (Transparent forces backdrop-filter off).
 function drawsGlass(el: HTMLElement): boolean {
   const { width, height } = el.getBoundingClientRect();
   if (width < 8 || height < 8 || textOnly(el)) return false;
@@ -35,8 +32,7 @@ function drawsGlass(el: HTMLElement): boolean {
 const painted = (s: CSSStyleDeclaration) =>
   (s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent") || s.backgroundImage !== "none";
 
-// One lens per sidebar column: legacy WebKitGTK masks the frame's ::before to the caption and gives the sidebar its
-// own glass, elsewhere the frame holds it. Keyed on the compositor, not the motion flag both carry while moving.
+// One sidebar lens: legacy WebKitGTK keeps the inner one, others the frame's. Test compositor, not motion flag.
 const FRAME_SIDEBAR = '[data-windows-glass-frame] > [data-slot="sidebar-inner"]';
 function oneSidebarLens(found: HTMLElement[]): HTMLElement[] {
   const inner = found.filter((h) => h.matches(FRAME_SIDEBAR) && found.includes(h.parentElement as HTMLElement));
@@ -49,7 +45,7 @@ function oneSidebarLens(found: HTMLElement[]): HTMLElement[] {
 
 const PREVIEW_HOSTS = ".wallpaper-preview-composer";
 
-// Keyed per host, not by index: a host joining earlier in the list would otherwise remount every later lens.
+// Keyed by host: index keys would remount later lenses.
 const hostKeys = new WeakMap<HTMLElement, number>();
 let nextHostKey = 0;
 function hostKey(host: HTMLElement): number {
@@ -58,8 +54,6 @@ function hostKey(host: HTMLElement): number {
   return key;
 }
 
-/** A wallpaper copy in every glass surface, since backdrop-filter cannot scale and SVG backdrop filters are Chromium only (not WebKit).
- * `preview` keeps it to a settings preview's own sample composers, over that preview's wallpaper. */
 export function GlassLenses({
   wallpaper,
   preview = false,
@@ -90,13 +84,10 @@ export function GlassLenses({
         );
       });
     };
-    // Menus and sheets portal to <body>, and app-level toasts mount anywhere under the root, not only in the workspace.
     const observer = new MutationObserver(scan);
     observer.observe(preview ? workspace : document.body, { childList: true, subtree: true });
-    // A host only moving (glass-motion) counts as glass; once the flag clears, one with no glass at rest drops out.
     const motion = new MutationObserver(scan);
     motion.observe(preview ? workspace : document.body, { attributes: true, subtree: true, attributeFilter: [GLASS_MOVING_ATTR] });
-    // A panel opening or a menu's open animation settling changes which hosts draw glass.
     document.addEventListener("transitionend", scan, true);
     document.addEventListener("animationend", scan, true);
     scan();
@@ -139,7 +130,7 @@ function Lens({
     const workspace = wallpaper.parentElement;
     let last = "";
     const place = () => {
-      // The translated lens counts as scrollable overflow: drop it first so a host whose content shrank can clamp its scroll.
+      // Clear translate first: it counts as overflow and can block the scroll clamp.
       if (el.style.translate) el.style.translate = "";
       const sx = host.scrollLeft;
       const sy = host.scrollTop;
@@ -150,9 +141,7 @@ function Lens({
       const source = glassSource(host);
       const glass = glassLayer(source);
       const own = getComputedStyle(source);
-      // Settings and layered panels blur on ::before but keep their fill on the host.
       const fill = !glass || painted(own) ? own : glass.style;
-      // The copy takes the surface's own blur: menus and dialogs blur more than the shared --glass-blur.
       const blur = glass ? glass.filter : "";
       const key = [
         w.left,
@@ -179,11 +168,9 @@ function Lens({
         copy.style.transformOrigin = `${h.left - w.left + h.width / 2}px ${h.top - w.top + h.height / 2}px`;
         copy.style.transform = `scale(${scale})`;
       }
-      // A moving host drops its backdrop filter (glass-motion.ts); the copy drops its blur with it instead of the CSS fallback.
       if (fillCopy) fillCopy.style.filter = blur || (host.hasAttribute(GLASS_MOVING_ATTR) ? "none" : "");
       if (wash) {
         const fills: string[] = [];
-        // Ancestors holding the workspace (<body>, the Desktop shell) paint under the wallpaper.
         for (
           let node = host.parentElement;
           node && node !== document.body && !node.contains(workspace);
@@ -212,7 +199,7 @@ function Lens({
       frame = requestAnimationFrame(copy);
     };
     copy();
-    // The lens paints at z-index -1, so the host becomes its stacking context (index.css).
+    // The z-index -1 lens needs the host as stacking context (index.css).
     host.setAttribute(HOST_FLAG, getComputedStyle(host).position === "static" ? "static" : "");
     host.addEventListener("animationend", place);
     host.addEventListener("scroll", place, { passive: true });
@@ -220,7 +207,6 @@ function Lens({
     resize.observe(host);
     resize.observe(wallpaper);
     const motion = new MutationObserver(place);
-    // Dragged panels move by a transform on the host or a wrapper, which no resize or scroll event reports.
     // One observe() per target: a second call replaces its options.
     motion.observe(host, { attributes: true, attributeFilter: [GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, STATIC_GLASS_ATTR, "style"] });
     for (let node = host.parentElement; node && node !== document.body; node = node.parentElement)

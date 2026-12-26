@@ -11,7 +11,7 @@ import { COLOR_THEMES, type ColorThemeId } from "../lib/color-themes.ts";
 import { remeasureSkippedContent } from "../lib/interface-scale-runtime.ts";
 import type { ResolvedTheme } from "./theme-store";
 
-// localStorage can throw (private browsing) and zustand's persist write is unguarded, so swallow.
+// localStorage can throw and zustand's persist write is unguarded.
 const guardedLocalStorage: StateStorage = {
   getItem: (name) => {
     try {
@@ -51,7 +51,6 @@ export type ImportedFont = {
   dataUrl: string;
 };
 
-/** Settings, Help, Log out and Shutdown are pinned and never appear here. */
 export const SIDEBAR_MENU_ITEM_IDS = [
   "api",
   "darkMode",
@@ -82,7 +81,6 @@ export const SIDEBAR_MENU_DEFAULT_VISIBLE: Record<SidebarMenuItemId, boolean> =
     connections: false,
   };
 
-/** Array order is render order; unpinned rows go to "More" except a lone one, which is hidden. */
 export const SIDEBAR_NAV_ITEM_IDS = [
   "hub",
   "projects",
@@ -92,15 +90,13 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   "audio",
   "train",
   "api",
-  // Last and under "More", so they join every saved layout without moving anything.
+  // Appended under "More" so saved layouts keep their order.
   "tasks",
   "translate",
-  // Same: appended unpinned, so assistant-only users see no change.
   "characters",
   "recipes",
   "export",
   "monitor",
-  // Appended unpinned like the rows above, so saved layouts keep their order.
   "assistants",
 ] as const;
 
@@ -114,8 +110,6 @@ export type SidebarNavItemPref = {
 export const SIDEBAR_NAV_AUTO_ITEM_IDS = ["projects"] as const satisfies
   readonly SidebarNavItemId[];
 
-/** Projects steps into "More" while the Projects section lists folders, until a toggle in
- * Customize sidebar drops it from `auto`. */
 export function sidebarNavRowPinned(
   item: SidebarNavItemPref,
   auto: readonly SidebarNavItemId[],
@@ -134,7 +128,6 @@ export function sidebarNavAutoAfterChoice(
   return auto.filter((entry) => entry !== id);
 }
 
-// Matches the shipped layout, so an untouched install looks unchanged.
 export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   hub: true,
   projects: true,
@@ -153,8 +146,6 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   assistants: false,
 };
 
-/** Every previously shipped layout, so a migration can tell an untouched install from an
- * arranged one. */
 const SHIPPED_SIDEBAR_NAV_DEFAULTS: SidebarNavItemPref[][] = [
   [
     { id: "projects", pinned: true },
@@ -230,11 +221,10 @@ const SHIPPED_SIDEBAR_NAV_DEFAULTS: SidebarNavItemPref[][] = [
 ];
 
 export const MAX_IMPORTED_FONTS = 3;
-/** Must match the backend name max_length (100). */
+/** Must match the backend name max_length. */
 export const MAX_IMPORTED_FONT_NAME_LENGTH = 100;
-/** ~1.5 MB file → ~2 MB base64; must stay in sync with the backend cap. */
+/** Must stay in sync with the backend cap. */
 export const MAX_IMPORTED_FONT_DATA_URL_LENGTH = 2_200_000;
-/** Keeps the persisted store under typical ~5M-unit localStorage quotas. */
 export const MAX_TOTAL_IMPORTED_FONT_DATA_URL_LENGTH = 4_400_000;
 
 export type AppearanceCustomization = {
@@ -252,20 +242,18 @@ export type AppearanceCustomization = {
   codeFontSize: number | null;
   /** 0–100; 50 is neutral. */
   contrast: number;
-  /** 0–100; null = the background image's own outline, or none without one. */
+  /** 0–100; null = the background image's outline, if any. */
   composerOutline: number | null;
   /** 0–100; null = each theme's own borders. */
   elementOutline: number | null;
   pointerCursors: boolean;
   reduceMotion: ReduceMotionSetting;
-  /** true = the app default (antialiased). */
   fontSmoothing: boolean;
   codeLineNumbers: boolean;
   codeWordWrap: boolean;
   codeLigatures: boolean;
   sidebarMenu: SidebarMenuItemPref[];
   sidebarNav: SidebarNavItemPref[];
-  /** Rows still following their automatic rule; only Projects has one. */
   sidebarNavAuto: SidebarNavItemId[];
 };
 
@@ -310,7 +298,7 @@ export const UI_FONT_SIZE_RANGE = { min: 12, max: 20, default: 15 } as const;
 export const CODE_FONT_SIZE_RANGE = { min: 10, max: 20, default: 12 } as const;
 const UI_FONT_SIZE_CSS_BASE = 16;
 
-/** Read by `html[data-contrast-adjust]` in index.css; exported so tests name the same vars. */
+/** Read by index.css. */
 export const CONTRAST_SURFACE_MIX_VAR = "--contrast-surface-mix";
 export const CONTRAST_LINE_MIX_VAR = "--contrast-line-mix";
 export const CONTRAST_CONTROL_MIX_VAR = "--contrast-control-mix";
@@ -321,7 +309,6 @@ export const CONTRAST_INK_MIX_VAR = "--contrast-ink-mix";
 export const CONTRAST_INK_TARGET_VAR = "--contrast-ink-target";
 export const CONTRAST_PANEL_INK_TARGET_VAR = "--contrast-panel-ink-target";
 export const CONTRAST_PANEL_TARGET_VAR = "--contrast-panel-target";
-/** Multipliers for the hand-written washes that stand in for those tokens. */
 export const CONTRAST_WASH_GAIN_VAR = "--contrast-wash-gain";
 export const CONTRAST_EDGE_GAIN_VAR = "--contrast-edge-gain";
 export const CONTRAST_SEAM_GAIN_VAR = "--contrast-seam-gain";
@@ -338,8 +325,7 @@ function sanitizeColor(value: unknown): string | null {
 
 function sanitizeFont(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  // Strip what the backend rejects (_FONT_NAME_FORBIDDEN plus control chars) so the PUT never fails;
-  // also stops CSS smuggling through setProperty.
+  // Strips what the backend rejects so the PUT never fails; blocks CSS smuggling.
   const cleaned = value
     .replace(/[;{}()<>"'\\/,`]/g, "")
     .replace(/\p{Cc}/gu, "")
@@ -421,7 +407,6 @@ function sanitizeSidebarNav(value: unknown): SidebarNavItemPref[] {
     seen.add(source.id);
     items.push({ id: source.id, pinned: source.pinned !== false });
   }
-  // Ids added after the payload was written land at the end with their default.
   for (const id of SIDEBAR_NAV_ITEM_IDS) {
     if (!seen.has(id)) items.push({ id, pinned: SIDEBAR_NAV_DEFAULT_PINNED[id] });
   }
@@ -438,7 +423,6 @@ function sanitizeSidebarNavAuto(
   }
   const seen = new Set<SidebarNavItemId>();
   for (const entry of Array.isArray(value) ? value : []) {
-    // Only rows that have a rule: anything else would silently pin itself.
     if (
       isSidebarNavItemId(entry) &&
       (SIDEBAR_NAV_AUTO_ITEM_IDS as readonly string[]).includes(entry)
@@ -465,7 +449,6 @@ function sanitizeSidebarMenu(value: unknown): SidebarMenuItemPref[] {
   return items;
 }
 
-/** Malformed fields fall back to defaults so a bad payload can never wedge the UI. */
 export function sanitizeCustomization(value: unknown): AppearanceCustomization {
   const source = (value ?? {}) as Partial<AppearanceCustomization> & {
     colors?: { light?: unknown; dark?: unknown };
@@ -516,7 +499,6 @@ export function sanitizeCustomization(value: unknown): AppearanceCustomization {
 function isUntouchedSidebarNav(nav: SidebarNavItemPref[]): boolean {
   const stored = JSON.stringify(nav);
   if (stored === JSON.stringify(DEFAULT_CUSTOMIZATION.sidebarNav)) return true;
-  // Sanitize each layout too, since the stored one has gained later ids.
   return SHIPPED_SIDEBAR_NAV_DEFAULTS.some(
     (layout) => JSON.stringify(sanitizeSidebarNav(layout)) === stored,
   );
@@ -527,7 +509,7 @@ export function migrateShippedSidebarNavDefault(
   storedVersion: number,
   migrationVersion: number,
 ): AppearanceCustomization {
-  // Once persisted at this version, never adopt the same layout again; it may be a deliberate choice.
+  // Never re-adopt after this version; the layout may be a deliberate choice.
   if (storedVersion >= migrationVersion) return customization;
   return isUntouchedSidebarNav(customization.sidebarNav)
     ? {
@@ -537,7 +519,6 @@ export function migrateShippedSidebarNavDefault(
     : customization;
 }
 
-/** Older records adopt the Appearance menu item once; after that a hidden one stays hidden. */
 export function migrateAppearanceMenuDefault(
   customization: AppearanceCustomization,
   storedVersion: number,
@@ -645,7 +626,7 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
         );
         return { customization } as AppearanceCustomState;
       },
-      // Sanitize on every rehydrate: a same-version payload from an older bundle can miss fields.
+      // A same-version payload from an older bundle can miss fields.
       merge: (persisted, current) => ({
         ...current,
         customization: sanitizeCustomization(
@@ -668,8 +649,6 @@ if (typeof window !== "undefined") {
   });
 }
 
-/* ------------------------------ DOM applier ------------------------------ */
-// Platform default from index.css: Inter, or the system font on macOS.
 const DEFAULT_SANS_STACK = "var(--font-sans-default)";
 const DEFAULT_HEADING_STACK =
   '"Hellix", "Space Grotesk Variable", var(--font-sans)';
@@ -689,7 +668,6 @@ const FOREGROUND_DARK_FALLBACK = "#000000";
 const FOREGROUND_CONTRAST_FLOOR = 4.5;
 const ACCENT_TEXT_FLOOR = 2.5;
 const ACCENT_TEXT_WASH_OPACITY = 0.2;
-// Full 8-bit range so a narrow valid contrast band is not skipped.
 const MIX_STEPS = 255;
 
 function contrastRatio(a: number, b: number): number {
@@ -708,7 +686,6 @@ function mixColors(hex: string, target: string, amount: number): string {
   return `#${channel(1)}${channel(3)}${channel(5)}`;
 }
 
-/** Compare both ratios: a fixed luminance threshold put white on mid-tone accents. */
 function readableForeground(hex: string): string {
   const accent = hexLuminance(hex);
   const darkContrast = contrastRatio(accent, hexLuminance(FOREGROUND_DARK));
@@ -718,7 +695,7 @@ function readableForeground(hex: string): string {
   if (Math.max(darkContrast, lightContrast) >= FOREGROUND_CONTRAST_FLOOR) {
     return preferred;
   }
-  // Both preferred inks can fall below AA in a narrow band; true black closes it.
+  // Both preferred inks can fall below AA; true black closes that band.
   return FOREGROUND_DARK_FALLBACK;
 }
 
@@ -741,7 +718,6 @@ function surfacesFor(
   };
 }
 
-/** Black for ink darker than its page, white for lighter, so raising never heads into the page. */
 function inkPole(ink: string, page: string): string {
   return hexLuminance(ink) <= hexLuminance(page) ? "#000000" : "#ffffff";
 }
@@ -797,10 +773,6 @@ function findAccentCorrection(
   return null;
 }
 
-/**
- * text-primary paints the accent on surfaces and washes up to 20%, so hold custom accents to 2.5:1
- * with the smallest correction in either direction; if washes are impossible, keep the plain floor.
- */
 function legibleAccent(accent: string, backgrounds: readonly string[]): string {
   const washSafe = findAccentCorrection(
     accent,
@@ -828,7 +800,6 @@ function legibleAccent(accent: string, backgrounds: readonly string[]): string {
   return targets[0] ?? FOREGROUND_DARK_FALLBACK;
 }
 
-/** dataUrl is tracked so a same-name re-import replaces the face. */
 const registeredFontFaces = new Map<
   string,
   { face: FontFace; dataUrl: string }
@@ -836,11 +807,10 @@ const registeredFontFaces = new Map<
 
 function syncImportedFonts(fonts: ImportedFont[]): void {
   if (typeof document === "undefined" || !("fonts" in document)) return;
-  // A stale persisted payload without importedFonts must not crash the applier.
   const wanted = new Map(
     (Array.isArray(fonts) ? fonts : []).map((f) => [f.name, f.dataUrl]),
   );
-  // document.fonts is a set of FontFace objects, not keyed by family, so delete stale faces first.
+  // document.fonts is not keyed by family, so delete stale faces first.
   for (const [name, entry] of registeredFontFaces) {
     if (wanted.get(name) !== entry.dataUrl) {
       document.fonts.delete(entry.face);
@@ -855,7 +825,7 @@ function syncImportedFonts(fonts: ImportedFont[]): void {
       document.fonts.add(face);
       face.load().catch(() => {
         document.fonts.delete(face);
-        // A same-name re-import may have replaced it while this load was pending.
+        // A same-name re-import may have replaced it during the load.
         if (registeredFontFaces.get(name)?.face === face) {
           registeredFontFaces.delete(name);
         }
@@ -866,7 +836,7 @@ function syncImportedFonts(fonts: ImportedFont[]): void {
   }
 }
 
-/** Set only while an accent is picked. --ring and --verified are deliberately not included. */
+/** --ring and --verified are deliberately excluded. */
 const ACCENT_VARS = ["--control-accent", "--chart-1", "--primary"] as const;
 const ACCENT_FG_VARS = [
   "--control-accent-foreground",
@@ -875,11 +845,6 @@ const ACCENT_FG_VARS = [
 
 let appliedTypography: string | null = null;
 
-/**
- * Applies the customization to html as inline CSS vars, attributes and classes; inline vars beat
- * every palette block and classes gate index.css rules, so default leaves the document
- * byte-identical to stock.
- */
 export function applyCustomizationToDocument(
   c: AppearanceCustomization,
   resolved: ResolvedTheme,
@@ -905,15 +870,13 @@ export function applyCustomizationToDocument(
     : null;
   for (const name of ACCENT_VARS) setVar(name, accent);
   for (const name of ACCENT_FG_VARS) {
-    // Keyed off the corrected accent, since that is the color labels sit on.
     setVar(name, accent ? readableForeground(accent) : null);
   }
   setVar("--background", colors.background);
-  // Written as the base so a custom foreground still follows the contrast curve.
+  // Set as the base so a custom foreground still follows the contrast curve.
   setVar("--foreground-base", colors.foreground);
   // Clear the token older builds wrote inline; it would pin the ink.
   setVar("--foreground", null);
-  // Black buttons follow a custom ink.
   setVar("--action-base", colors.foreground ? "var(--foreground)" : null);
   // keep the full-width inset from making narrow panes smaller than wide.
   setVar(
@@ -924,7 +887,6 @@ export function applyCustomizationToDocument(
         ? "72rem"
         : null,
   );
-  // Full width's cap is a percentage, so give the shell the same number from its capped parent.
   setVar(
     "--custom-chat-shell-max-width",
     c.chatWidth === "full"
@@ -934,18 +896,16 @@ export function applyCustomizationToDocument(
 
   syncImportedFonts(c.importedFonts);
 
-  // sanitizeFont strips quotes, so quoting here is always safe.
+  // sanitizeFont strips quotes, so quoting here is safe.
   setVar(
     "--font-sans",
     c.uiFont ? `"${c.uiFont}", ${DEFAULT_SANS_STACK}` : null,
   );
-  // Custom interface fonts cascade into chat and opt out of its Inter tuning.
   el.toggleAttribute("data-ui-font", Boolean(c.uiFont));
   setVar(
     "--font-heading",
     c.headingFont ? `"${c.headingFont}", ${DEFAULT_HEADING_STACK}` : null,
   );
-  // Only while chosen, so elements pinned to their own default (chat greeting) can follow a pick.
   setVar(
     "--custom-heading-font",
     c.headingFont ? `"${c.headingFont}", ${DEFAULT_HEADING_STACK}` : null,
@@ -954,7 +914,7 @@ export function applyCustomizationToDocument(
     "--font-mono",
     c.codeFont ? `"${c.codeFont}", ${DEFAULT_MONO_STACK}` : null,
   );
-  // Chat code defaults to Fira Code, not --font-mono, so it needs a dedicated token.
+  // Chat code defaults to Fira Code, not --font-mono, so it needs its own token.
   setVar(
     "--custom-code-font",
     c.codeFont ? `"${c.codeFont}", "Fira Code", ui-monospace, monospace` : null,
@@ -968,7 +928,7 @@ export function applyCustomizationToDocument(
     setVar("--custom-chat-font", null);
   }
 
-  // Scales typography tokens, never the root font size, so rem-based layout does not move.
+  // Scale type tokens, not root font size, so rem layout does not move.
   const effectiveUiFontSize = c.uiFontSize ?? UI_FONT_SIZE_RANGE.default;
   if (effectiveUiFontSize !== UI_FONT_SIZE_RANGE.default) {
     setVar(
@@ -980,9 +940,9 @@ export function applyCustomizationToDocument(
     setVar("--ui-font-size-scale", null);
     el.removeAttribute("data-ui-font-size");
   }
-  // index.css derives --ui-font-scale; clear the value older builds wrote.
+  // index.css derives this; clear what older builds wrote.
   setVar("--ui-font-scale", null);
-  // Older builds scaled the root font size; clear any stale inline value.
+  // Clear the root font size older builds set inline.
   style.removeProperty("font-size");
 
   if (c.codeFontSize !== null) {
@@ -1007,7 +967,6 @@ export function applyCustomizationToDocument(
   appliedTypography = typography;
 
   if (c.contrast !== 50) {
-    // Everything mixes toward --contrast-target: the foreground above 50, the background below.
     const distance = Math.abs(c.contrast - 50) / 50;
     const raising = c.contrast > 50;
     const mix = (ceiling: number) => `${Math.round(distance * ceiling)}%`;
@@ -1016,16 +975,14 @@ export function applyCustomizationToDocument(
       "--contrast-target",
       raising ? "var(--foreground)" : "var(--background)",
     );
-    // Asymmetric: lowering flattens surfaces, raising only nudges so cards do not read as blocks.
+    // Asymmetric so raising contrast does not make cards read as blocks.
     setVar(CONTRAST_SURFACE_MIX_VAR, mix(raising ? 4 : 70));
     setVar(CONTRAST_FILL_MIX_VAR, mix(raising ? 10 : 62));
     setVar(CONTRAST_LINE_MIX_VAR, mix(raising ? 45 : 80));
     setVar(CONTRAST_CONTROL_MIX_VAR, mix(raising ? 45 : 55));
     setVar(CONTRAST_STATE_MIX_VAR, mix(raising ? 16 : 55));
     setVar(CONTRAST_TEXT_MIX_VAR, mix(raising ? 40 : 30));
-    // Primary ink heads to black or white when raising, into the page when lowering; stops well short.
     const palettePole = resolved === "light" ? "#000000" : "#ffffff";
-    // Palette surfaces keep their colors under a custom foreground, so they raise toward the pole.
     setVar(
       CONTRAST_PANEL_TARGET_VAR,
       raising && colors.foreground ? palettePole : null,
@@ -1080,7 +1037,7 @@ export function applyCustomizationToDocument(
     "--element-outline",
     c.elementOutline === null ? null : `${c.elementOutline}%`,
   );
-  // "off" also drops the glass edge, which a 0% ring alone would leave in place.
+  // "off" also drops the glass edge, which a 0% ring would leave.
   if (c.composerOutline === null) {
     el.removeAttribute("data-composer-outline");
   } else {
@@ -1088,7 +1045,6 @@ export function applyCustomizationToDocument(
   }
   el.classList.toggle("pointer-cursors", c.pointerCursors);
   el.classList.toggle("force-reduced-motion", c.reduceMotion === "on");
-  // "off" overrides OS reduced motion; index.css media rules skip html.force-motion.
   el.classList.toggle("force-motion", c.reduceMotion === "off");
   el.classList.toggle("no-font-smoothing", !c.fontSmoothing);
   for (const [name, on] of [
@@ -1102,7 +1058,6 @@ export function applyCustomizationToDocument(
   }
 }
 
-/** For imperative motion (confetti, view transitions) CSS/MotionConfig cannot reach. */
 export function prefersReducedMotion(): boolean {
   const setting =
     useAppearanceCustomStore.getState().customization.reduceMotion;

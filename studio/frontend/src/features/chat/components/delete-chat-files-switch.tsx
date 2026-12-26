@@ -4,7 +4,7 @@
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
 
-/** File half of a chat delete; every confirmation must offer opting out of file deletion. */
+/** Every delete dialog must offer keeping the files. */
 export function DeleteChatFilesSwitch({
   id,
   checked,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Hub's On Device list takes Studio's own fine-tunes and exports as source "unsloth"."""
-
 import json
 import sys
 from pathlib import Path

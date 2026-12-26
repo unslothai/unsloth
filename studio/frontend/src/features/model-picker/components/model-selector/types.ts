@@ -25,12 +25,10 @@ export interface LoraModelOption extends ModelOption {
   source?: "training" | "exported" | "local";
 
   isDirectGguf?: boolean;
-  /** The scan's source for a local row ("omlx", "lmstudio", ...); an oMLX folder is MLX by it. */
   localSource?: string;
   exportType?: "lora" | "merged" | "gguf";
   sizeBytes?: number | null;
   audioType?: string | null;
-  /** Set when a LoRA adapter GGUF's base is found. */
   ggufBase?: string | null;
 }
 
@@ -45,7 +43,6 @@ export interface ModelSelectorChangeMeta {
   source: "hub" | "lora" | "exported" | "local" | "external";
   isLora: boolean;
   ggufVariant?: string;
-  /** Filenames do not always follow the repo name (FLUX.1-schnell -> flux1-schnell-*.gguf). */
   ggufFilename?: string;
   isDownloaded?: boolean;
   expectedBytes?: number;
@@ -82,12 +79,11 @@ export type ModelDownloadFootprintResolver = (
 export interface ModelPickTarget {
   id: string;
   displayName: string;
-  /** Which export of a run this is; the title shows it apart so a long run name cannot clip it. */
   nameTag?: { name: string; tag: string };
   ggufVariant?: string | null;
   isGguf: boolean;
   apiLoadable?: boolean;
-  /** Settings key when it differs from what loads (snapshot path vs repo id). Probes use `id`. */
+  /** Settings key if it differs from what loads; probes use `id`. */
   configId?: string;
   meta: ModelSelectorChangeMeta;
 }

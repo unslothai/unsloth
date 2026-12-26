@@ -206,3 +206,132 @@ def test_no_nested_config_keeps_a_dtype_that_is_not_json(loaded):
         assert not any("_pre_quantization_dtype" in vars(config) for config in configs)
         model.config.to_json_string()
     assert all(config._pre_quantization_dtype == torch.bfloat16 for config in configs)
+
+
+def _plain_save_patched(monkeypatch):
+    from unsloth.models.quantized_base_export import patch_packed_experts_save
+
+    base = transformers.PreTrainedModel
+    monkeypatch.setattr(base, "save_pretrained", base.save_pretrained)
+    patch_packed_experts_save()
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_plain_save_pretrained_works(loaded, merged, tmp_path, monkeypatch):
+    model, want = loaded
+    _plain_save_patched(monkeypatch)
+    if merged:
+        model = _merge(model, want)
+    model.save_pretrained(str(tmp_path / "out"))
+    if transformers.__version__.startswith("4."):  # writes the FP8 weights itself
+        with open(tmp_path / "out" / "config.json", encoding = "utf-8") as file:
+            assert json.load(file)["quantization_config"]["quant_method"] == "torchao"
+        return
+    _check(str(tmp_path / "out"), want)
+    assert isinstance(model.model.layers[0].self_attn.q_proj.weight, utils.Float8Tensor)
+
+
+@pytest.mark.skipif(
+    transformers.__version__.startswith("4."),
+    reason = "transformers 4 writes the FP8 weights itself",
+)
+@pytest.mark.parametrize("pass_state_dict", [True, False])
+def test_plain_save_pretrained_writes_the_model_in_memory(
+    loaded, pass_state_dict, tmp_path, monkeypatch
+):
+    model, want = loaded
+    _plain_save_patched(monkeypatch)
+    model = _merge(model, want)
+    del model._unsloth_peft_unloaded  # merged by PEFT itself
+    with torch.no_grad():
+        model.model.norm.weight.fill_(3)
+    want["model.norm.weight"].fill_(3)
+    model.config.note = "edited"
+    kwargs = {"state_dict": model.state_dict()} if pass_state_dict else {}
+    model.save_pretrained(str(tmp_path / "out"), **kwargs)
+    _check(str(tmp_path / "out"), want)
+    with open(tmp_path / "out" / "config.json", encoding = "utf-8") as file:
+        assert json.load(file)["note"] == "edited"
+
+
+def test_a_model_quantized_while_loading_keeps_its_format(loaded, tmp_path, monkeypatch):
+    """load_in_fp8 writes its own converted copy this way."""
+    _plain_save_patched(monkeypatch)
+    model = transformers.AutoModelForCausalLM.from_pretrained(
+        str(tmp_path / "source"),
+        quantization_config = transformers.TorchAoConfig(loader_utils._get_torchao_fp8_config("row")),
+        dtype = torch.bfloat16,
+        device_map = {"": "cpu"},
+    )
+    model.save_pretrained(str(tmp_path / "out"))
+    with open(tmp_path / "out" / "config.json", encoding = "utf-8") as file:
+        assert json.load(file)["quantization_config"]["quant_method"] == "torchao"
+
+
+@pytest.mark.parametrize("merged", [True, False])
+@pytest.mark.parametrize("how", ["merged_16bit", "gguf", "torchao", "plain"])
+def test_fp8_layers_and_packed_experts_in_one_model(how, merged, tmp_path, monkeypatch):
+    if transformers.__version__.startswith("4."):
+        pytest.skip(reason = "transformers 4 has no expert stacks to pack")
+    from unsloth.models.packed_expert_loader import quantize_moe_experts_if_requested
+    from unsloth_zoo.packed_experts import is_packed_expert_param
+
+    _plain_save_patched(monkeypatch)
+    monkeypatch.setenv("UNSLOTH_MOE_EXPERTS_QUANTIZE", "fp8_block")
+    config = transformers.Qwen3MoeConfig(
+        vocab_size = 64, hidden_size = 256, moe_intermediate_size = 256, num_hidden_layers = 1, num_attention_heads = 4,
+        num_key_value_heads = 4, head_dim = 64, num_experts = 4, num_experts_per_tok = 2,
+    )  # fmt: skip
+    torch.manual_seed(0)
+    source, out = str(tmp_path / "source"), str(tmp_path / "out")
+    transformers.Qwen3MoeForCausalLM(config).to(torch.bfloat16).save_pretrained(source)
+    want = {name: value.float() for name, value in load_file(source + "/model.safetensors").items()}
+    model = transformers.AutoModelForCausalLM.from_pretrained(
+        loader_utils._offline_quantize_to_fp8(source, "row"),
+        dtype = torch.bfloat16,
+        device_map = {"": "cpu"},
+    )
+    assert quantize_moe_experts_if_requested(model, load_in_fp8 = True) == 2
+    if merged:
+        model = _merge(model, want)
+    seen = []
+
+    def stop(folder = None, **kwargs):
+        _check(kwargs.get("model_directory", folder), want, limit = 0.05 if merged else 0)
+        seen.append(folder)
+        raise KeyboardInterrupt
+
+    if how == "merged_16bit":
+        save.unsloth_generic_save(model, None, out, save_method = "merged_16bit")
+    elif how == "plain":
+        model.save_pretrained(out)
+    elif how == "gguf":
+        monkeypatch.setattr(save, "save_to_gguf", stop)
+        monkeypatch.setattr(save, "fix_tokenizer_bos_token", lambda tokenizer: (False, None))
+        monkeypatch.setattr(
+            save, "_preflight_gguf_disk", lambda **kwargs: (kwargs["save_directory"], True)
+        )
+        with pytest.raises(KeyboardInterrupt):
+            save.unsloth_save_pretrained_gguf(model, out, Tokenizer(), quantization_method = "q8_0")
+    else:
+        monkeypatch.setattr(transformers.AutoModelForCausalLM, "from_pretrained", stop)
+        monkeypatch.setattr(save, "_offload_model_for_quantize_subprocess", lambda model: None)
+        monkeypatch.setattr(
+            save, "_restore_model_after_quantize_subprocess", lambda model, restore: None
+        )
+        with pytest.raises(KeyboardInterrupt):
+            save.unsloth_save_pretrained_torchao(
+                model,
+                out,
+                Tokenizer(),
+                torchao_config = transformers.TorchAoConfig(
+                    loader_utils._get_torchao_fp8_config("row")
+                ),
+            )
+    if how in ("merged_16bit", "plain"):
+        _check(out, want, limit = 0.05 if merged or how == "plain" else 0)
+    else:
+        assert seen
+    experts = model.model.layers[0].mlp.experts
+    assert all(is_packed_expert_param(p) for p in experts.parameters())
+    assert isinstance(model.model.layers[0].self_attn.q_proj.weight, utils.Float8Tensor)

@@ -220,6 +220,7 @@ from ..kernels import (
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rocm_patch_conv import install_patch_conv_matmul
 from ..kernels.rope_embedding import register_split_model
+from ._compute_device import compute_device
 from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
 from .nf4_embedding import quantize_frozen_embeddings_nf4, is_nf4_embedding
@@ -1221,7 +1222,7 @@ def _patch_trainer_move_keeps_host_embeddings():
         pass
 
 
-def _pin_device_to_decoder(model):
+def _pin_device_to_decoder(model, flag = "_unsloth_embedding_offloaded"):
     # `model.device` is the offloaded embedding's (CPU), so `inputs.to(model.device)` would leave
     # position_ids on CPU. Report the first parameter on an accelerator instead, read live.
     cls = type(model)
@@ -1231,7 +1232,9 @@ def _pin_device_to_decoder(model):
             return False
 
         def _unsloth_device(self):
-            if getattr(self, "_unsloth_embedding_offloaded", False):
+            if getattr(self, "_unsloth_embedding_offloaded", False) or getattr(
+                self, "_unsloth_embedding_on_cpu", False
+            ):
                 for param in self.parameters():
                     if param.device.type not in ("cpu", "meta"):
                         return param.device
@@ -1240,7 +1243,7 @@ def _pin_device_to_decoder(model):
         cls.device = property(_unsloth_device)
         cls._unsloth_device_skips_offload = True
     # A plain bool, so nn.Module.__setattr__ leaves it off the parameter and module registries.
-    model._unsloth_embedding_offloaded = True
+    setattr(model, flag, True)
     return True
 
 
@@ -1387,9 +1390,8 @@ def _input_side_embeddings(model):
 
 def _accelerator_device(model):
     # Headless backbones (AutoModel) have no head to say where the decoder runs.
-    return next(
-        (p.device for p in model.parameters() if p.device.type not in ("cpu", "meta")), None
-    )
+    device = compute_device(model)
+    return None if device is None or device.type in ("cpu", "meta") else device
 
 
 def _keep_mapped_dtype(embedding):
@@ -4528,6 +4530,7 @@ _LOADER_STATE_ATTRIBUTES = (
     "quantization_method",
     "hf_quantizer",
     "_is_quantized_training_enabled",
+    "_unsloth_fp8_source",
 )
 
 

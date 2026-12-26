@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drift guards for gfx tables hand-copied across the installers; each copy is parsed and compared."""
-
 import ast
 import fnmatch
 import importlib.util
@@ -37,7 +35,6 @@ stack_mod = _load_stack_module()
 
 
 def _sh_function_body(source: str, name: str) -> str:
-    """Brace-match a POSIX shell function body; standalone copy of _extract_sh_function_body."""
     needle = f"{name}() {{"
     start = source.find(needle)
     assert start != -1, f"{name}() not found"
@@ -55,7 +52,6 @@ def _sh_function_body(source: str, name: str) -> str:
 
 
 def _sh_case_block(source: str, subject: str) -> str:
-    """Return the body of `case <subject> in ... esac` (first match)."""
     start = source.find(f"case {subject} in")
     assert start != -1, f"case {subject} in ... not found"
     end = source.find("esac", start)
@@ -64,7 +60,6 @@ def _sh_case_block(source: str, subject: str) -> str:
 
 
 def _ps_block(source: str, header: str, open_ch: str, close_ch: str) -> str:
-    """Return the balanced `header <open> ... <close>` block from a PowerShell file."""
     start = source.find(header)
     assert start != -1, f"{header} not found"
     i = source.find(open_ch, start)
@@ -82,7 +77,6 @@ def _ps_block(source: str, header: str, open_ch: str, close_ch: str) -> str:
 
 
 def _strip_sh_comment(line: str) -> str:
-    """Drop a trailing comment; safe as no table line has a hash inside a pattern."""
     return line.split("#", 1)[0]
 
 
@@ -119,8 +113,6 @@ def _gfx_family_maps() -> dict[str, dict[str, str]]:
 
 
 class TestGfxIndexFamilyParity:
-    """All four gfx -> AMD index family maps must agree, entry for entry."""
-
     def test_every_copy_is_non_empty(self):
         for where, table in _gfx_family_maps().items():
             assert (
@@ -148,7 +140,6 @@ class TestGfxIndexFamilyParity:
             assert not wrong, f"{where} maps {wrong} (value, expected)"
 
     def test_rdna2_family_present_everywhere(self):
-        """Pin the RDNA2 range in every table; #7277 added it to three files, install.sh lagged."""
         for where, table in _gfx_family_maps().items():
             for arch in (
                 "gfx1030",
@@ -163,10 +154,6 @@ class TestGfxIndexFamilyParity:
 
 
 class TestSupportedWheelArchList:
-    """setup.ps1's $_rocmWheelArches decides whether a detected arch gets ROCm torch
-    at all. An arch present in the family map but absent here silently installs
-    CPU-only PyTorch (the 'not in supported arch list' report from r/unsloth)."""
-
     def test_wheel_arch_list_covers_every_mapped_arch(self):
         block = _ps_block(
             _SETUP_PS1.read_text(encoding = "utf-8"), "$_rocmWheelArches = @(", "(", ")"
@@ -180,7 +167,7 @@ class TestSupportedWheelArchList:
         )
 
 
-# Copies are first-match-wins; shell globs are case-sensitive, -match is not; test real names.
+# Copies are first-match-wins; shell globs are case-sensitive, -match is not.
 def _name_table_sh_function(source: str, name: str) -> list[tuple[list[str], str]]:
     body = _sh_function_body(source, name)
     rows: list[tuple[list[str], str]] = []
@@ -192,7 +179,6 @@ def _name_table_sh_function(source: str, name: str) -> list[tuple[list[str], str
 
 
 def _name_table_sh_case(source: str, subject: str, var: str) -> list[tuple[list[str], str]]:
-    """A bare `case ... in` table that assigns to a variable rather than echoing."""
     block = _sh_case_block(source, subject)
     rows: list[tuple[list[str], str]] = []
     for line in block.splitlines():
@@ -210,28 +196,24 @@ def _name_table_ps(path: Path) -> list[tuple[str, str]]:
 
 
 def _match_sh(rows: list[tuple[list[str], str]], gpu_name: str) -> str | None:
-    """Evaluate a shell `case` table: first arm whose glob matches wins."""
     for patterns, arch in rows:
         for pattern in patterns:
-            # Shell case globs quote literal segments: *"RX 7900"* -> *RX 7900*
             if fnmatch.fnmatchcase(gpu_name, pattern.replace('"', "")):
                 return arch
     return None
 
 
 def _match_ps(rows: list[tuple[str, str]], gpu_name: str) -> str | None:
-    """First match wins; -match is case-insensitive; .NET and Python agree on these patterns."""
     for pattern, arch in rows:
         if re.search(pattern, gpu_name, re.IGNORECASE):
             return arch
     return None
 
 
-# Ordering traps: 'RX 9070 XT' must beat bare '9070', 'RX 7700S' must beat 'RX 7700'.
+# 'RX 9070 XT' must beat bare '9070', and 'RX 7700S' must beat 'RX 7700'.
 _GPU_NAME_LEAF_CASES = [
     ("AMD Radeon RX 9070 XT", "gfx120X-all"),
     ("AMD Radeon RX 9070", "gfx120X-all"),
-    # Navi 48 workstation, gfx1201; its name has neither 9070 nor 9080.
     ("AMD Radeon AI PRO R9700", "gfx120X-all"),
     ("AMD Radeon RX 9060 XT", "gfx120X-all"),
     ("AMD Radeon 8060S Graphics", "gfx1151"),
@@ -260,13 +242,11 @@ _GPU_NAME_LEAF_CASES = [
 
 # Transcribed from AMD's ROCm compatibility matrix, NOT from the installer tables.
 _AMD_DOCUMENTED_ARCH = {
-    # RDNA 4 -- Navi 48 is gfx1201, Navi 44 is gfx1200.
     "AMD Radeon RX 9070 XT": "gfx1201",
     "AMD Radeon RX 9070 GRE": "gfx1201",
     "AMD Radeon RX 9070": "gfx1201",
     "AMD Radeon RX 9060 XT": "gfx1200",
     "AMD Radeon RX 9060": "gfx1200",
-    # Navi 48 as the R9000 workstation card (rocminfo in #7624/#7307).
     "AMD Radeon AI PRO R9700": "gfx1201",
     "AMD Radeon RX 7900 XTX": "gfx1100",
     "AMD Radeon PRO W7900": "gfx1100",
@@ -278,13 +258,13 @@ _AMD_DOCUMENTED_ARCH = {
     "AMD Radeon RX 7600 XT": "gfx1102",
     "AMD Radeon RX 7700S": "gfx1102",
     "AMD Radeon PRO W7600": "gfx1102",
-    # Strix Point is gfx1150, Krackan Point (860M/840M) is gfx1152 (AMD lemonade GPU table).
+    # Strix Point is gfx1150, Krackan Point is gfx1152 (AMD lemonade GPU table).
     "AMD Radeon 8060S Graphics": "gfx1151",
     "AMD Radeon 890M Graphics": "gfx1150",
     "AMD Radeon 880M Graphics": "gfx1150",
     "AMD Radeon 860M Graphics": "gfx1152",
     "AMD Radeon 840M Graphics": "gfx1152",
-    # RDNA 2 by die (pci.ids 73bf / 73df / 73ef / 73ff; LLVM AMDGPUUsage). Windows device packs are per arch.
+    # RDNA 2 by die: pci.ids 73bf/73df/73ef/73ff, LLVM AMDGPUUsage.
     "AMD Radeon RX 6800 XT": "gfx1030",
     "AMD Radeon RX 6900 XT": "gfx1030",
     "AMD Radeon RX 6700 XT": "gfx1031",
@@ -295,18 +275,18 @@ _AMD_DOCUMENTED_ARCH = {
     "AMD Radeon RX 6800S": "gfx1032",
     "AMD Radeon RX 6650 XT": "gfx1032",
     "AMD Radeon RX 6600M": "gfx1032",
-    # One name, two dies: libdrm amdgpu.ids 73DF (Navi 22) vs 73FF (Navi 23).
+    # One name, two dies: libdrm amdgpu.ids 73DF vs 73FF.
     "AMD Radeon RX 6750 GRE 12GB": "gfx1031",
     "AMD Radeon RX 6750 GRE 10GB": "gfx1032",
     "AMD Radeon 6550S": "gfx1034",
     "AMD Radeon Pro V620": "gfx1030",
-    # Navi 33 / 44 / 48 names from libdrm amdgpu.ids (7499, 7590, 7551).
+    # Names from libdrm amdgpu.ids (7499, 7590, 7551).
     "AMD Radeon RX 7400": "gfx1102",
     "AMD Radeon RX 7300": "gfx1102",
     "AMD Radeon Pro W7400": "gfx1102",
     "AMD Radeon RX 9050": "gfx1200",
     "AMD Radeon AI Pro R9600D": "gfx1201",
-    # amd.com: Zen 5 + RDNA 3.5 with 16 CUs is Strix Point, not Phoenix.
+    # Per amd.com, Z2 Extreme is Strix Point, not Phoenix.
     "AMD Ryzen Z2 Extreme": "gfx1150",
 }
 
@@ -317,7 +297,6 @@ def _name_tables() -> dict[str, object]:
         "install.sh:_infer_amd_gfx_arch_from_gpu_name": _name_table_sh_function(
             install_sh, "_infer_amd_gfx_arch_from_gpu_name"
         ),
-        # install.sh's second copy drives the 'Tip: set UNSLOTH_ROCM_GFX_ARCH' line users paste.
         "install.sh:_gpu_disp_gfx": _name_table_sh_case(
             install_sh, '"$_gpu_disp_mkt"', "_gpu_disp_gfx"
         ),
@@ -330,7 +309,6 @@ def _name_tables() -> dict[str, object]:
         "studio/install_llama_prebuilt.py": _name_table_py_literal(
             _PREBUILT_PY, "_WIN_GPU_NAME_ARCH_TABLE"
         ),
-        # The backend's copy decides whether a Windows adapter without AdapterFamily can be repaired.
         "studio/backend/utils/hardware/hardware.py": _name_table_py_literal(
             PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py",
             "_GPU_NAME_GFX_TABLE",
@@ -360,7 +338,7 @@ def _name_table_py_literal(path: Path, name: str) -> list:
 
 
 def _spoof_profiles() -> dict[str, str]:
-    """Parsed with ast: importing the spoof module would spoof torch.cuda for every test in the process."""
+    """Parsed with ast because importing the spoof module spoofs torch.cuda for the whole test process."""
     tree = ast.parse(_SPOOF_PY.read_text(encoding = "utf-8"))
     for node in tree.body:
         target = node.target if isinstance(node, ast.AnnAssign) else None
@@ -369,12 +347,10 @@ def _spoof_profiles() -> dict[str, str]:
     raise AssertionError("_PROFILES not found in tests/_zoo_rocm_spoof.py")
 
 
-# The spoof fixture maps gfx -> name, an independent witness.
 _SPOOF_DIVERGENCES: dict[str, str] = {}
 
 
 def _resolve(where: str, rows, gpu_name: str) -> str | None:
-    """Shell tables are case globs; PowerShell and Python tables are ordered first-match regexes."""
     return (
         _match_sh(rows, gpu_name)
         if where.split(":")[0].endswith(".sh")
@@ -383,8 +359,6 @@ def _resolve(where: str, rows, gpu_name: str) -> str | None:
 
 
 class TestGpuNameArchParity:
-    """All four name -> gfx tables must resolve the same GPU the same way."""
-
     def test_chat_only_hip_names_match_documented_arch(self):
         rows = _name_table_py_literal(
             PACKAGE_ROOT / "studio/backend/core/inference/llama_cpp.py", "_HIP_LISTED_ARCH_BY_NAME"
@@ -399,7 +373,6 @@ class TestGpuNameArchParity:
 
     @pytest.mark.parametrize("gpu_name", [name for name, _ in _GPU_NAME_LEAF_CASES])
     def test_all_copies_return_the_same_arch(self, gpu_name):
-        """Drift guard, agreement only: a wrong gfx id passes; one table edited alone fails."""
         answers = {where: _resolve(where, rows, gpu_name) for where, rows in _name_tables().items()}
         distinct = set(answers.values())
         assert len(distinct) == 1, f"{gpu_name!r} resolves inconsistently: {answers}"
@@ -407,7 +380,6 @@ class TestGpuNameArchParity:
 
     @pytest.mark.parametrize("gpu_name,expected_leaf", _GPU_NAME_LEAF_CASES)
     def test_every_copy_routes_to_the_right_wheel_index(self, gpu_name, expected_leaf):
-        """A wrong leaf is user-visible: CPU-only torch, or a wheel built for the wrong ISA."""
         families = stack_mod._GFX_TO_AMD_INDEX_ARCH
         for where, rows in _name_tables().items():
             arch = _resolve(where, rows, gpu_name)
@@ -418,9 +390,7 @@ class TestGpuNameArchParity:
 
     @pytest.mark.parametrize("gpu_name,expected_arch", sorted(_AMD_DOCUMENTED_ARCH.items()))
     def test_every_copy_matches_amds_documented_arch(self, gpu_name, expected_arch):
-        """The gfx id itself, against AMD's matrix rather than against a sibling
-        copy of the same table. Agreement between five copies proves nothing if
-        all five were transcribed from the same mistake."""
+        """Check against AMD's matrix, since agreement between copies proves nothing."""
         for where, rows in _name_tables().items():
             arch = _resolve(where, rows, gpu_name)
             assert (
@@ -429,13 +399,12 @@ class TestGpuNameArchParity:
 
     @pytest.mark.parametrize("gpu_name", ["AMD Radeon 680M", "AMD Radeon 660M", "AMD Radeon 610M"])
     def test_rdna2_igpus_stay_unmapped(self, gpu_name):
-        """RDNA2 iGPUs unmapped: training unmeasured, gfx1033 wrong (studio/ROCM_RDNA2_APU.md)."""
+        """Unmapped on purpose: gfx1033 is wrong for them (studio/ROCM_RDNA2_APU.md)."""
         for where, rows in _name_tables().items():
             got = _resolve(where, rows, gpu_name)
             assert got is None, f"{where}: {gpu_name!r} matched {got!r}"
 
     def test_unknown_name_matches_nothing_anywhere(self):
-        """Unrecognised cards fall to CPU in every copy, never onto a neighbouring arm."""
         for where, rows in _name_tables().items():
             got = _resolve(where, rows, "NVIDIA GeForce RTX 4090")
             assert got is None, f"{where}: RTX 4090 matched {got!r}"
@@ -450,15 +419,12 @@ class TestGpuNameArchParity:
         ],
     )
     def test_the_r9700_arm_does_not_swallow_older_cards(self, gpu_name):
-        """The arm is spelled "R9700", not a bare "9700": ATI shipped a Radeon 9700 PRO in
-        2002 and the loose token would hand that card RDNA 4 wheels. None of these pre-RDNA
-        names may resolve to anything."""
+        """A bare "9700" would hand the 2002 ATI Radeon 9700 PRO RDNA 4 wheels."""
         for where, rows in _name_tables().items():
             got = _resolve(where, rows, gpu_name)
             assert got is None, f"{where}: {gpu_name!r} matched {got!r}"
 
     def test_inferred_arch_always_has_an_index_family(self):
-        """Each table arch needs an AMD wheel index, else install still lands on CPU torch."""
         families = stack_mod._GFX_TO_AMD_INDEX_ARCH
         # RDNA 1 is Windows-only (multi-arch index, #11614); Linux tables must not produce it.
         multiarch = stack_mod._WINDOWS_MULTIARCH_GFX
@@ -473,7 +439,6 @@ class TestGpuNameArchParity:
                 assert arch in families, f"{where}: {arch} has no entry in _GFX_TO_AMD_INDEX_ARCH"
 
     def test_every_documented_gpu_resolves_somewhere(self):
-        """A documented GPU missing from every table silently falls back to CPU, not a wrong id."""
         for gpu_name in sorted(_AMD_DOCUMENTED_ARCH):
             for where, rows in _name_tables().items():
                 assert (
@@ -481,7 +446,6 @@ class TestGpuNameArchParity:
                 ), f"{where}: {gpu_name!r} matches no arm, so this card gets CPU-only torch"
 
 
-# Windows spells Krackan 2 (gfx1153) as plain alternatives; Linux resolves it partly elsewhere.
 _WINDOWS_KRACKAN_CASES = {
     "AMD Radeon 820M Graphics": "gfx1153",
     "AMD Ryzen AI 5 330": "gfx1153",
@@ -514,15 +478,12 @@ class TestWindowsKrackanRows:
 
 
 class TestSpoofFixtureParity:
-    """Spoof fixture is another copy of the mapping; drift makes other ROCm tests use an impossible host."""
-
     def test_spoof_profiles_parse(self):
         profiles = _spoof_profiles()
         assert profiles, "parsed an empty _PROFILES (renamed or restructured?)"
         assert all(gfx.startswith("gfx") for gfx in profiles), profiles
 
     def test_spoof_names_resolve_back_to_their_own_arch(self):
-        """Spoofed names must resolve through the installer tables back to their own gfx."""
         tables = _name_tables()
         for gfx, gpu_name in sorted(_spoof_profiles().items()):
             if gfx in _SPOOF_DIVERGENCES:
@@ -534,7 +495,6 @@ class TestSpoofFixtureParity:
                 ), f"{where}: spoof says {gfx} is {gpu_name!r}, installer says {got!r}"
 
     def test_divergences_are_real_and_still_diverging(self):
-        """Fails once an installer is fixed, so its exemption must go rather than hide a pass."""
         tables = _name_tables()
         profiles = _spoof_profiles()
         for gfx in _SPOOF_DIVERGENCES:
@@ -546,7 +506,6 @@ class TestSpoofFixtureParity:
 _MKT_NAME = re.compile(r"(RX\s*\d{4}|PRO\s*[WV]\d{3,4}|\b90[5-8]0\b)", re.IGNORECASE)
 _GFX_ID = re.compile(r"gfx1[0-2][0-9a-z]{1,2}")
 
-# Skip dirs of third-party or generated code; scanning them is slow and any hit would not be ours to fix.
 _SCAN_SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "build", "dist", "__pycache__"}
 
 _REGISTERED_TABLE_FILES = {
@@ -561,12 +520,12 @@ _REGISTERED_TABLE_FILES = {
     "tests/_zoo_rocm_spoof.py",
 }
 
-# Three or more lines means a table; the known one/two-line hits are prose.
+# Three or more lines means a table; the known shorter hits are prose.
 _TABLE_LINE_THRESHOLD = 3
 
 
 def _under_cargo_output(path: Path, root: Path) -> bool:
-    """Matches Cargo build output (target/ beside Cargo.toml), since tauri copies install.sh into it."""
+    """Tauri copies install.sh into Cargo's target/ output."""
     for parent in path.parents:
         if parent == root.parent:
             break
@@ -585,7 +544,7 @@ def _files_carrying_a_name_arch_table(root: Path = PACKAGE_ROOT) -> dict[str, in
             continue
         if _under_cargo_output(path, root):
             continue
-        # Tests quote names beside ids by nature; non-test_ fixtures like _zoo_rocm_spoof.py stay in scope.
+        # Tests quote names beside ids; non-test_ fixtures stay in scope.
         if path.name.startswith("test_"):
             continue
         try:
@@ -601,10 +560,7 @@ def _files_carrying_a_name_arch_table(root: Path = PACKAGE_ROOT) -> dict[str, in
 
 
 class TestNoUnregisteredArchTable:
-    """Catches unregistered arch table copies; hand lists drifted, so the tree is scanned."""
-
     def test_scan_still_finds_the_known_copies(self):
-        """If the scan stops matching (say, multi-line patterns) it silently finds nothing."""
         found = _files_carrying_a_name_arch_table()
         missing = _REGISTERED_TABLE_FILES - set(found)
         assert not missing, f"scan no longer detects known tables in {sorted(missing)}"
@@ -619,7 +575,6 @@ class TestNoUnregisteredArchTable:
         )
 
     def test_cargo_build_output_is_skipped_but_a_plain_target_dir_is_not(self, tmp_path):
-        """Skip target/ only beside Cargo.toml; a target/ elsewhere is source and must fail."""
         table = "\n".join(f"# RX 7{n}00 gfx1100" for n in range(1, 6)) + "\n"
         (tmp_path / "src-tauri" / "target" / "debug").mkdir(parents = True)
         (tmp_path / "src-tauri" / "Cargo.toml").write_text("[package]\n")
@@ -638,8 +593,7 @@ class TestNoUnregisteredArchTable:
 
 
 class TestTorch211PinAllowlistParity:
-    """Leaves in _EXPECTED (plus rocm7.2) ship a null _grouped_mm kernel below torch 2.11; all three
-    installers must pin the same floor, or a missing leaf reintroduces the crash."""
+    """These leaves and rocm7.2 ship a null _grouped_mm kernel below torch 2.11."""
 
     _EXPECTED = {"gfx120x-all", "gfx1151", "gfx1150", "gfx1152", "gfx103x-all", "gfx110x-all"}
 
@@ -671,8 +625,6 @@ class TestTorch211PinAllowlistParity:
 
 
 class TestShadowingIntegratedGfxParity:
-    """The iGPU skip is in four entry points that must agree, or one keeps installing the iGPU's wheels."""
-
     _STRIX = {"gfx1150", "gfx1151", "gfx1152"}
 
     def _setup_ps1_list(self):
@@ -718,7 +670,6 @@ class TestShadowingIntegratedGfxParity:
 
 
 def _sh_call_site_offsets(source: str, helper: str) -> list[int]:
-    """Offsets where `helper` is invoked, excluding its definition and comments."""
     offsets = []
     for match in re.finditer(re.escape(helper), source):
         line_start = source.rfind("\n", 0, match.start()) + 1
@@ -734,8 +685,6 @@ def _sh_call_site_offsets(source: str, helper: str) -> list[int]:
 
 
 class TestShadowingPreferenceIsApplied:
-    """Parity is not enough: each entry point must reach the preference helper, not merely define it."""
-
     _VISIBILITY_ENV = ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
 
     _SHELL_RESOLVERS = ("install.sh", "studio/setup.sh")
@@ -749,7 +698,6 @@ class TestShadowingPreferenceIsApplied:
         return {arch.strip() for arch in m.group(1).split("|")}
 
     def test_setup_sh_defines_the_same_shadowing_table(self):
-        """studio/setup.sh was the copy that did not exist at all (#11143)."""
         assert self._shadowing_arm(_SETUP_SH) == set(stack_mod._SHADOWING_INTEGRATED_GFX)
 
     @pytest.mark.parametrize("rel", _SHELL_RESOLVERS)
@@ -764,11 +712,10 @@ class TestShadowingPreferenceIsApplied:
             "forwards is still whatever enumerated first"
         )
 
-    # The argv-append sites: a bare '--rocm-gfx' also matches an earlier comment.
+    # A bare '--rocm-gfx' also matches an earlier comment.
     _ROCM_GFX_FORWARDS = ("_PREBUILT_CMD+=(--rocm-gfx", "_WHISPER_CMD+=(--rocm-gfx")
 
     def test_setup_sh_applies_the_preference_before_forwarding_rocm_gfx(self):
-        """Both consumers read $_setup_gfx, so the repick must precede both."""
         source = _SETUP_SH.read_text(encoding = "utf-8")
         calls = _sh_call_site_offsets(source, "_amd_prefer_discrete_gfx")
         assert calls, "studio/setup.sh never calls _amd_prefer_discrete_gfx"
@@ -784,8 +731,6 @@ class TestShadowingPreferenceIsApplied:
         )
 
     def test_pick_rocm_gfx_target_consults_the_shadowing_table(self):
-        """install_llama_prebuilt.py holds the table; this is the function that has
-        to read it. It ended `return _tokens[0]` with no preference at all."""
         tree = ast.parse(_PREBUILT_PY.read_text(encoding = "utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name == "_pick_rocm_gfx_target":
@@ -799,8 +744,6 @@ class TestShadowingPreferenceIsApplied:
 
     @pytest.mark.parametrize("rel", _SHELL_RESOLVERS)
     def test_an_explicit_visibility_mask_is_honoured_by_each_shell_copy(self, rel):
-        """`HIP_VISIBLE_DEVICES=1` is the documented #7624 / #7669 workaround; a repick
-        that second-guesses a mask would break it."""
         body = _sh_function_body(
             (PACKAGE_ROOT / rel).read_text(encoding = "utf-8"), "_amd_prefer_discrete_gfx"
         )

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checked-in NVFP4 accuracy-gate verdicts per (family, base, policy); torch-free (the smoke probe reads it)."""
+"""Checked-in NVFP4 accuracy-gate verdicts; torch-free because the smoke probe reads this module."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ GATE_RECORD_VERSION = 1
 
 GATE_RECORD_PATH = Path(__file__).with_name("nvfp4_gate_record.json")
 
-# The gated build's variant flag, recorded for reference; no loader decision reads it.
+# Recorded for reference; no loader decision reads it.
 REFINED_FIELD = "refined"
 
 RECORD_KEY_FIELDS = ("family", "base_repo", "policy_id", "policy_version", "checkpoint_sha256")
@@ -78,7 +78,6 @@ def nvfp4_gate_records(
     *,
     path: Any = None,
 ) -> tuple:
-    """Gate records for ``(family, base_repo)``, optionally pinned to ``policy_id``; none without a base."""
     fam = str(family or "").strip().lower()
     base = _canonical(base_repo)
     if not fam or not base:
@@ -103,7 +102,6 @@ def nvfp4_gate_record(
     *,
     path: Any = None,
 ) -> Optional[dict]:
-    """The first gate record for ``(family, base_repo)``, or None (not whether nvfp4 is allowed)."""
     matched = nvfp4_gate_records(family, base_repo, policy_id, path = path)
     return matched[0] if matched else None
 
@@ -114,7 +112,7 @@ def _passing_records(
     *,
     path: Any = None,
 ) -> tuple:
-    """Every PASS for this family and base at the resolved policy; a failure must not mask a later pass."""
+    """A failure must not mask a later pass."""
     try:
         from .diffusion_nvfp4_policy import resolve_policy
         policy = resolve_policy(family, base_repo)
@@ -160,7 +158,6 @@ def nvfp4_gate_backends(
     *,
     path: Any = None,
 ) -> tuple:
-    """Every NVFP4 backend a passing record was measured on, lowercased, deduplicated, in file order."""
     backends: list[str] = []
     for record in _passing_records(family, base_repo, path = path):
         backend = str(record.get("backend") or "").strip().lower()
@@ -175,14 +172,12 @@ def nvfp4_gate_backend(
     *,
     path: Any = None,
 ) -> Optional[str]:
-    """The first passing record's backend. Coverage wants ``nvfp4_gate_backends``."""
     backends = nvfp4_gate_backends(family, base_repo, path = path)
     return backends[0] if backends else None
 
 
 def installed_flashinfer_version() -> Optional[str]:
-    """The installed ``flashinfer-python`` version from its metadata (no import), else an already imported module's
-    ``__version__`` (a source or vendored copy has no dist metadata), else None."""
+    """A source or vendored copy has no dist metadata."""
     try:
         from importlib.metadata import version
         found = str(version(FLASHINFER_DIST)).strip()
@@ -199,8 +194,7 @@ def installed_flashinfer_version() -> Optional[str]:
 
 
 def record_flashinfer_versions(record: Any) -> tuple:
-    """Versions whose kernels this record covers: the one it was measured on, plus any later shown bit-identical on
-    the gated checkpoints' own layers (``versions.flashinfer_bit_identical``)."""
+    """The measured version plus any later shown bit-identical on the gated checkpoints' layers."""
     versions = record.get("versions") if isinstance(record, dict) else None
     if not isinstance(versions, dict):
         return ()
@@ -222,10 +216,7 @@ def nvfp4_gate_flashinfer_mismatch(
     path: Any = None,
     backend_active: bool = False,
 ) -> Optional[str]:
-    """Why the installed flashinfer is not one a passing flashinfer record covers, or None (covered, no flashinfer
-    record, or flashinfer absent: the backend probe answers that case). ``installed`` overrides the metadata read.
-    ``backend_active``: the caller knows flashinfer's kernels run, so a version that cannot be read is NOT covered
-    (fail closed) rather than read as "flashinfer absent"."""
+    """With backend_active, an unreadable version is NOT covered (fail closed)."""
     current = installed_flashinfer_version() if installed is None else str(installed).strip()
     if not current and not backend_active:
         return None
@@ -235,7 +226,7 @@ def nvfp4_gate_flashinfer_mismatch(
             continue
         versions = record_flashinfer_versions(record)
         if not versions:
-            # A record that names no version predates the field; nothing to compare against.
+            # A record that names no version predates the field.
             return None
         if current and current in versions:
             return None
@@ -260,7 +251,6 @@ def warn_flashinfer_mismatch_once(
     *,
     backend_active: bool = False,
 ) -> Optional[str]:
-    """Log ``nvfp4_gate_flashinfer_mismatch`` once per (family, base, version); returns the message."""
     message = nvfp4_gate_flashinfer_mismatch(family, base_repo, backend_active = backend_active)
     if message is None:
         return None

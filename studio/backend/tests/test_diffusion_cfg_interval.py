@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fast CFG (limited-interval CFG) on FLUX.3 Klein base: the guider the pipeline installs, its state reset between
-calls, and the route / request surface."""
-
 import sys
 import types
 from pathlib import Path

@@ -11,7 +11,6 @@ import {
 } from "./clear-all-chats-summary";
 import { offerToDeleteKeptSandboxes } from "./offer-kept-sandbox-files";
 
-/** `result` is null when the clear threw; `remaining` is null when it could not be counted. */
 export async function clearAllChatsWithToast(
   options: { deleteFiles?: boolean },
   knownCount: number | null = null,

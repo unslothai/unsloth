@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm arch gate: selection must not pick a device the wheel lacks kernels for (#7669)."""
-
 from __future__ import annotations
 
 import os
@@ -24,7 +22,7 @@ from utils.hardware.hardware import (
 # gfx1036 (the Raphael iGPU in #7669) is deliberately absent: that is the bug.
 GFX110X = ["gfx1100", "gfx1101", "gfx1102", "gfx1103"]
 
-# Cleared wholesale so a developer's own ROCm env cannot decide what these assert.
+# Cleared so a developer's own ROCm env cannot decide results.
 _MASK_VARS = (
     "CUDA_VISIBLE_DEVICES",
     "HIP_VISIBLE_DEVICES",
@@ -109,8 +107,6 @@ def _install(monkeypatch, torch):
 
 
 class TestTheReportedHost:
-    """#7669: RX 7700 XT (gfx1101) + Raphael iGPU (gfx1036), gfx110X wheel."""
-
     def test_the_uncovered_igpu_is_dropped(self, monkeypatch, no_mask):
         _install(monkeypatch, _fake_torch([_props("gfx1101"), _props("gfx1036")]))
         assert rocm_gpu_ids_without_torch_kernels() == {1}
@@ -140,10 +136,8 @@ class TestArchSpellings:
 
 
 class TestFailsOpen:
-    """Uncertainty keeps the pre-gate selection: a working machine on CPU is worse."""
-
     def test_a_cuda_wheel_is_inert(self, monkeypatch, no_mask):
-        # PTX JIT covers archs not listed, so filtering on NVIDIA drops working cards.
+        # PTX JIT covers unlisted archs, so filtering on NVIDIA drops working cards.
         _install(
             monkeypatch,
             _fake_torch([_props("gfx1036")], arch_list = ["sm_80", "sm_90"], vendor = "nvidia"),
@@ -158,7 +152,7 @@ class TestFailsOpen:
         assert rocm_gpu_ids_without_torch_kernels() == {1}
 
     def test_every_device_uncovered_keeps_them_all(self, monkeypatch, no_mask):
-        # Dropping all of them hands the caller an empty selection: silent CPU.
+        # Dropping all devices leaves an empty selection: silent CPU.
         _install(monkeypatch, _fake_torch([_props("gfx900"), _props("gfx906")]))
         assert rocm_gpu_ids_without_torch_kernels() == set()
 
@@ -244,7 +238,7 @@ class TestFailsOpen:
         assert rocm_gpu_ids_without_torch_kernels() == set()
 
     def test_stacked_rocr_and_cuda_masks_renumber_the_map_away(self, monkeypatch, no_mask):
-        # Ordinal 1 is phys1, but the spec sees only ROCr and would name it physical 0.
+        # Ordinal 1 is physical 1, but the spec sees only ROCr and would say 0.
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setattr("utils.hardware.hardware.IS_ROCM", True)
         monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "2,0,1")
@@ -253,7 +247,7 @@ class TestFailsOpen:
         assert rocm_gpu_ids_without_torch_kernels() == set()
 
 
-# torch.cuda.get_arch_list() of AMD's 2.11.0+rocm7.14.0 multi-arch wheel, read from its libtorch_python.
+# get_arch_list() of AMD's 2.11.0+rocm7.14.0 multi-arch wheel.
 MULTIARCH = (
     "gfx1010 gfx1011 gfx1012 gfx1030 gfx1031 gfx1032 gfx1033 gfx1034 gfx1035 gfx1036 "
     "gfx1100 gfx1101 gfx1102 gfx1103 gfx1200 gfx1201 gfx1150 gfx1151 gfx1152 gfx1153 "
@@ -262,8 +256,6 @@ MULTIARCH = (
 
 
 class TestMultiArchKernelPacks:
-    """#8847: Windows multi-arch torch installed with only the dGPU's device pack."""
-
     def _torch(self, tmp_path, devices, packs):
         torch = _fake_torch(devices, arch_list = MULTIARCH)
         root = tmp_path / "torch"
@@ -308,8 +300,6 @@ class TestMultiArchKernelPacks:
 
 
 class TestIdSpace:
-    """Results are consumed as physical ids, so ordinals map through the mask."""
-
     def test_ordinals_map_through_the_mask(self, monkeypatch, no_mask):
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "2,3")
         _install(monkeypatch, _fake_torch([_props("gfx1101"), _props("gfx1036")]))
@@ -329,7 +319,7 @@ class TestIdSpace:
         assert rocm_gpu_ids_without_torch_kernels() == {3}
 
     def test_windows_ignores_a_stray_rocr_mask(self, monkeypatch):
-        # Windows HIP has no ROCr layer, so reading this mask excludes a nonexistent card.
+        # Windows HIP has no ROCr layer.
         self._rocr_only(monkeypatch, "win32")
         assert rocm_gpu_ids_without_torch_kernels() == {1}
 
@@ -340,9 +330,6 @@ class TestIdSpace:
 
 
 class TestTheOrdinalToIdMapMustBeTotal:
-    """device_count() freezes at torch init while the visible spec re-reads the env, so
-    naming an overflow ordinal into the physical namespace collides with a real id."""
-
     def test_more_ordinals_than_ids_gates_nothing(self, monkeypatch, no_mask):
         # Ordinal 2 has no id; reusing it as one would drop physical 2, the good card.
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "2,0")
@@ -356,7 +343,7 @@ class TestTheOrdinalToIdMapMustBeTotal:
         assert rocm_gpu_ids_without_torch_kernels() == set()
 
     def test_the_selector_keeps_the_covered_card(self, monkeypatch, no_mask):
-        # The regression this guards: an empty list is "no GPU", not "inherit".
+        # An empty list means "no GPU", not "inherit".
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "2,0")
         _install(
             monkeypatch,
@@ -380,13 +367,12 @@ class TestTheOrdinalToIdMapMustBeTotal:
         assert gpu_ids == [2]
 
     def test_amd_smi_undercounting_still_gates(self, monkeypatch, no_mask):
-        # No mask, so the short list is amd-smi missing the iGPU.
         monkeypatch.setattr(_hw_module, "get_physical_gpu_count", lambda: 1)
         _install(monkeypatch, _fake_torch([_props("gfx1101"), _props("gfx1036")]))
         assert rocm_gpu_ids_without_torch_kernels() == {1}
 
     def test_an_id_named_twice_still_trips_the_all_uncovered_guard(self, monkeypatch, no_mask):
-        # Both ordinals are physical 0, so a deduplicated set would read as a partial drop.
+        # Both ordinals are physical 0; deduplicating would read as a partial drop.
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0,0")
         _install(
             monkeypatch,
@@ -468,8 +454,6 @@ class TestSelectorWiring:
 
 
 class TestExportWorkerVisibility:
-    """Export workers hide GPUs with missing torch kernels (#11870)."""
-
     def test_the_reported_host_keeps_only_the_discrete_card(self, monkeypatch, no_mask):
         _install(monkeypatch, _fake_torch([_props("gfx1101"), _props("gfx1036")]))
         assert gpu_ids_with_torch_kernels() == [0]
@@ -546,7 +530,6 @@ class TestThePinLandsOnTheKeptCard:
         os.environ["ROCR_VISIBLE_DEVICES"] = mask
 
     def test_a_reordered_mask_pins_the_covered_card(self, monkeypatch):
-        # Physical id 1 verbatim picks ROCr agent 1, physical 0: the card just excluded.
         with patch.dict(os.environ):
             self._rocr(monkeypatch, "1,0")
             assert rocm_gpu_ids_without_torch_kernels() == {0}
@@ -557,7 +540,6 @@ class TestThePinLandsOnTheKeptCard:
             assert os.environ["ROCR_VISIBLE_DEVICES"] == "1,0"
 
     def test_a_nonzero_mask_pins_in_range(self, monkeypatch):
-        # ROCR=2,3 leaves two agents: an untranslated HIP="3" is out of range.
         with patch.dict(os.environ):
             self._rocr(monkeypatch, "2,3")
             assert rocm_gpu_ids_without_torch_kernels() == {3}
@@ -572,7 +554,6 @@ class TestThePinLandsOnTheKeptCard:
             assert os.environ["CUDA_VISIBLE_DEVICES"] == "1"
 
     def test_an_inherited_hip_mask_is_already_relative(self, monkeypatch):
-        # HIP produced the ids, so translating again would map them twice.
         with patch.dict(os.environ):
             self._rocr(monkeypatch, "1,0")
             os.environ["HIP_VISIBLE_DEVICES"] = "1,0"
@@ -580,7 +561,7 @@ class TestThePinLandsOnTheKeptCard:
             assert os.environ["HIP_VISIBLE_DEVICES"] == "1"
 
     def test_an_inherited_cuda_mask_is_already_relative(self, monkeypatch):
-        # rocclr already read this as the HIP mask; translating again maps it twice.
+        # rocclr already read CUDA_VISIBLE_DEVICES as the HIP mask.
         with patch.dict(os.environ):
             self._rocr(monkeypatch, "1,0")
             os.environ["CUDA_VISIBLE_DEVICES"] = "1"
@@ -613,7 +594,6 @@ class TestThePinLandsOnTheKeptCard:
             assert "HIP_VISIBLE_DEVICES" not in os.environ
 
     def test_a_stale_rocr_var_on_nvidia_does_not_move_the_pin(self, monkeypatch):
-        # Reading the var's presence as "this is ROCm" writes CUDA="0", not GPU 1.
         with patch.dict(os.environ):
             monkeypatch.setattr(sys, "platform", "linux")
             monkeypatch.setattr("utils.hardware.hardware.IS_ROCM", False)

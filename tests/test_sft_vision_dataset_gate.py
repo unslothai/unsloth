@@ -1,4 +1,4 @@
-"""Backports TRL 0.24's _is_vision_dataset gate, since TRL 0.22 keys dataset prep off _is_vlm alone."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import importlib.util
@@ -12,7 +12,7 @@ RL_PY = REPO_ROOT / "unsloth" / "models" / "rl.py"
 
 
 def _load_backport():
-    """Grab the helper without importing rl.py (which needs trl at import)."""
+    """Avoid importing rl.py, which needs trl at import."""
     src = RL_PY.read_text(encoding = "utf-8")
     tree = ast.parse(src)
     for node in tree.body:
@@ -43,7 +43,6 @@ TRL_022_EXCERPT = textwrap.dedent("""\
                 train_dataset = self._prepare_dataset(train_dataset)
 """)
 
-# TRL 0.24.0+ already computes the flag itself.
 TRL_MODERN_EXCERPT = textwrap.dedent("""\
     class SFTTrainer:
         def __init__(self, train_dataset, args, data_collator, model):
@@ -98,7 +97,7 @@ def _installed_trl_sft_source():
 def test_installed_trl_source_survives_the_patch():
     src = _installed_trl_sft_source()
     out = backport(src)
-    ast.parse(out)  # must stay valid whether or not it was patched
+    ast.parse(out)
     if 'self._is_vision_dataset = "image" in dataset_sample' in src:
         assert out == src, "modern TRL must not be rewritten"
     else:

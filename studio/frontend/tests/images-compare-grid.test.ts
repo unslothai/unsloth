@@ -43,10 +43,10 @@ test("integer ranges: a-b, a-b (+s), a-b (-s), a-b [n] (linspace then truncated)
   assert.deepEqual(values("1-9 (+2)", "int"), [1, 3, 5, 7, 9]);
   assert.deepEqual(values("10-30 (+10)", "int"), [10, 20, 30]);
   assert.deepEqual(values("1-10(+4)", "int"), [1, 5, 9]);
-  // A1111 stops a descending range one short (range(5, 2, -1)); this keeps the end the user typed.
+  // A1111 stops a descending range one short, but this deliberately keeps the typed end.
   assert.deepEqual(values("5-1 (-1)", "int"), [5, 4, 3, 2, 1]);
   assert.deepEqual(values("5-1", "int"), [5, 4, 3, 2, 1]);
-  // numpy.linspace(1, 10, 4) = 1, 4, 7, 10; linspace(0, 10, 4) = 0, 3.33, 6.67, 10 -> int() truncates.
+  // int() truncates the linspace values.
   assert.deepEqual(values("1-10 [4]", "int"), [1, 4, 7, 10]);
   assert.deepEqual(values("0-10 [4]", "int"), [0, 3, 6, 10]);
   assert.deepEqual(values("-1, 7, 100-102", "int"), [-1, 7, 100, 101, 102]);
@@ -108,9 +108,7 @@ const ids = (ctx: CompareContext) => availableAxes(ctx).map((a) => a.id);
 
 test("capability gating: the axis list follows what the loaded model exposes", () => {
   assert.deepEqual(ids(sdxl()), ["nothing", "seed", "steps", "guidance", "sampler", "schedule", "prompt_sr"]);
-  // A distilled flow model: no sampler picker, guidance fixed, one static shift.
   assert.deepEqual(ids(zimage()), ["nothing", "seed", "steps", "shift", "prompt_sr"]);
-  // ComfyUI ModelSamplingFlux: base and max shift.
   assert.ok(ids(zimage({ shift: { node: "flux", base_shift: 0.5, max_shift: 1.15 } })).includes("max_shift"));
   const loras = [
     { id: "a/style", weight: 1, label: "style" },
@@ -122,7 +120,6 @@ test("capability gating: the axis list follows what the loaded model exposes", (
     withLoras.filter((a) => a.id.startsWith("lora:")).map((a) => a.label),
     ["LoRA weight: style", "LoRA weight: detail"],
   );
-  // One sampler (the model default only) is no picker, so no axis.
   assert.ok(!ids(sdxl({ samplers: SAMPLERS.slice(0, 1) })).includes("sampler"));
 });
 
@@ -226,7 +223,7 @@ test("cell requests: batch 1, one shared seed, the cell's steps / sampler / sche
     reqs.map((r) => [r.sampler, r.schedule_type, r.steps]),
     [
       ["euler", "karras", 10],
-      // Euler a takes no Karras: the form's schedule falls back to automatic (omitted).
+      // Euler a takes no Karras, so the form's schedule is omitted.
       ["euler_a", undefined, 10],
       ["dpmpp_2m", "karras", 10],
       ["euler", "karras", 20],
@@ -237,7 +234,7 @@ test("cell requests: batch 1, one shared seed, the cell's steps / sampler / sche
       ["dpmpp_2m", "karras", 30],
     ],
   );
-  // "Model default" is the shipped scheduler: no sampler field at all, as the form sends it.
+  // Model default sends no sampler field, as the form does.
   const d = plan([{ axisId: "sampler", text: "Model default" }]);
   const dr = buildCellRequest(d, 0, base({ sampler: "euler" }), sdxl(), { base: 1, keepRandom: false, seedFieldEmpty: false });
   assert.equal("sampler" in dr, false);
@@ -255,7 +252,6 @@ test("seeds: axis values, -1 fixed once per value (A1111 fix_axis_seeds), Keep -
   const steps = plan([{ axisId: "steps", text: "4, 8" }]);
   assert.equal(s(steps, 1, false, true), 42);
   assert.equal(s(steps, 1, true, true), 2 ** 30);
-  // A typed seed is not -1, so Keep -1 leaves it alone.
   assert.equal(s(steps, 1, true, false), 42);
 });
 
@@ -288,7 +284,7 @@ test("LoRA weight targets one row; 0 drops it; the prompt enhancer is off for ev
   const req = (i: number) =>
     buildCellRequest(p, i, base({ enhance_prompt: true }), ctx, { base: 1, keepRandom: false, seedFieldEmpty: false });
   assert.deepEqual(req(0).loras, [{ id: "a/style", weight: 1 }]);
-  // Every weight at 0 sends [] (none), not an omitted list, which the server reads as the load's adapters.
+  // All weights at 0 must send [], since the server reads an omitted list as the load's adapters.
   const one = sdxl({ loraCapable: true, loras: [{ id: "a/style", weight: 1, label: "style" }] });
   const off = plan([{ axisId: "lora:0", text: "0, 1" }], one);
   assert.deepEqual(
@@ -307,11 +303,9 @@ test("LoRA weight targets one row; 0 drops it; the prompt enhancer is off for ev
 });
 
 test("run order: A1111's z, y, x nesting; costly axes outermost, grouped by shape class", () => {
-  // No costly axis: row by row (x fastest), exactly A1111's default loop.
   const p = plan([{ axisId: "steps", text: "1, 2, 3" }, { axisId: "seed", text: "1, 2" }]);
   assert.deepEqual(p.order, [0, 1, 2, 3, 4, 5]);
-  // CFG on X crosses the CFG threshold (1): it becomes the outer loop, the two CFG-off values (0, 1) run first
-  // even though 7 sits between them, so the denoiser batch changes once, not three times.
+  // Guidance crossing the CFG threshold (1) becomes the outer loop, so the denoiser batch changes once.
   const g = plan([{ axisId: "guidance", text: "0, 7, 1" }, { axisId: "steps", text: "4, 8" }]);
   const ran = g.order.map((i) => {
     const [ix, iy] = cellCoords(g, i);
@@ -328,7 +322,6 @@ test("run order: A1111's z, y, x nesting; costly axes outermost, grouped by shap
   let switches = 0;
   for (let k = 1; k < ran.length; k++) if ((Number(ran[k][0]) > 1) !== (Number(ran[k - 1][0]) > 1)) switches++;
   assert.equal(switches, 1);
-  // Prompt S/R outranks guidance: each prompt is entered once.
   const sr = plan(
     [
       { axisId: "guidance", text: "1, 7" },
@@ -405,7 +398,6 @@ test("grid layout shrinks cells to fit a browser canvas", () => {
   );
   assert.ok(big.scale < 1);
   assert.ok(big.width <= MAX_CANVAS_SIDE && big.height <= MAX_CANVAS_SIDE);
-  // Bounded by memory, not just the browser's 2^28 ceiling: an 8x8 grid of 2752 px cells stays under 128 MiB RGBA.
   assert.ok(big.width * big.height <= MAX_CANVAS_PIXELS);
   assert.equal(big.cells.length, 64);
   const labelled = gridLayout(
@@ -435,7 +427,7 @@ test("the grid PNG carries an A1111-style parameters chunk the metadata reader p
 test("the Images page (its own lazy chunk) renders the panel and loops cells through its own Generate path", () => {
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /^import ComparePanel from "\.\/compare\/compare-panel";$/m);
-  // The panel and the rest of compare/ are reached only through the Images page, never from the startup graph.
+  // compare/ must stay out of the startup graph.
   const root = readSrc("app/routes/__root.tsx");
   assert.match(root, /lazy\(\(\) =>\s*loadImagesPage\(\)/);
   const loaders = readSrc("app/media-page-loaders.ts");
@@ -449,7 +441,6 @@ test("the Images page (its own lazy chunk) renders the panel and loops cells thr
   const recovered = page.indexOf("compare?.onImages(i, gained)", attached);
   const detached = page.indexOf("pendingGallery.current = null", attached);
   assert.ok(attached >= 0 && recovered > attached && detached > recovered);
-  // The lost-response branch also reports the cell, from the records the gallery gained.
   assert.match(
     page,
     /const gained = recoveredGalleryItems\(probeBaseline, \[\.\.\.galleryCache\.images, \.\.\.pending\.archived\(\)\]\);\s+compare\?\.onImages\(i, gained\)/,
@@ -467,7 +458,6 @@ test("a Schedule type the cell's sampler does not take is refused, not silently 
   );
   assert.equal(bad.ok, false);
   assert.match(bad.ok ? "" : bad.error, /Karras is not available with Euler a/);
-  // The form's Model default takes no schedule either.
   const onDefault = planCompare([{ axisId: "schedule", text: "automatic, karras" }], sdxl());
   assert.match(onDefault.ok ? "" : onDefault.error, /Karras is not available with Model default/);
   const good = plan([
@@ -493,8 +483,7 @@ test("Prompt S/R counts a negative-prompt match only where some cell's CFG engag
   const off = planCompare([{ axisId: "prompt_sr", text: "red, blue" }], ctx);
   assert.equal(off.ok, false);
   assert.match(off.ok ? "" : off.error, /did not find "red" in cell "red"/);
-  // A CFG axis that raises guidance over the threshold engages it for those cells.
-  // Per cell: a CFG 1 cell would not use the negative prompt, so its substitution would do nothing.
+  // A CFG 1 cell ignores the negative prompt, so a substitution only there does nothing.
   const mixed = planCompare([{ axisId: "prompt_sr", text: "red, blue" }, { axisId: "guidance", text: "1, 7" }], ctx);
   assert.match(mixed.ok ? "" : mixed.error, /did not find "red" in cell "red, CFG: 1"/);
   const withCfg = planCompare([{ axisId: "prompt_sr", text: "red, blue" }, { axisId: "guidance", text: "3, 7" }], ctx);
@@ -525,7 +514,7 @@ test("LoRA weight cells: every weighted cell runs before any adapter-free one, a
   const firstOff = hasLora.indexOf(false);
   assert.ok(firstOff > 0);
   assert.ok(hasLora.slice(firstOff).every((x) => !x), "a LoRA cell ran after an adapter-free one");
-  // The backend's deferred compile rule: with LoRA-free runs back to back, a later LoRA request would be refused.
+  // The backend's deferred compile would refuse a LoRA request after back-to-back LoRA-free runs.
   let attached = true;
   let compiled = false;
   for (const lora of hasLora) {
@@ -580,7 +569,6 @@ test("grid metadata names the sampler and schedule whenever no axis varies them"
 
 test("grid metadata writes a schedule or shift only when every cell ran it", () => {
   const form = { steps: 25, guidance: 6, width: 1024, height: 1024, model: "m" };
-  // Euler a takes no Karras: its cell fell back to Automatic, so Karras is not the grid's schedule.
   const samplers = plan([{ axisId: "sampler", text: "euler, euler_a" }]);
   const mixed = Object.fromEntries(
     gridRecipeFields(samplers, [base({ sampler: "euler", schedule_type: "karras" }), base({ sampler: "euler_a" })], form),
@@ -590,7 +578,6 @@ test("grid metadata writes a schedule or shift only when every cell ran it", () 
     gridRecipeFields(samplers, [base({ sampler: "euler", schedule_type: "karras" }), null, base({ sampler: "euler_a", schedule_type: "karras" })], form),
   );
   assert.equal(same["Schedule type"], "Karras");
-  // A custom static shift every cell shares survives; a Shift axis keeps it out of the shared fields.
   const steps = plan([{ axisId: "steps", text: "10, 20" }]);
   const shifted = Object.fromEntries(gridRecipeFields(steps, [base({ shift: 3 }), base({ shift: 3, steps: 20 })], form));
   assert.equal(shifted.Shift, 3);
@@ -613,22 +600,17 @@ test("grid metadata: one every-cell-agrees rule for Flux shift, fitted size, see
   );
   assert.equal(fields["Base shift"], 0.5);
   assert.equal(fields["Max shift"], 1.15);
-  // The size the cells were fitted to, not the 2048 form value.
   assert.equal(fields.Size, "1024x1024");
   assert.equal(fields.Seed, 999);
   assert.equal(fields["Variation seed strength"], 0.15);
-  // A varied axis is never written as shared, even if only one cell ran.
   assert.equal(fields.Steps, undefined);
-  // Keep -1 with an empty seed box: each cell drew its own seed, so none is shared.
   const random = Object.fromEntries(gridRecipeFields(steps, [base({ seed: 1 }), base({ seed: 2 })], form));
   assert.equal(random.Seed, undefined);
-  // The implicit Vary strength a Variation seed axis adds reaches the grid's parameters and parses back.
   const ctx = sdxl({ sdControls: { variation_seed: true, vary_strength: 0.2 } as never });
   const vp = plan([{ axisId: "variation_seed", text: "1, 2" }], ctx);
   const reqs = vp.order.map((cell) => buildCellRequest(vp, cell, base(), ctx, { base: 5, keepRandom: false, seedFieldEmpty: false }));
   const info = gridParameters(vp, ctx, reqs, { ...form, keepRandomSeeds: false });
   assert.match(info, /Variation seed strength: 0\.2/);
-  // The importer restores the Flux shift pair the grid writes.
   const recipe = parseA1111Parameters(gridInfotext({ prompt: "p", fields: [["Steps", 4], ["Base shift", 0.5], ["Max shift", 1.15]], axes: [] }));
   assert.equal(recipe?.base_shift, 0.5);
   assert.equal(recipe?.max_shift, 1.15);
@@ -665,10 +647,8 @@ test("grid cells are decoded and drawn one at a time; missing and failed cells k
 
 test("Prompt S/R is validated per cell after the earlier axes' substitutions, in X, Y, Z order", () => {
   const ctx = sdxl({ prompt: "red fox" });
-  // X=blue removes "red" before Y runs, so the Y=green cells would be mislabelled duplicates.
   const removed = planCompare([{ axisId: "prompt_sr", text: "red, blue" }, { axisId: "prompt_sr", text: "red, green" }], ctx);
   assert.match(removed.ok ? "" : removed.error, /Y: Prompt S\/R did not find "red" in cell "blue, red"/);
-  // X introduces Y's term in every cell: accepted, and the chain applies in order.
   const added = plan([{ axisId: "prompt_sr", text: "fox, fox cub" }, { axisId: "prompt_sr", text: "fox, wolf" }], ctx);
   const req = (i: number) => buildCellRequest(added, i, base({ prompt: "red fox" }), ctx, { base: 1, keepRandom: false, seedFieldEmpty: false }).prompt;
   assert.deepEqual([0, 1, 2, 3].map(req), ["red fox", "red fox cub", "red wolf", "red wolf cub"]);
@@ -704,7 +684,6 @@ test("grid parameters: every LoRA by exact id at the first cell's weights, negat
   assert.match(lines[2], /LoRAs: "krea\/Krea-2-LoRA-retro: 0\.8, hub:odd\/id: 1"/);
   // Hub ids restore from the field, not through the local-only prompt-tag matcher.
   assert.deepEqual(parseA1111Parameters(info)?.loras, ["krea/Krea-2-LoRA-retro:0.8", "hub:odd/id:1"]);
-  // No cell engages it: not recorded.
   const flat = plan([{ axisId: "steps", text: "4, 8" }], ctx);
   assert.doesNotMatch(gridParameters(flat, ctx, [first], { steps: 4, guidance: 1, width: 64, height: 64, model: "m", keepRandomSeeds: false }), /Negative prompt/);
 });
@@ -721,7 +700,6 @@ test("a lost response keeps the seed the compare cell was sent for Reuse last se
 
 test("compare wiring: busy through composition, gated on preset hydration, no batch offset seed guard", () => {
   const panel = readSrc("features/images/compare/compare-panel.tsx");
-  // `running` clears only in the finally that also wraps composition, and the button honours it.
   const body = panel.slice(panel.indexOf("const run = async"), panel.indexOf("const download ="));
   assert.ok(body.indexOf("composeGrid(") < body.indexOf("setRunning(null)"));
   assert.match(panel, /disabled=\{busy \|\| running !== null \|\| !preview\.ok\}/);
@@ -746,7 +724,7 @@ test("grid metadata records a ControlNet every cell shares, without its image", 
 
 test("a compare cell refused by the memory estimate offers no Generate anyway retry", () => {
   const page = readSrc("features/images/images-page.tsx");
-  // The queued retry would run after the grid ended, as a plain form generation.
+  // A queued retry would run after the grid ended, as a plain form generation.
   assert.match(page, /if \(offerAnyway && compare\) \{\n\s*toast\.error\(MEMORY_REFUSAL_TITLE, \{\n\s*description: [^\n]*ALLOW_OVERSIZED_LABEL/);
   const compareBranch = page.slice(page.indexOf("if (offerAnyway && compare)"), page.indexOf("} else if (offerAnyway)"));
   assert.doesNotMatch(compareBranch, /setOversizedRetryQueued/);
@@ -756,7 +734,7 @@ test("grid metadata, every field x shared / varied / axis / absent: written only
   const form = { steps: 25, guidance: 6, width: 1024, height: 1024, model: "m" };
   const axesOf = (ids: string[]) => ({ axes: ids.map((id) => ({ def: { id } })) }) as unknown as CompareGridPlan;
   const cn = (strength: number) => ({ id: "xinsir/canny", image: "data:image/png;base64,AAAA", control_type: "canny", strength });
-  // [request key, axis id, field, value a, value b, the field's text when every cell sent a, its text when absent]
+  // Row: request key, axis id, field, value a, value b, text if all cells sent a, text if absent.
   const table: Array<[string, string, string, unknown, unknown, string | number, string | number | undefined]> = [
     ["steps", "steps", "Steps", 20, 30, 20, undefined],
     ["sampler", "sampler", "Sampler", "euler", "dpmpp_2m", "Euler", "Model default"],
@@ -773,7 +751,6 @@ test("grid metadata, every field x shared / varied / axis / absent: written only
     ["cfg_rescale", "cfg_rescale", "CFG rescale", 0.7, 0.35, 0.7, undefined],
     ["prompt_weighting", "prompt_weighting", "Emphasis", false, true, "None", undefined],
     ["enhance_prompt", "enhance_prompt", "Prompt enhancement", false, true, "off", undefined],
-    // Each cell's unit is a fresh object: compared by content.
     ["controlnet", "controlnet", "ControlNet 0", cn(0.7), cn(0.5), "Module: canny, Model: xinsir/canny, Weight: 0.7", undefined],
   ];
   const cell = (key: string, value: unknown): DiffusionGenerateRequest => {
@@ -802,10 +779,8 @@ test("a Var. strength axis runs every cell on one variation seed; the grid resto
   const seeds = p.order.map((_, i) => (run.request(i, base(), 7) as unknown as Record<string, unknown>).variation_seed);
   assert.deepEqual(seeds, [2 ** 30, 2 ** 30, 2 ** 30]);
   assert.equal(draws, 1, "drawn once per run, not per cell");
-  // Keep -1 for seeds with an empty seed box: the variation seed stays random as well.
   const keep = createCompareRun(p, ctx, { keepRandomSeeds: true, seedFieldEmpty: true, rng: () => 0.25 });
   assert.equal((keep.request(0, base(), 7) as unknown as Record<string, unknown>).variation_seed, undefined);
-  // The enhancer compare/ forces off is recorded and parsed back as off.
   const off = buildCellRequest(p, 0, base({ enhance_prompt: true }), ctx, { base: 1, keepRandom: false, seedFieldEmpty: false });
   assert.equal(off.enhance_prompt, false);
   const info = gridParameters(plan([{ axisId: "steps", text: "4, 8" }]), sdxl(), [off, off], { steps: 4, guidance: 1, width: 64, height: 64, model: "m", keepRandomSeeds: false });
@@ -823,16 +798,13 @@ test("the SD controls axes reach the backend's request fields, the form's variat
     const run = createCompareRun(p, ctx, { keepRandomSeeds: false, seedFieldEmpty: false, rng: () => 0.5 });
     const req = run.request(1, base(), 7) as unknown as Record<string, unknown>;
     assert.notEqual(req[axisId], undefined, axisId);
-    // Every key a cell sends is a field of the backend's generate request.
     for (const key of ["variation_seed", "variation_strength", "clip_skip", "cfg_rescale"]) {
       if (req[key] !== undefined) assert.match(backend, new RegExp(`^\\s+${key}: Optional\\[`, "m"), key);
     }
   }
-  // A Var. seed axis cell carries the implicit strength the backend needs to apply it.
   const vs = plan([{ axisId: "variation_seed", text: "1, 2" }], ctx);
   const cell = createCompareRun(vs, ctx, { keepRandomSeeds: false, seedFieldEmpty: false }).request(0, base(), 7) as unknown as Record<string, unknown>;
   assert.equal(cell.variation_strength, 0.2);
-  // The page sends a compare grid the form's variation seed without the per-run offset.
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /baseVariationSeed !== null \? \(baseVariationSeed \+ \(compare \? 0 : i \* batchSize\)\) % 2 \*\* 32 : null/);
   assert.match(page, /const compareSdControls = sdCaps;/);
@@ -842,12 +814,12 @@ test("variation seed table: a Var. strength sweep shares one seed across every c
   const sdControls = { clip_skip: null, cfg_rescale: null, variation_seed: true, vary_strength: 0.2 } as never;
   const ctx = sdxl({ sdControls });
   const p = plan([{ axisId: "variation_strength", text: "0, 0.3, 0.6" }], ctx);
-  // [typed Variation seed, Keep -1 for seeds, seed box empty, expected per-cell variation seeds]
+  // Row: typed variation seed, Keep -1, seed box empty, expected per-cell variation seeds.
   const rows: Array<[number | null, boolean, boolean, Array<number | undefined>]> = [
-    [1234, false, false, [1234, 1234, 1234]], // typed with the form's strength at 0: the typed seed, not a fresh draw
-    [1234, true, true, [1234, 1234, 1234]], // typed wins over Keep -1 too
-    [null, false, false, [2 ** 30, 2 ** 30, 2 ** 30]], // empty: one draw for the run
-    [null, true, true, [undefined, undefined, undefined]], // Keep -1 and an empty seed box: random per cell
+    [1234, false, false, [1234, 1234, 1234]],
+    [1234, true, true, [1234, 1234, 1234]],
+    [null, false, false, [2 ** 30, 2 ** 30, 2 ** 30]],
+    [null, true, true, [undefined, undefined, undefined]],
   ];
   for (const [typed, keepRandomSeeds, seedFieldEmpty, expected] of rows) {
     const run = createCompareRun(p, ctx, { keepRandomSeeds, seedFieldEmpty, rng: () => 0.25, variationSeed: typed });
@@ -871,15 +843,14 @@ test("canvas table: the final, reflowed layout fits the side and pixel limits", 
   const rows: Array<[number, number, number, string, string]> = [
     [8, 8, 2752, "", ""],
     [1, 64, 2752, long, ""],
-    // Narrower cells rewrap labels onto more lines: one shrink pass leaves this at 97x19218 (over the side limit).
+    // Narrower cells rewrap labels onto more lines, so one shrink pass is not enough.
     [1, 64, 512, wordy, ""],
     [64, 1, 512, wordy, ""],
-    // So long that even 1 px cells with 10 px text cannot hold it: cut with an ellipsis, not drawn past the limits.
     [5, 1, 1024, huge, ""],
     [1, 64, 2752, huge, huge],
     [64, 1, 2752, "", long],
     [8, 8, 2752, long, long],
-    [2, 2, 512, "a", "b"], // under the limits: unscaled
+    [2, 2, 512, "a", "b"],
   ];
   for (const [cols, rows_, side, col, row] of rows) {
     const layout = gridLayout(
@@ -919,7 +890,6 @@ test("Prompt S/R table: empty replacements kept, an empty search value refused, 
     else assert.deepEqual(parsed.ok ? parsed.values : parsed.error, expected, text);
   }
   assert.deepEqual(values('euler, ""', "str"), ["euler"]);
-  // End to end: the empty cell removes the searched text from the prompt.
   const ctx = sdxl({ prompt: "a red fox" });
   const p = plan([{ axisId: "prompt_sr", text: 'red, ""' }], ctx);
   assert.deepEqual(
@@ -934,7 +904,6 @@ test("sampler x schedule table: every cell must take its effective schedule, the
     ["euler", "karras", [{ axisId: "sampler", text: "euler, euler_a" }], /Euler a does not take the form's Karras schedule/],
     ["euler", "karras", [{ axisId: "sampler", text: "euler, dpmpp_2m" }], true],
     ["euler", "automatic", [{ axisId: "sampler", text: "euler, euler_a" }], true],
-    // No Sampler axis: the form's own pair, already valid in the form.
     ["euler", "karras", [{ axisId: "steps", text: "10, 20" }], true],
     ["euler", "karras", [{ axisId: "sampler", text: "euler, euler_a" }, { axisId: "schedule", text: "automatic" }], true],
     ["euler", "automatic", [{ axisId: "sampler", text: "euler_a" }, { axisId: "schedule", text: "automatic, karras" }], /Schedule type Karras is not available with Euler a/],
@@ -952,7 +921,6 @@ test("compare wiring: the request's ControlNet predicate gates CFG rescale; a fa
   assert.match(page, /\n\s+controlnetEngaged,\n\s+\}\),/);
   assert.match(page, /hiresEngagesNegative: hiresEngagesNegative\(hires, hiresCapability, workflow, negativeMinGuidance\),/);
   assert.doesNotMatch(page, /controlnetEngaged: Boolean\(controlnetCapable && controlnetId && controlImage\)/);
-  // A strength-0 ControlNet is not engaged, so the axis stays (the axes only read the flag).
   const sdControls = { clip_skip: null, cfg_rescale: { min: 0, max: 1 }, variation_seed: false } as never;
   assert.ok(availableAxes(sdxl({ sdControls, controlnetEngaged: false })).some((d) => d.id === "cfg_rescale"));
   assert.ok(!availableAxes(sdxl({ sdControls, controlnetEngaged: true })).some((d) => d.id === "cfg_rescale"));
@@ -962,7 +930,6 @@ test("compare wiring: the request's ControlNet predicate gates CFG rescale; a fa
 });
 
 test("LoRA ids with commas or quotes round-trip through the grid's LoRAs field", () => {
-  // [ids, expected restored entries]
   const rows: Array<[string[], string[]]> = [
     [["style, blue"], ["style, blue:0.5"]],
     [['say "hi"', "plain"], ['say "hi":0.5', "plain:0.5"]],
@@ -989,7 +956,7 @@ test("Hires CFG keeps the negative prompt on a CFG cell whose base guidance leav
   assert.equal(buildCellRequest(g, 0, base({ hires }), ctx, seeds).negative_prompt, "blurry");
   assert.equal(buildCellRequest(g, 1, base({ hires }), ctx, seeds).negative_prompt, "blurry");
   assert.equal(buildCellRequest(g, 0, base(), sdxl(), seeds).negative_prompt, undefined);
-  // A negative-only S/R term at base CFG 1 is read by the refine pass, so not refused.
+  // The Hires refine pass reads the negative prompt even at base CFG 1.
   const sr = sdxl({ prompt: "a fox", negativePrompt: "red eyes", guidance: 1 });
   assert.equal(planCompare([{ axisId: "prompt_sr", text: "red, blue" }], sr).ok, false);
   assert.ok(planCompare([{ axisId: "prompt_sr", text: "red, blue" }], { ...sr, hiresEngagesNegative: true }).ok);

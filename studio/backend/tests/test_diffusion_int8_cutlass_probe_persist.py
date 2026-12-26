@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The prebuilt CUTLASS tiles' bit-exact probe runs once per card + toolchain + library + code (CPU, fakes only).
-
-A returning L4 load spent 1.3-1.5 s re-proving the same tiles before its first image. The verdict persists through
-``diffusion_probe_cache.Namespace`` (card uuid, driver, torch / CUDA / Triton / torchao, env) plus these modules'
-sources and the library's bytes; a missing, stale or malformed verdict probes again, and a failure persists only
-when it repeats."""
-
 from __future__ import annotations
 
 import pytest
@@ -67,7 +60,7 @@ def test_a_flapping_failure_is_not_persisted(env):
             return calls["n"] > 1  # fails, then passes
         return True
 
-    cut._probe_tile = flaky  # monkeypatch fixture restores via its own setattr record
+    cut._probe_tile = flaky
     assert cut.probed_tiles(0) == (0, 2, 3)  # this process keeps the conservative verdict
     assert store.table == {}
 
@@ -76,21 +69,15 @@ def test_a_flapping_failure_is_not_persisted(env):
     "counts", [[0, 1], [0, None], [None, None]], ids = ["oom", "sticky", "unreadable"]
 )
 def test_an_oom_or_a_broken_context_during_the_probe_is_not_persisted(env, monkeypatch, counts):
-    """A full card (out-of-memory inside the probe) or a sticky launch error fails tiles for this process only."""
     store, probes, _ = env
     seen = iter(counts)
     monkeypatch.setattr(cut, "_alloc_failures", lambda index: next(seen))
-    assert cut.probed_tiles(0) == (0, 2, 3)  # this process keeps the conservative verdict
+    assert cut.probed_tiles(0) == (0, 2, 3)
     assert store.table == {}
     cut._PROBED.clear()
     probes.clear()
     monkeypatch.setattr(cut, "_alloc_failures", lambda index: 0)
-    assert cut.probed_tiles(0) == (0, 2, 3) and probes[:4] == [
-        0,
-        1,
-        2,
-        3,
-    ]  # probed again, then persisted
+    assert cut.probed_tiles(0) == (0, 2, 3) and probes[:4] == [0, 1, 2, 3]
     assert store.table[("cuda:0", "tiles|80")] == {"n": 4, "ok": [0, 2, 3]}
 
 
@@ -106,8 +93,7 @@ def test_stale_or_malformed_verdicts_probe_again(env, monkeypatch):
 def test_the_key_covers_the_library_and_the_code(monkeypatch):
     from core.inference import diffusion_int8_gemm as g8
 
-    # diffusion_int8_gemm.py keys it through the race code digest (its tie_operands probe input), not byte for byte:
-    # an unrelated edit there must not drop every stored tile verdict
+    # g8 is keyed by race code digest, so unrelated edits keep stored tile verdicts.
     assert set(cut.PROBE_PERSIST_SOURCES) == {"diffusion_int8_cutlass.py"}
     assert "tie_operands" in g8._RACE_SOURCES["diffusion_int8_gemm"]
     monkeypatch.setattr(cut, "library_path", lambda: "/lib/x.so")
@@ -115,7 +101,7 @@ def test_the_key_covers_the_library_and_the_code(monkeypatch):
     assert cut._probe_extra() == {"abi": cut.ABI_VERSION, "lib": "digest-of-/lib/x.so"}
     monkeypatch.setattr(cut, "library_path", lambda: None)
     with pytest.raises(RuntimeError):
-        cut._probe_extra()  # no library: the Namespace treats a raising extra as "never persisted"
+        cut._probe_extra()  # The Namespace treats a raising extra as "never persisted".
     cut._PROBE_STORE[0] = None
     ns = cut._probe_store()
     assert ns.name == "int8_cutlass_tiles" and ns.sources == cut.PROBE_PERSIST_SOURCES
@@ -138,7 +124,7 @@ def test_a_real_namespace_misses_on_another_fingerprint(monkeypatch, tmp_path):
         "int8_cutlass_tiles", cut.PROBE_PERSIST_SOURCES, extra = lambda: cut._probe_extra()
     )
     assert fresh.get("cuda:0", "tiles|80") == {"n": 4, "ok": [0]}
-    fp["driver"] = "590"  # a driver update
+    fp["driver"] = "590"
     assert (
         pc.Namespace(
             "int8_cutlass_tiles", cut.PROBE_PERSIST_SOURCES, extra = lambda: cut._probe_extra()
@@ -146,7 +132,7 @@ def test_a_real_namespace_misses_on_another_fingerprint(monkeypatch, tmp_path):
         is None
     )
     fp["driver"] = "580"
-    monkeypatch.setattr(cut, "_probe_extra", lambda: {"abi": 1, "lib": "L2"})  # a new library build
+    monkeypatch.setattr(cut, "_probe_extra", lambda: {"abi": 1, "lib": "L2"})
     assert (
         pc.Namespace(
             "int8_cutlass_tiles", cut.PROBE_PERSIST_SOURCES, extra = lambda: cut._probe_extra()
@@ -156,8 +142,7 @@ def test_a_real_namespace_misses_on_another_fingerprint(monkeypatch, tmp_path):
 
 
 def test_an_oom_the_allocator_stats_never_count_is_not_persisted(env, monkeypatch):
-    """Under PYTORCH_CUDA_ALLOC_CONF=backend:cudaMallocAsync a probe OOM leaves num_ooms at 0 and
-    looks real; its empty verdict must not persist, or later processes skip CUTLASS tiles."""
+    """cudaMallocAsync leaves num_ooms at 0, so a probe OOM looks like a real failure."""
     store, probes, _ = env
     monkeypatch.setattr(cut, "_probe_tile", _REAL_PROBE_TILE)
     monkeypatch.setattr(cut, "has_kernel", lambda *a, **k: True)
@@ -172,7 +157,6 @@ def test_an_oom_the_allocator_stats_never_count_is_not_persisted(env, monkeypatc
 
 
 def test_an_oom_probe_is_not_kept_in_process_either(env, monkeypatch):
-    """An OOM probe must not be memoized in _PROBED; the next call probes again."""
     store, probes, verdict = env
     healthy = cut._probe_tile
 

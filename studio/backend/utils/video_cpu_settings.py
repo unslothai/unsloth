@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Developer opt-in (off by default): video runs on a CPU-only host, experimental, only when
-no_accelerator is the sole blocker; other refusals stay. UNSLOTH_VIDEO_ALLOW_CPU, if a recognised
-boolean, overrides the saved setting."""
+"""CPU video applies only when no_accelerator is the sole blocker."""
 
 from __future__ import annotations
 
@@ -17,31 +15,27 @@ VIDEO_CPU_SETTING_KEY = "developer_mode_video_cpu"
 VIDEO_CPU_ENV = "UNSLOTH_VIDEO_ALLOW_CPU"
 DEFAULT_VIDEO_CPU_ENABLED = False
 
-# Host RAM below which the Settings dialog warns: Wan2.1-T2V-1.3B, the smallest video family, peaked
-# at 24.5 GiB server RSS on CPU (float32, 832x480, 5 frames); 32 GiB leaves room for the OS.
+# The Settings dialog warns below this host RAM.
 VIDEO_CPU_MIN_RAM_GB = 32
 
 
 def video_cpu_env_override() -> Optional[bool]:
-    """The environment's answer, or None when ``UNSLOTH_VIDEO_ALLOW_CPU`` is unset or unrecognised."""
     raw = os.environ.get(VIDEO_CPU_ENV, "")
     return coerce_bool(raw) if raw.strip() else None
 
 
 def get_video_cpu_setting() -> bool:
-    """Installation-wide setting read from the owner's store; missing or unreadable means off."""
     return run_as(OWNER, read_bool_setting, VIDEO_CPU_SETTING_KEY, DEFAULT_VIDEO_CPU_ENABLED)
 
 
 def set_video_cpu_setting(value: Any) -> bool:
-    """Persist the owner setting. Callers are the owner-only settings route."""
+    """Only the owner-only settings route may call this."""
     return save_bool_setting(
         VIDEO_CPU_SETTING_KEY, value, "Developer mode CPU video must be true or false."
     )
 
 
 def video_cpu_enabled() -> bool:
-    """Whether CPU video is opted in: the env override when set, else the persisted setting. Never raises."""
     forced = video_cpu_env_override()
     if forced is not None:
         return forced
@@ -49,7 +43,6 @@ def video_cpu_enabled() -> bool:
 
 
 def host_ram_bytes() -> Optional[int]:
-    """Total physical RAM, or None when it cannot be read. Never raises."""
     try:
         import psutil
         return int(psutil.virtual_memory().total)

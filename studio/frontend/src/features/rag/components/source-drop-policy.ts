@@ -4,7 +4,7 @@
 import { TEXT_ATTACHMENT_EXTENSIONS } from "../../chat/text-attachment-accept.ts";
 import { RAG_DOCUMENT_UPLOAD_ACCEPT, RAG_UPLOAD_ACCEPT } from "../types/rag.ts";
 
-// Everything the backend indexes (config.UPLOAD_EXTS), for every scope: chat, project and knowledge base.
+// Mirrors backend config.UPLOAD_EXTS.
 export const RAG_SOURCE_UPLOAD_ACCEPT = [
   ...new Set([
     ...RAG_UPLOAD_ACCEPT.split(","),
@@ -45,7 +45,7 @@ function hasAcceptedExt(name: string, accepted: Set<string>): boolean {
 const ACCEPTED_UPLOAD_EXTS = new Set(RAG_SOURCE_UPLOAD_ACCEPT.split(","));
 const ACCEPTED_LIBRARY_EXTS = new Set(RAG_LIBRARY_UPLOAD_ACCEPT.split(","));
 
-// `accept` only filters the picker; a drop can carry anything.
+// A drop bypasses the picker's accept filter.
 export function isSupportedSourceName(name: string): boolean {
   return hasAcceptedExt(name, ACCEPTED_UPLOAD_EXTS);
 }

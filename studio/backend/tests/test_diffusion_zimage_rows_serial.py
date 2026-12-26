@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A multi-image Z-Image request on a one-card load whose concurrent requests render one at a time (request_batching
-serial) renders one image per call, like FLUX.3 (#21506): each image is then the single request's render, on the
-batch-1 graphs. Two-card loads keep the batched call their row split spreads. CPU only."""
-
 from __future__ import annotations
 
 import sys
@@ -38,7 +34,7 @@ class _Backend:
 
 
 class _Pipe:
-    """Weak-referenceable, like a real pipeline; no transformer, so no Z-Image CFG split."""
+    """No transformer, so no Z-Image CFG split."""
 
 
 def _rows_alone(
@@ -55,14 +51,13 @@ def _clean(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL", raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL", raising = False)
     monkeypatch.setattr(D.batch_idle_race, "racing", lambda: False)
-    # the CPU suite stands in for a one-card NVIDIA load; the device gate has its own tests below
+    # Stands in for a one-card NVIDIA load.
     monkeypatch.setattr(D, "_zimage_rows_nvidia", lambda pipe: True, raising = False)
 
 
 def test_serial_one_card_zimage_renders_one_image_per_call():
     rows_alone = len(JOBS) > 1 and _rows_alone(SERIAL)
     assert rows_alone
-    # what generate() then hands the pipeline: one (prompt, seed) per call instead of one 4-row call
     chunks = D._generation_chunks(_family("z-image"), JOBS, 4, rows_alone = rows_alone)
     assert chunks == [[j] for j in JOBS]
     assert D._generation_chunks(_family("z-image"), JOBS, 4) == [JOBS]
@@ -83,7 +78,6 @@ def test_races_and_kill_switch_keep_rows(monkeypatch):
     monkeypatch.setattr(D.batch_idle_race, "racing", lambda: False)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL", "0")
     assert not _rows_alone(SERIAL)
-    # the FLUX.3 switch is FLUX.3's own
     monkeypatch.delenv("UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL")
     monkeypatch.setenv("UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL", "0")
     assert _rows_alone(SERIAL)
@@ -105,7 +99,7 @@ def test_two_card_zimage_keeps_the_batched_call(monkeypatch):
 
 
 def test_one_card_zimage_with_the_cfg_split_armed_renders_rows_alone(monkeypatch):
-    # "diffusion.zimage_cfg_split: armed" is logged on every one-card load (RTX 4090 / 5090): it is not a second card
+    # "zimage_cfg_split: armed" is logged on one-card loads too.
     monkeypatch.setattr(D, "zimage_cfg_split_status", lambda p: {"armed": True}, raising = False)
     pipe = _Pipe()
     assert D._zimage_rows_spread(pipe) is False
@@ -119,8 +113,6 @@ def test_other_families_are_untouched():
 
 
 def test_a_one_row_call_draws_the_single_render_noise():
-    """A row alone is called with ``generator=[g]`` and one image: diffusers draws the same latents as the single
-    render's ``generator=g`` (so each image equals the N1 render of its seed)."""
     import torch
 
     randn_tensor = pytest.importorskip("diffusers.utils.torch_utils").randn_tensor
@@ -147,7 +139,6 @@ def _torch_stub(
     param = SimpleNamespace(device = SimpleNamespace(type = device))
     pipe = _Pipe()
     pipe.transformer = SimpleNamespace(parameters = lambda: iter([param]))
-    # a stub transformer has no Z-Image CFG split to report: only the device gate decides here
     monkeypatch.setattr(D, "_zimage_rows_spread", lambda pipe, guided = True: False, raising = False)
     return pipe
 
@@ -155,11 +146,11 @@ def _torch_stub(
 @pytest.mark.parametrize(
     "hip, cuda, device, expected",
     [
-        (None, True, "cuda", True),  # NVIDIA CUDA: rows one per call
-        ("6.4", True, "cuda", False),  # ROCm (gfx1151): no measurement, batched call kept
-        ("", True, "cuda", False),  # AMD SDK / Radeon wheel: hip unset, rocm in the version tag
-        (None, False, "mps", False),  # Apple MPS: batched call kept
-        (None, True, "cpu", False),  # a CPU-placed denoiser: batched call kept
+        (None, True, "cuda", True),
+        ("6.4", True, "cuda", False),
+        ("", True, "cuda", False),  # AMD wheels may leave hip unset.
+        (None, False, "mps", False),
+        (None, True, "cpu", False),
     ],
 )
 def test_rows_alone_is_limited_to_nvidia_cuda(monkeypatch, hip, cuda, device, expected):

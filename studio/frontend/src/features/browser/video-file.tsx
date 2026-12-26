@@ -42,7 +42,6 @@ function clock(seconds: number): string {
 const CONTROL =
   "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_7%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40";
 
-/** A video tab: the clip on a soft band, with its own controls along the bottom. */
 export function VideoFile({
   src,
   name,
@@ -72,7 +71,7 @@ export function VideoFile({
     return registerTabVideo(tabId, video);
   }, [tabId]);
 
-  // Esc and the browser's own controls leave fullscreen too, so follow the document, not the button.
+  // Esc and native controls also leave fullscreen, so follow the document.
   useEffect(() => {
     const sync = () => setFullscreened(document.fullscreenElement === rootRef.current);
     document.addEventListener("fullscreenchange", sync);
@@ -122,7 +121,7 @@ export function VideoFile({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
-    // Keys from the portaled menu bubble here too; inputs and a focused button's Space are theirs.
+    // Portaled menu keys bubble here; inputs and a focused button's Space are theirs.
     if (!event.currentTarget.contains(target) || target instanceof HTMLInputElement) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === " " && target !== event.currentTarget && target.closest("button")) return;
@@ -155,7 +154,6 @@ export function VideoFile({
       className="browser-video flex size-full min-h-0 flex-col bg-background outline-none"
     >
       <div className="flex min-h-0 flex-1 items-center" style={{ containerType: "size" }}>
-        {/* Brand-tinted band, so any clip reads as framed rather than a black box. */}
         <div className="browser-video-band flex w-full items-center justify-center px-[7%] py-[clamp(1.5rem,6cqh,3.5rem)]">
           {/* biome-ignore lint/a11y/useMediaCaption: user video has no captions */}
           <video
@@ -176,7 +174,7 @@ export function VideoFile({
             onLoadedMetadata={(event) => {
               const el = event.currentTarget;
               if (Number.isFinite(el.duration)) return;
-              // Recorded WebM leaves the duration out until the end has been read: seek there once.
+              // Recorded WebM omits duration until the end is read: seek there once.
               const settle = () => {
                 el.removeEventListener("timeupdate", settle);
                 el.currentTime = 0;

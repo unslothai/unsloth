@@ -192,11 +192,16 @@ def over_limit_bytes(device: Any = None) -> int:
 
 
 def mem_get_info(device: Any = None) -> tuple[int, int]:
-    """``torch.cuda.mem_get_info`` for a choice that depends on free memory: ``free`` within the limit."""
+    """``torch.cuda.mem_get_info`` for a choice that depends on free memory: ``free`` within the limit, and within
+    the GPU's own memory where that is what a model may use (``rocm_windows_apu_own_memory``)."""
     import torch
 
+    from utils.hardware import rocm_windows_apu_own_memory
+
     free, total = torch.cuda.mem_get_info(device)
-    return free - over_limit_bytes(device), total
+    free -= over_limit_bytes(device)
+    own = rocm_windows_apu_own_memory(device)
+    return (free, total) if own is None else (min(free, own[0]), own[1])
 
 
 def _follow(index: int, entry: list) -> None:
@@ -297,6 +302,7 @@ def _windows_room_mib(state: Any, index: int, available: int) -> Optional[int]:
     if sys.platform != "win32":
         return None
     import torch
+    from utils.hardware import rocm_windows_apu_own_free_bytes
 
     from .diffusion_memory import (
         OFFLOAD_MODEL,
@@ -317,7 +323,10 @@ def _windows_room_mib(state: Any, index: int, available: int) -> Optional[int]:
     if held:
         # Weights the picture still reads from their files: Windows counts that RAM as free. The server itself: 1 GB.
         available -= max(0, held + 1024 - _server_ram_mib())
-    room = available - system_ram_reserve_mib(available)
+    reserve = system_ram_reserve_mib(available)
+    # Memory that the firmware set aside for the GPU is no RAM: a picture may fill it.
+    available += (rocm_windows_apu_own_free_bytes(f"cuda:{index}") or 0) >> 20
+    room = available - reserve
     if getattr(state, "offload_policy", None) == OFFLOAD_MODEL:
         # A part goes to the GPU whole, tiles do not help: rather leave 3 GB than fail (klein 4B in 16-bit).
         part = largest + 1024 - (torch.cuda.memory_reserved(index) >> 20)
@@ -333,10 +342,15 @@ def ram_is_limited() -> bool:
 def shared_ram_room(state: Any) -> Iterator[None]:
     """Around one picture of a model that an integrated GPU keeps in the RAM beside its pool (``apu_pool_offload_fits``).
     The pool is RAM too, and PyTorch's cache would fill it: Z-Image-Turbo held 14 GB for a need of 10 GB. At this limit
-    PyTorch gives the cache back first, then the decode tiles, instead of the PC swapping."""
+    PyTorch gives the cache back first, then the decode tiles, instead of the PC swapping. Under Windows on a PC whose
+    GPU has more memory of its own than the PC has RAM: every picture and clip stays inside that memory."""
     before = index = None
     try:
-        if getattr(state, "offload_policy", None) not in (None, "none") and not _off():
+        from utils.hardware import rocm_windows_apu_own_memory
+
+        own = None if _off() else rocm_windows_apu_own_memory(_state_device(state))
+        offloaded = getattr(state, "offload_policy", None) not in (None, "none")
+        if (offloaded or own is not None) and not _off():
             import torch
 
             from .diffusion_memory import _available_system_memory_mib, system_ram_reserve_mib
@@ -347,7 +361,7 @@ def shared_ram_room(state: Any) -> Iterator[None]:
             if available is not None and rocm_is_integrated(device):
                 index = torch.device(device).index
                 index = torch.cuda.current_device() if index is None else index
-                room = _windows_room_mib(state, index, available)
+                room = own[0] >> 20 if own else _windows_room_mib(state, index, available)
                 held = int(torch.cuda.memory_reserved(index))
                 if room is None:
                     room = available - system_ram_reserve_mib(available)

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Smoke test (#5190 env-override path): N parallel install.sh runs with
 distinct UNSLOTH_STUDIO_HOME values must produce N isolated installs whose
 backends run side by side. Checks install-time layout/isolation + clean HOME,
@@ -186,8 +187,6 @@ def _check_fake_home_clean(fake_home: Path) -> None:
 
 
 def _backend_pid_python(pid: int) -> Path | None:
-    """Resolve the binary backing a running PID via /proc/PID/exe (Linux only);
-    returns None elsewhere so the caller skips this check cleanly."""
     if sys.platform != "linux":
         return None
     proc_exe = Path(f"/proc/{pid}/exe")

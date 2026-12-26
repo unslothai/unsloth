@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Join RunTask to ThreadControllerImpl::RunTask by interval containment, not timestamp equality."""
-
 from __future__ import annotations
 
 import json
@@ -12,12 +10,11 @@ from typing import Any, Iterable, Iterator, Sequence
 
 from . import CellFailure
 
-# Only complete (`X`) events form the task tree; other phases are carried but never nested.
 _PHASE_COMPLETE = "X"
 _PHASE_BEGIN = "B"
 _PHASE_END = "E"
 
-# Equal `ts` and `dur` give no ordering, so pin `RunTask` outside `ThreadControllerImpl::RunTask`.
+# Pin `RunTask` outside `ThreadControllerImpl::RunTask` when `ts` and `dur` tie.
 _OUTERMOST_FIRST = {
     "RunTask": 0,
     "ThreadControllerImpl::RunTask": 1,
@@ -26,8 +23,6 @@ _OUTERMOST_FIRST = {
 
 @dataclass
 class Task:
-    """One complete-duration trace event plus the events nested inside it."""
-
     name: str
     cat: str
     ts: int
@@ -44,7 +39,6 @@ class Task:
 
     @property
     def self_dur(self) -> int:
-        """Clamped at zero so a malformed trace, child longer than parent, cannot go negative."""
         return max(0, self.dur - sum(c.dur for c in self.children))
 
     def walk(self) -> Iterator["Task"]:
@@ -81,8 +75,6 @@ class Thread:
 
 
 class Trace:
-    """A loaded Chrome trace, indexed by thread."""
-
     def __init__(
         self,
         events: Sequence[dict[str, Any]],
@@ -101,14 +93,13 @@ class Trace:
 
     @classmethod
     def from_json_text(cls, text: str) -> "Trace":
-        """Accepts a traceEvents object or a bare array (DevTools-saved traces)."""
         text = text.strip()
         if not text:
             raise CellFailure("trace_empty", "trace stream contained no bytes")
         try:
             doc = json.loads(text)
         except json.JSONDecodeError as exc:
-            # A truncated document is a cut-short stream: a failed cell, never a short trace.
+            # A truncated document is a failed cell, never a short trace.
             raise CellFailure(
                 "trace_truncated",
                 f"trace JSON did not parse ({exc}); {len(text)} bytes drained",
@@ -124,7 +115,6 @@ class Trace:
 
     @classmethod
     def from_path(cls, path: str | os.PathLike[str]) -> "Trace":
-        """Transparently gunzips .gz paths, since checked-in traces are megabytes of repetitive JSON."""
         p = str(path)
         if p.endswith(".gz"):
             import gzip
@@ -148,7 +138,6 @@ class Trace:
         return th
 
     def profiled_thread(self) -> tuple[int, int]:
-        """Taken from the Profile event, the thread whose stacks exist; falls back to CrRendererMain."""
         for e in self.events:
             if e.get("name") == "Profile" and e.get("cat") == "disabled-by-default-v8.cpu_profiler":
                 return (int(e["pid"]), int(e["tid"]))
@@ -165,7 +154,6 @@ class Trace:
         return self.thread(pid, tid)
 
     def run_tasks(self, thread: Thread | None = None) -> list[Task]:
-        """Top-level `RunTask` events on a thread, outermost only."""
         th = thread if thread is not None else self.renderer_main()
         out: list[Task] = []
         for root in th.roots:
@@ -189,7 +177,7 @@ def _has_runtask_ancestor(task: Task) -> bool:
 
 
 def build_tree(events: Iterable[dict[str, Any]]) -> list[Task]:
-    """Unmatched B is dropped and unmatched E ignored: an invented end timestamp would invent duration."""
+    """An invented end timestamp would invent duration."""
     complete: list[Task] = []
     open_stack: list[dict[str, Any]] = []
     for e in events:
@@ -236,7 +224,7 @@ def build_tree(events: Iterable[dict[str, Any]]) -> list[Task]:
     for t in complete:
         while stack and t.ts >= stack[-1].end:
             stack.pop()
-        # An improperly nested event is treated as a sibling to keep self-time arithmetic sound.
+        # Improperly nested events become siblings to keep self-time arithmetic sound.
         while stack and t.end > stack[-1].end:
             stack.pop()
         if stack:
@@ -249,7 +237,7 @@ def build_tree(events: Iterable[dict[str, Any]]) -> list[Task]:
 
 
 def join_posted_from(task: Task) -> dict[str, Any]:
-    """Joined by interval containment, not timestamp equality; empty when toplevel was not recorded."""
+    """Join by interval containment, not timestamp equality."""
     for t in walk_within_task(task):
         if t.name == "ThreadControllerImpl::RunTask":
             a = t.args or {}
@@ -263,7 +251,7 @@ def join_posted_from(task: Task) -> dict[str, Any]:
 
 
 def walk_within_task(task: Task) -> Iterator[Task]:
-    """Stops at nested RunTask so an outer task does not absorb the origin of tasks it contains."""
+    """Stops at nested RunTask so an outer task does not absorb their origins."""
     yield task
     stack = list(task.children)
     while stack:

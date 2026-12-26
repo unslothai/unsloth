@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""ModelOpt NVFP4 checkpoints of models whose experts have no gate (Nemotron-3-Nano: one up and one down stack per layer).
-Their experts were left at random numbers with a warning only. Now they are read, and a load that cannot read ModelOpt
-experts stops."""
 
 import json
 import os

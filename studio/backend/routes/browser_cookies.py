@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-account, in-memory cookies for the panel's pages (their opaque-origin frames have none)."""
-
 from __future__ import annotations
 
 import http.cookiejar
@@ -22,7 +20,7 @@ _MAX_PAGE_COOKIE_CHARS = 64 * 1024
 
 _lock = threading.Lock()
 _jars: "OrderedDict[str, _Jar]" = OrderedDict()
-# Orders page_cookies snapshots; the epoch tells a restarted process's count from the old one.
+# The epoch tells a restarted process's version count from the old one.
 _EPOCH = secrets.token_hex(8)
 _version = 0
 
@@ -35,7 +33,7 @@ def _changed() -> None:
 
 class _Policy(http.cookiejar.DefaultCookiePolicy):
     def set_ok(self, cookie, request):
-        # Secure only from https, and the __Secure- / __Host- prefixes hold (rfc6265bis 5.7 steps 13, 20, 21).
+        # Secure only from https, and __Secure- / __Host- prefix rules hold (rfc6265bis 5.7 steps 13, 20, 21).
         name = (cookie.name or "").lower()
         if cookie.secure and request.type != "https":
             return False
@@ -45,14 +43,14 @@ class _Policy(http.cookiejar.DefaultCookiePolicy):
             cookie.domain_specified or cookie.path != "/" or not cookie.path_specified
         ):
             return False
-        # No public suffix list, so a parent Domain stays host-only; others are refused (RFC 6265 5.3).
+        # No public suffix list, so a parent Domain stays host-only (RFC 6265 5.3).
         req_host, erhn = http.cookiejar.eff_request_host(request)
         if cookie.domain_specified and req_host.endswith("." + cookie.domain.lstrip(".")):
             cookie.domain, cookie.domain_specified, cookie.domain_initial_dot = erhn, False, False
         return super().set_ok(cookie, request)
 
     def return_ok(self, cookie, request):
-        # Cross-site: Strict never, Lax (the default) only with a safe method (rfc6265bis 5.8.3).
+        # Cross-site: Strict never, Lax (default) only with safe methods (rfc6265bis 5.8.3).
         cross = getattr(request, "cross_site", None)
         mode = _same_site(cookie) if cross else ""
         if cross and (mode == "strict" or (mode != "none" and not cross["safe"])):
@@ -73,9 +71,7 @@ def _path_match(path: str, cookie_path: str) -> bool:
 
 
 class _Jar(http.cookiejar.CookieJar):
-    """While ``insecure``, http sets and deletes leave a shadowed Secure cookie alone (rfc6265bis 5.7
-    step 16). Deletions run in ``make_cookies`` before any policy check: ``clear`` limits them to
-    ``request``'s own host, where ``_Policy.set_ok`` would have put the cookie."""
+    """While insecure, spare shadowed Secure cookies; deletes skip policy, so clear() keeps to the request's host."""
 
     insecure = False
     request: Optional[urllib.request.Request] = None
@@ -132,7 +128,7 @@ def _jar(subject: str) -> _Jar:
     with _lock:
         jar = _jars.get(subject)
         if jar is None:
-            # Host-only cookies go back to the exact host that set them, never its subdomains.
+            # Host-only cookies must never go to subdomains.
             policy = _Policy(
                 strict_ns_domain = http.cookiejar.DefaultCookiePolicy.DomainStrictNonDomain
             )
@@ -157,7 +153,6 @@ def cookie_header(
     cross_site: bool = False,
     method: str = "GET",
 ) -> Optional[str]:
-    """The Cookie header a browser would send ``url``, or None; ``cross_site`` applies SameSite."""
     request = _request(url)
     if request is None:
         return None
@@ -192,7 +187,6 @@ def _set_cookie_values(headers) -> list[str]:
 
 
 def _trim(jar: http.cookiejar.CookieJar) -> None:
-    """Oldest first: the jar iterates in insertion order within a domain, so this drops the earliest set."""
     cookies = list(jar)
     by_site: dict[str, int] = {}
     for cookie in cookies:
@@ -206,7 +200,6 @@ def _trim(jar: http.cookiejar.CookieJar) -> None:
 
 
 def store_cookies(subject: str, url: str, headers) -> None:
-    """Keep what ``url``'s response set; ``headers`` is a message or a list of pairs."""
     values = _set_cookie_values(headers)
     request = _request(url) if values else None
     if request is None:
@@ -218,7 +211,7 @@ def store_cookies(subject: str, url: str, headers) -> None:
             jar.extract_cookies(_Response(values), request)
         finally:
             jar.insecure, jar.request = False, None
-        # Under the lock: two responses trimming at once would pick the same cookie to drop.
+        # Trim under the lock, or concurrent trims would pick the same cookie.
         _trim(jar)
         _changed()
 
@@ -228,7 +221,7 @@ def _http_only(cookie: http.cookiejar.Cookie) -> bool:
 
 
 def site_cookie_state(subject: str, url: str) -> tuple[list, list[tuple[str, str]], bool]:
-    """``([epoch, version], page_cookies(...), has_site_cookies(...))``, read together so the version dates both."""
+    """Read together so the version dates both results."""
     jar = _jar(subject)
     with jar._cookies_lock:  # type: ignore[attr-defined]
         site = list(_site_cookies(subject, url))
@@ -236,19 +229,17 @@ def site_cookie_state(subject: str, url: str) -> tuple[list, list[tuple[str, str
 
 
 def _site_cookies(subject: str, url: str) -> Iterable[http.cookiejar.Cookie]:
-    """The cookies a same-origin request from ``url``'s page sends at some path, HttpOnly ones too."""
     page = _request(url)
     if page is None:
         return
     jar = _jar(subject)
-    # domain_return_ok is the stdlib's own prefilter for return_ok; deepvalues keeps list(jar)'s order.
+    # deepvalues keeps list(jar)'s order, which the prefilter must preserve.
     domains = {
         domain: paths
         for domain, paths in list(jar._cookies.items())  # type: ignore[attr-defined]
         if jar._policy.domain_return_ok(domain, page)  # type: ignore[attr-defined]
     }
     cookies = list(http.cookiejar.deepvalues(domains))
-    # return_ok only reads the request, so cookies sharing a path share one.
     at_paths: dict[str, Optional[urllib.request.Request]] = {}
     for cookie in cookies:
         path = cookie.path or "/"
@@ -264,7 +255,7 @@ def has_site_cookies(subject: str, url: str) -> bool:
 
 
 def page_cookies(subject: str, url: str) -> list[tuple[str, str]]:
-    """document.cookie on url's site, any path: name=path to deadline ms|value; not HttpOnly."""
+    """document.cookie on url's site, any path: (name=path, deadline ms|value) pairs; HttpOnly excluded."""
     return _page_entries(_site_cookies(subject, url))
 
 
@@ -290,8 +281,7 @@ def set_page_cookie(
     stored: Optional[str],
     same_site: Optional[str] = None,
 ) -> None:
-    """Frame-form document.cookie write (stored None removes): host-only; Secure over https; never
-    over an HttpOnly or http-set Secure cookie (rfc6265bis 5.7); unknown same_site is Lax."""
+    """Never overwrites HttpOnly or http-set Secure cookies (rfc6265bis 5.7)."""
     name, _, path = key.partition("=")
     if not path.startswith("/") or any(char in name + path for char in ";,\r\n \t"):
         return

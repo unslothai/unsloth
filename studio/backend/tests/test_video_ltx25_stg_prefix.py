@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 dev STG prefix reuse on a tiny real Diffusers LTX-2 DiT (4 blocks, STG on block 2) on CPU.
-
-fp32 reuse matches the stock recompute to rounding; the kill switch is bit-exact stock."""
-
 from __future__ import annotations
 
 import types
@@ -19,7 +15,6 @@ _HELPERS: list = []
 
 
 def _batch_helpers():
-    """test_video_batch_ltx25's tiny LTX-2 pipeline builder (and its stub encoder), loaded by path."""
     if not _HELPERS:
         import importlib.util
         from pathlib import Path
@@ -134,7 +129,7 @@ def _equal(a, b):
 
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
-    # Forced on: Auto needs a CUDA card's verdict (test_auto_* cover it).
+    # Forced on: Auto needs a CUDA card's verdict.
     monkeypatch.setenv(sp.STG_PREFIX_ENV, "1")
     monkeypatch.delenv(sp.STG_PREFIX_CHECK_ENV, raising = False)
     sp.reset_stats()
@@ -162,7 +157,6 @@ def test_dev_pipeline_reuses_every_step_and_matches_stock():
     assert sp.STATS["skipped_blocks"] == 3 * _STG[0]
     assert sp.STATS["computed"] == 0 and sp.STATS["declined"] == 0, sp.STATS["decline_reasons"]
     _close(reused, stock)
-    # A plain run afterwards is stock again (nothing left installed).
     _equal(_run(pipe, _call(), wrap = False), stock)
 
 
@@ -196,7 +190,6 @@ def test_a_stop_ends_a_reused_step_before_its_next_block():
 
 
 def test_stg_actually_changes_the_result():
-    """Guard for the harness: the STG pass must matter, else reuse-vs-stock proves nothing."""
     import torch
 
     pipe = _pipe()
@@ -260,9 +253,6 @@ def test_check_mode_records_drift_and_keeps_the_reused_result(monkeypatch):
     assert [r["step"] for r in sp.STATS["check"]] == [1, 2, 3]
 
 
-# ---- Studio's render (dev branch): t2v and i2v (per-token timesteps) ---------------------------
-
-
 def _render(
     pipe,
     image = None,
@@ -305,9 +295,6 @@ def test_studio_dev_render_engages(monkeypatch, i2v):
     assert sp.STATS["renders"] == 1 and sp.STATS["reused"] == 2, sp.STATS
     assert sp.STATS["computed"] == 0, sp.STATS["decline_reasons"]
     _close(reused, stock)
-
-
-# ---- call-level guards: same step, same latents, else the stock prefix ----------------------------
 
 
 class _Runner:
@@ -418,17 +405,14 @@ def test_no_reuse_across_steps_or_latents():
     with torch.no_grad():
         stock_other = t(**_stg_kwargs(main, lat2, aud))
         with sp.stg_prefix_reuse(_Runner(t), {"spatio_temporal_guidance_blocks": _STG}):
-            # Different latents than the CFG call: stock prefix.
             t(**main)
             out = t(**_stg_kwargs(main, lat2, aud))
             _equal(out, stock_other)
             assert sp.STATS["computed"] == 1 and sp.STATS["reused"] == 0
-            # A second STG call after one CFG call (the kept rows were consumed): stock prefix.
             t(**main)
             assert t(**_stg_kwargs(main, lat, aud)) is not None and sp.STATS["reused"] == 1
             t(**_stg_kwargs(main, lat, aud))
             assert sp.STATS["computed"] == 2 and sp.STATS["reused"] == 1
-            # A modality call in between drops what the CFG call kept.
             t(**main)
             t(
                 **dict(
@@ -438,12 +422,10 @@ def test_no_reuse_across_steps_or_latents():
                 )
             )
             t(**_stg_kwargs(main, lat, aud))
-            # The next step's CFG call (new latents) replaces the kept rows; the old step's STG inputs no longer match.
             t(**main)
             t(**other)
             t(**_stg_kwargs(main, lat, aud))
             assert sp.STATS["reused"] == 1 and sp.STATS["computed"] == 4
-            # Different timestep (another step at the same latents): stock prefix.
             t(**main)
             moved = _stg_kwargs(main, lat, aud)
             moved["timestep"] = moved["sigma"] = torch.tensor(0.4).expand(1)
@@ -453,7 +435,6 @@ def test_no_reuse_across_steps_or_latents():
     assert any("hidden_states differs" in r for r in reasons), reasons
     assert any("timestep differs" in r for r in reasons), reasons
     assert any("no CFG call" in r for r in reasons), reasons
-    # The render ended: nothing kept, the class restored.
     assert not getattr(type(t), "_unsloth_stg_prefix_cls", False)
 
 
@@ -490,7 +471,6 @@ def test_decline_paths():
 
 
 def test_per_block_compile_is_kept_and_reused():
-    """Studio compiles each block (``block.compile()``); the views call those same compiled blocks."""
     import torch
 
     t = _transformer()
@@ -505,9 +485,6 @@ def test_per_block_compile_is_kept_and_reused():
     assert sp.STATS["reused"] == 1
     assert all(b._compiled_call_impl is not None for b in t.transformer_blocks)
     _close(reused, stock, tol = 1e-5)
-
-
-# ---- Auto gate and the fused-or-separate switch point ----------------------------------------------
 
 
 def test_mode_parsing(monkeypatch):
@@ -602,16 +579,12 @@ def test_shipped_verdict_covers_only_the_gated_card(monkeypatch):
         "NVIDIA RTX PRO 6000 Blackwell Server Edition",
     ):
         assert q.lookup(sp.QUALITY_FAMILY, card, sp.QUALITY_PATH) is None, card
-    # The fused-guidance verdicts never stand in for this lever's.
     assert q.lookup("ltx-2.5-dev-fused-guidance", "NVIDIA L4", "any") is None
     monkeypatch.delenv(sp.STG_PREFIX_ENV)
     monkeypatch.setattr(q, "pipe_device_class", lambda p: "NVIDIA A100-SXM4-80GB")
     assert sp.auto_decline(object()) is None
     monkeypatch.setattr(q, "pipe_device_class", lambda p: "NVIDIA A100-SXM4-40GB")
     assert sp.auto_decline(object()) == "Auto: no quality verdict for NVIDIA A100-SXM4-40GB"
-
-
-# ---- speed mode off ----
 
 
 def _speed_render(pipe, speed_mode):
@@ -638,7 +611,6 @@ def _speed_render(pipe, speed_mode):
 
 @pytest.mark.parametrize("auto", [False, True])
 def test_speed_off_installs_nothing_and_is_exact_stock(monkeypatch, auto):
-    """Speed "off" (bit-exact) declines the reuse under Auto with a passing card verdict and when forced on."""
     from core.inference import diffusion_batch_quality as q
 
     pipe = _pipe()
@@ -661,7 +633,6 @@ def test_speed_off_installs_nothing_and_is_exact_stock(monkeypatch, auto):
     _equal(_speed_render(pipe, "off"), stock)
     assert sp.STATS["renders"] == sp.STATS["reused"] == sp.STATS["captured"] == 0, sp.STATS
     assert sp.STATS["decline_reasons"] == {"speed_mode=off keeps the output bit-identical": 2}
-    # Any other speed mode keeps today's behaviour: the same render reuses the prefix.
     reused = _speed_render(pipe, "default")
     assert sp.STATS["renders"] == 1 and sp.STATS["reused"] == 2, sp.STATS
     _close(reused, stock)

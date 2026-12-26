@@ -1,19 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""gguf_packed loads LFM2 MoE (`lfm2moe`, e.g. unsloth/LFM2.5-24B-A2B-GGUF): config from the metadata, the tensor
-map, and the published UD-IQ2_XXS type mix (IQ2_XXS short-conv projections, IQ2_XXS / IQ2_S experts, Q5_K
-attention, F32 router, selection bias and conv kernels, tied embeddings)."""
 
 import os
 
@@ -75,8 +61,7 @@ def _config():
 
 
 def _build():
-    """A tiny Lfm2MoeForCausalLM, its llama.cpp tensors (conversion/lfm2.py `LFM2MoeModel`) and the state dict the
-    GGUF holds after quantization."""
+    """The state dict returned is what the GGUF holds after quantization."""
     from transformers import Lfm2MoeForCausalLM
     from unsloth_zoo.gguf_kernels import dequantize_reference
     from unsloth_zoo.gguf_kernels.testing import random_packed
@@ -151,7 +136,7 @@ def _build():
             continue
         linear(b + "ffn_gate_inp.weight", ff + "gate.weight", "F32")
         state[ff + "expert_bias"] = put(b + "exp_probs_b.bias", state[ff + "expert_bias"])
-        # The last layer has IQ2_S gate / up and IQ4_XS down experts, as UD-IQ2_XXS blk.7 / blk.8.
+        # Mirrors the per-layer type mix of UD-IQ2_XXS blk.7 / blk.8.
         up_kind, down_kind = ("IQ2_S", "IQ4_XS") if i == 3 else ("IQ2_XXS", "IQ3_XXS")
         gate_up = state[ff + "experts.gate_up_proj"]
         half = gate_up.shape[1] // 2
@@ -238,7 +223,7 @@ def _gguf_load(path, dtype = torch.float32):
 
 
 def _dense_experts(model):
-    """Swap packed expert stacks for float32 dense copies, for an exact check (the packed MoE path runs in bf16)."""
+    """Dense float32 experts allow an exact check; the packed MoE path runs in bf16."""
     for module in model.modules():
         for name in ("gate_up_proj", "down_proj"):
             param = module._parameters.get(name) if hasattr(module, "_parameters") else None
@@ -265,7 +250,6 @@ def fixture(tmp_path_factory):
 
 
 def test_real_ud_iq2_xxs_names_all_map():
-    """Every tensor of the published LFM2.5-24B-A2B UD-IQ2_XXS feeds a parameter, and every parameter is fed."""
     _skip_unless_supported()
     import copy
 
@@ -371,7 +355,7 @@ def test_packed_load_matches_the_dense_reference(fixture):
             )
     for name, want in state.items():
         assert torch.equal(got[name].to(want.dtype), want), name
-    # The selection bias is a buffer: a dropped exp_probs_b would leave it at its zero init, unreported.
+    # The selection bias is a buffer: a dropped exp_probs_b would silently stay zero.
     for i in range(config.num_dense_layers, config.num_hidden_layers):
         bias = packed.model.layers[i].feed_forward.expert_bias
         want = state[f"model.layers.{i}.feed_forward.expert_bias"]
@@ -440,7 +424,7 @@ def _untied_head(tensors):
 
 
 def test_split_gguf_with_metadata_only_first_shard_keeps_untied_head(tmp_path):
-    """A metadata-only first shard must not read as tied: tie_weights() would overwrite the real head."""
+    """A metadata-only first shard must not read as tied, or tie_weights() overwrites the real head."""
     _skip_unless_supported()
     import unsloth  # noqa: F401
 
@@ -490,7 +474,7 @@ def test_non_sigmoid_routing_is_refused():
         EXTRA_GGUF_CONFIG_ARCHS["lfm2moe"](metadata, ())
 
 
-# The published UD-IQ2_XXS (unsloth/LFM2.5-24B-A2B-GGUF): its lfm2moe.* metadata and per-layer tensor names.
+# Metadata and tensor names of the published unsloth/LFM2.5-24B-A2B-GGUF UD-IQ2_XXS.
 _REAL_METADATA = {
     "block_count": 40,
     "context_length": 131072,

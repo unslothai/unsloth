@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A pipeline over a model that fits one card says so once: it is slower there than one card or DDP."""
-
 import types
 
 import pytest
@@ -32,8 +30,6 @@ def _note(
     tp = 1,
     optim = "adamw_8bit",
 ):
-    """This stage holds `weights` bytes, the other one needs `other` bytes on a smaller card."""
-
     def all_gather_object(
         parts,
         mine,
@@ -54,7 +50,7 @@ def _note(
 
 def test_a_model_that_fits_one_card_is_told(monkeypatch):
     note = _note(monkeypatch, GIB, 2 * GIB)
-    # 3 GiB plus 1M trained float32 values: 4 bytes of gradient and 2 of 8-bit moments each
+    # Each trained value adds 4 bytes of gradient and 2 of 8-bit moments.
     assert "3.01 GiB" in note and "24.00 GiB" in note, note
     assert "without UNSLOTH_PP_SIZE=2" in note and "faster" in note
 
@@ -62,9 +58,9 @@ def test_a_model_that_fits_one_card_is_told(monkeypatch):
 @pytest.mark.parametrize(
     "case",
     [
-        dict(weights = 7 * GIB, other = 7 * GIB),  # over half of the smaller card
+        dict(weights = 7 * GIB, other = 7 * GIB),
         dict(weights = GIB, other = GIB, device = "cpu"),
-        dict(weights = GIB, other = GIB, tp = 2),  # a stage's shards are not counted
+        dict(weights = GIB, other = GIB, tp = 2),
     ],
     ids = ["too_large", "cpu", "tensor_parallel"],
 )
@@ -73,8 +69,6 @@ def test_no_note(monkeypatch, case):
 
 
 def test_the_optimizer_state_counts(monkeypatch):
-    just = 12 * GIB - 7 * (
-        1 << 20
-    )  # room for the 6 MiB of 8-bit AdamW, not for the 12 MiB of AdamW
+    just = 12 * GIB - 7 * (1 << 20)  # 8-bit AdamW fits, AdamW does not.
     assert _note(monkeypatch, just, 0) is not None
     assert _note(monkeypatch, just, 0, optim = "adamw_torch") is None

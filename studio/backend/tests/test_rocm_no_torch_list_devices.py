@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A chat-only (no-torch) install with a ROCm llama.cpp sizes and shows its AMD card from
-llama-server's own --list-devices (#22093): the amd-smi and torch arms both need ROCm torch."""
+"""No-torch ROCm installs size the AMD card from llama-server --list-devices (#22093)."""
 
 import sys
 from types import SimpleNamespace
@@ -26,7 +25,7 @@ MASK_ENV = (
 
 @pytest.fixture
 def chat_only_rocm_host(monkeypatch):
-    """Windows ROCm prebuilt, no torch, no nvidia-smi / NVML, no mask; returns the list-devices calls."""
+    """Returns the list-devices calls."""
     from utils.hardware import gpu_query, mig
 
     monkeypatch.setitem(sys.modules, "torch", None)  # `import torch` raises ImportError

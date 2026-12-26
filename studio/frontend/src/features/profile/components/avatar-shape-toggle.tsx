@@ -7,7 +7,6 @@ import { cn } from "@/lib/utils";
 
 type Option<T extends string> = { value: T; label: string };
 
-/** Studio's standard segmented toggle, sized to its labels rather than the row. */
 export function AvatarShapeToggle<T extends string>({
   value,
   options,

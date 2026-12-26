@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A stand-in llama-server that exits 0 at once on every OS (Windows has no /usr/bin/true)."""
+"""No true on Windows."""
 
 from __future__ import annotations
 

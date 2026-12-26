@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux PDEATHSIG cases spawn real processes; the Windows Job Object path uses a mocked kernel32."""
-
 from __future__ import annotations
 
 import multiprocessing.process
@@ -106,7 +104,7 @@ def test_compose_preexec_passthrough_off_linux(monkeypatch):
 
 
 def test_child_popen_kwargs_binds_the_spawning_pid(monkeypatch):
-    # Compare against the forking pid, so a healthy child of a pid-1 parent is not an orphan.
+    # Compare against the forking pid, so a pid-1 parent's healthy child is not an orphan.
     seen = []
     monkeypatch.setattr(pl, "_is_linux", lambda: True)
     monkeypatch.setattr(pl, "_pdeathsig_preexec", lambda owner: seen.append(owner))
@@ -115,8 +113,7 @@ def test_child_popen_kwargs_binds_the_spawning_pid(monkeypatch):
 
 
 class _ExitCalled(BaseException):
-    """Stands in for os._exit, which a test cannot survive. A BaseException so
-    the hook's own `except Exception` does not swallow it."""
+    """BaseException, so the hook's `except Exception` does not swallow this os._exit stand-in."""
 
 
 def _run_preexec(monkeypatch, *, owner_pid, getppid):
@@ -158,7 +155,7 @@ def _bind_with_parent(monkeypatch, parent):
 
 
 def test_bind_keeps_a_worker_whose_creator_is_alive(monkeypatch):
-    # Decided from the creator's sentinel: under forkserver the kernel parent is the fork server.
+    # Under forkserver the kernel parent is the fork server, so the creator's sentinel decides.
     seen, exited = _bind_with_parent(monkeypatch, _FakeParent(4242, alive = True))
     assert seen == [os.getppid()]
     assert exited == []
@@ -231,7 +228,7 @@ def _fake_pyav_frame(monkeypatch):
 
 
 def test_a_fork_frees_other_threads_cached_scalers_in_the_parent(monkeypatch):
-    """PyAV 19+ caches a scaler per thread; one freed in a fork child waits on FFmpeg threads it does not have."""
+    """PyAV 19+ per-thread scalers freed in a fork child wait on FFmpeg threads it lacks."""
     import threading
 
     frame = _fake_pyav_frame(monkeypatch)
@@ -246,14 +243,13 @@ def test_a_fork_frees_other_threads_cached_scalers_in_the_parent(monkeypatch):
     def video_worker():
         frame._thread_local.reformatter = Scaler()
         cached.set()
-        stop.wait()  # an idle pool thread keeps its cache
+        stop.wait()
 
     worker = threading.Thread(target = video_worker, daemon = True)
     worker.start()
     try:
         assert cached.wait(5), "the worker never cached its scaler"
         pl._suspend_native_caches()
-        # Freed now, in this process, though the thread that cached it is still alive.
         assert freed_in == [os.getpid()]
     finally:
         pl._resume_native_caches_in_parent()
@@ -263,12 +259,11 @@ def test_a_fork_frees_other_threads_cached_scalers_in_the_parent(monkeypatch):
 
 
 def test_nothing_is_cached_into_a_fork_while_the_old_scalers_are_freed(monkeypatch):
-    """Freeing a scaler releases the GIL, so another thread can reformat (and cache) before the fork happens."""
+    """Freeing a scaler releases the GIL, so another thread can cache one before the fork."""
     frame = _fake_pyav_frame(monkeypatch)
 
     class Scaler:
         def __del__(self):
-            # What a reformat on another thread does while this one is in sws_freeContext.
             frame._thread_local.reformatter = "cached during the fork"
 
     frame._thread_local.reformatter = Scaler()
@@ -291,14 +286,14 @@ def test_overlapping_forks_keep_caching_off_until_the_last_returns(monkeypatch):
     assert type(frame._thread_local) is pl._UncachedReformatters
     pl._resume_native_caches_in_parent()
     assert type(frame._thread_local) is threading.local
-    pl._resume_native_caches_in_parent()  # an unpaired resume cannot go negative
+    pl._resume_native_caches_in_parent()
     pl._suspend_native_caches()
     assert type(frame._thread_local) is pl._UncachedReformatters
     pl._resume_native_caches_in_parent()
 
 
 def test_the_hooks_are_registered_at_import(tmp_path):
-    """At import, so forks that bring their own preexec_fn or call os.fork directly are covered too."""
+    """At import, to cover forks with their own preexec_fn or a direct os.fork."""
     if not hasattr(os, "register_at_fork"):
         pytest.skip("os.register_at_fork is POSIX-only")
     probe = (
@@ -378,12 +373,11 @@ print("exit", box[0], flush = True)
 @pytest.mark.skipif(not IS_LINUX, reason = "the fork-then-Python spawn paths are Linux-only here")
 @pytest.mark.parametrize("how", ["spawner", "own_preexec", "os_fork"])
 def test_a_fork_after_a_video_reformat_still_completes(tmp_path, how):
-    """A pool thread that reformatted one frame used to hang the next fork whose child runs Python before exec."""
     pytest.importorskip("av")
     pytest.importorskip("numpy")
     script = tmp_path / "fork_after_reformat.py"
     script.write_text(_SPAWN_AFTER_REFORMAT.format(backend = str(_BACKEND), how = how))
-    # The hang is in a child that never execs, so bound the whole scenario from outside.
+    # The hang is in a child that never execs, so bound it from outside.
     result = subprocess.run(
         [sys.executable, str(script)], capture_output = True, text = True, timeout = 120
     )
@@ -480,8 +474,7 @@ def test_terminate_all_skips_recycled_pid(monkeypatch):
 @pytest.mark.skipif(not IS_LINUX, reason = "PR_SET_PDEATHSIG is Linux-only")
 @pytest.mark.parametrize("lifetime_thread", [False, True])
 def test_bind_kills_multiprocessing_child_on_parent_death(tmp_path, lifetime_thread):
-    # multiprocessing workers can't take a preexec_fn, so they bind via
-    # bind_current_process_to_parent_lifetime().
+    # multiprocessing workers can't take a preexec_fn, so they bind themselves.
     mid = tmp_path / "mid_mp.py"
     mid.write_text(
         "import sys, time, multiprocessing as mp\n"
@@ -642,7 +635,6 @@ def test_daemonic_worker_spawns_children_through_the_shim(tmp_path):
 
 
 def test_allow_child_processes_clears_only_the_daemon_bit(monkeypatch):
-    # Do not mutate the pytest process's real multiprocessing config.
     config = {"daemon": True, "authkey": b"secret", "semprefix": "/mp"}
     monkeypatch.setattr(
         multiprocessing.process, "current_process", lambda: type("P", (), {"_config": config})()

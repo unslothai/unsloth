@@ -27,17 +27,16 @@ export type FrameMessage =
   | { type: "scriptNavigation" }
   | { type: "needsBrowser" }
   | { type: "typed"; reset?: boolean }
-  /** Find in page: how many matches the query has, and which one is shown (-1: none). */
+  /** active -1: no match is shown. */
   | { type: "findResult"; count: number; active: number }
-  /** The page's current markup, for printing; null when it couldn't be copied or was too large. */
+  /** null when the page couldn't be copied or was too large. */
   | { type: "snapshot"; html: string | null }
   | { type: "shortcut"; key: string; shift: boolean }
   | { type: "zoom"; direction: 1 | -1 | 0; wheel: boolean }
   | { type: "annotate"; event: AnnotateEvent }
-  /** The browser agent's answer to command `id` (agent/page-agent.ts); the panel checks `result`. */
+  /** The panel checks `result`. */
   | { type: "agent"; id: string; installed: boolean; result: Record<string, unknown> | null }
-  /** A fetch or XHR to the page's own site, for the panel to make (routes/browser_network.py);
-   *  `request` is null for one the panel won't make (malformed, too large), which then fails. */
+  /** request is null for one the panel won't make (malformed, too large), which then fails. */
   | { type: "request"; id: string; request: PageRequest | null }
   | { type: "requestAbort"; id: string }
   | {
@@ -60,7 +59,6 @@ export type PageRequest = {
   headers: Array<[string, string]>;
   body: ArrayBuffer | null;
   redirect: RedirectMode;
-  /** Fetch's integrity metadata, checked against the body. */
   integrity: string;
   credentials: CredentialsMode;
 };
@@ -81,7 +79,6 @@ export type WebAnchor = {
   drag?: WebDrag;
 };
 
-/** What the page reports while annotating (`annotation` in routes/browser.py); it draws its own outlines. */
 export type AnnotateEvent =
   | { kind: "ready" }
   | { kind: "up" }
@@ -259,7 +256,7 @@ function fileName(value: unknown): string | null {
   return value.slice(0, MAX_TITLE_CHARS - extension.length).replace(/[\uD800-\uDBFF]$/, "") + extension;
 }
 
-/** A message from a page, checked field by field: pages can post anything. */
+/** Checked field by field: pages can post anything. */
 export function parseFrameMessage(data: unknown): FrameMessage | null {
   if (!data || typeof data !== "object") return null;
   const message = data as Record<string, unknown>;
@@ -363,7 +360,7 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
   }
 }
 
-// One notice per tab and kind; needsBrowser comes once per page, so it stays until closed or the page goes.
+// needsBrowser comes once per page, so its notice stays until closed or the page goes.
 export const frameNotice = (type: "upload" | "scriptNavigation" | "needsBrowser", tabId: string) => ({
   id: `browser-${type}-${tabId}`,
   ...(type === "needsBrowser" && { duration: Number.POSITIVE_INFINITY }),
@@ -375,7 +372,7 @@ const isUserAction = (message: FrameMessage) =>
   message.type === "download" ||
   message.type === "shortcut";
 
-// Activation outlives the click that loaded the page, so user actions are also rate limited, per page.
+// Activation outlives the loading click, so user actions are also rate limited per page.
 const USER_ACTION_INTERVAL_MS = 1000;
 
 export function userActionGate(): (message: FrameMessage, active: boolean, now: number) => FrameMessage | null {

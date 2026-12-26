@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cursor resets on an internal no-op tool turn; else the final answer is truncated by the preface."""
-
 from __future__ import annotations
 
 import contextlib
@@ -63,7 +61,6 @@ def _make_backend(monkeypatch, streams: list[list[str]], payloads: list[dict]):
 
 
 def _replay_route_cursor(events: list[dict]) -> dict:
-    """Replays the route's cumulative cursor loop: reset prev_text on empty status and tool_start."""
     prev_text = ""
     visible_deltas: list[str] = []
     tool_starts: list[dict] = []
@@ -96,7 +93,6 @@ def _replay_route_cursor(events: list[dict]) -> dict:
 
 
 def _replay_route_cursor_without_status_reset(events: list[dict]) -> dict:
-    """Pre-fix control: resets the cursor only on tool_start, never on an empty status."""
     prev_text = ""
     visible_deltas: list[str] = []
     for event in events:
@@ -134,7 +130,6 @@ def _web_search_tool() -> dict:
 
 
 def test_final_answer_survives_preface_then_disabled_tool_noop(monkeypatch):
-    """A preface then a disabled-tool no-op must not truncate the shorter final answer."""
     preface = "Let me run a quick command to double-check."
     final = "All set."  # shorter than the preface so truncation is visible
 
@@ -190,6 +185,5 @@ def test_final_answer_survives_preface_then_disabled_tool_noop(monkeypatch):
     assert replay["visible"].index(preface) < replay["visible"].index(final)
     assert replay["visible"].count(preface) == 1
 
-    # Negative control: without the reset `final` is dropped, proving the empty status matters.
     no_reset = _replay_route_cursor_without_status_reset(events)
     assert final not in no_reset["visible"], no_reset["visible"]

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text encoders on unified memory (#11792): the int8 ConvRot encoder on Apple Silicon, the load-time refusal it
-lifts, and releasing the encoders between prompts. The release tests run on whatever accelerator the runner has
-(MPS on Apple Silicon runners, CUDA, else CPU), never skipped for the device."""
+"""The release tests run on whatever accelerator the runner has, never skipped for the device."""
 
 from __future__ import annotations
 
@@ -25,7 +23,7 @@ from core.inference.diffusion_memory import (
 
 GIB = 1024
 
-# Qwen-Image-2.1 on a 48 GB M5 Max, from the report: macOS said 27 GB free.
+# Qwen-Image-2.1 on a 48 GB M5 Max, where macOS reported 27 GB free.
 Q21_DIT_Q4_K_M_MIB = 4_199_565_024 >> 20
 Q21_TE_BF16_MIB = 17_534_339_488 >> 20
 Q21_TE_INT8_CONVROT_MIB = 9_349_769_248 >> 20
@@ -121,7 +119,6 @@ def test_mps_budgets_the_int8_encoder_at_its_own_size():
 
 
 def test_int8_convrot_linear_runs_on_this_accelerator():
-    """The int8 ConvRot projection the Apple Silicon path now loads: plain tensors, so it runs on MPS too."""
     from core.inference.video_minimax_h3_te import _int8_convrot_linear_class
 
     device = _device()
@@ -155,7 +152,6 @@ def test_m5_max_accepts_the_int8_convrot_encoder():
 
 
 def test_a_genuinely_oversized_load_is_still_refused():
-    # The dense bf16 Qwen-Image-2.1 transformer with the int8 encoder does not fit 27 GB free either.
     encoders = int(Q21_TE_BF16_MIB * te_prequant.TE_INT8_CONVROT_BUDGET_SCALE)
     weights = (14_230_284_408 >> 20) + encoders + Q21_VAE_MIB
     assert unified_memory_shortfall_message(_plan(M5_MAX, weights, encoders)) is not None
@@ -198,7 +194,7 @@ def test_release_env_forces_either_way(monkeypatch, value, expected):
 
 @pytest.mark.parametrize("device", ["mps", "cuda"])
 def test_a_failed_int8_encoder_on_mps_never_falls_back_to_dense(monkeypatch, device):
-    # The MPS plan priced the int8 file, not the dense shards beside it (#11792).
+    # #11792: the MPS plan priced the int8 file, not the dense shards beside it.
     from core.inference import diffusion_precision, media_locality
 
     monkeypatch.setattr(diffusion_precision, "te_quant_supported", lambda t, m: device == "cuda")
@@ -239,8 +235,6 @@ def _device() -> str:
 
 
 class _Encoder(torch.nn.Module):
-    """A stand-in encoder: a tied embedding / head pair, int8 buffers like the ConvRot encoder, a small norm."""
-
     def __init__(self):
         super().__init__()
         self.embed = torch.nn.Embedding(512, 1024)
@@ -284,7 +278,7 @@ def test_release_frees_and_reload_restores_bit_for_bit(snapshot_root):
     assert releaser.released
     assert pipe.text_encoder.proj.weight.numel() == 0
     assert pipe.text_encoder.codes.numel() == 0
-    # Device and dtype survive, so pipelines that read them before encoding still work.
+    # Pipelines read device and dtype before encoding, so both must survive release.
     assert pipe.text_encoder.proj.weight.device.type == device
     assert pipe.text_encoder.proj.weight.dtype == torch.float32
     assert pipe.text_encoder.rotary.numel() == 16
@@ -292,9 +286,7 @@ def test_release_frees_and_reload_restores_bit_for_bit(snapshot_root):
         after = pipe.text_encoder(ids).cpu()
     assert not releaser.released and releaser.reloads == 1
     assert torch.equal(before, after)
-    # The tie survives: one tensor, released and restored once.
     assert pipe.text_encoder.head.weight is pipe.text_encoder.embed.weight
-    # A second release reuses the snapshot; a submodule called directly also reloads.
     shards = list(snapshot_root.rglob("*.safetensors"))
     assert releaser.release() == total
     assert sorted(snapshot_root.rglob("*.safetensors")) == sorted(shards)
@@ -337,7 +329,6 @@ def _save_source(
     path,
     prefix = "",
 ):
-    """The encoder's weights as a checkpoint file, each tied tensor once."""
     from safetensors.torch import save_file
 
     tensors = {}
@@ -389,7 +380,6 @@ def test_release_reloads_unchanged_weights_from_the_source_file(
 def test_release_snapshots_only_the_tensors_that_differ_from_the_source(
     snapshot_root, tmp_path, monkeypatch
 ):
-    """A merged / cast tensor no longer matches its file: it alone goes to the snapshot, and the reload is exact."""
     monkeypatch.delenv(te_release.SOURCE_REUSE_ENV, raising = False)
     device = _device()
     pipe = _pipe(device)
@@ -450,7 +440,6 @@ def test_release_without_a_known_source_still_snapshots(snapshot_root, tmp_path,
 
 @pytest.mark.allow_network
 def test_tiny_qwen_image_21_pipeline_renders_the_same_with_release(snapshot_root, monkeypatch):
-    """The real QwenImage21Pipeline, tiny: release at denoise entry, reload for a new prompt, same images."""
     diffusers = pytest.importorskip("diffusers")
     pipeline_cls = getattr(diffusers, "QwenImage21Pipeline", None)
     if pipeline_cls is None:

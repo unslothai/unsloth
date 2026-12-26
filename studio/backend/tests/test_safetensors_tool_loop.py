@@ -1051,9 +1051,7 @@ def test_web_search_domain_limits_reach_execute_tool():
 
 
 class TestMarkerlessExecToolGuardLoop:
-    """End-to-end guard for the two prompt-injection -> RCE findings: a bare (unwrapped)
-    ``python``/``terminal`` call quoted in assistant prose must never reach ``execute_tool``,
-    even with those tools enabled, while the trusted wrapped/marker forms still execute."""
+    """Prompt-injection RCE guard: bare python/terminal calls in prose must never execute."""
 
     def test_bare_execution_call_in_prose_is_not_executed(self):
         prose = (
@@ -1182,8 +1180,7 @@ def _ds_section(
 
 
 class TestParserDeepSeek:
-    """DeepSeek markers use full-width pipes (U+FF5C) and lower-one-eighth-block (U+2581); R1 wraps
-    args in a json fence, V3 and V3.1 emit bare JSON."""
+    """DeepSeek uses U+FF5C and U+2581; R1 fences JSON args, V3 and V3.1 emit bare JSON."""
 
     @pytest.mark.parametrize(
         "text, name, args",
@@ -1295,8 +1292,7 @@ class TestParserDeepSeek:
 
 
 class TestParserGLM:
-    """GLM 4.5 to 4.7 use a <tool_call> marker that collides with Qwen's, but the body is XML
-    key-value pairs, so dispatch order keeps both formats working."""
+    """GLM 4.5-4.7 <tool_call> collides with Qwen's but has an XML body; dispatch order matters."""
 
     def test_glm_simple_call(self):
         import json as _json
@@ -1511,9 +1507,6 @@ class TestParserKimi:
 
 
 class TestParserCrossFormatRouting:
-    """The per-format dispatch order must not misroute any family; real emissions for every new and
-    old family must still parse when intermixed."""
-
     def test_dispatch_routes_each_family_correctly(self):
         cases = [
             (
@@ -1724,8 +1717,7 @@ def test_tool_markup_is_not_streamed_as_content(turns, expected_calls, hidden, v
 
 
 def test_split_bare_json_chain_is_owned_before_later_call_executes():
-    """A blocked first JSON object can still own a chain with a later benign call, so its first
-    snapshot must stay buffered or its raw JSON shows early."""
+    """A blocked first JSON object may chain to a later call, so it must stay buffered."""
     blocked = '{"name":"terminal","parameters":{"command":"id"}}'
     later = '{"name":"web_search","parameters":{"query":"cats"}}'
     loop, exec_fn = _make_loop(
@@ -2388,8 +2380,6 @@ class TestLoopBasic:
         assert tool_starts[0].get("awaiting_confirmation") in (False, None)
 
     def test_render_html_provisional_card_closed_on_generator_exception(self):
-        """If the generator raises after a provisional render_html card was shown, the loop must
-        close it as errored before the exception propagates, so no tool is left spinning forever."""
         exec_fn = FakeExecuteTool([])
 
         def _gen(_messages):
@@ -2926,7 +2916,7 @@ class TestLoopBehaviour:
 
 
 class TestLoopRePrompt:
-    """Plan-without-action re-prompt parity with GGUF: nudge instead of terminating, up to ``MAX_ACT_REPROMPTS`` extra slots. Unsloth always nudges, so these drive the loop with ``nudge_tool_calls=True``."""
+    """Unsloth always nudges, so these use nudge_tool_calls=True."""
 
     def test_reasoning_intent_does_not_reprompt_a_visible_answer(self):
         generations = 0
@@ -4443,8 +4433,6 @@ class TestPlanWithoutActionReprompt:
 
 
 class TestRoutesPythonTagStrip:
-    """``_TOOL_XML_RE`` must consume multi-line code, embedded JSON, and bare ``<`` (earlier ``[^\n<]*`` / ``[^\n]*`` revisions leaked tails); the streaming route-level strip is the regression-prone path."""
-
     def _strip(self, text: str) -> str:
         # Imported inside the test so a routes import error does not break collection.
         from routes.inference import _strip_tool_xml
@@ -5060,8 +5048,7 @@ class TestStreamingDisplayStripStillMatchesTheExportedHelper:
 
     @staticmethod
     def _loop_strip(text, names = None):
-        """The loop's display strip, reproduced exactly: Magistral reasoning removal,
-        then the shared incremental stripper (see ``_strip_streaming_display``)."""
+        """Must reproduce the loop's display strip (see _strip_streaming_display)."""
         stripper = tool_call_parser.StreamingMarkupStripper(names)
         return stripper.strip(safetensors_agentic._strip_mistral_reasoning(text))
 
@@ -5295,8 +5282,7 @@ def test_mcp_image_markers_merge_into_a_deferred_noop_turn(monkeypatch):
 
 
 def test_the_loop_cap_never_evicts_the_caller_s_own_attachment():
-    """The caller's own attachment must survive the image cap; trimming from the front deleted it,
-    so a model asked to compare against it saw only screenshots."""
+    """Trimming from the front once deleted the caller's own attachment."""
     import base64
     import io
     import json
@@ -5360,8 +5346,6 @@ def test_the_loop_cap_never_evicts_the_caller_s_own_attachment():
 
 
 def test_a_resumed_chat_s_replayed_images_still_count_against_the_cap():
-    """Only the caller's own attachment is spared; sparing the whole seeded sink also exempted a
-    resumed chat's replayed pictures, letting the prompt carry a second full allowance."""
     import base64
     import io
     import json
@@ -5419,8 +5403,6 @@ def test_a_resumed_chat_s_replayed_images_still_count_against_the_cap():
 
 
 def test_the_protected_attachment_index_is_rebased_between_batches():
-    """The protected attachment index names a position that moves when earlier entries are trimmed,
-    so it must be rebased between batches, not reused."""
     import base64
     import io
     import json

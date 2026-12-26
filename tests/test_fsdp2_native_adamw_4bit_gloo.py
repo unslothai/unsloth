@@ -25,7 +25,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load_adamw_4bit():
-    """unsloth/optimizers/adamw_4bit.py without importing the unsloth package (which needs a GPU)."""
+    """Load by path: importing the unsloth package needs a GPU."""
     _load_native()
     if "unsloth.optimizers" not in sys.modules:
         pkg = types.ModuleType("unsloth.optimizers")
@@ -165,8 +165,7 @@ def _tp_case(rank):
         A.AdamW4bit([w], lr = 0.1, weight_decay = 0.0, min_4bit_numel = 4096).step()
         out[f"replica_{name}"] = w._local_tensor[0, 0].item()
 
-    # The DTensor weight's own version advances (autograd may have saved the DTensor, not its local tensor), and a
-    # backward through a graph saved before the step raises.
+    # The DTensor's own version must advance, since autograd may have saved it, not its local tensor.
     from torch.distributed.tensor import Shard
 
     w = torch.nn.Parameter(distribute_tensor(torch.randn(256, 128), mesh, [Shard(0)]))
@@ -181,8 +180,7 @@ def _tp_case(rank):
     except RuntimeError as error:
         out["stale_backward_raised"] = "modified by an inplace operation" in str(error)
 
-    # Shards of one bfloat16 weight with equal values and gradients: stochastic rounding must not repeat one noise
-    # sequence on every shard (a shard offset in the seed); replicas of a replicated weight must round alike.
+    # Equal shards must not repeat rounding noise; replicas of a replicated weight must round alike.
     torch.manual_seed(0)
     half = torch.randn(128, 128).to(torch.bfloat16)
     full = torch.cat([half, half])
@@ -239,7 +237,7 @@ def _trainer_run(
         seed = 0,
         data_seed = 0,
     )
-    A.mark_adamw_4bit(args)  # what UnslothTrainingArguments(optim = "adamw_4bit_unsloth") does
+    A.mark_adamw_4bit(args)
     trainer = Trainer(
         model = _ckpt_model(False, 1, tmp), args = args, train_dataset = Dataset.from_list(rows)
     )
@@ -356,7 +354,7 @@ def test_tensor_parallel_steps_4bit_adamw_on_local_shards():
     for rank, r in results.items():
         assert r["state_4bit"] == 2, r
         assert r["max_rel_vs_adamw"] < 2e-2, r
-        # a pending Partial gradient on a replicated weight is reduced first: replicas stay equal
+        # A pending Partial gradient on a replicated weight must be reduced first.
         assert r["replica_partial"] == r["replica_reduced"], r
         assert r["dtensor_version_bumped"] and r["stale_backward_raised"], r
         assert not r["sharded_ranks_equal"] and r["replicated_ranks_equal"], r

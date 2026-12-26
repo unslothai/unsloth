@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallelism for MiniMax (M1 Lightning hybrid, M2 full attention), on CPU gloo ranks."""
-
 import os
 import tempfile
 import types
@@ -149,7 +147,6 @@ def test_ulysses_minimax_gradients_match_one_rank(kind):
 
 
 def test_shard_local_lightning_is_wrong():
-    # Negative control: the stock Lightning forward on a shard restarts its decayed state at the seam.
     with pytest.raises(Exception, match = "AssertionError"):
         _spawn(_parity_worker, 2, "m1", True)
 
@@ -207,7 +204,6 @@ def _lightning_graph_worker(rank, world):
     h = torch.randn(1, 13, 32, requires_grad = True)
     out, _ = uh.ulysses_lightning_forward(lightning, h, group = dist.group.WORLD)
     names = _graph_ops(out)
-    # Four SplitBackward0: the qkv split, then one block split each for q / k / v.
     assert names.count("SliceBackward0") == 0, names.count("SliceBackward0")
     assert names.count("SplitBackward0") == 4, names.count("SplitBackward0")
     out.float().square().sum().backward()

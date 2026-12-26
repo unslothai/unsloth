@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Without layers_pattern PEFT takes the first `<name>.<int>.` as the layer index, so other numbered stacks match too."""
-
 import pytest
 import torch
 
@@ -26,7 +24,6 @@ def _tiny_llama_with_aux_stack():
     model = LlamaForCausalLM(config)
     model.max_seq_length = 64
     model._saved_temp_tokenizer = None
-    # A second numbered stack that owns a q_proj, like a vision tower or a per-expert list.
     model.model.aux = torch.nn.ModuleList(
         [torch.nn.ModuleDict({"q_proj": torch.nn.Linear(16, 16)}) for _ in range(2)]
     )
@@ -42,7 +39,7 @@ def _lora_config(monkeypatch, **kwargs):
         raise _Captured(lora_config)
 
     monkeypatch.setattr(llama_module, "_get_peft_model", capture)
-    # An earlier FastModel.from_pretrained in this process can leave either at 1, skipping LoraConfig.
+    # An earlier from_pretrained in this process can leave either at 1, skipping LoraConfig.
     monkeypatch.setenv("UNSLOTH_USE_NEW_MODEL", "0")
     monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "0")
     with pytest.raises(_Captured) as info:
@@ -133,7 +130,6 @@ def test_existing_scalar_layer_adapter_matches_the_same_request(monkeypatch):
 
 
 def _tiny_llama_with_experts():
-    """Per-expert modules, as transformers 4 builds MoE layers."""
     model = _tiny_llama_with_aux_stack()
     del model.model.aux
     for layer in model.model.layers:
@@ -197,7 +193,7 @@ def test_layer_filter_is_not_read_as_the_expert_index(monkeypatch, path, request
 
 @pytest.mark.parametrize("stored_pattern", [None, ["layers"]])
 def test_same_layer_request_matches_the_stored_expert_adapter(monkeypatch, stored_pattern):
-    """None: made before the pattern existed or on PEFT >= 0.20. ["layers"]: on PEFT < 0.20, maybe reloaded since."""
+    """None: made without the pattern or on PEFT >= 0.20; ["layers"]: made on PEFT < 0.20."""
     from peft import LoraConfig
 
     monkeypatch.setenv("UNSLOTH_USE_NEW_MODEL", "0")

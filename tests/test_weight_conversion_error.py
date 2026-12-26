@@ -25,7 +25,7 @@ _KEY = "model.language_model.layers.20.mlp.experts.gate_up_proj"
 
 
 def _explain():
-    # By source, so the test needs no `import unsloth` (which wants a GPU).
+    # By source, to avoid `import unsloth`, which wants a GPU.
     tree = ast.parse(_SOURCE.read_text(encoding = "utf-8"))
     node = next(
         n
@@ -38,7 +38,7 @@ def _explain():
 
 
 def _raise_like_transformers(conversion_errors):
-    """The shape of log_state_dict_report: the report object is a local of the raising frame."""
+    """log_state_dict_report's shape: the report is a local of the raising frame."""
 
     def log_state_dict_report(loading_info):
         if loading_info.conversion_errors:

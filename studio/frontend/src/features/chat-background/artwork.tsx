@@ -14,14 +14,12 @@ const BACKGROUND_SIZE: Record<ImageSizing, string> = {
 	stretch: "100% 100%",
 	original: "auto",
 };
-// A resize or a slider drag keeps the live filter until the inputs hold this long.
 const SETTLE_MS = 160;
 
 const canvasFilter =
 	typeof CanvasRenderingContext2D !== "undefined" &&
 	"filter" in CanvasRenderingContext2D.prototype;
 
-/** The bake where the canvas has no filter (WebKit); null when cancelled or when the worker cannot make it. */
 function bakeInWorker(job: BlurJob, signal: AbortSignal): Promise<Blob | null> {
 	return new Promise<Blob | null>((resolve) => {
 		const worker = new Worker(new URL("./canvas-blur.worker.ts", import.meta.url), {
@@ -40,7 +38,6 @@ function bakeInWorker(job: BlurJob, signal: AbortSignal): Promise<Blob | null> {
 	});
 }
 
-/** The box exactly as CSS paints it (clipped to the box), then blurred the way `filter: blur()` blurs it. */
 async function bake(
 	url: string,
 	box: { w: number; h: number },
@@ -93,15 +90,11 @@ type Props = {
 	position: string;
 	zoom: number;
 	blur: number;
-	/** Departing frames only fade out: they keep the live filter rather than bake for 180 ms. */
+	/** Departing frames keep the live filter rather than bake. */
 	bakeable: boolean;
 };
 
-/**
- * The wallpaper artwork. A live `filter: blur()` behind a scrolling, see-through thread is re-run on
- * every scroll frame (about 4-6x the scroll cost of no wallpaper); a blurred bitmap baked once costs
- * nothing per frame. The live filter stays only while a bake for the current inputs is pending.
- */
+/** A baked blur costs nothing per scroll frame; the live filter stays only while a bake is pending. */
 export function WallpaperArtwork({ url, sizing, position, zoom, blur, bakeable }: Props) {
 	const el = useRef<HTMLDivElement>(null);
 	const [size, setSize] = useState<{ w: number; h: number } | null>(null);
@@ -113,7 +106,7 @@ export function WallpaperArtwork({ url, sizing, position, zoom, blur, bakeable }
 		if (!node || !want || typeof ResizeObserver === "undefined") return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const read = () => {
-			// The box before transform: scale(zoom), which CSS applies after the filter as well.
+			// The box before transform: scale(zoom), which CSS applies after the filter too.
 			const w = node.offsetWidth,
 				h = node.offsetHeight;
 			if (w > 0 && h > 0)

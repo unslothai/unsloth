@@ -128,8 +128,7 @@ async function fetchInstallSource(): Promise<InstallSourceInfo> {
   }
 }
 
-// Every reported runtime: a dual CUDA+XPU build reports both. Module scope keeps AboutTab under
-// the complexity limit.
+// Every reported runtime: a dual CUDA+XPU build reports both.
 type RuntimeRow = { labelKey: TranslationKey; version: string };
 
 function acceleratorRuntimes(hw: HardwareInfo): RuntimeRow[] {

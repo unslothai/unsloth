@@ -21,7 +21,7 @@ def test_saved_note_names_each_strategy():
 
 
 def test_worker_completion_note_comes_from_the_strategy():
-    """A two-way mtp / else-EAGLE-3 label in the worker would call a DSpark drafter EAGLE-3."""
+    """Two labels would call DSpark EAGLE-3."""
     source = (_BACKEND_DIR / "core" / "training" / "worker.py").read_text(encoding = "utf-8")
     literals = [
         node.value

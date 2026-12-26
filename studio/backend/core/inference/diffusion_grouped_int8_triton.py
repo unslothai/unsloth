@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton decode of packed W4A8 / W6A8 rows to the int8 grid, bit-identical to ``decode_int8_torch``.
-
-The e4m3 step is decoded by integer ops (no fp8 convert below sm_89); the launch disables fp fusion so the float32
-product rounds before the half-even decision, as in torch."""
+"""Bit-identical to decode_int8_torch; the e4m3 step uses integer ops as there is no fp8 convert below sm_89."""
 
 from __future__ import annotations
 
@@ -20,7 +17,6 @@ _BLOCK_C = 256
 
 
 def _build() -> Any:
-    """``(triton, kernel)`` or None when Triton is missing or this module's kernel cannot be defined."""
     with _LOCK:
         if "kernel" in _STATE:
             return _STATE["kernel"]
@@ -48,8 +44,7 @@ def _interpreting() -> bool:
 def decode_int8_triton(
     qdata: Any, s_rel: Any, codebook: Any, group_size: int, bits: int
 ) -> Optional[Any]:
-    """The int8 ``[N, K]`` grid of packed ``qdata`` / ``s_rel`` (see ``diffusion_grouped_int8``), or None when this
-    kernel cannot take the inputs here (not CUDA / ROCm, not contiguous, bad shapes, no Triton, a failed build)."""
+    """Returns None when this kernel cannot take the inputs."""
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -134,7 +129,7 @@ def _decode_eager(qdata: Any, s_rel: Any, codebook: Any, group_size: int, bits: 
 
 
 def decode_int8_op() -> Any:
-    """``torch.ops.unsloth_grouped_int8.decode``: opaque to the compiler (shape-only fake), one per process."""
+    """Opaque to the compiler: the fake only gives the shape."""
     with _LOCK:
         if "op" in _OP:
             return _OP["op"]
@@ -161,8 +156,7 @@ _EPI_BLOCK = (32, 128)
 
 
 def int8_epilogue_triton(acc: Any, xs: Any, ws: Any, bias: Any) -> Optional[Any]:
-    """bf16 ``[M, N]`` of torchao's epilogue on an int32 ``torch._int_mm`` result with fp32 row / column scales (and a
-    bf16 bias) in one pass, bit-identical to ``diffusion_int8_gemm.reference``; None when not covered here."""
+    """torchao's epilogue on an int32 torch._int_mm result, bit-identical to diffusion_int8_gemm.reference."""
     try:
         import torch
     except Exception:  # noqa: BLE001

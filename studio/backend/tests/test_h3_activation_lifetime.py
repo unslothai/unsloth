@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 eager paths drop spent activations before the next wide op: the fused encoder's shortcut after its
-residual add, the fused ViT decoder's Q / K / V and FC1 projection before the next block, and the row-modulated
-block's attention output before its MLP. Outputs stay bit-identical to the stock forward."""
-
 from __future__ import annotations
 
 import copy

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An LTX-2.x clip with a start frame keeps one modulation row per latent frame, not one per token: the same clip in
-about the memory of a clip without a start frame (2 GiB less at 1280x704 and 121 frames)."""
-
 from __future__ import annotations
 
 import sys
@@ -29,7 +26,7 @@ _FRAMES = 5  # latent frames of the tiny 9-frame clip
 
 
 def _block_rows(pipe) -> list:
-    """(modulation rows, video tokens) of every block call."""
+    """(modulation rows, video tokens) per block call."""
     seen: list = []
     for block in pipe.transformer.transformer_blocks:
         block.register_forward_pre_hook(
@@ -61,7 +58,7 @@ def test_a_start_frame_clip_holds_one_row_per_frame(backend, saved, stages, monk
     _clip(backend, "per-token", i2v.RED)
     assert all(rows == tokens for rows, tokens in seen)
     (frames, audio), (old_frames, old_audio) = (base._clip(saved, v) for v in ("rows", "per-token"))
-    # One level: a CPU may round a row of the timestep layers by its place in the batch.
+    # A CPU may round a timestep-layer row by its batch position, hence one level.
     assert np.abs(frames.astype(np.int16) - old_frames.astype(np.int16)).max() <= 1
     assert np.abs(audio - old_audio).max() < 1e-4
 
@@ -154,7 +151,7 @@ def test_compiled_blocks_keep_their_input():
 
 
 def test_blocks_compiled_below_their_offload_hooks_keep_their_input():
-    """A streamed load moves the compiled call into the hook and clears ``_compiled_call_impl``."""
+    """A streamed load moves the compiled call into the hook and clears _compiled_call_impl."""
     dit = _dit(torch.float32)  # First: skips where Diffusers is missing.
     from diffusers.hooks import HookRegistry, ModelHook
 
@@ -171,7 +168,6 @@ def test_blocks_compiled_below_their_offload_hooks_keep_their_input():
 
 
 def test_a_compiled_clip_does_not_share_the_smaller_learned_peak(backend, saved, monkeypatch):
-    """The first clip renders eagerly while its blocks compile; the next, compiled one needs the full table again."""
     import dataclasses
 
     from core.inference import video_stream_residency
@@ -191,7 +187,7 @@ def test_a_compiled_clip_does_not_share_the_smaller_learned_peak(backend, saved,
     blocks = real_state.pipe.transformer.transformer_blocks
 
     def render(video_id, first_frame):
-        # The key is only built for a streamed load on a card; the clip itself may stop there.
+        # The key is only built for a streamed load on a card.
         backend._state = dataclasses.replace(
             real_state, device = "cuda", offload_policy = "group", vram_floor_mib = 1
         )
@@ -248,7 +244,7 @@ def test_a_block_that_does_something_else_with_a_row_raises():
 
 
 def test_a_denoiser_with_a_second_card_replica_keeps_its_input():
-    """The replica gets the same inputs without the hooks, and declines a denoiser that carries any."""
+    """The replica gets no hooks and declines a denoiser that carries any."""
     import types
 
     from core.inference import video_ltx2_frame_rows as rows
@@ -260,7 +256,6 @@ def test_a_denoiser_with_a_second_card_replica_keeps_its_input():
 
 
 def _peak_mib(dit, start: bool) -> float:
-    """Highest live bytes of one forward at LTX-2.5's real widths, on meta tensors (sizes only)."""
     from torch.utils._python_dispatch import TorchDispatchMode
     from torch.utils._pytree import tree_leaves
 
@@ -328,7 +323,7 @@ def test_a_start_frame_costs_little_memory_at_the_default_size(monkeypatch):
     with torch.device("meta"):
         dit = LTX2VideoTransformer3DModel(**{**config, "num_layers": 2}).to(torch.bfloat16).eval()
     plain = _peak_mib(dit, start = False)
-    # Meta tensors hold no values, so the per-frame check cannot read them: its answer is the real one.
+    # Meta tensors hold no values, so the per-frame check's real answer is forced.
     real = torch.Tensor.__bool__
     monkeypatch.setattr(
         torch.Tensor, "__bool__", lambda t: True if t.device.type == "meta" else real(t)

@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""ModelOpt NVFP4 checkpoints (nvidia/*-NVFP4) load as compressed-tensors NVFP4A16, weights only.
-
-No transformers release has a ModelOpt quantizer, so the config is rewritten to compressed-tensors
-``nvfp4-pack-quantized``. ModelOpt decodes e2m1 * scale * weight_scale_2, compressed-tensors e2m1 * (scale /
-global_scale): Linears expose ModelOpt names while loading, then global_scale = 1 / weight_scale_2 (fp32, raw shards).
-
-MIXED_PRECISION exports (experts-only NVFP4 recipes such as Qwen4-35B-A3B-NVFP4) list each module in
-``quantized_layers``: only the NVFP4 ones are packed, FP8 embedding tables load as FP8Embedding with their scale, and
-FP8 Linears (Nemotron-3-Super and Nemotron-3.5-Lightning: Mamba projections, shared experts) are decoded to 16 bit.
-So are MXFP8 Linears and an NVFP4 embedding table (Muse-Glimmer-1.5-30B: the image part, the token embeddings).
-"""
+"""ModelOpt NVFP4 loads as compressed-tensors NVFP4A16, with global_scale = 1 / weight_scale_2."""
 
 import fnmatch
 import functools
@@ -59,8 +49,7 @@ def _quant_block(quant):
 
 
 def _mixed_layers(quant) -> Optional[dict]:
-    """{module: "NVFP4" | "FP8" | "MXFP8"} of a MIXED_PRECISION export (NVFP4 group 16, per-tensor FP8, MXFP8 group
-    32), else None."""
+    """{module: "NVFP4" | "FP8" | "MXFP8"} of a MIXED_PRECISION export, else None."""
     layers = quant.get("quantized_layers")
     if layers is None:
         layers = _quant_block(quant).get("quantized_layers")
@@ -197,8 +186,7 @@ def _globs_below(n) -> list:
 
 
 def _few_names_for_all_experts(names) -> list:
-    """`x.experts.0.up_proj` ... `x.experts.511.up_proj` as five globs, if none is left out: 49,000 names of a 550B
-    model would make a pattern of 8 MB. An expert past the last one listed is still not matched."""
+    """Globs replace complete expert ranges: listing every name would make a pattern of megabytes."""
     groups, out = {}, []
     for name in names:
         m = re.fullmatch(r"(.*\.experts\.)(\d+)(\..*)", str(name))
@@ -257,7 +245,10 @@ def modelopt_nvfp4_plan(config) -> Optional[dict]:
         ignore = quant.get("exclude_modules")
     if ignore is None:
         ignore = block.get("exclude_modules")
-    ignore = _ct_ignore(ignore or [], config)
+    # Muse-Spark: `exclude_modules` holds parts of names, `modules_to_not_convert` the modules they stand for.
+    ignore = _ct_ignore(
+        list(ignore or []) + list(quant.get("modules_to_not_convert") or []), config
+    )
     if mixed is not None:
         # Only the listed NVFP4 modules are packed: every other Linear keeps its 16-bit checkpoint weight.
         ignore.append(_only_these_linears([n for n, a in mixed.items() if a == "NVFP4"], config))
@@ -395,11 +386,7 @@ def _quantized_linears(model):
 
 
 def _swap_in_fp8_tables(model, names) -> int:
-    """MIXED_PRECISION FP8 tables (`weight` e4m3 + scalar `weight_scale`) load as transformers' FP8Embedding.
-
-    A plain Embedding would take the e4m3 codes without their scale; dequantizing a 20 GB n-gram table would
-    double it. Linears load their e4m3 values into the 16-bit weight and are scaled after the load
-    (`_scale_fp8_linears`). Anything else marked FP8 has no decode here, so it is refused instead of loading unscaled."""
+    """A plain Embedding would take the e4m3 codes unscaled; Linears are scaled after the load (_scale_fp8_linears)."""
     renames = _rename_sets(model.config)
     wanted = {}
     for name in names:
@@ -414,9 +401,7 @@ def _swap_in_fp8_tables(model, names) -> int:
         if hit is None:
             continue
         found[mod_name] = hit
-        # FP8Embedding: already swapped. UnslothFrozenTableEmbedding: unsloth_zoo streams the table off the GPU
-        # (UNSLOTH_FROZEN_TABLE=ram / disk, or auto for a large table) and decodes fp8 rows with weight_scale itself;
-        # it also saves decoded rows, so it is not recorded as an FP8 table.
+        # UnslothFrozenTableEmbedding decodes fp8 rows itself and saves them decoded: not recorded as an FP8 table.
         if type(module).__name__ == "FP8Embedding":
             resident.append(mod_name)
             continue

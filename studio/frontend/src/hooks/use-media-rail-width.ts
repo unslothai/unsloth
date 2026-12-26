@@ -40,7 +40,6 @@ export const MEDIA_RAIL_ROOT_ATTR = "data-media-rail-root";
 export function useMediaRailWidth(kind: MediaRailKind) {
   const store = stores[kind];
   const rail = store.useWidth();
-  // Includes the interface scale; matches the former calc(408px * --ui-space-scale).
   const scale = useUiSpaceScale();
   return {
     ...rail,

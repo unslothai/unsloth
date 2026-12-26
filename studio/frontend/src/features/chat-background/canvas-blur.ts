@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * `filter: blur(sigma px)` on canvas pixels, in place, for engines whose canvas has no `filter` (WebKit).
- * Three box blurs with fractional ends, so their spread is exactly `sigma`; outside the picture is transparent.
- */
+/** filter: blur(sigma px) for WebKit's canvas, in place; outside the picture is transparent. */
 export function blurPixels(
 	pixels: Uint8ClampedArray,
 	width: number,

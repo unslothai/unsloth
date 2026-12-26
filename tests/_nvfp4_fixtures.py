@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Builds tiny NVFP4/FP8 compressed-tensors checkpoints without llmcompressor; scales computed here."""
+"""Builds tiny NVFP4/FP8 compressed-tensors checkpoints without llmcompressor."""
 
 import argparse
 import copy
@@ -104,7 +104,7 @@ def _matches(name, targets):
 
 
 def nvfp4_tensors(w):
-    """weight_packed, weight_scale (fp8), weight_global_scale for w (out, in), via compressed-tensors' compressor."""
+    """w is (out, in); returns weight_packed, fp8 weight_scale and weight_global_scale."""
     from compressed_tensors.compressors import NVFP4PackedCompressor
     from compressed_tensors.quantization import QuantizationArgs, QuantizationScheme
 
@@ -113,7 +113,7 @@ def nvfp4_tensors(w):
     assert in_f % 16 == 0, in_f
     global_scale = (448.0 * 6.0 / w.abs().amax().clamp(min = 1e-12)).reshape(1).float()
     group_amax = w.reshape(out_f, in_f // 16, 16).abs().amax(-1)
-    # Rounded to fp8 values but kept float: the compressor divides by the global scale, then stores fp8.
+    # Rounded to fp8 but kept float: the compressor divides by the global scale, then stores fp8.
     scale = (global_scale * (group_amax / 6.0)).clamp(max = 448.0).to(torch.float8_e4m3fn).float()
     scheme = QuantizationScheme(
         targets = ["Linear"],
@@ -162,7 +162,7 @@ def build(
     seed = 3407,
     lm_head_kind = "fp8",
 ):
-    """Write a tiny mixed NVFP4/FP8 checkpoint to out_dir; returns {name: kind} for every quantized Linear."""
+    """Returns {name: kind} for every quantized Linear."""
     from safetensors.torch import save_file
     from transformers import (
         AutoConfig,
@@ -263,7 +263,7 @@ def build(
 
 
 def run_lora_case(path, arch, api, out_dir):
-    """Load with Fast{LanguageModel,Model}, LoRA, 5 steps, save, reload; returns a JSON-able report. Run in a fresh process."""
+    """Run in a fresh process."""
     dtype = getattr(torch, os.environ.get("NVFP4_CASE_DTYPE", "bfloat16"))
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
     import unsloth
@@ -321,7 +321,7 @@ def run_lora_case(path, arch, api, out_dir):
         losses.append(loss.item())
     model.eval()
 
-    # Compiled vs eager bf16 LoRA rounding differ by ~0.3% until recompile, so compare settled forwards.
+    # Compiled and eager bf16 LoRA round differently until recompile, so compare settled forwards.
     def settled(m):
         with torch.no_grad():
             for _ in range(3):

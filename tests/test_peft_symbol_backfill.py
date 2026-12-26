@@ -1,4 +1,4 @@
-"""Backfill only adds missing symbols: an importable submodule can still lack one peft imports."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import importlib.util
 import sys
@@ -48,7 +48,6 @@ def _restore_modules():
 
 
 def _fake_real_module(name, **attrs):
-    """A module that is NOT one of our stubs (no sentinel)."""
     mod = types.ModuleType(name)
     for k, v in attrs.items():
         setattr(mod, k, v)
@@ -144,9 +143,7 @@ def test_a_missing_conversion_class_is_announced():
 
 
 def test_only_the_pattern_is_quiet():
-    """An empty pattern is peft's own starting point, so a warning would be noise."""
     import warnings
-
     _fake_real_module(
         CONV,
         get_checkpoint_conversion_mapping = lambda *a: None,

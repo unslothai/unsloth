@@ -332,8 +332,8 @@ class DiffusionFamily:
         return self.deploy_base_repo or trained_base
 
 
-# Fresh processes pick near-tied norm-reduction configs, so one seed rendered 2-4 variants.
-_REDUCTION_RACE_ARCHS: tuple[tuple[int, int], ...] = ((8, 0), (8, 9), (12, 0))
+# Fresh processes pick near-tied norm-reduction configs, so one seed rendered 2-4 variants. (8, 6): RTX 30.
+_REDUCTION_RACE_ARCHS: tuple[tuple[int, int], ...] = ((8, 0), (8, 6), (8, 9), (12, 0))
 # FLUX.1 races on B200 too (schnell int8, cold inductor cache): 15 fresh processes denoised one seed into 3 latents; with
 # the filter 12/12 matched bitwise. Kontext runs the same DiT.
 _FLUX1_REDUCTION_RACE_ARCHS: tuple[tuple[int, int], ...] = _REDUCTION_RACE_ARCHS + ((10, 0),)

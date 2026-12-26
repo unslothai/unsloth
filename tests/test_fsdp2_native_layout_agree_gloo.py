@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 layout decisions every rank must share, on a gloo CPU world of 2.
-
-* Unequal device memory: rank 0 "fits", rank 1 does not. The ranks agree on fits = False, and the
-  reshard_after_forward derived from it must be the same on both (a rank keeping its blocks gathered
-  while the other reshards issues different backward collectives: a hang on GPUs).
-* torch without fully_shard(ignored_params) (2.6): the automatic fit layout falls back to sharding the
-  frozen weights; an explicit replication request keeps the capability error."""
-
 import multiprocessing
 import os
 
@@ -71,7 +63,7 @@ def _unequal_worker(rank, world, port, out):
         big = 1 << 40 if rank == 0 else 1 << 10
         perf._device_bytes = lambda device = None: big
         local = perf.plan_fsdp2_layout(_build(REPO_ID, "AutoModelForCausalLM")).as_dict()
-        model = _build(REPO_ID, "AutoModelForCausalLM")  # full fine-tuning
+        model = _build(REPO_ID, "AutoModelForCausalLM")
         native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32))
         layout = model._unsloth_fsdp2_layout
         reshards = [u._unsloth_reshard_after_forward for u in model._unsloth_fsdp2_units]
@@ -119,10 +111,10 @@ def test_unequal_capacity_ranks_agree_on_reshard():
     assert "error" not in r, r["error"]
     print("AGREE_RESULT", r)
     ranks = r["ranks"]
-    assert [x["local_fits"] for x in ranks] == [True, False], r  # the setup really differs per rank
+    assert [x["local_fits"] for x in ranks] == [True, False], r
     assert all(x["fits"] is False for x in ranks), r
     assert r["consistent"], r
-    # Not fitting everywhere: blocks reshard after forward (all but the last, which never does).
+    # The last block never reshards after forward.
     assert all(x["reshard_after_forward"] is True for x in ranks), r
     assert all(x["prefetch"] is False for x in ranks), r
     assert r["step"] == "ok", r
@@ -136,7 +128,7 @@ def _no_ignored_worker(rank, world, port, out, mode):
         from peft import LoraConfig, get_peft_model
         from torch.distributed.tensor import DTensor
 
-        native._supports_ignored_params = lambda fully_shard: False  # torch 2.6's fully_shard
+        native._supports_ignored_params = lambda fully_shard: False
         model = get_peft_model(
             _build(REPO_ID, "AutoModelForCausalLM"),
             LoraConfig(r = 4, lora_alpha = 8, target_modules = "all-linear"),
@@ -190,5 +182,5 @@ def test_fit_layout_without_ignored_params(mode):
             assert r["layout"]["replicate_frozen"] is False, r
             assert r["layout"]["root_only"] is False, r
             assert r["frozen_sharded"] and r["lora_grads"], r
-        else:  # explicit replication: the capability error stays
+        else:
             assert "ignored_params" in r.get("raised", ""), r

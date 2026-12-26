@@ -13,9 +13,9 @@ UNSLOTH_DIFFUSION_TE_TRUNCATE_CACHE=0 turns it off."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
-import marshal
 import os
 import sys
 import threading
@@ -32,6 +32,7 @@ _MAX_ENTRIES = 64
 _SOURCES = (
     "diffusion_te_truncate.py",
     "diffusion_te_truncate_cache.py",
+    "diffusion_code_digest.py",
     "diffusion_text_encoder_trim.py",
     "diffusion_te_preload.py",
 )
@@ -82,8 +83,9 @@ class _Unkeyable(Exception):
 
 
 def _code_digest(code: types.CodeType, h: Any) -> None:
-    # marshal covers bytecode, constants (nested code included), names and the file / line table.
-    h.update(marshal.dumps(code))
+    # An unidentifiable constant raises TypeError, which makes fingerprint return None: never guess instead.
+    from .diffusion_code_digest import code_digest
+    h.update(code_digest(code).encode())
 
 
 def _callable_digest(
@@ -103,6 +105,13 @@ def _callable_digest(
         return
     if isinstance(fn, types.MethodType):
         _callable_digest(fn.__func__, h, depth + 1)
+        return
+    if isinstance(fn, functools.partial):
+        bound = [list(fn.args), sorted(fn.keywords.items())]
+        if not _simple(bound):
+            raise _Unkeyable("partial over an object")
+        h.update(f"partial:{bound!r}".encode())
+        _callable_digest(fn.func, h, depth + 1)
         return
     if isinstance(fn, types.FunctionType):
         h.update(f"{fn.__module__}.{fn.__qualname__}".encode())
@@ -127,7 +136,13 @@ def _callable_digest(
     if isinstance(
         fn, (types.BuiltinFunctionType, types.MethodWrapperType, types.WrapperDescriptorType)
     ):
-        h.update(repr(fn).encode())
+        # Not repr: it may hold the address of the owner.
+        owner = getattr(fn, "__self__", None)
+        if not isinstance(owner, (type(None), types.ModuleType, type)):
+            raise _Unkeyable(f"builtin bound to a {type(owner).__name__}")
+        h.update(
+            f"{type(fn).__name__}:{getattr(fn, '__module__', None)}:{fn.__qualname__}".encode()
+        )
         return
     if isinstance(fn, type):
         h.update(f"{fn.__module__}.{fn.__qualname__}".encode())
@@ -254,13 +269,13 @@ def fingerprint(
             encoder = getattr(pipe, attr, None)
             if not isinstance(encoder, torch.nn.Module):
                 continue
-            classes = sorted(
-                {type(m) for m in encoder.modules()},
-                key = lambda c: f"{c.__module__}.{c.__qualname__}",
-            )
-            code_h = hashlib.sha256()
-            for klass in classes:
-                _class_digest(klass, code_h, stop = (torch.nn.Module,))
+            # Sort by digest, not name: a cut layer's stand-in shares the layer's name, so ties follow set order.
+            digests = []
+            for klass in {type(m) for m in encoder.modules()}:
+                klass_h = hashlib.sha256()
+                _class_digest(klass, klass_h, stop = (torch.nn.Module,))
+                digests.append(klass_h.hexdigest())
+            code_h = hashlib.sha256("".join(sorted(digests)).encode())
             inst_h = hashlib.sha256()
             for name, module in encoder.named_modules():
                 inst_h.update(name.encode())

@@ -11,7 +11,7 @@ interface SidebarCollapseState {
   setOpen: (key: string, open: boolean) => void;
 }
 
-// The unsloth_ prefix makes the browser account transition clear it.
+// The unsloth_ prefix lets an account transition clear it.
 export const useSidebarCollapseStore = create<SidebarCollapseState>()(
   persist(
     (set, get) => ({

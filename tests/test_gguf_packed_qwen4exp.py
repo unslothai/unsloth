@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os
 import re
@@ -615,8 +605,7 @@ def test_packed_load_matches_the_dense_reference(fixture):
     ids = _ids()
     with torch.no_grad():
         want = reference(input_ids = ids).logits
-        # Per layer and on one input: over the whole random model a rounding difference of the 16-bit packed experts
-        # can route a token elsewhere, which says nothing about them.
+        # Compare per layer: over the whole model, 16-bit expert rounding can reroute a token.
         torch.manual_seed(0)
         x = torch.randn(2, 16, config.get_text_config().hidden_size)
         for i, layer in enumerate(packed.model.layers):
@@ -1104,8 +1093,6 @@ print("RESAVED " + open(os.path.join(out, "unsloth_gguf.json")).read().replace(c
 
 
 def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
-    """The base of a GGUF-trained adapter holds only GGUFs: `from_pretrained(adapter_dir)` failed with "Pass the file
-    it was trained on". The save records the file, and the reload loads it."""
     import json
     import subprocess
     from pathlib import Path

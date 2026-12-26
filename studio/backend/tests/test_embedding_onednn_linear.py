@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AMD's ROCm wheels: the CPU embedder's Linear layers run in oneDNN instead of their OpenBLAS (#14313).
-
-The BLAS lookup and torch.version.hip are faked; the oneDNN op itself is real, so this needs a torch with mkldnn.
-"""
+"""AMD ROCm wheels run the CPU embedder's Linear layers in oneDNN, not OpenBLAS (#14313)."""
 
 import ast
 from pathlib import Path

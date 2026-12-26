@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A cold image load's quant scheme probe (a spawned child, ~4.5 s on an L4) starts before the planner's diffusers
-import instead of after it, and hands the load the same table the serial probe would have produced."""
-
 from __future__ import annotations
 
 import threading
@@ -46,7 +43,7 @@ def probe_env(monkeypatch):
 
     def keeps_bf16(*_a, **_k):
         ev["import"].append(("start", time.monotonic()))
-        time.sleep(0.3)  # stands in for the diffusers import this call pays on a cold process
+        time.sleep(0.3)  # Stands in for the cold diffusers import.
         ev["import"].append(("end", time.monotonic()))
         return ev["keeps"]
 
@@ -100,7 +97,6 @@ def test_the_probe_child_runs_during_the_planner_import(probe_env):
     starts = [e for e in ev["child"] if e[0] == "start"]
     assert len(starts) == 1, "exactly one probe child per cold load"
     import_end = next(e[1] for e in ev["import"] if e[0] == "end")
-    # Base starts the child only once the import has returned (inside _planned_quant_scheme).
     assert starts[0][1] < import_end, "the probe child must overlap the planner's import"
     assert ev["verdict"] is True
     tq = ev["tq"]
@@ -127,12 +123,12 @@ def test_a_persisted_table_starts_no_child(probe_env):
 
 
 def test_an_out_of_memory_verdict_is_honoured_without_a_second_child(probe_env):
-    # None (the child's OOM) is not persisted, so the load must take the early table, not spawn again.
+    # A child's OOM (None) is not persisted, so the load must take the early table, not respawn.
     ev = probe_env
     ev["table"] = {"int8": None, "fp8": False}
     ev["plan"]()
     assert len([e for e in ev["child"] if e[0] == "start"]) == 1
-    assert ev["verdict"] is False  # unproven_ok defaults to False, as with the serial probe
+    assert ev["verdict"] is False
     assert ("int8", "cuda:0") not in ev["tq"]._SMOKE_CACHE
 
 
@@ -145,8 +141,7 @@ def test_free_vram_is_read_only_after_the_child_exits(probe_env):
 
 
 def test_a_held_probe_lock_skips_the_early_child_and_join_returns(probe_env):
-    # Another card's probe holds the lock: the early thread must not queue behind it (its join would then outlast
-    # one child's deadline), so it gives up at once and the join does not wait on the lock holder.
+    # The early thread must not queue on a held probe lock, or its join outlasts a child's deadline.
     tq = probe_env["tq"]
     assert tq._CHILD_PROBE_LOCK.acquire(timeout = 1.0)
     try:
@@ -162,7 +157,6 @@ def test_a_held_probe_lock_skips_the_early_child_and_join_returns(probe_env):
 
 
 def test_an_early_child_with_no_table_is_not_spawned_twice(probe_env, monkeypatch):
-    # A child with no table (timeout / failure): probe in-process once, never a second child.
     ev = probe_env
     tq = ev["tq"]
 
@@ -199,7 +193,7 @@ def test_the_boot_warm_reuses_the_early_table(probe_env, monkeypatch):
 
 
 def test_a_load_that_never_reaches_the_probe_keeps_the_verdicts(probe_env, monkeypatch):
-    # The bf16 seed path never reaches the probe; its early verdicts must still be cached (persistence may be off).
+    # The bf16 seed path skips the probe, yet early verdicts must be cached; persistence may be off.
     from core.inference import diffusion as D
 
     ev = probe_env

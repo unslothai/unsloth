@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A second training in the same process starts without the first model: under an 8-bit Adam / AdamW the Trainer
-registers the embeddings in bitsandbytes' process-wide GlobalOptimManager, which kept their weights after the delete."""
+"""The Trainer's 8-bit Adam registers embeddings in GlobalOptimManager, which kept them alive."""
 
 import contextlib
 import gc
@@ -52,7 +51,7 @@ def manager(request, monkeypatch):
 
 
 def _check_overrides(manager, params):
-    """bitsandbytes' Optimizer8bit.check_overrides, which an optimizer runs at its first step."""
+    """As bitsandbytes' Optimizer8bit.check_overrides does at the first step."""
     for module, attr, config in manager.module_weight_config_triple:
         for index, p in enumerate(params):
             if p is getattr(module, attr):
@@ -148,7 +147,6 @@ def test_nothing_to_do_without_bitsandbytes(monkeypatch):
 
 @contextlib.contextmanager
 def _real_manager(fixed):
-    """The installed bitsandbytes with a fresh manager, with or without the fix."""
     pytest.importorskip("transformers")
     cls = pytest.importorskip("bitsandbytes.optim.optimizer").GlobalOptimManager
     saved = (cls.initialize, cls._instance)
@@ -188,7 +186,6 @@ def _optimizer(tmp_path, peft = False):
 
 @pytest.mark.parametrize("fixed", [True, False])
 def test_the_trainer_lets_go_of_the_embeddings(fixed, tmp_path):
-    """Without the fix the weights stay."""
     with _real_manager(fixed) as manager:
         weights = []
         for _ in range(2):

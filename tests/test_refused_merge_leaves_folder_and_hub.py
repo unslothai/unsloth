@@ -100,7 +100,7 @@ def test_the_adapter_stays_aside_once_merged_weights_exist(tmp_path, monkeypatch
 @pytest.mark.parametrize(
     "method,save_method",
     [
-        ("gptq", "merged_16bit"),
+        ("aqlm", "merged_16bit"),
         ("gptq", "merged_4bit_forced"),
         ("intel/auto-round", "merged_16bit"),
         ("torchao", "merged_16bit"),
@@ -140,7 +140,7 @@ def test_a_model_quantized_while_loading_still_reaches_the_merge(tmp_path, metho
 def test_a_refused_quantized_push_creates_no_repository(tmp_path, monkeypatch, route):
     import huggingface_hub
 
-    model = _model(tmp_path, {"quant_method": "gptq"})
+    model = _model(tmp_path, {"quant_method": "aqlm"})
     for module in (huggingface_hub, unsloth_save):
         monkeypatch.setattr(module, "HfApi", lambda *a, **k: pytest.fail("the Hub was called"))
     monkeypatch.setattr(unsloth_save, "_compressed_quantize_pythonpath", lambda: "shadow")
@@ -154,7 +154,7 @@ def test_a_refused_quantized_push_creates_no_repository(tmp_path, monkeypatch, r
         monkeypatch.setattr(unsloth_save, "_openvino_transformers_mismatch", lambda *a: None)
         args = (unsloth_save._unsloth_save_openvino,)
     export, *rest = args
-    with pytest.raises(RuntimeError, match = "packed with GPTQ, .*Nothing was written"):
+    with pytest.raises(RuntimeError, match = "packed with AQLM, .*Nothing was written"):
         export(model, "someone/merged", None, *rest, push_to_hub = True, token = "x")
 
 

@@ -294,8 +294,7 @@ function setup(
       isLocalePreference: (value: unknown) => typeof value === "string",
       setLocale: async (value: unknown, options?: { timeoutMs?: number }) => {
         localeCalls.push(value);
-        // A catalog request the network accepted but never completed; it rejects nothing, so only
-        // the caller asking the store to bound it can end the wait.
+        // A stalled request never rejects; only a caller-passed timeoutMs ends it.
         if (localeResult === "stalled") {
           if (typeof options?.timeoutMs !== "number") {
             return new Promise<string>(() => {});
@@ -546,8 +545,6 @@ test("an older server without attachment display keys preserves the local choice
 });
 
 test("an edit made while the personalization request is in flight is not overwritten by it", async () => {
-  // The server still holds an older size (a save cut short by a reload); the user changes it
-  // before that answer arrives.
   let releaseRemote!: () => void;
   const remote = remotePersonalization("auto");
   const app = setup("stalled", {

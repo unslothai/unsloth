@@ -12,7 +12,7 @@ export function applyTemporaryChatDefault(): void {
   if (newChatsStartTemporary()) useChatRuntimeStore.getState().setIncognito(true);
 }
 
-/** Before the first render, so the launch chat is never briefly a saved one. */
+/** Run before first render. */
 export function applyTemporaryChatDefaultAtLaunch(search: string): void {
   const params = new URLSearchParams(search);
   if (["thread", "compare", "project"].some((key) => params.has(key))) return;

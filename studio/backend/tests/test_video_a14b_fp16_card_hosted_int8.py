@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan2.2-T2V-A14B int8 on an fp16-only NVIDIA card (T4, sm75): the hosted int8 pickle pair is read as float16 native
-W8A8 Linears, so the load never converts the two float32 experts (2 x 57 GB) in host RAM. Before, the route refused
-an explicit int8 pick there, and a load that reached the dense path converted both experts, which the cast cache
-budget priced as one, until the OOM killer ended it on a 51 GB host. Every other card and family keeps its route."""
-
 from __future__ import annotations
 
 import sys
@@ -54,7 +49,6 @@ T4 = _target(torch.float16)
 
 @pytest.fixture
 def card(monkeypatch):
-    """An NVIDIA host with a real torchao; ``card.cap`` is the capability every ordinal reports."""
     state = types.SimpleNamespace(cap = (7, 5))
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: False)
     monkeypatch.setattr(tq, "is_stubbed", lambda name: False)
@@ -71,12 +65,8 @@ def card(monkeypatch):
     return state
 
 
-# ------------------------------------------------------------------------------------------------ resolver / route
-
-
 def test_explicit_int8_on_a_t4_is_honoured_for_a14b(card):
     fam = _a14b()
-    # main refused this before any weight moved: "this device cannot run a dense torchao quant"
     V._assert_video_precision_for_target(fam, T4, model_kind = "pipeline", transformer_quant = "int8")
     V._assert_video_precision_for_target(
         fam, T4, model_kind = "pipeline", transformer_quant = "int8", memory_mode = "low_vram"
@@ -105,7 +95,7 @@ def test_other_families_keep_their_t4_answers(card, repo, name):
     "cap, dtype",
     [
         ((7, 0), torch.float16),  # V100: no int8 tensor cores
-        ((8, 0), torch.float16),  # an Ampere card held at fp16 is not the Turing route
+        ((8, 0), torch.float16),  # Ampere held at fp16 is not Turing
         ((8, 0), torch.bfloat16),
         ((8, 9), torch.bfloat16),
         ((9, 0), torch.bfloat16),
@@ -121,7 +111,7 @@ def test_other_cards_are_unchanged(card, cap, dtype):
             assert V.native_quant_scheme(
                 target, q, family = fam.name, offload = offload
             ) == tq.native_quant_scheme(target, q, fam.name, offload = offload)
-    # bf16 cards read the pair at bf16 (as before); an fp16 card that is not Turing reads nothing
+    # An fp16 card that is not Turing reads no hosted pair.
     expect = "int8" if dtype is torch.bfloat16 else None
     assert V._video_native_hosted_scheme(fam, "int8", target) == expect
 
@@ -161,9 +151,6 @@ def test_switches_and_hosts_that_keep_the_old_refusal(card, monkeypatch, stub, r
         )
 
 
-# ------------------------------------------------------------------------------------------------ planner
-
-
 def _plan(
     monkeypatch,
     quant,
@@ -175,7 +162,7 @@ def _plan(
     monkeypatch.setattr(
         V, "_auto_dense_load_exceeds_host_ram", lambda fam, scheme, *_a: dense_too_big
     )
-    # main's path past the new branch: no torchao seed on an fp16 card
+    # No torchao seed on an fp16 card.
     monkeypatch.setattr(V, "_video_auto_denoiser_scheme", lambda fam, **k: None)
     backend = V.VideoBackend.__new__(V.VideoBackend)
     backend._state = None
@@ -195,11 +182,11 @@ def _plan(
     "quant, speed_mode, dense_too_big, hosted",
     [
         ("int8", None, True, True),
-        ("int8", None, False, True),  # an explicit pick reads the pair on any host
+        ("int8", None, False, True),
         ("auto", None, True, True),
         (None, None, True, True),
-        ("auto", None, False, False),  # a host that holds the dense load keeps AUTO's dense route
-        ("auto", "off", True, False),  # Speed off keeps the dense experts
+        ("auto", None, False, False),
+        ("auto", "off", True, False),
         ("off", None, True, False),
         ("fp8", None, True, False),
     ],
@@ -213,8 +200,6 @@ def test_planner_reads_the_hosted_pair_on_a_t4(
     else:
         assert out == [] and got is None
 
-
-# ------------------------------------------------------------------------------------------------ the float16 read
 
 needs_decoder = pytest.mark.skipif(
     not (li.legacy_int8_classes_missing() and li.legacy_int8_decode_supported()),
@@ -255,7 +240,6 @@ def _read(hosted, component, compute_dtype):
 @pytest.mark.parametrize("component", ("transformer", "transformer_2"))
 def test_the_pickle_reads_in_float16(hosted, component):
     model = _read(hosted, component, torch.float16)
-    # main returned None for any pickle with a compute dtype, so the dense experts loaded instead
     assert model is not None
     keep = set(diffusers.WanTransformer3DModel._keep_in_fp32_modules or ())
     layers = {n: m for n, m in model.named_modules() if is_native_linear(m)}
@@ -274,7 +258,7 @@ def test_the_pickle_reads_in_float16(hosted, component):
         want = torch.float32 if keep & set(name.split(".")) else torch.float16
         assert p.dtype == want, name
         if name in dense:
-            # the float16 copy of the file's bf16 value, as from_pretrained(torch_dtype = float16) holds it
+            # The file's bf16 value copied to float16, as from_pretrained holds it.
             assert torch.equal(p, dense[name].to(want)), name
 
 
@@ -288,9 +272,7 @@ def test_the_bf16_pickle_read_is_unchanged(hosted):
             assert value.dtype == dense[key].dtype
 
 
-# ------------------------------------------------------------------------------------------------ host RAM price
-
-# The failing Colab T4 high-RAM load (main): one expert staged, the other unpriced; available / reserve as logged.
+# Figures logged from a failing Colab T4 high-RAM load.
 EXPERT_MIB = 27309
 TE_MIB = 10836
 AVAILABLE_MIB = 39879
@@ -335,7 +317,7 @@ def test_an_expert_left_out_by_the_cache_budget_is_priced_as_a_host_conversion(m
 
     monkeypatch.setattr(vsh, "stage_misses", stage_misses)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_PREQUANT_CACHE_MAX_GB", raising = False)
-    # 40 GiB default budget: one expert's 26.7 GiB float16 cast fits, the second does not
+    # 40 GiB default budget fits one expert's float16 cast, not two.
     assert [c.component for c in cc._fit_budget(list(every))] == ["transformer"]
     V._read_cast_cache(
         {"torch_dtype": torch.float16},
@@ -345,7 +327,6 @@ def test_an_expert_left_out_by_the_cache_budget_is_priced_as_a_host_conversion(m
         device = "cuda:0",
     )
     assert seen["cands"] == ["transformer"]
-    # main passed 10836: the second expert's float16 conversion was not priced at all
     assert seen["others"] == TE_MIB + EXPERT_MIB
     plan = vsh.plan_stage(
         {"transformer": EXPERT_MIB},
@@ -358,7 +339,6 @@ def test_an_expert_left_out_by_the_cache_budget_is_priced_as_a_host_conversion(m
         label = "Wan2.2-T2V-A14B",
     )
     assert plan.refusal is not None and "Not enough system RAM" in plan.refusal
-    # what main computed: the same staging plan, no refusal, and the load was OOM-killed at ~50 GB
     old = vsh.plan_stage(
         {"transformer": EXPERT_MIB},
         available_mib = AVAILABLE_MIB,
@@ -373,7 +353,6 @@ def test_an_expert_left_out_by_the_cache_budget_is_priced_as_a_host_conversion(m
 
 
 def test_a_host_that_fits_both_conversions_is_not_refused(monkeypatch):
-    # 83 GB A100 host: the second expert is priced, and it fits
     plan = vsh.plan_stage(
         {"transformer": EXPERT_MIB},
         available_mib = 80000,
@@ -387,7 +366,7 @@ def test_a_host_that_fits_both_conversions_is_not_refused(monkeypatch):
 
 
 def test_the_fp16_route_never_reads_builds_or_writes_the_bf16_native_cache():
-    # The native cache key has no compute dtype: an fp16 build written there would replay on a later bf16 load.
+    # The native cache key lacks compute dtype: an fp16 build would replay on a bf16 load.
     import ast
     import inspect
     import textwrap
@@ -432,7 +411,7 @@ def test_the_fp16_route_never_reads_builds_or_writes_the_bf16_native_cache():
 
 
 def test_a_resident_int8_replan_never_takes_the_fp16_hosted_route(card):
-    # A 48 GB Turing card fits the int8 DiT resident, but its float16 native build is offload-only.
+    # A 48 GB Turing card fits int8 resident, but the float16 native build is offload-only.
     fam = _a14b()
     resident = types.SimpleNamespace(offload_policy = "none")
     grouped = types.SimpleNamespace(offload_policy = "group", stream_transformer = True)

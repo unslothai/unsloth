@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which upgrades show the desktop installer's "already installed" page. The page code runs for
-real on Windows; only the MSI search and the version compare are replaced by the case under test."""
+"""The page code runs for real on Windows; only MSI search and version compare are replaced."""
 
 import itertools
 import os

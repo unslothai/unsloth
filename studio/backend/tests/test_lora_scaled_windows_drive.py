@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#22638: older llama.cpp builds split --lora-scaled / --control-vector-scaled items on every ':'."""
-
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,13 +19,12 @@ _LORA = r"C:\Users\User\.unsloth\studio\loras\example.gguf"
 
 
 def _on_platform(monkeypatch, platform: str) -> None:
-    """Only llama_server_args sees it, so a real load around the call keeps the host's platform."""
+    """Patch only llama_server_args' sys, so a real load keeps the host's platform."""
     import core.inference.llama_server_args as server_args
     monkeypatch.setattr(server_args, "sys", SimpleNamespace(platform = platform))
 
 
 def _llama_cpp_split(value: str) -> list[list[str]]:
-    """llama.cpp's parse: comma list, then string_split on every ':' (must give two parts)."""
     return [item.split(":") for item in value.split(",")]
 
 
@@ -46,12 +43,10 @@ def _llama_cpp_split(value: str) -> list[list[str]]:
             ["--control-vector-scaled", r"c:\cv\happy.gguf:-1.5e0,c:\cv\calm.gguf:0.8"],
             ["--control-vector-scaled", r"\cv\happy.gguf:-1.5e0,\cv\calm.gguf:0.8"],
         ),
-        # The older two-token form: the path is the next token, the scale the one after.
         (
             ["--lora-scaled", r"C:\a.gguf", "0.5"],
             ["--lora-scaled", r"\a.gguf", "0.5"],
         ),
-        # A drive-relative path keeps resolving against the same cwd.
         (["--lora-scaled", r"C:loras\a.gguf:1"], ["--lora-scaled", r"loras\a.gguf:1"]),
         # Windows collapses doubled separators after a drive, but reads a leading pair as a UNC share.
         (["--lora-scaled", r"C:\\loras\\a.gguf:1"], ["--lora-scaled", r"\loras\\a.gguf:1"]),
@@ -105,14 +100,12 @@ def test_drive_letters_compare_case_insensitively():
 
 
 def test_another_drive_without_a_scale_is_not_blamed_on_the_drive():
-    """With its scale in the next token the value has no ':SCALE', so no drive warning is owed."""
     argv = ["--lora-scaled", r"D:\loras\a.gguf", "0.25"]
 
     assert drive_free_scaled_adapter_argv(argv, _CWD) == (argv, [])
 
 
 def test_a_cwd_without_a_drive_letter_rewrites_nothing():
-    """A UNC cwd has no drive a rooted path could resolve against."""
     argv = ["--lora-scaled", _LORA + ":0.25"]
 
     assert drive_free_scaled_adapter_argv(argv, r"\\server\share\studio") == (argv, [_LORA])
@@ -202,7 +195,6 @@ def test_other_rejected_scaled_values_keep_the_plain_message():
 @pytest.mark.parametrize("scale", ["0.5", "0.5f", " 0.5"])
 @pytest.mark.parametrize("drive", ["C:", "D:"])
 def test_drive_lettered_scaled_adapter_is_charged_on_windows(monkeypatch, tmp_path, drive, scale):
-    """The child loads it (newer builds from any drive), so the memory plan must count its bytes."""
     import core.inference.llama_cpp as llama_cpp
 
     adapter = tmp_path / "a.gguf"
@@ -241,7 +233,6 @@ def test_off_windows_sizing_is_unchanged(monkeypatch):
     ],
 )
 def test_scale_error_keeps_the_plain_hint(monkeypatch, value):
-    """No build reads these without a scale, so the drive is not what llama.cpp refused."""
     import core.inference.llama_server_args as server_args
 
     _on_platform(monkeypatch, "win32")
@@ -294,7 +285,7 @@ def test_drive_advice_follows_the_rejected_flag_only(monkeypatch):
 
 
 def test_a_refused_load_is_judged_on_its_own_arguments(tmp_path, monkeypatch):
-    """A refused start commits no extras, so the ones on the backend belong to an earlier load."""
+    """A refused start commits no extras, so those on the backend belong to an earlier load."""
     import subprocess
 
     from test_llama_cpp_placement import _REAL_POPEN, GgufLoadIntent, _backend

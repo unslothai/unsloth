@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A native int8 cache miss builds the layers per tensor from the dense shards, bit-identical to the in-place build."""
-
 from __future__ import annotations
 
 import sys
@@ -194,7 +192,7 @@ def test_only_kept_tensors_stay_mapped(base_dir):
     dense = sum(t.numel() * t.element_size() for t in _tiny().state_dict().values())
     kept_bytes = sum(t.numel() * t.element_size() for t in kept)
     mapped = _mapped_shard_bytes(base_dir)
-    # Each kept tensor maps its own bytes (plus page slack); no quantized weight leaves a mapping behind.
+    # Kept tensors map only their own bytes; no quantized weight leaves a mapping behind.
     assert 0 < mapped <= kept_bytes + len(kept) * 2 * mmap.ALLOCATIONGRANULARITY
     assert kept_bytes < dense
     del got, kept
@@ -203,7 +201,6 @@ def test_only_kept_tensors_stay_mapped(base_dir):
 
 
 def test_declines_leave_the_dense_load(base_dir, tmp_path, monkeypatch):
-    # an fp16 load, a non-bf16 checkpoint, missing shards and the kill switch all fall back to the dense load
     assert _streamed(base_dir, True, dtype = torch.float16) is None
     fp32 = tmp_path / "fp32"
     _tiny(torch.float32).save_pretrained(str(fp32 / "transformer"), safe_serialization = True)

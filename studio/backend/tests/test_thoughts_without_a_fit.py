@@ -225,3 +225,140 @@ def test_the_token_count_of_mlx_is_of_what_is_sent(monkeypatch, over):
     )
     counted = asyncio.run(inf._mlx_count_chat_tokens(request))
     assert json.loads(counted.body)["input_tokens"] == (HALF if over == 0 else 1050)
+
+
+def _with_tags(
+    self,
+    messages,
+    system = None,
+    tools = None,
+    **kwargs,
+):
+    """With the switch on every answer costs a pair of empty tags as well."""
+    from core.inference.context_window import counted_without_thoughts
+
+    kwargs = kwargs.get("chat_template_kwargs") or kwargs
+    keep = kwargs.get("preserve_thinking", True) and not counted_without_thoughts.get()
+    size = _size(None, messages, chat_template_kwargs = {"preserve_thinking": keep})
+    return size + 40 * bool(keep) * sum(m["role"] == "assistant" for m in messages)
+
+
+def _nearly_full():
+    turn = [{"role": "user", "content": "q" * 200}, {"role": "assistant", "content": "a" * 190}]
+    return [*(dict(m) for m in turn * 10), {"role": "user", "content": "now"}]
+
+
+FITTED = dict(enable_thinking = True, preserve_thinking = True, context_overflow = "truncate_oldest")
+
+
+@pytest.mark.parametrize("room, kept", [(100, False), (600, True)])
+def test_tags_that_do_not_fit_go_with_the_switch(monkeypatch, model, room, kept):
+    monkeypatch.setattr(LlamaCppBackend, "count_chat_tokens", _with_tags)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *a, **k: "r")
+    model._effective_context_length = 3903 + 64 + room
+    chat, fitted = _nearly_full(), dict(FITTED, max_tokens = 64)
+    list(model.generate_chat_completion_with_tools(chat, tools = [_LOOKUP_TOOL], **fitted))
+    model.streams[:] = [[_sse({"content": "hi"}), _done()]]
+    list(model.generate_chat_completion(chat, **fitted))
+    assert [_kept(p) for p in model.sent] == [kept] * 3
+    assert [len(p["messages"]) for p in model.sent] == [21, 23, 21]
+
+
+@pytest.mark.parametrize("room, kept", [(100, False), (600, True)])
+def test_tags_that_do_not_fit_go_with_the_switch_of_mlx(monkeypatch, room, kept):
+    from core.inference.orchestrator import InferenceOrchestrator
+
+    backend = InferenceOrchestrator()
+    backend.active_model_name = "m"
+    backend.models["m"] = {"is_mlx": True, "context_length": 3903 + 64 + room}
+    backend.count_chat_tokens = lambda messages, *a, **k: (_with_tags(None, messages, **k), "m")
+    calls = []
+    backend.generate_chat_response = lambda **call: calls.append(call) or iter(["hi"])
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = _nearly_full(), tools = [_LOOKUP_TOOL], max_tokens = 64, **FITTED
+        )
+    )
+    assert calls[0]["preserve_thinking"] is kept and len(calls[0]["messages"]) == 21
+
+    route = _other_engine(monkeypatch, "mlx")
+    route.models["sf-model"]["context_length"] = 3903 + 64 + room
+    route.models["m"] = backend.models["m"]
+    route.compact_chat_context = backend.compact_chat_context
+    chat = {"messages": _nearly_full(), "max_tokens": 64, "context_overflow": "truncate_oldest"}
+    assert _sent(route, **chat) is kept
+
+
+def test_the_token_count_of_the_page_follows_the_switch(monkeypatch, model):
+    from core.inference import llama_cpp
+
+    asked = []
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "count_chat_tokens",
+        lambda self, *a, **k: asked.append(k["chat_template_kwargs"]) or 5,
+    )
+    monkeypatch.setattr(llama_cpp, "_sticky_compaction_details", lambda *a, **k: (2, True, False))
+    monkeypatch.setattr(
+        llama_cpp,
+        "_fit_with_instruction_pins",
+        lambda messages, **k: (messages, {"thoughts_off": True, "prompt_tokens_after": 5}),
+    )
+    model._supports_tools = model._is_diffusion = False
+    request = ChatCountTokensRequest(
+        model = "m",
+        messages = _chat(0),
+        thread_id = "t",
+        context_overflow = "truncate_oldest",
+        breakdown = True,
+    )
+    kwargs = {"preserve_thinking": True}
+    inf._count_chat_context_tokens(model, request, _chat(0), None, kwargs, None)
+    assert asked and not any(k["preserve_thinking"] for k in asked)
+
+
+@pytest.mark.parametrize("rounds", [0, 5])
+def test_the_switch_goes_off_in_a_payload_sent_once_more(monkeypatch, model, rounds):
+    import httpx
+
+    monkeypatch.setattr(LlamaCppBackend, "count_chat_tokens", _with_tags)
+    model._effective_context_length = 3903 + 64 + 600
+    model.streams[:] = [[_sse({"content": "hi"}), _done()]]
+    answer = model._stream_with_retry
+
+    def respawn():
+        model._effective_context_length -= 500
+        return True
+
+    def dies_once(client, url, payload, cancel_event, **kwargs):
+        if model._effective_context_length > 4500:
+            raise httpx.ConnectError("server is down")
+        return answer(client, url, payload, cancel_event, **kwargs)
+
+    monkeypatch.setattr(model, "_stream_with_retry", dies_once)
+    monkeypatch.setattr(model, "_respawn_if_dead", respawn)
+    fitted = dict(FITTED, max_tokens = 64, max_tool_iterations = rounds)
+    list(model.generate_chat_completion_with_tools(_nearly_full(), tools = [_LOOKUP_TOOL], **fitted))
+    assert [(_kept(p), len(p["messages"])) for p in model.sent] == [(False, 21)]
+
+
+@pytest.mark.parametrize("rounds", [0, 5])
+def test_a_cut_answer_goes_on_without_the_tags(monkeypatch, model, rounds):
+    from core.inference.context_window import _reply_floor
+
+    monkeypatch.setattr(LlamaCppBackend, "count_chat_tokens", _with_tags)
+    part = " ".join(f"word{n}" for n in range(40))
+    window = 3903 + 250 + len(part)
+    model._effective_context_length = window + _reply_floor(window)
+    cut = {
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 40, "total_tokens": 41},
+    }
+    model.streams[:] = [
+        [_sse({"content": part}), "data: " + json.dumps(cut) + "\n", _done()],
+        [_sse({"content": " end"}), _done()],
+    ]
+    fitted = dict(FITTED, max_tokens = 200, context_policy = "rolling")
+    fitted["max_tool_iterations"] = rounds
+    list(model.generate_chat_completion_with_tools(_nearly_full(), tools = [_LOOKUP_TOOL], **fitted))
+    assert [(_kept(p), len(p["messages"])) for p in model.sent] == [(True, 21), (False, 22)]

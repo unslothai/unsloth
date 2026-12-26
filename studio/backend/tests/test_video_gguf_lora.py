@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRAs on a GGUF of LTX-2.x: refused before, now kept beside the packed layers. The clip test renders a tiny real
-LTX-2.5 pipeline through the real VideoBackend; the load test runs the real ``load_pipeline`` with stand-in files."""
-
 from __future__ import annotations
 
 import copy
@@ -65,7 +62,7 @@ def _defaults(monkeypatch):
 
 
 def _pack(module, dtype = torch.float32):
-    """``module`` as a GGUF load holds it: every Linear a GGUFLinear, Q8_0 where the width allows it, else plain."""
+    """As a GGUF load holds it: each Linear is a GGUFLinear, Q8_0 where the width allows."""
     for name, lin in list(module.named_modules()):
         if type(lin) is not torch.nn.Linear:
             continue
@@ -122,9 +119,6 @@ def _plan(
     )
 
 
-# ---- who may load what -------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "name",
     ["ltx-2.5", "ltx-2", "wan2.2-ti2v-5b", "wan2.1-t2v-1.3b", "wan2.1-t2v-14b"],
@@ -153,12 +147,8 @@ def test_other_loads_refuse_as_before(monkeypatch):
     assert "GGUF" in video_lora.load_refusal(wan5b, "gguf", None)
 
 
-# ---- the branch itself -------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("source", PUBLISHED)
 def test_every_published_layout_lands_on_the_packed_layers(tmp_path, source):
-    """Base output plus the LoRA's own delta on each denoiser layer; connector parts merge as in the dense build."""
     entry = _published()[source]
     family = _FAMILY[entry["version"]]
     dit, connectors = _models(entry["version"])
@@ -187,7 +177,7 @@ def test_every_published_layout_lands_on_the_packed_layers(tmp_path, source):
         if comp != "transformer":
             continue
         base, layer = layers[name], now[name]
-        assert layer.base_layer is base  # still packed
+        assert layer.base_layer is base
         delta = 0.5 * st[f"{m}.lora_B.weight"] @ st[f"{m}.lora_A.weight"]
         x = torch.randn(2, 3, base.in_features)
         with torch.no_grad():
@@ -258,7 +248,6 @@ def test_adapters_of_different_ranks_add_up(tmp_path):
             torch.testing.assert_close(
                 super(type(layer), layer).forward(x), want, rtol = 1e-4, atol = 1e-4
             )
-    # the forward's working memory is priced from the real ranks
     out = dit.get_submodule(names[1]).out_features
     assert diffusion_lora_memory._widest_layer_bytes_per_token(dit, 4) == (2 * out + 7) * 4
 
@@ -313,9 +302,6 @@ def test_the_factors_are_priced_in_the_dtype_they_run_in(tmp_path):
     assert resident_mib([str(tmp_path / "missing.safetensors")], torch.bfloat16) == 0
 
 
-# ---- a LoRA of another model -------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "layer, fits",
     [
@@ -357,9 +343,6 @@ def test_an_unreadable_header_is_left_to_the_load(monkeypatch):
         _plan(monkeypatch)
 
 
-# ---- the backend -------------------------------------------------------------------------------
-
-
 def _ltx_lora(tmp_path, dit, scale):
     g = torch.Generator().manual_seed(3)
     st = {}
@@ -374,7 +357,6 @@ def _ltx_lora(tmp_path, dit, scale):
 
 
 def test_a_clip_of_the_packed_model_shows_the_lora(monkeypatch, saved, tmp_path):  # noqa: F811
-    """The clip with the LoRA beside the packed layers is the clip of the same weights with the LoRA merged."""
     import numpy as np
     from core.inference import video_ltx25
 
@@ -395,7 +377,7 @@ def test_a_clip_of_the_packed_model_shows_the_lora(monkeypatch, saved, tmp_path)
     baked = (("style", path, 1.0, None),)
     _pack(pipe.transformer.transformer_blocks)
     merged = ltx._backend(monkeypatch, [])
-    with torch.no_grad():  # the packed values, dense
+    with torch.no_grad():
         for name, layer in pipe.transformer.transformer_blocks.named_modules():
             if isinstance(layer, gguf_utils.GGUFLinear):
                 block = merged._state.pipe.transformer.transformer_blocks.get_submodule(name)
@@ -447,7 +429,6 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
     assert status["loaded"] and status["model_kind"] == "gguf" and status["lora_refusal"] is None
     assert asked == ([(True, [(path, 0.8)], "ltx-2.5", True)] if loras else [])
     assert status["baked_loras"] == (["style"] if loras else [])
-    # a memory peak measured without the LoRA, or with another one, is not read for a load with it
     assert video_mod._memory_levers_key(backend._state).get("loras") == ("style" if loras else None)
 
 
@@ -469,7 +450,6 @@ def _tiny_wan_dit():
 
 
 def test_wan_layouts_and_nonblock_projections_land_on_packed_layers(tmp_path):
-    """Dotted lightx2v and musubi-tuner Wan LoRAs (block + non-block Linears) attach beside Q8_0 GGUF layers."""
     g = torch.Generator().manual_seed(5)
     dit = _tiny_wan_dit()
     dense = _tiny_wan_dit()
@@ -519,8 +499,6 @@ def test_wan_layouts_and_nonblock_projections_land_on_packed_layers(tmp_path):
 
 
 def test_the_row_padding_wrapper_and_a_packed_wan_layer(tmp_path):
-    """Studio pads small torchao INT8 layers to a row floor. It never pads a packed layer; one padded all the same
-    gives the same clip with its LoRA, and a LoRA for it is refused as a whole, never dropped."""
     from core.inference.diffusion_quant_pad import PadToMinM, wrap_small_m_linears
 
     g = torch.Generator().manual_seed(7)
@@ -690,7 +668,6 @@ def test_a_wan_gguf_clip_through_videobackend_matches_the_merged_clip(
     saved,
     tmp_path,  # noqa: F811
 ):
-    """End-to-end VideoBackend clip render on a packed Wan GGUF denoiser matches the dense merged render."""
     import numpy as np
 
     fam = _family("wan2.2-ti2v-5b")
@@ -755,7 +732,6 @@ def test_a_two_expert_wan_gguf_load_attaches_and_prices_both_experts(
     monkeypatch,
     tmp_path,  # noqa: F811
 ):
-    """Real VideoBackend.load_pipeline on a two-expert Wan2.2-A14B GGUF pair attaches both files and prices both."""
     pair_id = "lightx2v/Wan2.2-Distill-Loras"
     sys.modules["torch"].float32.itemsize = 4
     sys.modules["torch"].bfloat16.itemsize = 2
@@ -813,7 +789,7 @@ def test_a_two_expert_wan_gguf_load_attaches_and_prices_both_experts(
     priced_dense_mib.clear()
 
     backend = video_mod.VideoBackend()
-    # Pick LowNoise on purpose: load_pipeline swaps HighNoise into transformer and LowNoise into transformer_2.
+    # LowNoise on purpose: load_pipeline puts HighNoise in transformer and LowNoise in transformer_2.
     status = backend.load_pipeline(
         str(tmp_path),
         gguf_filename = "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf",
@@ -829,7 +805,6 @@ def test_a_two_expert_wan_gguf_load_attaches_and_prices_both_experts(
         (pipe.transformer, [(high_lora, 1.0)], "wan2.2-t2v-a14b", True),
         (pipe.transformer_2, [(low_lora, 1.0)], "wan2.2-t2v-a14b", True),
     ]
-    # Both experts' LoRA files (high_lora + low_lora) must be priced, not high_lora alone.
     from core.inference.video_gguf_lora import resident_mib
 
     dtype = getattr(torch, backend._state.dtype)

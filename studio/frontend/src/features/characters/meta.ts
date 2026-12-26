@@ -3,18 +3,16 @@
 
 import type { Character, ChatScene, Persona, RoleplayMessageMeta } from "./types";
 
-/** A new chat takes the default persona; a saved chat keeps its pick (null = the account), so a later default doesn't rename it. */
+/** A saved null persona means the account, not a later default. */
 export function pickPersona(scene: ChatScene | null, personas: Persona[]): Persona | null {
   const fallback = personas.find((p) => p.isDefault) ?? null;
   if (!scene) return fallback;
   if (!scene.personaId) return null;
-  // A pick that no longer exists falls back as a persona delete does on the server.
   return personas.find((p) => p.id === scene.personaId) ?? fallback;
 }
 
 export type MessageLike = { role?: string; metadata?: unknown };
 
-/** The raw roleplay record on a thread message (`metadata.custom.roleplay`) or a stored one (`metadata.roleplay`). */
 function roleplayRecordOf(message: MessageLike | null | undefined): Record<string, unknown> | undefined {
   const metadata = message?.metadata as Record<string, unknown> | null | undefined;
   if (!metadata) return undefined;
@@ -46,7 +44,7 @@ export function roleplayMetaOf(message: MessageLike | null | undefined): Rolepla
   }
 }
 
-/** Which bookkeeping turn a user message is (the opening, or a turn marker); they reach the model but never the screen. */
+/** Hidden turns reach the model but never the screen. */
 export function hiddenRoleplayTurnKind(message: MessageLike | null | undefined): "opening" | "turn" | null {
   if (message?.role !== "user") return null;
   const kind = roleplayMetaOf(message)?.kind;
@@ -57,9 +55,7 @@ export function isHiddenRoleplayTurn(message: MessageLike | null | undefined): b
   return hiddenRoleplayTurnKind(message) !== null;
 }
 
-/** Drops hidden turns except where one is the only user turn before a reply, so strict templates still
- *  see roles alternate (a chat whose characters were all deleted, training exports). keepLast keeps a
- *  trailing one: a regenerate or Continue runs from the reply's hidden parent. */
+/** keepLast: regenerate and Continue run from a trailing hidden turn. */
 export function alternatingTurns<M extends MessageLike>(messages: readonly M[], keepLast = false): M[] {
   return messages.filter(
     (message, index) =>
@@ -69,13 +65,11 @@ export function alternatingTurns<M extends MessageLike>(messages: readonly M[], 
   );
 }
 
-/** The planned speakers for a group round, stamped on its first reply. */
 export function roundPlanOf(message: MessageLike | null | undefined): string[] | null {
   const plan = roleplayRecordOf(message)?.plan;
   return Array.isArray(plan) && plan.every((id) => typeof id === "string") ? (plan as string[]) : null;
 }
 
-/** The newest speaker among replies (and, if asked, turn markers). */
 export function lastSpeakerId(messages: readonly MessageLike[], includeTurns = false): string | null {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const meta = roleplayMetaOf(messages[i]);
@@ -84,7 +78,6 @@ export function lastSpeakerId(messages: readonly MessageLike[], includeTurns = f
   return null;
 }
 
-/** Keeps unchanged records (and the map itself) so a refetch doesn't re-render readers. */
 export function mergeCharacters(
   previous: Record<string, Character>,
   list: readonly Character[],

@@ -25,7 +25,7 @@ def auth_db(tmp_path, monkeypatch):
     storage.create_initial_user(
         storage.DEFAULT_ADMIN_USERNAME, "owner-password", secrets.token_urlsafe(32)
     )
-    # Create the salt here so the observer below does not take its write for the account write.
+    # Create the salt now so the observer does not mistake its write for the account write.
     storage._get_or_create_api_key_pbkdf2_salt()
     yield storage
     policy.invalidate_account_cache()
@@ -42,8 +42,6 @@ def _auth_client():
 
 
 class _ObservingConnection:
-    """Delegates to a real connection and runs ``observe`` once, as the write closes it."""
-
     def __init__(self, conn, seen, observe):
         self._conn, self._seen, self._observe = conn, seen, observe
 

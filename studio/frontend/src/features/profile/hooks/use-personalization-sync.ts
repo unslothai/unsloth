@@ -53,10 +53,7 @@ import {
 
 const PUSH_DEBOUNCE_MS = 800;
 
-// Version 2 payloads store the language preference ("auto" or a pinned locale). Version 1 always
-// serialized the resolved locale, so its "en" is usually the old default rather than an explicit
-// pick. Version 3 migrates untouched sidebar layouts to keep Video under More. Version 4 pins Video
-// Version 6 shows Appearance in the account menu once.
+// Version 1 always saved the resolved locale; later versions store the preference.
 const PERSONALIZATION_VERSION = 7;
 
 type ProfileSnapshot = GreetingSettings & {
@@ -160,7 +157,7 @@ function drainQueuedSave(
       }
     })
     .catch(() => {
-      // The write may have committed anyway, so drop its fields from the baseline and the next save re-sends them.
+      // The write may have committed anyway, so drop its fields from the baseline to re-send.
       if (authGenerationRef.current === next.generation && lastSavedRef.current) {
         const fields: Partial<PersonalizationUpdate> = { ...sent };
         delete fields.version;
@@ -266,7 +263,7 @@ function changedFields(current: unknown, saved: unknown): unknown {
     : current;
 }
 
-// Send only what changed since the last sync, so the server keeps newer values from other devices.
+// Send only changes, so the server keeps newer values from other devices.
 function changedPayload(
   data: PersonalizationWrite,
   lastSaved: string,
@@ -284,7 +281,7 @@ function changedPayload(
       GREETING_KEYS,
     ]);
   }
-  // A theme import replaces the whole look, including values equal to this window's baseline.
+  // A theme import replaces the whole look, even values equal to the baseline.
   if (replaced) {
     changed.appearance = {
       ...changed.appearance,
@@ -303,7 +300,7 @@ function changedPayload(
       LINKED_CUSTOMIZATION_KEYS,
     );
   }
-  // A holiday palette is useless without its restore target, so they travel together.
+  // A holiday palette is useless without its restore target, so send both.
   if (changed.appearance) {
     changed.appearance = withWholeGroups(changed.appearance, data.appearance, [
       ["palette", "restorePalette"],
@@ -326,7 +323,7 @@ function withWholeGroups<C extends object, T extends object>(
   return out as C;
 }
 
-// v1 wrote language on every save, so a legacy "en" maps to auto; v2 payloads are trusted verbatim.
+// v1 always wrote language, so its "en" maps to auto.
 export function remoteLanguagePreference(
   version: unknown,
   language: unknown,
@@ -434,13 +431,12 @@ export function usePersonalizationSync(enabled: boolean): void {
       try {
         const remote = await loadPersonalization();
         if (cancelled) return;
-        // Changed while the request was in flight: a newer local edit, which the server must not overwrite.
+        // A local edit made during the load must not be overwritten by the server.
         const editedDuringLoad =
           useAppearanceCustomStore.getState().customization !==
           customizationBeforeLoad;
         if (remote.saved) {
-          // Legacy records return server defaults for missing fields: keep and re-push the local value.
-          // A record with <field>Saved=true still wins.
+          // Legacy records return defaults for missing fields, so keep and re-push local values.
           const localGreeting =
             useUserProfileStore.getState().showGreetingSloth;
           const remoteGreeting = remote.profile.showGreetingSloth !== false;
@@ -550,13 +546,13 @@ export function usePersonalizationSync(enabled: boolean): void {
           if (nextLanguage !== latestLanguageRef.current) {
             const localeResult = await setLocale(nextLanguage, {
               signal: localeHydrationController.signal,
-              // A failing catalog must not block sync; adopting keeps local equal to server so the push is honest.
+              // A failing catalog must not block sync, and adopting keeps the push honest.
               adoptOnFailure: true,
-              // A request that never completes must not hold hydration (and all saves) open forever.
+              // A hung request must not hold hydration and all saves open forever.
               timeoutMs: LOCALE_INITIALIZATION_TIMEOUT_MS,
             });
             if (cancelled) return;
-            // "superseded" is not the language in effect, so record no baseline; hydration must still finish.
+            // "superseded" records no baseline, but hydration must still finish.
             if (localeResult === "cancelled") return;
             if (localeResult === "superseded") {
               if (authGenerationRef.current === generation) {
@@ -567,7 +563,7 @@ export function usePersonalizationSync(enabled: boolean): void {
               return;
             }
           }
-          // lastSaved records the server's actual values so the push re-uploads preserved local values.
+          // Baseline holds the server's values, so the push re-uploads preserved local ones.
           const remoteBaseline = payload(
             {
               ...nextProfile,
@@ -583,7 +579,7 @@ export function usePersonalizationSync(enabled: boolean): void {
             remote.appearance.restorePalette ?? null;
           lastSavedRef.current = serialized({
             ...remoteBaseline,
-            // Keep the server's version so a legacy record is re-saved even with a customized layout.
+            // Keep the server's version so a legacy record is re-saved.
             version: remote.version,
           });
           baselineSavedRef.current = ![

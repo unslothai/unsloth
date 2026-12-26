@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which GGUF and bitsandbytes rows of the Images and Video model lists are slow on this card, for ``/api/system``.
-Slow = a picture or clip takes at least 1.5 times as long as with the model's fastest row. A row that is not named
-here keeps the list's own rule: a GGUF beside a 16-bit row is slow, anything else is not."""
+"""Which image/video GGUF and bnb rows are slow on this card; unnamed rows: only a GGUF beside 16-bit is slow."""
 
 from __future__ import annotations
 
@@ -11,7 +9,6 @@ import os
 from functools import lru_cache
 from typing import Any
 
-# Asked about the 4-bit file, which the list recommends. Timings: #26351.
 IMAGE_GGUF_ROWS = (
     "unsloth/flux-3-image-klein-GGUF",
     "unsloth/flux-3-image-klein-base-GGUF",
@@ -22,14 +19,13 @@ IMAGE_GGUF_ROWS = (
     "unsloth/Z-Image-Turbo-GGUF",
 )
 VIDEO_GGUF_ROWS = ("unsloth/LTX-2.5-GGUF", "unsloth/LTX-2.3-GGUF")
-# Ryzen AI Max runs these as stored and still takes at most 1.2 times as long.
 RYZEN_AI_MAX_FAMILIES = frozenset(
     {"flux.3-klein", "flux.3-klein-base", "qwen-image-2.1", "z-image"}
 )
 # Timed on NVIDIA only.
 SLOW_BNB_ROWS = {"unsloth/Z-Image-Turbo-unsloth-bnb-4bit": "unsloth/Z-Image-Turbo-GGUF"}
 
-# Off in any of these stops the compiled unpacking or the INT8 multiply. Names only: their modules import Triton.
+# Switches for compiled unpacking and INT8 multiply, as names only: their modules import Triton.
 _COMPILE_DEQUANT = "UNSLOTH_DIFFUSION_GGUF_COMPILE_DEQUANT"
 SWITCHES = {
     "cuda": (
@@ -95,7 +91,7 @@ def _kernels_off(target: Any) -> bool:
 
 
 def slow_media_rows(target: Any) -> dict[str, bool]:
-    """Lowercased repo id -> whether the row is slow on ``target``, only where that differs from the list's own rule."""
+    """Lowercased repo id -> whether the row is slow, only where that differs from the list's own rule."""
     if _kernels_off(target):
         return {}
     rows = {repo: False for repo in IMAGE_GGUF_ROWS if _image_gguf_keeps_up(repo, target)}

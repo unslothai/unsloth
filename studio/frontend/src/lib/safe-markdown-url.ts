@@ -15,7 +15,7 @@ export const safeMarkdownUrl: UrlTransform = (url, key, node) => {
     return defaultUrlTransform(url, key, node);
   }
 
-  // Browsers discard ASCII controls while parsing URLs, so strip them before scheme checks.
+  // Browsers ignore ASCII controls in URLs.
   const normalized = stripAsciiControls(url).trim();
   const lower = normalized.toLowerCase();
 

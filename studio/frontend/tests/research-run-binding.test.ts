@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A re-pointed run keeps its id, so the old reply would otherwise render the new card twice.
+// A re-pointed run keeps its id.
 
 import assert from "node:assert/strict";
 import test from "node:test";

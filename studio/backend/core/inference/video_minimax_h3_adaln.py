@@ -1,29 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 AdaLN. Curve form: apply_h3_adaln_curve runs between from_config and load_state_dict; no SiLU; raw
-timestep indexes the table, linearly interpolated as the reference does; b_curve = b_dense + W_dense @ mean.
-Dense form: install_h3_reference_temb rounds the time embedding to the compute dtype before the SiLU."""
-
 from __future__ import annotations
 
 import types
 from typing import Any, Optional
 
-# Three modalities x six chunks; mirrors MINIMAX_H3_MODALITY_NUM, hardcoded to avoid diffusers.
+# Mirrors diffusers' MINIMAX_H3_MODALITY_NUM.
 MINIMAX_H3_MODALITY_NUM = 3
 
-# Metadata keys the offline prequant builder bakes into a curve-form checkpoint.
 ADALN_FORM_KEY = "adaln_form"
 ADALN_CURVE_FORM = "curve"
 CURVE_DIM_KEY = "curve_dim"
 CURVE_GRID_KEY = "curve_grid"
-# Dtype of the block stack; see `_curve_modulation_forward` for why chunks are cast to it.
 ADALN_OUT_DTYPE_KEY = "adaln_out_dtype"
 
 
 def _resolve_torch_dtype(name: Any) -> Any:
-    """Maps bfloat16 to torch.bfloat16; unknown names return None rather than guess a precision."""
     if not isinstance(name, str) or not name:
         return None
     import torch
@@ -33,17 +26,15 @@ def _resolve_torch_dtype(name: Any) -> Any:
 
 
 def is_curve_checkpoint(metadata: Any) -> bool:
-    """True only for a curve-form checkpoint that declares its form; a table alone is not enough."""
     if not isinstance(metadata, dict):
         return False
     if metadata.get(ADALN_FORM_KEY) != ADALN_CURVE_FORM:
         return False
-    # Both dimensions are required: without them the reshape would have to guess the basis rank.
     return bool(metadata.get(CURVE_DIM_KEY)) and bool(metadata.get(CURVE_GRID_KEY))
 
 
 def _curve_modulation_forward(self: Any, temb: Any) -> tuple:
-    """Curve-form adaLN, no SiLU; cast chunks to stream dtype (float32 breaks matmul) while modality axis is explicit (torch 2.12-2.14 Inductor illegal access)."""
+    """No SiLU in curve form; the explicit modality axis avoids a torch 2.12-2.14 Inductor illegal access."""
     temb = self.linear(temb.to(self.linear.weight.dtype))
     temb = temb.view(-1, MINIMAX_H3_MODALITY_NUM, 6 * self.hidden_size)
     out_dtype = getattr(self, "_unsloth_adaln_out_dtype", None)
@@ -54,7 +45,7 @@ def _curve_modulation_forward(self: Any, temb: Any) -> tuple:
 
 
 def _curve_norm_out_forward(self: Any, hidden_states: Any, temb: Any, timestep_indices: Any) -> Any:
-    """Curve-form final adaLN, no SiLU; no cast down, as the float32 output heads expect promotion."""
+    """No SiLU, and no cast down: the float32 output heads expect promotion."""
     shift, scale = self.linear(temb.to(self.linear.weight.dtype)).chunk(2, dim = -1)
     hidden_states = self.norm(hidden_states)
     return hidden_states * (1.0 + scale.index_select(0, timestep_indices)) + shift.index_select(
@@ -63,14 +54,13 @@ def _curve_norm_out_forward(self: Any, hidden_states: Any, temb: Any, timestep_i
 
 
 def _build_curve_time_embedder(curve_grid: int, curve_dim: int) -> Any:
-    """Curve-form timestep embedder: interpolates the table, clamping so t=1.0 stays in bounds."""
     import torch
     from torch import nn
 
     class _MiniMaxH3CurveTimeEmbedder(nn.Module):
         def __init__(self) -> None:
             super().__init__()
-            # Persistent: this IS the checkpoint's `time_embedder.table`; float32 like the reference.
+            # Persistent: this is the checkpoint's `time_embedder.table`.
             self.register_buffer("table", torch.empty(curve_grid, curve_dim, dtype = torch.float32))
             # Forward reads linear_1.weight.dtype; a non-persistent stand-in keeps strict=True exact.
             self.linear_1 = nn.Module()
@@ -81,7 +71,6 @@ def _build_curve_time_embedder(curve_grid: int, curve_dim: int) -> Any:
         def forward(self, timestep: Any) -> Any:
             table = self.table
             grid = table.shape[0]
-            # Out-of-range timesteps clamp to the curve's ends rather than extrapolating.
             pos = timestep.to(torch.float32).clamp(0.0, 1.0) * (grid - 1)
             i0 = pos.floor().long().clamp(max = grid - 2)
             return torch.lerp(table[i0], table[i0 + 1], (pos - i0).unsqueeze(1))
@@ -90,9 +79,7 @@ def _build_curve_time_embedder(curve_grid: int, curve_dim: int) -> Any:
 
 
 def _passthrough_time_proj() -> Any:
-    """Raw timestep feeds curve embedder; Timesteps is parameter-free, so no state keys change."""
     from torch import nn
-
     class _MiniMaxH3RawTimestep(nn.Module):
         def forward(self, timestep: Any) -> Any:
             return timestep
@@ -105,7 +92,7 @@ def apply_h3_adaln_curve(
     metadata: Any,
     logger: Any = None,
 ) -> bool:
-    """Must run between from_config and load_state_dict; an odd model raises rather than half-converting."""
+    """Must run between from_config and load_state_dict."""
     if not is_curve_checkpoint(metadata):
         return False
 
@@ -123,7 +110,6 @@ def apply_h3_adaln_curve(
         )
 
     def _reshape(linear: Any, where: str) -> Any:
-        # Rebuild as a float32 Linear on the real device (not meta); assign=True then fills it.
         if not isinstance(linear, nn.Linear):
             raise ValueError(f"MiniMax-H3 curve conversion expected a Linear at {where}.")
         import torch
@@ -139,7 +125,7 @@ def apply_h3_adaln_curve(
         if proj is None:
             raise ValueError(f"MiniMax-H3 curve conversion: block {index} has no `adaln_proj`.")
         proj.linear = _reshape(proj.linear, f"transformer_blocks.{index}.adaln_proj.linear")
-        # Plain attribute, not a buffer: keep it out of the state dict and `.to(device)`.
+        # Not a buffer: keep it out of the state dict and `.to(device)`.
         proj._unsloth_adaln_out_dtype = out_dtype
         # Bind per instance: the dense class is shared with dense loads in the same process.
         proj.forward = types.MethodType(_curve_modulation_forward, proj)
@@ -167,12 +153,11 @@ _REFERENCE_TEMB_MARK = "_unsloth_h3_reference_temb"
 
 
 def _dense_compute_dtype(transformer: Any) -> Any:
-    """Dense time-embedding rounding dtype (AdaLN proj dtype); None unless a reduced float."""
     import torch
 
     blocks = getattr(transformer, "transformer_blocks", None) or ()
     first = blocks[0] if len(blocks) else None
-    # a quantized projection stores codes, so the text stream's dtype (the packed sequence's) decides then
+    # A quantized projection stores codes, so the text stream's dtype decides.
     for module in (
         getattr(getattr(first, "adaln_proj", None), "linear", None),
         getattr(transformer, "context_embedder", None),
@@ -188,8 +173,7 @@ def _dense_compute_dtype(transformer: Any) -> Any:
 
 
 def install_h3_reference_temb(transformer: Any, logger: Any = None) -> bool:
-    """Dense checkpoints round the time embedding to the compute dtype before AdaLN SiLU, as the
-    reference does (diffusers keeps float32); curve-form untouched; idempotent per instance."""
+    """The reference rounds the time embedding to the compute dtype before the SiLU."""
     embedder = getattr(transformer, "time_embedder", None)
     if embedder is None or getattr(embedder, _REFERENCE_TEMB_MARK, False):
         return embedder is not None
@@ -213,8 +197,6 @@ def install_h3_reference_temb(transformer: Any, logger: Any = None) -> bool:
 
 
 def h3_prepare_prequant_model(logger: Any = None) -> Any:
-    """Reshapes a curve-form model before load_state_dict; the loader builds it from the dense config."""
-
     def _prepare(transformer: Any, metadata: Optional[dict]) -> None:
         apply_h3_adaln_curve(transformer, metadata, logger = logger)
 

@@ -103,9 +103,7 @@ test("a backend that accepts late is reached instead of declared not running", a
   });
   const originalFetch = globalThis.fetch;
   let attempts = 0;
-  // Start accepting once the old ladder's last attempt has been refused, not at a fixed
-  // time: a refused loopback connect takes about a second on Windows, so a timer at 3s
-  // let attempt 4 succeed there and the count could not tell the two ladders apart.
+  // Listen only after the old ladder is spent; a timer is unreliable on Windows.
   globalThis.fetch = async (input, init) => {
     attempts += 1;
     try {
@@ -118,9 +116,7 @@ test("a backend that accepts late is reached instead of declared not running", a
   };
 
   try {
-    // The connects here are genuinely refused until the old ladder is spent. `check_backend_is_gone` answers
-    // false anyway, because a backend this app is bringing up owns the port before it binds
-    // it -- which is why the fast path asks for absence rather than for presence.
+    // A starting backend owns the port before binding, so check_backend_is_gone answers false.
     const authApi = loadAuthApi({ port, checkGone: () => false });
     const response = await authApi.authFetch("/api/models");
 

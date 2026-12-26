@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""--assert-liveness must fail when an action never fired; a gate that cannot fail is worse than none."""
 
 from __future__ import annotations
 
@@ -113,7 +112,7 @@ def test_negative_slack_is_treated_as_none(tmp_path):
 
 
 def test_a_not_run_allowance_does_not_swallow_a_missed_slot(tmp_path):
-    # Slots are classified before --allow-not-run applies, so the allowance never hides a missed slot.
+    # Slots are classified before --allow-not-run applies, so it never hides a missed slot.
     path = write_payload(
         tmp_path,
         [cell([{"action": "image_upload", "ran": False, "slot_missed": True, "reason": "late"}])],
@@ -135,8 +134,6 @@ def test_a_not_run_allowance_does_not_swallow_a_missed_slot(tmp_path):
 
 
 def test_an_action_whose_own_assertion_failed_fails(tmp_path):
-    """An action that ran but has expect_ok False must fail the liveness gate."""
-
     path = write_payload(
         tmp_path,
         [
@@ -238,8 +235,6 @@ def attempt(
 
 
 def test_a_resumed_cell_is_not_failed_by_the_attempt_that_died(tmp_path):
-    """A resumed retry supersedes the dead attempt at the same cell_id, and the gate must ignore it."""
-
     path = write_payload(
         tmp_path,
         [
@@ -253,8 +248,6 @@ def test_a_resumed_cell_is_not_failed_by_the_attempt_that_died(tmp_path):
 
 
 def test_the_superseded_attempt_does_not_count_as_a_second_cell(tmp_path):
-    """The superseded attempt is not a second cell; counting it would report two cells where one ran."""
-
     rows = [
         attempt(OLD, [{"action": "message_menu", "ran": False}], completed = False),
         attempt(NOW, [ran("keystroke")], completed = True),
@@ -273,8 +266,6 @@ def test_the_superseded_attempt_does_not_count_as_a_second_cell(tmp_path):
 
 
 def test_a_cell_that_was_never_re_run_still_fails(tmp_path):
-    """A crash with no retry behind it is still a crash."""
-
     path = write_payload(
         tmp_path,
         [attempt(OLD, [{"action": "message_menu", "ran": False}], completed = False)],
@@ -283,8 +274,6 @@ def test_a_cell_that_was_never_re_run_still_fails(tmp_path):
 
 
 def test_the_latest_attempt_is_judged_on_its_own_failures(tmp_path):
-    """Superseding must not become excusing: a retry that itself died is the answer."""
-
     path = write_payload(
         tmp_path,
         [
@@ -300,8 +289,6 @@ def test_the_latest_attempt_is_judged_on_its_own_failures(tmp_path):
 
 
 def test_a_different_cell_in_an_earlier_session_is_not_superseded(tmp_path):
-    """Only the same cell id is superseded; cells an earlier session completed stay checked."""
-
     path = write_payload(
         tmp_path,
         [
@@ -315,8 +302,6 @@ def test_a_different_cell_in_an_earlier_session_is_not_superseded(tmp_path):
 
 
 def test_an_attempt_killed_before_its_cell_row_is_not_a_pass(tmp_path):
-    """A cell killed before its cell row is written is not a pass; it must not vanish from the gate."""
-
     path = write_payload(
         tmp_path,
         [
@@ -344,8 +329,6 @@ def test_an_attempt_killed_before_its_cell_row_is_not_a_pass(tmp_path):
 
 
 def test_a_run_killed_during_a_later_cell_does_not_pass_on_its_earlier_ones(tmp_path):
-    """A cell killed before writing any attempt row must fail the gate, not vanish from it."""
-
     path = write_payload(
         tmp_path,
         [
@@ -363,8 +346,6 @@ def test_a_run_killed_during_a_later_cell_does_not_pass_on_its_earlier_ones(tmp_
 
 
 def test_an_allowed_action_that_ran_and_failed_its_assertion_still_fails(tmp_path):
-    """--allow-not-run excuses only NOT RUNNING, so a listed action that ran and failed still fails."""
-
     path = write_payload(
         tmp_path,
         [cell([ran("image_upload", expect_ok = False, reason = "no attachment appeared")])],
@@ -373,8 +354,6 @@ def test_an_allowed_action_that_ran_and_failed_its_assertion_still_fails(tmp_pat
 
 
 def test_an_allowed_action_that_did_not_run_is_still_excused(tmp_path):
-    """The pair: scoping the allowance must not break what it is actually for."""
-
     path = write_payload(
         tmp_path,
         [
@@ -393,15 +372,11 @@ def test_an_allowed_action_that_did_not_run_is_still_excused(tmp_path):
 
 
 def test_an_allowed_action_that_ran_and_missed_its_slot_still_fails(tmp_path):
-    """A listed name that ran is still held to its slot, for the same reason."""
-
     path = write_payload(tmp_path, [cell([ran("image_upload", slot_missed = True)])])
     assert main(["--assert-liveness", str(path), "--allow-not-run", "image_upload"]) == 1
 
 
 def test_a_missed_slot_is_not_excused_by_a_not_run_allowance(tmp_path):
-    """--allow-not-run excuses an action the platform cannot perform, not one whose slot was missed."""
-
     path = write_payload(
         tmp_path,
         [

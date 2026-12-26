@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Learned activation peaks (``diffusion_measured_peaks``), the per-phase seed for families the peak table lacks,
-and the one lower-residency retry after a transient OOM during group-offload setup (``diffusion_memory``).
-
-The FLUX.2-klein-4B case uses the estimates a real auto load logged on a 16 GB card (int8 DiT, bf16 text encoder):
-``safe_device_budget_mib 13132``, group offload with the text encoders streamed, and the whole DiT streamed although
-the load peaked at 4.6 GiB. CPU-only; loaded sizes and the torchao check are stubbed.
-"""
-
 from __future__ import annotations
 
 import json
@@ -57,10 +49,8 @@ def store(tmp_path, monkeypatch):
     monkeypatch.delenv(dm.MEASURED_ACTIVATION_ENV, raising = False)
     monkeypatch.delenv(dm.PARTIAL_RESIDENT_ENV, raising = False)
     mp._cache.update(path = None, mtime = None, data = None)
-    monkeypatch.setattr(
-        mp, "current_device_name", lambda: "NVIDIA L4", raising = False
-    )  # the planner's card
-    # Video keys read the card per device; without this, stubbed torch records under None.
+    monkeypatch.setattr(mp, "current_device_name", lambda: "NVIDIA L4", raising = False)
+    # Video keys read the card per device; unpatched, stubbed torch records under None.
     monkeypatch.setattr(mp, "device_name", lambda dev: "NVIDIA L4")
     return path
 
@@ -82,18 +72,14 @@ def _refine(
     return dm.refine_plan_from_loaded_weights(pipe, plan, family = family, speed_mode = speed)
 
 
-# ---------------------------------------------------------------------------------------------------- seeds
-
-
 def test_family_missing_from_peak_table_is_seeded_from_phase_calibration(store):
     assert "flux.2-klein" not in dm._MEASURED_IMAGE_PEAK_MIB
-    # worst of encoder 1516 / denoise 1160 / untiled decode 2645 x 1.15, rounded up to 256 MiB
+    # Max of encoder 1516, denoise 1160, untiled decode 2645, x 1.15, rounded up to 256 MiB.
     assert dm.measured_image_runtime_mib("flux.2-klein", "default", phase_seeds = True) == 3072
     assert dm.measured_image_runtime_mib("flux.2-klein", "max", phase_seeds = True) == 3328
-    # eager tiers and unseeded families still keep the flat estimate
     assert dm.measured_image_runtime_mib("flux.2-klein", "off") is None
     assert dm.measured_image_runtime_mib("hidream", "default") is None
-    # the peak table still wins where it has the family (Qwen-Image-2.1 decode is tiled: 1849, not 7648)
+    # The peak table wins: Qwen-Image-2.1 decode is tiled (1849, not 7648).
     assert dm.measured_image_runtime_mib("qwen-image-2.1", "default") == 2304
 
 
@@ -107,12 +93,9 @@ def test_klein_16gb_keeps_whole_dit_resident(klein_pipe):
     assert plan.resident_transformer_mib is None
     new = _refine(klein_pipe, plan)
     assert new is not plan
-    assert new.resident_transformer_mib == 4091  # every DiT group resident
+    assert new.resident_transformer_mib == 4091
     assert new.estimates["measured_runtime_headroom_mib"] == 3072
     assert klein_pipe._unsloth_peak_identity == ("flux.2-klein", "torchao:Int8Tensor", "default")
-
-
-# ---------------------------------------------------------------------------------------------------- store
 
 
 def test_bucket_is_power_of_two_megapixels():
@@ -127,7 +110,7 @@ def test_record_keeps_max_and_survives_a_fresh_process(store):
     kw = dict(family = "flux.2-klein", quant = "torchao:Int8Tensor", speed_mode = "default")
     assert mp.lookup(**kw) is None
     assert mp.record(**kw, width = 1024, height = 1024, peak_mib = 2000, device_name = "NVIDIA L4")
-    assert not mp.record(**kw, width = 1024, height = 1024, peak_mib = 1500)  # never lowered
+    assert not mp.record(**kw, width = 1024, height = 1024, peak_mib = 1500)
     assert mp.record(**kw, width = 1024, height = 1024, peak_mib = 2600)
     mp._cache.update(path = None, mtime = None, data = None)  # what a new process sees
     data = json.loads(store.read_text())
@@ -135,10 +118,9 @@ def test_record_keeps_max_and_survives_a_fresh_process(store):
         "1048576": 2600
     }
     assert mp.lookup(**kw, width = 1024, height = 1024) == 2600
-    # a smaller request answers from the covering bucket, a larger one scales the largest linearly
+    # A smaller request uses the covering bucket; a larger one scales the largest linearly.
     assert mp.lookup(**kw, width = 512, height = 512) == 2600
     assert mp.lookup(**kw, width = 2048, height = 2048) == 4 * 2600
-    # other quant / tier / frame count: separate keys
     assert mp.lookup(family = "flux.2-klein", quant = "dense:bfloat16", speed_mode = "default") is None
     assert mp.lookup(**{**kw, "speed_mode": "max"}) is None
     assert mp.lookup(**kw, frames = 49) is None
@@ -176,15 +158,12 @@ def test_learned_peak_raises_a_seed_but_never_lowers_it(store):
         )
         == 4608
     )
-    # without a quant label (callers that never measured) the seed alone answers
     assert dm.measured_image_runtime_mib("flux.2-klein", "default", phase_seeds = True) == 3072
 
 
 def test_unseeded_family_is_placed_from_its_learned_peak_on_the_next_load(klein_pipe):
     plan = _klein_flat_plan()
-    assert (
-        _refine(klein_pipe, plan, family = "some-new-dit") is plan
-    )  # nothing measured yet: flat plan
+    assert _refine(klein_pipe, plan, family = "some-new-dit") is plan
     mp.record(
         family = "some-new-dit",
         quant = "torchao:Int8Tensor",
@@ -212,7 +191,7 @@ def test_request_guard_reads_the_learned_peak(klein_pipe):
         peak_mib = 4000,
     )
     assert new is not plan
-    # seeded family: a peak recorded by this session's own render places the next load, never this one's requests
+    # Seeded family: this session's recorded peak places the next load, never this one's requests.
     assert dm.measured_request_extra_mib(klein_pipe, width = 1024, height = 1024) == 0
     # 2048x2048: 4 x 2645 x 1.15 = 12167 -> 12288
     assert dm.measured_request_extra_mib(klein_pipe, width = 2048, height = 2048) == 12288 - 3072
@@ -229,11 +208,7 @@ def test_request_guard_of_an_unseeded_family_reads_its_learned_peak(klein_pipe):
     assert dm.measured_request_extra_mib(klein_pipe, width = 1024, height = 1024) == 4608 - 3072
 
 
-# ---------------------------------------------------------------------------------------------------- video
-
-
 def _pin_device_name(monkeypatch):
-    """The fake torch lacks get_device_name, so records would key on None; pin the card name."""
     monkeypatch.setattr(mp, "device_name", lambda device: "NVIDIA L4")
 
 
@@ -264,10 +239,7 @@ def test_video_request_peaks_persist_across_processes(store, monkeypatch):
     monkeypatch.setattr(vsr, "_PEAKS", {})  # a new process
     mp._cache.update(path = None, mtime = None, data = None)
     assert vsr.measured_extra_mib(key, work) == 3000
-    assert vsr.measured_extra_mib(key, work + 1) is None  # a larger request is not covered
-
-
-# ---------------------------------------------------------------------------------------------------- OOM retry
+    assert vsr.measured_extra_mib(key, work + 1) is None
 
 
 class _OOM(RuntimeError):
@@ -311,7 +283,7 @@ def test_transient_setup_oom_replans_once_at_lower_residency(monkeypatch):
     policy, _ = dm.apply_memory_plan(pipe, plan, device = "cuda")
     assert policy == dm.OFFLOAD_GROUP
     assert calls[0] == {"stream_text_encoders": True, "stream_transformer": False}
-    assert calls[1] == {"stream_text_encoders": True}  # the DiT streams on the retry
+    assert calls[1] == {"stream_text_encoders": True}
     applied = dm.applied_plan(pipe, plan)
     assert applied is not plan and applied.stream_transformer and applied.stream_text_encoders
     assert applied.resident_transformer_mib is None and applied.estimates["setup_oom_retry"]
@@ -343,12 +315,8 @@ def test_oom_retry_that_fails_again_refuses(monkeypatch):
         dm.apply_memory_plan(pipe, _resident_dit_plan(), device = "cuda")
 
 
-# ---------------------------------------------------------------------------------------------------- GGUF pinning
-
-
 def test_background_pinner_pins_gguf_host_copies():
-    """GGUF host copies were skipped (``type(src) is torch.Tensor``), so a streamed GGUF denoiser never had a pinned
-    host copy and its CUDA graph refused capture ("a streamed group's host copy is not pinned")."""
+    """GGUF host copies are not plain torch.Tensor, but must be pinned or CUDA graph capture is refused."""
     torch = pytest.importorskip("torch")
     gguf_utils = pytest.importorskip("diffusers.quantizers.gguf.utils")
     gguf = gguf_utils.GGUFParameter(torch.zeros(4, 144, dtype = torch.uint8), quant_type = 12)
@@ -359,12 +327,9 @@ def test_background_pinner_pins_gguf_host_copies():
     assert picked == {"w", "b"}
 
 
-# ---------------------------------------------------------------------------------------------------- recording
-
-
 @pytest.fixture(autouse = True)
 def _attention_scaling_known(request, monkeypatch):
-    """Recording tests run without a device target; the SDPA verdict counts as known unless a test says otherwise."""
+    """No device target here, so the SDPA verdict counts as known unless the test name says otherwise."""
     if "attention_scaling_unknown" not in request.node.name:
         monkeypatch.setattr(
             "core.inference.diffusion._attention_scaling_known", lambda target, engaged = None: True
@@ -412,9 +377,6 @@ def test_render_records_its_peak_unless_a_capture_failed(store, monkeypatch):
     )
 
 
-# ---------------------------------------------------------------------------------------------------- tied weights
-
-
 def test_tied_group_closures():
     shared, a, b, c = object(), object(), object(), object()
     g1 = types.SimpleNamespace(t = [shared, a])
@@ -426,8 +388,6 @@ def test_tied_group_closures():
 
 
 def _tied_tiny_encoder(torch):
-    """A Qwen3-style leaf: an embedding and an LM head sharing one weight (FLUX.2-klein's text encoder ties them)."""
-
     class Tiny(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -443,7 +403,7 @@ def _tied_tiny_encoder(torch):
 
 
 def test_partial_residency_keeps_tied_weights_together():
-    """Tied embedding and head stay resident together; splitting them broke the next encode."""
+    """Splitting a tied embedding and head across residency broke the next encode."""
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("needs CUDA and diffusers group offloading")
@@ -460,7 +420,7 @@ def test_partial_residency_keeps_tied_weights_together():
         non_blocking = True,
         record_stream = True,
     )
-    # 1 MiB: room for the 1 MiB shared weight once, not for the embedding and the head counted apart
+    # 1 MiB fits the shared weight once, not the embedding and head counted apart.
     dm._keep_groups_resident(te, 1, dev)
     groups = dm._offload_groups(te)
     tied = [g for g in groups if te.embed in g.modules or te.head in g.modules]
@@ -500,12 +460,10 @@ def test_video_peak_of_a_request_with_a_failed_capture_is_not_persisted(store, m
     monkeypatch.setattr(cg, "failed_capture_count", lambda: 1)
     monkeypatch.setitem(__import__("sys").modules, "torch", _Torch)
     assert vsr.record_request_peak(types.SimpleNamespace(transformer = module)) == 9000
-    assert mp.work_peaks(key) == {}  # kept in this process only
+    assert mp.work_peaks(key) == {}
 
 
 def test_resident_dit_plan_clamps_encoder_room_and_says_so(klein_pipe):
-    """L4 (22.5 GB): the flat plan already kept the DiT resident; the encoder room exceeded the encoders and the log
-    read '0 MiB of the transformer and 10970 MiB of the 7673 MiB encoders'."""
     plan = _klein_flat_plan(budget_mib = 19500, total_mib = 23034)
     assert (
         plan.offload_policy == dm.OFFLOAD_GROUP
@@ -517,11 +475,8 @@ def test_resident_dit_plan_clamps_encoder_room_and_says_so(klein_pipe):
     assert "transformer is resident" in new.reasons[-1]
 
 
-# ---------------------------------------------------------------------------------------------------- review follow-ups
-
-
 def test_render_served_by_a_conditioning_cache_is_not_recorded(store, monkeypatch):
-    """A cache hit skips the text encoder: an unseeded family would place its next load from the smaller peak."""
+    """A cache hit skips the text encoder, so its smaller peak must not place the next load."""
     import core.inference.diffusion as diffusion
     import core.inference.diffusion_cuda_graph as cg
 
@@ -535,7 +490,7 @@ def test_render_served_by_a_conditioning_cache_is_not_recorded(store, monkeypatc
     state = types.SimpleNamespace(pipe = pipe, device = "cuda:0", speed_mode = "default")
     probe = _Probe(1800)
     probe.conditioning_hits = diffusion._conditioning_cache_hits(pipe)
-    stats["hits"] += 1  # this render's prompt came from the cache
+    stats["hits"] += 1
     diffusion._record_peak_probe(state, probe, width = 1024, height = 1024, batch_size = 1)
     kw = dict(family = "some-new-dit", quant = "torchao:Int8Tensor", speed_mode = "default")
     assert mp.lookup(**kw) is None
@@ -559,7 +514,6 @@ def test_learned_peaks_are_kept_per_gpu_model(store):
 
 
 def test_peak_store_update_waits_for_another_process_lock(store):
-    """The read / merge / replace takes an interprocess lock, so a concurrent writer cannot replace a higher peak."""
     fcntl = pytest.importorskip("fcntl")
     import threading
 
@@ -574,14 +528,13 @@ def test_peak_store_update_waits_for_another_process_lock(store):
             target = lambda: (mp.record(**kw, peak_mib = 2000, device_name = "g"), done.set())
         )
         worker.start()
-        assert not done.wait(0.5)  # blocked behind the other writer's lock
+        assert not done.wait(0.5)
         fcntl.flock(other.fileno(), fcntl.LOCK_UN)
     worker.join(10)
     assert done.is_set() and mp.lookup(**kw, device = "g") == 2000
 
 
 def test_oom_after_partial_hooks_unwinds_and_replans(monkeypatch):
-    """An OOM on the second DiT after the first had hooks used to re-raise past the lower-residency retry."""
     torch = pytest.importorskip("torch")
     hooks = pytest.importorskip("diffusers.hooks")
     from diffusers.hooks.hooks import HookRegistry, ModelHook
@@ -618,15 +571,12 @@ def test_oom_after_partial_hooks_unwinds_and_replans(monkeypatch):
     policy, _ = dm.apply_memory_plan(pipe, plan, device = "cpu")
     assert policy == dm.OFFLOAD_GROUP
     assert dm.applied_plan(pipe, plan).estimates["setup_oom_retry"]
-    assert calls[:2] == [a, b] and calls[2:4] == [a, b]  # unwound, then both DiTs streamed again
-
-
-# ---------------------------------------------------------------------------------------------------- review round 2
+    assert calls[:2] == [a, b] and calls[2:4] == [a, b]
 
 
 def test_peak_is_scaled_to_its_bucket_ceiling(store):
     kw = dict(family = "some-new-dit", quant = "torchao:Int8Tensor", speed_mode = "default")
-    # 1088x1024 lands in the 2 MP bucket; a 2 MP request must not get the ~1 MP peak back unchanged
+    # 1088x1024 lands in the 2 MP bucket, so its ~1 MP peak must be scaled up.
     mp.record(**kw, width = 1088, height = 1024, peak_mib = 1000)
     assert mp.lookup(**kw, width = 1448, height = 1448) >= 1000 * 2 * 1024 * 1024 // (1088 * 1024)
 
@@ -652,7 +602,7 @@ def test_request_guard_scales_the_learned_peak_the_load_placed_from(klein_pipe):
         new.estimates.get("measured_learned_peak_mib"),
     )
     assert dm.measured_request_extra_mib(klein_pipe, width = 1024, height = 1024) == 0
-    # 2 MP: 2 x 4000 x 1.15 = 9200 -> 9216, not the 2 x 2645 seed
+    # 2 MP: 2 x 4000 x 1.15 = 9200 -> 9216
     assert dm.measured_request_extra_mib(klein_pipe, width = 1448, height = 1448) >= 9216 - 4608
 
 
@@ -674,7 +624,7 @@ def test_learned_peaks_are_keyed_by_attention_backend(klein_pipe):
     native = dm.refine_plan_from_loaded_weights(
         klein_pipe, plan, family = "some-new-dit", speed_mode = "default", attention = "native"
     )
-    assert native is plan  # a native-attention load never reuses the flash peak
+    assert native is plan
 
 
 def test_load_passes_the_engaged_attention_backend_to_the_peak_identity():
@@ -694,7 +644,7 @@ def test_video_peaks_merge_other_processes_updates(store, monkeypatch):
     key = vsr.calibration_key("wan2.2-ti2v-5b", "Wan-AI/x", "group", "cuda:0", speed_mode = "default")
     work = 1280 * 704 * 49
     assert vsr.measured_extra_mib(key, work) is None  # this process caches the empty answer
-    assert mp.record_work(vsr._store_key(key), work, 3000)  # another process records
+    assert mp.record_work(vsr._store_key(key), work, 3000)
     assert vsr.measured_extra_mib(key, work) == 3000
 
 
@@ -739,9 +689,6 @@ def test_store_cap_evicts_the_oldest_entry_not_the_alphabetically_first(store, m
     assert list(json.loads(store.read_text())["work"]) == [repr(("k", f)) for f in ("n", "o", "a")]
 
 
-# ---------------------------------------------------------------------------------------------------- review round 3
-
-
 def test_learned_peaks_are_keyed_by_the_loaded_model(klein_pipe):
     mp.record(
         family = "some-new-dit",
@@ -756,7 +703,6 @@ def test_learned_peaks_are_keyed_by_the_loaded_model(klein_pipe):
     small = dm.refine_plan_from_loaded_weights(klein_pipe, plan, model = "org/dit-4b", **kw)
     assert small.estimates["measured_runtime_headroom_mib"] == 3072
     assert klein_pipe._unsloth_peak_identity[1] == "torchao:Int8Tensor|model:org/dit-4b|attn:native"
-    # a larger variant of the same family never reuses the smaller one's peak
     assert dm.refine_plan_from_loaded_weights(klein_pipe, plan, model = "org/dit-9b", **kw) is plan
 
 
@@ -795,15 +741,11 @@ def test_request_guard_keeps_the_learned_peaks_source_bucket(klein_pipe):
         learned,
         new.estimates.get("measured_learned_peak_pixels"),
     )
-    # the stored peak already covers 2 MP: a 2 MP request needs nothing beyond the load's reserve
     assert dm.measured_request_extra_mib(klein_pipe, width = 1448, height = 1448) == 0
 
 
-# ---------------------------------------------------------------------------------------------------- review round 4
-
-
 class _FakeCudaTorch:
-    """Allocator-wide peak stats, as torch keeps them: a reset by one render erases another's high-water mark."""
+    """As in torch, peak stats are allocator-wide: one render's reset erases another's peak."""
 
     def __init__(self):
         self.allocated = 0
@@ -844,22 +786,22 @@ def test_overlapping_peak_probes_on_one_card_record_nothing(monkeypatch):
     fake = _FakeCudaTorch()
     monkeypatch.setitem(__import__("sys").modules, "torch", fake)
     first = mp.PeakProbe("cuda:0")
-    fake.alloc(5000)  # the first render's largest phase
+    fake.alloc(5000)
     fake.free(5000)
-    second = mp.PeakProbe("cuda:0")  # a render on the other executor resets the card's peak
+    second = mp.PeakProbe("cuda:0")
     fake.alloc(100)
     fake.free(100)
-    assert first.finish() is None  # would read 100 MiB, not 5000
+    assert first.finish() is None
     assert second.finish() is None
     alone = mp.PeakProbe("cuda:0")
     fake.alloc(700)
     assert alone.finish() == 700
     del alone
-    dropped = mp.PeakProbe("cuda:0")  # a failed render never finishes its probe
+    dropped = mp.PeakProbe("cuda:0")
     del dropped
     after = mp.PeakProbe("cuda:0")
     fake.alloc(300)
-    assert after.finish() == 300  # not spoiled by the abandoned probe
+    assert after.finish() == 300
 
 
 def test_partial_hook_failure_in_the_lower_residency_retry_propagates(monkeypatch):
@@ -893,7 +835,6 @@ def test_learned_peaks_are_keyed_by_vae_savers(klein_pipe):
     kw = dict(family = "some-new-dit", speed_mode = "default", attention = "native", model = "org/dit")
     tiled = dm.refine_plan_from_loaded_weights(klein_pipe, plan, vae = "tiled+sliced", **kw)
     assert tiled.estimates["measured_runtime_headroom_mib"] == 3072
-    # an untiled load never reuses the tiled decode's peak
     assert dm.refine_plan_from_loaded_weights(klein_pipe, plan, vae = "full", **kw) is plan
     assert (
         dm.vae_saver_tag(True, True) == "tiled+sliced" and dm.vae_saver_tag(False, False) == "full"
@@ -952,9 +893,6 @@ def test_video_request_overlapped_by_another_render_records_nothing(store, monke
     assert not mp.close_window("cuda:0", image)
 
 
-# ---------------------------------------------------------------------------------------------------- review round 5
-
-
 def test_learned_peaks_are_keyed_by_text_encoder_precision(klein_pipe):
     mp.record(
         family = "some-new-dit",
@@ -970,7 +908,6 @@ def test_learned_peaks_are_keyed_by_text_encoder_precision(klein_pipe):
     )
     quantised = dm.refine_plan_from_loaded_weights(klein_pipe, plan, te = "int8", **kw)
     assert quantised.estimates["measured_runtime_headroom_mib"] == 3072
-    # a dense encoder never reuses the quantised encoder's peak
     assert dm.refine_plan_from_loaded_weights(klein_pipe, plan, te = "dense", **kw) is plan
     src = (__import__("pathlib").Path(dm.__file__).parent / "diffusion.py").read_text(
         encoding = "utf-8"
@@ -996,7 +933,7 @@ def test_vae_key_names_only_the_savers_the_pipeline_can_engage():
     src = (__import__("pathlib").Path(dm.__file__).parent / "diffusion.py").read_text(
         encoding = "utf-8"
     )
-    # after placement the key follows the savers that actually engaged, and the reserve follows the key
+    # After placement the key follows the savers that engaged, and the reserve follows the key.
     after_apply = src.index("plan = applied_plan(pipe, plan)")
     assert (
         'with_label_part(identity[1], "vae", live_vae_saver_tag(pipe))'
@@ -1019,7 +956,7 @@ def test_deferred_profile_sizes_requests_from_the_flat_estimate(klein_pipe):
         False,
     )
     assert dm.measured_request_extra_mib(klein_pipe, width = 1024, height = 1024) == 0
-    klein_pipe._unsloth_peak_static = True  # the deferred profile engaged after placement
+    klein_pipe._unsloth_peak_static = True
     flat = dm.estimate_image_runtime_mib(
         width = 1024, height = 1024, batch_size = 1, family = "some-new-dit"
     )
@@ -1087,7 +1024,6 @@ def test_quadratic_attention_peaks_scale_with_pixels_squared(store):
     mp.record(**kw, width = 1088, height = 1024, peak_mib = 1000, quadratic = True)
     ratio = 2 * 1024 * 1024 / float(1088 * 1024)
     assert mp.lookup(**kw, width = 1448, height = 1448) >= int(1000 * ratio * ratio)
-    # a request above every recorded bucket scales the largest one squared too
     assert mp.lookup(**kw, width = 2048, height = 2048) >= int(1000 * ratio * ratio) * 4
 
 
@@ -1142,9 +1078,6 @@ def test_residency_fit_registers_its_video_measurement_window():
     assert src.count("dev = _open_window(module, dev)") == 2
 
 
-# ---------------------------------------------------------------------------------------------------- review round 6
-
-
 def test_request_guard_scales_a_reserved_peak_to_the_request_bucket(klein_pipe):
     klein_pipe._unsloth_peak_identity = ("flux.2-klein", "torchao:Int8Tensor", "default")
     klein_pipe._unsloth_measured_reserve = (
@@ -1157,7 +1090,7 @@ def test_request_guard_scales_a_reserved_peak_to_the_request_bucket(klein_pipe):
         1 << 20,
         False,
     )
-    # 1088x1024 crosses into the 2 MP bucket: 4000 x 2 x 1.15 = 9200 -> 9216, not 1.06x
+    # 1088x1024 is in the 2 MP bucket: 4000 x 2 x 1.15 = 9200 -> 9216.
     assert dm.measured_request_extra_mib(klein_pipe, width = 1088, height = 1024) == 9216 - 4608
     klein_pipe._unsloth_measured_reserve = (
         4608,
@@ -1255,13 +1188,10 @@ def test_peak_model_identity_reads_the_unsloth_mirror_on_a_fresh_install(monkeyp
     assert diffusion._peak_model_identity(
         "unsloth/dit-GGUF", "dit-Q4.gguf", "gguf", "black-forest-labs/FLUX.2-klein-4B"
     ) == ("unsloth/dit-GGUF/dit-Q4.gguf@g1+unsloth/FLUX.2-klein-4B@m1")
-    # No mirror and no cached revision: still unknown.
     assert diffusion._peak_model_identity("org/unmirrored", None, "pipeline", None) == "unknown"
 
 
 def test_peak_model_identity_keys_on_the_repo_the_load_fetched(monkeypatch):
-    """An upstream cache holding only model_index.json while the load pulled the weights from the mirror: the key
-    names the mirror the load read, not the upstream id whose index happens to be cached (and vice versa)."""
     import core.inference.diffusion as diffusion
     import core.inference.diffusion_component_sizes as sizes
     import core.inference.diffusion_families as families
@@ -1288,15 +1218,12 @@ def test_peak_model_identity_keys_on_the_repo_the_load_fetched(monkeypatch):
         diffusion._peak_model_identity("unsloth/dit-GGUF", "dit-Q4.gguf", "gguf", up, mirror)
         == f"unsloth/dit-GGUF/dit-Q4.gguf@g1+{mirror}@m1"
     )
-    # The load read the upstream bytes but only the mirror's revision is cached: no key, never the mirror's.
     del revisions[(up, None)]
     assert diffusion._peak_model_identity(up, None, "pipeline", up, up) == "unknown"
     assert diffusion._peak_model_identity(up, None, "pipeline", up, mirror) == f"{mirror}@m1"
 
 
 def test_video_peak_key_names_the_repo_the_load_fetched(monkeypatch):
-    """An upstream video cache holding only model_index.json while the load staged the complete mirror: the video
-    calibration key names the mirror the weights came from, not the partial upstream snapshot."""
     import core.inference.diffusion_component_sizes as sizes
     import core.inference.video as video
 
@@ -1318,11 +1245,10 @@ def test_video_peak_key_names_the_repo_the_load_fetched(monkeypatch):
 
     assert video._calibration_revision(state(mirror)) == f"{mirror}@m1"
     assert video._calibration_revision(state(up)) == f"{up}@u1"
-    # no load decision: the upstream's own revision, as before
     assert video._calibration_revision(state(None)) == f"{up}@u1"
     src = "".join((__import__("pathlib").Path(video.__file__)).read_text(encoding = "utf-8").split())
     assert "fetch_base" in video._VideoLoadState.__dataclass_fields__
-    # both torch loaders (load_pipeline, the H3 modular pipeline) hand their fetch repo to the state
+    # Both torch loaders (load_pipeline, H3 modular) hand their fetch repo to the state.
     assert src.count("base_repo=base,fetch_base=fetch_base,") == 2
 
 
@@ -1335,7 +1261,7 @@ def test_phase_table_seed_needs_its_measured_configuration(klein_pipe):
         encoding = "utf-8"
     )
     at = src.index("pipe._unsloth_phase_seeds = (")
-    window = " ".join(src[at : at + 300].split())  # the formatter may wrap the expression
+    window = " ".join(src[at : at + 300].split())
     assert (
         "_calibrated_activation(fam, target, unpriced_references_ok = True) is not None" in window
     )
@@ -1383,7 +1309,7 @@ def test_the_setup_oom_retry_frees_what_the_failed_setup_allocated(monkeypatch):
 
     def installer(module, **kwargs):
         if not scratch_refs:
-            scratch = torch.empty(1 << 20, dtype = torch.float32)  # 4 MiB held by the failing frame
+            scratch = torch.empty(1 << 20, dtype = torch.float32)
             scratch_refs.append(weakref.ref(scratch))
             raise torch.OutOfMemoryError("CUDA out of memory: injected group setup failure")
         alive_at_retry.append(scratch_refs[0]() is not None)
@@ -1418,9 +1344,7 @@ def test_the_setup_oom_retry_frees_what_the_failed_setup_allocated(monkeypatch):
     assert policy == dm.OFFLOAD_GROUP and dm.applied_plan(pipe, plan).estimates["setup_oom_retry"]
     assert alive_at_retry == [False]
     assert scratch_refs[0]() is None
-    assert (
-        getattr(pipe, dm._GROUP_OFFLOAD_FAILURE_ATTR, None) is None
-    )  # cleared once the retry took over
+    assert getattr(pipe, dm._GROUP_OFFLOAD_FAILURE_ATTR, None) is None
 
 
 def test_a_stored_setup_failure_keeps_its_kind_but_not_its_traceback():
@@ -1436,7 +1360,7 @@ def test_a_stored_setup_failure_keeps_its_kind_but_not_its_traceback():
     except RuntimeError as exc:
         dm._set_group_offload_failure(pipe, exc)
     stored = getattr(pipe, dm._GROUP_OFFLOAD_FAILURE_ATTR)
-    assert dm._is_oom(stored)  # the OOM in the cause chain still classifies
+    assert dm._is_oom(stored)
     assert stored.__traceback__ is None and stored.__cause__ is None and stored.__context__ is None
     assert str(stored) == "RuntimeError: compile failed" and stored.type_name == "RuntimeError"
     dm._set_group_offload_failure(pipe, ValueError("no block list"))
@@ -1462,9 +1386,6 @@ def test_video_window_stays_open_until_the_high_water_mark_is_read(store, monkey
     with monkeypatch.context() as m:
         m.setitem(__import__("sys").modules, "torch", _Torch)
         assert vsr.record_request_peak(types.SimpleNamespace(transformer = module)) is None
-
-
-# ---------------------------------------------------------------------------------------------------- review round 7
 
 
 def _probe_state(monkeypatch, label, **live):
@@ -1497,7 +1418,7 @@ def test_local_pipeline_identity_covers_its_weight_files(tmp_path):
     weights = tmp_path / "transformer" / "diffusion_pytorch_model.safetensors"
     weights.write_bytes(b"0" * 64)
     before = diffusion._peak_model_identity(str(tmp_path), None, "pipeline", None)
-    weights.write_bytes(b"0" * 128)  # a heavier build, same manifests
+    weights.write_bytes(b"0" * 128)
     after = diffusion._peak_model_identity(str(tmp_path), None, "pipeline", None)
     assert before != "unknown" and after != "unknown" and before != after
 
@@ -1531,7 +1452,7 @@ def test_render_with_a_toggled_step_cache_is_not_probed(monkeypatch):
     diffusion, state = _probe_state(monkeypatch, "q|cache:off|vae:full|attn:native")
     monkeypatch.setattr(diffusion, "stream_window_pad_mib", lambda pipe: 0)
     assert diffusion._start_peak_probe(state) is not None
-    state.transformer_cache = "fbcache"  # a high-step request auto-engaged FBCache
+    state.transformer_cache = "fbcache"
     assert diffusion._start_peak_probe(state) is None
     src = (__import__("pathlib").Path(dm.__file__).parent / "diffusion.py").read_text(
         encoding = "utf-8"
@@ -1542,7 +1463,7 @@ def test_render_with_a_toggled_step_cache_is_not_probed(monkeypatch):
 def test_deferred_profile_retags_the_speed_tier(monkeypatch):
     diffusion, state = _probe_state(monkeypatch, "q|vae:full|attn:native")
     monkeypatch.setattr(diffusion, "stream_window_pad_mib", lambda pipe: 0)
-    state.speed_mode = "default"  # the deferred profile engaged the default tier
+    state.speed_mode = "default"
     assert (
         diffusion._start_peak_probe(state) is None
     )  # an off-tier key never takes a compiled render
@@ -1557,9 +1478,6 @@ def test_deferred_profile_retags_the_speed_tier(monkeypatch):
     )
 
 
-# ---------------------------------------------------------------------------------------------------- review round 8
-
-
 def test_failed_video_request_closes_its_measurement_window():
     window = mp.open_window("cuda:0")
     module = types.SimpleNamespace(
@@ -1567,7 +1485,7 @@ def test_failed_video_request_closes_its_measurement_window():
     )
     vsr.discard_request(types.SimpleNamespace(transformer = module))
     assert module._unsloth_video_pending is None and module._unsloth_video_window is None
-    later = mp.open_window("cuda:0")  # an image render after the cancelled video
+    later = mp.open_window("cuda:0")
     assert mp.close_window("cuda:0", later)
     src = (__import__("pathlib").Path(vsr.__file__).parent / "video.py").read_text(encoding = "utf-8")
     assert 'video_stream_residency.discard_request(getattr(state, "pipe", None))' in src
@@ -1629,7 +1547,7 @@ def test_failed_capture_video_peak_never_reaches_the_keyed_or_persisted_peaks(st
         return module, _Torch
 
     module, torch_stub = render(15000)
-    captures["n"] += 1  # the capture failed during this render
+    captures["n"] += 1
     with monkeypatch.context() as m:
         m.setitem(__import__("sys").modules, "torch", torch_stub)
         vsr.record_request_peak(types.SimpleNamespace(transformer = module))
@@ -1641,9 +1559,6 @@ def test_failed_capture_video_peak_never_reaches_the_keyed_or_persisted_peaks(st
     assert vsr.measured_extra_mib(key, work) == 3000
 
 
-# ---------------------------------------------------------------------------------------------------- review round 9
-
-
 def test_graphs_left_by_an_unrecorded_render_stop_image_sampling(store, monkeypatch):
     import core.inference.diffusion_cuda_graph as cg
 
@@ -1653,11 +1568,11 @@ def test_graphs_left_by_an_unrecorded_render_stop_image_sampling(store, monkeypa
     live = {0: 3, 1: 0}
     monkeypatch.setattr(cg, "live_graph_count", lambda index: live.get(index, 0))
     assert diffusion._start_peak_probe(state) is not None  # the load's own graphs are the baseline
-    live[1] = 5  # another card's graphs never count
+    live[1] = 5
     assert diffusion._start_peak_probe(state) is not None
-    live[0] = 5  # a cache-served render recorded graphs on this card and was not sampled
+    live[0] = 5
     assert diffusion._start_peak_probe(state) is None
-    live[0] = 0  # an OOM reset freed every graph: nothing unaccounted is left
+    live[0] = 0
     assert diffusion._start_peak_probe(state) is not None
 
 
@@ -1667,9 +1582,7 @@ def test_graphs_a_recorded_render_captured_keep_sampling_open(store, monkeypatch
 
     monkeypatch.setattr(mp, "device_name", lambda dev: "NVIDIA L4")
     monkeypatch.setattr(cg, "failed_capture_count", lambda: 0)
-    monkeypatch.setattr(
-        cg, "live_graph_count", lambda index: 4
-    )  # recorded during this sampled render
+    monkeypatch.setattr(cg, "live_graph_count", lambda index: 4)
     pipe = types.SimpleNamespace(
         _unsloth_peak_identity = ("some-new-dit", "q", "default"), _unsloth_peak_graphs = 0
     )
@@ -1693,7 +1606,7 @@ def test_graphs_left_by_a_discarded_video_request_stop_video_sampling(store, mon
     module = types.SimpleNamespace(_unsloth_video_calibration_key = None)
     pipe = types.SimpleNamespace(transformer = module)
     vsr._open_window(module, torch.device("cuda", 0))
-    live[0] += 1  # the request recorded a graph, then was cancelled
+    live[0] += 1
     vsr.discard_request(pipe)
     vsr._open_window(module, torch.device("cuda", 0))
     module._unsloth_video_pending = (1280 * 704 * 49, 0, torch.device("cuda", 0))
@@ -1725,7 +1638,7 @@ def test_live_graph_count_is_per_device_and_drops_reset_graphs():
     bg._LIVE_BLOCKS.add(blocks)
     try:
         assert cg.live_graph_count(0) == 6 and cg.live_graph_count(1) == 3
-        a.cache.clear()  # reset_all
+        a.cache.clear()
         assert cg.live_graph_count(0) == 4
     finally:
         cg._LIVE_WRAPPERS.discard(a)
@@ -1741,17 +1654,14 @@ def test_render_without_the_familys_cfg_records_under_its_cfg_off_key(monkeypatc
     state.pipe._unsloth_peak_cfg = True
     assert diffusion._start_peak_probe(state) is not None
     assert "cfg:off" not in diffusion._live_peak_identity(state)[1]
-    # guidance off (Z-Image-Turbo's default): half the denoiser batch, recorded under its own key, not skipped
     state.pipe._unsloth_peak_cfg = False
     assert diffusion._start_peak_probe(state) is not None
     assert diffusion._live_peak_identity(state)[1].endswith("|cfg:off")
-    # an unknown guidance mode and CFG on a family that never runs it still record nothing
     state.pipe._unsloth_peak_cfg = None
     assert diffusion._start_peak_probe(state) is None
     state.family = types.SimpleNamespace(uses_negative_prompt = False)
     state.pipe._unsloth_peak_cfg = True
     assert diffusion._start_peak_probe(state) is None
-    # kill switch: the old behaviour (a render without CFG records nothing)
     state.family = types.SimpleNamespace(uses_negative_prompt = True)
     state.pipe._unsloth_peak_cfg = False
     monkeypatch.setenv(dm.LEARNED_PEAKS_CFG_OFF_ENV, "0")
@@ -1794,9 +1704,8 @@ def test_cfg_family_places_from_its_cfg_off_peak_and_cfg_requests_take_the_flat_
         True,
         True,
     )
-    # a request without CFG is covered by the peak the load reserved
     assert dm.measured_request_extra_mib(klein_pipe, width = 1024, height = 1024, cfg = False) == 0
-    # a CFG request (or unknown) is sized from the flat estimate: the doubled batch was never measured
+    # A CFG or unknown request uses the flat estimate: the doubled batch was never measured.
     flat = dm.estimate_image_runtime_mib(
         width = 1024, height = 1024, batch_size = 1, family = "some-new-dit"
     )
@@ -1806,7 +1715,6 @@ def test_cfg_family_places_from_its_cfg_off_peak_and_cfg_requests_take_the_flat_
         > 0
     )
     assert dm.measured_request_extra_mib(klein_pipe, width = 1024, height = 1024) == flat - 3072
-    # once a CFG render is recorded, the CFG key wins
     mp.record(
         family = "some-new-dit",
         quant = "torchao:Int8Tensor|attn:native",
@@ -1818,7 +1726,6 @@ def test_cfg_family_places_from_its_cfg_off_peak_and_cfg_requests_take_the_flat_
     cfg_new = dm.refine_plan_from_loaded_weights(klein_pipe, plan, **kw)
     assert cfg_new.estimates["measured_learned_cfg_off"] is False
     assert cfg_new.estimates["measured_runtime_headroom_mib"] == 4096
-    # a family that never runs CFG never reads a cfg:off key
     klein_pipe._unsloth_peak_expects_cfg = False
     mp._cache.update(path = None, mtime = None, data = None)
 
@@ -1830,7 +1737,6 @@ def test_cfg_off_keys_are_wired_into_the_load_and_guard():
     src = "".join(src.split())  # whitespace-free: the formatter may wrap these lines
     for needle in (
         'pipe._unsloth_peak_expects_cfg = bool(getattr(fam, "uses_negative_prompt", False))',
-        # the guard's CFG value reaches the pricer through the split-aware wrapper
         "guard_cfg, extra_mib = split_aware_request_extra(state.pipe, guard_cfg, workflow, lambda cfg:",
         "cfg = cfg, unpriced_references = guard_unpriced_refs,",
         'plan.estimates.get("measured_learned_cfg_off", False),',
@@ -1850,9 +1756,6 @@ def test_render_forced_eager_while_the_compile_is_pending_is_not_probed(monkeypa
         assert diffusion._start_peak_probe(state) is None
     finally:
         bg._FORCE_EAGER.reset(token)
-
-
-# ---------------------------------------------------------------------------------------------------- review round 10
 
 
 def test_render_with_lora_adapters_is_not_probed(monkeypatch):
@@ -1889,7 +1792,7 @@ def test_learned_reserve_falls_back_to_the_flat_estimate_with_loras_or_a_failed_
     klein_pipe._unsloth_loras = (("style", "/loras/style.safetensors", 0.8),)
     assert dm.measured_request_extra_mib(klein_pipe, width = 1024, height = 1024) == flat - 3072
     klein_pipe._unsloth_loras = ()
-    klein_pipe._unsloth_peak_static = True  # a planned VAE saver failed to engage
+    klein_pipe._unsloth_peak_static = True
     assert dm.measured_request_extra_mib(klein_pipe, width = 1024, height = 1024) == flat - 3072
 
 
@@ -1897,7 +1800,7 @@ def test_store_written_under_other_runtimes_is_ignored(store, monkeypatch):
     kw = dict(family = "some-new-dit", quant = "q", speed_mode = "default")
     assert mp.record(**kw, width = 1024, height = 1024, peak_mib = 2000)
     assert mp.lookup(**kw) == 2000
-    monkeypatch.setattr(mp, "_runtime", ["torch=9.9|diffusers=9.9|cuda=99"])  # an upgraded runtime
+    monkeypatch.setattr(mp, "_runtime", ["torch=9.9|diffusers=9.9|cuda=99"])
     mp._cache.update(path = None, mtime = None, data = None)
     assert mp.lookup(**kw) is None
 
@@ -1906,8 +1809,8 @@ def test_quadratic_peaks_scale_linearly_across_the_batch(store, klein_pipe):
     kw = dict(family = "some-new-dit", quant = "q", speed_mode = "default")
     assert not mp.record(**kw, width = 1024, height = 1024, batch_size = 2, peak_mib = 3000, quadratic = True)
     assert mp.record(**kw, width = 1024, height = 1024, peak_mib = 1000, quadratic = True)
-    assert mp.lookup(**kw, width = 1024, height = 1024, batch_size = 2) == 2000  # not 4000
-    assert mp.lookup(**kw, width = 1448, height = 1448) >= 4000  # pixels still square
+    assert mp.lookup(**kw, width = 1024, height = 1024, batch_size = 2) == 2000
+    assert mp.lookup(**kw, width = 1448, height = 1448) >= 4000
     klein_pipe._unsloth_peak_identity = ("flux.2-klein", "torchao:Int8Tensor", "default")
     klein_pipe._unsloth_measured_reserve = (
         4608,
@@ -1926,9 +1829,6 @@ def test_quadratic_peaks_scale_linearly_across_the_batch(store, klein_pipe):
     )
 
 
-# ---------------------------------------------------------------------------------------------------- review round 11
-
-
 def test_resident_text_encoders_add_their_streaming_window(monkeypatch):
     torch = pytest.importorskip("torch")
     import core.inference.diffusion_offload_prefetch as prefetch
@@ -1937,7 +1837,7 @@ def test_resident_text_encoders_add_their_streaming_window(monkeypatch):
     dit, encoder = torch.nn.Linear(4, 4), torch.nn.Linear(1024, 1024, bias = False)  # 4 MiB fp32 leaf
     streamed = types.SimpleNamespace(_unsloth_resident = False)
     resident = types.SimpleNamespace(_unsloth_resident = True)
-    groups = {id(dit): [streamed], id(encoder): [resident]}  # streamed denoiser, resident encoder
+    groups = {id(dit): [streamed], id(encoder): [resident]}
     monkeypatch.setattr(dm, "_offload_groups", lambda module: groups.get(id(module), []))
     pipe = types.SimpleNamespace(components = {"transformer": dit, "text_encoder": encoder})
     assert dm.stream_window_pad_mib(pipe) == 8  # (depth + 1) x the largest encoder leaf
@@ -1968,14 +1868,11 @@ def test_video_peaks_are_persisted_on_the_streamed_baseline(store, monkeypatch):
             m.setitem(__import__("sys").modules, "torch", _Torch)
             vsr.record_request_peak(types.SimpleNamespace(transformer = module))
 
-    render(None)  # placement unknown: nothing persisted
+    render(None)
     assert mp.work_peaks(vsr._store_key(key)) == {}
     render(700)  # every group resident: the prefetch window a streamed load holds is added
     assert mp.work_peaks(vsr._store_key(key)) == {work: 3700}
     assert vsr.measured_extra_mib(key, work) == 3700
-
-
-# --------------------------------------------------------------------------------------------------- review round 12
 
 
 def test_a_graph_replaced_in_a_full_cache_stops_image_sampling(store, monkeypatch):
@@ -1987,10 +1884,10 @@ def test_a_graph_replaced_in_a_full_cache_stops_image_sampling(store, monkeypatc
     monkeypatch.setattr(cg, "live_graph_count", lambda index: 4)
     gen = {0: 7, 1: 0}
     monkeypatch.setattr(cg, "capture_generation", lambda index: gen.get(index, 0))
-    assert diffusion._start_peak_probe(state) is not None  # the load's graphs are the baseline
-    gen[1] = 3  # another card's captures never count
     assert diffusion._start_peak_probe(state) is not None
-    gen[0] = 8  # a full cache evicted one graph and captured its replacement: same count, new graph
+    gen[1] = 3
+    assert diffusion._start_peak_probe(state) is not None
+    gen[0] = 8  # A full cache evicted one graph and captured a replacement: same count, new graph.
     assert diffusion._start_peak_probe(state) is None
 
 
@@ -2026,7 +1923,7 @@ def test_runtime_stamp_names_installed_kernel_packages(monkeypatch):
     assert "sageattention=2.2.0" in stamp and "xformers" not in stamp
     monkeypatch.setattr(mp, "_runtime", [])
     monkeypatch.setattr(md, "version", lambda d: "2.3.0" if d == "sageattention" else fake(d))
-    assert mp.runtime_stamp() != stamp  # a kernel upgrade drops the stored peaks
+    assert mp.runtime_stamp() != stamp
 
 
 def test_attention_scaling_unknown_render_is_not_recorded(store, monkeypatch):
@@ -2045,7 +1942,7 @@ def test_attention_scaling_unknown_render_is_not_recorded(store, monkeypatch):
         diffusion, "sdpa_subquadratic_confirmed", lambda target, *_: answers["fused"]
     )
     target = types.SimpleNamespace(device = "cuda:0")
-    assert not diffusion._attention_scaling_known(target, "native")  # the probe answered nothing
+    assert not diffusion._attention_scaling_known(target, "native")
     assert not diffusion._attention_scaling_known(None, None)
     assert diffusion._attention_scaling_known(
         None, "sage"
@@ -2062,9 +1959,7 @@ def test_attention_scaling_unknown_render_is_not_recorded(store, monkeypatch):
 
     pipe = render()
     assert mp.lookup(**kw, width = 1024, height = 1024) is None
-    assert (
-        getattr(pipe, "_unsloth_peak_graphs", None) is None
-    )  # an unrecorded render moves no graph baseline
+    assert getattr(pipe, "_unsloth_peak_graphs", None) is None
     answers["fused"] = True
     render()
     assert mp.lookup(**kw, width = 1024, height = 1024) is not None
@@ -2086,8 +1981,8 @@ def test_partially_resident_denoiser_pads_the_window_difference(monkeypatch):
     monkeypatch.setattr(dm, "_streamed_group_window_mib", lambda pipe: 900)
     assert dm.stream_window_pad_mib(pipe) == 0
     monkeypatch.setattr(dm, "_streamed_group_window_mib", lambda pipe: -1)
-    assert dm.stream_window_pad_mib(pipe) is None  # unsized: not recorded
-    groups[0]._unsloth_resident = False  # fully streamed: already the baseline
+    assert dm.stream_window_pad_mib(pipe) is None
+    groups[0]._unsloth_resident = False
     assert dm.stream_window_pad_mib(pipe) == 0
 
 
@@ -2120,17 +2015,12 @@ def test_a_graph_replaced_in_a_full_cache_stops_video_sampling(monkeypatch):
     module = types.SimpleNamespace()
     dev = torch.device("cuda", 0)
     vsr._open_window(module, dev)
-    assert module._unsloth_video_graphs_clean  # the load's graphs are the baseline
+    assert module._unsloth_video_graphs_clean
     vsr._open_window(module, dev)
     assert module._unsloth_video_graphs_clean
-    gen[0] = (
-        8  # a discarded request evicted one graph and captured its replacement: same count, new graph
-    )
+    gen[0] = 8  # An evicted and recaptured graph leaves the count unchanged.
     vsr._open_window(module, dev)
     assert not module._unsloth_video_graphs_clean
-
-
-# --------------------------------------------------------------------------------------------------- review round 14
 
 
 def test_unseeded_reserve_scales_without_the_store(store, klein_pipe):
@@ -2149,7 +2039,7 @@ def test_unseeded_reserve_scales_without_the_store(store, klein_pipe):
     assert (
         mp.lookup(family = "some-new-dit", quant = "torchao:Int8Tensor", speed_mode = "default") is None
     )
-    # the store holds nothing (evicted, deleted, unwritable): a larger request still scales the reserved peak
+    # The store holds nothing, yet a larger request still scales the reserved peak.
     assert dm.measured_request_extra_mib(klein_pipe, width = 2048, height = 2048) > 0
     assert dm.measured_request_extra_mib(klein_pipe, width = 1024, height = 1024) == 0
 
@@ -2164,17 +2054,12 @@ def test_another_pipelines_reset_keeps_this_pipes_capture_dirty(monkeypatch):
     monkeypatch.setattr(cg, "live_graph_count", lambda index: live[0])
     monkeypatch.setattr(cg, "capture_generation", lambda index: gen[0])
     assert diffusion._start_peak_probe(state) is not None  # baseline: 6 graphs, generation 10
-    live[0], gen[0] = 7, 11  # this pipe captured one graph in a render that was not recorded
+    live[0], gen[0] = 7, 11
     assert diffusion._start_peak_probe(state) is None
-    live[0] = (
-        3  # a video pipeline on the same card reset its 4 graphs; this pipe's capture is still alive
-    )
+    live[0] = 3  # A video pipeline reset its 4 graphs; this pipe's capture is still alive.
     assert diffusion._start_peak_probe(state) is None
-    live[0] = 0  # nothing alive on the card: nothing unaccounted can remain
+    live[0] = 0
     assert diffusion._start_peak_probe(state) is not None
-
-
-# --------------------------------------------------------------------------------------------------- review round 15
 
 
 def test_record_reports_whether_the_store_holds_the_sample(store):
@@ -2200,7 +2085,7 @@ def test_unpersisted_image_sample_keeps_its_graphs_dirty(store, monkeypatch):
         _unsloth_peak_identity = ("some-new-dit", "q", "default"), _unsloth_peak_graphs = 0
     )
     state = types.SimpleNamespace(pipe = pipe, speed_mode = "default")
-    monkeypatch.setattr(mp, "record", lambda **kw: False)  # the store is unavailable
+    monkeypatch.setattr(mp, "record", lambda **kw: False)
     diffusion._record_peak_probe(state, _Probe(2400), width = 1024, height = 1024, batch_size = 1)
     assert pipe._unsloth_peak_graphs == 0
     monkeypatch.setattr(mp, "record", lambda **kw: kw["held"].append(True) or True)
@@ -2229,7 +2114,7 @@ def test_local_weight_shards_change_the_video_revision(tmp_path, monkeypatch):
     shard = tmp_path / "transformer" / "diffusion_pytorch_model.safetensors"
     shard.write_bytes(b"a" * 8)
     before = diffusion._peak_model_identity(str(tmp_path), None, "pipeline", None)
-    shard.write_bytes(b"b" * 16)  # same manifests, new weights
+    shard.write_bytes(b"b" * 16)
     after = diffusion._peak_model_identity(str(tmp_path), None, "pipeline", None)
     assert before != "unknown" and before != after
 
@@ -2249,9 +2134,6 @@ def test_learned_peak_label_carries_the_graph_mode(klein_pipe, monkeypatch):
     )
     assert 'label = with_label_part(label, "graphs", _live_graph_mode(state))' in src
     assert "graphs = peak_graphs," in src
-
-
-# --------------------------------------------------------------------------------------------------- review round 16
 
 
 def test_whole_step_and_block_graphs_record_under_distinct_keys(store):
@@ -2293,9 +2175,9 @@ def test_torchao_variants_of_one_weight_class_do_not_share_a_label(monkeypatch):
     variant = {"weights": {"Linear/Int8Tensor/convrot256": 1}}
     assert dm.denoiser_quant_label(pipe) != plain  # ConvRot: same class, other kernels
     variant = {"weights": {"Linear/Int8Tensor/act_int8": 1}}
-    assert dm.denoiser_quant_label(pipe) != plain  # W8A8 vs weight-only
+    assert dm.denoiser_quant_label(pipe) != plain
     variant = {"weights": "unavailable: RuntimeError"}
-    assert not mp.identified(dm.denoiser_quant_label(pipe))  # unreadable: neither read nor recorded
+    assert not mp.identified(dm.denoiser_quant_label(pipe))
 
 
 def test_partially_resident_text_encoder_pads_the_window_difference(monkeypatch):
@@ -2313,25 +2195,20 @@ def test_partially_resident_text_encoder_pads_the_window_difference(monkeypatch)
     ]
     monkeypatch.setattr(dm, "_offload_groups", lambda module: groups)
     pipe = types.SimpleNamespace(components = {"text_encoder": te})
-    # largest leaf 4 MiB x 2 = 8 MiB when fully streamed; the render streamed only the 1 MiB leaf (2 MiB in flight)
+    # Fully streamed holds 4 MiB x 2 = 8 MiB; the render streamed the 1 MiB leaf (2 MiB).
     assert dm._encoder_stream_window_mib(pipe) == 6
-    groups[0]._unsloth_resident = False  # fully streamed: already the baseline
+    groups[0]._unsloth_resident = False
     assert dm._encoder_stream_window_mib(pipe) == 0
-
-
-# --------------------------------------------------------------------------------------------------- review round 17
 
 
 def test_graph_mode_envelope_covers_either_mode(store):
     base = dict(family = "flux.2-klein", speed_mode = "default")
-    # a 3000 MiB step peak covering 4 MP, a 2900 MiB block peak covering 1 MP
     assert mp.record(**base, quant = "q|graphs:step", width = 2048, height = 2048, peak_mib = 3000)
     assert mp.record(**base, quant = "q|graphs:blocks", width = 1024, height = 1024, peak_mib = 2900)
     blocks = mp.lookup_bucket(**base, quant = "q|graphs:blocks", width = 1024, height = 1024)
     peak, pixels, quadratic = mp.lookup_bucket(**base, quant = "q|graphs:on", width = 1024, height = 1024)
     assert peak == 3000 and pixels == blocks[1]  # the larger peak over the smaller covered bucket
     assert not quadratic
-    # a later 2 MP request scaled from the envelope covers what the block entry alone asks for
     want = mp.resolution_bucket(1448, 1448, 1)
     assert peak * want / pixels >= mp.lookup(
         **base, quant = "q|graphs:blocks", width = 1448, height = 1448
@@ -2359,14 +2236,11 @@ def test_in_process_video_peak_is_on_the_streamed_baseline(monkeypatch):
             assert vsr.record_request_peak(types.SimpleNamespace(transformer = module)) == 3000
         return module
 
-    run(None)  # unknown placement: nothing enters the keyed table
+    run(None)
     assert vsr.measured_extra_mib(key, work) is None
-    module = run(600)  # groups kept resident: the reused peak includes the prefetch window
+    module = run(600)
     assert vsr.measured_extra_mib(key, work) == 3600
-    assert module._unsloth_video_peaks[work] == 3000  # the module's own diagnostic stays raw
-
-
-# --------------------------------------------------------------------------------------------------- review round 18
+    assert module._unsloth_video_peaks[work] == 3000
 
 
 def test_capture_generation_increments_are_serialized(monkeypatch):
@@ -2418,15 +2292,12 @@ def test_poisoned_graph_load_records_no_video_calibration(monkeypatch):
             m.setitem(__import__("sys").modules, "torch", _Torch)
             vsr.record_request_peak(pipe)
 
-    handle.poisoned = True  # a failed capture poisoned the wrapper: later requests run eager
+    handle.poisoned = True
     run()
     assert vsr.measured_extra_mib(key, work) is None
-    handle.poisoned = False  # graphs live: the request records
+    handle.poisoned = False
     run()
     assert vsr.measured_extra_mib(key, work) == 3000
-
-
-# --------------------------------------------------------------------------------------------------- review round 19
 
 
 def test_partially_quantized_text_encoders_neither_read_nor_record(klein_pipe):
@@ -2439,7 +2310,7 @@ def test_partially_quantized_text_encoders_neither_read_nor_record(klein_pipe):
     assert diffusion._peak_te_label(None, None) == "dense"
     te = diffusion._peak_te_label("int8", partial)
     label = dm.learned_peak_label(klein_pipe, "native", "m", "none", te, "off", "off")
-    assert not mp.identified(label)  # a mixed build never reuses the fully quantised build's peak
+    assert not mp.identified(label)
     src = (__import__("pathlib").Path(dm.__file__).parent / "diffusion.py").read_text(
         encoding = "utf-8"
     )
@@ -2447,8 +2318,7 @@ def test_partially_quantized_text_encoders_neither_read_nor_record(klein_pipe):
 
 
 def test_a_split_render_records_no_learned_peak(monkeypatch):
-    # A split's probe sees only the primary card, padded to the streamed scale; its sample raised the shared max-wins
-    # key so the next load declined the split (Z-Image on 2x T4: headroom 5376 -> 8448 MiB, one card + group offload).
+    # A split probe sees only the primary card; its sample would raise the shared max-wins key.
     import core.inference.diffusion_layer_split_plan as lsp
     import core.inference.diffusion_multigpu as mg
 
@@ -2461,9 +2331,9 @@ def test_a_split_render_records_no_learned_peak(monkeypatch):
 
     state.pipe = _Pipe()
     monkeypatch.setattr(diffusion, "stream_window_pad_mib", lambda pipe: 0)
-    assert diffusion._start_peak_probe(state) is not None  # one card: measured
+    assert diffusion._start_peak_probe(state) is not None
     monkeypatch.setattr(lsp, "is_layer_split", lambda pipe: pipe is state.pipe)
-    assert diffusion._start_peak_probe(state) is None  # layer split
+    assert diffusion._start_peak_probe(state) is None
     monkeypatch.setattr(lsp, "is_layer_split", lambda pipe: False)
     monkeypatch.setitem(mg._PLACEMENTS, state.pipe, {"secondary": "cuda:1"})
-    assert diffusion._start_peak_probe(state) is None  # companion split
+    assert diffusion._start_peak_probe(state) is None

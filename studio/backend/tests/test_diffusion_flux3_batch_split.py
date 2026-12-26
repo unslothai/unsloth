@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Klein on two cards: an even batch without guidance runs half the batch per card (the batch split), a batch
-of one keeps the token split."""
-
 import sys
 
 import pytest
@@ -27,7 +24,7 @@ CH, JOINT = 8, 16
 
 
 def _assert_same(out, ref):
-    """Bit-exact only if GEMMs keep each row's bits at any row count; macOS Accelerate does not."""
+    """macOS Accelerate GEMMs do not keep each row's bits across row counts."""
     if sys.platform == "darwin":
         torch.testing.assert_close(out, ref, rtol = 1e-4, atol = 1e-5)
     else:
@@ -35,7 +32,7 @@ def _assert_same(out, ref):
 
 
 def _assert_batch_floor(out, ref):
-    """Half the rows per GEMM: CPU kernels may block a smaller batch differently, so equal to fp32 rounding only."""
+    """CPU kernels may block a smaller batch differently: fp32 rounding only."""
     torch.testing.assert_close(out, ref, rtol = 1e-5, atol = 1e-6)
 
 
@@ -86,7 +83,6 @@ def _loop(
     *,
     extra = None,
 ):
-    """The distilled denoise loop: one call per step, ids shared by every sample (``[S, 4]``)."""
     g = torch.Generator().manual_seed(1)
     latents = torch.randn(batch, IMG, CH, generator = g)
     emb = torch.randn(batch, TXT, JOINT, generator = g)
@@ -129,12 +125,11 @@ def test_an_even_batch_splits_by_batch_and_matches_one_card(batch, compact):
     router, built = _router(model)
     out = _loop(model, batch)
     _assert_batch_floor(out, ref)
-    # step 1 learns there is one call per step, so steps 2-4 run half the batch per card
+    # Step 1 learns there is one call per step, so only later steps split.
     assert router.stats["batch_splits"] == STEPS - 1, router.stats
     assert router.stats["sequence_splits"] == 0, router.stats
     assert sp.STATS["forwards"] == 0
     assert len(built) == 1
-    # the copy carries the source's call log; each split call ran half the batch on each side
     assert router.stats["batch_split_skip"] is None
 
 
@@ -150,7 +145,6 @@ def test_a_batch_of_one_keeps_the_token_split():
 
 
 def test_an_edit_batch_splits_with_its_reference_tokens():
-    """Reference tokens are per sample on dim 0 and their ids are shared, so each half carries its own references."""
     g = torch.Generator().manual_seed(7)
     extra = {
         "image_cond_hidden_states": torch.randn(2, 8, CH, generator = g),
@@ -167,7 +161,6 @@ def test_an_edit_batch_splits_with_its_reference_tokens():
 
 
 def test_an_unknown_input_keeps_the_batch_whole():
-    """The Studio conditioning cache's per-call states are not a known batched input: the call stays whole."""
     for extra, why in (({"unsloth_cond": {"txt_states": 1}}, "unknown inputs"),):
         model = _model()
         router, _ = _router(model)
@@ -224,7 +217,6 @@ def test_a_batch_larger_than_the_copy_was_priced_for_runs_whole_without_room(mon
     router, built = _router(model)
     _loop(model, 2)
     splits = router.stats["batch_splits"]
-    # as if the copy had been built for a smaller canvas, with the replica card now nearly full
     router.admitted_tokens = IMG - 1
     monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (64, 15000))
     _assert_same(_loop(model, 2), ref)

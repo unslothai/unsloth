@@ -19,7 +19,6 @@ from studio_mcp.outputs import LoadResult
 from studio_mcp.tools import as_dict, leaf_name, opt_text, route_json
 
 NOT_LLM_KINDS = ("image", "video", "stt")
-# The name must resolve before a load job can exist, so even wait_s=0 gives the listing reads this long.
 RESOLVE_TIMEOUT_S = 5.0
 
 
@@ -29,9 +28,7 @@ class TrainedModel:
     ref: str = field(repr = False)
     is_lora: bool
     gguf_variant: Optional[str] = None
-    # A GGUF export whose quantization its file name doesn't give; the load can't place it by device.
     unplaced_gguf: bool = False
-    # Every listed path or ref -> its name, to name models the load evicted.
     known: dict[str, str] = field(default_factory = dict, repr = False)
 
     def renamed(self, result: LoadResult) -> LoadResult:
@@ -45,7 +42,6 @@ class TrainedModel:
         )
 
 
-# (account, name) -> the ref: handle it was loaded under, so unload_model(model=<name>) finds it.
 _loaded_as: "OrderedDict[tuple[str, str], str]" = OrderedDict()
 
 
@@ -58,7 +54,6 @@ def remember_load(caller: Caller, trained: TrainedModel) -> None:
 
 
 def forget_load(caller: Caller, model: str) -> None:
-    # A plain model loaded under the same name is not the trained one any more.
     _loaded_as.pop((caller.account_id, model), None)
 
 
@@ -105,13 +100,11 @@ async def _export_rows(caller: Caller) -> list[tuple[str, str, Optional[str]]]:
         row = as_dict(row)
         label, path = opt_text(row.get("display_name")), opt_text(row.get("adapter_path"))
         if row.get("source") == "exported" and label and path:
-            # The scan names a two-level export "run / name"; export_model reports "run/name".
             rows.append((label.replace(" / ", "/"), path, row.get("export_type")))
     return rows
 
 
 def _export_known(rows: list[tuple[str, str, Optional[str]]]) -> dict[str, str]:
-    # A GGUF export loads as its folder, so a later eviction names the folder.
     return _known(
         [(r[1], r[0]) for r in rows] + [(_parent(r[1]), r[0]) for r in rows if r[2] == "gguf"]
     )
@@ -134,7 +127,6 @@ async def resolve_checkpoint(caller: Caller, name: str) -> TrainedModel:
     if match is None:
         available = ", ".join(sorted(c.name for c in found)[:20]) or "none"
         raise tool_error(f"No checkpoint named {name}. Available: {available}")
-    # The load route detects LoRA on disk; a full finetune has no peft_type.
     return TrainedModel(
         name = name,
         ref = cache_reference(match.path),
@@ -153,7 +145,6 @@ async def resolve_export(caller: Caller, name: str, variant: Optional[str]) -> T
     ]
     if len(match) != 1:
         available = ", ".join(sorted({r[0] for r in rows})[:20]) or "none"
-        # A hint, since the scrub would read "<run>/<name>" as a path; the names are scrubbed here.
         raise tool_error(
             f"No export named {name}.",
             hint = "A merged or LoRA export is found when its save_directory has two levels, "
@@ -164,7 +155,7 @@ async def resolve_export(caller: Caller, name: str, variant: Optional[str]) -> T
     if export_type == "gguf":
         from hub.utils.gguf import extract_quant_token
 
-        # A variant names the quant and makes the load (and device="cpu") treat it as GGUF.
+        # A variant names the quant and makes the load and device="cpu" treat the model as GGUF.
         gguf_variant = variant or extract_quant_token(leaf_name(path))
         if gguf_variant:
             path = _parent(path)

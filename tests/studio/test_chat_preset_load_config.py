@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Contract coverage for preset load settings (#7347)."""
-
 import re
 from pathlib import Path
 
@@ -49,8 +47,7 @@ def test_capture_reads_gguf_loaded_context():
 def test_apply_skips_missing_load_config():
     source = _read("studio/frontend/src/features/chat/presets/preset-load-config.ts")
     assert "if (config == null)" in source
-    # A preset keeps the GPU selection: it starts from the current runtime config (#19154), which carries
-    # the store's selectedGpuIds, and never names selectedGpuIds itself.
+    # The preset starts from the runtime config (#19154), which carries selectedGpuIds.
     assert "const current = currentRuntimePerModelConfig();" in source
     assert "...current," in source
     assert (
@@ -102,13 +99,13 @@ def test_preset_load_config_carries_reasoning_budget():
     assert "reasoningBudget: capturesReasoning ? snapshot.reasoningBudget : -1" in source
     assert "? snapshot.reasoningBudgetMessage" in source
     routes = _read("studio/backend/routes/chat_history.py")
-    # bool subclasses int, so a lax parse would take `true` for a budget of 1.
+    # bool subclasses int, so a lax parse would take `true` as 1.
     assert "reasoningBudget: NotABoolean" in routes
     assert "reasoningBudgetMessage: Optional[str]" in routes
 
 
 def test_diffusion_suppresses_reasoning_without_dropping_gguf_context():
-    """Diffusion gates only the reasoning fields; folding it into isGguf drops the GGUF context length."""
+    """Folding diffusion into isGguf would drop the GGUF context length."""
     source = _read("studio/frontend/src/features/chat/presets/preset-load-config.ts")
     capture = source[source.index("export function capturePresetLoadConfig") :]
     capture = capture[: capture.index("\n}")]
@@ -120,7 +117,6 @@ def test_diffusion_suppresses_reasoning_without_dropping_gguf_context():
 
 
 def test_preset_summary_marks_a_budget_message():
-    """The summary must count a budget message, or the sheet hides it; show a marker, not the text."""
     source = _read("studio/frontend/src/features/chat/presets/preset-load-config.ts")
     body = source[source.index("export function formatPresetLoadConfigSummary") :]
     body = body[: body.index("\n}")]
@@ -139,7 +135,6 @@ def _balanced(
     opener: str = "(",
     closer: str = ")",
 ) -> str:
-    """The text between `open_at`'s bracket and its match, so a nested one does not end it."""
     depth = 0
     for index in range(open_at, len(source)):
         if source[index] == opener:
@@ -157,7 +152,7 @@ _TOP_LEVEL_DECLARATION = re.compile(
 
 
 def _component_body(source: str, name: str) -> str:
-    """Only that component is read: a module-wide search lets a sibling mask a repointed selector."""
+    """A module-wide search lets a sibling mask a repointed selector."""
     starts = [(match.start(), match.group(1)) for match in _TOP_LEVEL_DECLARATION.finditer(source)]
     for index, (offset, declared) in enumerate(starts):
         if declared == name:
@@ -167,7 +162,6 @@ def _component_body(source: str, name: str) -> str:
 
 
 def _store_selectors(source: str) -> list:
-    """Every `useChatRuntimeStore(...)` argument, whatever shape the selector takes."""
     out, needle = [], "useChatRuntimeStore("
     start = source.find(needle)
     while start != -1:
@@ -177,7 +171,6 @@ def _store_selectors(source: str) -> list:
 
 
 def _without_comments(source: str) -> str:
-    """Comments are dropped, since two arms differing only by a comment are the same expression."""
     out, index, quote = [], 0, None
     while index < len(source):
         char = source[index]
@@ -225,7 +218,7 @@ _UNARY_AFTER = _COLLAPSING | {None, ":", "(", ",", "??"}
 
 
 def _tokens(expression: str):
-    """Anything outside this subset is refused, not modelled, so nothing can bind, write or hide a read."""
+    """Anything outside this subset is refused, so nothing can bind, write or hide a read."""
     raw, index, end = [], 0, len(expression.rstrip())
     while index < end:
         match = _TOKEN.match(expression, index)
@@ -278,7 +271,6 @@ def _tokens(expression: str):
 
 
 def _unwrapped(tokens: list) -> list:
-    """`tokens` without grouping parentheses that enclose all of them."""
     while tokens and tokens[0] == ("group", "("):
         depth = 0
         for index, (kind, text) in enumerate(tokens):
@@ -293,7 +285,6 @@ def _unwrapped(tokens: list) -> list:
 
 
 def _top_level(tokens: list):
-    """(index, text) of each token outside every parenthesis."""
     depth = 0
     for index, (kind, text) in enumerate(tokens):
         if kind in ("call", "group"):
@@ -303,7 +294,6 @@ def _top_level(tokens: list):
 
 
 def _paths(tokens: list, guards: tuple = ()) -> list:
-    """Each value the expression can return, with the (guard, taken) pairs that lead to it."""
     tokens = _unwrapped(tokens)
     marks = [index for index, text in _top_level(tokens) if text in ("?", ":")]
     if not marks or tokens[marks[0]][1] != "?":
@@ -320,7 +310,6 @@ def _paths(tokens: list, guards: tuple = ()) -> list:
 
 
 def _value(token):
-    """What a literal token denotes, or None for anything else."""
     kind, text = token
     if kind == "number":
         return float(text)
@@ -330,7 +319,7 @@ def _value(token):
 
 
 def _pinned(guard: list, taken: bool, access: list):
-    """Only strict ===/!== pins a value; looser tests and zero pin nothing (=== 0 also takes -0)."""
+    """Only strict ===/!== pins a value; zero pins nothing, as === 0 also takes -0."""
     guard = _unwrapped(guard)
     if taken:
         if any(text == "||" for _, text in _top_level(guard)):
@@ -357,7 +346,7 @@ def _pinned(guard: list, taken: bool, access: list):
 
 
 def _reads_field(arm: list, access: list) -> bool:
-    """A call on the field is trusted as the one transform, since source cannot see inside it."""
+    """A call on the field is trusted, since source cannot see inside it."""
     if any(text in _COLLAPSING for _, text in arm):
         return False
     size = len(access)
@@ -374,7 +363,7 @@ def _reads_field(arm: list, access: list) -> bool:
 
 
 def _selector_reads(selector: str, field: str) -> bool:
-    """Zustand re-renders on the result, so every path must return the field or a pinned literal."""
+    """Zustand re-renders on the result: every path must return the field or a pinned literal."""
     selector = _without_comments(selector)
     plain = re.match(r"\s*\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*(?::[^=]*)?=>", selector)
     destructured = re.match(r"\s*\(?\s*\{([^}]*)\}\s*\)?\s*(?::[^=]*)?=>", selector)
@@ -414,7 +403,6 @@ def _selector_reads(selector: str, field: str) -> bool:
 
 
 def _memo_dependency_lists(source: str) -> dict:
-    """Keyed by name: a bare count cannot tell a field moved to another memo from one never moved."""
     out = {}
     for match in re.finditer(r"const\s+([A-Za-z_$][\w$]*)\s*=\s*useMemo\(", source):
         body = _balanced(source, match.end() - 1)
@@ -440,7 +428,7 @@ SELECTOR_CASES = [
     ("(s) => { return s.reasoningBudget; }", True),
     ("(s) => { return s.enabled ? s.reasoningBudget : s.reasoningBudget }", True),
     ("(s) => s.reasoningBudget,", True),
-    # The `??` arm is accepted by the contract, not proved (see the sheet test).
+    # The `??` arm is accepted by the contract, not proved.
     (
         "(s) => s.reasoningBudget === s.loadedReasoningBudget "
         "? (s.loadedReasoningBudgetRequested ?? s.reasoningBudget) : s.reasoningBudget",
@@ -457,7 +445,6 @@ SELECTOR_CASES = [
     ("({ reasoningBudget }) => s.other.reasoningBudget", False),
     ('(s) => "s.reasoningBudget"', False),
     ("{ budget: state.reasoningBudget }", False),
-    # Read but not returned: zustand compares results, so these subscribe to something else.
     ("(s) => s.enabled ? s.reasoningBudget : s.fallback", False),
     ("(s) => s.mode ? s.on ? s.reasoningBudget : s.q : s.reasoningBudget", False),
     ("(s) => s.mode ? s.on ? s.reasoningBudget : s.reasoningBudget : s.reasoningBudget", True),
@@ -484,7 +471,6 @@ SELECTOR_CASES = [
     ("(s) => s.reasoningBudget === -1 && s.on || s.x ? -1 : s.reasoningBudget", False),
     ("(s) => (s.reasoningBudget === -1) === false ? -1 : s.reasoningBudget", False),
     ("(s) => defaults.reasoningBudget === -1 ? -1 : s.reasoningBudget", False),
-    # `=== 0` also takes -0, which zustand's Object.is tells apart from 0.
     ("(s) => s.reasoningBudget === 0 ? 0 : s.reasoningBudget", False),
     ("(s) => s.reasoningBudget > 0", False),
     ("(s) => !s.reasoningBudget", False),
@@ -514,7 +500,6 @@ def test_the_subscription_predicate_accepts_refactors_and_rejects_non_subscripti
 
 
 def test_preset_sheet_reacts_to_a_reasoning_budget_change():
-    """A captured field must be subscribed to or listed as a memo dependency, or it cannot move the UI."""
     sheet = _read("studio/frontend/src/features/chat/chat-settings-sheet.tsx")
     # Comments are stripped first: a commented-out selector is still a call to a text scan.
     panel = _without_comments(_component_body(sheet, "ChatSettingsPanel"))
@@ -543,8 +528,7 @@ def test_preset_sheet_reacts_to_a_reasoning_budget_change():
 
 
 def test_a_preset_records_a_self_sizing_load_s_pin_and_not_its_window():
-    """A preset must reproduce the setup that ran. A window nobody pinned is reached again
-    on replay, so only the pin is stored -- in the one field that means "pinned"."""
+    """Only a pinned window is stored; an unpinned one is reached again on replay."""
     source = _read("studio/frontend/src/features/chat/presets/preset-load-config.ts")
     body = source[source.index("export function capturePresetLoadConfig") :]
     body = body[: body.index("\n}\n")]

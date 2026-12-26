@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm live telemetry keys each amd-smi row by its HIP id (amd-smi, torch and the device are mocked)."""
-
 from __future__ import annotations
 
 import pytest
@@ -83,7 +81,7 @@ def test_identity_mapping_is_unchanged(rocm):
 
 
 def test_without_list_e_the_query_is_unchanged(rocm):
-    # amd-smi before ROCm 6.4.0 has no `list -e`: keep today's untranslated rows.
+    # amd-smi before ROCm 6.4.0 has no `list -e`.
     rocm(2, 2, _TWO_CARDS, None)
     assert _by_index(hw.get_visible_gpu_utilization()) == {0: (16.0, 5), 1: (96.0, 90)}
 

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A bitsandbytes 4-bit load that does not fit on the GPU loads again with offload_layers = "auto"; every other load
-runs once, as before."""
 
 import ast
 import inspect

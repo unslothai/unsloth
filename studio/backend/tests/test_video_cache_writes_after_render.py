@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""A first video load's cache writes wait for its first render (or an idle window), and never begin after teardown."""
 
 import ast
 import inspect
@@ -128,7 +113,7 @@ def test_generate_releases_and_unload_discards_before_finishing():
     assert (
         '_release_held_cache_writes(getattr(state, "pipe", None), "the first render ended")' in gen
     )
-    # inside the finally, so a failed or cancelled first render releases them too
+    # In the finally, so a failed or cancelled first render releases them too.
     tree = ast.parse("class _X:\n" + gen if gen.startswith("    ") else gen)
     finals = [
         ast.unparse(stmt)
@@ -164,13 +149,12 @@ def test_a_discard_racing_a_release_waits_until_the_writers_are_registered():
 
     def _teardown():
         V._discard_held_cache_writes(pipe)
-        # what the unload's finish calls read next
         log.append(("teardown sees", getattr(pipe, "_unsloth_cast_writes", None) is writes[0]))
         done.set()
 
     tearer = threading.Thread(target = _teardown)
     tearer.start()
-    assert not done.wait(0.2)  # blocked behind the release
+    assert not done.wait(0.2)
     gate.set()
     releaser.join(5)
     tearer.join(5)

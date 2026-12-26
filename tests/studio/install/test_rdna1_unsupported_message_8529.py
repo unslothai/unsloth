@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unsupported-AMD advice must not offer HIP SDK or UNSLOTH_ROCM_GFX_ARCH for cards ROCm lacks."""
-
 import ast
 import contextlib
 import importlib.util
@@ -28,7 +26,6 @@ _STACK_PY = PACKAGE_ROOT / "studio" / "install_python_stack.py"
 
 # PowerShell resolves a bare VAR=value as a command, so a .ps1 must never print it (#8458).
 _POSIX_ASSIGNMENT = "UNSLOTH_LLAMA_CPP_BACKEND=vulkan"
-# `export`, or the variable is invisible to the installer the user runs next.
 _POSIX_SETTER = f"export {_POSIX_ASSIGNMENT}"
 _PWSH_SETTER = '$env:UNSLOTH_LLAMA_CPP_BACKEND = "vulkan"'
 _SETTER = {
@@ -52,7 +49,6 @@ def _load_stack_module():
 stack_mod = _load_stack_module()
 
 
-# WMI reports the marketing name; lspci reports the chip plus slash-joined board names.
 _RDNA1_NAMES = [
     ("AMD Radeon RX 5700 XT", "gfx1010"),
     ("AMD Radeon RX 5700", "gfx1010"),
@@ -77,7 +73,6 @@ _RDNA1_NAMES = [
     ("AMD Radeon Pro 5700 XT", "gfx1010"),
 ]
 
-# Cards the supported table owns, plus a non-AMD one.
 _NOT_RDNA1_NAMES = [
     "AMD Radeon RX 9070 XT",
     "AMD Radeon RX 9060 XT",
@@ -96,7 +91,6 @@ _NOT_RDNA1_NAMES = [
 class TestUnsupportedNameLookup:
     @pytest.mark.parametrize("name,expected", _RDNA1_NAMES)
     def test_rdna1_names_resolve_in_the_supported_table_on_windows(self, name, expected):
-        """Since #11614 RDNA 1 routes on Windows; name table owns it, not the messaging table."""
         assert stack_mod._gfx_arch_from_gpu_name(name) == expected
         assert stack_mod._unsupported_gfx_arch_from_gpu_name(name) is None
 
@@ -120,7 +114,6 @@ class TestUnsupportedNameLookup:
 
 
 def _wmi_detect(names, arm64 = False):
-    """Drives _detect_windows_gfx_arch with names and no hipinfo/amd-smi; arm64 pins the host arch."""
     ps_result = MagicMock()
     ps_result.returncode = 0
     amd = [n for n in names if re.search(r"AMD|Radeon", n, re.IGNORECASE)]
@@ -153,9 +146,6 @@ def _wmi_detect(names, arm64 = False):
 
 
 class TestExplicitIndexPinIsHonoured:
-    """A pinned UNSLOTH_TORCH_INDEX_URL or _FAMILY reaches the ROCm path, so CPU-only advice is
-    wrong then."""
-
     _CPU_CLAIM = "torch will be CPU-only"
 
     def test_the_python_warning_drops_the_cpu_claim_when_pinned(self):
@@ -174,8 +164,7 @@ class TestExplicitIndexPinIsHonoured:
         ids = ["url-spaces", "family-blank", "both-blank"],
     )
     def test_a_blank_pin_is_not_a_pin(self, env):
-        """get_torch_index_url trims both variables and treats blank as unset, so a blank pin must
-        not suppress the CPU-only verdict; only this test catches a dropped .strip()."""
+        """Blank pins count as unset in get_torch_index_url; only this test catches a dropped .strip()."""
         with patch.dict(os.environ, env, clear = False):
             for _k in ("UNSLOTH_TORCH_INDEX_URL", "UNSLOTH_TORCH_INDEX_FAMILY"):
                 if _k not in env:
@@ -186,7 +175,6 @@ class TestExplicitIndexPinIsHonoured:
         ), f"a blank pin ({env}) was read as a pin, dropping the CPU-only warning:\n{out}"
 
     def test_the_claim_is_there_without_a_pin(self):
-        """The positive control: without it the test above passes on any wording."""
         with patch.dict(os.environ, {}, clear = False):
             for _v in ("UNSLOTH_TORCH_INDEX_URL", "UNSLOTH_TORCH_INDEX_FAMILY"):
                 os.environ.pop(_v, None)
@@ -195,7 +183,6 @@ class TestExplicitIndexPinIsHonoured:
 
     @pytest.mark.parametrize("path", [_INSTALL_PS1, _SETUP_PS1, _SETUP_SH], ids = lambda p: p.name)
     def test_each_shell_arm_reads_the_pin(self, path):
-        """Shell sources cannot run here, so each arm must read the pin the wording depends on."""
         lines = _normalised(path).splitlines()
         hits = [
             i
@@ -217,8 +204,6 @@ class TestExplicitIndexPinIsHonoured:
 
 
 class TestPythonStackWindowsArm64:
-    """WMI advice matches install.ps1 on ARM64 too; releases ship an ARM64 Vulkan bundle."""
-
     @pytest.mark.parametrize("arm64", [False, True], ids = ["x64", "arm64"])
     def test_every_arch_gets_the_setter(self, arm64):
         _arch, out = _wmi_detect(["AMD Radeon RX 580"], arm64 = arm64)
@@ -232,10 +217,8 @@ class TestPythonStackWindowsArm64:
             ("ARM64", {"PROCESSOR_ARCHITECTURE": "ARM64"}, True),
             # x64 emulation on ARM64: only the machine-scope registry value tells the truth.
             ("ARM64", {"PROCESSOR_ARCHITECTURE": "AMD64"}, True),
-            # ARCHITEW6432 still counts on the builds that do set it.
             ("", {"PROCESSOR_ARCHITECTURE": "AMD64", "PROCESSOR_ARCHITEW6432": "ARM64"}, True),
             ("AMD64", {"PROCESSOR_ARCHITECTURE": "AMD64", "PROCESSOR_ARCHITEW6432": ""}, False),
-            # Unreadable registry falls back to the per-process signals, not to True.
             ("", {"PROCESSOR_ARCHITECTURE": "AMD64"}, False),
         ],
         ids = [
@@ -247,7 +230,6 @@ class TestPythonStackWindowsArm64:
         ],
     )
     def test_the_arch_probe_reads_the_machine_not_the_process(self, registry, env, expected):
-        """PROCESSOR_ARCHITECTURE reflects the process, so the arch must come from the machine registry."""
         with patch.object(stack_mod, "IS_WINDOWS", True):
             with patch.object(stack_mod, "_machine_arch_from_registry", return_value = registry):
                 with patch.object(stack_mod.platform, "machine", return_value = "AMD64"):
@@ -265,13 +247,11 @@ class TestPythonStackWindowsArm64:
 
 class TestWindowsWmiMessage:
     def test_rdna1_adapter_now_yields_its_arch(self):
-        """Since #11614 this card routes: WMI infers gfx1010 and the multi-arch index takes it."""
         arch, out = _wmi_detect(["AMD Radeon RX 5700 XT"])
         assert arch == "gfx1010"
         assert "does not cover" not in out
 
     def test_polaris_adapter_still_yields_no_arch(self):
-        """Polaris adapters still yield no arch: CPU fallback stays where nothing routes."""
         arch, _out = _wmi_detect(["AMD Radeon RX 580"])
         assert arch is None
 
@@ -281,16 +261,12 @@ class TestWindowsWmiMessage:
         assert "AMD Radeon RX 580" in out
 
     def test_polaris_adapter_is_not_told_to_set_the_override(self):
-        """The defect proper. Setting UNSLOTH_ROCM_GFX_ARCH=gfx803 lands on the
-        unmapped-arch path and returns CPU anyway, so instructing it is an errand
-        with no ending. The variable may still be NAMED, to say it cannot help."""
         _arch, out = _wmi_detect(["AMD Radeon RX 580"])
         assert "Set UNSLOTH_ROCM_GFX_ARCH to your GPU's arch" not in out
         assert "gfx1200" not in out
         assert "no UNSLOTH_ROCM_GFX_ARCH value changes that" in out
 
     def test_an_actually_unknown_adapter_keeps_the_override_advice(self):
-        """An unrecognised card is different: the UNSLOTH_ROCM_GFX_ARCH override can rescue it."""
         arch, out = _wmi_detect(["AMD Radeon Graphics"])
         assert arch is None
         assert "Set UNSLOTH_ROCM_GFX_ARCH to your GPU's arch" in out
@@ -364,7 +340,6 @@ def _match_ps(rows, gpu_name):
 
 
 def _all_copies():
-    """Every copy of the unsupported table, as a resolver taking a GPU name."""
     sh_rows = _sh_rows(
         _sh_function_body(
             _INSTALL_SH.read_text(encoding = "utf-8"),
@@ -427,8 +402,6 @@ class TestUnsupportedTableParity:
 
     @pytest.mark.parametrize("name,_expected", _RDNA1_NAMES)
     def test_windows_copies_no_longer_claim_rdna1(self, name, _expected):
-        """The Windows copies route RDNA 1, so a claim here would print "not covered"
-        at a card that is about to get wheels."""
         answers = {w: fn(name) for w, fn in _all_copies().items() if w not in self._LINUX_COPIES}
         assert set(answers.values()) == {None}, f"{name!r} is still called unsupported: {answers}"
 
@@ -439,14 +412,10 @@ class TestUnsupportedTableParity:
 
 
 def _normalised(path: Path) -> str:
-    """Text with CRLF turned to LF, since install.ps1 and setup.ps1 ship CRLF line endings."""
     return path.read_text(encoding = "utf-8").replace("\r\n", "\n")
 
 
 class TestAdviceIsNotEmittedForRdna1:
-    """Each installer's unsupported arm must come BEFORE its "arch unknown" arm,
-    and must not repeat the advice that arm gives."""
-
     @pytest.mark.parametrize(
         "path,unsupported_marker,unknown_marker",
         [
@@ -466,7 +435,6 @@ class TestAdviceIsNotEmittedForRdna1:
         self, path, unsupported_marker, unknown_marker
     ):
         src = _normalised(path)
-        # Without the found-guard, both finds are -1 and the ordering check passes vacuously.
         assert unsupported_marker in src, f"{path.name}: unsupported arm not found"
         assert unknown_marker in src, f"{path.name}: arch-unknown arm not found"
         assert src.index(unsupported_marker) < src.index(unknown_marker)
@@ -474,7 +442,6 @@ class TestAdviceIsNotEmittedForRdna1:
     @pytest.mark.parametrize("path", [_INSTALL_PS1, _SETUP_PS1])
     def test_the_unsupported_arm_says_the_override_cannot_help(self, path):
         src = _normalised(path)
-        # Scoped to the card, not the host: see _HOST_WIDE_CLAIMS below for why.
         needle = "setting UNSLOTH_ROCM_GFX_ARCH will not change that for it."
         assert needle in src, f"{path.name}: the override disclaimer is missing"
 
@@ -502,11 +469,10 @@ class TestAdviceIsNotEmittedForRdna1:
         assert src.index(unsupported) < src.index(repair_advice)
 
     def test_install_sh_unsupported_lookup_is_wired_to_both_sites(self):
-        """Lookup must be called, not merely defined; string checks pass on a dead branch."""
         src = _normalised(_INSTALL_SH)
         assert src.count("_infer_linux_unsupported_amd_gfx_arch 2>/dev/null") == 2
 
-    # An installed HIP SDK is the symptom (the old advice said to install it), so arms must guard it.
+    # An installed HIP SDK must not outrank the unsupported-arch arm, so arms need a guard.
     _HIPSDK_ARMS = [
         (_INSTALL_PS1, "$HipSdkInstalled -and $ROCmGpuLabel", " -and -not $ROCmUnsupportedGfxArch"),
         (_INSTALL_PS1, "$HipSdkInstalled -and -not $HasROCm", " -and -not $ROCmUnsupportedGfxArch"),
@@ -534,8 +500,7 @@ class TestAdviceIsNotEmittedForRdna1:
             f"unsupported arm"
         )
 
-    # Without CUDA or XPU unsloth raises NotImplementedError at import, so never claim CPU training.
-    # Scoped per arm: install.ps1's $ROCmGfxArch hint makes the claim for a different card.
+    # Never claim CPU training: without CUDA or XPU, unsloth raises NotImplementedError at import.
     _TRAINING_ARMS = [
         (_INSTALL_PS1, "Unsloth installs no ROCm PyTorch wheels for $ROCmUnsupportedGfxArch"),
         (
@@ -574,9 +539,7 @@ class TestAdviceIsNotEmittedForRdna1:
         )
 
     def test_readme_does_not_sweep_in_every_pre_rdna2_amd_gpu(self):
-        """README must not sweep pre-RDNA 2 AMD GPUs into Vulkan; Vega 20 (gfx906) has ROCm."""
         src = _normalised(PACKAGE_ROOT / "README.md")
-        # Any spelling of the cutoff: an inexact phrasing slipped past an exact-string ban.
         blanket = re.search(r"AMD GPUs? older than RDNA ?2", src, re.IGNORECASE)
         assert not blanket, (
             f"README: {blanket.group(0)!r} claims ROCm PyTorch covers nothing older "
@@ -586,7 +549,6 @@ class TestAdviceIsNotEmittedForRdna1:
         describes_group = re.search(r"no ROCm PyTorch wheels|Polaris|RDNA ?1", src, re.IGNORECASE)
         if not describes_group:
             return
-        # Describe the group completely: name its members and cut the covered one back out.
         for _member in ("Polaris", "RDNA 1"):
             assert _member in src, (
                 f"README describes the uncovered AMD group ({describes_group.group(0)!r}) "
@@ -604,7 +566,6 @@ class TestAdviceIsNotEmittedForRdna1:
 
 
 def _run_setup_kfd_lookup(gpu_name: str, lspci_lines: "list[str] | None", tmp_path) -> str:
-    """Runs setup.sh's KFD lookup with scripted lspci output; lspci_lines None means lspci is absent."""
     src = _SETUP_SH.read_text(encoding = "utf-8")
     body = "\n".join(
         _sh_function_body(src, name)
@@ -612,7 +573,7 @@ def _run_setup_kfd_lookup(gpu_name: str, lspci_lines: "list[str] | None", tmp_pa
     )
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    # PATH is bin_dir and nothing else, so "lspci absent" really is absent rather than the host's own lspci answering.
+    # PATH is only bin_dir, so the host's own lspci cannot answer when it should be absent.
     real_sh = shutil.which("sh")
     assert real_sh, "no POSIX sh on this host"
     (bin_dir / "sh").symlink_to(real_sh)
@@ -653,8 +614,6 @@ _KFD_NAVI31 = [
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX shell only")
 class TestSetupShKfdOnlyHost:
-    """KFD-only hosts leave _setup_mkt empty; no plain ROCm fallthrough (issues 8529, 8458)."""
-
     def test_the_kfd_host_is_diagnosed_from_lspci(self, tmp_path):
         assert _run_setup_kfd_lookup("", _KFD_NAVI10, tmp_path) == "gfx1010"
 
@@ -662,19 +621,15 @@ class TestSetupShKfdOnlyHost:
         assert _run_setup_kfd_lookup("", _KFD_POLARIS, tmp_path) == "gfx803"
 
     def test_a_covered_card_is_never_claimed_from_lspci(self, tmp_path):
-        """RX 7900 without ROCm is a missing runtime, not an uncovered arch: keep plain report."""
         assert _run_setup_kfd_lookup("", _KFD_NAVI31, tmp_path) == ""
 
     def test_no_lspci_is_not_an_error(self, tmp_path):
         assert _run_setup_kfd_lookup("", None, tmp_path) == ""
 
     def test_a_reported_name_still_decides(self, tmp_path):
-        """rocminfo/amd-smi named the card; lspci is not consulted behind their back."""
         assert _run_setup_kfd_lookup("AMD Radeon RX 5500 XT", _KFD_NAVI10, tmp_path) == "gfx1012"
 
     def test_an_unmapped_reported_name_falls_through_to_lspci(self, tmp_path):
-        """An unmapped reported name must fall through to lspci, or a generic 'AMD Radeon Graphics'
-        hides it."""
         assert _run_setup_kfd_lookup("AMD Radeon Graphics", _KFD_NAVI10, tmp_path) == "gfx1010"
 
     def test_an_unmapped_name_over_a_covered_card_still_claims_nothing(self, tmp_path):
@@ -688,7 +643,6 @@ class TestSetupShKfdOnlyHost:
         ), "studio/setup.sh: the gpu report no longer goes through the lspci-aware lookup"
 
     def test_the_lspci_name_never_reaches_the_routing_table(self):
-        """Routing is byte-identical: _setup_mkt feeds --rocm-gfx; no lspci read reaches it."""
         src = _normalised(_SETUP_SH)
         assigns = re.findall(r"^\s*_setup_mkt=(.*)$", src, re.MULTILINE)
         assert assigns, "studio/setup.sh: no _setup_mkt assignment found"
@@ -697,10 +651,9 @@ class TestSetupShKfdOnlyHost:
 
 
 def test_the_unsupported_arch_variable_is_declared_outside_the_amd_block():
-    """$ROCmUnsupportedGfxArch must be declared outside the AMD block, or StrictMode fails NVIDIA hosts."""
     src = _normalised(_INSTALL_PS1)
     m = re.search(
-        # The gate is "-not $HasNvidiaSmi", optionally widened (a mixed host is probed too).
+        # The -not $HasNvidiaSmi gate may be widened, since a mixed host is probed too.
         r"^    \$ROCmGfxArch = \$null\n(?P<between>(?:.*\n)*?)    if \(-not \$HasNvidiaSmi\b[^\n]*\) \{",
         src,
         re.MULTILINE,
@@ -713,7 +666,6 @@ def test_the_unsupported_arch_variable_is_declared_outside_the_amd_block():
 
 
 def test_setup_ps1_hoists_the_unsupported_arch_variable_too():
-    """At script scope, column 0, so no block can gate the declaration away from the summary."""
     src = _normalised(_SETUP_PS1)
     decl = "$script:ROCmUnsupportedGfxArch = $null"
     assert decl in src, "setup.ps1: the unsupported-arch declaration is gone"
@@ -731,7 +683,6 @@ _ROCM_ARM = {
 
 @pytest.mark.parametrize("name", sorted(_ROCM_ARM))
 def test_the_generic_rocm_arm_yields_to_an_identified_uncovered_card(name):
-    """Generic ROCm arm must yield to an identified uncovered card, since amd-smi may omit the gfx token."""
     source_path = _INSTALL_PS1 if name == "install.ps1" else _SETUP_PS1
     opener, var = _ROCM_ARM[name]
     src = _normalised(source_path)
@@ -744,7 +695,6 @@ def test_the_generic_rocm_arm_yields_to_an_identified_uncovered_card(name):
 
 
 def test_the_rocm_summary_chain_yields_to_an_identified_uncovered_card():
-    """The summary's ROCm arm must yield to the uncovered-card arm, which would otherwise never run."""
     src = _normalised(_SETUP_PS1)
     lines = src.split("\n")
     opener = next(
@@ -767,8 +717,7 @@ def test_the_rocm_summary_chain_yields_to_an_identified_uncovered_card():
     )
 
 
-# A host is not one GPU: masking to another card and pinning its arch can install wheels.
-# Runtime detection misfires on Ryzen Vega iGPUs and misses Instinct/V620 parts.
+# Claims stay per card: a host may have another GPU, and runtime detection can miss or misfire.
 
 _ALL_SOURCES = [_INSTALL_SH, _SETUP_SH, _INSTALL_PS1, _SETUP_PS1, _STACK_PY]
 
@@ -816,7 +765,6 @@ def test_no_advice_arm_speaks_for_the_whole_host(source_path):
 
 @pytest.mark.parametrize("name,claims", sorted(_SCOPED_CLAIMS.items()))
 def test_the_scoped_wording_is_the_one_that_ships(name, claims):
-    """Each arm must still say ROCm cannot reach its card; dropping that would pass the ban."""
     source_path = next(p for p in _ALL_SOURCES if p.name == name)
     src = _normalised(source_path)
     emitted = [ln for ln in src.split("\n") if not ln.lstrip().startswith("#")]
@@ -842,8 +790,6 @@ def _run_sh_lookup(source_path: Path, fn_name: str, gpu_name: str) -> str:
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX shell only")
 class TestShellLookupsRun:
-    """Python-parsed case tables differ from the shell evaluating them; run the real shell."""
-
     @pytest.mark.parametrize(
         "path,fn",
         [
@@ -880,14 +826,11 @@ class TestShellLookupsRun:
         ],
     )
     def test_polaris_does_not_shadow_rdna1_in_the_real_shell(self, path, fn, name, expected):
-        """`case` has no negative lookahead, so the *"RX 570"* arm is only safe
-        because it comes last. Evaluate it in a real shell rather than trusting
-        the ordering by inspection."""
+        """Shell `case` has no negative lookahead, so the *"RX 570"* arm is safe only when last."""
         assert _run_sh_lookup(path, fn, name) == expected
 
 
 def _arm_window(lines: "list[str]", start: int) -> "list[str]":
-    """Returns the branch at start, ending at the first dedent past its anchor, with a length cap."""
     indent = len(lines[start]) - len(lines[start].lstrip())
     # One step out: the Vulkan offer is a sibling branch of the anchored claim.
     floor = max(indent - 4, 0)
@@ -900,21 +843,16 @@ def _arm_window(lines: "list[str]", start: int) -> "list[str]":
 
 
 class TestVulkanAdvice:
-    """Advice names UNSLOTH_LLAMA_CPP_BACKEND, not legacy UNSLOTH_FORCE_VULKAN; it applies at install."""
-
-    # The Python copy joins string fragments; live-output tests cover it instead.
+    # The Python copy joins string fragments, so live-output tests cover it.
     _SHELL_SOURCES = [_INSTALL_PS1, _SETUP_PS1, _INSTALL_SH, _SETUP_SH]
 
-    # Asserted on EMITTED text only: the same phrases appear in comments explaining the branch.
+    # Assert on emitted text only: explanatory comments repeat the same phrases.
     _REQUIRED = [
-        # The offer must survive, not just the variable name: "no GPU acceleration is available" followed by a GPU
-        # backend's name is worse than either half alone.
         ("through Vulkan", "the affirmative Vulkan offer"),
     ]
 
     @staticmethod
     def _emitted_text(path: Path) -> str:
-        """Only lines that print, so comments explaining the branch can't satisfy an assertion."""
         emitters = ("substep", "echo ", "_safe_print", "step ", "Write-StudioLine")
         return "\n".join(
             line
@@ -931,7 +869,6 @@ class TestVulkanAdvice:
 
     @pytest.mark.parametrize("path", _SHELL_SOURCES, ids = lambda p: p.name)
     def test_the_emitted_advice_uses_the_right_shell_syntax(self, path):
-        """The setter has to be pasteable into the shell that reads this file."""
         emitted = self._emitted_text(path)
         assert _SETTER[path.name] in emitted, (
             f"{path.name}: the printed advice never gives the setter in this shell's "
@@ -940,7 +877,6 @@ class TestVulkanAdvice:
 
     @pytest.mark.parametrize("path", [_INSTALL_PS1, _SETUP_PS1, _STACK_PY], ids = lambda p: p.name)
     def test_no_windows_source_teaches_the_posix_setter(self, path):
-        """No Windows emitter may print the POSIX env-var setter; comments may quote it."""
         offenders = [
             line.strip()
             for line in _normalised(path).splitlines()
@@ -952,7 +888,7 @@ class TestVulkanAdvice:
             not offenders
         ), f"{path.name}: prints a POSIX assignment PowerShell cannot parse: {offenders}"
 
-    # install.ps1's second anchor names $ROCmUnsupportedGfxArch: the earlier sentence is for a supported card.
+    # The second install.ps1 anchor names the variable: the earlier sentence is for a supported card.
     _ADVICE_SITES = [
         (_INSTALL_SH, "Unsloth has no ROCm PyTorch wheels for that arch", 3),
         (_INSTALL_PS1, "Unsloth installs no ROCm PyTorch wheels for $ROCmUnsupportedGfxArch", 1),
@@ -976,7 +912,6 @@ class TestVulkanAdvice:
         ids = [f"{p.name}:{a[:34]}" for p, a, _c in _ADVICE_SITES],
     )
     def test_each_advisory_arm_offers_vulkan(self, path, anchor, count):
-        """Each advisory arm must offer Vulkan, checked by real line number so a deleted arm fails."""
         lines = _normalised(path).splitlines()
         hits = [
             i
@@ -989,7 +924,7 @@ class TestVulkanAdvice:
             f"duplicated; the advice must follow it either way."
         )
         for i in hits:
-            # Strip comments from the window: the phrases also appear in the explaining comment.
+            # Strip comments from the window, since they also contain these phrases.
             window = "\n".join(
                 line for line in _arm_window(lines, i) if not line.lstrip().startswith(("#", "//"))
             )
@@ -1008,7 +943,6 @@ class TestVulkanAdvice:
 
     @pytest.mark.parametrize("path", _SHELL_SOURCES, ids = lambda p: p.name)
     def test_every_site_that_names_the_variable_also_says_when(self, path):
-        """Every site naming the Vulkan selector must also say when it applies (install time)."""
         emitted = self._emitted_text(path).splitlines()
         mentions = [i for i, line in enumerate(emitted) if _SETTER[path.name] in line]
         assert mentions, f"{path.name}: no site names the Vulkan variable"
@@ -1021,8 +955,6 @@ class TestVulkanAdvice:
 
     @pytest.mark.parametrize("path", _SHELL_SOURCES + [_STACK_PY], ids = lambda p: p.name)
     def test_the_legacy_spelling_is_not_taught(self, path):
-        """Printed text must not teach legacy UNSLOTH_FORCE_VULKAN, which loses to
-        UNSLOTH_LLAMA_CPP_BACKEND."""
         emitters = ("substep", "echo", "_safe_print", "step ", "Write-StudioLine")
         offenders = [
             line.strip()
@@ -1033,13 +965,11 @@ class TestVulkanAdvice:
 
     @pytest.mark.parametrize("needle,what", _REQUIRED, ids = lambda v: v if " " not in v else None)
     def test_the_vulkan_advice_is_reached_by_the_rdna1_wmi_path(self, needle, what):
-        """Source text can't tell live from dead branches; assert on the printed output."""
         arch, out = _wmi_detect(["AMD Radeon RX 580"])
         assert arch is None, "routing must be unchanged; this is a wording fix"
         assert needle in out, f"the printed advice is missing {what} ({needle!r})"
 
     def test_the_printed_advice_uses_powershell_syntax(self):
-        """Setter must paste into PowerShell; message is joined fragments, so read live output."""
         _arch, out = _wmi_detect(["AMD Radeon RX 580"])
         assert _PWSH_SETTER in out, f"the printed advice is not pasteable into PowerShell:\n{out}"
         assert (
@@ -1047,7 +977,6 @@ class TestVulkanAdvice:
         ), f"the printed advice gives a POSIX assignment PowerShell cannot parse:\n{out}"
 
     def test_the_printed_advice_says_when_to_set_it(self):
-        """The message is built from implicit fragments, so only live output shows the advice."""
         _arch, out = _wmi_detect(["AMD Radeon RX 580"])
         assert "install time" in out, (
             f"the printed advice names the Vulkan variable but never says when to "
@@ -1055,7 +984,6 @@ class TestVulkanAdvice:
         )
 
     def test_an_unknown_amd_card_gets_no_vulkan_advice(self):
-        """An unrecognised card may have ROCm wheels, so keep the override advice, not Vulkan."""
         _arch, out = _wmi_detect(["AMD Radeon Graphics"])
         assert "UNSLOTH_LLAMA_CPP_BACKEND" not in out
 
@@ -1064,7 +992,6 @@ class TestVulkanAdvice:
         assert "UNSLOTH_LLAMA_CPP_BACKEND" not in out
 
     def test_readme_copy_paste_blocks_use_the_current_spelling(self):
-        """Fenced README command blocks, which users copy, must use the current variable spelling."""
         src = _normalised(PACKAGE_ROOT / "README.md")
         blocks = re.findall(r"```(?:bash|powershell)\n(.*?)```", src, re.DOTALL)
         setters = [
@@ -1079,11 +1006,9 @@ class TestVulkanAdvice:
             ), f"README teaches the legacy spelling in a copy-paste block: {line!r}"
 
     def test_forcing_vulkan_on_macos_says_so_instead_of_going_quiet(self):
-        """macOS has no Vulkan bundle, so a forced Vulkan request must be logged as ignored, not silent."""
         prebuilt = (PACKAGE_ROOT / "studio" / "install_llama_prebuilt.py").read_text(
             encoding = "utf-8"
         )
-        # Scoped to the routing function: `if host.is_macos:` appears many times.
         routing = next(
             (
                 ast.get_source_segment(prebuilt, node)
@@ -1137,7 +1062,6 @@ class TestPolarisRow:
 
     @pytest.mark.parametrize("name,_expected", _POLARIS_NAMES)
     def test_polaris_still_gets_no_supported_arch(self, name, _expected):
-        """The behavioural half again: CPU torch must remain the outcome."""
         assert stack_mod._gfx_arch_from_gpu_name(name) is None
 
     @pytest.mark.parametrize("name", _POLARIS_11_12_NAMES)
@@ -1146,7 +1070,7 @@ class TestPolarisRow:
 
     @pytest.mark.parametrize("name,_expected", _RDNA1_NAMES)
     def test_the_polaris_pattern_is_correct_on_its_own(self, name, _expected):
-        """Table order hides a missing (?!0) guard, so the Polaris pattern is matched alone."""
+        """Table order hides a missing (?!0) guard, so match the Polaris pattern alone."""
         pattern = next(
             p for p, arch in stack_mod._UNSUPPORTED_GPU_NAME_ARCH_TABLE if arch == "gfx803"
         )
@@ -1166,7 +1090,6 @@ class TestPolarisRow:
 
     @pytest.mark.parametrize("name,_expected", _RDNA1_NAMES)
     def test_the_polaris_row_is_correct_alone_in_every_regex_copy(self, name, _expected):
-        """Row order masks a missing (?!0) guard in .ps1 tables; check each Polaris row alone."""
         for where, rows in (
             (
                 "install.ps1",
@@ -1191,7 +1114,7 @@ class TestPolarisRow:
         ids = ["install.sh", "studio/setup.sh"],
     )
     def test_the_shell_case_arms_keep_polaris_last(self, path, fn):
-        """Shell case globs have no negative lookahead, so the Polaris arm is safe only if it stays last."""
+        """Shell globs have no negative lookahead, so the Polaris arm must stay last."""
         rows = _sh_rows(_sh_function_body(path.read_text(encoding = "utf-8"), fn))
         arches = [arch for _patterns, arch in rows]
         assert "gfx803" in arches, f"{path.name}: no Polaris arm"
@@ -1201,5 +1124,4 @@ class TestPolarisRow:
         )
 
     def test_gfx803_is_not_routable(self):
-        """gfx803 must stay out of the wheel-index map, or messaging becomes an install change."""
         assert "gfx803" not in stack_mod._GFX_TO_AMD_INDEX_ARCH

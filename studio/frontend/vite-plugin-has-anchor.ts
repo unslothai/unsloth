@@ -74,7 +74,6 @@ function hasTopLevelComma(selector: string): boolean {
   return false;
 }
 
-// `:is(ANCHOR *)` -> descendant of ANCHOR, `:is(ANCHOR ~ *)` -> later sibling, and so on.
 function splitAnchor(argument: string): { anchor: string; combinator: string } | null {
   const trimmed = argument.trim();
   if (!trimmed.endsWith("*") || escaped(trimmed, trimmed.length - 1) || hasTopLevelComma(trimmed)) {
@@ -89,8 +88,7 @@ function splitAnchor(argument: string): { anchor: string; combinator: string } |
   return anchor !== rest && anchor ? { anchor, combinator: " " } : null;
 }
 
-// Tailwind's group-has-*/peer-has-* emit `X:is(:where(.group):has(A) *)`; Chromium restyles a whole anchor
-// subtree on any insertion below it. `:where(.group):has(A) X` matches the same with the same specificity.
+// Chromium restyles an anchor's whole subtree on insertions under :is(:where(.group):has(A) *).
 export function hoistHasAnchors(css: string): string {
   let out = "";
   let cursor = 0;
@@ -105,7 +103,7 @@ export function hoistHasAnchors(css: string): string {
     if (split && from !== -1 && from >= cursor) {
       const end = selectorEnd(css, close + 1);
       const leading = css.slice(from, at).match(/^\s*/)?.[0] ?? "";
-      // Only from the first compound: an ancestor written before it may sit inside or outside ANCHOR.
+      // Only from the first compound: an earlier ancestor may be inside or outside ANCHOR.
       const head = css.slice(from, at).trim();
       const compound = (head + css.slice(close + 1, end)).trim();
       if (!hasTopLevelCombinator(head)) {

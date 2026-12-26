@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""dyld ignores LD_LIBRARY_PATH, so macOS children need DYLD_LIBRARY_PATH; others unchanged."""
+"""dyld ignores LD_LIBRARY_PATH, so macOS children need DYLD_LIBRARY_PATH."""
 
 from __future__ import annotations
 
@@ -42,8 +42,6 @@ def _env_for(binary_path):
 
 
 def _no_linux_discovery(monkeypatch):
-    """Make the Linux-only helpers fatal, so entering that branch is caught."""
-
     def _boom(*_a, **_k):
         raise AssertionError("Linux discovery ran on a non-Linux platform")
 
@@ -74,7 +72,6 @@ class TestDarwin:
         assert entries == [str(binary.parent), "/opt/inherited"]
 
     def test_an_inherited_ld_library_path_is_left_alone(self, monkeypatch, binary):
-        # dyld ignores LD_LIBRARY_PATH, so it must not be repurposed on macOS.
         monkeypatch.setattr(sys, "platform", "darwin")
         monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/sentinel")
         _no_linux_discovery(monkeypatch)
@@ -233,8 +230,7 @@ class TestWindowsUnchanged:
 
 
 class TestDarwinSpawnsTheResolvedBinary:
-    """macOS SIP purges DYLD_* while starting the protected /bin/sh that a wrapper entrypoint runs
-    under, so load_model resolves the entrypoint first."""
+    """SIP purges DYLD_* under a wrapper's /bin/sh, so load_model resolves the entrypoint first."""
 
     def test_resolve_llama_binary_follows_the_wrapper(self, tmp_path):
         real_dir = tmp_path / "build" / "bin"
@@ -250,9 +246,7 @@ class TestDarwinSpawnsTheResolvedBinary:
 
 
 class TestExecPathForLaunch:
-    """Only OUR entrypoint is resolved past. A user's LLAMA_SERVER_PATH wrapper
-    may export backend variables before its exec line, and jumping straight to
-    the target would silently drop that setup."""
+    """A user's wrapper may export backend variables, so only our entrypoint is resolved past."""
 
     def _wrapper(self, tmp_path):
         real_dir = tmp_path / "llama.cpp" / "build" / "bin"
@@ -299,7 +293,7 @@ class TestExecPathForLaunch:
 
 
 class TestBinaryRevisionPathSpace:
-    """_binary_revision keys on the path string, so both sides must resolve the entrypoint the same way."""
+    """_binary_revision keys on the path string, so both sides must resolve the entrypoint alike."""
 
     def _managed_wrapper(self, monkeypatch, tmp_path):
         root = tmp_path / "llama.cpp"
@@ -351,8 +345,7 @@ class TestBinaryRevisionPathSpace:
 
 
 class TestLocalLinkInstalls:
-    """--with-llama-cpp-dir links the user's own checkout, which the updater refuses to write
-    through, so it is theirs: no updater advice and no resolving past their entrypoint."""
+    """--with-llama-cpp-dir links the user's own checkout, so it is theirs."""
 
     def _local_link_tree(self, tmp_path, monkeypatch):
         external = tmp_path / "my-llama-checkout"
@@ -388,8 +381,6 @@ class TestLocalLinkInstalls:
 
 
 class TestTheLoaderPathPrependIsAFixedPoint:
-    """Building the child env again on retry must not prepend the runtime dir a second time."""
-
     def test_the_binary_dir_comes_first(self):
         assert llama_module._prepend_loader_dir("", "/x/bin") == "/x/bin"
         assert llama_module._prepend_loader_dir("/a", "/x/bin") == f"/x/bin{os.pathsep}/a"
@@ -424,8 +415,6 @@ class TestTheLoaderPathPrependIsAFixedPoint:
 
 
 class TestAnExplicitPinOutranksInferredOwnership:
-    """A wrapper pinned in LLAMA_SERVER_PATH is the user's, even inside a managed install tree."""
-
     @staticmethod
     def _managed_tree_with_a_pinned_wrapper(tmp_path):
         root = tmp_path / "llama.cpp"
@@ -462,8 +451,6 @@ class TestAnExplicitPinOutranksInferredOwnership:
 
 
 class TestTheCpuFallbackGateIsUnchangedForLinkedTrees:
-    """Linked trees keep the CPU fallback gate unchanged: managed-binary ownership is asked separately."""
-
     @staticmethod
     def _linked_tree(tmp_path, monkeypatch):
         external = tmp_path / "my-llama-checkout"
@@ -487,7 +474,7 @@ class TestTheCpuFallbackGateIsUnchangedForLinkedTrees:
 
 
 class TestAWrapperChainIsFollowedToTheEnd:
-    """Wrapper chains resolve to the end, since SIP drops DYLD_* through any intermediate shell script."""
+    """SIP drops DYLD_* through any intermediate shell script."""
 
     @staticmethod
     def _chain(tmp_path, depth):
@@ -522,8 +509,6 @@ class TestAWrapperChainIsFollowedToTheEnd:
 
 
 class TestOnlyTheInstallersOwnEntrypointIsSkipped:
-    """Only the installer's fixed three-line wrapper is skipped as ours; any other wrapper is preserved."""
-
     @staticmethod
     def _tree(tmp_path, wrapper_body):
         root = tmp_path / "my-llama-checkout"
@@ -571,8 +556,6 @@ class TestOnlyTheInstallersOwnEntrypointIsSkipped:
 
 
 class TestPinningTheInstallersOwnEntrypoint:
-    """A wrapper's shape, not how it was reached, decides: templates resolve, custom wrappers are kept."""
-
     @staticmethod
     def _managed_tree(tmp_path, body):
         root = tmp_path / "llama.cpp"
@@ -609,8 +592,6 @@ class TestPinningTheInstallersOwnEntrypoint:
 
 
 class TestLaunchStopsAtSomebodyElsesWrapper:
-    """Launch stops at a foreign wrapper; the library-dir lookup still follows the whole chain."""
-
     @staticmethod
     def _tree(tmp_path, inner_body):
         import json
@@ -646,7 +627,6 @@ class TestLaunchStopsAtSomebodyElsesWrapper:
         assert LlamaCppBackend._exec_path_for_launch(str(outer)) == str(real)
 
     def test_the_library_directory_still_follows_the_whole_chain(self, tmp_path, monkeypatch):
-        """Stopping early for launch must not move the dylib search path."""
         monkeypatch.setattr(sys, "platform", "darwin")
         outer, inner, real = self._tree(tmp_path, self._CUSTOM)
         assert llama_module._llama_lib_dir(str(outer)) == real.parent

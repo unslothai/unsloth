@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""generate passes output_router_logits = False when the config has it on (TRL < 1.18's SFTTrainer sets it for
-MoE models), so a hybrid model's forward does not build the aux loss from generate's attention_mask dict."""
+"""TRL < 1.18 sets output_router_logits for MoE; hybrid aux loss would use generate's attention_mask dict."""
 
 import ast
 import inspect

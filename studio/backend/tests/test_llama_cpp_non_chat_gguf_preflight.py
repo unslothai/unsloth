@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Zero-KV video GGUFs declare no architecture, which must be told apart from an unreadable header."""
-
 from __future__ import annotations
 
 import struct
@@ -22,8 +20,6 @@ def _write_gguf(
     tensor_count: int = 1,
     general_type: str | None = None,
 ) -> Path:
-    """Minimal GGUF header: magic, version, counts, then optional ``general.architecture`` and
-    ``general.type`` string KVs. The parser never reads the tensor data."""
     body = b""
     kv_count = 0
     for key, value in ((b"general.architecture", arch), (b"general.type", general_type)):
@@ -133,7 +129,7 @@ def test_unreadable_header_yields_no_verdict(tmp_path):
 
     full = _write_gguf(tmp_path / "chat.gguf", arch = "llama")
     truncated = tmp_path / "truncated.gguf"
-    # Keep the 24-byte header (whose counts promise a KV pair) but cut the KV itself away.
+    # Keep the 24-byte header, which promises a KV pair, but cut the KV itself.
     truncated.write_bytes(full.read_bytes()[:24])
     backend2 = LlamaCppBackend()
     backend2._read_gguf_metadata(str(truncated))
@@ -271,7 +267,7 @@ def test_a_placeholder_architecture_matches_the_picker_verdict(tmp_path):
 
 
 def test_an_unassemblable_video_arch_promises_no_page(tmp_path):
-    # Wan arch covers unpaired A14B and I2V alike; refuse via family resolution, not arch.
+    # The Wan arch also covers unpaired A14B and I2V, so family resolution must decide.
     from routes.models import _arch_to_task
     for identifier, name, page_named in (
         ("QuantStack/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf", True),
@@ -288,7 +284,7 @@ def test_an_unassemblable_video_arch_promises_no_page(tmp_path):
 
 
 def test_an_arch_that_names_its_own_family_still_gets_the_video_page(tmp_path):
-    # _arch_to_task tries detect_video_family("", override = arch) first; "ltxv" resolves alone.
+    # "ltxv" resolves a video family from the arch alone.
     from routes.models import _arch_to_task
     for identifier, name in (
         ("someone/generic-gguf", "model-Q4_K_M.gguf"),
@@ -302,8 +298,6 @@ def test_an_arch_that_names_its_own_family_still_gets_the_video_page(tmp_path):
 
 
 def _write_split_shard(path: Path) -> Path:
-    """A gguf-split shard past the first: split.no / split.count / split.tensors.count and no
-    general.architecture, as measured on unsloth/DeepSeek-R1-GGUF shard 2."""
     body = b""
     for key, value in ((b"split.no", 1), (b"split.count", 30), (b"split.tensors.count", 34)):
         body += struct.pack("<Q", len(key)) + key
@@ -314,7 +308,7 @@ def _write_split_shard(path: Path) -> Path:
 
 
 def test_a_trailing_split_shard_gets_no_verdict(tmp_path):
-    # Shard 1 carries the architecture for the whole set, so a later shard declares none.
+    # Shard 1 carries the architecture for the set, so later shards declare none.
     gguf = _write_split_shard(tmp_path / "DeepSeek-R1.BF16-00002-of-00030.gguf")
     backend = LlamaCppBackend()
     backend._model_identifier = "unsloth/DeepSeek-R1-GGUF"
@@ -358,8 +352,7 @@ def test_a_split_placeholder_media_gguf_is_still_refused(tmp_path):
 
 
 def test_the_metadata_less_branch_asks_what_the_pickers_ask(tmp_path):
-    # A resolving family is not enough: Video lists Wan 2.2 A14B only if its name pairs the other
-    # expert.
+    # Video lists Wan 2.2 A14B only if its name pairs the other expert.
     from routes.models import _arch_to_task
     for identifier, name, page_named in (
         ("QuantStack/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf", True),
@@ -391,7 +384,7 @@ def test_a_parakeet_cpp_gguf_is_refused_without_blaming_llama_cpp(tmp_path):
 
 
 def test_every_name_the_video_preflight_imports_from_routes_still_resolves():
-    """Names the preflight imports from routes.models must resolve, or its broad except hides it."""
+    """The preflight's broad except would hide a routes.models import that no longer resolves."""
     import ast
     import pathlib
 
@@ -438,7 +431,6 @@ def test_an_image_arch_this_host_cannot_build_promises_no_page(tmp_path, monkeyp
 
 @pytest.mark.parametrize("name", ["krea2_turbo-Q4_0.gguf", "my-custom-mix-Q8_0.gguf"])
 def test_a_krea2_gguf_names_the_images_page(tmp_path, name):
-    # Was "does not recognise this GGUF's model architecture ('krea2')" from llama-server (#14474).
     _, message = _refusal(tmp_path, arch = "krea2", name = name)
     assert message is not None
     assert "Open it from the Images page" in message

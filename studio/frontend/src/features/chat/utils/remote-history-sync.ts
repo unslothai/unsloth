@@ -10,9 +10,9 @@ export type RemoteHistoryRevision = {
 
 export type RemoteHistoryWatcher = {
   threadId?: () => string | null | undefined;
-  /** False while the view must not be rewritten (a run here, an open edit): the change waits. */
+  /** False defers the change (a run here, an open edit). */
   isIdle?: () => boolean;
-  /** Resolving false (the read failed) keeps the change pending for the next poll. */
+  /** False keeps the change pending. */
   onThreadChanged?: () => Promise<boolean> | undefined;
 };
 
@@ -34,7 +34,6 @@ export type RemoteHistorySync = {
   watch: (watcher: RemoteHistoryWatcher) => () => void;
   poll: () => Promise<void>;
   watching: () => boolean;
-  /** A write from this tab: the baseline moves past it only if nothing else wrote since. */
   noteOwnWrite: (write: OwnHistoryWrite) => void;
 };
 
@@ -44,14 +43,12 @@ function addStep(steps: OwnSteps, [before, after]: readonly [number, number]) {
   if (after > before) steps.set(before, after);
 }
 
-/** Follows own writes from the baseline; stops at the first step another writer made. */
 function advance(steps: OwnSteps | undefined, from: number): number {
   let at = from;
   for (let next = steps?.get(at); next !== undefined; next = steps?.get(at)) {
     at = next;
   }
   if (steps) {
-    // Counters only grow: steps behind the baseline can never be followed again.
     for (const before of steps.keys()) if (before < at) steps.delete(before);
   }
   return at;
@@ -60,27 +57,23 @@ function advance(steps: OwnSteps | undefined, from: number): number {
 export function createRemoteHistorySync(
   deps: RemoteHistorySyncDeps,
 ): RemoteHistorySync {
-  // reading: revision an in-flight re-read was started for.
   const watchers = new Map<
     RemoteHistoryWatcher,
     {
       threadId: string | null;
       revision: number | null;
       reading?: number;
-      // A baseline taken by a poll after the view loaded may already hold another device's write
-      // the view lacks; own writes skip the re-read only once a re-read has synced the view.
+      // Own writes skip the re-read only once a re-read has synced: a baseline may hold writes the view lacks.
       synced?: boolean;
     }
   >();
   let historyRevision: number | null = null;
-  // Same for the sidebar: own writes skip its refresh only once a change event refreshed it.
   let historySynced = false;
   const historySteps: OwnSteps = new Map();
   const threadSteps = new Map<string, OwnSteps>();
-  // Bumped per own write: a poll sent before one may answer with counters it already passed.
+  // A poll sent before an own write may return counters already passed.
   let ownWrites = 0;
   let inFlight: Promise<void> | null = null;
-  // An older server has no endpoint: stop asking.
   let unsupported = false;
 
   const run = async () => {
@@ -125,7 +118,6 @@ export function createRemoteHistorySync(
         watchers.set(watcher, { threadId: id, revision: null });
         continue;
       }
-      // A thread just opened was loaded fresh; this read is its baseline.
       if (seen.threadId !== id || seen.revision === null) {
         watchers.set(watcher, { threadId: id, revision });
         continue;
@@ -148,7 +140,7 @@ export function createRemoteHistorySync(
         synced: seen.synced,
       });
       const applied = watcher.onThreadChanged?.();
-      // Not awaited: a hung read must not stall the polls that drive the sidebar.
+      // Not awaited: a hung read must not stall sidebar polls.
       void applied
         ?.catch(() => false)
         .then((ok) => {
@@ -200,7 +192,6 @@ export function createRemoteHistorySync(
         const id = watcher.threadId?.();
         if (id) open.add(id);
       }
-      // Only open chats keep steps; one opened later takes a fresh baseline.
       for (const id of threadSteps.keys()) {
         if (!open.has(id)) threadSteps.delete(id);
       }

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""core-repo-tests-ci.yml does not run for a Studio-only change, so no test in its shards may read Studio's files.
-
-A root test that does belongs in studio-cross-tests-ci.yml, or the file it reads in the workflow's paths. The
-scan sees paths that are written out; a test that walks the whole repository must be placed by hand."""
-
 import ast
 import fnmatch
 import importlib.util
@@ -23,8 +18,8 @@ RUN_ELSEWHERE = {
     "tests/test_callback_signature_drift.py": "Core CI, on every studio/ .py change",
 }
 THIS = "tests/test_core_repo_tests_scope.py"  # names Studio files as examples
-SECURITY = "tests/security/"  # workflow-trigger-lint.yml runs it on every pull request, without a path filter
-# Name studio/backend itself, to build a path to a file the workflow's paths list or to put it on sys.path.
+SECURITY = "tests/security/"  # workflow-trigger-lint.yml runs it on every PR, without a path filter
+# Naming studio/backend alone only builds listed paths or extends sys.path.
 FOLDER_ONLY = {"studio/backend"}
 
 
@@ -34,7 +29,6 @@ def _paths(event: str = "pull_request") -> list:
 
 
 def _triggers(path: str, patterns: list) -> bool:
-    """Whether a change to ``path`` starts the workflow; the last matching pattern wins."""
     hit = False
     for pattern in patterns:
         negated, pattern = pattern.startswith("!"), pattern.lstrip("!")
@@ -46,8 +40,6 @@ def _triggers(path: str, patterns: list) -> bool:
 
 
 def _studio_paths(source: str) -> set:
-    """Existing files and folders under studio/ that the source names, as "studio/..." or ROOT / "studio" / ..."""
-
     def joined(node):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
             return joined(node.left) + joined(node.right)
@@ -82,7 +74,6 @@ def _studio_paths(source: str) -> set:
 
 
 def _leaves(paths: set) -> set:
-    """Without the folders that are only the way to another path in the set."""
     return {p for p in paths if not any(q != p and q.startswith(p + "/") for q in paths)}
 
 

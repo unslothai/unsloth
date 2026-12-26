@@ -163,7 +163,6 @@ export function purgeOutcomeFromApi(
   };
 }
 
-/** refresh re-walks instead of reusing a recent size (UI sessions only); group narrows it to those caches. */
 export type CacheReadOptions = { refresh?: boolean; group?: CacheGroup };
 
 export async function loadCacheInventory(
@@ -190,7 +189,6 @@ export type CacheBreakdownEntry = {
   repoId?: string;
   repoType?: "model";
   cachePath?: string;
-  /** NPU model folders: FastFlowLM's family:size, which the NPU catalog maps to a lemond id. */
   checkpoint?: string;
   deleteAllowed?: boolean;
 };

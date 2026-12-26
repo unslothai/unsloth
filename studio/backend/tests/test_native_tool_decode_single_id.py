@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""transformers 5.24's TextStreamer decodes one bare id after a newline; NativeToolTokenDecoder iterated it."""
-
 import sys
 from pathlib import Path
 
@@ -48,7 +46,6 @@ def test_single_special_id_is_still_suppressed(decoder):
 
 
 def test_newline_flush_as_transformers_5_24_runs_it(decoder):
-    """The 5.24 newline branch of TextStreamer.put, verbatim, over the native decoder."""
     tokenizer, native = decoder
     token_cache = tokenizer.encode("first line\n", add_special_tokens = False)
     text = native.decode(token_cache)

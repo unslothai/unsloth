@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Nothing may derive "still generating" from storage alone, and no loop may run unbounded;
-// otherwise a non-terminal run wedges the tab across reloads.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test, { afterEach } from "node:test";
@@ -362,8 +359,7 @@ test("progress rearms the deadline instead of ending the follow", async () => {
 });
 
 test("the default deadline outlasts any reasonable generation", () => {
-  // Prefill emits no events and the backend allows 1200s for a first token plus a sweep
-  // interval, so the client deadline must exceed ~21 minutes.
+  // Prefill emits no events, so the deadline must outlast the backend's first-token budget plus sweep.
   assert.equal(CHAT_GENERATION_STALL_TIMEOUT_MS, 30 * 60_000);
   assert.ok(
     CHAT_GENERATION_STALL_TIMEOUT_MS > 1_200_000 + 60_000,
@@ -514,7 +510,7 @@ test("a stalled reply is reported to the prompt queue, which nothing else would 
 });
 
 test("the initial durable stream marks itself interrupted when it stalls", () => {
-  // The adapter's own follower also gives up; without the marker the next reload re-follows.
+  // The adapter's follower also gives up; without the marker the next reload re-follows.
   const adapter = readText("../src/features/chat/api/chat-adapter.ts");
   const stream = adapter.indexOf("const durableStream = async function* () {");
   assert.ok(stream > 0, "the durable stream moved");
@@ -605,8 +601,7 @@ test("retracting an answer also drops that thread's stale run mappings", () => {
 });
 
 test("advancing keep-alive stamps hold the follower open through a long preparation", async () => {
-  // Comment keep-alives count as progress only via the stamp; the server sends bare ones
-  // every 15s forever, so rearming on arrival could never settle a wedged run.
+  // Only an advancing stamp rearms; endless bare keep-alives would hold a wedged run open.
   const api = await import("../src/features/chat/api/chat-generation-api");
   let push: ((chunk: Uint8Array) => void) | undefined;
   let close: (() => void) | undefined;
@@ -672,8 +667,7 @@ test("a run finished between the two reads never reaches the durable registry", 
 
 test("a pre-admission claim does not make the thread bounded yet", () => {
   resetServerActiveGenerationRuns();
-  // The provisional claim blocks a second follower but must not cap checkpoints: until the
-  // POST lands they are the only persistence, and the await can outlast the cap.
+  // A provisional claim must not cap checkpoints: until the POST lands they are the only persistence.
   claimLiveGenerationRun("run-1", "thread-1", { provisional: true });
   assert.equal(threadHasDurableGenerationRun("thread-1"), false);
 
@@ -753,7 +747,7 @@ test("a repeated keep-alive stamp does NOT hold the follower open", async () => 
 });
 
 test("a frozen stamp does not rearm across SSE reconnects", async () => {
-  // The stream generator restarts per reconnect, so the last-stamp memory lives in the follower.
+  // The stream generator restarts per reconnect, so the follower remembers the last stamp.
   const api = await import("../src/features/chat/api/chat-generation-api");
   const encoder = new TextEncoder();
   const original = globalThis.fetch;

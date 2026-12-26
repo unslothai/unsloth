@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""save_tp_adapter on FSDP2 DTensor expert LoRA factors must match single-process save_pretrained."""
-
 import multiprocessing
 import os
 

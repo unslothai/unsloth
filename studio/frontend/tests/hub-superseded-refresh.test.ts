@@ -34,7 +34,6 @@ function deferred<T>() {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-/** hub-page.tsx's refreshResidentModelStatus with the status read held open. */
 function hubPageRefresh(coalesce: boolean) {
   let seq = 0;
   const supersession: RefreshSupersession = { latest: null };
@@ -110,7 +109,6 @@ test("without coalescing the dropped response releases stale state", async () =>
 });
 
 test("every dropped response in a chain waits for the one read that wins", async () => {
-  // Focus and visibilitychange can fire as a pair, so several reads may overlap.
   const hub = hubPageRefresh(true);
   const initialRead = hub.refresh();
   hub.refresh();
@@ -138,7 +136,7 @@ test("responses that land out of order still leave the store on the newest read"
 });
 
 test("an unmount strands nobody, since it bumps the sequence without starting a read", async () => {
-  // Cleanup only invalidates, so the newest refresh is its own superseder and must not await itself.
+  // Cleanup only invalidates, so the newest refresh must not await itself.
   const hub = hubPageRefresh(true);
   const read = hub.refresh();
   hub.unmount();

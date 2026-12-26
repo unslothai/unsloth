@@ -8081,6 +8081,7 @@ export const cs = {
     skippedUpdates: "Aktualizace {components} jsou zatím přeskočeny",
     vulkanFaster: "O více než 10 % rychlejší",
     noRestart: "Restart není potřeba",
+    takenBack: "{component} {version} obsahuje chybu a byla stažena. Aktualizace vás vrátí na {target}.",
     downloadSize: "Stažení {size}",
     backendChange: "Backend {change}",
     updating: "Aktualizace {component}...",

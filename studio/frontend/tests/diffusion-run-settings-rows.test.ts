@@ -89,7 +89,6 @@ test("a diffusion context the runner did not apply says so, with the value it ru
     enText("modelConfigPage.context.diffusionNotApplied", { tokens: "4,096" }),
     /running with 4,096 tokens\.$/,
   );
-  // It replaces the VRAM-capacity warning, which describes a context the runner never uses.
   assert.match(
     page.replace(/\s+/g, " "),
     /resolvedIsDiffusion \? \( <DiffusionContextNote value=\{v\} requested=\{loadedConfig\?\.customContextLength \?\? null\} loadedContext=\{activeLoadedContext\} \/> \) : isActiveModel &&/,

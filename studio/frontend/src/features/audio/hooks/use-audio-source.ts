@@ -29,11 +29,11 @@ import {
   micErrorMessage,
 } from "./audio-source-state";
 
-// A reference only needs seconds; a long take is still usable, the server keeps the first 30 s.
+// A long reference take is still usable: the server keeps its first 30 s.
 const DEFAULT_RECORD_MAX_SECONDS = 5 * 60;
 const RECORDING_CHUNK_MS = 1000;
 
-// Some containers decode in a media element but not in Web Audio, so the length falls back to one.
+// Some containers decode in a media element but not in Web Audio.
 async function readSource(
   blob: Blob,
 ): Promise<{ peaks: number[] | null; durationS: number | null }> {
@@ -69,7 +69,7 @@ async function openMicrophone(deviceId: string): Promise<MediaStream> {
       audio: micAudioConstraints(deviceId),
     });
   } catch (error) {
-    // Saved mic may be unplugged; fall back to the default, as dictation does.
+    // Saved mic may be unplugged; fall back to the default.
     if (deviceId === "default" || !isMissingDeviceError(error)) throw error;
     return navigator.mediaDevices.getUserMedia({
       audio: micAudioConstraints(null),
@@ -131,7 +131,7 @@ export function useAudioSource({
   const valueKey = value ? `${value.kind}:${value.id}` : null;
   const previewKey = state.preview.key;
   const phase = state.status.phase;
-  // A new pick replaces an error or expiry about an earlier one (a failed upload, then a history clip).
+  // A new pick clears an earlier pick's error or expiry.
   const seenKey = useRef(valueKey);
   useEffect(() => {
     if (seenKey.current === valueKey) return;
@@ -157,7 +157,7 @@ export function useAudioSource({
     loadAbort.current?.abort();
     const controller = new AbortController();
     loadAbort.current = controller;
-    // Not aborted by this effect's cleanup (load-start changes its deps); a new selection or unmount does.
+    // Don't abort in this cleanup: load-start changes deps.
     dispatch({ type: "load-start", key: valueKey });
     fetchAudioBlob(sourceFileUrl(value), controller.signal)
       .then(async (blob) => {
@@ -181,7 +181,7 @@ export function useAudioSource({
           }
           return;
         }
-        // The audio could not be drawn, but the server still has it; the run can go ahead.
+        // The server still has the audio, so the run can go ahead.
         dispatch({ type: "load-done" });
       });
   }, [value, valueKey, previewKey, phase, drawBlob]);
@@ -205,7 +205,7 @@ export function useAudioSource({
     async (file: File | Blob, name?: string) => {
       const fileName =
         name ?? ("name" in file && file.name ? file.name : "Recording");
-      // The server's cap follows the upload setting; the floor stands in until it answers.
+      // AUDIO_INPUT_MAX_BYTES is only a fallback for the server's configurable cap.
       const maxBytes = await loadUploadLimitSettings().then(
         (settings) =>
           settings.audioInputMaxBytes === undefined
@@ -225,10 +225,10 @@ export function useAudioSource({
       loadAbort.current?.abort();
       const controller = new AbortController();
       uploadAbort.current = controller;
-      // Each pick draws under its own key, so a slow decode of an earlier file cannot land on this one.
+      // Per-pick key: a slow decode of an earlier file cannot land on this one.
       const localKey = `local:${++pickCount.current}`;
       dispatch({ type: "upload-start", name: fileName, key: localKey });
-      // The card now shows the new file: a run must not quietly use the one it replaced.
+      // A run must not quietly use the replaced file.
       onChangeRef.current(null);
       void drawBlob(localKey, file);
       try {
@@ -282,7 +282,7 @@ export function useAudioSource({
       return;
     }
     acquiring.current = false;
-    // Cleared, unmounted or hidden while the permission prompt was open: release the mic at once.
+    // Release the mic if cleared, unmounted or hidden during the prompt.
     if (ticket !== acquisition.current || !activeRef.current) {
       for (const track of stream.getTracks()) track.stop();
       return;
@@ -341,7 +341,6 @@ export function useAudioSource({
     if (recorder && recorder.state !== "inactive") recorder.stop();
   }, []);
 
-  // Leaving the Audio page ends a recording; what was captured is kept.
   useEffect(() => {
     activeRef.current = active;
     if (!active) stopRecording();

@@ -201,8 +201,6 @@ function harness(
           firstAdd = false;
           blocked();
           await readGate;
-          // The guarded adapter settles without mutating a different owner.
-          // Its own generation checks have separate integration coverage.
           if (ownerFor(destination) !== owner) {
             cancelledAdds.add(file);
             return;

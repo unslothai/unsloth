@@ -1060,7 +1060,7 @@ def _parse_spec(raw: str, world: int) -> dict:
     translate = getattr(env, "translate", None)
     if translate is not None and sizes["ep"] > 1:
         # Core's launch-time ep divisibility check, so the run is refused before any spawn. Its other refusals
-        # (ep x tp / pp / fsdp) are left to _core_check, which names them parallel_unsupported with a hint.
+        # (ep x pp, ep with two more axes) are left to _core_check.
         try:
             translate(spec, environ = {"WORLD_SIZE": str(world)})
         except ValueError as exc:
@@ -1224,7 +1224,7 @@ def plain_training_error(text: str) -> str:
 
 _REASON_BELOW = "(its reason follows the layout below)"
 # Core's rule prefix ("Unsloth: pp x packing: ..."), dropped from the Train page message.
-_CORE_RULE_PREFIX = re.compile(r"^(?:Unsloth:\s*)?(?:[a-z0-9_]+(?: x [a-z0-9_]+)+:\s*)?")
+_CORE_RULE_PREFIX = re.compile(r"^(?:Unsloth:\s*)?(?:[a-z0-9_]+(?: [x/] [a-z0-9_]+)+:\s*)?")
 
 
 def _plain_core_message(message: str) -> str:

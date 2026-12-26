@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Min P, repetition penalty and top K forward only when set; local schema defaults are non-None."""
-
 from __future__ import annotations
 
 import ast
@@ -90,7 +88,7 @@ def test_llama_server_gets_repeat_penalty_not_repetition_penalty():
 
 
 def test_a_zero_value_is_forwarded_rather_than_read_as_unset():
-    # 0 means "disabled", so a truthiness gate would restore the server default
+    # 0 means disabled, so a truthiness gate would restore the server default.
     body = _capture_body("vllm", top_k = 0, min_p = 0.0)
     assert body["top_k"] == 0
     assert body["min_p"] == 0.0

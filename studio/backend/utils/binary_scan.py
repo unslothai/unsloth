@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Memoised marker scans and probe outputs of llama.cpp / sd.cpp / audio.cpp binaries: answers kept per file version, never bytes; unreadable files fail closed."""
-
 from __future__ import annotations
 
 import fnmatch
@@ -33,7 +31,6 @@ _globs: "OrderedDict[tuple, tuple]" = OrderedDict()
 _families: dict[Hashable, dict] = {}
 maps = 0
 probes = 0
-# Full-file maps per realpath (diagnostic: a load should map each library at most once).
 map_counts: dict[str, int] = {}
 
 
@@ -107,7 +104,7 @@ _alternations: dict = {}
 
 
 def _alternation(literals: tuple) -> "re.Pattern[bytes]":
-    """Regex over literals sharing a prefix; longest first, so a match is the longest literal there."""
+    """Longest literal first, so a match is the longest literal at that position."""
     rx = _alternations.get(literals)
     if rx is None:
         ordered = sorted(literals, key = len, reverse = True)
@@ -157,7 +154,7 @@ def _scan(data, size: int, todo: dict) -> dict:
                 pending.discard(members)
         for key, (kind, plan) in list(regexes.items()):
             match = plan[1].search(data, start, end)
-            # endpos can cut a match that starts in the overlap tail short: leave it to the next window.
+            # endpos can cut short a match starting in the overlap tail: leave it to the next window.
             if match is not None and (match.start() < start + _WINDOW or end == size):
                 found[key] = _answer(kind, match)
                 del regexes[key]
@@ -175,14 +172,12 @@ def _fail_value(kind: str):
 
 
 def register(family: Hashable, *queries: Query) -> None:
-    """Queries answered by the same read as any query on ``family``; a family that is a tuple of
-    file-name globs also joins every scan of a file those globs name, whoever asks."""
+    """A family that is a tuple of file-name globs joins every scan of files those globs name."""
     with _lock:
         _remember(family, [(_key(q, _kind_of(q)), _kind_of(q), q) for q in queries])
 
 
 def register_groups(family: Hashable, *patterns: "re.Pattern[bytes]") -> None:
-    """``register`` for ``search_groups`` patterns."""
     with _lock:
         _remember(family, [(_key(p, "groups"), "groups", p) for p in patterns])
 
@@ -206,7 +201,6 @@ def _remember(family: Hashable, items) -> None:
 
 
 def _families_for(path, real: str, family: Hashable) -> list:
-    """The caller's family, this path's own history, and every glob family naming the file."""
     names = {os.path.basename(os.fspath(path)), os.path.basename(real)}
     out = [f for f in (family, ("path", real)) if f is not None and f in _families]
     for fam in _families:
@@ -345,7 +339,7 @@ def contains_each_or_none(
     queries: Iterable[Query],
     family: Hashable = None,
 ) -> Optional[list[bool]]:
-    """``contains_each``, but None when the file is missing or unreadable, for callers that pass an unreadable file."""
+    """None for a missing or unreadable file, for callers that pass an unreadable file."""
     items = []
     for q in queries:
         kind = _kind_of(q)
@@ -368,7 +362,6 @@ def derived(
     *,
     keep = None,
 ):
-    """``compute(path)`` once per file version; a value ``keep`` rejects is returned but not kept."""
     try:
         st = os.stat(path)
     except (OSError, ValueError, TypeError):
@@ -400,7 +393,6 @@ _probes: "OrderedDict[tuple, tuple]" = OrderedDict()
 
 
 def env_key(env, names: Optional[Iterable[str]] = None) -> tuple:
-    """Hashable view of the env a probe runs under: the named variables, or the whole mapping."""
     if env is None:
         return ()
     if names is None:
@@ -470,8 +462,7 @@ def glob_dir(directory: Union[str, os.PathLike], pattern: str) -> list[Path]:
                 _globs.move_to_end(key)
                 return list(cached[1])
     listed = sorted(directory.glob(pattern))
-    # A directory changed within the timestamp tick can change again under the same stamp (racy-git):
-    # list it again until its mtime is old enough to be trusted.
+    # Racy-git: a just-modified directory can change under the same mtime, so don't cache it yet.
     if stamp is not None and time.time_ns() - stamp[2] > _RACY_NS:
         with _lock:
             _globs[key] = (stamp, tuple(listed))

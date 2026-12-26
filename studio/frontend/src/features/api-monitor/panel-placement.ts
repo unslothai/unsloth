@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** API monitor avoids the Live resource monitor's corner, not z-index: both must stay reachable. */
-
 export interface PanelRect {
   left: number;
   top: number;
@@ -25,15 +23,11 @@ export interface PanelAnchor {
   top: number;
 }
 
-/** The inset the panel shipped with (`bottom-4 right-4`), and the stack's. */
 export const PANEL_MARGIN = 16;
 export const PANEL_GAP = 8;
-/** Keeps the panel below the navbar or Tauri titlebar, which publish no box. */
+/** Clears the navbar or Tauri titlebar, which publish no box. */
 export const PANEL_TOP_MARGIN = 64;
 
-/**
- * clearRank orders free spots; refugeRank orders covered ones, where right-hand corners rank worst.
- */
 interface Candidate {
   anchor: PanelAnchor;
   clearRank: number;
@@ -54,7 +48,6 @@ function overlapArea(
   return width > 0 && height > 0 ? width * height : 0;
 }
 
-/** Keep the panel on screen, top-left corner first; also for hand-placed panels on resize. */
 export function clampPanelToViewport(
   anchor: PanelAnchor,
   size: PanelSize,
@@ -79,11 +72,10 @@ function candidates(
 ): Candidate[] {
   const right = viewport.width - PANEL_MARGIN - size.width;
   const bottom = viewport.height - PANEL_MARGIN - size.height;
-  // Lowest obstacle first: the smallest move from where the user last saw the panel.
   const steps = [...obstacles]
     .sort((a, b) => b.top - a.top)
     .map((box) => ({ left: right, top: box.top - PANEL_GAP - size.height }));
-  // Keep each candidate's corner explicitly; inferring the side from `left` misranks wide panels.
+  // Inferring the side from `left` misranks wide panels.
   const ordered: Array<PanelAnchor & { rightSide: boolean }> = [
     { left: right, top: bottom, rightSide: true },
     ...steps.map((step) => ({ ...step, rightSide: true })),
@@ -96,7 +88,6 @@ function candidates(
     return {
       anchor: placed,
       clearRank: index,
-      // Prefer left half, then bottom: panel and stack live along the bottom edge.
       refugeRank:
         (anchor.rightSide ? 2 : 0) +
         (placed.top > viewport.height / 2 ? 0 : 1),
@@ -104,7 +95,6 @@ function candidates(
   });
 }
 
-/** A free spot wins; when all are covered the least covered wins, ties by refuge rank. */
 export function placeFloatingPanel(
   size: PanelSize,
   obstacles: readonly PanelRect[],
@@ -132,7 +122,6 @@ export function placeFloatingPanel(
   return best.anchor;
 }
 
-/** The panel opens itself, so if fully hidden the layer, not the geometry, has to give. */
 export function isFullyCovered(
   anchor: PanelAnchor,
   size: PanelSize,

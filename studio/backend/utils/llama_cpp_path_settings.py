@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persist and validate the llama.cpp directory selected in Unsloth settings."""
-
 from __future__ import annotations
 
 import os
@@ -22,12 +20,11 @@ _path_revision = 0
 
 
 def expanded_user_path(value: Path | str) -> Path:
-    """Uses os.path.expanduser: Path.expanduser raises on an unknown ~user, and the desktop matches that."""
+    """os.path.expanduser: Path.expanduser raises on an unknown ~user; the desktop matches this."""
     return Path(os.path.expanduser(str(value)))
 
 
 def mark_managed_llama_cpp_path(directory: Path | str) -> bool:
-    """Mark Unsloth's inherited install path without hiding a real env override."""
     configured = os.environ.get("UNSLOTH_LLAMA_CPP_PATH", "").strip()
     if not configured:
         os.environ.pop(MANAGED_LLAMA_CPP_PATH_MARKER, None)
@@ -59,12 +56,12 @@ def llama_server_binary_name(platform: Optional[str] = None) -> str:
 def llama_server_candidates(
     directory: Path | str, *, platform: Optional[str] = None
 ) -> tuple[Path, ...]:
-    """Supported llama.cpp build layouts, in the runtime's search order."""
+    """Listed in the runtime's search order."""
     root = Path(directory)
     binary_name = llama_server_binary_name(platform)
     windows = (platform or sys.platform) == "win32"
     candidates = [root / binary_name]
-    # build/ first, then the per-backend build dirs a source checkout keeps side by side (#5941).
+    # build/ first, then per-backend build dirs a source checkout keeps side by side (#5941).
     for build in ("build", "build-cuda", "build-hip", "build-rocm", "build-vulkan"):
         candidates.append(root / build / "bin" / binary_name)
         if windows:
@@ -109,7 +106,7 @@ _HOST: Any = object()  # prefer_gpu_capable's default: read the vendors from thi
 
 
 def binary_gpu_backends(binary: Path | str) -> Optional[set[str]]:
-    """GPU libs beside the binary; empty if only CPU libs, None for a static build or wrapper."""
+    """Empty set if only CPU libs sit beside the binary; None for a static build or wrapper."""
     try:
         names = [p.name for p in Path(binary).resolve().parent.iterdir() if p.is_file()]
     except OSError:
@@ -121,29 +118,24 @@ def binary_gpu_backends(binary: Path | str) -> Optional[set[str]]:
 
 
 def binary_gpu_verdict(binary: Path | str) -> str:
-    """``gpu``, ``cpu`` (a split-library build with no GPU backend beside it) or ``unknown``."""
     backends = binary_gpu_backends(binary)
     return "unknown" if backends is None else ("gpu" if backends else "cpu")
 
 
 def _mask_hides_all(*names: str) -> bool:
-    """Whether the first set mask among names (their precedence order) hides every device."""
     mask = next((os.environ[n] for n in names if n in os.environ), "x")
     return mask.strip() in ("", "-1")
 
 
 def _amd_mask_hides_all() -> bool:
-    """HIP_ and ROCR_VISIBLE_DEVICES stack (ROCR filters the agents HIP then indexes), so an
-    empty one at either layer hides everything; CUDA_VISIBLE_DEVICES stands in only when
-    neither is set (_active_gpu_visibility_mask)."""
+    """HIP and ROCR masks stack, so an empty one in either hides all; CUDA's applies only when neither is set."""
     if any(n in os.environ for n in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")):
         return _mask_hides_all("HIP_VISIBLE_DEVICES") or _mask_hides_all("ROCR_VISIBLE_DEVICES")
     return _mask_hides_all("CUDA_VISIBLE_DEVICES")
 
 
 def host_gpu_vendors(*, reachable: bool = True) -> Optional[set[str]]:
-    """None means unknown and filters nothing; an empty set means GPUs exist but none is reachable.
-    reachable=False keeps a GPU whose device nodes or masks shut it off (the card is there)."""
+    """None: unknown, no filtering. Empty set: no usable GPU. reachable=False ignores masks and device nodes."""
     vendors: set[str] = set()
     if sys.platform == "darwin":
         return {"apple"}
@@ -201,7 +193,7 @@ def prefer_gpu_capable(
     usable: Callable[[Path], bool],
     vendors: Any = _HOST,
 ) -> list[Path]:
-    """A first hit proven CPU-only or for an absent vendor yields to a later GPU build (stale build-cuda must not shadow build-hip); unknown layouts stay put."""
+    """A CPU-only or wrong-vendor first hit yields to a later GPU build; unknown layouts stay put."""
     ordered = list(candidates)
     first = next((c for c in ordered if usable(c)), None)
     if first is None:
@@ -225,20 +217,17 @@ def prefer_gpu_capable(
 def resolve_llama_server_binary(
     directory: Path | str, *, platform: Optional[str] = None
 ) -> Optional[Path]:
-    """Return the first executable llama-server in a supported layout, GPU-capable preferred."""
     usable = lambda candidate: _usable_binary(candidate, platform = platform)  # noqa: E731
     ordered = prefer_gpu_capable(llama_server_candidates(directory, platform = platform), usable)
     return next((candidate for candidate in ordered if usable(candidate)), None)
 
 
 def get_stored_custom_llama_cpp_path() -> Optional[Path]:
-    """The Unsloth-selected directory, or ``None`` when automatic discovery is active."""
     try:
         from storage.studio_db import get_app_setting
         from utils.account_context import OWNER, run_as
         value = run_as(OWNER, get_app_setting, CUSTOM_LLAMA_CPP_PATH_SETTING_KEY, None)
     except Exception:
-        # A settings DB problem must not take the bundled runtime down with it.
         return None
     if not isinstance(value, str):
         return None
@@ -249,7 +238,6 @@ def get_stored_custom_llama_cpp_path() -> Optional[Path]:
 
 
 def _environment_override() -> tuple[Optional[str], Optional[str], bool]:
-    """``(path, variable, direct_binary)`` for the existing environment pins."""
     direct = os.environ.get("LLAMA_SERVER_PATH", "").strip()
     if direct:
         return direct, "LLAMA_SERVER_PATH", True
@@ -260,7 +248,6 @@ def _environment_override() -> tuple[Optional[str], Optional[str], bool]:
 
 
 def custom_llama_cpp_path_source() -> str:
-    """The active custom-path authority: environment, studio, or default."""
     env_path, _variable, _direct = _environment_override()
     if env_path is not None:
         return "environment"
@@ -290,7 +277,6 @@ def _canonical_directory(value: str) -> Path:
 
 
 def set_custom_llama_cpp_path(value: Optional[str]) -> Optional[Path]:
-    """Store a validated directory. ``None`` restores automatic discovery."""
     global _path_revision
     env_path, variable, _direct = _environment_override()
     if env_path is not None:
@@ -306,13 +292,11 @@ def set_custom_llama_cpp_path(value: Optional[str]) -> Optional[Path]:
 
 
 def custom_llama_cpp_path_revision() -> int:
-    """In-process revision used to retire sidecars launched before a path save."""
     with _settings_lock:
         return _path_revision
 
 
 def custom_llama_cpp_path_status() -> dict:
-    """UI payload describing the effective custom-path selection."""
     env_path, variable, direct_binary = _environment_override()
     source = "default"
     path: Optional[Path] = None

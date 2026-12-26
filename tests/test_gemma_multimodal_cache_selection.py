@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma media generation needs the dynamic cache; static prefill drops the bidirectional overlay."""
-
 import sys
 import types
 
@@ -18,7 +16,6 @@ from unsloth.models.vision import (
     _needs_bidirectional_multimodal_mask,
 )
 
-# Both helpers landed in transformers 5.10; earlier versions expose neither.
 _FIRST_VERSION_WITH_BLOCK_MASK = "5.10.0"
 
 
@@ -57,8 +54,7 @@ def test_media_request_on_gemma_uses_dynamic_cache(gemma_like, media_kwarg):
 
 
 def test_audio_only_keeps_the_static_cache(gemma_like):
-    """get_block_sequence_ids_for_mask blocks token types 1 and 2 only, so audio
-    stays causal and must not lose the compiled path."""
+    """Audio stays causal, so it keeps the compiled path."""
     assert not _needs_bidirectional_multimodal_mask(gemma_like, {"input_features": object()})
 
 
@@ -71,7 +67,6 @@ def test_none_media_kwarg_keeps_static_cache(gemma_like):
 
 
 def test_causal_vlm_keeps_static_cache(causal_vlm):
-    """Qwen2-VL, Llava and PaliGemma have no bidirectional block overlay, so keep static cache."""
     assert not _needs_bidirectional_multimodal_mask(causal_vlm, {"pixel_values": object()})
 
 
@@ -83,7 +78,6 @@ def test_unknown_module_does_not_raise():
 
 @pytest.mark.parametrize("helper", _BIDIRECTIONAL_MASK_BUILDERS)
 def test_either_mask_builder_gates_the_guard(request, helper):
-    """Either name alone must gate the guard: the two span transformers 5.10 to current."""
     name = f"_fake_helper_{request.node.name}"
     model = _make_model(name, True, helper = helper)
     try:
@@ -93,7 +87,6 @@ def test_either_mask_builder_gates_the_guard(request, helper):
 
 
 def test_real_gemma_modules_expose_the_helper():
-    """Pins the transformers 5.10 helper names the guard keys on, so a rename fails here."""
     transformers = pytest.importorskip("transformers")
     from packaging.version import InvalidVersion, Version
 
@@ -117,7 +110,6 @@ def test_real_gemma_modules_expose_the_helper():
 
 
 def test_causal_vlms_never_expose_a_mask_builder():
-    """Causal VLMs stay on the static path on every version, so neither helper name may appear."""
     pytest.importorskip("transformers")
     for name in ("qwen2_vl", "llava", "paligemma"):
         try:
@@ -136,9 +128,6 @@ class _Cfg:
 
 
 def _gemma4_shaped(module, bidir):
-    """A model whose create_masks_for_generate takes mm_token_type_ids, which is
-    the Gemma 4 form and the one upstream gates on the config value."""
-
     class Model:
         config = _Cfg(bidir)
 
@@ -159,8 +148,7 @@ def _gemma4_shaped(module, bidir):
 
 
 def _gemma3_shaped(module):
-    """Gemma 3 takes token_type_ids and overlays regardless of the config flag,
-    which it sets to False."""
+    """Gemma 3 overlays even though its config flag is False."""
 
     class Model:
         config = _Cfg(False)
@@ -182,7 +170,6 @@ def _gemma3_shaped(module):
 
 
 def test_causal_gemma4_variant_keeps_the_static_cache(gemma_like):
-    """E2B / E4B leave use_bidirectional_attention None: no overlay, so compiled path stays."""
     module = sys.modules[type(gemma_like).__module__]
     assert not _needs_bidirectional_multimodal_mask(
         _gemma4_shaped(module, None), {"pixel_values": object()}
@@ -202,7 +189,6 @@ def test_gemma3_is_gated_despite_the_flag_being_false(gemma_like):
 
 
 def test_precomputed_embeds_with_media_tokens_are_gated(gemma_like):
-    """inputs_embeds carries no media kwarg; the token types are the signal."""
     module = sys.modules[type(gemma_like).__module__]
     model = _gemma4_shaped(module, "vision")
     ids = torch.tensor([[0, 0, 1, 1, 0]])
@@ -210,8 +196,7 @@ def test_precomputed_embeds_with_media_tokens_are_gated(gemma_like):
 
 
 def test_text_only_token_types_keep_the_static_cache(gemma_like):
-    """The processor emits mm_token_type_ids for text-only prompts too, all
-    zeros, so presence alone must not cost the static path."""
+    """Text-only prompts get all-zero mm_token_type_ids, so presence is no signal."""
     module = sys.modules[type(gemma_like).__module__]
     model = _gemma4_shaped(module, "vision")
     ids = torch.zeros(1, 5, dtype = torch.long)
@@ -236,7 +221,6 @@ def test_non_tensor_token_types_do_not_raise(gemma_like):
 
 
 def _resolve_cache_choice(force_dynamic, cache_implementation, kwargs):
-    """The assignment block from unsloth_base_fast_generate, isolated."""
     forced = _dynamic_cache_choice(kwargs) if force_dynamic else None
     if "generation_config" in kwargs:
         kwargs["generation_config"].cache_implementation = (
@@ -252,14 +236,12 @@ class _GenCfg:
 
 
 def test_media_request_pins_the_literal_dynamic():
-    """None is refilled from the model default by _prepare_generation_config, so
-    the guard has to name the cache it wants."""
+    """_prepare_generation_config refills None from the model default, so name the cache."""
     assert _resolve_cache_choice(True, None, {}) == "dynamic"
     assert _resolve_cache_choice(True, None, {"generation_config": _GenCfg()}) == "dynamic"
 
 
 def test_caller_generation_config_is_overridden():
-    """The reported hole: a caller-supplied config whose field says static."""
     cfg = _GenCfg()
     assert cfg.cache_implementation == "static"
     _resolve_cache_choice(True, None, {"generation_config": cfg})
@@ -274,12 +256,11 @@ def test_text_only_still_gets_the_static_cache():
 
 
 def test_none_is_preserved_when_not_forcing():
-    """None is how bfloat16 mixed precision clears the cache, so it must keep its own meaning."""
+    """bfloat16 mixed precision clears the cache with None."""
     assert _resolve_cache_choice(False, None, {}) is None
 
 
 def test_dynamic_is_a_cache_implementation_transformers_accepts():
-    """Pin the literal against upstream so a rename does not silently no-op."""
     import inspect
 
     generation_utils = pytest.importorskip("transformers.generation.utils")
@@ -293,7 +274,6 @@ def test_dynamic_is_a_cache_implementation_transformers_accepts():
 
 
 def test_audio_token_type_alone_keeps_the_static_cache(gemma_like):
-    """Audio marks a different token type than the blocked 1 and 2."""
     module = sys.modules[type(gemma_like).__module__]
     model = _gemma4_shaped(module, "vision")
     audio_only = torch.tensor([[0, 3, 3, 0]])
@@ -316,8 +296,7 @@ def test_video_token_type_is_gated(gemma_like):
 
 
 def test_explicit_static_kwarg_is_overridden_alongside_the_config():
-    """Generation kwargs are applied after the config merge, so an explicit
-    cache_implementation would otherwise outlive the config assignment."""
+    """Generation kwargs apply after the config merge, so an explicit one would win."""
     cfg = _GenCfg()
     kwargs = {"generation_config": cfg, "cache_implementation": "static"}
     _resolve_cache_choice(True, None, kwargs)
@@ -328,7 +307,6 @@ def test_explicit_static_kwarg_is_overridden_alongside_the_config():
 
 
 def test_blocked_token_types_match_upstream():
-    """Pin the values upstream actually blocks, so a change there is caught."""
     import inspect
 
     modeling = pytest.importorskip("transformers.models.gemma4_unified.modeling_gemma4_unified")
@@ -338,16 +316,14 @@ def test_blocked_token_types_match_upstream():
     source = inspect.getsource(builder)
     for value in _MEDIA_TOKEN_TYPES:
         assert f"== {value}" in source
-    assert "== 3" not in source  # audio is not blocked
+    assert "== 3" not in source
 
 
 def _force_gate(local_cache_implementation, kwargs, is_media):
-    """Mirrors the force decision alone; the local default does not settle the effective cache."""
     return kwargs.get("past_key_values") is None and is_media
 
 
 def test_mixed_precision_still_forces_dynamic_for_media():
-    """UNSLOTH_BFLOAT16_MIXED_PRECISION clears local default; a static kwarg revives the bug."""
     kwargs = {"generation_config": _GenCfg(), "cache_implementation": "static"}
     assert _force_gate(None, kwargs, is_media = True)
     _resolve_cache_choice(True, None, kwargs)
@@ -367,7 +343,6 @@ def test_text_only_never_forces_even_with_a_cleared_default():
 
 @pytest.mark.parametrize("requested", ["offloaded", "quantized"])
 def test_a_growing_cache_the_caller_asked_for_survives(requested):
-    """Offloaded and quantized caches grow per step; downgrading them to dynamic wastes memory."""
     assert _dynamic_cache_choice({"cache_implementation": requested}) == requested
     cfg = _GenCfg()
     cfg.cache_implementation = requested
@@ -393,7 +368,6 @@ def test_the_kwarg_outranks_the_config_when_both_are_given():
 
 
 def test_static_implementations_match_upstream():
-    """A name upstream treats as static must be replaced, not preserved."""
     configuration_utils = pytest.importorskip("transformers.generation.configuration_utils")
     upstream = getattr(configuration_utils, "ALL_STATIC_CACHE_IMPLEMENTATIONS", None)
     if upstream is None:

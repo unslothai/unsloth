@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-thread ``is_compiling()``: torch 2.13's compile-session flag is process-wide (pytorch#184614, pytorch#202042).
-That flag is trusted only on a thread holding a counted session, or when none is open (export, pre-install sessions).
-Later torch keeps the flag per thread itself and it is trusted as it is."""
+"""torch 2.13 has no flag per thread (pytorch#184614)."""
 
 from __future__ import annotations
 
@@ -21,7 +19,6 @@ _STATE: dict = {"torch": None, "installed": False, "per_thread": False}
 def _session_wrapper(orig: Any) -> Any:
     @contextlib.contextmanager
     def _thread_counted_session(*args: Any, **kwargs: Any):
-        # Counted around orig: the flag is never True while this session is uncounted
         _TLS.depth = getattr(_TLS, "depth", 0) + 1
         with _LOCK:
             _OPEN[0] += 1
@@ -51,7 +48,7 @@ def install() -> bool:
             return True
         if orig is None:
             return False
-        # The process-wide flag is a module global; torch dropped it when the flag moved to the thread.
+        # Later torch has no process-wide flag.
         _STATE["per_thread"] = not hasattr(compiler, "_is_compiling_flag")
         if not getattr(orig, "_unsloth_thread_counted", False):
             compiler._compile_session_context = _session_wrapper(orig)
@@ -71,13 +68,13 @@ def is_compiling() -> bool:
     if compiler.is_dynamo_compiling():
         return True
     if _STATE["torch"] is None:
-        install()  # never under a trace: dynamo cannot enter its lock
+        install()  # Never install under a trace: Dynamo cannot enter install()'s lock.
     if not compiler.is_compiling():
         return False
     return _STATE["per_thread"] or getattr(_TLS, "depth", 0) > 0 or _OPEN[0] == 0
 
 
 if "torch" in sys.modules:
-    install()  # before any compile, so each session is counted
+    install()  # Must run before any compile
 
 __all__ = ["install", "is_compiling", "thread_compiling"]

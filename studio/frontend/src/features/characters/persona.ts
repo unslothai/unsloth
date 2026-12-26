@@ -13,7 +13,6 @@ function accountNameOf(profile: { nickname: string; displayName: string }): stri
   return addressName(profile, loginDisplayName(decodeJwtSubject(getAuthToken()))) || "User";
 }
 
-/** The name the app addresses the account by, read now. */
 export function currentAccountName(): string {
   return accountNameOf(useUserProfileStore.getState());
 }
@@ -26,7 +25,6 @@ export function profilePersona(accountName = currentAccountName()): ResolvedPers
   return { id: null, name: accountName, description: "", hasAvatar: false, avatarRev: 0 };
 }
 
-/** The persona a chat speaks as (see pickPersona), else the account. */
 export function resolvePersona(
   scene: ChatScene | null,
   personas: Persona[],

@@ -13,7 +13,7 @@ import { listLocalPreStreamRunReservations } from "./pre-stream-run-reservation"
 
 export interface StopRunningChatsDecision {
   proceed: boolean;
-  /** True only after explicit confirmation, so the backend 409 still guards other callers. */
+  /** True only after explicit confirmation; the backend 409 guards other callers. */
   forceCancelActive: boolean;
   promptQueueThreadIds: string[];
   preStreamRunTokens: symbol[];
@@ -29,15 +29,11 @@ export function getLocalPromptQueueThreadIds(): string[] {
   ];
 }
 
-/** Local chats share one llama-server, so a reload ends all of them: ask first.
- *  External-provider chats and queues are excluded. */
 export async function confirmStopRunningChatsIfNeeded(
   action = "Loading a different model",
   effect: StopRunningChatsEffect = "reload",
-  /** Filter by model on the backend: a tab cannot tell which model a local run is on. */
   model?: string,
 ): Promise<StopRunningChatsDecision> {
-  // External-provider chats are not stopped by the swap, so they are not counted.
   const { runningByThreadId, localRunByThreadId } =
     useChatRuntimeStore.getState();
   let running = model
@@ -86,7 +82,7 @@ export async function confirmStopRunningChatsIfNeeded(
   let count = running.length + unnamedPreStreamRuns;
   let hasNonChat = false;
 
-  // Always merge the backend snapshot: the local map is empty after reload and blind to other tabs.
+  // The local map is empty after reload and blind to other tabs.
   try {
     const active = await getActiveGenerations(model);
     const entries = active.active ?? [];
@@ -98,7 +94,6 @@ export async function confirmStopRunningChatsIfNeeded(
     if (model) {
       promptQueueThreadIds = running;
     }
-    // Count conversations, not handles; add back unnamed first turns that have no id yet.
     const unnamed = entries.filter((entry) => !entry.thread_id).length;
     count = entries.length
       ? running.length + unnamed + unnamedPreStreamRuns
@@ -121,7 +116,6 @@ export async function confirmStopRunningChatsIfNeeded(
   try {
     const threads = await listStoredChatThreads();
     const byId = new Map(threads.map((t) => [t.id, t]));
-    // A compare conversation runs two pane threads; fold them onto their pairId.
     const seen = new Set<string>();
     for (const id of running) {
       const thread = byId.get(id);

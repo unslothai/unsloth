@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Token preview subprocess: one worker, kept for its model; a switch, training or idle ends it."""
-
 from __future__ import annotations
 
 import contextlib
@@ -14,6 +12,7 @@ import time
 from typing import Any, Callable, Optional
 
 from loggers import get_logger
+from utils.hidden_cuda import hidden_cuda
 
 logger = get_logger(__name__)
 
@@ -21,11 +20,9 @@ _CTX = mp.get_context("spawn")
 # The first request imports torch and Unsloth and may download the tokenizer files.
 FIRST_REQUEST_TIMEOUT_S = 300.0
 REQUEST_TIMEOUT_S = 60.0
-# Applied in the child before anything imports torch: a CUDA context alone costs hundreds of MB of
-# VRAM, and the preview only tokenizes. UNSLOTH_ALLOW_CPU lets Unsloth's chat templates import there.
-# torch-xpu: an empty ZE_AFFINITY_MASK means every device, so hide Level Zero via the SYCL selector.
+# Set before torch imports. An empty ZE_AFFINITY_MASK means every device, so SYCL's selector hides Level Zero.
 _NO_ACCELERATOR_ENV = {
-    "CUDA_VISIBLE_DEVICES": "",
+    "CUDA_VISIBLE_DEVICES": hidden_cuda(),
     "HIP_VISIBLE_DEVICES": "",
     "ONEAPI_DEVICE_SELECTOR": "opencl:cpu",
     "UNSLOTH_ALLOW_CPU": "1",
@@ -89,8 +86,7 @@ class _TokenPreviewService:
         from core.training.account_jobs import account_is_retired
         from utils.account_context import current_account
 
-        # Owner and in-flight count go up before the spawn, as owned_job does: a retirement in between
-        # then refuses (retry) or sees this worker, instead of finishing before it exists.
+        # Count up before the spawn, so a concurrent account retirement refuses or sees this worker.
         with self._account_job_lock:
             if account_is_retired():
                 raise TokenPreviewError("This account has been removed.")
@@ -137,8 +133,7 @@ class _TokenPreviewService:
             proc.start()
         adopt_pid(proc.pid)
         self._proc, self._key, self._served = proc, key, False
-        # _start_locked checked the latch before the spawn, but a quit can land in between: the
-        # shutdown sweep may already have taken its snapshot, so reap this worker here.
+        # A quit can land during the spawn, after the shutdown sweep took its snapshot.
         if is_process_shutting_down():
             self._stop_locked()
             raise TokenPreviewError("Unsloth is shutting down.")
@@ -151,8 +146,7 @@ class _TokenPreviewService:
         request: dict,
         record_load: Optional[Callable[[], Any]] = None,
     ) -> dict:
-        """``record_load`` wraps a request that loads the tokenizer, decided under the lock so a
-        concurrent request swapping the worker cannot make that load go unrecorded."""
+        """``record_load`` wraps a request that loads the tokenizer, decided under the lock."""
         with self._lock:
             loads = not (self._alive() and self._key == key and self._served)
             with record_load() if loads and record_load else contextlib.nullcontext():
@@ -217,5 +211,4 @@ def run_token_preview(
 
 
 def stop_token_preview_worker() -> None:
-    """Free the worker's memory; safe to call when none is running."""
     _service.stop()

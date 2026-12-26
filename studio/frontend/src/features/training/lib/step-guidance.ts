@@ -6,19 +6,14 @@ import type { ParallelMode } from "../types/parallel.ts";
 import { showsGpuSection } from "./parallel-plan.ts";
 import { isRawTextDatasetFormat } from "./training-methods.ts";
 
-// Fewer steps than this barely moves a LoRA, so tiny sets get a few passes instead of one.
 export const MIN_SUGGESTED_STEPS = 30;
-// Past this a first run is long enough to judge; train on part of a big set and raise it later.
 export const MAX_SUGGESTED_STEPS = 3000;
 
 export type LlmStepGuidance = {
-  /** Rows the run trains on (the dataset slice when one is set). */
   rows: number;
-  /** Rows per optimizer step: batch size x gradient accumulation x data-parallel replicas. */
+  /** Batch size x grad accumulation x data-parallel replicas. */
   effectiveBatch: number;
-  /** Steps for one pass over `rows`. */
   passSteps: number;
-  /** passSteps kept within MIN_SUGGESTED_STEPS and MAX_SUGGESTED_STEPS. */
   suggestedSteps: number;
   kind: "pass" | "floor" | "cap";
 };
@@ -29,7 +24,7 @@ function sliceBound(value: string | null | undefined): number | null {
   return Number.isInteger(num) && num >= 0 ? num : null;
 }
 
-/** Rows a run sees after the train split's inclusive [start, end] slice; null when the count is unknown. */
+/** sliceEnd is inclusive. */
 export function trainedRowCount(
   totalRows: number | null | undefined,
   sliceStart?: string | null,
@@ -54,7 +49,6 @@ export function rowsAfterAutomaticEvalHoldout(
   >,
   isMlx: boolean,
 ): number {
-  // Raw text can drop blank rows before the holdout decision; the unfiltered count is an estimate.
   if (config.trainingMethod === "cpt" || isRawTextDatasetFormat(config.datasetFormat)) return rows;
   const standaloneAudio = config.isAudioModel && !config.isVisionModel;
   const torchAudioVlm = !isMlx && config.isAudioModel && config.isDatasetAudio;
@@ -80,14 +74,12 @@ const MODEL_PARALLEL_AXES = new Set([
   "cp_size",
 ]);
 
-/** Data-parallel replicas of a planned run, as the trainer counts them (parallel_launch.data_parallel_size:
- * world size over the tp x pp x cp ranks of the layout spec); null when the layout cannot say. */
+/** Mirrors parallel_launch.data_parallel_size. */
 export function planDataParallelSize(plan: PlanLayout): number | null {
   if (plan.mode === "single" || plan.mode === "layer_split") return 1;
   const world = Math.floor(plan.worldSize);
   if (!(world >= 1)) return null;
   if (world === 1) return 1;
-  // Every multi-process plan carries its spec (it becomes UNSLOTH_PARALLEL); without one the layout is unknown.
   if (plan.spec == null || plan.spec.trim() === "") return null;
   let modelRanks = 1;
   for (const part of plan.spec.replaceAll(";", ",").split(",")) {
@@ -101,14 +93,10 @@ export function planDataParallelSize(plan: PlanLayout): number | null {
   return Math.max(1, Math.floor(world / modelRanks));
 }
 
-/** Data-parallel replicas for the run the Train page would start: 1 on a host with fewer than two
- * training GPUs (nothing parallel is sent), the plan's replicas on a multi-GPU host, and null while
- * that is not known (capabilities or the plan still loading, failed, or the layout unreadable). */
 export function runDataParallelSize(state: {
   capabilitiesStatus: string;
   gpuCount: number | null;
   plan: (PlanLayout & { error?: unknown }) | null;
-  /** False while the plan answers an older selection (debounced or loading); no hint then. */
   planFresh?: boolean;
 }): number | null {
   if (state.gpuCount == null) {
@@ -119,8 +107,6 @@ export function runDataParallelSize(state: {
   return planDataParallelSize(state.plan);
 }
 
-/** One pass is ceil(rows / (batch x grad accum x data-parallel replicas)) steps; the suggestion clamps
- * it to a sensible range. `batchSize` is per device, so an unknown replica count (null) gives no hint. */
 export function llmStepGuidance(
   rows: number | null | undefined,
   batchSize: number,

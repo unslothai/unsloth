@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A ROCm APU shares one pool like Apple Silicon; the panel must read the device flag.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -53,7 +51,7 @@ test("reading the platform instead of the hardware double counts the pool", () =
 });
 
 test("the panel passes the hardware signal, not the platform one", () => {
-  // The fix is in a .tsx this runner cannot render, so it is asserted on source.
+  // This runner cannot render the .tsx, so the source is asserted.
   const source = readFileSync(PANEL, "utf8");
   const call = source.match(/resolveMemoryCapacityGb\(\{[\s\S]*?\n\s*\}\)/);
   assert.ok(call, "resolveMemoryCapacityGb is no longer called here");
@@ -71,7 +69,6 @@ test("the panel passes the hardware signal, not the platform one", () => {
 });
 
 test("an old backend that never sends unified_memory keeps the old behaviour", () => {
-  // An older backend lacks unified_memory, so this collapses to the old appleSilicon check.
   const legacyDevices: { memory_total_gb: number; unified_memory?: boolean }[] = [
     { memory_total_gb: 24 },
   ];
@@ -101,7 +98,6 @@ test("a real discrete card is unaffected by the change", () => {
 });
 
 test("a discrete pin on a mixed APU host keeps system RAM as a pool beside it", () => {
-  // A host-wide some() would treat a discrete pin on a mixed host as one pool.
   const APU = { memoryTotalGb: 48, sharedMemory: true };
   const DGPU = { memoryTotalGb: 16, sharedMemory: false };
   const base = {
@@ -142,7 +138,6 @@ test("the panel scopes the unified flag to the pinned devices", () => {
 });
 
 test("a mixed governing set is not unified, pinned or unpinned", () => {
-  // One independent-memory device in the set means VRAM beside RAM, so not one pool.
   const APU = { memoryTotalGb: 48, sharedMemory: true, unifiedMemory: true };
   const DGPU = { memoryTotalGb: 16, sharedMemory: false, unifiedMemory: false };
   const mixed = [APU, DGPU];
@@ -153,8 +148,7 @@ test("a mixed governing set is not unified, pinned or unpinned", () => {
   assert.equal(unified(mixed), false, "a mixed set must not read as unified");
   assert.equal(unified([APU]), true, "an APU-only set is unified");
   assert.equal(unified([DGPU]), false, "a discrete-only set is not unified");
-  // `[].every()` is true, which would make a host with no devices at all read as
-  // a unified-memory machine.
+  // `[].every()` is true, so a host with no devices would read as unified.
   assert.equal(unified([]), false, "the empty set must not read as unified");
 
   const cap = resolveMemoryCapacityGb({
@@ -190,8 +184,7 @@ test("the panel asks whether EVERY governing device is unified", () => {
 });
 
 test("a ROCm APU's ceiling is system RAM, not its GPU-visible window", () => {
-  // A ROCm APU's memory_total_gb is a BIOS window; system RAM is the real ceiling.
-  // sharedMemory false is what Linux reports, so the unified flag alone classifies it.
+  // A ROCm APU's memory_total_gb is a BIOS window, and Linux reports sharedMemory false.
   const APU = { memoryTotalGb: 48, sharedMemory: false };
   const base = {
     pinnedDevices: [],
@@ -258,7 +251,6 @@ test("the panel tells the resolver which kind of unified memory it has", () => {
 });
 
 test("a Linux APU beside a discrete card is not independent VRAM", () => {
-  // A Linux ROCm APU reports sharedMemory false, so its window was double counted with RAM.
   const APU = { memoryTotalGb: 48, sharedMemory: false, unifiedMemory: true };
   const DGPU = { memoryTotalGb: 16, sharedMemory: false, unifiedMemory: false };
   const mixed = [APU, DGPU];
@@ -306,7 +298,6 @@ test("the unified flag is read from the device, not just shared_memory", () => {
 });
 
 test("a Linux APU's FREE memory is the pool's, not the window's", () => {
-  // Free capacity on a ROCm APU must be measured against host RAM, not the carved window.
   const APU = { memoryFreeGb: 44, memoryTotalGb: 48, sharedMemory: false, unifiedMemory: true };
   const freeVram = aggregateUsableFreeVramGb([APU], 0.97);
   const usableSystemRamGb = 62; // 64 GiB available, less the loader's 2 GiB headroom
@@ -321,7 +312,6 @@ test("a Linux APU's FREE memory is the pool's, not the window's", () => {
 });
 
 test("two views of one host pool are not counted as two pools", () => {
-  // An APU and a Vulkan iGPU are two views of the same memory; count it once.
   const APU = { memoryFreeGb: 40, memoryTotalGb: 48, sharedMemory: false, unifiedMemory: true };
   const IGPU = { memoryFreeGb: 40, memoryTotalGb: 48, sharedMemory: true };
   const folded = aggregateUsableFreeVramGb([APU, IGPU], 0.97);
@@ -338,13 +328,12 @@ test("two views of one host pool are not counted as two pools", () => {
   assert.ok(folded < asDedicated / 1.5);
 });
 
-// Run the rule from gpu-vram.ts rather than matching panel text, which broke on rewrites.
 const APU_POOL = {
   devices: [
     {
       index: 0,
       indexKind: "physical",
-      // The BIOS-carved window: 48 GiB visible to the GPU on a 96 GiB machine.
+      // The BIOS-carved window: 48 GiB GPU-visible on a 96 GiB machine.
       memoryTotalGb: 48,
       memoryFreeGb: 44,
       memoryFreeKnown: true,
@@ -355,7 +344,6 @@ const APU_POOL = {
   budgetFraction: 0.97,
   unifiedMemory: true,
   unifiedPoolReportedAsGpuMemory: false,
-  // 64 GiB free on the host, less the loader's 2 GiB headroom.
   usableSystemRamGb: 62,
   systemRamReserveDeficitGb: 0,
   systemRamAvailableKnown: true,

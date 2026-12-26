@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Progress stays at 1.0 once the model reports ready."""
-
 from __future__ import annotations
 
 import io
@@ -14,7 +12,6 @@ from unittest.mock import patch
 
 import pytest
 
-# Stub missing deps so the lightweight backend env still collects.
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -60,14 +57,12 @@ except ImportError:
 
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
-# A pid that is always live and readable: load_progress also reads /proc/<pid>/io (`_read_load_bytes`), so a
-# test that forgot to stub it fails every time instead of only when some runner process happens to own the pid.
+# A live pid keeps unstubbed /proc/<pid>/io reads consistent.
 _LIVE_PID = os.getpid()
 
 
 @pytest.fixture(autouse = True)
 def _no_read_bytes(monkeypatch):
-    # These tests pin the RSS arithmetic; the read-bytes probe is covered in test_llama_weight_placement.py.
     monkeypatch.setattr(LlamaCppBackend, "_read_load_bytes", staticmethod(lambda pid: None))
 
 

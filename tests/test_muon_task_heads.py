@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Task readouts (sequence / token classification score, QA qa_outputs) train with AdamW under Muon, like lm_head."""
-
 import importlib.util
 import os
 import types
@@ -85,13 +83,12 @@ def test_task_head_trains_with_adamw_and_hidden_weights_with_muon(family, task, 
         assert torch.equal(weight.detach(), shadow.detach())
     assert set(opt.state[weight]) == {"step", "exp_avg", "exp_avg_sq"}
     assert "momentum_buffer" in opt.state[hidden]
-    # The public group helper routes the same way.
     groups = M.muon_param_groups(model)
     assert not next(g["use_muon"] for g in groups if any(p is weight for p in g["params"]))
 
 
 def test_inner_router_named_score_stays_on_muon():
-    # Only a task model's own direct readout moves; a "score" Linear deeper inside keeps Muon.
+    # Only a task model's own direct readout moves; a deeper "score" Linear keeps Muon.
     class Router(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -111,7 +108,6 @@ def test_inner_router_named_score_stays_on_muon():
 
 
 def test_checkpoint_with_head_on_muon_still_loads():
-    # A checkpoint saved when the score head trained with Muon resumes: the head restarts its AdamW moments.
     old, new = _model("Llama", "ForSequenceClassification", dict(num_labels = 4)), None
     new = _model("Llama", "ForSequenceClassification", dict(num_labels = 4))
     legacy_ids = M._adamw_only_ids(old, legacy = True)
@@ -136,7 +132,7 @@ def test_checkpoint_with_head_on_muon_still_loads():
 
 
 def test_checkpoint_from_before_task_heads_with_2d_norm_still_loads():
-    # Saved with norms already on AdamW but the head on Muon: a 2-D norm weight tells this layout from the oldest.
+    # Norms on AdamW, head on Muon: a 2-D norm weight tells this layout from the oldest.
     class TinyForSequenceClassification(torch.nn.Module):
         def __init__(self):
             super().__init__()

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""On gfx101x Triton's buffer ops silently leave outputs unwritten; AMDGCN_USE_BUFFER_OPS=0 avoids it."""
+"""On gfx101x Triton's buffer ops silently leave outputs unwritten."""
 
 import pytest
 
@@ -13,24 +13,23 @@ from unsloth import device_type
 @pytest.mark.parametrize(
     "arch, lacks",
     [
-        ("gfx1010", True),  # RDNA1, where the bug was measured
-        ("gfx1010:xnack-", True),  # the suffixed form torch reports
+        ("gfx1010", True),
+        ("gfx1010:xnack-", True),
         ("gfx1011", True),
         ("gfx1012", True),
         ("gfx1013", True),
-        ("gfx1030", False),  # RDNA2 reads the newer descriptor, buffer ops are fine
-        ("gfx1034", False),  # RDNA2, measured correct with buffer ops on
+        ("gfx1030", False),
+        ("gfx1034", False),
         ("gfx1034:sramecc-:xnack-", False),
         ("gfx1100", False),
         ("gfx1201", False),
         ("gfx90a", False),
         ("gfx942", False),
-        ("", False),  # unreadable: fail open, never guess
+        ("", False),
         (None, False),
     ],
 )
 def test_only_gfx101x_loses_buffer_ops(arch, lacks):
-    """Exactly gfx101: gfx10 would switch RDNA2 to slower global loads; gfx1 reaches RDNA3/4."""
     assert device_type.arch_lacks_buffer_ops(arch) is lacks
 
 
@@ -40,7 +39,6 @@ def test_an_unreadable_arch_does_not_narrow_anything():
 
 
 def test_bf16_gate_and_buffer_ops_gate_disagree_on_rdna2():
-    """Gates differ: gfx10 lacks bf16; gfx10.1 mishandles descriptors; merging breaks RDNA2."""
     assert device_type.arch_lacks_bf16("gfx1034") is True
     assert device_type.arch_lacks_buffer_ops("gfx1034") is False
     assert device_type.arch_lacks_bf16("gfx1010") is True
@@ -48,12 +46,11 @@ def test_bf16_gate_and_buffer_ops_gate_disagree_on_rdna2():
 
 
 def test_workaround_sets_knob_and_a_separate_cache_dir():
-    """Inductor's cache ignores AMDGCN_USE_BUFFER_OPS, so the workaround needs its own TRITON_CACHE_DIR."""
+    """Inductor's cache ignores AMDGCN_USE_BUFFER_OPS, so it needs a separate dir."""
     env = {}
     assert device_type.apply_gfx101x_triton_workaround(env, triton_home = "/th") is True
     assert env["AMDGCN_USE_BUFFER_OPS"] == "0"
     assert env["TRITON_CACHE_DIR"].replace("\\", "/") == "/th/.triton/cache-no-buffer-ops"
-    # Inductor caches its generated Triton kernels too, keyed without the buffer-ops knob.
     assert env["TORCHINDUCTOR_CACHE_DIR"].endswith("_no_buffer_ops")
     assert "torchinductor_" in env["TORCHINDUCTOR_CACHE_DIR"]
 
@@ -80,8 +77,6 @@ def test_workaround_follows_triton_home():
 
 @pytest.mark.parametrize("preset", ["0", "false", "off", ""])
 def test_a_user_who_already_turned_buffer_ops_off_still_gets_clean_caches(preset):
-    """AMDGCN_USE_BUFFER_OPS=0 is the manual workaround from #11614. Without separate caches
-    that user keeps loading the kernels an earlier buffer-ops-on run left behind."""
     env = {"AMDGCN_USE_BUFFER_OPS": preset}
     assert device_type.apply_gfx101x_triton_workaround(env, triton_home = "/th") is True
     assert env["AMDGCN_USE_BUFFER_OPS"] == preset
@@ -97,8 +92,7 @@ def test_every_spelling_triton_reads_as_on_is_left_alone(preset):
 
 
 def test_inductor_default_already_in_environ_is_still_redirected():
-    """`import torch._dynamo` writes Inductor's default cache dir into os.environ before
-    unsloth gets here, so "already set" usually means "torch set the shared default"."""
+    """`import torch._dynamo` writes Inductor's default cache dir into os.environ."""
     default = device_type._default_inductor_cache_dir()
     env = {"TORCHINDUCTOR_CACHE_DIR": default}
     device_type.apply_gfx101x_triton_workaround(env, triton_home = "/th")
@@ -117,7 +111,6 @@ def test_import_time_env_is_redirected_after_torch_dynamo_import(monkeypatch):
 
 
 def test_missing_passwd_entry_does_not_break_import(monkeypatch):
-    """getpass.getuser raises in a container whose uid has no passwd entry."""
     import getpass
     import sys
 
@@ -132,9 +125,6 @@ def test_missing_passwd_entry_does_not_break_import(monkeypatch):
 
 
 def test_reapplying_after_patch_torch_compile_restores_the_inductor_dir(monkeypatch):
-    """unsloth_zoo's patch_torch_compile pops TORCHINDUCTOR_CACHE_DIR after _gpu_init ran;
-    models/_utils.py re-applies the workaround, which must put the separate dir back and
-    leave everything else as the first call set it."""
     import os
 
     for name in ("AMDGCN_USE_BUFFER_OPS", "TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR"):
@@ -147,7 +137,7 @@ def test_reapplying_after_patch_torch_compile_restores_the_inductor_dir(monkeypa
         k: os.environ[k]
         for k in ("AMDGCN_USE_BUFFER_OPS", "TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR")
     }
-    os.environ.pop("TORCHINDUCTOR_CACHE_DIR")  # what patch_torch_compile does
+    os.environ.pop("TORCHINDUCTOR_CACHE_DIR")
     assert device_type.apply_gfx101x_triton_workaround() is True
     assert {k: os.environ[k] for k in first} == first
 

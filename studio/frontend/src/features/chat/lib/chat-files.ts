@@ -40,7 +40,7 @@ export type ChatFile = {
   id: string;
   name: string;
   kind: ChatFileKind;
-  /** null: in the chat folder, but no message names it (uploaded, or written by a tool that did not list it). */
+  /** null: in the chat folder, but no message names it. */
   messageId: string | null;
   location?: FileLocation;
   prompt: FilePrompt | null;
@@ -51,7 +51,6 @@ export type ChatFile = {
   edits?: string[];
 };
 
-/** The chat folder listing (`GET /api/inference/sandbox/{id}`). */
 export type ChatFolder = { sessionId: string; files: readonly SandboxFile[] };
 
 export function filesNamedElsewhere(files: readonly ChatFile[], listed: readonly string[]): string[] {
@@ -60,7 +59,7 @@ export function filesNamedElsewhere(files: readonly ChatFile[], listed: readonly
   );
 }
 
-/** An unchanged copy a move made is listed once. Folders in `left` show only the files in `named`. */
+/** Folders in `left` show only the files in `named`. */
 export function withoutMovedCopies(
   current: ChatFolder,
   earlier: readonly ChatFolder[],
@@ -96,7 +95,6 @@ type MessageLike = {
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
 const EXTENSION_QUERY = /^\.[\w-]+(?:\.[\w-]+)*$/;
-// Cheap gate before parsing: a fence opener or an indented code line.
 const MAY_HOLD_CODE_RE = /```|~~~|^(?: {4}|\t)/m;
 const SNIPPET_MARKDOWN_OPTIONS = {
   extensions: [gfm(), math({ singleDollarTextMath: true })],
@@ -105,7 +103,7 @@ const SNIPPET_MARKDOWN_OPTIONS = {
 
 type CodeBlock = { language: string | null; source: string };
 
-// Reopened chats re-import messages as new objects, so cache by text (LRU, bounded by entries and chars).
+// Reopened chats re-import messages as new objects, so cache by text.
 export const FENCE_CACHE_MAX_ENTRIES = 1024;
 export const FENCE_CACHE_MAX_CHARS = 2_000_000;
 const fenceCache = new Map<
@@ -114,7 +112,6 @@ const fenceCache = new Map<
 >();
 let fenceCacheChars = 0;
 
-/** Test hook. */
 export function fenceCacheStats(): { keys: string[]; chars: number } {
   return { keys: [...fenceCache.keys()], chars: fenceCacheChars };
 }
@@ -154,7 +151,6 @@ function cachedCodeFences(markdown: string): readonly CodeBlock[] {
   return blocks;
 }
 
-/** Nonempty snippets in the order their code blocks appear in the chat. */
 export function extractCodeFences(markdown: string): CodeBlock[] {
   if (!MAY_HOLD_CODE_RE.test(markdown)) {
     return [];
@@ -214,7 +210,7 @@ function extFromMime(mime: string): string {
   return sub === "jpeg" ? "jpg" : sub || "png";
 }
 
-// `next` resumes each name's suffix search: `used` only grows, so the result is unchanged and linear.
+// `next` resumes suffix search; `used` only grows, so results are unchanged.
 function uniqueName(
   name: string,
   used: Set<string>,
@@ -304,7 +300,7 @@ function editedFilePath(receipt: string, args: unknown): string | null {
   return parts.join("/");
 }
 
-/** All tools in an assistant turn run in the same workspace. An imported mixed turn is ambiguous. */
+/** An imported turn mixing sessions is ambiguous. */
 function sessionFromTurn(message: MessageLike): string | null | undefined {
   let session: string | undefined;
   for (const raw of message.content) {
@@ -340,7 +336,7 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
       });
       return;
     }
-    // Data URLs only: a remote URL's download link can navigate Studio away instead of saving.
+    // Data URLs only: a remote URL's download link can navigate Studio away.
     const dataImage =
       part.type === "image" && typeof part.image === "string"
         ? /^data:(image\/[^;,]+)[;,]/.exec(part.image)
@@ -467,10 +463,7 @@ function sessionsByFilePath(
   return paths;
 }
 
-/**
- * Name files at first sight, but show a repeated sandbox path under the latest
- * prompt that referenced it. Folder scans cannot establish which prompt wrote a file.
- */
+/** Folder scans cannot establish which prompt wrote a file. */
 export function collectChatFiles(
   messages: readonly MessageLike[],
   folders: readonly ChatFolder[] = [],
@@ -499,7 +492,7 @@ export function collectChatFiles(
       ...rest,
       ...(edits ? { edits } : {}),
       id: previous?.id ?? file.id,
-      // If the file came from the folder, assign its display name in folder order as usual.
+      // Edited files stay unnamed here so folder order assigns their name.
       name: previous?.name || (
         file.location && "edited" in file.location ? "" : uniqueName(file.name, used, next)
       ),
@@ -524,7 +517,7 @@ export function collectChatFiles(
           if ("editPath" in file) {
             editPaths ??= sessionsByFilePath(messages, folders, at);
             const sessions = editPaths.get(file.editPath);
-            // Older receipts did not record a session. Never guess between two folders.
+            // Older receipts record no session; never guess between two folders.
             const recorded = file.sessionId ?? turnSession;
             const session = recorded === undefined && sessions?.size === 1
               ? sessions.values().next().value
@@ -623,7 +616,7 @@ export function groupChatFiles(
     }
     group.files.push(file);
   }
-  // Files first: in a coding chat the snippets would bury what was actually made.
+  // Files first: snippets would bury what was actually made.
   for (const group of groups.values()) {
     group.files = [
       ...group.files.filter((file) => file.kind !== "code"),
@@ -678,7 +671,7 @@ const idleSchedule: Schedule = (run) => {
   else setTimeout(run, 50);
 };
 
-/** collectChatFiles in slices of at most `sliceMs` (one message can overrun), off the render path. Returns a cancel. */
+/** One message can overrun `sliceMs`. */
 export function scheduleChatFiles(
   messages: readonly MessageLike[],
   folders: readonly ChatFolder[],

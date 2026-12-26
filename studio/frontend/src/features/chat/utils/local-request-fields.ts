@@ -17,7 +17,7 @@ export {
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
 
-/** The compaction fields a local completion sends for the loaded model; rolling for character chats. */
+/** Rolling compaction is for character chats. */
 export function localCompactionFields(
   state: ChatRuntimeState,
   rolling: boolean,

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 GGUF on a host short of RAM: the download plan and the load say so before anything is evicted, installed
-or fetched, and every load the loader itself could accept still goes on."""
-
 import platform as host_platform
 import types
 
@@ -36,7 +33,6 @@ GIB = 1024**3
 REPO = "unsloth/MiniMax-H3-GGUF"
 Q3 = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
 Q2 = "minimax_h3_fl2va_pruned-Q2_K.gguf"
-# Published sizes.
 FILES = {
     Q3: 9_558_675_552,
     Q2: 6_724_190_304,
@@ -49,7 +45,6 @@ FILES = {
 
 @pytest.fixture
 def host(monkeypatch):
-    """An 8 GB NVIDIA card in a 32 GB PC with nothing loaded; keyword arguments change it."""
     monkeypatch.delenv(h3.H3_NATIVE_FIT_ENV, raising = False)
     monkeypatch.setenv(SD_CPP_MMAP_ENV, "0")
     _plan_api(monkeypatch, {REPO: [_PlanSibling(n, s) for n, s in FILES.items()]})
@@ -135,7 +130,7 @@ def test_auto_switch_and_training_plans_are_not_judged(host):
         (dict(total = 47.0, available = 40.0), None),
         (dict(total = 47.0, available = 10.0, loaded = True), None),  # comes back with the eviction
         (dict(binary = "/opt/mine/sd-cli"), None),  # SD_CLI_PATH may be a CPU build
-        # Installed, but it finds no GPU (or cannot say): the loader renders on the CPU.
+        # Installed but finds no GPU, or cannot say: the loader renders on the CPU.
         (dict(binary = "/m/sd-cli", managed = True, listing = "CPU\tRyzen\n"), None),
         (dict(binary = "/m/sd-cli", managed = True), None),
         # No CUDA build exists for arm64.
@@ -197,7 +192,7 @@ def test_the_hub_is_asked_once_and_never_for_cached_or_offline_files(host, monke
 
     monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Api())
     assert v.h3_gguf_host_shortfall(REPO, Q3) and len(asked) == 1
-    # Offline, or a load nobody asked for: an uncached file has no size, so nothing is refused.
+    # Offline or unasked loads: an uncached file has no size, so nothing is refused.
     assert v.h3_gguf_host_shortfall(REPO, Q3, local_files_only = True) is None
 
     def cached(repo, name):
@@ -217,7 +212,6 @@ def test_the_load_route_refuses_before_the_eviction(host, client, monkeypatch): 
         backend, "validate_load_request", lambda *a, **k: v.detect_video_family(REPO)
     )
     monkeypatch.setattr(v, "assert_video_precision_available", lambda *a, **k: None)
-    # Past the check the route takes the GPU (stubbed) and starts the load.
     taken = []
 
     def acquire(

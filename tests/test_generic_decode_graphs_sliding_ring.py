@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""A full static sliding window written as a ring during CUDA-graph decode (_generic_decode_graphs._ring_update):
-the same window contents and attention as transformers' rolling window, no full-window copy per token, and an
-ordered cache whenever anything else reads it."""
-
 import contextlib
 import os
 import sys
@@ -73,7 +69,6 @@ def test_ring_layer_holds_the_rolled_window(host, monkeypatch, prompt):
     )
     g = torch.Generator().manual_seed(0)
     position = expected = 0
-    # Prefill, one-token steps for several wraps, a multi-token step in the middle, then more steps.
     for q_len in [prompt] + [1] * 17 + [2] + [1] * 9:
         k, v, q = (torch.randn(2, 1, q_len, 4, generator = g) for _ in range(3))
         kwargs = {"cache_position": torch.arange(position, position + q_len)}
@@ -84,18 +79,17 @@ def test_ring_layer_holds_the_rolled_window(host, monkeypatch, prompt):
             ring.__dict__[GG._RING] = torch.zeros(1, dtype = torch.long)
             ring.__dict__[GG._RING_FROM] = prompt + window
         on = q_len == 1 and position >= prompt + window
-        # Ring steps move no window rows; the rest are transformers' own update on an ordered window.
+        # Ring steps move no window rows; others are transformers' update on an ordered window.
         assert (len(rolls) == rolls_before) == on or not (position >= window and q_len == 1)
         position += q_len
         assert ring.__dict__[counter] == rolled.__dict__[counter] == position
         for x, y in ((ring.keys, rolled.keys), (ring.values, rolled.values)):
             assert torch.equal(_ordered(ring, x), y)
-        # A multi-token step puts the window back in order: the ring restarts at slot 0.
+        # A multi-token step reorders the window, so the ring restarts at slot 0.
         expected = (expected + 1) % window if on else 0
         assert int(ring.__dict__[GG._RING]) == expected
         if not on:
             assert int(ring.__dict__[GG._RING]) == 0 and torch.equal(b[0], a[0])
-        # Attention over the returned window is the rolled one up to summation order.
         torch.testing.assert_close(_attend(q, *b), _attend(q, *a), rtol = 1e-5, atol = 1e-6)
     GG._unrotate(ring)
     assert torch.equal(ring.keys, rolled.keys) and torch.equal(ring.values, rolled.values)
@@ -156,7 +150,7 @@ def test_graphed_decode_uses_the_ring_and_matches_eager(
 
     def recorder(cache):
         states.append(window_state(cache))
-        # Fused writers that bypass layer.update (zoo gpt-oss) step aside for an instance `update`.
+        # Fused writers bypassing layer.update (zoo gpt-oss) step aside for an instance `update`.
         owned.extend("update" in l.__dict__ for l in _sliding(cache) if GG._RING_FROM in l.__dict__)
         return states[-1]
 
@@ -169,15 +163,13 @@ def test_graphed_decode_uses_the_ring_and_matches_eager(
     graphed = _generate(gemma3, ids, mask, True, new, scope_outside)
     s = GG.stats(gemma3)
     assert torch.equal(eager.sequences, graphed.sequences)
-    # Keys: filling (a prompt shorter than the window), rolling, ring.
+    # Keys: filling (prompt shorter than the window), rolling, ring.
     keys = 2 + (length < window)
     assert not s["refusals"] and s["captures"] == keys and s["validations"] == keys, s
     assert any("ring" in st for st in states) and any(True in st for st in states)
-    # Rolls only between the window filling and lying past the prompt (eager warm-up of that key + replays).
     assert 0 < len(rolls) <= 2 * len(_sliding(graphed.past_key_values)) * 2 * (length + 1), len(
         rolls
     )
-    # The returned cache is back in position order with the ring index at 0 and the class unpatched.
     for a, b in zip(_sliding(eager.past_key_values), _sliding(graphed.past_key_values)):
         torch.testing.assert_close(b.keys, a.keys, rtol = 1e-4, atol = 1e-5)
         torch.testing.assert_close(b.values, a.values, rtol = 1e-4, atol = 1e-5)
@@ -208,7 +200,7 @@ def test_chunked_attention_and_custom_masks_stay_rolling():
         config = types.SimpleNamespace(layer_types = ["sliding_attention", "full_attention"])
     )
     assert GG._ring_model_ok(sliding)
-    # A caller-built 4D or per layer type mask may mask any slot; transformers' step masks come from a 2D one.
+    # A caller-built 4D or per layer type mask may mask any slot.
     for caller_mask, ok in [
         (None, True),
         (torch.ones(1, 3), True),
@@ -246,8 +238,7 @@ def test_chunked_attention_and_custom_masks_stay_rolling():
 
 
 def test_step_that_starts_the_ring_is_never_captured(host, gemma3, monkeypatch):
-    # A one-token prompt: the only rolling step is the one before the ring starts; its warm-up would leave
-    # the recording to run the ring branch under the rolling key.
+    # With a one-token prompt, the only rolling step is the one just before the ring starts.
     ids, mask = _ids(gemma3, 1, 1)
     _fresh(gemma3)
     eager = _generate(gemma3, ids, mask, False, 3 * gemma3.config.sliding_window)
@@ -268,7 +259,6 @@ def test_step_that_starts_the_ring_is_never_captured(host, gemma3, monkeypatch):
 
 
 def test_step_4d_masks_from_transformers_keep_the_ring(host, monkeypatch):
-    # Every layer sliding: transformers hands each decode step a 4D mask built from the caller's 2D one.
     from transformers import AutoConfig
 
     config = AutoConfig.from_pretrained("hf-internal-testing/tiny-random-MistralForCausalLM")
@@ -345,7 +335,7 @@ def test_output_attentions_keeps_the_rolling_window(host, gemma3, monkeypatch, v
 
 
 def _ring_layer(state):
-    # Inside the ring scope: the cached class list (a fresh scan sees the patched update).
+    # A fresh class scan would see the patched update.
     cls = GG._rolling_classes()[0][0]
     layer = _layer(cls, 4)
     layer.update(
@@ -361,7 +351,6 @@ def _ring_layer(state):
 
 @pytest.mark.parametrize("steps", [0, 3, 4, 5, 9])
 def test_end_unrotates_only_layers_the_ring_wrote(host, monkeypatch, steps):
-    # A call that stops before prompt + window (short or early EOS) never wrote the ring: no full-window copy.
     calls = []
     unrotate = GG._unrotate
     monkeypatch.setattr(GG, "_unrotate", lambda layer: (calls.append(layer), unrotate(layer)))
@@ -378,7 +367,6 @@ def test_end_unrotates_only_layers_the_ring_wrote(host, monkeypatch, steps):
                     {"cache_position": torch.tensor([2 + i])},
                 )
             wrote = GG._host_counter(layer) > start
-            # The ring path ran iff the host counter passed its start.
             assert wrote == (steps > start - 2)
             keys = _ordered(layer, layer.keys).clone()
         GG._unrotate_layers(state)
@@ -401,7 +389,6 @@ def test_ring_scope_lets_zoo_decide_its_static_classes(monkeypatch):
     monkeypatch.setattr(GG, "_RING_USERS", [0])
     GG._ring_scope(True)
     try:
-        # A cold start inside a graphed generate(): the fused writer still covers full-attention StaticLayers.
         assert fused._static_classes() == classes
     finally:
         GG._ring_scope(False)

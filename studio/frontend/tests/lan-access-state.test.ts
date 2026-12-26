@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// lan-access-section.tsx pulls in hugeicons, so runtime tests stay on pure helpers.
 import {
   type ApiLanAccessStatus,
   type LanAccessStatus,
@@ -467,8 +466,6 @@ test("custom LAN ports accept only whole ports in range", () => {
   }
 });
 
-// lanAccessStopDisconnectsOrigin: a false negative leaves the page polling a killed origin.
-
 test("stop-disconnects matches any of the bound addresses", () => {
   assert.equal(lanAccessStopDisconnectsOrigin([LAN, SECOND], SECOND), true);
   assert.equal(lanAccessStopDisconnectsOrigin([LAN], LAN), true);
@@ -532,7 +529,6 @@ function blocked(
 }
 
 test("every block reason the backend can emit has a message", () => {
-  // mirrors the block_reason chain in utils/lan_access_settings.py
   const reasons = [
     "server_starting",
     "colab",
@@ -591,7 +587,6 @@ test("an empty wildcard bind is distinct from a missing bind field", () => {
 });
 
 test("a backend that omits the bind host still explains the block", () => {
-  // Fixed text with nothing to interpolate, so the sentence itself is the contract.
   assert.equal(
     lanAccessBlockMessage(blocked("launch_managed"), false),
     "This launch already puts Unsloth on the network.",
@@ -614,7 +609,6 @@ test("an unknown or absent reason yields no message", () => {
 });
 
 test("every listener failure the backend can raise has a message", () => {
-  // mirrors the RuntimeError reasons in lan_access.start_lan_listener
   for (const error of [
     "no_lan_address",
     "bind_failed",

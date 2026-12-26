@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""WSL nvidia-smi off PATH on every query, Core Ultra iGPU PCI ids, and masks cut at an invalid index; all faked."""
-
 from __future__ import annotations
 
 import subprocess
@@ -16,8 +14,6 @@ _UUID = "GPU-11111111-2222-3333-4444-555555555555"
 
 
 def _fake_smi(where, calls):
-    """run_nvidia_smi that only answers when spawned as one of ``where``, the way a missing binary raises."""
-
     def run(argv, **_kwargs):
         calls.append(argv[0])
         if argv[0] not in where:
@@ -67,7 +63,6 @@ def test_wsl_nvidia_smi_off_path_answers_every_query(monkeypatch):
 def test_nvidia_smi_on_path_is_still_the_one_spawned(monkeypatch):
     calls = []
     _host(monkeypatch, system = "Linux", which = "/usr/bin/nvidia-smi", wsl_file = True)
-    # Both spellings reach the same binary through PATH.
     monkeypatch.setattr(
         nvidia.gpu_query, "run_nvidia_smi", _fake_smi({"nvidia-smi", "/usr/bin/nvidia-smi"}, calls)
     )
@@ -129,16 +124,16 @@ def test_a_core_ultra_record_establishes_a_mismatch(monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     ("mask", "numeric_ids"),
     [
-        ("0,2,-1,1", [0, 2]),  # NVIDIA's documented example
+        ("0,2,-1,1", [0, 2]),
         ("-1,0", []),
         ("1,0,abc,2", [1, 0]),
         ("0,abc", [0]),
-        ("0,1gpu2,2", [0, 1, 2]),  # strtoul prefix, as torch parses it
-        ("1,0,1", []),  # a repeated ordinal empties the set
-        ("0,,1", [0]),  # an empty index ends the list
+        ("0,1gpu2,2", [0, 1, 2]),
+        ("1,0,1", []),
+        ("0,,1", [0]),
         ("1,,1", [1]),
         ("0,1,", [0, 1]),
-        (",0", []),  # a leading empty index exposes nothing
+        (",0", []),
         (",", []),
         ("-1", []),
         ("", []),
@@ -163,9 +158,9 @@ def test_a_cuda_mask_stops_at_the_first_invalid_index(monkeypatch, mask, numeric
 @pytest.mark.parametrize(
     ("env", "numeric_ids"),
     [
-        ({"HIP_VISIBLE_DEVICES": "0,0,1"}, [0, 1]),  # clr skips a repeat
-        ({"ROCR_VISIBLE_DEVICES": "0,0,1"}, [0]),  # ROCr stops at one
-        ({"HIP_VISIBLE_DEVICES": "0,1gpu2,2"}, [0]),  # clr takes only a plain index
+        ({"HIP_VISIBLE_DEVICES": "0,0,1"}, [0, 1]),
+        ({"ROCR_VISIBLE_DEVICES": "0,0,1"}, [0]),
+        ({"HIP_VISIBLE_DEVICES": "0,1gpu2,2"}, [0]),
         ({"HIP_VISIBLE_DEVICES": "1,0"}, [1, 0]),
         ({"HIP_VISIBLE_DEVICES": "0,-1,1"}, [0]),
     ],

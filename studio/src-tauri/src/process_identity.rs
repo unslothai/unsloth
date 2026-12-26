@@ -1,5 +1,3 @@
-//! Which install tree a live process is running out of.
-
 use std::path::{Path, PathBuf};
 
 /// None means unknown, never "no such process": another user's pid is refused everywhere.
@@ -22,8 +20,7 @@ pub(crate) struct TreeInterpreters {
     base_unknown: bool,
 }
 
-/// `interpreters` covers images outside the tree: uv symlinks `bin/python` to the base on unix,
-/// and on Windows `Scripts/python.exe` is a trampoline that spawns the base interpreter.
+/// `interpreters` covers images outside the tree: uv venvs run the base Python (symlink or trampoline).
 pub(crate) fn origin_of(pid: u32, tree: &Path, interpreters: &TreeInterpreters) -> ProcessOrigin {
     // argv[0] keeps the path as invoked. Positive evidence only: argv can be anything.
     if let Some(argv0) = first_argument(pid) {
@@ -65,8 +62,7 @@ fn simplified(path: &Path) -> PathBuf {
     }
 }
 
-/// Linux only; macOS (KERN_PROCARGS2) and Windows (remote PEB) are not implemented, so they get
-/// a shared-interpreter answer, which still blocks on a port record.
+/// Linux only; elsewhere a shared-interpreter answer still blocks on a port record.
 #[cfg(target_os = "linux")]
 fn first_argument(pid: u32) -> Option<PathBuf> {
     let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
@@ -82,7 +78,7 @@ fn first_argument(_pid: u32) -> Option<PathBuf> {
     None
 }
 
-/// Both venv layouts (the CLI installer shares the root), canonicalized; unresolvable entries dropped.
+/// Checks both venv layouts, since the CLI installer shares the root.
 pub(crate) fn interpreters_of(tree: &Path) -> TreeInterpreters {
     let mut shared: Vec<PathBuf> = Vec::new();
     let mut base_unknown = false;
@@ -130,7 +126,6 @@ fn base_interpreters_of(venv: &Path) -> Vec<PathBuf> {
             continue;
         };
         match key.trim() {
-            // The documented key: the directory holding the interpreter this venv was built from.
             "home" => home = Some(PathBuf::from(value.trim())),
             "version_info" => {
                 let mut parts = value.trim().split('.');
@@ -157,8 +152,7 @@ fn base_interpreters_of(venv: &Path) -> Vec<PathBuf> {
     names.into_iter().map(|name| home.join(name)).collect()
 }
 
-/// A zombie answers `kill(pid, 0)`, and the app never waits on its backend, so a crashed one
-/// would block repairs. Windows has no equivalent.
+/// A crashed, unreaped backend still answers `kill(pid, 0)` and would block repairs.
 pub(crate) fn is_zombie(pid: u32) -> bool {
     is_zombie_impl(pid)
 }
@@ -175,14 +169,13 @@ fn is_zombie_impl(pid: u32) -> bool {
     after_comm.split_whitespace().next() == Some("Z")
 }
 
-/// Offsets into `struct kinfo_proc` (libc lacks it on Apple), measured on macos-14 arm64:
-/// p_stat at 36, record 648 bytes. `p_pid` is read back to check the layout still holds.
+/// `struct kinfo_proc` offsets (macos-14 arm64), record 648 bytes; p_pid read back to check layout.
 #[cfg(target_os = "macos")]
 const KINFO_PROC_P_STAT_OFFSET: usize = 36;
 #[cfg(target_os = "macos")]
 const KINFO_PROC_P_PID_OFFSET: usize = 40;
 
-/// SZOMB from sys/proc.h, which libc does not re-export.
+/// SZOMB from sys/proc.h.
 #[cfg(target_os = "macos")]
 const SZOMB: u8 = 5;
 
@@ -207,7 +200,7 @@ fn kern_proc_record(pid: u32) -> Option<Vec<u8>> {
         libc::KERN_PROC_PID,
         pid as libc::c_int,
     ];
-    // The kernel's own size for the record. A short buffer fails with ENOMEM rather than filling partly.
+    // Ask the kernel for the record size: a short buffer fails with ENOMEM.
     let mut size: libc::size_t = 0;
     let sized = unsafe {
         libc::sysctl(
@@ -277,8 +270,7 @@ fn is_zombie_impl(_pid: u32) -> bool {
     false
 }
 
-/// Compared with the start time the server recorded (psutil create_time, same clock) to detect
-/// pid reuse after a crash.
+/// Same clock as the server's psutil create_time, to detect pid reuse.
 pub(crate) fn process_start_time_secs(pid: u32) -> Option<f64> {
     process_start_time_impl(pid)
 }
@@ -286,8 +278,7 @@ pub(crate) fn process_start_time_secs(pid: u32) -> Option<f64> {
 /// Same one-second window as `_pid_is_studio_backend` in Python.
 pub(crate) const PID_START_TIME_TOLERANCE_SECS: f64 = 1.0;
 
-/// Linux uses a boot ID and raw start ticks, which do not move with the wall clock.
-/// Epoch seconds remain on line two for older readers and other platforms.
+/// Linux uses boot ID and raw start ticks, immune to clock moves; the pid file's line two keeps epoch.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RecordedStartTime {
     Epoch(f64),
@@ -604,7 +595,6 @@ mod tests {
             .unwrap()
             .as_secs_f64();
 
-        // A wrong epoch base or tick divisor would land far outside this range.
         assert!(started <= now + 1.0, "start {started} is after now {now}");
         assert!(started > 1_000_000_000.0, "start {started} is not an epoch");
     }
@@ -628,7 +618,6 @@ mod tests {
         );
     }
 
-    /// uv symlinks bin/python at the base interpreter, so the image path leaves the tree.
     #[test]
     fn a_process_running_a_shared_interpreter_is_not_read_as_elsewhere() {
         let exe = std::env::current_exe().unwrap();

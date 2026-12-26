@@ -8053,6 +8053,7 @@ export const tr = {
     skippedUpdates: "{components} güncellemeleri şimdilik atlandı",
     vulkanFaster: "%10'dan fazla daha hızlı",
     noRestart: "Yeniden başlatma gerekmez",
+    takenBack: "{component} {version} sürümünde bir hata var ve sürüm geri çekildi. Güncelleme {target} sürümüne döner.",
     downloadSize: "{size} indirme",
     backendChange: "Arka uç: {change}",
     updating: "{component} güncelleniyor...",

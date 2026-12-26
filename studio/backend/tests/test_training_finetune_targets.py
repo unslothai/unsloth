@@ -89,7 +89,7 @@ def test_worker_rejects_vision_vlm_with_no_targets():
 
 
 def test_worker_rejects_audio_vlm_with_a_module_type_but_no_layer_family():
-    # get_peft_regex's first guard: mlp alone is not enough, some family must be on.
+    # get_peft_regex needs a layer family; mlp alone is not enough.
     from core.training.worker import _check_finetune_targets_after_detect
     config = _config(**{**_ALL_OFF, "finetune_mlp_modules": True})
 
@@ -104,7 +104,6 @@ def test_worker_allows_audio_vlm_with_a_family_and_a_module_type():
 
 
 def test_worker_rejects_vision_family_with_no_module_type():
-    # A family with neither attention nor mlp still raises.
     from core.training.worker import _check_finetune_targets_after_detect
     config = _config(**{**_ALL_OFF, "finetune_vision_layers": True})
 
@@ -121,7 +120,6 @@ def test_worker_allows_vision_family_with_a_module_type():
 
 
 def test_worker_defaults_count_as_selected():
-    # Omitted selectors default on for the three language-side flags.
     from core.training.worker import _check_finetune_targets_after_detect
     _check_finetune_targets_after_detect(_Trainer(is_audio_vlm = True), _config())
 

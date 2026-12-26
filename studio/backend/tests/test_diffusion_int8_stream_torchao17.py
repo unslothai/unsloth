@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streamed int8 must not require torchao 0.18, since 0.17 already ships the pinnable Int8Tensor."""
+"""Streamed int8 must not require torchao 0.18: 0.17 ships the pinnable Int8Tensor."""
 
 from __future__ import annotations
 
@@ -26,14 +26,13 @@ AO17, AO18, AO16 = (0, 17), (0, 18), (0, 16)
 
 @pytest.fixture(autouse = True)
 def _host(monkeypatch):
-    # Hermetic: the host's installed torchao / diffusers must not decide these tests.
     monkeypatch.setattr(mem, "_installed_diffusers_version", lambda: (0, 41))
     monkeypatch.setattr(mem, "_int8_tensor_pinnable", lambda: True, raising = False)
     monkeypatch.delenv(ENV, raising = False)
 
 
 def _plan(policy, stream_transformer = True):
-    # Qwen-Image-2.1 int8 at a 16 GB budget: denoiser 6922 MiB, companions 9603 MiB
+    # Qwen-Image-2.1 int8 at 16 GB: denoiser 6922 MiB, companions 9603 MiB
     return MemoryPlan(
         requested_mode = "auto",
         offload_policy = policy,
@@ -173,7 +172,6 @@ def _v1_int8_stack():
 
 
 def test_v1_int8_streams_bit_identically_with_the_shim():
-    """Real torchao <= 0.17 + CUDA: the v1 weights pin, stream on the copy stream, and match resident exactly."""
     import copy
 
     torch = _v1_int8_stack()
@@ -191,7 +189,7 @@ def test_v1_int8_streams_bit_identically_with_the_shim():
         ]
     ).to(torch.bfloat16)
     offloaded = copy.deepcopy(blocks)
-    # set_inductor_config=False as Studio does: the bare config sets fp32 matmul precision globally.
+    # The bare config sets fp32 matmul precision globally, so turn that off as Studio does.
     quantize_(offloaded, Int8DynamicActivationInt8WeightConfig(set_inductor_config = False))
     offloaded.requires_grad_(False)
     assert type(next(offloaded.parameters())).__name__ == "LinearActivationQuantizedTensor"
@@ -217,8 +215,7 @@ def test_v1_int8_streams_bit_identically_with_the_shim():
 
 
 def test_v1_int8_payload_returns_to_the_host_after_each_forward():
-    """The streamed v1 payload (int8 data + scales) must leave the GPU on offload, else the whole denoiser accumulates
-    there: diffusers restores torchao weights through ``tensor_data_names``, which the v1 classes do not declare."""
+    """diffusers restores torchao weights via tensor_data_names, which v1 classes do not declare."""
     torch = _v1_int8_stack()
     from diffusers.hooks import apply_group_offloading
     from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_

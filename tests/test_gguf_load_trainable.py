@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A `gguf_file` load must give a trainable model.
-
-From transformers 5.17 a GGUF load goes through `GgufHfQuantizer`. By default it leaves the quantizer on the
-model with `is_trainable = False` (and keeps Qwen3.5 / LFM2 weights packed where its ggml kernel resolves),
-so Trainer refuses to fine-tune. The loaders pass `GgufConfig(dequantize = True)` to get the dense model a
-GGUF load gave before 5.17.
-"""
-
 import ast
 import inspect
 from pathlib import Path
@@ -101,7 +93,6 @@ def test_gguf_drops_bitsandbytes_with_a_notice(capsys):
     assert gguf_drop_bitsandbytes("model.gguf", False, True) == (False, False)
     assert gguf_drop_bitsandbytes("model.gguf", False, False) == (False, False)
     assert capsys.readouterr().out.count("ignored") == 1
-    # Not a GGUF load: untouched, silent.
     assert gguf_drop_bitsandbytes(None, True, False) == (True, False)
     assert gguf_drop_bitsandbytes("", False, True) == (False, True)
     assert capsys.readouterr().out == ""
@@ -121,7 +112,7 @@ def test_both_entry_points_drop_bitsandbytes_for_gguf(class_name):
     ]
     assert len(calls) == 1, f"{class_name}.from_pretrained must call gguf_drop_bitsandbytes once"
     assert ast.unparse(calls[0].targets[0]) == "(load_in_4bit, load_in_8bit)"
-    # Before anything reads load_in_4bit to pick a checkpoint or build a bitsandbytes config.
+    # Must run before anything reads load_in_4bit to pick a checkpoint or bnb config.
     first_read = min(
         n.lineno
         for n in ast.walk(fn)
@@ -187,7 +178,7 @@ def test_gguf_model_passes_the_trainer_guard(tmp_path, dequantize):
         kwargs = gguf_dequantize_kwargs(kwargs)
     model = AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.float32, **kwargs)
     if not dequantize:
-        # The default load, which is what the loaders passed before: the quantizer stays and Trainer refuses.
+        # The default load keeps the quantizer, so Trainer refuses.
         assert getattr(model, "hf_quantizer", None) is not None
         with pytest.raises(ValueError, match = "purely quantized|do not support training"):
             validate_quantization_for_training(model)

@@ -14,7 +14,7 @@ import { withDataImageSupport } from "../src/lib/markdown-data-images.ts";
 
 type Seen = { children?: ReactNode; node?: { position?: unknown } };
 
-// What Streamdown compares to decide on a redraw: the positions of the notes section and its list.
+// Streamdown redraws by comparing the notes section and list positions.
 function notePositions(markdown: string): string[] {
   const seen: string[] = [];
   const spy = (tag: string) => (props: Seen) => {
@@ -41,7 +41,6 @@ test("the notes section moves with every character a streamed note gains", () =>
     "A claim[^1].\n\n",
     "```js\nconst re = /[^a-z]/;\n```\n\n- A claim[^1]\n\n",
     "| a |\n| --- |\n| A claim[^1] |\n\n",
-    // The growing note is the first in the list, not the last.
     "One[^1], two[^2].\n\n[^2]: Done.\n",
   ]) {
     const note = "[^1]: The note\n    has `two` lines.";

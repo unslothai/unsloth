@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""The offline socket patch must not be session-scoped, or it leaks into later suites."""
 
 from __future__ import annotations
 
@@ -34,7 +33,6 @@ def test_the_blocker_is_not_session_scoped():
 
 
 def test_the_blocker_is_still_autouse():
-    """The other half: it has to apply without each test asking for it."""
     autouse = False
     for decorator in _network_blocker_decorators():
         for keyword in getattr(decorator, "keywords", []):
@@ -44,7 +42,6 @@ def test_the_blocker_is_still_autouse():
 
 
 def test_the_blocker_is_installed_right_now():
-    """It is autouse, so this test is already running under it."""
     from tests.security.conftest import _BlockedSocket
     assert socket.socket is _BlockedSocket
 
@@ -55,7 +52,6 @@ def test_an_outbound_connection_is_refused():
 
 
 def test_loopback_is_still_allowed():
-    """A local server is not the internet, and some scanners use one."""
     from tests.security.conftest import _is_loopback
 
     assert _is_loopback("127.0.0.1")
@@ -64,7 +60,6 @@ def test_loopback_is_still_allowed():
 
 
 def test_the_original_socket_is_what_gets_restored():
-    """Restore the real class, not a blocker; wrong-order restores of nested installs leak."""
     import tests.security.conftest as C
     assert (
         not issubclass(socket.socket, C._BlockedSocket) or socket.socket is C._BlockedSocket
@@ -72,15 +67,13 @@ def test_the_original_socket_is_what_gets_restored():
 
 
 def test_the_finalizer_really_restores_the_original():
-    """Drives the fixture's own generator, so a removed finally restore is caught."""
     import tests.security.conftest as C
 
-    # From `_BlockedSocket`'s base, not live: `socket.socket` here is already the blocker, so reading it would compare
-    # the patch with itself.
+    # Take the base class, since socket.socket here is already the blocker.
     real = C._BlockedSocket.__bases__[0]
     assert real is not C._BlockedSocket
 
-    # Drop the guard first, or the fixture captures the blocker as the original to restore.
+    # Unpatch first, or the fixture captures the blocker as the original to restore.
     outer, socket.socket = socket.socket, real
     try:
         generator = C.network_blocker.__wrapped__()
@@ -93,7 +86,6 @@ def test_the_finalizer_really_restores_the_original():
 
 
 def test_a_later_suite_gets_a_working_socket_back(tmp_path):
-    """A security test run before an ordinary one must not leave the second without a real socket."""
     import subprocess
     import sys
     import textwrap

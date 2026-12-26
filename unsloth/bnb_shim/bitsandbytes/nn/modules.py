@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Params4bit / Linear4bit for Unsloth's bitsandbytes stand-in, with the bitsandbytes attribute
-layout and state_dict format (transformers, PEFT and accelerate rebuild these from `__dict__`).
-LLM.int8 (Int8Params, Linear8bitLt) needs the real library and refuses with a clear error."""
+"""Keep bitsandbytes' attribute layout: transformers and PEFT rebuild from `__dict__`."""
 
 import copy
 from typing import Optional

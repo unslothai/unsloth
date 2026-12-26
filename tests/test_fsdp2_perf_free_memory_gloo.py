@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The FSDP2 fit layout checks the memory a rank can still use, not only the GPU's total.
-
-mem_get_info is faked per rank on a gloo CPU world of 2: with plenty free on both ranks the decision
-is the total-memory one (fit); when one rank's GPU is crowded (CUDA context, NCCL, another process)
-that rank does not fit and both ranks agree on the sharded layout."""
-
 import multiprocessing
 import os
 
@@ -32,9 +26,9 @@ def _worker(rank, world, port, out, free_by_rank):
     try:
         native = _load_native()
         perf = importlib.import_module("unsloth.models.fsdp2_perf")
-        perf._device_bytes = lambda device = None: 16 << 30  # a 16 GiB GPU on every rank
+        perf._device_bytes = lambda device = None: 16 << 30
         free = free_by_rank[rank]
-        perf._device_free_bytes = lambda device = None: free  # faked mem_get_info + cache
+        perf._device_free_bytes = lambda device = None: free
         local = perf.plan_fsdp2_layout(_build(REPO_ID, "AutoModelForCausalLM")).as_dict()
         model = _build(REPO_ID, "AutoModelForCausalLM")
         native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32))
@@ -75,7 +69,7 @@ def test_plenty_free_keeps_the_total_memory_decision():
 
 def test_one_crowded_rank_shards_every_rank():
     pytest.importorskip("transformers")
-    # Rank 1: a few KiB left (the tiny model is a few MiB), so model > 0.5 x usable there.
+    # Rank 1 has a few KiB left and the tiny model is a few MiB, so model > 0.5 x usable.
     (r,) = _spawn(_worker, [15 << 30, 1 << 10])
     assert "error" not in r, r["error"]
     ranks = r["ranks"]
@@ -102,8 +96,7 @@ def test_device_free_bytes_reads_mem_get_info_plus_cache(monkeypatch):
 
 
 def test_raised_fit_fraction_keeps_an_idle_card_fit(monkeypatch):
-    # UNSLOTH_FSDP2_FIT_FRACTION = 0.6 and an idle card (85% usable): the free-memory rule scales with
-    # the fit fraction, so a model at 55% of the card stays in the fit layout.
+    # The free-memory rule scales with UNSLOTH_FSDP2_FIT_FRACTION.
     pytest.importorskip("transformers")
     perf = importlib.import_module("unsloth.models.fsdp2_perf")
     model = _build(REPO_ID, "AutoModelForCausalLM")

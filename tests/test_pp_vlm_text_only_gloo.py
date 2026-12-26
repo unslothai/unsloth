@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PPConfig.text_only: gloo pp 2 vs one process, fp32 (losses, grads, saved adapter); media batches refused."""
-
 import multiprocessing
 import os
 
@@ -26,7 +24,7 @@ pytest.importorskip("transformers.models.gemma4")
 
 ppn = _load("pp_native")
 STEPS = 4
-LR = 0.01  # SGD: Adam's per-element normalisation turns ~1e-8 gradient differences into whole steps
+LR = 0.01  # SGD: Adam's normalisation turns ~1e-8 gradient differences into whole steps
 
 
 def _clip_fp64(params, max_norm):
@@ -142,7 +140,7 @@ def _case_parity(
         out["saved_ref"] = load_file(os.path.join(tmp, "ref", "adapter_model.safetensors"))
         out["saved_pp"] = load_file(os.path.join(tmp, "pp", "adapter_model.safetensors"))
     if keep_replica:
-        # What merged / GGUF exports read: the whole model back in place, towers included, every stage's training.
+        # Merged / GGUF exports read this: the whole model back in place, towers included.
         _load("pp_env").gather_replica(model, "save_pretrained_merged")
         full, want = model.state_dict(), ref.state_dict()
         out["replica_keys"] = (sorted(full), sorted(want))
@@ -234,7 +232,6 @@ def spawn(
 
 
 def grad_error(got, want):
-    """Largest |difference| over the tensor's largest |entry| (fp32 reductions in another order)."""
     assert set(got) == set(want) and want, sorted(set(got) ^ set(want))[:6]
     return max(
         (float((got[n] - want[n]).abs().max() / want[n].abs().max().clamp_min(1e-12)), n)
@@ -247,7 +244,6 @@ def check_parity(
     grad_tol = 1e-3,
     loss_tol = 1e-5,
 ):
-    """Losses and every owned gradient within tolerance of one process at every step; returns the worst error."""
     ref_losses, ref_grads = results[0]["ref"]
     worst = (0.0, None)
     for step, want in enumerate(ref_grads):
@@ -263,7 +259,7 @@ def check_parity(
             res["pp"][0],
             ref_losses,
         )
-    assert len(set(ref_losses)) == len(ref_losses)  # the steps train
+    assert len(set(ref_losses)) == len(ref_losses)
     return worst
 
 
@@ -281,7 +277,6 @@ def test_pp2_text_only_matches_one_process(arch):
     results = spawn("parity", arch = arch)
     print(arch, "worst gradient error", check_parity(results))
     check_saved(results)
-    # The tower entries of the all-linear adapter are saved, unchanged (no tower runs in a text-only step).
     assert any(
         ".lora_A." in k and ("tower" in k or ".visual." in k or "embed_vision" in k)
         for k in results[0]["saved_ref"]
@@ -291,7 +286,7 @@ def test_pp2_text_only_matches_one_process(arch):
         assert not res["tower_params_in_stage"], res["tower_params_in_stage"][:4]
         assert "not dropped" in res["media_error"], res["media_error"]
         assert res["kept"] == 0
-        assert not res["towers_alive"], res["towers_alive"]  # dropped towers free their memory
+        assert not res["towers_alive"], res["towers_alive"]
     assert results[0]["bounds"][0][0] == 0 and results[1]["bounds"][-1][1] == 4
 
 
@@ -300,13 +295,11 @@ def test_pp2_text_only_keep_replica_keeps_towers_on_the_cpu():
     check_parity(results)
     check_saved(results)
     for res in results:
-        assert res["kept"] >= 2  # the towers besides the other stage's modules
+        assert res["kept"] >= 2
         assert res["towers_alive"]
         keys, want = res["replica_keys"]
         assert keys == want and any("vision_tower" in k for k in keys)
-        assert res["replica_diff"] < 1e-4, res[
-            "replica_diff"
-        ]  # every weight as one process trained it
+        assert res["replica_diff"] < 1e-4, res["replica_diff"]
 
 
 @pytest.mark.parametrize("arch", ["qwen3_5", "gemma4"])
@@ -331,7 +324,7 @@ def test_towers_are_found_beside_the_language_model():
 
 
 def test_layer_loop_found_through_a_closure_wrapper():
-    # Unsloth Zoo wraps Gemma4TextModel.forward in a closure without __wrapped__ (KV-sharing / checkpointing fix).
+    # Unsloth Zoo wraps Gemma4TextModel.forward in a closure without __wrapped__.
     model = tiny.build("gemma4", lora = False)
     decoder = ppn._find_parts(model).decoder
     original = type(decoder).forward

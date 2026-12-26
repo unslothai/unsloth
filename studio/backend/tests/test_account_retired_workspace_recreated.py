@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A raw mkdir that outlives deletion must not un-fence the retired account."""
-
 import pytest
 
 from storage import studio_db
@@ -31,9 +29,7 @@ def account_home(tmp_path, monkeypatch):
 
 
 def test_a_raw_mkdir_after_deletion_does_not_unfence_the_account(account_home, monkeypatch):
-    """``import-example``'s failure recovery calls ``folder.mkdir(parents = True)`` directly, so a
-    request that outlives DELETE puts the workspace back. Every later guarded creation must still
-    refuse: the tombstone, not the directory's existence, says the account is gone."""
+    """The tombstone, not the directory's existence, says the account is gone."""
     from routes.accounts import retire_account_roots
 
     monkeypatch.setattr("core.inference.mcp_client.close_mcp_sessions", lambda: None)

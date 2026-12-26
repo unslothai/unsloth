@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic multi-GPU placement end to end on fake card topologies, CPU only.
-
-One fake host feeds every reader the real decision uses: the nvidia-smi rows (``resolve_auto_cuda_ordinal`` ranks the
-primary from them, ``smi_free_total_mib`` sizes the other cards without a CUDA context), the primary's own
-``trusted_mem_get_info``, torch's device count / names / capabilities and an optional CUDA_VISIBLE_DEVICES mask. The
-one-card plan comes from ``plan_diffusion_memory`` with the primary's real budget rule, and the multi-GPU refinement,
-the layer split packer and the CFG-parallel gate run unpatched. Only the loaded component sizes, the block layout and
-the layer split engine are fakes (no weights)."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -30,8 +21,7 @@ GIB = 1024
 
 
 def _replica_need_stub(mib):
-    """Stands in for ``mg.replica_need_mib`` with its real signature: a call the real one rejects fails here too,
-    and a keyword it gains (``activations=``, #19209) is accepted instead of raising inside the placement try."""
+    """Binds the real signature, so a call the real function rejects fails here too."""
     signature = inspect.signature(mg.replica_need_mib)
 
     def stub(*args, **kwargs):
@@ -168,9 +158,7 @@ def _env(monkeypatch):
     ):
         monkeypatch.delenv(var, raising = False)
     monkeypatch.setattr(mg, "models_kept_loaded", lambda: False)
-    # The fake cards below are sized against the Linux per-card reserve (1200 MiB). Windows keeps 300 MiB more,
-    # so on a Windows runner the same T4 splits do not fit; that value is pinned in
-    # test_diffusion_layer_split_plan.py::test_reserve_follows_comfyui_minimum_inference_memory.
+    # Sized to the Linux per-card reserve (1200 MiB); Windows keeps 300 MiB more, so splits do not fit.
     monkeypatch.setattr(lsp, "secondary_reserve_mib", lambda: 1200)
     eng = _Engine()
     monkeypatch.setattr(lsp, "engine_available", lambda: True)
@@ -195,7 +183,6 @@ def _sizes(
 
 
 def _unparked(plan: dm.MemoryPlan, one_card: dm.MemoryPlan) -> dm.MemoryPlan:
-    """``plan`` without the encoder park (#21551): the one-card plan it was refined from, if nothing else moved."""
     return dataclasses.replace(
         plan, parked_ordinal = None, parked_components = None, reasons = one_card.reasons
     )
@@ -225,7 +212,6 @@ def decide(
     calibrated: Optional[dm.CalibratedImageActivation] = None,
     pipe: Optional[object] = None,
 ) -> Decision:
-    """What an Automatic load (``gpu_ids`` None) or an explicit selection decides on ``host`` for ``sizes``."""
     host.install(monkeypatch)
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda pipe: sizes)
     if blocks is None:
@@ -289,35 +275,29 @@ def _placement(d: Decision) -> dict:
     return d.status["decision"]
 
 
-# A: fits one card -> one card, no CFG-parallel, no CUDA context on the other card.
 def test_a_fits_one_card_uses_one_card_and_no_cfg_parallel(monkeypatch):
     host = Host([Card(0, T4, 300), Card(1, T4, 300)])
     d = decide(monkeypatch, host, _sizes(dit = 3900, te = 1600))
     assert d.plan is d.one_card and d.plan.offload_policy == dm.OFFLOAD_NONE
     assert d.plan.secondary_ordinal is None and d.plan.layer_split is None
-    # Automatic now offers CFG-parallel on an idle card of the same model: declined here only because the fake
-    # pipeline has no denoiser module (UNSLOTH_DIFFUSION_CFG_PARALLEL_AUTO=0 restores the automatic decline)
+    # CFG-parallel is declined only because the fake pipeline has no DiT denoiser.
     assert d.cfg_parallel is not None and "no DiT denoiser" in d.cfg_parallel
     p = _placement(d)
     assert p["chosen"] == "one_card"
     assert p["summary"].startswith("placement: one card: everything resident on cuda:0")
     kinds = {r["kind"]: r["reason"] for r in p["rejected"]}
     assert kinds["companion_split"].startswith("not needed")
-    # Automatic now borrows an idle card of the same model for CFG-parallel (every guided model that fits ran
-    # 1.46-1.79x faster on 2x T4); the fake pipeline declines only because it has no denoiser module
     assert "no DiT denoiser" in kinds["cfg_parallel"]
     assert set(host.mem_get_info_calls) <= {0}
 
 
 def test_a_explicit_selection_of_a_model_that_fits_still_offers_cfg_parallel(monkeypatch):
-    # Explicit picks keep one-card; CFG-parallel is only skipped as the fake has no denoiser.
     host = Host([Card(0, T4, 300), Card(1, T4, 300)])
     d = decide(monkeypatch, host, _sizes(dit = 3900, te = 1600), gpu_ids = [0, 1])
     assert d.plan is d.one_card and not d.selection.automatic
     assert d.cfg_parallel is not None and "automatic" not in d.cfg_parallel
 
 
-# B: denoiser fits card 0, text encoder does not fit beside it -> text encoder on card 1.
 def test_b_companion_split_puts_the_text_encoder_on_the_second_card(monkeypatch):
     host = Host([Card(0, T4, 300), Card(1, T4, 300)])
     d = decide(monkeypatch, host, _sizes(dit = 7400, te = 7600))
@@ -325,8 +305,6 @@ def test_b_companion_split_puts_the_text_encoder_on_the_second_card(monkeypatch)
     assert d.plan.offload_policy == dm.OFFLOAD_NONE and d.plan.secondary_ordinal == 1
     assert "text_encoder" in d.plan.secondary_components
     assert d.plan.layer_split is None
-    # Automatic now borrows an idle card of the same model for CFG-parallel (every guided model that fits ran
-    # 1.46-1.79x faster on 2x T4); the fake pipeline declines only because it has no denoiser module
     assert d.cfg_parallel is not None and "no DiT denoiser" in d.cfg_parallel
     p = _placement(d)
     assert p["chosen"] == "companion_split"
@@ -335,7 +313,6 @@ def test_b_companion_split_puts_the_text_encoder_on_the_second_card(monkeypatch)
     assert p["rejected"][0]["kind"] == "one_card"
 
 
-# C: the denoiser fits no single card but fits two -> layer split.
 def test_c_denoiser_too_big_for_one_card_is_layer_split(monkeypatch, _env):
     host = Host([Card(0, T4, 300), Card(1, T4, 300)])
     d = decide(monkeypatch, host, _sizes(dit = 14000, te = 7600))
@@ -349,8 +326,7 @@ def test_c_denoiser_too_big_for_one_card_is_layer_split(monkeypatch, _env):
     assert rejected[0] == "one_card" and "companion_split" in rejected
 
 
-# D: nothing fits -> one-card offload, with the layer split's reason. The idle second card keeps the text encoder
-# resident (#21551); with the park off the plan is the one-card plan itself.
+# With the encoder park on, the idle second card keeps the text encoder resident.
 @pytest.mark.parametrize("park", [True, False])
 def test_d_nothing_fits_offloads_on_one_card(monkeypatch, _env, park):
     if not park:
@@ -372,7 +348,6 @@ def test_d_nothing_fits_offloads_on_one_card(monkeypatch, _env, park):
     assert layer and "fit" in layer[0]["reason"]
 
 
-# E: the primary is busy (a foreign process) -> the free card.
 def test_e_busy_first_card_moves_the_load_to_the_free_card(monkeypatch):
     host = Host([Card(0, T4, 13000), Card(1, T4, 300)])
     d = decide(monkeypatch, host, _sizes(dit = 3900, te = 1600))
@@ -382,7 +357,6 @@ def test_e_busy_first_card_moves_the_load_to_the_free_card(monkeypatch):
     assert set(host.mem_get_info_calls) <= {1}
 
 
-# F: mixed sizes.
 def test_f_mixed_sizes_put_the_denoiser_on_the_big_card(monkeypatch):
     for order in ((24576, 12288), (12288, 24576)):
         host = Host([Card(0, order[0], 400, name = "RTX"), Card(1, order[1], 400, name = "RTX")])
@@ -410,7 +384,6 @@ def test_f_older_second_card_takes_no_component(monkeypatch):
     assert d.plan.secondary_ordinal is None and d.plan.offload_policy != dm.OFFLOAD_NONE
 
 
-# G: three cards.
 def test_g_three_cards_companion_goes_to_the_freest_secondary(monkeypatch):
     host = Host([Card(0, T4, 300), Card(1, T4, 6000), Card(2, T4, 300)])
     d = decide(monkeypatch, host, _sizes(dit = 7400, te = 7600))
@@ -425,12 +398,11 @@ def test_g_three_cards_layer_split_uses_two_when_two_suffice(monkeypatch, _env):
     assert three.plan.layer_split is not None and three.plan.layer_split.cards == (0, 1, 2)
 
 
-# H: a CUDA_VISIBLE_DEVICES mask: torch ordinals are positions in the mask, smi rows are physical.
+# torch ordinals are positions in CUDA_VISIBLE_DEVICES; nvidia-smi rows are physical.
 def test_h_mask_maps_torch_ordinals_to_physical_rows(monkeypatch):
     cards = [Card(0, T4, 300), Card(1, T4, 300), Card(2, T4, 300), Card(3, T4, 13000)]
     host = Host(cards, mask = [3, 1])
     d = decide(monkeypatch, host, _sizes(dit = 3900, te = 1600))
-    # physical 3 (ordinal 0) is busy: ordinal 1 = physical 1 wins, and only the two masked cards are candidates
     assert d.primary == 1 and d.selection.secondaries == (0,)
     assert dd.smi_free_total_mib(0) == (T4 - 13000, T4)
     split = decide(monkeypatch, Host(cards, mask = [1, 2]), _sizes(dit = 7400, te = 7600))
@@ -448,9 +420,7 @@ def test_one_visible_card_or_the_kill_switch_is_today_one_card_path(monkeypatch)
     assert off.plan == d.plan
 
 
-# Video families share the refinement: a two-expert denoiser and a large video DiT.
 def test_video_two_experts_that_do_not_fit_one_card_share_two(monkeypatch):
-    # Wan 2.2 A14B on 2x A100 80 GB: the experts stay together on the primary, every companion moves.
     a100 = dict(total_mib = 81920, used_mib = 1000, cap = (8, 0), name = "A100")
     host = Host([Card(0, **a100), Card(1, **a100)])
     d = decide(monkeypatch, host, _sizes(dit = 28600, dit2 = 28600, te = 11400), headroom = 6000)
@@ -475,9 +445,7 @@ def test_video_wan5b_on_two_t4s(monkeypatch):
     assert d.plan.offload_policy == dm.OFFLOAD_NONE
 
 
-# Kept on purpose: SDXL's U-Net is tagged 'other', so refinement keeps the one-card plan; counting
-# it as denoiser makes the pre-compile split preview predict a split the whole-compiled U-Net
-# refuses, and the compile is set up for a resident denoiser under model offload (Kaggle 2x T4).
+# SDXL's U-Net stays tagged 'other': as a denoiser, the split preview predicts a split compile refuses.
 def test_unet_family_keeps_todays_refinement(monkeypatch):
     card = dict(total_mib = 12288, used_mib = 300, cap = (8, 6), name = "RTX 3060")
     host = Host([Card(0, **card), Card(1, **card)])
@@ -488,15 +456,14 @@ def test_unet_family_keeps_todays_refinement(monkeypatch):
         "vae": (160, "other"),
     }
     d = decide(monkeypatch, host, sdxl, headroom = 1200, preload_split = False)
-    # The U-Net stays on the primary, unsplit; only encoders / VAE may park on the idle card (#21551).
+    # Encoders and VAE may park on the idle card; the U-Net must not.
     assert _unparked(d.plan, d.one_card) == d.one_card
     assert d.plan.secondary_ordinal is None and d.plan.layer_split is None
     assert "unet" not in (d.plan.parked_components or ())
 
 
 def test_video_umt5_text_encoder_moves_to_a_second_t4(monkeypatch):
-    # Wan 2.1 1.3B: the 10.6 GiB umt5-xxl encoder fits a free 15 GB T4 once that card is priced for an encoder
-    # forward (weights + 1 GiB + ComfyUI's 1.2 GiB floor) instead of a denoising card's overhead and margin.
+    # A second T4 is priced for an encoder forward, not denoising.
     host = Host([Card(0, T4, 300), Card(1, T4, 300)])
     d = decide(monkeypatch, host, _sizes(dit = 2700, te = 10834, vae = 485), headroom = 3500)
     assert d.one_card.offload_policy != dm.OFFLOAD_NONE
@@ -513,15 +480,13 @@ def test_encoder_card_pricing_never_admits_an_encoder_that_does_not_fit_the_free
     assert d.plan.secondary_ordinal is None
 
 
-# The discrete reserve: a partly used big card.
 @pytest.mark.parametrize("total", [15360, 24576, 40960, 81920, 182272])
 def test_discrete_reserve_is_fixed(total):
     assert dm._reserve_mib("discrete_vram", total) == 2048
 
 
 def test_partly_used_big_cards_get_the_companion_split(monkeypatch):
-    # 2x B200 (178 GiB) with 22 / 17 GiB free: the uncapped 10% reserve (17.8 GiB) left 4 GiB on the primary and
-    # nothing on the secondary, so this streamed the denoiser on one card.
+    # Keep the discrete reserve fixed: an uncapped 10% reserve starved companion splits on big cards.
     b200 = 182272
     host = Host(
         [
@@ -534,7 +499,6 @@ def test_partly_used_big_cards_get_the_companion_split(monkeypatch):
 
 
 def test_partly_used_big_card_places_the_companion_split_with_the_fixed_reserve(monkeypatch):
-    # 2x B200, 20 / 12 GiB free: the old 4 GiB reserve offloaded; 2 GiB puts the encoder on cuda:1.
     b200 = 182272
     host = Host(
         [
@@ -553,7 +517,6 @@ def test_the_apu_pool_keeps_the_uncapped_reserve(monkeypatch):
     assert dm._safe_device_budget_mib(memory) == 31 * GIB - int(96 * GIB * 0.10)
 
 
-# Decision must not overwrite the component map; a fitting forced split reports one card.
 def test_decision_keeps_the_companion_component_map(monkeypatch):
     host = Host([Card(0, T4, 300), Card(1, T4, 300)])
     d = decide(monkeypatch, host, _sizes(dit = 7400, te = 7600))
@@ -630,8 +593,6 @@ def test_layer_split_decline_reports_the_encode_activation_it_charged():
     assert "5555 MiB of activations" in reason
 
 
-# Z-Image-Turbo fp16 on two cards: a split priced with the flat estimate declines when each card is held to 85% of
-# its safe budget; with the primary at the one-card budget it fits, every card within its limit.
 _ZIMAGE_T4 = dict(dit = 11739, te = 7672, vae = 211)
 _ZIMAGE_FLAT = 6963
 
@@ -644,7 +605,6 @@ def test_zimage_on_two_t4s_flat_estimate_fits_the_layer_split_at_the_one_card_bu
     budget = int(d.one_card.estimates["safe_device_budget_mib"])
     for ordinal, required in split.card_required_mib:
         assert required <= dict(split.card_limit_mib)[ordinal] <= budget
-    # the primary still carries the flat activation figure beside its weights
     assert dict(split.card_required_mib)[0] >= dict(split.card_weights_mib)[0] + _ZIMAGE_FLAT
 
 
@@ -673,23 +633,19 @@ def test_image_activation_estimate_scales_with_resolution():
 
 
 def test_a_split_priced_with_the_measured_row_is_a_calibrated_placement(monkeypatch):
-    # The generate guard must treat the split as calibrated (it never reserved the flat figure).
     from core.inference.diffusion import plan_is_calibrated
 
     host = Host([Card(0, T4, 300), Card(1, T4, 300)])
     act = dm.calibrated_image_activation("z-image", max_speed = False)
     split = decide(monkeypatch, host, _sizes(**_ZIMAGE_T4), headroom = _ZIMAGE_FLAT, calibrated = act)
     assert split.plan.layer_split is not None and plan_is_calibrated(split.plan)
-    # the one-card fallback that carries the key but was decided from the flat estimate stays uncalibrated
     assert "calibrated_split_headroom_mib" in split.one_card.estimates
     assert not plan_is_calibrated(split.one_card)
     flat = decide(monkeypatch, host, _sizes(**_ZIMAGE_T4), headroom = _ZIMAGE_FLAT)
-    # a split priced with the flat figure is not a calibrated placement
     assert not plan_is_calibrated(flat.plan)
 
 
-# Wan2.2-TI2V-5B fp16 with a forced two-card split: an 85% primary cap left no room for a block
-# beside stems, VAE, overhead and headroom; a one-card resident plan is priced at full budget.
+# The primary is priced at the full one-card budget: an 85% cap left no room for a block.
 _WAN5B_T4 = dict(dit = 9582, te = 10836, vae = 1631)
 _WAN5B_BLOCKS = {"transformer": lsp.DenoiserLayout(192, (313,) * 30)}
 _WAN5B_HEADROOM = 7839  # estimate_video_runtime_mib at the family default 1280x704, 121 frames
@@ -718,18 +674,14 @@ def test_wan5b_forced_split_on_two_t4s_prices_the_primary_with_the_one_card_budg
     budget = int(d.one_card.estimates["safe_device_budget_mib"])
     limits = dict(split.card_limit_mib)
     required = dict(split.card_required_mib)
-    # the primary is held to the budget a one-card resident plan gets there, never more
     assert limits[0] == budget and required[0] <= budget
-    # the secondary keeps 85% of its safe budget
     assert limits[1] == mg.secondary_resident_limit_mib(1, "auto") and required[1] <= limits[1]
-    # expected cut: 3 blocks beside the stems and the VAE, 27 on cuda:1
     assert [(r.start, r.stop, r.card) for r in split.ranges] == [(0, 3, 0), (3, 30, 1)]
     weights = dict(split.card_weights_mib)
     assert required[0] >= weights[0] + _WAN5B_HEADROOM
 
 
 def test_layer_split_primary_never_exceeds_the_one_card_budget(monkeypatch):
-    # a primary already carrying a model too large for its budget is still refused: nothing above the budget is lent
     monkeypatch.setenv(lsp.LAYER_SPLIT_ENV, "force")
     host = Host([Card(0, T4, _WAN5B_USED[0]), Card(1, T4, _WAN5B_USED[1])])
     d = decide(
@@ -895,13 +847,12 @@ class Flux2Transformer2DModel(WanTransformer3DModel):
 
 
 def _flux2_plan(monkeypatch):
-    # stands in for the check of diffusers' context-parallel plan (importing diffusers here would touch CUDA)
+    # Stands in for diffusers' context-parallel plan: importing diffusers would touch CUDA.
     from core.inference import diffusion_sequence_parallel as sp
     monkeypatch.setattr(sp, "read_plan", lambda cls: sp.SP_EXEC_PLANS.get(cls.__name__))
 
 
 def test_unguided_flux2_default_request_takes_the_replica_to_split_its_tokens(monkeypatch):
-    # a distilled FLUX.2 klein render has one branch per step: the replica runs half of each step's tokens
     _flux2_plan(monkeypatch)
     d = _wan5b(monkeypatch, guided = False, cls = Flux2Transformer2DModel, **_KLEIN_1024)
     assert d.plan.layer_split is None and d.plan.secondary_ordinal is None
@@ -929,8 +880,7 @@ def test_unguided_flux2_keeps_the_layer_split_with_sequence_parallel_off(monkeyp
 
 
 def test_unguided_flux2_with_compiled_blocks_keeps_the_layer_split(monkeypatch):
-    # speed default / max compile the blocks before placement; a compiled call never splits by tokens, so a replica
-    # placed for the split would only cost a second copy of the model
+    # A compiled call never splits by tokens, so a replica would only duplicate the model.
     _flux2_plan(monkeypatch)
 
     def compiled_init(self):
@@ -947,7 +897,7 @@ def test_unguided_flux2_with_compiled_blocks_keeps_the_layer_split(monkeypatch):
 
 
 def test_unguided_flux2_with_per_call_activation_scaling_keeps_the_layer_split(monkeypatch):
-    # dynamic NVFP4 linears scale by each call's amax, so the router refuses every token split of such a denoiser
+    # Dynamic NVFP4 linears scale per call's amax, so the router refuses any token split.
     _flux2_plan(monkeypatch)
 
     class ComfyNVFP4DynamicLinear(torch.nn.Linear):
@@ -964,12 +914,12 @@ def test_unguided_flux2_with_per_call_activation_scaling_keeps_the_layer_split(m
     assert "per-call activation scaling" in reasons["cfg_replica"], reasons
 
 
-# a default request whose size clears MIN_TOKENS, priced like the Wan 5B fixture (5070 tokens) plus a 512-token prompt
+# A default request clearing MIN_TOKENS: 5070 tokens plus a 512-token prompt.
 _KLEIN_1024 = {"tokens": 5070, "text_tokens": 512}
 
 
 def test_klein_replica_placed_for_the_token_split_also_splits_a_smaller_request(monkeypatch):
-    # Kaggle 2x T4 regression: the fixed 4096 floor refused a 512 px render, idling the replica.
+    # No fixed 4096-token floor: it refused a 512 px render and idled the replica.
     from core.inference import diffusion_sequence_parallel as sp
 
     _flux2_plan(monkeypatch)
@@ -1053,7 +1003,7 @@ def test_two_different_cards_keep_single_branch_steps_whole(monkeypatch):
         (
             {"tokens": 2304, "text_tokens": 512},
             "2816 tokens, under 4096",
-        ),  # a 768 px default request
+        ),
         ({"tokens": None, "text_tokens": None}, "token count is unknown"),
         ({"tokens": 4096, "text_tokens": None}, "token count is unknown"),
     ],
@@ -1062,7 +1012,7 @@ def test_two_different_cards_keep_single_branch_steps_whole(monkeypatch):
 def test_unguided_flux2_under_the_threshold_or_unsized_keeps_the_layer_split(
     monkeypatch, sized, why
 ):
-    # the router never splits such calls: giving the layer split up for a replica would buy nothing
+    # The router never splits such calls, so a replica would buy nothing.
     _flux2_plan(monkeypatch)
     d = _wan5b(monkeypatch, guided = False, cls = Flux2Transformer2DModel, **sized)
     assert d.plan.layer_split is not None
@@ -1071,8 +1021,7 @@ def test_unguided_flux2_under_the_threshold_or_unsized_keeps_the_layer_split(
 
 
 def test_unguided_flux2_on_two_different_cards_keeps_the_layer_split(monkeypatch):
-    # CFG-parallel force takes any card for a replica; the router still refuses a token split across two card models
-    # (it keeps the CFG force only for guided branches), so placement does too
+    # The router refuses a token split across two card models, so placement must too.
     _flux2_plan(monkeypatch)
     monkeypatch.setattr(mg, "_NAMES", {})  # card names are cached per process
     monkeypatch.setenv(mg.CFG_PARALLEL_ENV, "force")
@@ -1089,7 +1038,7 @@ def test_unguided_flux2_on_two_different_cards_keeps_the_layer_split(monkeypatch
 
 
 def test_unguided_wan_default_request_keeps_main_placement(monkeypatch):
-    # the unguided token-split replica is FLUX.2 only: an unguided Wan default request places as on main
+    # The unguided token-split replica is FLUX.2 only.
     from core.inference import diffusion_sequence_parallel as sp
 
     monkeypatch.setattr(sp, "read_plan", lambda cls: sp.SP_EXEC_PLANS.get(cls.__name__))
@@ -1204,8 +1153,7 @@ def test_guided_model_whose_text_encoder_would_move_runs_the_replica_instead(mon
     assert d2.plan.secondary_ordinal == 1 and _placement(d2)["chosen"] == "companion_split"
 
 
-# NVIDIA feedback (2x RTX PRO 4000 / 4500, Wan 2.2 TI2V 5B with CFG at 1.01-1.03x): a companion split planned before
-# the load returned early, so a CFG replica was never priced; the encoder card counted as busy; unpriced kept the split.
+# A companion split planned before the load must still let a CFG replica be priced.
 _BIG = 24564  # a 24 GB card
 
 
@@ -1244,7 +1192,6 @@ def test_planned_companion_split_gives_way_to_a_faster_cfg_replica(monkeypatch, 
 
 
 def test_planned_encoder_split_keeps_the_encoders_and_runs_a_replica_beside_them(monkeypatch):
-    # text encoders + VAE do not fit cuda:1, the encoders alone do: the replica fits there beside them
     d = _planned_split(monkeypatch, dit = 6000, te = 12000, vae = 6000, need = 6400)
     assert d.plan is d.one_card and d.plan.secondary_ordinal == 1
     assert d.plan.secondary_components == mg.TEXT_ENCODERS_ONLY
@@ -1254,7 +1201,7 @@ def test_planned_encoder_split_keeps_the_encoders_and_runs_a_replica_beside_them
         "CFG replica on cuda:1" in recorded.summary
         and "the replica sits beside text_encoder on cuda:1" in recorded.summary
     )
-    # the fake denoiser is on the CPU, so the replica declines at install: the placed split is what runs
+    # The fake denoiser sits on the CPU, so the replica declines at install.
     live = _placement(d)
     assert live["chosen"] == "companion_split", live
     assert live["rejected"][0]["kind"] == "cfg_replica"
@@ -1295,8 +1242,6 @@ def test_unpriced_guided_request_takes_the_replica_over_a_post_load_companion_sp
 
 
 def test_wan5b_on_two_32gb_cards_runs_the_replica_instead_of_the_planned_split(monkeypatch):
-    # The reported 2x RTX PRO 4500 case at the recorded Wan 2.2 TI2V 5B sizes: the plan before the load moves the
-    # companions to cuda:1, which on main returned before any replica was priced (both branches on cuda:0)
     _priced(monkeypatch, need_mib = 9558 + 3400, compute_s = 2.0, tokens = 27280)
     cards = [Card(o, 32607, 600, cap = (12, 0), name = "NVIDIA RTX PRO 4500") for o in (0, 1)]
     pipe = _DitPipe(WanTransformer3DModel())
@@ -1320,7 +1265,7 @@ def test_wan5b_on_two_32gb_cards_runs_the_replica_instead_of_the_planned_split(m
 def test_planned_encoder_split_without_room_for_the_next_encode_runs_the_replica_instead(
     monkeypatch,
 ):
-    # Codex P2 on #19671: beside the encoders only when their next encode also fits; else the one-card plan + replica
+    # The replica sits beside the encoders only if their next encode also fits.
     monkeypatch.setattr(mg, "encoder_working_mib", lambda pipe: 16000)
     d = _planned_split(monkeypatch, dit = 6000, te = 12000, vae = 6000, need = 6400)
     assert (
@@ -1358,7 +1303,6 @@ def _masked_host(
 
 
 def test_masked_multi_gpu_host_says_why_automatic_uses_one_card(monkeypatch, caplog):
-    # Before: a mask hiding the second card left status multi_gpu null and logged nothing.
     _masked_host(monkeypatch, "0", [0])
     selection, note = mg.one_card_note(None, mg.AUTOMATIC_ORDINALS)
     assert selection is None and note is not None and note.automatic

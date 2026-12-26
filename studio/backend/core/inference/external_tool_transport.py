@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool loop over ExternalProviderClient.stream_chat_completion, which every external provider uses"""
-
 from __future__ import annotations
 
 import asyncio
@@ -26,7 +24,7 @@ from core.inference.external_provider import (
 from core.inference.providers import is_deepseek_api
 
 
-# The cancel paths only set a threading.Event, so poll it (same interval as the Codex client).
+# The cancel paths only set a threading.Event, so poll it.
 _CANCEL_POLL_S = 0.05
 
 
@@ -36,14 +34,7 @@ async def _await_cancel(cancel_event: threading.Event) -> None:
 
 
 class OAICompatTransport:
-    """One provider turn as OpenAI-shaped SSE lines.
-
-    Sampling parameters and the provider-hosted tool flags (``enabled_tools``,
-    the code-execution container ids, prompt caching, thinking) are captured
-    once and replayed on every follow-up turn. Dropping them after the first
-    turn would silently change sampling mid-answer and revoke the provider's own
-    hosted tools as soon as a local tool ran.
-    """
+    """Sampling and hosted-tool flags must be replayed every turn, or sampling changes mid-answer."""
 
     heals_text_tool_calls = True
     # The client already sanitized upstream lines; what remains here is our own synthesized frames.
@@ -72,17 +63,14 @@ class OAICompatTransport:
         thought_closers_for: Callable[[dict[str, Any]], tuple[str, ...]] | None = None,
         **request_kwargs: Any,
     ) -> None:
-        """message_fitter: coroutine or async generator yielding progress lines, then (messages,
-        max_tokens, line); overflow_refitter: same shape, once per provider turn on too-long refusal
-        before output; first_turn_overrides: replace kwargs on turn 1 only; reply_limit (only if
-        no max_tokens) sizes it from the fitted prompt's leftover window."""
+        """message_fitter and overflow_refitter: coroutine or async generator yielding lines, then (messages, max_tokens, line)."""
         self._client = client
         self.prompt_usage = prompt_usage
         self._model = model
         self._continue_final_message = continue_final_message
         self._message_fitter = message_fitter
         self._overflow_refitter = overflow_refitter
-        # Same shape as overflow_refitter: refits for a resend without tools when the server refuses them.
+        # Refits for a resend without tools when the server refuses them.
         self._tools_refused_refitter = tools_refused_refitter
         self._tools_withdrawn = False
         self._first_turn_overrides = dict(first_turn_overrides or {})
@@ -90,12 +78,12 @@ class OAICompatTransport:
         self._request_kwargs = request_kwargs
         self.native_tool_format = native_tool_format
         self._thought_closers_for = thought_closers_for
-        # Anthropic can leave a hosted call pending beside a client call; its continuation accepts only tool results.
+        # Anthropic can leave a hosted call pending; its continuation accepts only tool results.
         self.tool_result_only_continuation = client.provider_type == "anthropic"
         self._initial_message_count: int | None = None
         self.sent_messages: list[dict[str, Any]] | None = None
         self._last_tools: list[dict[str, Any]] | None = None
-        # Always, as the local GGUF loop does: preserve_thinking hides earlier turns, never this turn's tool rounds.
+        # preserve_thinking hides earlier turns, never this turn's tool rounds.
         self.preserves_reasoning = (
             client.provider_type in ("llama_cpp", "unsloth_studio", "vllm", "minimax")
             or is_deepseek_api(client.provider_type, getattr(client, "base_url", None))
@@ -203,7 +191,7 @@ class OAICompatTransport:
                 continue_final_message = continue_final_message,
                 **request_kwargs,
             )
-            # Managed FastFlowLM reports its own speeds; Anthropic and Copilot usage cannot split thinking from the reply.
+            # Managed FastFlowLM reports its own speeds; Anthropic and Copilot usage cannot split out thinking.
             if getattr(self._client, "_managed_loopback", False) or getattr(
                 self._client, "folds_unseen_reasoning", False
             ):
@@ -298,7 +286,7 @@ class OAICompatTransport:
     async def _cancellable(
         upstream: AsyncIterator[str], cancel_event: threading.Event
     ) -> AsyncIterator[str]:
-        """Races each read against cancel_event; do not aclose() here, it raises generator already executing."""
+        """Races reads against cancel_event; do not aclose() here, it raises generator already executing."""
         iterator = upstream.__aiter__()
         watcher = asyncio.ensure_future(_await_cancel(cancel_event))
         try:

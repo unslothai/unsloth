@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``NVFP4`` inside a community model name is not the quant of every file.
-
-Teaching the quant parser ``NVFP4`` (for the Nemotron 3.5 Super ``NVFP4/`` folder) made it the
-first quant token of every file in repos whose model name contains ``-NVFP4-``, so all builds got
-the one variant key ``NVFP4`` and the picker kept a single row. NVFP now names the quant only last
-in the name, where llama.cpp naming puts the type; earlier it is part of the model name, and those
-files keep the keys they had before NVFP was a token. File names below are the real Hub listings.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -32,7 +23,7 @@ from hub.utils.gguf import (  # noqa: E402
 )
 
 
-# repo -> {file: key the picker had before NVFP was a quant token}
+# Values are the picker keys from before NVFP was a quant token.
 COMMUNITY_REPOS = {
     "esatapedico/Qwen3.8-27B-NVFP4-MTP-GGUF": {
         f"Qwen3.8-27B-NVFP4-MTP-{build}.gguf": f"Qwen3.8-27B-NVFP4-MTP-{build}"
@@ -69,7 +60,6 @@ COMMUNITY_REPOS = {
 
 SUPER = "NVIDIA-Nemotron-3.5-Super-VL-120B-A12B"
 
-# Names whose quant really is the NVFP / MXFP token: unchanged by this fix.
 QUANT_SUFFIX_KEYS = {
     f"NVFP4/{SUPER}-NVFP4-00001-of-00003.gguf": "NVFP4",
     f"NVFP4/{SUPER}-NVFP4-00003-of-00003.gguf": "NVFP4",
@@ -83,7 +73,7 @@ QUANT_SUFFIX_KEYS = {
     "Qwen3.6-35B-A3B-MXFP4_MOE.gguf": "MXFP4_MOE",
     "Qwen3.6-35B-A3B-UD-MXFP4_MOE.gguf": "UD-MXFP4_MOE",
     "MXFP4_MOE/Qwen3.6-35B-A3B-MXFP4_MOE-00002-of-00004.gguf": "MXFP4_MOE",
-    # MXFP was a token before NVFP and still matches anywhere, so stored MXFP keys stay put.
+    # MXFP still matches anywhere in a name, so stored MXFP keys stay put.
     "DeepSeek-V4-Flash-Dspark-Abliterated-MXFP4-BF16.gguf": "MXFP4",
     "Some-Model-MXFP4-MTP-HIGH.gguf": "MXFP4",
 }
@@ -114,7 +104,6 @@ def test_trailing_nvfp_and_mxfp_tokens_are_still_the_quant(name, key):
 
 
 def test_all_quant_label_mirrors_agree():
-    """The loader label, the loader key and the variant-service scan must read the same token."""
     from core.inference import llama_cpp
     from hub.services.models import gguf_variants
     from utils.models import model_config

@@ -1,27 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1: state on host, chunked to GPU in step; parameter-local only.
-
-On CUDA the chunk copies overlap the step through a fixed staging ring no larger than one serial
-chunk (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_OVERLAP=0 keeps them serial).
-
-UNSLOTH_OFFLOAD_OPTIMIZER_STATE_RESIDENT = auto keeps the largest weights' state on the GPU within the
-memory the first steps left unused (minus max(1 GiB, 5%)), or = <GiB> as the budget. Sized once: batches that
-later grow can run out of memory, so use a fixed budget when shapes vary.
-
-UNSLOTH_OFFLOAD_OPTIMIZER_STATE_SEGMENT_MB (default 64, 0 = off): bfloat16 stochastic rounding steps a weight
-with larger state in element ranges, bitwise identical, so its copies overlap the step.
-
-Adam(W) and AdamWBF16 weights with state over the chunk cap step in element ranges (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_TILE=0
-disables). AdamWBF16 builds such a weight's first-step state on the host and keys each range's stochastic rounding
-by its element offset, so ranges match the whole-weight step bit for bit.
-
-Pinned state is capped at this local rank's share of free host RAM (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB overrides);
-state past the cap stays pageable. Train end unpins it (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_UNPIN_AT_END=0 keeps it).
-
-UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY=1 (opt-in, CUDA, torch.optim steps): the step runs on device aliases of the
-pinned host state; between steps the state is plain host tensors, as without it. Anything it cannot alias uses the ring."""
+"""UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1: optimizer state lives on the host, copied to the GPU in chunks in step."""
 
 import contextlib
 import copy
@@ -57,8 +37,7 @@ _EXACT_PINNED_ASKED = False
 
 
 def _request_exact_pinned():
-    # torch rounds pinned blocks up to a power of two (192 MiB pins 256 MiB); Unsloth Zoo turns on exact
-    # blocks (torch 2.14+ CUDA) only from its gradient checkpointing, so ask before the first pin.
+    # torch rounds pinned blocks up to a power of two; ask for exact ones (torch 2.14+ CUDA) before the first pin.
     global _EXACT_PINNED_ASKED
     if _EXACT_PINNED_ASKED:
         return
@@ -234,8 +213,7 @@ def _tileable_optimizer(optimizer):
 
 
 def _bnb_tileable(optimizer):
-    """bitsandbytes 32-bit state (the 32-bit nn.Embedding override under 8-bit optimizers) is element-wise,
-    unless a whole-weight norm is read: max_unorm (LAMB, LARS) or percentile clipping (older releases)."""
+    """bitsandbytes 32-bit state is element-wise unless max_unorm or percentile clipping reads a whole-weight norm."""
     args = getattr(optimizer, "args", None)
     if args is None or not callable(getattr(optimizer, "get_config", None)):
         return False
@@ -359,8 +337,7 @@ def _innermost(optimizer):
     return optimizer
 
 
-# Classes whose step only touches parameters that have a gradient, so stepping one chunk at a time
-# is the same update.
+# These steps only touch parameters that have a gradient, so stepping in chunks is the same update.
 _CHUNK_SAFE_MODULES = (
     "torch.optim.",
     "bitsandbytes.",
@@ -370,8 +347,7 @@ _CHUNK_SAFE_MODULES = (
 )
 
 
-# Schedule-free steps also advance group bookkeeping (k, weight_sum, lr_max) on every call: chunk calls
-# restore it, so only the step's own gradient-free call advances it. Closure variants and the wrapper step unchunked.
+# Schedule-free steps advance group bookkeeping on every call, so chunk calls must restore it.
 _GROUP_REPLAY_MODULES = (
     "schedulefree.adamw_schedulefree",
     "schedulefree.radam_schedulefree",
@@ -426,8 +402,7 @@ def _unhooked_step(optimizer):
 
 
 def _chunk_safe(optimizer):
-    # Q-GaLore weight_quant swaps p.data for a one element placeholder inside step, so the full
-    # size gradients hidden between chunks can no longer be put back on it.
+    # Q-GaLore weight_quant swaps p.data inside step, so hidden full-size gradients cannot be put back.
     if any(group.get("weight_quant", False) for group in optimizer.param_groups):
         return False
     # Muon on FSDP2 shards runs collectives inside its step: per-rank chunks would pair different calls and hang.
@@ -607,8 +582,7 @@ class _Inner:
 
 
 class _Ring:
-    """Device staging buffer: copies in on one side stream, out on another, events order reuse.
-    Nothing is allocated on a side stream (record_stream only on state a step replaced)."""
+    """Device staging buffer: events order reuse, and nothing is allocated on a side stream."""
 
     def __init__(self, device, capacity, streams):
         self.device, self.capacity = device, capacity
@@ -1075,8 +1049,6 @@ class _StateOffloader:
                     state[key] = local
 
     def _chunks(self, params):
-        # Optimizers update only parameters that have a gradient, so stepping one chunk at a time
-        # (other gradients hidden) bounds the on-device state to chunk_bytes instead of all of it.
         chunks, chunk, size = [], [], 0
         state = self.optimizer.state
         groups = {p: g for g in self.optimizer.param_groups for p in g["params"]}
@@ -1087,8 +1059,7 @@ class _StateOffloader:
             elif held:
                 nbytes = sum(_local_nbytes(v) for v in held)
             else:
-                # Not stepped yet: two moments, a third with amsgrad or centered RMSprop with
-                # momentum (square_avg, momentum_buffer, grad_avg), at least fp32 each.
+                # Not stepped yet: assume two moments, or three (amsgrad, centered RMSprop with momentum), at least fp32.
                 group = groups.get(p, {})
                 # bitsandbytes AdEMAMix keeps a double-sized state1 next to state2.
                 third = (
@@ -1127,8 +1098,7 @@ class _StateOffloader:
                 self.restore()
                 return
 
-            # Unchunked weight_quant Q-GaLore still skips parameters without a gradient. Select
-            # them from the step's closure, after later pre hooks that may create gradients.
+            # Select parameters in the step's closure: later pre hooks may still create gradients.
             def _restore_active():
                 self.restore(
                     [
@@ -1146,8 +1116,7 @@ class _StateOffloader:
                 kwargs = dict(kwargs, closure = _restore_active)
             return ((optimizer,) + tuple(rest) if has_self else tuple(rest)), kwargs
 
-        # Chunk-safe steps call a closure first, before any update, so the chunked updates run
-        # after every step pre hook (registered later ones too), as a plain step would.
+        # Chunk-safe steps call the closure before any update, so chunks run after every step pre hook.
         def _chunked_updates():
             self._step_chunks(optimizer, rest[1:], dict(kwargs))
             return None
@@ -1159,9 +1128,7 @@ class _StateOffloader:
         return ((optimizer,) + tuple(rest) if has_self else tuple(rest)), kwargs
 
     def _ring_tensors(self, params):
-        """(device, {param: [(param, key, host, padded bytes)]}) for one CUDA device, or None to stay
-        serial (ROCm, CPU, first step, nested state, pageable memory, kill switch). FSDP2 DTensor
-        state is staged by its local shard, the only part this rank holds."""
+        """Returns (device, {param: [(param, key, host, padded bytes)]}), or None to stay serial."""
         if not _overlap_enabled() or not self.pin_memory:
             return None
         if is_rocm_torch(torch) or not torch.cuda.is_available():
@@ -1345,9 +1312,7 @@ class _StateOffloader:
         batches,
         segmentable = None,
     ):
-        """Step calls for these batches follow in order (bf16 stochastic rounding: one weight per call):
-        prefetch the next batches' state while each steps, one sync at the end instead of per call.
-        segmentable(param) says the caller can step param one element range per call (segments_of)."""
+        """Prefetch later batches while one steps, in order; segmentable(param): the caller can step it in ranges."""
         found = None
         self._decide_resident()
         flat = [p for batch in batches for p in batch]
@@ -1591,8 +1556,7 @@ class _StateOffloader:
             raise
         finally:
             self.inside = False
-            # torchao_fast_8bit / 4bit launch plans point at this step's staged state (its qmaps keep the ring
-            # buffer alive); every chunk rebuilds them anyway.
+            # These torchao plans point at this step's staged state and would keep the ring buffer alive.
             optimizer.__dict__.pop("_unsloth_torchao_fast_8bit_plans", None)
             optimizer.__dict__.pop("_unsloth_torchao_fast_4bit_plans", None)
         for p in params:
@@ -1617,8 +1581,7 @@ class _StateOffloader:
         bnb = hasattr(optimizer, "mng")
         if bnb:
             if not optimizer.initialized:
-                # The step's first-call setup minus to_gpu (which would pull host state to the GPU),
-                # so overrides map to the untiled indices.
+                # The step's first-call setup without to_gpu, which would pull host state to the GPU.
                 optimizer.check_overrides()
                 optimizer.initialized = True
             index = {
@@ -1803,8 +1766,7 @@ class _StateOffloader:
         return standins, saved
 
     def _remap_bnb_overrides(self, optimizer, standins, saved):
-        """bitsandbytes looks per-weight overrides up by (group, position): give each range its weight's
-        override and shift the later weights' entries, for this step only (_tile_out restores them)."""
+        """bitsandbytes looks overrides up by (group, position), so ranges shift later entries for this step."""
         mng = getattr(optimizer, "mng", None)
         old = getattr(mng, "index2config", None)
         by_id = getattr(mng, "pid2config", None)
@@ -1999,9 +1961,7 @@ def offload_optimizer_state(
     optimizer.register_step_pre_hook(offloader._pre_step)
     optimizer.register_step_post_hook(offloader._post_step)
 
-    # Instance override, not register_load_state_dict_post_hook: bitsandbytes replaces
-    # Optimizer.load_state_dict and does not run torch's post hooks. Loading moves every
-    # state tensor to its parameter's device, so offload again right after.
+    # Not register_load_state_dict_post_hook: bitsandbytes' load_state_dict does not run torch's post hooks.
     load_state_dict = optimizer.load_state_dict
 
     def _load_state_dict_and_offload(state_dict, *args, **kwargs):
@@ -2014,8 +1974,7 @@ def offload_optimizer_state(
         if isinstance(original, staticmethod):
             policy = original.__func__
 
-            # torch casts every loaded state tensor onto its parameter's device; keep it on the
-            # host instead so a resume never holds the whole state on device at once.
+            # torch casts loaded state to the parameter's device; keep it on the host to bound device memory.
             def _host_policy(param, value, *policy_args, **policy_kwargs):
                 if param.device.type in ("cpu", "meta"):
                     return policy(param, value, *policy_args, **policy_kwargs)

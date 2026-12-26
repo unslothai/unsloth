@@ -57,8 +57,7 @@ export async function resumeTrainingRun(runId: string): Promise<boolean> {
         payload.hf_token,
       );
 
-    // Upgrade consent, then the custom-code gate, like a fresh start; carry the upgrade check's
-    // custom-code verdict forward.
+    // Upgrade consent precedes the code gate.
     const upgradeVerdict = { requiresTrustRemoteCode: false };
     if (
       !(await confirmResumeTransformersUpgrade(

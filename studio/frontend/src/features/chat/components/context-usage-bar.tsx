@@ -242,8 +242,7 @@ export const ContextUsageBar: FC<
     ? {}
     : input;
   const { percent, advice, face } = state;
-  // A narrow chat header needs the icon fallback even when a provider has no known window.
-  // The tooltip and accessible label still carry the full token count.
+  // Narrow headers need the icon fallback even when the provider has no known context window.
   const compactFace = compactUnknownAsIcon ? null : state.compactFace;
   const severity = getSeverityColor(percent ?? 0);
   // The ring shows whenever there is a window to fill, even before anything is counted.

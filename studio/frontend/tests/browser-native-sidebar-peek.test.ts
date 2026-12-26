@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-// #18013: a sidebar peeking over a full-view browser page opened behind the native page.
+// #18013: a sidebar peeking over a full-view browser page opened behind it.
 
 async function source(path: string): Promise<string> {
   return readFile(new URL(path, import.meta.url), "utf8");

@@ -6,8 +6,6 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-// The track is a wash on whatever is behind it, so its contrast with the pill depends on the surface.
-
 const HUB_CSS = readSrc("features/hub/hub.css");
 const PICKERS = readSrc(
   "features/model-picker/components/model-selector/pickers.tsx",
@@ -103,8 +101,7 @@ test("a highlighted row still lifts clear of the lighter menu", () => {
 });
 
 test("a white pill in light mode stays put, having nowhere lighter to go", () => {
-  // The selected pill is its own span under the tab, and it takes no pointer,
-  // so hovering the tab cannot move the pill off white.
+  // The pill takes no pointer, so hovering the tab cannot move it off white.
   const pill = readSrc("components/segmented-control.tsx").match(
     /export function SegmentedPill[\s\S]*?className=\{cn\(\s*"([^"]*)"/,
   );

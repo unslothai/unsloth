@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Decimal units, as file managers show sizes. */
+/** Decimal units, like file managers. */
 export function formatSize(bytes: number, locale: string): string {
   const units = ["byte", "kilobyte", "megabyte", "gigabyte"] as const;
   let value = bytes;
@@ -18,7 +18,6 @@ export function formatSize(bytes: number, locale: string): string {
   }).format(value);
 }
 
-/** Each platform's own name for showing a file in its folder. */
 export function revealLabelKey() {
   const platform = typeof navigator === "undefined" ? "" : navigator.userAgent;
   if (/Mac/i.test(platform)) return "browser.pages.showInFinder" as const;

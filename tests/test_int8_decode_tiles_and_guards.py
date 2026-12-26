@@ -44,7 +44,7 @@ def test_tracing_modes_are_detected():
     if hasattr(torch.jit, "trace"):  # removed in torch 2.16
         seen = []
         torch.jit.trace(lambda x: seen.append(int8_decode._tracing()) or x * 2, torch.ones(2))
-        assert seen and seen[0]  # the traced call (jit.trace reruns it to check the trace)
+        assert seen and seen[0]  # jit.trace reruns the call to check the trace
     assert not int8_decode._tracing()
 
 
@@ -132,13 +132,13 @@ def test_zero_scale_and_tracing_keep_the_dispatched_path():
     assert int8_decode.STATS["calls"] == calls
     base = int8_decode.decode_linear_for_state(state, X, None, None, None, None)
     assert base is not None
-    # A zero-scale adapter (NaN operands here) takes the same weight-only path as no adapter.
+    # A zero-scale adapter (NaN operands here) takes the weight-only path.
     assert torch.equal(int8_decode.decode_linear_for_state(state, X, A, B, 0.0, None), base)
     assert int8_decode.STATS["calls"] == calls + 2
 
 
 class _CudaOperand:
-    # A CPU tensor that reports a CUDA device, so the host dispatch runs without a GPU.
+    # A CPU tensor reporting a CUDA device, so host dispatch runs without a GPU.
     device = torch.device("cuda", 0)
     is_cuda = True
 
@@ -232,7 +232,7 @@ def test_generic_fingerprint_exempts_the_retained_host_master(monkeypatch):
     assert model.proj.weight.device.type == "cpu"
     monkeypatch.setattr(kernel_utils, "_INT8_DECODE", False)
     assert GG._fingerprint(model) is None
-    # utils imports _int8_decode_mod unconditionally, but _Int8LoRABaseState only with the flag set at import.
+    # utils imports _Int8LoRABaseState only with the flag set at import.
     from unsloth.kernels import int8_decode, int8_lora as lora_mod
 
     monkeypatch.setattr(kernel_utils, "_int8_decode_mod", int8_decode, raising = False)

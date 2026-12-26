@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The image / video status and load-progress polls never run blocking engine work on the event loop.
-
-``load_progress()`` walks the Hub cache (one ``stat`` per blob), and the first engine lookup imports and builds
-the backend. Both are blocking calls; run on the loop, a slow disk or a cold import under host-memory pressure
-freezes every other request (health, the other polls) for as long as they take."""
-
 from __future__ import annotations
 
 import contextlib
@@ -26,13 +20,11 @@ from routes.inference import studio_router
 from routes.video import router as video_router
 
 _BLOCK_S = 1.0
-# A loop-blocked server answers the ping after about _BLOCK_S; an unblocked one at once.
+# A loop-blocked server answers after about _BLOCK_S; an unblocked one at once.
 _PING_BUDGET_S = 0.3
 
 
 class _SlowEngine:
-    """A media engine whose progress read blocks, the way a cache walk on a busy disk does."""
-
     _loading = None
     _state = None
 
@@ -47,7 +39,7 @@ class _SlowEngine:
         self.entered.set()
         if self.block_load_progress:
             time.sleep(_BLOCK_S)
-        # Image progress names its bytes bytes_downloaded / bytes_total, video downloaded_bytes / expected_bytes.
+        # Image progress uses bytes_downloaded / bytes_total, video downloaded_bytes / expected_bytes.
         return {
             "phase": "downloading",
             "bytes_downloaded": 1,
@@ -77,7 +69,7 @@ def _app() -> FastAPI:
 
 @contextlib.contextmanager
 def _served(app: FastAPI):
-    """A real uvicorn server on a thread: its loop is the one a blocking handler would hold."""
+    """A real uvicorn server, whose loop a blocking handler would hold."""
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
@@ -97,7 +89,6 @@ def _served(app: FastAPI):
 
 
 def _ping_while(path: str, started: threading.Event) -> tuple[float, int]:
-    """Latency of /ping sent while ``path`` sits in its blocking call, and ``path``'s own status code."""
     with _served(_app()) as base:
         result: dict = {}
 
@@ -144,7 +135,6 @@ def test_video_load_progress_does_not_block_the_loop(video_engine):
 
 
 def test_image_status_first_engine_lookup_does_not_block_the_loop(monkeypatch):
-    """The first status poll imports and builds the image backend; that must not hold the loop."""
     engine = _SlowEngine(block_load_progress = False)
     entered = threading.Event()
 
@@ -178,7 +168,6 @@ def test_image_load_progress_first_engine_lookup_does_not_block_the_loop(monkeyp
 
 
 def test_load_progress_body_unchanged(image_engine, video_engine):
-    """Same answer as before the move off the loop."""
     image_engine.block_load_progress = False
     video_engine.block_load_progress = False
     from fastapi.testclient import TestClient
@@ -225,7 +214,7 @@ def test_load_progress_body_unchanged(image_engine, video_engine):
 def test_cold_engine_built_once_across_threads(
     monkeypatch, module_name, attribute, cls_name, getter
 ):
-    """Status and load-progress polls now look the engine up on worker threads at the same time."""
+    """Status and load-progress polls look the engine up on worker threads concurrently."""
     import importlib
 
     module = importlib.import_module(module_name)

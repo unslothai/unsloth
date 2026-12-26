@@ -1542,8 +1542,6 @@ def _seed_folders(tmp_path):
     return owner_rows, own, linked
 
 
-# A managed account previews Hub ids only (what the UI's Hugging Face mode sends); every local
-# folder is refused before load_dataset, whatever its card, links or later swaps say.
 @pytest.mark.parametrize(
     "name", ["owner", "own", "linked", "org/\x00repo", "../repo", "~nobody/repo", "a/b/c"]
 )

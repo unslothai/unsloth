@@ -19,23 +19,23 @@ function punctuationInk(level: number, x: number, y: number): boolean {
 	if (x === 5 || y === 7) return false;
 	switch (level) {
 		case 1:
-			return x === 2 && y === 5; // .
+			return x === 2 && y === 5;
 		case 2:
 			return x === 2 && (y === 1 || y === 4); // :
 		case 3:
-			return y === 3 && x >= 1 && x <= 3; // -
+			return y === 3 && x >= 1 && x <= 3;
 		case 4:
-			return (y === 2 || y === 4) && x >= 1 && x <= 3; // =
+			return (y === 2 || y === 4) && x >= 1 && x <= 3;
 		case 5:
-			return y === 3 || (x === 2 && y >= 1 && y <= 5); // +
-		case 6: // *
+			return y === 3 || (x === 2 && y >= 1 && y <= 5);
+		case 6:
 			return (
 				y === 3 ||
 				((y === 1 || y === 5) && x % 2 === 0) ||
 				((y === 2 || y === 4) && x >= 1 && x <= 3)
 			);
 		case 7:
-			return y === 2 || y === 4 || x === 1 || x === 3; // #
+			return y === 2 || y === 4 || x === 1 || x === 3;
 		case 8: // %
 			return (
 				((y === 0 || y === 6) && (x === 0 || x === 4)) ||
@@ -93,7 +93,6 @@ export function renderEffect(
 			0.0722 * source[offset + 2]) /
 		255;
 
-	// Clip the last cell so odd-sized uploads keep the pattern.
 	for (let top = 0; top < height; top += tileHeight) {
 		for (let left = 0; left < width; left += tileWidth) {
 			const center = index(left + tileWidth / 2, top + tileHeight / 2);

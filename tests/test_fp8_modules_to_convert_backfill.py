@@ -1,15 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""`backfill_fp8_modules_to_convert`: unsloth/Qwen3.8-Flash-Next-FP8's config omits the n-gram table from
-`modules_to_convert`, so transformers 5.21 loaded it as raw fp8 and dropped its `weight_scale`."""
-
 import ast, os, re, types
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = open(os.path.join(HERE, "unsloth", "models", "loader_utils.py"), encoding = "utf-8").read()
 
-# The real index keys of unsloth/Qwen3.8-Flash-Next-FP8, trimmed: one per-tensor scale, block scales elsewhere.
 TABLE = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding"
 WEIGHT_MAP = {
     f"{TABLE}.weight": "a",
@@ -40,7 +36,7 @@ def test_adds_the_table_the_unsloth_repo_left_out():
     found = ["layers.1.ple.ple_embedding.ngram_embedding"]
     assert _backfill(WEIGHT_MAP)(config, "unsloth/Qwen3.8-Flash-Next-FP8") == found
     assert config.quantization_config["modules_to_convert"] == found
-    # The quantizer matches by suffix: the runtime name must match, another layer's table must not.
+    # The quantizer matches by suffix, so layer 11's table must not match.
     assert "model.language_model.layers.1.ple.ple_embedding.ngram_embedding".endswith(found[0])
     assert not "model.language_model.layers.11.ple.ple_embedding.ngram_embedding".endswith(found[0])
 
@@ -87,7 +83,6 @@ def test_forwards_the_checkpoint_locator_options():
     ns["backfill_fp8_modules_to_convert"](
         _config(), "repo", "tok", "rev", subfolder = "sub", cache_dir = "/c", variant = "fp8"
     )
-    # subfolder / cache_dir / variant pick which index and shards are probed.
     ((args, kwargs),) = calls
     assert args == ("repo", False, "tok", "rev", "sub", "/c") and kwargs == {
         "variant": "fp8",
@@ -109,7 +104,7 @@ def test_index_only_never_downloads_a_single_file(monkeypatch):
 
     def hf_hub_download(repo, filename, **k):
         fetched.append(filename)
-        raise FileNotFoundError(filename)  # no index on this repo
+        raise FileNotFoundError(filename)
 
     monkeypatch.setitem(
         sys.modules, "huggingface_hub", types.SimpleNamespace(hf_hub_download = hf_hub_download)
@@ -119,7 +114,6 @@ def test_index_only_never_downloads_a_single_file(monkeypatch):
 
 
 def test_both_loaders_backfill_before_loading():
-    # FastLanguageModel sends llama/mistral/gemma/qwen2/qwen3 through llama.py, everything else through vision.py.
     for name in ("llama.py", "vision.py"):
         src = open(os.path.join(HERE, "unsloth", "models", name), encoding = "utf-8").read()
         assert "backfill_fp8_modules_to_convert(" in src, name
@@ -128,7 +122,7 @@ def test_both_loaders_backfill_before_loading():
 
 
 def test_llama_backfill_reaches_the_load():
-    # The plain llama.py load re-reads config.json unless it passes config=; a backfill must force that branch.
+    # llama.py's plain load re-reads config.json unless it passes config=.
     src = open(os.path.join(HERE, "unsloth", "models", "llama.py"), encoding = "utf-8").read()
     assert "_fp8_backfilled = backfill_fp8_modules_to_convert(" in src
     routing = src[src.index("or _block_swap_saved is not None") :]

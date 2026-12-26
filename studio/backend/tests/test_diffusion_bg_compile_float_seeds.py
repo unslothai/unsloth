@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Background compile float seeds (CPU, ``aot_eager``)."""
-
 from __future__ import annotations
 
 import json
@@ -48,7 +46,7 @@ def _net() -> Net:
     net = Net().eval()
     for block in net.blocks:
         block.compile(backend = "aot_eager", dynamic = True)
-    # Studio's block compile guard honours force_eager: the recording render must not trace the blocks itself.
+    # The recording render must not trace blocks itself; the guard honours force_eager.
     bg.gate_compiled_eager(list(net.blocks))
     return net
 
@@ -119,7 +117,6 @@ def test_no_recompile_after_a_seeded_compile(tmp_path):
     with torch.no_grad():
         for length in (5, 7, 9):
             job.module(torch.randn(2, length, 16))
-    # dynamic=True: other lengths reuse the graph; nothing new is traced
     assert counters["stats"].get("unique_graphs", 0) == before.get("unique_graphs", 0)
 
 
@@ -178,7 +175,7 @@ def test_no_seed_dir_is_main_behaviour(restarts):
 
 
 def test_signature_ignores_nested_code_addresses():
-    """A forward holding a lambda must sign the same in every process (no ``<code object ... at 0x..>``)."""
+    """A nested lambda's code address must not vary the signature across processes."""
     src = "def forward(self, x):\n    return (lambda y: y + 1)(x)\n"
 
     def code():
@@ -188,7 +185,7 @@ def test_signature_ignores_nested_code_addresses():
 
     first, second = code(), code()
     assert first is not second
-    assert repr(first.co_consts) != repr(second.co_consts)  # the nested lambda prints its address
+    assert repr(first.co_consts) != repr(second.co_consts)
     assert bg._code_digest(first) == bg._code_digest(second)
     other = compile(src.replace("+ 1", "+ 2"), "blocks.py", "exec").co_consts[0]
     assert bg._code_digest(other) != bg._code_digest(first)

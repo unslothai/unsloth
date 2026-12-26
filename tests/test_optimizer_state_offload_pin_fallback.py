@@ -1,20 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""State offload pin fallback and chunked-step gradient swaps; loaded from file so CPU cases need no GPU."""
 
 import importlib.util
 import os
@@ -35,8 +20,6 @@ def _module():
 
 
 class _PinFaults:
-    """torch.empty whose pinned allocations fail on the listed call numbers (1-based)."""
-
     def __init__(
         self,
         fail_on,
@@ -44,9 +27,9 @@ class _PinFaults:
     ):
         self.real = torch.empty
         self.fail_on = set(fail_on)
-        self.really_pin = really_pin  # CUDA tests: successful allocations are truly pinned
+        self.really_pin = really_pin
         self.calls = 0
-        self.pinned = []  # tensors handed out as pinned (kept alive: identity checks)
+        self.pinned = []  # Kept alive for identity checks.
 
     def __call__(
         self,
@@ -83,7 +66,6 @@ def test_one_failed_pin_leaves_only_that_buffer_pageable(monkeypatch):
     monkeypatch.setattr(torch, "empty", faults)
     offloader, params = _offloader(module, 3)
     buffers = [offloader._host_buffer(p, "exp_avg", torch.full((4,), 1.0)) for p in params]
-    # The buffer allocated after the failure is still pinned; the preference is kept.
     assert [faults.is_pinned(b) for b in buffers] == [True, False, True]
     assert offloader.pin_memory is True
     assert offloader.pageable == {(params[1], "exp_avg"): 1}
@@ -91,7 +73,6 @@ def test_one_failed_pin_leaves_only_that_buffer_pageable(monkeypatch):
     for b in buffers:
         assert torch.equal(b, torch.full((4,), 1.0))
 
-    # The next offload retries the failed buffer's pin; it succeeds and the data is copied.
     again = offloader._host_buffer(params[1], "exp_avg", torch.full((4,), 2.0))
     assert faults.is_pinned(again) and torch.equal(again, torch.full((4,), 2.0))
     assert offloader.buffers[(params[1], "exp_avg")] is again
@@ -143,7 +124,7 @@ def test_chunked_step_grad_writes_are_linear(n):
     grads = [torch.randn(16) for _ in range(n)]
     optimizer = torch.optim.AdamW(params, lr = 0.1)
     expected = torch.optim.AdamW(reference, lr = 0.1)
-    # chunk_bytes = 1: every weight is its own chunk, the worst case for the gradient swaps.
+    # chunk_bytes = 1 makes every weight its own chunk, the worst case for gradient swaps.
     offloader = module._StateOffloader(optimizer, pin_memory = False, chunk_bytes = 1)
     for _ in range(2):
         for p, r, g in zip(params, reference, grads):
@@ -160,7 +141,7 @@ def test_chunked_step_grad_writes_are_linear(n):
         offloader.hidden = None
         for p, r in zip(params, reference):
             assert torch.equal(p.detach(), r.detach())
-        # Base wrote params x chunks (n * n) times; four writes per weight are enough.
+        # Four gradient writes per weight suffice, not one per weight per chunk.
         assert writes <= 4 * n, writes
 
 
@@ -169,8 +150,6 @@ needs_cuda = pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 
 @needs_cuda
 def test_overlap_comes_back_after_a_transient_pin_failure(monkeypatch):
-    """Inject one pin failure in the first offload: base serial for the rest of training, head
-    overlaps again once the retry pins it. Same updates as the serial chunks either way."""
     spec = importlib.util.spec_from_file_location(
         "_unsloth_state_offload_overlap_tests",
         os.path.join(

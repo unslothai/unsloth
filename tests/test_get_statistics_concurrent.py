@@ -1,21 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""get_statistics() fetches its stats repos concurrently under ONE 120 s limit: one child per
-repo, one after another, blocked from_pretrained ~76 s behind a slow proxy (#14366).
-Helpers loaded by AST; huggingface_hub, psutil and unsloth_zoo are stubs: CPU only, no network, no deps."""
 
 import ast
 import functools
@@ -94,7 +78,7 @@ def _load(monkeypatch, limiter, snapshot_download):
         "HF_HUB_OFFLINE",
     ):
         monkeypatch.delenv(k, raising = False)
-    # These cases pin the blocking path; the default background path is covered at the end of this file.
+    # Pin the blocking path; the default background path is covered at the end of this file.
     monkeypatch.setenv("UNSLOTH_STATISTICS_BLOCKING", "1")
     # The blocking path's child needs fork; pin it present so the cases also run on Windows.
     import multiprocessing
@@ -140,7 +124,6 @@ def test_repos_fetched_concurrently(monkeypatch, rec):
     names = sorted(r.split("/", 1)[1] for r, _ in rec.calls)
     assert len(names) == 4 and "repeat" in names and "vram-40" in names and "1" in names
     assert all(force for _, force in rec.calls)
-    # Sequential would be 4 * _DELAY.
     assert elapsed < 2.5 * _DELAY, elapsed
 
 
@@ -190,7 +173,6 @@ def test_opt_outs_make_no_request(monkeypatch, rec, env, local_files_only):
 
 
 def test_default_path_does_not_block_the_load(monkeypatch, rec):
-    """The default path forks the child and returns at once; the child still makes all four requests."""
     if sys.platform != "linux":
         pytest.skip("background statistics need the fork start method")
     ns = _load(monkeypatch, rec.limiter, rec.snapshot_download)
@@ -214,11 +196,9 @@ def test_default_path_does_not_block_the_load(monkeypatch, rec):
     t0 = time.perf_counter()
     ns["get_statistics"](False)
     elapsed = time.perf_counter() - t0
-    assert (
-        elapsed < 1.0
-    ), elapsed  # the blocking path takes >= 1.5 s here (slow_download); margin for loaded CI hosts
-    assert rec.limits == []  # the blocking time-limited wrapper was not used
-    # The reaper thread owns the join; poll the child's side effect instead of racing it on waitpid.
+    assert elapsed < 1.0, elapsed
+    assert rec.limits == []
+    # The reaper thread owns the join; poll the child's side effect, not waitpid.
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and (
         not marker.exists() or len(marker.read_text().split()) < 4
@@ -244,7 +224,7 @@ def test_background_hang_is_killed_and_warned(monkeypatch, caplog):
 
 
 def test_background_start_failure_falls_back(monkeypatch):
-    # Inside a daemonic multiprocessing worker Process.start raises AssertionError; the load must not fail.
+    # Process.start raises AssertionError inside a daemonic multiprocessing worker.
     if sys.platform != "linux":
         pytest.skip("background statistics need the fork start method")
     import multiprocessing.process as mp_process

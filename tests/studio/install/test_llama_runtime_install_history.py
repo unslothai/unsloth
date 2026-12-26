@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Probe real release zips and managed installs; fixtures miss the SONAME twins that releases ship."""
-
 import importlib.util
 import json
 import os
@@ -24,7 +22,7 @@ SPEC.loader.exec_module(ILP)
 
 HostInfo = ILP.HostInfo
 
-# Zips are fetched out of band and absent in CI (tests skip); set UNSLOTH_TEST_LLAMACPP_ASSET_DIR.
+# Zips are fetched out of band; tests skip without them (UNSLOTH_TEST_LLAMACPP_ASSET_DIR).
 ASSET_DIR = Path(
     os.environ.get(
         "UNSLOTH_TEST_LLAMACPP_ASSET_DIR",
@@ -34,7 +32,7 @@ ASSET_DIR = Path(
 
 
 def _asset_or_skip(asset: str) -> Path:
-    """Skip, not fail, when the asset is missing or unreadable: is_file() raises on other stat errors."""
+    """is_file() raises on some stat errors, so catch OSError and skip."""
     archive = ASSET_DIR / asset
     try:
         present = archive.is_file()
@@ -97,15 +95,13 @@ BUNDLES = [
         "published",
         WINDOWS_ARM64,
     ),
-    # An older bundle, so the pass is not specific to one build number.
     ("app-b10715-mix-86bd2d3-windows-x64-cpu.zip", None, "b10715", "published", WINDOWS),
-    # Upstream ggml-org archive: source='upstream' takes a different branch.
     ("llama-b10830-bin-win-cpu-x64.zip", None, "b10830", "upstream", WINDOWS),
 ]
 
 
 def _marker_for(asset: str, backend: str | None, tag: str, source: str) -> dict:
-    """Trimmed marker: the backend picks install kinds; source and tag pick the group table."""
+    """The marker's backend picks install kinds; source and tag pick the group table."""
     return {
         "requested_tag": "latest",
         "tag": tag,
@@ -120,7 +116,7 @@ def _marker_for(asset: str, backend: str | None, tag: str, source: str) -> dict:
 
 
 def _unpack_bundle(asset: str, backend, tag, source, host, into: Path) -> Path:
-    """Windows zips are flat; build/bin/Release comes from install_runtime_dir, not from the archive."""
+    """Windows zips are flat; install_runtime_dir supplies build/bin/Release."""
     root = into / asset.replace(".zip", "")
     runtime_dir = ILP.install_runtime_dir(root, host)
     runtime_dir.mkdir(parents = True, exist_ok = True)
@@ -139,7 +135,6 @@ def _unpack_bundle(asset: str, backend, tag, source, host, into: Path) -> Path:
     ids = [entry[0].replace(".zip", "") for entry in BUNDLES],
 )
 def test_a_real_release_bundle_is_healthy(asset, backend, tag, source, host, tmp_path):
-    """A real release bundle must probe healthy, or every user gets a repair with nothing to fix."""
     _asset_or_skip(asset)
     root = _unpack_bundle(asset, backend, tag, source, host, tmp_path)
     assert ILP.installed_runtime_health(root, host = host) == (True, ""), asset
@@ -160,7 +155,6 @@ def test_a_real_release_bundle_is_healthy(asset, backend, tag, source, host, tmp
     ],
 )
 def test_a_file_quarantined_from_a_real_windows_bundle_is_caught(victim, tmp_path):
-    """Windows bundles ship one copy per library, so a quarantined file has no other glob match."""
     asset = "app-b10798-mix-659e406-windows-x64-cpu.zip"
     _asset_or_skip(asset)
     root = _unpack_bundle(asset, None, "b10798", "published", WINDOWS, tmp_path)
@@ -174,7 +168,6 @@ def test_a_file_quarantined_from_a_real_windows_bundle_is_caught(victim, tmp_pat
 
 
 def test_a_windows_cuda_bundle_without_its_paired_runtime_is_incomplete(tmp_path):
-    """A CUDA bundle ships no cudart DLLs, so a paired runtime missing from disk leaves it incomplete."""
     asset = "app-b10798-mix-659e406-windows-x64-cuda12-legacy.zip"
     _asset_or_skip(asset)
     root = _unpack_bundle(asset, "cuda", "b10798", "published", WINDOWS, tmp_path)
@@ -191,7 +184,6 @@ def test_a_windows_cuda_bundle_without_its_paired_runtime_is_incomplete(tmp_path
 
 
 def test_the_real_cuda_bundle_carries_its_own_build_marker(tmp_path):
-    """The archive's UNSLOTH_PREBUILT_INFO.json is a build record; the root copy is the install record."""
     asset = "app-b10798-mix-659e406-windows-x64-cuda12-legacy.zip"
     _asset_or_skip(asset)
     root = _unpack_bundle(asset, "cuda", "b10798", "published", WINDOWS, tmp_path)
@@ -205,17 +197,14 @@ def test_the_real_cuda_bundle_carries_its_own_build_marker(tmp_path):
 
 
 def test_every_windows_layout_decision_agrees_on_the_release_subdirectory():
-    """Every Windows site must agree on build/bin/Release, or each launch reports the install broken."""
     root = Path("/install")
     expected = root / "build" / "bin" / "Release"
     assert ILP.install_runtime_dir(root, WINDOWS) == expected
     assert ILP.install_runtime_dir(root, WINDOWS_ARM64) == expected
-    # Non-Windows never grows the subdirectory, or a Linux install reads as missing.
     assert ILP.install_runtime_dir(root, LINUX) == root / "build" / "bin"
 
 
 def test_the_installer_creates_the_directory_the_probe_looks_for(tmp_path):
-    """Both builders are checked against install_runtime_dir, not a literal path of their own."""
     server, quantize = ILP.normalize_install_layout(tmp_path, WINDOWS)
     runtime_dir = ILP.install_runtime_dir(tmp_path, WINDOWS)
     assert runtime_dir.is_dir(), "the installer must create exactly the directory the probe reads"
@@ -229,7 +218,7 @@ def _managed_install() -> Path | None:
 
 
 def _managed_copy(tmp_path: Path) -> Path:
-    """A writable copy: these tests delete files and the machine's runtime is not theirs."""
+    """Copy: these tests delete files, and the machine's runtime is not theirs."""
     source = _managed_install()
     if source is None:
         pytest.skip("no managed llama.cpp install on this machine")
@@ -239,17 +228,14 @@ def _managed_copy(tmp_path: Path) -> Path:
 
 
 def test_the_managed_install_on_this_machine_is_healthy():
-    """Read-only check of the real managed install, not a copy; skipped if none is installed."""
     root = _managed_install()
     if root is None:
         pytest.skip("no managed llama.cpp install on this machine")
     assert ILP.installed_runtime_health(root) == (True, "")
-    # The default argument is the path preflight takes.
     assert ILP.installed_runtime_health() == (True, "")
 
 
 def test_the_real_runtime_payload_has_no_dangling_symlinks():
-    """Real installs have duplicate versioned copies, not symlinks, so no symlink may dangle."""
     root = _managed_install()
     if root is None:
         pytest.skip("no managed llama.cpp install on this machine")
@@ -263,7 +249,7 @@ def test_the_real_runtime_payload_has_no_dangling_symlinks():
 
 
 def test_the_probe_reads_only_platform_facts():
-    """platform_only_host must match detect_host on each field read; skipping nvidia-smi relies on that."""
+    """Skipping nvidia-smi relies on platform_only_host matching detect_host on every field read."""
     cheap = ILP.platform_only_host()
     probed = ILP.detect_host()
     for field in (
@@ -281,7 +267,6 @@ def test_the_probe_reads_only_platform_facts():
 
 @pytest.mark.parametrize("victim", ["llama-server", "llama-quantize"])
 def test_a_quarantined_binary_in_the_real_install_is_caught(victim, tmp_path):
-    """Executables are named outright, not globbed, so the real tree behaves like a fixture."""
     root = _managed_copy(tmp_path)
     host = ILP.platform_only_host()
     assert ILP.installed_runtime_health(root, host = host) == (True, ""), "copy must start healthy"
@@ -293,7 +278,6 @@ def test_a_quarantined_binary_in_the_real_install_is_caught(victim, tmp_path):
 
 
 def test_no_single_missing_file_in_the_real_install_causes_a_repair_loop(tmp_path):
-    """Any one missing file in a real install must be refused by _existing_install_runs too, or it loops."""
     root = _managed_copy(tmp_path)
     host = ILP.platform_only_host()
     runtime_dir = ILP.install_runtime_dir(root, host)
@@ -313,7 +297,6 @@ def test_no_single_missing_file_in_the_real_install_causes_a_repair_loop(tmp_pat
 
 
 def test_quarantining_a_soname_is_reported_broken(tmp_path):
-    """Quarantining a SONAME must read broken, since libllama.so* still matches its versioned twin."""
     root = _managed_copy(tmp_path)
     host = ILP.platform_only_host()
     if host.is_windows or host.is_macos:
@@ -334,7 +317,6 @@ def test_quarantining_a_soname_is_reported_broken(tmp_path):
 
 
 def test_the_soname_quarantine_really_breaks_the_runtime(tmp_path):
-    """Evidence that the quarantined SONAME defect is real: llama-server actually fails to load at exec."""
     root = _managed_copy(tmp_path)
     host = ILP.platform_only_host()
     if host.is_windows or host.is_macos:
@@ -369,11 +351,7 @@ def test_the_soname_quarantine_really_breaks_the_runtime(tmp_path):
     assert after.returncode != 0, "removing the SONAME must break the binary, or there is no defect"
 
 
-# Desktop and CLI halves ship separately; a probe that cannot answer says null, not false.
-
-
 def test_the_capability_cache_on_this_machine_is_the_shape_the_new_reader_expects():
-    """An old-schema capability cache must miss, not serve a Ready verdict from before the runtime check."""
     cache = Path.home() / ".unsloth" / "studio" / "desktop_capability_cache.json"
     if not cache.is_file():
         pytest.skip("the desktop has never written a capability cache on this machine")
@@ -403,15 +381,13 @@ def test_the_capability_cache_on_this_machine_is_the_shape_the_new_reader_expect
 
 
 def test_the_capability_payload_names_the_runtime_keys():
-    """Asserts the llama_runtime_ok and llama_runtime_reason names; renaming them breaks shipped
-    desktops."""
+    """Renaming these keys breaks shipped desktops."""
     source = (PACKAGE_ROOT / "unsloth_cli" / "commands" / "studio.py").read_text(encoding = "utf-8")
     assert "llama_runtime_ok" in source
     assert "llama_runtime_reason" in source
 
 
 def test_a_probe_that_raises_leaves_the_runtime_unknown(monkeypatch):
-    """A probe that throws must leave the null in place; False would repair a healthy runtime."""
     payload = {"llama_runtime_ok": None, "llama_runtime_reason": ""}
 
     def explode(*args, **kwargs):
@@ -428,13 +404,11 @@ def test_a_probe_that_raises_leaves_the_runtime_unknown(monkeypatch):
 
 
 def test_nothing_installed_leaves_the_runtime_unknown(tmp_path):
-    """No marker means NotInstalled, not a broken runtime, so the probe returns None."""
     assert ILP.installed_runtime_health(tmp_path / "nothing-here") is None
 
 
 @pytest.mark.parametrize("victim", ["libllama-server-impl.so", "libllama-quantize-impl.so"])
 def test_quarantining_a_split_entrypoint_library_is_reported_broken(victim, tmp_path):
-    """Linux requires the -impl.so libraries that llama-server and llama-quantize load via DT_NEEDED."""
     root = _managed_copy(tmp_path)
     host = ILP.platform_only_host()
     if not host.is_linux:
@@ -451,12 +425,10 @@ def test_quarantining_a_split_entrypoint_library_is_reported_broken(victim, tmp_
     assert (
         verdict is not None and verdict[0] is False
     ), f"a runtime missing {victim} cannot load, but the probe said {verdict}"
-    # The two answers must agree, or repair loops.
     assert ILP._existing_install_runs(root, host) is False
 
 
 def test_an_older_monolithic_linux_release_is_not_asked_for_the_impl_libraries():
-    """Pre-split Linux releases ship no lib*-impl.so; requiring it would reinstall them forever."""
     before = ILP.runtime_payload_health_groups("linux-cuda", source_label = "published", tag = "b9279")
     after = ILP.runtime_payload_health_groups("linux-cuda", source_label = "published", tag = "b9283")
     flat_before = {pattern for group in before for pattern in group}
@@ -465,7 +437,6 @@ def test_an_older_monolithic_linux_release_is_not_asked_for_the_impl_libraries()
     assert "libllama-quantize-impl.so*" not in flat_before
     assert "libllama-server-impl.so*" in flat_after
     assert "libllama-quantize-impl.so*" in flat_after
-    # A source build ships neither, whatever the tag says.
     source_built = ILP.runtime_payload_health_groups(
         "linux-cuda", source_label = "source", tag = "b10360"
     )
@@ -473,7 +444,6 @@ def test_an_older_monolithic_linux_release_is_not_asked_for_the_impl_libraries()
 
 
 def test_a_stripped_execute_bit_is_not_reused_as_an_exact_release_match(tmp_path):
-    """Exact-release reuse must check the execute bit like the health probe, or a stripped binary loops."""
     root = _managed_copy(tmp_path)
     host = ILP.platform_only_host()
     if host.is_windows:
@@ -503,7 +473,7 @@ _TRIO_TAG = "b10840-mix-d5c17a0"
 
 
 def _installed_trio_bundle(tmp_path: Path) -> Path:
-    """Copy via copy_globs, not move: a moved tree keeps symlinks that dangle when the SONAME goes."""
+    """copy_globs, not move: a moved tree keeps symlinks that dangle when the SONAME goes."""
     archive = _asset_or_skip(_TRIO_ASSET)
     prebuilt_core = _load_prebuilt_core()
     if prebuilt_core is None:
@@ -559,7 +529,6 @@ def _load_prebuilt_core():
 
 
 def test_the_flattened_trio_installs_healthy(tmp_path):
-    """The shape itself must not read as broken, or every b10840 install repairs forever."""
     root = _installed_trio_bundle(tmp_path)
     host = ILP.platform_only_host()
     runtime_dir = ILP.install_runtime_dir(root, host)
@@ -577,7 +546,6 @@ def test_the_flattened_trio_installs_healthy(tmp_path):
     ["libllama.so.0", "libggml.so.0", "libllama-common.so.0", "libggml-base.so.0", "libmtmd.so.0"],
 )
 def test_quarantining_a_soname_beside_a_versionless_copy_is_reported_broken(victim, tmp_path):
-    """b10840 ships a versionless copy; quarantining the SONAME left the group satisfied."""
     root = _installed_trio_bundle(tmp_path)
     host = ILP.platform_only_host()
     runtime_dir = ILP.install_runtime_dir(root, host)
@@ -597,29 +565,24 @@ def test_quarantining_a_soname_beside_a_versionless_copy_is_reported_broken(vict
 
 
 def test_a_family_that_only_ever_ships_one_name_is_still_loadable(tmp_path):
-    """A single-name library like libggml-cpu-x64.so is loadable as-is, so no SONAME may be demanded."""
     runtime_dir = tmp_path / "bin"
     runtime_dir.mkdir()
     lonely = runtime_dir / "libggml-cpu-x64.so"
     lonely.write_bytes(b"ELF")
     assert ILP._payload_match_is_loadable(lonely) is True
 
-    # Same name, now with a versioned sibling: it is the family that decides.
     versioned = runtime_dir / "libggml-cpu-x64.so.0"
     versioned.write_bytes(b"ELF")
     assert ILP._payload_match_is_loadable(lonely) is False
     assert ILP._payload_match_is_loadable(versioned) is True
     assert ILP._family_base("libggml-cpu-x64.so.0.19.0") == "libggml-cpu-x64"
-    # A neighbour of a different family must not vote.
     other = runtime_dir / "libggml-cpu-x64-extra.so"
     other.write_bytes(b"ELF")
     assert ILP._family_base(other.name) == "libggml-cpu-x64-extra"
 
 
 def test_the_macos_install_name_rule_matches_the_linux_one(tmp_path):
-    """dyld asks for libggml.0.dylib, the install name recorded in LC_ID_DYLIB, so the
-    versionless link is not a substitute there either, and a bundle that ships only
-    libggml.dylib still is."""
+    """dyld loads the LC_ID_DYLIB install name, so a versionless dylib cannot substitute for it."""
     runtime_dir = tmp_path / "bin"
     runtime_dir.mkdir()
     versionless = runtime_dir / "libggml.dylib"

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Packed / padding-free training moves a decoder routed to flex only for its head dim onto "sdpa",
-where the packed varlen wrapper runs; every other routing is left alone."""
 
 import types
 
@@ -40,7 +38,6 @@ def _gemma(
 
 @pytest.fixture
 def routed(monkeypatch):
-    """A box where head_dim 256 routes to flex and torch's varlen kernel runs."""
     for name in ("UNSLOTH_PACKED_VARLEN_OVER_FLEX", "UNSLOTH_FLEX_ATTENTION_FOR_LARGE_HEAD_DIM"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(u, "_flex_kernels_fit_large_head_dim", lambda: True)
@@ -49,7 +46,7 @@ def routed(monkeypatch):
     monkeypatch.setattr(hpa, "_torch_varlen", lambda device: object())
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
-    # SDPA backend state for these shapes: flash enabled, flash picked (not math).
+    # SDPA backend state: flash enabled and picked, not math.
     monkeypatch.setattr(hpa, "_SDPA_MATH", [-1, lambda *args: (True, 0)])
 
 
@@ -127,7 +124,7 @@ def deterministic():
     ],
 )
 def test_rows_the_varlen_wrapper_declines_stay_on_flex(routed, monkeypatch, request, why):
-    """The wrapper would send these to dense-mask SDPA (slower than flex, ~2x memory at head_dim 256)."""
+    """The wrapper would send these to dense-mask SDPA, which is worse than flex."""
     config = _gemma()
     model = types.SimpleNamespace(config = config)
     if why == "float32":
@@ -168,7 +165,6 @@ def test_explicit_flex_request_stays_flex(routed):
 
 
 def test_explicit_flex_is_per_model_not_per_type(routed):
-    # Two models of one type: the one loaded with an explicit flex request keeps flex, the other switches.
     explicit, routed_model = (
         types.SimpleNamespace(config = _gemma()),
         types.SimpleNamespace(config = _gemma()),
@@ -182,7 +178,7 @@ def test_explicit_flex_is_per_model_not_per_type(routed):
 
 @pytest.mark.parametrize("compiled", ["torch_compile_arg", "compiled_model"])
 def test_whole_model_compile_keeps_flex(routed, monkeypatch, compiled):
-    # The outer compile inlines the blocks, where the varlen wrapper falls back to dense-mask SDPA.
+    # The outer compile inlines blocks, where the varlen wrapper falls back to dense-mask SDPA.
     from unsloth.utils import packing
 
     monkeypatch.setattr(hpa, "enable_hf_packed_attention", lambda: True)
@@ -203,7 +199,7 @@ def test_whole_model_compile_keeps_flex(routed, monkeypatch, compiled):
     "batch,max_length,switched", [(2, 4096, True), (8, 4096, False), (1, 32768, False)]
 )
 def test_long_flattened_rows_keep_flex(routed, monkeypatch, batch, max_length, switched):
-    # SDPA builds a dense [T, T] mask for the whole flattened row before the varlen wrapper runs.
+    # SDPA builds a dense [T, T] mask for the flattened row before the varlen wrapper runs.
     from unsloth.utils import packing
 
     monkeypatch.setattr(hpa, "enable_hf_packed_attention", lambda: True)
@@ -222,7 +218,7 @@ def test_long_flattened_rows_keep_flex(routed, monkeypatch, batch, max_length, s
 def test_eval_rows_and_aligned_tails_keep_flex(
     routed, monkeypatch, eval_dataset, eval_batch, pad_multiple, switched
 ):
-    # Eval batches flatten into one row too; a padded-to-multiple tail is declined by the varlen wrapper.
+    # The varlen wrapper declines a padded-to-multiple tail.
     from unsloth.utils import packing
 
     monkeypatch.setattr(hpa, "enable_hf_packed_attention", lambda: True)
@@ -250,8 +246,7 @@ def test_padding_free_metadata_makes_the_switch(routed, monkeypatch):
 
 
 def test_a_document_too_long_to_split_under_int32_stays_on_flex(routed):
-    """The wrapper splits many short documents under flash's int32 varlen backward limit, but one
-    document past it alone would go to dense-mask SDPA: (L + 128) * 2 heads * 256 >= 2**31."""
+    """One document past flash's int32 varlen backward limit: (L + 128) * 2 heads * 256 >= 2**31."""
     over = 2**31 // (2 * 256) - 128
     config = _gemma()
     assert not u.use_sdpa_for_packed_head_dim_flex(types.SimpleNamespace(config = config), over)

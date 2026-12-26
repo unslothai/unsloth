@@ -190,10 +190,7 @@ def batch_rows_disabled() -> bool:
 
 
 def prompt_length_runs(pipe: Any, jobs: list) -> list:
-    """``jobs`` split into consecutive runs whose prompts condition to the same length: the rows ``_row_groups`` fuses
-    into one call. The engine chunks each run on its own, so every batched call keeps its own encode, denoise and
-    decode phase (a chunk holding two calls would reload the text encoder for the second and never release it).
-    Unmeasurable or switched off: one job per run, as before batching."""
+    """Splits jobs into consecutive equal-prompt-length runs, each chunked alone so the text encoder is released."""
     alone = [[job] for job in jobs]
     if len(jobs) < 2 or batch_rows_disabled():
         return alone

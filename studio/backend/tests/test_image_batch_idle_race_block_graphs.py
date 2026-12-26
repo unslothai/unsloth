@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The idle batch race only replays block / segment CUDA graphs a user's render recorded: on a cache miss (a graph
-reset, an INT8 refresh, an evicted recording) it neither warms up nor records one, and the race skips that size."""
-
 from __future__ import annotations
 
 import threading
@@ -91,7 +88,7 @@ def test_an_idle_race_replays_a_block_recording_a_user_render_made(monkeypatch):
 
     g._record = record
     monkeypatch.setattr(g, "_replay", lambda entry, live: replayed.append(entry) or live[0])
-    _run(g, calls = 2)  # the user's render: warm-up sighting, then the recording
+    _run(g, calls = 2)
     assert trapped == ["first_sighting", "record"]
     before = bg.race_misses()
     token = idle_race._RACING.set(True)
@@ -172,7 +169,7 @@ def test_a_race_render_that_missed_a_block_graph_skips_the_size_and_stores_nothi
 def test_a_served_canvas_whose_block_graphs_were_reset_by_an_int8_refresh_never_records(
     monkeypatch, racing
 ):
-    """The served layout stays served after the refresh render resets the graphs; the idle render must not record."""
+    """The layout stays served after a refresh resets the graphs; the idle render must not record."""
     from core.inference import diffusion as d
 
     layout = ("slot", "neg", 1.0)
@@ -223,7 +220,7 @@ def test_a_pending_int8_refresh_keeps_the_idle_race_off(monkeypatch):
 
 
 def test_a_compiled_load_without_set_stance_never_races_even_a_size_compiled_before(monkeypatch):
-    """Without set_stance nothing refuses a recompile, and a size compiled before recompiles once its guards fail."""
+    """Without set_stance nothing refuses a recompile, even for a size compiled before."""
     monkeypatch.setattr(race, "record", lambda *a, **k: True)
     monkeypatch.setattr(race, "stance_supported", lambda: False)
     state = types.SimpleNamespace(cuda_graphs = (), speed_optims = ("compiled",))

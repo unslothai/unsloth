@@ -6,8 +6,6 @@ import test from "node:test";
 
 import { classifyUnslothSupport } from "../src/features/hub/lib/unsloth-support.ts";
 
-// sd.cpp companion mirrors are taskless "diffusion-single-file" repos holding only a VAE or
-// text encoder; Hub search must not classify them as chat models.
 test("a taskless companion mirror is not offered as a chat model", () => {
   for (const mirror of [
     {
@@ -27,7 +25,6 @@ test("a taskless companion mirror is not offered as a chat model", () => {
 });
 
 test("a real single-file checkpoint keeps its Images routing", () => {
-  // With a pipeline task these load on the Images page, so they stay routed there.
   const support = classifyUnslothSupport({
     modelId: "unsloth/FLUX.2-klein-9B-GGUF",
     pipelineTag: "image-to-image",
@@ -39,7 +36,7 @@ test("a real single-file checkpoint keeps its Images routing", () => {
 });
 
 test("a chat GGUF that sd.cpp borrows as a text encoder stays supported", () => {
-  // Some companion-set repos are also good chat models, so do not filter the picker on that set.
+  // Companion-set repos can be good chat models, so do not filter the picker on it.
   const support = classifyUnslothSupport({
     modelId: "unsloth/Qwen2.5-VL-7B-Instruct-GGUF",
     pipelineTag: "image-text-to-text",

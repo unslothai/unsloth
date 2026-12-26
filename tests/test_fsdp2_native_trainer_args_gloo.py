@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 and the Trainer's constructor arguments, on a gloo CPU world of 2. The real
-`_unsloth_trainer_init` (taken from unsloth/models/_utils.py) wraps transformers' Trainer.__init__:
-
-* an optimizer passed positionally (Trainer's own order) is refused like a keyword one;
-* `model_init` (and with it hyperparameter_search) is refused instead of training unsharded;
-* `save_on_each_node=True` across nodes is refused (only global rank 0 holds the gathered state);
-* a resume of a non-default active PEFT adapter reads `<ckpt>/<adapter>/`, never the root adapter;
-* UNSLOTH_FSDP2=1 on an XPU install with TrainingArguments(use_cpu = True) still shards natively
-  (accelerate runs a CPU Trainer as MULTI_CPU, which drops its FSDP plugin).
-Plus the launcher env: an explicit native backend turns accelerate's FSDP launch env off."""
-
 import multiprocessing
 import os
 
@@ -40,8 +29,6 @@ from test_fsdp2_native_trainer_ckpt_gloo import (  # noqa: E402
 
 
 def _install_wrapped_trainer_init():
-    """Trainer.__init__ wrapped by the `_unsloth_trainer_init` source in _utils.py, with the
-    unrelated helpers it calls stubbed (they need the whole unsloth package)."""
     from transformers import Trainer
 
     if getattr(Trainer, "_test_wrapped", False):
@@ -66,10 +53,9 @@ def _install_wrapped_trainer_init():
         "_replan_auto_offload_safely": noop,
         "_block_swap_for_trainer_backend": noop,
         "_enable_ddp_batched_grad_copy": noop,
-        # _utils.py's module logger; the wrapper warns through it when a best-effort step fails.
         "logger": types.SimpleNamespace(warning_once = noop, warning = noop, info = noop, debug = noop),
     }
-    # Stub every helper the wrapper calls, so a new one (#14404) cannot NameError on all ranks.
+    # Stub every helper the wrapper calls, so a newly added one cannot NameError on all ranks.
     bound = {
         name.id
         for name in ast.walk(fn)
@@ -190,7 +176,6 @@ def _worker(rank, world, port, out, case, tmp, env):
             except RuntimeError as exc:
                 res["error"] = str(exc)
         elif case == "xpu_install_use_cpu":
-            # XPU: UNSLOTH_FSDP2=1 routes to accelerate; use_cpu Trainer reclaims native FSDP2.
             torch.version.cuda = None
             torch.version.hip = None
             torch.version.xpu = "20250101"
@@ -238,7 +223,6 @@ def _worker(rank, world, port, out, case, tmp, env):
             loss, outputs = trainer.compute_loss(
                 model, {"input_ids": ids, "labels": labels}, return_outputs = True
             )
-            # fp64 oracle: next-token targets (logits[:, :-1] against labels[:, 1:]).
             reference = torch.nn.functional.cross_entropy(
                 outputs.logits[:, :-1].reshape(-1, 32).double(),
                 labels[:, 1:].reshape(-1),
@@ -354,7 +338,6 @@ def test_xpu_install_cpu_trainer_shards_natively(tmp_path):
 
 
 def test_xpu_install_cpu_trainer_shards_natively_without_a_loader(tmp_path):
-    # The import-time installer used to skip the wrapper (and its CPU reclaim) on non-CUDA installs.
     pytest.importorskip("transformers")
     pytest.importorskip("peft")
     for rank, r in _run("xpu_install_use_cpu_import_time", tmp_path).items():
@@ -362,9 +345,6 @@ def test_xpu_install_cpu_trainer_shards_natively_without_a_loader(tmp_path):
         assert r["wrapped"] is True, (rank, r)
         assert r["sharded"] is True and r["accelerate_fsdp"] is None, (rank, r)
         assert "MULTI_CPU" in r["distributed_type"], (rank, r)
-
-
-# ---- launcher env (no process group) ----------------------------------------------------------
 
 
 def _load_launch():

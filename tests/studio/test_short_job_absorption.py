@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Security suite moved to a host with identical isolation; Backend CI must still run the export test"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -24,7 +22,6 @@ def _doc(path: Path) -> dict:
 
 
 def _steps(path: Path):
-    """(job name, step dict) for every step in the workflow."""
     for job_name, job in (_doc(path).get("jobs") or {}).items():
         if isinstance(job, dict):
             for step in job.get("steps") or []:
@@ -52,7 +49,6 @@ def _runs_security_suite(path: Path) -> list[str]:
 
 
 def test_the_security_suite_still_runs_somewhere() -> None:
-    """A move that drops the step is indistinguishable from a move that lands it."""
     assert _runs_security_suite(TRIGGER_LINT), (
         "no step in workflow-trigger-lint.yml runs `pytest tests/security`. It was moved "
         "there off its own runner; if it moved again, assert it at its new home rather "
@@ -61,7 +57,6 @@ def test_the_security_suite_still_runs_somewhere() -> None:
 
 
 def test_the_security_suite_is_not_left_running_twice() -> None:
-    """Absorbing work is only a saving if the original stops taking a slot."""
     assert not _runs_security_suite(SECURITY_AUDIT), (
         "security-audit.yml runs `pytest tests/security` again. It runs in "
         "workflow-trigger-lint.yml now, so this is a second runner for the same work."
@@ -69,7 +64,6 @@ def test_the_security_suite_is_not_left_running_twice() -> None:
 
 
 def test_the_absorbing_job_did_not_weaken_the_isolation() -> None:
-    """The absorbing host must keep egress-policy block, disable-sudo and the same six endpoints."""
     original = {
         "api.github.com:443",
         "github.com:443",
@@ -91,7 +85,7 @@ def test_the_absorbing_job_did_not_weaken_the_isolation() -> None:
 
 
 def test_the_absorbing_job_stays_unfiltered() -> None:
-    """The absorbing workflow's pull_request trigger must stay unfiltered, so the suite runs on every PR."""
+    """The pull_request trigger must stay unfiltered so the suite runs on every PR."""
     triggers = _doc(TRIGGER_LINT).get(True) or _doc(TRIGGER_LINT).get("on") or {}
     pull_request = triggers.get("pull_request")
     assert not isinstance(pull_request, dict) or not (
@@ -104,7 +98,6 @@ def test_the_absorbing_job_stays_unfiltered() -> None:
 
 
 def test_the_capability_job_kept_the_leg_nothing_else_covers() -> None:
-    """Windows is the only platform running this file; ubuntu was the duplicate."""
     matrix = _doc(CAPABILITY)["jobs"]["capability"]["strategy"]["matrix"]["os"]
     assert "windows-latest" in matrix, (
         f"the export capability job no longer runs on Windows: {matrix}. Nothing else in "
@@ -114,7 +107,6 @@ def test_the_capability_job_kept_the_leg_nothing_else_covers() -> None:
 
 
 def test_backend_ci_still_runs_the_file_the_ubuntu_leg_used_to() -> None:
-    """Backend CI must not name the capability test file, which means it is being ignored or deselected."""
     text = BACKEND_CI.read_text(encoding = "utf-8")
     assert "test_export_capability" not in text, (
         "studio-backend-ci.yml now names tests/test_export_capability.py, which almost "

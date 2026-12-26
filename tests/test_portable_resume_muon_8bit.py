@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unsloth Muon's 8-bit momentum (momentum_q codes + momentum_absmax block scales) through portable resume.
-
-A pipeline / expert parallel save converts each rank's optimizer state to the 1-GPU form (_local_state); a 1-GPU
-(int-keyed) optimizer.pt resumed on another layout is loaded by name (portable_load_optimizer)."""
-
 import os
 import sys
 
@@ -70,7 +65,7 @@ def test_parallel_save_converts_8bit_momentum():
     model, opt = _trained()
     assert all("momentum_q" in opt.state[p] for p in model.parameters())
     state, why = portable._local_state(opt)
-    assert why is None, why  # it refused the whole optimizer state before
+    assert why is None, why
     for p in model.parameters():
         entry = state[p]
         assert not {"momentum_q", "momentum_absmax", "momentum_8bit_index"} & set(entry)
@@ -118,7 +113,7 @@ def test_fsdp2_named_state_keeps_the_codes():
 
 
 def test_bf16_8bit_receiver_keeps_the_saved_blocks():
-    # torch's loader casts momentum_buffer to the weight dtype; repacking a bf16 copy would move the block scales.
+    # torch's loader casts momentum_buffer to bf16; repacking that copy would move the block scales.
     src_model, src = _trained(dtype = torch.bfloat16)
     saved = src.state_dict()
     model = _Model(torch.bfloat16)

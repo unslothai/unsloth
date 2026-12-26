@@ -24,7 +24,7 @@ export function buildRelativeSaveDirectory(
   sourceBaseModelName: string,
   selectedModelIdx: string | null,
   checkpoint: string | null,
-  // The server's separator: the folder is shown, and typed over, as a path on that host.
+  // The server host's path separator.
   separator: "/" | "\\" = "/",
 ): string {
   const suffix =
@@ -41,7 +41,6 @@ export function buildRelativeSaveDirectory(
       return `${safePathSegment(`${selectedModelIdx}-${checkpoint}`)}-GGUF`;
     }
   }
-  // Name from the model id to avoid "model/null".
   const rawName =
     sourceMode === "checkpoint"
       ? (checkpoint ?? selectedModelIdx ?? sourceBaseModelName)
@@ -53,8 +52,7 @@ export function saveDirectoryField(
   custom: string | null,
   defaultSaveDirectory: string,
 ): { inputValue: string; saveDirectory: string } {
-  // Echoing the trimmed path back into the input would drop a space as it is
-  // typed and refill a cleared field with the default.
+  // Trimming the input would eat typed spaces.
   return {
     inputValue: custom ?? defaultSaveDirectory,
     saveDirectory: custom?.trim() || defaultSaveDirectory,

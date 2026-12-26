@@ -349,7 +349,7 @@ RE_PTH_IMPORT = re.compile(r"^\s*import\s+", re.MULTILINE)
 RE_OPENSSL_CLI = re.compile(r"\bopenssl\s+(enc|rand|rsautl|pkeyutl|genrsa|dgst|s_client)\b")
 
 RE_TEMP_EXEC = re.compile(
-    r"/tmp/\S+.*(?:subprocess|os\.system|os\.popen|Popen|chmod.*\+x)",
+    r"/tmp/\S.*(?:subprocess|os\.system|os\.popen|Popen|chmod.*\+x)",
     re.DOTALL,
 )
 

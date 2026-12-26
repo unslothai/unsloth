@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Kept free of store imports to avoid a cycle with qwen-params.ts. */
-
 import { parseExternalModelId } from "../external-providers";
 
 export type QwenThinkingParams = {
@@ -13,7 +11,6 @@ export type QwenThinkingParams = {
   presencePenalty?: number;
 };
 
-// Boundary-anchored so "Qwen3.80" or "Qwen3.8B" do not match.
 const QWEN_CARD = /(?:^|[^a-z0-9])(qwen3\.[568])(?:[-_:\\/](\d+b))?(?![a-z0-9])/g;
 const QWEN_CARD_THINKING: Record<string, readonly [number, number]> = {
   "qwen3.5": [1.0, 1.5],

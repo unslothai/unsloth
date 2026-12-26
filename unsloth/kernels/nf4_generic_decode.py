@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One-token steps of bitsandbytes' Linear4bit on Unsloth's NF4 kernel, for models without a fast inference forward of
-their own (FastModel). UNSLOTH_GENERIC_NF4_DECODE=0 turns it off."""
+"""One-token Linear4bit steps on our NF4 kernel, for FastModel; UNSLOTH_GENERIC_NF4_DECODE=0 turns it off."""
 
 import functools
 import os
@@ -20,8 +19,7 @@ _PLAIN_EAGER = [
 ]  # unsloth_zoo's check for a raw launch: no tracing, subclass, functorch or dispatch mode
 
 
-# GeForce GPUs by compute capability: (rows, least weight elements) from which our kernel wins clearly end to end.
-# Unlisted GPUs keep bitsandbytes. Not timed at runtime: the kernels round differently, so tokens could change per run.
+# GeForce capability: (least rows, elements) where our kernel wins; fixed, as runtime timing could vary tokens.
 _OWN_FROM = {(8, 9): (4, 40 * 2**20), (12, 0): (4, 0)}
 _NEVER = (1 << 30, 0)
 _OWN_FROM_DEVICE = {}
@@ -95,8 +93,7 @@ def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
 
 
 def lora_step(layer, x):
-    """(base layer, A, B, scale) of PEFT's LoRA layer for a step of one token per row [rows, 1, in_features] that one
-    kernel can run with its LoRA, or None: no such step, or a layer that needs PEFT's forward."""
+    """Returns None when PEFT's own forward must run."""
     if x.dim() != 3 or x.shape[1] != 1 or not x.is_cuda or x.dtype not in _DTYPES:
         return None
     adapters = layer.active_adapters

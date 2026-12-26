@@ -98,7 +98,6 @@ test("export * copies everything but default, and keeps what is already exported
   await page.run(`Object.defineProperty(__vite_ssr_exports__, "a", { enumerable: true, configurable: true, get() { return 9; } });
 __vite_ssr_exportAll__(await __vite_ssr_import__("lib"));`);
   assert.deepEqual(page.errors, []);
-  // App came through export *, so it mounted.
   assert.equal(page.rendered.length, 1);
 });
 
@@ -153,7 +152,6 @@ test("code can't close its script or open an HTML comment", () => {
   const code = 'const s = "</script><script>alert(1)</script>"; const c = "<!-- x";';
   const escaped = escapeInlineScript(code);
   assert.doesNotMatch(escaped, /<\/script|<!--/i);
-  // Still the same JavaScript.
   assert.equal(vm.runInNewContext(`${escaped}; s + c`), "</script><script>alert(1)</script><!-- x");
   const html = buildReactPreviewHtml({
     code,

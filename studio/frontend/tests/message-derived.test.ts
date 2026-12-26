@@ -100,7 +100,7 @@ test("an appended part is a new array and is not served the old answer", () => {
   assert.equal(partsPrecedingText(next, 1), "a");
 });
 
-// The walk AssistantMessage did per message before #12552, kept here as the oracle.
+// The per-message walk from before #12552, kept as the oracle.
 function walk(
   messages: readonly { id: string; role: string; metadata?: unknown }[],
   messageId: string,
@@ -188,7 +188,6 @@ test("compaction notice ids match the per-message walk", () => {
     assert.equal(ids.has(message.id), walk(messages, message.id), message.id);
   }
   assert.deepEqual([...ids], ["a1", "a3", "a4"]);
-  // The context meter's compaction count is this set's size.
   assert.equal(ids.size, 3);
   assert.equal(ids.has("missing"), false);
   assert.equal(compactionNoticeMessageIds(messages), ids);
@@ -211,7 +210,7 @@ test("each compaction draws one divider, above the prompt whose request compacte
     { id: "u1", role: "user" },
     { id: "a1", role: "assistant", metadata: compacted(2) },
     { id: "u2", role: "user" },
-    // A replayed boundary is not a new compaction: no divider.
+    // A replayed boundary is not a new compaction.
     { id: "a2", role: "assistant", metadata: compacted(2) },
     { id: "u3", role: "user" },
     { id: "a3", role: "assistant" },
@@ -225,10 +224,9 @@ test("each compaction draws one divider, above the prompt whose request compacte
     (messages[2].metadata as { custom: { contextTruncation: unknown } }).custom
       .contextTruncation,
   );
-  // One divider per compaction, so the meter's count is the number of dividers on screen.
   assert.equal(compactionNoticeMessageIds(messages).size, rows.size);
   assert.equal(compactionDividerRows(messages), rows);
-  // A thread that never compacted shares one empty result rather than building one per token.
+  // A never-compacted thread shares one empty result rather than building one per token.
   const plain = [
     { id: "u", role: "user" },
     { id: "a", role: "assistant" },

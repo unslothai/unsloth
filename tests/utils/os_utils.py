@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 import subprocess
 import sys
 import os
@@ -6,7 +7,7 @@ import importlib
 
 
 def _missing_dependency(message):
-    """Under pytest, skip rather than exit, since exiting at import time aborts the whole session."""
+    """Under pytest, skip: exiting at import time aborts the whole session."""
     if "pytest" in sys.modules:
         import pytest
         pytest.skip(message, allow_module_level = True)
@@ -16,7 +17,7 @@ TRUTHY = ("1", "true", "yes", "on")
 
 
 def require_opt_in(env_var, reason):
-    """Call before heavy imports, or pytest collection executes the whole script (training, Hub pushes)."""
+    """Call before heavy imports, or pytest collection runs the whole script (training, Hub pushes)."""
     if os.environ.get(env_var, "").strip().lower() in TRUTHY:
         return
     if "pytest" in sys.modules:
@@ -25,7 +26,6 @@ def require_opt_in(env_var, reason):
 
 
 def detect_package_manager():
-    """Detect the available package manager"""
     package_managers = {
         "apt": "/usr/bin/apt",
         "yum": "/usr/bin/yum",
@@ -41,8 +41,6 @@ def detect_package_manager():
 
 
 def check_package_installed(package_name, package_manager = None):
-    """Check if a package is installed using the system package manager"""
-
     if package_manager is None:
         package_manager = detect_package_manager()
 
@@ -75,8 +73,6 @@ def check_package_installed(package_name, package_manager = None):
 
 
 def require_package(package_name, executable_name = None):
-    """Require a package to be installed; skip the module under pytest if not."""
-
     if executable_name:
         if shutil.which(executable_name):
             print(f"✓ {executable_name} is available")
@@ -120,7 +116,6 @@ def require_python_package(
     import_name = None,
     pip_name = None,
 ):
-    """Require a Python package to be installed; skip the module under pytest if not."""
     if import_name is None:
         import_name = package_name
     if pip_name is None:

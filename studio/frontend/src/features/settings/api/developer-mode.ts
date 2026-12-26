@@ -5,18 +5,14 @@ import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
 export type DeveloperModeSettings = {
-  /** Effective answer: the env override when set, else the saved setting. */
   videoCpu: boolean;
   videoCpuSetting: boolean;
   defaultVideoCpu: boolean;
-  /** true / false when UNSLOTH_VIDEO_ALLOW_CPU decides, null when the setting does. */
   videoCpuEnvOverride: boolean | null;
-  /** Whether the opt-in changes anything on this host (a CPU-only host, nothing else wrong). */
   videoCpuApplicable: boolean;
   hostRamBytes: number | null;
   minRamBytes: number;
   claudeAgent: boolean;
-  /** true / false when UNSLOTH_CLAUDE_AGENT decides, null when the setting does. */
   claudeAgentEnvOverride: boolean | null;
 };
 

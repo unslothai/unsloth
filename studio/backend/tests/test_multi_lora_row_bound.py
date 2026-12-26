@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each batched member draws the single job's max_steps row subset, before formatting and tokenizing."""
-
 from __future__ import annotations
 
 import json
@@ -39,10 +37,9 @@ def test_member_bound_is_the_single_jobs_bound():
     assert mlt._member_row_bound(text, _config(max_steps = 100)) == max_train_rows_for_config(
         _config(max_steps = 100), world_size = 1
     )
-    # Epoch runs and packed runs read every row, as alone.
     assert mlt._member_row_bound(text, _config(max_steps = 0)) is None
     assert mlt._member_row_bound(text, _config(packing = True)) is None
-    # A vision model never packs text, so the single job bounds it even with packing asked for.
+    # A vision model never packs text, so it is bounded even with packing on.
     vision = types.SimpleNamespace(is_vlm = True)
     assert mlt._member_row_bound(vision, _config(packing = True)) == 1024
 
@@ -82,7 +79,6 @@ def test_a_max_steps_member_is_bounded_and_records_its_bound(monkeypatch, tmp_pa
         else:
             with open(marker, encoding = "utf-8") as handle:
                 assert json.load(handle) == {"max_train_rows": expected, "seed": m["seed"]}
-        # A single-job resume of this run reads the same subset back.
         assert row_bound_for_resume(os.path.join(out, "checkpoint-2"), None, m["seed"]) == (
             expected,
             m["seed"],

@@ -23,7 +23,6 @@ def _layer(rows = 128, cols = 256):
 
 @pytest.mark.parametrize("edit", ["mul_", "add_"])
 def test_offloaded_int8_16bit_fallback_follows_a_tracked_master_edit(offload_cpu, edit):
-    # float32 activations take the 16-bit fallback; it must dequantize the edited master, not the old codes.
     fp8_lora, int8_lora = offload_cpu
     layer = _layer()
     state = int8_lora.attach_int8_lora_base(layer, offload = True)
@@ -31,9 +30,7 @@ def test_offloaded_int8_16bit_fallback_follows_a_tracked_master_edit(offload_cpu
     x = torch.randn(4, 256, dtype = torch.float32)
     before = layer(x)
     with torch.no_grad():
-        getattr(layer.weight, edit)(
-            2.0
-        )  # tracked in place edit (version bump), as a PEFT merge into the base
+        getattr(layer.weight, edit)(2.0)
     after = layer(x)
     if edit == "mul_":
         torch.testing.assert_close(after, 2 * before, rtol = 2e-2, atol = 2e-2)

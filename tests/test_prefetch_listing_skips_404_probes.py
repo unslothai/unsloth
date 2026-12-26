@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Listing the repo first skips only the root index probe it proves absent; patterns and model_info calls match
-the unconditional probes, and a failed or empty listing probes as before."""
-
 import json
 import sys
 import types
@@ -54,7 +51,6 @@ CONTENT = {"modules.json": ST_MODULES, "model.safetensors.index.json": COSMOS_IN
 
 @pytest.fixture
 def hub(tmp_path, monkeypatch):
-    """A fake Hub serving *listing*: hf_hub_download 404s on unlisted files, model_info lists them."""
     import huggingface_hub
 
     for flag in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
@@ -120,7 +116,6 @@ def hub(tmp_path, monkeypatch):
 
 
 def _unconditional(monkeypatch):
-    """The pre-change probe behaviour: the listing never proves a file absent."""
     monkeypatch.setattr(U, "_listing_lacks", lambda siblings, filename: False)
 
 
@@ -183,7 +178,7 @@ def test_an_explicit_format_adds_no_model_info_call(hub):
 
 
 def test_a_hub_outage_still_probes_the_cache(hub, monkeypatch):
-    """model_info fails offline-by-accident while hf_hub_download can still answer from the local cache."""
+    """model_info can fail while hf_hub_download still answers from the local cache."""
     head = hub(ST_REPO, hub_down = True, cached = ("modules.json",))
     with monkeypatch.context() as m:
         _unconditional(m)

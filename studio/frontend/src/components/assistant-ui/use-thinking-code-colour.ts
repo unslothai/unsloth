@@ -18,8 +18,7 @@ const OBSERVES = typeof IntersectionObserver !== "undefined";
 const viewportOf = (element: Element): Element | null =>
   element.closest(".aui-thread-viewport");
 
-// Worker colours for a thinking code block: settled ones once near the viewport, growing ones
-// every LIVE_COLOUR_MS while on screen (possibly for a shorter source; callers re-check lines).
+// May colour a shorter source while live; callers re-check lines.
 export function useThinkingCodeColour(
   surface: RefObject<HTMLElement | null>,
   source: string,

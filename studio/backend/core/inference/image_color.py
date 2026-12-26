@@ -12,18 +12,18 @@ def condition_srgb(
     in_place: bool = False,
     switch: str = "UNSLOTH_CONDITION_ICC",
 ) -> Any:
-    """Match the preview before resizing RGB uploads. Only overwrite a private decode, never a pooled frame."""
+    """Set in_place only for a private decode, never a pooled frame."""
     profile = image.info.get("icc_profile")
     if not profile or image.mode not in ("RGB", "RGBA") or os.environ.get(switch, "1") == "0":
         return image
     try:
         from PIL import ImageCms
     except ImportError:
-        return image  # Pillow without LittleCMS
+        return image
     try:
         converted = ImageCms.profileToProfile(
             image, io.BytesIO(profile), ImageCms.createProfile("sRGB"), inPlace = in_place
         )
     except (ImageCms.PyCMSError, OSError, TypeError, ValueError):
-        return image  # malformed or incompatible profile
+        return image
     return image if in_place else converted

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inbound SSE framing must not depend on where the transport happened to split a stream."""
-
 import asyncio
 import json
 
@@ -10,8 +8,7 @@ import pytest
 
 from core.inference.sse import SSEDecoder, SSELineDecoder, iter_sse_lines
 
-# Mixed line endings, comments, a keep-alive, multi-line data, a [DONE], and enough multi-byte
-# text that a split lands inside a UTF-8 sequence somewhere no matter where the cut falls.
+# Enough multi-byte text that any split lands inside a UTF-8 sequence somewhere.
 STREAM = (
     b": keep-alive\n\n"
     b'data: {"choices":[{"delta":{"content":"h\xc3\xa9llo \xe4\xb8\x96\xe7\x95\x8c"}}]}\r\n'
@@ -216,7 +213,7 @@ def test_line_decoder_leading_bom_is_stripped():
 def test_str_piece_mid_pending_bytes_drains_decoder():
     decoder = SSELineDecoder()
     assert decoder.feed(b"data: caf\xc3") == []
-    # The stray str piece cannot complete the pending byte; it decodes as U+FFFD.
+    # The str piece cannot complete the pending byte, which decodes as U+FFFD.
     assert decoder.feed("X\n") == ["data: caf\ufffdX"]
     assert decoder.feed(b"\xa9\n") == ["\ufffd"]
     assert decoder.flush() == []

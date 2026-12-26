@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""seeded_scheduler_step: a scheduler that draws noise in ``step`` follows the request's seed (HiDream-I1 Fast/Dev)."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -11,8 +9,6 @@ from core.inference.diffusion_step_noise import seeded_scheduler_step  # noqa: E
 
 
 class _NoisyScheduler:
-    """FlowMatchLCMScheduler's shape: every step mixes in fresh noise drawn from ``generator``."""
-
     def step(
         self,
         model_output,
@@ -30,7 +26,7 @@ class _NoisyScheduler:
 
 
 class _HiDreamLikePipe:
-    """Seeds the initial latents, then steps WITHOUT the generator, as diffusers HiDreamImagePipeline does."""
+    """Steps WITHOUT the generator, as diffusers HiDreamImagePipeline does."""
 
     def __init__(self, passes_generator = False):
         self.scheduler = _NoisyScheduler()
@@ -62,7 +58,6 @@ def _render(
 
 
 def test_unpatched_step_noise_ignores_the_seed():
-    """The defect: the same seed renders differently, because step draws from the global RNG."""
     pipe = _HiDreamLikePipe()
     torch.manual_seed(1)
     a = _render(pipe, [7], patched = False)

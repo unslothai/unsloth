@@ -73,8 +73,7 @@ const COARSE_POINTER =
   typeof window.matchMedia === "function" &&
   window.matchMedia("(pointer: coarse)").matches;
 
-// Defer the cached-size chip until first hover/focus to keep virtualized scrolling cheap.
-// Coarse pointers arm immediately; default true so out-of-row usage works.
+// Default true so out-of-row usage works.
 const CatalogRowInteractiveContext = createContext(true);
 
 function CachedSizeChip(props: {

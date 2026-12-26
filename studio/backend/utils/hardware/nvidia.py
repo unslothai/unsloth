@@ -60,7 +60,7 @@ def _uuid_visible_ordinal_map(
 ) -> Optional[dict[int, int]]:
     """Resolve an ordered full-GPU UUID mask against nvidia-smi rows."""
     tokens = [token.strip().lower() for token in (parent_cuda_visible_devices or "").split(",")]
-    # CUDA stops at the first empty entry: a leading one hides every GPU, so leave it unresolved.
+    # CUDA stops at the first empty entry.
     if "" in tokens:
         tokens = tokens[: tokens.index("")]
     if not tokens or any(not token.startswith("gpu-") for token in tokens):
@@ -80,9 +80,7 @@ _uuid_mask_cache: dict[tuple[str, int], tuple[float, Optional[list[int]]]] = {}
 
 
 def resolve_uuid_mask(parent_cuda_visible_devices: str) -> Optional[list[int]]:
-    """Physical nvidia-smi indices for a full-GPU UUID mask, in mask order; None if any token is unresolvable."""
-    # Keyed on the static generation so invalidate_static() (eGPU hotplug, driver reset) drops it;
-    # gpu_query never caches failures, so a hung nvidia-smi costs its timeout per call.
+    # Keyed on the static generation so invalidate_static() drops it.
     key = (parent_cuda_visible_devices, gpu_query._static_gen)
     hit = _uuid_mask_cache.get(key)
     if hit is not None and time.monotonic() - hit[0] < _UUID_MASK_TTL_S:
@@ -122,7 +120,6 @@ def _query_uuid_mask(parent_cuda_visible_devices: str) -> Optional[list[int]]:
 
 
 def get_physical_gpu_count(gpu_rows_only: bool = False) -> Optional[int]:
-    """Return physical GPU count via nvidia-smi, or None on failure. ``gpu_rows_only`` skips the indented MIG child rows."""
     probe = _mig_probe_start()
     published = False
     try:
@@ -136,7 +133,7 @@ def get_physical_gpu_count(gpu_rows_only: bool = False) -> Optional[int]:
             env = child_env_without_native_path_secret(),
             **_windows_hidden_subprocess_kwargs(),
         )
-        # Same listing get_mig_gpu_indices parses: publish it so memory polls reuse it.
+        # Publish this listing so memory polls reuse it.
         published = True
         _mig_finish(probe, result)
         if result.returncode == 0 and result.stdout.strip():
@@ -150,7 +147,7 @@ def get_physical_gpu_count(gpu_rows_only: bool = False) -> Optional[int]:
         )
     except Exception as e:
         if not published:
-            # This probe is the latest started: a raise must leave MIG unknown, not the old answer.
+            # A raise must leave MIG unknown, not the old answer.
             _mig_finish(probe, None)
         logger.warning("nvidia-smi -L failed: %s; caller should fall back to torch", e)
     return None
@@ -177,18 +174,15 @@ def _mig_probe_start() -> tuple[int, int, float]:
 
 
 def _mig_cached() -> Any:
-    """The fresh entry's indices (None = unknown), or _MISS when a probe is due."""
     entry = _mig_entry
     if entry is None or entry[0] != gpu_query._static_gen:
         return _MISS
-    # Same lifetime as gpu_query's static inventory: UNSLOTH_GPU_QUERY_STATIC_TTL (0 too).
     ttl = gpu_query.ttl_for(gpu_query.STATIC)
     life = ttl if entry[3] is not None else min(ttl, _MIG_FAILURE_RETRY_S)
     return entry[3] if time.monotonic() - entry[2] < life else _MISS
 
 
 def _mig_finish(probe: tuple[int, int, float], result: Any) -> Optional[frozenset[int]]:
-    """Publishes a probe's outcome (None if the query raised); returns the indices or None."""
     global _mig_entry
     gen, seq, started = probe
     stdout = getattr(result, "stdout", None)
@@ -212,8 +206,6 @@ def _mig_finish(probe: tuple[int, int, float], result: Any) -> Optional[frozense
 
 
 def _listing_taken_at(started: float, stdout: Any) -> Optional[float]:
-    """Start time of the gpu_query entry holding this -L stdout answer (or the query start when the
-    cache is off); None if a newer listing replaced it."""
     if not gpu_query.enabled():
         return started
     try:
@@ -241,8 +233,7 @@ _mig_mode_entry: Optional[tuple[int, float, Optional[frozenset[int]]]] = None
 
 
 def get_mig_mode_gpu_indices_or_none() -> Optional[set[int]]:
-    """Physical indices of cards in MIG mode, with instances or not, or None when the query fails.
-    A MIG-mode card with no instances has no ``-L`` MIG row and no CUDA device either."""
+    """MIG-mode cards, with or without instances (without: no -L MIG row or CUDA device); None if query fails."""
     global _mig_mode_entry
     entry = _mig_mode_entry
     if entry is not None and entry[0] == gpu_query._static_gen:
@@ -285,17 +276,12 @@ def get_mig_mode_gpu_indices_or_none() -> Optional[set[int]]:
 
 
 def get_mig_gpu_indices() -> set[int]:
-    """Physical indices of GPUs with MIG instances (indented ``MIG`` rows under their
-    ``GPU N:`` row in ``nvidia-smi -L``). CUDA sees such a card as one slice, so its
-    ``--query-gpu`` memory is the whole card's, not the device's. Empty when discovery
-    is unknown: placement uses get_mig_gpu_indices_or_none to tell the two apart."""
+    """Empty if MIG discovery is unknown (see _or_none). A MIG card's --query-gpu memory is not its CUDA slice's."""
     return set(_mig_gpu_lookup() or ())
 
 
 def get_mig_gpu_indices_or_none() -> Optional[set[int]]:
-    """``get_mig_gpu_indices``, but None when MIG discovery is unknown: the latest-started
-    probe of this generation failed, answered empty or was superseded, or none has run.
-    An empty set means a listing answered and no card has MIG instances."""
+    """None means MIG discovery is unknown; an empty set means no card has instances."""
     indices = _mig_gpu_lookup()
     return None if indices is None else set(indices)
 
@@ -309,7 +295,6 @@ def _mig_gpu_lookup() -> Optional[frozenset[int]]:
 
 
 def _run_mig_listing() -> Any:
-    """``nvidia-smi -L`` through gpu_query, or None when it raised."""
     try:
         return gpu_query.run_nvidia_smi(
             [_nvidia_smi_executable(), "-L"],
@@ -376,7 +361,7 @@ def get_visible_gpu_utilization(
         "utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit"
     )
     try:
-        # Use max link gen, not current: the current gen downshifts at idle.
+        # Max link gen: the current gen downshifts at idle.
         extended_fields = query_fields + ",memory.free,pcie.link.width.current,pcie.link.gen.max"
         for fields in (extended_fields, query_fields):
             result = gpu_query.run_nvidia_smi(
@@ -393,7 +378,7 @@ def get_visible_gpu_utilization(
                 env = child_env_without_native_path_secret(),
                 **_windows_hidden_subprocess_kwargs(),
             )
-            # Retry the base query unless the driver itself is down (9 not loaded, 12 no NVML, 15 GPU lost).
+            # Exit 9, 12, 15 mean the driver is down, so no base-query retry.
             if result.returncode in (0, 9, 12, 15):
                 break
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -475,7 +460,7 @@ def get_visible_gpu_utilization(
             )
         )
 
-    # nvidia-smi emits physical row order, so a reordering mask would hand back devices whose position contradicts their own visible_ordinal.
+    # nvidia-smi emits physical order; a reordering mask needs sorting.
     devices.sort(key = lambda d: d["visible_ordinal"])
 
     return {
@@ -491,12 +476,11 @@ _WSL_NVIDIA_SMI = "/usr/lib/wsl/lib/nvidia-smi"
 
 
 def _nvidia_smi_executable() -> str:
-    """The nvidia-smi to run, resolving the standard Windows locations off PATH. A driver install can leave nvidia-smi.exe in the NVSMI directory or the driver store without putting either on PATH, and a bare "nvidia-smi" then raises FileNotFoundError, leaving the physical inventory empty on exactly the host this inventory exists for: real GPUs, a PyTorch that cannot see them. Same two locations setup.ps1 falls back to. Returns the bare name when nothing better is found, so the caller's existing OSError handling still applies."""
     found = shutil.which("nvidia-smi")
     if found:
         return found
     if platform.system() != "Windows":
-        # WSL: often off PATH (secure_path strips it), and no /proc/driver/nvidia fallback.
+        # WSL: nvidia-smi is often off PATH (secure_path strips it).
         if platform.system() == "Linux" and os.path.isfile(_WSL_NVIDIA_SMI):
             return _WSL_NVIDIA_SMI
         return "nvidia-smi"
@@ -516,12 +500,12 @@ def _nvidia_smi_executable() -> str:
 NVIDIA_SMI_ABSENT = object()
 
 
-# This thread's last inventory exit code: exit 6 is nvidia-smi's own "No devices were found".
+# This thread's last inventory exit code; nvidia-smi exit 6 means "No devices were found".
 _inventory_exit = threading.local()
 
 
 def _query_gpu_inventory(caller: str) -> Any:
-    """None when nvidia-smi could not answer at all, not the empty list of a working driver with no cards; never raises, and needs no DeviceType.CUDA precondition."""
+    """None means nvidia-smi could not answer, unlike an empty list."""
     try:
         result = gpu_query.run_nvidia_smi(
             [
@@ -538,11 +522,10 @@ def _query_gpu_inventory(caller: str) -> Any:
             **_windows_hidden_subprocess_kwargs(),
         )
     except FileNotFoundError as e:
-        # No nvidia-smi at all, the NORMAL state of every CPU-only, AMD and Intel host. This is called on a 60 second refresh reached from the health and system polls, so warning here would log a line every minute on machines that are working correctly.
+        # Normal on non-NVIDIA hosts and polled every minute, so don't warn.
         logger.debug("nvidia-smi is not installed (%s): %s", caller, e)
         return NVIDIA_SMI_ABSENT
     except (OSError, subprocess.TimeoutExpired) as e:
-        # Past this point an nvidia-smi WAS found, so a failure is a real fault on this host.
         logger.warning("nvidia-smi query failed in %s: %s", caller, e)
         return None
     _inventory_exit.code = result.returncode
@@ -558,12 +541,11 @@ def _query_gpu_inventory(caller: str) -> Any:
             idx = int(parts[0])
         except (ValueError, TypeError):
             continue
-        # Rejoin in case the GPU name contains commas
         name = parts[1] if len(parts) == 3 else ", ".join(parts[1:-1])
-        # RTX Spark's MCDM NPU: listed by nvidia-smi, not a CUDA GPU, no memory metrics.
+        # RTX Spark's NPU is listed by nvidia-smi but is not a CUDA GPU.
         if name.casefold() == "nvidia npu":
             continue
-        # A capacity this build of nvidia-smi will not report ("[N/A]", as _parse_smi_value already recognises) is a missing metric, not a missing card. Dropping the row hid the GPU from the whole inventory, and the Linux procfs fallback does not run either since it answers for a query that FAILED rather than one that came back short: the host lost its mismatch and its repair guidance over an unknown size.
+        # "[N/A]" memory is a missing metric, not a missing card: keep the row.
         mem_total_mb = _parse_smi_value(parts[-1])
         rows.append(
             {
@@ -594,12 +576,11 @@ def has_nvidia_driver() -> bool:
     )
 
 
-# Native tensor-core support: FP8 from Ada / Hopper (sm_89), NVFP4 from Blackwell (sm_100, sm_120).
+# Native tensor-core support: FP8 needs sm_89+, NVFP4 sm_100+.
 _CHECKPOINT_QUANT_MIN_CAPABILITY = (("fp8", (8, 9)), ("nvfp4", (10, 0)))
 
 
 def _min_compute_capability() -> Optional[tuple[int, int]]:
-    """Compute capability of the least capable NVIDIA card; None when unreadable or there is none."""
     try:
         result = gpu_query.run_nvidia_smi(
             [_nvidia_smi_executable(), "--query-gpu=compute_cap", "--format=csv,noheader"],
@@ -632,29 +613,24 @@ def _min_compute_capability() -> Optional[tuple[int, int]]:
 
 
 def get_checkpoint_quant_formats() -> list[str]:
-    """Prequantized checkpoint formats every NVIDIA card runs natively (Hub Recommended filter).
-    A load may land on any card, so the least capable one answers; an unreadable card counts as none."""
+    """Quant formats all cards run natively, as a load may land on any; none if capability is unreadable."""
     floor = _min_compute_capability()
     if floor is None:
         return []
     return [fmt for fmt, needed in _CHECKPOINT_QUANT_MIN_CAPABILITY if floor >= needed]
 
 
-# Core's int8 training layers take 16-bit weights; below 8.0 (no bfloat16) a full finetune upcasts them
-# to float32, so nothing would convert.
+# Below 8.0 (no bfloat16), int8 full finetuning would upcast to float32.
 _INT8_FULL_FINETUNING_MIN_CAPABILITY = (8, 0)
 
 
 def int8_full_finetuning_hardware() -> bool:
-    """Whether every NVIDIA card here can run float8_training = 'int8' (compute capability 8.0+)."""
     floor = _min_compute_capability()
     return floor is not None and floor >= _INT8_FULL_FINETUNING_MIN_CAPABILITY
 
 
 def _fp8_rowwise_gemm_runs() -> bool:
-    """Whether torch's row-wise fp8 ``_scaled_mm`` runs here. Torch-free: a verdict this process already
-    probed wins (any card without it answers False); else the platform, since the Windows torch wheels ship
-    no row-wise kernel ("Rowwise scaling is not currently supported on your device")."""
+    """Whether row-wise fp8 runs: probed verdicts win; else False on Windows, whose torch wheels lack the kernel."""
     import sys
 
     probed = sys.modules.get("core.inference.diffusion_fp8_unit_scale")
@@ -665,8 +641,7 @@ def _fp8_rowwise_gemm_runs() -> bool:
 
 
 def _fp8_tensorwise_backend_available() -> bool:
-    """Whether the installed core library runs FP8 checkpoints on the tensorwise ``_scaled_mm`` when the
-    row-wise one is missing. Read from its source, so the polled route imports neither unsloth nor torch."""
+    """Whether core has tensorwise FP8; read from source so the polled route imports neither unsloth nor torch."""
     try:
         import importlib.util
         import re
@@ -689,10 +664,7 @@ def _fp8_tensorwise_backend_available() -> bool:
 
 
 def get_checkpoint_quant_dequant_only(formats: list[str]) -> list[str]:
-    """Checkpoint kinds that load here but run dequantized to 16-bit. ``fp8_rowwise``: per-channel (row-wise
-    scaled) FP8 checkpoints, when torch has no row-wise fp8 GEMM and the core library has no tensorwise
-    fallback. Block-scaled FP8 checkpoints run their own Triton GEMM and are not covered. The checkpoints stay
-    listed in ``formats``; this only says the FP8 speedup is not delivered for that kind."""
+    """Listed FP8 formats that run row-wise checkpoints dequantized; block-scaled FP8 (Triton GEMM) is not covered."""
     if "fp8" not in formats:
         return []
     if _fp8_rowwise_gemm_runs() or _fp8_tensorwise_backend_available():
@@ -701,7 +673,6 @@ def get_checkpoint_quant_dequant_only(formats: list[str]) -> list[str]:
 
 
 def get_compute_capabilities() -> dict[int, tuple[int, int]]:
-    """nvidia-smi row index -> (major, minor), no mask and no torch; {} when unreadable."""
     try:
         result = gpu_query.run_nvidia_smi(
             [_nvidia_smi_executable(), "--query-gpu=index,compute_cap", "--format=csv,noheader"],
@@ -728,10 +699,6 @@ def get_compute_capabilities() -> dict[int, tuple[int, int]]:
 
 
 def get_card_identities() -> dict[int, tuple[str, ...]]:
-    """nvidia-smi row index -> (name, total memory, compute cap, max SM clock), no mask and no torch.
-
-    Equal rows pick the same precision and artifacts on either card. {} when unreadable.
-    """
     try:
         result = gpu_query.run_nvidia_smi(
             [
@@ -756,13 +723,12 @@ def get_card_identities() -> dict[int, tuple[str, ...]]:
         parts = [part.strip() for part in line.split(",")]
         if len(parts) < 5 or not parts[0].isdigit():
             return {}
-        # nvidia-smi csv does not quote: a name holding commas spans several parts, so rejoin it.
+        # nvidia-smi csv does not quote, so rejoin names holding commas.
         identities[int(parts[0])] = (", ".join(parts[1:-3]), *parts[-3:])
     return identities
 
 
 def _normalize_bus_id(bus_id: str) -> Optional[tuple[int, str]]:
-    """'00000000:3B:00.0' (nvidia-smi) and '0000:3b:00.0' (driver API) -> (domain, 'BUS:DEV.FN')."""
     domain, sep, rest = bus_id.strip().partition(":")
     if not sep:
         return None
@@ -773,13 +739,7 @@ def _normalize_bus_id(bus_id: str) -> Optional[tuple[int, str]]:
 
 
 def get_cuda_ordinal_smi_rows() -> Optional[list[int]]:
-    """nvidia-smi row index for each CUDA ordinal of this process's environment, matched by PCI bus id.
-
-    Establishes the ordinal mapping under any CUDA_DEVICE_ORDER / numeric mask without opening a CUDA
-    context here: the ordinals come from the driver query (get_cuda_device_info), the rows from nvidia-smi.
-    None when either side is unreadable or the two do not join; [] when an integrated card is among them,
-    whose nvidia-smi memory is a carve-out rather than its shared pool.
-    """
+    """None if unreadable; [] if any card is integrated (smi memory is not its pool)."""
     devices = get_cuda_device_info()
     if not devices or any(device is None for device in devices):
         return None
@@ -811,13 +771,13 @@ def get_cuda_ordinal_smi_rows() -> Optional[list[int]]:
         if key not in row_by_bus:
             return None
         if integrated:
-            # The row is a carve-out or N/A; only torch reports the shared pool. Known, so cacheable.
+            # Known answer, so cacheable.
             return []
         rows.append(row_by_bus[key])
     return rows
 
 
-# Exit 2 (no NVIDIA driver) and no output (no device) are definite answers.
+# Exit 2 (no driver) and no output (no device) are definite answers.
 _CUDA_DEVICE_INFO_SCRIPT = r"""
 import ctypes, sys
 try:
@@ -910,7 +870,7 @@ for ordinal in range(count.value):
 
 
 def get_cuda_memory() -> Optional[list[Optional[tuple[int, int]]]]:
-    """(free, total) bytes per ordinal from a driver-API child, so torch's ~600 MiB context per card stays out; None if unread. Uncached: free memory moves."""
+    """(free, total) bytes per ordinal, read in a child; uncached."""
     import sys
 
     from utils.child_stdio import utf8_child_env
@@ -943,7 +903,6 @@ def get_cuda_memory() -> Optional[list[Optional[tuple[int, int]]]]:
 
 
 def cuda_memory_by_ordinal(count: int) -> dict[int, tuple[int, int]]:
-    """get_cuda_memory() for torch's ``count`` cards; {} when unread or for other cards. Ordinals missing here go to torch."""
     try:
         memory = get_cuda_memory()
     except Exception as e:  # noqa: BLE001 - torch can still answer
@@ -966,9 +925,7 @@ _CUDA_DEVICE_INFO_CACHE: dict[tuple, tuple[Optional[float], Any]] = {}
 
 
 def get_cuda_device_info() -> Optional[list[Optional[tuple[str, bool, int, str]]]]:
-    """(bus id or "", integrated, total bytes, name) per CUDA ordinal (None: no answer); [] no device, None unknown.
-    A driver-API child, never get_device_properties: that initialises CUDA here, then device calls pin contexts."""
-    # Per mask and inventory generation: hardware re-detection (gpu_query.invalidate_static) asks again.
+    """Per ordinal (bus id, integrated, bytes, name); [] no device, None unknown. Child: CUDA must not init here."""
     key = (
         os.environ.get("CUDA_VISIBLE_DEVICES"),
         os.environ.get("CUDA_DEVICE_ORDER"),
@@ -988,7 +945,6 @@ def get_cuda_device_info() -> Optional[list[Optional[tuple[str, bool, int, str]]
 def cuda_device_info_or_torch(
     torch_mod: Any = None,
 ) -> Optional[list[Optional[tuple[str, bool, int, str]]]]:
-    """get_cuda_device_info() with unanswered ordinals filled from get_device_properties: detection only widens."""
     import sys
 
     info = get_cuda_device_info()
@@ -1059,7 +1015,6 @@ def _query_cuda_device_info() -> Optional[list[Optional[tuple[str, bool, int, st
 
 
 def get_pci_bus_ids() -> dict[int, tuple[int, str]]:
-    """nvidia-smi row index -> normalized PCI bus id; {} when nvidia-smi does not answer."""
     try:
         smi = gpu_query.run_nvidia_smi(
             [_nvidia_smi_executable(), "--query-gpu=index,pci.bus_id", "--format=csv,noheader"],
@@ -1090,7 +1045,7 @@ _cuda_card_speed_retry_at = 0.0
 
 
 def get_cuda_card_speeds(*, timeout: float = 15) -> dict[int, tuple[float, float]]:
-    """nvidia-smi index -> (memory GB/s, SM x GHz) for comparing; unanswered cards are left out, a hang retries later."""
+    """nvidia-smi index -> (memory GB/s, SM x GHz); unanswered cards are left out."""
     global _cuda_card_speed_retry_at
     import sys
 
@@ -1152,7 +1107,7 @@ def _remap_flag(raw: str) -> Optional[bool]:
         return True
     if value in ("no", "0", "false"):
         return False
-    # "[N/A]", "[Not Supported]", "[Unknown Error]": no answer, never read as healthy.
+    # No answer is never read as healthy.
     return None
 
 
@@ -1247,10 +1202,10 @@ def get_row_remap_health() -> dict[str, Any]:
 
 
 def get_physical_gpu_inventory() -> dict[str, Any]:
-    """Display-only: ``index`` is nvidia-smi's row number, not an id a caller may pin."""
+    """index is nvidia-smi's row number, not an id a caller may pin."""
     rows = _query_gpu_inventory("get_physical_gpu_inventory")
     if (rows is NVIDIA_SMI_ABSENT or rows is None) and _linux_nvidia_procfs_gpu_count():
-        # The kernel driver is loaded and enumerating cards; only the CLI is missing. _has_usable_nvidia_gpu() reads the same directory, so without this the installer can repair a CUDA wheel on a host the backend insists has no card. No name and no capacity: procfs gives neither, and an invented one would be worse than an honest blank.
+        # Driver is loaded but the CLI is missing; the installer reads procfs too.
         return {
             "available": True,
             "source": "proc-driver-nvidia",
@@ -1268,7 +1223,6 @@ def get_physical_gpu_inventory() -> dict[str, Any]:
             "absent": False,
         }
     if rows is NVIDIA_SMI_ABSENT:
-        # An answer, and the caller must not read it as "some probe failed": an AMD-only host has no nvidia-smi by design.
         return {
             "available": False,
             "source": "nvidia-smi",
@@ -1296,7 +1250,7 @@ def get_physical_gpu_inventory() -> dict[str, Any]:
 def get_backend_visible_gpu_info(
     parent_visible_ids: Optional[list[int]], backend_cuda_visible_devices: Optional[str]
 ) -> dict[str, Any]:
-    # parent_visible_ids None (UUID/MIG mask): cannot map nvidia-smi rows to visible devices.
+    # UUID/MIG mask: nvidia-smi rows cannot be mapped to visible devices.
     if parent_visible_ids is None:
         return {
             "available": False,
@@ -1319,7 +1273,7 @@ def get_backend_visible_gpu_info(
         if rows is NVIDIA_SMI_ABSENT:
             out["smi_absent"] = True
         elif getattr(_inventory_exit, "code", None) != 6:
-            # No answer is unknown, not "no cards"; exit 6 ("No devices were found") is an answer.
+            # Exit 6 means no cards, not unknown.
             out["probe_failed"] = True
         return out
 

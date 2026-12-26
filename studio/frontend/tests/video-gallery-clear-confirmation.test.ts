@@ -6,10 +6,9 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-// Normalized: a source archive or core.autocrlf would make multi-line markers miss.
+// Normalize CRLF, or core.autocrlf makes multi-line markers miss.
 const source = readSrc("features/video/video-page.tsx").replace(/\r\n/g, "\n");
 
-/** Throws if a marker moved, so a negative assertion cannot pass over an empty slice. */
 function between(start: string, end: string): string {
   const from = source.indexOf(start);
   const to = source.indexOf(end);
@@ -76,7 +75,7 @@ test("video gallery confirmation stays controlled while clearing and off-route",
 });
 
 test("leaving the video route closes the confirmation rather than hiding it", () => {
-  // Radix does not call onOpenChange for a parent-forced close, so this reset is needed.
+  // Radix does not call onOpenChange for a parent-forced close.
   const reset = between(
     "const [clearingGallery, setClearingGallery] = useState(false);",
     "const playCountRef = useRef(0);",

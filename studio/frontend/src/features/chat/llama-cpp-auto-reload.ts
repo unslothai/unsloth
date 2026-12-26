@@ -31,7 +31,7 @@ export function mergeReloadedModels(
     ...models.filter((id) => (!known.has(id) || manual.has(id)) && !live.has(id)),
     ...catalog.filter((id) => selected.has(id) || !known.has(id)),
   ]);
-  // Typed ids the server unloaded do not count as a runnable pick.
+  // Typed ids that the server unloaded do not count as a runnable pick.
   const runnable = [...next].some((id) => live.has(id) || !known.has(id));
   return runnable ? [...next] : [...new Set([...next, ...catalog])];
 }
@@ -66,12 +66,11 @@ export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
       if (!stopped) learnServedWindows(provider, listed);
       const catalog = [...new Set(listed.map((m) => m.id.trim()).filter(Boolean))];
       const key = `${endpoint(provider)}|${catalog.join("\n")}`;
-      // A server still starting can list nothing: keep the last good selection.
+      // A starting server may list nothing: keep the last good selection.
       if (stopped || catalog.length === 0) return;
-      // A late settings sync can restore older lists, so skip only while this catalog is shown.
+      // A late settings sync can restore old lists: skip only while this catalog shows.
       const shown = useExternalProvidersStore.getState().providers.find((p) => p.id === provider.id);
       if (online.get(provider.id) === key && sameList(catalog, shown?.availableModels ?? [])) return;
-      // Merge against the saved row so tabs agree on the user's picks.
       const saved = (await listProviderConfigs()).find((c) => c.id === provider.id);
       const latest = autoReloadConnections().find((p) => p.id === provider.id);
       if (stopped || !saved || !latest || endpoint(latest) !== endpoint(provider)) return;

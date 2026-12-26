@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Opt-in REAP expert pruning before an export (Core's ``FastLanguageModel.reap_prune``)."""
-
 from __future__ import annotations
 
 import functools
@@ -18,21 +16,19 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# Core's top-k keys plus the raw config.json aliases transformers maps through attribute_map.
 _NUM_EXPERTS_KEYS = ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts")
 _TOP_K_KEYS = ("num_experts_per_tok", "top_k", "moe_top_k", "top_k_experts", "moe_topk", "moe_k")
-# The keys Core itself reads; any other _TOP_K_KEYS name reaches Core only through attribute_map.
+# Core reads these keys itself; other names reach it only through attribute_map.
 _CORE_TOP_K_KEYS = ("num_experts_per_tok", "top_k", "moe_top_k", "top_k_experts")
-# Layers passing state on (prev_* args) are refused: Core calibrates one layer at a time.
+# Refused: their layers pass state on, but Core calibrates one layer at a time.
 _STATEFUL_MODEL_TYPES = frozenset({"glm_moe_dsa", "glm5_next", "glm5_next_text", "hy_v4", "zaya"})
 # Hash-routed MoE (tid2eid): Core refuses it since dropped experts cannot be remapped.
 _HASH_ROUTED_MODEL_TYPES = frozenset({"deepseek_v4"})
 _N_GROUP_KEYS = ("n_group", "num_expert_group")
 _TOPK_GROUP_KEYS = ("topk_group", "top_k_group")
 REPORT_NAME = "reap_report.json"
-# The export worker's pid, so a parent only removes staging copies it can prove a dead worker made.
 _OWNER_FILE = ".unsloth_reap_owner"
-# This process's locks on its markers: a pid says nothing inside a container that shares the host's name.
+# A pid says nothing inside a container that shares the host's name, so markers are locked.
 _MARKER_LOCKS: dict = {}
 
 
@@ -57,9 +53,7 @@ def _first_int(
 
 @functools.lru_cache(maxsize = None)
 def _core_reads_alias(model_type: str, raw: str) -> bool:
-    """Whether Core's getattr finds this raw top-k name: the installed config class must map a Core key onto
-    it (HunYuan's moe_topk only from transformers 5.0). A model_type this transformers lacks loads under a
-    newer sidecar or remote code, so the alias is kept as before."""
+    """Whether Core reads this top-k alias (moe_topk: transformers 5.0+); kept for model types transformers lacks."""
     if not model_type:
         return False
     try:
@@ -75,7 +69,6 @@ def _core_reads_alias(model_type: str, raw: str) -> bool:
 
 
 def _top_k_core_reads(holders) -> Optional[int]:
-    """Top-k as Core's _first_attr finds it: a raw alias counts only where transformers maps it."""
     for holder in holders:
         for key in _TOP_K_KEYS:
             value = _first_int(holder, (key,), per_layer = True)
@@ -100,15 +93,14 @@ def _model_parallel(distributed) -> bool:
     )
 
 
-# 16-bit loads unpack mxfp4; bitsandbytes for mapped Hub ids; others stay packed, refused late.
 _UNPACKED_QUANT_METHODS = {"mxfp4"}
-# Older ModelOpt exports declare quantization here (attach_hf_quant_config reads it too).
+# Older ModelOpt exports declare quantization here.
 _HF_QUANT_CONFIG = "hf_quant_config.json"
 
 
 @functools.lru_cache(maxsize = 1)
 def _int_to_float_mapper() -> dict:
-    """Returns mapper.py's table as plain data; importing unsloth would init the GPU stack."""
+    """Loads mapper.py by path: importing unsloth would init the GPU stack."""
     import importlib.util
 
     spec = importlib.util.find_spec("unsloth")
@@ -124,7 +116,6 @@ def _int_to_float_mapper() -> dict:
 
 
 def _maps_to_16_bit(model: str) -> bool:
-    """A quantized Hub id Unsloth loads as its 16-bit original when asked for 16-bit."""
     try:
         return str(model).lower() in _int_to_float_mapper()
     except Exception as exc:
@@ -138,7 +129,6 @@ class MoeProbeError(RuntimeError):
 
 
 def _cached_hub_file(repo: str, filename: str, offline: bool) -> Optional[bool]:
-    """True if cached, False if recorded absent (offline: snapshot cached without it), else None."""
     try:
         from huggingface_hub import try_to_load_from_cache
         from utils.hf_cache_settings import active_hf_hub_cache
@@ -164,7 +154,7 @@ def hub_file_exists(
     filename: str,
     hf_token = None,
 ) -> bool:
-    """False only for a definite absence; anything unknown (timeout, auth, gated) raises MoeProbeError."""
+    """False only for a definite absence; anything unknown raises MoeProbeError."""
     error = None
     try:
         from huggingface_hub import HfApi, constants
@@ -180,8 +170,7 @@ def hub_file_exists(
 
 
 def _export_runs_transformers_4(model: str, hf_token = None) -> bool:
-    """Whether Studio loads it under transformers 4.x (4.57 tier); if unresolved the option stays,
-    and Core refuses clearly, never exporting unpruned."""
+    """Whether it loads on transformers 4.x; if unresolved, the REAP option stays and Core refuses clearly."""
     try:
         from utils.transformers_version import (
             TRANSFORMERS_DEFAULT_VERSION,
@@ -220,17 +209,14 @@ def _quantization_allows_reap(holders, bnb_maps_to_16_bit: bool) -> bool:
 def moe_info_from_config(
     config: Optional[dict], bnb_maps_to_16_bit: bool = False
 ) -> Optional[dict]:
-    """``{num_experts, top_k}`` (plus ``n_group`` / ``topk_group`` for group-limited routers) for a
-    routed-MoE config dict, else None."""
     if not isinstance(config, dict):
         return None
     holders = [h for h in (config.get("text_config"), config) if isinstance(h, dict)]
 
-    # Like Core's _first_attr: each field from the first level that has it, text_config first.
     def first(keys, per_layer = False):
         return next((v for h in holders if (v := _first_int(h, keys, per_layer)) is not None), None)
 
-    # Core refuses routers with identity (zero) experts and bidirectional / diffusion models.
+    # Core refuses identity (zero) experts and bidirectional / diffusion models.
     if any(h.get("zero_expert_num") for h in holders) or any(
         h.get("use_bidirectional_attention") == "all"
         or str(h.get("model_type", "")).startswith("diffusion")
@@ -247,7 +233,6 @@ def moe_info_from_config(
     ):
         return None
     experts = first(_NUM_EXPERTS_KEYS)
-    # Core refuses up front when it cannot read the top-k, so the probe must not offer REAP then.
     top_k = _top_k_core_reads(holders)
     if not (experts and top_k and experts > top_k):
         return None
@@ -255,7 +240,6 @@ def moe_info_from_config(
     n_group, topk_group = first(_N_GROUP_KEYS), first(_TOPK_GROUP_KEYS)
     if n_group and n_group > 1:
         if not topk_group:
-            # Core refuses grouped routing it cannot prune per group.
             return None
         info.update(n_group = n_group, topk_group = topk_group)
     return info
@@ -268,8 +252,6 @@ def moe_export_info(
     _depth = 0,
     adapter_base: Optional[str] = None,
 ) -> Optional[dict]:
-    """MoE info for a local folder or Hub id; a LoRA folder resolves to its base (or adapter_base if
-    authorized). None for dense or no/malformed config.json; MoeProbeError if unreadable."""
     try:
         from utils.models.diffusion_lm import _local_adapter_base
         from utils.models.model_config import _read_raw_config_json
@@ -278,7 +260,7 @@ def moe_export_info(
         if is_local_path(model):
             local = Path(normalize_path(model)).expanduser()
             has_config = (local / "config.json").is_file()
-            # The loader re-attaches a LoRA folder's trained MTP head, which REAP refuses.
+            # REAP refuses the trained MTP head the loader re-attaches.
             if (local / "adapter_config.json").is_file() and (
                 local / "mtp_head.safetensors"
             ).is_file():
@@ -293,8 +275,6 @@ def moe_export_info(
                     return None
             if not (local / "adapter_config.json").is_file():
                 from core.export.drafter_export import training_manifest
-
-                # The export attaches a full checkpoint's trained MTP head, which REAP refuses.
                 manifest = training_manifest(str(local))
                 if manifest and manifest.get("strategy") == "mtp":
                     return None
@@ -343,8 +323,7 @@ def _loaded_in_4bit(model: Any) -> bool:
 
 
 def _calibration_dataset(dataset: Optional[str], hf_token):
-    """A custom dataset opened with the request's token (export workers keep tokens out of their
-    environment, so Core's own load would be anonymous); the default stays Core's."""
+    """Loads a custom calibration dataset with the request's token, which export workers' env lacks."""
     if not dataset:
         return None
     from core.training.account_jobs import _dataset_builder_name
@@ -354,7 +333,6 @@ def _calibration_dataset(dataset: Optional[str], hf_token):
     if _dataset_builder_name(dataset):
         raise ValueError(f"the calibration dataset '{dataset}' is not a Hugging Face dataset id")
     kwargs = {} if hf_token is None else {"token": hf_token}
-    # Like Core: no split forced, take `train` else the only split.
     splits = load_dataset(dataset, streaming = True, **kwargs)
     if not isinstance(splits, dict):
         return splits
@@ -384,13 +362,11 @@ def apply_reap(
     staging_parent,
     hf_token = None,
 ) -> Tuple[bool, str]:
-    """Prune once per load (multi-format reuses it); hf_token opens gated calibration data."""
     if not options:
         return True, ""
     key = _options_key(options)
     applied = current_reap_key(backend)
     if applied is None and getattr(backend, "_reap_key", None) is not None:
-        # Left by an unload that failed part way: it describes an older model, not this load.
         discard_reap_staging(backend)
     if applied == key:
         return True, ""
@@ -408,7 +384,7 @@ def apply_reap(
             "Turn off 4-bit loading and export again."
         )
     if getattr(model, "__dict__", {}).get("_unsloth_mtp_head") is not None:
-        # Core refuses this: the attached MTP head would keep the old expert count.
+        # The attached MTP head would keep the old expert count.
         return False, (
             "REAP cannot prune a checkpoint with an attached MTP head. Export it without expert "
             "pruning."
@@ -418,7 +394,6 @@ def apply_reap(
 
     try:
         if getattr(backend, "is_peft", False):
-            # REAP scores the fine-tuned experts, so the adapters are merged first (16-bit, in memory).
             logger.info("REAP: merging the LoRA adapters into the 16-bit base before pruning...")
             model = model.merge_and_unload()
             backend.current_model = model
@@ -428,7 +403,7 @@ def apply_reap(
         staging = _staging_dir(staging_parent)
         backend._reap_staging = staging
         sparsity, samples, dataset = key
-        # save_directory repoints every later save / merge / GGUF at the pruned copy, named after the model.
+        # save_directory repoints every later save / merge / GGUF at the pruned copy.
         source = str(getattr(model.config, "_name_or_path", "") or "")
         name = Path(source.rstrip("/\\") or "model").name
         FastLanguageModel.reap_prune(
@@ -440,7 +415,6 @@ def apply_reap(
             save_directory = str(Path(staging.name) / f"{name or 'model'}-REAP"),
         )
     except Exception as exc:
-        # A failure part way leaves the loaded model merged and partly pruned; never export it.
         logger.warning("REAP failed, unloading the partly pruned model: %s", exc)
         unloaded = False
         try:
@@ -448,7 +422,7 @@ def apply_reap(
         except Exception as cleanup_exc:
             logger.warning("Could not unload after a failed REAP run: %s", cleanup_exc)
         if not unloaded:
-            # cleanup_memory may report failure; this worker must never export the model again.
+            # This worker must never export the partly pruned model again.
             backend.current_model = None
             backend.current_tokenizer = None
             backend.current_checkpoint = None
@@ -459,7 +433,6 @@ def apply_reap(
         ) from exc
     model._unsloth_reap_source = source or None
     backend._reap_key = key
-    # The settings belong to this model object only (see current_reap_key).
     backend._reap_model = weakref.ref(model)
     report = getattr(model, "_unsloth_reap_report", None) or {}
     kept = len(next(iter(report.values()), []))
@@ -480,7 +453,6 @@ def sync_reap_report(
     name: str = REPORT_NAME,
     files: Optional[List[str]] = None,
 ) -> None:
-    """Writes the report if pruned, else deletes a stale one that would describe other weights."""
     if current_reap_key(backend) is not None:
         write_reap_report(backend, output_path, name, files)
         return
@@ -498,7 +470,6 @@ def write_reap_report(
     name: str = REPORT_NAME,
     files: Optional[List[str]] = None,
 ) -> None:
-    """Kept expert ids per layer, beside the export; files names the artifacts it describes."""
     model = getattr(backend, "current_model", None)
     report = getattr(model, "_unsloth_reap_report", None)
     key = current_reap_key(backend)
@@ -534,14 +505,12 @@ def discard_reap_staging(backend: Any) -> None:
 
 
 def reap_staging_parent(save_directory: Optional[str]) -> Path:
-    """Stages on the save folder's filesystem, else the exports root; _staging_dir picks the roomier one."""
     from utils.paths.storage_roots import resolve_export_dir, resolve_export_write_dir
 
     try:
         target = resolve_export_write_dir(save_directory)
     except Exception:
         return resolve_export_dir()
-    # The save folder itself may not exist yet; its nearest existing ancestor is on the same drive.
     for candidate in (target, *target.parents):
         if candidate.is_dir():
             return candidate
@@ -579,7 +548,7 @@ def _write_registry(entries: list) -> None:
 
 
 def _lock_marker(path: str) -> Optional[int]:
-    """The marker's locked handle, None where locks do not work. BlockingIOError: its owner lives."""
+    """Returns the marker's locked fd, or None where locks do not work; BlockingIOError means its owner lives."""
     try:
         import fcntl
         fd = os.open(os.path.join(path, _OWNER_FILE), os.O_RDWR | os.O_NOFOLLOW)
@@ -597,8 +566,7 @@ def _lock_marker(path: str) -> Optional[int]:
 
 
 def _deletes_open_files(path: str) -> bool:
-    """NFS and some FUSE drives keep a deleted file while it is open: a held lock would then make the
-    folder's own cleanup fail, and the export or training run with it."""
+    """NFS and some FUSE drives keep open deleted files, so a held lock would make cleanup fail."""
     import shutil
 
     probe = os.path.join(path, _OWNER_FILE + ".probe")
@@ -641,7 +609,6 @@ def _held_elsewhere(path: str) -> bool:
 
 
 def _register_staging(path: str) -> None:
-    """Own any large temporary folder, not only REAP's: a killed worker leaves it to the sweep."""
     sweep_reap_staging()
     pid = os.getpid()
     try:
@@ -654,7 +621,6 @@ def _register_staging(path: str) -> None:
 
 
 def _unregister_staging(path: str) -> None:
-    """For a folder kept on purpose: the sweep after its worker exits must not remove it."""
     try:
         (Path(path) / _OWNER_FILE).unlink(missing_ok = True)
     except OSError as exc:
@@ -663,11 +629,7 @@ def _unregister_staging(path: str) -> None:
 
 
 def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
-    """Remove staging copies whose worker is gone: a cancel kills the worker, so neither
-    ``cleanup_memory`` nor the TemporaryDirectory finalizer runs. ``dead_pid`` is a worker the
-    caller just killed; otherwise an owner counts as gone when its process no longer exists. A pid
-    from another machine or container sharing this home says nothing here, so that entry stays.
-    Only folders carrying their owner marker are touched. Never raises."""
+    """Removes marked folders of dead workers (dead_pid: one the caller just killed); other hosts' entries stay."""
     import shutil
 
     try:

@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A merged save after reloading a PiSSA / OLoRA adapter must keep the trained weights (CPU, no `import unsloth`).
-
-Runs the loader's own adapter load blocks, then the merge the way `unsloth_generic_save` runs it."""
 
 import ast
 import contextlib
@@ -82,7 +79,7 @@ def test_both_loader_paths_are_covered():
 @pytest.mark.parametrize("init", [True, "pissa", "olora"])
 @pytest.mark.parametrize("path", [0, 1])
 def test_merged_save_after_reload_keeps_trained_weights(tmp_path, monkeypatch, path, init):
-    # CPU merge math on every host: the check is the arithmetic, not an accelerator copy.
+    # CPU merge math on every host: the check is arithmetic.
     monkeypatch.setattr(saving_utils, "_active_merge_device", lambda: "cpu", raising = False)
     monkeypatch.setattr(
         saving_utils, "DEVICE_TYPE", "cpu", raising = False
@@ -137,7 +134,6 @@ def test_merged_save_after_reload_keeps_trained_weights(tmp_path, monkeypatch, p
         )
     merged = load_file(str(tmp_path / "merged" / "model.safetensors"))[_KEY]
     torch.testing.assert_close(merged, want, atol = 1e-5, rtol = 1e-5)
-    # The live model is left as it was loaded.
     torch.testing.assert_close(_effective(reloaded), want)
 
 

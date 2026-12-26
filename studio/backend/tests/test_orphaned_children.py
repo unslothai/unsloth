@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""No child may outlive the Unsloth process that spawned it, so kill paths must reap the tree."""
-
 import json
 import os
 import signal
@@ -18,7 +16,6 @@ IS_WINDOWS = sys.platform == "win32"
 
 
 def _load_installer_module():
-    """install_llama_prebuilt.py, imported from the repo without installing it."""
     import importlib.util
 
     path = Path(__file__).resolve().parents[2] / "install_llama_prebuilt.py"
@@ -93,7 +90,6 @@ def test_tool_kill_takes_the_shell_payload_with_it(tmp_path):
         time.sleep(2.0)
         survived = _alive(grandchild)
         print(f"payload pid {grandchild} alive after _kill_process_tree: {survived}")
-        # Windows reaches the payload via taskkill /T /F, POSIX via killpg.
         assert not survived, "the payload under the shell wrapper was orphaned"
     finally:
         _kill(grandchild)
@@ -125,13 +121,11 @@ def test_update_gate_blocks_on_a_single_orphan(tmp_path):
 
 @pytest.mark.skipif(IS_WINDOWS, reason = "contrast case for POSIX")
 def test_update_gate_is_a_noop_on_posix(tmp_path):
-    """On Linux/macOS nothing checks for a running Unsloth before an update."""
     from unsloth_cli import _studio_runtime_gate
     _studio_runtime_gate.ensure_managed_environment_is_idle(tmp_path / "anything")
 
 
 def test_console_close_runs_the_graceful_shutdown():
-    """Closing the console window is not a signal, so it needs its own handler."""
     import run
 
     assert hasattr(run, "_install_windows_console_handler")
@@ -144,7 +138,6 @@ def test_console_close_runs_the_graceful_shutdown():
 
 
 def test_windows_job_status_is_reported():
-    """A silent failure meant nobody could tell the guarantee was off."""
     from utils import process_lifetime
 
     process_lifetime.initialize_parent_lifetime()
@@ -154,12 +147,10 @@ def test_windows_job_status_is_reported():
     if IS_WINDOWS or sys.platform.startswith("linux"):
         assert in_force, detail
     else:
-        # macOS: no kernel mechanism, so it must say so rather than imply cover.
         assert not in_force
 
 
 def test_macos_style_orphans_are_recorded_and_reaped(tmp_path, monkeypatch):
-    """The on-disk child record is the only reaper macOS has after a crash."""
     from utils import process_lifetime as pl
 
     records = tmp_path / "children"
@@ -171,8 +162,6 @@ def test_macos_style_orphans_are_recorded_and_reaped(tmp_path, monkeypatch):
         pl.adopt_pid(child.pid)
         record = records / f"{os.getpid()}.json"
         assert record.is_file(), "the child was not recorded"
-
-        # Identity decides, not the pid: pids recycle fast, and a mismatched start time is another process.
 
         payload = json.loads(record.read_text())
         payload["owner_identity"] = "a-previous-studio-that-is-gone"
@@ -208,7 +197,6 @@ def test_liveness_probe_does_not_kill_what_it_probes():
 
 
 def test_a_second_studio_does_not_erase_the_first_record(tmp_path, monkeypatch):
-    """Two Unsloth instances can share a home; one record per owner keeps both tracked."""
     from utils import process_lifetime as pl
 
     records = tmp_path / "children"
@@ -237,7 +225,6 @@ def test_a_second_studio_does_not_erase_the_first_record(tmp_path, monkeypatch):
 
 
 def test_a_live_owner_is_never_reaped(tmp_path, monkeypatch):
-    """Two Unsloth instances at once must not kill each other's children."""
     from utils import process_lifetime as pl
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path / "children"))
@@ -265,7 +252,6 @@ def test_a_live_owner_is_never_reaped(tmp_path, monkeypatch):
     ],
 )
 def test_a_malformed_record_never_blocks_startup(tmp_path, monkeypatch, content):
-    """Sweep runs before binding: a record from an older build or a power cut must not raise."""
     from utils import process_lifetime as pl
 
     directory = tmp_path / "children"
@@ -276,8 +262,7 @@ def test_a_malformed_record_never_blocks_startup(tmp_path, monkeypatch, content)
 
 
 def test_identity_survives_a_child_renaming_itself():
-    """Identity is compared only for one pid, and comm is mutable: a worker that calls
-    prctl(PR_SET_NAME) or setproctitle must not read as recycled and be dropped unsignalled."""
+    """comm is mutable (prctl PR_SET_NAME, setproctitle), so it must not be part of identity."""
     from utils import process_lifetime as pl
 
     if not pl._is_linux():
@@ -318,7 +303,7 @@ def test_a_record_written_with_a_process_name_still_matches():
 
 
 def test_a_macos_child_that_re_execs_is_still_the_same_process(monkeypatch):
-    """A framework python re-execs into Python.app, so comm read at adopt time differs later."""
+    """A macOS framework python re-execs into Python.app, changing comm after adoption."""
     from utils import process_lifetime as pl
 
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
@@ -332,7 +317,6 @@ def test_a_macos_child_that_re_execs_is_still_the_same_process(monkeypatch):
 
 
 def test_a_group_outliving_its_leader_is_still_reaped(tmp_path, monkeypatch):
-    """The shim may die while the visual server holds the GPU; then only the group remains."""
     from utils import process_lifetime as pl
 
     if pl._is_windows():
@@ -379,7 +363,6 @@ def test_a_group_outliving_its_leader_is_still_reaped(tmp_path, monkeypatch):
 
 
 def test_a_child_sharing_studios_group_is_never_recorded():
-    """Recording that group would make the sweep kill Unsloth and every sibling."""
     from utils import process_lifetime as pl
 
     if pl._is_windows():
@@ -397,9 +380,7 @@ def test_a_child_sharing_studios_group_is_never_recorded():
 
 
 def test_ctrl_c_is_passed_on_by_the_console_handler():
-    """Ctrl+C and Ctrl+Break must report "not handled" so Python's own signal
-    handler still runs. Returning True (or raising inside the ctypes callback,
-    where the BOOL result is then undefined) would leave Unsloth unstoppable."""
+    """Returning True or raising for Ctrl+C/Break could leave Unsloth unstoppable."""
     import run
 
     assert run._console_event_is_shutdown(0) is False  # CTRL_C_EVENT
@@ -409,7 +390,6 @@ def test_ctrl_c_is_passed_on_by_the_console_handler():
 
 
 def test_a_surviving_child_stays_in_the_record(tmp_path, monkeypatch):
-    """forget_pid is for confirmed exits; a survivor must remain reapable."""
     from utils import process_lifetime as pl
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path / "children"))
@@ -418,14 +398,12 @@ def test_a_surviving_child_stays_in_the_record(tmp_path, monkeypatch):
     try:
         pl.adopt_pid(child.pid)
         assert child.pid in pl._tracked_pids
-        # A failed kill leaves poll() as None, so llama_cpp must not forget it.
         assert child.poll() is None
     finally:
         _kill(child.pid)
 
 
 def test_concurrent_adopts_all_survive(tmp_path, monkeypatch):
-    """Two threads adopting at once must not lose either pid."""
     from utils import process_lifetime as pl
 
     import threading
@@ -454,7 +432,6 @@ def test_concurrent_adopts_all_survive(tmp_path, monkeypatch):
 
 
 def test_a_survivor_keeps_its_record_through_a_clean_shutdown(tmp_path, monkeypatch):
-    """Survivors that terminate_all cannot confirm keep their record as the only handle."""
     from utils import process_lifetime as pl
 
     directory = tmp_path / "children"
@@ -466,7 +443,7 @@ def test_a_survivor_keeps_its_record_through_a_clean_shutdown(tmp_path, monkeypa
         pl.adopt_pid(stubborn.pid)
         monkeypatch.setattr(pl, "_posix_terminate", lambda pid, timeout = 5.0: None)
         monkeypatch.setattr(pl.os, "kill", lambda pid, sig: None)
-        # Both spellings: on Windows terminate_all uses TerminateProcess; False means the tree stands.
+        # On Windows terminate_all uses TerminateProcess; False means the tree stands.
         monkeypatch.setattr(
             pl, "_windows_terminate_validated_tree", lambda pid, identity = None: False
         )
@@ -499,7 +476,6 @@ def test_a_confirmed_shutdown_still_clears_the_record(tmp_path, monkeypatch):
 
 
 def test_a_live_owner_survives_an_unreadable_identity(tmp_path, monkeypatch):
-    """A transient ps failure must not cost a running Unsloth its sidecars."""
     from utils import process_lifetime as pl
 
     directory = tmp_path / "children"
@@ -530,7 +506,6 @@ def test_a_live_owner_survives_an_unreadable_identity(tmp_path, monkeypatch):
 
 
 def test_an_unverifiable_captured_pid_is_not_taskkilled(monkeypatch):
-    """The delayed Windows path fails closed: the job object covers the tree."""
     from core.inference import tools
 
     ran = []
@@ -544,7 +519,6 @@ def test_an_unverifiable_captured_pid_is_not_taskkilled(monkeypatch):
 
 
 def test_the_status_is_not_claimed_when_prctl_is_blocked(monkeypatch):
-    """With prctl blocked, children can outlive a hard parent exit, so claim no protection."""
     from utils import process_lifetime as pl
 
     monkeypatch.setattr(pl, "_is_windows", lambda: False)
@@ -563,7 +537,6 @@ def test_the_status_is_not_claimed_when_prctl_is_blocked(monkeypatch):
 
 
 def test_the_probe_does_not_arm_anything(monkeypatch):
-    """PR_GET_PDEATHSIG is read-only, so probing must leave our own setting be."""
     from utils import process_lifetime as pl
 
     import ctypes
@@ -580,7 +553,6 @@ def test_the_probe_does_not_arm_anything(monkeypatch):
 
 
 def test_the_sweep_snapshot_is_taken_under_the_lock():
-    """Writes hold _record_lock, so the read has to as well."""
     from utils import process_lifetime as pl
     import ast
     import inspect
@@ -588,7 +560,6 @@ def test_the_sweep_snapshot_is_taken_under_the_lock():
     tree = ast.parse(inspect.getsource(pl.terminate_all))
     body = ast.dump(tree)
     assert "_record_lock" in body
-    # The snapshot must not be a bare list() over the live dict.
     source = inspect.getsource(pl.terminate_all)
     assert "for pid, identity in list(_tracked_pids.items())" not in source
 
@@ -608,7 +579,6 @@ def test_the_probe_fails_when_only_the_read_is_permitted(monkeypatch):
 
 
 def test_sd_cli_is_recorded_while_it_runs(tmp_path, monkeypatch):
-    """sd-cli holds VRAM for a generation; macOS has no parent-death signal, so record it."""
     from core.inference import sd_cpp_engine
 
     adopted, forgotten = [], []
@@ -631,7 +601,6 @@ def test_sd_cli_is_recorded_while_it_runs(tmp_path, monkeypatch):
 
 
 def test_the_diffusion_runner_is_recorded_too():
-    """Diffusion spawns directly, not via _record_server_pid, so the sweep could not see it."""
     import ast
     import inspect
 
@@ -652,7 +621,6 @@ def test_the_diffusion_runner_is_recorded_too():
 
 
 def test_a_windows_tool_tree_dies_with_its_job(monkeypatch):
-    """taskkill cannot reach a tree whose root already exited; the job handle still can."""
     from core.inference import tools
 
     class _Job:
@@ -674,7 +642,6 @@ def test_a_windows_tool_tree_dies_with_its_job(monkeypatch):
 
 
 def test_the_windows_breadcrumb_fallback_takes_the_whole_tree(tmp_path, monkeypatch):
-    """Killing only the leader strands its workers, and the record is cleared right after."""
     from utils import process_lifetime as pl
 
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
@@ -704,8 +671,6 @@ def test_the_windows_breadcrumb_fallback_takes_the_whole_tree(tmp_path, monkeypa
 
 
 def test_the_diffusion_runner_stays_in_the_backend_group():
-    """The desktop signals the backend's process group, then force-kills it after five seconds; a
-    session of its own would leave the shim and visual server holding the GPU."""
     import ast
     import inspect
 
@@ -728,7 +693,6 @@ def test_the_diffusion_runner_stays_in_the_backend_group():
 
 
 def test_a_group_leader_is_reaped_with_its_children(tmp_path, monkeypatch):
-    """What start_new_session buys: killpg takes the grandchild too."""
     from utils import process_lifetime as pl
 
     if pl._is_windows():
@@ -760,7 +724,6 @@ def test_a_group_leader_is_reaped_with_its_children(tmp_path, monkeypatch):
 
 
 def test_forgetting_a_leader_keeps_its_live_group(tmp_path, monkeypatch):
-    """The shim may exit first; dropping its record then loses the only handle on the group."""
     from utils import process_lifetime as pl
 
     if pl._is_windows():
@@ -817,7 +780,6 @@ def test_forgetting_a_leader_with_no_group_left_drops_it(tmp_path, monkeypatch):
 
 
 def test_the_windows_backstop_takes_the_whole_tree(tmp_path, monkeypatch):
-    """Killing only the leader strands workers; clear_breadcrumb then drops the record."""
     from utils import process_lifetime as pl
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path / "children"))
@@ -844,7 +806,6 @@ def test_the_windows_backstop_takes_the_whole_tree(tmp_path, monkeypatch):
 
 
 def test_the_windows_identity_probe_prototypes_every_handle_call():
-    """Without argtypes, ctypes passes a 64-bit HANDLE as c_int, truncating it and leaking."""
     from utils import process_lifetime as pl
     import ast
     import inspect
@@ -864,7 +825,6 @@ def test_the_windows_identity_probe_prototypes_every_handle_call():
 
 
 def test_a_retained_child_keeps_its_group(tmp_path, monkeypatch):
-    """A retained pid must keep its group, or its descendants are unreachable after the leader."""
     from utils import process_lifetime as pl
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path / "children"))
@@ -889,7 +849,6 @@ def test_a_retained_child_keeps_its_group(tmp_path, monkeypatch):
 
 
 def test_a_worker_record_is_revisited_after_its_owner_dies(tmp_path, monkeypatch):
-    """Worker records are skipped while the owner lives, so revisit them after the owner dies."""
     from utils import process_lifetime as pl
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path / "children"))
@@ -935,7 +894,6 @@ def test_a_worker_record_is_revisited_after_its_owner_dies(tmp_path, monkeypatch
 
 
 def test_a_group_that_survives_sigkill_keeps_its_record(monkeypatch):
-    """Reporting it resolved deletes the last handle on something still holding the GPU."""
     from utils import process_lifetime as pl
 
     if pl._is_windows():
@@ -952,7 +910,6 @@ def test_a_group_that_survives_sigkill_keeps_its_record(monkeypatch):
 
 
 def test_a_failed_taskkill_falls_through_to_the_leader(monkeypatch):
-    """check=False does not raise, so the status is the only signal."""
     from utils import process_lifetime as pl
 
     import subprocess as sp
@@ -977,7 +934,6 @@ def test_a_failed_taskkill_falls_through_to_the_leader(monkeypatch):
 
 
 def test_a_zombie_owner_does_not_shield_its_children(tmp_path, monkeypatch):
-    """os.kill(pid, 0) succeeds on a zombie owner, so the sweep must not treat it as alive."""
     from utils import process_lifetime as pl
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path / "children"))
@@ -1008,8 +964,6 @@ def test_a_zombie_owner_does_not_shield_its_children(tmp_path, monkeypatch):
 
 
 def test_a_group_that_cannot_be_taken_keeps_its_record(tmp_path, monkeypatch):
-    """_reap_orphaned_group returning False has to leave the breadcrumb, or the
-    next startup has no handle on the survivors."""
     from utils import process_lifetime as pl
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path / "children"))
@@ -1055,7 +1009,6 @@ def test_the_backstop_keeps_a_group_it_could_not_take(monkeypatch):
 
 
 def test_every_child_starting_path_checks_the_rearm():
-    """The backend updater is a child too, and a retry re-enters installUpdate."""
     hook = (
         Path(__file__).resolve().parents[2] / "frontend" / "src" / "hooks" / "use-tauri-update.ts"
     )
@@ -1067,7 +1020,6 @@ def test_every_child_starting_path_checks_the_rearm():
 
 
 def test_a_tool_subprocess_is_recorded_while_it_runs(tmp_path, monkeypatch):
-    """A force quit mid-call on macOS would leave a session-leading tool nothing can find."""
     from core.inference import tools
     from utils import process_lifetime as pl
 
@@ -1092,7 +1044,6 @@ def test_a_tool_subprocess_is_recorded_while_it_runs(tmp_path, monkeypatch):
 
 
 def test_a_terminated_leader_leaving_a_group_keeps_its_record(tmp_path, monkeypatch):
-    """The dead-leader branch covered only a leader that was already gone."""
     from utils import process_lifetime as pl
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path / "children"))
@@ -1124,7 +1075,6 @@ def test_a_terminated_leader_leaving_a_group_keeps_its_record(tmp_path, monkeypa
 
 
 def test_cloudflared_is_adopted_before_stop_can_reach_it():
-    """Publish _proc first, or a concurrent stop reaps it and adoption records a reused pid."""
     import inspect
 
     from cloudflare_tunnel import CloudflareTunnel
@@ -1138,7 +1088,6 @@ def test_cloudflared_is_adopted_before_stop_can_reach_it():
 
 
 def test_a_group_of_only_zombies_is_not_alive():
-    """killpg(pgid, 0) succeeds for a zombie leader, so a finished group's record never clears."""
     from utils import process_lifetime as pl
 
     if pl._is_windows():
@@ -1160,7 +1109,6 @@ def test_a_group_of_only_zombies_is_not_alive():
 
 
 def test_a_zombie_child_is_not_signalled_or_waited_on(tmp_path, monkeypatch):
-    """A non-reaping PID 1 keeps zombies answering probes, so each burns the grace period."""
     from utils import process_lifetime as pl
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path / "children"))
@@ -1194,7 +1142,6 @@ def test_a_zombie_child_is_not_signalled_or_waited_on(tmp_path, monkeypatch):
 
 
 def test_the_component_installer_is_recorded_while_it_runs():
-    """It rewrites files in place, so a survivor from a crash would overlap the next launch."""
     from utils.prebuilt import update_flow
     import ast
     import inspect
@@ -1206,7 +1153,6 @@ def test_the_component_installer_is_recorded_while_it_runs():
 
 
 def test_a_fork_child_does_not_inherit_a_held_record_lock():
-    """A fork during an adoption leaves the record lock held, so the next adoption deadlocks."""
     from utils import process_lifetime as pl
 
     held_spawner = pl._spawner_lock
@@ -1241,7 +1187,6 @@ def test_the_update_hook_asks_the_native_side_after_a_remount():
 
 
 def test_a_transient_identity_failure_is_not_recorded_as_none(monkeypatch):
-    """Transient failures must not store None, since a None identity is never signalled."""
     from utils import process_lifetime as pl
 
     answers = iter([None, None, "started-at"])
@@ -1275,8 +1220,7 @@ def test_an_unanswerable_cleanup_query_counts_as_disarmed():
 
 
 def test_the_component_installer_stays_in_the_backend_group():
-    """The desktop stop path force-kills this backend's group, so the installer must stay in it; its
-    own session would keep rewriting files after the app reports stop."""
+    """The desktop stop force-kills the backend's group, so the installer must stay in it."""
     from utils.prebuilt import update_flow
     import inspect
 
@@ -1314,7 +1258,6 @@ def test_a_fork_child_does_not_keep_the_parents_identity(monkeypatch):
 
 
 def test_a_fork_child_does_not_claim_the_parents_children(tmp_path, monkeypatch):
-    """A fork child must not record its parent's children, or startup reaps live processes."""
     from utils import process_lifetime as pl
 
     monkeypatch.setattr(pl, "_tracked_pids", {4321: "started-at"})
@@ -1325,8 +1268,6 @@ def test_a_fork_child_does_not_claim_the_parents_children(tmp_path, monkeypatch)
 
 
 def test_a_missing_child_identity_is_filled_in_later(tmp_path, monkeypatch):
-    """None is permanent otherwise: nothing signals an entry it cannot verify,
-    so that child outlives every shutdown."""
     from utils import process_lifetime as pl
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path / "children"))
@@ -1354,7 +1295,7 @@ def test_an_exited_child_is_not_probed_again(monkeypatch):
 
 
 def test_adoption_installs_the_fork_reset(monkeypatch):
-    """Adoption must install the fork reset: on macOS nothing else would register it."""
+    """On macOS nothing but adoption would register the fork reset."""
     from utils import process_lifetime as pl
 
     monkeypatch.setattr(pl, "_fork_reset_installed", False)
@@ -1371,7 +1312,7 @@ def test_adoption_installs_the_fork_reset(monkeypatch):
 
 
 def test_a_group_of_nothing_but_a_zombie_costs_no_grace_period(monkeypatch):
-    """A group of only zombies must skip the grace wait, since killpg(pgid, 0) still answers."""
+    """killpg(pgid, 0) still answers for a group of only zombies."""
     from utils import process_lifetime as pl
 
     import time as _time
@@ -1386,7 +1327,6 @@ def test_a_group_of_nothing_but_a_zombie_costs_no_grace_period(monkeypatch):
 
 
 def test_an_unanswerable_group_query_is_not_an_empty_group(monkeypatch):
-    """A failed ps is not an empty group, or forget_pid drops a live descendant's only record."""
     from utils import process_lifetime as pl
 
     import subprocess as _subprocess
@@ -1406,7 +1346,6 @@ def test_an_unanswerable_group_query_is_not_an_empty_group(monkeypatch):
 
 
 def test_the_visual_server_goes_down_with_an_ordinary_stop():
-    """Shutdown only waits here, so the visual server must stop now, not at next startup."""
     import inspect
 
     from core.inference.llama_cpp import LlamaCppBackend
@@ -1423,10 +1362,7 @@ def test_the_visual_server_goes_down_with_an_ordinary_stop():
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix termination path")
 def test_an_exited_child_does_not_burn_the_shutdown_timeout():
-    """An exited but unwaited child answers signal 0 like a live one, so the wait burns its budget
-    on a dead process; with several tracked, that is the whole shutdown."""
     from utils.process_lifetime import _pid_is_zombie, _posix_terminate
-
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     try:
         for _ in range(100):
@@ -1439,7 +1375,7 @@ def test_an_exited_child_does_not_burn_the_shutdown_timeout():
         _posix_terminate(proc.pid, timeout = 5.0)
         elapsed = time.monotonic() - started
         assert elapsed < 2.0, f"waited {elapsed:.1f}s on a process that had exited"
-        # Still ours to reap: the wait must not consume the owner's exit status.
+        # The wait must not consume the owner's exit status.
         assert proc.wait(timeout = 5) == 0
     finally:
         if proc.poll() is None:
@@ -1449,9 +1385,7 @@ def test_an_exited_child_does_not_burn_the_shutdown_timeout():
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix termination path")
 def test_a_running_child_is_still_terminated():
-    """The shortcut above must not stop the ordinary kill."""
     from utils.process_lifetime import _posix_terminate
-
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         started = time.monotonic()
@@ -1466,9 +1400,7 @@ def test_a_running_child_is_still_terminated():
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix process groups")
 def test_a_group_is_waited_on_while_a_member_is_still_running():
-    """Leader exiting first must not end the wait while a group member still holds the GPU."""
     from utils.process_lifetime import _posix_terminate
-
     leader = subprocess.Popen(
         [
             sys.executable,
@@ -1497,9 +1429,7 @@ def test_a_group_is_waited_on_while_a_member_is_still_running():
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix process groups")
 def test_a_live_leader_answers_without_scanning_every_process(monkeypatch):
-    """A live leader settles the question without scanning every process on each stop."""
     from utils import process_lifetime as lifetime
-
     leader = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(30)"],
         start_new_session = True,
@@ -1522,7 +1452,6 @@ def test_a_live_leader_answers_without_scanning_every_process(monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix process groups")
 def test_a_group_outliving_its_leader_is_still_found():
-    """The shortcut must not hide a group whose leader exited but a child still holds the GPU."""
     from utils import process_lifetime as lifetime
 
     leader = subprocess.Popen(
@@ -1553,7 +1482,6 @@ def test_a_group_outliving_its_leader_is_still_found():
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix process groups")
 def test_forgetting_an_untracked_pid_costs_nothing():
-    """Forgetting an untracked pid does no group scan and no record rewrite."""
     from utils import process_lifetime as lifetime
 
     scanned = []
@@ -1615,8 +1543,6 @@ def test_a_validation_server_the_installer_started_is_recorded(monkeypatch, tmp_
 
 
 def test_a_validation_server_left_running_stays_recorded(monkeypatch):
-    """The installer killed before it could report the stop is exactly the case
-    the record exists for, so nothing may drop it."""
     from utils.prebuilt import update_flow
 
     adopted, forgotten = [], []
@@ -1650,7 +1576,6 @@ def test_a_validation_server_left_running_stays_recorded(monkeypatch):
 
 
 def test_the_installer_announces_and_groups_its_validation_server():
-    """The other half of the handoff, in the script Unsloth runs."""
     source = (Path(__file__).resolve().parents[2] / "install_llama_prebuilt.py").read_text(
         encoding = "utf-8"
     )
@@ -1664,7 +1589,6 @@ def test_the_installer_announces_and_groups_its_validation_server():
 
 
 def test_a_backend_never_starts_under_a_disarmed_job():
-    """A webview remount starts a backend alone, so the check must sit at the spawn."""
     process_rs = (
         Path(__file__).resolve().parents[2] / "src-tauri" / "src" / "process.rs"
     ).read_text(encoding = "utf-8")
@@ -1674,12 +1598,10 @@ def test_a_backend_never_starts_under_a_disarmed_job():
     gate = process_rs.index("kill_on_close_armed()", start)
     assert gate < spawn, "the armed check runs after the backend is resolved and spawned"
     assert "resume_after_update_installer()" in process_rs[start:spawn]
-    # Fail closed: a re-arm that will not take must stop the start.
     assert "Refusing to start the backend with crash cleanup disarmed" in process_rs
 
 
 def test_one_malformed_record_does_not_stop_the_whole_sweep(tmp_path, monkeypatch):
-    """A malformed record must not stop the sweep, which runs inside one try in run_server."""
     from utils import process_lifetime as lifetime
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path))
@@ -1687,7 +1609,7 @@ def test_one_malformed_record_does_not_stop_the_whole_sweep(tmp_path, monkeypatc
         [sys.executable, "-c", "import time; time.sleep(60)"],
         start_new_session = True,
     )
-    # Live, so its identity is compared; unverifiable, so it must survive the sweep.
+    # The decoy is live but unverifiable, so it must survive the sweep.
     decoy = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"],
         start_new_session = True,
@@ -1733,9 +1655,7 @@ def test_one_malformed_record_does_not_stop_the_whole_sweep(tmp_path, monkeypatc
 
 
 def test_a_malformed_identity_is_never_treated_as_a_match():
-    """A malformed identity must never match, or it would signal whatever holds that pid now."""
     from utils.process_lifetime import _recorded_identity, _same_identity
-
     for shape in (123, ["1"], {"a": 1}, None, ""):
         assert _recorded_identity(shape) is None, shape
         assert _same_identity(shape, "1") is False
@@ -1745,9 +1665,7 @@ def test_a_malformed_identity_is_never_treated_as_a_match():
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix process groups")
 def test_a_group_of_zombies_does_not_hold_up_the_startup_sweep(monkeypatch):
-    """Zombies that pid 1 never reaps keep answering killpg(pgid, 0) through the grace period."""
     from utils import process_lifetime as lifetime
-
     leader = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(30)"],
         start_new_session = True,
@@ -1780,7 +1698,6 @@ def test_a_group_of_zombies_does_not_hold_up_the_startup_sweep(monkeypatch):
 
 
 def test_rearming_on_backend_start_also_clears_the_cleanup_guard():
-    """Rearming must clear the cleanup guard, or kill-on-close is suspended without stopping the backend."""
     process_rs = (
         Path(__file__).resolve().parents[2] / "src-tauri" / "src" / "process.rs"
     ).read_text(encoding = "utf-8")
@@ -1796,7 +1713,6 @@ def test_rearming_on_backend_start_also_clears_the_cleanup_guard():
 
 
 def test_a_tree_taskkill_could_not_take_keeps_its_record(tmp_path, monkeypatch):
-    """Without a job object the record is the only handle on those workers; a dead leader is not proof."""
     from utils import process_lifetime as lifetime
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path))
@@ -1838,8 +1754,6 @@ def test_a_tree_taskkill_could_not_take_keeps_its_record(tmp_path, monkeypatch):
 
 
 def test_a_failed_tree_kill_keeps_the_pid_in_the_shutdown_record(monkeypatch):
-    """terminate_all reports survivors for the crash record; a leader-only kill leaves workers with
-    nothing naming them, so a failed tree kill keeps the pid."""
     from utils import process_lifetime as lifetime
 
     monkeypatch.setattr(lifetime, "_is_windows", lambda: True)
@@ -1880,7 +1794,6 @@ def test_a_failed_tree_kill_keeps_the_pid_in_the_shutdown_record(monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix process groups")
 def test_the_installer_waits_for_its_validation_group_not_the_leader(tmp_path):
-    """Wait for the group: a SIGTERM-ignoring child outlives the leader; announcing drops it."""
     installer = _load_installer_module()
 
     script = tmp_path / "leader.py"
@@ -1904,7 +1817,7 @@ def test_the_installer_waits_for_its_validation_group_not_the_leader(tmp_path):
         grandchild = int(proc.stdout.readline().strip())
         assert _alive(grandchild)
 
-        # grace=1.0: both processes ignore SIGTERM, so each of four grace windows is paid in full.
+        # Both processes ignore SIGTERM, so each of four grace windows is paid in full.
         gone = installer._terminate_validation_server(proc, grace = 1.0)
         assert gone is True, "reported a stop with the group still up"
         time.sleep(0.3)
@@ -1919,7 +1832,6 @@ def test_the_installer_waits_for_its_validation_group_not_the_leader(tmp_path):
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix process groups")
 def test_a_validation_group_that_will_not_die_is_not_announced_as_stopped(monkeypatch):
-    """False keeps the pid recorded, which is the whole point of announcing it."""
     installer = _load_installer_module()
 
     proc = subprocess.Popen(
@@ -1936,7 +1848,6 @@ def test_a_validation_group_that_will_not_die_is_not_announced_as_stopped(monkey
 
 
 def test_an_installer_timeout_takes_its_announced_children_with_it(monkeypatch):
-    """This process keeps running after the error, and no startup sweep runs before the retry."""
     from utils.prebuilt import update_flow
 
     terminated = []
@@ -1979,7 +1890,6 @@ def test_an_installer_timeout_takes_its_announced_children_with_it(monkeypatch):
 
 
 def test_no_process_group_id_is_kept_past_the_group_it_names():
-    """A cached group id outlives its group, and a reused pid then names a stranger."""
     source = (
         Path(__file__).resolve().parents[1] / "core" / "inference" / "llama_cpp.py"
     ).read_text(encoding = "utf-8")
@@ -1988,7 +1898,6 @@ def test_no_process_group_id_is_kept_past_the_group_it_names():
 
 
 def test_a_failed_installer_takes_its_announced_children_with_it(monkeypatch):
-    """A nonzero exit runs no sweep, so the live record would shield the children for good."""
     from utils.prebuilt import update_flow
 
     terminated = []
@@ -2028,7 +1937,6 @@ def test_a_failed_installer_takes_its_announced_children_with_it(monkeypatch):
 
 
 def test_a_server_the_installer_reported_stopped_is_not_killed_twice(monkeypatch):
-    """The installer reported the group gone, so a second kill would find nothing."""
     from utils.prebuilt import update_flow
 
     terminated = []
@@ -2067,8 +1975,7 @@ def test_a_server_the_installer_reported_stopped_is_not_killed_twice(monkeypatch
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix process groups")
 def test_terminate_pid_takes_the_group_once_its_leader_has_gone(tmp_path, monkeypatch):
-    """Once the leader is reaped, getpgid stops answering, so only the recorded group can reach its
-    child."""
+    """Once the leader is reaped, getpgid stops answering; only the recorded group reaches its child."""
     from utils import process_lifetime as lifetime
 
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path))
@@ -2110,7 +2017,6 @@ def test_terminate_pid_takes_the_group_once_its_leader_has_gone(tmp_path, monkey
 
 
 def test_terminate_pid_keeps_a_record_taskkill_could_not_confirm(monkeypatch):
-    """Windows has no group to fall back on, so a failed taskkill must keep the record."""
     from utils import process_lifetime as lifetime
 
     monkeypatch.setattr(lifetime, "_is_windows", lambda: True)
@@ -2147,7 +2053,6 @@ def test_terminate_pid_keeps_a_record_taskkill_could_not_confirm(monkeypatch):
 
 
 def test_announced_children_survive_two_threads_draining_at_once():
-    """The announced-children set is drained by two threads, so a bare pop loop can raise KeyError."""
     from utils.prebuilt import update_flow
     import inspect
 
@@ -2191,8 +2096,7 @@ def test_announced_children_survive_two_threads_draining_at_once():
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "PR_SET_PDEATHSIG")
 def test_a_validation_server_dies_with_a_killed_installer(tmp_path):
-    """The server sits outside the group the desktop stop kills, so PR_SET_PDEATHSIG must cover a
-    SIGKILL, or it holds the GPU and staged files until a later startup sweep."""
+    """The server is outside the group the desktop stop kills, so PR_SET_PDEATHSIG must cover SIGKILL."""
     studio_dir = Path(__file__).resolve().parents[2]
     script = tmp_path / "spawn_validation_server.py"
     script.write_text(
@@ -2246,7 +2150,6 @@ def test_a_validation_server_dies_with_a_killed_installer(tmp_path):
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix termination path")
 def test_a_child_in_our_own_group_still_takes_its_children_down(tmp_path):
-    """killpg cannot reach a same-group child, so the walk must find it or the GPU stays held."""
     from utils import process_lifetime as pl
 
     marker = tmp_path / "grandchild.pid"
@@ -2259,7 +2162,7 @@ def test_a_child_in_our_own_group_still_takes_its_children_down(tmp_path):
             f"pathlib.Path({str(marker)!r}).write_text(str(child.pid))\n"
             "time.sleep(60)\n",
         ],
-    )  # deliberately in this process's group, as the runner now is
+    )  # Deliberately in this process's group, as the runner is.
     grandchild = None
     try:
         for _ in range(200):
@@ -2281,16 +2184,14 @@ def test_a_child_in_our_own_group_still_takes_its_children_down(tmp_path):
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix identity check")
 def test_terminate_pid_leaves_a_pid_that_is_no_longer_ours_alone(monkeypatch):
-    """A child can exit before its record is cleared, so the pid may now belong to a stranger."""
     from utils import process_lifetime as pl
-
     stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
         monkeypatch.setitem(pl._tracked_pids, stranger.pid, "1")  # an impossible start time
         monkeypatch.setattr(pl, "_write_breadcrumb", lambda: None)
         pl.terminate_pid(stranger.pid, timeout = 1.0)
         time.sleep(0.5)
-        # poll(), not signal 0: a killed child answers signal 0 as a zombie until waited on.
+        # Use poll(), since a killed child answers signal 0 as a zombie until waited on.
         assert stranger.poll() is None, "signalled a pid the record does not match"
     finally:
         _kill(stranger.pid)
@@ -2299,7 +2200,6 @@ def test_terminate_pid_leaves_a_pid_that_is_no_longer_ours_alone(monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason = "posix group handling")
 def test_a_validation_server_without_a_death_signal_stays_in_the_group(monkeypatch):
-    """macOS has no parent-death signal, so the server must stay in the group until its record exists."""
     import importlib
 
     studio = Path(__file__).resolve().parents[2]

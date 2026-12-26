@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``_same_base_model``: the base check every hosted prequant reader runs. A fine-tune whose repo name equals the
-official one (``someone/Qwen-Image-2.1``) is refused; the official repo, its unsloth mirrors, the retired full copies
-and a local copy of the base still match every ``base_model_id`` the hosted files record."""
-
 from __future__ import annotations
 
 import json
@@ -24,8 +20,7 @@ from core.inference.diffusion_families import (  # noqa: E402
 )
 from core.inference.diffusion_prequant import _same_base_model  # noqa: E402
 
-# Every base_model_id in the unsloth_metadata of the root .safetensors of the unsloth repos Studio names
-# (header reads of the live Hub repos, Nov 2026).
+# base_model_id values from the root .safetensors headers of the unsloth repos Studio names.
 HOSTED_BASE_MODEL_IDS = (
     "Alpha-VLLM/Lumina-Image-2.0",
     "HiDream-ai/HiDream-I1-Full",
@@ -61,7 +56,6 @@ HOSTED_BASE_MODEL_IDS = (
 
 
 def _loading_ids(recorded):
-    """Every id Studio can load the base under: itself, any case, its declared mirror and retired copies."""
     ids = {recorded, recorded.lower(), recorded.upper()}
     ids.update(m for u, m in _ALL_MIRROR_PAIRS if u.lower() == recorded.lower())
     ids.update(c for c, u in _RETIRED_FULL_COPIES.items() if u.lower() == recorded.lower())
@@ -80,7 +74,6 @@ def test_every_declared_mirror_pair_still_matches(upstream, mirror):
     assert _same_base_model(upstream, mirror)
     assert _same_base_model(mirror, upstream)
     assert _same_base_model(mirror.lower(), upstream)
-    # a mirror is a copy of its own upstream only
     others = [u for u, _m in _ALL_MIRROR_PAIRS if canonical_base(u).lower() != upstream.lower()]
     assert not any(_same_base_model(mirror, other) for other in others)
 
@@ -99,7 +92,6 @@ def test_retired_full_copies_still_match(copy_id, upstream):
         ("Lightricks/LTX-2.5-Diffusers", "some-other-owner/LTX-2.5-Diffusers"),
         ("black-forest-labs/FLUX.1-dev", "someone/FLUX.1-dev"),
         ("black-forest-labs/flux-3-image-klein", "someone/flux-3-image-klein"),
-        # a mirror id does not vouch for a fine-tune either
         ("unsloth/Qwen-Image-2.1", "community/Qwen-Image-2.1"),
     ],
 )

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Branches forcing UNSLOTH_COMPILE_DISABLE=partial keep an explicit full disable full."""
-
 import ast
 import os
 from pathlib import Path

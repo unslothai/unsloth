@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An explicit memory_mode=fast is never placed on a slower route than auto."""
-
 from __future__ import annotations
 
 import types
@@ -24,7 +22,7 @@ from core.inference.diffusion_memory import (
 )
 
 GIB = 1024
-# FLUX.3 klein int8 planner inputs logged on an RTX 3060 12 GB (fast fell back with 21345 MiB needed, 9684 free).
+# MiB; FLUX.3 klein int8 planner inputs from an RTX 3060 12 GB.
 KLEIN_INT8 = dict(model_dense_mib = 11_105, companion_dense_mib = 5_283, text_encoder_dense_mib = 5_092)
 BIG = dict(model_dense_mib = 40_000, companion_dense_mib = 12_000, text_encoder_dense_mib = 11_000)
 SMALL = dict(model_dense_mib = 4_000, companion_dense_mib = 1_500, text_encoder_dense_mib = 1_200)
@@ -74,7 +72,7 @@ def test_fast_is_never_a_slower_tier_than_auto(gib, sizes):
 def test_fast_that_does_not_fit_is_auto_plan(gib, sizes):
     fast, auto = _plan(gib, sizes, MEMORY_MODE_FAST), _plan(gib, sizes, None)
     assert fast.offload_policy != OFFLOAD_NONE
-    # labelled auto so the post-load measured placement (whole groups resident) and the other auto steps apply
+    # Labelled auto so post-load measured placement and other auto steps apply.
     assert fast.requested_mode == MEMORY_MODE_AUTO
     assert replace(fast, estimates = auto.estimates, reasons = auto.reasons) == auto
     assert fast.estimates == {**auto.estimates, FAST_FELL_BACK_TO_AUTO: 1}
@@ -83,11 +81,9 @@ def test_fast_that_does_not_fit_is_auto_plan(gib, sizes):
 
 
 def test_rtx3060_klein_fast_reaches_the_measured_placement(monkeypatch):
-    # the post-load measured placement (44 of 44 groups resident on the 3060) reads the loaded sizes only past its
-    # auto-only gate: the old fast fallback returned before it, the new one gets there like auto
     reads = []
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda pipe: reads.append(pipe) or {})
-    # the int8 (torchao) transformer turns the whole-module pick into block streaming at load, as on the 3060
+    # The torchao int8 transformer turns the whole-module pick into block streaming.
     fast = dm.torchao_streaming_plan(_plan(12, KLEIN_INT8, MEMORY_MODE_FAST))
     assert fast.offload_policy == dm.OFFLOAD_STREAMING
     assert (
@@ -138,7 +134,7 @@ def test_video_resolution_still_reports_the_fast_fallback():
 
 
 def test_a_fast_fallback_is_still_reported_as_fast():
-    # the load state's memory_mode (status, generate results) is the user's choice, not the plan's auto label
+    # The load state's memory_mode is the user's choice, not the plan's auto label.
     fast = _plan(12, KLEIN_INT8, MEMORY_MODE_FAST)
     assert fast.requested_mode == MEMORY_MODE_AUTO
     assert dm.plan_memory_mode(fast) == MEMORY_MODE_FAST
@@ -173,7 +169,6 @@ def _fake_split(monkeypatch, modes):
 
 @pytest.mark.parametrize("modes", [("fast",), ("auto",), ("fast", "auto")])
 def test_a_split_falls_back_to_auto_one_card_plan_marked_fast(monkeypatch, modes):
-    # whichever pass placed the split, the one-card plan a rejected split falls back to is auto's, still marked fast
     _fake_split(monkeypatch, modes)
     plan = _plan(12, KLEIN_INT8, MEMORY_MODE_FAST)
     assert plan.offload_policy == OFFLOAD_NONE and plan.secondary_ordinal == 1
@@ -204,7 +199,7 @@ def test_video_reports_a_resident_split_of_a_fast_load_as_fast():
     from core.inference.video import _memory_mode_resolved
 
     fast = _plan(12, KLEIN_INT8, MEMORY_MODE_FAST)
-    # refine_plan_for_multigpu can turn the marked offloading plan into a resident split after load
+    # refine_plan_for_multigpu can turn the offloading plan into a resident split after load.
     split = replace(fast, offload_policy = OFFLOAD_NONE, secondary_ordinal = 1)
     resolved = _memory_mode_resolved("fast", split, OFFLOAD_NONE)
     assert resolved[:2] == ("fast", MEMORY_MODE_FAST)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.1's first single block gets the slice layout of the other 37, so the regional compile traces ONE graph."""
+"""Gives FLUX.1's first single block the other blocks' slice layout, so the compile traces one graph."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from core.inference import diffusion_block_restride as restride  # noqa: E402
 
 
 class FluxSingleTransformerBlock(torch.nn.Module):
-    """Same call contract as diffusers': concatenates text + image itself, returns two slices of one tensor."""
+    """Mirrors diffusers' call contract; returns two slices of one tensor."""
 
     def __init__(self, dim: int = 8):
         super().__init__()
@@ -69,7 +69,6 @@ def _inputs(
 
 
 def _frames_compiled(model, hidden, encoder) -> int:
-    """Dynamo frames compiled for one forward of a regional-compiled model (eager backend: dynamo only)."""
     torch._dynamo.reset()
     graphs = []
 

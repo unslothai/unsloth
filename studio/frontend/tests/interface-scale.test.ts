@@ -152,8 +152,7 @@ test("the latest scale wins while an older native update is pending", async () =
 
 test("first paint is not held hostage by a wedged native bridge", async () => {
   const { mod, control } = await load(true);
-  // Park the abandoned call inside setZoom: the stub reads `__TAURI_WEBVIEW_STUB__` at call time,
-  // so a call still on its import would leak a zoom into the next test.
+  // Park inside setZoom, or a zoom leaks into the next test.
   let markWedged: () => void = () => undefined;
   const wedgedEntered = new Promise<void>((resolve) => {
     markWedged = resolve;

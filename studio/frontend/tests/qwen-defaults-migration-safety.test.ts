@@ -242,7 +242,6 @@ test("a model id containing slashes stays one absence-fence path segment", async
 });
 
 test("the loaded model's reasoning mode survives hydration", async () => {
-  // A small Qwen defaults to non-thinking while storage still says thinking.
   resetHttp({
     ...BUILTIN_DEFAULT,
     reasoningEnabled: true,
@@ -325,7 +324,7 @@ test("a model without reasoning support is migrated as non-thinking", async () =
 });
 
 test("an empty stored model map is declined, since it cannot be fenced", async () => {
-  // An empty map matches any populated one by recursive subset, so this declines to write unfenced.
+  // An empty map matches any populated one by recursive subset, so it cannot be fenced.
   resetHttp({
     ...BUILTIN_DEFAULT,
     inferenceParams: {
@@ -350,8 +349,6 @@ test("an empty stored model map is declined, since it cannot be fenced", async (
 });
 
 test("case-distinct POSIX paths keep separate reasoning-mode records", async () => {
-  // Two different files on a case-sensitive filesystem. The mode recorded for
-  // one must not gate hydration or pick the migration table for the other.
   const upper = "/home/u/Models/qwen3.8-27b";
   const lower = "/home/u/models/qwen3.8-27b";
   resetHttp({
@@ -405,7 +402,6 @@ test("a checkpoint switch during the conditional write is not migrated", async (
 });
 
 test("case-distinct POSIX ownership claims still conflict", async () => {
-  // Different files, so competing ownership claims must cancel rather than the later one win.
   const upper = "/home/u/Models/qwen3.8-27b";
   const lower = "/home/u/models/qwen3.8-27b";
   resetHttp({
@@ -497,7 +493,6 @@ test("the send barrier waits for a migration a model pick just scheduled", async
   }));
 
   useChatRuntimeStore.getState().setCheckpoint(external, null);
-  // Raced against a deadline so a regression fails instead of hanging CI.
   const settled = await Promise.race([
     awaitPendingQwenDefaultsMigration().then(() => "settled"),
     new Promise((resolve) => setTimeout(() => resolve("timeout"), 5000)),
@@ -637,7 +632,6 @@ test("an earlier retry settling does not clear a later retry's barrier", async (
   await sleep(30);
   setTimeout(releaseSecond, 40);
 
-  // The deadline keeps a wrongly cleared barrier a failure rather than a hang.
   await Promise.race([
     awaitPendingQwenDefaultsMigration(),
     new Promise((resolve) => setTimeout(resolve, 5000)),
@@ -983,8 +977,6 @@ test("a custom preset chosen mid-write keeps its own legacy-valued fields", asyn
   assert.equal(after.minP, 0.01);
 });
 
-// #10671: a remembered "Max" is a marker, never a live cap; adopting a migrated
-// row that carries it must leave the load's window on screen.
 test("adopting a migrated row never puts the Max marker on screen", async () => {
   const { REMEMBERED_MAX_TOKENS_MAX } = await import(
     "../src/features/chat/lib/per-model-params.ts"

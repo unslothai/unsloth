@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``flux_convrot_fused_load``: FLUX.3 eager RDNA W8A8 loads share the ConvRot quant. CPU: RDNA kernels are their
-references, counted per call."""
+"""CPU: RDNA kernels are their counted references."""
 
 from __future__ import annotations
 

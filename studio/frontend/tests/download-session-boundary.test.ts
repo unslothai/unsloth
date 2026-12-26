@@ -70,7 +70,7 @@ for (const [name, eventType, event] of boundaries) {
       transport: "http",
     });
     runtimeRegistry.pendingStartRepoKeys.add("model:private-org/private-model");
-    // A media page stays mounted across a cross-tab sign-out, so its queue is not unpublished.
+    // Media pages stay mounted across cross-tab sign-out, so queues stay published.
     publishStagedQueue("images", {
       scopeId: "diffusion",
       entries: [
@@ -91,7 +91,7 @@ for (const [name, eventType, event] of boundaries) {
       assert.equal(runtimeRegistry.pendingStartRepoKeys.size, 0);
       assert.equal(store.has(PERSIST_KEY), false);
       assert.deepEqual(useStagedDownloadQueues.getState().queues, {});
-      // Mounted staging hooks watch this to drop the plans whose jobs just went away.
+      // Staging hooks watch this to drop plans whose jobs are gone.
       assert.equal(useStagedDownloadQueues.getState().resets, resets + 1);
     } finally {
       controller.__resetDownloadManagerForTests();

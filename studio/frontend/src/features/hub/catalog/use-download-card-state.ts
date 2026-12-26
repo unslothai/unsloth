@@ -5,13 +5,10 @@ import type { DownloadJob, DownloadPresentation } from "../download-manager";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DownloadStopMode } from "./download-cancel-indicator";
 
-/** Never "Redownload": finished files are kept. `partialResumable` is the backend's verdict
- * on THIS partial, not on the installed writer. */
 export function partialResumeLabel(partialResumable = false): string {
   return partialResumable ? "Resume" : "Continue";
 }
 
-/** Leads with the restart because the unit is the file: one-file quants keep nothing. */
 export function partialDownloadHint(partialResumable = false): string {
   const label = partialResumeLabel(partialResumable);
   return partialResumable
@@ -19,20 +16,19 @@ export function partialDownloadHint(partialResumable = false): string {
     : `Partial download. Click ${label} to finish it. The interrupted file starts over; other files already on disk are kept.`;
 }
 
-/** Uses the running job's transport, not the partial's, which may describe neither. */
 export function downloadStopMode(
   activeTransport: string | null | undefined,
   partialTransport?: string | null,
   cancelTransport?: string | null,
   partialsResumable = false,
 ): DownloadStopMode {
-  // The cancel marker wins: a Xet run that fell back to HTTP still leaves a restart-only partial.
+  // The cancel marker wins: a Xet run falling back to HTTP leaves a restart-only partial.
   const transport = cancelTransport ?? activeTransport ?? partialTransport;
-  // Capability, not row verdict: this machine's own writer decides whether stopping keeps it.
+  // This machine's writer, not the row verdict, decides if stopping keeps bytes.
   return transport === "http" && partialsResumable ? "pause" : "cancel";
 }
 
-// Also match scoped ("@scope") jobs, or the row shows "Resume" mid-download.
+// Scoped ("@scope") jobs count too.
 export function isRepoDownloadProgress(
   progress: { variant: string | null } | null | undefined,
 ): boolean {

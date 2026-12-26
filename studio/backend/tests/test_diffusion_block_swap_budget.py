@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: the checkpointing budget runs alongside DiT block swap. Swapped blocks stay checkpointed and are never
-planned, resident blocks are planned into the room left, and an out-of-memory rerun starts from a clean slot pool."""
-
 from __future__ import annotations
 
 import inspect
@@ -63,8 +60,6 @@ def test_swapped_blocks_are_never_measured_or_kept(monkeypatch):
     budget = gb.BudgetedCheckpoint(base = base, swapped = plain)
     x = torch.randn(1, 2, 4)
     _step(budget, model, x)
-    # Probing measured the first resident block, not the swapped first block; swapped blocks went through the
-    # plain checkpoint every time, resident ones never.
     assert sorted(budget.block_class) == [0, 1]
     assert plain.calls == [model.blocks[0], model.blocks[3]]
     assert model.blocks[0] not in base.calls and model.blocks[3] not in base.calls
@@ -73,13 +68,11 @@ def test_swapped_blocks_are_never_measured_or_kept(monkeypatch):
     base.calls.clear()
     plain.calls.clear()
     _step(budget, model, x)
-    # After the plan the resident blocks run unchecked; the swapped ones are still checkpointed.
     assert base.calls == [] and plain.calls == [model.blocks[0], model.blocks[3]]
 
 
 def test_swapped_blocks_use_a_checkpoint_without_the_selective_policy():
-    # A swapped block's hooks copy weights inside the region (and the other way round in the recompute): a selective
-    # checkpoint would fail the backward with a copy_ it has no storage for.
+    # Swap hooks copy weights within the region; a selective checkpoint would fail backward on that copy.
     budget = gb.BudgetedCheckpoint()
     assert budget.swapped.context_fn is None
     block = _Block()
@@ -151,8 +144,7 @@ def test_trainer_keeps_the_budget_with_block_swap():
 
 
 def test_reserve_follows_the_free_vram_not_the_card(monkeypatch):
-    """A 96 GB card with 16 GiB free (another process holds the rest) plans like a dedicated 24 GB card: the 12%
-    headroom is of what this run can use, so it does not swap blocks that fit."""
+    """The 12% headroom is of free VRAM, not the card total, so shared cards plan like dedicated ones."""
     made = []
     _install_fake_zoo(monkeypatch, made)
     shared = bs.install_dit_block_swap(

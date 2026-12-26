@@ -1,18 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Matmuls on GPUs whose tensor cores take float16 but not bfloat16 or float32 (Volta, Turing: V100, T4, RTX 20)."""
-
 from __future__ import annotations
 
 from typing import Any, Callable
 
-# Half of float16's range: the other half is room for the bias and rounding.
+# Half of float16's range.
 LIMIT = 32768.0
-# Smallest divisor: small inputs are scaled up, away from float16's subnormals.
+# Avoids float16 subnormals.
 _MIN_SCALE = 2.0**-14
 _NORM = "_unsloth_fp16_row_norm"
-# TU11x reports the Turing capability without tensor cores, and its float16 is unreliable.
+# TU11x reports Turing but has no tensor cores.
 _NO_TENSOR_CORES = (
     "1660",
     "1650",
@@ -49,13 +47,7 @@ def scaled_matmul(
     rows_at_once: int = 0,
     version: Any = None,
 ) -> Any:
-    """``layer(inputs)`` for float32 / bfloat16 ``inputs``, in their dtype, with the product taken in float16.
-
-    ``multiply`` maps float16 rows to float16 rows, bias included. Each row is divided by its own power of two, which
-    keeps it and its product (``|w . x| <= norm(w) * norm(x)``) inside float16 and independent of the rows (pictures)
-    beside it; the result is multiplied back in float32. ``weight`` gives the dense weight, read for its largest row
-    norm once per ``version`` (an object replaced whenever the weight's values change). Nothing waits for the GPU.
-    ``rows_at_once`` bounds the float16 copies."""
+    """multiply includes the bias; replace version whenever the weight's values change."""
     import torch
 
     f32 = torch.float32
@@ -78,6 +70,6 @@ def scaled_matmul(
         product = multiply(half)
         done = torch.mul(product, by, out = out[start : start + step])
         if bias is not None:
-            done.addcmul_(bias, 1.0 - by)  # the product already holds the bias once, undivided
-        del half, product  # not beside the next part's
+            done.addcmul_(bias, 1.0 - by)  # product already holds the bias once
+        del half, product
     return out.view(*inputs.shape[:-1], -1).to(inputs.dtype)

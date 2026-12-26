@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""attach_offload_layers copies post_patch attributes from layers[0] onto the offloaded tail layers. A method
-bound to a layers[0] module (the on-the-fly FP4 forward / dequantize_) must not be copied as is: the tail layer
-would run layers[0]'s weights. FP4 + offload_layers loads go through FastModel, which quantizes every layer."""
+"""Methods bound to layers[0] modules must not be copied: tail layers would run layers[0]'s weights."""
 
 import ast, os, types
 
@@ -73,7 +71,7 @@ def test_tail_of_another_class_does_not_run_the_head_weights():
     model = _model(head)
     _attach([tail])(model, {"num_hidden_layers": 2}, "m", torch.float32, False)
     assert "forward" not in vars(tail.q_proj) and "dequantize_" not in vars(tail.q_proj)
-    assert tail.q_proj.variance_epsilon == 1e-6  # plain attributes still carry over
+    assert tail.q_proj.variance_epsilon == 1e-6
     x = torch.ones(1, 4)
     assert torch.equal(model.layers[1].q_proj(x), torch.full((1, 4), -4.0))
 

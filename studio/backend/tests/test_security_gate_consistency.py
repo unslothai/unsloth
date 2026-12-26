@@ -1,14 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The guards enumerate every model-load gate site, so a sibling that drops the token fails here."""
-
 import ast
 from pathlib import Path
 
 _BACKEND = Path(__file__).resolve().parent.parent
 
-# A token-less probe 404s on a gated repo; scan callers under routes/ and core/ (probes live in utils/).
+# A token-less probe 404s on a gated repo.
 _PROBE_FUNCS = {"is_vision_model", "is_embedding_model", "detect_audio_type"}
 _PROBE_CALLER_ROOTS = ("routes", "core")
 
@@ -19,7 +17,6 @@ def _iter_caller_files():
 
 
 def _passes_token(call: ast.Call) -> bool:
-    """True if the call passes an hf_token (keyword, or the 2nd positional slot)."""
     if any(kw.arg in ("hf_token", "token") for kw in call.keywords if kw.arg is not None):
         return True
     return len(call.args) >= 2
@@ -31,7 +28,6 @@ def _call_name(call: ast.Call):
 
 
 def test_capability_probes_thread_the_hf_token():
-    """Capability probes must thread the HF token; without it gated models misclassify."""
     offenders = []
     for path in _iter_caller_files():
         try:
@@ -50,7 +46,6 @@ def test_capability_probes_thread_the_hf_token():
 
 
 def test_gguf_trust_remote_code_reported_inert_not_from_yaml():
-    """For GGUF, requires_trust_remote_code is inert and never taken from raw YAML bool()."""
     src = (_BACKEND / "routes" / "inference.py").read_text(encoding = "utf-8")
     assert "requires_trust_remote_code = bool(" not in src, (
         "Report requires_trust_remote_code via _resolve_loaded_trust_remote_code "
@@ -59,9 +54,8 @@ def test_gguf_trust_remote_code_reported_inert_not_from_yaml():
 
 
 def test_capability_detection_caches_are_token_aware():
-    """Keyed by (model, token_fingerprint): unauthenticated misses cannot poison later lookups."""
     src = (_BACKEND / "utils" / "models" / "model_config.py").read_text(encoding = "utf-8")
-    # Resolve type aliases first: an aliased cache is still tuple-keyed, so matching "Dict[Tuple" fails.
+    # An aliased cache type is still tuple-keyed, so resolve aliases first.
     tuple_aliases = {
         line.split("=", 1)[0].strip()
         for line in src.splitlines()
@@ -83,7 +77,6 @@ def test_capability_detection_caches_are_token_aware():
 
 
 def test_malware_and_consent_gates_cover_the_lora_base():
-    """Gated workers must resolve the LoRA base too, so a poisoned base cannot be skipped."""
     gated_workers = [
         "core/inference/worker.py",
         "core/export/worker.py",
@@ -100,7 +93,7 @@ def test_malware_and_consent_gates_cover_the_lora_base():
 
 
 def test_rag_embedding_path_runs_the_malware_gate():
-    """RAG embeddings reach SentenceTransformer, which unpickles; both sites must run the malware gate."""
+    """SentenceTransformer unpickles, so both sites need the malware gate."""
     offenders = []
     for rel in ("routes/settings.py", "core/rag/embeddings.py"):
         if "evaluate_file_security(" not in (_BACKEND / rel).read_text(encoding = "utf-8"):

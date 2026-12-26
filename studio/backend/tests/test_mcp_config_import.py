@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """join_stdio_command and parse_stdio_command must round-trip on posix and win32 fixtures."""
 
 import sys

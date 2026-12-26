@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto MTP on Metal stops a draft once the drafter is unsure (--spec-draft-p-min 0.5). Every other
-launch keeps its argv, and a draft length the user set always wins."""
+"""Auto MTP on Metal adds --spec-draft-p-min 0.5; a user-set draft length always wins."""
 
 from __future__ import annotations
 

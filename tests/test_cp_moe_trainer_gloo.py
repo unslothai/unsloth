@@ -26,16 +26,16 @@ def test_cp2_moe_trainer_matches_one_process(family, case, compile, tmp_path):
     blocks = compile == "block"
     if blocks and tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 13):
         pytest.skip("compiled blocks over several ranks need torch 2.13")
-    # Ernie 4.5 has no cp router loss yet (parallel_capabilities refuses it): aux off only.
+    # Ernie 4.5 has no CP router loss yet, so aux stays off.
     for aux in (True, False) if family == "qwen3_moe" else (family != "ernie4_5_moe",):
         extra = {}
         if blocks:
-            # Both runs need Unsloth's experts: transformers' own leave the compiled layer depending on token count.
+            # Needs Unsloth's experts: transformers' make the compiled layer depend on token count.
             extra = dict(
                 TEST_BLOCK_COMPILE = "1", TEST_UNSLOTH_EXPERTS = "1", UNSLOTH_BLOCK_MOE = "inside"
             )
         if four:
-            # oneDNN's bf16 matmul (avx512_bf16 CPUs) rounds shard and batch differently: pin AVX2.
+            # oneDNN bf16 matmul on avx512_bf16 rounds shard and batch differently: pin AVX2.
             extra["ONEDNN_MAX_CPU_ISA"] = "AVX2"
         [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux, **extra)
         two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, axis = "cp", **extra)
@@ -48,7 +48,6 @@ def test_cp2_moe_trainer_matches_one_process(family, case, compile, tmp_path):
             if compile == "block":
                 [stats] = res["blocks"].values()
                 assert stats["compiled"] == 4 and not stats["fallback"], stats
-                # A shard may have no padding where the batch has some: one more graph, without the attention mask.
                 for key, more in (("graph_breaks", 0), ("recompiles", 1)):
                     reasons = "\n".join(res["used"]["recompile_reasons"])
                     assert res["used"][key] <= one["used"][key] + more, (key, reasons)

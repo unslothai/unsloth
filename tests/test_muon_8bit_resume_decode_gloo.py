@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""_q8_local_dequantize: each rank's shard decodes to exactly its slice of the whole-tensor decode."""
-
 import multiprocessing
 import os
 import sys
@@ -26,13 +24,13 @@ BLOCK = 256
 
 # (shape, absmax layout, shard dim)
 _CASES = [
-    ((9, 300), "per_row", 0),  # rows 5 / 4, width not a multiple of 256
-    ((9, 300), "flat", 0),  # second shard starts inside a block: index decoder
-    ((8, 512), "flat", 0),  # both shards block aligned
-    ((3, 4, 70), "per_row", 0),  # expert stack
+    ((9, 300), "per_row", 0),
+    ((9, 300), "flat", 0),
+    ((8, 512), "flat", 0),
+    ((3, 4, 70), "per_row", 0),
     ((3, 4, 70), "flat", 0),
-    ((6, 512), "per_row", 1),  # column shards: index decoder
-    ((1, 640), "per_row", 0),  # second shard empty
+    ((6, 512), "per_row", 1),
+    ((1, 640), "per_row", 0),
     ((1, 640), "flat", 0),
 ]
 
@@ -46,7 +44,7 @@ def _reference(codes, absmax, layout):
 
 def _case(rank, world):
     native = _load_native()
-    _load_adamw_4bit()  # also stubs the unsloth.optimizers package the decoder imports from
+    _load_adamw_4bit()  # also stubs unsloth.optimizers
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import Shard, distribute_tensor
 

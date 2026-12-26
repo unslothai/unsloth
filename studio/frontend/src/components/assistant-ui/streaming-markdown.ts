@@ -10,10 +10,9 @@ import remend from "remend";
 import { mathSafeRemendOptions } from "../../lib/math-safe-remend.ts";
 import { parseMarkdownIntoBlocks } from "../../lib/parse-markdown-blocks.ts";
 
-// Cheap gate: bullet marker then only thematic-break punctuation (not asterisk specific).
 const AMBIGUOUS_BREAK_ITEM_RE = /^[ \t]*([*+-])[ \t]+[*\-_][*\-_ \t]*$/;
 const BLOCKQUOTE_PREFIX_RE = /^(?:[ \t]*>[ \t]?)+/;
-// Parsing a long run is quadratic, so a runaway line is left alone.
+// Long runs parse quadratically, so runaway lines are left alone.
 const MAX_AMBIGUOUS_LINE = 120;
 const FENCE_BLOCK_RE = /^ {0,3}(?:`{3,}|~{3,})/;
 
@@ -26,7 +25,7 @@ type MarkdownNode = {
   readonly children?: readonly MarkdownNode[];
 };
 
-// Match Streamdown (GFM + math); plain CommonMark differs on footnotes and dollar signs.
+// Must parse like Streamdown (GFM and math).
 function parse(text: string): MarkdownNode {
   return fromMarkdown(text, {
     extensions: [gfm(), math({ singleDollarTextMath: true })],
@@ -49,7 +48,6 @@ function ambiguousMarkerIndex(text: string): number {
     : lineStart + blockquotePrefix.length + content.indexOf(marker);
 }
 
-// After an unclosed construct the repair alone turns this frame into a list, so test repaired text.
 function rendersTrailingThematicBreak(block: string): boolean {
   let node = parse(block);
   while (node.children?.length) {
@@ -58,7 +56,7 @@ function rendersTrailingThematicBreak(block: string): boolean {
   return node.type === "thematicBreak";
 }
 
-// The offset match separates a nested item from `* * *` (nested lists with no paragraph).
+// The offset match tells a nested list item from `* * *`.
 function completesAsTrailingParagraphListItem(
   block: string,
   markerIndex: number,
@@ -97,7 +95,6 @@ export function stabilizeStreamingMarkdown(
     return text;
   }
 
-  // Run what Streamdown runs, reading only the trailing block so cost does not grow with length.
   const block = parseMarkdownIntoBlocks(remend(text, mathSafeRemendOptions())).at(-1);
   const markerIndex =
     block === undefined || FENCE_BLOCK_RE.test(block)
@@ -112,7 +109,6 @@ export function stabilizeStreamingMarkdown(
     return text;
   }
 
-  // Both a valid thematic break and a list-item prefix: hold the line until content arrives.
   return text.slice(
     0,
     Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1,

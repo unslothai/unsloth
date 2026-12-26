@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unset VRAM budget equals the old 0.97; a malformed value such as NaN must never reach the fit."""
-
 from __future__ import annotations
 
 import sys
@@ -39,7 +37,6 @@ def _shared_setup_2():
 
 @pytest.fixture(autouse = True)
 def _isolate(monkeypatch):
-    """No stored value and no environment, so each test states its own inputs."""
     monkeypatch.delenv(vb.VRAM_FRACTION_ENV_VAR, raising = False)
     monkeypatch.setattr(vb, "_cached_setting", lambda _key: None)
 
@@ -93,7 +90,7 @@ class TestPrecedence:
         assert vb.get_vram_budget_fraction() == vb.VRAM_FRACTION_DEFAULT
 
     def test_default_matches_the_constant_it_replaced(self):
-        # A no-op when no budget is set, so this must track _CTX_FIT_VRAM_FRACTION.
+        # The default must track _CTX_FIT_VRAM_FRACTION.
         from core.inference.llama_cpp import _CTX_FIT_VRAM_FRACTION
         assert vb.VRAM_FRACTION_DEFAULT == _CTX_FIT_VRAM_FRACTION
 
@@ -134,7 +131,7 @@ class TestPrecedence:
 
 class TestGrid:
     def test_a_tenth_of_a_percent_is_a_legal_budget(self):
-        # The slider steps in tenths, so the fraction must round-trip on that grid.
+        # The slider steps in tenths of a percent.
         assert vb.coerce_fraction(0.975) == 0.975
         assert vb.coerce_fraction("0.975") == 0.975
 
@@ -204,8 +201,6 @@ class TestActiveFractionWiring:
 
 
 class TestLaunchedMarker:
-    """_vram_fraction_launched must track the running child, so the reload prompt stays accurate."""
-
     @staticmethod
     def _resident_backend(monkeypatch, *, launched: float, active: float):
         import core.inference.llama_cpp as lc
@@ -227,7 +222,6 @@ class TestLaunchedMarker:
 
     @staticmethod
     def _adoptable(monkeypatch, *, launched):
-        """A backend whose every other adopt predicate already matches."""
         import core.inference.llama_cpp as lc
 
         backend = lc.LlamaCppBackend()
@@ -277,8 +271,6 @@ class TestLaunchedMarker:
 
 
 class TestRouteContract:
-    """The two places the HTTP layer can answer wrongly on well-formed input."""
-
     @staticmethod
     def _settings_module():
         import routes.settings as rs
@@ -318,7 +310,7 @@ class TestRouteContract:
         [
             ("win32", True, None, 2048),
             ("win32", True, "3000", 3000),
-            # The loader keeps llama.cpp's own 1024 for every model there, so MoE is no special case.
+            # On Windows the loader keeps llama.cpp's own 1024 for every model, MoE included.
             ("win32", True, "0", None),
             ("win32", False, None, None),
             ("linux", True, None, None),
@@ -365,8 +357,6 @@ class TestDiffusionPath:
 
 
 class TestLaunchFinalization:
-    """The marker and the pending value must describe the child that is running."""
-
     @staticmethod
     def _load_model_source():
         import inspect
@@ -481,8 +471,6 @@ class TestPendingOwnership:
 
 
 class TestFloorReserve:
-    """100% still leaves a card the margin llama.cpp keeps for its own fitter."""
-
     @staticmethod
     def _usable(free, total, frac):
         import core.inference.llama_cpp as lc
@@ -529,7 +517,7 @@ class TestFloorReserve:
         )
 
     def test_an_absolute_pool_budget_is_not_charged_twice(self):
-        # Tensor-parallel paths pass a pool budget that already paid its reserve: no flooring.
+        # Tensor-parallel pool budgets already paid their reserve, so no flooring.
         import core.inference.llama_cpp as lc
         assert lc._vram_usable_mib(12_000, 0, 1.0, pooled = True) == pytest.approx(12_000)
         assert lc._vram_usable_mib(12_000, None, 1.0, pooled = True) == pytest.approx(12_000)
@@ -576,8 +564,6 @@ class TestRetriesAndDedup:
 
 
 class TestFitTarget:
-    """The budget must reach llama.cpp's own fitter via --fit-target, not stop at Unsloth's planner."""
-
     _CAPS = {"supports_fit_ctx": True, "supports_fit_target": True, "supports_kv_unified": True}
 
     def _flags(self, *, auto_fit, delta):
@@ -597,7 +583,7 @@ class TestFitTarget:
         assert "--fit-target" not in self._flags(auto_fit = False, delta = 0.0)
 
     def test_a_lowered_budget_reaches_the_fitter_on_both_paths(self):
-        # Raised from each path's own starting margin, not from zero (legacy path keeps 1024).
+        # Raised from each path's own starting margin; the legacy path keeps 1024.
         assert self._flags(auto_fit = True, delta = 4096.0)[-2:] == ["--fit-target", "4608"]
         assert self._flags(auto_fit = False, delta = 4096.0)[-2:] == ["--fit-target", "5120"]
 
@@ -633,7 +619,7 @@ class TestFitTarget:
         assert "--fit-target" not in flags
 
     def test_the_move_is_measured_from_the_card_that_makes_it_safe(self):
-        # The broadcast value, kept wherever llama.cpp's device order is not provable; TestPerDeviceFitTarget covers the per-device list.
+        # The broadcast value is kept wherever llama.cpp's device order is not provable.
         compact = _shared_setup_1()
         assert "if_vram_frac!=_CTX_FIT_VRAM_FRACTIONandgpus:" in compact
         assert "_fit_target_delta_mib=(_CTX_FIT_VRAM_FRACTION-_vram_frac)*_scale" in compact
@@ -643,8 +629,7 @@ class TestFitTarget:
 
 
 class TestPerDeviceFitTarget:
-    """On mixed cards the margin must be per device: a broadcast one made the 24 GB card keep 33 GiB
-    free."""
+    """On mixed cards the margin must be per device."""
 
     _ENV = {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}
     # 48 GB and 24 GB cards at a 30% budget, legacy path (1024 MiB base).
@@ -667,7 +652,6 @@ class TestPerDeviceFitTarget:
     def test_each_card_keeps_its_own_margin(self):
         out = self._spell()
         assert out[out.index("--fit-target") + 1] == "33947,17489"
-        # Only the value moves.
         assert [t for t in out if t != "33947,17489"] == [t for t in self._CMD if t != "33947"]
 
     def test_the_list_follows_the_child_mask_order(self):
@@ -680,7 +664,6 @@ class TestPerDeviceFitTarget:
         assert out[out.index("--fit-target") + 1] == "17489"
 
     def test_identical_cards_keep_the_single_value(self):
-        # The same meaning, and an unchanged command on homogeneous hosts.
         margins = {0: 9378.0, 1: 9378.0}
         assert self._spell(cmd = ["--fit-target", "9378"], margins = margins) == [
             "--fit-target",
@@ -731,7 +714,7 @@ class TestPerDeviceFitTarget:
         )
         out = self._spell(margins = margins)
         assert out[out.index("--fit-target") + 1] == "532,778"
-        # At 100% both reach the 512 MiB floor, one value again.
+        # At 100% both reach the 512 MiB floor.
         floored = lc.LlamaCppBackend._fit_target_margins_mib(
             auto_fit = False,
             fit_target_delta_by_idx = {0: -0.03 * 49140, 1: -0.03 * 24576},
@@ -764,13 +747,11 @@ class TestPerDeviceFitTarget:
         )
 
     def test_the_paging_check_credits_each_card_its_own_margin(self, monkeypatch):
-        # The load-mode fit must spend what the child is told to keep, card by card.
         import core.inference.llama_cpp as lc
 
         backend = lc.LlamaCppBackend()
         rows = [(0, 47000, 49140), (1, 24000, 24576)]
         gib = 1024**3
-        # Broadcast spills 7.3 GiB to RAM; per-card margins spill only 0.9 GiB.
         kwargs = dict(avail_mib = 4 * 1024, headroom_mib = 0)
         broadcast = backend._fits_without_paging(20 * gib, rows, vram_margin_mib = 33947.0, **kwargs)
         per_card = backend._fits_without_paging(
@@ -790,7 +771,7 @@ class TestPerDeviceFitTarget:
         import core.inference.llama_cpp as lc
 
         B = lc.LlamaCppBackend
-        # The eligibility check declines on macOS, so pin the host OS the case means.
+        # The eligibility check declines on macOS, so pin the host OS.
         monkeypatch.setattr(lc.sys, "platform", attrs.get("platform", "linux"))
         monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", attrs.get("pci", True))
         monkeypatch.setattr(B, "_SMI_MIG_INDICES", attrs.get("mig", frozenset()))
@@ -871,16 +852,15 @@ class TestPerDeviceFitTarget:
 
     def test_the_load_path_wires_the_per_card_margins(self):
         compact = _shared_setup_1()
-        # Planned over every probed row, which an unpinned child sees.
+        # An unpinned child sees every probed row.
         assert "for_idx,_free,_totalin_gpu_mem" in compact
-        # Spelled at both spawn sites, against the final env.
+        # Two spawn sites, each against the final env.
         assert compact.count("_per_device_fit_target_argv(") == 2
-        # Priced with the same margins it emits.
         assert "fit_margin_mib=_fit_margins_by_idxor_fit_margin_mib" in compact
 
 
 class TestManualAutoIsPriced:
-    """Manual + Auto empties ``gpus``, but --fit-target still spends the budget."""
+    """Manual + Auto empties gpus, but --fit-target still spends the budget."""
 
     def _helper(self):
         import inspect

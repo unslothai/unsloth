@@ -420,8 +420,7 @@ async def _generate(
 
 
 def _stop(future, ticket) -> None:
-    """Stop this call's render on the GPU too, queued or running. Never the account-wide cancel:
-    that reaches whichever render is active, possibly another chat's or the Images page's."""
+    """Never use the account-wide cancel: it could stop another chat's or the Images page's render."""
     ticket.stop()
     concurrent.futures.wait([future], timeout = _STOP_WAIT_S)
     future.cancel()

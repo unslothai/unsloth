@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// WebKitGTK parks settled offscreen fences as plain text. These run the real hook and listener
-// code from code-fence-defer.tsx against small fakes, so they check behaviour, not spelling.
+// WebKitGTK parks settled offscreen fences as plain text; these run the real code on fakes.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -44,8 +43,7 @@ function declarations(names: readonly string[]): string {
   }).outputText;
 }
 
-// Just enough of React's hook semantics: render-phase setState re-renders at once, layout effects
-// run after a settled render when their deps change.
+// Mimics React: render-phase setState re-renders, layout effects run when deps change.
 function hookRunner<P, R>(hook: (props: P) => R) {
   const slots: unknown[] = [];
   const effects: { deps: unknown[]; cleanup?: (() => void) | void }[] = [];
@@ -189,7 +187,6 @@ test("a fully highlighted fence parked as plain text comes back in quiet-work ba
   );
   assert.equal(live().length, 1, "the rest is queued as quiet work again");
 
-  // Idempotent: another render while still on screen does not restart the batches.
   const before = state.progress;
   state = runner.rerender();
   assert.equal(state.progress, before);
@@ -220,7 +217,7 @@ for (const [pointerType, pressedEarlier] of [["touch", false], ["mouse", false],
     });
     const frames: (() => void)[] = [];
     type Observed = (entries: { isIntersecting: boolean }[]) => void;
-    // Assigned inside the fake observer, so annotate rather than let TS narrow the initial null.
+    // Annotated so TS does not narrow the initial null.
     let observed = null as Observed | null;
     let held = false;
     const plain: boolean[] = [];
@@ -263,13 +260,11 @@ for (const [pointerType, pressedEarlier] of [["touch", false], ["mouse", false],
     intersect([{ isIntersecting: false }]);
     assert.deepEqual(plain, [true], "parked as plain text while far off screen");
 
-    // The finger (or button) goes down, the fence scrolls into view, and the pointer pauses.
     held = true;
     if (!pressedEarlier) document.fire("pointerdown", { pointerType, button: 0, target: {} });
     intersect([{ isIntersecting: true }]);
     assert.deepEqual(plain, [true], "a held pointer defers the restore");
 
-    // Lift without any further scroll, resize or selection change.
     held = false;
     window.fire("pointerup", { pointerType, button: 0 });
     for (let steps = 0; frames.length > 0; steps += 1) {

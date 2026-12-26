@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Parameter tied across two offload groups (UMT5's shared embedding) is pinned once in the background (CPU)."""
-
 import gc
 import types
 
@@ -17,8 +15,6 @@ _ENV = "UNSLOTH_DIFFUSION_SHARE_TIED_PINS"
 
 
 class _Pins:
-    """Counts the copies each pin path makes; a copy is a clone standing in for the pinned tensor."""
-
     def __init__(
         self,
         monkeypatch,
@@ -54,8 +50,7 @@ class _Pins:
 
 
 def _groups(snapshot = False):
-    """UMT5 under leaf offload: ``shared`` and ``encoder.embed_tokens`` are two modules with one weight, so two
-    groups each hold their own ``param.data.cpu()`` view of the same host storage."""
+    """UMT5 leaf offload: two groups each hold a param.data.cpu() view of one tied weight."""
     torch.manual_seed(0)
     emb = torch.nn.Parameter(torch.randn(512, 256).to(torch.bfloat16), requires_grad = False)
     lin = torch.nn.Parameter(torch.randn(256, 256).to(torch.bfloat16), requires_grad = False)
@@ -96,7 +91,7 @@ def test_a_tied_weight_in_two_groups_is_copied_once(monkeypatch, platform, fast)
     pins, (a, b), emb, lin, before, pinner = _run(monkeypatch, platform = platform, fast = fast)
     assert a.cpu_param_dict[emb] is b.cpu_param_dict[emb]
     assert pins.bytes == _nbytes(emb) + _nbytes(lin) or pins.slabs, pins.bytes
-    # the cap and the log keep charging both owners; the shared part is reported on its own
+    # The cap and log charge both owners; the shared part is reported separately.
     assert pinner.pinned == 2 * _nbytes(emb) + _nbytes(lin)
     assert pinner.shared_bytes == _nbytes(emb)
     assert torch.equal(a.cpu_param_dict[emb], before["emb"])

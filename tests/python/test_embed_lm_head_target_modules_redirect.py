@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""embed_tokens and lm_head in target_modules are auto-moved to modules_to_save, not dropped."""
-
 import os
 import pytest
 import torch
@@ -40,7 +38,6 @@ TARGET_MODULES = [
 
 
 def _run_redirect_check(new_model_path: bool, target_modules):
-    """Core assertions shared by both FastLanguageModel paths."""
     from unsloth import FastLanguageModel
 
     previous_new_model = os.environ.pop("UNSLOTH_USE_NEW_MODEL", None)
@@ -77,7 +74,6 @@ def _run_redirect_check(new_model_path: bool, target_modules):
             for k, v in state.items()
         )
         if tied:
-            # Tying keeps one trainable matrix instead of a second, divergent copy.
             assert "lm_head" not in saved_modules, saved_modules
             assert model.get_output_embeddings().weight.requires_grad
         else:
@@ -106,7 +102,6 @@ def _run_redirect_check(new_model_path: bool, target_modules):
     ],
 )
 def test_embed_lm_head_target_redirect(new_model_path: bool, target_modules):
-    """Both model paths train embed_tokens/lm_head via modules_to_save, not LoRA."""
     _run_redirect_check(new_model_path, target_modules)
 
 
@@ -143,8 +138,7 @@ def test_a_repeat_call_with_the_same_targets_still_passes_through():
     ],
 )
 def test_dropping_the_embeddings_from_a_repeat_call_is_not_silently_ignored(first):
-    """The embeddings live in modules_to_save/modules_to_tie, so a narrowed request must
-    still be seen as different rather than returning the existing adapter."""
+    """Embeddings sit in modules_to_save/modules_to_tie, so a narrowed request must still differ."""
     from unsloth import FastLanguageModel
 
     core = [m for m in TARGET_MODULES if m not in ("embed_tokens", "lm_head")]
@@ -174,8 +168,7 @@ def test_dropping_the_embeddings_from_a_repeat_call_is_not_silently_ignored(firs
 
 @pytest.mark.slow
 def test_qualified_targets_are_not_collapsed_to_their_leaf():
-    """Only PEFT's model.embed_tokens alias is folded away. layers.0.q_proj is a real
-    request and is not the same module as layers.1.q_proj."""
+    """Only PEFT's model.embed_tokens alias is folded; other qualified names stay distinct."""
     FastLanguageModel, model = _shared_setup_1()
     try:
         model = FastLanguageModel.get_peft_model(
@@ -199,8 +192,7 @@ def test_qualified_targets_are_not_collapsed_to_their_leaf():
 
 @pytest.mark.slow
 def test_flipping_ensure_weight_tying_is_seen_as_a_different_request():
-    """Tying is not in check_parameters and leaves both name lists identical, so it has
-    to be compared on its own or the caller's request is silently ignored."""
+    """Tying is not in check_parameters and leaves both name lists identical."""
     FastLanguageModel, model = _shared_setup_1()
     try:
         kwargs = dict(r = 8, lora_alpha = 16, target_modules = list(TARGET_MODULES))
@@ -218,8 +210,6 @@ def test_flipping_ensure_weight_tying_is_seen_as_a_different_request():
 
 @pytest.mark.slow
 def test_a_classification_repeat_call_is_not_tripped_by_peft_added_modules():
-    """PeftModelForSequenceClassification.__init__ adds classifier and score to modules_to_save
-    unconditionally, so an unchanged repeat request must still pass through."""
     from unsloth import FastLanguageModel
 
     core = [m for m in TARGET_MODULES if m not in ("embed_tokens", "lm_head")]
@@ -247,7 +237,6 @@ def test_a_classification_repeat_call_is_not_tripped_by_peft_added_modules():
 
 @pytest.mark.slow
 def test_embedding_only_target_list_raises_instead_of_training_nothing():
-    """Redirecting every target would leave an adapter with no trainable LoRA."""
     FastLanguageModel, model = _shared_setup_1()
     try:
         with pytest.raises(RuntimeError, match = "target_modules` is now empty"):

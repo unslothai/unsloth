@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image prompt enhancer: Qwen3.5-9B on the FLUX.3 upsampler's llama-server sidecar.
-
-Mirrors the reference workflow templates (image_minimax_h3_image_t2i / _edit): the system prompt and the task prompt
-with the user's text in place of ``{input text}``, the edit's reference images ahead of it, thinking on, temperature 1,
-top_k 20, top_p 0.95, seed 0, and the caption read from the reply's first JSON object under ``expanded_caption``.
-The templates leave ``aspect_ratio`` unwired (the canvas comes from the size widget), so it is not read here either.
-"""
+"""MiniMax-H3-Image prompt enhancer, mirroring the reference templates and their {input text} placeholder."""
 
 from __future__ import annotations
 
@@ -37,9 +31,7 @@ logger = get_logger(__name__)
 
 H3_IMAGE_FAMILY = "minimax-h3-image"
 
-# ── weights ─────────────────────────────────────────────────────────────────────────────────────────────────────────
-# The templates run Qwen3.5-9B (a w4a8 GPTQ safetensors). Studio runs the same model as Unsloth's GGUF on llama.cpp,
-# the FLUX.3 upsampler's runtime (that upsampler is a Qwen3.5-9B fine-tune, so the sidecar's sizing holds as is).
+# The FLUX.3 upsampler is a Qwen3.5-9B fine-tune, so its sidecar sizing holds here.
 ENHANCER_ID = "minimax-h3-image-pe"
 ENHANCER_REPO = "unsloth/Qwen3.5-9B-GGUF"
 ENHANCER_MODEL_FILES = {
@@ -53,7 +45,7 @@ ENHANCER_MODEL_FILES = {
 }
 ENHANCER_DEFAULT_QUANT = "UD-Q4_K_XL"
 ENHANCER_MODEL_FILE = ENHANCER_MODEL_FILES[ENHANCER_DEFAULT_QUANT]
-# What a run reads, best first: the default download, else a larger quant already cached (a chat download).
+# Best first: the default download, then any larger quant already cached.
 ENHANCER_MODEL_FILE_PREFERENCE = (ENHANCER_MODEL_FILE,) + tuple(
     file for quant, file in ENHANCER_MODEL_FILES.items() if quant != ENHANCER_DEFAULT_QUANT
 )
@@ -73,10 +65,7 @@ ENV_MODEL_OVERRIDE = "UNSLOTH_H3_IMAGE_ENHANCER_GGUF"
 ENV_MMPROJ_OVERRIDE = "UNSLOTH_H3_IMAGE_ENHANCER_MMPROJ"
 LABEL = "MiniMax-H3-Image prompt enhancer"
 
-# ── sampling (the templates' TextGenerateV2 widgets) ───────────────────────────────────────────────────────────────
-# t2i ["", 8192, "on", 1, 20, 0.95, 0, 1, 0, 0, true, true, "auto"]; edit the same with max_length 8196: max_length,
-# sampling on, temperature, top_k, top_p, min_p, repetition_penalty, presence_penalty, seed, thinking,
-# use_default_template, mtp. (No multi-token-prediction head in this GGUF, so "auto" has nothing to run.)
+# Sampling values of the reference templates' TextGenerateV2 widgets.
 SAMPLING = {
     "temperature": 1.0,
     "top_k": 20,
@@ -90,15 +79,13 @@ MAX_NEW_TOKENS = {"t2i": 8192, "edit": 8196}
 THINKING = True
 JSON_CAPTION_KEY = "expanded_caption"
 
-# ── reference pictures (the edit template's two ResizeImageMaskNode steps) ─────────────────────────────────────────
+# Values from the edit template's ResizeImageMaskNode steps.
 REFERENCE_MEGAPIXELS = 4
 REFERENCE_MULTIPLE = 32
 # Image tokens a 4 MP reference costs (32 px per token after the 2x2 merge), for the server's context.
 _TOKENS_PER_REFERENCE = 4096
 
-# ── context ────────────────────────────────────────────────────────────────────────────────────────────────────────
-# t2i: ~3.5k prompt tokens + 8192 generated fit the sidecar's 16k default. An edit's task prompt is ~7.4k tokens,
-# plus 4096 per reference and 8196 generated, so its server starts with the context it needs.
+# An edit's task prompt is about 7.4k tokens.
 _CONTEXT_STEP = 4096
 _EDIT_PROMPT_TOKENS = 8192
 
@@ -108,8 +95,7 @@ def supports_family(family_name: Optional[str]) -> bool:
 
 
 def default_enhance(edit: bool = False) -> bool:
-    """The templates' default: "Enable PE?" is true on the edit template, and the t2i template's subgraph instance
-    sets its promoted ``enable_PE`` input to true (its inner switch widget's false is overridden)."""
+    """The t2i template's inner switch says false, but its subgraph instance overrides that to true."""
     return True
 
 
@@ -127,9 +113,8 @@ def context_tokens_for(prompt: str, num_references: int) -> int:
     return max(pup._CONTEXT_TOKENS, int(math.ceil(need / _CONTEXT_STEP)) * _CONTEXT_STEP)
 
 
-# ── request building ────────────────────────────────────────────────────────────────────────────────────────────────
 def task_prompt(prompt: str, edit: bool) -> str:
-    """The template's StringReplace: the task prompt with the user's text in place of ``{input text}``."""
+    """Puts the user's text in place of ``{input text}``."""
     return (EDIT_TASK_PROMPT if edit else T2I_TASK_PROMPT).replace(INPUT_PLACEHOLDER, prompt)
 
 
@@ -139,8 +124,7 @@ def build_chat_payload(
     *,
     edit: Optional[bool] = None,
 ) -> dict:
-    """The /v1/chat/completions body. ``references`` are prepared PNGs, ahead of the text as the template's
-    tokenizer places them; ``edit`` forces the edit prompts without images (a missing projector)."""
+    """references are prepared PNGs; edit forces the edit prompts without images (a missing projector)."""
     import base64
 
     references = list(references or [])
@@ -167,18 +151,17 @@ def build_chat_payload(
 
 
 def visible_text(text: Optional[str]) -> str:
-    """Text after ``</think>``; empty if thinking never closed (generation budget ran out)."""
+    """Empty if thinking never closed (generation budget ran out)."""
     text = text or ""
     reasoning, sep, rest = text.partition("</think>")
     if sep:
         return rest.strip()
-    # llama-server already splits the reasoning off; an unclosed block left in the content is a truncated one.
+    # llama-server splits reasoning off; an unclosed block left in the content is a truncated one.
     return "" if reasoning.lstrip().startswith("<think>") else text.strip()
 
 
 def extract_json_string(text: str, key: str = JSON_CAPTION_KEY) -> str:
-    """The template's JsonExtractString: ``key`` of the first JSON object that decodes, starting at each ``{`` in
-    turn (Markdown fences around it included); "" when none decodes or the key is missing."""
+    """Reads key from the first JSON object that decodes; empty when none does or the key is missing."""
     decoder = json.JSONDecoder()
     for match in re.finditer(r"\{", text):
         try:
@@ -194,12 +177,10 @@ def caption_from_reply(raw: Optional[str]) -> str:
     return extract_json_string(visible_text(raw)).strip()
 
 
-# ── reference preparation ───────────────────────────────────────────────────────────────────────────────────────────
 def reference_size(
     width: int, height: int
 ) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
-    """(scaled, covered, final) (w, h) of the edit template's two resizes: "scale total pixels" to 4 MP, then "scale
-    to multiple" 32, which covers the floored multiple and centre-crops to it (covered == final: no second resize)."""
+    """(scaled, covered, final) as (w, h); covered == final means no second resize."""
     total = int(REFERENCE_MEGAPIXELS * 1024 * 1024)
     scale = math.sqrt(total / (width * height))
     w, h = round(width * scale), round(height * scale)
@@ -216,8 +197,7 @@ def reference_size(
 
 
 def prepare_reference(image: Any) -> bytes:
-    """One reference as the template feeds its text generator: EXIF-upright RGB (an alpha channel dropped, as its
-    image loader does), area-resized to 4 MP, covered and centre-cropped to a multiple of 32, as PNG."""
+    """Matches the template: EXIF-upright RGB, alpha dropped, area-resized to 4 MP, cropped to a multiple of 32."""
     import numpy as np
     import torch
     import torch.nn.functional as F
@@ -238,7 +218,6 @@ def prepare_reference(image: Any) -> bytes:
         pixels = F.interpolate(pixels, size = (cover_h, cover_w), mode = "area")
         x0, y0 = (cover_w - target_w) // 2, (cover_h - target_h) // 2
         pixels = pixels[:, :, y0 : y0 + target_h, x0 : x0 + target_w]
-    # Back to 8-bit for the PNG the server decodes.
     array = (pixels[0].permute(1, 2, 0).clamp(0, 1) * 255.0).numpy().astype(np.uint8)
     buffer = io.BytesIO()
     Image.fromarray(array).save(buffer, format = "PNG", compress_level = 1)
@@ -246,7 +225,6 @@ def prepare_reference(image: Any) -> bytes:
 
 
 def raw_references_hash(images: Optional[list]) -> str:
-    """Cache-key digest of uploaded references in order, hashed without decoding or resizing."""
     import hashlib
 
     digest = hashlib.sha256()
@@ -268,7 +246,6 @@ def prepare_references(images: Optional[list]) -> list[bytes]:
     return prepared
 
 
-# ── weights on disk ─────────────────────────────────────────────────────────────────────────────────────────────────
 SPEC = pup._UpsamplerSpec(
     repo = ENHANCER_REPO,
     model_file = ENHANCER_MODEL_FILE,
@@ -332,7 +309,7 @@ def _pair_at(hub_cache: Optional[Path], model_file: str, *, need_mmproj: bool):
 def _cached_pair(
     hub_cache: Optional[Path] = None, model_files: tuple = ENHANCER_MODEL_FILE_PREFERENCE
 ) -> tuple[Optional[str], Optional[str]]:
-    """The model and projector from one revision, in ``model_files`` order; a complete pair beats a model alone."""
+    """A complete pair from one revision beats a model alone."""
     from core.inference.model_cache_search import find_in_hub_caches
 
     for need_mmproj in (True, False):
@@ -435,7 +412,6 @@ def cancel_download(download_id: Optional[str] = None) -> bool:
 
 
 def status() -> dict:
-    """The prompt-upsampler status route body for the H3-Image enhancer (the FLUX.3 body's shape)."""
     model = model_path()
     mmproj = mmproj_path()
     binary = pup.find_llama_server_binary()
@@ -476,7 +452,6 @@ def status() -> dict:
     }
 
 
-# ── enhancing ───────────────────────────────────────────────────────────────────────────────────────────────────────
 def upsample(
     prompt: str,
     *,
@@ -484,8 +459,7 @@ def upsample(
     cancel_event: Optional[threading.Event] = None,
     sidecar: Optional[pup.PromptUpsamplerSidecar] = None,
 ) -> str:
-    """The expanded caption for ``prompt`` (cached). Raises as ``pup.upsample`` does; a reply with no caption (no
-    JSON object, no ``expanded_caption``, thinking that never closed) returns ``prompt``."""
+    """Returns prompt when the reply has no caption; raises as pup.upsample does."""
     binary = pup.find_llama_server_binary()
     if binary is None:
         raise pup.UpsamplerUnavailableError("llama.cpp (llama-server) is not installed.")
@@ -495,7 +469,7 @@ def upsample(
     edit = bool(reference_images)
     mmproj = mmproj_path() if edit else None
     with_images = edit and mmproj is not None
-    # Keyed on uploads as sent so repeats skip resizes and generation; render seed excluded.
+    # Keyed on uploads as sent, so repeats skip resizes; the render seed is excluded.
     key = (
         ENHANCER_ID,
         prompt,
@@ -540,7 +514,6 @@ def upsample(
 
 
 def warm(*, expected_epoch: Optional[int] = None, resident: Optional[tuple] = None) -> str:
-    """``pup.warm_for_family`` for this enhancer: the t2i server (16k context, the projector when downloaded)."""
     binary = pup.find_llama_server_binary()
     model = model_path()
     if binary is None:

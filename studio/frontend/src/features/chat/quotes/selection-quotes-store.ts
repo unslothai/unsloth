@@ -20,7 +20,7 @@ type SelectionQuotesState = {
   openEditor: (editor: QuoteEditor | null) => void;
 };
 
-// DOM ranges stay out of the store; the length spots one React re-rendered under.
+// DOM ranges stay out of the store; length detects a React re-render.
 const liveRanges = new Map<string, { range: Range; length: number }>();
 
 export function liveQuoteRange(id: string): Range | null {

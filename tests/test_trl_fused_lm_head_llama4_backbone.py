@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL's fused LM head runs `model.base_model` and reads `.last_hidden_state`. Llama4ForCausalLM declares
-base_model_prefix = "language_model" but keeps its decoder at `.model`, so base_model is the causal LM itself and
-SFTTrainer's first step failed. Unsloth points base_model at the decoder for each fused call only."""
+"""Llama4's base_model isn't the decoder TRL needs."""
 
 from __future__ import annotations
 
@@ -44,7 +42,7 @@ def _tiny_llama4():
 
 def test_fused_lm_head_runs_the_llama4_decoder():
     model = _tiny_llama4()
-    assert model.base_model is model  # the premise: base_model falls back to the causal LM
+    assert model.base_model is model
     ids = torch.randint(0, 64, (1, 8), generator = torch.Generator().manual_seed(1))
     with torch.no_grad():
         stock = model(input_ids = ids, labels = ids).loss
@@ -52,7 +50,7 @@ def test_fused_lm_head_runs_the_llama4_decoder():
     with torch.no_grad():
         fused = model(input_ids = ids, labels = ids, fused_lm_head = True).loss
     torch.testing.assert_close(fused, stock, rtol = 1e-4, atol = 1e-4)
-    # The decoder is only the backbone for the call: checkpoint key handling keeps the class prefix.
+    # Key handling needs the class prefix.
     assert "base_model_prefix" not in vars(model)
     assert model.base_model_prefix == "language_model" and model.base_model is model
 
@@ -66,7 +64,6 @@ def test_fused_lm_head_wrapper_survives_deepcopy_and_reapplication():
         stock = model(input_ids = ids, labels = ids).loss
     tu.add_fused_lm_head(model)
     clone = copy.deepcopy(model)
-    # The copy's forward runs the copy: a perturbed copy changes the copy's loss only.
     with torch.no_grad():
         clone.lm_head.weight.mul_(2.0)
         fused = model(input_ids = ids, labels = ids, fused_lm_head = True).loss

@@ -73,7 +73,7 @@ def _inputs(
 
 def test_reference_matches_old_einsum_cpu():
     """The torch path (CPU / kill switch) is the old code, row-chunked. Chunks may change the last digits
-    of a CPU multiply (without AVX-512 they do)."""
+    of a CPU multiply."""
     q, k, w = _inputs(2, 37, 18, 4, 16, torch.float32, "cpu")
     old = IS._TORCH_BUDGET
     try:

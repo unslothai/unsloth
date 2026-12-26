@@ -207,8 +207,7 @@ def _add_message(client, thread_id, message_id):
     assert response.status_code == 200, response.text
 
 
-# The fork's clock correction carries the request's own latency, so events need to sit well apart
-# from it; 10 ms was inside a CI runner's latency and the Windows clock tick.
+# Events must sit well apart to exceed CI request latency.
 _EVENT_GAP_S = 0.5
 
 

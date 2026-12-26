@@ -22,7 +22,7 @@ import {
 import { backendDisplayName } from "../lib/llama-backend-labels";
 
 const JOB_POLL_MS = 700;
-// Picker open reuses the page-load check's resolve; folder change, poll and apply stay forced.
+// Only picker open reuses the page-load check's resolve; folder change, poll and apply force a refresh.
 export const OPEN_REUSE_SECONDS = 120;
 
 export function useLlamaBackendSwitch() {
@@ -34,7 +34,7 @@ export function useLlamaBackendSwitch() {
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const mounted = useRef(false);
   const polling = useRef(false);
-  // Updates share this job; completion is ours only for the switch apply() started.
+  // The job is shared with updates; only apply()'s switch is ours.
   const ownedJob = useRef<{ startedAt: string | null } | null>(null);
 
   const refresh = useCallback(
@@ -76,7 +76,7 @@ export function useLlamaBackendSwitch() {
       }
       setApplying(false);
       setSelected(next.backendRequest);
-      // On completion, when the new binary is in place; before the ownership check so watching tabs refresh too.
+      // Before the ownership check, so watching tabs refresh too.
       afterLlamaInstallChanged();
       if (!outcome) {
         return;
@@ -117,7 +117,6 @@ export function useLlamaBackendSwitch() {
       }
       polling.current = true;
       try {
-        // The backend skips option resolution during a job, so force one probe now.
         const next = await refresh(true);
         if (!next) {
           return;

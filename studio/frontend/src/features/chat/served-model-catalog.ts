@@ -16,13 +16,34 @@ const RETRY_MS = 5_000;
 const CUSTOM_LISTING_MS = 60_000;
 const askedAt = new Map<string, number>();
 
+/** They report only what is loaded there. */
+const PARTIAL = new Set(["llama_cpp", "vllm", "unsloth_studio"]);
+
 export function reportsServedControls(provider: ExternalProviderConfig): boolean {
   return (
-    provider.providerType === "llama_cpp" ||
+    PARTIAL.has(provider.providerType) ||
     (provider.providerType === "custom" &&
       provider.apiType !== "responses" &&
       customSendsEffort(provider.reasoningConfig))
   );
+}
+
+const openQuestions = new Map<string, ReturnType<typeof listProviderModelCapabilities>>();
+
+/** A vLLM or remote Unsloth can take two minutes, and each open request holds one of the browser's few
+ * connections to Studio, so callers share one per saved state of the connection. */
+function askServer(provider: ExternalProviderConfig) {
+  const ask = () =>
+    listProviderModelCapabilities({
+      providerType: provider.providerType,
+      providerId: provider.id,
+      apiKey: "",
+    });
+  if (provider.providerType !== "vllm" && provider.providerType !== "unsloth_studio") return ask();
+  const key = JSON.stringify([provider.id, provider.baseUrl, provider.updatedAt]);
+  const open = openQuestions.get(key) ?? ask().finally(() => openQuestions.delete(key));
+  openQuestions.set(key, open);
+  return open;
 }
 
 export async function refreshServedModelCatalog(
@@ -30,13 +51,8 @@ export async function refreshServedModelCatalog(
   isCurrent?: () => boolean,
 ): Promise<void> {
   try {
-    const models = await listProviderModelCapabilities({
-      providerType: provider.providerType,
-      providerId: provider.id,
-      apiKey: "",
-    });
-    // llama.cpp reports only its loaded models; a Custom listing is the whole answer, even when empty.
-    const partial = provider.providerType === "llama_cpp";
+    const models = await askServer(provider);
+    const partial = PARTIAL.has(provider.providerType);
     if ((partial && models.length === 0) || (isCurrent && !isCurrent())) return;
     const catalogKey = providerLiveCatalogKey(provider.providerType, provider);
     setProviderModelCatalog(catalogKey, models, Date.now(), partial);
@@ -59,7 +75,7 @@ export function ensureServedModelControls(
     provider.providerType === "custom"
       ? now - (providerModelCatalogFetchedAt(providerLiveCatalogKey("custom", provider)) ?? 0) <
         CUSTOM_LISTING_MS
-      : resolveModelCatalogEntry("llama_cpp", selection.modelId, provider) != null;
+      : resolveModelCatalogEntry(provider.providerType, selection.modelId, provider) != null;
   if (answered) return;
   if (now - (askedAt.get(provider.id) ?? Number.NEGATIVE_INFINITY) < RETRY_MS) return;
   askedAt.set(provider.id, now);

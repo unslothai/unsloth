@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO runs nightly: vLLM standby sleep on Turing hit an illegal memory access in 4 of 9 sessions."""
+"""GRPO runs nightly: vLLM standby sleep on Turing can hit an illegal memory access."""
 
 from __future__ import annotations
 
@@ -31,13 +31,11 @@ def test_there_is_a_nightly_schedule():
 
 
 def test_the_nightly_does_not_pile_onto_the_hour_mark():
-    """Scheduled workflows pile onto the :00 mark; the nightly should not join that queue."""
     minute = TRIGGERS["schedule"][0]["cron"].split()[0]
     assert minute not in ("0", "00", "30"), f"minute {minute} is the mark everyone else picks"
 
 
 def _nightly_legs():
-    """The leg names the schedule actually selects, read off the workflow."""
     # Anchored on LEG_LIST: a loose pattern matches the gate bypass `... && 'true'` above it.
     match = re.search(r"LEG_LIST:.*github\.event_name == 'schedule' && '([a-z_,]+)'", TEXT)
     assert match, "the schedule selects no leg list at all"
@@ -60,7 +58,6 @@ def _nightly_legs():
             "code path is covered by nothing: every other leg is pinned to one card",
             id = "the_schedule_also_runs_the_multi_gpu_leg",
         ),
-        # latest_compile is nightly because it needs a whole card for too long.
         pytest.param(
             "latest_compile",
             "the nightly no longer runs latest_compile, so nothing anywhere loads "
@@ -75,7 +72,6 @@ def test_the_schedule_runs_the_nightly_only_legs(leg, why):
 
 
 def test_every_leg_the_nightly_names_exists():
-    """A typo in a leg name builds a kernel that selects nothing and proves nothing, silently."""
     named = _nightly_legs()
     assert named, "no scheduled leg name found at all"
     for name in named:
@@ -83,12 +79,10 @@ def test_every_leg_the_nightly_names_exists():
 
 
 def test_the_nightly_set_fits_in_one_kernel():
-    """Stay within MAX_LEGS_PER_KERNEL, which the driver's scheduling was measured against."""
     assert len(_nightly_legs()) <= legs.MAX_LEGS_PER_KERNEL
 
 
 def test_no_nightly_leg_is_ALSO_in_the_per_pr_set():
-    """A nightly leg wired into per-PR too makes the nightly a second copy of the per-PR run."""
     wired = {name for kernel in legs.KERNELS for name in kernel}
     both = sorted(set(_nightly_legs()) & wired)
     assert not both, (
@@ -108,7 +102,7 @@ def test_a_leg_list_replaces_all_kernels_rather_than_filtering_after_it():
 
 
 def test_the_schedule_bypasses_the_sampling_gate():
-    """A nightly sampled at 15% runs about weekly, so the schedule must bypass the gate."""
+    """A sampled nightly would rarely run."""
     assert "github.event_name == 'schedule' && 'true'" in TEXT, (
         "the schedule does not force the gate, so most nights it will draw a "
         "stand-down and report nothing"
@@ -120,12 +114,7 @@ def test_the_leg_list_default_survives_a_schedule_event():
     assert "inputs.legs || (github.event_name == 'schedule'" in TEXT
 
 
-# Text rules alone missed that the build step emitted --with-studio next to --legs, which
-# build_kernel.py refuses. So run the step's shell body and parse the argv it composes.
-
-
 def _build_step():
-    """The `Build the kernel notebooks` step, off the parsed YAML."""
     for job in DOC["jobs"].values():
         for step in job.get("steps") or []:
             if step.get("name") == "Build the kernel notebooks":
@@ -140,14 +129,13 @@ def _compose_argv(
     studio_concurrent = "",
     github_output = "",
 ):
-    """Runs the build step's shell under bash, stubbing only python, so its branches pick the argv."""
+    """Only python is stubbed, so the step's own bash branches pick the argv."""
     import json
     import os
     import shlex
     import subprocess
 
     step = _build_step()
-    # `inputs` is null on push and schedule; only LEG_LIST differs, from the workflow's fallback.
     nightly = ",".join(_nightly_legs())
     env_values = {
         "LEG_LIST": legs_input or (nightly if event == "schedule" else ""),
@@ -178,7 +166,6 @@ def _compose_argv(
 
     env = dict(os.environ, PATH = f"{bindir}{os.pathsep}{os.environ['PATH']}", **env_values)
     env["GITHUB_OUTPUT"] = github_output or str(tmp_path / "github_output")
-    # `bash -e` is what GitHub uses for `run:` blocks on Linux.
     proc = subprocess.run(
         ["bash", "-e", "-c", body],
         cwd = ROOT,
@@ -208,7 +195,6 @@ def _run_builder(argv, tmp_path):
 
 
 def test_the_nightly_command_line_is_one_the_builder_accepts(tmp_path):
-    """The real builder must accept the argv the nightly step's shell composes, not a flags check."""
     argv, log, printed = _compose_argv("schedule", tmp_path)
     proc = _run_builder(argv, tmp_path)
     assert proc.returncode == 0, (
@@ -220,7 +206,6 @@ def test_the_nightly_command_line_is_one_the_builder_accepts(tmp_path):
 
 
 def test_the_per_pr_command_line_is_one_the_builder_accepts(tmp_path):
-    """Pairs with the rule above: narrowing one branch to parse must not break the other."""
     argv, log, printed = _compose_argv("push", tmp_path)
     proc = _run_builder(argv, tmp_path)
     assert proc.returncode == 0, (
@@ -232,7 +217,6 @@ def test_the_per_pr_command_line_is_one_the_builder_accepts(tmp_path):
 
 
 def test_studio_rides_the_wired_set_and_only_the_wired_set(tmp_path):
-    """Studio and leg lists are exclusive; the nightly drops Studio only if per-PR keeps it."""
     nightly, _, _ = _compose_argv("schedule", tmp_path)
     assert "--with-studio" not in nightly, (
         "the nightly still asks for Studio alongside a leg list, which "
@@ -246,8 +230,6 @@ def test_studio_rides_the_wired_set_and_only_the_wired_set(tmp_path):
 
 
 def test_studio_concurrent_still_reaches_the_builder_on_the_per_pr_run(tmp_path):
-    """The --studio-concurrent flag moved inside the Studio branch; if it stops being passed, the
-    A/B variant runs the control's schedule and nothing turns red, as in run 32674263571."""
     argv, _, _ = _compose_argv("push", tmp_path)
     assert "--studio-concurrent" in argv, (
         "the default per-PR build no longer shares a card, so Studio waits for "
@@ -256,13 +238,11 @@ def test_studio_concurrent_still_reaches_the_builder_on_the_per_pr_run(tmp_path)
 
 
 def test_a_leg_list_dispatch_is_told_studio_is_not_aboard(tmp_path):
-    """A dropped Studio and a silently unpacked one look alike in the summary; the log says so."""
     _, log, _ = _compose_argv("schedule", tmp_path)
     assert "Studio is not in this kernel" in log, log
 
 
 def test_an_explicit_leg_dispatch_takes_the_same_path_as_the_nightly(tmp_path):
-    """legs input shares the nightly's branch, so a hand dispatch hit the same build failure."""
     argv, _, printed = _compose_argv("workflow_dispatch", tmp_path, legs_input = "grpo")
     assert "--with-studio" not in argv, printed
     proc = _run_builder(argv, tmp_path)
@@ -270,7 +250,6 @@ def test_an_explicit_leg_dispatch_takes_the_same_path_as_the_nightly(tmp_path):
 
 
 def test_studio_concurrent_false_actually_removes_the_flag(tmp_path):
-    """Dispatches with studio_concurrent=false: a hardcoded flag would pass the text rules but not this."""
     off, _, printed = _compose_argv("workflow_dispatch", tmp_path, studio_concurrent = "false")
     assert "--studio-concurrent" not in off, (
         f"studio_concurrent=false still shares a card, so the two-card Studio "
@@ -287,7 +266,6 @@ def test_studio_concurrent_false_actually_removes_the_flag(tmp_path):
 
 
 def test_the_studio_reporter_is_told_when_studio_is_not_aboard(tmp_path):
-    """Without the gate, an empty studio-gpu report set renders PARTIAL on runs without Studio."""
     for event, expected in (("schedule", "false"), ("push", "true")):
         outfile = tmp_path / f"out_{event}"
         outfile.write_text("", encoding = "utf-8")
@@ -309,7 +287,6 @@ def test_the_studio_reporter_is_told_when_studio_is_not_aboard(tmp_path):
 
 
 def test_the_studio_report_step_reads_that_output():
-    """The output above is only worth publishing if something gates on it."""
     for job in DOC["jobs"].values():
         for step in job.get("steps") or []:
             if step.get("name") == "Report Studio":

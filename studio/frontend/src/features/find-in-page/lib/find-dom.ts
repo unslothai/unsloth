@@ -13,11 +13,10 @@ import {
   startPositionAt,
 } from "./find-text-index.ts";
 
-/** Custom Highlight API paints without mutating the DOM, unlike `<mark>`. */
 export const FIND_HIGHLIGHT = "unsloth-find";
 export const FIND_HIGHLIGHT_ACTIVE = "unsloth-find-active";
 
-/** The paint window travels with the active match; the rest are counted, not tinted. */
+/** The paint window travels with the active match. */
 export const MAX_PAINTED_RANGES = 400;
 
 const REVEAL_INSET_PX = 24;
@@ -30,7 +29,6 @@ type HighlightRegistry = {
   delete(name: string): void;
 };
 
-/** Via globalThis since lib has no `Highlight`. Null on WebKitGTK; see selectRangeFallback. */
 function highlightApi(): {
   registry: HighlightRegistry;
   Highlight: HighlightConstructor;
@@ -66,7 +64,7 @@ function resolveSurfaces(scope: Element | null, selector: string): Element[] {
   for (const element of document.querySelectorAll(selector)) {
     if (scope.contains(element)) continue;
     if (found.some((taken) => taken.contains(element))) continue;
-    // Dismissible surfaces animate closed and keep a box until that finishes.
+    // Closing surfaces keep a box while animating out.
     if (element.getAttribute("data-state") === "closed") continue;
     found.push(element);
   }
@@ -83,7 +81,6 @@ export function resolveDismissiblePortalSurfaces(
   return resolveSurfaces(scope, DISMISSIBLE_PORTAL_SURFACE_SELECTOR);
 }
 
-/** Index offset nearest the viewport top, by binary search; only needed at the cap. */
 export function viewportOffset(index: FindTextIndex): number {
   const segments = index.segments;
   if (segments.length === 0) return 0;
@@ -110,8 +107,6 @@ export function viewportOffset(index: FindTextIndex): number {
   return found === -1 ? index.text.length : segments[found].start;
 }
 
-/** Off-route workspaces are parked under `hidden`/`inert`, and Radix aria-hides behind
- *  modals. Class-hidden regions are caught via resolved style instead. */
 const SKIPPED_REGION_SELECTOR = `[aria-hidden="true"]:not(.katex-html), [inert], [hidden], [${FIND_SKIP_ATTRIBUTE}]`;
 
 export function indexReaches(
@@ -134,13 +129,12 @@ export function mutatesSearchableText(record: {
       ? (target as unknown as Element)
       : (target.parentElement ?? null);
   if (!element) return true;
-  // Attribute changes are checked from the parent so parked or newly indexed regions reindex.
+  // Check attribute changes from the parent so parked regions reindex.
   const from = record.type === "attributes" ? element.parentElement : element;
   if (!from) return true;
   return from.closest(SKIPPED_REGION_SELECTOR) === null;
 }
 
-/** Null when the index drifted from the document (streaming rewrites text nodes). */
 export function rangeForMatch(
   index: FindTextIndex,
   match: FindMatch,
@@ -175,16 +169,15 @@ function removeRegisteredHighlight(
 ): boolean {
   const highlight = registry.get(name);
   if (!highlight) return false;
-  // Tauri's WebKit may drop the registry entry but keep painted ranges; clear the set first.
+  // Clear first: Tauri's WebKit may keep a dropped entry's paint.
   highlight.clear();
   registry.delete(name);
   return true;
 }
 
-/** WebKitGTK can leave stale highlight pixels; a tiny opacity change forces a repaint. */
+/** WebKitGTK may keep stale highlight pixels; opacity repaints. */
 function forceHighlightRepaint(): void {
   if (typeof document === "undefined") return;
-  // The index includes body-level portals, so repaint the document root.
   const root = document.documentElement ?? resolveFindScope();
   if (
     root === null ||
@@ -220,7 +213,7 @@ export function paintHighlights(
   }
   removeRegisteredHighlight(registry, FIND_HIGHLIGHT_ACTIVE);
   const active = new Highlight(activeRange);
-  // Both sets hold the same text and registration order is not guaranteed by the spec.
+  // Registration order may not decide priority.
   active.priority = 1;
   registry.set(FIND_HIGHLIGHT_ACTIVE, active);
 }
@@ -242,9 +235,7 @@ type CaretHold = {
   end: number | null;
 };
 
-/** On WebKit and Blink, moving the selection steals the focused field's caret, so save it. */
 function holdCaret(): CaretHold | null {
-  // Via globalThis: the node suite uses a hand-rolled window without these constructors.
   const scope = globalThis as {
     document?: { activeElement?: unknown };
     HTMLInputElement?: unknown;
@@ -282,13 +273,12 @@ function releaseCaret(held: CaretHold | null): void {
   }
 }
 
-/** Fallback without a highlight registry: select the active match, then restore the caret. */
+/** Without a highlight registry, select the active match. */
 export function selectRangeFallback(range: Range | null): void {
   if (typeof window === "undefined") return;
   const selection = window.getSelection();
   if (!selection) return;
   if (range === null) {
-    // Only clear a selection this put there that is still on screen.
     const owned = ownedSelection;
     ownedSelection = null;
     if (owned === null || !sameBoundaries(owned, currentRange(selection)))
@@ -309,7 +299,7 @@ function currentRange(selection: Selection): Range | null {
   return selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
 }
 
-/** Compare boundaries: engines differ on whether `getRangeAt` returns the added range. */
+/** getRangeAt may not return the added Range object. */
 function sameBoundaries(a: Range, b: Range | null): boolean {
   return (
     b !== null &&
@@ -331,7 +321,6 @@ function scrollsAxis(element: Element, axis: "x" | "y"): boolean {
   return overflow === "auto" || overflow === "scroll" || overflow === "overlay";
 }
 
-/** Leave the scroller alone when the match is already comfortably visible. */
 function revealWithin(scroller: Element, rect: DOMRect): boolean {
   const view = scroller.getBoundingClientRect();
   let top = scroller.scrollTop;
@@ -356,7 +345,7 @@ function revealWithin(scroller: Element, rect: DOMRect): boolean {
     }
   }
   if (!moved) return false;
-  // `instant`, not smooth: holding Enter outruns a smooth scroll.
+  // `instant`: holding Enter outruns a smooth scroll.
   scroller.scrollTo({ top, left, behavior: "instant" });
   return true;
 }
@@ -368,7 +357,7 @@ function elementFor(range: Range): Element | null {
     : (start.parentElement ?? null);
 }
 
-/** Skipped `content-visibility: auto` ranges give a collapsed rect, so aim at an ancestor. */
+/** Skipped `content-visibility: auto` ranges give collapsed rects. */
 export function revealRect(range: Range): DOMRect | null {
   const rect = range.getBoundingClientRect();
   if (rect.width !== 0 || rect.height !== 0) return rect;
@@ -385,7 +374,6 @@ export function rangeTop(range: Range): number | null {
   return revealRect(range)?.top ?? null;
 }
 
-/** Not zero: the thread viewport starts below the navbar and header. */
 export function scrollViewportTop(range: Range): number {
   let element = elementFor(range);
   while (element) {
@@ -419,7 +407,6 @@ export function firstMatchFromViewport(
   return found === -1 ? 0 : found;
 }
 
-/** Innermost scroller first, re-reading the rect after each; the window never scrolls. */
 export function scrollRangeIntoView(range: Range): boolean {
   let element = elementFor(range);
   let moved = false;
@@ -434,8 +421,6 @@ export function scrollRangeIntoView(range: Range): boolean {
   return moved;
 }
 
-/** Re-reveal while the view keeps moving: `content-visibility: auto` placeholders grow once
- *  rendered. Ends when a pass moves nothing; `tries` bounds it. */
 export function revealRangeWhenPainted(range: Range, tries = 8): void {
   cancelRevealPasses();
   revealPass(range, tries, revealGeneration);
@@ -443,7 +428,7 @@ export function revealRangeWhenPainted(range: Range, tries = 8): void {
 
 let revealGeneration = 0;
 
-/** The workspace stays mounted after close, so `isConnected` alone cannot stop a chain. */
+/** The workspace stays mounted after close, so isConnected alone can't stop reveal passes. */
 export function cancelRevealPasses(): void {
   revealGeneration += 1;
 }

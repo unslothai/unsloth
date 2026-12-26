@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Free of app imports so the node test runner can load it directly.
+// No app imports, for node tests.
 
 import { AUDIO_INPUT_MAX_BYTES } from "../audio-run-request";
 
@@ -16,7 +16,7 @@ export type AudioSourceStatus =
 
 interface AudioSourcePreview {
   key: string | null;
-  /** The local key of the upload that just got an id, so its late decode still lands. */
+  /** Local key of the just-uploaded file, so its late decode still lands. */
   localKey?: string | null;
   peaks: number[] | null;
   durationS: number | null;
@@ -59,7 +59,7 @@ export const INITIAL_AUDIO_SOURCE_STATE: AudioSourceState = {
   preview: EMPTY_PREVIEW,
 };
 
-/** Mirrors `CONVERT_EXPIRED_DETAIL` on the server: which Convert side's upload expired. */
+/** Mirrors `CONVERT_EXPIRED_DETAIL` on the server. */
 export const CONVERT_EXPIRED_MESSAGE = {
   source: "This recording expired. Add it again.",
   target: "This target voice expired. Add it again.",
@@ -170,7 +170,6 @@ export function audioFileProblem(
   return null;
 }
 
-/** The Settings → Voice microphone, like dictation; "default" leaves the choice to the browser. */
 export function micAudioConstraints(
   deviceId: string | null | undefined,
 ): MediaTrackConstraints {

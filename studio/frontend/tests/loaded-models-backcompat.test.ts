@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The desktop app ships its own frontend and may adopt an older backend, so these
-// shapes are real; newer backend fields must not break it either.
+// The desktop app may adopt an older backend.
 
 import assert from "node:assert/strict";
 import test from "node:test";

@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A deferred CUTLASS race unit running in an idle spell gives way to a render that arrives (CPU, fakes only).
-
-Before, only 16384-row units did: a shape or row-bucket unit (or the sm75 native race) that an idle spell started ran
-to its end with the next render waiting (2.6 s on T4, 3.1 s on L4 for a whole-step pair that had stopped yielding).
-Now it stops at its next timing check, nothing of the stopped race is published or stored, and it runs again in a
-later idle spell. Back-to-back renders keep main's schedule exactly: each render's end still races one shape the next
-render waits for. ``UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE=0`` runs idle-spell units to the end, as before."""
-
 from __future__ import annotations
 
 import contextlib
@@ -25,7 +17,6 @@ from core.inference import diffusion_int8_gemm as g8
 torch = pytest.importorskip("torch")
 
 _WINNERS = {512: None, 4096: 1, 4224: 8, 16384: 2}
-# one timing slice of the fake race (the real ones check every <= ~30 ms of GPU work)
 _SLICE_S = 0.005
 
 
@@ -48,7 +39,7 @@ def _clean(monkeypatch):
     ):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setenv(defer.IDLE_ENV, "600")
-    # the quota schedule these tests pin (an image load's eager race: test_diffusion_int8_cutlass_quick_race.py)
+    # These tests pin the quota schedule, so the eager quick race is off.
     monkeypatch.setenv(cut.QUICK_RACE_ENV, "0")
     dicts = (*_cut_dicts(), cut._PROBED, cut._NATIVE_PLAN, cut._NATIVE_RACES, cut._NATIVE_DEFERRED)
     for d in dicts:
@@ -90,8 +81,6 @@ def _call(
 
 
 def _env(monkeypatch, table, race_s):
-    """A card whose race of one point takes ``race_s[0]`` seconds in ``_SLICE_S`` timing slices, each followed by
-    the race's own stop check (``cut._race_check``), as ``cut.time_us`` / ``cut.time_sustained_us`` do."""
     monkeypatch.setattr(g8, "cutlass_wanted", lambda cap: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
@@ -162,7 +151,6 @@ def _idle_spell(monkeypatch, states = ("done",)):
 
 
 def _render(rows = 4176, s = 0.0):
-    """One outermost render; returns (refresh, seconds render_begin waited)."""
     t0 = time.perf_counter()
     refresh = defer.render_begin()
     waited = time.perf_counter() - t0
@@ -174,7 +162,6 @@ def _render(rows = 4176, s = 0.0):
 
 
 def _start_idle_unit(monkeypatch, log):
-    """Let an idle spell start a unit, then return once it is timing."""
     log["started"].clear()
     monkeypatch.setenv(defer.IDLE_ENV, "0.05")
     with defer._COND:
@@ -207,7 +194,7 @@ def test_a_render_arriving_mid_idle_unit_stops_it_and_waits_one_slice(monkeypatc
     assert repr(_key()) not in (table.get("ck") or {})
     assert repr(_key()) not in (g8._CUT_RACES.get(0) or {})
     time.sleep(0.3)
-    assert log["raced"] == [] and not defer.status()["running"]  # nothing races during the render
+    assert log["raced"] == [] and not defer.status()["running"]
     defer.render_end()
     race_s[0] = 0.02
     _idle_spell(monkeypatch)
@@ -219,8 +206,6 @@ def test_a_render_arriving_mid_idle_unit_stops_it_and_waits_one_slice(monkeypatc
 
 
 def test_after_a_pause_the_next_render_never_waits_on_an_idle_unit(monkeypatch):
-    """A pausing client: render 1's end races one shape (main's quota), the idle spell starts the next, and the next
-    request stops it within a slice."""
     table: dict = {}
     race_s = [0.02]
     log = _env(monkeypatch, table, race_s)
@@ -237,9 +222,7 @@ def test_after_a_pause_the_next_render_never_waits_on_an_idle_unit(monkeypatch):
         waits.append(waited)
     assert max(waits) < 0.25, waits
     assert defer.status()["yields"] == 3
-    assert sorted({n for n, _m in log["raced"]}) == [
-        64
-    ]  # the quota shape only; the rest wait for a long spell
+    assert sorted({n for n, _m in log["raced"]}) == [64]
 
 
 def _schedule(monkeypatch, race_idle):
@@ -271,8 +254,6 @@ def _schedule(monkeypatch, race_idle):
 
 
 def test_back_to_back_renders_keep_main_s_schedule(monkeypatch):
-    """Never idle: the same renders wait, the same shapes race in the same order and the winner serves from the same
-    render with the switch on (default) and off (main)."""
     on = _schedule(monkeypatch, None)
     off = _schedule(monkeypatch, "0")
     assert on == off, (on, off)
@@ -294,7 +275,6 @@ def test_the_kill_switch_runs_an_idle_unit_to_the_end(monkeypatch):
 
 
 def test_an_opt_in_drain_still_waits_for_the_whole_race(monkeypatch):
-    """``MAX_RENDERS`` > 0: the render that drains waits for the race; its units never give way to it."""
     monkeypatch.setenv(defer.MAX_RENDERS_ENV, "1")
     monkeypatch.setenv(defer.PER_RENDER_ENV, "0")
     log = _env(monkeypatch, {}, [0.1])
@@ -307,7 +287,6 @@ def test_an_opt_in_drain_still_waits_for_the_whole_race(monkeypatch):
 
 
 def test_a_row_bucket_race_gives_way_and_is_retried(monkeypatch):
-    """``_live_unit_run``: an idle-spell live race of a new bucket stops for a render, records nothing, stays queued."""
     key = _key(3072, 3072)
     g8._CUT_PLAN[0] = {key: {512: None, 4096: 1}}
     monkeypatch.setattr(torch.cuda, "device", lambda *a_: contextlib.nullcontext())
@@ -325,7 +304,7 @@ def test_a_row_bucket_race_gives_way_and_is_retried(monkeypatch):
             for i in range(200):
                 if i == 3:
                     with defer._COND:
-                        defer._STATE["active"] = 1  # a render arrives
+                        defer._STATE["active"] = 1
                 time.sleep(0.001)
                 cut._race_check()
         except Exception:  # noqa: BLE001 - ``_live_row_race`` swallows a failed race
@@ -341,7 +320,7 @@ def test_a_row_bucket_race_gives_way_and_is_retried(monkeypatch):
         defer._STATE["active"] = 0
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE", "0")
     stops.clear()
-    assert g8._live_unit_run(0, key, 4224, 3072, 3072) == 0  # the kill switch never stops it
+    assert g8._live_unit_run(0, key, 4224, 3072, 3072) == 0
     assert stops == []
 
 
@@ -354,7 +333,6 @@ class _Wq:
 
 
 def test_a_native_shape_race_gives_way_and_is_retried(monkeypatch):
-    """``_native_defer_unit`` (sm75): a stopped race leaves no plan entry and keeps the shape queued."""
     monkeypatch.setattr(torch.cuda, "device", lambda *a_: contextlib.nullcontext())
     w = _Wq(3072, 3072)
     key = (0, 3072, 3072)
@@ -387,7 +365,7 @@ def test_a_native_shape_race_gives_way_and_is_retried(monkeypatch):
 
 
 def test_the_whole_step_check_always_gives_way(monkeypatch):
-    """Before, a pair interrupted ``_STEP_YIELDS`` times ignored renders and held the next one for its ~4 s."""
+    """A pair must never ignore renders, however often it was interrupted."""
     seen = []
     monkeypatch.setattr(torch.cuda, "device", lambda *a_: contextlib.nullcontext())
     monkeypatch.setattr(g8, "_step_mix", lambda index: [(_key(), 4224, 8, 10)])
@@ -410,7 +388,7 @@ def test_the_whole_step_check_always_gives_way(monkeypatch):
 
 
 def test_quota_and_drain_units_time_exactly_as_before(monkeypatch):
-    """A render's quota unit (and an opt-in drain) is waited for: it gets no stop, so its timings take no extra syncs."""
+    """Quota and drain units are waited for: no stop, so timings take no extra syncs."""
     with defer._COND:
         defer._STATE.update(trickle = True, drain = False)
     assert defer.unit_stop() is None

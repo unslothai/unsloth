@@ -1,13 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""DDP's start broadcast flattens every parameter into a bucket, a second copy of the largest tensor: Gemma4 E2B's
-frozen 4.4 GiB per-layer embedding ran a 2xT4 LoRA run out of memory in DistributedDataParallel.__init__. A LoRA
-model's frozen weights are identical on every rank (one checkpoint) and get no gradient, so DDP skips them;
-trainable weights are still broadcast and averaged.
-
-Dynamo's DDPOptimizer splits what it compiles during a DDP forward at bucket boundaries; Unsloth's compiled
-layer functions then save different tensors in a non-reentrant checkpoint recompute (run in backward, unsplit)
-than in the forward: CheckpointError on Gemma4 E2B under DDP. The DDP defaults turn the split off."""
 
 from __future__ import annotations
 
@@ -54,7 +46,6 @@ def ranks():
 
 def test_lora_frozen_weights_are_not_broadcast(ranks):
     assert ranks[1]["peft"]["frozen"] == 1.0
-    # Trainable weights still start from rank 0 and train in sync.
     assert ranks[1]["peft"]["trainable"] == ranks[0]["peft"]["trainable"] == 0.0
     assert ranks[0]["peft"]["grad"] == ranks[1]["peft"]["grad"]
 

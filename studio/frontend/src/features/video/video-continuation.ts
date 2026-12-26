@@ -3,9 +3,8 @@
 
 import type { VideoContinuationKeep, VideoStatus } from "./api.ts";
 
-// The pipeline keeps 5 frames of the clip (two latent frames); the rest of the length is generated.
 export const CONTINUATION_KEPT_FRAMES = 5;
-// Mirrors the backend's CONTINUATION_MAX_SECONDS; the backend refuses a longer clip.
+// Mirrors the backend's CONTINUATION_MAX_SECONDS.
 export const CONTINUATION_MAX_SECONDS = 15;
 
 export const CONTINUATION_KEEP_OPTIONS: ReadonlyArray<{
@@ -28,7 +27,6 @@ export function continuationLengthError(numFrames: number): string | null {
     : `Continuing a clip keeps ${CONTINUATION_KEPT_FRAMES} of its frames; pick a longer length so there is something to generate`;
 }
 
-/** A note for a picked clip the backend will refuse as too long, or null (unknown durations pass). */
 export function continuationDurationWarning(durationSeconds: number | undefined): string | null {
   if (durationSeconds === undefined || durationSeconds <= CONTINUATION_MAX_SECONDS) return null;
   return `This clip is ${durationSeconds.toFixed(1)} s; clips to continue can be up to ${CONTINUATION_MAX_SECONDS} s. Trim it first.`;

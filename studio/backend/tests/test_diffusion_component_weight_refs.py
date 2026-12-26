@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image pipeline components must not load weights from outside what the account may read:
-transformers_weights in a local pipeline's component configs, and text encoder / VAE file names
-that climb out of their Hub repo."""
+"""Component weight refs must not climb out of the account's readable Hub repo."""
 
 from __future__ import annotations
 

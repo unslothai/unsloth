@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image on CPU: every placement the planner returns for the int8 DiT gets an int8 GEMM lever (a stream
-plan that keeps all 50 blocks used to get none), the stream tier is priced from the measured working set, and a
-render needing more working set than planned gives resident DiT blocks back to the stream (also after an OOM)."""
-
 from __future__ import annotations
 
 import copy
@@ -54,8 +50,7 @@ def _env(monkeypatch):
 
 
 def _plans(h3i, te_gb = 27.2):
-    """Every unforced plan over budgets x links x park settings x canvases x reference counts."""
-    budgets = [round(6.0 + 0.1 * i, 1) for i in range(360)]  # 6.0 .. 41.9 GB
+    budgets = [round(6.0 + 0.1 * i, 1) for i in range(360)]
     canvases = [(2048, 2048), (4096, 4096), (2048, 1024)]
     for vram, (h2d, tops), park, (w, h), refs in itertools.product(
         budgets, LINKS, (None, True, False), canvases, (0, 1, 3)
@@ -142,7 +137,6 @@ def test_the_measured_table_keeps_more_blocks_and_the_switch_restores_the_old_pl
     old = h3i.plan_placement(**card)
     assert old.working_gb is None and old.dit_resident_blocks == 44
     assert head.dit_resident_blocks == 50 and head.working_gb is not None
-    # a smaller card keeps fewer blocks under either pricing, never more than fit
     for vram in (7.45, 11.75, 16.04, 24.64):
         monkeypatch.setenv(h3i.MEASURED_WORKING_SET_ENV, "1")
         new = h3i.plan_placement(**dict(card, vram_gb = vram))
@@ -217,7 +211,7 @@ def test_a_render_needing_more_room_streams_more_blocks_with_the_same_image(
         assert _dit_streamer(pipe).streamed == 0
         want = _image(pipe)
         assert pipe._unsloth_h3_last_stats["fit"] == {"resident": 2}
-        # the next render's working set is 0.5 GB past the plan's: one 0.4 GB block is not enough, two are
+        # 0.5 GB past the planned working set: one 0.4 GB block is not enough, two are.
         monkeypatch.setattr(h3i, "stream_working_gb", lambda *a, **k: 3.15)
         got = _image(pipe)
         assert pipe._unsloth_h3_last_stats["fit"] == {"resident": 0, "demoted": True}
@@ -325,7 +319,6 @@ def test_demotion_never_leaves_an_installed_gemm_on_the_pageable_streamer(h3i, s
 
 
 def _measured_need_gb(h3i, plan):
-    """Device GB the measured pricing books for ``plan`` (weights it keeps + the working set with its reserve)."""
     block = plan.block_gb
     layer = (plan.te_gb - h3i.TE_TOP_GB) / 50
     phases = [2 * block, 2 * layer + h3i.TE_VISION_GB, h3i.DIT_REFINER_GB]
@@ -416,7 +409,7 @@ def test_a_pin_failure_under_the_gemm_keeps_every_block_resident(
 def test_a_pin_failure_with_rotation_only_swaps_falls_back_as_without_the_gemm(
     h3i, speed, tmp_path, monkeypatch, pin_failure, arm
 ):
-    """Rotation-only swaps need no pinned streaming (pageable fallback); a fused-GEMM Linear keeps blocks resident."""
+    """Rotation-only swaps have a pageable fallback; a fused-GEMM Linear keeps blocks resident."""
     import torch
 
     from core.inference import diffusion_int8_gemm as g8
@@ -488,7 +481,7 @@ def test_a_pin_failure_after_detaching_a_prefetch_streamer_rebuilds_the_old_spli
         _fake_gemm(pipe, speed)
         assert not h3i.demote_dit_blocks(pipe, 0, "pin failure")
         new = _dit_streamer(pipe)
-        # neither the new split nor the old one could be pinned: the old split, pageable, never no streamer
+        # If neither split can be pinned, the old split stays pageable, never without a streamer.
         assert (
             isinstance(new, h3i.ModuleListStreamer)
             and new._unsloth_resident == 1
@@ -671,7 +664,7 @@ def test_a_pageable_to_pageable_demotion_pads_the_int8_rows_only_off_the_gemm(
 
 
 def _per_prompt_host(h3i, pipe, monkeypatch, host_gb):
-    """The load's host plan of a machine that loads the 27.2 GB encoder per prompt, no DiT block on the host."""
+    """Host plan of a machine that loads the encoder per prompt, with no DiT block on the host."""
     plan = pipe._unsloth_h3_plan
     plan.te_gb, plan.te_kept_on_host, plan.host_gb = 27.2, False, host_gb
     plan.host_need_gb = (

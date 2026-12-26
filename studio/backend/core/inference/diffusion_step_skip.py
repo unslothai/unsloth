@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in static step skip (transformer_cache=static): schedule fixed per generation outside the
-forward, keeps fullgraph compile and CUDA graph; GraphedForward installed later goes under it"""
+"""Static step skip scheduled outside the forward, so compile and CUDA graphs survive."""
 
 from __future__ import annotations
 
@@ -24,16 +23,14 @@ DEFAULT_HEAD = 0.2
 DEFAULT_TAIL = 0.1
 DEFAULT_EVERY = 2
 
-# Fewer steps leave no middle worth skipping, and a distilled few-step model has no step to spare.
 STATIC_MIN_STEPS = 12
-# Prefix-KV DiTs (Qwen-Image-2.1, FLUX.2 klein KV) return extra prompt rows on step 0, so reuse starts at step 1.
+# Prefix-KV DiTs return extra prompt rows on step 0, so step 0 cannot be reused.
 MIN_HEAD_STEPS = 2
 
 ENV_MODE = "UNSLOTH_STATIC_SKIP_MODE"
 ENV_HEAD = "UNSLOTH_STATIC_SKIP_HEAD"
 ENV_TAIL = "UNSLOTH_STATIC_SKIP_TAIL"
 ENV_EVERY = "UNSLOTH_STATIC_SKIP_EVERY"
-# Kill switch for the measured per-step masks: 0 keeps the family's interval schedule.
 ENV_MASK = "UNSLOTH_STATIC_SKIP_MASK"
 
 _SLOT = "_unsloth_static_skip"
@@ -53,8 +50,7 @@ def _is_tensor(obj: Any) -> bool:
 
 
 def parse_mask(mask: Any) -> tuple:
-    """Per-step mask ('1' compute, '0' skip, or bools) as a tuple of bools, () if malformed; a
-    usable one computes its first MIN_HEAD_STEPS and last step (taylor1 needs two)."""
+    """A usable mask computes its first MIN_HEAD_STEPS and last step."""
     if isinstance(mask, str):
         text = mask.strip()
         if not text or set(text) - {"0", "1"}:
@@ -89,15 +85,13 @@ def static_schedule(
     min_steps: int = STATIC_MIN_STEPS,
     masks: Optional[dict] = None,
 ) -> tuple:
-    """Per step: True computes, False skips; empty below min_steps (never below STATIC_MIN_STEPS). A
-    measured mask applies at its step count even below min_steps, else interval schedule."""
+    """Per step True computes, False skips; empty below min_steps unless a measured mask fits the step count."""
     try:
         n = int(steps)  # type: ignore[arg-type]
         every = int(every)
         floor = max(STATIC_MIN_STEPS, int(min_steps))
     except (TypeError, ValueError):
         return ()
-    # Measured masks apply below the floor; parse_mask keeps them at STATIC_MIN_STEPS or more.
     mask = _mask_for(masks, n)
     if mask:
         return mask
@@ -162,7 +156,6 @@ def auto_static_settings(
     env: Optional[dict] = None,
     logger: Any = None,
 ) -> dict:
-    """Measured every and min_steps beat defaults; explicit UNSLOTH_STATIC_SKIP settings win."""
     env = os.environ if env is None else env
     out = static_skip_settings(env, logger)
     every_override = _every_override_valid(env)
@@ -171,7 +164,6 @@ def auto_static_settings(
     out["min_steps"] = int(plan.get("min_steps") or STATIC_MIN_STEPS)
     masks = plan.get("masks")
     mask_off = str(env.get(ENV_MASK, "") or "").strip().lower() in ("0", "false", "off", "no")
-    # An explicit interval / head / tail (benchmarking) or the kill switch keeps the interval schedule.
     forced = every_override or out["head"] != DEFAULT_HEAD or out["tail"] != DEFAULT_TAIL
     if masks and not forced and not mask_off:
         out["masks"] = dict(masks)
@@ -180,7 +172,7 @@ def auto_static_settings(
 
 
 def _call_signature(args: tuple, kwargs: dict) -> tuple:
-    """Reuse key: latent shape, prefix-KV mode (extract returns a longer sequence), container."""
+    """Reuse key; the prefix-KV extract mode returns a longer sequence."""
     hidden = kwargs.get("hidden_states", kwargs.get("sample", args[0] if args else None))
     if _is_tensor(hidden):
         shape = tuple(hidden.shape)
@@ -203,7 +195,7 @@ def _same_shape_tensors(items: list) -> bool:
 
 
 def _split_output(out: Any) -> tuple:
-    """(noise prediction, rebuild) for a reproducible container, else (None, None) (FLUX.2 klein KV's extract step)."""
+    """(prediction, rebuild), or (None, None) when the container cannot be rebuilt."""
     if _is_tensor(out):
         return out, lambda v: v
     if type(out) is tuple:
@@ -211,7 +203,7 @@ def _split_output(out: Any) -> tuple:
             return out[0], lambda v: (v,)
         if len(out) == 1 and type(out[0]) is list and _same_shape_tensors(out[0]):
             return _torch().stack(out[0]), lambda v: (list(v.unbind(0)),)
-        # Joint (video, audio) predictions (MiniMax-H3), per stream; a non-tensor member (klein KV cache) declines.
+        # Joint (video, audio) predictions; a non-tensor member (klein KV cache) declines.
         if len(out) >= 2 and all(_is_tensor(v) for v in out):
             return _Joint(out), lambda v: tuple(v.parts)
         return None, None
@@ -228,7 +220,7 @@ def _split_output(out: Any) -> tuple:
         cls = type(out)
         if _is_tensor(value):
             return value, lambda v: cls(**{name: v})
-        # Z-Image img2img / inpaint omit return_dict=False: Transformer2DModelOutput(sample=list).
+        # Z-Image img2img / inpaint return Transformer2DModelOutput(sample=list).
         if type(value) is list and _same_shape_tensors(value):
             return _torch().stack(value), lambda v: cls(**{name: list(v.unbind(0))})
         return None, None
@@ -236,8 +228,6 @@ def _split_output(out: Any) -> tuple:
 
 
 class _Joint:
-    """Several predictions from one call, stored and extrapolated stream by stream."""
-
     __slots__ = ("parts",)
 
     def __init__(self, parts: Any) -> None:
@@ -258,7 +248,6 @@ _TIMESTEP_NAMES = ("timestep", "timesteps", "t")
 
 
 def _timestep_slot(signature: Any) -> tuple:
-    """(name, positional index or None) of the timestep parameter; Z-Image passes it positionally."""
     try:
         params = list(signature.parameters.values())
     except Exception:  # noqa: BLE001
@@ -279,8 +268,7 @@ def _timestep_of(
     kwargs: dict,
     slot: tuple = ("timestep", None),
 ) -> Any:
-    """Timestep as a one-element float32 tensor (no host sync), taken as the max over tokens: a
-    per-token mask times t is 0 on conditioned tokens, and taylor1 would silently reuse."""
+    """Max over tokens: conditioned tokens have t = 0, and taylor1 would silently reuse."""
     name, index = slot
     t = kwargs.get(name)
     if t is None and index is not None and index < len(args):
@@ -295,12 +283,12 @@ def _timestep_of(
     return None
 
 
-# MiniMax-H3 token_tags of the (video, audio) output streams; each stream steps its own shifted schedule.
+# MiniMax-H3 token_tags of the (video, audio) output streams.
 _JOINT_STREAM_TAGS = (0, 2)
 
 
 def _stream_timesteps(kwargs: dict) -> Optional[tuple]:
-    """Per-stream target timestep: min over the stream's rows (conditioning rows sit at or above it); no host sync."""
+    """Min over each stream's rows: conditioning rows sit at or above the target timestep."""
     torch = _torch()
     ts, idx, tags = kwargs.get("timestep"), kwargs.get("timestep_indices"), kwargs.get("token_tags")
     if not (_is_tensor(ts) and _is_tensor(idx) and _is_tensor(tags)):
@@ -352,8 +340,6 @@ class _Stored:
 
 
 class StaticStepSkip:
-    """Outer forward layer skipping scheduled calls per CFG branch (``cache_context`` name, else call ordinal)."""
-
     _unsloth_outer_forward = True
 
     def __init__(
@@ -397,11 +383,8 @@ class StaticStepSkip:
         self._warned_container = False
         self.stats = {"calls": 0, "computed": 0, "skipped": 0}
         self.last_stats = dict(self.stats)
-        # Account whose generation produced the counters; status shows them to that account only.
         self.owner: Optional[str] = None
-        # Of the last armed forward: the post-render reset empties the plan but status still reports it.
         self.planned_skips = 0
-        # Set while fronting a whole-module compiled call (front_compiled_call): computes run through it.
         self.compiled_call: Any = None
         self._inside = False
         self.reset(None)
@@ -415,8 +398,7 @@ class StaticStepSkip:
         owner: Optional[str] = None,
         compute_all: bool = False,
     ) -> "StaticStepSkip":
-        """steps None computes all; keep_stats sums across chunks; a new owner never inherits
-        counts; compute_all counts but skips nothing (an auto skip on an unmeasured workflow)."""
+        """compute_all counts calls but skips nothing; keep_stats sums across chunks."""
         self.plan = (
             static_schedule(
                 steps,
@@ -433,7 +415,6 @@ class StaticStepSkip:
         self.last_skip = skips[-1] if skips else -1
         if steps is not None:
             self.planned_skips = len(skips)
-            # Whether this generation's plan is a measured mask (status survives the post-render reset).
             self.masked = bool(self.plan) and bool(_mask_for(self.masks, len(self.plan)))
         self.step_signal = bool(step_signal)
         # An empty schedule still counts, so status never reports the previous generation's skips.
@@ -445,7 +426,6 @@ class StaticStepSkip:
         if keep_stats:
             return self
         if self.stats["calls"] or self.counting:
-            # Kept for status past the per-call reset; arming a new generation clears it (no stale counts).
             self.last_stats = dict(self.stats)
         self.stats = {"calls": 0, "computed": 0, "skipped": 0}
         if steps is not None and owner != self.owner:
@@ -481,7 +461,7 @@ class StaticStepSkip:
 
     def __call__(self, *args, **kwargs):
         if self._inside:
-            # The compiled call this layer fronts reads ``forward`` (this layer): run what it wraps.
+            # The compiled call reads ``forward`` (this layer): run what it wraps.
             return self._forward(args, kwargs)
         return self._dispatch(args, kwargs)
 
@@ -602,7 +582,6 @@ def _context_wrapper(skip: StaticStepSkip, module: Any, prior: Any) -> Any:
 
 
 def _denoiser(pipe: Any) -> Any:
-    """The step denoiser: ``pipe.transformer``, else a U-Net pipeline's ``pipe.unet`` (SDXL)."""
     transformer = getattr(pipe, "transformer", None)
     return transformer if transformer is not None else getattr(pipe, "unet", None)
 
@@ -611,10 +590,7 @@ _OPAQUE = False
 
 
 def _opaque_to_dynamo() -> None:
-    """A whole-module compile (``nn.Module.compile``: the SDXL U-Net) traces ``_call_impl`` into the forward slot,
-    i.e. into this layer: dynamo then guards on its step counters and recompiles every step until the recompile
-    limit drops the compile. The schedule's frames run outside dynamo; only ``_forward`` (the wrapped forward) is
-    traced, as its own frame, so the denoiser is compiled exactly as without the layer."""
+    """Keeps dynamo from guarding on the step counters, which would recompile every step."""
     global _OPAQUE
     if _OPAQUE:
         return
@@ -623,10 +599,8 @@ def _opaque_to_dynamo() -> None:
         if not callable(disable):
             return
         _OPAQUE = True
-        # Frames that reach the forward: skipped themselves, their callees still traced (recursive=False).
         for name in ("__call__", "_dispatch", "_compute"):
             setattr(StaticStepSkip, name, disable(getattr(StaticStepSkip, name), recursive = False))
-        # Pure bookkeeping: never traced at all.
         for name in ("_remember", "_skipped"):
             setattr(StaticStepSkip, name, disable(getattr(StaticStepSkip, name)))
         module = sys.modules[__name__]
@@ -652,12 +626,7 @@ def _find(pipe: Any) -> Optional[StaticStepSkip]:
 
 
 def front_compiled_call(module: Any) -> bool:
-    """Put ``module``'s skip layer in front of its whole-module compiled call (``Module.compile``).
-
-    ``Module.__call__`` serves such a module from ``_compiled_call_impl``, which reads ``forward`` (this layer)
-    inside the compiled region: a CUDA graph captured around that call (GraphedCompiledCall) would bake one
-    computed step in and replay it on every step, bypassing the schedule. In front, the layer decides first and
-    computes through the call; the call's own read of ``forward`` passes straight through."""
+    """A CUDA graph around the compiled call would bake in one step, so the layer decides in front of it."""
     skip = getattr(module, "__dict__", {}).get(_SLOT)
     if not isinstance(skip, StaticStepSkip) or skip.module is not module:
         return False
@@ -671,7 +640,6 @@ def front_compiled_call(module: Any) -> bool:
 
 
 def fronting_skip(module: Any) -> Optional[StaticStepSkip]:
-    """The skip layer sitting at ``module._compiled_call_impl`` (``front_compiled_call``), else None."""
     call = getattr(module, "_compiled_call_impl", None)
     return call if isinstance(call, StaticStepSkip) and call.module is module else None
 
@@ -698,7 +666,7 @@ def install_static_step_skip(
     settings: Optional[dict] = None,
     logger: Any = None,
 ) -> Optional[str]:
-    """``TC_STATIC`` or None (uncached). Never sets ``_unsloth_step_cache``, which runs the CUDA graph eager."""
+    """Never sets ``_unsloth_step_cache``, which runs the CUDA graph eager."""
     transformer = _denoiser(pipe)
     if transformer is None:
         _warn(logger, "pipeline has no transformer or unet")
@@ -747,10 +715,9 @@ def install_static_step_skip(
         if prior_ctx is not None or callable(getattr(type(transformer), "cache_context", None)):
             skip._ctx = _context_wrapper(skip, transformer, prior_ctx)
             slots["cache_context"] = skip._ctx
-        # Written into the instance dict, like GraphedForward: nn.Module.__setattr__ would inspect it.
+        # Write to the instance dict: nn.Module.__setattr__ would inspect the value.
         slots["forward"] = skip
         slots[_SLOT] = skip
-        # Already whole-module compiled: decide in front of the compiled call, never inside its trace.
         front_compiled_call(transformer)
     except Exception as exc:  # noqa: BLE001 - best-effort, the load proceeds uncached
         _warn(logger, str(exc))
@@ -792,8 +759,7 @@ def reset_static_step_skip(
 
 
 def rewind_static_step_skip(pipe: Any) -> bool:
-    """A new trajectory inside one engine call (a facade running several modular calls): restart the step count
-    and drop cached residuals; the plan and the stats carry on."""
+    """Restarts the step count and drops cached residuals for a new trajectory."""
     skip = _find(pipe)
     if skip is None or not skip.counting:
         return False
@@ -811,7 +777,6 @@ def mark_step_end(pipe: Any) -> None:
 
 
 def static_skip_is_auto(pipe: Any) -> bool:
-    """Whether the installed layer came from the auto policy (measured per workflow) rather than an explicit ask."""
     skip = _find(pipe)
     return bool(skip is not None and skip.auto)
 
@@ -822,7 +787,7 @@ def static_skip_stats(pipe: Any) -> Optional[dict]:
 
 
 def static_skip_view(pipe: Any) -> tuple:
-    """(owner, stats) read in that order, so a new owner is never paired with the previous owner's counts."""
+    """Reads the owner first, so a new owner is never paired with the previous owner's counts."""
     skip = _find(pipe)
     if skip is None:
         return None, None
@@ -831,7 +796,7 @@ def static_skip_view(pipe: Any) -> tuple:
 
 
 def uninstall_static_step_skip(pipe: Any) -> bool:
-    """Restore what the layer wrapped; if something wrapped it later (an offload hook), disarm to a passthrough."""
+    """Disarms to a passthrough when something (an offload hook) wrapped the layer later."""
     skip = _find(pipe)
     if skip is None:
         return False

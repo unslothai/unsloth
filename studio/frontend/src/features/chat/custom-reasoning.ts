@@ -17,7 +17,6 @@ export type CustomReasoningConfig = {
   style: CustomReasoningStyle;
 };
 
-/** Cached or legacy malformed contracts fail closed. */
 export function normalizeCustomReasoningConfig(
   value: unknown,
 ): CustomReasoningConfig | undefined {
@@ -45,7 +44,6 @@ export function customSendsEffort(value: unknown): boolean {
   );
 }
 
-/** Studio's generic controls; the backend alone translates them to the selected wire style. */
 export function customReasoningRequestFields(
   value: unknown,
   enabled: boolean,

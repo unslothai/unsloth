@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastModel / FastLanguageModel pre-Volta fast_inference fallback; sliced with `ast` because importing the loader needs a GPU."""
-
 import ast
 import types
 from pathlib import Path
@@ -18,8 +16,6 @@ def loader_class(request):
 
 
 def _is_fast_inference_fallback(node):
-    """`if fast_inference and <condition>:` whose body only prints, sets fast_inference = False and drops the
-    vLLM kwargs."""
     if not (
         isinstance(node, ast.If)
         and not node.orelse
@@ -60,9 +56,7 @@ def _fast_inference_blocks(cls_name):
                 and node.test.id == "fast_inference"
                 and "GB10" in ast.unparse(node)
             ):
-                # The pre-Volta gate comes first among the `if fast_inference and ...:` fallbacks that run before
-                # vLLM is required (#20096 added the bitsandbytes stand-in one in between); those others only ever
-                # switch fast_inference off, so they are skipped here and must stay fallbacks of that shape.
+                # Skip later fallbacks (#20096); they only switch fast_inference off and must keep that shape.
                 j = i - 1
                 while j >= 0 and _is_fast_inference_fallback(body[j]):
                     if "get_device_capability" in ast.unparse(body[j].test):
@@ -75,7 +69,6 @@ def _fast_inference_blocks(cls_name):
 
 
 def _drop_helper():
-    # The real helper the fallbacks call, sliced the same way.
     tree = ast.parse(LOADER_PATH.read_text(encoding = "utf-8"))
     nodes = [
         n

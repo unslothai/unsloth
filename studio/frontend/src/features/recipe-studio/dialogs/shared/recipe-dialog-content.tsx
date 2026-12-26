@@ -7,7 +7,7 @@ import { DialogContent } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { focusRecipeDialogOnOpen } from "./recipe-dialog-focus";
 
-/** Firefox's .scroll-rounded clip would cut the edge shadow, so an inner viewport scrolls. */
+/** An inner viewport scrolls, or Firefox clips the shadow. */
 export function RecipeDialogContent({
   className,
   viewportClassName,

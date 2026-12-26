@@ -8,7 +8,7 @@ export interface ReplyView {
   truncated: boolean;
 }
 
-/** Prefer the detail's reply: falling back to the row preview mid-stream shrinks the box and loses scroll position. */
+/** A mid-stream row preview loses scroll. */
 export function replyView(
   entry: ApiMonitorEntry,
   detail: ApiMonitorEntry | undefined,

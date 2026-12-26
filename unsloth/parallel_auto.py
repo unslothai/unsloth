@@ -1,25 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PARALLEL=auto: plain DDP when the model and its training state fit on every GPU, else native FSDP2.
-
-Decided once per process (first Unsloth `from_pretrained`, else first Trainer) by writing UNSLOTH_FSDP2=0 / 1;
-the ranks agree with one collective. Fits = weights + DDP training state + _ACTIVATION_SHARE of the GPU <= capacity.
-Conservative by construction: only loads modelled exactly through the loader's own helpers are sized; anything
-else (quantization_config, fp8, vLLM, FORCE_FLOAT32 / CUSTOM_DTYPE, unknown dtype, subfolder, unreadable
-config / header) declines to FSDP2, the launcher default, with the reason in the rank 0 line. A gguf_file load
-is not sized either: FSDP2, or DDP when this torch's FSDP2 would refuse its gguf_packed blocks (no
-fully_shard(ignored_params)); a built model with packed weights on such a torch takes DDP too.
-
-A LoRA / QLoRA load that does not fit takes DDP + from_pretrained(offload_layers = "auto") instead of FSDP2
-when block swap can stream it: at most half of the weights over the GPU budget, no NVLink between the GPUs
-(NVML; on ROCm, KFD's XGMI topology; unknown keeps FSDP2), one node, enough host RAM per local rank, and
-UNSLOTH_PARALLEL_AUTO_OFFLOAD not 0. Streaming beats sharded FSDP2 on Kaggle 2x T4 (Qwen3-8B 16-bit LoRA:
-12.3 vs 18.8 s/step). An explicit offload_layers = N takes DDP, which swaps whole layers.
-
-A MoE that does not fit DDP and that DDP cannot stream takes expert parallel instead of FSDP2, with
-offload_layers = N if memory is short (_ep_offload_plan).
-"""
+"""UNSLOTH_PARALLEL=auto: picks DDP, native FSDP2 or expert parallel once per process by estimated memory."""
 
 from __future__ import annotations
 
@@ -47,9 +29,8 @@ FLAG = "UNSLOTH_PARALLEL"
 RESOLVED = "UNSLOTH_PARALLEL_AUTO_RESOLVED"
 BUDGET = "UNSLOTH_PARALLEL_AUTO_GB"
 OFFLOAD = "UNSLOTH_PARALLEL_AUTO_OFFLOAD"
-# Exported when the parent streamed its load, so a child's first load streams too: "1" for ddp, N layers for ep.
+# "1" for ddp, N layers for ep: a child's first load streams when its parent's did.
 OFFLOAD_RESOLVED = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED"
-# "1": the resolved DDP / EP layout fit only through the chunked optimizer state offload credit.
 OFFLOAD_CREDIT = (
     "UNSLOTH_PARALLEL_AUTO_OFFLOAD_CREDIT"  # "trainable,largest,charged,headroom" (_offload_credit)
 )
@@ -61,26 +42,21 @@ _EP_AUTO_FAMILIES = (
     "qwen3_moe", "olmoe", "glm4_moe", "gpt_oss", "llama4", "qwen3_vl_moe", "gemma4", "qwen4_moe",
 )  # fmt: skip
 _EXPERT_COUNT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
-# Matches loader_utils._plan_fits_first_device. Kaggle 2x T4 sweep: DDP training peak above post-setup
-# reserved was 0.97 GB median, 3.04 GB p90 (21% of a 14.56 GB T4).
+# Matches loader_utils._plan_fits_first_device.
 _ACTIVATION_SHARE = 0.2
-# Qwen4-35B in 4-bit on a 24 GB card reserved 22.2 GiB over 48 steps; _ACTIVATION_SHARE would allow only 20.7.
 _EP_ACTIVATION_SHARE = 0.27
-# The GGUF sizes count every expert adapter (a prequantized bitsandbytes stack's are undercounted): the same run less
-# those is 5.2 GiB.
+# The GGUF sizes count every expert adapter; a prequantized bitsandbytes stack's are undercounted.
 _EP_GGUF_ACTIVATION_SHARE = 0.22
-# Layers' worth of slots that offload_layers = N keeps on the GPU: the running layer and prefetch_depth (2) more.
+# Layers kept on the GPU by offload_layers = N: the running one plus prefetch_depth (2).
 _EP_SWAP_SLOTS = 3
 _LORA_RANK = 16  # get_peft_model's default r
 _GiB = 1024**3
 _TRUTHY = ("1", "true", "yes", "on")
 _EMBEDDING_NAMES = ("embed", "wte", "wpe", "lm_head", "output_layer", "shared")
 
-# DDP + block swap instead of sharded FSDP2: at most this share of the weights streams from host RAM
-# (FSDP2 moves half of them per micro-batch at 2 ranks, so block swap moves fewer bytes up to here).
+# At most this share of the weights streams: at 2 ranks FSDP2 moves half of them per micro-batch.
 _OFFLOAD_MAX_SHARE = 0.5
-# Host RAM per local rank for the streamed bytes: block swap pins only while max(4 GiB, 15%) stays free, and
-# a load stages a layer beside its pinned copy.
+# Block swap pins only while max(4 GiB, 15%) stays free, and a load stages a layer beside its pinned copy.
 _OFFLOAD_HOST_FACTOR = 1.5
 _OFFLOAD_HOST_RESERVE = 4 * 1024**3
 # Planner's default reserve assumes adamw_8bit and no DDP bucket copy: too small for streamed DDP.
@@ -128,7 +104,7 @@ def check_auto_env(environ = None):
                 f"{name}={environ.get(name)} asks for another axis. Give the whole layout instead, e.g. "
                 f'{FLAG}="tp=2,fsdp=1".'
             )
-    # After it: a parent that picked FSDP2 exported UNSLOTH_FSDP2 and accelerate's FSDP env itself.
+    # A parent that picked FSDP2 exported UNSLOTH_FSDP2 and accelerate's FSDP env itself.
     if inherited in (DDP, FSDP2) and fsdp2 == ("1" if inherited == FSDP2 else "0"):
         offload = inherited == DDP and str(environ.get(OFFLOAD_RESOLVED, "")).strip() == "1"
         _STATE.update(
@@ -252,8 +228,7 @@ def _offloaded_state_bytes(
     optim = None,
     largest = 0,
 ):
-    """Device bytes of optimizer state under UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1: a staged chunk (never below the
-    `largest` parameter's state) plus the _RESIDENT GiB budget. `auto` residency only fills spare memory."""
+    """Device bytes of optimizer state: under offload, one staged chunk plus the _RESIDENT budget."""
     env = "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"
     if os.environ.get(env, "0").strip().lower() not in _TRUTHY:
         return int(state_bytes)
@@ -287,8 +262,7 @@ def _state_with_offload(
 
 
 def _full_finetune_bucket_copy():
-    """Whether DDP full finetuning keeps a bucket copy beside the gradients: not under _ddp_defaults' bucket view
-    (GA 1: the gradients are the buckets) plus lazy buckets (GA >= 2: freed after backward, torch >= 2.15)."""
+    """Bucket view (GA 1) plus lazy buckets (GA >= 2, torch >= 2.15) avoid the DDP bucket copy."""
     if os.environ.get("UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW", "1") == "0":
         return True
     if os.environ.get("UNSLOTH_DDP_LAZY_BUCKETS", "").strip().lower() in (
@@ -332,7 +306,7 @@ def _parse_budget(raw):
 
 
 def _local_cuda_device(torch):
-    """cuda:LOCAL_RANK without making it current; the current device if LOCAL_RANK exceeds the visible count."""
+    """cuda:LOCAL_RANK without making it current, else the current device."""
     try:
         local = int(os.environ.get("LOCAL_RANK", ""))
     except ValueError:
@@ -343,8 +317,7 @@ def _local_cuda_device(torch):
 
 
 def _fp8_kept_on_load():
-    """Whether this rank's device keeps FP8 checkpoint weights FP8. A CUDA GPU below compute capability 8.9
-    (and CPU) has transformers dequantize them to 16-bit on load (verify_fp8_support_if_applicable)."""
+    """transformers dequantizes FP8 to 16-bit on load on CPU and on CUDA GPUs below compute capability 8.9."""
     try:
         import torch
         from .rocm_build import is_rocm_torch
@@ -360,9 +333,7 @@ def _fp8_kept_on_load():
 
 
 def _fp8_to_nf4_armed(explicit_4bit, config):
-    """Whether a 4bit load of this FP8 checkpoint quantizes it to NF4, by maybe_arm_fp8_to_nf4's checks: an
-    explicit load_in_4bit or UNSLOTH_FP8_TO_NF4=1 (not =0), a block-FP8 config whose experts are not already
-    packed, no Mistral-format view, and the transformers / bitsandbytes it needs. `config` is a thunk."""
+    """Must match maybe_arm_fp8_to_nf4's checks; `config` is a thunk."""
     mode = os.environ.get("UNSLOTH_FP8_TO_NF4", "").strip().lower()
     if mode in ("0", "false", "off", "no") or not (
         explicit_4bit or mode in ("1", "true", "on", "yes", "force")
@@ -391,8 +362,7 @@ def _fp8_to_nf4_armed(explicit_4bit, config):
 
 
 def _budget(held = 0, held_cuda = 0):
-    """Returns (capacity, total) bytes for this rank, total being the margin's device size; on CUDA,
-    capacity is free + reusable cache + held_cuda, not other live tensors."""
+    """(capacity, total) bytes for this rank; on CUDA capacity is free + reusable cache + held_cuda."""
     raw = str(os.environ.get(BUDGET, "")).strip()
     if raw:
         value = _parse_budget(raw)
@@ -416,12 +386,12 @@ def _budget(held = 0, held_cuda = 0):
 
 
 def _gather(entry):
-    """[entry of every rank], creating the process group the Trainer would create if none exists yet."""
+    """Gathers every rank's entry, creating the process group the Trainer would create if none exists yet."""
     import torch
     import torch.distributed as dist
 
     if not dist.is_initialized():
-        # Native FSDP2's own default group: NCCL on CUDA, gloo where NCCL is missing (Windows CUDA builds).
+        # NCCL on CUDA, gloo where NCCL is missing (Windows CUDA builds).
         from .models.fsdp2_native import _ensure_process_group
 
         cuda = torch.cuda.is_available()
@@ -433,7 +403,7 @@ def _gather(entry):
 
 
 class _Route(Exception):
-    """Raised by an estimate whose load is not sized but has one route that works: `choice` with `why`."""
+    """Raised by an estimate whose load is not sized but has one route that works."""
 
     def __init__(self, choice, why):
         super().__init__(why)
@@ -441,8 +411,7 @@ class _Route(Exception):
 
 
 def _fsdp2_keeps_packed():
-    """Native FSDP2 keeps packed (integer-coded) weights replicated through fully_shard(ignored_params), torch
-    2.7+; without it shard_model refuses them, so auto must not pick FSDP2 for such a model."""
+    """Without fully_shard(ignored_params) (torch 2.7+), shard_model refuses packed weights."""
     try:
         import inspect
 
@@ -461,9 +430,7 @@ def _packed_refused_why(what):
 
 
 def _gguf_route(call):
-    """A gguf_file load is not sized from safetensors (a repo may hold other files beside the GGUF): native FSDP2,
-    which shards the dequantized weights and keeps gguf_packed = True blocks replicated; DDP when this torch's
-    FSDP2 would refuse those blocks."""
+    """A gguf_file load is not sized from safetensors: the repo may hold other files beside the GGUF."""
     packed = bool(call.get("gguf_packed"))  # the loader's rule: the kwarg only
     if packed and not _fsdp2_keeps_packed():
         raise _Route(DDP, _packed_refused_why("gguf_packed = True blocks"))
@@ -665,8 +632,7 @@ def _nvml_library():
 
 
 def _nvlink_active(lib = None, visible = None):
-    """True if two visible GPUs share an active NVLink (direct or NVSwitch), False if none do, None if NVML can't tell.
-    A lone visible GPU (one GPU per rank) counts any active link: its peers are the other ranks' GPUs."""
+    """None if NVML can't tell; a lone visible GPU counts any active link, as its peers are other ranks' GPUs."""
     lib = _nvml_library() if lib is None else lib
     if lib is None:
         return None
@@ -752,7 +718,7 @@ def _kfd_properties(path):
 
 
 def _xgmi_active(root = None):
-    """True if two AMD GPUs here share an XGMI link, False if none do, None when KFD's topology cannot tell."""
+    """Whether two AMD GPUs here share an XGMI link; None when KFD's topology cannot tell."""
     root = root or _KFD_TOPOLOGY
     try:
         nodes = {int(name): os.path.join(root, name) for name in os.listdir(root) if name.isdigit()}
@@ -804,7 +770,7 @@ def _host_memory():
 
 
 def _host_share():
-    """Available host RAM / local ranks (every local rank reads the same number), 0 when unknown."""
+    """Every local rank reads the same available host RAM, so divide it; 0 when unknown."""
     try:
         return int(_host_memory()[1]) // _local_world()
     except Exception:
@@ -826,7 +792,7 @@ def _discrete_cuda_why():
 
 
 def _block_swap_refusal(call):
-    """Why from_pretrained(offload_layers = "auto") would not stream this load (the loaders' refusals), else None."""
+    """Must mirror the loaders' own refusals of from_pretrained(offload_layers = "auto")."""
     requested = call.get("offload_layers", call.get("block_swap_layers"))
     if requested is not None and requested != "auto" and not requested:
         return "offload_layers = 0 was passed"
@@ -858,8 +824,7 @@ def _block_swap_refusal(call):
         return "a state_dict load cannot stream from host RAM"
     if call.get("use_safetensors") is False:
         return "block swap needs a safetensors checkpoint"
-    # The loaders' signatures default to DEFAULT_DEVICE_MAP, so any other value, None included, was passed: the
-    # loaders neither move device_map = None to this rank's GPU nor stream it (zero offloaded layers).
+    # The loaders default to DEFAULT_DEVICE_MAP, so any other value, None included, was passed.
     if "device_map" in call and type(call["device_map"]).__name__ != "_DefaultDeviceMap":
         return f"device_map = {call['device_map']!r} was passed"
     try:
@@ -870,7 +835,7 @@ def _block_swap_refusal(call):
         origin = None
     if not origin:
         return "this unsloth_zoo has no block swap"
-    # The loaders fall back to zero offloaded layers when either is missing, so read for both, by source.
+    # The loaders fall back to zero offloaded layers when either is missing.
     for file, fn in (
         ("block_swap.py", "load_layers_to_host"),
         ("device_map_planner.py", "plan_block_swap"),
@@ -887,7 +852,7 @@ def _block_swap_refusal(call):
 
 
 def _checkpoint_quant_method(name, call, revision):
-    """config.json's quantization_config.quant_method (None when unquantized); raises when unreadable."""
+    """None when unquantized; raises when unreadable."""
     quant = getattr(_config(name, call, revision), "quantization_config", None)
     if quant is None:
         return None
@@ -900,7 +865,7 @@ def _checkpoint_quant_method(name, call, revision):
 
 
 def _checkpoint_block_swap_refusal(name, call, revision, tensors, model_types):
-    """The checkpoint side of _block_swap_refusal: block swap rebuilds the host layers as dense or bnb 4-bit."""
+    """Block swap rebuilds the host layers as dense or bnb 4-bit."""
     if any(dt.startswith("F8") or dt == "I32" for _, dt, _ in tensors):
         return "block swap does not rebuild FP8 or int32-packed (GPTQ / AWQ) layers"
     try:
@@ -919,7 +884,6 @@ def _host_want(streamed):
 
 
 def _offload_plan(weights, need, capacity, refusal):
-    """(True, why) when DDP + offload_layers = "auto" should replace sharded FSDP2 on this rank, else (False, why)."""
     if refusal:
         return False, refusal
     if str(os.environ.get(OFFLOAD, "")).strip().lower() in _FALSY:
@@ -1008,9 +972,7 @@ def _resolve(
     install_trainer_init,
     offload = None,
 ):
-    """Run once: `estimate()` -> (weights, state, held); agree over ranks; write UNSLOTH_FSDP2. `offload`, a dict
-    the estimate fills with "refusal" (None when block swap can stream the load), lets a load that does not
-    fit take DDP + offload_layers = "auto" (_offload_plan on every rank) instead of FSDP2."""
+    """`estimate()` returns (weights, state, held); a None "refusal" in `offload` means block swap can stream."""
     if _STATE["choice"] is not None or not auto_requested():
         return _STATE["choice"]
     world = _world(os.environ)
@@ -1120,8 +1082,7 @@ def _resolve(
 
 
 def _set_offload_credit(credit, headroom):
-    """Record (and export for check_auto_env in child processes) a load charged with offload credit: its moments
-    `charged` for `trainable` parameters (the `largest` one staged whole), and the tightest rank's `headroom`."""
+    """Exported for check_auto_env in child processes; `headroom` is the tightest rank's."""
     if not credit:
         _STATE["offload_credit"] = None
         os.environ.pop(OFFLOAD_CREDIT, None)
@@ -1254,7 +1215,7 @@ _PACKED = ("U8", "I8")
 
 
 def _with_variant(filename, variant):
-    # transformers' _add_variant (loader_utils._with_variant; tests stub that module).
+    # Mirrors transformers' _add_variant.
     if not variant:
         return filename
     head, ext = filename.rsplit(".", 1)
@@ -1262,8 +1223,7 @@ def _with_variant(filename, variant):
 
 
 def _safetensors_files(get, variant = None):
-    """model.safetensors, else the shards the index maps to (transformers' order); None when neither is complete
-    or config.json names other weights (transformers_weights)."""
+    """None when neither layout is complete or config.json names other weights (transformers_weights)."""
     config = get("config.json")
     if config is not None:
         import json
@@ -1328,7 +1288,7 @@ def _checkpoint_tensors(
             path = os.path.join(root, filename)
             return path if os.path.isfile(path) else None
 
-        # Without model.safetensors or a complete index (an adapter dir, other names): every file, as before.
+        # Without model.safetensors or a complete index (such as an adapter dir), every file counts.
         files = _safetensors_files(local, variant) or sorted(
             glob.glob(os.path.join(root, "*.safetensors"))
         )
@@ -1359,7 +1319,7 @@ def _checkpoint_tensors(
             )
         return _safetensors_headers(files)
     if subfolder or variant:
-        # get_safetensors_metadata reads the repo root's default names only: headers by range, single file first.
+        # get_safetensors_metadata reads only the default names in the repo root.
         from huggingface_hub import hf_hub_download, parse_safetensors_file_metadata
         from huggingface_hub.utils import EntryNotFoundError
 
@@ -1394,7 +1354,6 @@ def _checkpoint_tensors(
 
 
 def _is_quantizable(key, shape):
-    """A linear weight bitsandbytes quantizes on load: 2-D, not an embedding / output head / norm."""
     low = key.lower()
     return (
         len(shape) == 2
@@ -1410,7 +1369,7 @@ _NGRAM_TABLE_KEY = re.compile(
 _ENGRAM_TABLE_KEY = re.compile(
     r"^(?P<table>(?:.*\.)?(?:engram_tables\.\d+|layers\.\d+\.engram\.embed))\.(?:weight|weight_scale_inv|scale)$"
 )
-# Auto's on-GPU size threshold; mirrors unsloth_zoo's frozen_table_store._SMALL_TABLE_BYTES.
+# Must match unsloth_zoo's frozen_table_store._SMALL_TABLE_BYTES.
 _SMALL_TABLE_BYTES = 256 << 20
 
 
@@ -1443,14 +1402,9 @@ def _off_gpu_table_keys(tensors, full_finetuning = False):
 def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, full_finetuning = False,
                         dtype_bytes = 2, lora_rank = _LORA_RANK, skip_modules = None,
                         hidden_size = None, fp8 = "kept"):  # fmt: skip
-    """(weights bytes once loaded, trainable parameter count) for safetensors header entries. Quantizing on
-    load needs `skip_modules`, the loader's llm_int8_skip_modules: a linear whose name contains one stays
-    dense (a substring match keeps at least what the loader keeps). `fp8`, how F8_* weights load: "kept"
-    (1 byte), "dequantized" (model dtype: a 16bit / full finetuning load, or a device without FP8 compute),
-    either way with bitsandbytes off; "nf4" (fp8 -> NF4 while loading, the other linears stay dense) or
-    "nf4_all" (UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT=1: those quantize too)."""
+    """(loaded weight bytes, trainable parameter count); quantizing on load needs the loader's `skip_modules`."""
     packed = any(dt in _PACKED for _, dt, _ in tensors)
-    # An FP8 checkpoint keeps its own quantization unless armed for NF4: the loader turns bitsandbytes off.
+    # The loader turns bitsandbytes off for an FP8 checkpoint unless it is armed for NF4.
     fp8_checkpoint = any(dt.startswith("F8") for _, dt, _ in tensors)
     fp8_nf4 = fp8_checkpoint and fp8 in ("nf4", "nf4_all")
     quantize = (
@@ -1476,20 +1430,19 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
             )  # bnb 4-bit packs two codes per U8 byte, 8-bit one per I8
             numel_total += codes * numel
             if key.lower().endswith((".weight", ".weight_packed")) and len(shape) >= 1:
-                # Two codes per U8 byte; one side is hidden_size (a square undercounts MLP / GQA).
+                # One side is hidden_size; assuming a square matrix undercounts MLP / GQA.
                 params = codes * numel
                 if hidden_size and params % hidden_size == 0:
                     lora += lora_rank * (hidden_size + params // hidden_size)
                 else:
                     lora += lora_rank * 2 * int(math.sqrt(params))
             continue
-        # Float weights load in the model dtype; bnb quant state beside packed weights keeps its stored dtype.
-        # So do the block scales of a kept FP8 checkpoint (weight_scale_inv, float32).
+        # Quant state beside packed weights and scales of a kept FP8 checkpoint keep their stored dtype.
         quant_state = (
             packed
             and any(t in key for t in ("absmax", "quant_map", "quant_state", "nested_", ".SCB"))
         ) or (fp8_checkpoint and fp8 == "kept" and "scale" in key.rsplit(".", 1)[-1].lower())
-        # Kept FP8 weights stay 1 byte (never re-quantized), as the fsdp2 / pp load estimators count them.
+        # Kept FP8 weights stay 1 byte and are never re-quantized.
         is_fp8 = dt.startswith("F8")
         kept_fp8 = is_fp8 and fp8 == "kept"
         loaded = (
@@ -1498,8 +1451,7 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
             else stored
         )
         numel_total += numel
-        # A 3-D expert stack [E, in, out] is one tensor: E linears that quantize on a 4-bit load (bnb 8-bit only
-        # replaces nn.Linear, so it stays dense there), and get_peft_model's target_parameters LoRA is r * E * (in + out).
+        # A 3-D expert stack [E, in, out] quantizes only in 4-bit: bnb 8-bit replaces nn.Linear only.
         leaf = key.rsplit(".", 1)[-1].lower()  # a stack's quant scales / biases are not linears
         stacked = (
             len(shape) == 3
@@ -1526,8 +1478,7 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
 
 
 def _peft_base(name, call, revision):
-    """peft_config.base_model_name_or_path when `name` is a PEFT adapter, found the way the loaders find it
-    (PeftConfig.from_pretrained; a failure means not an adapter), else None."""
+    """The adapter's base model as PeftConfig finds it, or None when `name` is not an adapter."""
     if os.path.isdir(name) and not os.path.isfile(os.path.join(name, "adapter_config.json")):
         return None
     try:
@@ -1540,14 +1491,15 @@ def _peft_base(name, call, revision):
         )
     except Exception:
         return None
-    return getattr(config, "base_model_name_or_path", None) or None
+    base = getattr(config, "base_model_name_or_path", None) or None
+    from ._fp8_adapter import fp8_copy_source
+
+    return (fp8_copy_source(base) or {}).get("model_name", base)
 
 
 def _loader_precision():
-    """(bfloat16 supported, FORCE_FLOAT32 model types): the loader's own values."""
     from .models._utils import is_bfloat16_supported
     from .models.loader import FORCE_FLOAT32
-
     return bool(is_bfloat16_supported()), [str(x).lower() for x in FORCE_FLOAT32]
 
 
@@ -1567,7 +1519,7 @@ def _config(name, call, revision):
         trust_remote_code = bool(call.get("trust_remote_code")),
         **hub_kwargs,
     )
-    # Mirrors the loader: ModelOpt checkpoints may declare their format only in hf_quant_config.json.
+    # ModelOpt checkpoints may declare their format only in hf_quant_config.json.
     attach_hf_quant_config(
         config,
         token = call.get("token"),
@@ -1579,7 +1531,6 @@ def _config(name, call, revision):
 
 
 def _model_types(name, call, revision):
-    """The loader's model types for `name` (config.json only, read as the loader reads it)."""
     from unsloth_zoo.hf_utils import get_transformers_model_type
 
     trust = bool(call.get("trust_remote_code"))
@@ -1605,7 +1556,6 @@ def _quant_skip_modules(model_types):
 
 
 def _loaded_dtype(dtype, supports_bf16):
-    """None/auto: bfloat16 if supported else float16; unsupported bfloat16 becomes float16."""
     text = "" if dtype is None else str(dtype).lower()
     if dtype is None or text == "auto":
         return "bfloat16" if supports_bf16 else "float16"
@@ -1647,8 +1597,7 @@ _DEFAULT_DEQUANT_CHUNK = 1 << 31  # unsloth_zoo.mxfp4_stacked_experts._DEFAULT_C
 
 
 def _routed_stacks(routed, dtype_bytes):
-    """{(experts module, projection): (E, dense bytes of one expert in the model dtype)} for per-expert
-    (`experts.<e>.<proj>.weight*`) and fused 3-D (`experts.<stack>`) routed weight codes."""
+    """{(experts module, projection): (E, dense bytes of one expert in the model dtype)}"""
     from .models.packed_expert_loader import _EXPERT_KEY
 
     out = {}
@@ -1676,9 +1625,7 @@ def _ep_dequant_workspace(
     ep,
     cap = None,
 ):
-    """The model-dtype buffer one frozen packed experts call decodes this rank's experts into (the dequantize +
-    grouped GEMM path; the fused kernels never allocate it, so this is an upper bound): its widest stack, the fused
-    gate_up or the down projection, capped by the chunked decode's budget."""
+    """Upper bound on the dense decode buffer of one packed experts call; the fused kernels never allocate it."""
     stacks = {}
     for (module, proj), (E, dense) in _routed_stacks(routed, dtype_bytes).items():
         side = "down" if proj in _DOWN_PROJS else "gate_up"
@@ -1696,8 +1643,7 @@ def _dequant_chunk_cap():
 
 
 def _packed_expert_loading_missing():
-    """Why install_packed_expert_loading could not install here (None when it can): it needs zoo's packed
-    expert stacks and compressed-tensors' transformers 5 weight conversions."""
+    """Why packed expert loading cannot install here, or None when it can."""
     from .models import packed_expert_loader as pel
 
     if pel._zoo() is None or not hasattr(pel._zoo(), "Nvfp4ExpertParam"):
@@ -1715,8 +1661,7 @@ def _packed_expert_loading_missing():
 
 
 def _ep_packed_format(method, routed):
-    """(format, why): the per-expert packed checkpoint format packed_expert_loader reads for this rank's experts
-    only (its own header check, _format_of), or a refusal. Every experts module must be one complete format."""
+    """(format, why refused); every experts module must be in one complete per-expert format."""
     from .models import packed_expert_loader as pel
 
     why = _packed_expert_loading_missing()
@@ -1748,10 +1693,7 @@ def _ep_packed_format(method, routed):
 
 
 def _ep_packed_expert_bytes(fmt, routed, ep, dtype_bytes):
-    """Bytes one rank holds for packed per-expert routed experts after expert_parallel_loading: the codes, block
-    scales and per-expert global scales as stored (packed_expert_loader._fill copies their bytes; input_scale is
-    never loaded) for E / ep experts, plus the dequant workspace; dequantized 16-bit stacks under
-    UNSLOTH_PACKED_EXPERTS=0."""
+    """Bytes one rank holds for packed experts: stored tensors plus workspace; dense if UNSLOTH_PACKED_EXPERTS=0."""
     from .models.packed_expert_loader import _EXPERT_KEY, packed_experts_enabled
 
     if not packed_experts_enabled():
@@ -1771,12 +1713,9 @@ def _ep_packed_expert_bytes(fmt, routed, ep, dtype_bytes):
 
 
 def _ep_checkpoint_refusal(method, name, call, revision, tensors, routed, sizing):
-    """(why, kind) for this checkpoint's routed experts under expert_parallel_loading (tp_native's
-    _from_pretrained_sharded with experts_only): None / bitsandbytes and transformers' block FP8 keep only this
-    rank's expert stacks; compressed-tensors / ModelOpt per-expert NVFP4 and MXFP8 read only this rank's packed
-    experts. kind: None (16-bit / bitsandbytes), "fp8" or the packed format."""
+    """(why refused, kind); kind is None (16-bit / bitsandbytes), "fp8" or the packed format."""
     if method in (None, "bitsandbytes"):
-        # A bitsandbytes repo may keep another tensor in FP8 (Qwen4's n-gram table), which its own config covers.
+        # A bitsandbytes repo may keep a non-expert tensor in FP8 (Qwen4's n-gram table).
         checked = routed if method == "bitsandbytes" else tensors
         if any(dt.startswith("F8") or dt == "I32" for _, dt, _ in checked):
             return (
@@ -1803,9 +1742,7 @@ def _ep_checkpoint_refusal(method, name, call, revision, tensors, routed, sizing
         fmt, why = _ep_packed_format(method, routed)
         return why, fmt
     if method == "mxfp4":
-        # _ep_packed_load cuts a converter-built stack only when it lands in _parameters (zoo's packed MXFP4 or
-        # dequantized 16-bit); transformers' own MXFP4 kernels keep it outside, whole on every rank. Which path
-        # a load takes is decided while it loads (keep_mxfp4_experts_packed, the kernels hub), not from headers.
+        # Whether MXFP4 experts load in a layout that can be cut per rank is decided during the load, not from headers.
         return (
             "MXFP4 experts may keep transformers' kernel layout, which expert parallel loads whole",
             None,
@@ -1831,7 +1768,6 @@ def _ep_layers(tensors, routed, sizing, ep):
 
 
 def _ep_swap_slots(call):
-    """_EP_SWAP_SLOTS, or more when the load asks for a deeper prefetch."""
     depth = call.get("prefetch_depth")
     if depth is None:
         depth = (call.get("device_map_planner_kwargs") or {}).get("prefetch_depth")
@@ -1897,7 +1833,7 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
     expert_weights, expert_lora = checkpoint_estimate(routed, **sizing)
     local_weights = expert_weights // ep
     if kind == "fp8" and sizing.get("fp8") == "kept":
-        # Codes + scale grids as stored (checkpoint_estimate), plus the bf16 stack the dequant fallback decodes.
+        # Adds the bf16 stack that the dequant fallback decodes.
         local_weights += _ep_dequant_workspace(routed, sizing.get("dtype_bytes", 2), ep)
     elif kind not in (None, "fp8"):
         local_weights = _ep_packed_expert_bytes(kind, routed, ep, sizing.get("dtype_bytes", 2))
@@ -1927,7 +1863,6 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
 
 
 def resolve_for_load(loader, args, kwargs):
-    """First Unsloth `from_pretrained` under UNSLOTH_PARALLEL=auto: size the checkpoint before it loads."""
     if _STATE["choice"] is not None or not auto_requested():
         if _STATE.get("offload_pending"):
             # A child inheriting a streamed DDP decision: its first load streams like the parent's.
@@ -1985,7 +1920,7 @@ def resolve_for_load(loader, args, kwargs):
             None,
             False,
         ):
-            # The loader's precision then depends on the config / the fp8 route: not sized here.
+            # The loaded precision then depends on the config or the fp8 route.
             raise ValueError("a quantization_config or load_in_fp8 load is not sized")
         if call.get("fast_inference"):
             raise ValueError("vLLM (fast_inference) memory is not sized")
@@ -2001,7 +1936,7 @@ def resolve_for_load(loader, args, kwargs):
             load_in_8bit or call.get("load_in_16bit") or full
         )
         if not importlib.import_module("unsloth.device_type").ALLOW_BITSANDBYTES:
-            # The loaders' own gate: bitsandbytes unusable here, so 4bit / 8bit are off before the name maps.
+            # The loaders turn 4bit / 8bit off without usable bitsandbytes, before the name maps.
             load_in_4bit = load_in_8bit = False
         exact = bool(call.get("use_exact_model_name"))
         revision = call.get("revision")
@@ -2009,7 +1944,7 @@ def resolve_for_load(loader, args, kwargs):
         def mapped(repo, revision):
             if exact:
                 return repo
-            # The repo the loader loads: get_model_name maps a 4-bit mirror to its float repo and back.
+            # get_model_name maps a 4-bit mirror to its float repo and back, as the loader does.
             from .models.loader_utils import get_model_name
             return get_model_name(
                 repo,
@@ -2028,13 +1963,13 @@ def resolve_for_load(loader, args, kwargs):
         adapter = []
         base = _peft_base(name, call, revision)
         if base is not None:
-            # Before the base reaches a filesystem probe: a Hub adapter's UNC base, as the loaders refuse it.
+            # Must run before the base reaches a filesystem probe: a Hub adapter may name a UNC base.
             from types import SimpleNamespace
 
             from .models.loader import _refuse_network_share_adapter_base
 
             _refuse_network_share_adapter_base(name, SimpleNamespace(base_model_name_or_path = base))
-            # A PEFT adapter: the loaders load peft_config.base_model_name_or_path (mapped, no ref) and the adapter.
+            # The loaders load the adapter's base under its mapped name, without the caller's revision.
             adapter = _checkpoint_tensors(
                 name, token = call.get("token"), revision = revision,
                 cache_dir = call.get("cache_dir"), local_files_only = call.get("local_files_only", False),
@@ -2048,7 +1983,7 @@ def resolve_for_load(loader, args, kwargs):
         )  # fmt: skip
         from .models.mapper import bf16_repo_loads_16bit
 
-        # The loader's own rule, on the mapped name as the loader applies it: a -bf16 Hub repo turns 4bit / 8bit off.
+        # As in the loader, a -bf16 Hub repo (by its mapped name) turns 4bit / 8bit off.
         load_in_16bit = bool(call.get("load_in_16bit")) or bf16_repo_loads_16bit(
             name, call.get("load_in_16bit")
         )
@@ -2066,12 +2001,11 @@ def resolve_for_load(loader, args, kwargs):
                 f"{model_types[0]} loads in a forced float32 mode on float16; not sized"
             )
         if full:
-            # FastBaseModel.post_patch_model: fp32 master weights unless bf16 and float32_mixed_precision is not True.
+            # Mirrors FastBaseModel.post_patch_model, which decides when master weights are fp32.
             fp32_master = loaded != "bfloat16" or call.get("float32_mixed_precision") is True
             dtype_bytes = 4 if fp32_master else 2
         quantize = (load_in_4bit or load_in_8bit) and not load_in_16bit
         if full and any(dt in _PACKED for _, dt, _ in tensors):
-            # _dequantize_bitsandbytes_for_full_finetuning turns packed weights dense before training.
             raise ValueError("full finetuning a pre-quantized checkpoint dequantizes it; not sized")
         fp8 = "kept"
         if any(dt.startswith("F8") for _, dt, _ in tensors):
@@ -2127,7 +2061,7 @@ def resolve_for_load(loader, args, kwargs):
             largest = optimizer_state_bytes() * largest_trainable,
         )
         if state < full_state:
-            # The Trainer's optimizer is not known yet: resolve_for_trainer re-charges it (_check_load_offload_credit).
+            # The Trainer's optimizer is not known yet: _check_load_offload_credit re-charges it.
             moments = trainable * optimizer_state_bytes() - (full_state - state)
             probe["credit"] = dict(trainable = trainable, largest = largest_trainable, charged = moments)
         if _ep_auto_enabled():
@@ -2154,7 +2088,7 @@ def resolve_for_load(loader, args, kwargs):
         and _STATE.get("offload")
         and kwargs.get("offload_layers", kwargs.get("block_swap_layers")) is None
     ):
-        # The streamed DDP layout: this load keeps what does not fit in host RAM (the loader plans how much).
+        # This load keeps what does not fit in host RAM; the loader plans how much.
         kwargs["offload_layers"] = "auto"
     if (
         choice == DDP
@@ -2168,7 +2102,7 @@ def resolve_for_load(loader, args, kwargs):
 
 
 def _supplied(optimizer):
-    """(class, settings) of a Trainer `optimizers[0]` instance or an `optimizer_cls_and_kwargs` (class, kwargs)."""
+    """(class, settings) of an optimizer instance, an optimizer class or a (class, kwargs) pair."""
     if isinstance(optimizer, (tuple, list)):
         cls, kwargs = (tuple(optimizer) + (None, None))[:2]
         return cls, [dict(kwargs or {})]
@@ -2179,8 +2113,7 @@ def _supplied(optimizer):
 
 
 def _custom_state_bytes(optimizer):
-    """Persistent state per parameter of a supplied optimizer, by its class (torch.optim / bitsandbytes names) and
-    settings; any other class keeps the AdamW charge, as an unknown `optim` name does."""
+    """State bytes per parameter by optimizer class name; an unknown class is charged as AdamW."""
     cls, groups = _supplied(optimizer)
     name = getattr(cls, "__name__", "").lower()
 
@@ -2203,12 +2136,11 @@ def _custom_state_bytes(optimizer):
 
 
 def _custom_optim(optimizer):
-    """A supplied optimizer (_supplied): "custom:chunked" when state_offload steps it chunked (_grad_only_step, not
-    paged, no Q-GaLore weight_quant), else "custom"."""
+    """ "custom:chunked" when state_offload can step the supplied optimizer in chunks, else "custom"."""
     cls, groups = _supplied(optimizer)
     if isinstance(optimizer, (tuple, list)):
         optimizer = cls
-    # Paged bitsandbytes state is not offloaded: a Paged* class, is_paged in its kwargs, or a paged instance.
+    # Paged bitsandbytes state is not offloaded.
     paged = "paged" in getattr(cls, "__name__", "").lower() or getattr(optimizer, "is_paged", False)
     # Unsloth's bitsandbytes stand-in only claims paging (state_offload._pages_state).
     if getattr(cls, "_unsloth_state_not_paged", False):
@@ -2230,8 +2162,7 @@ def _custom_optim(optimizer):
 
 
 def _trainer_optim(training_args, optimizer = None):
-    """The Trainer's optim name; adamw_flash (adamw_torch + an optim_args marker, flash_adamw._is_marked) by its own,
-    and a supplied optimizer (instance or class) by _custom_optim."""
+    """adamw_flash, adamw_4bit_unsloth and muon arrive as adamw_torch plus an optim_args marker."""
     if optimizer is not None:
         return _custom_optim(optimizer)
     optim = getattr(training_args, "optim", None)
@@ -2282,7 +2213,7 @@ def _adamw_4bit_row_bytes(
     optim,
     optimizer = None,
 ):
-    """{id: state bytes per element} of the PEFT token rows / input embedding LoRA factors adamw_4bit_unsloth keeps at 8 / 32 bits."""
+    """{id: state bytes per element} of token rows / embedding LoRA factors adamw_4bit_unsloth keeps at 8 / 32 bits."""
     if optim != "adamw_4bit_unsloth" or optimizer is not None or model is None:
         return {}
     from .optimizers.state_size import (
@@ -2309,8 +2240,7 @@ def _check_load_offload_credit(
     optimizer = None,
     model = None,
 ):
-    """A DDP / EP load sized with the offload credit assumed AdamW moments stepped in chunks: re-charge them for the
-    Trainer's optimizer (its own state size; full when not chunked) and refuse what no longer fits."""
+    """The load assumed chunked AdamW moments: re-charge for the Trainer's optimizer, refuse what no longer fits."""
     credit = _STATE.get("offload_credit")
     if _STATE["choice"] not in (DDP, EP) or not credit:
         return
@@ -2344,8 +2274,7 @@ def resolve_for_trainer(
     training_args = None,
     optimizer = None,
 ):
-    """Trainer.__init__ under UNSLOTH_PARALLEL=auto when no Unsloth load decided: size the built model.
-    `optimizer`: the Trainer's `optimizers[0]` or `optimizer_cls_and_kwargs[0]`, which `optim` does not describe."""
+    """`optimizer` is the Trainer's supplied instance or class, which `optim` does not describe."""
     _check_load_offload_credit(training_args, optimizer, model)
     if _STATE["choice"] is not None or not auto_requested() or model is None:
         return _STATE["choice"]
@@ -2373,7 +2302,7 @@ def resolve_for_trainer(
             if getattr(p, "is_cuda", False):
                 on_cuda += p.numel() * p.element_size()
             if getattr(p, "requires_grad", False):
-                # Per parameter: mixed trainable dtypes each keep their own gradient and bucket width.
+                # Mixed trainable dtypes each keep their own gradient and bucket width.
                 per = per_row.get(id(p)) or per_embedding.get(p.numel(), per_param)
                 trainable += (
                     training_state_bytes(

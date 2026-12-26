@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF filename helpers. Quantization variants are derived from filenames, not parsed from binary GGUF headers."""
-
 from __future__ import annotations
 
 import contextvars
@@ -103,7 +101,7 @@ def is_mtp_drafter_path(path: str) -> bool:
 
 
 def is_reclaimable_drafter_path(path: str) -> bool:
-    """Drafters a repo's last-variant delete may reclaim: MTP, fetched with every variant, and DSpark, fetched on opt-in. Both are useless once no main GGUF is left, and companion filtering hides them from the variant menu, so leaving one behind is an invisible allocation (DSpark is ~11 GB). DFlash is excluded even though Auto now launches it: the name doubles as a family a user picks for real weights, whole repos publish nothing but root-level ``dflash-*.gguf`` (Lucebox/Qwen3.6-27B-DFlash-GGUF), and the two outcomes are not symmetric, since reclaiming wrongly destroys weights a user chose while not reclaiming leaves ~1.5 GiB, an order of magnitude under the DSpark case this rule was written for. Locked by test_deleting_the_last_variant_keeps_a_dflash_weight."""
+    """DFlash is deliberately not reclaimable: the name is also a family users pick."""
     p = path.replace("\\", "/").lower()
     if not p.endswith(".gguf"):
         return False
@@ -112,30 +110,26 @@ def is_reclaimable_drafter_path(path: str) -> bool:
     return (
         any(name.startswith(f"{kind}-") for kind in _DRAFTER_DIR_KINDS)
         or any(kind in parents for kind in _DRAFTER_DIR_KINDS)
-        # <model>-dspark-<quant>.gguf: hidden from the menu as a companion, so it goes with the last variant too.
         or _DSPARK_BEFORE_QUANT_RE.search(name) is not None
     )
 
 
 def _appledouble_subject_key(name: str) -> object:
-    """What a listing entry has to share with a ``._`` name for it to be that name's subject. Only a GGUF has shards to belong to, and a split quant's companions need not all be shadowed; every other suffix is its own subject."""
     return ("gguf", gguf_variant_family(name)) if is_gguf_filename(name) else ("name", name)
 
 
 def drop_shadowed_appledouble_names(files: list[str]) -> list[str]:
-    """Shadow pairing keyed by GGUF shard family."""
     return _drop_shadowed_appledouble_names(files, subject_key = _appledouble_subject_key)
 
 
 def drop_shadowed_appledouble_siblings(siblings: Sequence) -> list:
-    """Shadow pairing for callers holding sizes and hashes beside the name."""
     names = [getattr(s, "rfilename", None) for s in siblings]
     kept = set(drop_shadowed_appledouble_names([n for n in names if isinstance(n, str)]))
     return [s for s, n in zip(siblings, names) if not isinstance(n, str) or n in kept]
 
 
 def remove_appledouble_sidecar(path: Path) -> int:
-    """Remove the sidecar beside *path* if it really is one; return the bytes freed. Now that discovery rejects sidecars, nothing else would ever name one, and metadata would outlive the weights it describes. Identified positively because this unlinks a file nobody asked for: a user's own ``._model.gguf`` is a real model, and deciding by name would delete weights. Best effort: a sidecar that resists removal is a few KB, never a failed delete."""
+    """Identify by magic, not name: a user's own ._model.gguf may be a real model."""
     try:
         sidecar = Path(path).with_name(f"._{Path(path).name}")
         if not has_appledouble_magic(sidecar):
@@ -153,7 +147,7 @@ def is_gguf_filename(filename: str) -> bool:
     return filename.lower().endswith(".gguf")
 
 
-# Every repo that bundles H3's denoisers with its companion models: the Unsloth mirror carries the Qwen3-VL encoder quants beside the denoisers, so listing one repo would aggregate encoder GGUFs as selectable transformer quants.
+# H3 bundle repos also ship encoder GGUFs, which must not list as transformer quants.
 _H3_BUNDLE_REPOS = frozenset({"leejet/minimax-h3-gguf", "unsloth/minimax-h3-gguf"})
 
 
@@ -161,12 +155,11 @@ def is_h3_bundle_repo(repo_id: str) -> bool:
     return repo_id.strip().lower() in _H3_BUNDLE_REPOS
 
 
-# Both released denoiser partitions are valid picks and which one is picked IS the task. Kept in step with validate_h3_transformer_filename in core/inference/video_minimax_h3.py, which the load enforces: listing only FL2VA hid every published Ref2VA quant from the picker.
+# Keep in step with validate_h3_transformer_filename in core/inference/video_minimax_h3.py.
 _H3_DENOISER_PARTITIONS = ("minimax_h3_fl2va", "minimax_h3_ref2va")
 
 
 def _is_selectable_repo_gguf(repo_id: str, filename: str) -> bool:
-    """Hide auxiliary GGUFs from repos that bundle several model roles."""
     if is_h3_bundle_repo(repo_id):
         name = Path(filename).name.lower()
         return name.startswith(_H3_DENOISER_PARTITIONS) and name.endswith(".gguf")
@@ -200,7 +193,6 @@ def is_big_endian_gguf_path(path: str, quant: str = "") -> bool:
     return False
 
 
-# Cap recursive walks so a huge or system path cannot run unbounded.
 _MAX_LOCAL_SCAN_ENTRIES = 100_000
 
 
@@ -256,7 +248,7 @@ def pick_best_gguf(filenames: list[str]) -> Optional[str]:
         if filename is None:
             continue
         if quant in _FLOAT_PRECISION_QUANTS:
-            # The list leaves out quants such as Q4_0, Q3_K and TQ1_0; the first listed of them still beats full precision.
+            # Unlisted quants (Q4_0, Q3_K, TQ1_0) still beat full precision.
             quantized = [
                 name
                 for name in by_quant.values()
@@ -269,13 +261,13 @@ def pick_best_gguf(filenames: list[str]) -> Optional[str]:
 
 
 def _first_mainline_loadable(names: list[str]) -> Optional[str]:
-    """First of *names*, skipping packs mainline llama.cpp cannot read while anything else is left."""
+    """Skips packs mainline llama.cpp cannot read while anything else is left."""
     tokens = {name: (extract_quant_token(name) or "").upper() for name in names}
 
     def _checkpoint(name: str) -> str:
         return (gguf_checkpoint_family(name) or "").upper()
 
-    # A plain Q2_0 published beside the same checkpoint's grouped Q2_g64 / Q2_0_g64 is the fork's group-128 pack.
+    # A plain Q2_0 beside a grouped Q2 sibling of one checkpoint is the fork's group-128 pack.
     shadowed = {
         (_checkpoint(name), f"{match.group(1)}_0")
         for name, token in tokens.items()
@@ -291,7 +283,6 @@ def _first_mainline_loadable(names: list[str]) -> Optional[str]:
 
 
 def _repo_id_of(name: object) -> Optional[str]:
-    """*name* as an ``org/repo`` id when it reads as one: a repo id, or an HF cache ``models--org--repo`` folder."""
     if not isinstance(name, str) or not name.strip():
         return None
     text = name.strip().rstrip("/\\")
@@ -303,8 +294,7 @@ def _repo_id_of(name: object) -> Optional[str]:
 
 
 def _repo_id_candidates(name: object) -> list:
-    """``_repo_id_of(name)``, plus the trailing ``org/repo`` of a plain local clone such as
-    ``/models/unsloth/LTX-2.5-GGUF``, so a copied curated repo keeps its per-repo defaults."""
+    """Also tries the trailing org/repo of a local clone, keeping curated per-repo defaults."""
     rid = _repo_id_of(name)
     out = [rid] if rid else []
     if rid and rid == str(name).strip().rstrip("/\\"):
@@ -316,9 +306,7 @@ def _repo_id_candidates(name: object) -> list:
 
 
 def default_gguf_subdir(*repo_ids: object) -> Optional[str]:
-    """The subdirectory a bare id of *repo_ids* defaults to (``VideoFamily.gguf_default_subdir``), or None."""
     from core.inference.video_families import gguf_default_subdir_for_repo
-
     for name in repo_ids:
         for rid in _repo_id_candidates(name):
             subdir = gguf_default_subdir_for_repo(rid)
@@ -328,9 +316,7 @@ def default_gguf_subdir(*repo_ids: object) -> Optional[str]:
 
 
 def gguf_root_label(*repo_ids: object) -> Optional[str]:
-    """``VideoFamily.gguf_root_label`` for *repo_ids*, else None."""
     from core.inference.video_families import gguf_root_label_for_repo
-
     for name in repo_ids:
         for rid in _repo_id_candidates(name):
             label = gguf_root_label_for_repo(rid)
@@ -344,8 +330,7 @@ def default_gguf_scope(
     *repo_ids: object,
     key = None,
 ) -> list:
-    """Bare repo id defaults: default subdirectory rows, else root rows, else all; every resolver
-    shares this rule so one id names one checkpoint"""
+    """Default subdir rows, else root rows, else all; every resolver shares this so one id means one model."""
     rows = list(items)
     key_of = key or (lambda item: item)
     subdir = default_gguf_subdir(*repo_ids)
@@ -383,7 +368,7 @@ def _gguf_stem(filename: str) -> str:
 
 
 _FLOAT_PRECISION_QUANTS = frozenset({"BF16", "F16", "F32"})
-# prism-ml's PQ2_0 / PTQ1_0 are ggml types only its llama.cpp fork defines; the bundled build rejects them (#11259).
+# PQ/PTQ are ggml types of prism-ml's llama.cpp fork; the bundled build rejects them (#11259).
 _FORK_ONLY_QUANT_RE = re.compile(r"PT?Q[0-9]", re.IGNORECASE)
 # Q2 only: prism-ml's group-128 Q2_0 is the plain pack a grouped sibling marks as fork-only.
 _GROUPED_QUANT_RE = re.compile(r"(Q2)(?:_0)?_G[0-9]+$", re.IGNORECASE)
@@ -401,12 +386,12 @@ def _select_quant_match(text: str) -> Optional[re.Match]:
 
 
 def _quant_search_stem(filename: str) -> str:
-    """The text a quant token is looked for in: the basename, less any shard suffix. Unlike :func:`_gguf_stem` this keeps everything after the last dot. The extension is not in the way, since the token is matched rather than the whole string, while cutting at the dot truncates a bare ``IQ4_XS-3.53bpw`` to ``IQ4_XS-3``. Bare names do arrive here: a ``<quant>/`` folder and a stored variant string both come without ``.gguf``."""
+    """Unlike _gguf_stem, keeps text after the last dot, else IQ4_XS-3.53bpw truncates."""
     return _GGUF_SPLIT_SUFFIX_RE.sub("", filename.rsplit("/", 1)[-1]).strip()
 
 
 def _locate_quant_match(filename: str) -> tuple[Optional[re.Match], str]:
-    """The quant match naming *filename*, with the text it was found in. The basename decides; only when it names no quant do parent directories, nearest first. Callers that need what trails the token (the bpw modifier) need that text too, so this is the one place the search order lives."""
+    """Basename decides; parent directories, nearest first, only when it names no quant."""
     stem = _quant_search_stem(filename)
     match = _select_quant_match(stem)
     if match:
@@ -427,15 +412,14 @@ def extract_quant_token(filename: str) -> Optional[str]:
     return None
 
 
-# Two builds of one base quant at different bpw are two checkpoints (byteshape ships IQ4_XS at 3.53, 3.97 and 4.19), so the variant KEY has to keep the modifier: without it the advertised name 404s. match, never search: only a modifier IMMEDIATELY after the quant qualifies it, so flux1-dev-Q8_0-fp32-08.577bpw keeps the bare Q8_0 rather than borrowing a number describing something else.
+# The key keeps bpw (else 404); use match, not search, so only an adjacent modifier counts.
 _GGUF_BPW_SUFFIX_RE = re.compile(r"-[0-9]+(?:\.[0-9]+)?bpw", re.IGNORECASE)
 
-# The same modifier ending a name of its own, used only for the basename under a quant DIRECTORY (Q6_K/model-3.5bpw.gguf), where the token is in the parent and the number is all the file has to identify the build.
+# Trailing bpw, only for basenames under a quant directory (Q6_K/model-3.5bpw.gguf).
 _GGUF_BPW_TRAILING_RE = re.compile(r"-[0-9]+(?:\.[0-9]+)?bpw(?=\.[A-Za-z0-9]+$|$)", re.IGNORECASE)
 
 
 def quant_token_with_bpw(filename: str) -> Optional[str]:
-    """:func:`extract_quant_token` with the bpw modifier that trails it, when there is one. The spelling that identifies a checkpoint: the bare token does not, since a repo publishing one base quant at several bit widths gives every one of them the same token and the modifier is the only thing telling them apart. Where the modifier is found follows where the token was. Named by the basename, only a modifier IMMEDIATELY after it counts, so ``flux1-dev-Q8_0-fp32-08.577bpw`` keeps the bare ``Q8_0`` rather than borrowing a number describing something else. Named by a parent directory, the modifier may sit against the token there (``IQ4_XS-3.53bpw/model.gguf``) or end the basename instead (``Q6_K/model-3.5bpw.gguf``), and both are this build's own. Returns the bare token unchanged for every repo without one, which is nearly all of them, and ``None`` when nothing in the path names a quant."""
     path = filename.replace("\\", "/")
     match, text = _locate_quant_match(path)
     if match is None:
@@ -461,18 +445,16 @@ def _unknown_gguf_variant_key(filename: str) -> str:
 
 
 def gguf_variant_family(filename: str) -> str:
-    """The shard family *filename* belongs to: its directory plus its shard-stripped name. The unit a row and a download plan describe. Every shard of one split GGUF shares a family, which is why summing sizes within a family is right; two files that do NOT share one are two different checkpoints, so summing across them is not."""
     return _unknown_gguf_variant_key(filename)
 
 
 def gguf_shard_set(filename: str) -> tuple[str, int]:
-    # A quant shipped both whole and split is two copies of one checkpoint, not one set of shards.
+    # A quant shipped both whole and split is two copies, not one shard set.
     split = _GGUF_SPLIT_SUFFIX_RE.search(filename.rsplit("/", 1)[-1])
     return gguf_variant_family(filename), int(split.group(1)) if split else 0
 
 
 def gguf_checkpoint_family(filename: str) -> Optional[str]:
-    """the exact checkpoint name shared by quant variants, or ``None`` when unnamed."""
     path = filename.replace("\\", "/")
     family_parts = gguf_variant_family(path).split("/")
     basename = family_parts.pop()
@@ -494,7 +476,6 @@ def _fold_name(text: str, *, drop_quant: bool) -> str:
 
 
 def _checkpoint_identity(filename: str) -> Optional[str]:
-    """keep a quant directory's non-quant words unless they repeat the file's name."""
     parts = gguf_variant_family(filename.replace("\\", "/")).split("/")
     stem = _fold_name(parts.pop(), drop_quant = True)
     segments = []
@@ -522,7 +503,6 @@ def _loader_visible_members(members: Sequence[str]) -> list[str]:
 
 
 def _listed_identity(members: Sequence[str]) -> Optional[str]:
-    """prefer the first lister-visible file over hidden big-endian members."""
     selectable = _loader_visible_members(members)
     return _checkpoint_identity((selectable or members)[0])
 
@@ -553,7 +533,6 @@ def gguf_listed_checkpoints(
 def gguf_variant_keys_by_checkpoint(
     paths: Iterable[str], listed: Optional[dict[str, Optional[str]]] = None
 ) -> dict[str, str]:
-    """separate checkpoints sharing a key; listed preserves the row's cross-snapshot build."""
     keys: dict[str, str] = {}
     for key, members in _paths_by_variant_key(paths).items():
         identity_listed = listed[key] if listed and key in listed else _listed_identity(members)
@@ -577,7 +556,6 @@ def gguf_variant_keys_by_checkpoint(
 
 
 def local_path_physical_identity(raw_path: str) -> str:
-    """identify an existing local path without folding valid filename characters."""
     try:
         path = os.path.realpath(os.path.expanduser(raw_path))
         stat = os.stat(path)
@@ -589,7 +567,6 @@ def local_path_physical_identity(raw_path: str) -> str:
 
 
 def should_group_local_gguf_files(filenames: Sequence[str]) -> bool:
-    """whether filenames are variants of one selectable checkpoint."""
     if len(filenames) == 1:
         return True
 
@@ -610,7 +587,6 @@ def should_group_local_gguf_files(filenames: Sequence[str]) -> bool:
 
 
 def suppress_grouped_gguf_file_rows(rows: Sequence[object]) -> list:
-    """Drop rows already represented by a physical GGUF directory row."""
     from utils.models.model_config import _extract_quant_label as _loader_quant
 
     def row_path_is_dir(row) -> bool:
@@ -659,21 +635,29 @@ def suppress_grouped_gguf_file_rows(rows: Sequence[object]) -> list:
             families_by_file.setdefault(file_identity, set()).add(gguf_checkpoint_family(filename))
         families_by_group[id(row)] = families_by_file
 
+    # Rows by path and by physical identity: looking up a folder's parents finds what contains it.
+    identities_by_group = {
+        id(row): local_path_physical_identity(getattr(row, "path", "")) for row, _ in grouped_rows
+    }
+    rows_by_location: dict[object, list] = {}
+    for row, directory in grouped_rows:
+        for location in (directory, identities_by_group[id(row)]):
+            rows_by_location.setdefault(location, []).append(row)
+
     nested_groups_to_drop = set()
     for row, directory in grouped_rows:
         families_by_file = families_by_group[id(row)]
         if not families_by_file:
             continue
-        physical_ancestors = physical_ancestors_by_group[id(row)]
-        for parent_row, parent_directory in grouped_rows:
+        containing_rows = [
+            parent_row
+            for location in (*directory.parents, *physical_ancestors_by_group[id(row)])
+            for parent_row in rows_by_location.get(location, ())
+        ]
+        for parent_row in containing_rows:
             if row is parent_row:
                 continue
             parent_families_by_file = families_by_group[id(parent_row)]
-            parent_identity = local_path_physical_identity(getattr(parent_row, "path", ""))
-            try:
-                lexically_nested = bool(directory.relative_to(parent_directory).parts)
-            except ValueError:
-                lexically_nested = False
             matching_families = [
                 families & parent_families_by_file.get(file_identity, set())
                 for file_identity, families in families_by_file.items()
@@ -685,13 +669,9 @@ def suppress_grouped_gguf_file_rows(rows: Sequence[object]) -> list:
                     if file_identity not in families_by_file
                 )
             )
-            if (
-                (lexically_nested or parent_identity in physical_ancestors)
-                and all(matching_families)
-                and (
-                    not outside_families
-                    or all(families & outside_families for families in matching_families)
-                )
+            if all(matching_families) and (
+                not outside_families
+                or all(families & outside_families for families in matching_families)
             ):
                 nested_groups_to_drop.add(id(row))
                 break
@@ -718,9 +698,9 @@ def suppress_grouped_gguf_file_rows(rows: Sequence[object]) -> list:
                     lexically_nested = bool(loose_path.relative_to(directory).parts)
                 except ValueError:
                     lexically_nested = False
-                grouped_identity = local_path_physical_identity(getattr(grouped_row, "path", ""))
                 if (
-                    not lexically_nested and grouped_identity not in physical_parent_ancestry
+                    not lexically_nested
+                    and identities_by_group[id(grouped_row)] not in physical_parent_ancestry
                 ) or family in grouped_families:
                     break
             else:
@@ -732,7 +712,6 @@ def suppress_grouped_gguf_file_rows(rows: Sequence[object]) -> list:
 
 
 def dedupe_custom_gguf_rows(rows: Sequence[object]) -> list:
-    """Remove scanner overlap while preserving independently loadable GGUF checkpoints."""
     from utils.models.model_config import colocated_split_shards
 
     def row_path_is_dir(row) -> bool:
@@ -823,22 +802,20 @@ def dedupe_custom_gguf_rows(rows: Sequence[object]) -> list:
     if not grouped_decisions:
         return deduped
 
+    # One lookup per folder: a second one gives another identity once the folder is deleted.
     grouped_paths = {
-        local_path_physical_identity(str(path)): path
+        identity: path
         for path in gguf_dirs
-        if local_path_physical_identity(str(path)) in grouped_decisions
+        if (identity := local_path_physical_identity(str(path))) in grouped_decisions
     }
+    paths_below: dict[Path, list[Path]] = {path: [] for path in grouped_paths.values()}
+    for candidate in gguf_dirs:
+        for ancestor in candidate.parents:
+            if ancestor in paths_below:
+                paths_below[ancestor].append(candidate)
     nested_groups_to_drop: set[str] = set()
     for parent_identity, parent_path in grouped_paths.items():
-        nested_paths = []
-        for candidate in gguf_dirs:
-            if candidate == parent_path:
-                continue
-            try:
-                candidate.relative_to(parent_path)
-            except ValueError:
-                continue
-            nested_paths.append(candidate)
+        nested_paths = paths_below[parent_path]
         if not nested_paths:
             continue
 
@@ -900,23 +877,21 @@ def extract_quant_label(filename: str) -> str:
 
 
 def bare_quant_alias(key: str) -> str:
-    """The bare quant spelling a path-qualified *key* also answers to. ``weights/model-IQ4_XS-3.53bpw`` -> ``IQ4_XS-3.53bpw``. The bpw modifier is part of the identity now, so the three compatibility fallbacks that accept a bare name for a qualified key (the plan lookup, auto-download admission, deletion) have to keep it: comparing on the token alone means a persisted ``IQ4_XS-3.53bpw`` resolves nothing."""
+    """Keeps the bpw modifier: compatibility lookups and deletion must not match on the token alone."""
     basename = (key or "").replace("\\", "/").rsplit("/", 1)[-1]
     token = quant_token_with_bpw(basename)
     if token is not None:
         return token
-    # Nothing in the name is a quant, so the alias is the unknown-variant spelling; hand it an extension to strip rather than let it cut at the dot in "ltx-2.3".
+    # The added extension stops extract_quant_label cutting at the dot in "ltx-2.3".
     return extract_quant_label(f"{basename}.gguf")
 
 
 def is_qualified_gguf_variant_key(key: str) -> bool:
-    """Whether *key* names more than its bare quantization. Usually a directory (``distilled/model-Q6_K``), but H3's root-level partitions use the full filename stem (``minimax_h3_ref2va_pruned-Q6_K``). Comparing against the bare alias covers both and leaves ordinary keys such as ``Q6_K`` and ``IQ4_XS-3.53bpw`` untouched."""
     normalized = (key or "").strip().replace("\\", "/")
     return bool(normalized) and bare_quant_alias(normalized).lower() != normalized.lower()
 
 
 def is_h3_denoiser_variant_key(key: str) -> bool:
-    """Whether *key* is one of H3's root-level denoiser checkpoint identities."""
     normalized = (key or "").strip().replace("\\", "/")
     basename = normalized.rsplit("/", 1)[-1].lower()
     return basename.startswith(_H3_DENOISER_PARTITIONS) and is_qualified_gguf_variant_key(
@@ -925,17 +900,16 @@ def is_h3_denoiser_variant_key(key: str) -> bool:
 
 
 def _is_quant_directory(segment: str) -> bool:
-    """Whether a path segment names a quant (``Q6_K/``, ``Llama-3.3-70B-Instruct-Q6_K/``). Such a directory says only how the file was quantized, which its name already says, so it adds nothing to the file's identity; a directory naming something else (``distilled/``) is a different checkpoint and does. The basename still wins on which quant it is: ``Q8_0/model-Q4_K_M.gguf`` IS the Q4_K_M file."""
     return _select_quant_match(segment) is not None
 
 
 def gguf_variant_key(filename: str) -> str:
-    """The persisted identity of a selectable GGUF variant. The bare quant token when that token names the file within its path, the shape almost every repo uses, so this is byte-identical to the historical key there and every stored pin, manifest and marker keeps resolving. When the token does NOT single the file out, because a sibling directory holds another checkpoint at the same quant (``distilled/`` and ``distilled-1.1/`` beside the repo root), the key is the file's :func:`gguf_variant_family` instead, which is unique within the repo and which the loader already accepts as a spelling (``model_config._find_local_gguf_by_variant`` matches its shard-stripped relative path, as does ``llama_cpp._gguf_files_for_variant``). A pure function of the path, deliberately: the remote listing sees a whole repo while a cache scan sees whatever was downloaded, and a key that depended on the set would disagree between them and strand a finished download as incomplete."""
+    """Persisted identity: keep the bare token when unambiguous so stored pins, manifests, markers resolve."""
     path = filename.replace("\\", "/")
     quant = quant_token_with_bpw(path)
     if quant is None:
         return _unknown_gguf_variant_key(path)
-    # MiniMax H3 bundles two denoiser partitions and may publish full and pruned builds at one quant, so the bare quant cannot identify the row, its download state, or the file to open.
+    # H3 has two partitions, maybe full and pruned at one quant, so the bare quant is ambiguous.
     if path.rsplit("/", 1)[-1].lower().startswith(_H3_DENOISER_PARTITIONS):
         return _unknown_gguf_variant_key(path)
     parents = path.rpartition("/")[0]
@@ -945,7 +919,6 @@ def gguf_variant_key(filename: str) -> str:
 
 
 def _variant_scope_label(filename: str, *, with_stem: bool = False) -> str:
-    """The part of a qualified variant's path that tells it apart from its namesakes. The directory alone reads best and is enough for the usual shape, where each checkpoint has its own. ``with_stem`` adds the filename back for the case where it is not: two checkpoints in ONE directory at one quant are two rows, and a label naming only the directory would print the same text on both."""
     parents = filename.replace("\\", "/").rpartition("/")[0].strip("/")
     stem = _gguf_stem(filename)
     if not parents:
@@ -957,7 +930,6 @@ _NAME_SEPARATORS = "-_. /"
 
 
 def _distinct_name_tails(variants: list[GgufVariantInfo]) -> dict[int, str]:
-    """Each name past the shared prefix (``HIGH`` in ``Model-HIGH.gguf``); empty when none is shared."""
     stems = [variant.filename.replace("\\", "/").rsplit(".", 1)[0] for variant in variants]
     shared = os.path.commonprefix(stems)
     cut = max(shared.rfind(sep) for sep in _NAME_SEPARATORS) + 1
@@ -974,7 +946,6 @@ def _apply_gguf_display_labels(
     *repo_ids: object,
     name_tails: bool = False,
 ) -> None:
-    """Fill ``display_label`` where the key alone does not say which checkpoint a row is."""
     root_label = gguf_root_label(*repo_ids) if repo_ids else None
     unknown_variants = [
         variant for variant in variants if extract_quant_token(variant.filename) is None
@@ -982,7 +953,7 @@ def _apply_gguf_display_labels(
     ambiguous = len(unknown_variants) > 1
     unknown_tails = _distinct_name_tails(unknown_variants) if ambiguous and name_tails else {}
 
-    # The bpw modifier reads perfectly well on its own, so a key that is only the token plus its bpw suffix is NOT path-qualified and needs no scope label.
+    # A token plus bpw suffix is not path-qualified and needs no scope label.
     def _plain_key(variant) -> Optional[str]:
         return quant_token_with_bpw(variant.filename)
 
@@ -1020,15 +991,12 @@ def _apply_gguf_display_labels(
                 f"{token} · {_variant_scope_label(variant.filename, with_stem = collides)}"
             )
         elif root_label and "/" not in variant.filename.replace("\\", "/"):
-            # root quant labels identify the default checkpoint
             variant.display_label = f"{variant.quant} · {root_label}"
 
 
 def group_gguf_variant_files(
     entries, keys: Optional[dict[str, str]] = None
 ) -> dict[str, tuple[str, int]]:
-    """group each variant's first shard set and size, with optional path-specific keys."""
-
     def key_of(path: str) -> str:
         return (keys or {}).get(path) or gguf_variant_key(path)
 
@@ -1060,7 +1028,7 @@ def iter_hf_cache_snapshots(repo_id: str, root: Optional[Path] = None):
     )
     for repo_dir in repo_dirs:
         snapshots_dir = repo_dir / "snapshots"
-        # is_dir() ignores only ENOENT/ENOTDIR/EBADF/ELOOP, so an unreadable root raised EACCES up to 3.13 (3.14 returns False, gh-101357); skip it instead of 500ing.
+        # Up to Python 3.13, is_dir() raises EACCES on an unreadable root (gh-101357); skip rather than 500.
         try:
             if not snapshots_dir.is_dir():
                 continue
@@ -1074,7 +1042,7 @@ def iter_hf_cache_snapshots(repo_id: str, root: Optional[Path] = None):
 
 
 def list_empty_gguf_variant_dirs(repo_id: str, root: Optional[Path] = None) -> set[str]:
-    """Quant labels present only as an EMPTY snapshot ``<quant>/`` folder (an interrupted split download); a quant with shards in any snapshot is excluded. Labelled the way a row is keyed, bpw modifier included, or an empty ``IQ4_XS-3.53bpw/`` folder would be reported against a bare ``IQ4_XS`` row that does not exist while the row it belongs to reads as absent."""
+    """Quants seen only as an empty snapshot folder; labels keep the bpw modifier to match row keys."""
     empty: dict[str, str] = {}
     nonempty: set[str] = set()
     snapshots = (
@@ -1110,7 +1078,7 @@ def _select_gguf_snapshot(
     # Local import: inventory_scan imports this module.
     from hub.utils.inventory_scan import complete_snapshot_variants
 
-    # Pick the snapshot the inventory row does: newest holding a whole quant, else first non-empty.
+    # Match the inventory row's snapshot: newest holding a whole quant, else first non-empty.
     fallback: Optional[tuple[list[GgufVariantInfo], bool, set, Path]] = None
     for snapshot in snapshots:
         variants, has_vision = list_local_gguf_variants(str(snapshot))
@@ -1127,7 +1095,7 @@ def _select_gguf_snapshot(
 def select_gguf_cache_snapshot(
     repo_id: str, root: Optional[Path] = None
 ) -> Optional[tuple[list[GgufVariantInfo], bool, set, Path]]:
-    """``list_gguf_variants_from_hf_cache`` plus the snapshot it answered from. A repo dir holds every revision, so a caller that then reads metadata from wherever this listing came from needs the snapshot, not the dir: the dir includes revisions it skipped."""
+    """Like list_gguf_variants_from_hf_cache, plus its snapshot: the repo dir includes revisions it skipped."""
     snapshots = (
         iter_hf_cache_snapshots(repo_id, root = root)
         if root is not None
@@ -1139,7 +1107,6 @@ def select_gguf_cache_snapshot(
 def select_gguf_cache_snapshot_for_repo_dir(
     repo_dir: Path,
 ) -> Optional[tuple[list[GgufVariantInfo], bool, set, Path]]:
-    """Select only among snapshots belonging to the exact scanned cache directory."""
     from hub.utils.hf_cache_state import snapshot_selection_key
 
     snapshots_dir = Path(repo_dir) / "snapshots"
@@ -1162,7 +1129,7 @@ def merge_sibling_snapshot_variants(
     selected: tuple[list[GgufVariantInfo], bool, set, Path],
     root: Optional[Path] = None,
 ) -> tuple[list[GgufVariantInfo], bool, set, Path]:
-    """*selected* widened with the quants the repo dir's other revisions hold. The selector names one directory, so an inventory built on it drops what an upstream re-upload left elsewhere. Only safe for a row loading by repo id, which the caller establishes. One repo dir only: a cache can hold two differing in case, and the row owns one."""
+    """Adds quants from other revisions in this one repo dir; caller must ensure the row loads by repo id."""
     from hub.utils.hf_cache_state import same_existing_path
     from hub.utils.inventory_scan import complete_snapshot_variants
 
@@ -1204,7 +1171,7 @@ def merge_sibling_snapshot_variants(
                 merged_complete.add(variant.quant)
                 whole.add(key)
     if changed:
-        # Labels disambiguate within a revision, so a merged set can hold names only the merge brings together.
+        # Labels only disambiguate within a revision, so the merged set must be relabelled.
         _apply_gguf_display_labels(merged, repo_id)
     return merged, has_vision or any(merged_vision.values()), merged_complete, snapshot
 
@@ -1212,13 +1179,13 @@ def merge_sibling_snapshot_variants(
 def list_gguf_variants_from_hf_cache(
     repo_id: str, root: Optional[Path] = None
 ) -> Optional[tuple[list[GgufVariantInfo], bool, set]]:
-    """``(variants, has_vision, complete)`` for the snapshot a load would read. Everything in that snapshot is listed, so a torn download stays visible to resume or delete; *complete* is the subset whose shards are all present, so the caller marks the rest partial rather than ready, as the snapshot-path form of this call does."""
+    """Lists torn quants too, for resume or delete; callers mark those not in *complete* partial."""
     selected = select_gguf_cache_snapshot(repo_id, root = root)
     return selected[:3] if selected is not None else None
 
 
 def _is_state_filename_fallback(variant: str, path: Path) -> bool:
-    """Whether *variant* was read off *path*'s own name rather than out of it. An unreadable payload leaves the reader the filename, whose fragment for an unspellable variant is a digest. Spelling cannot tell that from a variant genuinely called ``sha256-<32 hex>``, but the file can: a real one is stored under the hash of itself, never under its own name. A recovered digest names nothing, since it cannot be spelled back and a resume would re-key it again."""
+    """A real sha256-named variant is never stored under its own name, unlike a filename-fallback digest."""
     from hub.utils.state_dir import variant_is_hashed_fragment
     return variant_is_hashed_fragment(variant) and path.stem.lower().endswith(
         f"--variant--{variant.strip().lower()}"
@@ -1228,10 +1195,10 @@ def _is_state_filename_fallback(variant: str, path: Path) -> bool:
 def list_partial_gguf_variants_from_state(
     repo_id: str, hub_cache: Optional[Path] = None
 ) -> Optional[tuple[list[GgufVariantInfo], bool]]:
-    """Reconstruct GGUF variants from download manifests/markers alone. Used when no completed snapshot exists (download cancelled or interrupted) and the HF API is unreachable (offline/gated/private). Each variant's ``quant`` is the stored variant key so a resume passes the matching ``--variant`` back to the worker."""
+    """Each quant is the stored variant key, so resume passes the matching --variant to the worker."""
     from hub.utils import download_manifest
 
-    # Variant identity on disk is case-insensitive, so dedupe on the lowercased key; manifests are read first to keep their original-casing label over a lowercased cancel marker.
+    # Dedupe case-insensitively; manifests go first so their casing beats a lowercased cancel marker.
     seen: set[str] = set()
     ordered: list[str] = []
     sources = (
@@ -1286,11 +1253,11 @@ def list_partial_gguf_variants_from_state(
                 if not is_gguf_filename(expected.path):
                     continue
                 if is_imatrix_filename(expected.path):
-                    # A manifest predating this filtering can still name one: it is neither weights nor a companion, so it counts towards neither size.
+                    # Older manifests can name an imatrix: it counts towards neither size.
                     imatrix_only = True
                     continue
                 if is_mtp_drafter_path(expected.path):
-                    # Downloaded with every variant like mmproj but not a selectable quant; counted so the shown download size matches what is fetched.
+                    # MTP drafters download with every variant but aren't selectable; count their size.
                     companion_bytes += max(0, int(expected.size or 0))
                     continue
                 if is_mmproj_filename(expected.path):
@@ -1301,7 +1268,7 @@ def list_partial_gguf_variants_from_state(
                     main_filename = expected.path
                 size_bytes += max(0, int(expected.size or 0))
         if main_filename is None:
-            # An older build could download the imatrix as a variant of its own, so naming the synthetic file after the variant would put that interrupted row back in the menu at zero bytes. Only when NOTHING eligible was found.
+            # Older builds saved imatrix as a variant; skip it, but only when nothing eligible was found.
             if imatrix_only or is_imatrix_filename(variant):
                 continue
             main_filename = f"{variant}.gguf"
@@ -1324,7 +1291,7 @@ def iter_snapshots_preferring_whole(
     gguf_variant: Optional[str],
     root = None,
 ):
-    """Cache snapshots newest first, but ones holding *gguf_variant* whole ahead of ones short a shard. The lister and the load both take the whole copy, so mtime order alone would read metadata out of a newer half download nothing will load."""
+    """Whole copies go before torn ones, as the load does, so newer half downloads aren't read."""
     ordered = list(iter_hf_cache_snapshots(repo_id, root = root))
     if not gguf_variant or len(ordered) < 2:
         return ordered
@@ -1341,7 +1308,6 @@ def iter_snapshots_preferring_whole(
 
 
 def resolve_local_gguf_path(repo_id: str, gguf_variant: Optional[str]) -> Optional[str]:
-    """Absolute path to the (shard-1) GGUF file for ``repo_id`` + ``gguf_variant`` if it is already downloaded in the HF cache, else ``None``. Read-only, never triggers a download. Lets callers read header metadata before a load."""
     for snapshot in iter_snapshots_preferring_whole(repo_id, gguf_variant):
         variants, _ = list_local_gguf_variants(str(snapshot))
         for variant in variants:
@@ -1353,32 +1319,30 @@ def resolve_local_gguf_path(repo_id: str, gguf_variant: Optional[str]) -> Option
 
 
 def _ready_cached_variants(cached: tuple) -> tuple[list[GgufVariantInfo], bool, None]:
-    """Cache result for a caller with nowhere to put readiness: drop the quants short a shard, but keep the whole list when none is complete so the folder still shows up to manage."""
+    """Drops partial quants, but keeps all if none is complete so the folder stays manageable."""
     variants, has_vision, complete = cached
     whole = [v for v in variants if not v.quant or v.quant in complete]
     return whole or variants, has_vision, None
 
 
-# A caller's list here receives the model_info list_gguf_variants fetched, for reuse in the same request.
+# A caller's list here receives the fetched model_info for reuse in the same request.
 HUB_MODEL_INFO_SINK: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
     "gguf_hub_model_info_sink", default = None
 )
 
 
-# Every picker open re-lists each Discover GGUF repo; one listing per repo and credential per window
-# keeps anonymous users under the Hub's API rate limit. A 429 is not re-asked until its window ends.
+# Cache listings per repo and credential to stay under the Hub's anonymous rate limit.
 _HUB_LISTING_TTL_S = 120.0
 _HUB_RATE_LIMIT_S = 60.0
 _HUB_LISTING_MAX = 256
 _hub_listings: dict[tuple, tuple[float, object]] = {}
 _hub_rate_limited: dict[tuple, tuple[float, BaseException]] = {}
 _hub_listing_lock = threading.Lock()
-# Listings the caller's own credential answered (not the anonymous retry); id-keyed weakrefs: ModelInfo is unhashable.
+# Listings answered by the caller's credential, not the anonymous retry; id-keyed as ModelInfo is unhashable.
 _hub_token_answers: dict[int, "weakref.ref"] = {}
 
 
 def hub_model_info_from_token(info) -> bool:
-    """Whether ``info`` was answered with the credential its caller passed, not anonymously."""
     with _hub_listing_lock:
         ref = _hub_token_answers.get(id(info))
     return ref is not None and ref() is info
@@ -1435,7 +1399,6 @@ def _hub_model_info(repo_id: str, hf_token):
         )
 
     try:
-        # A refused credential retries once anonymously: a public listing still answers.
         info = call_with_anonymous_retry(_read, hf_token)
     except Exception as exc:
         wait = _retry_after_s(exc)
@@ -1492,7 +1455,7 @@ def list_gguf_variants(
     has_vision = False
     main_files: list[tuple[str, int]] = []
 
-    # Sidecars in the listing would otherwise be advertised as the variant, at their own size.
+    # AppleDouble sidecars would otherwise be advertised as the variant.
     for sibling in drop_shadowed_appledouble_siblings(list(info.siblings)):
         filename = getattr(sibling, "rfilename", None)
         if not isinstance(filename, str) or not is_gguf_filename(filename):
@@ -1504,7 +1467,7 @@ def list_gguf_variants(
         if is_mmproj_filename(filename):
             has_vision = True
             continue
-        # The two extractors disagree on F16-be-checkpoint-Q4_K_M shapes; judge with the loader's label so no row is advertised for a file the local detector refuses.
+        # Judge endianness with the loader's label, or rows appear for files the local detector refuses.
         from utils.models.model_config import _extract_quant_label as _loader_quant
 
         if is_big_endian_gguf_path(filename, _loader_quant(filename)):
@@ -1536,7 +1499,6 @@ def _resolve_gguf_dir(path: Path) -> Optional[Path]:
 
 
 def _is_existing_file(path: Path) -> bool:
-    """Whether *path* exists: ``os.walk`` names a dangling link like any other file."""
     try:
         return path.is_file()
     except OSError:
@@ -1565,7 +1527,7 @@ def list_local_gguf_variants(
 
     main_files: list[tuple[str, int]] = []
     has_vision = False
-    # match H3 bundle caches by full path segment so similarly named chat repos keep their quants
+    # Match H3 bundle caches by full path segment so similarly named chat repos keep their quants.
     path_segments = root.as_posix().lower().split("/")
     segments = set(path_segments)
     h3_bundle_repo = next(
@@ -1573,7 +1535,7 @@ def list_local_gguf_variants(
     )
 
     for file in sorted(iter_gguf_files(root, recursive = True)):
-        # keep dangling cache links visible for cleanup unless the caller requires loadable files
+        # Dangling cache links stay visible for cleanup unless loadable files are required.
         if require_existing_files and not _is_existing_file(file):
             continue
         if h3_bundle_repo and not _is_selectable_repo_gguf(h3_bundle_repo, file.name):
@@ -1581,7 +1543,7 @@ def list_local_gguf_variants(
         if is_imatrix_filename(file.name):
             continue
         if is_mmproj_filename(file.name):
-            # inspect complete local projectors only because opening a Windows cloud placeholder recalls it
+            # Only inspect complete local projectors: opening a Windows cloud placeholder recalls it.
             try:
                 info = file.stat()
                 has_vision = has_vision or (
@@ -1605,7 +1567,7 @@ def list_local_gguf_variants(
             continue
         main_files.append((rel, size))
 
-    # custom folders split shared-quant builds; HF caches keep remote keys, and the first keeps the bare key
+    # Split shared-quant builds in custom folders only; HF caches keep remote keys.
     keys = (
         None
         if any(
@@ -1628,7 +1590,6 @@ def list_local_gguf_variants(
 
 
 def _label_split_builds(variants: list[GgufVariantInfo], keys: dict[str, str]) -> None:
-    """label all rows for a quant split across builds, including the bare-keyed first build."""
     split = {
         variant.filename
         for variant in variants
@@ -1639,7 +1600,7 @@ def _label_split_builds(variants: list[GgufVariantInfo], keys: dict[str, str]) -
         token = quant_token_with_bpw(variant.filename)
         if token is None or token.lower() not in split_tokens:
             continue
-        # directory-qualified siblings keep their existing directory labels
+        # Directory-qualified siblings keep their directory labels.
         if variant.filename not in split and variant.quant.lower() != token.lower():
             continue
         scope = _variant_scope_label(variant.filename, with_stem = True)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A flash-attn / causal-conv1d build for another torch fails with "undefined symbol" and Unsloth
-falls back to slower kernels; the hint says how to get matching ones back."""
-
 import importlib.util
 import pathlib
 import sys

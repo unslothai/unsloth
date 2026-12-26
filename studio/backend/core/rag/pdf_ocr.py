@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Local scanned-PDF OCR shared by document ingestion and Data Recipes."""
-
 from __future__ import annotations
 
 import logging
@@ -38,7 +36,6 @@ def is_unreadable_pages_error(error: object) -> bool:
 
 
 def local_ocr_configured() -> bool:
-    """Check the language-data directory using PyMuPDF's own OCR discovery."""
     try:
         import pymupdf
         return os.path.isdir(pymupdf.get_tessdata())
@@ -65,7 +62,7 @@ def ocr_pages(
     *,
     until = None,
 ) -> dict[int, str]:
-    """OCR the requested pages; ``until(number, out)`` returning True stops before that page."""
+    """until(number, out) returning True stops before that page."""
     out: dict[int, str] = {}
     left_out = 0
     for number in page_numbers:
@@ -99,8 +96,7 @@ def _ocr_page(path: str, number: int) -> str | None:
 
 @mupdf_isolated(lambda path: ("", []), _MAX_OCR_SECONDS)
 def ocr_image_blocks(path: str) -> tuple[str, list[dict]]:
-    """A one-page image's text as ``ocr_pages`` reads it, and its text blocks with ``box``
-    ``[x0, y0, x1, y1]`` as fractions of the page."""
+    """Each block's box is [x0, y0, x1, y1] as fractions of the page."""
     import pymupdf
 
     try:
@@ -135,7 +131,6 @@ def ocr_image_blocks(path: str) -> tuple[str, list[dict]]:
 
 
 def extract_text(path: str, ocr: bool, max_pages: int) -> str:
-    """Extract a complete PDF in one process, preserving selectable text."""
     from . import parsers
 
     pages = parsers.parse(path)

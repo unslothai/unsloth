@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One decode step of a 16-bit layer adds the LoRA before the bf16 rounding (kernels/utils.py fast_linear_forward), so
-generation sees a small adapter as the training forward does."""
-
 import pytest
 import torch
 
@@ -17,7 +14,7 @@ if DEVICE == "cuda" and not torch.cuda.is_bf16_supported(including_emulation = F
 
 @pytest.fixture
 def layer(monkeypatch):
-    """call(X, lora=True, **kw) -> the layer's output; a LoRA of 0.02% of the weight, half a rounding step or less."""
+    """The LoRA is 0.02% of the weight, half a rounding step or less."""
     g = torch.Generator().manual_seed(0)
     make = lambda *shape: torch.randn(*shape, generator = g)
     W, A = (make(256, 512) * 0.02).to(DEVICE, torch.bfloat16), make(16, 512).to(DEVICE)
@@ -64,7 +61,6 @@ def test_a_small_lora_keeps_its_effect(layer, rows):
 
 @pytest.mark.parametrize("rows", [2, 4])
 def test_rows_that_lie_apart(layer, rows):
-    """From two rows on, q, k and v read the MLP's result out of a wider buffer."""
     call, exact = layer
 
     def apart(X, **kw):
@@ -134,7 +130,7 @@ def test_fp16_keeps_the_old_order(layer):
 @pytest.mark.parametrize("dropout", [0.0, 0.05])
 @pytest.mark.parametrize("rows", [1, 4])
 def test_every_layer_of_a_chain(monkeypatch, layer, rows, dropout):
-    """All layers of a chain of MLPs take the new order; with a lora_dropout none does, as in prefill and training."""
+    """With a lora_dropout no layer adds the LoRA before rounding, as in prefill and training."""
     from unsloth.models.llama import fast_swiglu_inference
 
     def proj(n_in, n_out):

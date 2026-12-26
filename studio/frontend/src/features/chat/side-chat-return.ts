@@ -29,7 +29,7 @@ export const useSideChatInbox = create<{ byTab: Record<string, string[]> }>(() =
 
 export function askInSideChat(text: string): void {
   useBrowserStore.getState().openSurface({ surface: "side" });
-  // For the tab just shown: a chat can have several side chats, and each reads its own.
+  // A chat can have several side chats, and each reads its own tab.
   const tabId = useBrowserStore.getState().activeTabId;
   const body = text.trim();
   if (!tabId || !body) return;

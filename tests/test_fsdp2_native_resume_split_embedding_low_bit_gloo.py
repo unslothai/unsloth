@@ -1,19 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Native FSDP2 (gloo, 2 CPU ranks) Trainer resume_from_checkpoint across bitsandbytes AdamW8bit, torchao
-AdamW4bit / AdamW8bit and Unsloth AdamW4bit with embedding_bits = 32 (embeddings in their own group):
-
-1. FSDP2 adamw_bnb_8bit -> torchao: the full optimizer.pt kept bitsandbytes' state1 / state2 beside fresh
-   (zero) torchao exp_avg / exp_avg_sq; the sharded optimizer_dcp/ raised KeyError 'exp_avg' on the next step.
-2. FSDP2 sharded adamw_4bit_unsloth (embedding_bits = 32) -> bitsandbytes / torchao: dcp.load read only the
-   live (two) groups, then failed on the saved third group (IndexError / ValueError).
-3. One-GPU / DDP adamw_4bit_unsloth (embedding_bits = 32) optimizer.pt -> FSDP2 bitsandbytes / torchao: the
-   positional groups were refused instead of being matched by parameter.
-4. FSDP2 sharded torchao -> adamw_4bit_unsloth (embedding_bits = 32): torchao's tensor lr stopped the group
-   planner, and dcp.load asked for a missing param_groups.2.weight_decay.
-
-Every resumed run must restore the saved weights and moments (within the receiver's codec error), the saved
-eps, per-parameter steps and the linear schedule, then train to step 4."""
 
 from __future__ import annotations
 
@@ -298,7 +284,7 @@ def _run(tmp_path, layout, plan, extra_env):
         UNSLOTH_CPU_THREADS = "1",
         UNSLOTH_CPU_ADAMW4BIT_NATIVE = "0",
         UNSLOTH_CPU_SR_NATIVE = "0",
-        # adamw_bnb_8bit runs bitsandbytes' CPU 8-bit AdamW instead of falling back to torch AdamW
+        # Lets adamw_bnb_8bit run bitsandbytes' CPU AdamW, not the torch AdamW fallback.
         UNSLOTH_CPU_8BIT_OPTIMIZER = "1",
         OMP_NUM_THREADS = "1",
         MKL_NUM_THREADS = "1",
@@ -312,7 +298,7 @@ def _run(tmp_path, layout, plan, extra_env):
         TORCHINDUCTOR_AUTOGRAD_CACHE = "0",
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "compiled"),
         PYTHONPATH = os.pathsep.join([str(_ROOT), env.get("PYTHONPATH", "")]),
-        # A rank that dies on a signal (a rare SIGSEGV on CI) then prints every thread's Python stack.
+        # A rank dying on a signal (rare SIGSEGV on CI) then prints its Python stacks.
         PYTHONFAULTHANDLER = "1",
         **extra_env,
     )
@@ -332,7 +318,7 @@ def _run(tmp_path, layout, plan, extra_env):
     return [json.loads(f.read_text()) for f in files]
 
 
-# Requantized into the receiver: 8-bit blockwise stays within a few percent, 4-bit within its own resolution.
+# Tolerances for moments requantized into the receiver's format.
 _BOUND = {"t": 1e-6, "bnb": 0.05, "ao8": 0.05, "ao4": 0.5, "u32": 0.3, "aof8": 0.1}
 
 
@@ -348,13 +334,11 @@ def _check(results, expect):
                 source, kind = tag.rsplit("to", 1)
                 bound = _BOUND[kind]
                 if kind.startswith("ao") and source.endswith(kind):
-                    # Same torchao class: the saved codes come back as they were, also on bf16 weights
-                    # (packing a bf16 copy of the float32 moments moves the codes).
+                    # The same torchao class keeps the saved codes; repacking a bf16 copy would move them.
                     bound = 1e-6
                 assert r["rel_l2"] <= bound, (rank, tag, r)
                 if kind.startswith("ao") and not source.endswith(kind):
-                    # Another format: exactly what torchao packs from the saved float32 moments. (The same class
-                    # keeps the saved codes, which requantizing their decoded values need not reproduce.)
+                    # Another format must equal what torchao packs from the saved float32 moments.
                     assert r["requant_off"] == [], (rank, tag, r)
                 assert r["groups"] == expect[tag], (rank, tag, r)
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The /video/generate gate rejects off-family shapes with 422 instead of silently snapping them."""
-
 from __future__ import annotations
 
 import threading
@@ -33,13 +31,12 @@ from models.inference import VideoReferenceVideo
 from routes.video import router as video_router
 
 LTX2 = detect_video_family("Lightricks/LTX-2")
-# Wan is the contrast family: 768x512 is an LTX-2 preset and below Wan TI2V's trained area.
+# 768x512 is an LTX-2 preset but below Wan TI2V's trained area.
 WAN_TI2V_5B = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
 
 
 @pytest.mark.parametrize("fam", _FAMILIES, ids = lambda f: f.name)
 def test_every_declared_preset_is_accepted(fam):
-    """Every declared preset must be accepted, since a rejected one is a dead UI control."""
     for width, height in fam.resolution_presets:
         validate_video_request_shape(
             fam, width = width, height = height, num_frames = fam.default_num_frames
@@ -48,7 +45,7 @@ def test_every_declared_preset_is_accepted(fam):
 
 @pytest.mark.parametrize("fam", _FAMILIES, ids = lambda f: f.name)
 def test_256x256_is_rejected_and_the_message_names_the_real_presets(fam):
-    """Snap leaves 256x256 alone, so a family that does not list it must refuse it (Cosmos3's 256p tier lists it)."""
+    """Snap leaves 256x256 alone, so families not listing it must refuse it."""
     if (256, 256) in fam.resolution_presets:
         validate_video_request_shape(fam, width = 256, height = 256)
         return
@@ -77,7 +74,7 @@ def test_off_lattice_frame_count_is_rejected_with_the_straddling_counts():
 
 
 def test_the_refusal_never_suggests_a_count_past_the_request_ceiling():
-    """Never suggest a frame count past the request ceiling: the model's le bound would 422 it again."""
+    """A suggestion past the request ceiling would 422 again."""
     with pytest.raises(ValueError) as excinfo:
         validate_video_request_shape(LTX2, num_frames = 1024)
     message = str(excinfo.value)
@@ -91,7 +88,6 @@ def test_the_refusal_never_suggests_a_count_past_the_request_ceiling():
 
 
 def test_the_request_ceiling_and_the_gate_share_one_constant():
-    """A drifted pair would silently reintroduce the dead-end suggestion above."""
     from models.inference import VideoGenerateRequest
 
     field = VideoGenerateRequest.model_fields["num_frames"]
@@ -100,7 +96,6 @@ def test_the_request_ceiling_and_the_gate_share_one_constant():
 
 
 def test_wan_lattice_is_step_4_not_step_8():
-    """Per-family, not one hardcoded rule: 85 is valid on Wan's 4k+1 and invalid on LTX-2's 8k+1."""
     wan = detect_video_family("Wan-AI/Wan2.2-T2V-A14B-Diffusers")
     validate_video_request_shape(wan, num_frames = 85)
     with pytest.raises(ValueError):
@@ -108,7 +103,7 @@ def test_wan_lattice_is_step_4_not_step_8():
 
 
 def test_the_lattice_reads_frame_offset_not_a_hardcoded_one():
-    """MiniMax-H3's frame lattice is 17k + 5, not 17k + 1, so the offset must come from the family."""
+    """MiniMax-H3's frame lattice is 17k + 5."""
     h3 = detect_video_family("MiniMaxAI/MiniMax-H3")
     assert (h3.frame_step, h3.frame_offset) == (17, 5)
     for count in (124, 243, 345):
@@ -122,8 +117,7 @@ def test_the_lattice_reads_frame_offset_not_a_hardcoded_one():
 
 
 def test_a_suggested_count_never_falls_outside_the_family_range():
-    """Naming a lattice point the family cannot load is the same dead end as naming one
-    past the request ceiling. H3 starts at 124, so 90 (a real 17k+5 point) is not an answer."""
+    """H3 starts at 124, so 90, a 17k+5 point, is not an answer."""
     h3 = detect_video_family("MiniMaxAI/MiniMax-H3")
     with pytest.raises(ValueError) as excinfo:
         validate_video_request_shape(h3, num_frames = 100)
@@ -136,7 +130,6 @@ def test_a_suggested_count_never_falls_outside_the_family_range():
 
 
 def test_the_frame_gate_enforces_the_range_it_names():
-    """Frame counts outside the family's trained window must be refused, not snapped to its edges."""
     h3 = detect_video_family("MiniMaxAI/MiniMax-H3")
     assert (h3.min_num_frames, h3.max_num_frames) == (124, 345)
     for count in (5, 90, 107, 362, 872):
@@ -151,16 +144,15 @@ def test_the_frame_gate_enforces_the_range_it_names():
 
 
 def test_omitted_fields_are_always_valid():
-    """None means "use the family default", which is valid by construction."""
     validate_video_request_shape(LTX2)
     validate_video_request_shape(LTX2, num_frames = None)
 
 
 def test_a_half_specified_size_resolves_against_the_default_preset():
-    """generate() fills a missing side from presets[0], so the check must judge that same pair."""
+    """generate() fills a missing side from presets[0]."""
     validate_video_request_shape(LTX2, width = 768)
     validate_video_request_shape(LTX2, height = 512)
-    # 1216 alone resolves to 1216x512: off the presets but on /32 and inside the area band.
+    # 1216x512 is off the presets but on /32 and inside the area band.
     validate_video_request_shape(LTX2, width = 1216)
     with pytest.raises(ValueError) as excinfo:
         validate_video_request_shape(LTX2, width = 2048)
@@ -195,7 +187,7 @@ def test_a_size_outside_the_area_band_or_too_narrow_is_refused():
         validate_video_request_shape(LTX2, width = 1280, height = 1024)
     with pytest.raises(ValueError, match = "pixels"):
         validate_video_request_shape(LTX2, width = 512, height = 512)
-    # A family trained at one area still gets a band down to half of it.
+    # A single-area family still gets a band down to half of it.
     single = replace(LTX2, resolution_presets = ((832, 480), (480, 832)))
     assert video_custom_size_bounds(single)[0] == 832 * 480 // 2
     validate_video_request_shape(single, width = 512, height = 512)
@@ -214,14 +206,13 @@ def test_the_status_payload_reports_the_custom_size_bounds():
 
 
 def test_presets_spelled_as_lists_still_match():
-    """Status presets come back as lists; the list form must still match, or every size 422s."""
+    """Status presets come back as lists."""
     fam = replace(LTX2, resolution_presets = tuple([w, h] for w, h in LTX2.resolution_presets))
     for width, height in LTX2.resolution_presets:
         validate_video_request_shape(fam, width = width, height = height)
 
 
 def test_a_family_with_no_presets_is_left_to_the_snap():
-    """No presets means nothing to enforce, so the old silent snap stays in charge, not a 422."""
     fam = replace(LTX2, resolution_presets = ())
     validate_video_request_shape(fam, width = 256, height = 256)
     with pytest.raises(ValueError):
@@ -229,7 +220,6 @@ def test_a_family_with_no_presets_is_left_to_the_snap():
 
 
 def test_snapping_helpers_are_untouched():
-    """The validator is additive: internal callers still get the flooring snap."""
     assert snap_video_size(LTX2, 250, 250) == (224, 224)
     assert snap_num_frames(LTX2, 100) == 97
     assert format_video_resolution_presets(LTX2) == "768x512, 1216x704, 704x1216, 512x768"
@@ -254,8 +244,6 @@ def test_reference_video_trim_schema_requires_one_bounded_interval():
 
 
 class _ShapeFakeBackend(video_module.VideoBackend):
-    """Real _VideoLoadState and job machinery over a stub generate() that mirrors shape resolution."""
-
     def load_as(self, fam) -> None:
         self._state = video_module._VideoLoadState(
             pipe = object(),
@@ -297,7 +285,6 @@ class _ShapeFakeBackend(video_module.VideoBackend):
             "has_audio": fam.has_audio,
             "steps": int(kwargs.get("steps") or fam.default_steps),
             "guidance": fam.default_guidance,
-            # Derived from the shared helper so the stub matches gallery-accepted conditioning modes.
             "conditioning": h3_conditioning_mode(),
             "flow_shift": kwargs.get("flow_shift"),
             "audio_flow_shift": kwargs.get("audio_flow_shift"),
@@ -325,7 +312,6 @@ def _payload(**overrides) -> dict:
 
 
 def _wait_terminal(client, timeout = 5.0) -> dict:
-    """Generation is async, so the outcome is only observable by polling generate-progress."""
     deadline = time.monotonic() + timeout
     progress: dict = {}
     while time.monotonic() < deadline:
@@ -337,7 +323,6 @@ def _wait_terminal(client, timeout = 5.0) -> dict:
 
 
 def test_generate_rejects_256x256_with_422_naming_the_presets(client, backend):
-    """A valid-looking 256x256 the loaded model cannot render is refused, not silently denoised."""
     backend.load_as(LTX2)
     resp = client.post("/api/inference/video/generate", json = _payload(width = 256, height = 256))
     assert resp.status_code == 422, resp.text
@@ -354,7 +339,6 @@ def test_generate_rejects_256x256_with_422_naming_the_presets(client, backend):
 
 @pytest.mark.parametrize("fam", _FAMILIES, ids = lambda f: f.name)
 def test_generate_accepts_every_declared_preset_of_the_loaded_family(client, backend, fam):
-    """Every size the interface can offer for this family round-trips to a saved clip."""
     backend.load_as(fam)
     for width, height in fam.resolution_presets:
         resp = client.post(
@@ -386,15 +370,12 @@ def test_generate_rejects_an_off_lattice_frame_count_with_422(client, backend):
 
 
 def test_generate_with_nothing_loaded_still_reports_not_loaded_not_a_shape_error(client):
-    """With no model loaded there is no family to judge, so the request still gets the 409."""
     resp = client.post("/api/inference/video/generate", json = _payload(width = 256, height = 256))
     assert resp.status_code == 409
     assert resp.json()["detail"] == VIDEO_NOT_LOADED_MSG
 
 
 def test_generate_for_a_family_without_presets_still_snaps(client, backend):
-    """Backwards compatibility: an odd size against a family that declares no presets
-    is accepted and floored to the family multiple, the pre-change behaviour."""
     backend.load_as(replace(LTX2, resolution_presets = ()))
     resp = client.post("/api/inference/video/generate", json = _payload(width = 250, height = 250))
     assert resp.status_code == 200, resp.text
@@ -403,7 +384,6 @@ def test_generate_for_a_family_without_presets_still_snaps(client, backend):
 
 
 def test_a_family_without_presets_still_enforces_its_frame_lattice(client, backend):
-    """Presets only waive size; frame_step is enforced even with no presets, so off-lattice counts 422."""
     backend.load_as(replace(LTX2, resolution_presets = ()))
     resp = client.post("/api/inference/video/generate", json = _payload(num_frames = 100))
     assert resp.status_code == 422, resp.text
@@ -415,7 +395,6 @@ def test_a_family_without_presets_still_enforces_its_frame_lattice(client, backe
 
 
 def test_generate_omitting_the_shape_uses_the_family_defaults(client, backend):
-    """The common API call sends no size at all; it must not be caught by the gate."""
     backend.load_as(LTX2)
     resp = client.post("/api/inference/video/generate", json = _payload())
     assert resp.status_code == 200, resp.text
@@ -425,14 +404,13 @@ def test_generate_omitting_the_shape_uses_the_family_defaults(client, backend):
 
 
 def test_the_coarse_pydantic_bounds_still_reject_out_of_range_sizes(client, backend):
-    """The coarse request-model bounds still 422 before any family is consulted."""
     backend.load_as(LTX2)
     for body in (_payload(width = 16), _payload(height = 4096), _payload(num_frames = 0)):
         assert client.post("/api/inference/video/generate", json = body).status_code == 422
 
 
 def test_the_shape_is_judged_under_the_lock_that_reserves_the_state(backend, monkeypatch):
-    """Judge the shape under the state lock, or a concurrent load can swap the family mid-check."""
+    """Shape is judged under the state lock, or a concurrent load can swap the family."""
     backend.load_as(LTX2)
     held: list[bool] = []
     real = video_families_module.validate_video_request_shape
@@ -455,9 +433,8 @@ def test_the_shape_is_judged_under_the_lock_that_reserves_the_state(backend, mon
 
 
 def test_a_family_swap_cannot_slip_between_the_check_and_the_job(backend):
-    """The family resident at lock time decides, so the job that runs is the one that was judged."""
     backend.load_as(LTX2)
-    backend.begin_generate(prompt = "a cat", width = 768, height = 512)  # accepted for LTX-2
+    backend.begin_generate(prompt = "a cat", width = 768, height = 512)
     backend.cancel_generate()
     backend._generate_job_active = False
 
@@ -468,7 +445,6 @@ def test_a_family_swap_cannot_slip_between_the_check_and_the_job(backend):
 
 
 def _tiny_png_b64() -> str:
-    """A 2x1 PNG, enough for the keyframe branch of the request model."""
     import base64
     import io
 
@@ -481,16 +457,14 @@ def _tiny_png_b64() -> str:
 
 @pytest.mark.parametrize("axes", [{"width": 768}, {"height": 512}])
 def test_a_half_specified_canvas_stays_valid_without_a_keyframe(axes):
-    """Paired-axes check must not run on requests without a keyframe, or one-axis clients get 422s."""
     from models.inference import VideoGenerateRequest
-
     req = VideoGenerateRequest(prompt = "a cat", **axes)
     assert (req.width, req.height) == (axes.get("width"), axes.get("height"))
 
 
 @pytest.mark.parametrize("axes", [{"width": 768}, {"height": 512}])
 def test_a_half_specified_canvas_is_refused_with_a_keyframe(axes):
-    """With a keyframe, a half-given canvas makes _resolve_keyframes drop the sent axis; refuse it."""
+    """_resolve_keyframes would drop the lone sent axis."""
     import pydantic
     from models.inference import VideoGenerateRequest
 
@@ -499,7 +473,6 @@ def test_a_half_specified_canvas_is_refused_with_a_keyframe(axes):
 
 
 def test_both_axes_and_neither_stay_valid_with_a_keyframe():
-    """The two shapes the rule exists to allow: an explicit canvas, and "match source"."""
     from models.inference import VideoGenerateRequest
 
     frame = _tiny_png_b64()
@@ -511,7 +484,7 @@ def test_both_axes_and_neither_stay_valid_with_a_keyframe():
 
 @pytest.mark.parametrize("count", [107, 362])
 def test_an_on_lattice_count_outside_the_family_range_is_refused(count):
-    """The frame gate must check the range too: snap_num_frames clamps on-lattice counts as well."""
+    """snap_num_frames clamps on-lattice counts too, so the gate must check the range."""
     from core.inference.video_families import (
         VideoShapeError,
         detect_video_family,
@@ -528,16 +501,12 @@ def test_an_on_lattice_count_outside_the_family_range_is_refused(count):
 
 @pytest.mark.parametrize("count", [124, 141, 345])
 def test_in_range_lattice_counts_still_pass(count):
-    """Endpoints and an interior count stay valid; the range check does not narrow the family."""
     from core.inference.video_families import detect_video_family, validate_video_request_shape
-
     fam = detect_video_family("", override = "minimax-h3")
     validate_video_request_shape(fam, num_frames = count)
 
 
 def test_a_family_without_a_declared_range_is_unaffected():
-    """Every pre-existing family declares min 1 and no max, so the added bound must be inert for
-    them: the request model's own ceiling stays the only upper limit."""
     from core.inference.video_families import detect_video_family, validate_video_request_shape
 
     fam = detect_video_family("", override = "ltx-2")

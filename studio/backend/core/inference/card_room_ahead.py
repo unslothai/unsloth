@@ -107,7 +107,7 @@ def start(
         total = weight_bytes(paths)
         blocks = total // _BLOCK_BYTES  # the upload takes the last part, so nothing is left over
         # Twice: the choices the load still makes from the RAM that is left must not come out differently.
-        if blocks < _MIN_BLOCKS or not _host_room_for(2 * total)[0]:
+        if blocks < _MIN_BLOCKS or not _host_room_for(2 * total, device)[0]:
             return False
         drop()
         room = _Room(blocks, device, logger)

@@ -58,7 +58,7 @@ export function viewLogsAction(
   };
 }
 
-// Messages the backend logs; client-input refusals carry their own text instead.
+// The backend logs these failures.
 const LOGGED_GENERATION_FAILURES = [
   "Image generation failed.",
   "Video generation failed.",

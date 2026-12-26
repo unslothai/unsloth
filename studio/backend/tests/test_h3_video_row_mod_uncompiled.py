@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video: an uncompiled denoiser takes the per-row AdaLN kernels (video_minimax_h3_rowmod), as H3-Image
-does outside its compile; a compiled load and speed "off" keep the stock block forward."""
-
 from __future__ import annotations
 
 import sys
@@ -108,8 +105,7 @@ def test_nothing_installed_reports_no_lever(monkeypatch):
 
 
 def test_the_video_denoiser_blocks_are_the_stock_body_the_kernel_replaces(monkeypatch):
-    """Every block of the video transformer class the loader builds is what install() swaps (the block H3-Image
-    proves bit-exact); the kill switch keeps them stock."""
+    """install() must swap every block class the loader builds."""
     torch = pytest.importorskip("torch")
     pytest.importorskip("triton")
     mod = pytest.importorskip("diffusers.models.transformers.transformer_minimax_h3")
@@ -148,8 +144,7 @@ def _exact_launchers(monkeypatch, R):
 @pytest.mark.parametrize("where", ["exact", "timing"])
 @pytest.mark.parametrize("oom", [True, False])
 def test_a_failing_cold_probe_keeps_stock_math_and_is_not_stored(monkeypatch, where, oom):
-    """The optional cold check never fails a render: an OOM from its own tensors or a launch / timing error in
-    either phase gives a stock verdict that is not persisted."""
+    """An OOM or error in the optional cold check gives a stock verdict that is not persisted."""
     torch = pytest.importorskip("torch")
     from core.inference import video_minimax_h3_rowmod as R
 

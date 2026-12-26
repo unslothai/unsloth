@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF reads as views of a private copy-on-write mapping, not diffusers' whole-file host copy.
-
-UNSLOTH_DIFFUSION_GGUF_MMAP=0 restores the copy. Off on Windows: a mapped file cannot be deleted or replaced.
-"""
+"""GGUF reads are copy-on-write mmap views; off on Windows, where a mapped file cannot be deleted or replaced."""
 
 from __future__ import annotations
 
@@ -47,8 +44,7 @@ def _mapped_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = False):
     # "c" = MAP_PRIVATE: writable views, the file is never written.
     reader = GGUFReader(gguf_checkpoint_path, "c")
     unquantized = (gguf.GGMLQuantizationType.F32, gguf.GGMLQuantizationType.F16)
-    # gguf-py returns BF16 as raw uint8 [..., 2 * D] only GGUFLinear decodes (BF16 norms break, diffusers#15406);
-    # a bfloat16 view of the mapped bytes loads like F16.
+    # gguf-py returns BF16 as raw uint8 that only GGUFLinear decodes (diffusers#15406).
     bf16 = getattr(gguf.GGMLQuantizationType, "BF16", None)
     parsed_parameters = {}
     nbytes = 0
@@ -80,11 +76,11 @@ def _mapped_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = False):
 
 
 def install_gguf_mmap(logger: Any = None) -> bool:
-    """Shapes come first, even with mmap off: diffusers' own reader (Windows) needs them too."""
+    """Shapes come first, even with mmap off: diffusers' own reader needs them too."""
     try:
         from utils.gguf_dims import read_padded_ggufs
         read_padded_ggufs()
-    except ImportError:  # no gguf: diffusers reports that itself
+    except ImportError:
         pass
     if not gguf_mmap_enabled():
         return False

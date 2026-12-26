@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sizing a training run must not import Unsloth Core into the API server, and must price as Core does.
-
-Both run in a child: whether Core was imported is a fact of the whole process."""
+"""Core's import is process-wide, so each runs in a child."""
 
 import importlib.util
 import json

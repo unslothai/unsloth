@@ -1,19 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Saving under FSDP2 (unsloth/models/fsdp2_save.py), two gloo ranks on CPU.
-
-- `fsdp2_gathered`: rank 0 sees whole parameters (on CPU) equal to an unsharded copy, also after an eval
-  forward left a unit unsharded; the other rank writes nothing; the sharded parameters come back and
-  training continues; a nested call does not gather again.
-- bitsandbytes 4-bit weights come back as Params4bit with their QuantState and the exact packed bytes.
-- trainable parameters FSDP2 leaves unsharded (`ignored_params`) drift apart across ranks unless their
-  gradients are averaged (`reduce_unsharded_trainable_grads`).
-- torch.distributed.checkpoint cannot build a state dict of a bitsandbytes 4-bit model (the Trainer's
-  FSDP2 checkpoint) until `install_dcp_bnb_state_dict`.
-The modules are loaded from their files (importing unsloth needs a GPU).
-"""
-
 import importlib.util
 import os
 import sys
@@ -92,7 +79,7 @@ def _shard(
     for layer in model.layers:
         fully_shard(layer, mesh = mesh, **kwargs)
     fully_shard(model, mesh = mesh, **kwargs)
-    # What Unsloth does to the last block: it stays unsharded after a forward.
+    # Unsloth leaves the last block unsharded after a forward.
     model.layers[-1].set_reshard_after_forward(False)
     return model
 
@@ -108,7 +95,6 @@ def _case_gather(rank, world_size, m):
     x = torch.randn(6, 37, generator = torch.Generator().manual_seed(rank))
     with torch.no_grad():
         model(x)
-    # The eval forward left the last block unsharded: a plain (non DTensor) parameter.
     unsharded_after_eval = sum(not _is_dtensor(p) for p in model.parameters())
     out = {"unsharded_after_eval": unsharded_after_eval}
 
@@ -150,7 +136,6 @@ def _case_gather(rank, world_size, m):
             out["all_dtensor_on_other_rank"] = all(_is_dtensor(p) for p in model.parameters())
     out["all_dtensor_after"] = all(_is_dtensor(p) for p in model.parameters())
 
-    # Training continues on the restored shards and matches the unsharded model step for step.
     opt = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = 0.1)
     ref_opt = torch.optim.SGD([p for p in reference.parameters() if p.requires_grad], lr = 0.1)
     import torch.distributed as dist
@@ -223,8 +208,7 @@ def _case_gather_4bit(rank, world_size, m):
                         bytes_equal = torch.equal(
                             w.data.reshape(-1).view(torch.uint8), raw.reshape(-1)
                         ),
-                        # Saved as the uint8 bitsandbytes writes without FSDP2 (merged_4bit requantizes
-                        # with the weight's own quant_storage).
+                        # bitsandbytes writes uint8 without FSDP2; merged_4bit requantizes with quant_storage.
                         uint8_storage = w.dtype == torch.uint8 and w.quant_storage == torch.uint8,
                         dequant_equal = torch.equal(
                             bnb.functional.dequantize_4bit(w.data, w.quant_state), deq
@@ -233,19 +217,16 @@ def _case_gather_4bit(rank, world_size, m):
                     )
                 )
             out["checks"] = checks
-            # bitsandbytes' own state dict (what save_pretrained writes) has the QuantState entries.
             out["absmax_keys"] = sum(k.endswith("weight.absmax") for k in model.state_dict())
     out["dtensor_after"] = all(_is_dtensor(p) for p in model.parameters())
     return out
 
 
 class Linear4bit(torch.nn.Linear):
-    """Stands in for bitsandbytes' Linear4bit (matched by class name)."""
+    """Matched by class name as bitsandbytes' Linear4bit."""
 
 
 class _LoraLayer(torch.nn.Module):
-    """PEFT's LoraLayer shape: `base_layer` + `lora_A` / `lora_B` ModuleDicts."""
-
     def __init__(self, seed, quantized):
         super().__init__()
         torch.manual_seed(seed)
@@ -274,9 +255,7 @@ class _LoraModel(torch.nn.Module):
 
 
 def _case_merge_offload(rank, world_size, m):
-    """merged_4bit after an eval forward: the filter is built while the last unit is unsharded, the
-    gather reshards it first. Every adapter of a 4-bit layer must stay put (False), everything else
-    moves to the CPU (True)."""
+    """The filter is built while the last unit is unsharded; the gather reshards before calling it."""
     model = _shard(_LoraModel(), world_size)
     with torch.no_grad():
         model(torch.randn(6, 37))
@@ -353,11 +332,7 @@ def _packed_bytes(sd):
 
 
 def _case_merged_4bit_streamed(rank, world_size, m):
-    """merged_4bit of a sharded NF4 QLoRA, as save_pretrained_merged runs it: the gather with the
-    merged save's options, the streamed layer by layer merge, then PEFT's merge_and_unload and the
-    state dict the export writes. `head` is #14739's placement (every packed weight stays on its
-    device, PEFT merges them all there); `streamed` stages them on the CPU and brings one back at a
-    time. Both must write the bytes an unsharded merge writes."""
+    """`head` is #14739's placement (packed weights stay on device); `streamed` stages them on CPU."""
     import warnings
 
     q = _load("fsdp2_qlora")
@@ -507,8 +482,6 @@ def _case_dcp_bnb(rank, world_size, m):
     except AttributeError as error:
         out["before"] = f"AttributeError: {error}"
     out["installed"] = m.install_dcp_bnb_state_dict()
-    # What Trainer.save_model asks for through accelerate's get_state_dict: a full state dict, frozen
-    # weights included. bitsandbytes' extra keys cannot be resolved on a sharded weight either way.
     try:
         full = dcp.get_model_state_dict(
             model, options = StateDictOptions(full_state_dict = True, cpu_offload = True)
@@ -518,9 +491,7 @@ def _case_dcp_bnb(rank, world_size, m):
         out["full_sharded_keys"] = f"AttributeError: {error}"
         full = None
     if rank == 0 and full is not None:
-        # The full checkpoint rebuilds the 4-bit weight on its own (what transformers does with a
-        # pre-quantized checkpoint) and dequantizes to the same values. The packed bytes keep the
-        # sharded storage dtype; they are the same bytes as uint8.
+        # The packed bytes keep the sharded storage dtype; they are the same bytes as uint8.
         try:
             stats = {k[len("0.weight.") :]: v for k, v in full.items() if k.startswith("0.weight.")}
             packed = full["0.weight"].reshape(-1).view(torch.uint8).reshape(-1, 1)
@@ -533,7 +504,6 @@ def _case_dcp_bnb(rank, world_size, m):
         except Exception as error:
             out["full_reload"] = f"{type(error).__name__}: {error}"
     if full is not None:
-        # ... and loads back into the sharded model (the entries it added are dropped again).
         try:
             dcp.set_model_state_dict(
                 model,
@@ -555,7 +525,6 @@ def _case_dcp_bnb(rank, world_size, m):
     )
     restored = model[1].weight.full_tensor()
     out["roundtrip"] = rank != 0 or torch.equal(restored, expected["1.weight"])
-    # A full DCP state dict of an unsharded 4-bit model keeps what dequantizes it.
     plain = torch.nn.Sequential(
         bnb.nn.Linear4bit(128, 64, bias = False, compute_dtype = torch.bfloat16, quant_type = "nf4")
     )
@@ -570,7 +539,6 @@ def _case_dcp_bnb(rank, world_size, m):
     out["full_keys"] = sorted(
         dcp.get_model_state_dict(plain, options = StateDictOptions(cpu_offload = True))
     )
-    # accelerate's adapter-only path drops it (and no longer fails).
     import accelerate.utils.fsdp_utils as fsdp_utils
 
     from peft import LoraConfig, get_peft_model
@@ -611,8 +579,6 @@ def _case_dcp_bnb(rank, world_size, m):
 
 
 def _case_dcp_restore(rank, world_size, m):
-    """A full DCP checkpoint loaded into a 4-bit model whose QuantState differs from the one it was
-    saved from: the packed bytes come from the checkpoint, so their scales must too."""
     bnb = pytest.importorskip("bitsandbytes")
     q = _load("fsdp2_qlora")
     from torch.distributed.checkpoint.state_dict import StateDictOptions
@@ -708,8 +674,6 @@ def _case_dcp_restore(rank, world_size, m):
 
 
 def _case_dcp_restore_guard(rank, world_size, m):
-    """Checkpoint quantization metadata that cannot be applied: entries without their packed weight
-    (a partial state dict under strict=False) and a nested checkpoint loaded into a non-nested model."""
     bnb = pytest.importorskip("bitsandbytes")
     q = _load("fsdp2_qlora")
     from torch.distributed.checkpoint.state_dict import StateDictOptions
@@ -826,9 +790,7 @@ def _nf4_model(nested = False, device = "cpu"):
 
 
 def _case_gather_4bit_offload(rank, world_size, m):
-    """A save that only writes the packed 4-bit bytes (`offload_4bit`) gets them and a copy of their
-    QuantState on the CPU; the merge path (default) keeps them where they are. On CPU ranks `.cpu()`
-    is a no-op, so the calls are recorded."""
+    """On CPU ranks `.cpu()` is a no-op, so the calls are recorded."""
     q = _load("fsdp2_qlora")
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.fsdp import fully_shard
@@ -878,7 +840,6 @@ def _case_gather_4bit_offload(rank, world_size, m):
                     )
         finally:
             torch.Tensor.cpu = original_cpu
-    # The live QuantState is untouched (same object, same tensors).
     out["live_kept"] = all(
         layer.weight.quant_state is s and s.absmax is a
         for layer, s, a in zip(model, live, live_absmax)
@@ -887,8 +848,6 @@ def _case_gather_4bit_offload(rank, world_size, m):
 
 
 def _case_dcp_quant_state(rank, world_size, m):
-    """A full DCP load restores the QuantState it saved, not just the packed bytes, and refuses one
-    that does not fit the model."""
     q = _load("fsdp2_qlora")
     from torch.distributed.checkpoint.state_dict import StateDictOptions
     from torch.distributed.device_mesh import init_device_mesh
@@ -904,7 +863,7 @@ def _case_dcp_quant_state(rank, world_size, m):
             fully_shard(layer, mesh = mesh)
         fully_shard(model, mesh = mesh)
         m.install_dcp_bnb_state_dict()
-        save_opts = StateDictOptions(full_state_dict = True)  # every rank gets the full dict
+        save_opts = StateDictOptions(full_state_dict = True)
         saved = {
             k: v.clone() for k, v in dcp.get_model_state_dict(model, options = save_opts).items()
         }
@@ -913,7 +872,7 @@ def _case_dcp_quant_state(rank, world_size, m):
         results = {}
         for broadcast in (False, True):
             for s in states:
-                s.absmax.mul_(2)  # a requantized / differently initialized base
+                s.absmax.mul_(2)
             options = StateDictOptions(full_state_dict = True, broadcast_from_rank0 = broadcast)
             payload = saved if (rank == 0 or not broadcast) else {}
             dcp.set_model_state_dict(model, payload, options = options)
@@ -950,9 +909,6 @@ def _sharded_nf4(
 
 
 def _legacy_and_mismatched_loads(rank, model, saved, out):
-    """Layer 0 saved without its QuantState entries (a checkpoint from before they were saved): with
-    the live packed bytes it loads, keeps the live QuantState and dequantizes to the live weights;
-    with other packed bytes it raises. Both with and without broadcast_from_rank0."""
     from bitsandbytes.functional import QuantState, dequantize_4bit
     from torch.distributed.checkpoint.state_dict import StateDictOptions
     import torch.distributed.checkpoint.state_dict as dcp
@@ -971,7 +927,7 @@ def _legacy_and_mismatched_loads(rank, model, saved, out):
     legacy = {k: v for k, v in saved.items() if not k.startswith("0.weight.")}
     mismatched = dict(legacy)
     mismatched["0.weight"] = saved["1.weight"].clone()  # same shape, other bytes
-    full = StateDictOptions(full_state_dict = True)  # every rank gets the full dict
+    full = StateDictOptions(full_state_dict = True)
     for broadcast in (False, True):
         options = StateDictOptions(full_state_dict = True, broadcast_from_rank0 = broadcast)
         try:
@@ -996,10 +952,6 @@ def _legacy_and_mismatched_loads(rank, model, saved, out):
 
 
 def _case_dcp_quant_state_missing(rank, world_size, m):
-    """A full DCP state dict with a packed 4-bit weight but no QuantState entries loads only with
-    the live bytes (older frozen-base checkpoints); one without the packed weight still loads;
-    the broadcast_from_rank0 presence check must not send CPU tensors through NCCL, which rejects
-    them."""
     from torch.distributed.checkpoint.state_dict import StateDictOptions
     import torch.distributed as dist
     import torch.distributed.checkpoint.state_dict as dcp
@@ -1010,7 +962,6 @@ def _case_dcp_quant_state_missing(rank, world_size, m):
     out = {}
     _legacy_and_mismatched_loads(rank, model, saved, out)
     stripped = {k: v for k, v in saved.items() if not k.startswith("0.weight.")}
-    # No packed weight and no QuantState for layer 0: nothing of it is loaded, so nothing to refuse.
     no_weight = {k: v for k, v in stripped.items() if k != "0.weight"}
     try:
         dcp.set_model_state_dict(
@@ -1020,7 +971,7 @@ def _case_dcp_quant_state_missing(rank, world_size, m):
     except Exception as error:
         out["no_weight"] = f"{type(error).__name__}: {error}"
 
-    # NCCL-like group: a tensor collective on a CPU tensor fails. Only the restore runs under it.
+    # Mimics NCCL, which rejects collectives on CPU tensors.
     states = [layer.weight.quant_state for layer in model]
     before = [s.absmax.clone() for s in states]
     for s in states:
@@ -1045,13 +996,11 @@ def _case_dcp_quant_state_missing(rank, world_size, m):
 
 
 def _case_nccl_quant_state(rank, world_size, m):
-    """Real NCCL group on two GPUs: a full DCP load with broadcast_from_rank0 restores the saved
-    QuantState on every rank and refuses a packed weight saved without it."""
     from torch.distributed.checkpoint.state_dict import StateDictOptions
     import torch.distributed.checkpoint.state_dict as dcp
 
     model = _sharded_nf4(world_size, m, device = f"cuda:{rank}")
-    full = StateDictOptions(full_state_dict = True)  # every rank gets the full dict
+    full = StateDictOptions(full_state_dict = True)
     saved = {k: v.clone() for k, v in dcp.get_model_state_dict(model, options = full).items()}
     states = [layer.weight.quant_state for layer in model]
     before = [s.absmax.clone() for s in states]
@@ -1069,8 +1018,6 @@ def _case_nccl_quant_state(rank, world_size, m):
 
 
 def _case_fp16_reduce(rank, world_size, m):
-    """An fp16 trainable parameter FSDP2 does not manage: its gradient mean must not overflow."""
-
     class _Half(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -1083,7 +1030,7 @@ def _case_fp16_reduce(rank, world_size, m):
 
 
 def _case_slow_writer(rank, world_size, m):
-    """rank 0's write (a merged or quantized export, a Hub upload) outlasts the collective timeout."""
+    """Rank 0's write outlasts the collective timeout."""
     import time
 
     import torch.distributed as dist
@@ -1111,7 +1058,6 @@ def _worker(rank, world_size, port, case, queue):
 
         import datetime
 
-        # dcp_restore_guard: a rank left waiting on a collective fails in 60 s instead of hanging.
         timeout = {"slow_writer": 4, "dcp_restore_guard": 60}.get(case)
         timeout = datetime.timedelta(seconds = timeout) if timeout else None
         dist.init_process_group(
@@ -1202,7 +1148,6 @@ def test_gather_gives_rank0_the_full_model_and_restores_shards():
     r0, r1 = results[0], results[1]
     assert r0["unsharded_after_eval"] > 0, r0
     assert r0["trainable_writer"] is True and r1["trainable_writer"] is False
-    # trainable_only: adapters plain on rank 0, frozen weights stay sharded.
     assert r0["trainable_only"] == [("dtensor", False), ("plain", True)], r0
     assert r1["trainable_only"] == [("dtensor", False), ("dtensor", True)], r1
     assert r0["included"] == [("plain", False), ("plain", True)], r0
@@ -1248,11 +1193,10 @@ def test_dcp_state_dict_of_bitsandbytes_4bit():
     pytest.importorskip("bitsandbytes")
     results = _run("dcp_bnb")
     r = results[0]
-    # A sharded 4-bit weight is a DTensor, which has no `absmax` attribute for `weight.absmax`.
+    # A sharded 4-bit weight is a DTensor, which has no `absmax` attribute.
     assert r["before"].startswith("AttributeError") and "absmax" in r["before"], r
     assert r["installed"], r
     assert r["after_keys"] == ["1.bias", "1.weight"], r
-    # A full checkpoint of the sharded 4-bit model keeps what dequantizes it, reloads, and loads back.
     assert "0.weight" in r["full_sharded_keys"], r["full_sharded_keys"]
     assert "0.weight.absmax" in r["full_sharded_keys"], r["full_sharded_keys"]
     assert "0.weight.quant_state.bitsandbytes__nf4" in r["full_sharded_keys"], r[
@@ -1268,7 +1212,6 @@ def test_dcp_state_dict_of_bitsandbytes_4bit():
 
 
 def test_full_dcp_load_restores_the_checkpoint_quant_state():
-    """Full and sharded DCP loads take the checkpoint's QuantState with its packed bytes."""
     pytest.importorskip("bitsandbytes")
     results = _run("dcp_restore")
     for rank, r in results.items():
@@ -1282,8 +1225,6 @@ def test_full_dcp_load_restores_the_checkpoint_quant_state():
 
 
 def test_full_dcp_load_skips_or_rejects_quant_state_it_cannot_apply():
-    """QuantState without its packed weight keeps the live scales (it used to apply the checkpoint's),
-    and a nested checkpoint into a non-nested model raises on every rank."""
     pytest.importorskip("bitsandbytes")
     results = _run("dcp_restore_guard")
     for rank, r in results.items():
@@ -1302,7 +1243,7 @@ def test_a_slow_writer_does_not_time_out_the_other_ranks():
 
 
 def test_unsharded_fp16_grads_are_averaged_without_overflow():
-    # Each rank's fp16 gradient is 40000; their fp16 sum (80000) overflows, their mean does not.
+    # The fp16 sum of two 40000 gradients overflows; their mean does not.
     results = _run("fp16_reduce")
     for r in results.values():
         assert r["grad"] == [40000.0] * 4, r
@@ -1310,9 +1251,6 @@ def test_unsharded_fp16_grads_are_averaged_without_overflow():
 
 
 def test_merge_offload_keeps_4bit_adapters_after_an_eval_forward():
-    """The merged_4bit offload filter is built by name: after an eval forward the last unit's
-    parameters are unsharded objects the gather replaces with DTensors before asking the filter, so an
-    identity based filter moved that layer's adapters to the CPU while its 4-bit base stayed put."""
     r0 = _run("merge_offload")[0]
     assert r0["unsharded_after_eval"] > 0, r0
     decisions = r0["decisions"]
@@ -1325,9 +1263,6 @@ def test_merge_offload_keeps_4bit_adapters_after_an_eval_forward():
 
 
 def test_packed_4bit_save_stages_bytes_and_quant_state_on_the_cpu():
-    """A full save of a sharded NF4 model kept all gathered packed weights on rank 0's accelerator;
-    bytes-only saves now stage them on the CPU with a CPU copy of the QuantState, and the merge
-    path writes a byte-for-byte identical state dict."""
     pytest.importorskip("bitsandbytes")
     r0 = _run("gather_4bit_offload")[0]
     kept, staged = r0[False], r0[True]
@@ -1340,8 +1275,6 @@ def test_packed_4bit_save_stages_bytes_and_quant_state_on_the_cpu():
 
 
 def test_full_dcp_load_restores_the_saved_quant_state():
-    """A full DCP load dropped the saved QuantState entries, so the packed bytes were silently paired
-    with whatever scales the live model had."""
     pytest.importorskip("bitsandbytes")
     results = _run("dcp_quant_state")
     for r in results.values():
@@ -1351,10 +1284,6 @@ def test_full_dcp_load_restores_the_saved_quant_state():
 
 
 def test_full_dcp_load_refuses_a_packed_4bit_weight_without_its_quant_state():
-    """A packed 4-bit weight whose QuantState entries the checkpoint lacks was loaded silently and
-    dequantized with the live model's scales, also when its bytes were not the live ones; an older
-    checkpoint of the same frozen base (same bytes) must keep loading; the broadcast_from_rank0 presence check sent a CPU
-    tensor through the process group, which an NCCL group cannot carry."""
     pytest.importorskip("bitsandbytes")
     for r in _run("dcp_quant_state_missing").values():
         for broadcast in (False, True):
@@ -1382,9 +1311,6 @@ def test_full_dcp_broadcast_load_restores_quant_state_over_nccl():
 
 
 def test_merged_4bit_save_streams_the_packed_base_one_layer_at_a_time():
-    """merged_4bit of sharded NF4 QLoRA stages each packed weight on the CPU and merges one layer at
-    a time (restage, merge, restage), so the whole base need not fit on one GPU; bytes match an
-    unsharded merge."""
     pytest.importorskip("bitsandbytes")
     pytest.importorskip("peft")
     r0 = _run("merged_4bit_streamed")[0]
@@ -1392,12 +1318,10 @@ def test_merged_4bit_save_streams_the_packed_base_one_layer_at_a_time():
     for r in (head, streamed):
         assert r["same_keys"] and r["same_bytes"], r
     assert head["packed_moved"] == 0, head
-    # Every packed weight left the gathering device as soon as it was gathered.
     assert streamed["packed_moved"] == N_LAYERS, streamed
     assert streamed["streamed_layers"] == N_LAYERS, streamed
     assert all(device == "cpu" for device in streamed["states_cpu"]), streamed
-    # One layer on its device at a time: each merge is bracketed by its own two restages, and PEFT's
-    # unload merges nothing more.
+    # Each merge is bracketed by two restages, and PEFT's unload merges nothing more.
     assert (
         streamed["events"]
         == ["restage", "merge", "restage"] * N_LAYERS + ["unload"] + ["merge"] * N_LAYERS

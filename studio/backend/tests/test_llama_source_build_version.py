@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#12798: recover a --depth 1 source build's version from its bNNNN tag, on real offline shallow clones."""
-
 from __future__ import annotations
 
 import os
@@ -84,14 +82,14 @@ def _stub_server(root: Path, version_line: str) -> str:
 
 
 def _clone_branch(tmp_path: Path, upstream: Path, ref: str) -> Path:
-    # setup.sh / setup.ps1 fresh clone: git clone --depth 1 --branch <ref>
+    # Mirrors the setup.sh / setup.ps1 fresh clone.
     dest = tmp_path / "llama.cpp"
     _git("clone", "-q", "--depth", "1", "--branch", ref, upstream.as_uri(), str(dest))
     return dest
 
 
 def _clone_fetch_checkout(tmp_path: Path, upstream: Path, ref: str) -> Path:
-    # setup.ps1 reuse path: fetch --depth 1 origin <ref> + checkout -B unsloth-llama-build FETCH_HEAD
+    # Mirrors the setup.ps1 reuse path.
     dest = tmp_path / "llama.cpp"
     _git("clone", "-q", "--depth", "1", "--no-tags", upstream.as_uri(), str(dest))
     _git("-C", str(dest), "fetch", "-q", "--depth", "1", "--no-tags", "origin", ref)
@@ -130,7 +128,7 @@ def test_non_build_tag_is_unknown(tmp_path):
 
 
 def test_loose_tag_overrides_stale_packed_tag(tmp_path):
-    # A full clone packs b11408 at HEAD; moving the tag writes a loose ref git reads instead.
+    # A full clone packs b11408; moving the tag writes a loose ref git reads instead.
     dest = tmp_path / "llama.cpp"
     _git("clone", "-q", _upstream(tmp_path, "b11408").as_uri(), str(dest))
     _git("-C", str(dest), "tag", "-f", "b11408", "HEAD~1")
@@ -168,9 +166,9 @@ def _status(monkeypatch, exe: str) -> dict:
 @pytest.mark.parametrize(
     "tag, installed, offered",
     [
-        ("b11408", "b11408", True),  # same base: the mix still carries extra patches
-        ("b11420", "b11420", False),  # source newer than the prebuilt: downgrade guard
-        (None, None, True),  # untagged: unchanged, still offered as unknown
+        ("b11408", "b11408", True),
+        ("b11420", "b11420", False),
+        (None, None, True),
     ],
 )
 def test_source_build_status(tmp_path, monkeypatch, tag, installed, offered):

@@ -45,12 +45,10 @@ import { ReembedDocumentsRow } from "./reembed-documents-row";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
-/** One slot per repo so re-picking adopts the running transfer. */
 const EMBEDDING_DOWNLOAD_SCOPE = "rag-embedding";
 
 const RESIDENCY_POLL_MS = 5000;
 
-/** A missing model is offered as a download and its loader stays cache-only. */
 export function DocumentsRagSection(): ReactElement {
   const t = useT();
   const hfToken = useChatRuntimeStore((s) => s.hfToken);
@@ -68,7 +66,6 @@ export function DocumentsRagSection(): ReactElement {
       : loadError || t("settings.general.rag.loadError");
   const embeddingModelError = saveError ?? loadFailure;
   const [forceCandidate, setForceCandidate] = useState<string | null>(null);
-  /** Bumped when a save leaves the model string unchanged, which the effect keys on. */
   const [resolveNonce, setResolveNonce] = useState(0);
   const [isSavingEmbeddingModel, setIsSavingEmbeddingModel] = useState(false);
   const [resolution, setResolution] = useState<EmbeddingModelResolution | null>(
@@ -83,7 +80,6 @@ export function DocumentsRagSection(): ReactElement {
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
   const consumeScrollTarget = useSettingsDialogStore((s) => s.consumeScrollTarget);
 
-  // "Change model" in the RAG menu lands here.
   useEffect(() => {
     if (scrollTarget !== "general-rag-embedding") return;
     const frame = window.requestAnimationFrame(() => {
@@ -97,7 +93,7 @@ export function DocumentsRagSection(): ReactElement {
     void useEmbeddingModelStore.getState().load();
   }, []);
 
-  // Residency changes with no event to subscribe to, so re-read while visible.
+  // Residency changes with no event, so re-read while visible.
   useEffect(() => {
     const refresh = () => {
       if (document.hidden) return;
@@ -178,7 +174,7 @@ export function DocumentsRagSection(): ReactElement {
       );
       return true;
     } catch (error) {
-      // A hard security block cannot be forced; keep "Save anyway" hidden.
+      // A hard security block cannot be forced.
       if (error instanceof EmbeddingModelBlockedError) {
         setForceCandidate(null);
       } else if (error instanceof EmbeddingModelVerificationError) {
@@ -193,7 +189,7 @@ export function DocumentsRagSection(): ReactElement {
     }
   };
 
-  /** Resolve first so a model needing a fetch is offered as a download, not fetched silently. */
+  /** Resolve first so a needed download is offered, not fetched silently. */
   const applyEmbeddingModel = async (model: string, force: boolean) => {
     setForceCandidate(null);
     const trimmed = model.trim();
@@ -208,7 +204,7 @@ export function DocumentsRagSection(): ReactElement {
     setResolution(null);
     try {
       if (force) {
-        // A force save can leave the model string unchanged, so the savedModel effect won't re-run.
+        // A force save can leave the model string unchanged, so bump the nonce.
         if (await persist(trimmed, null, true, reservation)) {
           setResolveNonce((n) => n + 1);
         }
@@ -231,7 +227,7 @@ export function DocumentsRagSection(): ReactElement {
         setSaveError(resolution.error);
         return;
       }
-      // Only after the server accepted it: a rejected save must not expose Download.
+      // A rejected save must not expose Download.
       if (await persist(trimmed, resolution, false, reservation)) {
         setResolution(resolution);
       }
@@ -268,7 +264,6 @@ export function DocumentsRagSection(): ReactElement {
       } else if (outcome === "busy") {
         toast.info(t("settings.general.rag.downloadBusy"));
       } else {
-        // requestStart returns refusals as outcomes, so every non-start needs feedback here.
         toast.error(t("settings.general.rag.downloadFailed"));
       }
     } catch (error) {
@@ -360,7 +355,6 @@ export function DocumentsRagSection(): ReactElement {
             : t("settings.general.rag.onDevice")
           : "";
 
-  // On disk but not in memory: said under the picker, since Eject only shows once it loads.
   const notLoaded = onDevice && !embeddingModel?.loaded && !downloading;
   const statusHint =
     onDevice && !downloading && !canDownload
@@ -389,7 +383,6 @@ export function DocumentsRagSection(): ReactElement {
     if (device === embeddingModel?.embeddingDevice) return;
     setIsSavingEmbeddingModel(true);
     try {
-      // Residency, not selection: the model stays, only where it loads next changes.
       await applyResidency(() => updateEmbeddingDevice(device));
     } catch (error) {
       toast.error(t("settings.general.rag.deviceSaveError"), {
@@ -404,7 +397,6 @@ export function DocumentsRagSection(): ReactElement {
     <SettingsSection ref={sectionRef} title={t("settings.general.rag.sectionTitle")}>
       <SettingsRow
         label={t("settings.general.rag.embeddingModel")}
-        // Long explanation behind the info icon; the row shows the model's status.
         hint={`${t("settings.general.rag.embeddingModelDescription", {
           defaultModel: embeddingModel?.defaultEmbeddingModel ?? "",
         })} ${t("settings.general.rag.reindexWarning")}`}
@@ -433,7 +425,6 @@ export function DocumentsRagSection(): ReactElement {
             ) : null}
           </span>
         }
-        // Bottom-aligned while Not loaded shows, so it sits level with the On device line.
         className={cn(
           "max-[360px]:flex-col max-[360px]:items-stretch max-[360px]:gap-3",
           notLoaded && "items-end",
@@ -446,7 +437,6 @@ export function DocumentsRagSection(): ReactElement {
           ) : undefined
         }
       >
-        {/* Wraps the Download button above the picker when the panel is too narrow for both. */}
         <div className="flex max-w-full flex-wrap items-start justify-end gap-2 max-[360px]:w-full">
           {forceCandidate ? (
             <Button
@@ -470,7 +460,6 @@ export function DocumentsRagSection(): ReactElement {
               {t("settings.general.rag.download")}
             </Button>
           ) : null}
-          {/* Status sits in the picker's column, so it lines up under the model name. */}
           <div className="flex max-w-full flex-col gap-1 max-[360px]:w-full">
             <EmbeddingModelPicker
               value={embeddingModel?.embeddingModel ?? ""}
@@ -483,7 +472,7 @@ export function DocumentsRagSection(): ReactElement {
               disabled={!embeddingModel}
               busy={isSavingEmbeddingModel}
               loaded={embeddingModel?.loaded}
-              // Any resident embedder, not just this one: switching does not release the old one.
+              // Eject shows for any resident embedder, since switching does not release the old one.
               onEject={embeddingModel?.backendLoaded ? () => void unload() : undefined}
               className="w-[calc(260px*var(--ui-space-scale,1))] max-w-full max-[360px]:w-full"
             />
@@ -529,7 +518,6 @@ export function DocumentsRagSection(): ReactElement {
   );
 }
 
-/** Small info icon after a status, explaining what it means. */
 function StatusHint({ text }: { text: string }): ReactElement {
   return (
     <Tooltip>

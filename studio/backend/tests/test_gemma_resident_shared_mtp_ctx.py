@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default on (UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX=0 turns it off): reprices resident Gemma-4 shared-KV MTP plans at
-_gemma_shared_mtp_n_ubatch = max(1, slots) across resident Q8_0/F16 KV, text-only, and multi-slot plans."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -29,8 +26,6 @@ MODEL = "gemma4_26b_a4b_q4kxl"
 
 
 def _capture(root: Path) -> tuple[dict, dict]:
-    # Profiles spanning resident Q8_0 KV (display-attached 24 GB / 23 GB L4), 2-slot resident,
-    # text-only resident, clean 24 GB F16 vision, spilled 16 GB (must NOT grow -c), and ROCm 24 GB.
     # "_stock" sets the kill switch; "_opt" is the default.
     off = {SWITCH: "0"}
     x4 = h.PROFILES["x4_used512"]
@@ -173,7 +168,6 @@ def test_spilled_moe_cache_and_overrides_stand_down(plans):
     assert _info(plans["spill16_stock"]) == _info(plans["spill16_opt"])
     assert _info(plans["spill16_opt"])["moe"] == "auto"
 
-    # Disabling UNSLOTH_GEMMA_SHARED_MTP_UBATCH or passing explicit --spec-draft-n-ubatch stands down.
     assert _info(plans["q8_shared_ub_off"]) == _info(plans["q8_shared_ub_off_stock"])
     user_argv = plans["v24_user_ub"]["argv"]
     assert h.flag(user_argv, "--spec-draft-n-ubatch") == "256"

@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The autoscroll owner flips `data-aui-following` at the start and end of every follow window (any
-// width change: run settings, browser pane, sidebar). WebKit restyles every descendant of the
-// flipped element's later siblings when a rule reaches its subject through `+`/`~` and a descendant
-// combinator, which on a 150-turn thread cost 40-70 ms per flip. The flag therefore sits on the
-// viewport and is matched only as the subject.
+// WebKit restyles the whole thread when a sibling flag reaches it, so match the flag only as subject.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -51,7 +47,6 @@ test("the hook flips the flag on the viewport, never on the portal host", () => 
 });
 
 test("no thread rule reaches the viewport through a flagged sibling", () => {
-  // `.x[attr] + .aui-thread-root ...` invalidates the whole thread in WebKit on every flip.
   const rules = CSS.replace(/\/\*[\s\S]*?\*\//g, "").match(/(?<![^{}])[^{}]+\{/g) ?? [];
   for (const rule of rules) {
     if (!/aui-thread-(root|viewport)/.test(rule)) continue;

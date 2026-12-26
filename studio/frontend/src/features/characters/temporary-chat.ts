@@ -5,10 +5,9 @@ import type { ScenePatch, TemporaryCharacterChat } from "./api";
 import { DEFAULT_NOTE_DEPTH } from "./prompt/defaults.ts";
 import type { ChatScene, SceneSettings } from "./types";
 
-// MAX_CAST in backend/storage/characters_db.py: a larger cast could not be saved later.
+// Mirrors MAX_CAST in characters_db.py.
 const MAX_CAST = 16;
 
-// Handed from the start action to the new chat's view, which has no thread id until it opens.
 let waiting: { nonce: string; chat: TemporaryCharacterChat } | null = null;
 
 export function queueTemporaryCharacterChat(nonce: string, chat: TemporaryCharacterChat): void {
@@ -33,7 +32,7 @@ function mergeSettings(stored: SceneSettings, patch: NonNullable<ScenePatch["set
   return merged as SceneSettings;
 }
 
-/** One scene edit on an unsaved chat; the same rules as update_chat_scene in backend/storage/characters_db.py. */
+/** Mirrors update_chat_scene in characters_db.py. */
 export function applyScenePatch(scene: ChatScene, patch: ScenePatch): ChatScene {
   const cast = new Map(
     [...scene.cast].sort((a, b) => a.position - b.position).map((m) => [m.characterId, m.muted]),
@@ -54,8 +53,7 @@ export function applyScenePatch(scene: ChatScene, patch: ScenePatch): ChatScene 
   };
 }
 
-/** The edit that makes the stored scene match this one; `stored` is what a save that failed later left behind.
- *  Removals apply first, so a member in both lists is put back in this scene's order. */
+/** Removals apply first, so re-added members take this order. */
 export function scenePatchOf(scene: ChatScene, stored: ChatScene | null = null): ScenePatch {
   const { authorsNote } = scene.settings;
   return {
@@ -66,7 +64,6 @@ export function scenePatchOf(scene: ChatScene, stored: ChatScene | null = null):
     settings: {
       ...Object.fromEntries(Object.keys(stored?.settings ?? {}).map((key) => [key, null])),
       ...scene.settings,
-      // The note merges field by field, so what the stored one also set is put back to its default.
       ...(stored?.settings.authorsNote && authorsNote && {
         authorsNote: { text: "", depth: DEFAULT_NOTE_DEPTH, ...authorsNote },
       }),

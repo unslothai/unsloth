@@ -54,20 +54,17 @@ function h3Presentation(
 
 const QUANT_TOKEN_RE = /^(?:ud-)?(?:bf16|f16|f32|q\d\w*|iq\d\w*|tq\d\w*)$/i;
 
-/** A raw quant key ("bf16", "sub/q8_0") as shown: the quant token uppercased. Keys stay raw. */
 export function quantDisplayCase(q: string): string {
   const cut = q.lastIndexOf("/") + 1;
   const leaf = q.slice(cut);
   return QUANT_TOKEN_RE.test(leaf) ? q.slice(0, cut) + leaf.toUpperCase() : q;
 }
 
-// Any quant token in a key; the backend keys a file naming none by its whole stem.
+// The backend keys a file naming no quant by its whole stem.
 const HAS_QUANT_TOKEN_RE =
   /(?<![a-z0-9])(?:bf16|f16|f32|p?t?q\d\w*|iq\d\w*|mxfp\d\w*|nvfp\d\w*)(?![a-z0-9])/i;
 
-/** A GGUF quant KEY as the row's mono chip: the quant alone, since that column is capped at 7.2em
- *  and an H3 key is a whole file stem that clips to nonsense. A key naming no quant is a file stem
- *  too (`PaddleOCR-VL-1.8-GGUF`), so it shows as `GGUF`. Other quants pass through. */
+/** The chip column caps at 7.2em, so never show a whole file stem. */
 export function ggufQuantChipLabel(quant: string): string {
   const h3 = h3PresentationFor(quant);
   if (h3) return h3.quantLabel;
@@ -192,7 +189,6 @@ export function preferredGgufVariantByGroup<T extends PresentableGgufVariant>(
   );
 }
 
-/** Missing on older responses; null means unknown. */
 export function ggufVariantContextLength(
   variant: { context_length?: number | null },
   fallback: number | null,

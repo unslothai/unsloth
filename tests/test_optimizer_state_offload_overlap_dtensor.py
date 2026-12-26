@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_OFFLOAD_OPTIMIZER_STATE overlap on FSDP2 DTensor state: the staging ring copies each rank's
-local shard, the state keeps its DTensor wrapper (host local shard between steps), and the updates are
-bitwise the serial chunks'. Uneven and empty shards included. A fake 2-rank process group, one CUDA device."""
-
 import os
 import subprocess
 import sys

@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CFG replica re-fuses MOSS-Image's and Z-Image's Q/K/V on its own card instead of keeping the source's fused
-Linear (a second copy on the source card, and for MOSS a GEMM across cards)."""
+"""A CFG replica re-fuses Q/K/V on its own card."""
 
 import pytest
 
 torch = pytest.importorskip("torch")
-# diffusion_moss_image builds its model classes on diffusers at import time
 pytest.importorskip("diffusers")
 from torch import nn  # noqa: E402
 

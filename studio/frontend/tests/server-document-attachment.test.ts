@@ -39,7 +39,7 @@ test("the composer takes every document type chat with files parses", () => {
     [...split(SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS)].sort(),
     expected.sort(),
   );
-  // The base RAG types all have adapters of their own (.pdf, .docx, .html, text).
+  // The base RAG types have adapters of their own.
   for (const ext of split(RAG_UPLOAD_ACCEPT)) {
     assert.equal(isServerDocumentAttachmentName(`a${ext}`), false, ext);
   }
@@ -92,9 +92,9 @@ test("a failed read cancels the send, and a textless file with a kept original f
     adapter,
     /\?\.name === "NoDocumentTextError" &&\s*\(isToolOnlyAttachmentName\(file\.name\) \|\|\s*\(file\.size <= MAX_OPEN_DOCUMENT_ARCHIVE_BYTES &&\s*\(isOpenDocumentAttachmentName\(file\.name\) \|\| isRtfAttachmentName\(file\.name\)\)\)\) &&\s*pythonToolOpensAttachments\(\)/,
   );
-  // An oversized scanned PDF is past the PDF originals cap, so it may not fall back to the python tool.
+  // An oversized scanned PDF may not fall back to the python tool.
   assert.doesNotMatch(adapter.slice(adapter.indexOf("private read(")), /\\\.pdf\$/);
-  // Code can be turned off between attach and send; then the textless file is refused, not sent bare.
+  // Code may be turned off before send: refuse the textless file.
   assert.match(adapter, /if \(text === null && !pythonToolOpensAttachments\(\)\) \{[\s\S]*?throw new Error/);
   assert.match(adapter, /toolOnlyPlaceholder\(attachment\.name\)/);
   const preview = readFileSync(
@@ -117,13 +117,12 @@ test("server documents are routed ahead of text and tool-only adapters", () => {
     return index;
   };
   assert.ok(order("          server,") < order("new OfficeTemplateAdapter(text, server)"));
-  // Ahead of text, which also lists .dot/.pot, so a binary template is sniffed before text refuses it.
+  // Ahead of text, which lists .dot/.pot and would refuse binary templates.
   assert.ok(order("new OfficeTemplateAdapter(text, server)") < order("          text,"));
   assert.ok(order("          server,") < order("new ToolOnlyAttachmentAdapter(detached)"));
   for (const adapter of ["PDF", "Office"]) {
     assert.ok(order(`largeFallback(new ${adapter}AttachmentAdapter())`) > 0);
   }
-  // Reads every size on the server, so it needs no fallback.
   assert.ok(order("          new DocxAttachmentAdapter(),") > 0);
 });
 
@@ -146,7 +145,6 @@ test("an extraction started by one account never settles in another's composer",
     "utf8",
   );
   assert.match(reader, /const epoch = getAuthSessionEpoch\(\);/);
-  // Retries refuse a changed account, and the answer is checked again before its text is used.
   assert.match(reader, /await extractDocumentText\(file, sameAccount, undefined, false, true, true\);\s*sameAccount\(\);/);
   const api = readFileSync(new URL("../src/features/rag/api/rag-api.ts", import.meta.url), "utf8");
   assert.match(api, /\{ method: "POST", body: form \},\s*\{ beforeRetry \},/);

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Packed int4 checkpoints with one tensor per expert, for a model whose experts transformers cannot join (Gemma 4
-26B-A4B AWQ): the experts found no place and started at random numbers, with a warning only."""
 
 import json
 import os
@@ -65,7 +63,6 @@ def _pack(codes):
 
 
 def _write(model, path):
-    """Every expert projection as int4 with one float16 scale per 32 columns; returns the values they stand for."""
     torch.manual_seed(0)
     model = model.to(torch.bfloat16)
     state, want = {}, {}

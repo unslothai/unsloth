@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto tensor-split fallback driven through LlamaCppBackend against faked GPU inventories."""
-
 from __future__ import annotations
 
 import math
@@ -30,7 +28,6 @@ def _tp_backend(
     vulkan: bool = False,
     reserve_mib: int = 256,
 ):
-    """KV and context compute buffers are zeroed, so only model size against the cards is weighed."""
     backend, gguf = _backend(tmp_path, vulkan = vulkan, memory = memory)
     backend._can_estimate_kv = lambda: True
     backend._estimate_kv_cache_bytes = lambda *a, **k: 0
@@ -41,7 +38,6 @@ def _tp_backend(
 
 
 def _auto_tp(backend, gguf, **kwargs):
-    """An auto-mode tensor-parallel load, the shape the PR is about."""
     params = dict(
         gpu_memory_mode = "auto",
         tensor_parallel = True,
@@ -52,7 +48,6 @@ def _auto_tp(backend, gguf, **kwargs):
 
 
 def _flag(cmd, name):
-    """The value of ``name`` in an argv, or None. Refuses a duplicate."""
     hits = [i for i, tok in enumerate(cmd) if tok == name]
     assert len(hits) <= 1, f"{name} appears {len(hits)} times in {cmd}"
     if not hits:
@@ -86,7 +81,6 @@ def _normalized(values):
     ],
 )
 def test_the_user_ratio_reaches_llama_server_in_auto_mode(tmp_path, memory, ratio, vulkan):
-    """The regression in #10355: auto mode dropped the user's ratio."""
     backend, gguf = _tp_backend(tmp_path, memory = memory, vulkan = vulkan)
     cmd = _auto_tp(
         backend,
@@ -103,9 +97,7 @@ def test_the_user_ratio_reaches_llama_server_in_auto_mode(tmp_path, memory, rati
 
 
 def test_the_emitted_token_is_plain_decimal(tmp_path):
-    """llama.cpp splits --tensor-split on commas and parses each field. A token
-    in scientific notation, or one carrying a locale decimal comma, would either
-    be read as a different number or split into extra fields."""
+    """llama.cpp splits --tensor-split on commas, so fields must be plain decimals."""
     backend, gguf = _tp_backend(tmp_path, memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)])
     cmd = _auto_tp(backend, gguf, tensor_split = [0.75, 0.25], gpu_ids = [0, 1])
     raw = _flag(cmd, "--tensor-split")
@@ -119,13 +111,13 @@ def test_the_emitted_token_is_plain_decimal(tmp_path):
 @pytest.mark.parametrize(
     "ratio",
     [
-        [1_000_000, 1],  # a ratio is relative; this is legal and means 1e6:1
-        [0.0000004, 0.0000001],  # ...and so is this, which means 4:1
+        [1_000_000, 1],  # A ratio is relative, so this legally means 1e6:1.
+        [0.0000004, 0.0000001],
         [1, 3],
     ],
 )
 def test_an_extreme_ratio_survives_formatting(tmp_path, ratio):
-    """%g renders 1000000 as 1e+06, and fixed-point rounds tiny ratios to 0,0, a division by zero."""
+    """%g renders 1000000 as 1e+06, and fixed-point may round tiny ratios to 0,0."""
     backend, gguf = _tp_backend(tmp_path, memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)])
     cmd = _auto_tp(backend, gguf, tensor_split = list(ratio), gpu_ids = [0, 1])
     raw = _flag(cmd, "--tensor-split")
@@ -152,7 +144,6 @@ def test_an_extreme_ratio_survives_formatting(tmp_path, ratio):
     ],
 )
 def test_a_degenerate_ratio_is_dropped_not_forwarded(tmp_path, ratio, why):
-    """A bad ratio must leave llama.cpp on its own default, never reach it."""
     backend, gguf = _tp_backend(tmp_path, memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)])
     cmd = _auto_tp(backend, gguf, tensor_split = list(ratio), gpu_ids = [0, 1])
     assert _flag(cmd, "--split-mode") == "tensor", why
@@ -164,8 +155,6 @@ def test_a_degenerate_ratio_is_dropped_not_forwarded(tmp_path, ratio, why):
 
 
 def test_a_ratio_that_overshoots_one_card_is_dropped(tmp_path):
-    """The planner's own budget, applied to the user's ratio. A 25GB model at
-    3:1 puts ~19GB on a 16GB card."""
     backend, gguf = _tp_backend(
         tmp_path,
         memory = [(0, 16_000, 16_000), (1, 16_000, 16_000)],
@@ -177,7 +166,6 @@ def test_a_ratio_that_overshoots_one_card_is_dropped(tmp_path):
 
 
 def test_the_budget_check_agrees_with_the_planner_on_an_even_share(tmp_path):
-    """An even user ratio must be accepted exactly when the planner's even-share rule says the load fits."""
     backend, gguf = _tp_backend(tmp_path, memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)])
     mib = 1024 * 1024
     cc_per_device_mib = 1024
@@ -206,7 +194,7 @@ def test_the_budget_check_agrees_with_the_planner_on_an_even_share(tmp_path):
 
 
 def test_the_context_buffer_is_charged_flat_not_by_the_ratio(tmp_path):
-    """The context compute buffer is replicated on every device, so it is charged flat, not by ratio."""
+    """The context compute buffer is replicated on every device."""
     backend, gguf = _tp_backend(tmp_path, memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)])
     mib = 1024 * 1024
     cc_per_device_mib = 6 * 1024
@@ -234,7 +222,6 @@ def test_the_context_buffer_is_charged_flat_not_by_the_ratio(tmp_path):
 
 
 def test_the_budget_check_still_refuses_what_does_not_fit(tmp_path):
-    """Relaxing the double charge must not make the budget check accept anything."""
     backend, gguf = _tp_backend(tmp_path, memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)])
     mib = 1024 * 1024
     backend._compute_buffer_ctx_bytes = lambda *a, **k: 0
@@ -255,7 +242,6 @@ def test_the_budget_check_still_refuses_what_does_not_fit(tmp_path):
 
 
 def test_the_budget_check_fails_closed_on_an_unsurveyed_card(tmp_path):
-    """A card missing from the tensor-parallel survey must fail closed, not raise KeyError."""
     backend, gguf = _tp_backend(tmp_path, memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)])
     assert (
         backend._tensor_split_fits_budget(
@@ -271,9 +257,6 @@ def test_the_budget_check_fails_closed_on_an_unsurveyed_card(tmp_path):
 
 
 def test_manual_mode_is_untouched_by_the_new_branch(tmp_path):
-    """Manual mode has always emitted the ratio through its own path. The new
-    elif is guarded on `gpu_memory_mode != "manual"`, so this must be
-    byte-identical to its pre-PR behaviour."""
     backend, gguf = _tp_backend(tmp_path, memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)])
     cmd = _launch(
         backend,
@@ -297,16 +280,13 @@ def test_a_single_gpu_never_gets_a_split(tmp_path):
 
 
 def test_no_gpu_at_all_does_not_raise(tmp_path):
-    """CPU-only: the new code divides by len(gpu_indices) and sum(split); neither may be zero."""
     backend, gguf = _tp_backend(tmp_path, memory = [])
     cmd = _auto_tp(backend, gguf, tensor_split = [3, 1])
     assert _flag(cmd, "--tensor-split") is None
 
 
 def test_cards_whose_driver_reports_no_total(tmp_path):
-    """Some Vulkan drivers report free memory without a total. The new budget
-    check reads `total_by_idx.get(idx, 0)`, so this is the shape that exercises
-    the zero-total branch of _vram_usable_mib."""
+    """Some Vulkan drivers report free memory without a total."""
     backend, gguf = _tp_backend(
         tmp_path,
         memory = [(0, 24_000, 0), (1, 24_000, 0)],
@@ -317,7 +297,6 @@ def test_cards_whose_driver_reports_no_total(tmp_path):
 
 
 def test_paravirtual_metal_never_launches_a_tensor_split(tmp_path, monkeypatch):
-    """Paravirtual Metal pins to CPU and overrides --split-mode, so no tensor split may launch."""
     import core.inference.llama_cpp as llama_cpp
 
     monkeypatch.setattr(llama_cpp, "_metal_device_is_paravirtual", lambda: True)
@@ -326,7 +305,7 @@ def test_paravirtual_metal_never_launches_a_tensor_split(tmp_path, monkeypatch):
     assert _flag(cmd, "--tensor-split") is None
 
 
-# The except arm drops the plan but keeps tensor_parallel, so gpu_indices can outrun tp_gpus.
+# The except arm keeps tensor_parallel, so gpu_indices can outrun tp_gpus.
 
 
 def _planner_raises(backend):
@@ -349,7 +328,7 @@ def test_a_failed_plan_still_launches_on_vulkan(tmp_path):
 
 
 def test_a_failed_plan_still_launches_when_gpu_ids_were_pinned(tmp_path):
-    """CUDA and ROCm return gpu_indices as sorted(gpu_ids), which can include an excluded card."""
+    """CUDA and ROCm return sorted(gpu_ids), which can include an excluded card."""
     backend, gguf = _tp_backend(
         tmp_path,
         memory = [(0, 24_000, 24_000), (1, 24_000, 24_000), (2, 200, 24_000)],
@@ -360,7 +339,6 @@ def test_a_failed_plan_still_launches_when_gpu_ids_were_pinned(tmp_path):
 
 
 def test_a_plan_that_fails_before_the_gpu_survey_still_launches(tmp_path):
-    """The earliest throw: nothing the fallback reads has been bound yet."""
     backend, gguf = _tp_backend(tmp_path, memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)])
 
     def _boom(_path):
@@ -384,7 +362,6 @@ def _intent(gguf, **kwargs):
 
 
 def _reuses(backend, gguf, **kwargs):
-    """Whether a second identical /load would reuse the running server."""
     return backend.adopt_load_intent_if_matched(_intent(gguf, **kwargs))
 
 
@@ -401,14 +378,13 @@ def test_a_changed_ratio_does_not_reuse_the_server(tmp_path):
 
 
 def test_an_identical_auto_request_with_no_ratio_reuses_the_server(tmp_path):
-    """The plain auto tensor-parallel load: the user set no ratio at all."""
     backend, gguf = _tp_backend(tmp_path, memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)])
     _auto_tp(backend, gguf, gpu_ids = [0, 1])
     assert _reuses(backend, gguf, gpu_ids = [0, 1]) is True
 
 
 def test_a_planner_weighted_split_still_reuses_the_server(tmp_path):
-    """A planner-weighted split must reuse the server; comparing it to the user's ratio reloads forever."""
+    """Comparing a planner-weighted split to the user's ratio would reload forever."""
     backend, gguf = _tp_backend(
         tmp_path,
         memory = [(0, 24_000, 24_000), (1, 16_000, 16_000)],
@@ -422,7 +398,6 @@ def test_a_planner_weighted_split_still_reuses_the_server(tmp_path):
 
 
 def test_a_rejected_user_ratio_still_reuses_the_server(tmp_path):
-    """A declined ratio emits nothing, so an identical repeat request must reuse the server, not reload."""
     backend, gguf = _tp_backend(
         tmp_path,
         memory = [(0, 16_000, 16_000), (1, 16_000, 16_000)],
@@ -434,7 +409,6 @@ def test_a_rejected_user_ratio_still_reuses_the_server(tmp_path):
 
 
 def test_an_equivalent_ratio_reuses_the_server(tmp_path):
-    """3:1 and 6:2 are the same instruction to llama.cpp."""
     backend, gguf = _tp_backend(tmp_path, memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)])
     _auto_tp(backend, gguf, tensor_split = [3, 1], gpu_ids = [0, 1])
     assert _reuses(backend, gguf, tensor_split = [6, 2], gpu_ids = [0, 1]) is True
@@ -449,7 +423,6 @@ def test_unload_clears_the_recorded_ratio(tmp_path):
 
 
 def test_a_layer_split_load_clears_the_recorded_ratio(tmp_path):
-    """A layer-split load must clear the recorded ratio, or the next auto load compares to it."""
     backend, gguf = _tp_backend(tmp_path, memory = [(0, 24_000, 24_000), (1, 24_000, 24_000)])
     _auto_tp(backend, gguf, tensor_split = [3, 1], gpu_ids = [0, 1])
     _launch(
@@ -464,7 +437,6 @@ def test_a_layer_split_load_clears_the_recorded_ratio(tmp_path):
 
 
 def _crash_once_with_an_arch_error(backend):
-    """The first spawn dies with an arch error, so the arch-crash retry runs and succeeds."""
     calls: list[int] = []
 
     def _health(timeout, **_kw):
@@ -477,7 +449,6 @@ def _crash_once_with_an_arch_error(backend):
 
 
 def test_the_arch_crash_retry_stops_reporting_the_ratio_it_dropped(tmp_path):
-    """After an arch-crash retry narrows devices, the recorded tensor_split ratio must be dropped too."""
     backend, gguf = _tp_backend(
         tmp_path,
         memory = [(0, 24_000, 24_000), (1, 24_000, 24_000), (2, 400, 24_000)],
@@ -494,7 +465,6 @@ def test_the_arch_crash_retry_stops_reporting_the_ratio_it_dropped(tmp_path):
 
 
 def test_a_launch_that_does_not_crash_still_reports_its_ratio(tmp_path):
-    """Recovery-arm clears must not reach the ordinary launch, or its ratio report is lost."""
     backend, gguf = _tp_backend(
         tmp_path,
         memory = [(0, 24_000, 24_000), (1, 24_000, 24_000), (2, 400, 24_000)],

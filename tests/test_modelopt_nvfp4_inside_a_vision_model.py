@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Nemotron-3.5-Super-VL NVFP4: a mixed ModelOpt export that spells its method "modelopt_mixed" and names the text
-model's layers `language_model.backbone.*`, which transformers renames inside that part only."""
+"""transformers renames `language_model.backbone.*` in that part only."""
 
 import json
 import os

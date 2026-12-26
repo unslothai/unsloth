@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Setup must place the runtimes at UNSLOTH_HOME, not under the studio home the CLI exports."""
-
 from __future__ import annotations
 
 import os
@@ -14,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-# A bare pwsh subprocess is not enough under xdist; use unsloth_pwsh_runner from tests/_shared.
+# A bare pwsh subprocess is not enough under xdist; use unsloth_pwsh_runner.
 from unsloth_pwsh_runner import PWSH, run_pwsh
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +28,6 @@ NEEDS_POSIX_BASH = pytest.mark.skipif(
 
 
 def _ps_quote(value: str) -> str:
-    """A PowerShell single-quoted literal: only the quote itself needs escaping."""
     return "'" + value.replace("'", "''") + "'"
 
 
@@ -40,7 +37,6 @@ def _slice(src: str, start: str, end: str) -> str:
 
 
 def _runtime_parent(env: dict[str, str]) -> tuple[str, str]:
-    """Runs the shipped setup.sh blocks rather than matching text, so reordering them still fails."""
     src = SETUP_SH.read_text(encoding = "utf-8")
     master = _slice(src, "# Stripped before anything else", "# Directory-local evidence")
     node = _slice(src, "# Mirror the llama.cpp UNSLOTH_HOME derivation", "NODE_DIR=")
@@ -80,7 +76,6 @@ def _env(home: Path, **overrides: str) -> dict[str, str]:
 
 
 def _master_root_answer(tmp_path: Path, environment: str) -> str:
-    """Runs the shipped _MasterRoot from uninstall.ps1 so a rewrite that keeps only the words fails."""
     script = tmp_path / "probe.ps1"
     script.write_text(
         f"""$txt = Get-Content -Raw "{UNINSTALL_PS1}"
@@ -121,7 +116,6 @@ def test_a_master_root_puts_the_runtimes_beside_studio(tmp_path):
 
 @NEEDS_POSIX_BASH
 def test_no_master_root_keeps_the_studio_home_layout(tmp_path):
-    """The pre-existing custom-root behaviour, which the new branch must not disturb."""
     studio = tmp_path / "elsewhere" / "studio"
     studio.mkdir(parents = True)
     env = _env(
@@ -159,14 +153,12 @@ def test_a_staging_root_still_outranks_the_master_root(tmp_path):
 
 
 def test_setup_ps1_derives_both_runtimes_from_the_master_root():
-    """No PowerShell on Linux runners: both derivations must use one helper that reads UNSLOTH_HOME."""
     src = SETUP_PS1.read_text(encoding = "utf-8")
     assert "function Get-MasterRootOverride" in src
     helper = _slice(src, "function Get-MasterRootOverride", "function Get-ManagedLlamaCppDir")
     assert "$env:UNSLOTH_HOME" in helper
     llama = _slice(src, "function Get-ManagedLlamaCppDir", "\n# Failure reason when the managed")
     assert "Get-MasterRootOverride" in llama
-    # The master root must lose to an explicit staging root, as in setup.sh.
     assert llama.index("$StagingRoot") < llama.index("Get-MasterRootOverride")
     node = _slice(src, "    $_masterRoot = Get-MasterRootOverride", "    $NodeDir = Join-Path")
     assert "$NodeParent = $_masterRoot" in node
@@ -175,7 +167,6 @@ def test_setup_ps1_derives_both_runtimes_from_the_master_root():
 
 @NEEDS_POSIX_BASH
 def test_a_padded_master_root_names_the_same_directory(tmp_path):
-    """Strip like storage_roots.unsloth_home() and the CLI, or the dir name keeps whitespace."""
     root = tmp_path / "portable"
     (root / "studio").mkdir(parents = True)
     env = _env(
@@ -202,14 +193,12 @@ BUILD_WHISPER = REPO_ROOT / "scripts" / "build_whisper_cpp.sh"
 
 
 def _whisper_root_block() -> str:
-    """The shipped root selection, from the normalizer down to the INSTALL_DIR it decides."""
     src = BUILD_WHISPER.read_text(encoding = "utf-8")
     return _slice(src, "_root_value() {", "STUDIO_OWNED_MARKER=")
 
 
 @pytest.fixture
 def whisper_path(tmp_path_factory):
-    """Stubs git and cmake on PATH so the shipped whisper block's command -v preflight passes."""
     stub_bin = tmp_path_factory.mktemp("stubbin")
     for tool in ("git", "cmake"):
         path = stub_bin / tool
@@ -220,8 +209,6 @@ def whisper_path(tmp_path_factory):
 
 @NEEDS_POSIX_BASH
 def test_the_whisper_builder_installs_under_the_master_root(tmp_path, whisper_path):
-    """setup.sh runs this with UNSLOTH_STUDIO_HOME=<root>/studio still inherited, so a builder
-    that preferred it would install a level below _managed_whisper_cpp_dir()."""
     root = tmp_path / "portable"
     src = BUILD_WHISPER.read_text(encoding = "utf-8")
     block = _whisper_root_block()
@@ -265,8 +252,7 @@ def test_the_whisper_builder_still_honours_a_studio_home_alone(tmp_path, whisper
 
 @NEEDS_POSIX_BASH
 def test_a_blank_master_root_does_not_outrank_the_whisper_studio_home(tmp_path, whisper_path):
-    """${VAR:-} only treats the EMPTY string as unset, so an unstripped whitespace value would
-    win the new precedence and name a relative "   /whisper.cpp"."""
+    """${VAR:-} treats only the empty string as unset, not a whitespace value."""
     studio = tmp_path / "elsewhere" / "studio"
     completed = subprocess.run(
         [
@@ -320,8 +306,7 @@ def test_a_tilde_master_root_expands_for_the_whisper_builder(tmp_path, whisper_p
 
 @NEEDS_POSIX_BASH
 def test_a_relative_master_root_resolves_against_the_caller(tmp_path):
-    """Node is chosen before setup.sh's first `cd "$SCRIPT_DIR"` and llama.cpp after it, so a
-    value left relative names two different directories and the backend's neither."""
+    """setup.sh cds between choosing Node and llama.cpp, so a relative root would name two directories."""
     caller = tmp_path / "caller"
     caller.mkdir()
     src = SETUP_SH.read_text(encoding = "utf-8")
@@ -352,9 +337,6 @@ def test_a_relative_master_root_resolves_against_the_caller(tmp_path):
 
 @NEEDS_POSIX_BASH
 def test_a_master_root_alone_still_asserts_ownership_of_the_runtimes(tmp_path):
-    """With only UNSLOTH_HOME set, STUDIO_HOME stays legacy and _STUDIO_HOME_IS_CUSTOM stays
-    false, which is what licenses the installers to os.replace() and rm -rf without checking
-    the Unsloth-owned marker. The runtimes moved, so the guard has to follow them."""
     root = tmp_path / "portable"
     root.mkdir()
     home = tmp_path / "home"
@@ -387,7 +369,6 @@ def test_a_master_root_alone_still_asserts_ownership_of_the_runtimes(tmp_path):
 @pytest.mark.parametrize(
     "environment, expected",
     [
-        # Staging: STAGE_ROOT beats the master root, so the master root must not decide ownership.
         pytest.param(
             {"UNSLOTH_STUDIO_STAGE_ROOT": "STAGE", "_STUDIO_HOME_IS_CUSTOM": "false"},
             ["false", "false"],
@@ -464,8 +445,6 @@ def test_no_master_root_leaves_the_ownership_flag_alone(tmp_path):
 
 
 def test_every_runtime_ownership_guard_uses_the_runtime_flag():
-    """The Studio home and its venvs keep _STUDIO_HOME_IS_CUSTOM; every guard that names a
-    runtime child has to move, or a master-root install loses the marker check on it."""
     src = SETUP_SH.read_text(encoding = "utf-8")
     for line in src.splitlines():
         if "_STUDIO_HOME_IS_CUSTOM" not in line:
@@ -474,7 +453,6 @@ def test_every_runtime_ownership_guard_uses_the_runtime_flag():
             name in line for name in ("$NODE_DIR", "$LLAMA_CPP_DIR", "$WHISPER_CPP_DIR")
         ), line
     ps = SETUP_PS1.read_text(encoding = "utf-8")
-    # Seeded from the Studio flag, raised only when the master root is elsewhere, as setup.sh.
     assert "$RuntimeRootIsCustom = $StudioHomeIsCustom\n" in ps
     assert "$_masterRootForOwnership -ine $_legacyRuntimeRoot" in ps
     for line in ps.splitlines():
@@ -487,12 +465,6 @@ def test_every_runtime_ownership_guard_uses_the_runtime_flag():
 
 @NEEDS_POSIX_BASH
 def test_the_legacy_root_named_explicitly_is_not_custom(tmp_path):
-    """UNSLOTH_HOME=$HOME/.unsloth names the root a default install already uses.
-
-    Nothing moves, so demanding an owner marker there rejects an update that used to reuse a
-    legacy source-built ~/.unsloth/llama.cpp, which predates the marker entirely. Customness has
-    to come from where the runtimes LAND, not from whether the variable was set.
-    """
     home = tmp_path / "home"
     (home / ".unsloth" / "studio").mkdir(parents = True)
     src = SETUP_SH.read_text(encoding = "utf-8")
@@ -524,15 +496,6 @@ def test_the_legacy_root_named_explicitly_is_not_custom(tmp_path):
 
 @pytest.mark.skipif(PWSH is None, reason = "needs pwsh")
 def test_the_windows_legacy_root_named_explicitly_is_not_custom(tmp_path):
-    """The Windows half of the test above, run rather than pattern-matched.
-
-    setup.ps1 read `$StudioHomeIsCustom -or [bool](Get-MasterRootOverride)`, so
-    UNSLOTH_HOME=%USERPROFILE%\\.unsloth turned the ownership guard on for a root a default
-    install is already using. Nothing moves there, and the guard then demands an owner marker
-    from a markerless source-built .unsloth\\llama.cpp, so Assert-StudioOwnedOrAbsent exits an
-    update that used to reuse that build. setup.sh adopts it, which made the two halves answer
-    differently for one environment.
-    """
     profile = tmp_path / "profile"
     (profile / ".unsloth" / "studio").mkdir(parents = True)
     ps = SETUP_PS1.read_text(encoding = "utf-8")
@@ -580,7 +543,7 @@ def test_the_windows_legacy_root_named_explicitly_is_not_custom(tmp_path):
 
 @pytest.mark.skipif(PWSH is None, reason = "needs pwsh")
 def test_the_windows_uninstaller_only_removes_a_root_that_is_really_empty(tmp_path):
-    """Removed only when empty, in one non-recursive call; enumerate-then-Remove-Item -Recurse raced."""
+    """Enumerate-then-Remove-Item -Recurse raced; delete only if empty, in one non-recursive call."""
     ps = UNINSTALL_PS1.read_text(encoding = "utf-8")
     assert "function _RemoveDirIfEmpty" in ps
     helper = _slice(ps, "    function _RemoveDirIfEmpty {", "\n    # The exact shape")
@@ -629,7 +592,6 @@ def test_the_windows_uninstaller_only_removes_a_root_that_is_really_empty(tmp_pa
     assert still_there(occupied)
     assert (occupied / "theirs.txt").is_file(), "a non-empty root must keep its contents"
 
-    # A dir holding only a subdir: rmdir refuses it, a -Recurse would not.
     nested = tmp_path / "nested"
     (nested / "child").mkdir(parents = True)
     assert still_there(nested)
@@ -638,12 +600,7 @@ def test_the_windows_uninstaller_only_removes_a_root_that_is_really_empty(tmp_pa
 
 @NEEDS_POSIX_BASH
 def test_only_a_directory_can_be_adopted_at_a_runtime_path(tmp_path):
-    """A dangling symlink and a regular file are both things the user put there.
-
-    -d alone read either as "nothing is here", and the caller then rm -rf'd the path or let
-    install_*_prebuilt.py os.replace() over it. A dangling link is the ordinary case: its target
-    volume is simply not mounted, and resolving it later installs onto somebody's other disk.
-    """
+    """A dangling symlink and a regular file are the user's own, and -d alone misses both."""
     src = SETUP_SH.read_text(encoding = "utf-8")
     block = _slice(src, "_studio_path_shape() {", "\n_packaged_frontend_available")
     script = "\n".join(
@@ -687,7 +644,6 @@ def test_only_a_directory_can_be_adopted_at_a_runtime_path(tmp_path):
 
 
 def test_the_windows_inductor_cache_agrees_with_the_resolver():
-    """TORCHINDUCTOR_CACHE_DIR must match the resolver, except long-paths-off and space/apostrophe paths."""
     ps = SETUP_PS1.read_text(encoding = "utf-8")
     block = _slice(ps, "$TorchCacheDir = $null", "$env:TORCHINDUCTOR_CACHE_DIR = $TorchCacheDir")
     assert 'Join-Path (Join-Path $StudioHome "cache") "torchinductor"' in block
@@ -696,7 +652,7 @@ def test_the_windows_inductor_cache_agrees_with_the_resolver():
     assert refusal, "the unparseable-path refusal is gone"
     assert "\\s" in refusal.group(1), "the whitespace refusal is gone"
     assert "''" in refusal.group(1), "the apostrophe refusal is gone"
-    # The refusals differ: an apostrophe-only path publishes nothing since C:\tc is shared.
+    # An apostrophe-only path publishes nothing, since C:\tc is shared.
     assert "$TorchCacheUnparseable" in block, "the apostrophe case lost its separate route"
     assert "-not $TorchCacheUnparseable" in block
     assert '"C:\\tc"' in block
@@ -704,19 +660,16 @@ def test_the_windows_inductor_cache_agrees_with_the_resolver():
     roots = (REPO_ROOT / "studio" / "backend" / "utils" / "paths" / "storage_roots.py").read_text(
         encoding = "utf-8"
     )
-    # Same key named by both sides, so they cannot drift apart.
     assert '"TORCHINDUCTOR_CACHE_DIR",' in roots
     assert 'str(root / "torchinductor")' in roots
 
 
 def test_the_windows_node_guard_covers_a_master_root():
-    """The Node ownership guard and marker must also cover a master root, not only $NodeOverride."""
     ps = SETUP_PS1.read_text(encoding = "utf-8")
     # Keyed on $NodeOverride, not $NodeDir, whose probe moved and would pass by seeing less.
     lines = ps.splitlines()
     start = next(i for i, line in enumerate(lines) if "$nodeEntry = if (" in line)
     guards = [line for line in lines[start:] if "$NodeOverride" in line]
-    # Fewer means the block was restructured and this test would pass by finding nothing.
     assert len(guards) >= 2, guards
     for line in guards:
         assert "$RuntimeRootIsCustom" in line, line
@@ -728,8 +681,7 @@ UNINSTALL_PS1 = REPO_ROOT / "scripts" / "uninstall.ps1"
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "pwsh not available")
 def test_the_windows_uninstaller_resolves_a_relative_root_like_setup(tmp_path):
-    """Uninstaller resolves relative UNSLOTH_HOME like setup.ps1: GetFullPath uses CurrentDirectory,
-    which Set-Location leaves stale; the owner marker misses another real Unsloth install."""
+    """GetFullPath uses CurrentDirectory, which Set-Location leaves stale."""
     initial = tmp_path / "initial"
     chosen = tmp_path / "chosen"
     (chosen / "portable").mkdir(parents = True)
@@ -747,7 +699,7 @@ Write-Output (_MasterRoot)
 
 
 def test_neither_uninstaller_recurses_into_an_install_lock_path():
-    """Install lock names are always regular files; a directory there is the user's, so never recurse."""
+    """Install lock names are always a regular file; a directory there is the user's."""
     sh = UNINSTALL_SH.read_text(encoding = "utf-8")
     ps = UNINSTALL_PS1.read_text(encoding = "utf-8")
 
@@ -770,7 +722,6 @@ def test_neither_uninstaller_recurses_into_an_install_lock_path():
                 continue
             hits += 1
             assert shape in line, line
-        # Counts sites found, not wrong ones; zero would mean the tokens stopped matching.
         assert hits >= 4, (remover, hits)
 
     assert "install.lock.stale" in ps
@@ -778,7 +729,6 @@ def test_neither_uninstaller_recurses_into_an_install_lock_path():
 
 
 def test_both_uninstallers_clear_the_master_root_children():
-    """Uninstallers must also clear the master root's runtime children, not only the legacy siblings."""
     sh = UNINSTALL_SH.read_text(encoding = "utf-8")
     ps = UNINSTALL_PS1.read_text(encoding = "utf-8")
     assert "_master_root() {" in sh
@@ -790,13 +740,11 @@ def test_both_uninstallers_clear_the_master_root_children():
             assert child in block, (child, block)
     assert '_is_unsafe_root "$_mr_root"' in sh
     assert "_IsUnsafeRoot $masterRoot" in ps
-    # Adds its studio child only when neither override is set, as storage_roots.studio_root().
     assert '_emit "$(_master_root)/studio"' in sh
     assert '$envRoot = (Join-Path $master "studio")' in ps
 
 
 def test_the_stop_pass_covers_the_master_root_runtimes():
-    """Stop only marker-owned runtimes under master root before removing; Windows locks loaded binaries."""
     ps = UNINSTALL_PS1.read_text(encoding = "utf-8")
     stop_line = next(l for l in ps.splitlines() if l.strip().startswith("$stopRoots = "))
     assert "$masterChildrenToStop" in stop_line, stop_line
@@ -809,7 +757,6 @@ def test_the_stop_pass_covers_the_master_root_runtimes():
 
 
 def test_a_shared_staging_directory_is_pruned_not_deleted():
-    """Shared <root>/.staging is pruned only if empty; user-chosen roots may hold other files."""
     sh = UNINSTALL_SH.read_text(encoding = "utf-8")
     ps = UNINSTALL_PS1.read_text(encoding = "utf-8")
     assert 'rmdir "$_mr_root/.staging"' in sh
@@ -821,7 +768,6 @@ def test_a_shared_staging_directory_is_pruned_not_deleted():
 
 
 def test_the_windows_uninstaller_refuses_a_note_carried_in_from_elsewhere(tmp_path):
-    """Refuse a note copied from another install; owner markers cannot tell the two trees apart."""
     original = tmp_path / "original"
     (original / "studio").mkdir(parents = True)
     copied = tmp_path / "copied"
@@ -860,7 +806,6 @@ Write-Output "ANSWER:$answer"
 
 
 def test_the_windows_uninstaller_does_not_borrow_another_installs_note(tmp_path):
-    """_MasterRoot must not follow a note from a legacy install when the named Studio tree has none."""
     profile = tmp_path / "profile"
     (profile / ".unsloth" / "studio" / "share").mkdir(parents = True)
     borrowed = tmp_path / "borrowed"
@@ -885,7 +830,6 @@ Write-Output "ANSWER:$answer"
 
 
 def test_the_windows_uninstaller_finds_a_master_root_from_the_note(tmp_path):
-    """The uninstaller must read the master-root note, since an ordinary shell has no UNSLOTH_HOME set."""
     master = tmp_path / "portable"
     (master / "studio" / "share").mkdir(parents = True)
     (master / "studio" / "share" / ".unsloth-master-root").write_text(
@@ -907,7 +851,6 @@ Write-Output (_MasterRoot)
 
 
 def test_the_windows_setup_records_the_master_root_for_the_uninstaller():
-    """Write the master-root note only for a real master root; elsewhere it could only go stale."""
     ps = SETUP_PS1.read_text(encoding = "utf-8")
     block = _slice(
         ps, "# Record the master root inside the Studio tree", "$WithLlamaCppDir = $null"
@@ -915,14 +858,13 @@ def test_the_windows_setup_records_the_master_root_for_the_uninstaller():
     assert "(Get-MasterRootOverride)" in block
     assert "-not $StageRoot" in block
     assert '".unsloth-master-root"' in block
-    # Staged then renamed: this note licenses deletions, so it must never be half-written.
+    # This note licenses deletions, so it must never be half-written.
     assert "$noteTmp" in block and "Move-Item" in block
     # The 3-argument overwrite overload is .NET Core only, and setup.ps1 runs under 5.1.
     assert "[System.IO.File]::Move(" not in block
 
 
 def test_the_refused_windows_cache_path_is_taken_away_on_upgrade():
-    """A refused cache path this installer wrote must be cleared on every launch, not only in deps block."""
     ps = SETUP_PS1.read_text(encoding = "utf-8")
     body = _slice(
         ps, "function Clear-UnparseableTorchCacheEnv {", "\nClear-UnparseableTorchCacheEnv"
@@ -937,7 +879,6 @@ def test_the_refused_windows_cache_path_is_taken_away_on_upgrade():
     )
     rule = "\n".join(l for l in predicate.splitlines() if not l.lstrip().startswith("#"))
     assert "-notmatch '[\\s'']'" in rule, rule
-    # Nothing records who set the variable, so compare against this run's managed path.
     assert "$Managed" in rule and "-ieq" in rule, rule
     assert '$managedTorchCache = Join-Path (Join-Path $StudioHome "cache") "torchinductor"' in code
     assert "-not $StageRoot" in code, code
@@ -957,7 +898,6 @@ def test_the_refused_windows_cache_path_is_taken_away_on_upgrade():
 
 
 def test_the_windows_uninstaller_clears_the_inductor_path_it_persisted():
-    """The uninstaller clears TORCHINDUCTOR_CACHE_DIR only when it lies inside a root this run owned."""
     ps = UNINSTALL_PS1.read_text(encoding = "utf-8")
     block = _slice(
         ps, "# Clear the persisted Inductor cache path", "# Remove HKCU\\Software\\Unsloth"
@@ -966,13 +906,11 @@ def test_the_windows_uninstaller_clears_the_inductor_path_it_persisted():
     assert "[NullString]::Value, 'User'" in block
     # $knownRoots includes roots the gates refused to delete.
     assert "$ownedRoots" in block and "$knownRoots" not in block
-    # Strip comments first: prose naming C:\tc is not code naming it.
     code = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
     assert "C:\\tc" not in code
 
 
 def test_the_windows_node_guard_treats_a_file_as_occupied():
-    """Files and symlinks count as occupied, since ownership evidence lives inside directories."""
     ps = SETUP_PS1.read_text(encoding = "utf-8")
     block = _slice(
         ps,
@@ -980,7 +918,7 @@ def test_the_windows_node_guard_treats_a_file_as_occupied():
         "install_node_prebuilt.py",
     )
     code = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
-    # Get-Item -Force, not Test-Path: 5.1 Test-Path follows links, so a dangling one reads absent.
+    # 5.1 Test-Path follows links, so a dangling one reads as absent.
     assert "Get-Item -LiteralPath $NodeDir -Force" in code, code
     assert "Test-Path -LiteralPath $NodeDir" not in code, code
     assert "$nodeEntry.PSIsContainer" in code and "ReparsePoint" in code, code
@@ -988,7 +926,7 @@ def test_the_windows_node_guard_treats_a_file_as_occupied():
 
 
 def test_the_windows_runtime_guard_treats_a_file_as_occupied():
-    """Assert-StudioOwnedOrAbsent must treat a regular file as occupied, not only a directory."""
+    """A regular file counts as occupied."""
     ps = SETUP_PS1.read_text(encoding = "utf-8")
     block = _slice(ps, "function Assert-StudioOwnedOrAbsent", "function Mark-StudioOwned")
     code = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
@@ -1003,32 +941,27 @@ def test_the_windows_runtime_guard_treats_a_file_as_occupied():
 
 
 def test_neither_uninstaller_takes_a_studio_root_that_is_also_the_master_root():
-    """Never delete a Studio root that is also the master root: deleting it takes user files."""
     sh = UNINSTALL_SH.read_text(encoding = "utf-8")
     ps = UNINSTALL_PS1.read_text(encoding = "utf-8")
 
     sh_block = _slice(sh, "_crf_canon=", '_remove_root_recording_db "$_custom_root"')
     sh_code = "\n".join(l for l in sh_block.splitlines() if not l.lstrip().startswith("#"))
     assert "_MASTER_ROOT_SAVED" in sh_code and "continue" in sh_code
-    # Canonicalised on both sides, or a symlinked path compares unequal to itself.
     assert "cd -P --" in sh_code
 
     ps_block = _slice(ps, "$flatMaster = $masterRootToStop", "_RemoveRootRecordingDb $r")
     ps_code = "\n".join(l for l in ps_block.splitlines() if not l.lstrip().startswith("#"))
     assert "$masterRootToStop" in ps_code and "continue" in ps_code
-    # Case-insensitive: Windows paths differing only in case are the same directory.
     assert "-ieq" in ps_code
 
 
 def test_neither_uninstaller_re_resolves_the_master_root_after_deleting_it():
-    """Resolve the master root once before deleting anything, since its note lives inside a Studio tree."""
     sh = UNINSTALL_SH.read_text(encoding = "utf-8")
     ps = UNINSTALL_PS1.read_text(encoding = "utf-8")
 
     sh_code = "\n".join(l for l in sh.splitlines() if not l.lstrip().startswith("#"))
     saved = sh_code.index('_MASTER_ROOT_SAVED="$(_master_root)"')
     removal = sh_code.index("_custom_studio_roots | while IFS= read -r _custom_root")
-    # Resolved before the first deletion; calls before the loop are fine.
     assert saved < removal
     after = sh_code[removal:]
     assert "_master_root" not in after, after[: after.index("_master_root") + 200]
@@ -1044,9 +977,7 @@ def test_neither_uninstaller_re_resolves_the_master_root_after_deleting_it():
 
 
 def test_neither_uninstaller_sweeps_a_stale_lock_name_it_did_not_make():
-    """prebuilt_core.py leaves <name>.stale.<pid>. A dotted glob also matched a user's own
-    ".backup.install.lock.stale.copy", and in a root the user chose that file is theirs.
-    Behaviour for the POSIX half is in tests/sh/test_uninstall_master_root.sh."""
+    """A dotted glob would also match a user's own .backup.install.lock.stale.copy."""
     sh = UNINSTALL_SH.read_text(encoding = "utf-8")
     ps = UNINSTALL_PS1.read_text(encoding = "utf-8")
 
@@ -1062,22 +993,10 @@ def test_neither_uninstaller_sweeps_a_stale_lock_name_it_did_not_make():
 
 @NEEDS_POSIX_BASH
 def test_the_master_root_note_does_not_write_through_a_planted_link(tmp_path):
-    """The note is staged under an unpredictable name, so a link left in share/ is not followed.
-
-    The staging name used to be "$notePath.$$", and a shell redirection into an existing symlink
-    truncates its target. Anyone who could write share/ -- a portable volume mounted for two
-    accounts is the shape that matters, since a master root is what this note records -- could
-    therefore point that name at a file of theirs and have setup empty it. The attacker's
-    capability is simulated exactly rather than approximated: the link is created by the same
-    shell that then runs the shipped block, so "$$" matches the way a guessed pid would.
-
-    setup.sh already states this rule for the uv cache probe ("mktemp (O_EXCL) not $$"); the note
-    writer is now held to it too.
-    """
+    """The shell running the block plants the link, so $$ matches as a guessed pid would."""
     src = SETUP_SH.read_text(encoding = "utf-8")
     block = _slice(src, "_master_root_note_is_honoured() {", "LLAMA_CPP_DIR=")
 
-    # Contained, so the honoured-note gate passes and the writer actually runs.
     master = tmp_path / "portable"
     studio_home = master / "studio"
     (studio_home / "share").mkdir(parents = True)
@@ -1120,10 +1039,8 @@ def test_the_master_root_note_does_not_write_through_a_planted_link(tmp_path):
 
 
 def test_the_windows_note_writer_creates_its_staging_file_exclusively():
-    """Structural: Linux runners cannot plant a Windows link, so CreateNew must not regress."""
     ps = SETUP_PS1.read_text(encoding = "utf-8")
     block = _slice(ps, "if ((Get-MasterRootOverride) -and -not $StageRoot -and", "\n# ")
-    # Comments stripped: the block mentions the old staging name in prose.
     block = "\n".join(l for l in block.splitlines() if not l.lstrip().startswith("#"))
 
     assert "$notePath.$PID" not in block, "predictable staging name is back"
@@ -1141,7 +1058,6 @@ def _run_note_block(
     existing_note = None,
     home = None,
 ):
-    """Executes the note gate, writer and legacy sweep as one block, since they are one decision."""
     src = SETUP_SH.read_text(encoding = "utf-8")
     block = _slice(src, "_master_root_note_is_honoured() {", "LLAMA_CPP_DIR=")
     note = studio_home / "share" / ".unsloth-master-root"
@@ -1169,16 +1085,6 @@ def _run_note_block(
 
 @NEEDS_POSIX_BASH
 def test_the_master_root_note_is_only_written_when_a_reader_honours_it(tmp_path):
-    """A note whose Studio tree is not INSIDE the root it names is refused by every reader --
-    storage_roots.py, the CLI and both uninstallers all require containment -- so writing one
-    records nothing and hides the fact that nothing was recorded.
-
-    This is not a corner. install.sh does not read UNSLOTH_HOME yet, so
-    `UNSLOTH_HOME=/mnt/portable unsloth studio update` on an ordinary install is exactly this
-    shape: Studio stays at ~/.unsloth/studio while llama.cpp, node and whisper.cpp go to
-    /mnt/portable. That is the case the note was added for, and the case in which it was written
-    and then thrown away by every reader. Warn instead.
-    """
     home = tmp_path / "home"
     studio_home = home / ".unsloth" / "studio"
     master = tmp_path / "portable"
@@ -1194,23 +1100,13 @@ def test_the_master_root_note_is_only_written_when_a_reader_honours_it(tmp_path)
 
 @NEEDS_POSIX_BASH
 def test_the_legacy_default_root_is_never_recorded_and_an_old_note_is_cleared(tmp_path):
-    """`UNSLOTH_HOME=$HOME/.unsloth` names the directory the install is already in. Both
-    uninstallers refuse that value outright, so a note carrying it licenses nothing -- but
-    storage_roots honours it, and honouring it flips portable_mode() on for every later BARE
-    launch, which moves HF_HUB_CACHE off ~/.cache/huggingface. One command that named the default
-    root therefore turned a shared model cache into a private one, permanently, with no variable
-    set at the time.
-
-    The write is refused, and an existing note carrying that value is cleared on the next run --
-    without the sweep the damage survives the fix, since the writer only runs when UNSLOTH_HOME
-    is set again and the user who hit this set it once.
-    """
+    """A recorded legacy root turns portable_mode() on for bare launches, moving HF_HUB_CACHE."""
     home = tmp_path / "home"
     studio_home = home / ".unsloth" / "studio"
     legacy_master = home / ".unsloth"
     studio_home.mkdir(parents = True)
 
-    # Contained (studio is inside ~/.unsloth), so only the legacy-root rule can refuse it.
+    # Studio is inside ~/.unsloth, so only the legacy-root rule can refuse it.
     value, _ = _run_note_block(tmp_path, studio_home, legacy_master, home = home)
     assert value is None, f"recorded the legacy default root: {value}"
 
@@ -1223,7 +1119,6 @@ def test_the_legacy_default_root_is_never_recorded_and_an_old_note_is_cleared(tm
     )
     assert value is None, "a stale legacy-root note survived"
 
-    # A note naming another root is left alone: it may describe an install this run cannot see.
     other = tmp_path / "portable"
     other.mkdir()
     value, _ = _run_note_block(
@@ -1237,7 +1132,6 @@ def test_the_legacy_default_root_is_never_recorded_and_an_old_note_is_cleared(tm
 
 
 def test_the_windows_note_gate_holds_the_same_two_rules():
-    """Structural: PowerShell on Linux cannot exercise %USERPROFILE% canonicalisation."""
     ps = SETUP_PS1.read_text(encoding = "utf-8")
     gate = _slice(ps, "function Test-MasterRootNoteIsHonoured {", "\nif ((Get-MasterRootOverride)")
     assert "$legacy = Get-CanonicalDir" in gate, "the legacy default root is not refused"
@@ -1248,7 +1142,7 @@ def test_the_windows_note_gate_holds_the_same_two_rules():
 
 
 def test_the_windows_note_writer_is_a_no_op_when_the_note_already_says_this():
-    """Skip the write if unchanged: Move-Item -Force is not atomic and can leave no note."""
+    """Move-Item -Force is not atomic and can leave no note."""
     ps = SETUP_PS1.read_text(encoding = "utf-8")
     block = _slice(
         ps, '        $notePath = Join-Path $noteDir ".unsloth-master-root"', "\n    } catch {"
@@ -1259,7 +1153,6 @@ def test_the_windows_note_writer_is_a_no_op_when_the_note_already_says_this():
 
 @pytest.mark.skipif(PWSH is None, reason = "needs pwsh")
 def test_the_windows_note_writer_rewrites_only_when_the_value_changed(tmp_path):
-    """Same value leaves the note untouched, a new one replaces it; no staging file survives."""
     ps = SETUP_PS1.read_text(encoding = "utf-8")
     block = _slice(
         ps, '        $notePath = Join-Path $noteDir ".unsloth-master-root"', "\n    } catch {"
@@ -1295,7 +1188,6 @@ def test_the_windows_note_writer_rewrites_only_when_the_value_changed(tmp_path):
     leftovers = [p.name for p in note_dir.iterdir() if p.name != ".unsloth-master-root"]
     assert leftovers == [], leftovers
 
-    # A changed value must still be written, or the check above passes by doing nothing.
     script.write_text(
         script.read_text(encoding = "utf-8").replace(
             _ps_quote(str(tmp_path / "master")), _ps_quote(str(tmp_path / "moved"))
@@ -1378,7 +1270,6 @@ Write-Output ("ENV=" + $env:TORCHINDUCTOR_CACHE_DIR)
 
 @pytest.mark.skipif(PWSH is None, reason = "needs pwsh")
 def test_a_custom_home_never_repoints_another_installs_inductor_cache(tmp_path):
-    """A scratch UNSLOTH_STUDIO_HOME setup run used to overwrite the real install's USER value."""
     scratch = r"C:\work\0023\studio_home_emul"
     ours = scratch + r"\cache\torchinductor"
     cases = [

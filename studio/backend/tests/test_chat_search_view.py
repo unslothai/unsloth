@@ -132,7 +132,6 @@ def test_search_view_keeps_what_the_index_reads_and_drops_the_rest(history):
 
 
 def test_search_view_never_decodes_metadata(history, monkeypatch):
-    """Provider metadata (reasoning ledgers) is large and the search view drops it: skip the decode."""
     full = _batch()
     expected = {
         tid: [
@@ -201,7 +200,7 @@ def test_search_view_drops_parts_the_index_skips():
 
 
 def test_search_view_leaves_absent_content_to_the_model_default():
-    """Without content the full view serialises [], and the index collapses pasted text only then."""
+    """The index collapses pasted text only when content serialises as []."""
     message = {
         "id": "m",
         "threadId": "t",
@@ -272,7 +271,6 @@ def test_search_view_keeps_only_the_text_of_a_widget_result():
 def test_search_view_strips_data_urls_the_index_drops():
     run = "QUJD" * 40
     text = f"plot data:image/png;base64,{run}== saved {run}= ok"
-    # The bare run is the browser's to strip.
     assert _tool_call(toolName = "python", result = {"stdout": text})["result"] == {
         "stdout": f"plot   saved {run}= ok"
     }

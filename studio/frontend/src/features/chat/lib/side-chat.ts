@@ -160,7 +160,6 @@ export function sameRepo(repo: unknown, before: unknown): boolean {
   );
 }
 
-/** A repo read back from storage has its dates as text, which the thread cannot show. */
 export function repoWithDates<T>(given: unknown): T {
   const repo = given as Repo;
   return {

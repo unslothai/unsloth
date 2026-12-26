@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hermetic tests for seeding an image PIPELINE pick with its hosted pre-quantized denoiser, which
-REPLACES the released ``transformer/`` shards. torch, diffusers and the Hub are stubbed."""
-
 from __future__ import annotations
 
 import contextlib
@@ -66,7 +63,7 @@ ALL_BYTES = sum(size for _name, size in Z_IMAGE_FILES)
 
 @pytest.fixture(autouse = True)
 def _unmeasured_torchao(monkeypatch):
-    """Pin "no measured torchao" so the installed release does not decide the offload tiers."""
+    """Keeps the installed torchao release from deciding the offload tiers."""
     from core.inference import diffusion_memory
 
     monkeypatch.setattr(diffusion_memory, "_installed_torchao_version", lambda: None)
@@ -76,7 +73,7 @@ def _unmeasured_torchao(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _safetensors_readable_regardless_of_the_installed_torchao(monkeypatch):
-    """Pin the torchao floor so planning tests ignore the installed release."""
+    """Planning tests must ignore the installed torchao release."""
     import core.inference.prequant_safetensors as prequant_safetensors
     monkeypatch.setattr(prequant_safetensors, "_torchao_version", lambda: None)
 
@@ -114,7 +111,6 @@ def _estimate(prequant = True) -> DenseQuantEstimate:
 
 @pytest.fixture
 def hub(monkeypatch, tmp_path):
-    """The pipeline repo plus the hosted checkpoint's repo, as ``model_info`` sees them."""
     repos = {
         Z_IMAGE_REPO: Z_IMAGE_FILES,
         PREQUANT_REPO: [(PREQUANT_FILE, PREQUANT_BYTES), ("README.md", 10)],
@@ -158,7 +154,7 @@ def _estimate_bytes(**overrides):
 
 
 def test_the_plan_drops_the_released_denoiser_shards_and_keeps_its_config(hub):
-    """The pull drops the denoiser shards but keeps the config the seeding loader meta-inits from."""
+    """The seeding loader meta-inits from the denoiser config, so it stays in the pull."""
     skipped: list[str] = []
     resident: list = []
     total, files = _estimate_bytes(
@@ -224,7 +220,6 @@ def test_the_plan_counts_and_stages_the_hosted_checkpoint(monkeypatch, hub):
 
 
 def test_an_unplanned_pipeline_pick_plans_exactly_as_before(monkeypatch, hub):
-    """With no hosted artifact the released shards stay in the pull and the plan is unchanged."""
     backend = _plan_backend(monkeypatch, planned = None)
     plan = backend.download_plan(Z_IMAGE_REPO, model_kind = "pipeline")
 
@@ -245,7 +240,6 @@ def test_a_declined_plan_keeps_the_released_shards(monkeypatch, hub):
 
 @needs_torchao
 def test_the_artifact_carries_the_denoiser_share_of_the_unified_memory_verdict(monkeypatch, hub):
-    """The unified-memory refusal prices the denoiser from the artifact, not the dropped shards."""
     backend = _plan_backend(monkeypatch, planned = "fp8")
     seen: dict = {}
 
@@ -260,7 +254,6 @@ def test_the_artifact_carries_the_denoiser_share_of_the_unified_memory_verdict(m
 
 
 def test_the_hosted_vae_carries_its_share_of_the_unified_memory_verdict(monkeypatch, hub):
-    """A hosted VAE that replaces the dropped vae/ shards is priced in the memory verdict."""
     backend = _plan_backend(monkeypatch, planned = None)
     hosted = {"vae": ("unsloth/hosted-vae", [("vae.safetensors", 675)])}
     monkeypatch.setattr(DiffusionBackend, "_hosted_vae_plan_files", lambda *_a, **_k: hosted)
@@ -276,7 +269,7 @@ def test_the_hosted_vae_carries_its_share_of_the_unified_memory_verdict(monkeypa
 
 
 def test_a_gguf_pick_still_never_downloads_a_second_denoiser(monkeypatch):
-    """A GGUF pick never sizes an uncached hosted checkpoint: there it is a SECOND denoiser."""
+    """For a GGUF pick an uncached hosted checkpoint is a SECOND denoiser."""
     backend = DiffusionBackend()
     monkeypatch.setattr(backend, "_target_for_ordinal", lambda *_a, **_k: _target())
     monkeypatch.setattr(dmod, "_uncached_prequant_repo", lambda *_a, **_k: PREQUANT_REPO)
@@ -382,19 +375,18 @@ def test_precision_off_keeps_the_released_weights(monkeypatch, quant):
 
 
 def test_speed_off_keeps_the_released_weights(monkeypatch):
-    """Speed=off keeps the released weights: it is a bit-exact contract."""
+    """Speed=off is a bit-exact contract."""
     assert _settle(_settle_backend(monkeypatch), speed_mode = "off") is None
 
 
 def test_an_explicit_scheme_under_speed_off_still_seeds(monkeypatch):
-    """Speed=off only silences an AUTO precision. An explicit scheme is still quantized and upgrades
-    the speed to `default`, so it must seed the hosted checkpoint rather than pull the bf16 shards."""
+    """Speed=off only silences AUTO; an explicit scheme still quantizes, so it must seed."""
     backend = _settle_backend(monkeypatch)
     assert _settle(backend, transformer_quant = "fp8", speed_mode = "off") == "fp8"
 
 
 def test_a_baked_lora_keeps_the_dense_path(monkeypatch):
-    """A LoRA bake keeps the dense path; an all-zero list bakes nothing and is unaffected."""
+    """An all-zero LoRA list bakes nothing."""
     backend = _settle_backend(monkeypatch)
     assert _settle(backend, loras = [("adapter", 0.8)]) is None
     assert _settle(backend, loras = [("adapter", 0.0)]) == "fp8"
@@ -404,7 +396,7 @@ LORA = [("adapter", 0.8)]
 
 
 def test_a_lora_load_reads_the_hosted_int8_denoiser(monkeypatch):
-    """The plain load of this pick already fetched it; the released bf16 denoiser is a second, larger download."""
+    """The plain load already fetched int8; bf16 would be a second, larger download."""
     backend = _settle_backend(monkeypatch, scheme = "int8")
     assert _settle(backend, loras = LORA) == "int8"
     assert _settle(backend, loras = LORA, transformer_quant = "int8") == "int8"
@@ -494,7 +486,7 @@ def test_balanced_lora_follows_the_family(monkeypatch, takes_loras, expected):
 def test_balanced_streams_the_hosted_int8_denoiser_where_ram_is_short(
     monkeypatch, ram_pins_it, expected
 ):
-    """Short of RAM for its own int8 build, the full-size denoiser would stream at up to twice the bytes."""
+    """Short of RAM for its own int8 build, the full-size denoiser would stream up to 2x the bytes."""
     backend = _balanced_backend(monkeypatch, ram_pins_it = ram_pins_it)
     assert _settle(backend, memory_mode = "balanced") == expected
 
@@ -534,8 +526,7 @@ def _forced_offload_backend(
     survives = True,
     native = None,
 ):
-    """low_vram's whole-module plan: the denoiser is offloaded, and ``survives`` says whether its torchao weights
-    survive that placement. ``native`` is the scheme the loader would serve torchao-free under offload."""
+    """native is the scheme the loader would serve torchao-free under offload."""
     backend = _settle_backend(monkeypatch, offload = "model", scheme = scheme)
     monkeypatch.setattr(dmod, "torchao_survives_plan", lambda *_a, **_k: survives)
     monkeypatch.setattr(
@@ -550,26 +541,24 @@ def _forced_offload_backend(
 
 @pytest.mark.parametrize("request_kwargs", [{"memory_mode": "low_vram"}, {"cpu_offload": True}])
 def test_a_whole_module_offload_request_seeds_the_hosted_checkpoint(monkeypatch, request_kwargs):
-    """low_vram (and the legacy flag) offload whole modules, which the runtime fp8 quantise already runs torchao
-    under; the artifact is seeded on the host instead of quantising the released bf16 shards."""
+    """Runtime fp8 quantisation already runs torchao under whole-module offload."""
     assert _settle(_forced_offload_backend(monkeypatch), **request_kwargs) == "fp8"
 
 
 def test_a_whole_module_offload_request_never_seeds_a_torchao_free_rung(monkeypatch):
-    """A PINNED int8 under offload runs torchao-free (native kernels); a torchao artifact cannot feed that path."""
+    """A pinned int8 under offload runs native kernels, which a torchao artifact cannot feed."""
     backend = _forced_offload_backend(monkeypatch, scheme = "int8", native = "int8")
     assert _settle(backend, memory_mode = "low_vram", transformer_quant = "int8") is None
 
 
 def test_auto_under_a_whole_module_offload_seeds_the_winner_it_quantises(monkeypatch):
-    """Auto under low_vram uses torchao, not native, so the winner's artifact is seeded."""
+    """Auto under low_vram uses torchao, not native."""
     backend = _forced_offload_backend(monkeypatch, scheme = "int8", native = "int8")
     assert _settle(backend, memory_mode = "low_vram") == "int8"
 
 
 def test_auto_under_a_whole_module_offload_never_walks_to_a_lower_rung(monkeypatch):
-    """Under a forced offload a lower rung would change the scheme the runtime picks, so a winner whose artifact does
-    not survive the placement declines instead of seeding the next rung."""
+    """Under forced offload, a lower rung would change the scheme the runtime picks."""
     from core.inference import diffusion_transformer_quant as tq
 
     backend = _forced_offload_backend(monkeypatch, scheme = "int8")
@@ -584,13 +573,13 @@ def test_a_whole_module_offload_request_declines_when_torchao_does_not_survive(m
 
 
 def test_an_artifact_sized_plan_that_still_offloads_declines(monkeypatch):
-    """An artifact-sized plan that still offloads pins a decline: torchao rejects offload hooks."""
+    """torchao rejects offload hooks."""
     backend = _settle_backend(monkeypatch, offload = "sequential")
     assert _settle(backend) == PIPELINE_SEED_DECLINED
 
 
 def _settle_backend_walking(monkeypatch, *, artifacts: tuple, candidates: tuple):
-    """Memory verdict depends on the rung: int8 (31 GB) offloads, fp8 (19 GB) stays resident."""
+    """int8 (31 GB) offloads, fp8 (19 GB) stays resident."""
     from core.inference import diffusion_transformer_quant as tq
 
     backend = _settle_backend(monkeypatch, scheme = candidates[0])
@@ -628,8 +617,7 @@ def _settle_backend_walking(monkeypatch, *, artifacts: tuple, candidates: tuple)
 
 
 def test_an_artifact_too_large_for_the_card_yields_to_the_next_hosted_rung(monkeypatch):
-    """int8 leads the ladder, but Qwen-Image's int8 file is 12 GB larger than its fp8 one: where the
-    int8-sized plan offloads, auto seeds the fp8 artifact instead of pinning a decline."""
+    """Qwen-Image's int8 file is larger than its fp8 one."""
     backend = _settle_backend_walking(
         monkeypatch, artifacts = ("int8", "fp8"), candidates = ("int8", "fp8")
     )
@@ -637,13 +625,12 @@ def test_an_artifact_too_large_for_the_card_yields_to_the_next_hosted_rung(monke
 
 
 def test_a_walk_with_no_resident_rung_declines(monkeypatch):
-    """Every hosted rung offloads: the decline is pinned so plan and load agree."""
     backend = _settle_backend_walking(monkeypatch, artifacts = ("int8",), candidates = ("int8", "fp8"))
     assert _settle(backend) == PIPELINE_SEED_DECLINED
 
 
 def test_auto_planning_passes_the_base_and_prequant_probe(monkeypatch):
-    """Without the base and a checkpoint probe AUTO drops nvfp4, so the plan must ask like the load."""
+    """Without the base and a checkpoint probe, AUTO drops nvfp4."""
     from core.inference import diffusion_transformer_quant as tq
 
     backend = _settle_backend(monkeypatch)
@@ -694,7 +681,6 @@ def test_auto_planning_passes_the_base_and_prequant_probe(monkeypatch):
 
 
 def test_an_explicit_scheme_is_never_swapped_for_a_lower_rung(monkeypatch):
-    """An explicit int8 that offloads declines; auto's walk is not offered to an explicit request."""
     backend = _settle_backend_walking(
         monkeypatch, artifacts = ("int8", "fp8"), candidates = ("int8", "fp8")
     )
@@ -702,18 +688,16 @@ def test_an_explicit_scheme_is_never_swapped_for_a_lower_rung(monkeypatch):
 
 
 def test_a_family_with_no_hosted_artifact_falls_through(monkeypatch):
-    """A scheme with no hosted artifact falls through to the in-memory quantise."""
     assert _settle(_settle_backend(monkeypatch, scheme = "mxfp8")) is None
 
 
 def test_a_base_with_no_hosted_artifact_falls_through(monkeypatch):
-    """An excluded base (the undistilled Z-Image) quantises its own weights."""
+    """An excluded base: the undistilled Z-Image."""
     assert _settle(_settle_backend(monkeypatch), base = "Tongyi-MAI/Z-Image") is None
 
 
 def test_a_forced_fp8_accumulate_the_artifact_cannot_bake_keeps_the_released_weights(monkeypatch):
-    """The hosted fp8 checkpoints bake fast accumulate, and ``_validate_checkpoint`` refuses a baked
-    value differing from a FORCED one, so seeding drops the shards for a checkpoint the load rejects."""
+    """Hosted fp8 files bake fast accumulate; the load rejects a differing forced value."""
     backend = _settle_backend(monkeypatch)
     assert _settle(backend, transformer_quant = "fp8", fast_accum = False) is None
     assert _settle(backend, transformer_quant = "fp8", fast_accum = True) == "fp8"
@@ -721,7 +705,7 @@ def test_a_forced_fp8_accumulate_the_artifact_cannot_bake_keeps_the_released_wei
 
 
 def test_a_forced_fp8_accumulate_also_rules_out_a_local_prequant_cache_entry(monkeypatch, tmp_path):
-    """A cache entry bakes in auto accumulate, so a forced different value must not seed it."""
+    """A local cache entry bakes in auto accumulate."""
     from core.inference import diffusion_prequant_cache as cache
 
     root = tmp_path / "prequant_cache"
@@ -742,7 +726,7 @@ def test_a_forced_fp8_accumulate_also_rules_out_a_local_prequant_cache_entry(mon
 
 
 def test_a_forced_accumulate_never_blocks_a_scheme_that_bakes_none(monkeypatch):
-    """Only fp8 records ``fast_accum``, so the int8 artifact is seeded whatever the caller forces."""
+    """Only fp8 records fast_accum."""
     backend = _settle_backend(monkeypatch, scheme = "int8")
     assert _settle(backend, transformer_quant = "int8", fast_accum = False) == "int8"
 
@@ -753,7 +737,7 @@ def test_a_gguf_pick_is_never_settled_here(monkeypatch):
 
 @pytest.mark.parametrize("family", ["krea-2", "ideogram-4"])
 def test_a_per_component_assembler_is_never_seeded(monkeypatch, family):
-    """A per-component assembler is never seeded: it never sees ``pipe_kwargs``."""
+    """A per-component assembler never sees pipe_kwargs."""
     backend = _settle_backend(monkeypatch)
     fam = types.SimpleNamespace(name = family, base_repo = "x/y")
     assert (
@@ -769,7 +753,7 @@ def test_a_per_component_assembler_is_never_seeded(monkeypatch, family):
 
 
 def test_an_uncompilable_host_keeps_the_released_weights(monkeypatch):
-    """An uncompilable host keeps the released weights, since the loader would refuse the seed."""
+    """The loader would refuse the seed on an uncompilable host."""
     backend = _settle_backend(monkeypatch)
     monkeypatch.setattr(dmod, "_pipeline_quant_uncompilable_reason", lambda *_a, **_k: "no triton")
     assert _settle(backend) is None
@@ -838,8 +822,7 @@ def test_the_load_is_pinned_to_the_plan_that_scoped_the_pull(monkeypatch, hub):
 
 
 def test_an_unseeded_dit_swap_is_the_fp16_card_hosted_int8_read(monkeypatch, hub):
-    """No seed, yet the plan staged a hosted file in place of the DiT shards (the fp16-card int8 ConvRot read): the
-    load is told so, the file is fetched with the plan's accounting, and the dense shards are left out."""
+    """The fp16-card int8 ConvRot read: a hosted file replaces the DiT shards without a seed."""
     backend, seen, fetched = _run_load_backend(monkeypatch, planned = None)
     entry = ("unsloth/Z-Image-Turbo-FP8", "Z-Image-Turbo-INT8-ConvRot.safetensors", PREQUANT_BYTES)
     monkeypatch.setattr(DiffusionBackend, "_dit_prequant_plan_source", lambda *_a, **_k: entry)
@@ -858,7 +841,6 @@ def test_a_seeded_dit_swap_is_not_the_fp16_card_hosted_int8_read(monkeypatch, hu
 
 
 def test_an_artifact_that_does_not_resolve_keeps_the_released_shards(monkeypatch, hub):
-    """An artifact that does not resolve on the Hub keeps the released shards in the pull."""
     backend, seen, fetched = _run_load_backend(monkeypatch, planned = "fp8", verified = False)
     backend._run_load(repo_id = Z_IMAGE_REPO, model_kind = "pipeline", _load_token = 1)
 
@@ -868,8 +850,7 @@ def test_an_artifact_that_does_not_resolve_keeps_the_released_shards(monkeypatch
 
 
 def test_a_local_checkpoint_is_still_seeded_on_an_online_load(monkeypatch, hub):
-    """An operator's own checkpoint has no Hub entry, so the plan drops no shards for it; the seed
-    must still survive the pull, or the load quantises bf16 in memory and ignores the given file."""
+    """An operator's checkpoint has no Hub entry, so no shards drop, but the seed must survive the pull."""
     backend, seen, fetched = _run_load_backend(monkeypatch, planned = "fp8", verified = False)
     monkeypatch.setattr(dmod, "denoiser_prequant_cached", lambda *_a, **_k: True)
     backend._run_load(
@@ -885,7 +866,6 @@ def test_a_local_checkpoint_is_still_seeded_on_an_online_load(monkeypatch, hub):
 
 
 def test_a_local_path_the_loader_would_refuse_keeps_the_released_shards(monkeypatch, hub):
-    """A seed needs its artifact; an unresolvable path keeps bf16 shards rather than a seed."""
     backend, seen, _fetched = _run_load_backend(monkeypatch, planned = "fp8", verified = False)
     monkeypatch.setattr(dmod, "denoiser_prequant_cached", lambda *_a, **_k: False)
     backend._run_load(
@@ -899,7 +879,7 @@ def test_a_local_path_the_loader_would_refuse_keeps_the_released_shards(monkeypa
 
 
 def test_the_decline_is_pinned_across_plan_and_load(monkeypatch, hub):
-    """A decline is pinned from plan to load, so the loader never re-takes it and fetches inline."""
+    """A pinned decline stops the loader re-taking it and fetching inline."""
     backend, seen, _fetched = _run_load_backend(monkeypatch, planned = PIPELINE_SEED_DECLINED)
     backend._run_load(repo_id = Z_IMAGE_REPO, model_kind = "pipeline", _load_token = 1)
 
@@ -908,7 +888,6 @@ def test_the_decline_is_pinned_across_plan_and_load(monkeypatch, hub):
 
 
 def test_an_offline_load_never_probes_the_hub_for_an_artifact(monkeypatch):
-    """An offline load answers from the cache alone, so it never probes the Hub."""
     backend, seen, fetched = _run_load_backend(monkeypatch, planned = "fp8")
 
     def _never(*_a, **_k):
@@ -924,8 +903,7 @@ def test_an_offline_load_never_probes_the_hub_for_an_artifact(monkeypatch):
 
 
 def test_an_offline_reload_seeds_from_the_cached_artifact(monkeypatch):
-    """The cache the first load built is reusable: an API reload seeds instead of assembling bf16
-    from a snapshot whose released denoiser shards that load deliberately left out."""
+    """The first load left the released denoiser shards out of the snapshot."""
     backend, seen, fetched = _run_load_backend(monkeypatch, planned = "fp8")
 
     def _never(*_a, **_k):
@@ -990,7 +968,6 @@ def _load_backend(
     seeded = True,
     offload = "none",
 ):
-    """A backend whose pipeline assembly, memory plan and quantiser are all observable."""
     backend = DiffusionBackend()
     monkeypatch.setattr(backend, "_target_for_ordinal", lambda *_a, **_k: _target())
     monkeypatch.setattr(dmod, "apply_diffusion_device_ordinal", lambda _t: None)
@@ -1079,7 +1056,6 @@ def test_a_seeded_denoiser_engages_the_quant_without_a_second_conversion(fake_ru
 def test_a_seeded_int8_denoiser_takes_its_loras_before_the_compile(
     fake_runtime, monkeypatch, policy
 ):
-    """No second quantize, and the adapters stay layers beside the int8 weights, resident or streamed."""
     backend, spy = _load_backend(monkeypatch, offload = policy)
     monkeypatch.setattr(dmod, "torchao_offload_plan", lambda plan, _scheme, **_k: plan)
     events: list = []
@@ -1149,7 +1125,7 @@ def test_a_lora_the_seeded_int8_denoiser_cannot_take_fails_the_load(fake_runtime
 
 
 def test_the_resolved_record_names_the_hosted_file(fake_runtime, monkeypatch):
-    """``resolved`` names the hosted FILE, which renders differently from a runtime quantise."""
+    """The hosted file renders differently from a runtime quantise."""
     backend, _spy = _load_backend(monkeypatch)
     resolved = _load(backend)["resolved"]["transformer_quant"]
 
@@ -1160,7 +1136,7 @@ def test_the_resolved_record_names_the_hosted_file(fake_runtime, monkeypatch):
 
 
 def test_a_seed_that_does_not_land_replans_and_tops_up_the_shards(fake_runtime, monkeypatch):
-    """A failed seed re-plans at bf16 and restores shards from_pretrained cannot re-fetch."""
+    """from_pretrained cannot re-fetch the skipped shards."""
     backend, spy = _load_backend(monkeypatch, seeded = False)
     status = _load(backend)
 
@@ -1172,7 +1148,7 @@ def test_a_seed_that_does_not_land_replans_and_tops_up_the_shards(fake_runtime, 
 
 
 def test_a_top_up_that_spans_cache_roots_assembles_from_the_hub_id(fake_runtime, monkeypatch):
-    """Split cache roots: no snapshot holds both, so assemble from the hub id, not the staged directory."""
+    """Split cache roots: no snapshot holds both, so assemble from the hub id."""
     backend, _spy = _load_backend(monkeypatch, seeded = False)
     monkeypatch.setattr(DiffusionBackend, "_prefetch_files", lambda *_a, **_k: None)
     _load(backend, _base_local_dir = "/old/root/snapshots/abc")
@@ -1183,8 +1159,7 @@ def test_a_top_up_that_spans_cache_roots_assembles_from_the_hub_id(fake_runtime,
 def test_a_top_up_never_promotes_a_snapshot_the_staging_did_not_hand_back(
     fake_runtime, monkeypatch
 ):
-    """The top-up stages the shards only. A snapshot the staging never returned holds them without
-    the companions, so it must not become the directory the pipeline assembles from."""
+    """An unreturned snapshot lacks the companions, so the pipeline must not assemble from it."""
     backend, _spy = _load_backend(monkeypatch, seeded = False)
     monkeypatch.setattr(
         DiffusionBackend, "_prefetch_files", lambda *_a, **_k: "/live/root/snapshots/abc"
@@ -1195,7 +1170,7 @@ def test_a_top_up_never_promotes_a_snapshot_the_staging_did_not_hand_back(
 
 
 def test_a_single_root_top_up_keeps_assembling_from_the_staged_snapshot(fake_runtime, monkeypatch):
-    """Shards land in the staged snapshot, which keeps from_pretrained off the hub."""
+    """Assembling from the staged snapshot keeps from_pretrained off the hub."""
     backend, _spy = _load_backend(monkeypatch, seeded = False)
     monkeypatch.setattr(
         DiffusionBackend, "_prefetch_files", lambda *_a, **_k: "/live/root/snapshots/abc"
@@ -1208,7 +1183,7 @@ def test_a_single_root_top_up_keeps_assembling_from_the_staged_snapshot(fake_run
 def test_an_artifact_sized_plan_that_offloads_at_load_time_drops_the_seed(
     fake_runtime, monkeypatch
 ):
-    """A plan that offloads at load time drops the seed: torchao tensors reject offload hooks."""
+    """torchao tensors reject offload hooks."""
     backend, spy = _load_backend(monkeypatch, offload = "sequential")
     _load(backend)
 
@@ -1217,7 +1192,6 @@ def test_an_artifact_sized_plan_that_offloads_at_load_time_drops_the_seed(
 
 
 def test_the_artifact_label_names_the_file_that_really_loaded():
-    """A repo serving only its fallback filename is labelled with the fallback, not the primary."""
     # _resolve_checkpoint_path may fall back, so source.filename may not be the fetched file
     import types
 
@@ -1238,7 +1212,6 @@ def test_the_artifact_label_names_the_file_that_really_loaded():
 
 
 def test_a_dropped_seed_replans_once_the_dense_shards_are_back(fake_runtime, monkeypatch):
-    """The plan the dense load runs on is taken AFTER the skipped transformer shards are restored."""
     # a plan made while transformer/ was skipped prices companions only and keeps bf16 resident
     backend, spy = _load_backend(monkeypatch, offload = "sequential")
     _load(backend)
@@ -1250,7 +1223,6 @@ def test_a_dropped_seed_replans_once_the_dense_shards_are_back(fake_runtime, mon
 
 
 def test_nothing_skipped_takes_no_extra_plan(fake_runtime, monkeypatch):
-    """A load that skipped no shards re-plans nothing: there is no under-counted plan to redo."""
     backend, spy = _load_backend(monkeypatch, offload = "sequential")
     _load(backend, _pipeline_prequant_skipped = ())
 
@@ -1272,7 +1244,7 @@ def test_a_declined_plan_never_seeds_at_the_load(fake_runtime, monkeypatch):
 
 
 def test_a_direct_load_with_no_plan_phase_keeps_todays_behaviour(fake_runtime, monkeypatch):
-    """A direct call with no plan phase never seeds a decision the pull was not scoped on."""
+    """Never seed a decision the pull was not scoped on."""
     backend, spy = _load_backend(monkeypatch)
     _load(backend, _pipeline_prequant_planned = None, _pipeline_prequant_skipped = ())
 
@@ -1286,7 +1258,7 @@ def test_an_explicit_scheme_with_a_hosted_artifact_is_seeded_too(monkeypatch):
 
 
 def test_an_explicit_scheme_with_no_artifact_falls_to_the_in_memory_path(fake_runtime, monkeypatch):
-    """With nothing to seed, an explicit scheme quantises in place and still fails closed."""
+    """An explicit scheme with nothing to seed quantises in place and still fails closed."""
     backend, spy = _load_backend(monkeypatch)
     status = _load(
         backend,
@@ -1318,7 +1290,6 @@ def test_an_explicit_scheme_with_no_artifact_falls_to_the_in_memory_path(fake_ru
     ],
 )
 def test_the_rebuilt_fp8_artifacts_are_listed_for_both_schemes(family, repo):
-    """The hosted repos carry an fp8 and an int8 denoiser file, so an fp8 host seeds instead of quantising in memory."""
     from core.inference.diffusion_families import detect_family, family_prequant_repo
 
     fam = detect_family(family)
@@ -1332,7 +1303,6 @@ def _encoders_streamed(**_k):
 
 
 def test_an_artifact_that_fits_once_the_encoders_stream_is_seeded(monkeypatch):
-    """An artifact-sized plan streaming only the encoders keeps the torchao seed."""
     backend = _settle_backend(monkeypatch)
     monkeypatch.setattr(DiffusionBackend, "_plan_memory", lambda *_a, **k: _encoders_streamed(**k))
     assert _settle(backend) == "fp8"
@@ -2123,7 +2093,6 @@ def _small_dit_kept_bf16(monkeypatch, reason):
         (dmod.SMALL_DIT_BF16_WHEN_RESIDENT, None, "default", False),
         (dmod.SMALL_DIT_BF16_WHEN_RESIDENT, "off", "off", False),
         ("measured: no faster", None, "off", True),
-        # Anima's reason keeps the deferred compile (background, from render 3).
         (ANIMA_BF16_WHEN_RESIDENT, None, "off", True),
     ],
 )
@@ -2146,7 +2115,6 @@ def test_a_small_dit_kept_bf16_compiles_from_render_1(
     "reason, speed, expect_speed, expect_deferred",
     [
         ("eager measured host-bound", None, "default", False),
-        # an explicit speed request wins
         ("eager measured host-bound", "off", "off", False),
         # no measured reason: the deferred profile (eager for two images, compiled from the 3rd)
         (None, None, "off", True),
@@ -2180,7 +2148,7 @@ def test_a_family_measured_slow_eager_compiles_bf16_from_render_1(
 def test_a_16_bit_load_with_a_lora_stays_eager(
     fake_runtime, monkeypatch, why, weight, expect_speed
 ):
-    """A compiled 16-bit model takes no LoRA: compiled from render 1, it refused every picture of this load."""
+    """A compiled 16-bit model takes no LoRA."""
     backend, spy = _load_backend(monkeypatch)
     _small_dit_kept_bf16(
         monkeypatch, dmod.SMALL_DIT_BF16_WHEN_RESIDENT if why == "small" else "measured: no faster"
@@ -2223,7 +2191,7 @@ def test_only_moss_image_carries_the_render_1_compile_reason():
     ],
 )
 def test_the_small_dit_rule_skips_the_9b_klein_variants(monkeypatch, repo, kept):
-    # No family carries the rule since the INT8 measurement; arm it on klein to keep the 9B carve-out covered.
+    # No family carries the rule now, so arm it on klein to cover the 9B carve-out.
     monkeypatch.setattr(
         dmod,
         "auto_bf16_when_resident_reason",
@@ -2250,7 +2218,7 @@ def test_a_large_variant_of_a_small_dit_family_quantises_under_auto(fake_runtime
 
     monkeypatch.setattr(dmod, "small_dit_rule_excludes", excludes)
     _load(backend, _pipeline_prequant_planned = None, _pipeline_prequant_skipped = ())
-    assert Z_IMAGE_REPO in seen  # the load hands the decider its resolved base
+    assert Z_IMAGE_REPO in seen
     assert spy.quantised == ["auto"]
 
 
@@ -2281,7 +2249,6 @@ def test_denoiser_is_a_checkpoint_and_encoder_only_is_an_asset(monkeypatch, hub,
 
 
 def _turing_host(monkeypatch, reason):
-    """A fp16-only Turing card: no torchao dense quant, the native int8 build only for an int8 request."""
     monkeypatch.setattr(dmod, "dense_transformer_supported", lambda _t: False)
     monkeypatch.setattr(tqmod, "dense_transformer_supported", lambda _t: False)
     monkeypatch.setattr(
@@ -2300,9 +2267,7 @@ def _turing_host(monkeypatch, reason):
 
 
 def _matching_stub(real, answer):
-    """A stand-in that accepts exactly the calls `real` accepts: the call site gaining an argument the
-    real function takes (#22412 passed base=) keeps working, and one the real function would refuse
-    fails here as a TypeError instead of slipping past the stub."""
+    """Binds the real signature, so a call the real function would refuse raises TypeError."""
     import inspect
 
     signature = inspect.signature(real)
@@ -2362,7 +2327,7 @@ def test_auto_on_turing_keeps_fp16_under_an_offloading_memory_mode(
 def test_auto_on_turing_falls_back_to_fp16_when_the_int8_build_declines(
     fake_runtime, monkeypatch, request_
 ):
-    """AUTO picked int8 for the user, so an int8 build that declines loads fp16 as before, never fails closed."""
+    """An int8 build that AUTO picked must fall back to fp16, never fail closed."""
     backend, spy = _load_backend(monkeypatch)
     _turing_host(monkeypatch, "T4: measured faster")
     monkeypatch.setattr(dmod, "quantize_transformer", lambda *_a, **_k: None)

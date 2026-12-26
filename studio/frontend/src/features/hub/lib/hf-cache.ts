@@ -10,7 +10,7 @@ import { fingerprintToken } from "./token-fingerprint";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 256;
-// The Train picker shows its first row only once its 15 pinned models are looked up.
+// The Train picker's first row waits for all 15 pinned model lookups.
 const MAX_CONCURRENT = 8;
 type CachedAdditionalField =
   | "safetensors"
@@ -27,7 +27,7 @@ const DEFAULT_FIELDS: CachedAdditionalField[] = [
   "config",
   "createdAt",
   "downloadsAllTime",
-  // The API and SDK support gguf; the SDK's expandable-field type omits it.
+  // The SDK's expandable-field type omits gguf.
   "gguf" as CachedAdditionalField,
 ];
 

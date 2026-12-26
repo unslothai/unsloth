@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Float16 all-gather (fsdp2_half_gather) is bitwise equal to FSDP2's float32 gather, on two gloo ranks."""
-
 from __future__ import annotations
 
 import datetime
@@ -60,7 +58,7 @@ class _Norm(torch.nn.Module):
 
 
 class _Block(torch.nn.Module):
-    # odd_b's 13 x 25 shard rows leave the next float32 input at an unaligned byte offset: keep the shape.
+    # odd_b leaves the next float32 input at an unaligned byte offset: keep the shape.
     def __init__(self, d):
         super().__init__()
         self.input_layernorm = _Norm(d)
@@ -78,7 +76,7 @@ class _Block(torch.nn.Module):
 
 
 class _PlainBlock(torch.nn.Module):
-    # frozen16's leading float16 param makes the unit a byte buffer: widened weights land 2 bytes off alignment.
+    # frozen16's float16 param makes widened weights land 2 bytes off alignment.
     def __init__(
         self,
         d,
@@ -141,13 +139,12 @@ _MARKED = 14
 
 def _worker(rank, world, queue, cfg):
     if sys.platform == "darwin":
-        # Else gloo binds the hostname's interface on macOS runners and the rendezvous hangs.
+        # On macOS, gloo otherwise binds the hostname's interface and the rendezvous hangs.
         os.environ.setdefault("GLOO_SOCKET_IFNAME", "lo0")
     if cfg["enabled"]:
         os.environ.pop(_ENV, None)
     else:
         os.environ[_ENV] = "0"
-    # File rendezvous: no TCP port to race for between picking and binding.
     dist.init_process_group(
         "gloo",
         init_method = "file://" + cfg["store"],
@@ -234,7 +231,6 @@ def _worker(rank, world, queue, cfg):
             opt.step()
             opt.zero_grad()
             out["params"].append([p.to_local().detach().clone() for p in model.parameters()])
-        # A float32 forward after a no-grad float16 forward must still see the float32 masters.
         with torch.no_grad():
             with torch.autocast("cpu", dtype = torch.float16):
                 nograd = model(torch.arange(7).view(1, 7))
@@ -329,11 +325,10 @@ def test_half_gather_bitwise_vs_float32_gather(tmp_path, offload, reshard, check
         assert on[rank]["marked"] == _MARKED
         assert off[rank]["marked"] == 0
         stats = on[rank]["stats"]
-        # Forward + backward re-gather per micro step if resharded, else forward only; +1 for the no-grad eval.
+        # Forward and backward re-gather if resharded, else forward only; +1 for the no-grad eval.
         gathers = 2 if reshard else 1
         assert stats["half_gathers"] == _MARKED * (gathers * 3 * 2 + 1)
         assert stats["widened_groups"] == 3 * (gathers * 3 * 2 + 1)
-        # Widened straight into FSDP2's parameter buffers, no group-sized float32 temporary.
         assert stats["direct_widened_groups"] == stats["widened_groups"]
         assert stats["rounded_resharded"] == (0 if reshard else 3)
         assert stats["lazy_refreshes"] == 0
@@ -343,7 +338,7 @@ def test_half_gather_bitwise_vs_float32_gather(tmp_path, offload, reshard, check
         assert off[rank]["stats"]["half_gathers"] == 0
         assert on[rank]["wire"]["ag_bytes"] < 0.8 * off[rank]["wire"]["ag_bytes"]
         assert "torch.float16" in on[rank]["wire"]["ag_dtypes"]
-        assert "torch.uint8" in on[rank]["wire"]["ag_dtypes"]  # mixed float16 / float32 units
+        assert "torch.uint8" in on[rank]["wire"]["ag_dtypes"]
         assert off[rank]["wire"]["ag_dtypes"] == ["torch.float32"]
         assert on[rank]["wire"]["rs_dtypes"] == off[rank]["wire"]["rs_dtypes"] == ["torch.float32"]
 
@@ -354,12 +349,11 @@ def test_half_gather_dcp_resume(tmp_path, offload):
     off = _run(tmp_path, enabled = False, offload = offload, dcp_at = 2, steps = 4)
     for rank in (0, 1):
         _bitwise(on[rank], off[rank])
-        # Reloaded shards moved after the last refresh: the next gather re-rounds them.
         assert on[rank]["stats"]["lazy_refreshes"] == (_MARKED if offload else 0)
 
 
 def test_half_gather_stays_float32_outside_float16_autocast(tmp_path):
-    # bfloat16 would re-round float16-rounded weights, so only the trailing float16 eval forward gathers float16.
+    # bfloat16 would re-round float16-rounded weights; only the float16 eval forward gathers float16.
     for offload in (True, False):
         on = _run(tmp_path, enabled = True, offload = offload, autocast = "bfloat16", steps = 2)
         off = _run(tmp_path, enabled = False, offload = offload, autocast = "bfloat16", steps = 2)
@@ -411,7 +405,6 @@ def test_half_gather_unaligned_byte_buffer(tmp_path, offload):
 
 @pytest.mark.parametrize("checkpoint", [False, "reentrant"])
 def test_half_gather_fallback_copy_out_bitwise(tmp_path, checkpoint):
-    # Copy-outs the direct widening declines (compile, other shard dims) still widen into a temporary.
     kw = dict(offload = False, frozen16 = True, steps = 2, checkpoint = checkpoint)
     on = _run(tmp_path, enabled = True, direct = False, **kw)
     off = _run(tmp_path, enabled = False, **kw)

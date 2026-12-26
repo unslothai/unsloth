@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Sets UNSLOTH_INTEGRATION_IMPORT=1 for pytest so the real-cache suite is not silently skipped."""
-
 from __future__ import annotations
 
 import os
@@ -28,7 +26,7 @@ def download():
 
 def run_tests():
     os.environ.setdefault("HF_HOME", str(CACHE_ROOT))
-    # Without this every real-cache test skips and the runner reports success anyway.
+    # Without this every real-cache test skips yet reports success.
     env = os.environ.copy()
     env["UNSLOTH_INTEGRATION_IMPORT"] = "1"
     cmd = [

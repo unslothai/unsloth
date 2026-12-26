@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The eager DiT LoRA fast path (one input cast, per-step bf16 masters, fused add) and the nf4 dequant cache.
-
-CPU only: bf16 autocast on CPU drives the same code as CUDA autocast. Parity is judged against an fp32
-reference: the fast path may not be further from it than PEFT's own bf16 path (both round in bf16)."""
+"""Parity: the fast path may be no further from fp32 than PEFT's bf16 path."""
 
 import copy
 import os
@@ -32,8 +29,6 @@ BF16 = torch.bfloat16
 
 
 class _Block(torch.nn.Module):
-    """fp32 LayerNorm output into three LoRA linears, like a DiT attention block under autocast."""
-
     def __init__(
         self,
         d = 64,
@@ -133,7 +128,7 @@ def _assert_not_worse(
 def test_split_cast_sums_branch_grads_in_the_input_dtype():
     x = torch.randn(4, 8, requires_grad = True)
     a, b = fl._SplitCast.apply(x, BF16)
-    assert a.dtype == BF16 and a.data_ptr() == b.data_ptr()  # one cast, two aliases
+    assert a.dtype == BF16 and a.data_ptr() == b.data_ptr()
     w1 = torch.randn(8, 8, dtype = BF16)
     w2 = torch.randn(8, 8, dtype = BF16)
     ((a @ w1).float().sum() + (b @ w2).float().sum()).backward()
@@ -145,7 +140,7 @@ def test_split_cast_sums_branch_grads_in_the_input_dtype():
 def test_install_patches_every_plain_lora_linear_and_uninstall_restores():
     model = _dense_model()
     assert fl.install_fast_lora(model) == 3
-    assert fl.install_fast_lora(model) == 0  # idempotent
+    assert fl.install_fast_lora(model) == 0
     assert all("_unsloth_orig_forward" in m.__dict__ for m in (model.q, model.k, model.o))
     assert fl.uninstall_fast_lora(model) == 3
     assert not any("forward" in m.__dict__ for m in model.modules())
@@ -160,14 +155,11 @@ def test_fast_path_matches_peft_within_bf16_against_fp32_reference():
     fast = _run(fast_model, x)
     assert fl.STATS["calls"] - before["calls"] == 3
     _assert_not_worse(fast, _run(model, x), _fp32_reference(model, x))
-    # Output dtype contract: a dense base under autocast returns the autocast dtype, as PEFT does.
     with torch.autocast("cpu", dtype = BF16):
         assert fast_model.q(x).dtype == model.q(x).dtype
 
 
 class _Bf16Block(torch.nn.Module):
-    """A bf16 residual stream (Wan's blocks keep their LoRA inputs in bf16)."""
-
     def __init__(self):
         super().__init__()
         self.q = torch.nn.Linear(64, 96)
@@ -179,8 +171,6 @@ class _Bf16Block(torch.nn.Module):
 
 @pytest.mark.parametrize("alpha", [8, 16])
 def test_bit_identical_to_peft_on_bf16_inputs(alpha):
-    """bf16 inputs (Wan's first block): forward, input grads and LoRA grads equal PEFT's bit for bit,
-    with a LoRA scale of 1 and of 2."""
     torch.manual_seed(0)
     model = _lora(_Bf16Block().to(BF16), r = 8, alpha = alpha)
     fast_model = copy.deepcopy(model)
@@ -197,9 +187,7 @@ def test_bit_identical_to_peft_on_bf16_inputs(alpha):
 
 @pytest.mark.parametrize("seed", [0, 1049])
 def test_dense_base_with_fp32_inputs_is_bit_identical_to_peft(seed):
-    """Forward and LoRA grads match PEFT bit for bit. The input grad sums the q and k branches
-    into the layer norm, so autograd's accumulation order can move a rare element by one fp32
-    ulp (seed 1049: 3.6e-12); it is held to that, far below any real gradient error."""
+    """The input grad may differ by an fp32 ulp: autograd's accumulation order at the layer norm."""
     x = torch.randn(4, 32, 64, generator = torch.Generator().manual_seed(seed))
     model = _dense_model()
     fast_model = copy.deepcopy(model)
@@ -235,13 +223,12 @@ def test_masters_cast_once_per_step_and_recast_after_an_update():
     opt = torch.optim.AdamW(params, lr = 1e-2)
     c0 = fl.STATS["casts"]
     _run(model, x)
-    _run(model, x)  # a second micro-batch: same masters, no recast
-    _run(model, x, ckpt = True)  # checkpoint recompute reuses them too
+    _run(model, x)
+    _run(model, x, ckpt = True)
     assert fl.STATS["casts"] - c0 == 3
     opt.step()
     _run(model, x)
     assert fl.STATS["casts"] - c0 == 6
-    # The bf16 copy tracks the updated master, with the LoRA scale folded into B.
     a_lp = model.q.__dict__["_unsloth_lp"][1]
     b_lp = model.q.__dict__["_unsloth_lp"][2]
     assert torch.equal(a_lp, model.q.lora_A["default"].weight.detach().to(BF16))
@@ -249,7 +236,6 @@ def test_masters_cast_once_per_step_and_recast_after_an_update():
 
 
 def test_fused_adamw_steps_reach_the_forward():
-    """Studio trains with ``AdamW(fused=True)``; each step must change what the next forward computes."""
     x = torch.randn(2, 16, 64)
     model = _dense_model()
     peft_model = copy.deepcopy(model)
@@ -259,7 +245,7 @@ def test_fused_adamw_steps_reach_the_forward():
         params = [p for p in m.parameters() if p.requires_grad]
         try:
             opt = torch.optim.AdamW(params, lr = 1e-2, fused = True)
-        except (RuntimeError, TypeError):  # no CPU fused kernel on this torch
+        except (RuntimeError, TypeError):
             pytest.skip("fused AdamW unavailable on CPU here")
         losses = []
         for _ in range(4):
@@ -330,7 +316,7 @@ def test_unsupported_adapters_fall_back_to_peft():
     model = _dense_model()
     fl.install_fast_lora(model)
     before = dict(fl.STATS)
-    model.q.enable_adapters(False)  # PEFT's disabled-adapter path must stay PEFT's
+    model.q.enable_adapters(False)
     with torch.autocast("cpu", dtype = BF16):
         model(x)
     assert fl.STATS["fallback"] - before["fallback"] == 1
@@ -339,15 +325,14 @@ def test_unsupported_adapters_fall_back_to_peft():
 
 def test_budget_math():
     gib = 1 << 30
-    # 24 GiB card, 20 free, 3 reserved by us, step peak 5: room 18 minus margin 2.4, times 0.85.
+    # 24 GiB card: room 18 minus margin 2.4, times 0.85.
     got = fl.dequant_budget_bytes(
         free = 20 * gib, reserved = 3 * gib, peak_alloc = 5 * gib, total = 24 * gib
     )
     assert got == int((18 * gib - int(24 * gib * 0.10)) * 0.85)
-    # Small card: the 2 GiB floor on the margin applies.
+    # The 2 GiB floor on the margin applies.
     got = fl.dequant_budget_bytes(free = 3 * gib, reserved = 1 * gib, peak_alloc = 1 * gib, total = 8 * gib)
     assert got == int((3 * gib - 2 * gib) * 0.85)
-    # No room: zero, never negative.
     assert fl.dequant_budget_bytes(free = gib, reserved = gib, peak_alloc = 2 * gib, total = 16 * gib) == 0
 
 
@@ -379,14 +364,14 @@ def _fake_cuda(monkeypatch, free, total, reserved, allocated):
 
 def test_plan_dequant_cache_from_step_one(monkeypatch):
     gib = 1 << 30
-    # After the optimizer step: 4 GiB allocated (3.5 before it, so 0.5 GiB of new optimizer state).
+    # 4 GiB allocated, 3.5 before the step: 0.5 GiB of new optimizer state.
     _fake_cuda(monkeypatch, 16 * gib, 24 * gib, 6 * gib, 4 * gib)
     cache = fl.Nf4DequantCache()
     pre = int(3.5 * gib)
     fl.plan_dequant_cache(cache, 5 * gib, pre)
     need = 5 * gib + gib // 2
     assert cache.budget == fl.dequant_budget_bytes(16 * gib, 6 * gib, need, 24 * gib)
-    # Bucketed: the 1.5 GiB of activations scale to the largest canvas (2x the area here).
+    # act_scale scales the 1.5 GiB of activations to the largest canvas.
     fl.plan_dequant_cache(cache, 5 * gib, pre, act_scale = 2.0)
     assert cache.budget == fl.dequant_budget_bytes(
         16 * gib, 6 * gib, need + int(1.5 * gib), 24 * gib
@@ -418,9 +403,6 @@ def test_optimizer_hooks_recast_every_step_and_plan_once(monkeypatch):
     assert fl._GEN[0] - gen == 3
 
 
-# ---- nf4 (bitsandbytes) base ----
-
-
 def _nf4_model():
     bnb = pytest.importorskip("bitsandbytes")
 
@@ -447,7 +429,6 @@ def _nf4_model():
 
 
 def _nf4_reference(model, x):
-    """fp32 copy of the same (dequantised) nf4 weights: the numbers the bf16 paths approximate."""
     import bitsandbytes.functional as bnbF
 
     ref = _Block()
@@ -474,12 +455,12 @@ def test_nf4_fast_path_matches_peft_and_keeps_the_fp32_output_contract():
     fast = _run(fast_model, x)
     want = _run(model, x)
     _assert_not_worse(fast, want, _nf4_reference(model, x))
-    # fp32 inputs into an nf4 base (FLUX.2 klein, Wan after block 0): PEFT's fp32 base + LoRA sum, bit for bit.
+    # fp32 inputs into an nf4 base keep PEFT's fp32 sum, bit for bit.
     assert torch.equal(fast[0], want[0]) and torch.equal(fast[1], want[1])
     for n in want[2]:
         assert torch.equal(fast[2][n], want[2][n]), n
     with torch.autocast("cpu", dtype = BF16):
-        # bnb hands back the caller's dtype (fp32 here); the next op sees the same dtype as on PEFT.
+        # bnb hands back the caller's dtype, as on PEFT.
         assert fast_model.q(torch.nn.functional.layer_norm(x, (64,))).dtype == torch.float32
 
 
@@ -495,7 +476,6 @@ def test_nf4_dequant_cache_is_exact_and_respects_its_budget():
     cached = copy.deepcopy(model)
     fl.install_fast_lora(cached, cache)
     got = _run(cached, x)
-    # Same dequantised weights, same GEMMs: bit-identical to dequantising per call.
     assert torch.equal(got[0], want[0]) and torch.equal(got[1], want[1])
     for n in want[2]:
         assert torch.equal(got[2][n], want[2][n]), n
@@ -503,13 +483,13 @@ def test_nf4_dequant_cache_is_exact_and_respects_its_budget():
     assert st["cached_layers"] == 1 and cache.used == one_layer and cache.full
     hits = cache.hits
     _run(cached, x)
-    assert cache.hits > hits  # forward + backward of the cached layer reuse the entry
+    assert cache.hits > hits
     assert cache.used <= cache.budget
 
     cache.suspend()
     assert cache.used == 0 and not cache.entries and cache.budget == one_layer
     _run(cached, x)
-    assert not cache.entries  # a preview render while suspended does not refill it
+    assert not cache.entries
     cache.resume()
     _run(cached, x)
     assert cache.stats()["cached_layers"] == 1
@@ -518,7 +498,7 @@ def test_nf4_dequant_cache_is_exact_and_respects_its_budget():
     cache.release()
     assert cache.budget == 0
     _run(cached, x)
-    assert not cache.entries  # released: nothing cached any more, memory stays flat
+    assert not cache.entries
 
 
 def test_nf4_zero_budget_caches_nothing():
@@ -533,7 +513,6 @@ def test_nf4_zero_budget_caches_nothing():
 def test_nf4_linear_outside_lora_reads_the_cache_too():
     x = torch.randn(2, 8, 64)
     model = _nf4_model()
-    # An untargeted nf4 linear beside the adapters (FLUX.2 klein's feed-forwards).
     extra = copy.deepcopy(model.q.base_layer)
     holder = torch.nn.ModuleDict({"lora": model, "plain": extra})
     with torch.no_grad():

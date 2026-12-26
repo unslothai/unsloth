@@ -6,7 +6,7 @@ import type { ExternalToast } from "sonner";
 import { modelErrorParts } from "./model-error-message";
 import { toast } from "./toast";
 
-// Re-shown through Sonner on toggle so its measured height and action position stay current.
+// Re-shown on toggle so Sonner remeasures height.
 export function modelErrorToast(
   message: string,
   options?: ExternalToast,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A Linear a bitsandbytes 4-bit checkpoint stores unquantized must stay a plain Linear, whatever its skip list calls it."""
-
 import json
 import os
 
@@ -19,7 +17,7 @@ else:
     pytest.importorskip("bitsandbytes", reason = "BitsAndBytesConfig of transformers 4.x needs it")
 
     def should_convert_module(name, skip):
-        """The rule inside transformers 4.x's _replace_with_bnb_linear."""
+        """The rule of transformers 4.x's _replace_with_bnb_linear."""
         return name.split(".")[-1] not in skip and not any(
             k + "." in name or k == name for k in skip
         )
@@ -91,7 +89,7 @@ def _gemma3():
 def _llama():
     from transformers import LlamaConfig, LlamaForCausalLM
 
-    # A text checkpoint with a skip list that names nothing: only the file knows layer 1's MLP is dense.
+    # Only the checkpoint file shows that layer 1's MLP is dense.
     dense = ("model.layers.1.mlp.", "lm_head")
     return LlamaForCausalLM, LlamaConfig(**TEXT), lambda name: name, dense, ["lm_head"]
 
@@ -121,7 +119,6 @@ def _converted(
     file,
     pre_quantized = True,
 ):
-    """The linears transformers would turn into bitsandbytes layers; needs no bitsandbytes."""
     import transformers.integrations as integrations
 
     seen = {}
@@ -193,7 +190,6 @@ def test_llm_int8_checkpoint(monkeypatch, tmp_path):
 
 
 def test_real_load_keeps_dense_layers_dense(tmp_path):
-    """A 4-bit Gemma 3 whose skip list has the names from before the rename loads and runs, and matches the original."""
     bnb = pytest.importorskip("bitsandbytes")
     model_class, config, _, dense, skip = _gemma3()
     names = [

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Inkling 2 short convolutions under Ulysses on CPU gloo ranks, shards shorter than the convolution history
-included: each rank's output, input gradient and (summed) weight / dynamic tap gradients match one process in
-float64, with and without right padding. Toy modules follow the Inkling 2 forward signature (masked causal
-depthwise convolution, static or per-token taps); no transformers needed."""
-
 import os
 import tempfile
 

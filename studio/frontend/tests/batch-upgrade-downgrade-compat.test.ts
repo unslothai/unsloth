@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A v2 stamp hides the whole record from v1 clients, so v2 is stamped only on records with a
-// batch value, and v1 clients must never overwrite, delete or evict a v2 record.
+// v1 clients must not overwrite, delete or evict v2 records.
 
 import assert from "node:assert/strict";
 import test from "node:test";

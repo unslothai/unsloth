@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Download one file from a Hugging Face repo, killing and retrying a stalled hf-xet transfer.
-# Usage: hf-download-with-retry.sh REPO FILE LOCAL_DIR
 # Retries are unbounded: give every calling step a timeout-minutes.
 
 set -uo pipefail
 
 REPO="${1:?usage: hf-download-with-retry.sh REPO FILE [LOCAL_DIR]}"
 FILE="${2:?usage: hf-download-with-retry.sh REPO FILE [LOCAL_DIR]}"
-# Empty LOCAL_DIR falls back to HF_HUB_CACHE, which callers relying on HF_HOME want.
+# Empty LOCAL_DIR falls back to HF_HUB_CACHE.
 LOCAL_DIR="${3:-}"
 
 STALL_S="${HF_DOWNLOAD_STALL_SECONDS:-180}"
 
-# HF_HUB_ENABLE_HF_TRANSFER is a no-op on huggingface_hub>=1.15, so it is not set.
+# HF_HUB_ENABLE_HF_TRANSFER is a no-op on huggingface_hub>=1.15.
 export HF_XET_HIGH_PERFORMANCE=1
 export HF_XET_CHUNK_CACHE_SIZE_BYTES=0
 export HF_XET_NUM_CONCURRENT_RANGE_GETS=64

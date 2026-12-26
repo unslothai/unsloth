@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""load_in_fp8 converts float32 / float16 repositories too (torchao's row mode only takes bfloat16), and converts again
-when the weights behind the same name changed."""
-
 import json
 import os
 import subprocess
@@ -28,7 +25,7 @@ def convert(monkeypatch, tmp_path):
     import torchao.quantization.quant_api as quant_api
     from transformers import AutoTokenizer, Qwen3Config, Qwen3ForCausalLM
 
-    # Converting runs on the CPU here; only torchao's hardware checks need an answer.
+    # Converting runs on CPU here; only torchao's hardware checks need an answer.
     for module in (inference, quant_api):
         for check in ("is_sm_at_least_89", "is_MI300", "is_MI350"):
             if hasattr(module, check):
@@ -114,7 +111,7 @@ def test_a_model_saved_to_the_same_folder_again_is_converted_again(convert, tmp_
 
 
 def test_a_new_commit_of_a_repository_is_converted_again(tmp_path):
-    # A real hub cache read by the installed Transformers: its configs do not always carry the commit.
+    # A real hub cache: installed Transformers' configs do not always carry the commit.
     repo = tmp_path / "hub" / "models--org--model"
     commits = ["a" * 40, "b" * 40]
     for commit in commits:

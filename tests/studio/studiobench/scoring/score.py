@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An incomplete rung scores 0 and keeps its weight; metrics map through log anchors onto [0, 100]."""
-
 from __future__ import annotations
 
 import math
@@ -25,8 +23,6 @@ from .schema import Measure
 
 @dataclass
 class MetricScore:
-    """One metric's bounded [0, 100] score, or an explicit refusal to score it."""
-
     key: str
     score: float | None
     scored: bool
@@ -46,8 +42,6 @@ class MetricScore:
 
 
 def score_metric(anchor: MetricAnchor, measure: Measure) -> MetricScore:
-    """A missing reading is neither 0 nor 100: left out of the mean, counted against coverage."""
-
     if not measure.has_reading:
         reason = measure.note or ("not attempted" if not measure.attempted else "no reading")
         return MetricScore(
@@ -60,13 +54,13 @@ def score_metric(anchor: MetricAnchor, measure: Measure) -> MetricScore:
         )
 
     value = float(measure.value)
-    # A sub-floor reading scores as the floor, so instrument noise cannot separate perfect builds.
+    # A sub-floor reading scores as the floor, so noise cannot separate perfect builds.
     if measure.sub_floor and measure.floor is not None and anchor.lower_is_better:
         value = min(abs(value), float(measure.floor))
 
     good, bad = float(anchor.good), float(anchor.bad)
     if value <= 0:
-        # Log space has no zero: clamp a non-positive reading to the good anchor.
+        # Log space has no zero.
         value = good if anchor.lower_is_better else bad
 
     span = math.log(bad) - math.log(good)
@@ -83,8 +77,6 @@ def score_metric(anchor: MetricAnchor, measure: Measure) -> MetricScore:
 
 @dataclass
 class RungScore:
-    """One rung of the ladder: its metrics, its geometric mean, and whether it is usable."""
-
     tokens: int
     score: float
     complete: bool
@@ -114,7 +106,7 @@ def score_rung(
     completed: bool = True,
     failure_mode: str | None = None,
 ) -> RungScore:
-    """An incomplete rung is a result about the build, not missing data, so it scores 0."""
+    """An incomplete rung is a result about the build, so it scores 0."""
 
     metric_scores = [
         score_metric(anchor, metrics.get(anchor.key) or _absent(anchor))
@@ -177,7 +169,7 @@ def _absent(anchor: MetricAnchor) -> Measure:
 
 
 def log_rung_weights(rungs: Sequence[int]) -> list[float]:
-    """Trapezoid weights over log(tokens), so the top rung does not silently become the whole score."""
+    """Trapezoid weights over log(tokens), so the top rung does not become the whole score."""
 
     ordered = sorted(int(r) for r in rungs)
     if not ordered:
@@ -198,8 +190,6 @@ def log_rung_weights(rungs: Sequence[int]) -> list[float]:
 
 @dataclass
 class LadderScore:
-    """The aggregate over the whole rung ladder, plus the headline that travels."""
-
     aggregate: float
     onset_rung_tokens: int | None
     onset_reason: str
@@ -252,7 +242,6 @@ def score_ladder(rungs: Sequence[RungScore]) -> LadderScore:
                 "is above what this ladder measures"
             )
 
-    # Usability should be monotone in thread size; if not, the onset rung is untrustworthy.
     non_monotonic = False
     seen_unusable = False
     for rung in ordered:

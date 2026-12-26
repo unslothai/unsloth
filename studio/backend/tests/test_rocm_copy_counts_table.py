@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#23388: the ROCm copy of the routed experts is admitted only if RAM also holds the lazily read
-lookup table every token reads (Qwen4's n-gram table, llama.cpp's CPU_Mapped buffer)."""
-
 from __future__ import annotations
 
 import os
@@ -33,13 +30,11 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 MIB = 1024**2
 GIB = 1024**3
 
-# The reporter's llama-server log: RX 9070 XT (16 GB), 32 GB RAM, Qwen4-35B-A3B UD-Q4_K_XL.
 REPORTER_COPY_MIB = 13_569  # ROCm_Host buffer: the copy of the routed experts
 REPORTER_TABLE_MIB = 10_986  # CPU_Mapped buffer: the n-gram table
-# What a 32 GB / 64 GB Windows host reports available before the load (launch-plan harness).
 AVAIL_32_MIB = 28_160
 AVAIL_64_MIB = 60_928
-# Host-side weights, KV, checkpoints and the server beside the copy (28 of 31 GB in use).
+# Host weights, KV, checkpoints and the server beside the copy.
 OTHER_HOST_MIB = 4_000
 
 
@@ -67,8 +62,6 @@ def _cap(
     table_mib,
     cache_mib = 8192,
 ):
-    """_rocm_copy_cache_cap with the copy peak = copy + other host bytes + growth."""
-
     def peak(self, fit_kwargs, growth, expert_bytes, *, locked):
         return expert_bytes + OTHER_HOST_MIB * MIB + growth
 
@@ -85,9 +78,7 @@ def _cap(
 
 
 def test_reporter_32gb_skips_the_copy_once_the_table_is_counted(monkeypatch):
-    # Without the table the copy fits with a smaller prompt cache (what v0.1.934 launched).
     assert _cap(monkeypatch, AVAIL_32_MIB, 0) > 0
-    # 13,569 + 10,986 + 4,000 + 2,048 margin + 1,024 server = 31,627 MiB > 28,160: no copy at all.
     assert _cap(monkeypatch, AVAIL_32_MIB, REPORTER_TABLE_MIB) is None
     fits = LlamaCppBackend()._rocm_expert_copy_fits
     peak = (REPORTER_COPY_MIB + OTHER_HOST_MIB) * MIB
@@ -102,7 +93,6 @@ def test_a_64gb_host_keeps_the_copy_and_its_prompt_cache(monkeypatch):
 
 
 def _with_table(monkeypatch, table_mib):
-    """Give the planned launch a lazily read table, through the real helper (kill switch included)."""
     real = lc._rocm_copy_table_bytes
     monkeypatch.setattr(
         lc,
@@ -119,7 +109,6 @@ def test_a_tight_windows_host_skips_the_copy_for_the_table(
     avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
     _rocm_cache_env.clear()
     _backend, _cmd, before = _planned(tmp_path, "no_table", avail_mib = avail_mib)
-    # Today's plan: the copy is kept with a smaller prompt cache.
     assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
     assert int(before) < full_mib
     if switch is not None:
@@ -128,12 +117,10 @@ def test_a_tight_windows_host_skips_the_copy_for_the_table(
     _rocm_cache_env.clear()
     _backend, cmd, after = _planned(tmp_path, "table", avail_mib = avail_mib)
     if switch == "0":
-        # Exactly today's launch.
         assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
         assert after == before
     else:
         assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0"
-        # No copy to make room for: the planned prompt cache stays.
         assert int(after) == full_mib
         assert "--moe-cache-mib" in cmd
 
@@ -155,7 +142,6 @@ def test_an_ample_windows_host_is_unchanged_by_the_table(
 
 
 def _plan_args(cmd):
-    """The argv without its port and per-test paths (model, API key file)."""
     out = list(cmd)
     if "--port" in out:
         i = out.index("--port")

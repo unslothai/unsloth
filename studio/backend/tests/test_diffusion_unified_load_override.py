@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unified-memory load refusal (#14267) and the per-load ``allow_oversized_load`` opt-in."""
-
 from __future__ import annotations
 
 import asyncio
@@ -46,7 +44,7 @@ MAC_64_WORKING_SET = 48 * GIB_MIB
 @pytest.fixture(autouse = True)
 def _no_env_override(monkeypatch):
     monkeypatch.delenv(UNIFIED_OVERSIZE_ENV, raising = False)
-    # A memory limit on the test run itself (a container, a CI job) must not cap the Mac these tests describe.
+    # A container or CI memory limit on the test run must not cap the Mac these tests describe.
     monkeypatch.setattr("utils.host_memory.cgroup_memory_budgets", lambda *_a, **_k: [])
 
 
@@ -100,9 +98,6 @@ def _plan(
     )
 
 
-# --- sizing -----------------------------------------------------------------------------------------------------
-
-
 def test_qwen_image_on_a_64_gib_unified_pool_reproduces_the_report_and_names_the_room_left(
     monkeypatch,
 ):
@@ -118,7 +113,7 @@ def test_qwen_image_on_a_64_gib_unified_pool_reproduces_the_report_and_names_the
 
 
 def test_the_pre_download_capacity_view_on_a_mac_does_not_depend_on_what_is_free_now(monkeypatch):
-    # 44,200 MiB of weights: fits RAM minus 20% (52,428 MiB) but not 85% of the 48 GiB working set (41,779 MiB).
+    # 44,200 MiB of weights fits RAM minus 20% but not 85% of the 48 GiB working set.
     files = [
         ("transformer/diffusion_pytorch_model.safetensors", 38_000 * MIB),
         ("text_encoder/model.safetensors", 6_000 * MIB),
@@ -126,7 +121,7 @@ def test_the_pre_download_capacity_view_on_a_mac_does_not_depend_on_what_is_free
     ]
     idle = DeviceMemory("mps", "mps", "unified_memory", 60 * GIB_MIB, MAC_64_GIB)
     assert _qwen_verdict(_backend(monkeypatch, idle), files) is None
-    # With a model loaded the snapshot returns the working-set view; the capacity verdict must not flip.
+    # A loaded model yields the working-set view; the capacity verdict must not flip.
     busy = DeviceMemory(
         "mps",
         "mps",
@@ -193,9 +188,6 @@ def test_a_unet_is_not_counted_as_a_companion():
     )
 
 
-# --- the override ----------------------------------------------------------------------------------------------
-
-
 def test_default_still_refuses_with_a_coded_runtime_error():
     plan = _plan(20 * GIB_MIB)
     with pytest.raises(UnifiedMemoryShortfallError) as excinfo:
@@ -214,7 +206,7 @@ def test_the_request_flag_lifts_the_refusal_for_its_own_scope_only():
     assert unified_memory_shortfall_message(plan) is not None
     with unified_oversize_requested(True):
         assert unified_memory_shortfall_message(plan) is None
-        raise_on_unified_memory_shortfall(plan)  # must not raise
+        raise_on_unified_memory_shortfall(plan)
     assert unified_memory_shortfall_message(plan) is not None
     with unified_oversize_requested(False):
         assert unified_memory_shortfall_message(plan) is not None
@@ -298,9 +290,6 @@ def test_the_code_survives_a_wrapping_exception():
         assert unified_memory_refusal_code(outer) == UNIFIED_OVERSIZE_REFUSAL_CODE
     assert unified_memory_refusal_code(RuntimeError("other")) is None
     assert unified_memory_refusal_code(None) is None
-
-
-# --- API plumbing ----------------------------------------------------------------------------------------------
 
 
 def test_request_models_default_off_and_accept_the_flag():

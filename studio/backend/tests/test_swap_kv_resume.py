@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat KV kept across a media swap: saved before the acquire, promoted to the reload stash
-only when _evict_chat unloads that model, and bounded so a slow save never stalls the load POST.
-
-The llama backend, the evictors and the settings are fakes: no llama-server, no GPU."""
-
 from __future__ import annotations
 
 import asyncio
@@ -893,8 +888,7 @@ def test_a_cancelled_video_preflight_never_unloads_the_image_model():
 
 
 def test_a_token_unload_names_the_engine_the_preflight_settled_on(client, env, monkeypatch):
-    # The named POST finishes switching engines while its preflight is being cancelled: the unload
-    # must check the load on the engine it registered on, not the one active before the cancel.
+    # The POST switches engines mid-cancel; unload must check the engine the load registered on.
     import types
 
     import core.inference.diffusion_engine_router as router

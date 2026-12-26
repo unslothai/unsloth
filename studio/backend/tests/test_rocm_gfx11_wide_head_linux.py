@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux ROCm on gfx11 (#25195): newer wheels take a head of 512 in fused kernels that compute it wrong. The VAE's
-single-head attention, its compiled decode, cached training latents and the workers' SDPA guard all follow one rule.
-Stand-ins for the platform, the wheel, the KFD topology and the card: no GPU needed."""
+"""Linux ROCm on gfx11 (#25195): newer wheels compute a head of 512 wrong in fused kernels."""
 
 import contextlib
 import sys
@@ -20,8 +18,6 @@ F = torch.nn.functional
 
 
 class _Q:
-    """Just enough of a tensor on cuda:<index> for the rule."""
-
     is_nested = requires_grad = False
     dtype = torch.float32
 
@@ -40,7 +36,7 @@ def linux_rocm(monkeypatch):
 
     try:
         from core import _rocm_wide_head_sdpa as G
-    except ImportError:  # a tree without the rule: the behaviour tests then fail on what it does
+    except ImportError:
         G = None
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(torch.version, "hip", "7.15.26333", raising = False)
@@ -152,7 +148,7 @@ def test_vae_decode_compiles_unless_its_head_would_be_wrong(
 def test_kernels_the_probe_turned_off_do_not_count_as_wrong(
     linux_rocm, monkeypatch, by_probe, untrusted
 ):
-    """Off for good, wide heads are on math already and the VAE may compile; off for a moment says nothing."""
+    """Kernels off for good leave wide heads on math already; off for a moment says nothing."""
     from core.inference import diffusion_attention as A
 
     G = linux_rocm(["gfx1102"], takes = False)

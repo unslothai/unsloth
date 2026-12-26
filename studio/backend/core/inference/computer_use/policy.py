@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Who may use computer use, and what it asks about or refuses: no sandbox holds the desktop."""
+"""No sandbox holds the desktop: this decides who may use computer use and what it asks about or refuses."""
 
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ _BLOCKED = {
         "ctrl+alt+shift+delete", "ctrl+alt+shift+pagedown", "ctrl+alt+shift+pageup",
     },
 }  # fmt: skip
-# The X server's own kill and text-console switch: xkb's CTRL+ALT key type ignores Super, so they fire with it held too.
+# X server kill and console switch: xkb's CTRL+ALT type ignores Super, so they fire with it held too.
 _XKB_ACTIONS = {"ctrl+alt+backspace", *(f"ctrl+alt+f{n}" for n in range(1, 13))}
 _RISKY = {
     "darwin": {"cmd+q", "cmd+backspace", "shift+cmd+backspace", "alt+shift+cmd+backspace", "alt+cmd+backspace"},
@@ -98,7 +98,7 @@ def _platform() -> str:
 
 
 def settings() -> dict:
-    """Off and automatic unless the owner chose otherwise; an unreadable store reads as off."""
+    """An unreadable store reads as off."""
     try:
         from storage.studio_db import get_app_settings
         stored = get_app_settings(
@@ -145,7 +145,6 @@ def _without(names: list[str], name: str) -> list[str]:
 
 
 def allow_app(name: Any) -> dict:
-    """Always allow an app. Apps that ask every time and Unsloth itself can't be added."""
     cleaned = _app_names([name])
     if not cleaned:
         raise ValueError("Give the application's name.")
@@ -317,7 +316,7 @@ def in_scheduled_run() -> bool:
 
 
 def user_is_back(backend: Backend) -> bool:
-    """Whether the user used the computer since the run started. Unknown counts as back."""
+    """Unknown counts as back."""
     since = _unattended_since.get()
     if since is None:
         return False
@@ -347,7 +346,7 @@ def _sensitive_app_name(name: str) -> Optional[str]:
 
 
 def is_own_window(window: FrontWindow) -> bool:
-    """Unsloth's own window. A browser whose title can't be read counts too (macOS hides titles)."""
+    """Whether this is Unsloth's own window; a browser with an unreadable title counts too (macOS hides titles)."""
     names = (window.app.casefold(), window.app_id.casefold())
     stems = [name.removesuffix(".exe") for name in names]
     if names[1] in _OWN_APP_IDS or any(
@@ -460,7 +459,6 @@ def _distinct(used: list[FrontWindow]) -> list[FrontWindow]:
 def windows_used(
     actions: list[dict], session: Any, backend: Backend, front: FrontWindow
 ) -> list[FrontWindow]:
-    """The windows a call's clicks and keys would land in, in order."""
     return _distinct(_targets(actions, session, backend, front))
 
 
@@ -468,7 +466,6 @@ UNIDENTIFIED = "the app that would get this input can't be identified"
 
 
 def new_apps(actions: list[dict], session: Any, backend: Backend, front: FrontWindow) -> list[str]:
-    """Apps this call would act in that the user has not allowed, here or always."""
     current = settings()
     return [
         window.app
@@ -502,7 +499,6 @@ def risks(
     front: FrontWindow,
     used: tuple = (),
 ) -> list[str]:
-    """Why these actions ask first, for the approval card. Looking never does."""
     found: list[str] = []
     for item in used:
         window = item if isinstance(item, FrontWindow) else FrontWindow(app = item)
@@ -527,7 +523,7 @@ def risks(
 
 
 def call_asks(arguments: Any, session_id: Optional[str]) -> dict:
-    """Why a call asks first, for its approval card. Never raises."""
+    """Never raises."""
     from state import computer_use as state
 
     from .actions import parse_actions
@@ -553,7 +549,7 @@ def call_asks(arguments: Any, session_id: Optional[str]) -> dict:
 
 
 def needs_confirmation(arguments: Any, session_id: Optional[str]) -> bool:
-    """Ask for a chat's first action, a new app, or anything risky. A bad call is refused when run."""
+    """A malformed call returns False because it is refused when run."""
     from state import computer_use as state
 
     from .actions import parse_actions

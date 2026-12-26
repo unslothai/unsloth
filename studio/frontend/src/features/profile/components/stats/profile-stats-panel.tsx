@@ -4,7 +4,7 @@
 import { Suspense, lazy } from "react";
 import { StatsSkeleton } from "./stats-skeleton";
 
-// Lazy chunk: Settings is in the main bundle, and this is only needed on the Profile tab.
+// Not in the main bundle.
 const ProfileStatsContent = lazy(() =>
   import("./profile-stats-content").then((module) => ({
     default: module.ProfileStatsContent,

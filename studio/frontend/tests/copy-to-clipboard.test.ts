@@ -9,8 +9,7 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 import { type StubElement, loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
-// api-base derives isTauri at module evaluation; the resolver busts the import chain per case
-// and stubs the Tauri clipboard plugin.
+// Busts the import chain per case.
 register("./helpers/clipboard-resolver.mjs", import.meta.url);
 
 // Must be a file:// URL: Windows native paths fail with ERR_UNSUPPORTED_ESM_URL_SCHEME.

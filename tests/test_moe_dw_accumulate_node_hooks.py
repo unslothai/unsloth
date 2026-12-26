@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""In-place dW accumulation must not bypass hooks registered on autograd Nodes.
-
-A prehook on the weight's AccumulateGrad node, or a post hook on the GroupedGemmBackward node, may
-rewrite dW before it reaches param.grad. Both must see the same gradient as the returned-gradient
-path (UNSLOTH_MOE_DW_ACCUMULATE=0). Runs on CPU: the Triton GEMMs are swapped for dense matmuls and
-the stream queries are mocked, so the autograd wrapper and the selector are the real code."""
-
 import importlib
 import sys
 import types
@@ -47,7 +40,6 @@ def gg(monkeypatch):
     except Exception as e:  # pragma: no cover - depends on the installed Triton
         pytest.skip(f"grouped_gemm interface is unimportable here: {type(e).__name__}: {e}")
 
-    # Single expert, dense CPU arithmetic in place of the Triton launches.
     def fwd(X, W, **kw):
         return X @ W[0].T
 
@@ -158,7 +150,7 @@ def test_unhooked_weight_still_accumulates_in_place(gg, monkeypatch, hook):
 
 
 def test_the_kernel_write_moves_the_gradient_version(gg, monkeypatch):
-    """The out-of-memory retry runs a micro-batch again only if no held gradient's version moved."""
+    """The out-of-memory retry reruns a micro-batch only if no held gradient's version moved."""
 
     def raw_write(dW, X, dY, **kw):
         dW.numpy()[...] += (dY.T @ X).unsqueeze(0).numpy()

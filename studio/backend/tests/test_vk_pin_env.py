@@ -86,6 +86,12 @@ def test_visible_device_kept_and_env_not_mutated(select):
     assert env == {"GGML_VK_VISIBLE_DEVICES": "1"}
 
 
+def test_the_shader_folder_keeps_the_pins(select):
+    env = {lc._VULKAN_KERNEL_CACHE_DIR_ENV: "/studio/cache/vulkan-kernels"}
+    assert select(env = env) == {**env, **FUSIONS, PENDING: "1"}
+    assert select(env = {**env, "GGML_VK_DISABLE_COOPMAT2": "1"}) is None
+
+
 @pytest.mark.parametrize(
     "cards",
     [

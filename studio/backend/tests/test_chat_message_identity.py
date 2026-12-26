@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A user turn is identified by its id, never by its text."""
-
 import itertools
 import random
 import sys
@@ -60,7 +58,6 @@ def _stored(thread_id = THREAD):
 
 
 def _walk(stored, message_id):
-    """Raises unless every ancestor of message_id is stored, without looping."""
     seen = set()
     current = message_id
     while current is not None and current != "":
@@ -81,7 +78,6 @@ def _assert_no_dangling_parents(thread_id = THREAD):
 
 @pytest.mark.parametrize("parented", [False, True], ids = ["flat_thread", "branched_thread"])
 def test_sending_the_same_text_twice_keeps_both_turns(db, parented):
-    """Legacy threads store parent_id NULL throughout, so both turns share one bucket."""
     db.upsert_chat_message(_msg("u1", "user", None, "continue", 1000))
     db.upsert_chat_message(_msg("a1", "assistant", "u1" if parented else None, "ok", 1100))
     db.upsert_chat_message(_msg("u2", "user", "a1" if parented else None, "continue", 1200))
@@ -135,7 +131,6 @@ def test_sync_keeps_every_message_and_its_links(db):
 
 
 def _regenerate_sequence(regenerations = 3):
-    """Regenerate adds sibling assistant rows with no new user turn; no e2e test drives it."""
     yield _msg("u-doc", "user", None, "summarise the attached spec", 1000, _doc())
     for attempt in range(regenerations + 1):
         yield _msg(f"a-{attempt}", "assistant", "u-doc", f"attempt {attempt}", 1100 + attempt)
@@ -159,7 +154,6 @@ def test_storing_a_regenerate_sequence_keeps_one_copy_of_the_document(db):
 
 
 def test_syncing_a_regenerate_sequence_keeps_one_user_turn(db):
-    """The whole thread is rewritten on each sync."""
     records = list(_regenerate_sequence())
     for end in range(1, len(records) + 1):
         db.sync_chat_messages(THREAD, records[:end])
@@ -203,7 +197,6 @@ _OPERATIONS = ("send", "regenerate", "stop_regenerate", "edit_resend", "resync")
 
 
 def _apply(operation, state, counter):
-    """One runtime action, written straight through."""
     if operation == "send" or not state["records"]:
         user_id = f"u{next(counter)}"
         record = _msg(user_id, "user", state["head"], "continue", next(counter))

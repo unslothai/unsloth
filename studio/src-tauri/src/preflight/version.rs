@@ -1,12 +1,11 @@
 use std::cmp::Ordering;
 
 pub(crate) const DESKTOP_PROTOCOL_VERSION: u16 = 1;
-// 2: the CLI reports studio_install_ok from `studio desktop-capabilities`; a CLI reporting 1 is Stale.
+// 2: CLI reports studio_install_ok in `studio desktop-capabilities`; 1 is Stale.
 pub(crate) const DESKTOP_MANAGEABILITY_VERSION: u16 = 2;
-// What a RUNNING backend must report to be adopted and stopped. studio_install_ok is CLI-side,
-// so this stays separate. Bump only for a backend contract change; keep it <= main.py's.
+// What a running backend must report to be adopted and stopped; bump on contract change, keep <= main.py's.
 pub(crate) const DESKTOP_BACKEND_MANAGEABILITY_VERSION: u16 = 1;
-// Backend package minimum, independent of the app version. Verify the package exists on PyPI.
+// Backend package minimum, independent of app version; verify it exists on PyPI.
 pub(super) const MIN_DESKTOP_BACKEND_VERSION: &str = "2026.8.4";
 
 #[derive(Debug, Eq, PartialEq)]
@@ -165,7 +164,7 @@ pub(crate) fn backend_version_stale_reason(version: Option<&str>) -> Option<Stri
     }
 }
 
-// Stamped by the release workflow; unset in local and CI builds, which use the floor alone.
+// Stamped by the release workflow; local and CI builds use the floor.
 pub(crate) fn expected_backend_version() -> &'static str {
     option_env!("UNSLOTH_DESKTOP_BACKEND_VERSION").unwrap_or(MIN_DESKTOP_BACKEND_VERSION)
 }
@@ -177,15 +176,14 @@ pub(super) fn backend_version_outdated_reason(
     if let Some(reason) = backend_version_stale_reason(version) {
         return Some(reason);
     }
-    // Anything unparseable here already cleared the floor, so leave it there.
+    // Unparseable versions already cleared the floor.
     let actual = version.and_then(parse_version)?;
     let expected = parse_version(expected)?;
     (compare_versions(&actual, &expected) == Ordering::Less)
         .then(|| "desktop_backend_version_outdated".to_string())
 }
 
-// Managed venv only: the shared venv can clear the floor yet predate this app, and only repair
-// moves it. Running backends keep the floor alone so older ones stay adoptable.
+// Managed venv only: it can clear the floor yet predate the app. Running backends need just the floor.
 pub(super) fn managed_backend_version_stale_reason(version: Option<&str>) -> Option<String> {
     backend_version_outdated_reason(version, expected_backend_version())
 }

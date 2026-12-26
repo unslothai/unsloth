@@ -13,13 +13,12 @@ test("while text is still arriving, the stall runs to now", () => {
 });
 
 test("a freeze spanning the end of the stream is still recorded in full", () => {
-  // The frame loop is blocked across stream end, so the first later frame already sees it ended.
   const streamEndedAtMs = 4_000;
   assert.equal(stallInProgress(1_500, 9_000, STARTED_AT, streamEndedAtMs), 3_500);
 });
 
 test("after the stream ends the stall stops growing with the settle window", () => {
-  // The settle check needs 30 quiet frames; measuring to now would count them as a stall.
+  // Measuring to now would count settle-check quiet frames as stall.
   const streamEndedAtMs = 4_000;
   const atEnd = stallInProgress(4_800, 5_000, STARTED_AT, streamEndedAtMs);
   const muchLater = stallInProgress(4_800, 60_000, STARTED_AT, streamEndedAtMs);
@@ -34,6 +33,5 @@ test("it is idempotent once the stream has ended", () => {
 });
 
 test("growth after the stream ended is not a negative stall", () => {
-  // lastGrowthAt can sit past stream end; report no stall rather than a negative one.
   assert.equal(stallInProgress(8_000, 9_000, STARTED_AT, 4_000), 0);
 });

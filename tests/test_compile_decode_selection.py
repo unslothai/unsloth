@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Which models compile their decode step, and the static cache length they get."""
-
 import inspect
 import types
 
@@ -120,9 +118,6 @@ def test_bucket_rounds_up(length, bucket):
 
 
 class _FakeGenerating:
-    """Stands in for the model: records the length transformers would allocate and whether
-    it would compile the decode step."""
-
     def __init__(self):
         self.allocated = []
 

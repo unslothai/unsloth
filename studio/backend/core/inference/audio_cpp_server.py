@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One audiocpp_server child per model on 127.0.0.1 with a random per-launch id; ready only if
-/health answers and /v1/models lists that id (so a bind-race rival fails). Binary:
-AUDIOCPP_SERVER_PATH, UNSLOTH_AUDIO_CPP_PATH, <UNSLOTH_HOME>/audio.cpp (from
-install_audio_cpp_prebuilt.py), then PATH."""
-
 from __future__ import annotations
 
 import http.client
@@ -43,22 +38,19 @@ logger = get_logger(__name__)
 BINARY_NAME = "audiocpp_server.exe" if sys.platform == "win32" else "audiocpp_server"
 INSTALL_RECORD = "UNSLOTH_AUDIO_CPP_PREBUILT_INFO.json"
 
-# Model load happens before the server answers, and a multi-GB music model can take a while from a cold disk.
+# Covers model load: a multi-GB music model can take a while from a cold disk.
 _SERVER_START_TIMEOUT_SECONDS = 600.0
 _PROBE_TIMEOUT_SECONDS = 2.0
-# A streamed answer is copied to its file in blocks this size; an error body is read up to the cap.
 _SINK_CHUNK_BYTES = 1 << 20
 _ERROR_BODY_BYTES = 64 * 1024
-# CUDA graph replay wedges these transducers mid-request (server spins, never answers); graphs off fixes it.
+# CUDA graph replay hangs these transducers mid-request.
 _NO_CUDA_GRAPH_FAMILIES = frozenset({"nemotron_asr", "parakeet_tdt"})
 _GPU_HOST_THREADS = 8
-# audiocpp_server defaults to 1 compute thread (#21973); past ~16 ggml's barriers cost more than they add.
+# audiocpp_server defaults to 1 compute thread; past ~16, ggml's barriers cost more than they add.
 _CPU_MAX_THREADS = 16
 
 
 class AudioCppUnavailableError(RuntimeError):
-    """audiocpp_server is missing, failed to start, or stopped answering."""
-
     def __init__(
         self,
         message: str,
@@ -82,8 +74,6 @@ class AudioCppRequestCancelledError(RuntimeError):
 
 
 class AudioCppRequestError(RuntimeError):
-    """audiocpp_server answered a request with a non-2xx status."""
-
     def __init__(self, status: int, detail: str) -> None:
         super().__init__(f"The audio runtime returned HTTP {status}: {detail}")
         self.status = status
@@ -91,7 +81,6 @@ class AudioCppRequestError(RuntimeError):
 
 
 def managed_audio_cpp_dir() -> Path:
-    """``<UNSLOTH_HOME>/audio.cpp``, else ``<STUDIO_HOME>/audio.cpp`` in custom mode, else ``~/.unsloth/audio.cpp``."""
     legacy = Path.home() / ".unsloth" / "audio.cpp"
     try:
         from utils.paths.storage_roots import studio_root, unsloth_home
@@ -157,7 +146,6 @@ def find_audio_cpp_server_binary() -> Optional[str]:
 
 
 def read_install_record(binary: str) -> dict:
-    """The prebuilt install record beside or above ``binary``, or ``{}`` for a custom build."""
     path = Path(binary).resolve()
     for parent in list(path.parents)[:4]:
         record = parent / INSTALL_RECORD
@@ -175,8 +163,7 @@ SPEC_FIRST_RUNTIME = (0, 9, 2)
 
 
 def runtime_release_key(binary: Optional[str] = None) -> Optional[tuple[int, int, int]]:
-    """``(major, minor, patch)`` of the installed prebuilt runtime, or None for a custom build or
-    an unreadable tag. Reads only the install record, so it is safe on hot paths."""
+    """Reads only the install record, so it is safe on hot paths."""
     try:
         binary = binary if binary is not None else find_audio_cpp_server_binary()
         if not binary:
@@ -206,10 +193,10 @@ _ESPEAK_DATA_NAMES = ("espeak-ng-data.bin", "espeak-ng-data.gguf", "espeak-ng-da
 
 
 def binary_has_espeak(binary: Optional[str]) -> bool:
-    """True when the build ships eSpeak-ng data beside the server; upstream bundles lack it, so Kokoro, Piper, KittenTTS and Inflect cannot run"""
+    """Upstream bundles lack eSpeak-ng data, which Kokoro, Piper, KittenTTS and Inflect need."""
     if not binary:
         return False
-    # Check espeak data files, not the install record: removed data would pass preflight, fail at launch
+    # Check the data files, not the install record: the data may have been removed.
     bin_dir = Path(binary).parent
     return any((bin_dir / name).exists() for name in _ESPEAK_DATA_NAMES)
 
@@ -225,19 +212,14 @@ def stale_runtime_download_problem(
     hub_cache: Optional[Path] = None,
     assume_fetched: bool = False,
 ) -> Optional[str]:
-    """Why ``model``'s files must not be downloaded for a runtime older than v0.9.2, or None.
-    ``assume_fetched``: the caller already knows a GGUF would be fetched, so the cache is not read.
-
-    The audio GGUFs on the Hub track the newest runtime, so an older one could load a fresh
-    download wrongly. A complete cache, a local file or an unknown runtime is never refused.
-    """
+    """Hub audio GGUFs track the newest runtime, so an older one could load a fresh download wrongly."""
     release = runtime_release_key(binary)
     if release is None or release >= SPEC_FIRST_RUNTIME or model.local_path:
         return None
     from core.inference.audio_cpp_files import missing_files
 
     try:
-        # Only a GGUF carries the spec an old runtime may misread; other files are fetched as before.
+        # Only a GGUF carries the spec an old runtime may misread.
         missing = [] if assume_fetched else missing_files(model, hub_cache = hub_cache)
         if not assume_fetched and not any(path.lower().endswith(".gguf") for path, _ in missing):
             return None
@@ -250,7 +232,6 @@ def stale_runtime_download_problem(
 
 
 def model_runtime_problem(model: AudioCppModel, binary: Optional[str] = None) -> Optional[str]:
-    """Why ``model`` cannot run on the installed runtime, or None when it can."""
     if UPDATE_IN_PROGRESS.is_set():
         return "The audio runtime is being updated. Try again in a moment."
     if model.unsupported:
@@ -275,7 +256,6 @@ def model_runtime_problem(model: AudioCppModel, binary: Optional[str] = None) ->
 
 
 def _gpu_vendors() -> Optional[set[str]]:
-    """GPU vendors this process can reach, or None when that cannot be told."""
     try:
         from utils.llama_cpp_path_settings import (
             _amd_mask_hides_all,
@@ -296,7 +276,6 @@ def _gpu_vendors() -> Optional[set[str]]:
 
 
 def _reachable(backend: str) -> str:
-    """CPU when ``backend`` needs a GPU vendor this process cannot see (e.g. CUDA_VISIBLE_DEVICES="")."""
     vendor = {"cuda": "nvidia", "hip": "amd"}.get(backend)
     if vendor is None:
         return backend
@@ -305,7 +284,6 @@ def _reachable(backend: str) -> str:
 
 
 def select_backend(binary: str, force_cpu: bool) -> str:
-    """The ``--backend`` for this launch: CPU when asked, else what the install was built for."""
     if force_cpu:
         return "cpu"
     override = (os.environ.get("UNSLOTH_AUDIO_CPP_BACKEND") or "").strip().lower()
@@ -314,7 +292,6 @@ def select_backend(binary: str, force_cpu: bool) -> str:
     recorded = str(read_install_record(binary).get("backend") or "").strip().lower()
     if recorded in ("cpu", "cuda", "vulkan", "metal", "hip"):
         return _reachable(recorded)
-    # A custom build with no record: what it was compiled with, preferring the host's GPU.
     built = compiled_backends(binary)
     if sys.platform == "darwin":
         return "metal" if built is None or "metal" in built else "cpu"
@@ -325,12 +302,10 @@ def select_backend(binary: str, force_cpu: bool) -> str:
     return "cpu"
 
 
-# Keyed on binary_scan.file_identity (realpath, device, inode, size, mtime_ns, ctime_ns): an update re-probes.
 _compiled_cache: dict[tuple, Optional[frozenset[str]]] = {}
 
 
 def compiled_backends(binary: str) -> Optional[frozenset[str]]:
-    """Backends the binary reports in ``--version`` (``backends: cpu,cuda``), or None when it cannot say."""
     key = binary_scan.file_identity(binary)
     if key is None:
         return None
@@ -362,7 +337,7 @@ def compiled_backends(binary: str) -> Optional[frozenset[str]]:
     return found
 
 
-# `--list-devices` rows; the index is what the server config's "device" selects (default 0).
+# Matches --list-devices rows; the row index is what the server config's "device" selects.
 _VULKAN_DEVICE_ROW = re.compile(r'^Vulkan:(\d+)\s+"([^"]*)"\s+\[(\w+)\]', re.MULTILINE)
 _AMD_DEVICE_NAME = re.compile(r"\b(?:amd|radeon)\b", re.IGNORECASE)
 # Datacenter and older driver names drop the vendor ("Tesla T4", "Quadro RTX 8000").
@@ -373,8 +348,6 @@ _vulkan_rows_cache: dict[tuple, list[tuple[int, str, str]]] = {}
 
 
 def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
-    """(index, name, type) per Vulkan device the binary sees; empty when it cannot say. Read once per
-    binary version; a failed listing is not kept, so the next launch asks again."""
     key = binary_scan.file_identity(binary)
     if key is None:
         return []
@@ -403,8 +376,7 @@ def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
 
 
 def vulkan_amd_device(binary: str) -> Optional[int]:
-    """On a host with NVIDIA and AMD cards, the Vulkan index of the AMD card, so a Vulkan build
-    never lands on the NVIDIA one; None (device 0, as before) anywhere else."""
+    """Keeps a Vulkan build off the NVIDIA card on a mixed NVIDIA + AMD host; None means device 0."""
     if (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
         return None
     try:
@@ -419,7 +391,7 @@ def vulkan_amd_device(binary: str) -> Optional[int]:
     if vendors is not None and not {"nvidia", "amd"} <= vendors:
         return None
     rows = _vulkan_device_rows(binary)
-    # Discrete only: a Ryzen iGPU makes a Ryzen + NVIDIA box read as mixed, and must not take voice.
+    # Discrete only: a Ryzen iGPU beside an NVIDIA card must not take voice.
     amd = [i for i, name, kind in rows if kind == "GPU" and _AMD_DEVICE_NAME.search(name)]
     nvidia = [i for i, name, kind in rows if _NVIDIA_DEVICE_NAME.search(name)]
     if not amd or not nvidia:
@@ -432,17 +404,15 @@ def vulkan_amd_device(binary: str) -> Optional[int]:
 
 
 def runtime_runs_on_cpu() -> bool:
-    """Whether an Auto-placed audio.cpp model launches on the CPU anyway (a CPU-only bundle or override)."""
     binary = find_audio_cpp_server_binary()
     return bool(binary) and select_backend(binary, False) == "cpu"
 
 
 def child_env(binary: str) -> dict[str, str]:
-    """Secrets scrubbed, home repointed at a scratch dir, co-located libs first on the loader path."""
     binary = str(Path(binary).resolve())
     env = scrub_env(os.environ)
     strip_torch_blas_env(env)
-    # Per user and outside the install dir: eSpeak extracts data here, so a shared path lets another account plant it.
+    # Per user: eSpeak extracts data here, so a shared path would let another account plant it.
     isolate_home(env, str(_child_home_dir()))
     bin_dir = str(Path(binary).parent)
     runtime_dirs: list[str] = []
@@ -469,8 +439,6 @@ _MAX_CHILD_HOME_LEN = 150 if sys.platform == "win32" else 85
 
 
 def _child_home_dir() -> Path:
-    """A private scratch home for the child: ``<studio_root>/cache/audiocpp-home``, else (unusable or
-    too long for eSpeak-ng) a per-user temp dir."""
     try:
         from utils.paths.storage_roots import studio_root
         home = studio_root() / "cache" / "audiocpp-home"
@@ -492,7 +460,6 @@ def _child_home_dir() -> Path:
 
 
 def _cpu_threads() -> Optional[int]:
-    """``UNSLOTH_CPU_THREADS`` as a positive int, the thread budget the other native engines honour."""
     try:
         value = int(os.environ.get("UNSLOTH_CPU_THREADS") or 0)
     except ValueError:
@@ -501,7 +468,6 @@ def _cpu_threads() -> Optional[int]:
 
 
 def _cpu_backend_threads() -> int:
-    """sd.cpp's CPU count (physical or macOS performance cores, within affinity and cgroup quota), capped."""
     try:
         from core.inference.sd_cpp_backend import _default_threads
         threads = _default_threads()
@@ -521,8 +487,6 @@ _PORT_TAKEN = re.compile(
 
 
 class _LostPortError(Exception):
-    """The server exited because another process bound its port first."""
-
     def __init__(self, port: int, failure: AudioCppUnavailableError):
         super().__init__(f"port {port} was taken")
         self.port = port
@@ -549,7 +513,7 @@ def _abort_connection(connection: http.client.HTTPConnection) -> None:
 
 
 class AudioCppServer:
-    """One running ``audiocpp_server`` bound to one model. Not thread-safe; owners serialise."""
+    """Not thread-safe; owners serialise."""
 
     def __init__(
         self,
@@ -582,7 +546,7 @@ class AudioCppServer:
         problem = model_runtime_problem(model, binary)
         if problem:
             raise AudioCppUnavailableError(problem)
-        # A CPU-only package aborts the server on a GPU backend, whoever starts it.
+        # A CPU-only package aborts the server on a GPU backend.
         backend = select_backend(binary, force_cpu or getattr(model, "cpu_only", False))
         model_id = f"studio-{uuid.uuid4().hex[:12]}"
         entry: dict[str, Any] = {
@@ -624,7 +588,6 @@ class AudioCppServer:
         on_process: Optional[Any],
         device: Optional[int] = None,
     ) -> "AudioCppServer":
-        """One launch on a fresh port and config dir; ``_LostPortError`` if another process took the port."""
         config_dir = Path(tempfile.mkdtemp(prefix = "unsloth-audiocpp-"))
         reservation, port = _reserve_free_port()
         config = {
@@ -680,7 +643,6 @@ class AudioCppServer:
                     **child_popen_kwargs(),
                 )
         except OSError as exc:
-            # A corrupt, quarantined or wrong-architecture binary: report it like any other runtime failure.
             shutil.rmtree(config_dir, ignore_errors = True)
             raise AudioCppUnavailableError(
                 f"The audio runtime could not be started: {exc}"
@@ -714,7 +676,7 @@ class AudioCppServer:
             return ""
         tail = data[-limit:]
         if len(data) > limit:
-            # The cut can split a path or token; drop that partial first line (or word, or all of it).
+            # The cut can split a path or token, so drop the partial first line or word.
             parts = tail.split(b"\n", 1) if b"\n" in tail else tail.split(None, 1)
             tail = parts[1] if len(parts) == 2 else b""
         return tail.decode("utf-8", "replace").strip()
@@ -765,7 +727,7 @@ class AudioCppServer:
             connection.close()
 
     def _probe(self) -> bool:
-        """Ready only when our child is alive, reports ok, and lists this launch's model id."""
+        """Checks this launch's model id, since another server may have taken the port."""
         health = self._get_json("/health")
         if not isinstance(health, dict) or health.get("status") != "ok":
             return False
@@ -862,7 +824,6 @@ class AudioCppServer:
         return ctype, data
 
     def post_json_to_file(self, path: str, payload: dict, dest: Path, **kwargs) -> str:
-        """POST ``payload`` and stream a 2xx body into ``dest``; return the content type."""
         with open(dest, "wb") as sink:
             status, ctype, data = self.request(
                 "POST", path, body = json.dumps(payload).encode("utf-8"), sink = sink, **kwargs
@@ -914,7 +875,7 @@ class AudioCppServer:
                 process.wait(timeout = 10)
             except subprocess.TimeoutExpired:
                 process.kill()
-                # A killed server can sit in GPU teardown well past 10 s (Seed-VC took about 54 s); the music reload restarts it mid-session and must not fail on that
+                # A killed server can sit in GPU teardown well past 10 s.
                 try:
                     process.wait(timeout = 120)
                 except subprocess.TimeoutExpired:

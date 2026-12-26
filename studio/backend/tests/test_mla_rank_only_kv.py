@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama.cpp runs a model as MLA only when its GGUF carries BOTH MLA head lengths
-(llama-hparams.cpp:llama_hparams::is_mla; deepseek2 reads them as optional). Older
-DeepSeek-R1 / V3 / V3-0324 conversions carry kv_lora_rank alone and get the full
-per-head K and V cache, so pricing them as MLA under-reserved the KV by 40%."""
+"""llama.cpp treats a GGUF as MLA only with BOTH head lengths (llama_hparams::is_mla)."""
 
 import struct
 
@@ -42,7 +39,7 @@ def _read(path) -> LlamaCppBackend:
     return probe
 
 
-# Header fields as published (unsloth/DeepSeek-R1-GGUF vs unsloth/DeepSeek-R1-GGUF-UD, V3.1).
+# Header fields as published for unsloth DeepSeek GGUFs.
 _DS_COMMON = {
     "block_count": 61,
     "context_length": 163840,
@@ -66,8 +63,7 @@ DS_BOTH = {
     "attention.key_length_mla": 192,
     "attention.value_length_mla": 128,
 }
-# Two layers, four heads: the tiny GGUFs a CPU llama.cpp (b13146) loaded at -c 32768 logged
-# "K (f16): 96.00 MiB, V (f16): 64.00 MiB" rank-only and "K (f16): 72.00 MiB, V (f16): 0.00 MiB" with both.
+# Tiny GGUF header; llama.cpp b13146 allocated 160 MiB rank-only, 72 MiB with both.
 _TINY = {
     "block_count": 2,
     "context_length": 4096,
@@ -113,14 +109,13 @@ def _mla_kv(
     return layers * cells * k * bpe
 
 
-# (row id, arch, header, f16 KV bytes at 32768 cells as llama.cpp allocates them, llama.cpp MLA?)
+# (row id, arch, header, f16 KV bytes at 32768 cells, llama.cpp MLA?)
 ROWS = [
     ("deepseek_r1_rank_only", "deepseek2", DS_RANK_ONLY, _full_kv(61, 32768, 128, 192, 128), False),
     ("deepseek_r1_ud_both", "deepseek2", DS_BOTH, _mla_kv(61, 32768, 576), True),
     ("tiny_rank_only_llamacpp_160mib", "deepseek2", TINY_RANK_ONLY, 160 * MIB, False),
     ("tiny_both_llamacpp_72mib", "deepseek2", TINY_BOTH, 72 * MIB, True),
     (
-        # One MLA length is not MLA either (is_mla needs both).
         "deepseek_key_length_mla_only",
         "deepseek2",
         {**DS_RANK_ONLY, "attention.key_length_mla": 192},
@@ -128,7 +123,7 @@ ROWS = [
         False,
     ),
     (
-        # minicpm3 reads kv_lora_rank but never the MLA lengths: always the full cache.
+        # minicpm3 reads kv_lora_rank but never the MLA lengths.
         "minicpm3_rank_only",
         "minicpm3",
         {
@@ -178,7 +173,6 @@ def test_kv_estimate_matches_llama_cpp_allocation(tmp_path, row, arch, fields, e
 
 @pytest.mark.parametrize("row,arch,fields,expected,is_mla", ROWS, ids = [r[0] for r in ROWS])
 def test_symmetric_kv_follows_is_mla(tmp_path, row, arch, fields, expected, is_mla):
-    # llama-context.cpp: is_mla() || deepseek4 || deepseek41 rejects K != V; plain K/V accepts it.
     probe = _read(_write_gguf(tmp_path / f"{row}.gguf", arch, fields))
     assert probe._target_kv_symmetry() is is_mla
 
@@ -229,12 +223,10 @@ def test_gguf_is_mla_needs_both_lengths(k, v, expected):
 
 
 def test_auto_ctx_for_rank_only_r1_fits_the_real_cache(tmp_path):
-    # DeepSeek-R1 UD-IQ1_S (130.6 GiB, rank-only header) on 4 x 80 GB pooled.
     probe = _read(_write_gguf(tmp_path / "r1.gguf", "deepseek2", DS_RANK_ONLY))
     weights = int(130.6 * GIB)
     mib = 4 * 80 * 1024
     ctx = probe._fit_context_to_vram(163840, mib, weights, "f16", pooled = True, total_mib = mib)
     real_kv = _full_kv(61, ctx, 128, 192, 128)
     assert weights + real_kv <= mib * MIB
-    # Priced as MLA K-only (the old reading) the same budget picked about 64K, which needs ~299 GiB of KV.
     assert ctx < 48 * 1024

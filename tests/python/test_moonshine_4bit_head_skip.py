@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Moonshine's LM head is `proj_out`; untied on moonshine-streaming, so 4-bit loads quantized it and the
-fused CE loss failed reading it as a plain weight (`mat1 and mat2 shapes cannot be multiplied`)."""
+"""Untied `proj_out` on moonshine-streaming got 4-bit quantized and broke the fused CE loss."""
 
 import ast
 from pathlib import Path

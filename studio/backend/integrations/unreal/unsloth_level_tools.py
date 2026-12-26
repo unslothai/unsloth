@@ -57,7 +57,6 @@ class LevelSaveTools(unreal.ToolsetDefinition):
         if not unreal.EditorLoadingAndSavingUtils.save_map(world, level_path):
             raise RuntimeError(f"Saving the level as {level_path!r} failed; see the editor log")
         if _current_level_path() != level_path:
-            # SaveWorld copies the level; the editor keeps the original: load the saved copy.
             unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).load_level(level_path)
         if _current_level_path() != level_path:
             raise RuntimeError(

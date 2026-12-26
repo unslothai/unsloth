@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// An edited Default keeps only the recommended keys the user moved. A system prompt edit used to
-// mark the whole pick `modified`, so every model loaded afterwards ran the previous model's sampling.
+// An edited Default keeps only the keys the user moved.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";

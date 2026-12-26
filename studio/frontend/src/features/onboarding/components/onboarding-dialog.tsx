@@ -322,8 +322,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
               {renderStep(page)}
             </motion.div>
           </AnimatePresence>
-          {/* After the live step, so its ids win getElementById; inert keeps autofocus and readers off.
-              Own LayoutGroup id: a copy sharing the live step's layoutIds would take over its animations. */}
+          {/* Keep after the live step so its ids win getElementById; inert, and its own LayoutGroup id protects animations. */}
           <LayoutGroup id="onboarding-sizer">
             {pages.map((id) => (
               <div

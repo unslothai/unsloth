@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TP fused AdamW without clipping: an inf in one rank's shard must skip the step on every rank."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned ranks stay on CPU
 
 import sys  # noqa: E402
 import types  # noqa: E402
@@ -51,7 +49,7 @@ def _run(fused, unscale):
         out = model(input_ids = ids, labels = ids, use_cache = False)
         scaler.scale(out.loss).backward()
         if step == 1 and rank == 1:
-            sharded.grad.to_local().view(-1)[0] = float("inf")  # only rank 1's shard overflows
+            sharded.grad.to_local().view(-1)[0] = float("inf")
         if unscale:
             scaler.unscale_(opt)
         scaler.step(opt)
@@ -88,7 +86,6 @@ def ranks(tmp_path_factory):
 @pytest.mark.parametrize("unscale", [False, True], ids = ["no_clipping", "clipping"])
 @pytest.mark.parametrize("fused", [False, True], ids = ["foreach", "fused"])
 def test_tp_overflow_on_one_shard_skips_the_step_on_every_rank(ranks, fused, unscale):
-    # Before: fused + no_clipping left rank 0 at 3 steps and scale 2**8 while rank 1 skipped (2, 2**7).
     outs = [res[fused, unscale] for res in ranks]
     for out in outs:
         assert not isinstance(out, str), out

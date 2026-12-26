@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 with bitsandbytes 8-bit (LLM.int8, Linear8bitLt) weights, gloo world of 2. Int8Params
-keeps its quantization state in CB / SCB attributes beside the int8 data
-(bitsandbytes/nn/modules.py Int8Params.__new__ / _quantize); a DTensor shard and FSDP2's gathered
-plain tensor carry neither. So 8-bit weights stay replicated (ignored_params) in every layout, also
-when frozen weights are sharded (shard_frozen = True), and the sharded model's forward matches the
-unsharded one; a torch without fully_shard(ignored_params) refuses."""
-
 import multiprocessing
 import os
 
@@ -45,7 +38,7 @@ def _int8_llama():
         )
         layer.mlp.down_proj = new.to("cpu")  # quantizes: int8 data + CB / SCB
     for name, p in model.named_parameters():
-        p.requires_grad_("norm" in name)  # a trainable float set next to the frozen int8 weights
+        p.requires_grad_("norm" in name)
     return model
 
 
@@ -145,7 +138,7 @@ def test_int8_weights_stay_replicated_when_frozen_weights_are_sharded():
     for rank, r in _run(False).items():
         assert r["shard"] == "ok" and "forward" not in r, (rank, r)
         assert r["int8_dtensor"] == 0 and r["int8_scb"] == r["int8"] > 0, (rank, r)
-        assert r["other_dtensor"] > 0, (rank, r)  # the rest is still sharded
+        assert r["other_dtensor"] > 0, (rank, r)
         assert r["logits_diff"] < 1e-4, (rank, r)
 
 

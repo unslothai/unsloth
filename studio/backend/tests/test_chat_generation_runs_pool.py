@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reuses one connection per thread per database for durable-run writes; opening one is costly."""
-
 import gc
 import os
 import signal
@@ -75,7 +73,7 @@ def test_an_unfinished_transaction_is_rolled_back_before_reuse():
     conn.close()
     nxt = runs_db._connect()
     try:
-        # A handle still inside a transaction would fail here, or worse, silently adopt it.
+        # A handle left in a transaction could be silently adopted.
         assert not nxt.in_transaction
         nxt.execute("BEGIN IMMEDIATE")
         nxt.rollback()
@@ -84,7 +82,6 @@ def test_an_unfinished_transaction_is_rolled_back_before_reuse():
 
 
 def test_two_accounts_never_share_a_cached_connection():
-    """Two accounts, two databases: a handle cached for one must never be handed to the other."""
     paths = {}
     handles = {}
     for account in (ALICE, BOB):
@@ -102,8 +99,6 @@ def test_two_accounts_never_share_a_cached_connection():
 
 
 def test_switching_account_does_not_write_to_the_previous_database():
-    """The sharpest form of the isolation risk: a stale handle would send Bob's row to Alice."""
-
     def write(marker):
         conn = runs_db._connect()
         try:
@@ -127,7 +122,6 @@ def test_switching_account_does_not_write_to_the_previous_database():
 
 
 def test_each_thread_gets_its_own_connection():
-    """Per thread: check_same_thread = True makes a shared handle raise ProgrammingError."""
     seen = {}
 
     def grab(name):
@@ -145,8 +139,7 @@ def test_each_thread_gets_its_own_connection():
 
 
 def test_rebinding_schema_ready_drops_the_pooled_connection(monkeypatch):
-    """conftest's _isolate_studio_home rebinds _schema_ready per test. An account id alone cannot
-    see a home that moved beneath it, so the pool keys on that object's identity too."""
+    """The pool keys on _schema_ready's identity too, as a home can move under an account."""
     conn = runs_db._connect()
     underlying = conn._conn
     conn.close()
@@ -159,7 +152,6 @@ def test_rebinding_schema_ready_drops_the_pooled_connection(monkeypatch):
 
 
 def test_resetting_schema_state_drops_the_pooled_connection():
-    """reset_schema_state_for_tests is the explicit hook, used by tests that swap homes directly."""
     conn = runs_db._connect()
     underlying = conn._conn
     conn.close()
@@ -278,7 +270,7 @@ def test_a_durable_anthropic_event_updates_only_the_workspace_it_started_with(
 
 
 def test_an_idle_connection_on_another_LIVE_thread_is_closed_by_a_global_discard():
-    """Global discard must close idle handles on live threads, since Windows refuses the account rename."""
+    """Windows refuses the account rename while idle handles stay open."""
     parked = {}
     parked_ready = threading.Event()
     may_exit = threading.Event()
@@ -305,7 +297,6 @@ def test_an_idle_connection_on_another_LIVE_thread_is_closed_by_a_global_discard
 
 
 def test_a_short_lived_threads_connection_is_released_when_it_exits():
-    """Registry is weak, so a short-lived sweep thread's connection closes on collection, not leaks."""
     parked = {}
 
     def park():
@@ -367,8 +358,7 @@ def test_spawning_a_tool_while_another_thread_is_inside_sqlite_does_not_hang(tmp
 
 
 def test_closing_the_keeper_drops_the_pool_even_when_there_was_no_keeper():
-    """journal_mode=WAL declines on filesystems without shared memory, so those installs never have
-    a keeper. Retirement still calls close_wal_keeper_for and still needs the handle released."""
+    """With no WAL keeper, closing must still drop the pooled handle."""
     studio_db.close_wal_keeper()
     conn = runs_db._connect()
     underlying = conn._conn
@@ -381,7 +371,6 @@ def test_closing_the_keeper_drops_the_pool_even_when_there_was_no_keeper():
 
 
 def test_a_connection_in_use_during_a_global_discard_is_closed_on_return():
-    """Yanking an in-use handle fails its caller, so it is closed on return, not re-pooled."""
     borrowed = runs_db._connect()
     underlying = borrowed._conn
     runs_db._discard_all_pooled()
@@ -392,7 +381,7 @@ def test_a_connection_in_use_during_a_global_discard_is_closed_on_return():
 
 
 def test_borrowing_races_a_global_discard_without_handing_out_a_closed_handle():
-    """A global discard racing a borrow must wait for it, or the borrowed handle is closed mid-query."""
+    """A racing discard must not close the borrowed handle mid-query."""
     primed = runs_db._connect()
     underlying = primed._conn
     primed.close()
@@ -428,7 +417,6 @@ def test_borrowing_races_a_global_discard_without_handing_out_a_closed_handle():
 
 
 def test_a_connection_whose_migration_lost_the_lock_is_not_pooled():
-    """Do not pool a connection whose migration lost the lock; the next call must retry the ALTER."""
     runs_db.reset_connection_pool_for_tests()
     runs_db.reset_schema_state_for_tests()
 
@@ -464,7 +452,7 @@ def test_a_connection_whose_migration_lost_the_lock_is_not_pooled():
 
 
 def test_a_handle_prepared_across_an_invalidation_is_not_pooled():
-    """A handle prepared across an invalidation must not be pooled; the invalidator cannot see it."""
+    """The invalidator cannot see a handle still being prepared."""
     runs_db.reset_connection_pool_for_tests()
     real_prepare = runs_db._prepare_connection
 
@@ -487,8 +475,6 @@ def test_a_handle_prepared_across_an_invalidation_is_not_pooled():
 
 
 def test_the_registry_does_not_grow_with_every_short_lived_thread():
-    """A sweeper on a fresh daemon thread adds a pooled entry per account each minute; dead weakrefs
-    would accumulate and slow every scan, so insert and unregister prune them."""
     runs_db.reset_connection_pool_for_tests()
 
     def park():

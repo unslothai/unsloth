@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Llama 3.1/3.2/3.3 Ollama template: no system header means no <|eot_id|> before the first turn."""
-
 import os
 import re
 import runpy

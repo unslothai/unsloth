@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PeftModel.disable_adapter() replays PEFT's own round trip from a snapshot for LoRA models whose state PEFT left
-(unsloth/models/_fast_disable_adapter.py). Every case runs the same model twice, once through PEFT's original
-context manager and once through the patched one, and compares everything observable inside and after the
-context: each parameter's requires_grad, each adapter layer's disabled flag and active adapter, the model's
-_adapters_disabled flag and the logits."""
+"""Patched PeftModel.disable_adapter() must match PEFT's original inside and after."""
 
 import warnings
 
@@ -42,7 +38,7 @@ def _tiny(**lora_kwargs):
     with torch.no_grad():
         for name, param in model.named_parameters():
             if "lora_B" in name or "lora_embedding_A" in name:
-                param.normal_(0, 0.1)  # trained-looking adapter, so disabling it changes the logits
+                param.normal_(0, 0.1)
     return model
 
 
@@ -124,7 +120,7 @@ def test_disabled_logits_are_the_base_model():
 
 
 def test_frozen_ref_adapter_copy():
-    """TRL's DPO reference: a second, frozen adapter next to the trained one."""
+    """TRL's DPO reference: a second, frozen adapter."""
 
     def make():
         model = _tiny()
@@ -146,7 +142,7 @@ def test_dora_and_embedding_adapters():
 
 
 def test_state_peft_did_not_produce_goes_through_peft():
-    """A user-frozen LoRA weight: PEFT's re-enable turns it trainable again, so the first call must be PEFT's."""
+    """PEFT's re-enable makes a user-frozen LoRA weight trainable, so the first call must be PEFT's."""
 
     def make():
         model = _tiny()
@@ -198,8 +194,6 @@ def _with_ref_adapter():
 
 @pytest.mark.parametrize("inside", ["set_adapter", "requires_grad", "enable_layers"])
 def test_changes_inside_a_replayed_context_take_peft_exit(inside):
-    """Switching adapters (or flags) inside the context: the exit must be what PEFT's re-enable produces."""
-
     def run(context):
         model = _with_ref_adapter()
         states = []

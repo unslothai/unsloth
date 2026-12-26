@@ -1,17 +1,5 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Lesser General Public License for more details.
-
-"""Every URL the CUDA-mismatch hint prints is checked against _RELEASE_ASSETS, GitHub release assets."""
 
 from __future__ import annotations
 
@@ -154,7 +142,6 @@ def _assets_for(version, cuda_major, arch):
 @pytest.mark.parametrize("arch", _ARCHES)
 @pytest.mark.parametrize("cuda_major", _CUDA_MAJORS)
 def test_wheel_url_names_a_published_asset(version, arch, cuda_major):
-    """Any URL we print must be a file that actually exists in that release."""
     url = _get_vllm_wheel_url(version, cuda_major, arch)
     published = _assets_for(version, cuda_major, arch)
     if url is None:
@@ -230,7 +217,6 @@ def test_message_is_arch_correct_on_aarch64(monkeypatch):
 
 
 def test_message_recommends_the_default_wheel_on_a_cuda13_system(monkeypatch):
-    """Reverse direction: CUDA 13 host, vLLM built for CUDA 12."""
     message = _mismatch_message(monkeypatch, cuda = "13.0", soname = 12)
     assert "vllm-0.23.0-cp38-abi3-manylinux_2_28_x86_64.whl" in message, message
     assert "+cu" not in message

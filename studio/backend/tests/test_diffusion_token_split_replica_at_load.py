@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A load whose default request splits single-branch steps by tokens builds the replica at load, so the first render
-never pays the build inside a step and splits every step like later renders. Run on CPU with a tiny real diffusers
-FLUX.2 transformer through the CFG router (both "cards" are the CPU); the factory records whether it ran inside a
-denoiser call, i.e. on the render's critical path."""
-
 import sys
 
 import pytest
@@ -97,7 +92,6 @@ def _load(
     text_tokens = TXT,
     fail = False,
 ):
-    """A two-card load as install_cfg_parallel leaves it: the router armed, the default request noted."""
     built, rendering = [], [False]
     real = mg.CfgParallelRouter.__call__
 
@@ -105,9 +99,7 @@ def _load(
         if fail:
             raise RuntimeError("out of memory on the replica card")
         r = mg.build_replica(model, torch.device("cpu"))
-        built.append(
-            rendering[0]
-        )  # True = built inside a denoiser call (on the render's critical path)
+        built.append(rendering[0])  # True means built inside a denoiser call.
         return r
 
     class Timed(mg.CfgParallelRouter):
@@ -132,15 +124,14 @@ def test_first_render_does_not_build_the_replica_and_splits_every_step():
     model = _model()
     pipe, router, built = _load(model)
     assert mg.build_token_split_replica_at_load(pipe) is None
-    assert built == [False]  # built once, at load, outside any render
+    assert built == [False]
     out = _loop(model)
     _assert_split_matches(out, ref)
-    assert built == [False]  # the first render built nothing
+    assert built == [False]
     assert router.stats["sequence_splits"] == STEPS, router.stats
     assert router.stats["replica_rebuilds"] == 0
     assert router.stats["replica_at_load"] == "built"
     router.end_render()
-    # a later render splits every step too, on the same replica
     out2 = _loop(model)
     _assert_split_matches(out2, ref)
     assert router.stats["sequence_splits"] == 2 * STEPS
@@ -154,7 +145,7 @@ def test_kill_switch_keeps_the_lazy_build(monkeypatch):
     assert mg.build_token_split_replica_at_load(pipe) == f"{mg.REPLICA_AT_LOAD_ENV}=0"
     assert built == []
     _loop(model)
-    # as before: step 1 learns the render has one call per step, step 2 builds the replica inside the render
+    # Lazy: step 2 builds the replica inside the render.
     assert built == [True]
     assert router.stats["sequence_splits"] == STEPS - 1
 
@@ -192,7 +183,7 @@ def test_a_failed_build_at_load_leaves_the_router_armed():
     why = mg.build_token_split_replica_at_load(pipe)
     assert why is not None and "out of memory" in why
     assert router.replica is None and router.worker is None
-    # not disabled: the first split step tries again exactly as without the build at load
+    # Not disabled: the first split step retries.
     assert router.disabled_reason is None
     assert router.stats["replica_failures"] == 0
     assert router.last_render_single is False

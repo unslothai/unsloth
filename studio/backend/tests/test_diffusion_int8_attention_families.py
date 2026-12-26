@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which diffusers-dispatch families the unset INT8 attention switch races, on tiny real DiTs of each family:
-FLUX.1, FLUX.2 and HunyuanVideo-1.5 (through Studio's padded-text trim) route their unmasked calls; Qwen-Image
-(accuracy) stays on request only; HunyuanImage-2.1 and Krea-2 always attend with a text padding mask. CPU: the card is faked
-and the kernel replaced by a recorder (test_diffusion_int8_attention_dispatch.py)."""
-
 from __future__ import annotations
 
 import types
@@ -27,7 +22,7 @@ def _clean(monkeypatch):
     stats = dict(I.STATS)
     D.ROUTE_STATS.clear()
     D._DECISIONS.clear()
-    monkeypatch.setattr(D, "MIN_TOKENS", 0)  # the toy DiTs run a few dozen tokens
+    monkeypatch.setattr(D, "MIN_TOKENS", 0)
     yield
     I.STATS.clear()
     I.STATS.update(stats)
@@ -36,7 +31,6 @@ def _clean(monkeypatch):
 
 @pytest.fixture
 def card(monkeypatch):
-    """CPU tensors count as the route's card; the op records its calls and returns the native result."""
     calls = []
     monkeypatch.setattr(D, "_on_card", lambda x, route: True)
 
@@ -54,7 +48,6 @@ def _fake_cuda(
     found,
     impl = "cuda",
 ):
-    """A CUDA card whose accuracy check / race returns ``found``; the extra race points lose."""
     from core.inference import rocm_bf16
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -83,10 +76,9 @@ def _fake_cuda(
 
 _TARGET = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16)
 _BF = torch.bfloat16
-# measured: kernel per-step error within the family's INT8 weights' and faster on the card (the race decides per card)
 RACED = ("HunyuanVideo15Transformer3DModel",)
 SPEED_UNSET = ()
-# routed on request only: INT8 LPIPS above the kernel-swap floor (see AUTO_DITS)
+# On request only: INT8 LPIPS is above the kernel-swap floor (see AUTO_DITS).
 REQUEST_ONLY = ("FluxTransformer2DModel", "Flux2Transformer2DModel")
 
 
@@ -163,7 +155,7 @@ def _qwen():
         joint_attention_dim = 32,
         axes_dims_rope = (4, 6, 6),
     )
-    # the pipeline drops an all-ones prompt mask (pipeline_qwenimage.py: prompt_embeds_mask.all() -> None)
+    # The pipeline drops an all-ones prompt mask, so none is passed here.
     kw = dict(
         hidden_states = _r(1, 16, 16),
         encoder_hidden_states = _r(1, 8, 32),
@@ -204,7 +196,6 @@ def _hunyuan15():
 
 
 def _trimmed_hunyuan15():
-    """HunyuanVideo-1.5 as Studio loads it: the padded-text trim (null-mask processors) installed."""
     from core.inference import diffusion_attention as A
 
     dit, kw = _hunyuan15()
@@ -299,15 +290,12 @@ def test_the_measured_families_are_listed():
             and name not in D.AUTO_CUDA_ONLY
         )
         assert name in I.SINK_DITS
-    assert (
-        "HunyuanVideo15Transformer3DModel" not in D.SPEED_UNSET_DITS
-    )  # video: speed profile only, as Wan
+    assert "HunyuanVideo15Transformer3DModel" not in D.SPEED_UNSET_DITS
     for name in (
         "QwenImageTransformer2DModel",
         "HunyuanImageTransformer2DModel",
     ):
         assert name not in D.AUTO_DITS and name not in I.SINK_DITS
-    # Krea 2 races on the plain path (its block calls are mask-free over the valid key prefix), no sink path
     assert (
         "Krea2Transformer2DModel" in D.AUTO_DITS and "Krea2Transformer2DModel" in D.AUTO_CUDA_ONLY
     )
@@ -316,8 +304,6 @@ def test_the_measured_families_are_listed():
 
 @pytest.mark.parametrize("name", RACED)
 def test_unset_switch_races_and_routes_the_family(card, monkeypatch, name):
-    """Switch unset: the card check and race run on every routable module, and each unmasked call reaches the
-    kernel on the attention-sink path (raced against torch)."""
     seen = _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0})
     dit, kw = _build(name)
     routed = D.install(_Pipe(dit), _TARGET)
@@ -342,7 +328,6 @@ def test_a_lost_race_keeps_the_incumbent(card, monkeypatch, name):
 
 @pytest.mark.parametrize("name", RACED)
 def test_speed_unset_rule(card, monkeypatch, name):
-    """Speed unset: image families race; HunyuanVideo-1.5 waits for a speed profile, like Wan."""
     seen = _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0})
     dit, _ = _build(name)
     routed = D.install(_Pipe(dit), _TARGET, speed_unset_only = True)
@@ -365,7 +350,6 @@ def test_speed_off_and_kill_switches_route_nothing(card, monkeypatch, name):
 
 @pytest.mark.parametrize("name", RACED)
 def test_a_triton_stand_in_keeps_the_incumbent_unless_requested(card, monkeypatch, name):
-    """Their accuracy was measured on the CUDA kernel: unset, a Triton stand-in keeps the incumbent."""
     _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
     dit, _ = _build(name)
     assert D.install(_Pipe(dit), _TARGET) == 0
@@ -374,7 +358,6 @@ def test_a_triton_stand_in_keeps_the_incumbent_unless_requested(card, monkeypatc
 
 @pytest.mark.parametrize("name", REQUEST_ONLY)
 def test_flux1_flux2_route_on_request_only(card, monkeypatch, name):
-    """FLUX.1 / FLUX.2: unset races nothing; a request routes every module on the sink path."""
     seen = _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0})
     dit, kw = _build(name)
     assert D.install(_Pipe(dit), _TARGET) == 0
@@ -388,8 +371,6 @@ def test_flux1_flux2_route_on_request_only(card, monkeypatch, name):
 
 
 def test_qwen_image_routes_on_request_only(card, monkeypatch):
-    """Qwen-Image (v1 / Edit / 2512): unset races nothing; a request routes its unmasked joint calls (main's kernels,
-    no sink path), while a padded prompt (a batched CFG pair of different lengths) passes the mask and stays native."""
     seen = _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0})
     dit, kw = _build("QwenImageTransformer2DModel")
     assert D.install(_Pipe(dit), _TARGET) == 0 and not seen
@@ -402,7 +383,6 @@ def test_qwen_image_routes_on_request_only(card, monkeypatch):
 
 
 def test_hunyuan15_trimmed_processor_reads_the_dispatch_at_call_time(card, monkeypatch):
-    """The null-mask processor must call dispatch, or the stock one would pass the text mask."""
     _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0})
     from core.inference import diffusion_attention as A
 
@@ -427,8 +407,7 @@ def test_hunyuan15_trimmed_processor_reads_the_dispatch_at_call_time(card, monke
     ids = ["HunyuanImage-2.1", "Krea-2"],
 )
 def test_masked_families_stay_as_they_were(card, monkeypatch, build, routable, outcome):
-    """HunyuanImage-2.1 pads every call's mask (image tokens + text mask) and Krea-2 always passes its text padding
-    mask (its attention has no ``heads``, so no route at all): unset races nothing, a request reaches no call."""
+    """Krea-2's attention has no `heads`, so it gets no route at all."""
     seen = _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0})
     dit, kw = build()
     dit = dit.to(_BF)
@@ -436,9 +415,6 @@ def test_masked_families_stay_as_they_were(card, monkeypatch, build, routable, o
     assert D.install(_Pipe(dit), _TARGET) == 0 and not seen
     assert D.install(_Pipe(dit), _TARGET, requested = I.BACKEND) == routable
     assert _forward(dit, kw) == outcome and not card
-
-
-# ----------------------------------------------------------------------------------------------- CUDA (real kernel)
 
 
 def _card_dtype():
@@ -452,7 +428,6 @@ needs_kernel = pytest.mark.skipif(
 
 
 def _cuda_case(name, dtype):
-    """(DiT, inputs) at head dim 128 with 1024 image tokens and 64 text tokens: every joint call is over the floor."""
     g = torch.Generator().manual_seed(3)
 
     def r(*shape):
@@ -556,7 +531,6 @@ def _cuda_case(name, dtype):
 @needs_kernel
 @pytest.mark.parametrize("name", RACED + REQUEST_ONLY + ("QwenImageTransformer2DModel",))
 def test_cuda_family_routes_and_matches(monkeypatch, name):
-    """Named requests run each family's real kernel and stay close to native attention."""
     import torch.nn.functional as F
 
     monkeypatch.setattr(D, "MIN_TOKENS", 1024)

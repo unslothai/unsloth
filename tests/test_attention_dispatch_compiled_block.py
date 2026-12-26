@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Attention dispatch traced fullgraph with a dynamic sequence length (CPU)."""
-
 import pytest
 import torch
 
@@ -57,7 +55,6 @@ def test_plain_causal_attention_traces_with_a_dynamic_length(backend):
 
 
 def test_xformers_eager_choice_is_unchanged(monkeypatch):
-    # Outside a trace the backend is the caller's: the SDPA route is only taken while compiling.
     seen = []
     monkeypatch.setattr(
         ad, "build_xformers_block_causal_mask", lambda *a, **k: seen.append(1) or None
@@ -70,11 +67,9 @@ def test_xformers_eager_choice_is_unchanged(monkeypatch):
 
 
 def test_rerouted_xformers_keeps_the_fp32_downcast(monkeypatch):
-    # DoRA fp32 Q/K/V on a GPU whose xformers op rejects fp32: the SDPA reroute must downcast like xformers.
     monkeypatch.setattr(ad, "_xformers_rejects_fp32", lambda device: True)
     monkeypatch.setattr(ad, "SUPPORTS_BFLOAT16", True)
-    # DoRA trains under autocast, the case the downcast is for (#18099). CPU CI cannot enter CUDA autocast, and
-    # faking torch.is_autocast_enabled trips dynamo's global-state guard, so take the autocast decision directly.
+    # CPU cannot enter CUDA autocast and faking it trips dynamo, so patch the decision (#18099).
     monkeypatch.setattr(ad, "_keeps_fp32_attention", lambda Q, K, V: False)
     torch._dynamo.reset()
     compiled = torch.compile(_run(ad.XFORMERS), fullgraph = True, backend = "eager", dynamic = True)
@@ -87,7 +82,6 @@ def test_rerouted_xformers_keeps_the_fp32_downcast(monkeypatch):
 
 
 def test_rerouted_xformers_keeps_an_fp32_model_in_fp32(monkeypatch):
-    # No autocast: a genuine fp32 model stays fp32 on the reroute instead of taking xformers' bf16 (#18099).
     monkeypatch.setattr(ad, "_xformers_rejects_fp32", lambda device: True)
     monkeypatch.setattr(ad, "SUPPORTS_BFLOAT16", True)
     torch._dynamo.reset()
@@ -99,7 +93,6 @@ def test_rerouted_xformers_keeps_an_fp32_model_in_fp32(monkeypatch):
 
 
 def _compile_counts(fn, *inputs, dynamic):
-    """Run fn compiled fullgraph over each input tuple; return (outputs, unique graphs, graph breaks)."""
     from torch._dynamo.utils import counters
 
     torch._dynamo.reset()
@@ -111,7 +104,6 @@ def _compile_counts(fn, *inputs, dynamic):
 
 @pytest.mark.parametrize("dynamic", [False, True])
 def test_gqa_probe_takes_symbolic_head_sizes(dynamic):
-    # dynamic=True makes head_dim and the head counts SymInts; the constant-result probe must still trace.
     def state(Q, K):
         takes = ad._sdpa_gqa_state(
             str(Q.device), Q.dtype, Q.shape[-1], Q.shape[1], K.shape[1], False, True
@@ -125,8 +117,7 @@ def test_gqa_probe_takes_symbolic_head_sizes(dynamic):
     want = 1 if ad._sdpa_gqa_state("cpu", torch.float32, 64, 8, 2, False, True) else 2
     assert [out.item() for out in outs] == [want] * 3
     assert breaks == 0
-    # Batch and length stay dynamic: one graph when dynamic, one per shape when static. Sizes avoid
-    # the head counts: duck sizing would share a symbol, and the specialised head count with it.
+    # Sizes avoid the head counts: duck sizing would share and specialise a symbol.
     assert graphs == (1 if dynamic else 3)
 
 
@@ -148,7 +139,7 @@ def _has_real_cuda():
     try:
         from real_accelerator import (
             has_real_cuda,
-        )  # tests/_shared, on sys.path via tests/conftest.py
+        )
     except Exception:
         return torch.cuda.is_available()
     return has_real_cuda()
@@ -157,7 +148,6 @@ def _has_real_cuda():
 @pytest.mark.skipif(not _has_real_cuda(), reason = "needs a real CUDA device")
 @pytest.mark.parametrize("dynamic", [False, True])
 def test_cuda_gqa_sdpa_compiles_fullgraph(dynamic):
-    # The CUDA GQA probe runs only on CUDA tensors: noncausal bf16 GQA, no mask, forward + backward.
     def attend(Q, K, V):
         bsz, n_heads, q_len, head_dim = Q.shape
         config = ad.AttentionConfig(
@@ -177,8 +167,7 @@ def test_cuda_gqa_sdpa_compiles_fullgraph(dynamic):
             sliding_window = None,
         )
         out = ad.run_attention(config = config, context = context, Q = Q, K = K, V = V)
-        # Flatten the heads as the o_proj input does (torch 2.13's dynamic-shape cuDNN backward
-        # mishandles a transposed incoming gradient, independent of the dispatcher).
+        # Flattened because torch 2.13's dynamic-shape cuDNN backward mishandles a transposed gradient.
         return out.reshape(bsz, q_len, n_heads * head_dim)
 
     from torch._dynamo.utils import counters
@@ -204,5 +193,4 @@ def test_cuda_gqa_sdpa_compiles_fullgraph(dynamic):
         for got, want in zip((Q, K, V), (Qe, Ke, Ve)):
             torch.testing.assert_close(got.grad, want.grad, atol = 2e-1, rtol = 2e-2)
     assert sum(counters["graph_break"].values()) == 0
-    # Head sizes are specialised, batch and length are not: dynamic compiles once.
     assert counters["stats"]["unique_graphs"] == (1 if dynamic else len(shapes))

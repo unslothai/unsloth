@@ -147,8 +147,6 @@ def test_pump_finalizes_when_read_keeps_raising_on_dead_worker(monkeypatch):
 
 
 def test_finished_pump_leaves_the_next_run_alone(monkeypatch):
-    # Run 1's worker exits and run 2 starts before run 1's pump notices: run 1's pump must
-    # finalize run 1 only, not fail run 2 and revoke the key run 2's worker is about to use.
     m = _manager_with_active_job()
     first = m._job
     first.status = "completed"

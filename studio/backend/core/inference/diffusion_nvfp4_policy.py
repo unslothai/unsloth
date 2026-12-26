@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-layer NVFP4 policies for image DiTs: 4-bit layer sets over fp8, a memory lever not a speed
-win, so the image auto order puts nvfp4 below fp8; fails closed"""
+"""NVFP4 policies save memory, not time, so the image auto order puts nvfp4 below fp8."""
 
 from __future__ import annotations
 
@@ -24,7 +23,7 @@ class PolicyMismatch(ValueError):
 
 @dataclass(frozen = True)
 class Rule:
-    """``suffix`` -> ``precision``; ``expect`` is an asserted count, ``prefix`` narrows to one subtree."""
+    """expect is an asserted match count; prefix narrows the rule to one subtree."""
 
     suffix: str
     precision: str
@@ -32,7 +31,7 @@ class Rule:
     prefix: str = ""
 
     def matches(self, fqn: str) -> bool:
-        """Exact dotted-suffix match: ``norm.linear`` does not select ``norm1.linear``."""
+        """norm.linear must not select norm1.linear."""
         if self.prefix and not fqn.startswith(self.prefix):
             return False
         return fqn == self.suffix or fqn.endswith("." + self.suffix)
@@ -40,7 +39,7 @@ class Rule:
 
 @dataclass(frozen = True)
 class Admit:
-    """A filter-rejected linear this policy quantises anyway; ``shape`` is exact so ``t_embedder.mlp.*`` stays bf16."""
+    """A filter-rejected linear to quantise anyway; the exact shape keeps t_embedder.mlp.* in bf16."""
 
     suffix: str
     shape: tuple
@@ -52,7 +51,7 @@ class Admit:
 
 @dataclass(frozen = True)
 class NVFP4Policy:
-    """One measured per-layer precision assignment, keyed on lowercased ``base_repos`` (never a sibling's)."""
+    """base_repos must be lowercased and never name a sibling's repo."""
 
     policy_id: str
     version: int
@@ -78,14 +77,13 @@ QWEN_P02 = NVFP4Policy(
 
 
 def _per_block(suffix: str, stem: str, blocks: tuple) -> tuple:
-    """One exact rule per listed block: the storage/quality solve ranks layers per block, not per class."""
+    """The storage/quality solve ranks layers per block, not per class."""
     return tuple(
         Rule(suffix = suffix, precision = PRECISION_NVFP4, expect = 1, prefix = f"{stem}.{block}.")
         for block in blocks
     )
 
 
-# Paired LPIPS(vgg) gap to fp8 < 0.05 at the upper 95% bound; artifacts at replaced policies are refused.
 ZIMG_RG76 = NVFP4Policy(
     policy_id = "zimg_rg76_v1",
     version = 1,
@@ -147,9 +145,7 @@ QWEN21_R020 = NVFP4Policy(
     policy_id = "qwen21_r020_v1",
     version = 1,
     family = "qwen-image-2.1",
-    # Turbo is a distill of the same 32-block DiT (identical linear names and shapes) and quantizes its own weights at
-    # load (no hosted artifact). Without a policy every linear went nvfp4: LPIPS 0.10 against its bf16 render on a G4,
-    # where this assignment (ComfyUI arm, same layers) scored 0.011.
+    # Turbo has identical linear names and shapes; without a policy every linear would go nvfp4.
     base_repos = ("qwen/qwen-image-2.1", "qwen/qwen-image-2.1-turbo"),
     rules = (
         Rule(suffix = "norm_out.linear", precision = PRECISION_NVFP4, expect = 1),
@@ -205,7 +201,7 @@ def policy_expected_counts(policy: NVFP4Policy) -> dict:
 
 
 def resolve_policy(family: Any, base_repo: Any = None) -> Optional[NVFP4Policy]:
-    """The policy for ``(family, base_repo)``, or None; an unnamed base is None even if the family has one."""
+    """An unnamed base gets None even if its family has a policy."""
     fam = str(family or "").strip().lower()
     if not fam:
         return None
@@ -239,7 +235,7 @@ def assign_precisions(
     min_features: Optional[int] = None,
     require_divisible: Optional[int] = None,
 ) -> dict:
-    """``{fqn: precision}`` for EVERY Linear, or raise ``PolicyMismatch``; rules apply in order, first claim wins."""
+    """Rules apply in order and the first claim wins; raises PolicyMismatch."""
     import torch
 
     from .diffusion_transformer_quant import (
@@ -335,12 +331,11 @@ def policy_metadata(
 
 
 def declares_policy(metadata: Any) -> bool:
-    """True when ``metadata`` has the policy KEY; an unreadable block must refuse, not read as "no policy"."""
+    """True even for an unreadable block, which must be refused, not read as no policy."""
     return isinstance(metadata, dict) and metadata.get(NVFP4_POLICY_KEY) not in (None, "")
 
 
 def policy_metadata_error(metadata: Any) -> Optional[str]:
-    """Why ``metadata``'s declared policy breaks the contract, or None. Torch-free."""
     if not declares_policy(metadata):
         return None
     block = metadata.get(NVFP4_POLICY_KEY)
@@ -386,7 +381,7 @@ _EXPECTED_WEIGHT_CLASS = {
 
 
 def _verify_weight_types(transformer: Any, assignment: Mapping) -> None:
-    """Raise unless every assigned layer holds its precision's weight class (torchao can skip silently)."""
+    """torchao can skip a layer silently."""
     wrong: list = []
     for fqn, module in transformer.named_modules():
         precision = assignment.get(fqn)
@@ -413,7 +408,7 @@ def quantize_with_policy(
     fast_accum: Optional[bool] = None,
     logger: Any = None,
 ) -> dict:
-    """Apply ``policy`` in place via two disjoint ``quantize_`` passes, NVFP4 first; discard on a raise."""
+    """Modifies the transformer in place; discard it if this raises."""
     import torch
     from torchao.quantization import quantize_
 

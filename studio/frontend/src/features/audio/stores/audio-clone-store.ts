@@ -10,13 +10,12 @@ import {
 
 const AUDIO_CLONE_STORAGE_KEY = "unsloth_audio_clone_v1";
 
-// clone sends the reference's first 30 s, so a longer clip's full text would not match it.
+// Clone sends only the first 30 s of the reference.
 export function referenceTranscript(next: AudioSourceSelection | null): string {
   if (!next || (next.durationS ?? 0) > REFERENCE_MAX_SECONDS) return "";
   return next.transcript || "";
 }
 
-/** also holds every page's tool values, not just clone's. */
 interface AudioCloneState {
   reference: AudioSourceSelection | null;
   referenceText: string;
@@ -43,7 +42,7 @@ export const useAudioCloneStore = create<AudioCloneState>()(
       language: "",
       toolValues: {},
       setReference: (reference) => set({ reference }),
-      // Typed text survives a new pick; text that came from the old clip goes with it.
+      // Typed text survives a new pick; the old clip's text does not.
       adoptReference: (next) =>
         set((state) => {
           const typed =
@@ -56,7 +55,6 @@ export const useAudioCloneStore = create<AudioCloneState>()(
           };
         }),
       setReferenceText: (referenceText) => set({ referenceText }),
-      // Kept on the source so a new pick replaces it; results for unpicked clips are dropped.
       applyTranscript: (source, text) =>
         set((state) =>
           state.reference?.kind === source.kind &&

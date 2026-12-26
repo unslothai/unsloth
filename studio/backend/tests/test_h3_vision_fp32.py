@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 Qwen3-VL vision tower in float32 on bf16 weights (h3_vision_fp32), scoped to the tower."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -95,7 +93,6 @@ def _run(
 
 
 def _vision_and_lm_dtypes(model):
-    """Record the dtype each vision leaf computes in and each decoder layer receives."""
     seen = {"vision": [], "lm": []}
     hooks = []
     for name, sub in model.model.visual.named_modules():
@@ -135,7 +132,7 @@ def test_vision_ops_run_float32_and_language_model_stays_bf16():
         a is torch.bfloat16 and o is torch.bfloat16 for a, o in seen["lm"]
     ), seen["lm"]
     assert all(s.dtype is torch.bfloat16 for s in states)
-    # weights untouched: same dtype, same storage, nothing patched after the block
+    # Weights keep dtype and storage; nothing stays patched.
     assert {n: (p.dtype, p.data_ptr()) for n, p in model.named_parameters()} == params
     assert "get_image_features" not in model.model.__dict__
     assert "get_video_features" not in model.model.__dict__
@@ -160,14 +157,13 @@ def test_float32_tower_matches_a_float32_copy_of_the_bf16_weights():
     )
     merged = torch.cat(list(merged))
     assert merged.dtype is torch.bfloat16
-    # releases with fast_pos_embed_interpolate interpolate in the table dtype; later ones get the reference's sum
+    # With fast_pos_embed_interpolate it uses the table dtype; later releases need the reference sum.
     assert positions == (0 if hasattr(model.model.visual, "fast_pos_embed_interpolate") else 1)
-    # the float32 copy differs only in the position embeddings (it interpolates in float32)
+    # The float32 copy also interpolates position embeddings in float32.
     assert torch.allclose(merged.float(), want_merged, rtol = 3e-2, atol = 3e-2)
     assert len(deepstack) == len(want_deepstack) == 1
     for a, b in zip(deepstack, want_deepstack):
-        # transformers >= 5.18 (huggingface/transformers#49177) splits each deepstack layer per image, like
-        # pooler_output; the tower itself still returns one tensor per layer
+        # transformers >= 5.18 (huggingface/transformers#49177) splits each deepstack layer per image.
         if isinstance(a, (tuple, list)):
             assert all(t.dtype is torch.bfloat16 for t in a)
             a = torch.cat(list(a))
@@ -188,7 +184,7 @@ def test_kill_switch_is_bit_identical_to_the_bf16_tower(monkeypatch):
     assert hv.vision_pixel_dtype(torch.bfloat16) is torch.float32
     with hv.h3_vision_float32(model):
         on = _run(model, input_ids, pixels, grid)
-    # the vision rows move; the text-only prefix (before any vision token) does not
+    # The text-only prefix before any vision token must not move.
     assert not torch.equal(on[-1], plain[-1])
     assert torch.equal(on[-1][:, :2], plain[-1][:, :2])
 
@@ -232,7 +228,7 @@ def test_reference_position_embeddings_round_like_the_reference():
     grid = torch.tensor([[1, 4, 6], [2, 2, 2]])
     got = hv.reference_position_embeddings(table, grid, side = 8, merge = 2)
     assert got.dtype is torch.bfloat16 and got.shape == (4 * 6 + 2 * 2 * 2, 8)
-    # transcription of the reference: bf16 weights, taps summed left to right in bf16, merge-block order
+    # Reference: bf16 weights, taps summed left to right in bf16, merge-block order.
     rows = []
     for t, h, w in grid.tolist():
         hi = torch.linspace(0, 7, h)

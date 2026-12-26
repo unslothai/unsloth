@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Plain reads of a cold mapped weight's file instead of page faults: 460 to 516 MiB/s against 115 to 128 on an LTX-2.5 GGUF."""
+"""Plain reads of a cold mapped weight's file beat page faults."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ _BLOCK_BYTES = 8 << 20
 _MIN_BYTES = 256 << 10
 _DIRECT_ALIGN = 4096
 _LOOK_BYTES = 1 << 20
-# Above this the copy out of the mapping stays: NVMe faults with 8 threads are as fast as plain reads.
+# Above this rate the copy out of the mapping stays, as faults are about as fast as plain reads.
 _FAST_ENOUGH_BPS = 1 << 30
 # 0 = the copy out of the mapping, else plain reads by that many threads at once.
 _WAYS = (0, 1, 4)
@@ -39,8 +39,6 @@ def pin_file_read_enabled() -> bool:
 
 
 class _Pace:
-    """Picks the way to read a cold file and keeps watching it: ``with pace.turn() as way`` runs one read, ``pace.count`` its bytes."""
-
     def __init__(
         self,
         ways: tuple = _WAYS,
@@ -128,7 +126,7 @@ class _Pace:
 
 
 class PinnedFileReader:
-    """``fill(dst, src)`` puts the file's bytes of mapped ``src`` into ``dst``, or returns False. The mappings are read once: build it after the weights are in place and drop it before they go."""
+    """Build it after the weights are in place and drop it before they go: the mappings are read once."""
 
     def __init__(self, pace: Optional[_Pace] = None) -> None:
         import ctypes
@@ -180,7 +178,7 @@ class PinnedFileReader:
         return self._dirty is not None and not _overlaps(self._dirty, start, start + size)
 
     def _missing(self, start: int, size: int) -> int:
-        """About how many bytes are not cached: one page per MiB is asked, as every page would cost a warm start a tenth of its copy."""
+        """Estimated from one page per MiB, as asking every page would slow a warm start."""
         vector = self._vector()
         asked = missing = 0
         for at in range(start, start + size, _LOOK_BYTES):
@@ -257,7 +255,6 @@ class PinnedFileReader:
             return False
 
     def reads_direct(self, src: Any) -> bool:
-        """Whether the file system of ``src``'s file takes reads past the page cache."""
         import mmap
 
         found = self._source(src)
@@ -274,12 +271,11 @@ class PinnedFileReader:
                 return False
             handle.seek(offset)
             return (handle.readinto(view) or 0) >= need
-        except OSError:  # a file system without direct reads
+        except OSError:
             return False
 
     def fill_direct(self, room: Any, src: Any) -> Optional[int]:
-        """``fill`` past the page cache, for weights that do not stay in it. ``room``: page-aligned, two pages longer
-        than ``src``. Returns where in ``room`` the bytes start, None for the copy out of the mapping."""
+        """room must be page-aligned and two pages longer than src; returns where in room the bytes start, or None."""
         try:
             found = self._source(src)
             missing = self._missing(*found[:2]) if found is not None else 0
@@ -304,7 +300,7 @@ class PinnedFileReader:
                 self.pace.count(size)
                 with self._lock:
                     self.read_bytes += size
-            # Comparing as fill does would fault every page in: without pagemap ``look_again`` has to do.
+            # Comparing bytes as fill does would fault every page in.
             return skip if self._pagemap is None or self._unwritten(start, size) else None
         except Exception:  # noqa: BLE001 - the copy out of the mapping works without any of this
             return None
@@ -329,13 +325,19 @@ class PinnedFileReader:
         out = torch.empty(src.shape, dtype = src.dtype)
         return out if self.fill(out, src) else None
 
-    def close(self) -> None:
+    def close_files(self) -> None:
+        """Once the threads that read have ended: their handles, which no later thread takes over."""
         with self._lock:
             files, self._files = self._files, []
-            pagemap, self._pagemap = self._pagemap, None
-            self._maps = []
+            self._local = threading.local()
         for handle in files:
             handle.close()
+
+    def close(self) -> None:
+        self.close_files()
+        with self._lock:
+            pagemap, self._pagemap = self._pagemap, None
+            self._maps = []
         if pagemap is not None:
             os.close(pagemap)
 

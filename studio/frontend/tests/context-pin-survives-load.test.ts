@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// An explicitly set Context Length survives a load in every GPU Memory mode, while Auto stays
-// Auto across same-model reloads and asks the server to fit the context again.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan 2.2 / Qwen-Image-2.1 VAE residual blocks without the redundant ``x.clone()`` (diffusers #15278); bitwise
-stock. Covers the encoder everywhere and the decoder where the fused CUDA up block does not replace it.
-UNSLOTH_VAE_RESIDUAL_NO_CLONE=0 disables; patched only when the class forward source is a known release."""
+"""Wan/Qwen-Image VAE residual blocks without x.clone(); UNSLOTH_VAE_RESIDUAL_NO_CLONE=0 disables."""
 
 from __future__ import annotations
 
@@ -17,7 +15,7 @@ NO_CLONE_ENV = "UNSLOTH_VAE_RESIDUAL_NO_CLONE"
 MARK = "_unsloth_vae_noclone"
 _FALSE = ("0", "false", "no", "off")
 
-# sha256[:16] of inspect.getsource(cls.forward): diffusers 0.36.0 / 0.40 (Wan), 0.41.0 / 0.42.1 (Wan, Qwen-Image-2.1).
+# sha256[:16] of inspect.getsource(cls.forward) per diffusers release.
 _KNOWN_DOWN = frozenset(
     {
         "40a0086abd653ac4",  # WanResidualDownBlock 0.36.0 - 0.40
@@ -78,7 +76,7 @@ def _down_forward(block: Any) -> Any:
     ) -> Any:
         if feat_idx is None:
             feat_idx = default_idx if default_idx is not None else [0]
-        x_in = x  # stock: x.clone(); nothing below writes its input
+        x_in = x  # Not cloned: nothing below writes it.
         for resnet in self.resnets:
             x = resnet(x, feat_cache = feat_cache, feat_idx = feat_idx)
         if self.downsampler is not None:
@@ -100,7 +98,7 @@ def _up_forward(block: Any) -> Any:
     ) -> Any:
         if feat_idx is None:
             feat_idx = default_idx if default_idx is not None else [0]
-        x_in = x  # stock: x.clone(); nothing below writes its input
+        x_in = x
         for resnet in self.resnets:
             if feat_cache is not None:
                 x = resnet(x, feat_cache = feat_cache, feat_idx = feat_idx)
@@ -119,7 +117,6 @@ def _up_forward(block: Any) -> Any:
 
 
 def install(vae: Any, logger: Any = None) -> int:
-    """Patch ``vae``'s residual blocks; idempotent, skips blocks another speed path already replaced."""
     if vae is None or disabled() or not callable(getattr(vae, "modules", None)):
         return 0
     patched = 0
