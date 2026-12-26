@@ -116,10 +116,13 @@ export type ContextFile = {
   sandbox?: { sessionId: string; file: string };
 };
 
+export const noteLaterVersion = (name: string) =>
+  void toast.info(translate("linkMenu.versionNotKept", { name }));
+
 export function loadSandboxFile(sessionId: string, file: string): Promise<Blob> {
   return authFetch(sandboxFilePath(sessionId, file)).then((response) => {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    if (isLaterVersion(response)) toast.info(translate("linkMenu.versionNotKept", { name: file }));
+    if (isLaterVersion(response)) noteLaterVersion(file);
     return response.blob();
   });
 }

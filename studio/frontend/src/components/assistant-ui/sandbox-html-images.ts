@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { DefaultTreeAdapterMap } from "parse5";
-import { sandboxFilePath } from "./sandbox-files.ts";
+import { isLaterVersion, sandboxFilePath } from "./sandbox-files.ts";
 import type { SandboxHtmlTarget } from "./sandbox-html-open.ts";
 
 // Set only for explicitly opened sandbox files; never inferred from a tab key or the page.
@@ -103,7 +103,8 @@ export async function embedSandboxImages(
     signal,
     maxBytes = MAX_BYTES,
     deadlineMs = DEADLINE_MS,
-  }: { signal?: AbortSignal; maxBytes?: number; deadlineMs?: number } = {},
+    onLaterVersion,
+  }: { signal?: AbortSignal; maxBytes?: number; deadlineMs?: number; onLaterVersion?: (name: string) => void } = {},
 ): Promise<string> {
   if (!/<img[\s/]/i.test(html)) {
     return html;
@@ -160,6 +161,7 @@ export async function embedSandboxImages(
         for (const loc of locations) {
           patches.push({ ...loc, url });
         }
+        if (isLaterVersion(response)) onLaterVersion?.(path);
       } catch {
         // A missing image keeps its original src.
       }

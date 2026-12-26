@@ -36,6 +36,8 @@ import {
   ToolFallbackTrigger,
 } from "./tool-fallback";
 import { useSandboxImage } from "./use-sandbox-image";
+import { useSideSession } from "./use-side-session";
+import { VersionNote } from "./version-note";
 
 function ImageGlyph(props: { className?: string }) {
   return <HugeiconsIcon icon={ImageIcon} {...props} />;
@@ -288,6 +290,7 @@ function SandboxMediaFigure({
           </div>
         ) : null}
       </div>
+      <VersionNote state={state} url={url} />
       {caption ? (
         <figcaption className="line-clamp-4 w-full whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground">
           {caption}
@@ -332,6 +335,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     typeof (result as ImageGenerationResult).image_b64 === "string";
   const imageResult = isImageResult ? (result as ImageGenerationResult) : null;
   const localResult = isImageResult ? null : sandboxMediaResult(result);
+  const sessionId = useSideSession(localResult ? folderSession(localResult) : "");
   const localImageName = localResult?.images.find(
     (name): name is string => typeof name === "string" && name.length > 0,
   );
@@ -497,7 +501,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         {localResult && localImageName ? (
           <SandboxMediaFigure
             kind="image"
-            url={sandboxFilePath(folderSession(localResult), localImageName)}
+            url={sandboxFilePath(sessionId, localImageName)}
             filename={baseName(localImageName)}
             title={imageTitle}
             caption={captionPrompt}
@@ -613,6 +617,7 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
   const prompt = toolArgText((args as { prompt?: unknown })?.prompt).trim();
   const isRunning = isToolCallRunning(status);
   const localResult = sandboxMediaResult(result);
+  const sessionId = useSideSession(localResult ? folderSession(localResult) : "");
   const videoFile = localResult?.files?.find((file) =>
     VIDEO_FILE.test(file.name),
   );
@@ -652,7 +657,7 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         {localResult && videoFile ? (
           <SandboxMediaFigure
             kind="video"
-            url={sandboxFilePath(folderSession(localResult), videoFile.name)}
+            url={sandboxFilePath(sessionId, videoFile.name)}
             filename={baseName(videoFile.name)}
             title={prompt || "Generated video"}
             caption={prompt}

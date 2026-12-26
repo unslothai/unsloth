@@ -321,8 +321,9 @@ type SandboxScope = { threadId: string | undefined; projectId: string | null | u
 function sessionForSrc(src: string, ctx: SandboxScope): string | undefined {
   const scope = sandboxSessionIdFor(ctx.threadId, ctx.projectId);
   const named = sandboxSessionInSrc(src);
-  const inScope = named === null || ["@", "\u0000"].some((next) => scope?.startsWith(named + next));
-  return inScope ? scope : named;
+  if (named === null || ["@", "\u0000"].some((next) => scope?.startsWith(named + next))) return scope;
+  const { chat } = splitSideSession(scope ?? "");
+  return chat && !splitSideSession(named).chat ? sideSession(named, chat) : named;
 }
 
 function sandboxRouteFor(src: string, file: string | null, ctx: SandboxScope): string | null {

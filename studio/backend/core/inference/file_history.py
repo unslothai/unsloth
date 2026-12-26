@@ -714,17 +714,19 @@ class FileHistory:
             if wrote is None:
                 return None, False
             checkpoint, blob = wrote
+            now = self._load_state(workdir).get(rel)
             if blob is not None:
                 with contextlib.suppress(OSError):
                     return self._get_blob(blob), False
-                now = self._load_state(workdir).get(rel)
                 return None, now is None or now.blob != blob
             changed = self._db.execute(
                 f"SELECT 1 {versions} AND c.id>? UNION ALL SELECT 1 FROM trimmed_writes"
                 " WHERE workdir=? AND rel_path=? AND checkpoint_id>? LIMIT 1",
                 (workdir, rel, checkpoint) * 2,
             ).fetchone()
-        return None, changed is not None
+        # A write outside Unsloth is recorded only when the next call starts.
+        live = _probe(workdir, (rel,)).get(rel, ())[:2]
+        return None, bool(changed or (now and live and live != (now.mtime_ns, now.size)))
 
     def no_other_chat_wrote(self, chat_id, workdir, rel, digest) -> bool:
         """False too while another chat's call runs there: what it wrote is recorded when it ends."""

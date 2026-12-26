@@ -30,12 +30,24 @@ const { ChatRuntimeProvider } = await load("features/chat/runtime-provider.tsx")
 const { MarkdownText } = await load("components/assistant-ui/markdown-text.tsx");
 const { PythonToolUI } = await load("components/assistant-ui/tool-ui-python.tsx");
 const { TerminalToolUI } = await load("components/assistant-ui/tool-ui-terminal.tsx");
+const { ImageGenerationToolUI, VideoGenerationToolUI } = await load(
+  "components/assistant-ui/tool-ui-image-generation.tsx",
+);
+const { GeneratedImageOverlayProvider } = await load("components/assistant-ui/generated-image-overlay-context.tsx");
 const { ToolFallback } = await load("components/assistant-ui/tool-fallback.tsx");
 const Assistant = () =>
   createElement(MessagePrimitive.Parts, {
     components: {
       Text: MarkdownText,
-      tools: { by_name: { python: PythonToolUI, terminal: TerminalToolUI }, Fallback: ToolFallback },
+      tools: {
+        by_name: {
+          python: PythonToolUI,
+          terminal: TerminalToolUI,
+          generate_image: ImageGenerationToolUI,
+          generate_video: VideoGenerationToolUI,
+        },
+        Fallback: ToolFallback,
+      },
     },
   });
 function Messages({ chat, content }) {
@@ -49,7 +61,11 @@ function Messages({ chat, content }) {
   return createElement(
     AssistantRuntimeProvider,
     { runtime },
-    createElement(ThreadPrimitive.Messages, { components: { AssistantMessage: Assistant } }),
+    createElement(
+      GeneratedImageOverlayProvider,
+      null,
+      createElement(ThreadPrimitive.Messages, { components: { AssistantMessage: Assistant } }),
+    ),
   );
 }
 const files = {};
@@ -62,24 +78,29 @@ for (const [name, { content, chat, ...pane }] of Object.entries(JSON.parse(proce
 process.stdout.write(JSON.stringify(files), () => process.exit(0));
 `;
 
-const reply = (sessionId: string) => [
+const EARLIER = "/api/inference/sandbox/project-p1@0/";
+const reply = (sessionId: string, folder?: number) => [
   ...[
     ["python", "chart.png"],
     ["terminal", "index.html"],
     ["edit_file", "notes.md"],
+    ["generate_image", "drawn.png"],
+    ["generate_video", "clip.mp4"],
   ].map(([toolName, name]) => ({
     type: "tool-call",
     toolCallId: toolName,
     toolName,
     args: {},
-    result: { text: "", sessionId, images: name.endsWith("png") ? [name] : [], files: [{ name, size: 1 }] },
+    result: { text: "", sessionId, folder, images: name.endsWith("png") ? [name] : [], files: [{ name, size: 1 }] },
   })),
   { type: "text", text: "![Old](old.png) and [the page](index.html)" },
+  { type: "text", text: `![First](${EARLIER}first.png) ![First](${EARLIER}first.mp4) [first](${EARLIER}first.csv)` },
 ];
 const compare = { pairId: "pair", projectId: "p1", content: reply("project-p1") };
 const PANES = {
   left: { ...compare, modelType: "model1", chat: "left" },
   right: { ...compare, modelType: "model2", chat: "right" },
+  moved: { ...compare, modelType: "model1", chat: "left", content: reply("project-p1", 1) },
   noProject: { ...compare, projectId: null, modelType: "model1", chat: "left", content: reply("left") },
   ordinary: { projectId: "p1", chat: "left", content: reply("project-p1") },
   sideChat: { projectId: "p1", detached: true, chat: "left", content: reply("project-p1") },
@@ -92,15 +113,18 @@ const rendered: Promise<Record<keyof typeof PANES, string[]>> = promisify(execFi
 ).then(({ stdout }) => JSON.parse(stdout));
 rendered.catch(() => undefined);
 
-const paths = (session: string, query = "") =>
-  ["chart.png", "chart.png", "index.html", "notes.md", "old.png", "index.html"].map(
+const paths = (session: string, query = "") => [
+  ...["chart.png", "chart.png", "index.html", "notes.md", "drawn.png", "clip.mp4", "old.png", "index.html"].map(
     (name) => `/api/inference/sandbox/${session}/${name}${query}`,
-  );
+  ),
+  ...["first.png", "first.mp4", "first.csv"].map((name) => `/api/inference/sandbox/project-p1%400/${name}${query}`),
+];
 
 test("each side of a Compare in a project opens the files it wrote", async () => {
-  const { left, right } = await rendered;
+  const { left, right, moved } = await rendered;
   assert.deepEqual(left, paths("project-p1%400", "?chat=left"));
   assert.deepEqual(right, paths("project-p1%400", "?chat=right"));
+  assert.deepEqual(moved, paths("project-p1%401", "?chat=left"));
 });
 
 test("files outside such a Compare open from their folder", async () => {

@@ -223,6 +223,39 @@ def test_a_version_that_was_not_kept_is_told_apart(project, monkeypatch):
         assert project.link("data.csv", side).json()["changed"] is changed
 
 
+def test_a_large_file_replaced_outside_unsloth_is_told_apart(project, tmp_path, monkeypatch):
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 2)
+    (tmp_path / "shop").mkdir()
+    page = project.add("p1", tmp_path / "shop") / "page.html"
+    project.edit("left", "page.html", "left")
+    session = "project-p1@1"
+
+    def changed(chat):
+        got = project.client.get(f"{FILES}/{session}/page.html", params = {"chat": chat})
+        assert got.text == page.read_text(encoding = "utf-8")
+        return "x-unsloth-file-changed" in got.headers
+
+    assert not changed("left")
+    for text in ("a longer page", "a second page"):
+        page.write_text(text, encoding = "utf-8")
+        assert changed("left") and not changed("another-chat")
+
+
+def test_a_side_keeps_its_file_after_the_project_changed_folder(project, tmp_path):
+    folders = [tmp_path / name for name in ("shop", "shop-2")]
+    for folder in folders:
+        folder.mkdir()
+    first = project.add("p1", folders[0])
+    project.edit("left", "page.html", "left")
+    project.edit("right", "page.html", "right", old = "left")
+    project.add("p1", folders[1])
+    project.edit("right", "page.html", "right again")
+    for _ in range(2):
+        got = project.client.get(f"{FILES}/project-p1@1/page.html", params = {"chat": "left"})
+        assert got.text == "left"
+        (first / "page.html").unlink(missing_ok = True)
+
+
 @pytest.mark.parametrize("cap", ["CHAT_CAP_CHECKPOINTS", "GLOBAL_CAP_BYTES"])
 @pytest.mark.parametrize("too_large", [False, True])
 def test_a_version_dropped_from_the_history_is_told_apart(project, monkeypatch, cap, too_large):
