@@ -61,6 +61,8 @@ _INTERRUPTED_THOUGHT = "[Reasoning interrupted by the context limit.]"
 MAX_TOKENS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_TOKENS", "1024"))
 MAX_FRACTION = float(os.environ.get("UNSLOTH_CHECKPOINT_MAX_FRACTION", "0.10"))
 MAX_ITEMS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_ITEMS", "8"))
+# Half as many lines again where the token limit has room for that many of usual length.
+_LINE_TOKENS = 50
 
 _CALENDAR_SERIES = {
     name.casefold(): kind
@@ -767,6 +769,10 @@ def _first_fit(
     return high
 
 
+def _max_lines(budget: int) -> int:
+    return max(MAX_ITEMS, min(MAX_ITEMS * 3 // 2, budget // _LINE_TOKENS))
+
+
 def _with_block(
     messages: list[dict],
     kept: list[dict],
@@ -778,7 +784,10 @@ def _with_block(
 ) -> tuple[list[dict], str]:
     alive = {id(message) for message in kept} | restated
     evicted = [message for message in messages if id(message) not in alive]
-    items = carried_forward_items(evicted, max_tokens = budget, estimate_message = estimate_message)
+    max_items = _max_lines(budget)
+    items = carried_forward_items(
+        evicted, max_tokens = budget, max_items = max_items, estimate_message = estimate_message
+    )
     # One block, so the cap bounds the system turn; prior items are the only copy.
     prior = _block_items(
         "".join(
@@ -789,7 +798,7 @@ def _with_block(
         items = _recap(
             prior + items,
             max_tokens = budget,
-            max_items = MAX_ITEMS,
+            max_items = max_items,
             carried = len(prior),
             client_history = client_history,
             estimate_message = estimate_message,
