@@ -191,6 +191,7 @@ test("research reports draw every formula that chat replies draw", () => {
     assert.equal(formulas(cited), 1, source);
     assert.match(cited, /The fee is \$5 \(<(?:a|code)[\s\S]*and the rate is/);
   }
+  assert.equal(formulas(report("$2 \\text{ calls to https://example.com}$")), 1);
   for (const inlineMath of [undefined, true] as const) {
     const html = renderToStaticMarkup(
       React.createElement(MarkdownPreview, {

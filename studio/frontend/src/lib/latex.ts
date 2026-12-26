@@ -1048,7 +1048,8 @@ const BARE_NUMBER_RE = /^\d+(?:,\d{3})*(?:\.\d+)?$/;
 const LATEX_CHAR_RE = /[\\^_{}]/;
 
 /** a price followed by a source or by code; the `_` in either is no subscript. */
-const LINK_OR_CODE_RE = /(?<!\\(?:href|url)\{)https?:\/\/|`[^`]+`/i;
+const LINK_OR_CODE_RE = /https?:\/\/|`[^`]+`/i;
+const TEX_GROUP_RE = /\{[^{}]*\}/g;
 
 /** math operators excluding `^` and `_`, which LATEX_CHAR_RE checks first. */
 const MATH_OP_RE = /[=+\-<>/*]/;
@@ -1070,7 +1071,7 @@ const SIMPLE_MATH_RE =
  *   - `$1,000$`     -> NOT math (single currency-like token)
  */
 function looksLikeMathBody(body: string): boolean {
-  if (LINK_OR_CODE_RE.test(body)) return false;
+  if (LINK_OR_CODE_RE.test(body.replace(TEX_GROUP_RE, ""))) return false;
   if (LATEX_CHAR_RE.test(body)) return true;
   const trimmed = body.trim().replace(TRAIL_PUNCT_RE, "");
   if (!trimmed) return false;
