@@ -488,8 +488,6 @@ WITH_CARD = [OPENER, *CARD, {"role": "assistant", "content": "A lemon."}]
 
 
 def _filled(passages, spoil):
-    from storage import studio_db
-
     thread = f"thread-{passages}-{spoil}"
     turns = [t for n in range(passages) for t in _said(f"Entry {n} speaks of item{n}.", "Yes.")]
     for n in range(spoil):
@@ -497,6 +495,12 @@ def _filled(passages, spoil):
             "role": "user",
             "content": f"On day {n} I spent many hours of the day outside.",
         }
+    return _saved(thread, turns)
+
+
+def _saved(thread, turns):
+    from storage import studio_db
+
     studio_db.upsert_chat_thread(
         {"id": thread, "title": "t", "modelType": "base", "modelId": "m", "createdAt": 1}
     )
@@ -523,6 +527,60 @@ def test_a_long_chat_asks_for_more_than_common_words(rag_home, rag_conn, stub_em
     assert archive.holds_an_answer(short, named.format(7), short_turns) is True
     assert archive.holds_an_answer(long, common, long_turns) is False
     assert archive.holds_an_answer(long, named.format(300), long_turns) is True
+
+
+SEVERAL = [
+    *_said("The ticket number of the login fault is 4471."),
+    *_said("Give me a recipe for pea soup.", "Boil the peas with an onion for an hour."),
+    *_said("Our budget for the garden party is 900 euros."),
+    *_said("Which films are good for a rainy evening?", "A slow comedy with a cup of tea."),
+    *_said("The caterer wants the guest list by Friday."),
+    *[
+        m
+        for n in range(30)
+        for m in _said(f"Tell me something about river {n}.", f"River {n} is long and rather cold.")
+    ],
+]
+
+
+@pytest.fixture
+def several(rag_home, rag_conn, stub_embeddings):
+    return rag_conn, _saved(THREAD, SEVERAL)[1]
+
+
+def test_a_question_about_several_facts_is_looked_up(several):
+    conn, turns = several
+    asked = (
+        "Write me a short summary: the ticket number of the login fault, the budget for the "
+        "garden party and the day by which the caterer wants the guest list."
+    )
+    words = [w for w in archive.store.words(asked) if w not in archive.store._ARCHIVE_STOPWORDS]
+    scope = archive.store.conversation_archive_scope(THREAD)
+    assert not archive._good_parts(conn, scope, words)[1], "no turn answers it alone"
+    assert archive.holds_an_answer(THREAD, asked, turns) is True
+    left = [m for m in turns if "ticket" not in m["content"]]
+    assert archive.holds_an_answer(THREAD, asked, left) is False
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "Compare the budget for the garden party with what a wedding in a castle costs these days, "
+        "and explain how taxes on wine and beer work in Portugal.",
+        "Tell me which is long and cold, a glacier or the moon, and what a guest should number "
+        "before he wants a film, a soup, some tea and a new list of things to do.",
+        "Write a poem about a sailor, a storm at night and the smell of tar in the harbour.",
+    ],
+)
+def test_words_that_only_happen_to_match_are_not_several_facts(several, asked):
+    assert archive.holds_an_answer(THREAD, asked, several[1]) is False
+
+
+def test_a_long_paste_that_names_two_facts_is_not_a_question_about_them(several):
+    asked = "the ticket number of the login fault and the budget for the garden party"
+    assert archive.holds_an_answer(THREAD, asked, several[1]) is True
+    paste = asked + " " + " ".join(f"word{n}" for n in range(300))
+    assert archive.holds_an_answer(THREAD, paste, several[1]) is False
 
 
 FIRST = {"role": "user", "content": "Name one yellow thing."}

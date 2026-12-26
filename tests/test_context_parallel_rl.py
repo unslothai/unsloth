@@ -301,6 +301,39 @@ def test_rl_scopes_keep_generation_unsharded(monkeypatch, kind):
         assert ("same", ["p"]) in log
 
 
+@pytest.mark.parametrize("kind", ["dpo_trainer", "grpo_trainer"])
+def test_rl_neftune_uses_width_before_decoder_sharding(monkeypatch, kind):
+    manager = _manager(0)
+    monkeypatch.setattr(cp, "_check_cp_runtime", lambda *a: None)
+    monkeypatch.setattr(cp, "_check_cp_trainer", lambda *a: None)
+    monkeypatch.setattr(cp, "ContextParallelManager", lambda size, backend: manager)
+    monkeypatch.setattr(cp, "gather_sequence", lambda x, manager: torch.cat([x, x], dim = 1))
+
+    class Decoder(_Decoder):
+        def forward(
+            self,
+            input_ids = None,
+            **kwargs,
+        ):
+            return (self.embed_tokens(input_ids),)
+
+    class Trainer(_fake_trainer_class([])):
+        def __init__(self, args):
+            super().__init__(args)
+            self.model = Decoder()
+
+    cp.patch_rl_trainer(Trainer, kind)
+    model = Trainer(_args(neftune_noise_alpha = 5.0)).model
+    embed = model.embed_tokens
+    embed.neftune_noise_alpha = 5.0
+    seen = []
+    embed.register_forward_pre_hook(lambda m, args: seen.append(m.neftune_noise_alpha))
+    with cp._manager_scope(manager):
+        model(input_ids = torch.arange(7)[None])
+    model(input_ids = torch.arange(7)[None])
+    assert seen == [pytest.approx(5.0 * (4 / 7) ** 0.5), 5.0]
+
+
 def test_rl_trainers_refuse_ring(monkeypatch):
     Trainer = _fake_trainer_class([])
     cp.patch_rl_trainer(Trainer, "dpo_trainer")

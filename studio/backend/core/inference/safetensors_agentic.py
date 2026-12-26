@@ -1293,15 +1293,16 @@ def run_safetensors_tool_loop(
         ) and cut_replies.goes_on(
             content_accum,
             turn_stats,
-            calls_in = lambda text: parse_tool_calls_from_text(
+            calls_in = lambda text, whole = False: parse_tool_calls_from_text(
                 text,
-                allow_incomplete = auto_heal_tool_calls,
+                allow_incomplete = auto_heal_tool_calls and not whole,
                 enabled_tool_names = _enabled_names_gate,
             )
             if tool_protocol_active
             else [],
             schemas = _tool_schemas_by_name(active_tools),
             ends = _CALLS_THAT_WRITE if _calls_freely else (),
+            runs = 1 if disable_parallel_tool_use else _MAX_TOOL_CALLS_PER_TURN,
         ):
             logger.info(
                 "Safetensors: the window cut the reply after %d characters; going on from it",
@@ -1597,6 +1598,8 @@ def run_safetensors_tool_loop(
             yield {"type": "status", "text": ""}
             return
 
+        if cut_replies.drops_last:
+            tool_calls = tool_calls[:-1]
         over_cap: list = []
         if tool_calls:
             seen_keys: set = set()

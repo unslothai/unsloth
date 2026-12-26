@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The VRAM Budget setting on sd.cpp image loads: a budget lowered below the default caps every server the load starts
-with ``--max-vram``; an untouched one leaves the argv as before. Hermetic: no binary, no GPU, no socket."""
+"""A VRAM Budget below the default caps every sd.cpp image server with --max-vram; the default adds nothing."""
 
 from __future__ import annotations
 
@@ -38,7 +37,7 @@ DEFAULT = vram_budget_settings.VRAM_FRACTION_DEFAULT
 
 @pytest.fixture
 def cards(monkeypatch):
-    """``cards(0.5, 2.5)``: visible cards (16 GiB) with that much used."""
+    """Visible 16 GiB cards with these GiB used."""
     import utils.hardware as hw
 
     monkeypatch.delenv(args_mod.GRAPH_CUT_EXPLICIT_BUDGET_ENV, raising = False)
@@ -160,7 +159,7 @@ def test_a_two_card_load_gets_a_limit_per_card(cards, monkeypatch, tmp_path, lay
 
 def test_a_server_load_is_capped_and_still_reports_no_offload(cards, monkeypatch):
     _slider(monkeypatch, 0.40)
-    # A video pipeline kept in memory from before the slider moved.
+    # A video pipeline loaded before the slider moved.
     monkeypatch.setitem(diffusion_memory._LOAD_BUDGET_FRACTIONS, "video", DEFAULT)
     b, extra_args = _server_load(monkeypatch)
     assert extra_args == ["--max-vram", "3.90"]
@@ -250,7 +249,6 @@ _FILES = "--diffusion-model M/diffusion_model.bin --vae M/vae.bin --llm M/llm.bi
 
 
 def _every_start(monkeypatch, tmp_path):
-    """The whole command of every kind of start: server, replica, restart after Stop, refusal retry, one-shot."""
     out, sizes = {}, {"diffusion_model": 3_000, "llm": 1_000, "vae": 250}
     monkeypatch.setattr(bk, "_default_threads", lambda: 8)
 
