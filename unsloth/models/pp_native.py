@@ -3656,15 +3656,19 @@ class PipelineParallel:
         pipeline = weakref.ref(self)
 
         def unscale_(optimizer):
-            unscale(optimizer)
             pp = pipeline()
+            if pp is not None:
+                pp.send_tied_grad()  # while both parts are still scaled
+            unscale(optimizer)
             if pp is not None and scaler.is_enabled():
                 pp._agree_found_inf(scaler, optimizer)
 
         def check_inf_per_device_(optimizer):
             # scaler.step on a fused optimizer checks here instead of calling unscale_.
-            found = check_inf(optimizer)
             pp = pipeline()
+            if pp is not None:
+                pp.send_tied_grad()
+            found = check_inf(optimizer)
             if pp is not None and scaler.is_enabled():
                 pp._agree_found_inf(scaler, optimizer)
             return scaler._per_optimizer_states[id(optimizer)].get("found_inf_per_device", found)

@@ -140,6 +140,50 @@ def test_a_checkpoint_resumes_on_another_layout(saved, resumed, tmp_path):
     close(merged(again, "weights"), merged(whole, "weights"), 5e-5, "resumed weights")
 
 
+@pytest.mark.parametrize(
+    "optim", ["sgd", "adamw_torch_fused"]
+)  # the fused one unscales in its step
+@pytest.mark.parametrize("clip", [1.0, 0.0], ids = ["clip", "no_clip"])
+@pytest.mark.parametrize("overflow", [False, True], ids = ["finite", "overflow"])
+def test_a_loss_scale_covers_both_parts_of_the_gradient(
+    overflow, clip, optim, tmp_path, monkeypatch
+):
+    pytest.importorskip("trl")
+    from tests import pp_gloo_train as g
+
+    start = "trainer.train(resume_from_checkpoint"
+    assert start in g.RUN
+    part = """
+if "RANK" in os.environ:
+    trainer.accelerator.scaler = torch.amp.GradScaler("cpu", init_scale = 1024.0)
+if cfg["overflow"] and os.environ["RANK"] == "1":
+    backward = trainer.training_step
+    def training_step(*args, **kwargs):
+        loss = backward(*args, **kwargs)
+        if trainer.state.global_step == 1:
+            model.get_output_embeddings().weight.grad[0, 0] = float("inf")
+        return loss
+    trainer.training_step = training_step
+"""
+    end = "torch.save(\n    dict(\n"
+    assert end in g.RUN
+    run = g.RUN.replace(start, part + start, 1)
+    scale = "        scale = getattr(trainer.accelerator.scaler, 'get_scale', float)(),\n"
+    monkeypatch.setattr(g, "RUN", run.replace(end, end + scale, 1))
+    path = str(tmp_path / "model")
+    checkpoint("qwen3", path, tie_word_embeddings = True)
+    kw = dict(trainer = "sft", full = True, overflow = overflow)
+    kw["args"] = dict(max_grad_norm = clip, optim = optim)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
+    head = two[1]["weights"].pop("lm_head.weight")
+    assert torch.equal(head, two[0]["weights"]["model.embed_tokens.weight"])
+    assert [res["scale"] for res in two] == [512.0 if overflow else 1024.0] * 2
+    assert head.isfinite().all()
+    if not overflow:
+        [one] = train(str(tmp_path), "one", path, **kw)
+        close(merged(two, "weights"), one["weights"], 5e-5, "weights")
+
+
 def test_a_save_refuses_copies_that_differ(tmp_path, monkeypatch):
     pytest.importorskip("trl")
     from tests import pp_gloo_train as g

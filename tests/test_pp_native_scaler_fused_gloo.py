@@ -60,6 +60,7 @@ def _worker(rank, rendezvous, output):
             pipeline = pipeline_class.__new__(pipeline_class)
             pipeline.module = torch.nn.ParameterList([parameter])
             pipeline.num_stages = 2
+            pipeline.parts = types.SimpleNamespace(tied = False)
             pipeline.group = dist.group.WORLD
             pipeline._step_scaler = None
             history = []
