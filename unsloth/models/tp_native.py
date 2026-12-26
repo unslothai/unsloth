@@ -622,6 +622,7 @@ def _attention_sizes(module, projs, text):
 
 
 def _mla_sizes(module, projs, heads):
+    """(heads, heads, query width of one head): every expansion must hold whole heads, contiguous per head."""
     widths = {}
     for proj in projs:
         out_features, in_features = _logical_shape(*_weight(proj.module))
@@ -880,6 +881,7 @@ def _region(path, module, kind, compiled, text, tp):
 
 
 def _is_rms_norm(norm):
+    """For x * rsqrt(mean(x^2) + eps) * weight: whether the weight or the cast to x's dtype comes first, else False."""
     if set(norm._parameters) != {"weight"} or norm._modules:
         return False
     if type(getattr(norm, "variance_epsilon", None)) is not float:
