@@ -88,6 +88,14 @@ def _windows_hidden_kwargs() -> dict:
     return {"creationflags": flags} if flags else {}
 
 
+def _cloudflared_environment() -> dict:
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith(("TUNNEL_", "CLOUDFLARED_", "CF_"))
+    }
+
+
 def _lifetime_kwargs() -> dict:
     """Lazy import so this module still loads standalone."""
     try:
@@ -364,13 +372,21 @@ def _edge_addresses() -> list:
     return addresses
 
 
-def _is_studio_health(body: bytes) -> bool:
-    """The body may be truncated (~20 KB ModelScope page map), so fall back to a regex on "service"."""
+def _is_studio_health(
+    body: bytes,
+    *,
+    named: bool = False,
+    expected_root_id: Optional[str] = None,
+) -> bool:
+    """Only /api/health may be truncated (ModelScope page map). Named tunnels require valid /api/liveness JSON."""
     import json
     try:
-        return json.loads(body).get("service") == _PUBLIC_PROBE_MARKER
+        health = json.loads(body)
+        return health.get("service") == _PUBLIC_PROBE_MARKER and (
+            expected_root_id is None or health.get("studio_root_id") == expected_root_id
+        )
     except Exception:
-        return _PUBLIC_PROBE_MARKER_RE.search(body) is not None
+        return not named and _PUBLIC_PROBE_MARKER_RE.search(body) is not None
 
 
 def _probe_edge(
@@ -428,8 +444,13 @@ def _verify_through_edge(host: str, deadline: float) -> bool:
         time.sleep(min(_EDGE_PROBE_RETRY_DELAY, remaining))
 
 
-def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
-    import json
+def verify_public_url(
+    url: str,
+    timeout: float = _PUBLIC_PROBE_TIMEOUT,
+    *,
+    named: bool = False,
+    expected_root_id: Optional[str] = None,
+) -> bool:
     import urllib.request
     from urllib.parse import urlsplit
 
@@ -437,20 +458,22 @@ def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
     host = urlsplit(url).hostname
     edge_detail = "skipped, the URL has no hostname"
     if host:
-        _note_probe("")
-        if _verify_through_edge(host, deadline):
+        _note_probe("skipped for a custom domain" if named else "")
+        if not named and _verify_through_edge(host, deadline):
             return True
         edge_detail = _last_probe()
         # Edge never served the tunnel, so use the hostname and wait for DoH so the OS cannot cache a miss
         _wait_for_dns(host, deadline)
 
-    probe_url = f"{url.rstrip('/')}{_PUBLIC_PROBE_PATH}"
+    # A custom domain must reach this installation. /api/liveness includes its ID without the large hub map.
+    path = "/api/liveness" if named else _PUBLIC_PROBE_PATH
+    probe_url = f"{url.rstrip('/')}{path}"
     while True:
         try:
             req = urllib.request.Request(probe_url, headers = {"User-Agent": "unsloth-studio"})
             with urllib.request.urlopen(req, timeout = _PUBLIC_PROBE_ATTEMPT_TIMEOUT) as response:
                 body = response.read(_PUBLIC_PROBE_READ_LIMIT)
-            if _is_studio_health(body):
+            if _is_studio_health(body, named = named, expected_root_id = expected_root_id):
                 return True
             hostname_detail = f"HTTP {response.status} without Studio's health reply"
         except Exception as exc:
@@ -489,10 +512,13 @@ class CloudflareTunnel:
         binary: str,
         protocol: Optional[str] = None,
         origin_host: str = "localhost",
+        named_tunnel: Optional[dict] = None,
     ):
         self.port = port
         self.binary = binary
         self.origin_host = origin_host
+        self.named_tunnel = named_tunnel
+        self._named_cleanup: Optional[Callable[[], None]] = None
         # None lets cloudflared pick quic; set "http2" to force it when quic is blocked.
         self.protocol = protocol
         self._proc: Optional[subprocess.Popen] = None
@@ -500,7 +526,7 @@ class CloudflareTunnel:
         self._stopped = False
         self._url_event = threading.Event()
         self._ready_event = threading.Event()
-        self.url: Optional[str] = None
+        self.url: Optional[str] = f"https://{named_tunnel['hostname']}" if named_tunnel else None
         self.ready = False
         self.error: Optional[str] = None
         self.on_exit: Optional[Callable[["CloudflareTunnel"], None]] = None
@@ -525,6 +551,16 @@ class CloudflareTunnel:
             # After stop(), spawning would orphan a process nobody owns.
             if self._stopped:
                 return
+            spawn_kwargs = {"env": _cloudflared_environment()}
+            if self.named_tunnel:
+                from utils.cloudflare_named_tunnel import prepare_connector
+                cmd, environment, self._named_cleanup = prepare_connector(
+                    self.binary,
+                    self.named_tunnel,
+                    _origin_url(self.origin_host, self.port),
+                    self.protocol,
+                )
+                spawn_kwargs["env"] = environment
             _set_studio_tunnel_runtime_active(self, True)
             try:
                 # PDEATHSIG binds to the forking thread; spawning from the settings worker would kill cloudflared.
@@ -538,12 +574,16 @@ class CloudflareTunnel:
                         encoding = "utf-8",
                         errors = "replace",
                         bufsize = 1,
+                        **spawn_kwargs,
                         **_windows_hidden_kwargs(),
                         **_lifetime_kwargs(),
                     )
                 )
             except Exception:
                 _set_studio_tunnel_runtime_active(self, False)
+                if self._named_cleanup:
+                    self._named_cleanup()
+                    self._named_cleanup = None
                 raise
             # Adopt before dropping the lock, or a racing stop() leaves a reused pid recorded.
             _adopt_pid(proc.pid)
@@ -556,7 +596,8 @@ class CloudflareTunnel:
         try:
             if proc.stdout is not None:
                 for line in proc.stdout:
-                    self._tail.append(line.rstrip())
+                    if not self.named_tunnel:
+                        self._tail.append(line.rstrip())
                     if self.url is None:
                         match = _URL_RE.search(line)
                         if match:
@@ -580,7 +621,9 @@ class CloudflareTunnel:
                 self._reader_exited = True
                 callback = self.on_exit
             if _process_exited(proc):
+                _forget_pid(proc.pid)
                 _set_studio_tunnel_runtime_active(self, False)
+                self._release_named()
             if callback is not None:
                 callback(self)
 
@@ -614,6 +657,7 @@ class CloudflareTunnel:
         if _process_exited(proc):
             _forget_pid(proc.pid)
             _set_studio_tunnel_runtime_active(self, False)
+            self._release_named()
             return True
         else:
             # Keep the handle and fail-closed state when exit is unconfirmed, so a later stop retries.
@@ -622,6 +666,13 @@ class CloudflareTunnel:
                     self._proc = proc
             _retain_studio_tunnel_for_stop(self)
             return False
+
+    def _release_named(self) -> None:
+        with self._lock:
+            cleanup, self._named_cleanup = self._named_cleanup, None
+            if cleanup:
+                # A concurrent stop must wait until the installation lease is released.
+                cleanup()
 
     def is_running(self) -> bool:
         with self._lock:
@@ -759,6 +810,9 @@ def get_studio_tunnel_status() -> dict:
         return {
             "state": _tunnel_state,
             "managed_by": _tunnel_owner,
+            "active_mode": ("named" if getattr(_active_tunnel, "named_tunnel", None) else "quick")
+            if _tunnel_state == "online"
+            else None,
             "url": _tunnel_url,
             "error": _tunnel_error,
             "port": _tunnel_port,
@@ -832,8 +886,9 @@ def start_studio_tunnel(
     managed_by: str = "launch",
     admission: Optional[Tuple[int, int]] = None,
     origin_host: str = "localhost",
+    named_tunnel: Optional[dict] = None,
 ) -> Optional[str]:
-    """Returns the URL only after /api/health answers over it, so no dead link is advertised."""
+    """Returns the URL only after Studio answers over it, so no dead link is advertised."""
     global _active_tunnel, _shutdown_requested, _tunnel_generation
     global _tunnel_state, _tunnel_owner, _tunnel_url, _tunnel_error, _tunnel_port
     if managed_by not in _TUNNEL_OWNERS:
@@ -852,6 +907,7 @@ def start_studio_tunnel(
                 and _tunnel_port == port
                 and _active_tunnel is not None
                 and getattr(_active_tunnel, "origin_host", "localhost") == origin_host
+                and getattr(_active_tunnel, "named_tunnel", None) == named_tunnel
             ):
                 return _tunnel_url
             if (
@@ -899,6 +955,7 @@ def start_studio_tunnel(
                     binary,
                     protocol = protocol,
                     origin_host = origin_host,
+                    **({"named_tunnel": named_tunnel} if named_tunnel else {}),
                 )
                 prior, _active_tunnel = _active_tunnel, tunnel
             if prior is not None and prior.stop() is False:
@@ -909,14 +966,21 @@ def start_studio_tunnel(
                         _tunnel_error = "cloudflared could not be stopped"
                 return None
             registered = False
+            start_error = None
             try:
                 tunnel.start()
                 url = tunnel.wait_for_ready(timeout)
                 registered = url is not None
-                if url and not verify_public_url(url):
+                probe_kwargs = {}
+                if named_tunnel:
+                    from utils.cloudflare_named_tunnel import expected_root_id
+                    probe_kwargs = {"named": True, "expected_root_id": expected_root_id()}
+                if url and not verify_public_url(url, **probe_kwargs):
                     url = None
-            except Exception:
+            except Exception as exc:
                 url = None
+                if named_tunnel and isinstance(exc, RuntimeError):
+                    tunnel.error = start_error = str(exc)
             if url:
                 if hasattr(tunnel, "set_on_exit"):
                     tunnel.set_on_exit(_active_tunnel_exited)
@@ -997,6 +1061,10 @@ def start_studio_tunnel(
                 return None
             if not stopped:
                 return None
+            if start_error:
+                # No connector was spawned, so another protocol cannot help.
+                _set_failed(generation, managed_by, port, start_error)
+                return None
             if retry_no_url:
                 spent = time.monotonic() - no_url_started
                 if spent + no_url_delays[0] + timeout <= _NO_URL_RETRY_BUDGET:
@@ -1033,6 +1101,8 @@ def handoff_studio_tunnel(
             not _accepting_starts
             or _tunnel_state != "online"
             or _active_tunnel is None
+            # Handoff issues a new temporary URL. A named connector holds its lease until Stop.
+            or getattr(_active_tunnel, "named_tunnel", None) is not None
             or _tunnels_pending_stop_snapshot()
             # A previous old connector may still carry the tab issuing this Restart.
             or _detached_tunnels
@@ -1144,4 +1214,7 @@ def close_studio_tunnel_lifecycle() -> None:
     with _active_lock:
         _accepting_starts = False
         _tunnel_lifecycle += 1
+    named = sys.modules.get("utils.cloudflare_named_tunnel")
+    if named is not None:
+        named.cancel_setup()
     stop_studio_tunnel()

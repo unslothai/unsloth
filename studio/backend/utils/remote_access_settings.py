@@ -26,7 +26,7 @@ _allow_lock = threading.Lock()
 # Longest a Stop waits for a live start worker to claim settings ownership.
 _STOP_OWNERSHIP_WAIT = 5.0
 
-_worker_lock = threading.Lock()
+_worker_lock = threading.RLock()
 _start_worker: threading.Thread | None = None
 _stop_worker: threading.Thread | None = None
 _start_worker_admission: tuple[int, int] | None = None
@@ -216,6 +216,7 @@ def _worker_is_current(
 def remote_access_status(app_state) -> dict:
     from cloudflare_tunnel import get_studio_tunnel_control_token, get_studio_tunnel_status
     from state.tool_policy import tool_calls_paused
+    from utils import cloudflare_named_tunnel as named
 
     status = get_studio_tunnel_status()
     current = get_studio_tunnel_control_token()
@@ -263,6 +264,36 @@ def remote_access_status(app_state) -> dict:
     controllable = block_reason is None
     can_start = controllable and not stopping and not stop_pending and state in {"off", "error"}
     can_stop = owner == "settings" and (stop_pending or state in {"starting", "online"})
+    # Launch and Colab own Quick Tunnels. A manual launch retry must ignore saved Settings credentials.
+    mode = "quick"
+    configuration_error = None
+    named_state = {"configuration": None, "setup": None}
+    if not launch_managed and not is_colab:
+        try:
+            mode = status.get("active_mode") or named.get_mode()
+        except named.NamedTunnelError as exc:
+            mode, configuration_error = "named", str(exc)
+        try:
+            named_state = named.named_status()
+        except named.NamedTunnelError as exc:
+            if mode == "named":
+                configuration_error = str(exc)
+    setup_active = bool(named_state["setup"] and named_state["setup"]["active"])
+    if mode == "named" and not configuration_error:
+        configuration = named_state["configuration"]
+        if not configuration or not configuration["ready"]:
+            configuration_error = "named_setup_required"
+    can_start = can_start and not setup_active and configuration_error is None
+    can_configure = (
+        ready
+        and not launch_managed
+        and block_reason in {None, "admin_password_change_required"}
+        and state in {"off", "error"}
+        and not stop_pending
+        and not starting
+        and not stopping
+        and not setup_active
+    )
     error = status["error"]
     if error not in {
         None,
@@ -274,6 +305,11 @@ def remote_access_status(app_state) -> dict:
         "cloudflared exited",
         # The connector's exit was never confirmed.
         "cloudflared could not be stopped",
+        "named_tunnel_busy",
+        "configuration_changed",
+        "named_setup_required",
+        "credentials_unreadable",
+        "configuration_invalid",
     }:
         error = "Cloudflare tunnel failed"
     return {
@@ -290,8 +326,13 @@ def remote_access_status(app_state) -> dict:
         "can_stop": can_stop,
         "block_reason": block_reason,
         "password_pending": password_pending,
+        "mode": mode,
+        "named": named_state,
+        "can_configure": can_configure,
+        "configuration_error": configuration_error,
+        "local_origin": _local_origin(app_state),
         # Quick tunnels buffer streamed GETs until close (no header fixes it); Unsloth streams use POST.
-        "streaming_supported": status["url"] is None,
+        "streaming_supported": status["url"] is None or (owner == "settings" and mode == "named"),
     }
 
 
@@ -311,6 +352,11 @@ def _settings_tunnel_origin(app_state) -> tuple[int, str]:
 
 
 def start_remote_access(app_state) -> dict:
+    with _worker_lock:
+        return _start_remote_access(app_state)
+
+
+def _start_remote_access(app_state) -> dict:
     global _start_worker, _start_worker_admission
     from cloudflare_tunnel import (
         capture_studio_tunnel_start_admission,
@@ -327,13 +373,23 @@ def start_remote_access(app_state) -> dict:
     if status["managed_by"] == "settings" and status["state"] in {"starting", "online"}:
         return status
     if not status["can_start"]:
-        raise RuntimeError(status["block_reason"] or "operation_in_progress")
+        raise RuntimeError(
+            status["block_reason"] or status.get("configuration_error") or "operation_in_progress"
+        )
 
     port, origin_host = _settings_tunnel_origin(app_state)
     if get_studio_tunnel_control_token() != admission:
         raise RuntimeError("server_lifecycle_changed")
     # Under a launch policy, can_start only means retrying its own failed tunnel.
     owner = "launch" if getattr(app_state, "remote_access_launch_managed", False) else "settings"
+    named_kwargs = {}
+    if status.get("mode") == "named":
+        from utils.cloudflare_named_tunnel import load_bundle
+
+        bundle = load_bundle()
+        if bundle is None:
+            raise RuntimeError("named_setup_required")
+        named_kwargs["named_tunnel"] = bundle
 
     def _start() -> None:
         from cloudflare_tunnel import start_studio_tunnel
@@ -342,6 +398,7 @@ def start_remote_access(app_state) -> dict:
             managed_by = owner,
             admission = admission,
             origin_host = origin_host,
+            **named_kwargs,
         )
         if url:
             logger.info("Secure link access via Cloudflare: %s", url)
@@ -353,6 +410,70 @@ def start_remote_access(app_state) -> dict:
             _start_worker_admission = admission
             _start_worker.start()
     return remote_access_status(app_state)
+
+
+def _local_origin(app_state) -> str | None:
+    from cloudflare_tunnel import _origin_url
+    try:
+        port, host = _settings_tunnel_origin(app_state)
+    except RuntimeError:
+        return None
+    return _origin_url(host, port)
+
+
+def _require_configuration_edit(app_state, *, allow_setup: bool = False) -> None:
+    status = remote_access_status(app_state)
+    if status["state"] not in {"off", "error"} or status["can_stop"]:
+        raise RuntimeError("stop_tunnel_first")
+    if status["block_reason"] not in {None, "admin_password_change_required"}:
+        raise RuntimeError(status["block_reason"])
+    if not status["can_configure"] and not (
+        allow_setup and status["named"]["setup"] and status["named"]["setup"]["active"]
+    ):
+        raise RuntimeError("operation_in_progress")
+
+
+def configure_remote_access_tunnel(
+    app_state,
+    *,
+    mode: str,
+    hostname: str | None = None,
+    token: str | None = None,
+) -> dict:
+    from utils import cloudflare_named_tunnel as named
+    with _worker_lock:
+        _require_configuration_edit(app_state)
+        if hostname is not None:
+            if mode != "named":
+                raise ValueError("invalid_tunnel_mode")
+            named.save_token(hostname, token)
+        elif token is not None:
+            raise ValueError("invalid_hostname")
+        named.set_mode(mode)
+        return remote_access_status(app_state)
+
+
+def setup_named_remote_access(
+    app_state,
+    hostname: str,
+    *,
+    reauthenticate: bool = False,
+) -> dict:
+    from utils import cloudflare_named_tunnel as named
+    with _worker_lock:
+        _require_configuration_edit(app_state, allow_setup = True)
+        if named.get_mode() != "named":
+            raise RuntimeError("select_named_mode")
+        named.start_setup(hostname, reauthenticate = reauthenticate)
+        return remote_access_status(app_state)
+
+
+def remove_named_remote_access(app_state, configuration_id: str) -> dict:
+    from utils import cloudflare_named_tunnel as named
+    with _worker_lock:
+        _require_configuration_edit(app_state)
+        named.remove_named(configuration_id)
+        return remote_access_status(app_state)
 
 
 def stop_remote_access(app_state) -> dict:
@@ -432,7 +553,7 @@ def maybe_auto_start_remote_access(app_state) -> bool:
 
 
 def restart_remote_access(app_state) -> dict:
-    """Swaps in a new URL without first dropping the tunnel carrying this request."""
+    """Swaps in a new URL without first dropping the Quick Tunnel carrying this request."""
     from cloudflare_tunnel import capture_studio_tunnel_start_admission, handoff_studio_tunnel
 
     status = remote_access_status(app_state)

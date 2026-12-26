@@ -8,8 +8,11 @@ import { readSrc } from "./helpers/kit.ts";
 
 import {
   type ApiRemoteAccessStatus,
+  cloudflareLoginUrl,
+  namedTunnelErrorMessage,
   normalizeRemoteAccessStatus,
   remoteAccessAction,
+  remoteAccessAutoStartDescription,
   remoteAccessAutoStartReadOnly,
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
@@ -20,6 +23,33 @@ import {
 } from "../src/features/settings/api/remote-access-state.ts";
 
 const TUNNEL = "https://calm-otter-review.trycloudflare.com";
+
+test("named tunnel failures offer localized recovery without exposing raw errors", () => {
+  const t = (key: string) => key;
+  assert.equal(
+    namedTunnelErrorMessage("cloudflare_login_required", t),
+    "settings.namedTunnel.errors.login",
+  );
+  assert.equal(
+    namedTunnelErrorMessage("dns_hostname_mismatch", t),
+    "settings.namedTunnel.errors.zone",
+  );
+  assert.equal(
+    namedTunnelErrorMessage("credentials_unreadable", t),
+    "settings.namedTunnel.errors.credentials",
+  );
+  assert.equal(
+    namedTunnelErrorMessage("named_setup_required", t),
+    "settings.namedTunnel.prepareHint",
+  );
+  assert.equal(
+    namedTunnelErrorMessage(
+      "unexpected response containing private credentials",
+      t,
+    ),
+    "settings.namedTunnel.errors.generic",
+  );
+});
 
 function apiStatus(
   over: Partial<ApiRemoteAccessStatus> = {},
@@ -88,9 +118,94 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
     blockReason: null,
     passwordPending: true,
     streamingSupported: true,
+    mode: "quick",
+    named: { configuration: null, setup: null },
+    canConfigure: false,
+    configurationError: null,
+    localOrigin: null,
   });
   for (const [k, v] of Object.entries(s)) {
     assert.notEqual(v, undefined, `${k} normalized to undefined`);
+  }
+});
+
+test("named setup normalizes safe metadata and polls active operations quickly", () => {
+  const status = normalizeRemoteAccessStatus(
+    apiStatus({
+      mode: "named",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      can_configure: false,
+      named: {
+        configuration: {
+          // biome-ignore lint/style/useNamingConvention: API schema
+          configuration_id: "configuration",
+          method: "automatic",
+          hostname: "studio.example.com",
+          ready: false,
+        },
+        setup: {
+          // biome-ignore lint/style/useNamingConvention: API schema
+          operation_id: "operation",
+          state: "dns_conflict",
+          hostname: "studio.example.com",
+          active: true,
+          // biome-ignore lint/style/useNamingConvention: API schema
+          tunnel_id: "tunnel",
+        },
+      },
+    }),
+  );
+  assert.equal(status.mode, "named");
+  assert.deepEqual(status.named.configuration, {
+    configurationId: "configuration",
+    method: "automatic",
+    hostname: "studio.example.com",
+    ready: false,
+    tunnelId: null,
+    dnsCleanupHostname: null,
+  });
+  assert.equal(status.named.setup?.operationId, "operation");
+  assert.equal(status.named.setup?.tunnelId, "tunnel");
+  assert.equal(remoteAccessPollDelay(status), 1000);
+});
+
+test("saved token configuration normalizes its method and safe metadata", () => {
+  const status = normalizeRemoteAccessStatus(
+    apiStatus({
+      mode: "named",
+      named: {
+        configuration: {
+          // biome-ignore lint/style/useNamingConvention: API schema
+          configuration_id: "configuration",
+          method: "token",
+          hostname: "studio.example.com",
+          ready: true,
+        },
+      },
+    }),
+  );
+  assert.deepEqual(status.named.configuration, {
+    configurationId: "configuration",
+    method: "token",
+    hostname: "studio.example.com",
+    ready: true,
+    tunnelId: null,
+    dnsCleanupHostname: null,
+  });
+});
+
+test("manual login links are restricted to Cloudflare tunnel authorization", () => {
+  const url = "https://dash.cloudflare.com/argotunnel?callback=test";
+  assert.equal(cloudflareLoginUrl(url), url);
+  for (const bad of [
+    null,
+    "https://dash.cloudflare.com.evil/argotunnel",
+    "http://dash.cloudflare.com/argotunnel",
+    "https://evil@dash.cloudflare.com/argotunnel",
+    "https://dash.cloudflare.com/argotunnel#evil",
+    "https://dash.cloudflare.com/other",
+  ]) {
+    assert.equal(cloudflareLoginUrl(bad), null);
   }
 });
 
@@ -195,6 +310,28 @@ test("auto-start is read-only with no status, or under Colab ownership", () => {
   assert.equal(
     remoteAccessAutoStartReadOnly(normalizeRemoteAccessStatus(apiStatus())),
     false,
+  );
+});
+
+test("the auto-start hint only describes the mode saved in Settings", () => {
+  const t = (key: string) => key;
+  const status = normalizeRemoteAccessStatus(apiStatus());
+  assert.equal(remoteAccessAutoStartDescription(null, t), null);
+  for (const managedBy of ["launch", "colab"] as const) {
+    assert.equal(
+      remoteAccessAutoStartDescription({ ...status, managedBy }, t),
+      null,
+    );
+  }
+  const pending = { ...status, blockReason: "launch_managed" };
+  assert.equal(remoteAccessAutoStartDescription(pending, t), null);
+  assert.equal(
+    remoteAccessAutoStartDescription(status, t),
+    "settings.namedTunnel.quickAutoStart",
+  );
+  assert.equal(
+    remoteAccessAutoStartDescription({ ...status, mode: "named" }, t),
+    "settings.namedTunnel.namedAutoStart",
   );
 });
 
@@ -363,16 +500,33 @@ test("every connector error the backend reports gets a next step", () => {
   );
 });
 
-test("the Remote section offers Restart and labels the URL it returns", () => {
+test("the Remote section offers Restart only for Quick Tunnels and labels the new URL", () => {
   const section = readSrc(
     "features/settings/components/remote-access-section.tsx",
   );
   assert.match(section, /restartRemoteAccess/);
+  assert.ok(
+    section.includes('status?.state === "online" && status.mode === "quick"'),
+  );
   assert.match(section, /New remote URL/);
   assert.match(
     readSrc("features/settings/api/remote-access.ts"),
     /requestRemoteAccess\("\/restart"/,
   );
+});
+
+test("Global HTTPS directs unfinished domain setup to Remote & LAN", () => {
+  const section = readSrc(
+    "features/settings/components/remote-access-section.tsx",
+  );
+  const inline = section.split("if (inline) {")[1];
+  assert.ok(inline.includes("!stopAction"));
+  assert.ok(
+    inline.includes('status?.configurationError === "named_setup_required"'),
+  );
+  assert.ok(inline.includes("!status.blockReason"));
+  assert.ok(inline.includes('openDialog("remote-lan")'));
+  assert.ok(inline.includes('t("settings.namedTunnel.setup")'));
 });
 
 test("a failed launch tunnel offers Retry; a running one keeps a Stop only its owner can use", () => {

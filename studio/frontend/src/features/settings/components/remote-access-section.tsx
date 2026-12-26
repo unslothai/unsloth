@@ -10,6 +10,13 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { usePlatformStore } from "@/config/env";
 import { useLoginMode } from "@/features/auth/account-session";
@@ -20,11 +27,15 @@ import {
   stopRemoteAccess,
   updateRemoteAccessAllow,
   updateRemoteAccessAutoStart,
+  updateRemoteAccessConfig,
 } from "@/features/settings/api/remote-access";
 import {
   type RemoteAccessAction,
   type RemoteAccessStatus,
+  type TunnelMode,
+  namedTunnelErrorMessage,
   remoteAccessAction,
+  remoteAccessAutoStartDescription,
   remoteAccessAutoStartReadOnly,
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
@@ -40,12 +51,29 @@ import { QrCode01Icon, StopIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "react-qr-code";
+import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { ChangePasswordDialog } from "./change-password-dialog";
+import { NamedTunnelSettings } from "./named-tunnel-settings";
 import { CompactRowsContext, SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 import { UrlPill } from "./url-pill";
 
-type RemoteAccessOperation = "start" | "stop" | "restart" | "auto" | "allow";
+const NAMED_START_ERRORS = new Set([
+  "named_tunnel_busy",
+  "configuration_changed",
+  "named_setup_required",
+  "credentials_unreadable",
+  "configuration_invalid",
+]);
+
+type RemoteAccessOperation =
+  | "start"
+  | "stop"
+  | "restart"
+  | "auto"
+  | "allow"
+  | "config"
+  | "named";
 
 const STATE_LABEL: Record<RemoteAccessStatus["state"], string> = {
   off: "Off",
@@ -240,10 +268,12 @@ export function RemoteAccessSection({
   title = "Remote access",
   inline = false,
 }: { title?: string; inline?: boolean } = {}) {
+  const t = useT();
   const [status, setStatus] = useState<RemoteAccessStatus | null>(null);
   const [busy, setBusy] = useState<RemoteAccessOperation | null>(null);
   const [pollRevision, setPollRevision] = useState(0);
   const [pollEnabled, setPollEnabled] = useState(true);
+  const [requestError, setRequestError] = useState<string | null>(null);
   const mutationEpoch = useRef(0);
   const pollSuppressed = useRef(false);
   const selfStopDisconnectExpected = useRef(false);
@@ -328,9 +358,13 @@ export function RemoteAccessSection({
     request: () => Promise<RemoteAccessStatus>,
     pausePollingAfterSuccess = false,
   ) => {
+    if (pollSuppressed.current) {
+      return false;
+    }
     mutationEpoch.current += 1;
     pollSuppressed.current = true;
     setBusy(operation);
+    setRequestError(null);
     let originRetired = false;
     try {
       const next = await request();
@@ -339,8 +373,22 @@ export function RemoteAccessSection({
         selfStopDisconnectExpected.current = true;
         originRetired = operation === "restart" && next.url !== status?.url;
       }
-    } catch {
-      // Polling resumes below and reconciles the visible state.
+      return true;
+    } catch (error) {
+      // Other actions reconcile their errors through the next status poll.
+      if (
+        operation === "config" ||
+        operation === "named" ||
+        (operation === "start" && status?.mode === "named")
+      ) {
+        setRequestError(
+          namedTunnelErrorMessage(
+            error instanceof Error ? error.message : "",
+            t,
+          ),
+        );
+      }
+      return false;
     } finally {
       setBusy(null);
       pollSuppressed.current = false;
@@ -411,7 +459,7 @@ export function RemoteAccessSection({
   const actions = (
     <div className="flex items-center gap-2">
       {status?.url ? <RemoteUrlQrButton url={status.url} /> : null}
-      {status?.state === "online" ? (
+      {status?.state === "online" && status.mode === "quick" ? (
         <Button
           type="button"
           size="sm"
@@ -428,7 +476,20 @@ export function RemoteAccessSection({
   const messages = (
     <>
       <StatusMessage
-        message={remoteAccessErrorMessage(status?.error)}
+        message={
+          requestError ??
+          (status?.error && NAMED_START_ERRORS.has(status.error)
+            ? namedTunnelErrorMessage(status.error, t)
+            : remoteAccessErrorMessage(status?.error)) ??
+          // The setup hint belongs with the domain controls on Remote & LAN.
+          (status?.configurationError &&
+          !(
+            status.configurationError === "named_setup_required" &&
+            (inline || !status.named.configuration)
+          )
+            ? namedTunnelErrorMessage(status.configurationError, t)
+            : null)
+        }
         destructive={true}
       />
       <StatusMessage message={blockMessage} />
@@ -444,6 +505,10 @@ export function RemoteAccessSection({
 
   // The inline API screens omit Password and Start automatically; those stay on Remote & LAN.
   if (inline) {
+    const needsSetup =
+      !stopAction &&
+      status?.configurationError === "named_setup_required" &&
+      !status.blockReason;
     return (
       <section data-settings-label={title} className="flex flex-col">
         <div className="flex items-center justify-between gap-x-4 gap-y-2 py-2.5">
@@ -451,7 +516,21 @@ export function RemoteAccessSection({
             {title}
             <AccessStatus status={status} inline={true} />
           </h2>
-          {actions}
+          {needsSetup ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="dark"
+              disabled={busy !== null}
+              onClick={() =>
+                useSettingsDialogStore.getState().openDialog("remote-lan")
+              }
+            >
+              {t("settings.namedTunnel.setup")}
+            </Button>
+          ) : (
+            actions
+          )}
         </div>
         {messages}
       </section>
@@ -462,18 +541,48 @@ export function RemoteAccessSection({
     <SettingsSection title={title} badge={<AccessStatus status={status} />}>
       <SettingsRow
         label="Cloudflare URL"
-        description="Use Unsloth and its APIs from other devices over a secure, temporary Cloudflare URL."
+        description={t(
+          status?.mode === "named"
+            ? "settings.namedTunnel.namedDescription"
+            : "settings.namedTunnel.quickDescription",
+        )}
       >
         {actions}
       </SettingsRow>
 
       {messages}
 
+      <SettingsRow label={t("settings.namedTunnel.mode")}>
+        <Select
+          value={status?.mode ?? "quick"}
+          disabled={busy !== null || !status?.canConfigure}
+          onValueChange={(mode) =>
+            void perform("config", () =>
+              updateRemoteAccessConfig({ mode: mode as TunnelMode }),
+            )
+          }
+        >
+          <SelectTrigger
+            className="w-52 max-w-full"
+            aria-label={t("settings.namedTunnel.mode")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="quick">
+              {t("settings.namedTunnel.quick")}
+            </SelectItem>
+            <SelectItem value="named">
+              {t("settings.namedTunnel.named")}
+            </SelectItem>
+          </SelectContent>
+        </Select>
+      </SettingsRow>
       <RemotePasswordRow status={status} onDone={refreshStatus} />
 
       <SettingsRow
         label="Start automatically"
-        description="Create a new remote URL each time Unsloth starts. Stopping now won’t turn this off."
+        description={remoteAccessAutoStartDescription(status, t)}
       >
         <Switch
           checked={status?.autoStart ?? false}
@@ -482,6 +591,13 @@ export function RemoteAccessSection({
           aria-label="Start automatically"
         />
       </SettingsRow>
+      {status?.mode === "named" ? (
+        <NamedTunnelSettings
+          status={status}
+          busy={busy !== null}
+          perform={(request) => perform("named", request)}
+        />
+      ) : null}
     </SettingsSection>
   );
 }
