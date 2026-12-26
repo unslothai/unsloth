@@ -713,6 +713,7 @@ class PipelineDriver:
                 "Unsloth: pipeline parallel takes input_ids or inputs_embeds, not both."
             )
         kwargs["input_ids"] = ids
+        self.stage._refuse_packed_rows(kwargs.get("position_ids"), kwargs.get("attention_mask"))
         odd = sorted(k for k, v in kwargs.items() if not _plain(v))
         if odd:
             raise NotImplementedError(

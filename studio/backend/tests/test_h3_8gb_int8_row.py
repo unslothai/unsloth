@@ -78,7 +78,7 @@ def test_the_int8_row_is_offered_in_a_64_gb_pc(card_mib):
 @pytest.mark.parametrize(
     "gpu_gib, ram_gib, nvidia, name",
     [
-        (8.0, 28.0, True, "NVIDIA GeForce RTX 4060"),
+        (8.0, 25.0, True, "NVIDIA GeForce RTX 4060"),
         (6.0, 54.0, True, "NVIDIA GeForce RTX 2060"),
         (8.0, 54.0, False, "AMD Radeon RX 7600"),
         (8.0, 54.0, True, "NVIDIA GeForce RTX 4060 Laptop GPU"),

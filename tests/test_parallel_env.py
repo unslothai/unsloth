@@ -898,7 +898,7 @@ def test_an_older_torch_refusal_offers_eager_only_where_eager_runs(mode, eager_r
     "query, axis",
     [
         (dict(cp = 2, cp_backend = "ulysses", attention = "flex_sparse"), "cp x attention"),
-        (dict(tp = 2, mode = "nvfp4"), "tp / pp x precision"),
+        (dict(pp = 2, mode = "nvfp4"), "pp x precision"),
         (dict(pp = 2, pp_schedule = "interleaved"), "pp x schedule"),
     ],
 )
@@ -1209,7 +1209,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
             if family.startswith("qwen4") and mode == "lora":
                 continue  # ran with Unsloth's checkpointing: tests/test_cp_tp_rl_gloo.py
             gc = dataclasses.replace(q, memory = "unsloth_offload")
-            if mode == "lora" and family in caps._MOE_PP2_FAMILIES:
+            if mode == "lora" and family in caps._MOE_CP2_FAMILIES:
                 assert caps.cell_status(gc)[0] == "supported", (family, caps.cell_status(gc))
                 gc = dataclasses.replace(gc, cp = 4)
             # The rest ran without checkpointing: Unsloth's checkpoint stays unadvertised there.
@@ -2216,3 +2216,13 @@ def test_portable_size_vote_uses_no_float64_tensor(clean_env):
     model.bias.requires_grad_(False)
     assert portable_resume.portable_size_decision(model) == (True, None)
     assert seen == [torch.int64]
+
+
+def test_full_finetuning_on_tensor_parallel_fsdp2_replicas_is_refused_by_the_table():
+    from unsloth import parallel_capabilities as caps
+
+    layout = dict(tp = 2, dp = 2, mode = "full")
+    with pytest.raises(NotImplementedError, match = r"^Unsloth: tp x mode: .*UNSLOTH_FSDP2=0"):
+        caps.check(_q(fsdp2 = True, **layout))
+    caps.check(_q(fsdp2 = False, **layout))
+    caps.check(_q(fsdp2 = True, **{**layout, "mode": "lora"}))
