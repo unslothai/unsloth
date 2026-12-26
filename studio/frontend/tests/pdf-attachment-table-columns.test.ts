@@ -718,9 +718,15 @@ for (const [how, drawn] of INVOICE_RULES) {
   });
 }
 
-test("prices in a ruled table and in boxes of their own stand behind their names", async () => {
+test("prices in a ruled table and in boxes of their own stand behind their names", async (t) => {
   const placed = [...column(40, NAILS), ...column(306, NAIL_PRICES)];
+  const { getDocumentProxy } = await import("unpdf");
+  const doc = await getDocumentProxy(new Uint8Array(await pdf(placed).arrayBuffer()));
+  const proto = Object.getPrototypeOf(await doc.getPage(1));
+  await doc.destroy();
+  const listed = t.mock.method(proto, "getOperatorList");
   const expected = "Manicure $9\nLuxury Manicure $14\nPedicure $10\nLuxury Pedicure $12";
   assert.equal(await read(pdf(placed, ruled([34, 300, 400], 4))), expected);
   assert.equal(await read(pdf(placed, ruled([300, 400], 4))), expected);
+  assert.equal(listed.mock.callCount(), 2);
 });

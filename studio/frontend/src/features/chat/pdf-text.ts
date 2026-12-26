@@ -700,15 +700,25 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
         return [{ str, font, width, height, dir, hasEOL, x: transform[4]!, y: transform[5]!, forward: transform[0]! > 0 }];
       }));
     }));
+    const menuRules = new Map<number, PdfRules>();
     const listRules = async (index: number) => {
+      const known = menuRules.get(index);
+      if (known) return known;
       const [{ OPS }, proxy] = await Promise.all([getResolvedPDFJS(), pdf.getPage(index + 1)]);
-      const { fnArray, argsArray } = await proxy.getOperatorList();
-      proxy.cleanup();
-      return pdfRules(OPS, fnArray, argsArray);
+      try {
+        const { fnArray, argsArray } = await proxy.getOperatorList();
+        return pdfRules(OPS, fnArray, argsArray);
+      } finally {
+        proxy.cleanup();
+      }
     };
     for (const [index, page] of items.entries()) {
-      if (amountsBesideNames(page) === page) continue;
-      items[index] = amountsBesideNames(page, (await listRules(index).catch(() => null))?.flat);
+      const paired = amountsBesideNames(page);
+      if (paired === page) continue;
+      const rules = await listRules(index).catch(() => null);
+      if (!rules) continue;
+      menuRules.set(index, rules);
+      items[index] = rules.flat.length ? amountsBesideNames(page, rules.flat) : paired;
     }
     const text = items.map((page) =>
       page.map(({ str, hasEOL }) => str + (hasEOL ? "\n" : "")).join(""),

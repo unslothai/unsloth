@@ -1338,15 +1338,11 @@ def _lines_beside_tables_kept():
             page.outside_cells = (
                 _spans_outside_cells(textpage, page.tabs, page.tab_rects0) if page.tabs else {}
             )
-        if page.amounts is None:
-            page.amounts = _amounts_beside_names(textpage.extractDICT()["blocks"], area_of)
-            if page.amounts and (flat := _flat_rules(page.page)):
-                page.amounts = _amounts_beside_names(
-                    textpage.extractDICT()["blocks"], area_of, flat
-                )
-        if not page.tabs and not page.amounts:
-            return get_raw_lines(textpage, clip = clip, **kwargs)
         blocks = textpage.extractDICT()["blocks"]
+        if page.amounts is None:
+            page.amounts = _amounts_beside_names(blocks, area_of)
+            if page.amounts and (flat := _flat_rules(page.page)):
+                page.amounts = _amounts_beside_names(blocks, area_of, flat)
         for (block, line), spans in page.outside_cells.items():
             blocks[block]["lines"][line]["spans"] = [dict(span) for span in spans]
         for (block, line), amounts in page.amounts.items():
@@ -1362,6 +1358,8 @@ def _lines_beside_tables_kept():
             blocks[block]["lines"][line]["spans"] = spans
         blocks = [b for b in blocks if b["type"] == 0 and not pymupdf_rag.bbox_is_empty(b["bbox"])]
         lines = get_raw_lines(blocks = blocks, clip = clip, **kwargs)
+        if not page.tabs:
+            return lines
         for line in lines:
             rect = line[0]
             for table in page.tab_rects0:

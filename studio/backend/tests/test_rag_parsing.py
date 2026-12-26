@@ -622,12 +622,12 @@ def _page_of_lists(
     rules = (),
 ):
     pymupdf4llm = pytest.importorskip("pymupdf4llm")
-    if pymupdf4llm.to_markdown.__module__ != "pymupdf4llm.helpers.pymupdf_rag":
-        pytest.skip("the layout analyzer reads the page")
+    from pymupdf4llm.helpers import pymupdf_rag
     import pymupdf
 
     from core.rag import config, parsers
 
+    monkeypatch.setattr(pymupdf4llm, "to_markdown", pymupdf_rag.to_markdown)
     monkeypatch.setattr(config, "PDF_MARKDOWN", True)
     doc = pymupdf.open()
     page = doc.new_page()
