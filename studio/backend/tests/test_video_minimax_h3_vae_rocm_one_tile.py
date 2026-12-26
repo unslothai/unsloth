@@ -84,6 +84,7 @@ def _apply(
     speed_mode = "default",
     ok = True,
     padded = False,
+    int8_policy = None,
 ):
     monkeypatch.setattr(H, "cuda_fast_path_available", lambda vae = None: True)
     for name in ("_install_encoder", "_install_decoder", "_install_tile_batch"):
@@ -97,7 +98,9 @@ def _apply(
     if padded:
         for lin in (m for m in vae.modules() if type(m) is torch.nn.Linear):
             lin.weight.data = torch.nn.functional.pad(lin.weight.data, (0, 64))[:, :-64]
-    got = H.apply_h3_vae_speedups(vae, speed_mode = speed_mode, workflow = "t2va")
+    got = H.apply_h3_vae_speedups(
+        vae, speed_mode = speed_mode, workflow = "t2va", int8_policy = int8_policy
+    )
     return vae.decoder, set(got) & NEW, checks
 
 
@@ -184,6 +187,38 @@ def test_each_switch_turns_off_its_own_lever(card, monkeypatch, env, value, left
     card("gfx1151")
     monkeypatch.setenv(env, value)
     assert _apply(monkeypatch)[1] == left
+
+
+@pytest.mark.parametrize(
+    "choice, env, left",
+    [
+        ("off", None, {"late_bias"}),
+        ("off", "1", {"late_bias"}),
+        ("auto", None, NEW),
+        ("auto", "0", {"late_bias"}),
+        ("on", "0", NEW),
+    ],
+)
+def test_the_int8_attention_choice_of_the_load_reaches_the_decoder(
+    card, monkeypatch, choice, env, left
+):
+    card("gfx1151")
+    if env is not None:
+        monkeypatch.setenv(IA.INT8_ATTENTION_ENV, env)
+    assert _apply(monkeypatch, int8_policy = IA.resolve_policy(choice))[1] == left
+
+
+def test_the_h3_load_passes_its_int8_attention_choice():
+    import ast
+
+    source = Path(H.__file__).with_name("video.py").read_text(encoding = "utf-8")
+    (call,) = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "apply_h3_vae_speedups"
+    ]
+    passed = {k.arg: getattr(k.value, "id", None) for k in call.keywords}
+    assert passed["int8_policy"] == "int8_policy"
 
 
 def test_the_eager_tier_and_a_failed_check_keep_16_bit_attention(card, monkeypatch):

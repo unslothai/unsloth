@@ -1923,7 +1923,7 @@ def _install_late_bias(vae: Any) -> bool:
     return True
 
 
-def _install_int8_attention(vae: Any) -> bool:
+def _install_int8_attention(vae: Any, policy: Any = None) -> bool:
     """INT8 attention in every decoder block, once the kernel passed its accuracy check on this card."""
     import torch
 
@@ -1931,7 +1931,7 @@ def _install_int8_attention(vae: Any) -> bool:
 
     if (
         not _switched_on(H3_VAE_INT8_ATTENTION_ENV, _INT8_ATTENTION_ARCHS)
-        or int8_attention.mode() == "off"
+        or int8_attention.mode(policy) == "off"
     ):
         return False
     attn = vae.decoder.transformer_blocks[0].attn
@@ -2310,6 +2310,7 @@ def apply_h3_vae_speedups(
     workflow: Optional[str] = None,
     consumer_gpu: Optional[bool] = None,
     logger: Any = None,
+    int8_policy: Any = None,
 ) -> tuple[str, ...]:
     """Engage the planned levers; never raises (a failing lever keeps stock). Returns engaged lever names."""
     if vae is None:
@@ -2410,7 +2411,7 @@ def apply_h3_vae_speedups(
         if LEVER_FUSED_DECODER in engaged:
             _try(LEVER_LATE_BIAS, lambda: _install_late_bias(vae))
             if allows_int8:
-                _try(LEVER_INT8_ATTENTION, lambda: _install_int8_attention(vae))
+                _try(LEVER_INT8_ATTENTION, lambda: _install_int8_attention(vae, int8_policy))
     if LEVER_TILE_BATCH in planned:
         _try(LEVER_TILE_BATCH, lambda: _install_tile_batch(vae))
         from .diffusion_vae_canvas import canvas_enabled
