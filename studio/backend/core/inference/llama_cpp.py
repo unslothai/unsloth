@@ -17126,7 +17126,7 @@ _PIN_OPT_INS = (
         single_gpu = False,
         requires = ("LLAMA_GRAMMAR_INDEX",),
     ),
-    # The same two for JSON answers of the small Qwen3.5 models: timed on 9B, 4B has the same vocabulary.
+    # Same two for small Qwen3.5 JSON answers: timed on 9B; 4B has the same vocabulary.
     _PinOptIn(
         "LLAMA_GRAMMAR_INDEX",
         "UNSLOTH_GRAMMAR_INDEX",
