@@ -3550,6 +3550,8 @@ def test_the_cpu_computes_missing_experts_behind_a_slow_link(tmp_path, linux, mo
         {"args": [*_from_ram("1024"), *DFLASH]},
         {"args": [*_from_ram("1024"), *MTP, "--threads", "12"]},
         {"args": [*_from_ram("1024"), *MTP, "--moe-cache-cpu-share", "0.5"]},
+        {"args": [*_from_ram("1024"), *MTP, "--moe-cache-cpu-share", "0"]},
+        {"env": {"LLAMA_ARG_MOE_CACHE_CPU_SHARE": "0.5"}},
         {"env": {MISS: "0"}},
         {"env": {PROMOTE: "2"}},
     ],
@@ -3563,6 +3565,10 @@ def test_cpu_misses_switch(tmp_path, linux, monkeypatch):
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     monkeypatch.setenv("UNSLOTH_MOE_CPU_MISS", "off")
     assert _cpu_misses(tmp_path, monkeypatch) is None
+    monkeypatch.delenv("UNSLOTH_MOE_CPU_MISS")
+    monkeypatch.setenv("UNSLOTH_MOE_CACHE_CPU_SHARE", "off")
+    assert _cpu_misses(tmp_path, monkeypatch) is None
+    monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE")
     # on: _cuda_pin_env and _hip_pin_env set it, the latter only with the repaired ROCm library
     monkeypatch.setenv("UNSLOTH_MOE_CPU_MISS", "on")
     assert _cpu_misses(tmp_path, monkeypatch, backend = "rocm") is None

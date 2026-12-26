@@ -17049,11 +17049,19 @@ def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _moe_switch(_MOE_CPU_MISS_SWITCH_ENV) != "on"
         and _qwen4_slow_link_launch(cmd, env)
-        and _argv_moe_cpu_share(cmd) == 0
+        and _moe_switch(_MOE_CACHE_CPU_SHARE_ENV) != "off"
         and not _extra_args_set_any_flag(
-            cmd, _THREAD_OVERRIDE_FLAGS | _GENERATION_CPU_AFFINITY_FLAGS
+            cmd,
+            _THREAD_OVERRIDE_FLAGS | _GENERATION_CPU_AFFINITY_FLAGS | {"--moe-cache-cpu-share"},
         )
-        and not any(k in env for k in ("LLAMA_ARG_THREADS", _LLAMA_MOE_CPU_POOL_PROMOTE_ENV))
+        and not any(
+            k in env
+            for k in (
+                "LLAMA_ARG_THREADS",
+                "LLAMA_ARG_MOE_CACHE_CPU_SHARE",
+                _LLAMA_MOE_CPU_POOL_PROMOTE_ENV,
+            )
+        )
     )
 
 
