@@ -20,6 +20,19 @@ from utils.scan_memo import memoized, remembered
 _T = TypeVar("_T")
 
 
+def _unreadable() -> set:
+    return memoized(("scan_unreadable",), set)
+
+
+def note_unreadable(path) -> None:
+    _unreadable().add(os.fspath(path))
+
+
+def was_unreadable(folder_name: str) -> bool:
+    """True when this scan failed to read something in a folder of that name: its answers may be wrong."""
+    return any(folder_name in Path(path).parts for path in tuple(_unreadable()))
+
+
 def _once(kind: str, path, compute: Callable[[], _T]) -> _T:
     """Keeps an OSError too, so a dead link is not asked about again."""
 
@@ -27,6 +40,8 @@ def _once(kind: str, path, compute: Callable[[], _T]) -> _T:
         try:
             return compute(), None
         except OSError as exc:
+            if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+                note_unreadable(path)
             return None, exc
 
     value, error = memoized((kind, os.fspath(path)), attempt)
@@ -132,7 +147,8 @@ def is_unlisted(path: Path) -> bool:
     """True when this scan already listed the folder and the listing does not name it in any case."""
     folder = os.fspath(path.parent)
     entries, _error = remembered(("scan_folder", folder)) or (None, None)
-    if entries is None or not path.name.isascii():
+    # "~": a Windows short name is never listed.
+    if entries is None or path.name in ("", "..") or "~" in path.name or not path.name.isascii():
         return False
     names = memoized(("scan_names", folder), lambda: {entry.name.lower() for entry in entries})
     return path.name.lower() not in names

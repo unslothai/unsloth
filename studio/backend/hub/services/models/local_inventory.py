@@ -13,7 +13,6 @@ import re
 import stat
 import threading
 import time
-from collections import OrderedDict
 from itertools import islice
 from pathlib import Path
 from typing import List, NamedTuple, Optional
@@ -28,7 +27,7 @@ from utils.scan_listing import (
     scan_stat,
     tree_entries,
 )
-from utils.scan_memo import in_scan_memo
+from utils.scan_memo import in_scan_memo, memoized
 
 from hub.schemas.inventory import LocalModelInfo, LocalModelListResponse, ModelFormat
 from hub.storage.scan_folders import (
@@ -256,56 +255,37 @@ def nested_scan_roots(folder_path: Path) -> list[Path]:
 
 _SHARD_EVIDENCE_RE = re.compile(r"-\d+-of-\d+\.|\.index\.json$", re.IGNORECASE)
 _PAYLOAD_SUFFIXES = (".safetensors", ".gguf", *model_common._LOCAL_CHECKPOINT_EXTENSIONS)
-_PAYLOAD_VERDICT_CACHE_MAX = 4096
-_payload_verdicts: "OrderedDict[str, tuple[tuple, bool]]" = OrderedDict()
-_payload_verdicts_lock = threading.Lock()
 
 
-def _payload_evidence(scan_path: Path) -> tuple[bool, bool, tuple]:
-    """Returns (weights could be torn, quants could be torn, fingerprint of every file)."""
+def _payload_evidence(scan_path: Path) -> tuple[bool, bool]:
+    """Returns (weights could be torn, quants could be torn)."""
     weights = quants = False
-    fingerprint = []
-    # The listing the verdict is judged from, so a kept verdict never belongs to other files.
     for entry in tree_entries(scan_path):
-        path = str(entry.path)
+        name = entry.name.lower()
+        torn = _SHARD_EVIDENCE_RE.search(name) is not None
+        if not torn and not name.endswith(_PAYLOAD_SUFFIXES):
+            continue
         try:
             if entry.is_dir():
                 continue
-            st = entry.stat()
-            fingerprint.append((path, st.st_size, st.st_mtime_ns, st.st_ino))
-            empty = st.st_size <= 0
+            torn = torn or entry.stat().st_size <= 0
         except OSError:
-            fingerprint.append((path, -1, -1, -1))
-            empty = True
-        lower = entry.name.lower()
-        torn = _SHARD_EVIDENCE_RE.search(lower) is not None or (
-            empty and lower.endswith(_PAYLOAD_SUFFIXES)
-        )
+            torn = True
         if torn:
-            if lower.endswith(".gguf"):
+            if name.endswith(".gguf"):
                 quants = True
             else:
                 weights = True
-    return weights, quants, tuple(sorted(fingerprint))
+    return weights, quants
 
 
-def _weights_complete(scan_path: Path, fingerprint: tuple) -> bool:
-    # Verdict depends only on files; quants aren't cached: their judge also reads account scan folders.
-    key = os.path.abspath(scan_path)
-    with _payload_verdicts_lock:
-        hit = _payload_verdicts.get(key)
-        if hit is not None and hit[0] == fingerprint:
-            _payload_verdicts.move_to_end(key)
-            return hit[1]
-    complete = hf_cache_scan.snapshot_holds_a_complete_payload(scan_path, quants = False)
-    if not complete:
-        complete = _mlx_has_complete_index_free_shards(scan_path)
-    with _payload_verdicts_lock:
-        _payload_verdicts[key] = (fingerprint, complete)
-        _payload_verdicts.move_to_end(key)
-        while len(_payload_verdicts) > _PAYLOAD_VERDICT_CACHE_MAX:
-            _payload_verdicts.popitem(last = False)
-    return complete
+def _weights_complete(scan_path: Path) -> bool:
+    # For this scan only: no stat shows a rewritten index of equal size and time, nor files behind a linked folder.
+    return memoized(
+        ("weights_complete", os.path.abspath(scan_path)),
+        lambda: hf_cache_scan.snapshot_holds_a_complete_payload(scan_path, quants = False)
+        or _mlx_has_complete_index_free_shards(scan_path),
+    )
 
 
 def _mlx_has_complete_index_free_shards(path: Path) -> bool:
@@ -374,10 +354,8 @@ def _apply_payload_partial(scan_path: Path, rows: List[LocalModelInfo]) -> List[
     judged = {row.model_format for row in rows} - {"unknown"}
     if not judged:
         return rows
-    weights, quants, fingerprint = _payload_evidence(scan_path)
-    snapshot_partial = (
-        weights and bool(judged - {"gguf"}) and not _weights_complete(scan_path, fingerprint)
-    )
+    weights, quants = _payload_evidence(scan_path)
+    snapshot_partial = weights and bool(judged - {"gguf"}) and not _weights_complete(scan_path)
     gguf_partial = quants and "gguf" in judged and not _a_gguf_build_loads(scan_path)
     if not snapshot_partial and not gguf_partial:
         return rows

@@ -203,6 +203,91 @@ def test_a_download_that_ends_during_a_scan_is_whole_on_the_next_one(
     assert not rows["Local"]["partial"]
 
 
+INDEX = "model.safetensors.index.json"
+
+
+def test_a_locked_index_is_read_again_on_the_next_request(folders, tmp_path):
+    _hub, custom = folders
+    local = custom / "Local"
+    local.mkdir()
+    for name, data in _sharded((0, 1, 2)).items():
+        (local / name).write_bytes(data)
+    real_open = Path.open
+
+    def refused(self, *args, **kwargs):
+        if self.name == INDEX:
+            raise PermissionError(13, "in use by another program", str(self))
+        return real_open(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "open", refused)
+        assert _list(tmp_path)["Local"]["partial"]
+    assert not _list(tmp_path)["Local"]["partial"]
+
+
+def test_an_answer_from_a_failed_listing_is_not_kept(folders, tmp_path, monkeypatch):
+    hub, _custom = folders
+    monkeypatch.setattr(partial_verdict_cache, "_RACY_NS", 1)
+    blobs = _repo(hub, "Shards", _sharded((0, 1, 2))).parent.parent / "blobs"
+    (blobs / ("f" * 64 + ".incomplete")).write_bytes(b"x")
+    real_scandir, failed = os.scandir, []
+
+    def scandir(path = "."):
+        if Path(path) == blobs and not failed:
+            failed.append(path)
+            raise OSError(24, "Too many open files", str(path))
+        return real_scandir(path)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "scandir", scandir)
+        assert not _list(tmp_path)["models--org--Shards"]["partial"]
+    assert failed
+    assert _list(tmp_path)["models--org--Shards"]["partial"]
+
+
+def test_an_index_rewritten_with_equal_size_and_time_is_read_again(folders, tmp_path):
+    _hub, custom = folders
+    local = custom / "Local"
+    local.mkdir()
+    for name, data in _sharded((0, 1, 2)).items():
+        (local / name).write_bytes(data)
+    assert not _list(tmp_path)["Local"]["partial"]
+    index = local / INDEX
+    stamp = index.stat()
+    with index.open("r+b") as handle:
+        handle.write(index.read_bytes().replace(b"00003-of", b"00009-of"))
+    os.utime(index, ns = (stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert index.stat().st_size == stamp.st_size
+    assert _list(tmp_path)["Local"]["partial"]
+
+
+def _link_folder(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory = True)
+    except OSError:  # Windows without the right to make links
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+
+
+def test_shards_behind_a_linked_folder_are_judged_on_every_request(folders, tmp_path):
+    _hub, custom = folders
+    local, other = custom / "Local", tmp_path / "other"
+    local.mkdir()
+    other.mkdir()
+    shards = [f"model-{index:05d}-of-00002.safetensors" for index in (1, 2)]
+    weight_map = {"w0": "head.safetensors", **{name: f"weights/{name}" for name in shards}}
+    (local / "config.json").write_bytes(_sharded(())["config.json"])
+    (local / INDEX).write_text(json.dumps({"weight_map": weight_map}))
+    (local / "head.safetensors").write_bytes(b"weights")
+    _link_folder(local / "weights", other)
+    (other / shards[0]).write_bytes(b"weights")
+    assert _list(tmp_path)["Local"]["partial"]
+    (other / shards[1]).write_bytes(b"weights")
+    assert not _list(tmp_path)["Local"]["partial"]
+    (other / shards[1]).unlink()
+    assert _list(tmp_path)["Local"]["partial"]
+
+
 def test_a_big_folder_that_is_no_model_is_not_listed_whole(folders, monkeypatch):
     _hub, custom = folders
     photos = custom / "photos"
@@ -229,13 +314,13 @@ def test_listing_helpers_answer_like_pathlib(tmp_path):
     for name in ("a/one/x.bin", "a/two/y.bin", "b/z.bin", "Config.json"):
         (tmp_path / name).parent.mkdir(parents = True, exist_ok = True)
         (tmp_path / name).write_bytes(b"1")
-    names = ["Config.json", "config.json", "a", "gone", "link", "dead"]
+    names = ["Config.json", "config.json", "a", "gone", "..", "link", "dead"]
     try:
         (tmp_path / "link").symlink_to("a", target_is_directory = True)
         (tmp_path / "dead").symlink_to("nowhere")
     except OSError:
         names = names[:-2]
-    paths = [tmp_path / name for name in names]
+    paths = [Path(tmp_path.anchor), *(tmp_path / name for name in names)]
     plain = [(path.is_file(), path.is_dir(), path.exists()) for path in paths]
 
     def asked() -> list:
@@ -246,6 +331,7 @@ def test_listing_helpers_answer_like_pathlib(tmp_path):
         assert asked() == plain
     with scan_memo():
         entries = folder_entries(tmp_path)
+        folder_entries(Path(tmp_path.anchor))
         assert asked() == plain
         assert {entry.name: (entry.is_file(), entry.is_dir()) for entry in entries} == {
             path.name: (path.is_file(), path.is_dir()) for path in tmp_path.iterdir()

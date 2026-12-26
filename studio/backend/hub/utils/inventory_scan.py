@@ -22,6 +22,7 @@ from utils.checkpoint_config import (
 )
 from utils.scan_listing import (
     folder_entries,
+    note_unreadable,
     relative_name,
     scan_is_dir,
     scan_is_file,
@@ -919,7 +920,10 @@ def _required_config_is_unreadable(path: Path, empty: bool) -> bool:
     try:
         with path.open("rb") as handle:
             return not isinstance(json.load(handle), dict)
-    except (OSError, ValueError):
+    except OSError:
+        note_unreadable(path)
+        return True
+    except ValueError:
         return True
 
 
@@ -1132,7 +1136,10 @@ def _read_index_shards(index_path: Path):
             return False
         with index_path.open(encoding = "utf-8") as handle:
             index = json.load(handle)
-    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+    except OSError:
+        note_unreadable(index_path)
+        return False
+    except (UnicodeDecodeError, ValueError, RecursionError):
         # RecursionError escapes callers' fail-open guards, and the loader could not parse such an index.
         return False
     weight_map = index.get("weight_map") if isinstance(index, dict) else None

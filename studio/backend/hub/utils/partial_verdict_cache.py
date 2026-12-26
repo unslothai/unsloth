@@ -13,6 +13,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Hashable, NamedTuple, Optional, TypeVar
 
+from utils.scan_listing import was_unreadable
 from utils.scan_memo import memoized, scan_memo_active, scan_started_ns
 
 _MAX_ENTRIES = 4096
@@ -292,7 +293,7 @@ def cached_verdict(key: Hashable, repo_dir: Path, compute: Callable[[], _V]) -> 
     verdict = compute()
     if walked is None or before is None or _newest(before) > listed_ns - _RACY_NS:
         return verdict
-    if not _trusted_devices(_devices(before)):
+    if was_unreadable(os.path.basename(repo)) or not _trusted_devices(_devices(before)):
         return verdict
     try:
         if _signature(*walked) != before:
