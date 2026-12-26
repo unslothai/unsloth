@@ -11,7 +11,9 @@ REDACTED = "<redacted>"
 
 # Keep masking malformed passwords with raw ? or #, but spare host:port and IPv6 queries.
 _RAW_PASSWORD = r"(?!\[)[^/\s:@?#]*:(?!\d*[?#])[^/\s@]+"
-_URL_LOGIN = re.compile(rf"""((?:['"][\w+.-]+)?://)((?:[^/\s?#]+|{_RAW_PASSWORD})@)""")
+_URL_LOGIN = re.compile(
+    rf"""((?:['"][\w+.-]+)?://)((?:[^/\s?#]+|{_RAW_PASSWORD})@)([^/\s?#@,;|'"\\}}\]]*)"""
+)
 
 
 def _mask_login(
@@ -20,13 +22,16 @@ def _mask_login(
     *,
     password_only: bool = True,
 ) -> str:
-    prefix, value = match.groups()
+    prefix, value, tail = match.groups()
     quote = prefix[0] if prefix != "://" else '"'
-    end = next((m.start() for m in _FIELD_END.finditer(value) if m[1] in (None, quote)), len(value))
-    at = value.rfind("@", 0, end)
+    field = next((m for m in _FIELD_END.finditer(value) if not m[1] or m[1] == quote), None)
+    # Bare host:port,key=value@text can also be a single login. Mask both readings.
+    if field and not field[1] and not field.start() and ":" in field[0]:
+        return prefix + REDACTED
+    at = value.rfind("@", 0, field.start() if field else len(value))
     if at < 0 or (password_only and ":" not in value[:at]):
         return match[0]
-    return prefix + replacement + value[at + 1 :]
+    return prefix + replacement + value[at + 1 :] + tail
 
 
 def redact_url_logins(text: str, replacement: str = "") -> str:
@@ -116,9 +121,9 @@ _KEY_START = r"(?<![A-Za-z0-9])"
 # Preserve adjacent keys so the credential rule can still mask the entire value.
 _FIELD_END = re.compile(
     r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'",;|)]+)(?::\d*)?\\*"""
-    r"""(?:("(?=\)*[^\w)@])|'(?=\)*[,;|]['"{\[]|[\]}]))"""
-    r"""|['"]?\)*(?:[,;|][\w.-]+=[^,;|@]*)*"""
-    rf"""[,;|](?=(?:[\w.-]+_)?(?:{_SECRET_KEYS})[:=]))""",
+    r"""("(?=\)*[^\w)@])|'(?=\)*[,;|]['"{\[]|[\]}])|['"]?(?="""
+    r"""\)*(?:[,;|][\w.-]+=[^,;|@]*)*[,;|]\\*['"]?"""
+    rf"""(?:[\w.-]+_)?(?:{_SECRET_KEYS})\\*['"]?[:=]))""",
     re.IGNORECASE,
 )
 

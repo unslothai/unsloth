@@ -122,6 +122,12 @@ class TestNativePathLeaseRedactionStillWorks:
         plain = "Client(url='http://host:8000',api_key=front@remaining123)"
         assert _run({"event": plain})["event"] == plain
         assert "remaining123" not in _redact_record(plain.encode())
+        ambiguous = "http://alice:123,secret=hunter2@host/v1"
+        assert "hunter2" not in _run({"event": ambiguous})["event"]
+        quoted = 'url=http://u:p@host,"api_key":"front@remaining123"'
+        assert _redact_record(_run({"event": quoted})["event"].encode()) == (
+            'url=http://<redacted>@host,"api_key":"<redacted>"'
+        )
         for sep in (",", ";", "|", ",model=demo,"):
             bare = f"url=http://user:password@host{sep}api_key=front@remaining123"
             masked = f"url=http://<redacted>@host{sep}api_key=<redacted>"
