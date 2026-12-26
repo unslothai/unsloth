@@ -51,12 +51,13 @@ async function removeOutputs(ids: string[]): Promise<void> {
 }
 
 export async function endTemporaryChat(id: string | undefined, retryMs = FIRST_RETRY_MS): Promise<void> {
-  if (!id || !open.has(id) || !isThreadIncognito(id)) return;
-  // Until the request of a reply arrives, the server would say that nothing is running.
+  if (!id || !isThreadIncognito(id)) return;
+  // Until its request arrives, a reply is unknown to the server, and maybe not held here yet.
   if (useChatRuntimeStore.getState().cancelByThreadId[id]) {
     setTimeout(endTemporaryChat, 1000, id, retryMs);
     return;
   }
+  if (!open.has(id)) return;
   await removeOutputs([id]).catch(() => undefined);
   if (open.has(id) && retryMs <= LAST_RETRY_MS) setTimeout(endTemporaryChat, retryMs, id, retryMs * 2);
 }

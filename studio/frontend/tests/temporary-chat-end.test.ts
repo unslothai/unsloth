@@ -112,6 +112,25 @@ test("a chat left before its reply reached the server is ended after the reply",
   assert.deepEqual(b.asked, [["a"]]);
 });
 
+test("a chat left before it was held is ended after the reply, one saved meanwhile is not", async (t) => {
+  const b = browser(t);
+  const page = b.open();
+  b.state.replying = { a: () => undefined, b: () => undefined };
+  page.endTemporaryChat("a");
+  page.endTemporaryChat("b");
+  page.holdTemporaryChat("a");
+  page.holdTemporaryChat("b");
+  t.mock.timers.tick(5000);
+  await b.settle();
+  page.saved.add("b");
+  b.state.replying = {};
+  t.mock.timers.tick(1000);
+  await b.settle();
+  t.mock.timers.tick(10 ** 7);
+  await b.settle();
+  assert.deepEqual(b.asked, [["a"]]);
+});
+
 test("a closed or reloaded page ends its chats, one the browser may bring back does not", async (t) => {
   const b = browser(t);
   const page = b.open();
