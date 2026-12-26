@@ -1,40 +1,28 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""
-Inference submodule - backend for model loading and generation.
-
-The default get_inference_backend() returns an InferenceOrchestrator that
-delegates to a subprocess. The original InferenceBackend runs inside the
-subprocess and can be imported directly from .inference when needed.
-
-Public names are resolved lazily (PEP 562): importing this package -- or a
-dependency-light leaf like ``core.inference.chat_eos`` -- must NOT eagerly pull
-the orchestrator / llama_cpp import chain (httpx, subprocess plumbing, the ML
-backend and its Unsloth dependencies). Those load only when a public name is
-actually accessed, so standalone helpers stay unit-testable without the full
-inference stack.
-"""
+"""Leaf imports must not pull the inference stack."""
 
 import os
 from typing import TYPE_CHECKING
 
-# Same ROCm AOTriton opt-in as main.py, for entries that skip main.py; read at first SDPA dispatch, setdefault keeps explicit 0; else gfx1151 runs MATH
+# Opts into ROCm AOTriton, else gfx1151 runs MATH.
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
-# Same flash-attn switch as main.py, for entries that skip it.
 try:
     from utils.rocm_flash_attn import default_triton_amd_env as _default_triton_amd_env
     _default_triton_amd_env()
 except Exception:  # noqa: BLE001
     pass
 
-# Same Windows ROCm runtime defaults as main.py, for entries that skip it; must precede HIP init.
+# ROCm defaults must be set before HIP init.
 try:
     from utils.rocm_pal_env import (
+        apply_linux_shared_ram_copy_default as _apply_linux_shared_ram_copy_default,
         apply_windows_rocm_runtime_defaults as _apply_windows_rocm_runtime_defaults,
     )
     _apply_windows_rocm_runtime_defaults()
+    _apply_linux_shared_ram_copy_default()
 except Exception:  # noqa: BLE001
     pass
 

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan 2.2 5B holds one timestep row per latent frame, not one per video token, and renders the same clip.
-
-A tiny real pipeline is saved to disk, then loaded and rendered by the real VideoBackend on the CPU."""
-
 from __future__ import annotations
 
 import base64
@@ -25,7 +21,7 @@ FRAMES, TOKENS = 3, 3 * 4 * 4
 
 @pytest.fixture(autouse = True)
 def _threads():
-    """A real CPU load sets torch's thread count for the process; other files compare bits at the count they start with."""
+    """A real CPU load changes torch's process-wide thread count; other tests compare bits."""
     before = torch.get_num_threads()
     yield
     torch.set_num_threads(before)
@@ -55,12 +51,11 @@ def model_dir(tmp_path_factory):
 
 
 def _held(temb):
-    """Shape of the tensor behind the blocks' timestep argument."""
     return tuple(getattr(temb, "rows", temb).shape)
 
 
 def _render(model_dir, monkeypatch, **request):
-    """(shapes of the timestep table the blocks got, the clip's frames)."""
+    """Returns (timestep table shapes the blocks got, clip frames)."""
     from core.inference import diffusion_attention
     from core.inference import video as video_module
 
@@ -107,7 +102,7 @@ def _picture():
 def test_a_clip_holds_one_row_per_frame(model_dir, monkeypatch, request_, rows):
     request_ = {**request_, **({"first_frame": _picture()} if "first_frame" in request_ else {})}
     shapes, clip = _render(model_dir, monkeypatch, **request_)
-    # Two rows of a batch where the card has room to run both guidance passes together.
+    # Two rows when the card can batch both guidance passes.
     assert {shape[1:] for shape in shapes} == {
         (rows, 6, 24)
     }, "a row per video token stays on the card for the whole step"
@@ -126,7 +121,7 @@ def _installed(expand = True):
     pipe = base._tiny_wan()
     pipe.register_to_config(expand_timesteps = expand)
     on = _module().install_for_pipe(pipe)
-    pipe.transformer._pipe = [pipe]  # the module holds it weakly, as Studio's load state keeps it
+    pipe.transformer._pipe = [pipe]  # The module holds it weakly, as Studio's load state does.
     return pipe.transformer, on
 
 
@@ -164,7 +159,6 @@ def _stock(timestep):
         torch.tensor([[900.0], [300.0]]).expand(2, TOKENS),
         _start_frame(),
         _start_frame(2) * torch.tensor([[1.0], [0.5]]),
-        # a start frame in one clip of the batch only
         torch.cat([_start_frame(), torch.full((1, TOKENS), 900.0)]),
     ],
 )
@@ -174,7 +168,7 @@ def test_batches_and_start_frames_match_the_stock_model(timestep, monkeypatch):
     got, held = _call(dit, timestep)
     assert held == (timestep.shape[0], FRAMES, 6, 24)
     assert torch.equal(got, _stock(timestep))
-    # Studio's own block (fp16 / bf16 loads on a GPU) takes the short table as a tensor.
+    # Studio's own block takes the short table as a tensor.
     _own_blocks(monkeypatch)
     got, held = _call(dit, timestep)
     assert held == (timestep.shape[0], FRAMES, 6, 24)

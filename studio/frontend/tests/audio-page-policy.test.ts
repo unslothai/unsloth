@@ -1193,8 +1193,6 @@ test("reconcile keeps the same repo id when only the resident engine changed", (
   );
 });
 
-// The Audio page with a speech model loaded beside the chat model: it shows, generates with and
-// ejects the speech model, never the chat model.
 const chatPrimary = {
   active_model: "unsloth/Qwen3-1.7B-GGUF",
   model_identifier: "unsloth/Qwen3-1.7B-GGUF",
@@ -1290,8 +1288,7 @@ test("a kept local speech model is routed by its path, not its short name", asyn
 });
 
 test("a local speech model is replaced by its path, not its short name", () => {
-  // Loaded first with the chat model kept beside it, it is the active model: its status shows the
-  // file stem and model_identifier holds the path the unload needs.
+  // Loaded first, it is the active model: model_identifier holds the path unload needs.
   const local = {
     ...kokoroSlot,
     active_model: "MyVoice",

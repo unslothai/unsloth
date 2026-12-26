@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-family accuracy defaults of the DiT LoRA trainer, and that runs started under the previous
-defaults still resume with what they were trained with. CPU only."""
+"""Saved runs keep resuming with the accuracy defaults they were trained with."""
 
 from __future__ import annotations
 
@@ -94,7 +93,7 @@ def test_resuming_an_old_zimage_run_keeps_its_recorded_targets(run_dir):
     _write_bundle(run_dir, saved)
     cfg = _zimage_cfg(resume_from_checkpoint = str(run_dir))
     assert cfg.lora_target_modules == _OLD_ZIMAGE_TARGETS
-    # The model's own schedule: 1.0 before the numeric flow_shift became the effective shift, None after.
+    # None and 1.0 both leave the model's own schedule in place.
     assert cfg.flow_shift in (None, 1.0)
     assert _select_lora_targets(cfg.lora_target_modules, _SPECS["z-image"].lora_targets) == (
         _OLD_ZIMAGE_TARGETS
@@ -196,7 +195,7 @@ def test_unreadable_resume_path_falls_back_to_the_family_defaults(tmp_path):
 
 
 def test_zimage_default_keeps_the_checkpoints_built_in_shift():
-    # Shift 2-3 (DiffSynth / musubi) hurt likeness, so keep the scheduler's static shift (3 Turbo, 6 base).
+    # Shift 2-3 (DiffSynth / musubi) hurt likeness, so keep the scheduler's static shift.
     diffusers = pytest.importorskip("diffusers")
     from core.training.diffusion_dit_trainer import _training_sigma_table
     for shift, base_model in ((3.0, "Tongyi-MAI/Z-Image-Turbo"), (6.0, "Tongyi-MAI/Z-Image")):

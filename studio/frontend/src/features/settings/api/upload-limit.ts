@@ -16,7 +16,6 @@ export type UploadLimitSettings = {
   defaultUploadSizeMb: number;
   minUploadSizeMb: number;
   maxAllowedUploadSizeMb: number;
-  /** The Audio page upload cap; null means none, undefined an older backend. */
   audioInputMaxBytes?: number | null;
 };
 
@@ -92,7 +91,6 @@ async function fetchUploadLimitSettings(): Promise<UploadLimitSettings> {
   return fromApi(await res.json());
 }
 
-/** `force` refetches: the limit can change from another tab or process. */
 export async function loadUploadLimitSettings({ force = false } = {}) {
   if (cachedUploadLimit && !force) {
     return cachedUploadLimit;

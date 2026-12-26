@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama-server runs with a per-launch API key by default, and every Studio request to it sends the key."""
-
 import ast
 import os
 import stat
@@ -104,7 +102,6 @@ def test_tool_guard_still_refuses_the_per_launch_key_file():
     assert tools._references_studio_credential("cat /tmp/x/llama_api_key")
     # A basename or glob search finds the live file anywhere, so it is refused bare too.
     assert tools._references_studio_credential("find / -name 'llama_api_key_*' -exec cat {} +")
-    # The unsuffixed name stays an ordinary identifier.
     assert not tools._references_studio_credential("print(llama_api_key)")
 
 

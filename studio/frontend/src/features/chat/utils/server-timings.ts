@@ -31,7 +31,6 @@ export function createStreamTimingState<TUsage, TTimings>(): StreamTimingState<
   };
 }
 
-// Strata sends timings on the finish chunk and usage on the next one; without include_usage no usage chunk comes at all.
 export function consumeServerTimingChunk<TUsage, TTimings>(
   state: StreamTimingState<TUsage, TTimings>,
   chunk: StreamTimingChunk<TUsage, TTimings>,
@@ -42,7 +41,7 @@ export function consumeServerTimingChunk<TUsage, TTimings>(
   }
   const choice = chunk.choices?.[0];
   const delta = choice?.delta;
-  // Only the last provider pass's timings may stand for the reply.
+  // Only the last provider pass's timings count.
   if (
     state.passEnded &&
     delta &&
@@ -55,7 +54,7 @@ export function consumeServerTimingChunk<TUsage, TTimings>(
   const calls = delta?.tool_calls;
   if (Array.isArray(calls) && calls.length > 0) state.inToolPass = true;
   const finish = choice?.finish_reason;
-  // llama.cpp and vLLM can end a tool pass with "stop": its timings are not the reply's.
+  // llama.cpp and vLLM can end a tool pass with "stop".
   const toolPass =
     state.inToolPass || finish === "tool_calls" || finish === "function_call";
   if (toolPass) {

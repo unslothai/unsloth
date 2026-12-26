@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One mlx_unavailable verdict covers several packages, so the message must name the specific blocker."""
-
 from __future__ import annotations
 
 import sys
@@ -18,9 +16,7 @@ import utils.mlx_repair as mr  # noqa: E402
 
 
 def _fake_versions(monkeypatch, installed: dict[str, str]):
-    """Report `installed` as the distributions present, and nothing else."""
     from importlib.metadata import PackageNotFoundError
-
     def version(name: str) -> str:
         if name in installed:
             return installed[name]
@@ -30,7 +26,7 @@ def _fake_versions(monkeypatch, installed: dict[str, str]):
 
 
 def _healthy(**overrides: str) -> dict[str, str]:
-    """Healthy means the mlx_repair floors, so raising a floor does not break unrelated tests."""
+    """Healthy means the mlx_repair floors, so raising one breaks no unrelated test."""
     return {**{name: mr._mlx_minimum(name) for name in mr._MLX_MIN_VERSIONS}, **overrides}
 
 
@@ -89,7 +85,6 @@ def test_every_bad_package_is_listed_not_just_the_first(monkeypatch):
 
 
 def test_an_import_that_raises_is_reported_with_its_error(monkeypatch):
-    # Versions satisfied but import fails, as with an mlx-vlm built against another transformers.
     _fake_versions(monkeypatch, _healthy())
 
     def explode(module: str):
@@ -104,7 +99,6 @@ def test_an_import_that_raises_is_reported_with_its_error(monkeypatch):
 
 
 def test_versions_are_checked_before_imports(monkeypatch):
-    """A too-old package must be named without loading it into this process."""
     _fake_versions(monkeypatch, _healthy(**{"mlx-vlm": "0.1.0"}))
 
     def never(module: str):
@@ -135,7 +129,6 @@ def test_the_detail_line_never_raises_and_stays_short(monkeypatch):
 
 @pytest.mark.parametrize("reason", ["intel_mac", "no_gpu", "detection_failed", None])
 def test_only_the_mlx_verdict_carries_a_detail(monkeypatch, reason):
-    """Nothing else has anything specific to add, so nothing else may claim to."""
     from utils.hardware import hardware as hw
 
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", reason)
@@ -144,8 +137,6 @@ def test_only_the_mlx_verdict_carries_a_detail(monkeypatch, reason):
 
 
 def test_a_failed_forced_redetect_restores_the_detail(monkeypatch):
-    """A failed forced re-detect must restore the blocker detail too, not just the mlx_unavailable
-    verdict."""
     from utils.hardware import hardware as hw
 
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CPU)
@@ -178,8 +169,6 @@ def test_a_discarded_verdict_takes_the_detail_with_it(monkeypatch):
 
 
 def test_health_reads_the_detail_inside_the_guarded_snapshot(monkeypatch):
-    """A forced re-detect starting mid-read must not pair one pass's reason with another's
-    detail, which is what reading the global after the snapshot allowed."""
     import main
 
     monkeypatch.setattr(main._hw_module, "DEVICE", main._hw_module.DeviceType.CPU)
@@ -216,7 +205,6 @@ def test_the_gate_measures_the_stack_once(monkeypatch):
 
 
 def test_a_measurement_is_used_once_and_not_kept(monkeypatch):
-    """A list left over from an earlier pass describes a stack since re-measured."""
     from utils.hardware import hardware as hw
 
     monkeypatch.setattr(hw, "_MLX_BLOCKERS_MEASURED", None)
@@ -238,7 +226,6 @@ def test_a_healthy_gate_still_reads_as_usable(monkeypatch):
 
 
 def test_an_unreadable_gate_falls_back_to_the_bare_import(monkeypatch):
-    """mlx_repair should always import; a host where it cannot is not forced chat-only."""
     from utils.hardware import hardware as hw
 
     monkeypatch.setattr(hw, "_MLX_BLOCKERS_MEASURED", ["stale"])
@@ -271,7 +258,6 @@ def test_a_long_import_error_is_folded_to_one_bounded_line(monkeypatch):
 
 
 def test_a_malformed_installed_version_is_bounded_too(monkeypatch):
-    """Version metadata is read from disk, and an interrupted install can leave junk."""
     junk = "1.0\n" + "y" * 500
     _fake_versions(monkeypatch, _healthy(mlx = junk))
     monkeypatch.setattr(mr, "_mlx_runtime_import_blocker", lambda: None)
@@ -282,7 +268,6 @@ def test_a_malformed_installed_version_is_bounded_too(monkeypatch):
 
 
 def _fake_hardware(monkeypatch, calls: list[str]):
-    """Stand the real hardware module's re-detection down, keeping the module identity."""
     from utils.hardware import hardware as hw
 
     from contextlib import nullcontext
@@ -303,7 +288,6 @@ def test_a_repair_that_failed_validation_still_remeasures(monkeypatch):
 
 
 def test_a_repair_that_never_ran_does_not_remeasure(monkeypatch):
-    """Nothing changed, so re-running the mlx imports would cost latency for nothing."""
     called: list[str] = []
     _fake_hardware(monkeypatch, called)
     monkeypatch.setattr(mr, "attempt_mlx_repair", lambda: False)

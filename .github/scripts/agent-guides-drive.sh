@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Drive one coding agent against the running `unsloth run` server. Failures here are guide drift:
-# the recipe comes from `unsloth start <agent> --no-launch`.
-# Usage: agent-guides-drive.sh connection|file-edit <agent> | attribution-ab claude
+# Drives one agent; the recipe comes from `unsloth start <agent> --no-launch`, so a failure is guide drift.
 set -uo pipefail
 
 MODE="${1:?usage: agent-guides-drive.sh <mode> <agent>}"
@@ -80,7 +78,7 @@ assert_reply() {
     || guide_fail "expected a standalone pong reply"
 }
 
-# Sets TIMED_OUT on timeout; 137 counts only at the deadline, as OOM SIGKILL also gives 137.
+# Exit 137 counts as a timeout only at the deadline, as an OOM SIGKILL also gives 137.
 run_timed() {
   local out="$1"; shift
   TIMED_OUT=0
@@ -121,7 +119,7 @@ run_timed() {
     rc=$?
   fi
   local elapsed=$(( SECONDS - t0 ))
-  # Both 124 and 137 must agree with the clock; allow one second of slack for SECONDS truncation.
+  # Allow one second of slack for SECONDS truncation.
   local expired=0
   case "$TIMEOUT" in
     *[!0-9]*) [ "$rc" -eq 124 ] && expired=1 ;;
@@ -148,13 +146,12 @@ run_timed() {
 }
 
 # Read a value from an `export VAR=...` line in the --no-launch output.
-raw_env() {  # $1 = var name -> value (one shlex-quote layer stripped)
+raw_env() {
   local raw="$LOGS_DIR/connect-${AGENT}.txt"
   local v; v="$(sed -n "s/^export $1=//p" "$raw" | tail -1)"
   v="${v#\'}"; v="${v%\'}"; printf '%s' "$v"
 }
 
-# ── 5-agent start.py path: parse env + command from --no-launch ─────────
 # Sets CONNECT_ENV and CONNECT_CMD; also runs start.py's config writers as a side effect.
 parse_connect() {
   local raw="$LOGS_DIR/connect-${AGENT}.txt"
@@ -170,7 +167,6 @@ parse_connect() {
   fi
   echo "[$AGENT] connect --no-launch printed:"; cat_redacted "$raw"
   CONNECT_ENV="$(grep -E '^(export |unset )' "$raw" || true)"
-  # The launch command is the last line that is not an export or status line.
   CONNECT_CMD="$(grep -vE '^(export |unset |Unsloth |Updated |Disabled |Warning|Loading)' "$raw" \
     | grep -E '[^[:space:]]' | tail -1)"
   [ -n "$CONNECT_CMD" ] || guide_fail "could not parse a launch command from connect --no-launch output"
@@ -254,10 +250,7 @@ crosscheck_contract() {
   redact "$REDACTED_DIR"/* 2>/dev/null || true
 }
 
-# Heavyweight agents: shrink the request via their own config so CPU prefill fits the timeout.
-
-# platform_toolsets.cli must be set to [] explicitly to get zero tools. Needs PyYAML, so use
-# the interpreter from the `unsloth` venv.
+# platform_toolsets.cli must be [] for zero tools; PyYAML comes from the `unsloth` venv's python.
 patch_hermes_tools() {  # $1 = none|default
   # Check the raw var before appending /config.yaml; the joined path is never empty.
   local home; home="$(raw_env HERMES_HOME)"
@@ -333,8 +326,7 @@ print(f"[openclaw] agent ci tools = {agent.get('tools', 'default')}")
 PY
 }
 
-# Write start.py's env into a one-shot script instead of eval-ing it here.
-invoke_via_connect() {  # $1=outfile, rest=extra args appended to the command
+invoke_via_connect() {
   local out="$1"; shift
   local script="$LOGS_DIR/invoke-${AGENT}.sh"
   local real; real="$(mktemp)"
@@ -359,12 +351,11 @@ invoke_via_connect() {  # $1=outfile, rest=extra args appended to the command
   run_timed "$out" bash "$real"
   local rc=$?
   rm -f "$real"
-  redact "$out"  # the transcript can echo the token; scrub before upload
+  redact "$out"
   return "$rc"
 }
 
 case "$MODE" in
-  # ── connection: trivial prompt, assert a non-empty, error-free reply ────
   connection)
     PROMPT='Reply with exactly the single word: pong'
     OUT="$LOGS_DIR/${AGENT}-connection.txt"
@@ -386,9 +377,8 @@ case "$MODE" in
                   --model "unsloth/${UNSLOTH_MODEL_ID}" --message "$PROMPT" ;;
       *)        invoke_via_connect "$OUT" "$PROMPT" ;;
     esac
-    # Non-zero exit is drift even with output. A timeout is fatal: assert_reply cannot tell a reply from a banner.
+    # A timeout is fatal: assert_reply cannot tell a reply from a banner.
     rc=$?
-    # A cap is reported separately from drift; it is still fatal.
     if [ "${TIMED_OUT:-0}" = 1 ] && [ "${TURN_DONE:-0}" != 1 ]; then
       echo "::error::[$AGENT] the documented launch command started but never completed a turn within ${TIMEOUT}s. The recipe in ${CONNECT_REF} is not implicated: the transcript above shows what the CLI was doing when the cap hit. A connection or model-server failure looks like this; so does a headless prompt, which prints nothing at all." >&2
       exit 1
@@ -401,7 +391,6 @@ case "$MODE" in
     echo "[$AGENT] connection OK"
     ;;
 
-  # ── file-edit: deterministic 2-turn hello.py test (gemma-4-E4B-it) ──────
   file-edit)
     WORK="$WORKDIR_BASE/${AGENT}"
     rm -rf "$WORK"; mkdir -p "$WORK"
@@ -435,7 +424,6 @@ case "$MODE" in
             invoke_via_connect "$out" -p "$prompt"
           fi ;;
         claude)
-          # IS_SANDBOX=1 (exported above) authorizes --dangerously-skip-permissions.
           if [ "$cont" = "continue" ]; then
             invoke_via_connect "$out" "${CLAUDE_EDIT_FLAGS[@]}" --dangerously-skip-permissions -p --continue "$prompt"
           else
@@ -464,7 +452,6 @@ case "$MODE" in
     }
 
     invoke_turn "$OUT1" fresh "$T1"
-    # Fail on non-zero exit before trusting side effects.
     rc=$?
     [ "$rc" -eq 0 ] || [ "${TIMED_OUT:-0}" = 1 ] \
       || { echo "[$AGENT] turn-1 transcript:"; tail -40 "$OUT1" 2>/dev/null || true; \

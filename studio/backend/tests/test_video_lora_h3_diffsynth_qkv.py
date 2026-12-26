@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DiffSynth-Studio H3 LoRAs carry per-head fused qkv rows [heads, 3, head_dim]; contiguous thirds would mix heads."""
+"""DiffSynth H3 LoRAs store per-head qkv rows [heads, 3, head_dim]; contiguous thirds mix heads."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def test_diffsynth_fused_qkv_matches_the_raw_module(tmp_path, module, target):
 
 
 def test_diffsynth_rows_match_diffsynths_own_layout(tmp_path):
-    """DiffSynth's converter (utils/lora/minimax_h3.py) puts q / k / v rows at head * 384 + {0, 128, 256}."""
+    """DiffSynth puts q / k / v rows at head * 384 + {0, 128, 256}."""
     g = torch.Generator().manual_seed(0)
     a = {p: torch.randn(RANK, HIDDEN, generator = g) for p in "qkv"}
     b = {p: torch.randn(HEADS * HEAD_DIM, RANK, generator = g) for p in "qkv"}
@@ -89,7 +89,6 @@ def test_diffsynth_rows_match_diffsynths_own_layout(tmp_path):
 
 
 def test_community_files_keep_the_contiguous_thirds(tmp_path):
-    """Community files (#19818) store contiguous [q; k; v]."""
     a, b = _fused_lora(1)
     path = _save(
         tmp_path,

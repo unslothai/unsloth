@@ -3,8 +3,7 @@
 
 # Portions are derived from Cloudflare's joint_schema_model.py (https://huggingface.co/Cloudflare/clef),
 # Copyright 2026 Cloudflare, Inc., licensed under the Apache License, Version 2.0; the license text
-# is in unsloth/_vendor/clef/LICENSE. That file is vendored unmodified in unsloth/_vendor/clef: this
-# module imports its record encoding, layers and SystemOne answers, and adds Unsloth's head forward.
+# is in unsloth/_vendor/clef/LICENSE.
 
 import contextlib
 import math
@@ -72,8 +71,7 @@ def _disable_compile(error) -> None:
 
 
 class ClefLogits(list):
-    # Per record, per question logits like Cloudflare's head returns, plus the padded
-    # [questions, options] tensor they are views of (-1e4 past each question's options).
+    # flat_padded is [questions, options], -1e4 past each question's options.
     def __init__(self, flat_padded, records):
         rows = iter(range(flat_padded.shape[0]))
         super().__init__(
@@ -91,8 +89,7 @@ def _span_mask(starts, ends, begin, end, dtype):
 
 
 def _norm_pool_forward(hidden, weight, bias, memory_weight, starts, ends, eps, chunk, matmul_dtype):
-    # Normalizes hidden in fp32 one token chunk at a time, never keeping a full [B, L, hidden] fp32
-    # copy; the memory projection runs in matmul_dtype, as autocast runs the Cloudflare head
+    # Normalizes in fp32 per token chunk to avoid a full [B, L, hidden] fp32 copy.
     batch, length, _ = hidden.shape
     memory = hidden.new_empty((batch, length, memory_weight.shape[0]), dtype = matmul_dtype)
     pooled = hidden.new_zeros((batch, starts.shape[1], hidden.shape[-1]), dtype = weight.dtype)
@@ -339,8 +336,7 @@ def build_layout(records, device) -> dict:
 
 
 def _layer_norm(norm, x):
-    # Not Unsloth's compiled F.layer_norm: memory and queries recompile it mid-checkpoint, and the
-    # recompute's newer graph hands the first graph's backward unpadded mean / rstd strides (#13160).
+    # Unsloth's compiled F.layer_norm recompiles mid-checkpoint and breaks backward strides (#13160).
     layer_norm = getattr(functional, "_uncompiled_layer_norm", functional.layer_norm)
     return layer_norm(x, norm.normalized_shape, norm.weight, norm.bias, norm.eps)
 
@@ -378,9 +374,7 @@ def _pristine_checkpoint():
 
 @contextlib.contextmanager
 def _torch_checkpoint(enabled):
-    # Unsloth swaps torch.utils.checkpoint.checkpoint for its offloaded one, which rejects
-    # use_reentrant = False and which dynamo does not recognise as activation checkpointing
-    # (it matches the module attribute by identity), so the head runs under torch's own.
+    # Unsloth's checkpoint rejects use_reentrant = False.
     module, pristine = torch.utils.checkpoint, _pristine_checkpoint() if enabled else None
     current = module.checkpoint
     if pristine is None or pristine is current:

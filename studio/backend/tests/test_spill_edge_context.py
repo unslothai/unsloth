@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Where a MoE's weights just fit the card but no useful context does, its experts spill. #25213 counted them as
-spilled before the context walk: that plan has the drafter but cost context there (Qwen4-35B-A3B UD-IQ2_M on 16 GB:
-198,400 to 97,280 tokens). Studio now plans the drafter beside the longer context, which the expert cache pays for."""
-
 from __future__ import annotations
 
 import sys
@@ -25,7 +21,7 @@ pytestmark = pytest.mark.xdist_group("test_spill_edge_context")
 
 _IQ3 = "qwen4_35b_a3b_iq3xxs"
 _Q4 = "qwen4_35b_a3b_q4kxl"
-# (group, model, free MiB): the context and slots of v0.1.940, before #25213.
+# (group, model, free MiB): (context, slots) of v0.1.940, before #25213.
 _BEFORE = {
     ("cuda-linux", _IQ3, 17200): (131072, 4),
     ("cuda-linux", _IQ3, 17360): (186368, 4),
@@ -77,10 +73,9 @@ def test_every_plan_at_the_edge_keeps_the_context_and_drafts(plans):
 
 
 def test_the_longer_context_changes_nothing_else(plans):
-    """The plan of #25213 at 17,360 MiB: 154,368 tokens in 2 slots, a q8_0 cache, 1,536 tokens per prompt step."""
     plan = plans["cuda-linux", _IQ3, 17360]
     assert (plan.ctx, plan.slots, plan.kv, plan.ubatch) == (186368, 4, "q8_0", 1536)
-    # That one's margin at 17,200 MiB, and the reserve on top (the drafter's share grows with the slots and tokens).
+    # The 17,200 MiB plan's margin plus the edge reserve; drafter share grows with slots and tokens.
     kept = plans["cuda-linux", _IQ3, 17200].reserve
     assert plan.reserve >= kept + lc._SPILL_EDGE_RESERVE_MIB
 
@@ -116,7 +111,7 @@ def test_only_a_new_drafter_may_take_context(early, plan, keeps):
 
 
 def test_the_older_plan_never_costs_a_slot(tmp_path):
-    """Two cards: main holds the model on the GPUs in 2 slots, the older plan spilled it for 2,048 more tokens."""
+    """Main fits in 2 slots on GPU; the older plan spilled for 2,048 more tokens."""
     cid = f"cuda-linux|{_IQ3}|v24|g4|r64|two"
     second = "NVIDIA GeForce RTX 3060|12288|300|8.6"
     profiles = {"two": {"free_mib": 17600, "total_mib": 24564, "second_gpu": second}}
@@ -130,8 +125,7 @@ def _backend():
 
 
 def _load(early, plain, asked):
-    """The plan that starts and the passes; ``asked(plan)``: what the third pass makes of it and the longest context
-    its expert cache can pay for."""
+    """asked(plan) returns the third pass's plan and the longest context its expert cache can pay for."""
     passes = []
 
     @lc._plan_again_at_spill_edge
@@ -164,10 +158,8 @@ def test_the_drafter_joins_the_longer_context():
     early, plain = _plan(57856, 1), _plan(65536, 1, False, True)
     got, passes = _load(early, plain, lambda p: (p, p.ctx))
     assert got == _plan(65536, 1) and passes == ["early", "plain", 65536]
-    # The older plan's slots come with its context.
     got, _ = _load(_plan(89088, 2), _plan(131072, 4), lambda p: (p, p.ctx))
     assert got == _plan(131072, 4)
-    # Also where the early plan stayed on the card, without a drafter.
     got, _ = _load(_plan(40960, 2, False), _plan(65536, 2, False, True), lambda p: (p, p.ctx))
     assert got == _plan(65536, 2)
 

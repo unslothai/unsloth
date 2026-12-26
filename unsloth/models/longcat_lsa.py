@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""LongCat-Flash-Lite-Sparse (``LongcatCausalLM``, no model_type/auto_map/modeling code) on transformers' ``longcat_flash``.
-
-At seq_len <= index_topk the LSA indexer selects every causal position, so the model is the dense
-Lite network; the indexer weights are kept frozen only to load/save. Longer sequences train dense
-(differs from sparse inference; warned once). Identity experts are scaled by routed_scaling_factor
-as in transformers/vLLM (SGLang leaves them unscaled). The MTP head is not loaded.
-"""
+"""Runs the LSA model dense, which matches sparse inference only at seq_len <= index_topk."""
 
 import inspect
 import sys
@@ -40,9 +24,7 @@ _OE_RENAMES = (
     ("model.oe_embed_tokens", "model.ngram_embeddings.embedders."),
     ("model.oe_embed_proj", "model.ngram_embeddings.post_projs."),
 )
-# transformers 5's WeightRenaming form: the index is a capture group because 5.27 ends a pattern
-# that ends in a letter or digit on a name boundary (`oe_embed_tokens` no longer matches
-# `oe_embed_tokens7`). One group per side reverses on save (`embedders.(\d+)` back to the prefix).
+# Captures the index: transformers 5.27 no longer matches `oe_embed_tokens` in `oe_embed_tokens7`.
 _OE_WEIGHT_RENAMES = tuple((source + r"(\d+)", target + r"\1") for source, target in _OE_RENAMES)
 
 
@@ -200,8 +182,7 @@ def _classes():
             self.weights_proj = _FrozenWeight(heads, config.hidden_size)
 
     class LongcatNgramEmbedding(nn.Module):
-        """Lite's ``NgramEmbedding``. Takes embed_tokens' output, not the module: an accelerate
-        hook would otherwise move the whole token table to this card."""
+        """Takes embed_tokens' output, not the module: an accelerate hook would move the table to this card."""
 
         def __init__(self, config):
             super().__init__()
@@ -226,8 +207,7 @@ def _classes():
             shift,
             resets = None,
         ):
-            """``context`` shifted right within each segment, zero outside it. A segment ends at an
-            EOS or a -1 history mark, and starts again where ``resets`` is set."""
+            """Shifts `context` right within segments, zero-filled; EOS, a -1 history mark or `resets` starts a new one."""
             length = context.shape[-1]
             positions = torch.arange(length, device = context.device)
             ends = torch.where(

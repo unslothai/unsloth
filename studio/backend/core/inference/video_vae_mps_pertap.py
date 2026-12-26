@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple MPS: video VAE Conv3d runs as one Conv2d per temporal tap. Stock MPS Conv3d is slow below torch 2.14 and hung the GPU on a 1.7 GB bf16 call; oversized calls always take the chunked path.
-
-The patch wraps each instance's ``Conv3d._conv_forward``: the VAE's own causal padding runs first, so the conv sees bitwise the stock input.
-
-``UNSLOTH_VIDEO_VAE_MPS_PERTAP``: unset = automatic, ``0`` = stock Conv3d everywhere, ``1`` = every call on MPS.
-"""
+"""Stock MPS Conv3d is slow below torch 2.14 and can hang the GPU on oversized calls."""
 
 from __future__ import annotations
 
@@ -17,13 +12,12 @@ from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 PERTAP_ENV = "UNSLOTH_VIDEO_VAE_MPS_PERTAP"
-# torch from which MPS Conv3d is native-speed (measured on 2.14.1, M5 Max).
+# First torch whose MPS Conv3d runs at native speed.
 FAST_NATIVE_TORCH = (2, 14)
-# torch >= 2.14 shape rule (M5 Max, 2.14.1): at 1024ch per-tap won 1.11-1.74x up to 64x104 frames (2048ch 1.77x);
-# at 512ch it was a tie and at 256ch / 128x208 native was 1.63x faster. Larger frames at 1024ch were not measured.
+# From torch 2.14 per-tap was faster at 1024 or more channels up to 64x104 frames.
 WIDE_CHANNELS = 1024
 WIDE_MAX_HW = 8192
-# Any call with an input or output tensor over this takes the chunked per-tap path (panic guard, any torch).
+# Calls with an input or output tensor over this are chunked on any torch: a GPU panic guard.
 SIZE_GUARD_BYTES = 2**30
 CHUNK_BYTES = 256 * 2**20
 ENGAGE_DEVICE_TYPES = ("mps",)
@@ -50,7 +44,6 @@ def pertap_disabled() -> bool:
 
 
 def torch_version_tuple(version: str) -> tuple:
-    """``"2.10.0"`` / ``"2.14.0.dev20261101+cpu"`` -> ``(2, 10)``; unparsable -> ``(0, 0)``."""
     match = re.match(r"\s*(\d+)\.(\d+)", str(version or ""))
     return (int(match.group(1)), int(match.group(2))) if match else (0, 0)
 
@@ -69,13 +62,7 @@ def pertap_conv3d(
     groups: int = 1,
     chunk_bytes: int = CHUNK_BYTES,
 ) -> Any:
-    """``F.conv3d`` (zero padding) as one Conv2d per temporal tap, chunked over output frames.
-
-    Taps that read temporal padding are skipped (they contribute zero), so no frame-axis pad is built. Each tap's Conv2d
-    output is summed in fp32, bias added once, then cast to ``x.dtype``.
-
-    fp16: taps stay fp16 for speed; a chunk whose fp16 output is non-finite is redone with fp32 taps (one tap can
-    overflow, or finite rounded taps can sum past fp16 max)."""
+    """fp16 chunks with non-finite output are redone with fp32 taps; padding taps contribute zero and are skipped."""
     import torch
     import torch.nn.functional as F
 
@@ -94,7 +81,7 @@ def pertap_conv3d(
     acc_dtype = torch.promote_types(x.dtype, torch.float32)
     recheck = x.dtype == torch.float16
     frame_bytes = max(
-        # input frame (fp16: sized as its fp32 recompute copy)
+        # fp16 is sized as its fp32 recompute copy
         B * C * H * W * (4 if recheck else x.element_size()),
         B * O * ho * wo * 4,
         1,
@@ -167,7 +154,6 @@ def _autocast_on(torch: Any, device_type: str) -> bool:
 
 
 def _call_bytes(conv: Any, x: Any) -> tuple:
-    """(input bytes, output bytes) of this call as stock would run it."""
     itemsize = x.element_size()
     B, _, T, H, W = x.shape
     pad = conv.padding
@@ -237,10 +223,7 @@ def install(
     *,
     torch_version: Optional[str] = None,
 ) -> int:
-    """Wrap every ``nn.Conv3d._conv_forward`` in ``vae`` (encoder and decoder); returns how many carry the wrap.
-
-    Idempotent; skips convs whose ``_conv_forward`` something else already replaced. Device-agnostic: the per-call
-    gate only engages on MPS."""
+    """Skips convs whose _conv_forward something else already replaced."""
     if vae is None or pertap_disabled():
         return 0
     import torch
@@ -284,7 +267,6 @@ def install_on_pipe(
 
 
 def pertap_calls(vae: Any) -> int:
-    """How many Conv3d calls in ``vae`` took the per-tap path since load."""
     if vae is None or not callable(getattr(vae, "modules", None)):
         return 0
     return sum(int(getattr(m, _CALLS, 0)) for m in vae.modules())

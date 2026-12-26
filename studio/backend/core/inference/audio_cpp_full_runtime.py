@@ -2,8 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """The slim audio runtime runs on llama.cpp's ggml and lacks a few of audio.cpp's own kernels and weight types. A model
-it cannot run is started on the full package instead, which install_audio_cpp_prebuilt.py keeps (or downloads once) in
-``full/`` inside the slim install. A full install and a custom build never come here."""
+it cannot run goes to the full package, which install_audio_cpp_prebuilt.py keeps or downloads once in ``full/``."""
 
 from __future__ import annotations
 
@@ -20,13 +19,13 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# Written by the slim package's adapter whenever it refuses a weight type or an operation.
+# The slim package's adapter says so when it refuses a weight type or an operation.
 _REFUSED = re.compile(r"shared (?:llama\.cpp )?runtime", re.IGNORECASE)
 # SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV; Windows: abort(), illegal instruction, access violation, fast fail.
 _CRASHES = frozenset((-4, -6, -7, -8, -10, -11, 3, 0xC000001D, 0xC0000005, 0xC0000409))
 # SIGKILL, SIGTERM: Studio or the system ended it.
 _STOPPED = frozenset((-9, -15))
-# Models that need the full package; beside its binary, so the next slim release gets a new chance.
+# Models that need the full package; the next slim release drops the file and gets a new chance.
 _MODELS_FILE = "full_models.json"
 _INSTALL_TIMEOUT_SECONDS = 1800
 _models_lock = threading.Lock()
@@ -61,12 +60,11 @@ def _models(folder: Path) -> list[str]:
 
 
 def _key(model) -> str:
-    """The model with its variant: only one quant of it may hold the refused weights."""
+    """Per quant: only one of them may hold the refused weights."""
     return f"{model.id}:{getattr(getattr(model, 'variant', None), 'key', '')}"
 
 
 def needs_full(binary: str, model) -> bool:
-    """Whether the slim package already failed on this model and the full one ran it."""
     folder = _slim_dir(binary)
     return folder is not None and _key(model) in _models(folder)
 
@@ -83,8 +81,7 @@ def slim_failed(
     *,
     starting: bool = False,
 ) -> bool:
-    """Whether the full package should take over: the slim one refused the model or crashed, or did not even start, for
-    a reason that is not one of the known ones (out of memory, no GPU, broken file), which the full one would share."""
+    """Not for a known failure (out of memory, no GPU, broken file): the full package would share it."""
     if not is_slim(binary):
         return False
     if refused(text):
@@ -97,7 +94,7 @@ def slim_failed(
 
 
 def remember(binary: str, model) -> None:
-    """``model`` ran on the full package after the slim one failed: go straight there from now on."""
+    """Only after the full package ran the model."""
     folder = _slim_dir(binary)
     if folder is None:
         return
@@ -126,7 +123,6 @@ def _installed_full(folder: Path) -> Optional[str]:
 
 
 def full_binary(binary: str, cancel_event: Optional[threading.Event] = None) -> str:
-    """The full package's server beside the slim ``binary``, downloaded when it is not there yet."""
     from core.inference.audio_cpp_server import AudioCppUnavailableError
 
     folder = _slim_dir(binary)

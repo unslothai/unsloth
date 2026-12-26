@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * `memoryTotalGb` is `total_memory / 1024**3`, so its label must say GiB; the field name
- * cannot change without churning the API.
- */
-
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
@@ -21,7 +16,7 @@ const RENDERERS = [
   "features/settings/tabs/about-tab.tsx",
 ];
 
-// Bounded to one literal segment, so a later unrelated GB cannot pair with an earlier total.
+// One literal segment, so a later unrelated GB cannot pair with a total.
 const SUFFIXED = /\$\{[^}]*(?:memoryTotalGb|vramTotalGb|systemRamTotalGb|gpuMemoryGb)[^}]*\}[^`$]*?\b(GiB|GB)\b/g;
 
 test("VRAM and RAM totals are labelled GiB, not GB", () => {
@@ -31,7 +26,6 @@ test("VRAM and RAM totals are labelled GiB, not GB", () => {
     const source = readFileSync(new URL(relative, SRC), "utf8");
     const matches = [...source.matchAll(SUFFIXED)];
 
-    // Per file, not summed, so one renderer cannot drop to zero matches.
     assert.ok(matches.length > 0, `${relative}: no labelled total found`);
 
     for (const match of matches) {
@@ -48,7 +42,6 @@ test("VRAM and RAM totals are labelled GiB, not GB", () => {
   );
 });
 
-// The floating monitor formats through monitor-details.ts.
 const HELPER_RENDERERS = [
   "components/monitor-details.ts",
   "features/settings/tabs/resources-tab.tsx",
@@ -56,7 +49,7 @@ const HELPER_RENDERERS = [
 
 // `{est}` stays decimal GB: estimateLoadingVram divides by 1e9.
 const LOCALES = new URL("../src/i18n/locales/", import.meta.url);
-// Binary first: GiB has to win the alternation before GB can match its tail.
+// GiB must precede GB in the alternation so it wins.
 const UNIT = /\{total\}\s*(GiB|Gio|ГиБ|GB|Go|ГБ)/;
 const BINARY_UNITS = ["GiB", "Gio", "ГиБ"];
 
@@ -86,14 +79,12 @@ test("helper-formatted totals pick the GiB helper, not the disk one", () => {
     assert.ok(helper, `${relative}: no formatGiB helper`);
     assert.match(helper[0], /`.*GiB`/, `${relative}: formatGiB does not suffix GiB`);
 
-    // formatGb is the decimal disk one, so no memory value may reach it.
     for (const call of source.matchAll(/(?<!function )formatGb\(([^)]*)\)/g)) {
       assert.match(call[1], /disk/i, `${relative}: ${call[0]} formats memory as decimal GB`);
     }
   }
 });
 
-// Both memory surfaces use one module dividing by 1024; deleting a listed formatter fails.
 const BINARY_FORMATTERS: [string, string][] = [
   ["lib/memory/format.ts", "formatGiB"],
   ["lib/memory/format.ts", "formatBytesGiB"],
@@ -120,7 +111,6 @@ test("every shared memory formatter names a binary unit", () => {
   }
 });
 
-// Back-compat aliases could be redefined as functions and shadow the shared formatter.
 const ALIAS_ONLY = [
   "lib/model-memory.ts",
   "features/model-picker/model-config/memory-fit.ts",

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""unsloth export and list-checkpoints must seed the cache env before importing the backend."""
-
 import json
 import os
 import subprocess
@@ -14,7 +12,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# Own interpreter: the seeding is process-global, so in-process results depend on test order.
+# Own interpreter: seeding is process-global, so in-process results depend on test order.
 PROBE = textwrap.dedent(
     """
     import json, os, sys, types
@@ -84,7 +82,7 @@ def test_export_commands_seed_compile_location(tmp_path, command_name):
 
     env = dict(os.environ)
     env.pop("UNSLOTH_COMPILE_LOCATION", None)
-    # Both outrank UNSLOTH_HOME, and conftest.py sets a session-scoped UNSLOTH_STUDIO_HOME.
+    # Both outrank UNSLOTH_HOME, and conftest.py sets UNSLOTH_STUDIO_HOME.
     for key in ("UNSLOTH_STUDIO_HOME", "STUDIO_HOME", "UNSLOTH_PORTABLE"):
         env.pop(key, None)
     env.update(
@@ -113,7 +111,7 @@ def test_export_commands_seed_compile_location(tmp_path, command_name):
 
 
 def test_node_discovery_does_not_build_the_cache_tree(tmp_path):
-    """Node discovery is a read, so it must not go through setup_cache_env(), which creates dirs."""
+    """setup_cache_env() creates dirs, so node discovery must not go through it."""
     home = tmp_path / "home"
     (home / ".unsloth" / "studio").mkdir(parents = True)
     probe = (

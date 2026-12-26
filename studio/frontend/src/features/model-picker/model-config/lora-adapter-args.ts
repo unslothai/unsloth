@@ -3,7 +3,7 @@
 
 const SCALE = /^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/;
 
-/** Example path in the server's own form: the file is read on that host. */
+/** Server-side path form: the server reads the file. */
 export function loraAdapterPathPlaceholder(deviceType: string): string {
   return deviceType === "windows"
     ? "C:\\path\\to\\adapter-lora.gguf"
@@ -18,7 +18,7 @@ export interface AttachedLoraAdapter {
 }
 
 function splitScaled(value: string): { path: string; scale: number | null } {
-  // FNAME:SCALE; the last colon, so a Windows drive letter stays part of the path.
+  // Split at the last colon, so a Windows drive letter stays in the path.
   const colon = value.lastIndexOf(":");
   if (colon > 0) {
     const tail = value.slice(colon + 1);
@@ -172,7 +172,7 @@ export interface LoraAdapterChoice {
   baseModel: string | null;
 }
 
-/** Hub downloads as scan rows. The name keeps the file's folder: a repo can hold a/adapter.gguf and b/adapter.gguf. */
+/** Keep the folder in the name: a repo can hold two adapter.gguf files. */
 export function downloadedLoraRows(
   adapters: readonly { repo_id: string; filename: string; path: string }[],
 ) {

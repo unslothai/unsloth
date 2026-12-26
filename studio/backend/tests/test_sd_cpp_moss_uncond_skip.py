@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native (sd.cpp) MOSS-Image negative-branch skip per checkpoint, on both transports: SFT sends
-moss_uncond_skip=false, Base the sigma-percent window 0 .. 0.5, the kill switch and every other family nothing."""
-
 from __future__ import annotations
 
 import pytest
@@ -124,7 +121,7 @@ def test_oneshot_argv_carries_the_checkpoint_window(pick, expected):
 
 
 def test_a_base_gguf_resolved_to_the_sft_base_repo_still_windows():
-    # The Base pick is recognised from its repo / filename even when base_repo resolved to the family's SFT base.
+    # The Base pick is read from repo / filename even if base_repo resolved to the SFT base.
     assert (
         _server_sample_params(*_BASE, base_repo = "OpenMOSS-Team/MOSS-Image-SFT")["extra_sample_args"]
         == BASE_ARGS

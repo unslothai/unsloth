@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
@@ -452,6 +453,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
         getState: () => ({
           params: { checkpoint: "local/model" },
           incognito: false,
+          draftMemoryOff: [],
           activeGgufVariant: null,
         }),
       },
@@ -510,7 +512,7 @@ test("a message whose file fails while sending comes back, above what was typed 
       submittedChoice: { current: null },
       preStreamThreadIds: ["chat"],
       parseExternalModelId: () => null,
-      useChatRuntimeStore: { getState: () => ({ params: {} }) },
+      useChatRuntimeStore: { getState: () => ({ params: {}, draftMemoryOff: [] }) },
       preStreamRunReservationRef: { current: null },
       cancelAudioUpload: nothing,
       claimThreadCreation: nothing,

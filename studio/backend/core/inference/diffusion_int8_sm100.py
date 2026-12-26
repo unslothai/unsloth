@@ -159,10 +159,6 @@ def gemm_ok(index: int) -> bool:
         return ok
 
 
-def gemm_armed(index: Any) -> bool:
-    return bool(_GEMM_OK.get(index))
-
-
 _SHAPES: dict = {}
 _SHAPES_MAX = 4096
 
