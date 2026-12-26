@@ -2932,7 +2932,10 @@ def _folder_fallback_file_key(model_id: str, ignoring: Optional[str] = None) -> 
     import os
 
     from core.inference.model_ids import hf_cache_repo_id
+    from utils.paths.storage_roots import share_outside_account
 
+    if share_outside_account(model_id):
+        return None
     split = split_quant_suffix(model_id)
     # A real file such as ``M:Q6_K.gguf`` is not a folder selector.
     if split is None and not os.path.lexists(model_id):
@@ -4735,6 +4738,8 @@ class LanAccessResponse(BaseModel):
     state: Literal["off", "online", "error"]
     urls: list[str] = []
     public_urls: list[str] = []
+    silent_urls: list[str] = []
+    firewall_program: Optional[str] = None
     error: Optional[str] = None
     auto_start: bool
 

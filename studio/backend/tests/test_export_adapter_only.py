@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A run that exports only the LoRA does not download, read or place the base model's weights."""
-
 import asyncio
 import contextlib
 import queue
@@ -61,7 +59,7 @@ def test_a_run_of_lora_exports_alone_asks_for_no_base(monkeypatch, exports, adap
     for name in ("export_merged_model", "export_gguf", "export_lora_adapter"):
         monkeypatch.setattr(export_routes, name, export)
     monkeypatch.setattr(export_routes, "cleanup_export_memory", cleanup)
-    # A caller's own flag does not turn a merged export into one without a base.
+    # A caller's flag must not drop the base from a merged export.
     request = ExportRunRequest(
         op_id = "op",
         load = {"checkpoint_path": "/runs/a", "adapter_only": True},
@@ -78,7 +76,7 @@ def test_other_exports_are_refused_after_a_load_without_the_base(export_type):
 
     responses = queue.Queue()
     backend = types.SimpleNamespace(adapter_only = True)
-    # Refused before the pruning, which would merge the LoRA into the missing weights.
+    # Refuse before pruning, which merges the LoRA into missing weights.
     cmd = {"export_type": export_type, "save_directory": "/tmp/o", "reap": {"ratio": 0.5}}
     _handle_export(backend, cmd, responses)
     answers = [responses.get_nowait() for _ in range(responses.qsize())]
@@ -109,7 +107,6 @@ def _tiny_adapter(
     dtype = None,
     **lora,
 ):
-    """A base folder with a config and no weights, and an adapter trained on it."""
     import torch
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM
@@ -190,7 +187,7 @@ def test_a_lora_that_peft_saves_with_base_embeddings_is_told_apart(
 
     _stub_downloads(monkeypatch)
     base, adapter = _tiny_adapter(tmp_path, target_modules = ["q_proj", target])
-    # As written with save_embedding_layers = False: nothing in the file hints at the embeddings.
+    # save_embedding_layers = False leaves no embedding tensors in the file.
     weights = adapter / "adapter_model.safetensors"
     tensors = {name: value for name, value in load_file(weights).items() if ".lora_" in name}
     save_file(tensors, weights, metadata = {"format": "pt"})
@@ -203,7 +200,7 @@ def test_a_lora_that_peft_saves_with_base_embeddings_is_told_apart(
 
 @pytest.mark.parametrize("target, reads_base", [("experts.down_proj", True), ("q_proj", False)])
 def test_a_lora_on_gemma4_experts_needs_their_scales(hf_stack, target, reads_base):
-    """Its GGUF LoRA multiplies router.per_expert_scale into lora_B: zeros there would silence it."""
+    """Zeros in router.per_expert_scale would silence the GGUF LoRA's lora_B."""
     from core.export.adapter_only import export_reads_base
     from peft import LoraConfig, get_peft_model
 
@@ -252,21 +249,20 @@ def test_the_base_is_built_from_its_config_and_the_adapter_saves_unchanged(
     download = downloads.snapshot_download_with_xet_fallback
     load = PreTrainedModel.__dict__["from_pretrained"]
     base, adapter = _tiny_adapter(tmp_path)
-    with pytest.raises(OSError):  # there are no weights to load
+    with pytest.raises(OSError):
         AutoModelForCausalLM.from_pretrained(base)
 
     with base_without_weights():
-        # Unsloth calls this for a Hub base, and a snapshot without weights is an error to it.
+        # To Unsloth, a Hub snapshot without weights is an error.
         downloads.snapshot_download_with_xet_fallback("org/base", ignore_patterns = ["*.onnx"])
         model = AutoModelForCausalLM.from_pretrained(base, dtype = hf_stack.float16)
         embedding = model.get_input_embeddings().weight
         with hf_stack.no_grad():
             embedding[3] = 0  # Unsloth clears the padding row (Qwen, Mistral, gpt-oss)
-        # Loaders cast the base (float32 on a CPU without bfloat16): that must not write it out in full.
+        # A cast of the base must not write it out in full.
         model = model.float()
         model = PeftModel.from_pretrained(model, str(adapter), is_trainable = True)
     assert not calls
-    # Nothing stays replaced, and a failure restores both too.
     assert PreTrainedModel.__dict__["from_pretrained"] is load
     assert downloads.snapshot_download_with_xet_fallback is download
     with contextlib.suppress(ValueError), base_without_weights():
@@ -343,7 +339,7 @@ def _backend(
         # This one's export needs base weights.
         (True, True, True, None, [True, False], False),
         (True, True, False, RuntimeError("needs its weights"), [True, False], False),
-        # No such base, or a gated one: the full load would only ask again and say the same.
+        # A missing or gated base would fail a full load too.
         (True, True, False, PermissionError("org/base is gated"), [True], None),
         (True, False, False, None, [False], False),
         (False, True, False, None, [False], False),
@@ -392,7 +388,6 @@ def test_the_full_load_stays_for_every_other_case(
 def test_a_base_that_cannot_be_built_without_weights_is_loaded_in_full(
     hf_stack, tmp_path, monkeypatch
 ):
-    """The real context, and a loader that insists on the weights as Unsloth's download check does."""
     import huggingface_hub.errors  # noqa: F401 - before the stubs below replace the package
     from core.export import adapter_only
     from transformers import PreTrainedModel
@@ -415,5 +410,4 @@ def test_a_base_that_cannot_be_built_without_weights_is_loaded_in_full(
     ok, message = backend.load_checkpoint(str(adapter), adapter_only = True)
     assert ok, message
     assert replaced == [True, False]
-    # The base is there now, so nothing about this load is limited to the LoRA.
     assert backend.adapter_only is False

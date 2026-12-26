@@ -3657,6 +3657,7 @@ export const it = {
             vllm: "Cache di vLLM",
             unslothCompiled: "Moduli compilati di Unsloth",
             mlxDiffusion: "Modelli di immagini convertiti per Mac",
+            unslothFp8: "Modelli convertiti in FP8",
             hfXet: "Cache di trasferimento Hugging Face",
             hfAssets: "Cache delle risorse Hugging Face",
             hfDatasets: "Cache dei set di dati Hugging Face",

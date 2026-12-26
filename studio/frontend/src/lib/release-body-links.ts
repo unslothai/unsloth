@@ -25,10 +25,9 @@ const LINK_BASE = "https://github.com/unslothai/unsloth/blob/main/";
 const IMAGE_BASE = "https://raw.githubusercontent.com/unslothai/unsloth/main/";
 
 const NESTED_LABEL = String.raw`((?:[^[\]\\]|\\.|\[(?:[^[\]\\]|\\.)*\])*)`;
-// Only ASCII punctuation is escapable.
 const ESCAPABLE = String.raw`[!-/:-@[-\`{-~]`;
 const DESTINATION_CHAR = String.raw`\\${ESCAPABLE}|[^\s()]`;
-// Unrolled to cmark's paren nesting limit, as GitHub renders.
+// Unrolled to cmark's paren nesting limit.
 const MAX_DESTINATION_NESTING = 32;
 
 function nestedParens(depth: number): string {
@@ -131,7 +130,7 @@ function maskInline(
       index = span.end;
       continue;
     }
-    // `<!-->` is a complete comment, so the closer may overlap.
+    // The closer may overlap: `<!-->`.
     const close = line.indexOf(COMMENT_CLOSE, start + 2);
     if (close < 0) {
       if (closesBelow) {
@@ -406,7 +405,7 @@ function classify(lines: string[]): Classified {
       content === visible
         ? ""
         : source.slice(0, source.length - content.length);
-    // Taken before hiding the opener: its indent still closes a list item.
+    // Read before hiding: the opener's indent still closes a list item.
     const opensRaw = !carried && RAW_HTML_OPEN.test(content);
     track(
       !(hidden || carried) && (opensRaw || !line.trim())

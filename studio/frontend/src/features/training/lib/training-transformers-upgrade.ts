@@ -106,7 +106,7 @@ export async function confirmTrainingTransformersUpgrade({
       };
     }
     if (installable) {
-      // Installing is irreversible and blocks 4-bit resume.
+      // Installing is permanent and blocks 4-bit resume.
       return {
         proceed: false,
         error: getTrainingResumeUpgradeWouldStrandMessage(modelName),

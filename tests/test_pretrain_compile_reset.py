@@ -16,7 +16,7 @@ from unsloth.models._utils import (
 
 
 class _Trainer:
-    """Minimal ``self`` stand-in: the reset only reads ``self.model``."""
+    """The reset only reads ``self.model``."""
 
 
 def test_reset_helper_is_importable_and_exported():
@@ -68,7 +68,7 @@ def test_grad_enabled_forward_marks_seen_no_grad_does_not():
 
 
 def test_reset_clears_seen_and_warns_when_a_stray_forward_was_seen(monkeypatch):
-    # The reset is skipped when UNSLOTH_COMPILE_DISABLE=1, which CI may set.
+    # CI may set UNSLOTH_COMPILE_DISABLE=1, which skips the reset.
     monkeypatch.setenv("UNSLOTH_COMPILE_DISABLE", "0")
     m = torch.nn.Linear(2, 2)
     _unsloth_install_pretrain_detector(m)

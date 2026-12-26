@@ -236,7 +236,7 @@ function budgetedGpuMemoryGb(
     if (deviceReserved > 0) {
       partialSharedDemand += deviceSharedDemand;
     } else {
-      // fully shared vulkan rows may be duplicate icd views of one physical device.
+      // Fully shared Vulkan rows may be duplicate ICD views of one device.
       fullySharedDemand = Math.max(fullySharedDemand, deviceSharedDemand);
     }
     sharedPool = Math.max(sharedPool, hostBacked);
@@ -260,7 +260,7 @@ export interface MemoryCapacityInput {
   hostSharesSystemRam: boolean;
   systemRamTotalGb: number;
   unifiedMemory: boolean;
-  /** False on a ROCm APU (GPU figure is a BIOS-carved window onto RAM), true on Apple. Defaults to true. */
+  /** False on a ROCm APU (GPU figure is a BIOS carve-out of RAM), true on Apple; default true. */
   unifiedPoolReportedAsGpuMemory?: boolean;
   gpuBudgetFraction?: number;
 }
@@ -399,6 +399,7 @@ export interface FreeCapacityDevice extends FreeVramDevice {
   index: number;
   indexKind?: string | null;
   memoryFreeKnown?: boolean;
+  dedicatedMemoryReported?: boolean;
 }
 
 export interface FreeCapacityInput {
@@ -433,17 +434,20 @@ export function resolveFreeGpuCapacityGb({
   loadedGpuIds,
   loadedGpuIndexKind,
 }: FreeCapacityInput): FreeCapacityGb {
-  if (unifiedMemory && !unifiedPoolReportedAsGpuMemory) {
+  const pinned =
+    pinnedGpuIds && pinnedGpuIds.length > 0
+      ? devices.filter((device) => pinnedGpuIds.includes(device.index))
+      : devices;
+  const dedicatedReported =
+    pinned.length > 0 &&
+    pinned.every((device) => device.dedicatedMemoryReported && device.memoryFreeKnown);
+  if (unifiedMemory && !unifiedPoolReportedAsGpuMemory && !dedicatedReported) {
     return {
       gb: systemRamAvailableKnown ? usableSystemRamGb : 0,
       known: systemRamAvailableKnown === true,
       reserveDeficitGb: systemRamReserveDeficitGb,
     };
   }
-  const pinned =
-    pinnedGpuIds && pinnedGpuIds.length > 0
-      ? devices.filter((device) => pinnedGpuIds.includes(device.index))
-      : devices;
   const residentDevices = loadedGpuIds?.length
     ? pinned.filter(
         (device) =>

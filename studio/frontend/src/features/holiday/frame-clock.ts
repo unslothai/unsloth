@@ -79,7 +79,7 @@ const subscribers = new Set<Frame>();
 let raf = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let last = 0;
-// Last timer wake. A rAF stamped before it wasn't vsync-held (stale clock), so draw from the timer.
+// A rAF stamped before the last timer wake wasn't vsync-held; draw from timer.
 let timerAt = Number.NEGATIVE_INFINITY;
 let stale = false;
 // Timer pre-stepped: stepping in rAF costs Blink a frame.

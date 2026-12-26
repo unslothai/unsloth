@@ -254,6 +254,11 @@ def _hf_device_error(device: str) -> Optional[str]:
     return None
 
 
+def _four_bit_runs_here() -> bool:
+    from studio.backend.utils.bnb_stand_in import low_bit_support
+    return low_bit_support().four_bit
+
+
 def _hflm_4bit(HFLM):
     # transformers 5 removed from_pretrained(load_in_4bit=...), which HFLM forwards verbatim
     class _HFLM4bit(HFLM):
@@ -1106,7 +1111,7 @@ def evaluate(
             model_args["max_length"] = max_seq_length
             model_args.update(thinking_off)
             if load_in_4bit and device.startswith("cuda"):
-                if find_spec("bitsandbytes") is not None:
+                if _four_bit_runs_here():
                     model_args["load_in_4bit"] = True
                 else:
                     typer.echo("Note: bitsandbytes is not installed, loading in full precision.")
@@ -1174,7 +1179,7 @@ def evaluate(
         else:
             from unsloth import FastLanguageModel
 
-            if load_in_4bit and find_spec("bitsandbytes") is None:
+            if load_in_4bit and not _four_bit_runs_here():
                 typer.echo("Note: bitsandbytes is not installed, loading in full precision.")
                 load_in_4bit = False
             load_kwargs = dict(

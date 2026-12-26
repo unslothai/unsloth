@@ -15,7 +15,6 @@ export type KeylessApiAccessSettings = {
   scope: KeylessApiAccessScope;
   tools: boolean;
   exposure: KeylessApiAccessExposure | null;
-  /** Set when a managed account turns keyless off install-wide, whatever scope is saved. */
   suspendedByAccounts: boolean;
 };
 

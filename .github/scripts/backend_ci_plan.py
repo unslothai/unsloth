@@ -61,7 +61,6 @@ LOADED_THROUGH_OTHERS = frozenset(
 
 
 def loaded_by_the_backend() -> frozenset[str]:
-    """Files of unsloth/ a change of which runs every shard. A new one the backend names by path needs no edit here."""
     found = set(LOADED_THROUGH_OTHERS)
     for path in BACKEND.rglob("*.py"):
         if "tests" in path.relative_to(BACKEND).parts:

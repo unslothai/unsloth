@@ -143,7 +143,7 @@ if not UNSLOTH_ENABLE_LOGGING:
     sys.stderr = HidePrintMessage(sys.stderr)
     # https://github.com/pytorch/FBGEMM/blob/d99cd96490ec4aabac2ee95b1e76ea4dcfcfa628/fbgemm_gpu/experimental/gemm/triton_gemm/utils.py#L43-L52
     sys.stderr.add_filter("TMA benchmarks will be running")
-    # CUTLASS/FBGEMM MMA instruction error on SM90 vs SM100 (Blackwell) GPUs: https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp
+    # MMA: https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp
     sys.stderr.add_filter("Arch conditional MMA instruction used without targeting")
     sys.stderr.add_filter("CUTE_INVALID_CONTROL_PATH")
     sys.stderr.add_filter("Trying to use tma without CUTE_ARCH_TMA")
@@ -2082,9 +2082,7 @@ def _text_block_format(
     key,
     with_tools = False,
 ):
-    """How a template reads [{"type": "text", key: ...}] of this role ("call" is an answer with tool calls): "same" (as
-    it is), "text" (under that key), "string" when it only reads strings and stops at a list, or "silent" when it drops
-    or prints the list instead."""
+    """How a template reads text blocks: "same", "text" (own key), "string" (stops at list), "silent" (drops/prints)."""
     function = {"name": "f", "arguments": {}}
     calls = {"tool_calls": [{"id": "abcdefghi", "type": "function", "function": function}]}
     schema = {"type": "object", "properties": {}}
@@ -2140,9 +2138,7 @@ def _text_blocks(content):
 
 
 def _text_blocks_as_the_template_reads(conversations, chat_template, render, with_tools):
-    """Templates that only read strings: with a content like [{"type": "text", "text": ...}] Llama 3 prints the Python
-    list, Qwen's own Qwen3 template writes an empty turn and most others stop. Chats with pictures and templates that read
-    the list stay as they are."""
+    """For string-only templates, which print, blank or reject text-block lists; pictures and list readers stay."""
 
     def adapted(message):
         if not has_blocks(message):
@@ -2185,8 +2181,7 @@ def _reads_harmony_thinking(chat_template):
 
 
 def _harmony_messages_as_fields(turns):
-    """Harmony transcripts have a message per channel and a system plus a developer message. The gpt-oss template writes
-    the analysis message as one more final answer, and leaves the second instruction message out."""
+    """The gpt-oss template writes analysis as an extra final answer and omits the second instruction message."""
 
     def set_fields(turn):
         return {key for key, value in turn.items() if value is not None and value != []}
@@ -11342,6 +11337,41 @@ def fix_accelerate_dtensor_check_without_torch_distributed():
     return True
 
 
+def _fix_accelerate_unwrap_of_plain_models(torch):
+    try:
+        from accelerate import Accelerator
+    except Exception:
+        return False
+    original = getattr(Accelerator, "unwrap_model", None)
+    if original is None:
+        return False
+    if getattr(original, "__unsloth_patched__", False):
+        return True
+
+    @functools.wraps(original)
+    def unwrap_model(self, model, *args, **kwargs):
+        keep_fp32 = kwargs.get("keep_fp32_wrapper", args[0] if args else True)
+        if (
+            len(args) <= 2
+            and kwargs.keys() <= {"keep_fp32_wrapper", "keep_torch_compile"}
+            and isinstance(model, torch.nn.Module)
+            and not {"module", "_fsdp_wrapped_module", "_orig_mod"} & model._modules.keys()
+            and "_orig_mod" not in model.__dict__
+            # All that keep_fp32_wrapper = False undoes: the mixed precision forward and Transformer Engine layers.
+            and (
+                keep_fp32
+                or "_original_forward" not in model.__dict__
+                and not getattr(model, "_converted_to_transformer_engine", False)
+            )
+        ):
+            return model
+        return original(self, model, *args, **kwargs)
+
+    unwrap_model.__unsloth_patched__ = True
+    Accelerator.unwrap_model = unwrap_model
+    return True
+
+
 def fix_accelerate_compiled_region_walks():
     if importlib.util.find_spec("accelerate") is None:
         return False
@@ -11366,6 +11396,7 @@ def fix_accelerate_compiled_region_walks():
 
     has_compiled_regions.__unsloth_patched__ = True
     acc_other.has_compiled_regions = has_compiled_regions
+    _fix_accelerate_unwrap_of_plain_models(torch)
     utils = sys.modules.get("accelerate.utils")
     if getattr(utils, "has_compiled_regions", None) is original:
         utils.has_compiled_regions = has_compiled_regions
@@ -12225,6 +12256,31 @@ def patch_peft_lora_only_bias():
     for module in (save_and_load, peft.utils, peft.peft_model, peft):
         if getattr(module, "get_peft_model_state_dict", None) is original:
             module.get_peft_model_state_dict = patched
+
+
+def patch_peft_normed_embeddings():
+    """trainable_token_indices: PEFT reads the rows itself, past the norm inside Muse's and Inkling's embedding."""
+    try:
+        import torch
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
+    except ImportError:
+        return
+    original = getattr(TrainableTokensLayer, "forward_adapters", None)
+    names = getattr(getattr(original, "__code__", None), "co_names", ())
+    if "get_merged_weights" not in names or any("embed_norm" in name for name in names):
+        return
+
+    @functools.wraps(original)
+    def forward_adapters(self, x, active_adapters, *args, **kwargs):
+        norm = getattr(self.base_layer, "embed_norm", None)
+        if norm is None or not isinstance(self.base_layer, torch.nn.Embedding):
+            return original(self, x, active_adapters, *args, **kwargs)
+        # A mixed batch also passes adapters without token rows: PEFT then runs the embedding itself, norm included.
+        active_adapters = [name for name in active_adapters if name in self.trainable_tokens_delta]
+        out = original(self, x, active_adapters, *args, **kwargs)
+        return out if self.disable_adapters or self.merged or not active_adapters else norm(out)
+
+    TrainableTokensLayer.forward_adapters = forward_adapters
 
 
 def patch_peft_shared_active_adapter():

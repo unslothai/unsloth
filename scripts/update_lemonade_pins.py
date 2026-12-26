@@ -28,7 +28,7 @@ PINS_PATH = Path(__file__).resolve().parents[1] / "studio" / "lemonade_prebuilt_
 _API = "https://api.github.com"
 _TIMEOUT_S = 60
 _CHUNK = 1 << 20
-# Newest symbol versions Ubuntu 24.04 ships; FastFlowLM's own Linux build already needs glibc 2.39.
+# Newest symbol versions Ubuntu 24.04 ships.
 LINUX_ABI_LIMITS = {
     "GLIBC": (2, 39),
     "GLIBCXX": (3, 4, 33),
@@ -82,7 +82,6 @@ def fetch_stable_releases(repo: str) -> list[dict]:
 
 
 def tar_abi_needs(fileobj) -> Needs:
-    """Newest symbol version per LINUX_ABI_LIMITS library that any ELF file in a .tar.gz references."""
     newest: Needs = {}
     with tarfile.open(fileobj = fileobj, mode = "r:gz") as archive:
         for member in archive:
@@ -97,7 +96,6 @@ def tar_abi_needs(fileobj) -> Needs:
 
 
 def hash_asset(url: str) -> tuple[str, int, Optional[Needs]]:
-    """sha256, size and, for a Linux tarball, the newest system library versions its binaries need."""
     digest = hashlib.sha256()
     size = 0
     with tempfile.TemporaryFile() as tmp:
@@ -120,7 +118,6 @@ def _dotted(version: tuple[int, ...]) -> str:
 
 
 def version_key(version: str) -> tuple[int, ...]:
-    """11.9.0 < 2026.41.1 and v1.0.3 < v1.0.7; anything else is not a release version."""
     parts = version.lstrip("v").split(".")
     if not parts or not all(part.isdigit() for part in parts):
         raise ValueError(f"{version!r} is not a numeric release version.")
@@ -170,7 +167,6 @@ def updated_section(
 
 
 def newer_releases(releases: list[dict], pinned: str) -> list[dict]:
-    """Releases with a numeric tag above the pin, newest first."""
     newer = []
     for release in releases:
         try:

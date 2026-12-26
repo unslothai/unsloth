@@ -3923,6 +3923,7 @@ export const zhTW = {
             vllm: "vLLM 快取",
             unslothCompiled: "Unsloth 已編譯模組",
             mlxDiffusion: "為 Mac 轉換的圖片模型",
+            unslothFp8: "轉換為 FP8 的模型",
             hfXet: "Hugging Face 傳輸快取",
             hfAssets: "Hugging Face 資源快取",
             hfDatasets: "Hugging Face 資料集快取",

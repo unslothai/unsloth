@@ -164,7 +164,7 @@ export function tapResources(getElements: () => Element[], getElementsDeps?: rea
         continue;
       }
       if (next === null) {
-        // Strict mode unmounts children: remount from the last commit.
+        // Strict mode unmounts children: remount from last commit.
         if (!slot.fiber.isMounted && slot.committed !== null) commitResourceFiber(slot.fiber, slot.committed);
         continue;
       }

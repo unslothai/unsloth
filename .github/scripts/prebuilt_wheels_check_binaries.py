@@ -19,7 +19,7 @@ import struct
 import sys
 import zipfile
 
-ELF_MACHINE = {"linux_x86_64": 62, "linux_aarch64": 183}  # EM_X86_64, EM_AARCH64
+ELF_MACHINE = {"linux_x86_64": 62, "linux_aarch64": 183}
 PE_MACHINE = {"win_amd64": 0x8664, "win_arm64": 0xAA64}
 _GLIBC = re.compile(rb"GLIBC_(\d+)\.(\d+)(?:\.\d+)?\x00")
 
@@ -50,7 +50,6 @@ def check(
     platform: str,
     max_glibc: tuple[int, int] = (2, 35),
 ) -> list[str]:
-    """Problems found, one line each; empty when the wheel is consistent."""
     problems = []
     checked = 0
     with zipfile.ZipFile(wheel) as zf:

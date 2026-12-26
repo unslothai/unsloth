@@ -36,30 +36,23 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-# The frontend root, not src: `tsc -b` also builds vite.config.ts and tests.
 DEFAULT_SCAN_DIR = REPO_ROOT / "studio" / "frontend"
 SKIP_PARTS = frozenset({"node_modules", "dist", "build", ".venv", "venv", "__pycache__"})
 
-# DOTALL so an import prettier wrapped across lines is still one match.
 _IMPORT_AT = re.compile(
     r"\Aimport\b[ \t]*(?P<clause>[^;'\"]*?)[ \t]*from[ \t]*(['\"])[^'\"]*\2[ \t]*;?",
     re.DOTALL,
 )
-# A bare `import "./x.css"` binds nothing but must be stepped over, not end the prologue.
 _BARE_IMPORT_AT = re.compile(r"\Aimport\b[ \t]*(['\"])[^'\"]*\1[ \t]*;?")
-# Prologue trivia, including a `"use client";` directive before the imports.
 _TRIVIA_AT = re.compile(
     r"\A(?:[ \t\r\n]+|//[^\n]*|/\*.*?\*/|(['\"])use [a-z ]+\1[ \t]*;?)+",
     re.DOTALL,
 )
 
-# \s+ not a space: `type\n  Foo` must still drop the modifier.
 _TYPE_MODIFIER = re.compile(r"^type\s+")
 
 
 def _bindings(clause: str) -> list[str]:
-    """Local names a single import clause introduces, in source order."""
-    # Strip comments prettier keeps inside import lists, else `//` reads as a binding.
     clause = re.sub(r"/\*.*?\*/", " ", clause, flags = re.DOTALL)
     clause = re.sub(r"//[^\n]*", " ", clause)
     clause = _TYPE_MODIFIER.sub("", clause.strip(), count = 1)
@@ -71,10 +64,8 @@ def _bindings(clause: str) -> list[str]:
             piece = piece.strip()
             if not piece:
                 continue
-            # `a as b` binds b; `type T` binds T; `type T as U` binds U.
             piece = _TYPE_MODIFIER.sub("", piece, count = 1).strip()
             parts = piece.split()
-            # Match `as` as a token: DOTALL lets a specifier wrap around the keyword.
             names.append(parts[-1] if "as" in parts[:-1] else parts[0])
         clause = clause[: braced.start()]
 
@@ -91,27 +82,6 @@ def _bindings(clause: str) -> list[str]:
 
 
 def _prologue_clauses(source: str) -> list[tuple[int, str]]:
-    """(offset, clause) for each import declaration in the module's import prologue.
-
-    Only the prologue, which is the run of imports, comments and directives at the top of the
-    file, ending at the first statement that is not one. That bound is what makes this
-    readable without a TypeScript lexer, and it is the whole design: the prologue cannot
-    contain a template literal, a regex, or JSX, so none of the things that merely LOOK like
-    imports can appear in it.
-
-    Scanning the whole file instead was tried and produced a false positive every time it was
-    patched: TypeScript quoted inside a test fixture, a backtick inside a regex pairing with a
-    later template, a code sample rendered as JSX text, a module-level JSX initializer with no
-    wrapping parentheses, a nested template, JSX text after an expression container. Every one
-    of those is valid TypeScript that the gate would have failed, and this gate runs
-    unconditionally on Source lint, so a false positive stops work on code that is correct.
-
-    The cost is stated rather than hidden: an import written after other top-level code is not
-    read, so a duplicate involving one is missed. Across this frontend that is 611 of 9801
-    import declarations, in 19 files. That is a false NEGATIVE, which leaves the build exactly
-    where it was before this check existed, and tsc still catches it. Given the choice between
-    missing those and failing CI on valid code, this misses those.
-    """
     found: list[tuple[int, str]] = []
     position = 0
     while position < len(source):
@@ -134,7 +104,6 @@ def _prologue_clauses(source: str) -> list[tuple[int, str]]:
 
 
 def duplicates_in(source: str) -> list[tuple[int, str]]:
-    """(line number, name) for every binding this file introduces twice."""
     seen: dict[str, int] = {}
     found: list[tuple[int, str]] = []
     for offset, clause in _prologue_clauses(source):
@@ -167,7 +136,6 @@ def scan_paths(root: Path) -> tuple[list[tuple[str, int, str]], int]:
 
 
 def _self_test() -> int:
-    """The rule has to fail on the real thing and pass on the legal ones."""
     cases: list[tuple[str, str, list[str]]] = [
         (
             "the #8470 regression, verbatim",
@@ -232,7 +200,6 @@ def _self_test() -> int:
             'import {\n  alpha as\n    beta,\n} from "m";\nimport { beta } from "n";\n',
             ["beta"],
         ),
-        # Each case is valid TypeScript a whole-file scan once reported; widening the scan must fail here.
         (
             "TypeScript quoted as a fixture in a template literal",
             'import { createServer } from "vite";\n'
@@ -292,7 +259,6 @@ def _self_test() -> int:
             "</pre>;\n",
             [],
         ),
-        # Known cost: an import after other top-level code is outside the prologue and not read.
         (
             "an import after other top-level code is deliberately not read",
             'import { A } from "m";\nregisterResolver();\nimport { A } from "n";\n',

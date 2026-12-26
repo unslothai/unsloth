@@ -163,7 +163,7 @@ export function latestTurnIsTheProblem(
   budget: number,
 ): boolean {
   if (!truncation) return false;
-  // latest_turn_exact false is a chars/4 estimate, not comparable to token counts.
+  // latest_turn_exact false means a chars/4 estimate, not real tokens.
   if (!(truncation.latest_turn_exact ?? true)) return false;
   return latestTurnOwnTokens(truncation) > budget;
 }
@@ -187,7 +187,6 @@ export function mergeContextTruncation(
     ...current,
     ...incoming,
     dropped_messages: current.dropped_messages + incoming.dropped_messages,
-    // Sticky: a later replay fit must not clear it.
     ...(current.checkpoint_started !== undefined ||
     incoming.checkpoint_started !== undefined
       ? {
@@ -204,7 +203,7 @@ export function mergeContextTruncation(
     ...spreadSum("recalled_chunks", current.recalled_chunks, incoming.recalled_chunks),
   };
 
-  // Only a fit that dropped messages says which policy cut them; one that left out thoughts does not.
+  // Only a fit that dropped messages says which policy cut them.
   if (current.dropped_messages > 0 !== incoming.dropped_messages > 0) {
     const cut = current.dropped_messages > 0 ? current : incoming;
     if (cut.checkpoint === undefined) delete merged.checkpoint;

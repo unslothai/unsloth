@@ -61,7 +61,7 @@ permissions:
   contents: read
 
 concurrency:
-  # Per repository: runs share a release tag and the self-hosted GPU runner, so they queue.
+  # Runs share a release tag and the self-hosted GPU runner, so they queue.
   group: prebuilt-cuda-wheels-${{ github.repository }}
   cancel-in-progress: false
 
@@ -97,8 +97,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      # Dispatch inputs are resolved against the prebuilt_wheels.py allowlist here, and the raw
-      # text is never used again (command injection).
+      # Dispatch inputs are allowlisted; raw text is never reused (command injection).
       - name: Expand the dispatch inputs into a matrix
         id: plan
         env:
@@ -115,7 +114,6 @@ jobs:
     needs: plan
     if: needs.plan.outputs.warm_count != '0'
     runs-on: ${{ matrix.runner }}
-    # Best effort: the build job compiles whatever a warm job did not.
     continue-on-error: true
     timeout-minutes: 340
     permissions:
@@ -135,19 +133,16 @@ jobs:
       CCACHE_MAXSIZE: 20G
       # torch writes this into build.ninja unquoted, so the Windows value has no spaces.
       PYTORCH_NVCC: ${{ matrix.pytorch_nvcc }}
-      # Compress every fatbin image; see NVCC_APPEND_FLAGS in prebuilt_wheels.py. The compile
-      # steps append it to NVCC_APPEND_FLAGS, which Windows already sets for _USE_MATH_DEFINES.
       # Warm and build must agree or the merged ccache would mix both.
       FATBIN_FLAGS: ${{ matrix.nvcc_append_flags }}
     steps:
       - name: Harden runner (audit)
-        # Audit egress because package downloads use changing endpoints. Its agent is Linux-only.
         if: runner.os == 'Linux'
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
 
-      # Before checkout: flash-attn's cutlass submodule has paths past MAX_PATH.
+      # Before checkout: flash-attn's cutlass paths exceed MAX_PATH.
       - name: Enable long paths (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -187,7 +182,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      # Same torch path for every interpreter: ccache hashes the c10 header's path, or each one recompiles.
+      # One torch path for all interpreters, or ccache misses on the c10 header path.
       - name: Use one path for every interpreter (Windows ARM64)
         if: matrix.platform == 'win_arm64'
         shell: pwsh
@@ -197,14 +192,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "venv exited $LASTEXITCODE" }
           'C:\buildenv\Scripts' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
-      # From NVIDIA's apt repo, not a third-party action: this compiler builds binaries we sign.
+      # NVIDIA's apt repo, not an action: this compiler builds binaries we sign.
       - name: Install the CUDA ${{ matrix.cuda_tag }} toolkit
         if: runner.os == 'Linux'
         timeout-minutes: 25
         env:
           RETRY_ATTEMPTS: '2'
           RETRY_ATTEMPT_TIMEOUT: '600'
-          # NVIDIA's repository for server-class aarch64 (Grace, GB10) is sbsa, not the Jetson one.
+          # sbsa is NVIDIA's repository for server-class aarch64, not Jetson.
           CUDA_REPO_ARCH: ${{ matrix.platform == 'linux_aarch64' && 'sbsa' || 'x86_64' }}
         run: |
           set -euo pipefail
@@ -232,9 +227,7 @@ jobs:
           ccache --version | head -1
           mkdir -p "$CCACHE_DIR"
 
-      # NVIDIA's own installer, Authenticode-checked, not a setup action: this compiler's output is
-      # what we sign. 13.0.2 = nvcc 13.0.88, the same as the Linux apt package. C:\cuda is a
-      # junction so build.ninja never sees a space.
+      # Authenticode-checked NVIDIA installer, not an action: this compiler builds what we sign.
       - name: Install the CUDA ${{ matrix.cuda_tag }} toolkit (Windows)
         if: matrix.platform == 'win_amd64'
         timeout-minutes: 25
@@ -253,14 +246,12 @@ jobs:
             throw "CUDA installer signature: $($signature.Status) $($signature.SignerCertificate.Subject)"
           }
           Write-Host "signed by $($signature.SignerCertificate.Subject)"
-          # Names from the subpackage table in NVIDIA's CUDA 13.0 Windows installation guide.
           $packages = @(
             'nvcc', 'nvvm', 'crt', 'cudart', 'thrust', 'nvtx', 'cuda_profiler_api',
             'cublas', 'cublas_dev', 'cusparse', 'cusparse_dev', 'cusolver', 'cusolver_dev',
             'curand', 'curand_dev', 'cufft', 'cufft_dev', 'nvrtc', 'nvrtc_dev', 'nvjitlink',
             'cuobjdump', 'nvdisasm', 'nvprune'
           ) | ForEach-Object { "${_}_13.0" }
-          # -s: silent, only the subpackages named; -n: never reboot.
           $process = Start-Process -FilePath $installer -ArgumentList (@('-s') + $packages + @('-n')) -Wait -PassThru -NoNewWindow
           if ($process.ExitCode -ne 0) { throw "CUDA installer exited $($process.ExitCode)" }
           $root = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.0'
@@ -270,11 +261,7 @@ jobs:
           'CUDA_HOME=C:\cuda', 'CUDA_PATH=C:\cuda' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & 'C:\cuda\bin\nvcc.exe' --version
 
-      # The toolkit the cell's torch is built with (13.4.1 for 2.14.0+cu134, 13.5.0 for
-      # 2.15.0+cu135; CUDA 13.4 is the first with a Windows ARM64 nvcc), per torch from
-      # prebuilt_wheels.py's WIN_ARM64_CUDA_REDIST. From the redist archives: the manifest is pinned
-      # by sha256 and lists one for every archive, so nothing unhashed is unpacked. Installed
-      # straight into C:\cuda.
+      # The pinned manifest hashes every archive, so nothing unhashed is unpacked.
       - name: Install the CUDA ${{ matrix.cuda_redist_version }} toolkit (Windows ARM64)
         if: matrix.platform == 'win_arm64'
         timeout-minutes: 25
@@ -300,8 +287,7 @@ jobs:
           'CUDA_HOME=C:\cuda', 'CUDA_PATH=C:\cuda' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & 'C:\cuda\bin\nvcc.exe' --version
 
-      # vcvars64 exported to later steps (no setup action). DISTUTILS_USE_SDK=1 makes setuptools use
-      # it as-is and turns on flash-attn's MSVC flags.
+      # DISTUTILS_USE_SDK=1: setuptools uses this env and flash-attn's MSVC flags turn on.
       - name: Activate the MSVC ${{ matrix.platform == 'win_arm64' && 'arm64' || 'x64' }} environment (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -339,14 +325,11 @@ jobs:
           # <cmath> only defines under _USE_MATH_DEFINES (measured: `identifier "M_LOG2E" is
           # undefined` in both). nvcc appends this to every invocation, host preprocessing included.
           'NVCC_APPEND_FLAGS=-D_USE_MATH_DEFINES' + $env:NVCC_APPEND_ARM64 | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          # CUDA 13.4's CCCL stops with C1189 under MSVC's traditional preprocessor (measured on
-          # windows-11-arm), and 13.5 ships the same CCCL line, so both keep the conforming one;
-          # CL reaches the cl.exe torch's cpp_extension runs on the .cpp sources.
+          # CUDA 13.4's CCCL stops with C1189 under MSVC's traditional preprocessor.
           if ($env:NVCC_APPEND_ARM64) { 'CL=/Zc:preprocessor' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
           Write-Host "Visual Studio at $vs"
 
-      # compiler_check=content: the default keys on nvcc.exe's mtime, which can differ per runner and
-      # would make every warm slice a miss in the build job.
+      # compiler_check=content: the default keys on nvcc.exe's mtime, which can differ per runner.
       - name: Install ccache (Windows)
         if: runner.os == 'Windows'
         timeout-minutes: 10
@@ -372,14 +355,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:CCACHE_DIR | Out-Null
           & 'C:\ccache\ccache.exe' --version | Select-Object -First 1
 
-      # windows-2022 has a fixed 2.9 GB page file; NtCreatePagingFile adds one without reboot.
       - name: Add a page file (Windows)
         if: runner.os == 'Windows'
         uses: al-cheb/configure-pagefile-action@9b6da52fb72a3c6147c1aad2df22d8d905681adc  # v1.5
         with:
           minimum-size: 16GB
           maximum-size: 32GB
-          # windows-11-arm has no D: drive.
           disk-root: ${{ matrix.platform == 'win_arm64' && 'C:' || 'D:' }}
 
       - name: Report memory, page file and disk (Windows)
@@ -392,7 +373,6 @@ jobs:
           Get-CimInstance Win32_PageFileUsage | Format-Table Name, AllocatedBaseSize, CurrentUsage -AutoSize
           Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n = 'FreeGB'; e = { [math]::Round($_.Free / 1GB, 1) } }, @{n = 'UsedGB'; e = { [math]::Round($_.Used / 1GB, 1) } } -AutoSize
 
-      # nvcc peak RSS on sm_100 flash-attn is why MAX_JOBS is 1; 10 GB swap avoids OOM kills.
       - name: Set up swap space
         if: runner.os == 'Linux'
         run: |
@@ -439,7 +419,7 @@ jobs:
           TORCH_INDEX_ARGS: ${{ matrix.torch_index_args }}
           PY_PLATFORM: ${{ matrix.py_platform }}
 
-      # mamba-ssm builds -std=c++17 but torch 2.13 needs C++20; upstream fixes trip the assert.
+      # torch 2.13 needs C++20 but mamba-ssm builds C++17; upstream fixes trip the assert.
       - name: Patch mamba-ssm for the torch 2.13 C++20 requirement
         if: matrix.patch == 'cxx20'
         run: python unsloth/.github/scripts/patch_mamba_cxx20.py src/setup.py
@@ -448,8 +428,7 @@ jobs:
         if: runner.os == 'Windows' && matrix.package == 'mamba-ssm'
         run: python unsloth/.github/scripts/patch_mamba_msvc.py src
 
-      # The pinned flash-attn appends num_splits to varlen_fwd and pybind drops its default, so
-      # 21-argument callers (xFormers' FA2 operator) fail. Adds the 2.8.3 form back as an overload.
+      # Pinned flash-attn breaks 21-argument varlen_fwd callers like xFormers.
       - name: Patch flash-attn varlen_fwd for 21-argument callers
         if: matrix.package == 'flash-attn'
         run: python unsloth/.github/scripts/patch_flash_attn_varlen_compat.py src
@@ -465,7 +444,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ccache
-          # ccache_tag names the nvcc flags ccache cannot see, so an older cache is never restored.
+          # ccache_tag names nvcc flags ccache cannot see, so an older cache is never restored.
           key: prebuilt-ccache-${{ matrix.platform }}-${{ matrix.ccache_tag }}-${{ matrix.dist }}-${{ matrix.ref }}-torch${{ matrix.torch }}-${{ matrix.python_tag }}-shard${{ matrix.shard }}of${{ matrix.shards }}-${{ github.run_id }}
           restore-keys: |
             prebuilt-ccache-${{ matrix.platform }}-${{ matrix.ccache_tag }}-${{ matrix.dist }}-${{ matrix.ref }}-torch${{ matrix.torch }}-${{ matrix.python_tag }}-shard${{ matrix.shard }}of${{ matrix.shards }}-
@@ -489,7 +468,6 @@ jobs:
           echo "NVCC_APPEND_FLAGS=$NVCC_APPEND_FLAGS"
           if [ -z "$FATBIN_FLAGS" ]; then echo "::error::FATBIN_FLAGS is empty"; exit 1; fi
           ccache -z
-          # Windows ends the whole process tree at the deadline; see prebuilt_wheels_timeout.py.
           if [ "$RUNNER_OS" = "Windows" ]; then
             python ../unsloth/.github/scripts/prebuilt_wheels_timeout.py "$BUILD_TIMEOUT" -- \
               python ../unsloth/.github/scripts/prebuilt_wheels_shard.py "$SHARD" "$SHARDS"
@@ -512,10 +490,8 @@ jobs:
           if-no-files-found: warn
           compression-level: 0
           retention-days: 1
-          # A re-run attempt uploads under the same name, which fails without this.
           overwrite: true
 
-      # Save partial progress after failures. Immutable caches need a key per run attempt.
       - name: Save this slice's ccache for later runs
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -546,22 +522,16 @@ jobs:
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: 'true'
       CCACHE_MAXSIZE: 20G
-      # torch writes this into build.ninja unquoted, so the Windows value has no spaces.
       PYTORCH_NVCC: ${{ matrix.pytorch_nvcc }}
-      # Compress every fatbin image; see NVCC_APPEND_FLAGS in prebuilt_wheels.py. The compile
-      # steps append it to NVCC_APPEND_FLAGS, which Windows already sets for _USE_MATH_DEFINES.
-      # Warm and build must agree or the merged ccache would mix both.
       FATBIN_FLAGS: ${{ matrix.nvcc_append_flags }}
     steps:
       # Keep setup through the mamba patch in sync with warm.
       - name: Harden runner (audit)
-        # Audit egress because package downloads use changing endpoints. Its agent is Linux-only.
         if: runner.os == 'Linux'
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
 
-      # Before checkout: flash-attn's cutlass submodule has paths past MAX_PATH.
       - name: Enable long paths (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -617,7 +587,6 @@ jobs:
         env:
           RETRY_ATTEMPTS: '2'
           RETRY_ATTEMPT_TIMEOUT: '600'
-          # NVIDIA's repository for server-class aarch64 (Grace, GB10) is sbsa, not the Jetson one.
           CUDA_REPO_ARCH: ${{ matrix.platform == 'linux_aarch64' && 'sbsa' || 'x86_64' }}
         run: |
           set -euo pipefail
@@ -644,9 +613,7 @@ jobs:
           ccache --version | head -1
           mkdir -p "$CCACHE_DIR"
 
-      # NVIDIA's own installer, Authenticode-checked, not a setup action: this compiler's output is
-      # what we sign. 13.0.2 = nvcc 13.0.88, the same as the Linux apt package. C:\cuda is a
-      # junction so build.ninja never sees a space.
+      # Authenticode-checked NVIDIA installer, not an action: this compiler builds what we sign.
       - name: Install the CUDA ${{ matrix.cuda_tag }} toolkit (Windows)
         if: matrix.platform == 'win_amd64'
         timeout-minutes: 25
@@ -665,14 +632,12 @@ jobs:
             throw "CUDA installer signature: $($signature.Status) $($signature.SignerCertificate.Subject)"
           }
           Write-Host "signed by $($signature.SignerCertificate.Subject)"
-          # Names from the subpackage table in NVIDIA's CUDA 13.0 Windows installation guide.
           $packages = @(
             'nvcc', 'nvvm', 'crt', 'cudart', 'thrust', 'nvtx', 'cuda_profiler_api',
             'cublas', 'cublas_dev', 'cusparse', 'cusparse_dev', 'cusolver', 'cusolver_dev',
             'curand', 'curand_dev', 'cufft', 'cufft_dev', 'nvrtc', 'nvrtc_dev', 'nvjitlink',
             'cuobjdump', 'nvdisasm', 'nvprune'
           ) | ForEach-Object { "${_}_13.0" }
-          # -s: silent, only the subpackages named; -n: never reboot.
           $process = Start-Process -FilePath $installer -ArgumentList (@('-s') + $packages + @('-n')) -Wait -PassThru -NoNewWindow
           if ($process.ExitCode -ne 0) { throw "CUDA installer exited $($process.ExitCode)" }
           $root = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.0'
@@ -682,11 +647,6 @@ jobs:
           'CUDA_HOME=C:\cuda', 'CUDA_PATH=C:\cuda' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & 'C:\cuda\bin\nvcc.exe' --version
 
-      # The toolkit the cell's torch is built with (13.4.1 for 2.14.0+cu134, 13.5.0 for
-      # 2.15.0+cu135; CUDA 13.4 is the first with a Windows ARM64 nvcc), per torch from
-      # prebuilt_wheels.py's WIN_ARM64_CUDA_REDIST. From the redist archives: the manifest is pinned
-      # by sha256 and lists one for every archive, so nothing unhashed is unpacked. Installed
-      # straight into C:\cuda.
       - name: Install the CUDA ${{ matrix.cuda_redist_version }} toolkit (Windows ARM64)
         if: matrix.platform == 'win_arm64'
         timeout-minutes: 25
@@ -712,8 +672,6 @@ jobs:
           'CUDA_HOME=C:\cuda', 'CUDA_PATH=C:\cuda' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & 'C:\cuda\bin\nvcc.exe' --version
 
-      # vcvars64 exported to later steps (no setup action). DISTUTILS_USE_SDK=1 makes setuptools use
-      # it as-is and turns on flash-attn's MSVC flags.
       - name: Activate the MSVC ${{ matrix.platform == 'win_arm64' && 'arm64' || 'x64' }} environment (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -751,13 +709,10 @@ jobs:
           # <cmath> only defines under _USE_MATH_DEFINES (measured: `identifier "M_LOG2E" is
           # undefined` in both). nvcc appends this to every invocation, host preprocessing included.
           'NVCC_APPEND_FLAGS=-D_USE_MATH_DEFINES' + $env:NVCC_APPEND_ARM64 | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          # CUDA 13.4's CCCL stops with C1189 under MSVC's traditional preprocessor (measured on
-          # windows-11-arm), and 13.5 ships the same CCCL line, so both keep the conforming one;
-          # CL reaches the cl.exe torch's cpp_extension runs on the .cpp sources.
+          # CUDA 13.4's CCCL stops with C1189 under MSVC's traditional preprocessor.
           if ($env:NVCC_APPEND_ARM64) { 'CL=/Zc:preprocessor' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
           Write-Host "Visual Studio at $vs"
 
-      # compiler_check=content: the default keys on nvcc.exe mtime, which differs per runner.
       - name: Install ccache (Windows)
         if: runner.os == 'Windows'
         timeout-minutes: 10
@@ -783,14 +738,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:CCACHE_DIR | Out-Null
           & 'C:\ccache\ccache.exe' --version | Select-Object -First 1
 
-      # 2.9 GB windows-2022 page file is fixed; NtCreatePagingFile adds one without a reboot.
       - name: Add a page file (Windows)
         if: runner.os == 'Windows'
         uses: al-cheb/configure-pagefile-action@9b6da52fb72a3c6147c1aad2df22d8d905681adc  # v1.5
         with:
           minimum-size: 16GB
           maximum-size: 32GB
-          # windows-11-arm has no D: drive.
           disk-root: ${{ matrix.platform == 'win_arm64' && 'C:' || 'D:' }}
 
       - name: Report memory, page file and disk (Windows)
@@ -857,8 +810,6 @@ jobs:
         if: runner.os == 'Windows' && matrix.package == 'mamba-ssm'
         run: python unsloth/.github/scripts/patch_mamba_msvc.py src
 
-      # The pinned flash-attn appends num_splits to varlen_fwd and pybind drops its default, so
-      # 21-argument callers (xFormers' FA2 operator) fail. Adds the 2.8.3 form back as an overload.
       - name: Patch flash-attn varlen_fwd for 21-argument callers
         if: matrix.package == 'flash-attn'
         run: python unsloth/.github/scripts/patch_flash_attn_varlen_compat.py src
@@ -881,7 +832,6 @@ jobs:
         if: matrix.shards > 0
         run: |
           set -euo pipefail
-          # Git Bash wants a POSIX path; CCACHE_DIR is a Windows one there.
           dest="$CCACHE_DIR"
           if [ "$RUNNER_OS" = "Windows" ]; then dest="$(cygpath -u "$CCACHE_DIR")"; fi
           for slice in ccache-slices/*/; do
@@ -903,7 +853,6 @@ jobs:
           WHEEL_PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
-          # BUILD_ENV comes from the allowlisted table in prebuilt_wheels.py, not dispatch input.
           for pair in $BUILD_ENV; do
             export "${pair?}"
             echo "export $pair"
@@ -933,7 +882,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then ccache -sv; else ccache -s; fi
 
-      # Local version stops pip installing another torch; assert the pre-rename name first.
+      # Local version stops pip installing another torch; check the pre-rename name first.
       - name: Name the wheel the way upstream names it
         working-directory: src
         env:
@@ -954,7 +903,7 @@ jobs:
           mv "$built" "dist/${WHEEL_NAME}"
           ls -l dist/
 
-      # Uncompressed fatbin still imports; gate on size before signing (1.49 GB, not ~280 MB).
+      # An uncompressed fatbin still imports, so gate on size before signing.
       - name: Check the extension size
         working-directory: src
         env:
@@ -962,7 +911,7 @@ jobs:
           WHEEL_NAME: ${{ matrix.wheel_name }}
         run: python ../unsloth/.github/scripts/prebuilt_wheels.py size-gate --package "$PACKAGE" "dist/${WHEEL_NAME}"
 
-      # The trim only edits text: a missing cubin passes CPU and 1-GPU smoke tests, so check the binary.
+      # The trim only edits text and smoke tests can miss a missing cubin, so check the binary.
       - name: Check the device code targets
         working-directory: src
         env:
@@ -971,15 +920,7 @@ jobs:
           WHEEL_NAME: ${{ matrix.wheel_name }}
         run: python ../unsloth/.github/scripts/prebuilt_wheels.py targets-gate --archs "$CUDA_ARCHS" --ptx "$CUDA_PTX" "dist/${WHEEL_NAME}"
 
-      # The whole reason this release exists, so it is a gate and not a report. A fresh venv with
-      # the matching torch, the wheel installed from the file, and the compiled extension
-      # imported out of process. An upstream wheel on torch 2.13 dies exactly here, with
-      # `undefined symbol: _ZN3c104impl3cow21materialize_cow_storageERNS_11StorageImplE`, and a
-      # wheel of ours that is built against the wrong torch would die the same way.
-      #
-      # No GPU on this runner, and none needed: importing a torch C++ extension resolves every
-      # symbol against libtorch and libc10 at dlopen time, which is the entire failure mode. The
-      # tiny forward pass is the gpu-smoke job below.
+      # A wrong-torch wheel dies with undefined symbol: _ZN3c104impl3cow21materialize_cow_storageERNS_11StorageImplE
       - name: Smoke test the wheel in a fresh venv
         env:
           WHEEL_NAME: ${{ matrix.wheel_name }}
@@ -997,7 +938,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             smoke="$(cygpath -u "$RUNNER_TEMP")/smoke"
             py="$smoke/Scripts/python.exe"
-            # Users lack a toolkit: DLLs must come from torch's bundled CUDA, not the toolkit.
+            # Users lack a toolkit, so DLLs must come from torch's bundled CUDA.
             PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v -i -E '^/c/cuda(/|$)' | paste -sd: -)"
             export PATH
             unset CUDA_HOME CUDA_PATH
@@ -1007,20 +948,7 @@ jobs:
           "$py" -m pip install --quiet --upgrade pip
           # shellcheck disable=SC2086
           "$py" -m pip install --quiet --no-cache-dir "$TORCH_SPEC" $TORCH_INDEX_ARGS
-          # The wheel is installed with --no-deps so nothing can drag a second torch into the
-          # venv; every other runtime dependency the package declares is installed first, read
-          # from the wheel's own metadata rather than from a hand-kept list. The hand-kept list
-          # broke twice: einops was missing, then huggingface_hub (mamba_ssm.modules.mamba2
-          # imports PyTorchModelHubMixin at module load). Excluded on purpose: torch itself and
-          # the two sibling packages built by this same workflow, which pip would otherwise try
-          # to compile from source because no matching wheel exists on PyPI. The constraints
-          # file pins torch and triton to what is already in the venv, so a dependency that
-          # wants a different one fails the step loudly instead of swapping torch under us.
-          #
-          # On Windows the cell also names what to leave out and what to add instead
-          # (SMOKE_EXCLUDE / SMOKE_EXTRA): mamba-ssm's triton, tilelang, tvm-ffi and quack have
-          # no Windows wheels at those versions, and triton-windows, pinned to the release this
-          # torch pairs with, is what provides `import triton` there.
+          # On Windows, triton-windows provides `import triton`; --no-deps keeps pip from swapping torch.
           "$py" -m pip freeze | grep -E '^(torch|triton)==' \
             > "$RUNNER_TEMP/smoke-constraints.txt"
           # tvm-ffi 0.1.12 with tilelang 0.1.8 breaks mamba_ssm imports (import test only).
@@ -1112,10 +1040,6 @@ jobs:
         with:
           python-version: '3.13'
 
-      # setup.py imports torch at the top, so the build environment needs one; the CPU build is
-      # enough because nothing is compiled. MAMBA_KEEP_CUDA_BUILD unset is what keeps the
-      # extension out (FORCE_BUILD off too, so it never fetches upstream's CUDA wheel instead).
-      # SOURCE_DATE_EPOCH = the pinned commit's time, so a rebuild gives the same bytes.
       - name: Build the wheel
         env:
           TORCH_SPEC: torch==${{ matrix.smoke_torch }}
@@ -1136,8 +1060,7 @@ jobs:
           WHEEL_NAME: ${{ matrix.wheel_name }}
         run: python unsloth/.github/scripts/prebuilt_wheels.py pure-gate "dist/${WHEEL_NAME}"
 
-      # The Triton ops Mamba-2 uses, imported from the installed wheel in a fresh venv with
-      # --no-deps (tilelang / quack-kernels are Mamba-3 only). Import only: no GPU here.
+      # --no-deps because tilelang and quack-kernels are needed by Mamba-3 only.
       - name: Import it (Linux)
         env:
           WHEEL_NAME: ${{ matrix.wheel_name }}
@@ -1157,7 +1080,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          # Prefixed wheel-* so the sign job downloads it with CUDA wheels; no platform tag.
+          # wheel-* prefix: the sign job downloads it with the CUDA wheels.
           name: wheel-py3-none-any-mamba_ssm
           path: dist/${{ matrix.wheel_name }}
           if-no-files-found: error
@@ -1207,7 +1130,7 @@ jobs:
   gpu-smoke:
     name: GPU forward pass
     needs: [plan, build]
-    # Linux cells only (gpu_matrix); an empty matrix is an error, so skip when none were built.
+    # gpu_matrix is Linux only and must not be empty, so skip when none were built.
     if: ${{ !cancelled() && inputs.gpu_smoke && needs.build.result == 'success' && needs.plan.outputs.gpu_count != '0' }}
     runs-on: [self-hosted, gpu]
     timeout-minutes: 90
@@ -1302,11 +1225,9 @@ jobs:
       || (needs.pure.result == 'success' && needs.pure-windows.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # Named environment makes this job gateable; Sigstore binds the certificate to our identity.
     environment: release-signing
     permissions:
       id-token: write
-      # Writes to the attestation store only; not contents: write.
       attestations: write
       contents: read
     steps:
@@ -1329,7 +1250,6 @@ jobs:
           merge-multiple: true
           path: wheels
 
-      # Over the unsigned copies of the same name.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         if: ${{ needs.sign-windows.result == 'success' }}
         with:
@@ -1339,7 +1259,6 @@ jobs:
       - name: No unsigned Windows library is left
         run: python .github/scripts/sign_wheel_binaries.py --check wheels/*.whl
 
-      # Assert every planned wheel arrived, so a partial set is never published.
       - name: Every planned wheel arrived
         env:
           CUDA_COUNT: ${{ needs.plan.outputs.count }}
@@ -1371,7 +1290,7 @@ jobs:
           verify-cert-identity: https://github.com/${{ github.repository }}/.github/workflows/prebuilt-cuda-wheels.yml@${{ github.ref }}
           verify-oidc-issuer: https://token.actions.githubusercontent.com
           upload-signing-artifacts: false
-          # Only meaningful on a `release` event; set so a trigger change cannot attach assets.
+          # Set so a trigger change cannot attach release assets.
           release-signing-artifacts: false
 
       - name: Attest build provenance
@@ -1410,7 +1329,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      # The only job in this workflow that can write a release, and it builds nothing.
       contents: write
     steps:
       - name: Harden runner (audit)
@@ -1431,11 +1349,7 @@ jobs:
           name: prebuilt-cuda-wheels-signed
           path: wheels
 
-      # Created once, then added to: a run for one torch minor or platform must not disturb the
-      # rest. This run's SHA256SUMS is the attestation subject only; the release's is rebuilt below.
-      #
-      # --latest=false on both paths. This tag is a wheelhouse, not a product release, and the
-      # repository's latest release is what the installers and the README resolve to.
+      # --latest=false: installers resolve the latest release. This run's SHA256SUMS is only the attestation subject.
       - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1445,7 +1359,6 @@ jobs:
         run: |
           set -euo pipefail
           # A draft release has no tag yet, so it is found by listing.
-          # gh's --jq takes no --arg; env.TAG reads the step env instead.
           existing="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName \
             --jq '.[] | select(.tagName == env.TAG) | .tagName')"
           if [ -z "$existing" ]; then
@@ -1461,8 +1374,7 @@ jobs:
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             wheels/*.whl wheels/*.sigstore.json
 
-      # From the release's own assets (GitHub's per-asset digest, else download and hash), so a
-      # one-platform publish cannot drop the other platform's lines.
+      # Use the release's own assets (GitHub digests) so a one-platform publish keeps every line.
       - name: Regenerate SHA256SUMS and the release notes from the published assets
         env:
           GH_TOKEN: ${{ github.token }}

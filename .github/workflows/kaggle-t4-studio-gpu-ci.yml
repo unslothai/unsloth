@@ -32,11 +32,9 @@ name: Kaggle T4 Unsloth GPU CI
 
 on:
   pull_request:
-    # `labeled` so adding the opt-in label starts a run immediately.
     types: [opened, synchronize, reopened, labeled]
     paths:
       - 'studio/backend/**'
-      # Backend unit tests are not part of the running Studio this workflow drives.
       - '!studio/backend/tests/**'
       - 'studio/setup.sh'
       - 'studio/install_llama_prebuilt.py'
@@ -54,7 +52,6 @@ on:
     branches: [main]
     paths:
       - 'studio/backend/**'
-      # Backend unit tests are not part of the running Studio this workflow drives.
       - '!studio/backend/tests/**'
       - 'studio/setup.sh'
       - 'studio/install_llama_prebuilt.py'
@@ -98,7 +95,6 @@ on:
 permissions:
   contents: read
 
-# Per-ref, not latest-only: a cancelled runner cannot stop a Kaggle kernel it already pushed.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -106,19 +102,17 @@ concurrency:
 jobs:
   gate:
     name: gate
-    # Forks get no Kaggle secrets. GitHub has no per-label filter, so only the opt-in label itself
-    # may fire a `labeled` run; otherwise any label would launch another session.
+    # Forks get no Kaggle secrets; only the opt-in label itself may start a labeled run.
     if: >-
       github.event.pull_request.head.repo.fork != true
       && (github.event.action != 'labeled'
       || github.event.label.name == 'kaggle-studio-gpu-ci')
     runs-on: ubuntu-latest
-    # Worst case for two accounts at the socket ceiling; the suite asserts this arithmetic.
     timeout-minutes: 15
     outputs:
       should_run: ${{ steps.decide.outputs.should_run }}
       reason: ${{ steps.decide.outputs.reason }}
-      # Carries the SECRET NAME so the GPU job can index secrets, never a credential.
+      # The NAME of the secret for the GPU job, never a token.
       account: ${{ steps.decide.outputs.account }}
       account_user: ${{ steps.decide.outputs.account_user }}
       matrix: ${{ steps.decide.outputs.matrix }}
@@ -138,13 +132,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install the Kaggle client
-        # kaggle imports six without declaring it; python-dateutil 4.0 stopped pulling it in.
         run: python -m pip install --quiet 'kaggle==2.2.4' 'six'
 
-      # --kernels 1: this leg pushes one kernel. budget-hours is the full reaper window (derived by the suite).
-      # reserve-hours is 10 rather than the notebook leg's 20; both legs read the same account-wide quota,
-      # and above ~45 CI never runs.
-      # Keyed on the commit under test (not github.sha) so dispatches of one ref collide in the in-flight check.
+      # reserve-hours is 10 rather than the notebook leg's 20
       - name: Name the commit under test
         id: ref
         env:
@@ -195,7 +185,6 @@ jobs:
   studio-gpu:
     name: Unsloth GPU smoke
     needs: gate
-    # Posts the verdict as a commit status, possibly on another run's commit.
     permissions:
       contents: read
       statuses: write
@@ -205,9 +194,7 @@ jobs:
     # `cond && A || B` ternary silently yields the other account's token when the first is empty.
     strategy:
       matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
-    # Kernel ceiling is 70 min; this only fires if the launcher wedged.
     timeout-minutes: 120
-    # One group per account (Kaggle's 2-session cap); a second kernel must merge these groups.
     concurrency:
       group: kaggle-t4-account-${{ needs.gate.outputs.account }}-studio
       cancel-in-progress: false
@@ -226,10 +213,8 @@ jobs:
           python-version: '3.12'
 
       - name: Install the Kaggle client
-        # kaggle imports six without declaring it; python-dateutil 4.0 stopped pulling it in.
         run: python -m pip install --quiet 'kaggle==2.2.4' 'six'
 
-      # Resolve to a commit SHA, never a ref: it goes into the kernel slug and launch.py refuses refs.
       - name: Resolve the ref under test
         id: ref
         env:
@@ -242,9 +227,7 @@ jobs:
             echo "testing unslothai/unsloth@$HEAD_SHA"
             exit 0
           fi
-          # Reuse the gate's resolution: a moving ref could name a commit the gate never keyed on.
           RESOLVED="$GATE_SHA"
-          # A SHA-shaped string may not exist in the repo; fetching proves reachability (exit 128 otherwise).
           if ! printf '%s' "$RESOLVED" | grep -Eq '^[0-9a-f]{40}$'; then
             RESOLVED=''
           fi
@@ -273,7 +256,6 @@ jobs:
       - name: Build the kernel notebook
         env:
           MAX_STEPS: ${{ inputs.max_steps || '8' }}
-          # MTP-GGUF exercises llama.cpp's multi-token prediction path, which the plain GGUF does not.
           CHAT_MODEL: ${{ inputs.chat_model || 'unsloth/Qwen3.5-2B-MTP-GGUF' }}
           TRAIN_MODEL: ${{ inputs.train_model || 'unsloth/Qwen3.5-2B' }}
           SKIP_UI: ${{ inputs.skip_ui }}
@@ -290,7 +272,6 @@ jobs:
             --payload-args "$ARGS" \
             --per-run-timeout 3900
 
-      # Collect before the recheck: collecting can take minutes, and the recheck must be last before the push.
       - name: Collect finished Kaggle runs
         id: collect
         env:
@@ -304,7 +285,6 @@ jobs:
             --no-delete \
             --target-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
-      # Post first, delete second, so a failed post leaves the kernel for the next pass.
       - name: Post the collected verdicts as commit statuses
         id: post
         if: always() && hashFiles('kaggle_collected/collect_result.json') != ''
@@ -325,7 +305,6 @@ jobs:
             --delete-collected kaggle_collected/collect_result.json \
             --posted kaggle_collected/posted.json
 
-      # Recheck before push (stale gate); --soft-fail: exhaustion is a stand-down, not red.
       - name: Recheck the Kaggle account
         id: recheck
         env:
@@ -339,7 +318,6 @@ jobs:
             --budget-hours 4 \
             --reserve-hours 10
 
-      # Via env, not an inline expression, so Kaggle API text never reaches a shell.
       - name: Report the stale approval
         if: steps.recheck.outputs.should_run != 'true'
         env:
@@ -352,11 +330,8 @@ jobs:
         run: |
           echo "::notice title=Already in flight::a Kaggle kernel for this commit is still running from an earlier run, so nothing was dispatched. Its result will arrive as the kaggle-studio-gpu commit status."
 
-      # kernel-timeout-sec is the real budget control: Kaggle kills the session there, a cancelled runner cannot.
-      # Push and exit; the verdict arrives later as the `kaggle-studio-gpu` commit status.
       - name: Dispatch to Kaggle
         id: launch
-        # Gated on the recheck, otherwise it could not stop the push.
         if: steps.recheck.outputs.should_run == 'true' && steps.collect.outputs.in_flight != 'true'
         env:
           KAGGLE_API_TOKEN: ${{ secrets[matrix.secret_name] }}
@@ -373,7 +348,6 @@ jobs:
             --kind studio \
             --commit-sha '${{ steps.ref.outputs.ref }}'
 
-      # Gated on the launcher's verdict, not exit code: launch.py exits 0 for every stand-down.
       - name: Mark the dispatch pending on this commit
         if: steps.launch.outputs.verdict == 'dispatched'
         env:
@@ -385,13 +359,10 @@ jobs:
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --silent || echo "::warning title=Could not post the pending status::kaggle-studio-gpu"
 
-      # The launcher collects only notebooks and logs, so the payload encodes evidence in cell output.
       - name: Unpack the Playwright evidence
         if: always() && hashFiles('kaggle_evidence/**/*_output.ipynb', 'kaggle_collected/**/*_output.ipynb') != ''
-        # Best effort: mangled evidence must not turn the job red after the verdict.
         continue-on-error: true
         run: |
-          # One kernel per call: chunks from two kernels would be spliced together.
           for dir in kaggle_evidence/*/ kaggle_collected/*/; do
             [ -d "$dir" ] || continue
             python .github/scripts/kaggle_studio_ci/collect_evidence.py \
@@ -399,7 +370,6 @@ jobs:
               --outdir "studio_evidence/$(basename "$dir")"
           done
 
-      # always(): evidence matters most when something failed.
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -410,7 +380,6 @@ jobs:
             kaggle_collected/**
             studio_evidence/**
             kernel.ipynb
-          # 14 days: sampled runs can be a fortnight apart and are compared with each other.
           retention-days: 14
           if-no-files-found: warn
 

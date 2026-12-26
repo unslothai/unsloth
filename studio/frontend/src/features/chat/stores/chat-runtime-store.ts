@@ -2772,7 +2772,7 @@ export function loadOptionalBool(key: string): boolean | null {
   return raw === "true";
 }
 
-// NPU Search/Code default off unless saved: tools disable FastFlowLM speculative decoding (ROCm/FastFlowLM#1016).
+// NPU Search/Code default off unless saved: tools stop FastFlowLM speculative decoding (ROCm/FastFlowLM#1016).
 function npuPillDefault(
   checkpoint: string | null | undefined,
   key: string,
@@ -4175,7 +4175,7 @@ function getParamsByModelAfterEdit(
     return outgoing;
   }
   keepEditedSamplingFromForget(state, nextParams.checkpoint, changedParams);
-  // After a preset pick file only edits: a full snapshot would replay preset values on later loads.
+  // After a preset pick file only edits: a snapshot would replay preset values later.
   if (
     modelsShowingPresetPick.has(nextParams.checkpoint) ||
     modelsWithForgottenSampling.has(nextParams.checkpoint)
@@ -4226,7 +4226,6 @@ function keepEditedSamplingFromForget(
   }
 }
 
-/** Drops preset-owned keys from model memory, keeping sampling an open chat captures. */
 function forgetModelParams(
   state: ChatRuntimeStore,
   outgoing: Record<string, PersistedInferenceParams> | null,
@@ -4613,7 +4612,6 @@ export function capParamsToLoadedContext(
     ? null
     : state.loadedContextLength;
   const cap = loadedContextFor(params.checkpoint) ?? residentContextCap ?? externalDisplayCap(params.checkpoint);
-  // The stored Max marker means this load's window.
   if (params.maxTokens === REMEMBERED_MAX_TOKENS_MAX) {
     return { ...params, maxTokens: cap ?? state.params.maxTokens };
   }
@@ -4827,7 +4825,7 @@ function getHydratedSettingsState(
     ) {
       continue;
     }
-    // A held pre-hydration click bumps no mutation version, so the server value would replace it.
+    // A held pre-hydration click bumps no version, so the server value would win.
     if (isHeldThreadScopedField(key)) {
       if (
         value !== undefined &&
@@ -4921,7 +4919,7 @@ function readCapBeforeMcp(): number | null {
 }
 
 let capBeforeMcp: number | null = readCapBeforeMcp();
-// A received MCP transition waits for hydration; only the originating tab writes restore value and cap.
+// Received MCP changes await hydration; only the originating tab writes value and cap.
 let receivedMcpTransition: boolean | undefined;
 
 function saveCapBeforeMcp(value: number | null): void {
@@ -5193,7 +5191,7 @@ function qwenMigrationExpectedAbsentPaths(
   return paths;
 }
 
-/** Undefined when the read failed: what the user saved is then unknown, so nothing may migrate. */
+/** Undefined means the read failed, so nothing may migrate. */
 async function savedSamplingForMigration(
   checkpoint: string,
 ): Promise<SavedSampling | null | undefined> {
@@ -6141,7 +6139,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           captureThreadScopedEdit(marker, null, false);
         }
       } else if (chatKey) {
-        // Unsent temporary chats share one id, so their edits are recorded only in markers that move with the chat.
+        // Unsent temporary chats share one id, so only markers that move with the chat record edits.
         if (threadId !== UNSENT_TEMPORARY_CHAT) {
           setChatEditedSamplingKeys(threadId, chatEditedSamplingKeys(threadId).add(chatKey));
         }
@@ -6268,7 +6266,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     set((state) => {
       const key = "__default";
       if (!threadId || threadId === key) return state;
-      // First turns can share "__default"; a wholesale move could hand over a sibling's handle.
+      // First turns can share "__default"; a move could hand over a sibling's handle.
       if ((state.runOwnerByThreadId[key]?.length ?? 0) > 1) return state;
       const moved: Partial<ChatRuntimeStore> = {};
       const move = <T,>(
@@ -6493,7 +6491,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       const restoredParams = checkpointChanged
         ? restoreThreadScopedParams(nextParams)
         : nextParams;
-      // Kimi's limit ends with Kimi; an untracked change is a background load that puts the model back.
+      // Kimi's limit ends with Kimi; an untracked change is a background load restoring the model.
       const ownThinking =
         checkpointChanged && options?.trackQueuedSettings !== false && !isKimiCheckpoint(modelId)
           ? thinkingUnderConstraint()
@@ -6957,7 +6955,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   setRememberedParamsForModel: (modelId, patch) =>
     set((state) => {
       if (!modelId || !hasKeys(patch)) return state;
-      // A connected-model save is private to its row: fence published notifications only.
+      // A connected-model save is private: fence only published notifications.
       observeEditClock();
       for (const key of Object.keys(patch)) {
         const barrier = { revision: editClock, nonce: 1 };
@@ -6974,7 +6972,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       // can only set the keys it names, and gating it dropped an edit made while the initial
       // /api/chat/settings request was out.
       saveSettingsPatch({ inferenceParamsByModel: { [modelId]: patch } });
-      // Hold pre-hydration edits, or the in-flight response drops them from paramsByModel.
+      // Hold pre-hydration edits, or the in-flight response drops them.
       if (!state.settingsHydrated) {
         modelParamEditsBeforeHydration.set(modelId, {
           ...modelParamEditsBeforeHydration.get(modelId),
@@ -7018,7 +7016,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         new Set<string>(SAVED_SAMPLING_KEYS);
       samplingForgetsInFlight.delete(modelId);
       const row = state.paramsByModel[modelId];
-      // A save omits Min P when the server picks it, so absence means server-default.
+      // A save omits server-picked Min P, so absence means server-default.
       const savedMinPMode = forgotten?.minP === undefined ? "server-default" : "custom";
       const minPMoved =
         (row?.minPMode !== undefined && row.minPMode !== savedMinPMode) ||
@@ -7428,7 +7426,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   },
   clearUnadoptedChatFullAccessRun: (runId) =>
     set((state) => {
-      // Keep the run's thread mapping: a late first-turn upgrade acknowledgement binds through it.
+      // Keep the run's thread mapping: a late first-turn upgrade ack binds through it.
       const grant = state.chatFullAccessGrants[runId];
       if (!grant || grant.threadId) return state;
       const grants = { ...state.chatFullAccessGrants };
@@ -7900,7 +7898,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     }),
   setChatAutoCompactPercent: (percent, options) => {
     const threadId = get().activeThreadId;
-    // No queuedSettingsEpoch bump: it would remount the popover's context card per tick.
+    // No queuedSettingsEpoch bump: it would remount the context card per tick.
     set({ chatAutoCompactPercent: percent, chatAutoCompactThreadId: threadId });
     if (threadId && options?.persist !== false) {
       saveChatAutoCompactPercent(threadId, percent);
@@ -8094,7 +8092,7 @@ function queuedSettingsPatches(): SettingsPatch[] {
   );
 }
 
-// Copy nested maps: a queued model row can also be the store's live memory entry.
+// Copy nested maps: a queued row can be the store's live entry.
 function discardSupersededParams(
   checkpoint: string,
   received: PersistedInferenceParams,
@@ -8289,7 +8287,7 @@ function applyReceivedSamplingPolicy(
   }
   const changesCustomPreset = state.activePresetSource === "custom" && changesConfig;
   if (holds || changesCustomPreset) {
-    // Holds cover unmoved keys too; chat snapshot values are restored over these defaults.
+    // Holds cover unmoved keys too; chat snapshots restore over these defaults.
     const held = new Set(
       state.activePresetSource === "custom" ? RECOMMENDED_SAMPLING_KEYS : state.presetEditedKeys,
     );
@@ -8400,7 +8398,7 @@ function adoptParamsFromAnotherWindow(
   if (displayCap !== null && typeof adopted.maxTokens === "number") {
     adopted.maxTokens = maxIntent ? displayCap : Math.min(adopted.maxTokens, displayCap);
   }
-  // A later defaults replay reads model memory first; merge without a persisting setter.
+  // Defaults replay reads model memory first; merge without a persisting setter.
   const modelId = checkpoint;
   const remembered: PersistedInferenceParams = modelId && state.rememberParamsPerModel
     ? pickRememberedChanges(received)

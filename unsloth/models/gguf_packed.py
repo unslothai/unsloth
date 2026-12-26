@@ -241,6 +241,35 @@ def _packed_matmul(
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
 
+_ON_ROCM = getattr(torch.version, "hip", None) is not None
+
+
+def _token_in_one_launch(module, x, bias):
+    """One token per row without LoRA on a Radeon, read from the packed blocks. None: the caller's own path."""
+    if not _ON_ROCM:
+        return None
+    if (
+        x.dim() != 3
+        or x.shape[1] != 1
+        or x.shape[0] > 128
+        or module.training
+        or x.device.type != "cuda"
+    ):
+        return None
+    if torch.is_grad_enabled() or _compiling():
+        return None
+    from ..kernels import utils as kernels
+
+    if kernels._gguf_lora_linear is None:
+        return None
+    state = module.mxfp4_quant_state()
+    if not getattr(type(state), "_unsloth_gguf_blocks", False):
+        return None
+    if bias is not None and bias.dtype != x.dtype:
+        bias = bias.to(x.dtype)
+    return kernels._gguf_lora_linear(x, state, None, None, 1.0, bias)
+
+
 def _gguf_route(packed):
     return _dequant_cache.gguf_route(packed, gguf_ops().name == "reference")
 
@@ -642,6 +671,7 @@ class _GGUFLinearFunction(torch.autograd.Function):
         keeps = False,
     ):
         ctx.ggml_type, ctx.shape = ggml_type, shape
+        ctx.bias_rows = bias is not None and bias.dim() == 2
         keep_weight = not keeps and (keep_weight or _reuse_torch_checkpoint_weight(x))
         with torch.no_grad():
             if not keep_weight and (keeps or inverse is None or _gguf_route(packed)):
@@ -664,7 +694,9 @@ class _GGUFLinearFunction(torch.autograd.Function):
                         grad_output, packed, ctx.ggml_type, ctx.shape, inverse, None, True
                     )
         if ctx.needs_input_grad[2]:
-            grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            grad_bias = grad_output
+            if not ctx.bias_rows:
+                grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
         return grad_x, None, grad_bias, None, None, None, None, None
 
 
@@ -784,8 +816,30 @@ class UnslothGGUFLinear(nn.Linear):
             y = self._int8_forward(x, bias)
             if y is not None:
                 return y
-        packed = self.weight_packed
+        if "_unsloth_gguf_packed_home" not in self.__dict__:
+            y = _token_in_one_launch(self, x, bias)
+            if y is not None:
+                return y
+        return self._packed_forward(x, bias)
+
+    def _unsloth_lora_add(self, x):
+        """Returns a function: delta -> delta + this layer's output without its bias, rounded once; None if ineligible."""
+        if not self.training or x.shape[-1] != self.in_features:
+            return None  # outside training the packed kernels for few rows take no delta
+        if _gguf_int8_wanted(self):
+            state = self.mxfp4_quant_state()
+            if isinstance(state, GgufInt8PackedState) and state._int8(x):
+                wq, ws = state._codes()
+                return lambda delta: _GGUFInt8LinearFunction.apply(x, wq, ws, delta)
+        if self.weight_packed.device != x.device:
+            return None  # blocks in host RAM next to int8 codes
+        return lambda delta: self._packed_forward(x, delta)
+
+    def _packed_forward(self, x, bias):
+        """x @ W.T + bias on the blocks. `bias` is the layer's [N], or for x [M, K] one row per row of x."""
+        dtype = x.dtype
         offloaded = "_unsloth_gguf_packed_home" in self.__dict__
+        packed = self.weight_packed
         if offloaded:
             # Blocks are in host RAM: use a device copy, which backward keeps.
             packed = _resident_packed(self)
@@ -1711,10 +1765,14 @@ def prepare_gguf_int8(model):
     if model is None:
         return 0
     modules = walk_modules(model)
-    mark_gguf_fused_lora(model, modules)
+    packed = any(isinstance(m._modules.get("base_layer"), UnslothGGUFLinear) for m in modules)
+    if packed:
+        mark_gguf_fused_lora(model, modules)
     roots = _gguf_int8_roots(model)
     if not enabled or (auto and any(_GGUF_INT8_LEFT in root.__dict__ for root in roots)):
         drop_gguf_int8_codes(model)
+        return 0
+    if not packed:
         return 0
     from .float8_training import _tensor_parallel_pending, _tensor_parallel_shards
 
@@ -2018,21 +2076,35 @@ def _no_storage(t):
 
 
 class _GGUFInt8LinearFunction(torch.autograd.Function):
-    """Frozen GGUF base on its int8 codes, x [M, K]: int8 forward and input gradient, no weight gradient."""
+    """Frozen GGUF base on its int8 codes, x [M, K]; `delta` [M, N], a LoRA term, is added before the only rounding."""
 
     @staticmethod
-    def forward(ctx, x, wq, ws):
+    def forward(
+        ctx,
+        x,
+        wq,
+        ws,
+        delta = None,
+    ):
         ctx.save_for_backward(wq, ws)
-        return _int8_kernels().int8_lora_fwd(x, wq, ws)
+        return _int8_kernels().int8_lora_fwd(x, wq, ws, delta)
 
     @staticmethod
     def backward(ctx, dy):
         wq, ws = ctx.saved_tensors
         i8 = _int8_kernels()
+        grad_delta = dy if len(ctx.needs_input_grad) > 3 else None
+        if not ctx.needs_input_grad[0]:
+            return None, None, None, grad_delta
         if not _compiling() and (_int8_kernels_utils()._shim_rows_declined(dy) or _no_storage(dy)):
             # A batched grad (is_grads_batched) has no storage for raw pointers.
-            return dy @ i8.dequantize_weight(wq, ws, dy.dtype, torch_only = True), None, None
-        return i8.int8_lora_dgrad(dy, wq, ws, None, None), None, None
+            return (
+                dy @ i8.dequantize_weight(wq, ws, dy.dtype, torch_only = True),
+                None,
+                None,
+                grad_delta,
+            )
+        return i8.int8_lora_dgrad(dy, wq, ws, None, None), None, None, grad_delta
 
 
 class GgufInt8PackedState(GgufPackedState):
@@ -4129,8 +4201,7 @@ def _gguf_tokenizer_mapping():
 
 
 def _with_raw_special_tokens(add_gguf_special_tokens):
-    """Keep whole the byte-level special tokens transformers skips when written outside the byte alphabet: each gets its
-    raw spelling back at its own id, no id is added."""
+    """Restore raw spelling, at the same id, of byte-level special tokens transformers skips; adds no ids."""
 
     @functools.wraps(add_gguf_special_tokens)
     def wrapper(tokenizer, tokenizer_dict):
@@ -4685,8 +4756,7 @@ def fuse_hf_lora_gguf_halves(
 
 
 def _lora_tensors_on_fused_base(reader, fused, gguf):
-    """Merge LoRA halves of fused tensors (llama.cpp refuses unknown names): A stacked, B block-diagonal times
-    (r1 + r2) / r_i for the same scaling."""
+    """Merge fused LoRA halves (llama.cpp refuses unknown names): stack A; B block-diagonal times (r1 + r2) / r_i."""
     import numpy as np
 
     out = [(t.name, t.data, t.tensor_type) for t in reader.tensors]
@@ -6431,8 +6501,7 @@ def _gguf_packed_patches():
             mapping_module.GGUF_ARCHS.setdefault(arch, builder)
 
         def read_header(self, gguf_file):
-            # Record file identities before the first byte is read: the streamed export checks its source files against them.
-            # Unreadable: [], which matches no file, not None, which would skip the check.
+            # Record file identities before reading, for the export's source check; [] matches none, None would skip it.
             self._unsloth_identities_before_load = _gguf_file_identities(gguf_file) or []
             _check_architecture(_gguf_architecture(gguf_file), mapping_module.GGUF_ARCHS)
             config = self.quantization_config
@@ -7853,6 +7922,8 @@ def gguf_dense_base_for_merge(
         ):
             return directory
 
+        # unsloth_zoo then asks for disk space for one shard when it merges into this folder.
+        resolver.is_temporary_copy = True
         yield resolver
     finally:
         shutil.rmtree(directory, ignore_errors = True)

@@ -3781,6 +3781,7 @@ export const zhCN = {
             vllm: "vLLM 缓存",
             unslothCompiled: "Unsloth 编译模块",
             mlxDiffusion: "为 Mac 转换的图像模型",
+            unslothFp8: "转换为 FP8 的模型",
             hfXet: "Hugging Face 传输缓存",
             hfAssets: "Hugging Face 资源缓存",
             hfDatasets: "Hugging Face 数据集缓存",
