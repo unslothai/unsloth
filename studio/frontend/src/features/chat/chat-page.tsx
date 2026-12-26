@@ -78,6 +78,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useIsMobile, useIsCompact } from "@/hooks/use-mobile";
 import { holdSidebarPinned, releaseSidebarPinned } from "@/hooks/use-sidebar-pin";
+import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import {
   DOWNLOAD_KIND,
   dismissStartToast,
@@ -129,6 +130,7 @@ import { chatModelLoaded } from "./lib/chat-model-loaded";
 import { hasKnownContextWindow } from "./lib/context-window-known";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
+import { watchComposerClearance } from "@/lib/toast-offset";
 import { MODAL_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { cn } from "@/lib/utils";
 import { setInAppLinkHandler } from "@/lib/open-link";
@@ -517,7 +519,7 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
       },
-      // No mark sending in the overlay, which would hide the reply; a prompt is staged instead, as in compare.
+      // No mark sending in the overlay: it would hide the reply.
       sendAnnotations: overlay ? null : (annotations, files) => sendDocumentAnnotations(aui, annotations, files),
       attachToChat: (file) =>
         aui
@@ -1314,7 +1316,6 @@ function useCompareVariant(pairId: string): {
     };
     listStoredChatThreads({ pairId })
       .then(async (threads) => {
-        // The listing leaves the settings out.
         const saved = await Promise.all(threads.map(({ id }) => getStoredChatThreadReadResult(id, { bounded: true })));
         if (saved.some(({ unread }) => unread)) throw new Error("A comparison's settings were not read");
         adoptCompareSettings(
@@ -1548,6 +1549,12 @@ function CompareShell({
   composer: ReactElement;
 }): ReactElement {
   useMarkChatCompare();
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const uiSpaceScale = useUiSpaceScale();
+  useEffect(() => {
+    const column = composerRef.current;
+    return column ? watchComposerClearance(column, uiSpaceScale) : undefined;
+  }, [uiSpaceScale]);
   return (
     <CompareHandlesProvider handlesRef={handlesRef}>
       <div className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col">
@@ -1562,7 +1569,10 @@ function CompareShell({
           className="shrink-0 bg-background pl-5 pr-5 md:px-[calc(30px*var(--ui-space-scale,1))] pb-2 pt-1"
         >
           {/* unsloth-composer-shell: the size container the single composer's narrow layout queries. */}
-          <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">
+          <div
+            ref={composerRef}
+            className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]"
+          >
             {/* The panes have their own provider; the shared composer sits outside them. */}
             <ChatProjectScopeContext.Provider value={projectId ?? null}>{composer}</ChatProjectScopeContext.Provider>
           </div>
@@ -3099,7 +3109,6 @@ const ContextPanel = lazy(() =>
   })),
 );
 
-// `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
 function connectionPreserveThinking(
   provider: ExternalProviderConfig | null | undefined,
   modelId: string | null | undefined,
@@ -3437,7 +3446,7 @@ export function ChatPage({
   } else if (newChatIdentityBlankedRef.current !== search.new) {
     newChatIdentityBlankedRef.current = null;
   }
-  // Re-latch after every blank: a nonce whose chat was deleted while hidden comes back on a fresh thread.
+  // Re-latch after every blank: a nonce whose chat was deleted while hidden returns on a fresh thread.
   const newChatRef = useRef<{ nonce: string; threadId: string } | null>(null);
   if (search.new && activeThreadId && newChatIdentityBlankedRef.current === search.new) {
     newChatRef.current = { nonce: search.new, threadId: activeThreadId };

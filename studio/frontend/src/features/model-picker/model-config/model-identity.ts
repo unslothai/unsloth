@@ -162,7 +162,6 @@ export function splitQuantSuffix(value: string): [string, string] | null {
   if (!head.toLowerCase().endsWith(".gguf")) {
     return null;
   }
-  // POSIX names may contain colons; match the exact quant.
   const filename = head.replace(BACKSLASHES, "/").split("/").pop() ?? head;
   return tail.toLowerCase() === ggufQuantLabel(filename).toLowerCase()
     ? [head, tail]

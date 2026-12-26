@@ -10,6 +10,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -900,6 +901,73 @@ def boot(
         raise AssertionError(f"not authenticated: landed on {landed}")
 
 
+CHAT_INPUT_VIEWPORTS = [(390, 844), (1024, 900), (1280, 900), (1400, 900), (1920, 900)]
+CARDS_OVER_CHAT_INPUT = """
+() => {
+  const rail = document.querySelector('[data-testid="overlay-rail"]');
+  const input = document.querySelector('.aui-thread-composer-dock .unsloth-composer-shell');
+  if (!rail || !input) return null;
+  const at = input.getBoundingClientRect();
+  return [...rail.children].filter((card) => {
+    const r = card.getBoundingClientRect();
+    return r.height > 0 && getComputedStyle(card).position !== 'fixed'
+      && r.left < at.right && r.right > at.left && r.top < at.bottom && r.bottom > at.top;
+  }).length;
+}
+"""
+
+
+def seed_chat(token: str) -> str:
+    """A chat with one answer: only then is the input docked at the bottom."""
+    chat, question, now = str(uuid.uuid4()), str(uuid.uuid4()), int(time.time() * 1000)
+    record = {"id": chat, "title": "Corner cards", "modelType": "base", "modelId": ""}
+    api(
+        "/api/chat/threads",
+        record | {"archived": False, "createdAt": now, "updatedAt": now},
+        token,
+    )
+
+    def message(uid: str, parent: str | None, role: str, text: str) -> dict:
+        content = [{"type": "text", "text": text}]
+        return {
+            "id": uid,
+            "threadId": chat,
+            "parentId": parent,
+            "role": role,
+            "content": content,
+            "createdAt": now + (parent is not None),
+        }
+
+    messages = [
+        message(question, None, "user", "What is the capital of France?"),
+        message(str(uuid.uuid4()), question, "assistant", "The capital of France is Paris."),
+    ]
+    api(f"/api/chat/threads/{chat}/messages", {"messages": messages}, token, "PUT")
+    return chat
+
+
+def check_chat_input_is_clear(page, label: str, chat: str) -> None:
+    boot(page, f"/chat?thread={chat}")
+    page.wait_for_selector("text=The capital of France is Paris.", timeout = SETTLED_MS)
+    editor = page.locator(".aui-thread-composer-dock").get_by_role("textbox").first
+    for text in ("one line", "\n".join(f"line {i}" for i in range(9))):
+        editor.fill(text)
+        settle_stack(page)
+        name = f"{label}, {text.count(chr(10)) + 1} line(s) typed"
+        over = page.evaluate(CARDS_OVER_CHAT_INPUT)
+        check(
+            f"{name}: no corner card lies over the chat input", over == 0, f"cards over it: {over}"
+        )
+        try:
+            page.locator(".aui-thread-composer-dock").get_by_role(
+                "button", name = "Send message"
+            ).click(trial = True, timeout = 5_000)
+            blocked = ""
+        except PlaywrightTimeoutError as exc:
+            blocked = str(exc)[-600:]
+        check(f"{name}: Send can be clicked under the update cards", not blocked, blocked)
+
+
 LLAMA_CHANGELOG_GEOMETRY = """
 () => {
   const q = (selector) => document.querySelector(selector);
@@ -1399,6 +1467,25 @@ def main() -> int:
                 " cap is back on the rail",
             )
             page.screenshot(path = str(ART / f"{width}x{height}-indicator.png"))
+            context.close()
+
+        chat = seed_chat(session["access_token"])
+        for width, height in CHAT_INPUT_VIEWPORTS[3:4] if SPOT else CHAT_INPUT_VIEWPORTS:
+            phase(f"chat input under the update cards at {width}x{height}")
+            context = browser.new_context(
+                viewport = {"width": width, "height": height}, reduced_motion = "reduce"
+            )
+            context.add_init_script(seed_js)
+            for pattern, payload in (
+                ("**/api/studio/update-status*", UPDATE_STATUS),
+                ("**/api/studio/release-notes*", RELEASE_NOTES),
+                ("**/api/llama/update-status*", LLAMA_STATUS),
+                ("**/api/llama/update-changelog*", LLAMA_CHANGELOG),
+            ):
+                context.route(pattern, stub(payload))
+            page = context.new_page()
+            check_chat_input_is_clear(page, f"{width}x{height}", chat)
+            page.screenshot(path = str(ART / f"{width}x{height}-chat-input.png"))
             context.close()
 
         if SPOT:

@@ -1361,7 +1361,7 @@ export function toolResultModelText(
   return result;
 }
 
-/** Only unwrap our own wrapper; unwrapping another MCP result would drop its other fields. */
+/** Only unwrap our own wrapper, or another MCP result loses fields. */
 function isSandboxWrapper(
   result: unknown,
   toolName?: string,
@@ -2183,7 +2183,7 @@ function extractAudioPartBase64(
   return raw.startsWith("data:") ? raw.split(",")[1] : raw;
 }
 
-// Not collectImageParts: building the parts would copy the base64.
+// collectImageParts would copy the base64.
 export function messagesContainImage(messages: RunMessages): boolean {
   messages = messages.map(modelVisibleMessage);
   const isImage = (part: { type: string }) =>
@@ -2415,7 +2415,7 @@ function boundMcpImageResults(
   }: { readsImages: boolean; localMarkers: boolean; uncapped?: boolean },
 ): RunMessages {
   type Carrier = { message: number; part: number; images: McpImage[] };
-  // Split exchanges by the serializer's own rule so the two cannot drift.
+  // Reuse the serializer's exchange split to avoid drift.
   const perExchange: Carrier[][] = [];
   messages.forEach((message, m) => {
     const parts = message.content;
@@ -2532,7 +2532,7 @@ export async function buildLocalTokenCountHistory(
   const activeModel = runtimeState.models.find(
     (model) => model.id === runtimeState.params.checkpoint,
   );
-  // Backend limits run after parsing and cannot bound the upload body.
+  // Backend limits cannot bound the upload body.
   const messages = boundMcpImageResults(rawMessages, {
     readsImages: localTargetReadsImages(runtimeState),
     localMarkers: activeModel?.isGguf === false,
@@ -2667,7 +2667,6 @@ export async function buildLocalTokenCountExtras(
   const ragOn = ragEnabled || projectRagEnabled;
   const sessionId = sandboxSessionIdFor(threadId, ragProjectId);
 
-  // Re-fetched so skills created since page load are priced.
   const skillTools = skillToolNames(
     await skillsForTools(ragProjectId, messages),
     codeToolsEnabled,
@@ -2691,7 +2690,7 @@ export async function buildLocalTokenCountExtras(
     localMediaTools.length === 0 &&
     skillTools.length === 0
   ) {
-    // Explicit false: the server defaults tools on; --enable-tools still outranks it.
+    // Server defaults tools on, so send false; --enable-tools still wins.
     return {
       enable_tools: false,
       bypass_permissions: bypassPermissions,
@@ -2738,7 +2737,7 @@ export async function buildLocalTokenCountExtras(
             ...(projectRagEnabled && ragProjectId
               ? { project_id: ragProjectId }
               : {}),
-            // A New Chat has no ids; a rag_scope of {} is falsy in Python, so the count would drop the tool and its nudge.
+            // A New Chat has no ids; rag_scope {} is falsy in Python, so the count would drop the tool and its nudge.
             default_top_k: ragTopK,
             mode: ragMode,
             autoinject: resolveAutoInject(ragAutoInject, residentCheckpoint ?? ""),
@@ -2922,7 +2921,7 @@ export async function resolveProjectId(
   readThreadRecord?: ThreadRecordReader,
   opts?: { rethrowReadFailure?: boolean; composerProjectId?: string | null },
 ): Promise<string | null> {
-  // Read before the await: a send survives navigation to another project.
+  // Read before awaiting: a send survives project navigation.
   const composerProjectId =
     opts?.composerProjectId !== undefined
       ? opts.composerProjectId
@@ -2998,7 +2997,7 @@ function waitForModelReady(abortSignal?: AbortSignal): Promise<void> {
 }
 
 const MAX_AUTO_LOAD_ATTEMPTS = 3;
-// Refused or rejected preflights spend no load attempt, so need their own cap.
+// Preflight failures spend no load attempt, so cap them too.
 const MAX_AUTO_VALIDATE_FAILURES = 12;
 const BIG_ENDIAN_GGUF_FILENAME_RE = /(^|[-_])be(?:[._-]|$)/gi;
 const GGUF_KNOWN_QUANT_RE =
@@ -3250,7 +3249,7 @@ function restoreVisibleModelState(snapshot: VisibleModelStateSnapshot): void {
     ...snapshot.runtime,
     ...snapshot.settings,
     params: { ...snapshot.settings.params },
-    // Keep newer per-thread totals: a provider run can finish during the load.
+    // A provider run can finish during the load; keep newer totals.
     contextUsage: liveUsage.contextUsage,
     contextUsageByThreadId: liveUsage.contextUsageByThreadId,
   });
@@ -3576,7 +3575,7 @@ function rememberedMatch(
     : null;
 }
 
-/** A repo-id match only stands in for a missing exact row, never a failed one. */
+/** A repo-id match only replaces a missing exact row, never a failed one. */
 function rememberedSources(
   sources: AutoLoadSource[],
   remembered: { id: string; kind: LastLocalModelKind } | null,
@@ -3689,7 +3688,7 @@ async function ensureDefaultModelDownloaded(
     if (variant?.downloaded && variant.partial !== true) return "ready";
     expectedBytes = variant?.download_size_bytes || variant?.size_bytes || 0;
   } catch {
-    // Sizing is cosmetic; the manager learns the real total from the server.
+    // Sizing is cosmetic.
   }
   abortSignal?.throwIfAborted();
 
@@ -3816,7 +3815,7 @@ type SettledServerStatus =
   | { outcome: "stopped"; status?: undefined }
   | { outcome: ServerLoadBlocked; status?: undefined };
 
-/** `loading` statuses still name the outgoing model; never read residency off them. */
+/** `loading` statuses name the outgoing model; never read residency off them. */
 async function waitForSettledServerStatus(options: {
   abortSignal?: AbortSignal;
   stopEarly: () => boolean;
@@ -3941,7 +3940,7 @@ async function awaitMeasuredVerdict(signal?: AbortSignal): Promise<void> {
 async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   loaded: boolean;
   blockedByTrustRemoteCode: boolean;
-  /** True when a load failure was already toasted; callers must not replace it with generic advice. */
+  /** True if a load failure was already toasted; callers must not replace it with generic advice. */
   loadFailureReported?: boolean;
 }> {
   const pickedInChat =
@@ -4044,7 +4043,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       error instanceof Error && error.message.trim()
         ? error.message.trim()
         : "";
-    // loadModel can reject before /load is sent; those must not blame the model.
+    // loadModel can reject before /load is sent; don't blame the model then.
     const marker = error as {
       unslothTransportFailure?: boolean;
       unslothUserCancelled?: boolean;
@@ -4070,7 +4069,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       throw error;
     });
     options?.abortSignal?.throwIfAborted();
-    // Background auto-load never runs custom code or unsafe files; those need explicit consent.
+    // Background auto-load never runs custom code or unsafe files without consent.
     if (
       validation.requires_trust_remote_code ||
       validation.requires_security_review
@@ -4202,7 +4201,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             candidate.ggufVariant ?? null,
           );
           if (stored.explicit) {
-            // An empty list clears; omitting the field lets /load carry old arguments over.
+            // An empty list clears; omitting it makes /load keep old arguments.
             resolvedExtraArgs = dropShadowedExtraArgs(clean(stored.tokens), config);
           }
         } else if (resolvedExtraArgs !== null && resolvedExtraArgs.length > 0) {
@@ -4247,7 +4246,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       platform.chatOnlyReason,
       platform.mlxInference,
     );
-    // MLX uses the saved preference: the live store may hold another model's settings.
+    // MLX uses the saved preference; the live store may be another model's.
     const standingSpec = candidateIsMlx
       ? resolveSpeculativeSettingsForLoad({ usePersistedPreference: true })
       : specSettings;
@@ -4291,7 +4290,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         { ...config, llamaExtraArgs: resolvedExtraArgs },
         { isGguf: candidate.kind === "gguf", isDiffusion, isMlx: candidateIsMlx },
       ),
-      // A remembered manual DiffusionGemma split (0 especially) must not be refused as a full-GGUF occupant.
+      // Don't refuse a remembered DiffusionGemma split (even 0) as a full-GGUF occupant.
       ...(candidate.kind === "gguf"
         ? {
             gpu_memory_mode: effectiveGpuMemoryMode,
@@ -4332,7 +4331,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     // Still await /load after cancel so the lifecycle stays serialized.
     options?.abortSignal?.throwIfAborted();
     applyAutoLoadRuntimeState(options, () => {
-      // Save only a global-settings value, else a remembered model rewrites the default.
+      // Save only a global setting, or a remembered model rewrites the default.
       if (config.speculativeType == null && !candidateIsMlx) {
         saveSpeculativeType(effectiveSpeculativeType);
       }
@@ -4413,7 +4412,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           nUbatch: committedNUbatch,
           loadedNUbatch: committedNUbatch,
           ...committedServerTuningState(config, loadResp.is_diffusion ?? false),
-          // Seed rollback args here; the status applier cannot under the loading lease.
+          // Seed rollback args here; the loading lease blocks the status applier.
           loadedLlamaExtraArgs:
             loadResp.requested_llama_extra_args !== undefined
               ? (loadResp.requested_llama_extra_args ?? [])
@@ -4591,7 +4590,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             options?.abortSignal?.throwIfAborted();
             noteRememberedMiss();
             hadNonTrustFailure = true;
-            // No rejection is recorded on this path; skip here or the quant loops forever.
+            // No rejection is recorded here; skip it or the quant loops forever.
             skippedAutoLoadCandidates.add(
               autoLoadCandidateKey(
                 candidate.kind,
@@ -4815,7 +4814,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
     abortSignal.throwIfAborted();
     const visibleState = useChatRuntimeStore.getState();
     if (isExternalModelId(visibleState.params.checkpoint)) {
-      // Hold the lease and fail closed: a failed read does not prove the server empty.
+      // Hold the lease: a failed read does not prove the server empty.
       const settled = await waitForSettledServerStatus({ abortSignal });
       abortSignal.throwIfAborted();
       if (settled.outcome !== "settled") {
@@ -5114,7 +5113,7 @@ export function createOpenAIStreamAdapter(
       unstable_threadId,
       unstable_assistantMessageId,
     }) {
-      // Before the first await: a pick made while this send is admitted is newer than this send's model.
+      // Before any await: a pick made during admission is newer than this send's model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
@@ -5365,7 +5364,7 @@ export function createOpenAIStreamAdapter(
         if (transitionSignal.aborted) return;
 
         const threadKey = resolvedThreadId;
-        // Background stop/archive/delete reach the run only via this map; register before creating the run.
+        // Background stop/archive/delete need this map entry; register before creating the run.
         let researchRunId: string | null = null;
         let researchAttempt = 0;
         let researchStopRequested = false;
@@ -6433,7 +6432,6 @@ export function createOpenAIStreamAdapter(
         runtime.loadedIsGguf === false &&
         runtime.loadedIsMlx === false;
       const isCloudForCompaction = isExternalModelId(params.checkpoint);
-      // Taken once: a retried request keeps it, the next turn does not.
       const compactNow =
         takeThreadCompactionRequest(resolvedThreadId) &&
         (isGgufForCompaction || isMlxForCompaction || isNpuForCompaction ||
@@ -6671,7 +6669,6 @@ export function createOpenAIStreamAdapter(
           parseThink,
         });
       };
-      // Grow cumulativeText only here, so all derived state sees the same order.
       const appendCumulative = (text: string): void => {
         if (!text) {
           return;
@@ -6950,7 +6947,7 @@ export function createOpenAIStreamAdapter(
         const minted = toolCallParts.filter(
           (part) =>
             !providerSentToolCallIds.has(part.toolCallId) &&
-            // This round's cards only: the backend's ledger is append-only, never renumbers.
+            // This round's cards only: the backend never renumbers earlier ones.
             (part as PositionedToolCallPart)._delta_index !== undefined,
         ) as PositionedToolCallPart[];
         const carried = minted.map((part) => ({
@@ -7296,7 +7293,7 @@ export function createOpenAIStreamAdapter(
       }> = [];
       let anthropicRefusalSeen = false;
       const serverTimingState = createStreamTimingState<ServerUsage, ServerTimings>();
-      // Gate on this run's model and thread; a first turn gets a thread id mid-run, so read that adopted key.
+      // A first turn gets its thread id mid-run, so gate on that adopted key and this run's model.
       const publishContextUsage = (
         reported: NonNullable<
           ReturnType<typeof useChatRuntimeStore.getState>["contextUsage"]
@@ -7653,7 +7650,7 @@ export function createOpenAIStreamAdapter(
                       ...computerTools,
                       ...localMediaTools,
                       ...taskListTools(studioLocalCodeTools.length > 0 || browserTools.length > 0),
-                      // Hosted tools without a local stand-in must be listed too, or they are dropped.
+                      // Hosted tools with no local stand-in are dropped unless listed.
                       ...(imageGenerationEnabledForThisTurn
                         ? ["image_generation"]
                         : []),
@@ -7736,7 +7733,7 @@ export function createOpenAIStreamAdapter(
                           : []),
                       ],
                     }
-                  // Explicit false: omission uses the server's tools-on default and bills provider tools.
+                  // Explicit false: omission means server tools on, billing provider tools.
                   :
                     { enable_tools: false }),
               ...(deepResearchArmed ? { deep_research_armed: true } : {}),
@@ -8665,7 +8662,7 @@ export function createOpenAIStreamAdapter(
                   const approvalId = (toolEvent.approval_id as string) || "";
                   const awaitingConfirmation =
                     toolEvent.awaiting_confirmation === true;
-                  // Reuse the provisional card's id, else a second card opens and the first spins forever.
+                  // Reuse the provisional card's id, or the first card spins forever.
                   const openPartId = backendToolCallId
                     ? toolPartIdByBackendId.get(backendToolCallId)
                     : undefined;
@@ -8791,7 +8788,7 @@ export function createOpenAIStreamAdapter(
                   );
                   if (idx !== -1) {
                     const rawEvent = (toolEvent.result as string) ?? "";
-                    // Extract created files before __IMAGES__, only for tools that emit them; elsewhere that line is content.
+                    // Extract created files before __IMAGES__, only for file-emitting tools; elsewhere that line is content.
                     const { text: withUi, files: createdFiles, ...ran } =
                       SANDBOX_FILE_TOOLS.has(toolCallParts[idx].toolName ?? "")
                         ? extractCreatedFiles(rawEvent)
@@ -8960,7 +8957,7 @@ export function createOpenAIStreamAdapter(
               if (chunk.usage && chunk.choices?.length === 0) continue;
 
               totalChunks += 1;
-              // Latched: a provider can send the terminal finish_reason ahead of its usage chunk.
+              // Latched: finish_reason can arrive before the usage chunk.
               if (chunk.choices?.[0]?.finish_reason === "length") {
                 incompleteReason = "length";
                 if (!isExternalRequest) reasoningCheckpoint = chunk.reasoning_checkpoint;
@@ -9135,7 +9132,7 @@ export function createOpenAIStreamAdapter(
                 );
                 geminiReplayStateChanged = true;
               }
-              // Metadata-only Gemini signature parts need an immediate yield, or Stop could lose them.
+              // Yield now for metadata-only Gemini signatures, or Stop could lose them.
               replayStateChanged ||=
                 geminiReplayStateChanged && !delta && !reasoning;
               const rawDeltaToolCalls = (
@@ -9168,7 +9165,7 @@ export function createOpenAIStreamAdapter(
                     !providerSentToolCallIds.has(stableId) &&
                     toolCallParts.some((part) => part.toolCallId === stableId)
                   ) {
-                    // Renumber first: marking a minted card provider-sent earlier would exempt it from the move.
+                    // Renumber before marking provider-sent, which would exempt a minted card.
                     renumberMintedCards(stableId);
                     providerSentToolCallIds.add(stableId);
                     reservedToolCallIds.add(stableId);
@@ -9176,7 +9173,7 @@ export function createOpenAIStreamAdapter(
                   const stablePartId = stableId
                     ? resolveToolPartId(stableId)
                     : undefined;
-                  // Reserve before minting any card id, so a provider's own `tool_call_0` keeps its id.
+                  // Reserve before minting, so a provider's own `tool_call_0` keeps its id.
                   if (stableId) {
                     reservedToolCallIds.add(stableId);
                     providerSentToolCallIds.add(stableId);
@@ -9325,7 +9322,7 @@ export function createOpenAIStreamAdapter(
                           ? { extra_content: prevExtra }
                           : {}),
                       ...(idx !== undefined ? { _delta_index: idx } : {}),
-                      // An arguments field, even "", means the call started, so the card survives the sweep.
+                      // Any arguments field, even "", means the call started and survives the sweep.
                       _announced_only:
                         (existing as PositionedToolCallPart)._announced_only ===
                           true && call.function?.arguments === undefined,
@@ -9610,7 +9607,7 @@ export function createOpenAIStreamAdapter(
               retriedWithRefreshedKey = true;
               continue;
             }
-            // The tool ran, so its research run is owed even without acknowledgement, unless stopped.
+            // The tool ran, so research is owed even unacknowledged, unless stopped.
             if (deepResearchHandoff.question !== null && !runSignal.aborted) {
               try {
                 yield* startDeepResearch(deepResearchHandoff.question, runSignal);
@@ -9646,7 +9643,7 @@ export function createOpenAIStreamAdapter(
           }
           return;
         }
-        // Strip a trailing ${...} only on the finished reply: per arrival it ate real text (#9098).
+        // Strip a trailing ${...} only when finished: per arrival it ate real text (#9098).
         if (
           isExternalRequest &&
           producedReplyText &&
@@ -10148,7 +10145,7 @@ export function createOpenAIStreamAdapter(
             settleFirstTokenErr(new Error("No tokens received"));
           }
         }
-        // serverCancel narrows both clears: runs with no thread id share the "__default" key.
+        // serverCancel scopes both clears: runs without a thread id share "__default".
         runtime.setThreadRunning(cleanupKey, false, { owner: serverCancel });
         runtime.clearThreadServerCancel(cleanupKey, serverCancel);
         if (browserTools.length > 0) endBrowserAgentRun(cancelId);
@@ -10157,7 +10154,6 @@ export function createOpenAIStreamAdapter(
   } satisfies ChatModelAdapter;
   return {
     async *run(args) {
-      // Only runs started here may auto-continue a Max Tokens cut.
       noteRunStartedThisSession(args.unstable_assistantMessageId);
       invalidateMinPRecoveries();
       const preStreamThreadIds = preStreamRunThreadIdsForAdapter(

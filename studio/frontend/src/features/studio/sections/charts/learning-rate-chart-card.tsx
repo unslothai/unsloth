@@ -2,24 +2,23 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  ChartContainer,
-  ChartLegend,
-  ChartLegendContent,
-  ChartTooltip,
-  ChartTooltipContent,
-} from "@/components/ui/chart";
+import { ChartContainer } from "@/components/ui/chart";
 import type { ChartConfig } from "@/components/ui/chart";
 import { useT } from "@/i18n";
-import type { ReactElement } from "react";
-import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
+import { type ReactElement, memo, useCallback, useMemo } from "react";
+import { Line, LineChart, XAxis, YAxis } from "recharts";
+import {
+  CHART_GRID,
+  CHART_LEGEND,
+  stepTickFormatter,
+  useStepTooltip,
+} from "./chart-parts";
 import type { ScaleMode } from "./types";
 import {
   CHART_CONTAINER_CLASS,
   CHART_SYNC_ID,
   DEFAULT_CHART_MARGIN,
   DEFAULT_Y_AXIS_WIDTH,
-  formatStepTick,
   fromLog1p,
 } from "./utils";
 
@@ -29,7 +28,7 @@ interface LearningRatePoint {
   displayLr: number;
 }
 
-export function LearningRateChartCard({
+export const LearningRateChartCard = memo(function LearningRateChartCard({
   data,
   domain,
   visibleStepDomain,
@@ -43,9 +42,35 @@ export function LearningRateChartCard({
   scale: ScaleMode;
 }): ReactElement {
   const t = useT();
-  const lrConfig = {
-    displayLr: { label: t("studio.charts.lr"), color: "#8b5cf6" },
-  } satisfies ChartConfig;
+  const lrConfig = useMemo<ChartConfig>(
+    () => ({
+      displayLr: { label: t("studio.charts.lr"), color: "#8b5cf6" },
+    }),
+    [t],
+  );
+  const formatValue = useCallback(
+    (value: unknown) => {
+      const num = Number(value);
+      if (!Number.isFinite(num)) {
+        return "0e+0";
+      }
+      const shown = scale === "log" ? fromLog1p(num) : num;
+      return shown.toExponential(0);
+    },
+    [scale],
+  );
+  const tooltip = useStepTooltip(
+    useCallback(
+      (_value, _name, item) => {
+        const raw = Number(item?.payload?.lr);
+        return [
+          Number.isFinite(raw) ? raw.toExponential(3) : "0e+0",
+          t("studio.charts.lr"),
+        ];
+      },
+      [t],
+    ),
+  );
   const showPoint = data.length <= 1 ? { r: 3, strokeWidth: 0 } : false;
 
   return (
@@ -64,7 +89,7 @@ export function LearningRateChartCard({
             accessibilityLayer={true}
             margin={DEFAULT_CHART_MARGIN}
           >
-            <CartesianGrid vertical={false} strokeDasharray="3 3" />
+            {CHART_GRID}
             <XAxis
               dataKey="step"
               type="number"
@@ -77,7 +102,7 @@ export function LearningRateChartCard({
               axisLine={false}
               tickMargin={8}
               fontSize={10}
-              tickFormatter={(value) => formatStepTick(Number(value))}
+              tickFormatter={stepTickFormatter}
               interval="preserveStartEnd"
             />
             <YAxis
@@ -89,33 +114,9 @@ export function LearningRateChartCard({
               tickCount={5}
               fontSize={10}
               width={DEFAULT_Y_AXIS_WIDTH}
-              tickFormatter={(value) => {
-                const num = Number(value);
-                if (!Number.isFinite(num)) {
-                  return "0e+0";
-                }
-                const shown = scale === "log" ? fromLog1p(num) : num;
-                return shown.toExponential(0);
-              }}
+              tickFormatter={formatValue}
             />
-            <ChartTooltip
-              content={
-                <ChartTooltipContent
-                  labelFormatter={(_value, payload) =>
-                    t("studio.charts.step", {
-                      step: payload?.[0]?.payload?.step ?? "",
-                    })
-                  }
-                  formatter={(_value, _name, item) => {
-                    const raw = Number(item?.payload?.lr);
-                    return [
-                      Number.isFinite(raw) ? raw.toExponential(3) : "0e+0",
-                      t("studio.charts.lr"),
-                    ];
-                  }}
-                />
-              }
-            />
+            {tooltip}
             <Line
               type="linear"
               dataKey="displayLr"
@@ -128,10 +129,10 @@ export function LearningRateChartCard({
               strokeLinejoin="round"
               isAnimationActive={false}
             />
-            <ChartLegend content={<ChartLegendContent />} />
+            {CHART_LEGEND}
           </LineChart>
         </ChartContainer>
       </CardContent>
     </Card>
   );
-}
+});

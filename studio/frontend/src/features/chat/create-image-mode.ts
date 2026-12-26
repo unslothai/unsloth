@@ -6,6 +6,7 @@ import type { McpServerConfig } from "./api/mcp-servers-api";
 import {
   type CatalogGroup,
   type LoadKind,
+  ggufFirst,
   pinnedGroupsFor,
 } from "../model-picker/components/model-selector/model-catalog.ts";
 import type { HostClass } from "../model-picker/components/model-selector/host-artifact-policy.ts";
@@ -141,8 +142,9 @@ export function imageModelChoices(
   offerable: ReadonlySet<string>,
   label: (repoId: string) => { name: string; tags: string[] } | null,
   host: HostClass = "unknown",
+  smallSharedGpu = false,
 ): ImageModelChoice[] {
-  const pinned = pinnedGroupsFor(catalog, host);
+  const pinned = pinnedGroupsFor(catalog, host, smallSharedGpu);
   const groups = [...pinned, ...catalog.filter((g) => !pinned.includes(g))];
   const choices: ImageModelChoice[] = [];
   for (const group of groups) {
@@ -151,7 +153,8 @@ export function imageModelChoices(
       !group.description.startsWith("Text-to-image")
     )
       continue;
-    for (const artifact of group.artifacts) {
+    const artifacts = smallSharedGpu ? ggufFirst(group.artifacts, (a) => a.format === "gguf") : group.artifacts;
+    for (const artifact of artifacts) {
       if (!offerable.has(artifact.repoId)) continue;
       const row = label(artifact.repoId);
       choices.push({

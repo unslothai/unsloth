@@ -686,6 +686,7 @@ def _offload(enc, how):
     if how == "whole module":
         pytest.importorskip("accelerate").cpu_offload_with_hook(enc, "cpu")
         return
+    pytest.importorskip("diffusers")
     from core.inference.diffusion_memory import _offload_groups, _stream_companion_unpinned
 
     assert _stream_companion_unpinned(enc, "cpu")

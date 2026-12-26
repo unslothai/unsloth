@@ -83,7 +83,6 @@ const DATASET_PREPARATION_RE =
 // Starting SNAC training... is model work.
 const MODEL_PREPARATION_RE = /^(?:starting|initializing|queued)\b.*\btraining\b/i;
 
-// Match repo ids first (`Loading <repo_id>`); dataset work names itself, everything else is the model.
 export function classifyPreparation(
   title: string,
   resources: {
@@ -97,7 +96,6 @@ export function classifyPreparation(
   const datasetHit = mentionsResource(haystack, datasetName);
   const modelHit = mentionsResource(haystack, modelName);
   const ambiguous = datasetHit && modelHit && datasetName === modelName;
-  // Longer id wins: org/foo-base contains org/foo.
   if (!ambiguous) {
     if (datasetHit && (!modelHit || datasetName!.length >= modelName!.length)) {
       return "dataset";

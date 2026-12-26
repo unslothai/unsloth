@@ -60,7 +60,7 @@ export function vramCards(
     cards.length > 1
       ? cards.map((card, position) => ({
           key: `${card.index ?? position}`,
-          // Same ordinal as detail rows and Settings.
+          // Ordinal as in detail rows and Settings.
           label: `GPU ${card.visible_ordinal ?? card.index ?? position}`,
           name: shortCardName(card.name),
           title: card.name ?? "GPU",

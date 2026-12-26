@@ -264,7 +264,7 @@ export function useAudioModelSlot({
       // "Load into CPU RAM" from a failed load: the device choice has not re-rendered yet.
       deviceOverride?: "cpu",
     ) => {
-      // ?model= is already cleared, so a mid-teardown pick is replayed from the finally.
+      // ?model= is cleared, so replay a mid-teardown pick from finally.
       if (ttsLoadInFlight.current || busyRef.current === "generating") {
         pendingRoutedTtsPick.current = {
           repoId,
@@ -277,7 +277,7 @@ export function useAudioModelSlot({
         };
         return;
       }
-      // A load stops llama-server chats: claim the gate before awaiting confirmation so picks queue.
+      // Claim the load gate before awaiting confirmation so picks queue.
       ttsLoadInFlight.current = true;
       const lifecycleLease = useChatRuntimeStore.getState().beginModelLoading();
       if (lifecycleLease === null) {
@@ -304,7 +304,6 @@ export function useAudioModelSlot({
         pendingRoutedTtsPick.current = null;
         return;
       }
-      // Nothing to abort yet if hidden during the dialog, so queue for activation replay.
       if (!activeRef.current) {
         releaseLifecycle();
         ttsLoadInFlight.current = false;
@@ -420,7 +419,7 @@ export function useAudioModelSlot({
           approved_remote_code_fingerprint: approvedRemoteCodeFingerprint,
           alongside: true,
           audio_device: wantsCpu ? "cpu" : "auto",
-          // GGUF ignores audio_device; absent speculative_type means auto, maybe a GPU drafter.
+          // GGUF ignores audio_device; absent speculative_type may put a drafter on GPU.
           ...(wantsCpu && isGgufLoad
             ? // biome-ignore lint/style/useNamingConvention: API schema
               {
@@ -629,7 +628,7 @@ export function useAudioModelSlot({
       if (busyRef.current === "generating") handleStopGeneration();
       setMode(nextMode);
       if (mode === "transcribe") {
-        // Resolves to whether the sidecar is gone; a swallowed failed unload lets the speech load OOM.
+        // False if unload failed; swallowing that lets the speech load OOM.
         const release = releaseTranscribeSelection().then(
           () => true,
           (error) => {
@@ -645,7 +644,7 @@ export function useAudioModelSlot({
         void release.then((released) => {
           if (pendingTranscribeRelease.current !== release) return;
           pendingTranscribeRelease.current = null;
-          // Sidecar still resident: return to Transcribe so Eject can retry, unless something moved on.
+          // Back to Transcribe so Eject can retry, unless something moved on.
           if (!released && modeRef.current === "speak") setMode("transcribe");
         });
       }
@@ -978,7 +977,7 @@ export function useAudioModelSlot({
   const handleModelSelect = useCallback(
     async (id: string, meta: ModelSelectorChangeMeta) => {
       if (busyRef.current !== null) return;
-      // Without the pipeline tag fallback, community ASR repos load into the TTS slot.
+      // Without pipelineTag, community ASR repos load as TTS.
       const task = resolveAudioPickTask(audioTaskFor(id), meta.pipelineTag);
       const runtimeProblem =
         task === "stt" ? null : audioCppRuntimeProblem(id, audioCppRuntime.current);
@@ -1114,7 +1113,7 @@ export function useAudioModelSlot({
     ],
   );
 
-  // The sidecar unloads itself silently after idle keep-alive, so poll status.
+  // The sidecar silently unloads when idle, so poll.
   useEffect(() => {
     if (!active || mode !== "transcribe" || busy !== null || !sttLoadedModel)
       return;

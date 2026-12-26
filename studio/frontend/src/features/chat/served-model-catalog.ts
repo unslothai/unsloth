@@ -16,7 +16,7 @@ const RETRY_MS = 5_000;
 const CUSTOM_LISTING_MS = 60_000;
 const askedAt = new Map<string, number>();
 
-/** They report only what is loaded there. */
+/** These report only loaded models. */
 const PARTIAL = new Set(["llama_cpp", "vllm", "unsloth_studio"]);
 
 export function reportsServedControls(provider: ExternalProviderConfig): boolean {
@@ -30,7 +30,7 @@ export function reportsServedControls(provider: ExternalProviderConfig): boolean
 
 const openQuestions = new Map<string, ReturnType<typeof listProviderModelCapabilities>>();
 
-/** vLLM and remote Unsloth can be slow and hold a browser connection, so share one request per saved state. */
+/** vLLM and remote Unsloth can be slow and hold a browser connection: share one request per saved state. */
 function askServer(provider: ExternalProviderConfig) {
   const ask = () =>
     listProviderModelCapabilities({

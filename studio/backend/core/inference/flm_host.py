@@ -212,36 +212,51 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _is_ours(process: subprocess.Popen, port: int) -> bool:
-    """False only when another process demonstrably holds the port flm serve was given."""
+def _load_owner_check():
+    """port_owner.listener_is_ours, or None when it cannot be imported."""
     # Run as a script, only this file's own folder is importable.
     backend = str(Path(__file__).resolve().parents[2])
     if backend not in sys.path:
         sys.path.insert(0, backend)
     try:
-        from core.inference.llama_cpp import LlamaCppBackend
+        import psutil  # noqa: F401
+        from core.inference.port_owner import listener_is_ours
     except Exception as exc:  # noqa: BLE001 -- the load goes on unchecked
-        log(f"Could not check who holds port {port}: {exc}")
-        return True
-    return LlamaCppBackend._health_listener_is_ours(process, port)
+        log(f"Could not load the port check: {exc}")
+        return None
+    return listener_is_ours
+
+
+def _is_ours(process: subprocess.Popen, port: int) -> bool:
+    """False only when another process demonstrably holds the port flm serve was given."""
+    check = _load_owner_check()
+    return check is None or check(process, port)[0]
+
+
+# Elsewhere a second bind fails, and reading every socket there means reading every process.
+_PORTS_CAN_BE_SHARED = sys.platform == "win32"
 
 
 def _port_sharer(process: subprocess.Popen, port: int) -> Optional[int]:
     """PID of another process listening beside flm serve, whose Boost acceptor always sets
     SO_REUSEADDR: on Windows that binds a port already taken, and either process gets the chats."""
+    if not _PORTS_CAN_BE_SHARED:
+        return None
     try:
         import psutil
-        tree = {process.pid, *(c.pid for c in psutil.Process(process.pid).children(recursive = True))}
-        for conn in psutil.net_connections(kind = "tcp4"):
-            if (
-                # Windows can report a live listener as NONE.
-                conn.status in (psutil.CONN_LISTEN, psutil.CONN_NONE)
-                and not conn.raddr
-                and tuple(conn.laddr) == ("127.0.0.1", port)
-                and conn.pid
-                and conn.pid not in tree
-            ):
-                return conn.pid
+
+        others = {
+            conn.pid
+            for conn in psutil.net_connections(kind = "tcp4")
+            # Windows can report a live listener as NONE.
+            if conn.status in (psutil.CONN_LISTEN, psutil.CONN_NONE)
+            and not conn.raddr
+            and tuple(conn.laddr) == ("127.0.0.1", port)
+            and conn.pid
+        } - {process.pid}
+        if others:
+            others -= {c.pid for c in psutil.Process(process.pid).children(recursive = True)}
+        return min(others, default = None)
     except Exception as exc:  # noqa: BLE001 -- the load goes on unchecked
         log(f"Could not check who shares port {port}: {exc}")
     return None
@@ -434,6 +449,7 @@ def make_handler(
                 return
             tail: list[str] = []
             threading.Thread(target = _relay, args = (process, tail), daemon = True).start()
+            _load_owner_check()  # Imported while flm serve starts, so the load does not wait for it.
             deadline = time.monotonic() + 600
             while time.monotonic() < deadline:
                 if process.poll() is not None:
@@ -450,7 +466,9 @@ def make_handler(
                     return
                 try:
                     if client.get(
-                        f"http://127.0.0.1:{port}/v1/models", timeout = 2.0
+                        f"http://127.0.0.1:{port}/v1/models",
+                        # Windows retries a refused loopback connect every 0.5 s: ask again sooner.
+                        timeout = httpx.Timeout(2.0, connect = 0.05),
                     ).status_code == 200 and _is_ours(process, port):
                         sharer = _port_sharer(process, port)
                         if sharer is None:
@@ -464,7 +482,7 @@ def make_handler(
                         return
                 except httpx.HTTPError:
                     pass
-                time.sleep(0.25)
+                time.sleep(0.05)
             else:
                 process.kill()
                 self._error(

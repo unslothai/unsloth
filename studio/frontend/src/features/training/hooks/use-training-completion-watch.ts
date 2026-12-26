@@ -32,7 +32,9 @@ export function useTrainingCompletionWatch(): void {
       const initial = useTrainingRuntimeStore.getState();
       const requestKey = trainingStatusRequestKey(initial);
       try {
-        const status = await getTrainingStatus(requestKey);
+        const status = await getTrainingStatus(requestKey, {
+          held: initial,
+        });
         const runtime = useTrainingRuntimeStore.getState();
         if (!cancelled && isTrainingStatusRequestCurrent(requestKey, runtime)) {
           runtime.applyStatus(status);
@@ -49,7 +51,6 @@ export function useTrainingCompletionWatch(): void {
     return () => {
       cancelled = true;
       window.clearInterval(id);
-      // Force a fresh disk check on stop, since the worker downloads after start.
       void checkDiskSpace({ force: true });
     };
   }, [active]);

@@ -48,7 +48,6 @@ function retryDelaysFor(
       : "GET")
   ).toUpperCase();
   if (!isTauri) {
-    // This POST is a read, so it may be retried.
     const read = method === "GET" || method === "HEAD" || method === "OPTIONS" ||
       (method === "POST" && input === apiUrl("/api/chat/sidebar/rows"));
     return read ? BROWSER_READ_DELAYS_MS : [];

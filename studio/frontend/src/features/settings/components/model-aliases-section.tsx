@@ -31,6 +31,7 @@ import {
   SPECULATIVE_TYPE_LABELS,
   SPECULATIVE_TYPES,
 } from "@/lib/speculative-modes";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import {
   PlusSignIcon,
   Settings01Icon,
@@ -408,10 +409,10 @@ export function ModelAliasesSection() {
                 className={ICON_BUTTON}
                 aria-label={t("settings.general.modelAliases.removeAriaLabel")}
                 disabled={saved === null || isSaving}
-                onClick={() => {
+                onClick={onceOnDoubleClick(() => {
                   setOpenRow(null);
                   setDraft((rows) => rows.filter((_, i) => i !== index));
-                }}
+                })}
               >
                 <HugeiconsIcon icon={TrashIcon} className="size-4" />
               </Button>
