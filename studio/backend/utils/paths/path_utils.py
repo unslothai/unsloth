@@ -8,6 +8,7 @@ from typing import Callable, Iterable, Optional, TypeVar
 import structlog
 from loggers import get_logger
 from utils.scan_listing import scan_stat
+from utils.account_context import is_owner_context
 
 logger = get_logger(__name__)
 
@@ -208,6 +209,10 @@ def is_local_path(path: str) -> bool:
 
     if is_unfinished_hf_local_dir(path):
         return False
+
+    # Managed accounts' share paths are refused later; classify them without signing in to the host.
+    if is_network_or_device_path(path) and not is_owner_context():
+        return True
 
     try:
         if Path(normalize_path(path)).expanduser().exists():
