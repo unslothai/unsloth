@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The converted transformers the MLX engine keeps on disk: which are in use, and how one is deleted."""
-
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +12,7 @@ from typing import Iterable, Optional
 
 try:
     import fcntl
-except ImportError:  # Windows, where the MLX engine never runs
+except ImportError:
     fcntl = None
 
 from loggers import get_logger
@@ -28,7 +26,6 @@ _MAX_NAME = 200  # leaves room in a 255 byte folder name for the hash and the re
 
 _REPO_FOLDER = re.compile(r"[A-Za-z0-9._@~-]+@[A-Za-z0-9._~-]+")
 _COPY_FOLDER = re.compile(r"[A-Za-z0-9._@~-]+-d\d+-(?:bf16|f16)")
-# "._" files and .DS_Store are written by macOS itself.
 _OWN_FILES = re.compile(
     r"\.DS_Store|(?:\._)?unsloth_text_encoder_q\d+-[0-9a-f]{12}\.safetensors(?:\.partial\.safetensors)?"
 )
@@ -76,7 +73,6 @@ def _folders(path: Path) -> list[Path]:
 
 
 def list_copies(root: Path, repo_ids: Optional[Iterable[str]] = None) -> list[Path]:
-    """Every <repo>@<commit>/<file>-d<bits>-<dtype> folder below root, links and other folders left out."""
     if _is_link(root):
         return []
     wanted = None if repo_ids is None else {safe_name(r).casefold() for r in repo_ids}
@@ -116,7 +112,6 @@ def _own_files(copy: Path) -> list[Path]:
 
 
 def copy_bytes(copies: Iterable[Path]) -> int:
-    """What remove_copy() frees for these folders."""
     ledger = LinkLedger()
     for copy in copies:
         try:
@@ -140,11 +135,6 @@ def _is_open_at(fd: int, path: Path) -> bool:
 
 
 class CopyLease:
-    """Shared lock on a copy's folder for as long as a load or a loaded model may read it.
-
-    remove_copy() needs the exclusive lock, so it skips the copy whichever Studio process holds this.
-    """
-
     _fd: Optional[int] = None
 
     def __init__(self, copy: Path) -> None:
@@ -177,10 +167,7 @@ class CopyLease:
 
 
 def remove_copy(copy: Path) -> bool:
-    """Delete Studio's own files in one folder from list_copies(); False while a Studio process uses it.
-
-    Raises OSError when the disk refuses, with whatever is left behind no longer counting as a copy.
-    """
+    """Delete a copy's own files, marker first so a partial delete never looks complete; False if in use."""
     fd = None
     try:
         if _is_link(copy):

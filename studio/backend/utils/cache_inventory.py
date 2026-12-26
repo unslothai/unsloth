@@ -461,7 +461,6 @@ def _measure_mlx_diffusion() -> tuple[int, int]:
 
 
 def _purge_mlx_diffusion() -> PurgeOutcome:
-    """Copy by copy: a loaded model, in any Studio process, reads its text encoder from its copy for every prompt."""
     from core.inference.mlx_diffusion_copies import copy_bytes, list_copies, remove_copy
 
     refusal = _mlx_diffusion_refusal()

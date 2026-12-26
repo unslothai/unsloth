@@ -116,7 +116,6 @@ def _delete_blocking(target: Path, protected: set[str]) -> None:
 
 
 def _remove_mlx_copies(target: Path) -> None:
-    """The Apple Silicon image engine's converted copies of a deleted folder or GGUF file."""
     try:
         from core.inference import mlx_diffusion_copies as mlx
 

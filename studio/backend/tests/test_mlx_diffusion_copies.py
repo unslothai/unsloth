@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Apple Silicon image engine writes gigabytes per GGUF: they are listed, cleared and replaced."""
-
 import asyncio
 import json
 import os
@@ -186,7 +184,6 @@ class _Runtime:
 
 @pytest.fixture
 def engine(home, monkeypatch):
-    """The real load path; only the Hub, mflux and the tensor work are fakes."""
     base = home / "base"
     for sub in ("text_encoder", "tokenizer", "vae"):
         (base / sub).mkdir(parents = True)
@@ -482,7 +479,6 @@ def test_a_cache_folder_moved_to_another_disk_is_cleared_there(home, monkeypatch
     moved.parent.mkdir()
     shutil.move(copies.copies_root().parent, moved)
     os.symlink(moved, copies.copies_root().parent)
-    # A Hugging Face cache that shares the folder.
     monkeypatch.setenv("HF_HUB_CACHE", str(moved / "hub"))
     model = _source(moved / "hub" / "models--a--b", "a1", Q4)
     size = _entry()["size_bytes"]

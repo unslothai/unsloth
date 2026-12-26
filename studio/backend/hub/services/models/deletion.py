@@ -1501,7 +1501,6 @@ async def delete_cached_model_response(
 
 
 def _remove_mlx_copies(repo_ids: Sequence[str]) -> None:
-    """The Apple Silicon image engine's converted copies of GGUFs that no cache holds any more."""
     from core.inference.mlx_diffusion_copies import (
         copies_root,
         file_key,

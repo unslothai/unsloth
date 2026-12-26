@@ -721,7 +721,6 @@ def _copies_of_same_file(out_dir: Path) -> list[Path]:
 
 
 def claim_copy(out_dir: Path, *, source_path: os.PathLike | str) -> tuple[Path, CopyLease]:
-    """The folder to load from. A commit that left this GGUF alone keeps the copy of an earlier one."""
     for copy in (out_dir, *(c for c in _copies_of_same_file(out_dir) if c.name == out_dir.name)):
         if conversion_complete(copy, source_path = source_path):
             lease = CopyLease(copy)
@@ -732,7 +731,6 @@ def claim_copy(out_dir: Path, *, source_path: os.PathLike | str) -> tuple[Path, 
 
 
 def remove_replaced_copies(out_dir: Path, *, source_path: os.PathLike | str) -> None:
-    """Drop the copies of this file that out_dir replaces; one at other bits stays while it matches the file."""
     try:
         for copy in _copies_of_same_file(out_dir):
             if copy.name == out_dir.name or not conversion_complete(copy, source_path = source_path):
