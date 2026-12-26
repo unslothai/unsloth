@@ -61,7 +61,16 @@ def _codex_servers(config: dict, warnings: list[str]) -> dict:
             continue
         spec = {
             key: table[key]
-            for key in ("command", "args", "env", "url", "oauth", "enabled_tools", "disabled_tools")
+            for key in (
+                "command",
+                "args",
+                "env",
+                "cwd",
+                "url",
+                "oauth",
+                "enabled_tools",
+                "disabled_tools",
+            )
             if key in table
         }
         if table.get("enabled") is False:
