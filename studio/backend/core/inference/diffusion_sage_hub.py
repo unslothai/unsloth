@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""SageAttention 2 is fetched directly: kernels < 0.15 (for transformers < 5.13) stops at torch 2.12."""
+"""SageAttention 2 is fetched directly: kernels < 0.15 (see utils/kernels_compat.py) stops at torch 2.12."""
 
 from __future__ import annotations
 

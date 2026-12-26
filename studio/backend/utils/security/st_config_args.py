@@ -11,6 +11,7 @@ import re
 
 logger = logging.getLogger(__name__)
 
+# Same list as _ST_CONFIG_REFUSED_ARGS in unsloth/models/sentence_transformer.py.
 _REFUSED_ARGS = frozenset(
     {
         "weights_only",

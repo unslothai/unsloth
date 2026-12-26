@@ -18,6 +18,7 @@ _remote_connector_active = False
 _lan_connector_active = False
 
 
+# Same rule as is_external_host in unsloth_cli/_tool_policy.py, which the backend's venv may not have.
 def is_external_host(host: str) -> bool:
     return host.lower() not in _LOOPBACK_HOSTS
 

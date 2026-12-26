@@ -65,7 +65,7 @@ _INT8_EXCLUDE_NAME_TOKENS = (
 )
 
 
-# Baked into published int8 artifacts and validated at load.
+# Baked into published int8 artifacts and validated at load (test_diffusion_family_data_freeze.py).
 _INT8_FAMILY_EXCLUDE_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "int8_exclude_tokens", quant = True
 )

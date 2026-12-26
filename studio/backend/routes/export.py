@@ -1007,6 +1007,7 @@ async def run_export(
     return run
 
 
+# Same event format as format_sse in routes/training.py.
 def _format_sse(
     data: str,
     event: str,

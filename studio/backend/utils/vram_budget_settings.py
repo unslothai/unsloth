@@ -16,7 +16,7 @@ VRAM_BUDGET_SETTING_KEY = "vram_budget_fraction"
 
 VRAM_FRACTION_ENV_VAR = "UNSLOTH_VRAM_FRACTION"
 
-# Mirrored as percent in per-model-config.ts; at 0, GGUF loads run on CPU.
+# Mirrored as percent in per-model-config.ts (pinned in vram-budget.test.ts); at 0, GGUF loads run on CPU.
 VRAM_FRACTION_MIN = 0.10
 VRAM_FRACTION_MAX = 1.00
 VRAM_FRACTION_DEFAULT = 0.97

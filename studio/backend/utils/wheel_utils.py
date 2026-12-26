@@ -442,7 +442,7 @@ PYTORCH_WHEEL_INDEX_BASE_URL = "https://download.pytorch.org/whl"
 
 
 def pytorch_wheel_index_base_url() -> str:
-    """Read per call: UNSLOTH_PYTORCH_MIRROR is what air-gapped installs rely on."""
+    """Read per call, for air-gapped installs; install_python_stack.py, install.sh and setup.ps1 honour the mirror too."""
     return (os.environ.get("UNSLOTH_PYTORCH_MIRROR") or PYTORCH_WHEEL_INDEX_BASE_URL).rstrip("/")
 
 

@@ -19,7 +19,7 @@ from utils.audio_resampler import AudioResampler, freed_encoders
 
 from .video_frames import decoded_frames, frame_threads_first
 
-# Must equal the minimax-h3 family gguf_repo, or downloads come from a community repack.
+# Must equal the minimax-h3 family gguf_repo (test_video_backend.py), or downloads come from a community repack.
 H3_GGUF_REPO = "unsloth/MiniMax-H3-GGUF"
 # Video loads never read the Comfy-Org repack, cached or not.
 H3_COMPONENT_REPO = "unsloth/MiniMax-H3-GGUF"

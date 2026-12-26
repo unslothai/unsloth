@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Shared functions return the same dict shapes as in nvidia.py: hardware.py picks the module by IS_ROCM."""
+
 import copy
 import glob
 import json

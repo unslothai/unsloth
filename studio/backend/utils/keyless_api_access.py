@@ -590,6 +590,7 @@ class KeylessToolPolicyMiddleware:
             return
         from state.tool_policy import tools_force_disabled
 
+        # routes/preview.py does the same for /p.
         with tools_force_disabled():
             await self.app(asgi_scope, receive, send)
 

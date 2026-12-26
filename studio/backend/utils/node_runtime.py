@@ -33,6 +33,7 @@ def _version_meets_floor(version: str) -> bool:
 
 
 def managed_node_dir() -> Path:
+    """Same parent folder as llama.cpp in _find_llama_server_binary; setup.sh installs Node there (_NODE_PARENT)."""
     legacy_node = Path.home() / ".unsloth" / "node"
     try:
         # Lazy: this module must import even if utils.paths cannot.

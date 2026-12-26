@@ -368,7 +368,7 @@ def local_link_status(job: dict, job_lock: threading.Lock) -> dict:
 
 
 def rocm_install_args(asset: Optional[str]) -> list[str]:
-    """ROCm installer args from the marker asset: the installer probe can miss the gfx arch on amd-smi-only hosts."""
+    """ROCm args from the marker asset, as setup.sh passes them; the probe can miss the gfx arch on amd-smi-only hosts."""
     if not asset:
         return []
     low = asset.lower()
