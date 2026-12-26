@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 """load_in_fp8 replaces the copy of older weights, sweeps stopped conversions and leaves copies in use alone."""
 
+import errno
 import importlib.util
 import json
 import os
@@ -110,6 +111,21 @@ def test_a_copy_this_process_uses_stays(tmp_path):
     copies._HELD.pop(str(old)).close()
     assert copies.remove_replaced(str(new), "row") == [str(old)]
     assert not copies.hold(str(old))
+
+
+@pytest.mark.parametrize("code", ["ENOLCK", "EOPNOTSUPP", "EBADF"])
+def test_without_file_locks_a_copy_loads_and_is_never_removed(tmp_path, monkeypatch, code):
+    fcntl = pytest.importorskip("fcntl")
+
+    def flock(handle, operation):
+        assert handle.readable() or not operation & fcntl.LOCK_SH
+        raise OSError(getattr(errno, code), code)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    new, old = _copy(tmp_path, "m-fp8-row-2"), _copy(tmp_path, "m-fp8-row-1")
+    assert copies.hold(str(new))
+    assert copies.remove_replaced(str(new), "row") == [] and old.is_dir()
+    copies._HELD.pop(str(new)).close()
 
 
 @pytest.mark.parametrize("days, gone", [(1, False), (3, True)])

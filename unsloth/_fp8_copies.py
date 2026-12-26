@@ -40,8 +40,10 @@ def _lock(handle, exclusive):
         )
     try:
         fcntl.flock(handle, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-    except OSError:
+    except (BlockingIOError, PermissionError):
         return False
+    except OSError:
+        return not exclusive  # no locks on this file system: copies load, none is removed
     return True
 
 
@@ -56,7 +58,7 @@ def hold(folder):
             pass
         _HELD.pop(folder).close()  # that copy is gone: another one stands at its name, or none
     try:
-        handle = open(path, "ab")
+        handle = open(path, "a+b")  # NFS shares a lock only on a file open for reading
     except OSError:
         return os.path.isdir(folder)  # a read-only copy: nobody can remove it either
     try:
