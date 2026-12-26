@@ -5,6 +5,7 @@
 writes on rank 0 alone once the ranks are connected, so any other rank published a folder without weights and config."""
 
 import os
+import shutil
 
 import pytest
 
@@ -82,6 +83,31 @@ def test_an_incomplete_copy_is_converted_again(source, sharded, lost):
     for name in gone:
         os.remove(os.path.join(copy, name))
     assert loader_utils._offline_quantize_to_fp8(source, "row") == copy
+    assert sorted(os.listdir(copy)) == before
+    transformers.AutoModelForCausalLM.from_pretrained(copy)
+
+
+@pytest.mark.parametrize("index", ["removed by another rank", "cut off"])
+def test_an_unreadable_index_is_converted_again(monkeypatch, source, sharded, index):
+    copy = loader_utils._offline_quantize_to_fp8(source, "row")
+    before = sorted(os.listdir(copy))
+    (name,) = [name for name in before if name.endswith(".index.json")]
+    if index == "cut off":
+        with open(os.path.join(copy, name), "r+") as f:
+            f.truncate(20)
+    else:
+        os.remove(os.path.join(copy, _weights(copy)[1]))
+        listdir = os.listdir
+
+        def listed_then_removed(folder):
+            files = listdir(folder)
+            if folder == copy:
+                shutil.rmtree(copy)
+            return files
+
+        monkeypatch.setattr(loader_utils.os, "listdir", listed_then_removed)
+    assert loader_utils._offline_quantize_to_fp8(source, "row") == copy
+    monkeypatch.undo()
     assert sorted(os.listdir(copy)) == before
     transformers.AutoModelForCausalLM.from_pretrained(copy)
 

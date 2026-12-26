@@ -3337,8 +3337,11 @@ def _fp8_copy_incomplete(folder):
         if name in files:
             return False
         if name + ".index.json" in files:
-            with open(os.path.join(folder, name + ".index.json"), encoding = "utf-8") as f:
-                return not files.issuperset(json.load(f)["weight_map"].values())
+            try:
+                with open(os.path.join(folder, name + ".index.json"), encoding = "utf-8") as f:
+                    return not files.issuperset(json.load(f)["weight_map"].values())
+            except (OSError, ValueError):
+                return True  # another rank is removing the same incomplete copy, or the index is cut off
     return True
 
 
