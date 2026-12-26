@@ -165,8 +165,15 @@ _MARKS = "(??) (??) (16,? ) "
 
 @pytest.mark.parametrize(
     "cycle",
-    [_MARKS, "\n", "好的，我们再试一次。", _PROSE[:3000] + "\n"],
-    ids = ["marks", "newline", "cjk", "paragraph"],
+    [
+        _MARKS,
+        "\n",
+        "好的，我们再试一次。",
+        _PROSE[:3000] + "\n",
+        "A" + ("Let me reconsider this carefully. " * 40)[:1023],
+        "-" * 2000 + "\nTotal: 0\n",
+    ],
+    ids = ["marks", "newline", "cjk", "paragraph", "phrase inside", "rule inside"],
 )
 def test_an_endless_cycle_trips_soon_after_the_limit(cycle):
     text = _PROSE[:20_000] + cycle * (60_000 // len(cycle))

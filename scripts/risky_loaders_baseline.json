@@ -627,6 +627,14 @@
       "reason": "Target is a module path passed by Studio's own worker spawn code."
     },
     {
+      "file": "studio/backend/utils/rocm_blas_env.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "a7937a201d1696c7",
+      "count": 1,
+      "reason": "Loads the installed unsloth_zoo's own rocm_gemm_tables.py, located via find_spec, without importing the package; the file name is a literal."
+    },
+    {
       "file": "studio/backend/utils/rocm_pal_env.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -801,6 +809,14 @@
       "digest": "30dd95425f426c41",
       "count": 1,
       "reason": "Loads Unsloth's own _fsspec_reference_guard.py, a fixed file name in this file's own folder, without importing unsloth; no caller input."
+    },
+    {
+      "file": "unsloth/_compressed_quantize.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "c685045b54da058d",
+      "count": 1,
+      "reason": "Loads Unsloth's own _compressed_shards.py, a fixed file name in this file's own folder, so the quantizing process does not import unsloth; never a downloaded or user-supplied path."
     },
     {
       "file": "unsloth/_compressed_quantize.py",

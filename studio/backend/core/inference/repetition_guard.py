@@ -36,14 +36,15 @@ _OFF = frozenset({"0", "false", "no", "off"})
 def ends_in_cycle(text: str, limit: int) -> bool:
     """The last ``limit`` characters are one exact cycle, seen at least _LOOP_MIN_COPIES times."""
     size = len(text)
-    if size < limit:
+    longest = limit // _LOOP_MIN_COPIES
+    if size < limit or text.rfind(text[-_LOOP_PROBE:], size - longest - _LOOP_PROBE, size - 1) < 0:
         return False
-    at = text.rfind(text[-_LOOP_PROBE:], max(0, size - limit), size - 1)
-    if at < 0:
-        return False
-    period = size - _LOOP_PROBE - at
+    # A probe as long as the longest cycle: a shorter one also matches a phrase repeated inside the cycle.
+    # Reversed because str.rfind is quadratic on near repeats and str.find is not.
+    tail = text[size - 2 * longest :][::-1]
+    period = tail.find(tail[:longest], 1)
     # Every character equals the one a period before it, so the first period of the run is free.
-    return period * _LOOP_MIN_COPIES <= limit and text.endswith(text[size - limit : size - period])
+    return period > 0 and text.endswith(text[size - limit : size - period])
 
 
 class LoopDetector:
