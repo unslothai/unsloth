@@ -71,6 +71,7 @@ def _trainer(
     output_dir,
     use_async,
     ddp = False,
+    eval_dataset = None,
     **overrides,
 ):
     from transformers import Trainer, TrainingArguments
@@ -96,7 +97,12 @@ def _trainer(
     if ddp:
         kwargs["ddp_backend"] = "gloo"
     kwargs.update(overrides)
-    trainer = Trainer(model = _model(), args = TrainingArguments(**kwargs), train_dataset = _Data())
+    trainer = Trainer(
+        model = _model(),
+        args = TrainingArguments(**kwargs),
+        train_dataset = _Data(),
+        eval_dataset = eval_dataset,
+    )
     if use_async:
         assert _module().install_async_checkpoint(trainer)
     return trainer
@@ -283,6 +289,45 @@ def test_rotation_keeps_the_last_complete_checkpoint(async_on, monkeypatch, tmp_
     run.train()
     assert ["checkpoint-2", "checkpoint-4"] in seen, seen
     assert _checkpoints(tmp_path / "async") == _checkpoints(tmp_path / "sync") == ["checkpoint-6"]
+
+
+def test_early_stop_waits_before_the_final_rotation(async_on, monkeypatch, tmp_path):
+    # save_total_limit=1 + a best checkpoint: the trainer rmtree's non-best checkpoints before on_train_end.
+    from transformers import TrainerCallback
+
+    class Stop(TrainerCallback):
+        def on_evaluate(
+            self,
+            args,
+            state,
+            control,
+            metrics = None,
+            **kwargs,
+        ):
+            metrics["eval_loss"] = 1.0 if state.global_step == 2 else 5.0
+            if state.global_step == 5:
+                control.should_training_stop = True
+
+    def make(path, use_async):
+        trainer = _trainer(
+            path,
+            use_async,
+            max_steps = 8,
+            eval_strategy = "steps",
+            eval_steps = 1,
+            metric_for_best_model = "eval_loss",
+            greater_is_better = False,
+            save_total_limit = 1,
+            eval_dataset = _Data(),
+        )
+        trainer.add_callback(Stop())
+        return trainer
+
+    make(tmp_path / "sync", False).train()
+    _slow_writes(monkeypatch, async_on, 1.0)
+    make(tmp_path / "async", True).train()
+    assert _checkpoints(tmp_path / "async") == _checkpoints(tmp_path / "sync") == ["checkpoint-2"]
+    _no_temp_files(tmp_path / "async")
 
 
 def test_ram_budget_falls_back_to_a_synchronous_write(async_on, monkeypatch, tmp_path):
