@@ -295,6 +295,25 @@ def test_every_folder_that_holds_models_is_reported_to_the_owner(
 
 
 @linux_paths
+def test_unreadable_history_does_not_hide_other_model_folders(model_volumes, monkeypatch, tmp_path):
+    active, blocked, saved = (tmp_path / name for name in ("active", "blocked", "saved"))
+    monkeypatch.setattr(hf_cache_settings, "_stored_history", lambda: [blocked, saved])
+    (saved / "hub/models--org--model").mkdir(parents = True)
+    glob = Path.glob
+
+    def scan(path, pattern, **kwargs):
+        if path == blocked / "hub":
+            raise PermissionError(path)
+        return glob(path, pattern, **kwargs)
+
+    monkeypatch.setattr(Path, "glob", scan)
+    assert model_volumes(HF_HOME = active) == [
+        f"unsloth-models:{active}/hub",
+        f"unsloth-models-2:{saved}/hub",
+    ]
+
+
+@linux_paths
 def test_a_volume_that_is_already_mounted_is_not_offered_for_a_second_folder(
     model_volumes, monkeypatch, tmp_path
 ):

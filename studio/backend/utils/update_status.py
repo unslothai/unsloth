@@ -204,12 +204,18 @@ def docker_model_volumes() -> list[str]:
 
     home = studio_root().resolve()
     home_lost = lost_with_container(str(home))
-    hubs = [get_hf_cache_paths().hub_cache]
+    active = get_hf_cache_paths().hub_cache
+    hubs = [active]
     if is_owner_context():
-        hubs += [hub for hub in known_hf_hub_caches() if any(hub.glob("models--*"))]
+        for hub in known_hf_hub_caches():
+            try:
+                if hub != active and any(hub.glob("models--*")):
+                    hubs.append(hub)
+            except OSError:
+                continue
     lost = [
         hub
-        for hub in dict.fromkeys(hubs)
+        for hub in hubs
         if lost_with_container(str(hub)) and not (home_lost and hub.resolve().is_relative_to(home))
     ]
     names = (f"unsloth-models-{n}" if n > 1 else "unsloth-models" for n in count(1))
