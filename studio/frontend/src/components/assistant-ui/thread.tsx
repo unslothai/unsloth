@@ -642,7 +642,7 @@ import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
-import { returnDraftMemoryOff, useDraftMemoryOff, useSentDraftMemoryOff } from "@/features/chat/hooks/use-draft-memory-off";
+import { returnDraftMemoryOff, useDraftMemoryOff, useFilesDraftMemoryOff, useSentDraftMemoryOff } from "@/features/chat/hooks/use-draft-memory-off";
 import { addDraftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
   ArrowUpIcon,
@@ -4485,11 +4485,11 @@ const Composer: FC<{
       observer.disconnect();
     };
   }, []);
+  useFilesDraftMemoryOff(incognito ? null : draftKey, composerHasFiles);
   useDraftMemoryOff(
     incognito || threadListItemRemoteId ? null : draftThreadId,
     shareDraft,
     composerText + composerAttachmentSignature,
-    composerHasFiles,
   );
   useSentDraftMemoryOff(
     incognito || !threadListItemRemoteId ? null : draftKey,

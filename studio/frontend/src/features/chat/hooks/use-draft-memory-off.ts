@@ -19,14 +19,24 @@ export function returnDraftMemoryOff(key: string): void {
   if ([...slotsShown].some((slot) => slot.key === key)) useChatRuntimeStore.getState().setDraftMemoryOff(true);
 }
 
+/** The box keeps its files when its draft slot changes, so Memory off goes with them, unless opening another chat takes them out. */
+export function useFilesDraftMemoryOff(key: string | null, hasFiles: boolean): void {
+  const slot = useRef(key);
+  const cameOff = useRef(false);
+  useEffect(() => {
+    if (key && cameOff.current && hasFiles) returnDraftMemoryOff(key);
+    cameOff.current = slot.current !== null && slot.current !== key && hasFiles && draftMemoryIsOff(slot.current);
+    slot.current = key;
+  });
+}
+
 /** Memory turned off for an unsent chat comes back with the text, pastes or files that wait in it. */
-export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, content: string, hasFiles: boolean): void {
+export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, content: string): void {
   const choices = useChatRuntimeStore((s) => s.draftMemoryOff);
   // Each opened chat ends the choice in the store.
   const opened = useChatRuntimeStore((s) => s.activeThreadEpoch);
   const shown = useRef<string | null>(null);
   const reading = useRef<Reading | null>(null);
-  const filesOffBefore = useRef(false);
   useEffect(
     () => () => {
       shown.current = null;
@@ -47,14 +57,6 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
     const same = shown.current === chat;
     shown.current = chat;
     const run = reading.current;
-    // Another slot brings its own text and pastes, but the box keeps its files unless another chat opened.
-    const filesStayed = filesOffBefore.current && hasFiles;
-    filesOffBefore.current = !same && !filesStayed && hasFiles && choices.includes("");
-    if (key && filesStayed) {
-      reading.current = null;
-      returnDraftMemoryOff(key);
-      return;
-    }
     if (same) {
       const off = choices.includes("");
       if (run && choices !== run.choices) reading.current = null;
@@ -90,7 +92,7 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
       keepDraftMemoryOff(key, left);
       restore(left);
     });
-  }, [draftId, key, content, hasFiles, choices, opened]);
+  }, [draftId, key, content, choices, opened]);
 }
 
 /** A saved chat or Compare can send a draft that keeps its choice for a new chat, which ends the choice. */

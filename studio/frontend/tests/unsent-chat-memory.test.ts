@@ -48,23 +48,26 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
       })
     : {};
   const box = { incognito: false, threadListItemRemoteId: undefined as string | undefined, draftThreadId: "", composerText: "", composerAttachmentSignature: "", composerHasFiles: false };
+  // A link's chat keeps its own draft.
+  const shares = () => share && !drafts.isQueryDraftId(box.draftThreadId);
   let compare = false;
+  let mounted = "new";
   const Box = () => {
     const draftKey = compare && !share ? drafts.composerDraftKey(drafts.NEW_COMPARE_DRAFT_ID) : key();
-    const scope = { ...hooks, shareDraft: share, syncDraft: share, draftKey, draftScope: draftKey, text: box.composerText, ...box };
+    const scope = { ...hooks, shareDraft: shares(), syncDraft: share, draftKey, draftScope: draftKey, text: box.composerText, ...box };
     new Function(...Object.keys(scope), compare ? compareCalls : calls)(...Object.values(scope));
     return null;
   };
   // A side chat's message box, which has no draft slot.
   let sideChat = false;
   const Side = () => {
-    const scope = { ...hooks, ...box, incognito: true, shareDraft: share, draftKey: key(), composerText: "", composerAttachmentSignature: "" };
+    const scope = { ...hooks, ...box, incognito: true, shareDraft: shares(), draftKey: key(), composerText: "", composerAttachmentSignature: "" };
     new Function(...Object.keys(scope), calls)(...Object.values(scope));
     return null;
   };
   // Each chat has its own message box; new chats share one.
   const view = open(() => [
-    { type: Box, props: {}, key: compare ? "compare" : (box.threadListItemRemoteId ?? "new") },
+    { type: Box, props: {}, key: compare ? "compare" : mounted },
     ...(sideChat ? [{ type: Side, props: {}, key: "side" }] : []),
   ]);
   const settle = async () => {
@@ -72,10 +75,11 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
     await new Promise((done) => later(done, 2));
     await view.settle();
   };
-  const key = () => drafts.composerDraftKey(box.draftThreadId, share);
-  const pasteKey = () => drafts.composerPasteDraftKey(box.draftThreadId, share);
+  const key = () => drafts.composerDraftKey(box.draftThreadId, shares());
+  const pasteKey = () => drafts.composerPasteDraftKey(box.draftThreadId, shares());
   const show = async ({ thread, project = null, link, temporary = false, back = false, comparing = false }: { thread?: string; project?: string | null; link?: string; temporary?: boolean; back?: boolean; comparing?: boolean } = {}) => {
     compare = comparing;
+    mounted = thread ?? "new";
     if (comparing) box.composerText = drafts.latestDraft(key());
     chat.getState().setIncognito(temporary);
     if (!thread && !back) chat.getState().setActiveThreadId(null);
@@ -103,6 +107,14 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
       if (on) drafts.adoptCurrentDraft();
       share = on;
       await settle();
+      box.composerText = drafts.latestDraft(key());
+      await settle();
+    },
+    // The first send gives the chat its id, and the box stays.
+    firstSave: async (thread: string) => {
+      Object.assign(box, { threadListItemRemoteId: thread, draftThreadId: thread });
+      await settle();
+      chat.getState().setActiveThreadId(thread);
       box.composerText = drafts.latestDraft(key());
       await settle();
     },
@@ -154,7 +166,7 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
     write: async ({ text = "", paste, file }: Waiting) => {
       drafts.stageComposerDraft(key(), text);
       drafts.writeComposerDraft(key(), text);
-      if (share) drafts.publishDraft(text, Symbol("composer"));
+      if (shares()) drafts.publishDraft(text, Symbol("composer"));
       drafts.writePasteDraft(pasteKey(), paste ? [paste] : []);
       savedFiles = file ? [new File(["x"], file)] : [];
       box.composerText = text;
@@ -941,5 +953,44 @@ test("a file goes along with Memory off from a link's chat into a project, but n
     await tab.write({ file: "lease.pdf" });
     await tab.leaveLink(stays);
     assert.equal(tab.isOff(), stays);
+  }
+});
+
+for (const share of [true, false]) {
+  for (const link of ["query-1", undefined]) {
+    test(`a file that waits when ${link ? "a link's" : "a new"} chat is saved keeps Memory off, sharing=${share}`, async () => {
+      for (const off of [true, false]) {
+        for (const text of ["", "Written with Memory on"]) {
+          installLocalStorageFake();
+          const before = await openTab({ share });
+          if (link) await before.write({ text });
+          const tab = await openTab({ share, link });
+          await tab.switchMemory(off);
+          await tab.write({ file: "lease.pdf" });
+          await tab.firstSave("saved");
+          if (!share) await tab.setShare(true);
+          await tab.show({ thread: "another chat" });
+          await tab.show();
+          assert.equal(tab.isOff(), off);
+          assert.equal((await openTab({ share: true })).isOff(), off);
+        }
+      }
+    });
+  }
+}
+
+test("a chat that is saved with nothing waiting leaves the shared draft its own choice", async () => {
+  for (const off of [true, false]) {
+    installLocalStorageFake();
+    const before = await openTab({ share: true });
+    await before.switchMemory(off);
+    await before.write({ text: "Waits in the shared draft" });
+    const tab = await openTab({ share: true, link: "query-1" });
+    await tab.switchMemory(!off);
+    await tab.fillSlot("query-1", "");
+    await tab.firstSave("saved");
+    await tab.show({ thread: "another chat" });
+    await tab.show();
+    assert.deepEqual([tab.text(), tab.isOff()], ["Waits in the shared draft", off]);
   }
 });
