@@ -22829,6 +22829,20 @@ class LlamaCppBackend:
         if actual.key != runtime.key or actual.library_dir != runtime.library_dir:
             raise RuntimeError("Selected llama.cpp runtime changed; refresh and try again")
 
+    # Separate internal gate: enabling the Settings/detail UI alone cannot make
+    # an unfinished foreign-build launch enter stock-only fallbacks or probes.
+    _NAMED_RUNTIME_LAUNCH_READY = False
+
+    @classmethod
+    def _launch_binary_for_intent(cls, intent):
+        runtime = getattr(intent, "runtime", None)
+        if runtime is not None and not runtime.allows_stock_recovery:
+            cls._assert_selected_runtime_current(runtime)
+            if not runtime.executable:
+                raise RuntimeError("Selected llama.cpp runtime is unavailable")
+            return runtime.executable
+        return cls._exec_path_for_launch(cls._find_llama_server_binary())
+
     @classmethod
     def _prepare_selected_spawn(cls, runtime, argv, base_env):
         """Verify the exact executable and native dependency identity before Popen.
@@ -43556,6 +43570,14 @@ class LlamaCppBackend:
         load_cancel_event: Optional[threading.Event] = None,
     ) -> bool:
         """Start llama-server from one immutable load intent."""
+        selected_runtime = getattr(intent, "runtime", None)
+        selected_named = selected_runtime is not None and not selected_runtime.allows_stock_recovery
+        if selected_named:
+            if not self._NAMED_RUNTIME_LAUNCH_READY:
+                raise RuntimeError("Named llama.cpp runtime launch integration is not enabled")
+            if intent.cpu_fallback:
+                raise RuntimeError("Named llama.cpp runtime cannot use a stock CPU fallback bundle")
+            self._assert_selected_runtime_current(selected_runtime)
 
         def _load_cancelled() -> bool:
             return self._cancel_event.is_set() or bool(
@@ -43840,11 +43862,15 @@ class LlamaCppBackend:
             # Snapshot under the settings guard so a racing save asks for a reload.
             from utils.llama_cpp_path_settings import llama_cpp_path_selection_guard
 
-            with llama_cpp_path_selection_guard():
-                binary = self._find_llama_server_binary()
-                # macOS: launch the resolved server, never a shell wrapper; SIP purges DYLD_* through /bin/sh.
-                binary = self._exec_path_for_launch(binary)
-                self._binary_revision_pending = self._binary_revision(binary)
+            if selected_named:
+                binary = self._launch_binary_for_intent(intent)
+                self._binary_revision_pending = selected_runtime.key.binary_revision
+            else:
+                with llama_cpp_path_selection_guard():
+                    binary = self._find_llama_server_binary()
+                    # macOS: launch the resolved server, never a shell wrapper; SIP purges DYLD_* through /bin/sh.
+                    binary = self._exec_path_for_launch(binary)
+                    self._binary_revision_pending = self._binary_revision(binary)
 
             # Accumulated, not sampled: a later probe success must not erase an earlier guess.
             _launch_probe_inconclusive = False
@@ -43853,7 +43879,12 @@ class LlamaCppBackend:
 
             def _launch_caps(bin_path):
                 nonlocal _launch_probe_inconclusive
-                caps = self.probe_server_capabilities(bin_path)
+                if selected_named:
+                    if bin_path != selected_runtime.executable:
+                        raise RuntimeError("Selected runtime capability probe executable mismatch")
+                    caps = self.probe_server_capabilities(runtime = selected_runtime)
+                else:
+                    caps = self.probe_server_capabilities(bin_path)
                 if caps.get("mtp_probe_inconclusive"):
                     _launch_probe_inconclusive = True
                 return caps
@@ -43881,6 +43912,7 @@ class LlamaCppBackend:
                     extra_args = extra_args,
                     reasoning_budget = reasoning_budget,
                     reasoning_budget_message = reasoning_budget_message,
+                    **({"runtime": selected_runtime} if selected_named else {}),
                 )
             is_vulkan_backend = self._is_vulkan_backend(binary)
             # Computed once so the reload comparator matches the argv.
@@ -43909,7 +43941,12 @@ class LlamaCppBackend:
             # Vulkan ordinals are not range-checked at the route, unlike CUDA ids.
             if _vulkan_ordinal_pin and binary:
                 _pf_wanted = {int(x) for x in gpu_ids}
-                _pf_probed = {g[0] for g in self._get_gpu_memory(binary)}
+                if selected_named:
+                    _pf_probed = self.selected_vulkan_device_ordinals(selected_runtime)
+                    if _pf_probed is None:
+                        raise RuntimeError("Selected runtime device inventory is unavailable")
+                else:
+                    _pf_probed = {g[0] for g in self._get_gpu_memory(binary)}
                 if not _pf_wanted.issubset(_pf_probed):
                     raise ValueError(
                         f"Requested Vulkan GPU ordinal(s) {sorted(_pf_wanted)} not "
@@ -44447,6 +44484,9 @@ class LlamaCppBackend:
                 raise RuntimeError(self._sched_reserve_abort_message())
 
             # ── Phase 1: kill old process (under lock, fast) ──────────
+            # Revalidate a named bundle before destroying any incumbent process.
+            if selected_named:
+                self._assert_selected_runtime_current(selected_runtime)
             # Clear the advisory at the point of no return; earlier stand-downs keep it.
             _replaying_cpu_fallback = intent.cpu_fallback
             with self._lock:
@@ -44723,6 +44763,8 @@ class LlamaCppBackend:
                     )
 
             if not binary:
+                if selected_named:
+                    raise RuntimeError("Selected llama.cpp runtime is unavailable; revalidate the profile")
                 # Locked binary (antivirus / in-flight install) means retry, not reinstall.
                 locked = self._find_llama_server_binary(include_denied = True)
                 if locked:
@@ -58881,7 +58923,7 @@ class LlamaCppBackend:
                     self._clear_device_placement_env(env)
 
                 # Point at the Vision switch only for an existing mmproj file; a stale path drops nothing to restore.
-                _cpu_fallback_eligible = self._auto_vulkan_cpu_fallback_eligible(
+                _cpu_fallback_eligible = not selected_named and self._auto_vulkan_cpu_fallback_eligible(
                     binary,
                     intent,
                     extra_args,
@@ -61044,6 +61086,11 @@ class LlamaCppBackend:
                         _attempt_env = (
                             _kv_lend_logits_env(_spawn_argv, _attempt_env) or _attempt_env
                         )
+                        if selected_named:
+                            _spawn_argv, _attempt_env = self._prepare_selected_spawn(selected_runtime, _spawn_argv, _attempt_env)
+                            # Native library search must not inherit a foreign runtime's cwd.
+                            if _spawn_cwd is not None and Path(_spawn_cwd).resolve() != Path(selected_runtime.library_dir).resolve():
+                                raise RuntimeError("Selected runtime cannot use an alternate launch directory")
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
@@ -61061,6 +61108,9 @@ class LlamaCppBackend:
                                 self._close_attempt_log()
                                 self._health_wait_cancelled = True
                                 return False
+                            if selected_named:
+                                from utils.llama_runtime_resolution import assert_current_authority
+                                assert_current_authority(selected_runtime)
                             self._note_restart_guard()
                             _spawned = _spawn_on_lifetime_thread(
                                 lambda: subprocess.Popen(
@@ -61071,7 +61121,7 @@ class LlamaCppBackend:
                                     encoding = "utf-8",
                                     errors = "replace",
                                     env = _attempt_env,
-                                    cwd = _spawn_cwd,
+                                    cwd = selected_runtime.library_dir if selected_named else _spawn_cwd,
                                     **_windows_hidden_subprocess_kwargs(),
                                     **_child_popen_kwargs(),
                                 )
@@ -61928,7 +61978,7 @@ class LlamaCppBackend:
                 # runtime can ask for a replay that never happened; hold it to the crash path's bar
                 # (managed auto Vulkan, no explicit placement), else run as sent.
                 if intent.cpu_fallback:
-                    if self._auto_vulkan_cpu_fallback_eligible(
+                    if not selected_named and self._auto_vulkan_cpu_fallback_eligible(
                         binary, intent, extra_args, env, allow_manual_cpu = True
                     ):
                         prepared = self._prepare_cpu_fallback_launch(
@@ -63652,6 +63702,12 @@ class LlamaCppBackend:
                 self._requested_cache_ram = intent.cache_ram
                 # Commit the known-good snapshot and MTP liveness; the verified-cache hint is
                 # dropped since a respawn replays the snapshot later and must re-resolve the file.
+                if selected_named:
+                    from utils.llama_runtime_resolution import assert_current_authority
+                    assert_current_authority(selected_runtime)
+                    if not self._launched_argv or self._launched_argv[0] != selected_runtime.executable or self._launch_binary_revision != selected_runtime.key.binary_revision:
+                        raise RuntimeError("Selected runtime launch identity could not be verified")
+                self._runtime_launch_capabilities = ({"supports_mtp": bool(server_caps.get("supports_mtp"))} if selected_named else None)
                 previous_intent = self._last_load_intent
                 self._last_load_intent = replace(intent, verified_gguf = None)
                 self._refresh_reused_gguf(previous_intent)

@@ -660,3 +660,29 @@ def test_selected_launch_preparation_preserves_model_argv_and_approved_environme
     binary.write_bytes(binary.read_bytes()+b"changed")
     with pytest.raises(RuntimeError,match="changed|unavailable"):
         LlamaCppBackend._prepare_selected_spawn(runtime,args,base)
+
+
+def test_core_selects_exact_named_launch_binary_without_stock_finder(tmp_path,registry_db,signed_owner,monkeypatch):
+    from core.inference.llama_cpp import GgufLoadIntent,LlamaCppBackend as cls
+    pid,binary=_register(tmp_path)
+    runtime=cls.resolve_selected_runtime(pid)
+    monkeypatch.setattr(cls,"_find_llama_server_binary",staticmethod(lambda:pytest.fail("stock discovery on named launch")))
+    intent=GgufLoadIntent(model_identifier="org/model",runtime=runtime)
+    assert cls._launch_binary_for_intent(intent)==str(binary.resolve())
+    binary.write_bytes(binary.read_bytes()+b"changed")
+    with pytest.raises(RuntimeError,match="changed|unavailable"):
+        cls._launch_binary_for_intent(intent)
+    monkeypatch.setattr(cls,"_find_llama_server_binary",staticmethod(lambda:"stock"))
+    monkeypatch.setattr(cls,"_exec_path_for_launch",staticmethod(lambda value:"actual-stock" if value=="stock" else None))
+    assert cls._launch_binary_for_intent(GgufLoadIntent(model_identifier="org/model"))=="actual-stock"
+
+
+def test_core_direct_named_load_fails_closed_until_launch_integration_ready(tmp_path,registry_db,signed_owner,monkeypatch):
+    from core.inference.llama_cpp import GgufLoadIntent,LlamaCppBackend as cls
+    pid,_=_register(tmp_path)
+    runtime=cls.resolve_selected_runtime(pid)
+    backend=cls(manages_processes=False)
+    monkeypatch.setattr(cls,"_find_llama_server_binary",staticmethod(lambda:pytest.fail("stock discovery")))
+    monkeypatch.setattr(backend,"_kill_process",lambda:pytest.fail("resident was killed before named readiness"))
+    with pytest.raises(RuntimeError,match="named|Named"):
+        backend.load_model(GgufLoadIntent(model_identifier="org/model",runtime=runtime))
