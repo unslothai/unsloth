@@ -28,6 +28,7 @@ from core.inference.context_window import (
     _counted_overflow,
     _reply_floor,
     clamp_compaction_headroom_ratio,
+    estimated_once,
     compact_completed_tool_arguments,
     context_length_for_prompt_budget,
     estimate_message_tokens,
@@ -1014,6 +1015,7 @@ def fit_checkpoint_context(
         return messages, None
 
     prompt_target = prompt_budget(context_length, max_tokens)
+    estimate_message = estimated_once(messages, estimate_message)
     proof = _counted_overflow(
         messages, prompt_target, count_tokens, estimate_message, protected_message_ids
     )

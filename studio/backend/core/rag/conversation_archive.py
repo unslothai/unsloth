@@ -1062,18 +1062,24 @@ def _archive_groups(
             digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
             seats = _occurrences(positions, group, seat_memo)
             budget = _write_budget(positions, seats, live_positions, group, live_memo)
-            if _archived_under(conn, scope, digest, expected_identity, occurrences = budget):
+            copies = store.documents_by_hash(conn, scope, digest)
+            stale = _stale_document(
+                conn, scope, digest, expected_identity, occurrences = budget, copies = copies
+            )
+            if stale is _ARCHIVED:
                 # Commit here: this path may return before the write lock.
                 _restamp(
                     conn,
                     scope,
                     digest,
                     seats[: max(1, budget)] if seats else seats,
+                    copies = copies,
                     commit = True,
                 )
                 if _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats):
                     conn.commit()
-                _widen_span(conn, scope, digest, span)
+                if any((copy["archive_messages"] or 0) < span for copy in copies):
+                    _widen_span(conn, scope, digest, span)
                 continue
             if collected >= max_chunks:
                 skipped += 1
@@ -1818,6 +1824,13 @@ def _as_wire(messages: list[dict], sanitise_assistant: bool = True) -> list[dict
     """Pass sanitise_assistant=False for request messages."""
     wire: list[dict] = []
     for message in messages:
+        content = message.get("content")
+        if content and isinstance(content, str) and not message.get("attachments"):
+            if sanitise_assistant and str(message.get("role") or "") == "assistant":
+                content = _sanitised_assistant_text(content)
+            calls = message.get("tool_calls")
+            wire.append({"role": message.get("role"), "content": content, "tool_calls": calls})
+            continue
         # Stored rows keep the answer copy that the request dropped.
         content = _dropped_answer_copy(message) or with_attachments(message)
         parts = content if isinstance(content, list) else None
@@ -2191,8 +2204,10 @@ def _stale_document(
     identity: str,
     *,
     occurrences: int = 1,
+    copies: Optional[list[dict]] = None,
 ):
-    copies = store.documents_by_hash(conn, scope, digest)
+    if copies is None:
+        copies = store.documents_by_hash(conn, scope, digest)
     if not copies:
         return None
     for copy in copies:
