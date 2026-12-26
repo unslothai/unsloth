@@ -236,6 +236,7 @@ import {
   replacedOnComputer,
 } from "./lib/connected-models";
 import { isCloudRun } from "./lib/connection-run";
+import { DESCRIBE_IMAGE_SIDE } from "./describe-image-api";
 import { DescribeImageButton } from "./describe-image-button";
 import { EditHistory } from "./edit-history";
 import { imageSourceUrl, readImageSources } from "./image-sources-api";
@@ -1006,7 +1007,6 @@ function loadToastArgs(p: DiffusionLoadProgress, onCancel: () => void) {
 const NO_SAMPLERS: DiffusionSamplerOption[] = [];
 const IMAGE_CONNECTION_TYPES = new Set(["custom", "vllm", "llama_cpp", "lemonade", "ollama"]);
 const BATCH_SLIDER_MAX = 32;
-const DESCRIBE_IMAGE_SIDE = 1024;
 // Merges LoRA adapters into its weights at load, so a selection change is always a reload.
 const H3_IMAGE_FAMILY = "minimax-h3-image";
 
