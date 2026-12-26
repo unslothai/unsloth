@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A LoRA trained on a GGUF resumes: its repo has no safetensors, the GGUF pins it (#27113)."""
+
+from pathlib import Path
+
+import pytest
+
+from core.training.provenance import (
+    ExactResumeResourcesUnavailable,
+    RESOURCE_PROVENANCE_KEY,
+    build_worker_provenance_event,
+    exact_gguf_snapshot_path,
+    exact_resume_resource_requirements,
+    normalize_worker_provenance_event,
+    resource_provenance_resume_blocker,
+    validate_exact_model_pin,
+)
+from hub.utils import dataset_cache, hf_cache_state
+
+REPO = "unsloth/Qwen4-35B-A3B-GGUF"
+
+
+@pytest.fixture(autouse = True)
+def _cache_roots(monkeypatch, tmp_path):
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda **kw: [tmp_path])
+    datasets_cache = tmp_path / "datasets-processed"
+    datasets_cache.mkdir()
+    monkeypatch.setattr(dataset_cache, "hf_datasets_cache_roots", lambda: [datasets_cache])
+
+
+def _gguf_snapshot(
+    root: Path,
+    commit: str = "gguf-commit",
+    *names: str,
+) -> Path:
+    snapshot = root / f"models--{REPO.replace('/', '--')}" / "snapshots" / commit
+    snapshot.mkdir(parents = True)
+    for name in names or ("Qwen4-35B-A3B-Q4_K_M.gguf",):
+        path = snapshot / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(b"GGUF")
+    return snapshot
+
+
+def _dataset_snapshot(root: Path) -> Path:
+    snapshot = root / "datasets--org--dataset" / "snapshots" / "dataset-commit"
+    snapshot.mkdir(parents = True)
+    (snapshot / "train.parquet").write_bytes(b"dataset")
+    return snapshot
+
+
+def _gguf_run(
+    tmp_path: Path,
+    gguf_name: str = "Qwen4-35B-A3B-Q4_K_M.gguf",
+    *names: str,
+):
+    model = _gguf_snapshot(tmp_path, "gguf-commit", *(names or (gguf_name,)))
+    dataset = _dataset_snapshot(tmp_path)
+    config = {
+        "model_name": REPO,
+        "model_format": "gguf",
+        "gguf_file": str(model / gguf_name),
+        # A GGUF snapshot has no config.json, so the start leaves the model unpinned.
+        "model_snapshot_path": None,
+        "actual_model_repo_id": None,
+        "hf_dataset": "org/dataset",
+        "dataset_snapshot_path": str(dataset),
+        "load_in_4bit": False,
+    }
+    return config, model
+
+
+def _attest(config: dict) -> dict:
+    event = build_worker_provenance_event(
+        config,
+        object(),
+        model_load_target = REPO,
+        model_load_in_4bit = False,
+        dataset_loaded_from_exact_snapshot = True,
+    )
+    return {**config, **normalize_worker_provenance_event(event, config)}
+
+
+def test_a_gguf_run_attests_its_gguf_and_can_resume(tmp_path):
+    config, model = _gguf_run(tmp_path)
+
+    persisted = _attest(config)
+
+    marker = persisted[RESOURCE_PROVENANCE_KEY]
+    assert marker["status"] == "complete"
+    assert marker["model_status"] == "attested"
+    assert marker["model_load_mode"] == "gguf_packed"
+    assert marker["reasons"] == []
+    assert persisted["actual_model_repo_id"] == REPO
+    assert persisted["model_snapshot_path"] == str(model.resolve())
+    assert resource_provenance_resume_blocker(persisted) is None
+    assert exact_resume_resource_requirements(persisted) == (True, True)
+    assert validate_exact_model_pin(persisted) == str(model.resolve())
+
+
+def test_a_config_json_beside_the_gguf_changes_nothing(tmp_path):
+    config, model = _gguf_run(tmp_path)
+    (model / "config.json").write_text("{}", encoding = "utf-8")
+
+    persisted = _attest(config)
+
+    assert persisted[RESOURCE_PROVENANCE_KEY]["model_load_mode"] == "gguf_packed"
+    assert resource_provenance_resume_blocker(persisted) is None
+
+
+def test_a_split_gguf_attests_only_with_every_shard(tmp_path):
+    first = "Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00001-of-00002.gguf"
+    second = "Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00002-of-00002.gguf"
+    config, model = _gguf_run(tmp_path, first, first, second)
+
+    assert exact_gguf_snapshot_path(config["gguf_file"], REPO) == str(model.resolve())
+    persisted = _attest(config)
+    assert persisted[RESOURCE_PROVENANCE_KEY]["model_status"] == "attested"
+
+    (model / second).unlink()
+    assert exact_gguf_snapshot_path(config["gguf_file"], REPO) is None
+    with pytest.raises(ExactResumeResourcesUnavailable, match = "exact GGUF"):
+        validate_exact_model_pin(persisted)
+
+
+def test_a_gguf_outside_the_repo_cache_is_not_attested(tmp_path):
+    config, _model = _gguf_run(tmp_path)
+    loose = tmp_path / "elsewhere" / "Qwen4-35B-A3B-Q4_K_M.gguf"
+    loose.parent.mkdir()
+    loose.write_bytes(b"GGUF")
+    other_repo = _gguf_snapshot(tmp_path / "other", "c", "Qwen4-35B-A3B-Q4_K_M.gguf")
+
+    for path in (loose, other_repo / "Qwen4-35B-A3B-Q4_K_M.gguf"):
+        persisted = _attest({**config, "gguf_file": str(path)})
+        marker = persisted[RESOURCE_PROVENANCE_KEY]
+        assert marker["model_status"] == "incomplete"
+        assert "model_gguf_unattested" in marker["reasons"]
+
+
+def test_the_worker_cannot_name_another_snapshot_for_the_gguf(tmp_path):
+    config, _model = _gguf_run(tmp_path)
+    other = _gguf_snapshot(tmp_path, "other-commit")
+    event = build_worker_provenance_event(
+        config,
+        object(),
+        model_load_target = REPO,
+        model_load_in_4bit = False,
+        dataset_loaded_from_exact_snapshot = True,
+    )
+    event["model"]["snapshot_path"] = str(other)
+
+    updates = normalize_worker_provenance_event(event, config)
+
+    assert updates["model_snapshot_path"] is None
+    assert "model_event_invalid" in updates[RESOURCE_PROVENANCE_KEY]["reasons"]

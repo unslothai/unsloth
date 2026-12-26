@@ -23,6 +23,8 @@ _MODEL_LOAD_UNQUANTIZED = "unquantized"
 # `prequantized_{sorted unique widths joined by _}bit`; the {4} case keeps v1 markers valid.
 _MODEL_LOAD_PREQUANTIZED_4BIT = "prequantized_4bit"
 _MODEL_LOAD_RUNTIME_4BIT = "runtime_4bit"
+# A LoRA on a GGUF's packed blocks: its repo has no safetensors to attest, the GGUF file pins it.
+_MODEL_LOAD_GGUF_PACKED = "gguf_packed"
 _PREQUANTIZED_MODE_RE = re.compile(r"prequantized_(?:1[0-6]|[1-9])(?:_(?:1[0-6]|[1-9])){0,7}bit")
 _REASON_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -318,6 +320,36 @@ def exact_model_snapshot_path(path_value: Any, repo_id: Any) -> Optional[str]:
     if not same_existing_path(resolved, requested) or not _snapshot_has_model_weights(resolved):
         return None
     return str(resolved)
+
+
+def exact_gguf_snapshot_path(gguf_file: Any, repo_id: Any) -> Optional[str]:
+    """The cached snapshot of repo_id holding this GGUF and every shard of its split, else None."""
+    repo_id = _normalized_repo_id(repo_id)
+    if repo_id is None or not isinstance(gguf_file, str) or not gguf_file.strip():
+        return None
+    # Not resolved: a snapshot's GGUF is a symlink to an extensionless blob.
+    path = Path(os.path.abspath(Path(gguf_file).expanduser()))
+    if path.suffix.lower() != ".gguf":
+        return None
+
+    from hub.utils.hf_cache_state import latest_snapshot_from_cache_path, same_existing_path
+    from utils.models.model_config import colocated_split_shards
+
+    for parent in path.parents:
+        if parent.parent.name != "snapshots":
+            continue
+        relative = path.relative_to(parent).as_posix()
+        validated = latest_snapshot_from_cache_path(str(parent), "model", repo_id, (relative,))
+        if validated is None or not same_existing_path(Path(validated), parent):
+            return None
+        snapshot = Path(validated)
+        shards, complete = colocated_split_shards(snapshot.joinpath(*relative.split("/")))
+        if not complete or not shards:
+            return None
+        if any(_resolved_model_snapshot_file(snapshot, shard) is None for shard in shards):
+            return None
+        return str(snapshot)
+    return None
 
 
 def exact_model_snapshot_for_commit(repo_id: Any, commit: Any) -> Optional[str]:
@@ -628,6 +660,12 @@ def attest_loaded_model(
     if selected_repo is None:
         from utils.utils import canonical_model_repo_id
         selected_repo = canonical_model_repo_id(str(config.get("model_name") or ""))
+    if config.get("gguf_file"):
+        # The trainer loads exactly this file (trainer.gguf_file), so it is what gets attested.
+        snapshot = exact_gguf_snapshot_path(config["gguf_file"], selected_repo)
+        if snapshot is None:
+            return None, None, None, "model_gguf_unattested"
+        return _normalized_repo_id(selected_repo), snapshot, _MODEL_LOAD_GGUF_PACKED, None
     direct = exact_model_snapshot_path(
         load_target,
         selected_repo,
@@ -763,6 +801,21 @@ def normalize_worker_provenance_event(
     if (
         event.get("version") == RESOURCE_PROVENANCE_VERSION
         and model_event.get("status") == _ATTESTED
+        and model_event.get("load_mode") == _MODEL_LOAD_GGUF_PACKED
+    ):
+        # Check this process's own GGUF, never a path the worker names.
+        pinned = exact_gguf_snapshot_path(config.get("gguf_file"), model_repo_id)
+        event_snapshot = model_event.get("snapshot_path")
+        if (
+            pinned is not None
+            and isinstance(event_snapshot, str)
+            and os.path.realpath(event_snapshot) == os.path.realpath(pinned)
+        ):
+            model_snapshot = pinned
+            model_load_mode = _MODEL_LOAD_GGUF_PACKED
+    elif (
+        event.get("version") == RESOURCE_PROVENANCE_VERSION
+        and model_event.get("status") == _ATTESTED
     ):
         model_snapshot = exact_model_snapshot_path(
             model_event.get("snapshot_path"),
@@ -843,6 +896,8 @@ def validate_exact_model_pin(config: dict[str, Any]) -> str:
     stored_load_mode = config.get("resume_model_load_mode")
     if stored_load_mode is None and isinstance(marker, dict):
         stored_load_mode = marker.get("model_load_mode")
+    if stored_load_mode == _MODEL_LOAD_GGUF_PACKED:
+        return _validate_exact_gguf_pin(config)
     load_in_4bit = bool(config.get("load_in_4bit"))
     expected_widths = _prequantized_mode_widths(stored_load_mode)
     if expected_widths is not None:
@@ -885,6 +940,24 @@ def validate_exact_model_pin(config: dict[str, Any]) -> str:
             "The exact model snapshot for this run is no longer available."
         )
     return model_snapshot
+
+
+def _validate_exact_gguf_pin(config: dict[str, Any]) -> str:
+    model_repo_id = config.get("actual_model_repo_id")
+    if model_repo_id is None:
+        from utils.utils import canonical_model_repo_id
+        model_repo_id = canonical_model_repo_id(str(config.get("model_name") or ""))
+    snapshot = exact_gguf_snapshot_path(config.get("gguf_file"), model_repo_id)
+    stored = config.get("model_snapshot_path")
+    if (
+        snapshot is None
+        or not isinstance(stored, str)
+        or os.path.realpath(stored) != os.path.realpath(snapshot)
+    ):
+        raise ExactResumeResourcesUnavailable(
+            "The exact GGUF this run was trained on is no longer available."
+        )
+    return snapshot
 
 
 def validate_exact_dataset_pin(config: dict[str, Any]) -> Optional[str]:
