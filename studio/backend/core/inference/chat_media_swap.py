@@ -90,8 +90,8 @@ def remember_image_model(model_id: Optional[str], *, account_id: Optional[str] =
         _last_image_model[account_id or _account_key()] = model_id.strip()
 
 
-def default_image_model() -> Optional[str]:
-    """The configured generator, last successful generator, or sole downloaded generator."""
+def named_image_model() -> Optional[str]:
+    """The configured or last successful generator, without a look at the downloaded models."""
     if name := request_image_model.get():
         return name
     env = os.environ.get(SWAP_MODEL_ENV)
@@ -105,8 +105,13 @@ def default_image_model() -> Optional[str]:
     except Exception:  # noqa: BLE001
         pass
     last = _last_image_model.get(_account_key())
-    if last:
-        return last
+    return last or None
+
+
+def default_image_model() -> Optional[str]:
+    """The configured generator, last successful generator, or sole downloaded generator."""
+    if name := named_image_model():
+        return name
     try:
         from core.inference.media_locality import is_edit_only
         from core.inference.media_model_index import (
