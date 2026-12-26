@@ -21,6 +21,10 @@ import json
 import os
 import sys
 
+# Python puts the folder of a script it runs first, and transformers >= 5.25 then takes unsloth/kernels for the `kernels` package.
+if sys.path and os.path.abspath(sys.path[0]) == os.path.dirname(os.path.abspath(__file__)):
+    del sys.path[0]
+
 
 # Exit code: the export does not fit on the card, start it again with --cpu.
 NO_ROOM_ON_THE_CARD = 86
@@ -409,6 +413,17 @@ def _grid(module, rounding):
     return scale, grid
 
 
+def _pack_when_saving():
+    """The oneshot option that leaves the weights unpacked until they are saved: `_keep_lora` rounds them before that.
+    llm-compressor before 0.16 always does and has no such option."""
+    try:
+        from llmcompressor.args import DatasetArguments
+        known = "layerwise_compression" in DatasetArguments.__dataclass_fields__
+    except Exception:
+        return {}
+    return {"layerwise_compression": False} if known else {}
+
+
 def _keep_lora(model, path):
     """Round the merged weights of a base that already sat on the export's grid so that the LoRA in `path` survives.
     Returns how many layers were rounded here; the quantizer then finds them on its grid and writes them as they are."""
@@ -549,6 +564,7 @@ def _export(args):
     is_moe = _is_moe(config)
     ignore = compressed_ignore_patterns(config)
     moe_kwargs = {"moe_calibrate_all_experts": True} if is_moe else {}
+    keep_weights = _pack_when_saving() if args.lora else {}
 
     def _make_recipe():
         return QuantizationModifier(targets = "Linear", scheme = args.scheme, ignore = ignore)
@@ -571,6 +587,7 @@ def _export(args):
                 num_calibration_samples = args.num_calibration_samples,
                 pipeline = "sequential",
                 **moe_kwargs,
+                **keep_weights,
             )
         except Exception as e:
             print(
@@ -602,10 +619,11 @@ def _export(args):
                 num_calibration_samples = args.num_calibration_samples,
                 pipeline = "basic",
                 **moe_kwargs,
+                **keep_weights,
             )
     else:
         # Without a processor, oneshot loads the tokenizer a second time.
-        oneshot(model = model, recipe = _make_recipe(), processor = tokenizer)
+        oneshot(model = model, recipe = _make_recipe(), processor = tokenizer, **keep_weights)
 
     if args.lora:
         try:
