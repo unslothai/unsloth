@@ -412,8 +412,7 @@ class _Run:
         self.state.place(self.key, x, y)
 
     def _opened(self, name: str, before: FrontWindow) -> tuple[FrontWindow, bool]:
-        """The window in front once open_app had time to work, and whether it is that app's. Another app's
-        is not what the user was asked about, whether it stayed there or came up meanwhile."""
+        """The bool says whether the front window is that app's."""
         wanted = name.casefold()
         end = time.monotonic() + _OPEN_APP_MAX_S
         wait = _OPEN_APP_WAIT_S

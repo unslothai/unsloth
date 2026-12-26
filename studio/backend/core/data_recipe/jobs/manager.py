@@ -223,12 +223,7 @@ class JobManager:
         run: dict,
         internal_api_key_id: int | None = None,
     ) -> str:
-        """Spawn the job subprocess (one at a time, no cap).
-
-        ``internal_api_key_id`` is a workflow-scoped sk-unsloth-* key row id
-        minted by the route layer; revoked on terminal state so the key's
-        live window is no longer than the run.
-        """
+        """internal_api_key_id is revoked when the job reaches a terminal state."""
         validate_recipe_access(recipe)
         model_columns = recipe.get("columns") or []
         model_column_count = 0
@@ -602,13 +597,8 @@ class JobManager:
 
     @job_pump
     def _pump_loop(self) -> None:
-        """Background thread: consume worker events and update the job snapshot.
-
-        Guarded so no single event can end the loop; it is the sole writer of the
-        snapshot the UI polls, so its death would freeze status/SSE.
-        """
-        # Bound once: a later start() swaps in the next run, which has its own pump. Re-reading the
-        # snapshot here let this pump finalize that run as "process exited" and revoke its key.
+        """No event may end this loop: it is the sole writer of the snapshot."""
+        # Bound once: re-reading could finalize a later run and revoke its key.
         snap = self._snapshot()
         if snap is None:
             return
