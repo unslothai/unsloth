@@ -129,3 +129,19 @@ def test_a_mac_run_logs_under_the_studio_home(monkeypatch, tmp_path):
     root = tensorboard_root()
     names = ("Jan02_03-04-05_host", "Jan02_03-04-06_host", "chosen")
     assert folders == [str(root / name) for name in names]
+
+
+@pytest.mark.parametrize(
+    "project, variable, opened",
+    [("mine", "from-env", "mine"), ("", "from-env", "from-env"), ("", "", "unsloth-mlx")],
+)
+def test_a_mac_run_opens_the_named_wandb_project(monkeypatch, project, variable, opened):
+    from core.training import worker
+
+    inits = []
+    wandb = SimpleNamespace(init = lambda **kwargs: inits.append(kwargs["project"]))
+    monkeypatch.setitem(sys.modules, "wandb", wandb)
+    monkeypatch.setattr(worker, "_run_mlx_main_process_action", lambda _trainer, act, _what: act())
+    monkeypatch.setenv("WANDB_PROJECT", variable)
+    worker._setup_mlx_tracking(None, {"enable_wandb": True, "wandb_project": project}, None)
+    assert inits == [opened]

@@ -9,6 +9,7 @@ import contextlib
 import inspect
 import math
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -179,6 +180,43 @@ def test_the_callback_gets_the_chosen_wandb_project_without_a_token(trainer, tmp
     assert inits == []
     assert os.environ["WANDB_PROJECT"] == "my-project"
     assert args["report_to"] == ["wandb"]
+
+
+def test_every_project_name_studio_fills_in_yields_to_the_variable(monkeypatch):
+    configs = (_BACKEND / "assets" / "configs").rglob("*.yaml")
+    names = {
+        re.search(r"wandb_project:\s*[\"']?([\w-]+)", path.read_text(encoding = "utf-8"))[1]
+        for path in configs
+        if "wandb_project:" in path.read_text(encoding = "utf-8")
+    }
+    form = (_BACKEND.parent / "frontend/src/config/training.ts").read_text(encoding = "utf-8")
+    names.add(re.search(r'wandbProject: "([\w-]+)"', form)[1])
+    assert len(names) >= 4
+    for name in names:
+        for keep, opened in ((True, "from-env"), (False, name)):
+            monkeypatch.setenv("WANDB_PROJECT", "from-env")
+            tmod._set_wandb_env({"enable_wandb": True, "wandb_project": name}, keep_variable = keep)
+            assert os.environ["WANDB_PROJECT"] == opened
+
+
+def test_a_filled_in_wandb_project_still_wins_when_a_key_is_passed(trainer, tmp_path, monkeypatch):
+    from transformers import TrainingArguments  # noqa: F401
+
+    inits = []
+    wandb = types.SimpleNamespace(init = lambda **kwargs: inits.append(kwargs))
+    monkeypatch.setitem(sys.modules, "wandb", wandb)
+    monkeypatch.setenv("WANDB_PROJECT", "from-env")
+    monkeypatch.setenv("WANDB_API_KEY", "host-login")
+    _sft_config_args(
+        trainer,
+        tmp_path,
+        monkeypatch,
+        enable_wandb = True,
+        wandb_token = "job-token",
+        wandb_project = "llm-finetuning",
+    )
+    assert inits == [{"project": "llm-finetuning"}]
+    assert os.environ["WANDB_API_KEY"] == "job-token"
 
 
 def test_audio_config_takes_explicit_optimizer_settings(trainer, tmp_path):

@@ -1507,6 +1507,8 @@ def test_train_grpo_logs_in_to_wandb_with_the_studio_token(monkeypatch, tmp_path
     "project, variable, opened",
     [
         ("grpo-proj", "from-env", "grpo-proj"),
+        ("llm-finetuning", "from-env", "from-env"),
+        ("llm-finetuning", "", "llm-finetuning"),
         ("", "from-env", "from-env"),
         (None, "", "unsloth-training"),
     ],

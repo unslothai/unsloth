@@ -3106,7 +3106,9 @@ def _setup_mlx_tracking(trainer, config, send):
                 # Keep the authenticated subject out of W&B run config (mirrors _sanitize_db_config).
                 _wandb_sensitive = {"hf_token", "wandb_token", "s3_config", "subject"}
                 return _wandb.init(
-                    project = config.get("wandb_project") or "unsloth-mlx",
+                    project = config.get("wandb_project")
+                    or os.environ.get("WANDB_PROJECT")
+                    or "unsloth-mlx",
                     config = {k: v for k, v in config.items() if k not in _wandb_sensitive},
                     reinit = True,
                 )
@@ -6851,7 +6853,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     early_stopping = None
     try:
         # Before the trainer is built: it sets an unset WANDB_PROJECT to its own name.
-        _set_wandb_env(config)
+        _set_wandb_env(config, keep_variable = True)
         trainer = SentenceTransformerTrainer(
             model = model,
             train_dataset = dataset,

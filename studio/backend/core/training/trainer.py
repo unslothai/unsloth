@@ -194,13 +194,22 @@ def _build_report_targets(training_args) -> list[str] | str:
     return report_to or "none"
 
 
-def _set_wandb_env(training_args) -> None:
-    """Give W&B the project and key of the request; the trainer's callback opens the run."""
+def _set_wandb_env(training_args, keep_variable = False) -> None:
+    """Give W&B the project and key of the request; the trainer's callback opens the run.
+    With `keep_variable`, WANDB_PROJECT beats the names that Studio and its configs fill in."""
     if not training_args.get("enable_wandb", False):
         return
-    os.environ["WANDB_PROJECT"] = (
-        training_args.get("wandb_project") or os.environ.get("WANDB_PROJECT") or "unsloth-training"
+    project = training_args.get("wandb_project")
+    variable = os.environ.get("WANDB_PROJECT")
+    filled_in = (
+        "llm-finetuning",
+        "embedding-finetuning",
+        "decision-finetuning",
+        "unsloth-training",
     )
+    if keep_variable and project in filled_in:
+        project = variable or project
+    os.environ["WANDB_PROJECT"] = project or variable or "unsloth-training"
     if training_args.get("wandb_token"):
         os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
 
@@ -211,8 +220,7 @@ def _warmup_args(steps, ratio) -> dict:
         return {} if steps is None else {"warmup_steps": steps}
     from transformers import TrainingArguments
 
-    # transformers 5.15 dropped warmup_ratio and reads warmup_steps < 1 as a ratio; 5.x reads a ratio of
-    # 1.0 as one step, so full warmup is sent just under 1.
+    # transformers 5.15+ has no warmup_ratio: warmup_steps < 1 is the ratio. Every 5.x reads 1.0 as one step.
     has_ratio = "warmup_ratio" in TrainingArguments.__dataclass_fields__
     ratio = min(float(ratio), math.nextafter(1.0, 0.0))
     return {"warmup_ratio" if has_ratio else "warmup_steps": ratio}
@@ -233,7 +241,7 @@ def _base_training_args(training_args, output_dir) -> dict:
         "seed": training_args.get("random_seed", 3407),
         "output_dir": output_dir,
         "report_to": _build_report_targets(training_args),
-        # The subprocess stdout is teed into the server log, so HF's bar is noise there; --verbose restores it.
+        # stdout is teed into the server log, where HF's bar is noise; --verbose restores it.
         "disable_tqdm": _hf_stdout_progress_disabled(),
         **_tensorboard_overrides(training_args),
         **_optimizer_overrides(training_args),
@@ -1647,12 +1655,9 @@ class UnslothTrainer:
         self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
         self.training_start_time = time.time()
         self._update_progress(is_training = True, error = None)
-        _set_wandb_env(training_args)
-        if (
-            training_args.get("enable_wandb", False)
-            and training_args.get("wandb_token")
-            and _parallel_launch.is_main_rank()
-        ):
+        token = training_args.get("wandb_token")
+        _set_wandb_env(training_args, keep_variable = not token)
+        if training_args.get("enable_wandb", False) and token and _parallel_launch.is_main_rank():
             import wandb
             wandb.init(project = os.environ["WANDB_PROJECT"])
 
@@ -1704,8 +1709,6 @@ class UnslothTrainer:
         *,
         extra_args = None,
     ):
-        """Build the training args dict for audio branches: common config (batch size, lr, warmup,
-        fp16/bf16, etc.) with per-branch overrides via extra_args."""
         config = _base_training_args(training_args, output_dir)
         steps = training_args.get("warmup_steps", 5)
         # Unlike the other paths, steps win over the ratio.

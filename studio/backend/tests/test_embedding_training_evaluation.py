@@ -305,7 +305,13 @@ def test_embedding_run_writes_tensorboard_logs_to_the_chosen_folder(run_embeddin
     assert _training_arguments(run_embedding)["report_to"] == "none"
 
 
-def test_embedding_run_uses_the_wandb_token_and_project(run_embedding, monkeypatch):
+@pytest.mark.parametrize(
+    "project, opened",
+    [("my-project", "my-project"), ("embedding-finetuning", "from-env"), ("", "from-env")],
+)
+def test_embedding_run_uses_the_wandb_token_and_project(
+    run_embedding, monkeypatch, project, opened
+):
     # transformers looks wandb up while it loads, so load it before the stand-in.
     from transformers import TrainingArguments  # noqa: F401
 
@@ -315,12 +321,12 @@ def test_embedding_run_uses_the_wandb_token_and_project(run_embedding, monkeypat
     monkeypatch.setenv("WANDB_API_KEY", "host-login")
     monkeypatch.setenv("WANDB_PROJECT", "from-env")
     args = _training_arguments(
-        run_embedding, enable_wandb = True, wandb_token = "job-token", wandb_project = "my-project"
+        run_embedding, enable_wandb = True, wandb_token = "job-token", wandb_project = project
     )
 
     assert args["report_to"] == ["wandb"]
     assert inits == []
-    assert os.environ["WANDB_PROJECT"] == "my-project"
+    assert os.environ["WANDB_PROJECT"] == opened
     assert os.environ["WANDB_API_KEY"] == "job-token"
 
 
