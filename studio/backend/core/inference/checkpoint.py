@@ -199,7 +199,8 @@ def _later_about(texts: dict[int, str]) -> Callable[[int], list[int]]:
         for index in sorted(shared, reverse = True):
             words = shared[index]
             if texts[index] == texts[request]:
-                return []
+                # Said again: only what came after that changes it.
+                break
             if words <= first[index] & first[request] or _only_asks(texts[index]):
                 continue
             share = len(words) / len(subjects[index])

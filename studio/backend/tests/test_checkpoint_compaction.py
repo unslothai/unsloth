@@ -4253,6 +4253,17 @@ def test_the_same_words_with_other_tools_are_chosen_anew():
         assert (said in carried_forward_items([row for turn in chat for row in turn])) is stays
 
 
+@pytest.mark.parametrize("before", [0, 1])
+@pytest.mark.parametrize("after", [0, 6, 12])
+def test_a_repeated_opening_or_second_message_goes_before_its_later_change(before, after):
+    fact, change = "My budget is 100 crowns.", "The budget is 200 crowns now."
+    said = [*["Hi, my friend."][:before], fact, "Hello there.", fact, change]
+    said += [f"Tell me about the {name}." for name in _NAMES[:after]]
+    items = carried_forward_items(_user_turns(*said), max_tokens = 300)
+
+    assert [text for text in items if text in (fact, change)] == [fact, change]
+
+
 @pytest.mark.parametrize("budget", [100, 300, 1024])
 def test_a_fact_from_the_middle_goes_before_its_change(budget):
     fact, change = "My boat is called Marigold.", "The boat has a new name: Clementine."
