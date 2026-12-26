@@ -523,3 +523,73 @@ test("a speaker's own model gets the Thinking of the chat that sent the turn, wh
     /snapshotQueuedChatRunSettings\([\s\S]{0,300}chatThinking: withChatOwnedSettings\(chatStateAtQueueStart\)\.reasoningEnabled/,
   );
 });
+
+test("the model that replaces Kimi in a chat starts with the chat's own Thinking", async () => {
+  const { useExternalProvidersStore } = await import("../src/features/chat/stores/external-providers-store.ts");
+  const { threadScopedOverride } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const store = useChatRuntimeStore;
+  const call = (name: string, ...args: unknown[]) => (store.getState()[name] as (...args: unknown[]) => void)(...args);
+  const connection = (id: string, model: string) => ({
+    id, providerType: id, name: id, baseUrl: "https://example.com/v1", models: [model], createdAt: 0, updatedAt: 0,
+  });
+  useExternalProvidersStore.getState().setProviders([connection("kimi", "kimi-k2.6"), connection("ollama", "qwen3")]);
+  const KIMI = "external::kimi::kimi-k2.6";
+  const OLLAMA = "external::ollama::qwen3";
+  const open = (thinkingDefault: boolean, stored: object) => {
+    call("applyThreadScopedSettings", null, null);
+    store.setState({
+      settingsHydrated: true, activeThreadId: null, modelLoading: false, permissionMode: "ask", deepResearchEnabled: false,
+      supportsTools: true, supportsBuiltinWebSearch: true, reasoningAlwaysOn: false,
+      toolsEnabled: false, reasoningEnabled: thinkingDefault,
+      params: { ...store.getState().params, checkpoint: KIMI },
+    });
+    store.setState({ activeThreadId: "reader" });
+    call("applyThreadScopedSettings", "reader", { toolsEnabled: true, ...stored });
+    assert.equal(store.getState().reasoningEnabled, false);
+  };
+  // chat-page's own lines, run around the model change as it does.
+  const page = readSrc("features/chat/chat-page.tsx");
+  const end = page.indexOf("const searchOnByDefault =", page.indexOf("store.setCheckpoint(value, null);"));
+  const live = page.lastIndexOf("const { reasoningEnabled: liveThinking }", end);
+  const start = live >= 0 ? live : page.lastIndexOf("const adoptedThinking = meta?.adoptOnly", end);
+  assert.ok(start >= 0 && end > start, "adoptedThinking moved");
+  const adopt = new Function(
+    "store", "value", "meta", "threadScopedOverride", "useChatRuntimeStore",
+    `store.setCheckpoint(value, null);\n${page.slice(start, end)}\nreturn adoptedThinking;`,
+  ) as (...args: unknown[]) => boolean;
+  const cases: [boolean, object, boolean][] = [
+    [true, {}, true],
+    [false, { reasoningEnabled: true }, true],
+    [false, {}, false],
+    [true, { reasoningEnabled: false }, false],
+  ];
+  for (const [thinkingDefault, stored, own] of cases) {
+    const label = JSON.stringify([thinkingDefault, stored]);
+    for (const adoptOnly of [true, false]) {
+      open(thinkingDefault, stored);
+      assert.equal(adopt(store.getState(), OLLAMA, { adoptOnly }, threadScopedOverride, store), own, `${label} ${adoptOnly}`);
+      assert.equal(store.getState().reasoningEnabled, own, label);
+    }
+    // A local model already loaded: the status read that follows keeps the live value.
+    open(thinkingDefault, stored);
+    call("setCheckpoint", "unsloth/Qwen3-0.6B-GGUF", "Q4_K_M");
+    assert.equal(store.getState().reasoningEnabled, own, label);
+    assert.equal(store.getState().toolsEnabled, true, label);
+  }
+
+  open(true, {});
+  call("setReasoningEnabled", false);
+  call("setCheckpoint", OLLAMA, null);
+  assert.equal(store.getState().reasoningEnabled, false, "switched off by hand");
+
+  open(true, {});
+  call("setCheckpoint", "unsloth/background-GGUF", null, { trackQueuedSettings: false, persist: false });
+  call("setCheckpoint", KIMI, null, { trackQueuedSettings: false, persist: false });
+  assert.equal(store.getState().reasoningEnabled, false, "a background load");
+  call("setCheckpoint", OLLAMA, null);
+  assert.equal(store.getState().reasoningEnabled, true, "after a background load");
+
+  store.setState({ activeThreadId: null });
+  call("applyThreadScopedSettings", null, null);
+  useExternalProvidersStore.setState({ providers: [] });
+});
