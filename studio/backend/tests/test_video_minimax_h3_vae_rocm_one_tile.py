@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video decode on Strix Halo (Linux): one tile per call, late bias, INT8 attention."""
+"""MiniMax-H3 video decode on Strix Halo: one tile per call, late bias, INT8 attention; Windows needs padded weights."""
 
 from __future__ import annotations
 
@@ -83,6 +83,7 @@ def _apply(
     monkeypatch,
     speed_mode = "default",
     ok = True,
+    padded = False,
 ):
     monkeypatch.setattr(H, "cuda_fast_path_available", lambda vae = None: True)
     for name in ("_install_encoder", "_install_decoder", "_install_tile_batch"):
@@ -93,6 +94,9 @@ def _apply(
         IA, "verdict", lambda *a, **k: checks.append((a[1:], k.get("timed"))) or {"ok": ok}
     )
     vae = AutoencoderKLMiniMaxH3()
+    if padded:
+        for lin in (m for m in vae.modules() if type(m) is torch.nn.Linear):
+            lin.weight.data = torch.nn.functional.pad(lin.weight.data, (0, 64))[:, :-64]
     got = H.apply_h3_vae_speedups(vae, speed_mode = speed_mode, workflow = "t2va")
     return vae.decoder, set(got) & NEW, checks
 
@@ -105,11 +109,11 @@ def test_strix_halo_engages_both_levers(card, monkeypatch):
     assert checks == [((torch.bfloat16, 4, 64), False)]
 
 
-def test_strix_halo_keeps_its_decode_on_windows(card, monkeypatch):
+def test_unpadded_weights_keep_the_decode_on_windows(card, monkeypatch):
     card("gfx1151", "win32")
-    assert H._tile_batch_size(_latent()) == 4
     decoder, got, checks = _apply(monkeypatch)
     assert not got and not checks
+    assert H._tile_batch_size(_latent(), decoder) == 4
     assert not hasattr(decoder, "_unsloth_late_bias")
     assert not hasattr(decoder, "_unsloth_int8_attention")
     seen, linear = [], torch.nn.functional.linear
@@ -123,6 +127,30 @@ def test_strix_halo_keeps_its_decode_on_windows(card, monkeypatch):
     monkeypatch.setenv(LATE_BIAS_ENV, "1")
     monkeypatch.setenv(INT8_ATTENTION_ENV, "1")
     assert _apply(monkeypatch)[1] == NEW
+
+
+def test_padded_weights_bring_one_tile_and_late_bias_to_windows(card, monkeypatch):
+    card("gfx1151", "win32")
+    decoder, got, checks = _apply(monkeypatch, padded = True)
+    assert (
+        got == {"late_bias"} and not checks
+    )  # INT8 attention gains nothing there and its check delays the load
+    assert decoder._unsloth_late_bias and not hasattr(decoder, "_unsloth_int8_attention")
+    assert H._tile_batch_size(_latent(), decoder) == 1
+    monkeypatch.setenv(LATE_BIAS_ENV, "0")
+    assert not _apply(monkeypatch, padded = True)[1]
+    monkeypatch.setenv(INT8_ATTENTION_ENV, "1")
+    assert _apply(monkeypatch, padded = True)[1] == {"int8_attention"}
+
+
+@pytest.mark.parametrize(
+    "arch, platform", [("gfx1100", "win32"), (None, "win32"), ("gfx1151", "darwin")]
+)
+def test_padded_weights_change_nothing_elsewhere(card, monkeypatch, arch, platform):
+    card(arch, platform)
+    decoder, got, checks = _apply(monkeypatch, padded = True)
+    assert not got and not checks
+    assert H._tile_batch_size(_latent(), decoder) == 4
 
 
 @pytest.mark.parametrize("arch", ["gfx1100", "gfx1201", None])

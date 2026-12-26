@@ -41,9 +41,9 @@ LEVER_TILE_BATCH = "tile_batch"
 LEVER_CANVAS = "canvas"
 LEVER_INT8_DECODER = "int8_decoder"
 LEVER_FP16_ACCUM = "fp16_accum"
-# Strix Halo on Linux only (measured there, one tile = 1797 tokens): hipBLASLt multiplies one tile faster than several,
-# and writes its output twice to add a bias, so the fused kernel that reads the output adds it instead. On Windows the
-# decoder weights stay unpadded and the three together are slower (a clip decodes in 88 s, not 77 s).
+# Strix Halo (measured there, one tile = 1797 tokens): hipBLASLt multiplies one tile faster than several, and writes its
+# output twice to add a bias, so the fused kernel that reads the output adds it instead. On Windows only with padded
+# decoder weights: unpadded, the three together are slower (a clip decodes in 88 s, not 77 s).
 _ONE_TILE_ARCHS = frozenset({"gfx1151"})
 LEVER_LATE_BIAS = "late_bias"
 _LATE_BIAS_ARCHS = frozenset({"gfx1151"})
@@ -547,8 +547,15 @@ def _rocm_arch(index: Optional[int] = None) -> str:
         return ""
 
 
-def _measured_card(archs: frozenset, index: Optional[int] = None) -> bool:
-    return sys.platform == "linux" and _rocm_arch(index) in archs
+def _measured_card(
+    archs: frozenset,
+    index: Optional[int] = None,
+    decoder: Any = None,
+) -> bool:
+    measured = sys.platform == "linux" or (
+        sys.platform == "win32" and getattr(decoder, "_unsloth_padded_weights", False)
+    )
+    return measured and _rocm_arch(index) in archs
 
 
 def _no_fp_fusion() -> dict:
@@ -1333,13 +1340,13 @@ def install_h3_image_fast_decoder(
     return (lever,)
 
 
-def _tile_batch_size(z: Any) -> int:
+def _tile_batch_size(z: Any, decoder: Any = None) -> int:
     import torch
 
     env = _env(H3_VAE_TILE_BATCH_ENV)
     if env.isdigit() and int(env) > 0:
         return int(env)
-    if z.is_cuda and _measured_card(_ONE_TILE_ARCHS, z.device.index):
+    if z.device.type == "cuda" and _measured_card(_ONE_TILE_ARCHS, z.device.index, decoder):
         return 1
     try:
         from .diffusion_memory import user_budget_reserve_bytes
@@ -1379,7 +1386,7 @@ def _batched_decode_clip(self: Any, z: Any) -> Any:
         for j_pos, j_len in zip(x_indices, x_lengths)
     ]
     per = z.shape[0]
-    batch = 1 if self.__dict__.get("_unsloth_one_tile") else _tile_batch_size(z)
+    batch = 1 if self.__dict__.get("_unsloth_one_tile") else _tile_batch_size(z, self.decoder)
     cols = len(x_indices)
     stitch = None
     canvas = None
@@ -1900,13 +1907,17 @@ def _int8_linear_class():
     return H3Int8Linear
 
 
-def _switched_on(env: str, archs: frozenset) -> bool:
+def _switched_on(
+    env: str,
+    archs: frozenset,
+    decoder: Any = None,
+) -> bool:
     value = _env(env)
-    return value in _TRUE or (value not in _FALSE and _measured_card(archs))
+    return value in _TRUE or (value not in _FALSE and _measured_card(archs, decoder = decoder))
 
 
 def _install_late_bias(vae: Any) -> bool:
-    if not _switched_on(H3_VAE_LATE_BIAS_ENV, _LATE_BIAS_ARCHS):
+    if not _switched_on(H3_VAE_LATE_BIAS_ENV, _LATE_BIAS_ARCHS, vae.decoder):
         return False
     vae.decoder._unsloth_late_bias = True
     return True
@@ -2179,8 +2190,6 @@ def _rocm_pitch_decoder(vae: Any) -> Any:
     pitch_env = _env(H3_VAE_ROCM_PITCH_ENV)
     if pitch_env in _FALSE or not _on_rocm():
         return None
-    if sys.platform == "win32" and pitch_env not in _TRUE:
-        return None
     if type(vae).__name__ != "AutoencoderKLMiniMaxH3":
         return None
     decoder = getattr(vae, "decoder", None)
@@ -2222,13 +2231,14 @@ def _install_rocm_decoder_pitch(vae: Any, logger: Any = None) -> bool:
         return False
     import torch
 
-    return any(
+    decoder._unsloth_padded_weights = any(
         type(m) is torch.nn.Linear
         and m.weight is not None
         and m.weight.dim() == 2
         and m.weight.stride(0) > m.weight.shape[1]
         for m in decoder.modules()
     )
+    return decoder._unsloth_padded_weights
 
 
 def _install_single_frame_encoder(vae: Any) -> tuple:
