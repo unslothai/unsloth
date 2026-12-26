@@ -202,19 +202,19 @@ def _imports_transformers(node):
     return any(name == x or name.startswith(f"{x}.") for name in modules for x in heavy)
 
 
+def _import_time_nodes(node):
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            yield child
+            yield from _import_time_nodes(child)
+
+
 def test_unsloth_init_applies_the_env_before_transformers():
     source = (_ROOT / "unsloth" / "__init__.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
-    call_line = None
-    first_heavy = None
-    for node in tree.body:
-        text = ast.unparse(node)
-        if call_line is None and "_apply_fsdp2_env()" in text:
-            call_line = node.lineno
-        if first_heavy is None and _imports_transformers(node):
-            first_heavy = node.lineno
-    assert call_line is not None
-    assert first_heavy is None or call_line < first_heavy
+    call_line = next(n.lineno for n in tree.body if "_apply_fsdp2_env()" in ast.unparse(n))
+    first_heavy = min(n.lineno for n in _import_time_nodes(tree) if _imports_transformers(n))
+    assert call_line < first_heavy
 
 
 def test_loader_utils_versions(monkeypatch):
