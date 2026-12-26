@@ -934,3 +934,92 @@ def test_queued_named_request_rechecks_bundle_before_slot(tmp_path,registry_db,s
     with pytest.raises(HTTPException) as exc:
         asyncio.run(ri._capture_request_runtime(request,verify_named_bytes=True))
     assert exc.value.status_code==409
+
+
+def test_invalid_named_chat_format_is_refused_before_selecting_any_slot(tmp_path,registry_db,signed_owner,monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from routes import inference as ri
+    from models.inference import LoadRequest
+    pid,_=_register(tmp_path)
+    monkeypatch.setattr(ri,"_deny_unintegrated_runtime",lambda _:None)
+    monkeypatch.setattr(ri,"_is_decision_folder",lambda *a:False)
+    monkeypatch.setattr(ri,"_resolve_model_identifier_for_request",lambda *a,**k:("org/model","model",False))
+    monkeypatch.setattr(ri.ModelConfig,"from_identifier",lambda **kw:SimpleNamespace(is_gguf=False))
+    monkeypatch.setattr(ri,"_require_resolved_base_access",lambda _:None)
+    monkeypatch.setattr(ri,"_refuse_missing_adapter_base",lambda _:None)
+    async def slot(_):
+        pytest.fail("named format must be proven before selecting or evicting slots")
+    monkeypatch.setattr(ri,"_select_load_slot",slot)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ri.load_model_gated(LoadRequest(model_path="org/model",llama_runtime_id=pid),None,"owner"))
+    assert exc.value.status_code==400 and "GGUF chat model" in str(exc.value.detail)
+
+
+def test_named_preparation_keeps_one_metadata_resolution_and_lease_across_retries(tmp_path,registry_db,signed_owner,monkeypatch):
+    import asyncio
+    from contextlib import ExitStack
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from routes import inference as ri
+    from models.inference import LoadRequest
+    from utils.models.model_config import ModelConfig
+    pid,_=_register(tmp_path)
+    weight=tmp_path/"model.gguf"
+    weight.write_bytes(b"GGUF"+b"0"*64)
+    config=ModelConfig(identifier=str(weight),display_name="model",path=str(weight),is_local=True,is_cached=True,is_vision=False,is_lora=False,is_gguf=True,gguf_file=str(weight))
+    counts={"metadata":0,"lease":0,"materialize":0,"release":0}
+    def resolve(**kwargs):
+        counts["metadata"]+=1
+        assert kwargs["require_llama_server"] is False
+        return config
+    async def lease(request,*,operation,stack):
+        counts["lease"]+=1
+        stack.callback(lambda:counts.__setitem__("release",counts["release"]+1))
+        return None
+    def materialize(*args,**kw):
+        counts["materialize"]+=1
+        return str(weight),"model",True
+    def verify(*args,**kw):
+        assert kw["consume"] is False
+        return SimpleNamespace(canonical_path=weight)
+    monkeypatch.setattr(ri.ModelConfig,"from_identifier",resolve)
+    monkeypatch.setattr(ri,"_lease_ollama_model_ref",lease)
+    monkeypatch.setattr(ri,"_resolve_model_identifier_for_request",materialize)
+    monkeypatch.setattr(ri,"verify_native_path_lease",verify)
+    monkeypatch.setattr(ri,"_require_resolved_base_access",lambda _:None)
+    monkeypatch.setattr(ri,"_refuse_missing_adapter_base",lambda _:None)
+    monkeypatch.setattr(ri,"_classify_diffusion_gguf",lambda _:False)
+    request=LoadRequest(model_path="model",native_path_lease="fixture",llama_runtime_id=pid)
+    async def check():
+        with ExitStack() as stack:
+            prepared=ri._NamedLoadPreparation(stack)
+            await ri._prepare_named_load(request,None,prepared)
+            await ri._prepare_named_load(request.model_copy(update={"gpu_layers":1}),None,prepared)
+            assert prepared.config is config and prepared.identifier==str(weight)
+            assert counts=={"metadata":1,"lease":1,"materialize":1,"release":0}
+            from test_openai_auto_switch import _FakeBackend
+            monkeypatch.setattr(ri,"_deny_unintegrated_runtime",lambda _:None)
+            monkeypatch.setattr(ri,"get_llama_cpp_backend",lambda:_FakeBackend())
+            monkeypatch.setattr(ri,"get_inference_backend",lambda:SimpleNamespace(active_model_name=None))
+            monkeypatch.setattr(ri,"_careful_after_pc_restart",lambda request,*a:request)
+            monkeypatch.setattr(ri,"resolve_effective_chat_template_override",lambda *a,**k:None)
+            monkeypatch.setattr(ri,"_resolve_inherited_extra_args",lambda *a,**k:None)
+            async def placement(actual,*a,**kw):
+                assert actual.gguf_file==str(weight)
+                raise HTTPException(status_code=418,detail="Proof reached placement")
+            monkeypatch.setattr(ri,"_prepare_load_placement",placement)
+            with pytest.raises(HTTPException) as placement_result:
+                await ri._load_model_impl(request,None,"owner",_named_preparation=prepared)
+            assert placement_result.value.status_code==418
+            assert counts=={"metadata":1,"lease":1,"materialize":1,"release":0}
+            with pytest.raises(HTTPException) as changed:
+                await ri._prepare_named_load(request.model_copy(update={"model_path":"another"}),None,prepared)
+            assert changed.value.status_code==409
+            weight.write_bytes(b"changed")
+            with pytest.raises(HTTPException) as changed:
+                await ri._check_named_load_preparation(request,prepared)
+            assert changed.value.status_code==409
+        assert counts["release"]==1
+    asyncio.run(check())

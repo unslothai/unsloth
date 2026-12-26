@@ -22315,6 +22315,145 @@ _NOT_A_CHAT_MODEL = (
 )
 
 
+@dataclass(repr = False)
+class _NamedLoadPreparation:
+    """One gate-owned model proof, including any consumed grant or held Ollama lease.
+
+    Never serialized or accepted from HTTP. The outer gate owns the stack across
+    placement retries and replacement; the model loader must use this same proof.
+    """
+    stack: ExitStack
+    signature: Any = None
+    normalized: Any = None
+    requested_model_id: Optional[str] = None
+    identifier: Optional[str] = None
+    log_label: Optional[str] = None
+    native_grant: bool = False
+    ollama_path: Optional[str] = None
+    config: Any = None
+    source_signature: Any = None
+
+
+def _named_preparation_signature(request):
+    return (current_account_id(), request.model_path, request.gguf_variant, request.hf_token,
+            request.native_path_lease, request.spec_draft_model, request.engine,
+            request.llama_runtime_id, request.expected_llama_runtime_revision,
+            request._override_alias_id, request._advertised_id, tuple(request._gguf_companion_roots),
+            request._gguf_companion_roots_set)
+
+
+def _named_model_source_signature(config):
+    main = _local_gguf_main_path(config)
+    if not main:
+        return None
+    paths = [main] + [str(path) for name in (
+        "gguf_mmproj_file", "gguf_local_mmproj_file", "gguf_lora_file", "gguf_mtp_file",
+        "gguf_dspark_file", "gguf_dflash_file",
+    ) if (path := getattr(config, name, None))]
+    identities = tuple((path, LlamaCppBackend._gguf_load_source_identity(path)) for path in paths)
+    return identities if all(identity for _, identity in identities) else None
+
+
+async def _check_named_load_preparation(request, prepared):
+    if prepared.signature != _named_preparation_signature(request) or prepared.config is None:
+        raise HTTPException(status_code = 409, detail = "Prepared GGUF model selection changed; try again")
+    account_access.require_live_account()
+    if account_access.managed_account():
+        model_ref = prepared.identifier if _defers_access_to_native_grant(request) else request.model_path
+        await asyncio.to_thread(account_access.require_model_access, model_ref)
+        await _require_drafter_access(request)
+        if account_access.account_hf_token(request.hf_token) != prepared.normalized.hf_token:
+            raise HTTPException(status_code = 409, detail = "Model access credential changed; try again")
+    await asyncio.to_thread(_require_resolved_base_access, prepared.config)
+    if prepared.native_grant:
+        # The actual read already consumed this lease. Recheck signed identity and
+        # expiry without consuming its nonce a second time on a placement retry.
+        try:
+            grant = await asyncio.to_thread(verify_native_path_lease, request.native_path_lease,
+                operation = "load-model", expected_kind = "model", expected_path_type = "file",
+                allowed_suffixes = (".gguf",), consume = False)
+        except NativePathLeaseError:
+            raise HTTPException(status_code = 409, detail = "Native model selection changed; select the file again") from None
+        if str(grant.canonical_path) != prepared.identifier:
+            raise HTTPException(status_code = 409, detail = "Native model selection changed; select the file again")
+    if await asyncio.to_thread(_named_model_source_signature, prepared.config) != prepared.source_signature:
+        raise HTTPException(status_code = 409, detail = "Prepared GGUF model files changed; try again")
+    await _capture_request_runtime(request, verify_named_bytes = True)
+
+
+async def _prepare_named_load(request, fastapi_request, prepared, *, background = False):
+    """Prove actual named GGUF chat metadata before choosing/unloading any slot."""
+    if prepared.config is not None:
+        await _check_named_load_preparation(request, prepared)
+        return
+    from core.inference.llama_cpp import _hf_offline_if_unreachable_for
+    from core.inference.npu_backend import is_npu_model_path
+
+    deferred = _defers_access_to_native_grant(request)
+    if account_access.managed_account() and not deferred:
+        await asyncio.to_thread(account_access.require_model_access, request.model_path)
+    account_access.require_live_account()
+    await _require_drafter_access(request)
+    await _capture_request_runtime(request, verify_named_bytes = True)
+    try:
+        extra_args = validate_extra_args(request.llama_extra_args)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc))) from None
+    _refuse_managed_custom_projector(extra_args, request.model_path, request._override_alias_id, request.gguf_variant)
+    if is_npu_model_path(request.model_path):
+        raise HTTPException(status_code = 400, detail = "Select a GGUF chat model to use a named llama.cpp runtime")
+    signature = _named_preparation_signature(request)
+    normalized = await asyncio.to_thread(_as_ollama_manifest_request, request.model_copy())
+    normalized = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, normalized)
+    requested_model_id = normalized.model_path
+    normalized = await asyncio.to_thread(_as_local_scan_folder_request, normalized, _owner_session(fastapi_request))
+    if account_access.managed_account():
+        normalized = normalized.model_copy(update = {"hf_token": account_access.account_hf_token(normalized.hf_token)})
+    if not normalized.native_path_lease and await asyncio.to_thread(_is_decision_folder, normalized.model_path, normalized.hf_token or None):
+        raise HTTPException(status_code = 400, detail = _NOT_A_CHAT_MODEL)
+    # Even failed metadata reads must attribute anything fetched with a request token.
+    model_ref, token = normalized.model_path, normalized.hf_token
+    cached_before = _repo_is_in_the_hub_cache(model_ref)
+    footprint_before = _hub_cache_footprint(model_ref)
+    lora_before = _lora_base_already_in_the_hub_cache(model_ref)
+    def note_fetched():
+        if _load_fetched_bytes(model_ref, cached_before, footprint_before):
+            _note_load_fetched_with_a_request_token(model_ref, token)
+        _note_lora_base_fetched_with_a_request_token(model_ref, token, already_cached = lora_before)
+    prepared.stack.callback(note_fetched)
+    ollama_path = await _lease_ollama_model_ref(normalized, operation = "load-model", stack = prepared.stack)
+    identifier, label, native = _resolve_model_identifier_for_request(normalized, operation = "load-model", resolved_ollama_path = ollama_path)
+    if deferred:
+        await asyncio.to_thread(account_access.require_model_access, identifier)
+    if not normalized._gguf_companion_roots and not normalized._gguf_companion_roots_set:
+        normalized._gguf_companion_roots = await asyncio.to_thread(_path_load_companion_roots, identifier, native)
+        normalized._gguf_companion_roots_set = True
+    def resolve():
+        with _hf_offline_if_unreachable_for(identifier), shared_hub_model_info():
+            return ModelConfig.from_identifier(model_id = identifier, hf_token = normalized.hf_token,
+                gguf_variant = normalized.gguf_variant, owner_session = _owner_session(fastapi_request) and not background,
+                require_llama_server = False, drafter_accept = _native_drafter_accept if native else None,
+                mmproj_accept = _native_mmproj_accept if native else None,
+                gguf_companion_roots = normalized._gguf_companion_roots or None)
+    try:
+        config = await asyncio.to_thread(resolve)
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(status_code = 400, detail = "Could not validate the selected GGUF chat model") from None
+    if not config:
+        raise HTTPException(status_code = 400, detail = "Could not validate the selected GGUF chat model")
+    await asyncio.to_thread(_require_resolved_base_access, config)
+    await asyncio.to_thread(_refuse_missing_adapter_base, config)
+    await _validate_named_chat_config(config, normalized)
+    source_signature = await asyncio.to_thread(_named_model_source_signature, config)
+    if source_signature is None:
+        raise HTTPException(status_code = 400, detail = "Select an available local GGUF chat model to use a named runtime")
+    prepared.signature, prepared.normalized = signature, normalized
+    prepared.requested_model_id = requested_model_id
+    prepared.identifier, prepared.log_label, prepared.native_grant = identifier, label, native
+    prepared.ollama_path, prepared.config, prepared.source_signature = ollama_path, config, source_signature
+    await _check_named_load_preparation(request, prepared)
+
+
 async def load_model_gated(
     request: LoadRequest,
     fastapi_request: Request,
@@ -22325,6 +22464,7 @@ async def load_model_gated(
     impl_kwargs: Optional[dict] = None,
     background: bool = False,
     swap_gates_held: bool = False,
+    _named_preparation: Optional[_NamedLoadPreparation] = None,
 ):
     """Everything ``POST /load`` does except the tunnel-safe padding.
 
@@ -22335,6 +22475,13 @@ async def load_model_gated(
     holds the model load, lifecycle and media admission gates.
     """
     _deny_unintegrated_runtime(getattr(request, "llama_runtime_id", None))
+    if _requests_named_runtime(request) and _named_preparation is None:
+        # Retain the preparation across the existing beside-to-replace retry.
+        with ExitStack() as stack, collecting_hub_token_rejections():
+            return await load_model_gated(request, fastapi_request, current_subject,
+                user_initiated = user_initiated, current_request_counted = current_request_counted,
+                impl_kwargs = impl_kwargs, background = background, swap_gates_held = swap_gates_held,
+                _named_preparation = _NamedLoadPreparation(stack))
     if is_decision_api_model(request.model_path):
         raise HTTPException(status_code = 400, detail = _NOT_A_CHAT_MODEL)
     # A sidecar install that has reserved the swap must not lose to a load that
@@ -22418,6 +22565,11 @@ async def load_model_gated(
                 impl_kwargs = {**(impl_kwargs or {}), "allow_gpu_owner_eviction": False}
             # Recheck the entire named bundle after waiting, before slot selection can unload a resident.
             await _capture_request_runtime(request, verify_named_bytes = True)
+            if _named_preparation is not None:
+                _raise_if_load_cancelled(attempt, impl_kwargs)
+                await _prepare_named_load(request, fastapi_request, _named_preparation, background = background)
+                _raise_if_load_cancelled(attempt, impl_kwargs)
+                impl_kwargs = {**(impl_kwargs or {}), "_named_preparation": _named_preparation}
             # Chosen under the gate, so two loads cannot both claim an empty primary.
             extra = await _select_load_slot(request)
             model_slots.mark_used(extra)
@@ -22812,6 +22964,7 @@ async def load_model_gated(
             impl_kwargs = impl_kwargs,
             background = background,
             swap_gates_held = swap_gates_held,
+            **({"_named_preparation": _named_preparation} if _named_preparation is not None else {}),
         )
     finally:
         _replaces_its_repo.reset(token)
@@ -23828,9 +23981,24 @@ async def _load_model_impl(
     anonymous_hf_access: bool = False,
     speech_codec_path: Optional[str] = None,
     restoring_chat_swap: bool = False,
+    _named_preparation: Optional[_NamedLoadPreparation] = None,
 ):
     # Internal auto-switch, replay and recovery callers can bypass /load.
     _deny_unintegrated_runtime(getattr(request, "llama_runtime_id", None))
+    if _requests_named_runtime(request) and _named_preparation is None:
+        # Use the same proof for an internal primary switch, without a second
+        # metadata resolution or grant consumption. The direct caller owns its gates.
+        with ExitStack() as stack, collecting_hub_token_rejections():
+            prepared = _NamedLoadPreparation(stack)
+            await _prepare_named_load(request, fastapi_request, prepared, background = not _load_warnings_reach_user.get())
+            if load_cancel_event is not None and load_cancel_event.is_set():
+                raise HTTPException(status_code = 409, detail = "Model load cancelled")
+            return await _load_model_impl(request, fastapi_request, current_subject,
+                current_request_counted = current_request_counted, on_reload_confirmed = on_reload_confirmed,
+                allow_gpu_owner_eviction = allow_gpu_owner_eviction, load_cancel_event = load_cancel_event,
+                cache_environment = cache_environment, anonymous_hf_access = anonymous_hf_access,
+                speech_codec_path = speech_codec_path, restoring_chat_swap = restoring_chat_swap,
+                _named_preparation = prepared)
     from core.inference.npu_backend import is_npu_model_path
 
     if is_npu_model_path(request.model_path):
@@ -23844,38 +24012,54 @@ async def _load_model_impl(
         )
 
     engine_options = None
-    if request.engine != "auto":
-        request = await _managed_engine_request(request)
-    native_access_deferred = _defers_access_to_native_grant(request)
-    if account_access.managed_account() and not native_access_deferred:
-        await asyncio.to_thread(account_access.require_model_access, request.model_path)
-    await _require_drafter_access(request)
-    if _requests_named_runtime(request):
-        await _capture_request_runtime(request, verify_named_bytes = True)
-    request = await asyncio.to_thread(_as_ollama_manifest_request, request)
-    request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
-    _requested_model_id = request.model_path
-    request = await asyncio.to_thread(
-        _as_local_scan_folder_request, request, _owner_session(fastapi_request)
-    )
-    # The client keeps the repo id it picked as the checkpoint; only the load reads the copy.
-    scan_folder_public_id = (
-        _requested_model_id if request.model_path != _requested_model_id else None
-    )
-    if account_access.managed_account():
-        request = request.model_copy(
-            update = {"hf_token": account_access.account_hf_token(request.hf_token)}
+    if _named_preparation is not None:
+        await _check_named_load_preparation(request, _named_preparation)
+        normalized = _named_preparation.normalized
+        native_access_deferred = _defers_access_to_native_grant(request)
+        _requested_model_id = _named_preparation.requested_model_id
+        request = request.model_copy(update = {"model_path": normalized.model_path,
+            "gguf_variant": normalized.gguf_variant, "hf_token": normalized.hf_token})
+        request._advertised_id = normalized._advertised_id
+        request._gguf_companion_roots = normalized._gguf_companion_roots
+        request._gguf_companion_roots_set = True
+        scan_folder_public_id = _requested_model_id if request.model_path != _requested_model_id else None
+        # The outer preparation owns token attribution and the lease until all retries finish.
+        _cached_before_this_load = _repo_is_in_the_hub_cache(request.model_path)
+        _cache_footprint_before = _hub_cache_footprint(request.model_path)
+        _lora_base_before_this_load = _lora_base_already_in_the_hub_cache(request.model_path)
+    else:
+        if request.engine != "auto":
+            request = await _managed_engine_request(request)
+        native_access_deferred = _defers_access_to_native_grant(request)
+        if account_access.managed_account() and not native_access_deferred:
+            await asyncio.to_thread(account_access.require_model_access, request.model_path)
+        await _require_drafter_access(request)
+        if _requests_named_runtime(request):
+            await _capture_request_runtime(request, verify_named_bytes = True)
+        request = await asyncio.to_thread(_as_ollama_manifest_request, request)
+        request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
+        _requested_model_id = request.model_path
+        request = await asyncio.to_thread(
+            _as_local_scan_folder_request, request, _owner_session(fastapi_request)
         )
-    # After the access check: share paths are refused before any disk call. `or None`: the anonymous False sentinel
-    # would skip the cache read. A native lease's model_path is a label.
-    if not request.native_path_lease and await asyncio.to_thread(
-        _is_decision_folder, request.model_path, request.hf_token or None
-    ):
-        raise HTTPException(status_code = 400, detail = _NOT_A_CHAT_MODEL)
-    # A one-off X-Unsloth-HF-Token keeps no record, so record provenance in the finally; header presence alone is not the test (an existing repo can gain blobs).
-    _cached_before_this_load = _repo_is_in_the_hub_cache(request.model_path)
-    _cache_footprint_before = _hub_cache_footprint(request.model_path)
-    _lora_base_before_this_load = _lora_base_already_in_the_hub_cache(request.model_path)
+        # The client keeps the repo id it picked as the checkpoint; only the load reads the copy.
+        scan_folder_public_id = (
+            _requested_model_id if request.model_path != _requested_model_id else None
+        )
+        if account_access.managed_account():
+            request = request.model_copy(
+                update = {"hf_token": account_access.account_hf_token(request.hf_token)}
+            )
+        # After the access check: share paths are refused before any disk call. `or None`: the anonymous False sentinel
+        # would skip the cache read. A native lease's model_path is a label.
+        if not request.native_path_lease and await asyncio.to_thread(
+            _is_decision_folder, request.model_path, request.hf_token or None
+        ):
+            raise HTTPException(status_code = 400, detail = _NOT_A_CHAT_MODEL)
+        # A one-off X-Unsloth-HF-Token keeps no record, so record provenance in the finally; header presence alone is not the test (an existing repo can gain blobs).
+        _cached_before_this_load = _repo_is_in_the_hub_cache(request.model_path)
+        _cache_footprint_before = _hub_cache_footprint(request.model_path)
+        _lora_base_before_this_load = _lora_base_already_in_the_hub_cache(request.model_path)
     from core.inference.llama_cpp import GpuMemoryShortError, LlamaServerNotFoundError
     from core.inference.gpu_arbiter import MultiModelAlwaysRefusal
 
@@ -23993,18 +24177,24 @@ async def _load_model_impl(
         if _reasoning_updates:
             request = request.model_copy(update = _reasoning_updates)
 
-        resolved_ollama_path = await _lease_ollama_model_ref(
-            request,
-            operation = "load-model",
-            stack = gguf_load_stack,
-        )
-        model_identifier, model_log_label, native_grant_backed = (
-            _resolve_model_identifier_for_request(
+        if _named_preparation is not None:
+            resolved_ollama_path = _named_preparation.ollama_path
+            model_identifier = _named_preparation.identifier
+            model_log_label = _named_preparation.log_label
+            native_grant_backed = _named_preparation.native_grant
+        else:
+            resolved_ollama_path = await _lease_ollama_model_ref(
                 request,
                 operation = "load-model",
-                resolved_ollama_path = resolved_ollama_path,
+                stack = gguf_load_stack,
             )
-        )
+            model_identifier, model_log_label, native_grant_backed = (
+                _resolve_model_identifier_for_request(
+                    request,
+                    operation = "load-model",
+                    resolved_ollama_path = resolved_ollama_path,
+                )
+            )
         if native_access_deferred:
             await asyncio.to_thread(account_access.require_model_access, model_identifier)
 
@@ -24321,8 +24511,9 @@ async def _load_model_impl(
                     gguf_companion_roots = request._gguf_companion_roots or None,
                 )
 
-        # Guard and call go to the worker together (transformers import, network probe).
-        config = await asyncio.to_thread(_resolve_config)
+        # A gate-prepared named load uses the exact proof it admitted, not a
+        # second model lookup, materialization, or consumption of the grant.
+        config = replace(_named_preparation.config) if _named_preparation is not None else await asyncio.to_thread(_resolve_config)
 
         if not config:
             raise HTTPException(
@@ -25347,14 +25538,15 @@ async def _load_model_impl(
     finally:
         gguf_load_stack.close()
         # Runs for a load that failed part way too: the bytes it pulled are cached anyway.
-        if _load_fetched_bytes(
-            request.model_path, _cached_before_this_load, _cache_footprint_before
-        ):
-            _note_load_fetched_with_a_request_token(request.model_path, request.hf_token)
-        # The LoRA base, unknown until the adapter's config is on disk.
-        _note_lora_base_fetched_with_a_request_token(
-            request.model_path, request.hf_token, already_cached = _lora_base_before_this_load
-        )
+        if _named_preparation is None:
+            if _load_fetched_bytes(
+                request.model_path, _cached_before_this_load, _cache_footprint_before
+            ):
+                _note_load_fetched_with_a_request_token(request.model_path, request.hf_token)
+            # The LoRA base, unknown until the adapter's config is on disk.
+            _note_lora_base_fetched_with_a_request_token(
+                request.model_path, request.hf_token, already_cached = _lora_base_before_this_load
+            )
         # Catch-all: an error or cancelled load would otherwise leave the row "loading".
         api_monitor.fail_open(_load_event, "Load did not complete")
 
