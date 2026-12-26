@@ -6534,9 +6534,12 @@ def flux3_rows_pair_render(pipe: Any, paired: bool):
     if router is None:
         yield
         return
+    from .diffusion_zimage_cfg_split import _sliced_decode
+
     router.rows_paired = True
     try:
-        with _flux2_encodes_alone(pipe):
+        # decoded together, FLUX.3 Klein's two rows took 470 MiB more of the first card than one picture does
+        with _flux2_encodes_alone(pipe), _sliced_decode(getattr(pipe, "vae", None)):
             yield
     finally:
         router.rows_paired = False

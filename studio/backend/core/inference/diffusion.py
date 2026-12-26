@@ -6200,6 +6200,14 @@ def prime_coalesce_tokenizers_for(state: Any) -> None:
         prime_coalesce_tokenizers(state.family, state.pipe)
 
 
+def prime_flux3_pair_tokenizer(state: Any) -> None:
+    """With a second card's copy, two waiting requests may share a call and their key needs a private tokenizer: 0.8 s
+    for Klein's, which the first picture with another one waiting would pay."""
+    from .image_request_batching import batch_max
+    if batch_max() > 1 and _flux3_pair_coalesce(None, state):
+        prime_coalesce_tokenizers(state.family, state.pipe)
+
+
 class _NoKeyTokenizer(Exception):
     """No private tokenizer copy yet: the prompt renders alone."""
 
@@ -23461,6 +23469,8 @@ class DiffusionBackend:
                 try:
                     from .diffusion_multigpu import prepare_copy_while_idle
                     pictures = prepare_copy_while_idle(state.pipe)
+                    if pictures is not None and not stopped():
+                        prime_flux3_pair_tokenizer(state)
                 finally:
                     self._generate_lock.release()
                 if pictures is None:

@@ -239,3 +239,14 @@ def test_a_card_that_reads_busy_right_after_the_release_is_read_again(
     refused = router._build_replica(None)
     assert (refused is None) is built and len(slept) == waits
     assert router.disabled_reason is None
+
+
+def test_a_pair_decodes_one_picture_at_a_time(studio):
+    """Together, FLUX.3 Klein's two rows took 470 MiB more of the first card."""
+    pipe = studio.engine._state.pipe
+    pipe.vae = SimpleNamespace(use_slicing = False)
+    with mg.flux3_rows_pair_render(pipe, True):
+        assert pipe.vae.use_slicing is True and studio.router.rows_paired
+    assert pipe.vae.use_slicing is False and not studio.router.rows_paired
+    with mg.flux3_rows_pair_render(pipe, False):
+        assert pipe.vae.use_slicing is False

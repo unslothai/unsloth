@@ -949,3 +949,48 @@ def test_stop_waits_while_a_step_is_recorded(engine):
     _as_compiled(engine)
     with cg._recording_step():
         assert _stopped_image(engine, 1) == (2 * len(engine.dit.blocks), None)
+
+
+class _Tokenizer:
+    is_fast = True
+    copies = 0
+
+    def __deepcopy__(self, memo):
+        type(self).copies += 1
+        return type(self)()
+
+
+@pytest.mark.parametrize(
+    "family, refusal, copies",
+    [("flux.3-klein", None, 1), ("flux.3-klein", "no room", 0), ("z-image", None, 0)],
+)
+def test_the_pass_copies_the_tokenizer_that_two_waiting_requests_need(
+    engine, monkeypatch, family, refusal, copies
+):
+    """Measured on two RTX 3060: the first picture with a second user waiting took 0.9 s longer for this copy."""
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as d
+    from core.inference import diffusion_multigpu as mg
+
+    state, tok = engine.state, _Tokenizer()
+    _Tokenizer.copies = 0
+    state.family = SimpleNamespace(name = family)
+    state.pipe.is_distilled = True
+    state.pipe.tokenizer = SimpleNamespace(tokenizer = tok, is_fast = False)
+    monkeypatch.setattr(d, "is_flux3_family", lambda fam: fam.name.startswith("flux.3"))
+    monkeypatch.setattr(d, "_key_tokenizes", lambda fam, pipe: False)
+    monkeypatch.setattr(d, "_denoiser_streams_from_host", lambda st: False)
+    monkeypatch.setattr(d, "_on_two_cards", lambda pipe: True)
+    monkeypatch.setattr(mg, "prepare_copy_while_idle", lambda pipe: 2)
+    monkeypatch.setattr(mg, "flux3_rows_pair_refusal", lambda pipe: refusal)
+    state.after_load = "compile"
+    assert engine.b.after_load_pass(state) is True
+    assert _Tokenizer.copies == copies and (tok in d._KEY_TOKENIZERS) is bool(copies)
+    d._KEY_TOKENIZERS_WANTED.add(tok)  # a second request arrived while a picture is made
+    try:
+        if copies:
+            d.prime_coalesce_tokenizers_for(state)
+            assert _Tokenizer.copies == 1  # the picture itself copies nothing
+    finally:
+        d._KEY_TOKENIZERS_WANTED.discard(tok)
