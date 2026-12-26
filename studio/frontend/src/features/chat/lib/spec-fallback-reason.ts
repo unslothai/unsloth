@@ -11,7 +11,6 @@ type SpecFallbackStatus = Pick<
   | "spec_dflash_sidecar_absent"
 >;
 
-/** A drafter the repo does not publish is not a download that failed, so it gets its own reason. */
 export function shownSpecFallbackReason(
   status: SpecFallbackStatus,
 ): string | null {

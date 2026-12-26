@@ -90,7 +90,6 @@ export const SEPARATE_DRAFT_MODEL_SPEC_TYPES: ReadonlySet<string> = new Set([
   "dflash",
 ]);
 
-/** drafterKinds null: the repo's files are not known, so nothing is ruled out. */
 export function lacksDrafter(
   mode: string,
   drafterKinds: readonly string[] | null,

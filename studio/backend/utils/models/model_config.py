@@ -1329,7 +1329,6 @@ _MAX_COMPLETE_LISTING = 50_000
 _HUB_MODEL_INFO_TIMEOUT = 15.0
 # Longer retries because identical 15s reads never pass on a slow link (#11551).
 _GGUF_LISTING_TIMEOUTS = (_HUB_MODEL_INFO_TIMEOUT, 30.0, 60.0)
-# One load lists a repo more than once; a Hub that let every try time out is not asked again at once.
 _HUB_SILENT_S = 60.0
 _hub_silent_since: Dict[str, float] = {}
 

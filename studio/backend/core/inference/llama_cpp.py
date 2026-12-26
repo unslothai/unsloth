@@ -18856,7 +18856,6 @@ def _hub_read_with_deadline(
     seconds: float,
     cancel_event: Optional[threading.Event] = None,
 ) -> Any:
-    """read() in a thread that is left behind at the deadline or on Cancel, so neither holds the load."""
     done = threading.Event()
     box: dict[str, Any] = {}
 
@@ -18891,7 +18890,6 @@ def _companion_repo_files(
     seconds: float = _COMPANION_LISTING_DEADLINE_S,
     cancel_event: Optional[threading.Event] = None,
 ) -> list[str]:
-    """One load's companion lookups share a listing until a download, and a silent Hub is not asked again."""
     from huggingface_hub import list_repo_files
 
     store = getattr(_LOAD_PROBE_STATE, "companion_listings", None)
@@ -19695,7 +19693,6 @@ class LlamaCppBackend:
         self._spec_drafter_kind: Optional[str] = None
         self._dspark_sidecar_absent: bool = False
         self._dflash_sidecar_absent: bool = False
-        # The last MTP lookup got no answer or its download failed, so a missing drafter proves nothing.
         self._mtp_absence_unproven: bool = False
         # Sidecar fetch failed transiently, so one more Apply is worth it.
         self._dflash_retry_needed: bool = False

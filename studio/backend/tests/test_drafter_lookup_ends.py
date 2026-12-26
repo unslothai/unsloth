@@ -28,7 +28,6 @@ MUSE_FILES = [
     "dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf",
     "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
 ]
-# Longer than any wait below, so a lookup that does wait fails the test instead of passing late.
 HELD_S = 30.0
 
 
@@ -82,7 +81,6 @@ def _lookup(
 def test_a_silent_hub_ends_the_lookup_and_stays_retryable(silent_hub):
     found, outcome, failures, took = _lookup(_backend())
     assert took < 10
-    # Not "listed": False, which would report the drafter as not published.
     assert (found, outcome, failures) == (None, {}, ["DSpark drafter"])
 
 
@@ -202,7 +200,6 @@ def test_a_hub_that_let_the_first_listing_time_out_is_not_asked_again(monkeypatc
     ("repo", "names", "kinds"),
     [
         (MUSE, MUSE_FILES, ["dflash"]),
-        # A nested dflash-* file is an ordinary weight to the loader.
         (MUSE, [MUSE_FILES[0], *MUSE_FILES[2:]], []),
         ("org/Plain-GGUF", ["Plain-Q4_K_M.gguf", "mtp-Plain-Q8_0.gguf"], []),
         ("org/Spark-GGUF", ["Spark-Q4_K_M.gguf", "dspark/Spark-Q8_0.gguf"], ["dspark"]),
@@ -361,7 +358,6 @@ print("SEEN", seen)
 
 @pytest.mark.skipif(sys.platform == "darwin", reason = "the MLX path activates earlier")
 def test_the_worker_imports_the_hub_only_after_the_transformers_sidecar(tmp_path):
-    """Activation only prepends a path, so an earlier import would keep the wrong huggingface_hub."""
     (tmp_path / "config.json").write_text('{"model_type": "llama"}', encoding = "utf-8")
     ran = subprocess.run(
         [sys.executable, "-c", _WORKER_PROBE, str(tmp_path)],

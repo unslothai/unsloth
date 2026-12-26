@@ -274,7 +274,6 @@ def mtp_plan_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
 
 
 def separate_drafter_kinds(names: Sequence[str], repo_id: Optional[str] = None) -> list[str]:
-    """Separate-file drafters a load would find among names: the files the loader's own lookups accept."""
     from utils.gguf_names import drafter_path_kind, is_dflash_sidecar_path
     from utils.models.drafters import split_listing_is_complete
     from utils.models.drafters.common import is_qwen4_dflash_target
