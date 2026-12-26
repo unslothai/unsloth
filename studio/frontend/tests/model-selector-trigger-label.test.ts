@@ -91,6 +91,7 @@ test("the composer picker shows the export tag on its rows, its chip and its Del
     picker,
     /\{chipVariant \? \(\s*<span[^>]*composer-model-chip-detail/,
   );
+  assert.match(picker, /const chipVariant = ownModel \? \(ownModel\.variant \?\? ownRow\?\.variant\) : chosenVariant;/);
   assert.equal(
     enText("composerModelPicker.dialogs.deleted", { model: "Run · Q4_K_M" }),
     "Deleted Run · Q4_K_M",

@@ -4581,7 +4581,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const chipName = ownModel ? (ownRow?.label ?? unlistedName(ownModel.id)) : chosenName;
   const chipLabel = chipName ?? pane?.placeholder ?? t("composerModelPicker.chip.selectModel");
   const chosenVariant = browseOnly ? undefined : shown?.variant;
-  const chipVariant = ownModel ? ownModel.variant : chosenVariant;
+  const chipVariant = ownModel ? (ownModel.variant ?? ownRow?.variant) : chosenVariant;
   const formatDetail =
     activeVariant && chosenLoaded && !pending
       ? `${loadedIsMlx ? "MLX" : "GGUF"} · ${activeVariant}`
