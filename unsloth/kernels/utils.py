@@ -362,9 +362,6 @@ def float8_block_linear(
 
 
 def _fp8_add_operands(W, W_quant):
-    """(codes, scales) of a row-wise FP8 LoRA base for fp8_linear_add, else None: block-wise and per-tensor scales, a
-    transposed weight (an input gradient, which does not need it), a weight-only Float8Tensor and a fixed input scale
-    keep the base-then-LoRA order."""
     if isinstance(W, Float8Tensor):
         if W.ndim != 2 or W.act_quant_kwargs is None or W.qdata.dtype != torch.float8_e4m3fn:
             return None
@@ -3060,7 +3057,6 @@ def _lora_fused_ok(
 ):
     # In fp16 a rank-r term rounded on its own can overflow; allow_fp16 is for DoRA, where PEFT rounds it anyway.
     # addmm_ is not autocast, so the weight must dequantize to `dtype`.
-    # fp8: the forwards, through fp8_linear_add. A fused backward hands the weight itself to addmm_.
     if not LORA_FUSED_PASSES or dtype not in (
         (torch.bfloat16, torch.float32, torch.float16)
         if allow_fp16
@@ -3110,7 +3106,6 @@ from . import dequant_cache as _dequant_cache
 
 
 def _lora_factors(X, A, B, XA, dtype):
-    """X @ A.t() and B.t() in `dtype`, for a base GEMM that adds their product itself."""
     if XA is None:
         XA = torch_matmul(X, A.t() if A.dtype is dtype else A.t().to(dtype))
     if XA.dtype is not dtype:
@@ -3188,9 +3183,7 @@ def matmul_lora(
     lora_first = (
         A is not None
         and fused
-        and (
-            not fp8 or _is_compiling() or _fp8_add_pays(X, *W.shape)
-        )  # first: decoding asks for every token
+        and (not fp8 or _is_compiling() or _fp8_add_pays(X, *W.shape))
         # The op has no forward-mode or batching rule, and a traced beta=0 addmm under jvp crashes.
         and not (_is_compiling() and (_functorch_active() or _forward_ad_active()))
         # A DTensor operand's placements would be lost in the plain accumulator (W is checked below).

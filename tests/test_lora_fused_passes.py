@@ -265,7 +265,6 @@ def test_fused_eligibility_is_one_rule(monkeypatch):
     assert not ok(u8, SimpleNamespace(dtype = torch.float16), torch.bfloat16)
     assert not ok(u8, [None, None, torch.float16], torch.bfloat16)
     assert not ok(dense(torch.float8_e4m3fn), torch.ones(1), torch.bfloat16)
-    # The forwards ask with fp8: a product with one scale per row is summed with the LoRA term in float32.
     fp8, per_row = dense(torch.float8_e4m3fn), torch.ones(4, 1)
     assert ok(fp8, per_row, torch.bfloat16, fp8 = True)
     assert not ok(fp8, per_row, torch.float32, fp8 = True)
@@ -273,7 +272,6 @@ def test_fused_eligibility_is_one_rule(monkeypatch):
     int4 = object.__new__(Int4QuantState)
     w = torch.empty(8, 4, dtype = torch.int8)
     assert not ok(w, int4, torch.bfloat16) and not ok(w.t(), int4, torch.bfloat16)
-    # Training decodes the weight anyway, for a product that can start from the LoRA term.
     int4.training, int4.dtype = True, torch.bfloat16
     assert ok(w, int4, torch.bfloat16) and not ok(w, int4, torch.float32)
     packed = type("Packed", (), {"_unsloth_packed_weight_state": True, "dtype": torch.bfloat16})()

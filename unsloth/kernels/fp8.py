@@ -3232,7 +3232,6 @@ def fp8_linear(
 
 
 def _fp8_row_add_kernel_ok(X, weight):
-    """Whether X @ weight.t() runs as an FP8 GEMM here, by the rules of the row-wise linear; else dequantize."""
     N, K = weight.shape
     if not X.is_cuda or N % 16 or K % 16 or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn):
         return False
@@ -3242,8 +3241,7 @@ def _fp8_row_add_kernel_ok(X, weight):
     return backend != "tensorwise" or _fp8_tensorwise_wins(X.shape[0], N * K)
 
 
-# Where base and LoRA in one sum are never slower than one after the other (RTX 5060 Ti, 1 to 8192 rows): layers with
-# at least this many inputs and, outside a compiled step, products (rows x out x in) of at least this size.
+# RTX 5060 Ti, 1 to 8192 rows: one fused sum is never slower than two at or above these sizes.
 _FP8_ADD_MIN_WIDTH = 2048
 _FP8_ADD_MIN_WORK = 8_000_000_000
 
@@ -3253,13 +3251,11 @@ def _fp8_add_pays(X, N, K):
         return False
     if not torch.compiler.is_compiling():
         return X.shape[0] * N * K >= _FP8_ADD_MIN_WORK
-    # The one row count the row-wise linear asks for as well: another one would compile the step once more.
     return not X.is_cuda or X.shape[0] > _fp8_dequant_max_rows(X.device, N * K)
 
 
 def fp8_linear_add(X, weight, weight_scale, XA, Bt, s):
-    """s * XA @ Bt + X @ weight.t() for X [M, K] and row-wise FP8, summed in float32 and rounded once. fp8_linear
-    returns the base product already rounded: added to that, a LoRA update smaller than half a step is lost."""
+    """Sums in float32, rounds once: fp8_linear's rounded base drops any LoRA under half a step."""
     traced = torch.compiler.is_compiling()
     if traced:
         delta = torch.matmul(XA, Bt)

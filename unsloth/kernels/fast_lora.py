@@ -1123,8 +1123,7 @@ class LoRA_MLP(torch.autograd.Function):
         ctx.inplace = inplace and (not _rms_layernorm._SAVE_OUTPUT or _may_overwrite_input(X))
         ctx.dropout_p = dropout_p or (0.0, 0.0, 0.0)
         ctx.biases = (gateBias is not None, upBias is not None, downBias is not None)
-        # An FP8 base keeps its own backward: the fused one hands the weight to addmm_, which torchao's FP8 weight
-        # does not take.
+        # FP8 keeps its backward: fused, it would pass torchao's FP8 weight to addmm_, which refuses it.
         ctx.fused = fused = fused and not _has_fp8_weight(gateW, upW, downW)
         _record_fused(ctx, dtype if fused else None)
         ctx.global_buffer = plain
@@ -1846,7 +1845,7 @@ class LoRA_QKV(torch.autograd.Function):
         ctx.inplace = inplace and (not _rms_layernorm._SAVE_OUTPUT or _may_overwrite_input(X))
         ctx.dropout_p = dropout_p or (0.0, 0.0, 0.0)
         ctx.biases = (QBias is not None, KBias is not None, VBias is not None)
-        ctx.fused = fused = fused and not _has_fp8_weight(QW, KW, VW)  # as in LoRA_MLP
+        ctx.fused = fused = fused and not _has_fp8_weight(QW, KW, VW)
         _record_fused(ctx, dtype if fused else None)
         return Q, K, V
 
