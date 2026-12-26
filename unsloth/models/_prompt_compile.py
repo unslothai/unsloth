@@ -13,11 +13,13 @@
 
 """When generate() runs a prompt through torch.compile.
 
-Compiling the prompt delays the first answer by 9 to 33 seconds, again for some new batch sizes, and makes the prompt pass 7 to
-23% faster. So the first prompts run without it, and batches switch once they have run enough prompts for the compile to pay
-back (GRPO, long evaluation loops). One prompt at a time never switches: a chat would stop to save milliseconds. Training and evaluation passes outside generate() compile as before.
+Compiling the prompt delays the first answer by 9 to 33 seconds, again for some new batch sizes, and makes the prompt
+pass 7 to 23% faster. So the first prompts run without it, and batches switch once they have run enough prompts for the
+compile to pay back (GRPO, long evaluation loops). One prompt at a time never switches: a chat would stop to save
+milliseconds. Training and evaluation passes outside generate() compile as before.
 
-UNSLOTH_COMPILE_PROMPT = 1 / 0 compiles every prompt / none."""
+UNSLOTH_COMPILE_PROMPT = 1 / 0 compiles every prompt / none. DeepSeek-V4.1 has its own rule and switch in
+deepseek_v41/decode_cache.py (UNSLOTH_DSV41_COMPILE_PROMPT)."""
 
 import math
 import os
