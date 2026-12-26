@@ -20,7 +20,7 @@ def _strip_prefix(key: str) -> str:
     return key
 
 
-# Files re-saved with the container prefix name FLUX's norm .scale .weight, which diffusers' converters do not know.
+# Files re-saved with the container prefix name FLUX's norm .scale as .weight, which diffusers' converters do not know.
 _SCALE_NORM_CLASSES = frozenset(
     {
         "FluxTransformer2DModel",
@@ -33,7 +33,6 @@ _SAVED_NORMS = (".query_norm.weight", ".key_norm.weight")
 
 
 def reads_saved_names(class_name: str, mapping_fn: Any) -> Any:
-    """``mapping_fn`` that also reads a DiT saved under a container prefix: prefix off, FLUX norms back to .scale."""
     if getattr(mapping_fn, "_unsloth_saved_names", False):
         return mapping_fn
     norms = _SAVED_NORMS if class_name in _SCALE_NORM_CLASSES else ()
@@ -93,7 +92,7 @@ _KREA2_TOP = {
     "last.modulation.lin": "final_layer.scale_shift_table",
 }
 
-# Left over from training in some files (Comfy-Org's krea2_turbo_fp8); no Krea 2 forward pass reads them.
+# Training leftovers in some files; no Krea 2 forward pass reads them.
 _KREA2_UNUSED = frozenset({"last.down.weight", "last.up.weight"})
 
 _KREA2_BLOCK = {

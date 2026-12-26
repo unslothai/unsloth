@@ -534,7 +534,6 @@ _SAFETENSORS_HEADER_CACHE: dict[tuple, tuple[tuple[dict, dict], float]] = {}
 def _safetensors_header_for_pick(
     repo_id: str, filename: str, hf_token: Optional[str], allow_network: bool
 ) -> tuple[dict[str, tuple[str, tuple]], dict]:
-    """Tensor name -> (dtype, shape) and the metadata, on disk or by a range request on the Hub; empty on any doubt."""
     token = normalize_token(hf_token)
     local = _local_gguf_path(repo_id, filename)
     key = (repo_id, filename, _token_fingerprint(token), _file_identity(local))
@@ -561,8 +560,8 @@ def _safetensors_header_for_pick(
             tensors = {name: (str(v.dtype), tuple(v.shape)) for name, v in meta.tensors.items()}
         else:
             return {}, {}
-    except Exception:  # noqa: BLE001 -- offline, gated or odd: the loader's own check still runs
-        return {}, {}
+    except Exception:  # noqa: BLE001 -- fails open; cached so later checks do not wait again
+        tensors, metadata = {}, {}
     found = (tensors, metadata)
     with _CACHE_LOCK:
         if len(_SAFETENSORS_HEADER_CACHE) >= _HEADER_PREFIX_CACHE_MAX:
@@ -575,7 +574,6 @@ _FP8_DTYPES = ("F8_E4M3", "F8_E5M2", "F8_E4M3FNUZ", "F8_E5M2FNUZ")
 
 
 def _plain_fp8_ram_refusal(name: str, header: dict[str, tuple[str, tuple]]) -> Optional[str]:
-    """An FP8 file without scales is widened to 16 bits in system RAM; refused when the PC cannot ever hold that."""
     from .diffusion_small_host import HOST_RAM_CHECK_ENV, host_ram_check_disabled, host_ram_mib
 
     if any(k.endswith((".weight_scale", ".scale_weight", ".comfy_quant")) for k in header):
@@ -608,7 +606,6 @@ def single_file_pick_refusal(
     *,
     widens_plain_fp8: bool = False,
 ) -> Optional[str]:
-    """Why a .safetensors pick cannot load, from its header alone, so before the download."""
     if not repo_id or not str(filename or "").lower().endswith(".safetensors"):
         return None
     from .diffusion_comfy_quant import foreign_quant_error

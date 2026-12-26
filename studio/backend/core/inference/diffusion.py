@@ -2659,7 +2659,6 @@ def _component_pins_fp32(folder: Path, load_dtype: Any) -> tuple[str, ...]:
 
 
 def _install_saved_names(transformer_cls: Any, logger: Any) -> None:
-    """Some tools save a DiT under container names, which diffusers' converters read for some families only."""
     try:
         from diffusers.loaders import single_file_model as sfm
 
@@ -5744,7 +5743,7 @@ def _single_file_plain_fp8_native(fam: Any, *, lora: bool = False) -> bool:
 
 
 def _single_file_widens_plain_fp8(fam: Any) -> bool:
-    """True where from_single_file loads the file; the other loaders keep FP8 stored when RAM is short."""
+    """Only from_single_file widens; the other loaders keep FP8 stored when RAM is short."""
     if fam is None or getattr(fam, "single_file_is_pipeline", False) or is_anima_family(fam):
         return False
     try:

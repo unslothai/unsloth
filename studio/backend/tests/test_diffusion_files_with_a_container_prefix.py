@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Re-saved files carry model.diffusion_model. before every name and FLUX's norm .scale as .weight."""
-
 import contextlib
 import json
 
@@ -26,9 +24,7 @@ PREFIX = "model.diffusion_model."
 
 @pytest.fixture(autouse = True)
 def _registry_as_shipped(monkeypatch):
-    """The shim lives in diffusers' registry, so an earlier GGUF load would hide the bug."""
     from diffusers.loaders import single_file_model as sfm
-
     d._register_unregistered_single_file_classes()
     monkeypatch.setattr(
         sfm,
@@ -52,7 +48,6 @@ def _with_prefix(published: dict) -> dict:
     }
 
 
-# diffusers name -> the published FLUX.2 name
 _FLUX2 = (
     ("time_guidance_embed.timestep_embedder.linear_1.", "time_in.in_layer."),
     ("time_guidance_embed.timestep_embedder.linear_2.", "time_in.out_layer."),
@@ -221,7 +216,6 @@ def _load(cls, path, tmp_path):
 
 @pytest.mark.parametrize("whole_checkpoint", [False, True])
 def test_a_plain_fp8_qwen_image_file_with_the_prefix_loads(tmp_path, whole_checkpoint):
-    """qwen_image_2512_fp8_e4m3fn, qwen_image_edit_2509_fp8_e4m3fn; with an encoder and VAE inside, Qwen-Rapid-AIO."""
     model = _qwen_image(tmp_path)
     state = {
         PREFIX + k: v.to(torch.float8_e4m3fn).contiguous() for k, v in model.state_dict().items()
@@ -299,7 +293,6 @@ def _header_only(
     tensors,
     metadata = None,
 ):
-    """A sparse file with a true header: dtype and shape per name, no data written."""
     size = {"I8": 1, "U8": 1, "F8_E4M3": 1, "BF16": 2, "F32": 4, "U32": 4}
     head, end = {"__metadata__": metadata} if metadata else {}, 0
     for name, (dtype, shape) in tensors.items():
@@ -339,7 +332,7 @@ def test_a_format_no_single_file_load_reads_is_refused_in_plain_words(
 def test_our_own_quantized_file_names_the_model_and_the_precision_to_pick(
     tmp_path, component, knob, _no_header_memo
 ):
-    """Qwen-Image-2.1-Turbo-INT8-ConvRot.safetensors from a folder ended in "Cannot copy out of meta tensor"."""
+    """Regression: loading Qwen-Image-2.1-Turbo-INT8-ConvRot.safetensors from a folder ended in "Cannot copy out of meta tensor"."""
     stated = {
         "base_model_id": "Qwen/Qwen-Image-2.1-Turbo",
         "scheme": "int8",
@@ -374,7 +367,7 @@ def test_a_foreign_hub_file_is_refused_from_its_header_before_the_download(
 ):
     from types import SimpleNamespace
 
-    asked = []
+    asked, tokens = [], []
 
     class _Hub:
         def parse_safetensors_file_metadata(
@@ -384,6 +377,7 @@ def test_a_foreign_hub_file_is_refused_from_its_header_before_the_download(
             token = None,
         ):
             asked.append(filename)
+            tokens.append(token)
             if "gone" in filename:
                 raise OSError("offline")
             info = SimpleNamespace(dtype = "I8", shape = [4, 4])
@@ -395,17 +389,21 @@ def test_a_foreign_hub_file_is_refused_from_its_header_before_the_download(
     for _ in range(2):
         assert "bitsandbytes INT8" in d._single_file_refusal(fam, "me/q", "int8.safetensors", None)
     assert asked == ["int8.safetensors"]
-    assert d._single_file_refusal(fam, "me/q", "gone.safetensors", None) is None
+    for _ in range(2):
+        assert d._single_file_refusal(fam, "me/q", "gone.safetensors", None) is None
     assert d._single_file_refusal(fam, "me/q", "other.safetensors", None, False) is None
     assert d._single_file_refusal(fam, "me/q", "int8.gguf", None) is None
     assert asked == ["int8.safetensors", "gone.safetensors"]
+    for token in ("hf_a", "hf_b", False):
+        d._single_file_refusal(fam, "me/q", "int8.safetensors", token)
+    assert asked[2:] == ["int8.safetensors"] * 3
+    assert tokens == [None, None, "hf_a", "hf_b", False]
 
 
 @pytest.mark.parametrize("prefix", ["", PREFIX])
 def test_a_plain_fp8_file_that_outgrows_the_ram_is_refused_with_both_numbers(
     tmp_path, monkeypatch, prefix, _no_header_memo
 ):
-    """20 GB of FP8 needs 40 GB as 16-bit weights; a text encoder beside the prefix is never read."""
     from core.inference import diffusion_small_host as small
 
     qwen, krea = detect_family("Qwen/Qwen-Image"), detect_family("krea/Krea-2-Turbo")
@@ -418,7 +416,6 @@ def test_a_plain_fp8_file_that_outgrows_the_ram_is_refused_with_both_numbers(
     monkeypatch.setattr(small, "host_ram_mib", lambda: (32 * 1024, 30 * 1024))
     reason = d._single_file_refusal(qwen, *pick, None)
     assert "needs 40 GB of system RAM" in reason and "has 32 GB" in reason
-    # its loader keeps FP8 weights stored when they would not fit
     assert d._single_file_refusal(krea, *pick, None) is None
     monkeypatch.setenv(small.HOST_RAM_CHECK_ENV, "0")
     assert d._single_file_refusal(qwen, *pick, None) is None

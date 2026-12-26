@@ -93,7 +93,6 @@ def test_a_packed_norm_weight_comes_out_as_real_values(qtype_name):
     )["txt_in.text_norm.weight"]
     assert not hasattr(out, "quant_type")
     assert tuple(out.shape) == (n,)
-    # Random bytes can be a NaN scale, and torch.equal never holds for NaN.
     torch.testing.assert_close(out, expected, rtol = 0, atol = 0, equal_nan = True)
 
 

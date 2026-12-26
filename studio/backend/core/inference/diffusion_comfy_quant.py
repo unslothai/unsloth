@@ -737,7 +737,6 @@ def _is_power_of_four(size: Any) -> bool:
 
 
 def _hosted_file_error(filename: str, metadata: Any) -> Optional[str]:
-    """Unsloth's own quantized files hold TorchAO weights that only the precision setting loads; the header says of what."""
     from .prequant_safetensors import UNSLOTH_FORMAT_KEY, UNSLOTH_METADATA_KEY
 
     if not metadata.get(UNSLOTH_FORMAT_KEY):
@@ -756,7 +755,6 @@ def _hosted_file_error(filename: str, metadata: Any) -> Optional[str]:
 
 
 def foreign_quant_format(keys: Any) -> Optional[str]:
-    """Quantized by a tool whose weights no single-file loader here reads (bitsandbytes INT8 even loads, as noise)."""
     ends = {key.rsplit(".", 1)[-1] for key in keys}
     if "SCB" in ends:
         return "bitsandbytes INT8"
@@ -806,7 +804,7 @@ def comfy_quant_error(scan: Optional[ComfyQuantScan], filename: str = "") -> Opt
 def _header_of(path: Optional[str]) -> dict:
     try:
         return _read_header(str(path))[0]
-    except Exception:  # noqa: BLE001 -- not ours to diagnose; from_single_file will
+    except Exception:  # noqa: BLE001 -- not ours to diagnose; from_single_file will report it
         return {}
 
 
