@@ -12,6 +12,7 @@ import {
 } from "../src/features/images/image-generation-defaults.ts";
 import {
   INPAINT_PADDING_DEFAULT,
+  INPAINT_STRENGTH,
   inpaintMaskRequestFields,
   MASK_BLUR_DEFAULT,
   inpaintOptionsNotApplied,
@@ -140,8 +141,12 @@ test("inpaint mask options send nothing at their defaults", () => {
   const page = readSrc("features/images/images-page.tsx");
   assert.match(
     page,
-    /condStrength = strength;\n\s+condInpaint = inpaintMaskRequestFields\(/,
+    /condStrength = inpaintStrength;\n\s+condInpaint = inpaintMaskRequestFields\(/,
   );
+  // The API's own default differs by engine and model, so the page always names a strength.
+  assert.equal(INPAINT_STRENGTH, 0.8);
+  assert.match(page, /\[inpaintStrength, setInpaintStrength\] = useState\(INPAINT_STRENGTH\)/);
+  assert.match(page, /\n\s+strength: condStrength,/);
   assert.match(page, /\.\.\.condInpaint,/);
   assert.match(page, /\{onlyMaskedSupported && \(/);
 });

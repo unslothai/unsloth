@@ -492,6 +492,7 @@ import { PasteParametersDialog } from "./paste-parameters-dialog";
 import {
   INPAINT_PADDING_DEFAULT,
   INPAINT_PADDING_MAX,
+  INPAINT_STRENGTH,
   type InpaintMaskRequestFields,
   inpaintMaskRequestFields,
   MASK_BLUR_DEFAULT,
@@ -2183,6 +2184,7 @@ export function ImagesPage({
   const setSupported = useImageWorkflowStore((s) => s.setSupported);
   const [initImage, setInitImage] = useState<string | null>(null);
   const [strength, setStrength] = useState(0.6);
+  const [inpaintStrength, setInpaintStrength] = useState(INPAINT_STRENGTH);
   const [maskImage, setMaskImage] = useState<string | null>(null);
   const [initSourceId, setInitSourceId] = useState<string | null>(null);
   const inpaintPaint = useRef<PaintMemory | null>(null);
@@ -3653,7 +3655,8 @@ export function ImagesPage({
     setLoras(restoredLoras);
     if (typeof image.strength === "number") {
       if (image.workflow === "upscale") setUpscaleStrength(image.strength);
-      else setStrength(image.strength);
+      else if (image.workflow === "inpaint") setInpaintStrength(image.strength);
+      else if (image.workflow !== "outpaint") setStrength(image.strength);
     }
     if (typeof image.upscale === "number") setUpscaleFactor(image.upscale);
     const detail = restoredDetailer(image);
@@ -6506,7 +6509,7 @@ export function ImagesPage({
       } else if (isInpaint) {
         condInit = initImage ?? undefined;
         condMask = maskImage ?? undefined;
-        condStrength = strength;
+        condStrength = inpaintStrength;
         condInpaint = inpaintMaskRequestFields(
           { maskBlur, onlyMasked: inpaintOnlyMasked, padding: inpaintPadding },
           onlyMaskedSupported,
@@ -6851,7 +6854,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [setGenStep, computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
+  }, [setGenStep, computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, inpaintStrength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
@@ -7738,11 +7741,11 @@ export function ImagesPage({
                     <SliderField
                       label="Strength"
                       hint="How much to redraw the masked region. Low blends with the source; high fully reimagines it from the prompt."
-                      value={strength}
+                      value={inpaintStrength}
                       min={0.1}
                       max={1}
                       step={0.05}
-                      onChange={setStrength}
+                      onChange={setInpaintStrength}
                     />
                     <SliderField
                       label="Mask blur"
