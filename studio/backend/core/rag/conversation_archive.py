@@ -2861,8 +2861,8 @@ def _candidates(
     return list(hits.values())[:fetch]
 
 
-def _what_came_after(conn, scope: str, hits: list, model, on_branch) -> dict:
-    """The two later turns most like the best match by meaning: a correction seldom repeats the question's words."""
+def _what_came_after(conn, scope: str, hits: list, model, on_branch, most: int) -> dict:
+    """The later turns most like the best match by meaning: a correction seldom repeats the question's words."""
     best = max(
         (hit for hit in hits if hit.dense_score is not None),
         key = lambda hit: hit.dense_score,
@@ -2890,7 +2890,7 @@ def _what_came_after(conn, scope: str, hits: list, model, on_branch) -> dict:
             and on_branch(later["document_id"])
         ):
             found[chunk_id] = retrieval.Hit(chunk_id, score, dense_score = score), later
-            if len(found) == _LATER_TURNS:
+            if len(found) == most:
                 break
     return found
 
@@ -3409,6 +3409,7 @@ def _recall(
                 model,
                 lambda document_id: not transcript
                 or _document_on_live_branch(conn, document_id, transcript, live_documents, index),
+                min(_LATER_TURNS, limit - 2),
             )
             for hit in hits:
                 after.pop(hit.chunk_id, None)
