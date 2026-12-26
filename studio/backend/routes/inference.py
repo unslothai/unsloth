@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from stat import S_ISREG
 import hashlib as _hashlib
 import hmac as _hmac
 import secrets as _secrets
@@ -96,6 +97,7 @@ from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
+from utils.models.model_config import _ACTIVE_SIZE_RE
 from utils.models.checkpoints import is_full_finetune_output
 
 from utils.api_errors import (
@@ -1132,7 +1134,11 @@ def _context_truncated_sse_chunk(completion_id: str, model_name: str, truncation
     return f"data: {json.dumps(data)}\n\n"
 
 
-def _quote_cut_sse_chunk(completion_id: str, model_name: str) -> str:
+def _quote_cut_sse_chunk(
+    completion_id: str,
+    model_name: str,
+    notice: str = "quote_cut",
+) -> str:
     # Report the warning separately to preserve llama-server's finish reason.
     data = {
         "id": completion_id,
@@ -1140,7 +1146,7 @@ def _quote_cut_sse_chunk(completion_id: str, model_name: str) -> str:
         "created": int(time.time()),
         "model": model_name,
         "choices": [],
-        "quote_cut": True,
+        notice: True,
     }
     return f"data: {json.dumps(data)}\n\n"
 
@@ -6549,6 +6555,15 @@ _TOOL_CODE_TIP = (
     "Use code execution for math, calculations, data processing, or to parse "
     "and analyze information from tool results."
 )
+_TOOL_FILE_TIP = (
+    "You can create files: when the user asks for a {kinds} file, write it with the python tool, "
+    "and the user gets a download link. Word: python-docx, without Markdown signs. "
+    "PDF: write one HTML text per page, then doc = fitz.open(); "
+    "doc.new_page().insert_htmlbox(fitz.Rect(50, 50, 545, 790), html) for each page; doc.save(name)."
+)
+_TOOL_OFFICE_TIP = (
+    " Excel: openpyxl and PowerPoint: python-pptx, after pip install in the terminal tool."
+)
 # Small models claim to be sandboxed, so state the local environment outright.
 _LOCAL_CODE_TOOLS = ("python", "terminal", "edit_file")
 
@@ -6779,7 +6794,16 @@ def _build_tool_action_nudge(
             "missing fact if needed. Only change durable facts the user states, corrects or forgets."
         )
     model_size_b = _extract_model_size_b(model_name)
-    compact = brief or (model_size_b is not None and model_size_b < 9)
+    small = model_size_b is not None and model_size_b < 9
+    compact = brief or small
+    file_tip = ""
+    if small and "python" in tool_names and not _ACTIVE_SIZE_RE.search(model_name):
+        # pip would put its packages between the user's own files.
+        can_install = "terminal" in tool_names and not user_folder
+        kinds = "Word, PDF, Excel or PowerPoint" if can_install else "Word or PDF"
+        file_tip = _TOOL_FILE_TIP.format(kinds = kinds) + (_TOOL_OFFICE_TIP if can_install else "")
+        if has_artifact:
+            file_tip += " HTML or SVG: render_html instead."
     from core.inference.tools import mcp_server_notes
 
     app_notes = mcp_server_notes(tools, compact = compact)
@@ -6797,6 +6821,8 @@ def _build_tool_action_nudge(
         tips = [memory_tip]
         if brief and has_images:
             tips.append(_TOOL_IMAGES_TIP)
+        if brief:
+            tips.append(file_tip)
         if full_access and has_code:
             tips.append(_full_access_tip(code_tools))
         if folder_tip:
@@ -6824,6 +6850,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(_TOOL_IMAGES_TIP)
     if has_code:
         tool_tip_parts.append(_TOOL_CODE_TIP)
+        if file_tip:
+            tool_tip_parts.append(file_tip)
         if full_access:
             tool_tip_parts.append(_full_access_tip(code_tools))
         if folder_tip:
@@ -19493,7 +19521,7 @@ async def _preflight_native_audio_placement(
         )
 
     # Before every VRAM question: sizing a CPU load refuses it on a full GPU.
-    if _native_audio_cpu_load(config, request):
+    if await asyncio.to_thread(_native_audio_cpu_load, config, request):
         if audio_type == "minimax_music3":
             raise HTTPException(
                 status_code = 400,
@@ -23356,7 +23384,7 @@ async def _load_model_impl(
             "cancelled": lambda: load_cancel_event is not None and load_cancel_event.is_set(),
         }
         chat_load_needs_gpu = not (
-            _native_audio_cpu_load(config, request)
+            await asyncio.to_thread(_native_audio_cpu_load, config, request)
             or config.is_gguf
             and await asyncio.to_thread(
                 zero_vram_chat_load,
@@ -40110,10 +40138,10 @@ async def produce_openai_chat_completions(
                                 yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                             continue
 
-                        if event["type"] == "quote_cut":
+                        if event["type"] in ("quote_cut", "repeating"):
                             # Bypass content handling to avoid resetting the text cursor.
                             if _ui_events:
-                                yield _quote_cut_sse_chunk(completion_id, model_name)
+                                yield _quote_cut_sse_chunk(completion_id, model_name, event["type"])
                             elif _drop_keepalive.due():
                                 yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                             continue
@@ -40794,9 +40822,11 @@ async def produce_openai_chat_completions(
                                 _stream_timings = cumulative.get("timings")
                                 _stream_finish = cumulative.get("finish_reason")
                                 checkpoint = cumulative.get("reasoning_checkpoint")
-                            elif cumulative.get("type") == "quote_cut":
+                            elif cumulative.get("type") in ("quote_cut", "repeating"):
                                 if _ui_events:
-                                    yield _quote_cut_sse_chunk(completion_id, model_name)
+                                    yield _quote_cut_sse_chunk(
+                                        completion_id, model_name, cumulative["type"]
+                                    )
                                 elif _drop_keepalive.due():
                                     yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                             elif cumulative.get("type") == "diffusion_frame":
@@ -43577,8 +43607,13 @@ from core.inference.tools import (
     _MAX_SANDBOX_PATH_SEGMENTS,
     _MAX_SNAPSHOT_DIRS,
     _MAX_SNAPSHOT_FILES,
+    _NEAR_PATH_SEGMENTS,
+    _SNAPSHOT_SKIP_DIRS,
+    _deeper_walk_skips_dir,
+    _is_compiled,
     _servable_segment,
     _user_path_parts,
+    recorded_workdir,
     reply_session,
     split_folder_session,
 )
@@ -43609,39 +43644,63 @@ def _contained_sandbox_path(session_id: str, filename: str) -> tuple[str, str]:
 
 
 def _sandbox_listing_names(sandbox_dir: str) -> "list[str]":
+    names, complete = _listing_walk(sandbox_dir, _MAX_SNAPSHOT_FILES)
+    if complete:
+        room = _MAX_SNAPSHOT_FILES - len(names)
+        names += _listing_walk(sandbox_dir, room, deeper = True)[0]
+    return names
+
+
+def _listing_walk(
+    sandbox_dir: str,
+    room: int,
+    deeper: bool = False,
+) -> "tuple[list[str], bool]":
     """Bounded so an unpacked archive cannot turn a listing into a crawl."""
     names: "list[str]" = []
     visited = 0
+    limit = _MAX_SANDBOX_PATH_SEGMENTS if deeper else _NEAR_PATH_SEGMENTS
     for base, dirs, entries in os.walk(sandbox_dir):
         visited += 1
         if visited > _MAX_SNAPSHOT_DIRS:
-            return names
+            return names, False
         relative = base[len(sandbox_dir) :].strip(os.sep)
         depth = len(_user_path_parts(relative.split(os.sep) if relative else []))
-        # Depth 0 files are one segment, hence minus one; unservable segments are dropped.
+        parent = f"{relative}/".replace(os.sep, "/") if relative else ""
         dirs[:] = (
             []
-            if depth >= _MAX_SANDBOX_PATH_SEGMENTS - 1
-            else [d for d in sorted(dirs) if not d.startswith(".") and _servable_segment(d)]
+            if depth >= limit - 1
+            else [
+                d
+                for d in sorted(dirs)
+                if not d.startswith(".")
+                and _servable_segment(d)
+                and not (
+                    deeper
+                    and (d in _SNAPSHOT_SKIP_DIRS or _deeper_walk_skips_dir(parent, d, entries))
+                )
+            ]
         )
+        if deeper and depth < _NEAR_PATH_SEGMENTS:
+            continue
         for entry in sorted(entries):
             # Mirrors the snapshot, dotfiles included; bookkeeping is hidden only in the sandbox root.
             if base == sandbox_dir and entry in _INTERNAL_SANDBOX_FILES:
                 continue
-            if not _servable_segment(entry):
+            if not _servable_segment(entry) or (deeper and _is_compiled(entry)):
                 continue
             path = os.path.join(base, entry)
             try:
-                if not os.path.isfile(path) or os.path.islink(path):
+                if not S_ISREG(os.lstat(path).st_mode):
                     continue
             except OSError:
                 continue
             if is_appledouble_metadata(Path(path)):
                 continue
             names.append(os.path.relpath(path, sandbox_dir).replace(os.sep, "/"))
-            if len(names) >= _MAX_SNAPSHOT_FILES:
-                return names
-    return names
+            if len(names) >= room:
+                return names, False
+    return names, True
 
 
 def _sandbox_listing(sandbox_dir: str) -> "list[dict]":
@@ -43877,15 +43936,15 @@ _SANDBOX_DOWNLOAD_SECRET = _secrets.token_bytes(32)
 _SANDBOX_DOWNLOAD_TTL = 300
 
 
-def _sandbox_download_id(session_id: str, filename: str) -> str:
-    return _hashlib.sha256(json.dumps([session_id, filename]).encode()).hexdigest()
+def _sandbox_download_id(session_id: str, filename: str, chat: Optional[str]) -> str:
+    return _hashlib.sha256(json.dumps([session_id, filename, chat]).encode()).hexdigest()
 
 
 def _sandbox_download_signature(payload: str) -> str:
     return _hmac.new(_SANDBOX_DOWNLOAD_SECRET, payload.encode(), _hashlib.sha256).hexdigest()
 
 
-def _sandbox_download_account(token: str, session_id: str, filename: str):
+def _sandbox_download_account(token: str, session_id: str, filename: str, chat: Optional[str]):
     try:
         target, expiration, signature = token.rsplit(".", 2)
         payload = f"{target}.{expiration}"
@@ -43895,7 +43954,29 @@ def _sandbox_download_account(token: str, session_id: str, filename: str):
             return None
     except ValueError:
         return None
-    return media_link_account(target, _sandbox_download_id(session_id, filename))
+    return media_link_account(target, _sandbox_download_id(session_id, filename, chat))
+
+
+def _chat_file_version(
+    session_id: str, filename: str, chat: Optional[str]
+) -> "tuple[Optional[bytes], bool]":
+    if not chat:
+        return None, False
+    from core.inference import file_history
+
+    sandbox_dir, path = _contained_sandbox_path(session_id, filename)
+    rel = os.path.relpath(path, sandbox_dir).replace(os.sep, "/")
+    try:
+        version_of = file_history.store().version_of
+        named = os.path.realpath(recorded_workdir(session_id) or sandbox_dir)
+        kept, changed = version_of(chat, named, rel, path)
+        if kept is None and named != sandbox_dir:
+            kept, later = version_of(chat, sandbox_dir, rel, path)
+            changed = kept is None and (changed or later)
+        return kept, changed
+    except Exception:
+        logger.warning("Could not read the file history of %s", chat, exc_info = True)
+        return None, False
 
 
 @router.post("/sandbox-download-link")
@@ -43904,6 +43985,7 @@ async def create_sandbox_download_link(
     filename: str = Query(max_length = 4096),
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
+    chat: Annotated[Optional[str], Query(max_length = 4096)] = None,
 ):
     from starlette.concurrency import run_in_threadpool
 
@@ -43913,16 +43995,23 @@ async def create_sandbox_download_link(
             status_code = 403,
             detail = "Download links can only be created from the Unsloth UI.",
         )
+    kept, changed = await run_in_threadpool(_chat_file_version, session_id, filename, chat)
     try:
-        await run_in_threadpool(_sandbox_regular_file, session_id, filename)
+        if kept is None:
+            await run_in_threadpool(_sandbox_regular_file, session_id, filename)
     except HTTPException as exc:
         plain, _ = await run_in_threadpool(split_folder_session, session_id)
         if exc.status_code != 404 or not remote_unsloth.ran_remotely(plain, current_account_id()):
             raise
-    target = media_link_target(_sandbox_download_id(session_id, filename))
+        if chat:
+            found = await remote_unsloth.fetch_remote_sandbox_file(
+                _external_http_client(), plain, filename, current_account_id(), chat, "HEAD"
+            )
+            changed = found is not None and found[1]
+    target = media_link_target(_sandbox_download_id(session_id, filename, chat))
     payload = f"{target}.{int(time.time()) + _SANDBOX_DOWNLOAD_TTL}"
     return JSONResponse(
-        {"token": f"{payload}.{_sandbox_download_signature(payload)}"},
+        {"token": f"{payload}.{_sandbox_download_signature(payload)}", "changed": changed},
         headers = {"Cache-Control": "no-store"},
     )
 
@@ -43935,6 +44024,7 @@ async def serve_sandbox_file(
     token: Optional[str] = None,
     session: Optional[str] = None,
     download_token: Optional[str] = None,
+    chat: Optional[str] = None,
 ):
     """
     Serve a file a tool call created in this chat's sandbox.
@@ -43953,7 +44043,7 @@ async def serve_sandbox_file(
         await _authenticate_header_or_query(request, token)
     else:
         account = await run_in_threadpool(
-            _sandbox_download_account, download_token, session or session_id, filename
+            _sandbox_download_account, download_token, session or session_id, filename, chat
         )
         if account is None:
             raise HTTPException(status_code = 401, detail = "Invalid or expired download link")
@@ -43962,7 +44052,10 @@ async def serve_sandbox_file(
 
     safe_filename = os.path.basename(filename)
 
-    def _open_checked() -> "tuple[int, int]":
+    def _open_checked() -> "tuple[Optional[int], int, Optional[bytes], bool]":
+        kept, changed = _chat_file_version(session or session_id, filename, chat)
+        if kept is not None:
+            return None, len(kept), kept, False
         _dir, path = _contained_sandbox_path(session or session_id, filename)
         if not os.path.isfile(path):
             # The legacy move can rename the tree after resolve; retry once.
@@ -43985,11 +44078,11 @@ async def serve_sandbox_file(
         except BaseException:
             os.close(handle)
             raise
-        return handle, info.st_size
+        return handle, info.st_size, None, changed
 
-    remote_bytes = None
+    changed = False
     try:
-        handle, size = (
+        handle, size, body, changed = (
             await run_in_threadpool(_open_checked)
             if account is None
             else await run_in_threadpool(run_as, account, _open_checked)
@@ -44003,15 +44096,14 @@ async def serve_sandbox_file(
         async def _fetch_remote():
             plain, _ = await run_in_threadpool(split_folder_session, session or session_id)
             return await remote_unsloth.fetch_remote_sandbox_file(
-                _external_http_client(), plain, filename, current_account_id()
+                _external_http_client(), plain, filename, current_account_id(), chat
             )
 
-        remote_bytes = await (
-            _fetch_remote() if account is None else arun_as(account, _fetch_remote())
-        )
-        if remote_bytes is None:
+        found = await (_fetch_remote() if account is None else arun_as(account, _fetch_remote()))
+        if found is None:
             raise
-        handle, size = None, len(remote_bytes)
+        body, changed = found
+        handle, size = None, len(body)
     head_only = getattr(request, "method", "GET").upper() == "HEAD"
     if head_only and handle is not None:
         # FastAPI adds no HEAD to GET routes, so HEAD is handled here without reading.
@@ -44031,11 +44123,13 @@ async def serve_sandbox_file(
             f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quoted}"
         )
 
+    if changed:
+        headers[remote_unsloth.FILE_CHANGED_HEADER] = "1"
     headers["Content-Length"] = str(size)
     if head_only:
         return Response(status_code = 200, media_type = media_type, headers = headers)
-    if remote_bytes is not None:
-        return Response(content = remote_bytes, media_type = media_type, headers = headers)
+    if body is not None:
+        return Response(content = body, media_type = media_type, headers = headers)
 
     def _read():
         # Exactly Content-Length: another call can still append to this file.
@@ -44385,9 +44479,9 @@ def _validated_media_picks(catalog_at: float) -> dict:
             return _MEDIA_PICK_CACHE["picks"]
         from core.inference.media_locality import (
             _PLANNED_ORDINAL,
+            cached_build,
             catalog_gpu_ranker,
             is_edit_only,
-            missing_download_bytes,
         )
         from core.inference.media_model_index import (
             available_media_model_ids,
@@ -44408,7 +44502,7 @@ def _validated_media_picks(catalog_at: float) -> dict:
                 owner = _media_owner(task)
                 planned = _PLANNED_ORDINAL.set(planned_card(owner, pick))
                 try:
-                    local = missing_download_bytes(owner, pick) == 0
+                    local = cached_build(owner, pick, reuse_miss = True)[0] == 0
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("media locality unavailable for %s: %s", model_id, exc)
                     local = False
@@ -59910,9 +60004,31 @@ async def list_gallery_audio(
     )
 
 
+async def _audio_file_response(path, peaks: bool, cache_control: str) -> Response:
+    from fastapi.responses import FileResponse
+
+    headers = {"Cache-Control": cache_control}
+    if not peaks:
+        return FileResponse(path, media_type = "audio/wav", headers = headers)
+    from core.inference import audio_inputs, audio_peaks
+
+    def _read() -> list[float]:
+        with open(path, "rb") as handle:
+            return audio_peaks.file_peaks(handle)
+
+    try:
+        return JSONResponse({"peaks": await audio_peaks.limited(_read)}, headers = headers)
+    except audio_inputs.AudioInputError as exc:
+        raise _audio_source_error(exc) from None
+    except FileNotFoundError:
+        raise HTTPException(status_code = 404, detail = "Audio not found.") from None
+
+
 @router.get("/audio/gallery/{audio_id}/file")
 async def get_gallery_audio_file(
-    audio_id: str, current_subject: str = Depends(get_current_subject)
+    audio_id: str,
+    peaks: bool = False,
+    current_subject: str = Depends(get_current_subject),
 ):
     from core.inference import audio_gallery
 
@@ -59920,13 +60036,7 @@ async def get_gallery_audio_file(
     path = await asyncio.to_thread(audio_gallery.owned_audio_path, audio_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "Audio not found.")
-    from fastapi.responses import FileResponse
-
-    return FileResponse(
-        path,
-        media_type = "audio/wav",
-        headers = {"Cache-Control": "private, max-age=31536000, immutable"},
-    )
+    return await _audio_file_response(path, peaks, "private, max-age=31536000, immutable")
 
 
 @router.get("/audio/gallery/{audio_id}/signed-url")
@@ -59978,7 +60088,9 @@ async def get_gallery_audio_file_signed(audio_id: str, token: str = Query(...)):
 
 @studio_router.get("/audio/gallery/{audio_id}/source/file")
 async def get_gallery_audio_source_file(
-    audio_id: str, current_subject: str = Depends(get_current_subject)
+    audio_id: str,
+    peaks: bool = False,
+    current_subject: str = Depends(get_current_subject),
 ):
     """The upload a conversion clip converted, when it kept a copy."""
     from core.inference import audio_gallery
@@ -59986,13 +60098,7 @@ async def get_gallery_audio_source_file(
     path = await asyncio.to_thread(audio_gallery.owned_source_path, audio_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "Audio not found.")
-    from fastapi.responses import FileResponse
-
-    return FileResponse(
-        path,
-        media_type = "audio/wav",
-        headers = {"Cache-Control": "private, max-age=31536000, immutable"},
-    )
+    return await _audio_file_response(path, peaks, "private, max-age=31536000, immutable")
 
 
 @studio_router.patch("/audio/gallery/{audio_id}", response_model = AudioGalleryItem)
@@ -60143,16 +60249,55 @@ async def upload_audio_input(
 
 
 @router.get("/audio/inputs/{input_id}/file")
-async def get_audio_input_file(input_id: str, current_subject: str = Depends(get_current_subject)):
+async def get_audio_input_file(
+    input_id: str,
+    peaks: bool = False,
+    current_subject: str = Depends(get_current_subject),
+):
     from core.inference import audio_inputs
-    from fastapi.responses import FileResponse
 
     path = await asyncio.to_thread(audio_inputs.input_path, input_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "This reference expired. Add it again.")
-    return FileResponse(
-        path, media_type = "audio/wav", headers = {"Cache-Control": "private, max-age=3600"}
+    return await _audio_file_response(path, peaks, "private, max-age=3600")
+
+
+@studio_router.get("/audio/inputs/{input_id}/signed-url")
+async def get_audio_input_signed_url(
+    input_id: str,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+):
+    from auth.authentication import request_admitted_without_credential
+
+    if request_admitted_without_credential(request):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Audio links can only be created from the Unsloth UI or with an API key.",
+        )
+    from core.inference import audio_inputs
+
+    if await asyncio.to_thread(audio_inputs.input_path, input_id) is None:
+        raise HTTPException(status_code = 404, detail = "This reference expired. Add it again.")
+    token = _sign_audio_id(input_id, _AUDIO_INPUT_LINK_SECRET)
+    return {"url": f"/api/inference/audio/inputs/{input_id}/file-signed?token={token}"}
+
+
+@studio_router.get("/audio/inputs/{input_id}/file-signed")
+async def get_audio_input_file_signed(input_id: str, token: str = Query(...)):
+    """Serve one upload gated by its HMAC token, not the bearer; the token names the account."""
+    from core.inference import audio_inputs
+
+    account = media_link_account(
+        _verify_audio_link_token(token, _AUDIO_INPUT_LINK_SECRET), input_id
     )
+    if account is None:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired audio link.")
+    path = await asyncio.to_thread(run_as, account, audio_inputs.input_path, input_id)
+    if path is None:
+        raise HTTPException(status_code = 404, detail = "This reference expired. Add it again.")
+    # Not kept by the browser: a copy would outlive the link and the account's access.
+    return await _audio_file_response(path, False, "private, no-store")
 
 
 @router.delete("/audio/inputs/{input_id}")
@@ -60342,16 +60487,17 @@ async def delete_audio_voice(voice_id: str, current_subject: str = Depends(get_c
 
 
 @router.get("/audio/voices/{voice_id}/file")
-async def get_audio_voice_file(voice_id: str, current_subject: str = Depends(get_current_subject)):
+async def get_audio_voice_file(
+    voice_id: str,
+    peaks: bool = False,
+    current_subject: str = Depends(get_current_subject),
+):
     from core.inference import audio_voices
-    from fastapi.responses import FileResponse
 
     path = await asyncio.to_thread(audio_voices.voice_path, voice_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "Voice not found.")
-    return FileResponse(
-        path, media_type = "audio/wav", headers = {"Cache-Control": "private, max-age=3600"}
-    )
+    return await _audio_file_response(path, peaks, "private, max-age=3600")
 
 
 @studio_router.get("/audio/transcripts")
@@ -61702,22 +61848,23 @@ def _verify_image_link_token(token: str) -> Optional[str]:
 # Audio links have their own secret, so a token for one media type never serves another.
 _AUDIO_LINK_TTL = 3600
 _AUDIO_LINK_SECRET = _secrets.token_bytes(32)
+_AUDIO_INPUT_LINK_SECRET = _secrets.token_bytes(32)
 
 
-def _sign_audio_id(audio_id: str) -> str:
+def _sign_audio_id(audio_id: str, secret: Optional[bytes] = None) -> str:
     exp = int(time.time()) + _AUDIO_LINK_TTL
     payload = f"{media_link_target(audio_id)}.{exp}"
-    sig = _hmac.new(_AUDIO_LINK_SECRET, payload.encode(), _hashlib.sha256).hexdigest()
+    sig = _hmac.new(secret or _AUDIO_LINK_SECRET, payload.encode(), _hashlib.sha256).hexdigest()
     return f"{payload}.{sig}"
 
 
-def _verify_audio_link_token(token: str) -> Optional[str]:
+def _verify_audio_link_token(token: str, secret: Optional[bytes] = None) -> Optional[str]:
     try:
         target, exp_s, sig = token.rsplit(".", 2)
     except ValueError:
         return None
     expected = _hmac.new(
-        _AUDIO_LINK_SECRET, f"{target}.{exp_s}".encode(), _hashlib.sha256
+        secret or _AUDIO_LINK_SECRET, f"{target}.{exp_s}".encode(), _hashlib.sha256
     ).hexdigest()
     # Bytes: compare_digest raises TypeError on non-ASCII str, giving a 500 instead of 401.
     if not _hmac.compare_digest(sig.encode(), expected.encode()):

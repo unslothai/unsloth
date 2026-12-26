@@ -428,6 +428,7 @@ from .diffusion_speed import (
     settle_compile_fallback,
     snapshot_backend_flags,
 )
+from .diffusion_load_stop import stops_between_layers
 from .diffusion_offload_prefetch import cross_forward_render, cross_forward_step
 from .diffusion_vae_fp16 import enable_fp16_vae_decode
 from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
@@ -539,6 +540,7 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .diffusion_te_lean import lean_text_encode
 from .diffusion_te_prequant import (
     _dense_component_cached,
     _is_fp8_te_name,
@@ -12321,6 +12323,7 @@ class DiffusionBackend:
     @_with_supplied_components
     @vram_budget_scope("image", load = True)
     @te_preload_scoped_load
+    @stops_between_layers(lambda self, token: self._raise_if_load_cancelled(token))
     def load_pipeline(
         self,
         repo_id: str,
@@ -15820,6 +15823,7 @@ class DiffusionBackend:
                             logger = logger,
                         )
                     except Exception as exc:  # noqa: BLE001 - optional lever: stock modules stay
+                        self._raise_if_load_cancelled(_load_token)
                         logger.warning("diffusion.adaln_precompute: not installed: %s", exc)
                     try:
                         from .diffusion_ref_preprocess import install as install_ref_preprocess
@@ -16237,8 +16241,6 @@ class DiffusionBackend:
 
                     skip_text_encoder_kv_cache(pipe, logger = logger)
                     select_final_hidden_state(pipe, logger = logger)
-                    from .diffusion_te_lean import lean_text_encode
-
                     lean_text_encode(pipe, logger = logger)
                     from .diffusion_qwen_vl_mm_types import forward_mm_token_type_ids
 
@@ -19434,6 +19436,8 @@ class DiffusionBackend:
         import diffusers
 
         pipe = self._from_pipe_no_recast(state.pipe, getattr(diffusers, class_name))
+        # from_pipe copies components, not the base pipe's wrapped methods.
+        lean_text_encode(pipe, logger = logger)
         prompt_cache.install(
             pipe,
             identity = {

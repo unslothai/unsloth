@@ -5966,9 +5966,12 @@ def _detach_research_message_json(
             for part in content
         ]
     if isinstance(metadata, dict):
+        stopped = metadata.get("researchStatus") == "cancelled" and not content
         metadata = {
             key: value for key, value in metadata.items() if key not in _SERVER_MANAGED_LINK_KEYS
         }
+        if stopped:
+            metadata["incomplete"] = {"reason": "cancelled"}
         custom = metadata.get("custom")
         if isinstance(custom, dict):
             metadata["custom"] = {
