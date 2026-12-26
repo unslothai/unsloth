@@ -702,6 +702,20 @@ def test_removing_an_account_stops_its_clips_and_leaves_no_folder(studio, monkey
     assert not folder.exists()
 
 
+def test_an_account_turned_off_and_on_again_gets_the_clip_it_paid_for(studio):
+    studio.cloud.finish = False
+    connect("openrouter")
+    ids = [generate(studio, "openrouter").json()["video_id"] for _ in range(4)]
+    until(lambda: all(progress(studio, i)["phase"] == "rendering" for i in ids[:3]))
+    assert hosted_video_jobs.stop_account(OWNER.account_id, keep = True) is False
+    assert len(kept(studio)) == 3
+    studio.cloud.finish = True
+    until(lambda: not list(store(studio).glob("*.lock")))
+    studio.client.get(f"{API}/connected-models")
+    assert {ended(studio, i)["phase"] for i in ids[:3]} == {"completed"}
+    assert orders(studio) == 3
+
+
 def test_prices_come_from_what_openrouter_publishes(studio):
     veo = {"duration_seconds_with_audio": "0.40", "duration_seconds_with_audio_4k": "0.60"}
     rows = {

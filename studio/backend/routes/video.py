@@ -927,6 +927,8 @@ async def connected_video_models(
 
     if via_api_key:
         return ConnectedVideoModelsResponse()
+    # An account that was turned on again left its paid clips on record.
+    _follow_cloud_videos(current_account())
     models = await asyncio.to_thread(_connected_video_models)
     if any(model.provider_type == "openrouter" for model in models):
         await hosted_videos.refresh_prices()

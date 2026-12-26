@@ -346,8 +346,9 @@ def cancel(account_id: str, video_id: Optional[str] = None) -> Optional[bool]:
     return True
 
 
-def stop_account(account_id: str) -> bool:
-    """From a worker thread. True while a finished clip is being saved: ask again."""
+def stop_account(account_id: str, keep: bool = False) -> bool:
+    """From a worker thread. True while a finished clip is being saved: ask again. ``keep``: the account may
+    come back, so what its provider goes on making is left on record for then."""
     task = next((job.task for job in _open(account_id) if job.task is not None), None)
     if task is None:
         return False
@@ -355,18 +356,25 @@ def stop_account(account_id: str) -> bool:
     if not loop.is_running():
         _jobs.pop(account_id, None)
         return False
-    return asyncio.run_coroutine_threadsafe(_stop_all(account_id), loop).result(timeout = 10)
+    return asyncio.run_coroutine_threadsafe(_stop_all(account_id, keep), loop).result(timeout = 10)
 
 
 _detached: set[asyncio.Task] = set()
 
 
-async def _stop_all(account_id: str) -> bool:
+async def _stop_all(account_id: str, keep: bool) -> bool:
     saving = False
+    if keep:
+        _read.discard(account_id)
     # The waiting ones first, so none takes a place freed here.
     for job in [*waiting(account_id), *running(account_id)]:
         if job.phase == "saving":
             saving = True
+            continue
+        stoppable = job.handle is not None and job.spec and hosted_videos.can_cancel(job.spec)
+        if keep and job.ordering and job.task is not None and not stoppable:
+            job.task.cancel()
+            _jobs[account_id].remove(job)
             continue
         _end(job, "failed", error = VIDEO_CANCELLED_MSG)
         job.folder = None
