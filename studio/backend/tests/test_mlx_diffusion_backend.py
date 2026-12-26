@@ -469,6 +469,69 @@ def test_unload_stops_between_mlx_weight_slices(env, monkeypatch, stop_at):
     assert backend.load_progress()["phase"] is None
 
 
+def test_stop_between_slices_returns_real_mlx_memory_and_the_next_load_works(env, monkeypatch):
+    import sys
+    import weakref
+    from types import SimpleNamespace
+
+    mx = pytest.importorskip("mlx.core")
+    nn = pytest.importorskip("mlx.nn")
+    backend, _fake, _calls = env
+    backend.runtime_factory = mb.MfluxRuntime
+    entered, resume = threading.Event(), threading.Event()
+    models, held = [], []
+    real_eval = mx.eval
+
+    class Weights(nn.Module):
+        def __init__(self, count):
+            super().__init__()
+            self.w = [mx.random.normal((128, 128)) for _ in range(count)]
+
+    class Model(nn.Module):
+        def __init__(self, **kwargs):
+            super().__init__()
+            self.transformer, self.vae, self.text_encoder = Weights(96), Weights(4), Weights(4)
+            self.itself = lambda: self
+            models.append(weakref.ref(self))
+
+        def _encode_prompts(self, **kwargs):
+            return None
+
+    def evaluate(*arrays):
+        real_eval(*arrays)
+        if not entered.is_set():
+            held.append(mx.get_active_memory())
+            entered.set()
+            assert resume.wait(10)
+
+    config = SimpleNamespace(ModelConfig = SimpleNamespace(z_image_turbo = lambda: None))
+    monkeypatch.setitem(sys.modules, "mflux.models.common.config.model_config", config)
+    monkeypatch.setitem(sys.modules, "mflux.models.z_image", SimpleNamespace(ZImage = Model))
+    monkeypatch.setenv(mb.INT8_PREFILL_ENV, "off")
+    monkeypatch.setattr(mx, "eval", evaluate)
+    mb.release_buffer_cache(mx)
+    before = mx.get_active_memory()
+
+    backend.begin_load(REPO, gguf_filename = GGUF, model_kind = "gguf")
+    assert entered.wait(10), backend.load_progress()
+    stop = threading.Thread(target = backend.unload)
+    stop.start()
+    assert backend._cancel_event.wait(5)
+    resume.set()
+    stop.join(10)
+    assert not stop.is_alive()
+    assert held[0] - before >= 32 * 128 * 128 * 4
+    assert models[0]() is None
+    assert mx.get_active_memory() <= before
+    assert mx.get_cache_memory() < 4096
+    assert backend.load_progress()["phase"] is None
+
+    backend.begin_load(REPO, gguf_filename = GGUF, model_kind = "gguf")
+    assert _wait_loaded(backend)["phase"] == "ready"
+    assert mx.get_active_memory() - before >= 104 * 128 * 128 * 4
+    backend.unload()
+
+
 def test_unload_during_load_waits_for_the_build_and_discards_it(env, monkeypatch):
     # unload() must wait for the superseded build: the router treats its return as memory freed.
     backend, runtime, _calls = env
