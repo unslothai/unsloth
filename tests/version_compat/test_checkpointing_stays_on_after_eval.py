@@ -123,7 +123,8 @@ def test_after_an_evaluation(name, checkpointing, tmp_path):
     assert seen == [(step, checkpointing, False) for step in range(STEPS)]
 
 
-def test_after_samples_from_a_callback(tmp_path, monkeypatch):
+@pytest.mark.parametrize("off_in_the_config", [False, True])
+def test_after_samples_from_a_callback(off_in_the_config, tmp_path, monkeypatch):
     from datasets import Dataset
     from transformers import Trainer, TrainerCallback
     from trl import SFTConfig, SFTTrainer
@@ -132,6 +133,10 @@ def test_after_samples_from_a_callback(tmp_path, monkeypatch):
     from unsloth.models._utils import patch_gradient_accumulation_fix
 
     model, tok = _load()
+    if off_in_the_config:
+        # Full finetuning: loading turned the layers on and recorded no choice, so the config decides.
+        model.gradient_checkpointing_enable()
+        del model._unsloth_gradient_checkpointing
     # Loading a model with Unsloth installs this on the Trainer; put the Trainer back afterwards.
     for name in ("get_batch_samples", "compute_loss"):
         monkeypatch.setattr(Trainer, name, getattr(Trainer, name))
@@ -144,11 +149,16 @@ def test_after_samples_from_a_callback(tmp_path, monkeypatch):
 
     data = Dataset.from_list([{"text": "The quick brown fox jumps over the lazy dog."}] * 8)
     config = SFTConfig(
-        **_common(tmp_path, max_length = None, dataset_text_field = "text"),
+        **_common(
+            tmp_path,
+            max_length = None,
+            dataset_text_field = "text",
+            gradient_checkpointing = not off_in_the_config,
+        ),
     )
     trainer = SFTTrainer(
         model = model, processing_class = tok, args = config, train_dataset = data, callbacks = [Samples()]
     )
     seen = _watch(trainer)
     trainer.train()
-    assert seen == [(step, True, False) for step in range(STEPS)]
+    assert seen == [(step, not off_in_the_config, False) for step in range(STEPS)]

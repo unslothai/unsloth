@@ -7840,7 +7840,10 @@ def _leave_generation_mode(trainer):
     own model.train() does not switch it on again: memory would jump for the rest of the run."""
     model = getattr(trainer, "model", None)
     if getattr(model, "_flag_for_generation", False) and hasattr(model, "for_training"):
-        model.for_training()
+        # The mode train() started with; None (a plain Trainer) keeps the one chosen at load.
+        model.for_training(
+            use_gradient_checkpointing = getattr(trainer, "_unsloth_run_checkpointing", None)
+        )
 
 
 def _make_seq2seq_aware_get_batch_samples(original):

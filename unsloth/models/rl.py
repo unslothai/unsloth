@@ -696,6 +696,7 @@ def prepare_for_training_mode(f):
             use_gc = _model._unsloth_gradient_checkpointing
         else:
             use_gc = getattr(self.args, 'gradient_checkpointing', True)
+        self._unsloth_run_checkpointing = use_gc
         if hasattr(self, 'model') and hasattr(self.model, "training"):
             _was_training = self.model.training
         if hasattr(self, 'model') and hasattr(self.model, "for_training"):
@@ -8274,6 +8275,7 @@ def patch_trl_async_grpo():
             use_gc = getattr(model, "_unsloth_gradient_checkpointing", None)
             if not hasattr(model, "_unsloth_gradient_checkpointing"):
                 use_gc = getattr(getattr(self, "args", None), "gradient_checkpointing", True)
+            self._unsloth_run_checkpointing = use_gc
             try:
                 from ._utils import _unsloth_reset_stray_compile_cache
                 _unsloth_reset_stray_compile_cache(self)
