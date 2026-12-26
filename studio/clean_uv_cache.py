@@ -181,7 +181,6 @@ def clean(
     budget: float = BUDGET_SECONDS,
 ) -> tuple[int, int]:
     """(packages, bytes) removed."""
-    end = time.monotonic() + budget
     with _uv_stays_away(cache) as alone:
         if not alone:
             return 0, 0
@@ -238,6 +237,8 @@ def clean(
         pointers = _pointers(cache)
         left = {inode: links for files in old.values() for inode, links, _ in files}
         count = total = 0
+        # Not from the start: a slow disk with a long history would use it all to look, and never remove.
+        end = time.monotonic() + budget
         for archive, files in sorted(
             old.items(), key = lambda item: -sum(file[2] for file in item[1])
         ):

@@ -222,6 +222,21 @@ def test_small_build_tools_and_a_missing_environment(cleaner, tmp_path):
     assert os.listdir(cache / "archive-v0") == ["setuptools"]
 
 
+def test_a_slow_search_does_not_use_up_the_time_to_remove(cleaner, tmp_path, monkeypatch):
+    cache, clock = tmp_path / "cache" / "uv", [0.0]
+    _archive(cache, "nvidia_cublas_cu12", cleaner.SMALL_BYTES)
+    (tmp_path / "unsloth_studio" / "lib" / "x-1.0.dist-info").mkdir(parents = True)
+    real = cleaner._files
+
+    def slow(archive):
+        clock[0] += 2 * cleaner.BUDGET_SECONDS
+        return real(archive)
+
+    monkeypatch.setattr(cleaner, "_files", slow)
+    monkeypatch.setattr(cleaner.time, "monotonic", lambda: clock[0])
+    assert cleaner.clean(cache, [tmp_path]) == (1, cleaner.SMALL_BYTES)
+
+
 def test_the_file_store_of_uv_0_14(cleaner, tmp_path):
     """files-v0 links every file once more, and equal files of two versions are one file."""
     cache, site = tmp_path / "cache" / "uv", tmp_path / "unsloth_studio" / "lib"
