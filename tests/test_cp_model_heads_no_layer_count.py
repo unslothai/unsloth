@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A config without num_hidden_layers (remote-code ChatGLM keeps num_layers) still gets its head split: on
-transformers >= 5.15 every config carries a per-layer view whose len() reads num_hidden_layers."""
-
 import types
 
 from transformers import PretrainedConfig

@@ -84,12 +84,12 @@ export function createReasoningDurationTracker(
   now: () => number = Date.now,
 ) {
   let durations: number[] = [];
-  // A group can close and reopen, so measure from the first sighting.
+  // A group can close and reopen: measure from first sighting.
   const startedAt: number[] = [];
   let activeIndex: number | null = null;
   let groupCount = 0;
   const reasoningLength: number[] = [];
-  // A summary lands on the most recently started group; a FIFO mis-assigns on missing summaries.
+  // Summaries go to the latest-started group; a FIFO mis-assigns when some are missing.
   let serverSummaryTargetIndex: number | null = null;
   const serverClaimed = new Set<number>();
 
@@ -146,7 +146,7 @@ export function createReasoningDurationTracker(
       groupCount = Math.max(groupCount, index + 1);
       serverSummaryTargetIndex = index;
     },
-    /** Reopen only while the text grows, so the timer does not run into the answer. */
+    /** Reopen only while text grows. */
     resumeGroup(index: number, currentReasoningLength: number) {
       const seen = reasoningLength[index] ?? 0;
       if (currentReasoningLength <= seen) {

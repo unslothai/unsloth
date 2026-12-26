@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GNU Affero General Public License v3.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved.
 
 import torch
@@ -6,8 +6,7 @@ import torch.nn.functional as F
 
 
 def permute(X: torch.Tensor, gather_indices: torch.Tensor, topk: int):
-    """Scatters X [num_tokens, hidden_dim] to [total_tokens, hidden_dim], total_tokens = num_tokens
-    times topk, by sorted_token_idx; grouped gemm needs hidden states ordered by expert."""
+    """Expands X [num_tokens, hidden_dim] to [num_tokens * topk, hidden_dim], ordered by expert."""
     assert gather_indices.ndim == 1
     X = X.view(-1, X.shape[-1])
     if topk == 1:
@@ -31,12 +30,7 @@ def calculate_topk(
     pre_act: bool = True,
     post_act: bool = False,
 ):
-    """
-    If post_act is True, then activation function is run AFTER topk
-    If post_act is False, then activation function is run BEFORE topk
-
-    This is to align with triton_bench implementation (post_act) whereas most models use pre_act (e.g. llama4, deepseek)
-    """
+    """pre_act applies the activation before topk, as most models do; post_act applies it after topk."""
     assert pre_act ^ post_act, "only one of pre_act or post_act can be True"
 
     def _activation(gating_output: torch.Tensor):
@@ -69,20 +63,13 @@ def get_routing_indices(
     num_experts,
     return_scatter_indices: bool = False,
 ):
-    """
-    Returns:
-        token_counts_by_expert: [num_experts]
-        gather_indices: [num_tokens]
-        scatter_indices [Optional] (torch.Tensor):
-            Indices for unpermuting gathered inputs back to token order, shape ``(bs * seqlen * top_k,)``.
-    """
+    """gather_indices sorts token slots by expert; scatter_indices restores token order."""
     token_counts_by_expert = torch.histc(
         selected_experts.view(-1),
         bins = num_experts,
         min = 0,
         max = num_experts,
     )
-    # token_indices_experts_sorted has shape (bs * slen * top_k,).
     gather_indices = torch.argsort(selected_experts.view(-1), stable = True)
     if return_scatter_indices:
         scatter_indices = gather_indices.argsort()
@@ -97,7 +84,7 @@ def torch_grouped_gemm(
     m_sizes,
     transpose = True,
 ):
-    """Grouped matmul: W [E, N, K], m_sizes [E]; X [M, K] -> Y [M, N] (flipped if not forward)."""
+    """W is [E, N, K], m_sizes [E]; maps X [M, K] to Y [M, N] (flipped if not forward)."""
     X = X.view(-1, X.shape[-1])
     M, K = X.shape
 
@@ -117,11 +104,9 @@ def torch_grouped_gemm(
         if m_size > 0:
             m_end = m_start + m_size
 
-            # Extract group input m_size x K
             X_g = X[m_start:m_end]
             W_g = W[g]
 
-            # Y_g = X_g @ W_g.T -> [m_size, N].
             W_g = W_g.T if transpose else W_g
             Y_g = X_g @ W_g
 

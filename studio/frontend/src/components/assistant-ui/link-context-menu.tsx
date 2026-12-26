@@ -5,6 +5,8 @@
 
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { authFetch } from "@/features/auth";
+import { translate } from "@/i18n";
+import { toast } from "@/lib/toast";
 import { Slot } from "radix-ui";
 import {
   type ComponentProps,
@@ -18,7 +20,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { sandboxFilePath } from "./sandbox-files";
+import { isLaterVersion, sandboxFilePath } from "./sandbox-files";
 
 const WebLinkMenuContent = lazy(() =>
   import("./link-menu-content").then((module) => ({ default: module.WebLinkMenuContent })),
@@ -27,9 +29,9 @@ const FileMenuContent = lazy(() =>
   import("./link-menu-content").then((module) => ({ default: module.FileMenuContent })),
 );
 
-// Passed through so a menu can sit inside another asChild trigger (a dialog's).
+// Props pass through for an outer asChild trigger.
 type TriggerProps = Omit<ComponentProps<typeof ContextMenuTrigger>, "asChild" | "children">;
-/** Mounted on first right-click (then replayed), so streamed links don't re-render a Radix menu per token. */
+/** Mounted on first right-click, so streamed tokens don't re-render a Radix menu. */
 function LazyContextMenu({
   triggerProps,
   content,
@@ -37,7 +39,6 @@ function LazyContextMenu({
 }: { triggerProps: TriggerProps; content: ReactNode; children: ReactElement }) {
   const [live, setLive] = useState(false);
   const triggerRef = useRef<HTMLElement | null>(null);
-  // An outer asChild trigger passes its own ref; keep both.
   const { ref: outerRef, ...restTriggerProps } = triggerProps;
   const setTrigger = useCallback(
     (node: HTMLSpanElement | null) => {
@@ -107,13 +108,20 @@ export type ContextFile = {
   name: string;
   contentType?: string;
   load: () => Promise<Blob>;
+  /** The file to save or resend when `load` gives only its extracted text. */
+  asFile?: () => Promise<File>;
   open?: () => void;
+  openInBrowser?: () => void;
   sandbox?: { sessionId: string; file: string };
 };
+
+export const noteLaterVersion = (name: string) =>
+  void toast.info(translate("linkMenu.versionNotKept", { name }));
 
 export function loadSandboxFile(sessionId: string, file: string): Promise<Blob> {
   return authFetch(sandboxFilePath(sessionId, file)).then((response) => {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (isLaterVersion(response)) noteLaterVersion(file);
     return response.blob();
   });
 }

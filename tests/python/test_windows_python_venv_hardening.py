@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Focused contracts for Windows Python wrapper and venv validation."""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +28,7 @@ def _extract(pattern: str, source: str) -> str:
 
 
 def _link_dir(link: Path, target: Path) -> None:
-    """A junction on Windows needs no SeCreateSymbolicLinkPrivilege, and is the reparse point venvs use."""
+    """A Windows junction needs no SeCreateSymbolicLinkPrivilege and is the reparse point venvs use."""
     if os.name == "nt":
         subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(link), str(target)],
@@ -43,7 +41,7 @@ def _link_dir(link: Path, target: Path) -> None:
 
 
 def _run_powershell(shell: str, script: str, env: dict[str, str]) -> str:
-    # run_pwsh, with explicit UTF-8: `text = True` decodes with cp1252 on Windows runners.
+    # Explicit UTF-8: `text = True` decodes with cp1252 on Windows runners.
     result = run_pwsh(
         [shell, "-NoProfile", "-NonInteractive", "-Command", script],
         check = True,
@@ -59,7 +57,7 @@ def _run_powershell(shell: str, script: str, env: dict[str, str]) -> str:
 
 
 def _assert_same_text(actual: str, expected: str, note: str) -> None:
-    """Names differing codepoints on mismatch, since a non-UTF-8 console mangles pytest's path diff."""
+    """Shows codepoints, since a non-UTF-8 console mangles pytest's path diff."""
     if actual == expected:
         return
     head = len(os.path.commonprefix([actual, expected]))
@@ -75,7 +73,6 @@ def _assert_same_text(actual: str, expected: str, note: str) -> None:
         f"    actual   {describe(actual[head:])}",
         f"    expected {describe(expected[head:])}",
     ]
-    # stdout is decoded strictly, so mojibake reaching here was produced by the script itself.
     if _looks_like_a_mis_decode(actual[head:], expected[head:]):
         lines.append(
             "  actual is expected's UTF-8 bytes read back through a single-byte code page. "
@@ -87,7 +84,6 @@ def _assert_same_text(actual: str, expected: str, note: str) -> None:
 
 
 def _looks_like_a_mis_decode(actual: str, expected: str) -> bool:
-    """True when `actual` is `expected` encoded UTF-8 and decoded through a legacy code page."""
     for codec in ("cp1252", "latin-1", "cp437", "cp850"):
         try:
             if expected.encode("utf-8").decode(codec) == actual:
@@ -121,8 +117,7 @@ def _uv_cache_functions(source: str) -> str:
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_arch_probe_ignores_startup_output(tmp_path: Path, shell: str):
-    """Startup output must not reach the arch tag: the caller compares it with -eq win-amd64, so
-    contaminated output silently settles for a native ARM64 interpreter."""
+    """Startup output in the arch tag silently settles for a native ARM64 interpreter."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     probe = _extract(r"    function Get-PythonPlatformTag \{.*?\n    \}\n", source)
     (tmp_path / "sitecustomize.py").write_text('print("STARTUP_BANNER")\n', encoding = "utf-8")
@@ -161,13 +156,7 @@ Write-Output (Get-VenvBaseHome -VenvRoot $env:TEST_VENV_ROOT)
 @pytest.mark.parametrize("shell", POWERSHELLS)
 @pytest.mark.parametrize("case", ["partial", "clean"])
 def test_rollback_keeps_state_when_the_move_stops_partway(tmp_path: Path, shell: str, case: str):
-    """A half-finished rename must not be read as "the rename never happened".
-
-    On Windows an open handle inside the tree fails Move-Item after it has already
-    walked part of it, so entries exist at both paths. Testing only the source then
-    clears StudioVenvRollbackDir -- the sole record of where the other half went --
-    and the environment is stranded with no way to restore or even name it.
-    """
+    """A move that fails partway leaves entries at both paths, so testing only the source is wrong."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     rollback = _extract(r"    function Start-StudioVenvRollback \{.*?\n    \}\n", source)
     existing = tmp_path / "unsloth_studio"
@@ -220,8 +209,7 @@ Write-Output ("dir=" + [string]$script:StudioVenvRollbackDir)
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_restoring_a_split_move_never_deletes_the_half_left_behind(tmp_path: Path, shell: str):
-    """Restoring a split move must merge into the destination, not clear it first, since clearing
-    deletes files that exist nowhere else; the half that never moved must still be there."""
+    """Restore must merge, not clear the destination first, which deletes files that exist nowhere else."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     blocks = "".join(
         _extract(rf"    function {name} \{{.*?\n    \}}\n", source)
@@ -269,8 +257,7 @@ Write-Output ("active=" + $script:StudioVenvRollbackActive)
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_merging_a_split_move_keeps_every_sibling_at_its_own_path(tmp_path: Path, shell: str):
-    """Each sibling must land at its own path: PowerShell names are case-insensitive, so a per-entry
-    $destination reassigns $Destination and buries pyvenv.cfg inside Lib."""
+    """PowerShell names are case-insensitive, so a per-entry $destination would reassign $Destination."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     blocks = "".join(
         _extract(rf"    function {name} \{{.*?\n    \}}\n", source)
@@ -333,8 +320,7 @@ Write-Output ("active=" + $script:StudioVenvRollbackActive)
 @pytest.mark.parametrize("shell", POWERSHELLS)
 @pytest.mark.parametrize("side", ["destination", "source"])
 def test_merging_a_split_move_never_walks_through_a_link(tmp_path: Path, shell: str, side: str):
-    """A junction on either side is a leaf: recursing through one moves venv files outside
-    $StudioHome and replaces the link with a real directory, so both sides are pinned."""
+    """Recursing through a junction on either side moves venv files outside $StudioHome."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     blocks = "".join(
         _extract(rf"    function {name} \{{.*?\n    \}}\n", source)
@@ -720,7 +706,7 @@ try {{
     env["LOCALAPPDATA"] = str(tmp_path / "local app data")
     result = json.loads(_run_powershell(shell, script, env).splitlines()[-1])
 
-    # A caller's value is resolved: setup runs uv from another directory, so relative would split caches.
+    # Setup runs uv from another directory, so an unresolved relative caller value would split caches.
     if initial_value.strip():
         expected = os.path.abspath(initial_value)
     else:
@@ -785,8 +771,7 @@ foreach ($root in @($env:TEST_STUDIO_HOME_ONE, $env:TEST_STUDIO_HOME_TWO)) {{
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_a_non_ascii_marker_survives_the_rollback(tmp_path: Path, shell: str):
-    """The marker is written BOM-less UTF-8, which Windows PowerShell 5.1 reads as ANSI, so a
-    non-ASCII path became mojibake and the rollback wrote that over a correct marker."""
+    """Windows PowerShell 5.1 reads the BOM-less UTF-8 marker as ANSI."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     functions = "".join(
         _extract(rf"    function {name} \{{.*?\n    \}}\n", source)
@@ -830,8 +815,6 @@ Restore-StudioUvCacheMarker -StudioRoot $env:TEST_STUDIO_HOME
 def test_a_rolled_back_install_restores_the_previous_uv_cache_marker(
     tmp_path: Path, shell: str, preexisting: bool
 ):
-    """The marker describes the environment, so it is restored with the previous venv on failure;
-    otherwise a marker for an install that never happened would outlive it."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     functions = "".join(
         _extract(rf"    function {name} \{{.*?\n    \}}\n", source)
@@ -879,8 +862,7 @@ $after = if (Test-Path -LiteralPath $env:TEST_MARKER) {{
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_a_relative_cache_is_recorded_absolute(tmp_path: Path, shell: str):
-    """`uv cache dir` answers a relative cache-dir with the relative spelling, and the
-    update resolves the marker against ITS working directory, not the installer's."""
+    """`uv cache dir` keeps a relative spelling, which the update would resolve against its own cwd."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     functions = "".join(
         _extract(rf"    function {name} \{{.*?\n    \}}\n", source)
@@ -911,8 +893,6 @@ Write-StudioUvCacheMarker -StudioRoot $env:TEST_STUDIO_HOME -Cache "relcache"
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_a_relative_working_directory_moves_the_relative_cache(tmp_path: Path, shell: str):
-    """UV_WORKING_DIR is where uv starts, so a relative cache hangs off it and not off the
-    installer's own directory. It may itself be relative, against the installer's."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     functions = "".join(
         _extract(rf"    function {name} \{{.*?\n    \}}\n", source)
@@ -945,9 +925,7 @@ Write-StudioUvCacheMarker -StudioRoot $env:TEST_STUDIO_HOME -Cache "relcache"
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_an_unreadable_cache_directory_does_not_abort_the_install(tmp_path: Path, shell: str):
-    """The marker is optional, so probing for it must not fail the install: under
-    $ErrorActionPreference = "Stop", Test-Path inside an ACL-denied directory throws
-    UnauthorizedAccessException rather than returning $false."""
+    """Under EAP Stop, Test-Path in an ACL-denied directory throws instead of returning $false."""
     if os.name == "nt" or os.geteuid() == 0:
         pytest.skip("POSIX mode bits do not deny this caller")
     source = INSTALL_PS1.read_text(encoding = "utf-8")

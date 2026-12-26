@@ -27,10 +27,7 @@ function detectEncoding(bytes: Uint8Array): { encoding: NoteEncoding; bom: boole
   return { encoding: "utf-8", bom: false };
 }
 
-/**
- * The BOM decides the encoding; without one the file must be valid UTF-8 to be editable,
- * since saving a legacy code page as UTF-8 would rewrite accented letters.
- */
+/** Without a BOM, saving a legacy code page as UTF-8 would rewrite letters. */
 export function decodeNote(bytes: Uint8Array, truncated = false): DecodedNote {
   const { encoding, bom } = detectEncoding(bytes);
   let raw: string;

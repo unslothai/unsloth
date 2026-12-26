@@ -1,5 +1,4 @@
-# Fail if any PE inside a Windows bundle is unsigned. NSIS plugin DLLs are not covered by
-# the installer's own signature.
+# The installer's own signature does not cover the NSIS plugin DLLs inside it.
 
 param(
     [Parameter(Mandatory = $true)][string[]] $Path,

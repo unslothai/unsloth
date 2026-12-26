@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The --fit on retry after a failed full-offload estimate may use every card Auto could pick."""
-
 from __future__ import annotations
 
 import os
@@ -36,8 +34,6 @@ def _load(
     rows = None,
     parent_mask = None,
 ):
-    """Two CUDA cards; Auto pins ``pick`` with --fit off. Returns the (argv, env) of each spawn."""
-
     def _gguf_string(value: str) -> bytes:
         return struct.pack("<Q", len(value)) + value.encode()
 
@@ -267,7 +263,7 @@ def test_a_failed_widened_retry_hands_later_rungs_the_planned_mask(monkeypatch, 
 
 
 def test_the_arch_rung_fit_retry_stays_on_the_cards_it_kept(monkeypatch, tmp_path):
-    # GPU 0 has no kernels and GPU 1 then runs out of memory: its retry must not add GPU 0.
+    # GPU 0 has no kernels and GPU 1 then OOMs: its retry must not add GPU 0.
     backend, launches, error = _load(
         monkeypatch,
         tmp_path,
