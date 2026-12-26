@@ -634,7 +634,7 @@ import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
-import { draftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
+import { addDraftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
   ArrowUpIcon,
   Loader2Icon,
@@ -5192,7 +5192,7 @@ const Composer: FC<{
         if (!draftKey || unsentFrom.temporary) return;
         writeComposerDraft(draftKey, aboveTyped(latestDraft(draftKey)));
         const files = unsentFiles.flatMap(({ file }) => (file && pastedTextOf(file) === undefined ? [file] : []));
-        if (files.length > 0) void draftFiles(draftKey).then((kept) => keepDraftFiles(draftKey, [...files, ...kept]));
+        if (files.length > 0) void addDraftFiles(draftKey, files);
         return;
       }
       const composer = aui.composer();
@@ -5241,6 +5241,10 @@ const Composer: FC<{
               state.attachments.length !== ids.length ||
               !state.attachments.every((attachment, index) => attachment.id === ids[index])
             ) {
+              // The queue's read used up what the adapters held for these, so the box needs its own.
+              const used = prepared.read ? state.attachments.filter(({ id }) => ids.includes(id)) : [];
+              for (const { id } of used) void composer.attachment({ id }).remove();
+              restoreDraftFiles(used.flatMap(({ file }) => file ?? []));
               return;
             }
             void composer.clearAttachments();
@@ -5381,6 +5385,7 @@ const Composer: FC<{
       clearStoredDraft,
       pendingQueueStartIsStale,
       referenceThreadId,
+      restoreDraftFiles,
       startHydratedPromptQueue,
     ],
   );

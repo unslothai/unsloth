@@ -1612,6 +1612,7 @@ async function composerWith(type: Attachment["type"], file: File, read: () => Pr
   // "Share composer draft" puts the same File into another chat, whose adapter never read this one.
   for await (const _added of adapterOf(async () => []).add({ file })) continue;
   const notes: string[] = [];
+  const readded: File[] = [];
   const start = hydratedFactory(w, target);
   const deps = {
     ...queuedAttachments,
@@ -1622,12 +1623,16 @@ async function composerWith(type: Attachment["type"], file: File, read: () => Pr
         getState: () => ({ ...draft }),
         setText: (text: string) => (draft.text = text),
         clearAttachments: async () => void (draft.attachments = []),
+        attachment: ({ id }: { id: string }) => ({
+          remove: async () => void (draft.attachments = draft.attachments.filter((other) => other.id !== id)),
+        }),
       }),
     },
     captureUnsent: () => {
       const before = { ...draft };
       return (text = before.text) => Object.assign(draft, before, { text });
     },
+    restoreDraftFiles: (files: File[]) => readded.push(...files),
     flushResourcesSync: (run: () => void) => run(),
     clearStoredDraft: () => assert.equal(w.runs.size, 1, "the queue holds the message before its draft goes"),
     armJustSent: () => undefined,
@@ -1642,7 +1647,7 @@ async function composerWith(type: Attachment["type"], file: File, read: () => Pr
     target.running = false;
     w.handlePromptQueueRunState(w.run(), {});
   };
-  return { w, target, draft, notes, start, submit, queues, replyEnds };
+  return { w, target, draft, notes, readded, start, submit, queues, replyEnds };
 }
 
 for (const [type, file] of [
@@ -1680,6 +1685,23 @@ for (const [how, read] of [
     assert.deepEqual([draft.text, draft.attachments.length], ["What is this?", 1]);
     assert.deepEqual(w.run().items.map(({ prompt }) => prompt), ["And this?"]);
     assert.deepEqual(notes, ["Message was not queued"]);
+  });
+}
+
+for (const change of ["text", "another file"] as const) {
+  test(`a photo still in the composer after the queue read it is attached afresh: ${change} added meanwhile`, async () => {
+    const file = new File(["pixels"], "cat.jpg");
+    const content = [{ type: "image", image: "data:" }];
+    const { w, draft, readded, submit } = await composerWith("image", file, async () => content);
+    submit(true, "queue");
+    const other = { ...draft.attachments[0], id: "other", file: new File(["%PDF"], "lease.pdf") } as Attachment;
+    if (change === "text") draft.text += " A tabby?";
+    else draft.attachments = [...draft.attachments, other];
+    await settle();
+    const [item] = w.run().items as unknown as { prompt: string; attachments: Attachment[] }[];
+    assert.deepEqual([item.prompt, item.attachments[0].content], ["What is this?", content]);
+    assert.equal(draft.text, change === "text" ? "What is this? A tabby?" : "What is this?");
+    assert.deepEqual([draft.attachments, readded], [change === "text" ? [] : [other], [file]]);
   });
 }
 

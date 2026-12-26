@@ -91,6 +91,11 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
   return writes as Promise<void>;
 }
 
+export async function addDraftFiles(key: string, files: readonly File[]): Promise<void> {
+  await draftFiles(key);
+  await keepDraftFiles(key, [...new Set([...kept.get(key)!, ...files])]);
+}
+
 export function moveDraftFiles(files: readonly File[], from: string, to: string): void {
   const moved = files.filter((file) => projectPlaceOf(file)?.sessionId === from);
   for (const file of moved) withProjectPlace(file, { ...projectPlaceOf(file)!, sessionId: to });
