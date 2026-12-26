@@ -770,6 +770,7 @@ export function CreatePanel({
   const ref = useRef<HTMLElement>(null);
   const [cap, setCap] = useState(rail.max);
   const [over, setOver] = useState(false);
+  const measured = useRef(false);
   useLayoutEffect(() => {
     const row = ref.current?.parentElement;
     if (!row) return;
@@ -780,13 +781,19 @@ export function CreatePanel({
       const rem = Number.parseFloat(
         getComputedStyle(document.documentElement).fontSize,
       );
-      setOver(row.clientWidth < OVER_REM * rem);
+      const covers = row.clientWidth < OVER_REM * rem;
+      setOver(covers);
+      // Left open on the last visit, it would hide the page it belongs to.
+      if (!measured.current && row.clientWidth > 0) {
+        measured.current = true;
+        if (covers) setOpen(false);
+      }
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(row);
     return () => observer.disconnect();
-  }, [rail.scale]);
+  }, [rail.scale, setOpen]);
   const max = Math.min(rail.max, cap);
   const width = Math.min(rail.width, max);
   useLayoutEffect(() => {
