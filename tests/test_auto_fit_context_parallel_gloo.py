@@ -8,7 +8,7 @@ if os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") != "1" and (
     multiprocessing.parent_process() is not None
     or getattr(multiprocessing.current_process(), "_inheriting", False)
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # Spawned ranks stay on CPU
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # Spawned ranks use CPU
 
 import sys  # noqa: E402
 

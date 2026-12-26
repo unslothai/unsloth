@@ -23,7 +23,6 @@ def prepare_plain_model_for_training(args, model):
     if isinstance(gc_kwargs, dict) and not gc_kwargs.get("use_reentrant", True):
         return False
     weight = _input_embedding_weight(model)
-    # A trainable embedding already gives its output a grad_fn.
     if weight is None or getattr(weight, "requires_grad", False):
         return False
     if getattr(model, "_require_grads_hook", None) is not None:

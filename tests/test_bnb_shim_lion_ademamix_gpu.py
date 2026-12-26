@@ -207,8 +207,7 @@ def test_bit_identical_to_installed_bitsandbytes_and_checkpoints_cross(tmp_path,
     train = TRAIN
     if (cls, kwargs) in CASES_32:
         train = train.replace("torch.bfloat16", "torch.float16")
-    # With weight decay a few float32 weights in 8,192 end some last bits apart on an RTX 3090 (sm_86); neither side is
-    # closer to float64.
+    # float32 weight decay: last bits vary on sm_86
     same = _assert_near if (cls, kwargs) in CASES_32 else _assert_same
     load = lambda p: torch.load(p, weights_only = False)
     real, mine = tmp_path / "real.pt", tmp_path / "shim.pt"

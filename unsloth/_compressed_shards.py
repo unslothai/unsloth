@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth AI Inc. team. All rights reserved.
-"""FP8 / FP4 / INT8 / INT4 export of a merged 16-bit checkpoint without building the model: one layer at a time is read,
-quantized by llm-compressor's own functions and written, so the RAM and the card hold one layer. The layers come
-from the model class on the meta device, so the files are those of an export of the loaded model.
-
-Loaded by path from `_compressed_quantize.py`, whose process must not import unsloth."""
+"""Layer-by-layer FP8/FP4/INT8/INT4 export; loaded by path, as the loading process must not import unsloth."""
 
 import json
 import math
@@ -51,8 +47,7 @@ def _inside(folder, name):
 
 
 def _entries(path):
-    """[(name, dtype, shape, first byte, bytes)] of a safetensors file, in the order of the file. A header that does not
-    describe exactly the bytes of this file is refused before anything is allocated."""
+    """[(name, dtype, shape, first byte, bytes)] in file order; refuses a misfit header before allocating."""
     import torch
 
     damaged = CannotStream(f"{path} is damaged: its header does not fit the file")
@@ -87,9 +82,7 @@ def _entries(path):
 
 
 class _Files:
-    """The tensors of a checkpoint folder, read one at a time. As Transformers does, it takes `model.safetensors` or what the
-    index names: an adapter or an older shard can lie beside them. Plain reads, no mapped file: its pages would count as
-    this process's memory."""
+    """Reads model.safetensors or indexed shards, as Transformers does; no mmap, whose pages count as our memory."""
 
     def __init__(self, folder):
         self.where, self.shapes, self.at, self.parts, self.open = {}, {}, {}, {}, None
@@ -162,8 +155,7 @@ class _Files:
 
 
 class _Writer:
-    """Writes tensors to files of at most `SHARD_BYTES` as they come. The header goes in front, so room for `header` bytes is
-    left there; what is not used stays blank, which the format allows."""
+    """The header goes in front, so `header` bytes are left there; the format allows unused ones to stay blank."""
 
     def __init__(self, folder, variant, header):
         self.folder, self.variant, self.left = folder, variant, header
@@ -265,8 +257,7 @@ class _Writer:
 
 
 class _Names:
-    """From the name of a module's tensor in the live model to its name in the files. Older checkpoints keep other
-    prefixes, for example `language_model.model.` for `model.language_model.`."""
+    """Maps live module names to file names: older checkpoints keep other prefixes."""
 
     def __init__(self, keys):
         self.keys, self.prefixes, self.tails = set(keys), {}, {}
@@ -298,15 +289,14 @@ class _Names:
         return None
 
 
-# Classes whose stacks were compared with what llm-compressor makes of them: the gate's half of `gate_up_proj` comes first.
+# Classes checked against llm-compressor's output: the gate's half of `gate_up_proj` comes first.
 _STACKS = ("Gemma4TextExperts", "Qwen4MoeTextExperts", "Qwen4ExpTextExperts")
-# GPT-OSS is only loaded with its experts as stacks, by Transformers, Unsloth and vLLM alike: they stay in 16 bits.
+# Transformers, Unsloth and vLLM load GPT-OSS experts only as stacks: they stay in 16 bits.
 _KEEP_STACKS = ("GptOssExperts",)
 
 
 def _unstack(files, names, name, module):
-    """Offer the expert stacks of `module` in the files as one matrix per expert, as llm-compressor saves them. Returns the
-    prefix of the new names, or None if the files have no such stacks."""
+    """Offers expert stacks as one matrix per expert; returns the new prefix, or None without such stacks."""
     both, down = (names.find(f"{name}.{x}") for x in ("gate_up_proj", "down_proj"))
     if both is None or down is None or type(module).__name__ not in _STACKS:
         return None
@@ -331,9 +321,7 @@ def _unstack(files, names, name, module):
 
 
 def _add_experts(model, files):
-    """Transformers 5 keeps the experts of a layer as stacks, the files keep one matrix per expert and llm-compressor
-    makes one linear layer of each: give the model on the meta device those layers too. Some files keep the stacks. Returns
-    the names of the stacks that stay as they are."""
+    """Gives the meta model one linear layer per expert, as llm-compressor does; returns the stacks that stay."""
     import torch
 
     stored = {}
@@ -423,7 +411,7 @@ def _fuse(modules):
 
 
 def plan(model, files):
-    """What to do with every tensor: ({name in the files: module's name}, {module's name: (key, scheme)}, extra ignores)."""
+    """({name in the files: module's name}, {module's name: (key, scheme)}, extra ignores)"""
     names = _Names(files.where)
     todo, taken = {}, {}
     for name, module in model.named_modules():
@@ -453,7 +441,7 @@ def plan(model, files):
 
 
 def _quantize(names, todo, files, device, keep_lora):
-    """The packed tensors of the layers `names`, which share a scale if there are several, and how many kept a LoRA."""
+    """The packed tensors of `names`, which share a scale if there are several, and how many kept a LoRA."""
     import torch
     from compressed_tensors.compressors import compress_module
     from compressed_tensors.quantization import initialize_module_for_quantization
@@ -491,8 +479,7 @@ def _quantize(names, todo, files, device, keep_lora):
 
 
 def _header_bytes(files, taken, todo):
-    """At most what the names, types and shapes of all tensors take in the headers. A small layer shows into how many
-    tensors this format turns one."""
+    """Upper bound of the header size; a small layer shows how many tensors this format makes of one."""
     import types
 
     import torch
@@ -556,9 +543,7 @@ def export(
     trust_remote_code = False,
     variant = "",
 ):
-    """Quantize the checkpoint in `folder` into `out`. `ignored(config, model, scheme)` lists what stays in 16 bits,
-    `keep_lora(name, module)` rounds a layer's weights between the search of its scales and packing. Returns how many layers
-    it changed. `CannotStream`: nothing was written."""
+    """Quantizes `folder` into `out`; returns how many layers `keep_lora` changed. `CannotStream`: nothing written."""
     import torch
     import transformers
 
