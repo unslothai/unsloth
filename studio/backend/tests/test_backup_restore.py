@@ -231,6 +231,25 @@ def test_a_database_in_use_is_copied_with_what_only_its_wal_holds(root):
     assert row == ('"wal"',)
 
 
+@pytest.mark.parametrize("media", [False, True])
+def test_restore_keeps_external_files_and_resets_only_restored_locations(root, tmp_path, media):
+    _setting("original")
+    for key in ("uploads", "images"):
+        path = tmp_path / key
+        _write(path / "one.txt", b"saved")
+        relocations.set_chosen(key, path)
+    made = _back_up(root, media = media)
+    for key in ("uploads", "images"):
+        _write(tmp_path / key / "one.txt", b"later")
+    restore.stage(made)
+    assert _restart()["ok"]
+    assert (root / "library" / "one.txt").read_bytes() == b"saved"
+    assert relocations.chosen("uploads") is None
+    assert relocations.chosen("images") == (None if media else tmp_path / "images")
+    for key in ("uploads", "images"):
+        assert (tmp_path / key / "one.txt").read_bytes() == b"later"
+
+
 def test_restoring_on_another_install(root, tmp_path, monkeypatch):
     alice = _account("alice")
     run_as(alice, _setting, "alice")
@@ -259,6 +278,14 @@ def test_restoring_on_another_install(root, tmp_path, monkeypatch):
     _use_home(other, monkeypatch)
     storage.create_initial_user("unsloth", "other-password", secrets.token_urlsafe(64))
     studio_db.upsert_app_settings({"backup": {"folder": "/new"}}, read_back = False)
+    required = sum(
+        e.size for e in archive.inspect(made).entries if not e.name.startswith("accounts/")
+    )
+    usage = shutil.disk_usage(other)
+    monkeypatch.setattr(
+        shutil, "disk_usage", lambda _: usage._replace(free = required + archive._SPARE_BYTES)
+    )
+    monkeypatch.setattr(os, "sync", lambda: pytest.fail("flushed unrelated disks"), raising = False)
     restore.stage(made)
     assert _restart()["ok"]
 

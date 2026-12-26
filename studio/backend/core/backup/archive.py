@@ -368,14 +368,19 @@ def extract(
     progress: Progress = lambda _fraction: None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> Manifest:
-    known = set(known_accounts)
+    known = {None, *known_accounts}
     with _Opened(path) as archive:
         manifest, members = _checked_members(archive)
-        require_free_space([(target, manifest.total_bytes)])
+        required = sum(
+            entry.size
+            for entry in manifest.entries
+            if contents.split_account(entry.name)[0] in known
+        )
+        require_free_space([(target, required)])
         total, done = manifest.total_bytes or 1, 0
         for entry in manifest.entries:
             account_id, _ = contents.split_account(entry.name)
-            place = target / entry.name if account_id is None or account_id in known else None
+            place = target / entry.name if account_id in known else None
             output = None
             if place is not None:
                 try:
@@ -402,7 +407,7 @@ def extract(
                         progress(min(done / total, 0.99))
                 if size != entry.size or digest.hexdigest() != entry.sha256:
                     raise BackupError(DAMAGED)
-                if output is not None and not hasattr(os, "sync"):
+                if output is not None:
                     output.flush()
                     os.fsync(output.fileno())
             finally:
@@ -413,8 +418,6 @@ def extract(
                     os.utime(place, ns = (entry.mtime_ns, entry.mtime_ns))
                 except (OSError, OverflowError):
                     pass
-    if hasattr(os, "sync"):
-        os.sync()
     return manifest
 
 

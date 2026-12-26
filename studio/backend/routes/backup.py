@@ -97,6 +97,7 @@ class LastRestore(BaseModel):
 
 class BackupListResponse(BaseModel):
     backups: list[BackupItem]
+    folder_error: Optional[str] = None
     pending_restore: Optional[str]
     last_restore: Optional[LastRestore]
 
@@ -131,14 +132,18 @@ def get_backup_status():
     return jobs.status()
 
 
-@router.get("", response_model = BackupListResponse)
+@router.get("", response_model = BackupListResponse, response_model_exclude_unset = True)
 def list_backups():
     with _backup_errors():
-        return {
-            "backups": jobs.list_backups(),
+        result = {
             "pending_restore": restore.pending_restore(),
             "last_restore": restore.last_restore(),
         }
+        try:
+            result["backups"] = jobs.list_backups()
+        except (BackupError, OSError) as exc:
+            result.update(backups = [], folder_error = jobs.explain(exc))
+        return result
 
 
 @router.post("", response_model = BackupStartedResponse, status_code = 202)

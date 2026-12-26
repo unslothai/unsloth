@@ -24,6 +24,7 @@ export type BackupItem = {
 
 export type BackupList = {
   backups: BackupItem[];
+  folder_error?: string;
   pending_restore: string | null;
   last_restore: {
     name: string | null;

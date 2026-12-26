@@ -294,7 +294,9 @@ export function BackupSection(): ReactElement | null {
           {t("settings.resources.storage.refreshAction")}
         </Button>
       </SettingsRow>
-      {list.backups.length === 0 ? (
+      {list.folder_error ? (
+        <p role="alert" className="break-all pb-3 text-xs text-destructive">{list.folder_error}</p>
+      ) : list.backups.length === 0 ? (
         <p className="pb-3 text-xs text-muted-foreground">{t("settings.data.backup.empty")}</p>
       ) : (
         <ul className="mb-3 max-h-72 divide-y divide-border/60 overflow-y-auto rounded-xl border border-border/60">

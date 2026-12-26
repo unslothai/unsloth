@@ -16,6 +16,7 @@ from routes import backup as backup_routes
 from storage import studio_db
 from utils import backup_settings
 from utils.account_context import OWNER, bind_account, reset_account
+from utils.paths import relocations
 
 HOUR = 3600
 
@@ -186,9 +187,52 @@ def test_a_restore_is_not_cancelled_while_another_server_prepares_one(client, ro
     assert client.post(f"/api/backup/{name}/restore").status_code == 200
     with FileLock(str(root / jobs._LOCK_NAME)):
         assert client.delete("/api/backup/pending-restore").status_code == 409
+        assert client.delete(f"/api/backup/{name}").status_code == 409
         assert restore.pending_restore() == name
     assert client.delete("/api/backup/pending-restore").status_code == 204
     assert restore.pending_restore() is None
+
+
+def test_disconnected_drive_keeps_the_folder_controls_and_restore_state(client, root, tmp_path):
+    folder = tmp_path / "drive"
+    folder.mkdir()
+    backup_settings.save({"folder": str(folder)})
+    folder.rmdir()
+    listing = client.get("/api/backup").json()
+    assert "Reconnect" in listing["folder_error"]
+    assert "pending_restore" in listing
+    assert not folder.exists()
+    folder.mkdir()
+    assert not client.get("/api/backup").json().get("folder_error")
+
+
+def test_cannot_move_the_library_onto_the_backup_folder(root, tmp_path):
+    from core import library
+
+    folder = tmp_path / "other"
+    folder.mkdir()
+    backup_settings.save({"folder": str(folder)})
+    with pytest.raises(ValueError, match = "backup"):
+        library._refuse_overlap(folder, "uploads", final = True)
+
+
+def test_existing_overlap_stops_backup_even_with_media_offline(client, root, tmp_path):
+    folder = tmp_path / "moved"
+    folder.mkdir()
+    backup_settings.save({"folder": str(folder)})
+    relocations.set_chosen("uploads", folder)
+    relocations.set_chosen("images", tmp_path / "offline")
+    assert client.post("/api/backup").status_code == 202
+    assert "outside" in _wait(client)["error"]
+    assert not list(folder.glob("*.zip"))
+
+
+def test_missing_media_does_not_hide_the_library_from_folder_validation(client, root, tmp_path):
+    folder = tmp_path / "moved"
+    folder.mkdir()
+    relocations.set_chosen("uploads", folder)
+    relocations.set_chosen("images", tmp_path / "offline")
+    assert client.put("/api/backup/settings", json = {"folder": str(folder)}).status_code == 400
 
 
 def test_settings(client, root, tmp_path):

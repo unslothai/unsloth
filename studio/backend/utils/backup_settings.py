@@ -14,7 +14,7 @@ from typing import Optional
 from core.backup import BackupError
 from utils.account_context import OWNER, run_as
 from utils.paths.path_utils import is_network_or_device_path, is_path_within
-from utils.paths.relocations import mount_point
+from utils.paths import relocations
 from utils.paths.storage_roots import studio_root
 
 SETTING_KEY = "backup"
@@ -78,12 +78,18 @@ def folder_in_use(settings: dict) -> Path:
             f"The backup folder {folder} is not available. Reconnect its drive or choose another "
             "folder."
         )
+    _check_location(folder)
     return folder
 
 
-def _checked_folder(value: str) -> Path:
-    from core.backup.contents import owner_folders
+def _check_location(folder: Path) -> None:
+    for key in relocations.MOVABLE:
+        for path in (relocations.chosen(key), relocations.moving_from(key)):
+            if path is not None and is_path_within(folder, path, allow_root = True):
+                raise BackupError("Choose a backup folder outside the Library and media folders.")
 
+
+def _checked_folder(value: str) -> Path:
     text = value.strip()
     if is_network_or_device_path(text):
         raise BackupError("Choose a folder on this computer, not a network address.")
@@ -98,12 +104,9 @@ def _checked_folder(value: str) -> Path:
         raise BackupError("That path is a file, not a folder.")
     if is_network_or_device_path(folder):
         raise BackupError("Choose a folder on this computer, not a network address.")
-    try:
-        moved = owner_folders(True).values()
-    except BackupError:
-        moved = ()
-    if any(is_path_within(folder, root, allow_root = True) for root in (studio_root(), *moved)):
+    if is_path_within(folder, studio_root(), allow_root = True):
         raise BackupError("Choose a folder outside the ones Unsloth keeps its own files in.")
+    _check_location(folder)
     probe = folder / f".unsloth-write-test-{uuid.uuid4().hex}"
     try:
         probe.touch()
@@ -126,7 +129,7 @@ def save(changes: dict) -> dict:
         changes = {
             **changes,
             "folder": str(folder) if folder else None,
-            "folder_mount": mount_point(folder) if folder else None,
+            "folder_mount": relocations.mount_point(folder) if folder else None,
         }
     return update(**changes)
 

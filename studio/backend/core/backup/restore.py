@@ -209,6 +209,9 @@ def stage(
                 _point_documents_here(
                     staged / prefix / "rag" / "rag.db", root / prefix / "rag" / "uploads"
                 )
+        if os.name != "nt":
+            for directory, _, _ in os.walk(staged, topdown = False):
+                _sync_folder(Path(directory))
         _write_json(
             folder / _MARKER,
             {

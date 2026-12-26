@@ -12,6 +12,7 @@ import sqlite3
 import stat
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Optional
@@ -217,10 +218,7 @@ def _age(manifest: "archive.Manifest") -> float:
 
 
 def list_backups() -> list[dict]:
-    try:
-        files = _files(backup_settings.folder_in_use(backup_settings.load()))
-    except (BackupError, OSError):
-        return []
+    files = _files(backup_settings.folder_in_use(backup_settings.load()))
     rows = []
     for path, info in files:
         found = _inspect(path, info)
@@ -280,10 +278,8 @@ def _existing(name: str) -> Path:
 
 
 def delete_backup(name: str) -> None:
-    path = _existing(name)
-    if status()["state"] == "checking":
-        raise BackupBusy("A restore is being prepared. Try again when it is done.")
-    path.unlink(missing_ok = True)
+    with _unless_checking():
+        _existing(name).unlink(missing_ok = True)
 
 
 def stage_restore(name: str) -> None:
@@ -295,16 +291,22 @@ def stage_restore(name: str) -> None:
         _release()
 
 
-def cancel_restore() -> bool:
+@contextmanager
+def _unless_checking():
     with _lock:
         if _state["state"] == "checking":
             raise BackupBusy("A restore is being prepared. Try again when it is done.")
         lock = _acquire_file_lock() if _idle.is_set() else None
         try:
-            return restore.cancel_pending_restore()
+            yield
         finally:
             if lock is not None:
                 lock.release()
+
+
+def cancel_restore() -> bool:
+    with _unless_checking():
+        return restore.cancel_pending_restore()
 
 
 def stop(timeout: float = 5.0) -> None:
