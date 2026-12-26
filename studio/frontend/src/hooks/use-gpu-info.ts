@@ -51,6 +51,7 @@ export interface GpuInfo {
   denseQuantSupported: boolean;
   denseQuantSchemes: readonly string[];
   slowMediaRows?: Readonly<Record<string, boolean>>;
+  mediaGgufMaxGb?: Readonly<Record<string, number>>;
   mediaCards?: readonly MediaCard[];
   nvfp4Diffusion: boolean;
   checkpointQuantFormats: readonly string[];
@@ -227,6 +228,7 @@ function toGpuInfo(
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
     slowMediaRows: data?.slow_media_rows,
+    mediaGgufMaxGb: data?.media_gguf_max_gb,
     nvfp4Diffusion: data?.nvfp4_diffusion === true,
     checkpointQuantFormats: normalizeDenseQuantSchemes(
       data?.checkpoint_quant_formats,

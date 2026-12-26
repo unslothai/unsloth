@@ -3050,6 +3050,15 @@ _SD_CPP_REQUANTABLE_TE_REPOS = frozenset(
 
 
 def sd_cpp_text_encoder_quant() -> Optional[str]:
+    tag = _picked_text_encoder_quant()
+    if tag is None:
+        from .diffusion_memory import small_windows_radeon_pc
+        if small_windows_radeon_pc():
+            return "Q4_K_M"
+    return tag
+
+
+def _picked_text_encoder_quant() -> Optional[str]:
     raw = (os.environ.get(SD_CPP_TEXT_ENCODER_QUANT_ENV) or "").strip().lower()
     return _SD_CPP_TEXT_ENCODER_QUANTS.get(raw)
 
@@ -3072,7 +3081,7 @@ _SD_CPP_TEXT_ENCODER_CACHED_ORDER = ("BF16", "Q8_0", "Q4_K_M")
 
 def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str) -> tuple[str, ...]:
     """Cached Q8_0 / Q4_K_M from older builds also serve cache-only loads, unless the TE quant env var is set."""
-    if sd_cpp_text_encoder_quant() is not None:
+    if _picked_text_encoder_quant() is not None:
         return ()
     if kind != "llm" or str(repo).lower() not in _SD_CPP_REQUANTABLE_TE_REPOS:
         return ()
@@ -3082,7 +3091,8 @@ def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str)
     return tuple(
         _SD_CPP_LLM_GGUF_QUANT_RE.sub(f"-{tag}.gguf", filename)
         for tag in _SD_CPP_TEXT_ENCODER_CACHED_ORDER
-        if tag != match.group(1)
+        # A small Windows PC picked Q4_K_M because BF16 does not fit there.
+        if tag != match.group(1) and not (tag == "BF16" and sd_cpp_text_encoder_quant() is not None)
     )
 
 

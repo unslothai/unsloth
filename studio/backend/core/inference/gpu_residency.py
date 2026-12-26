@@ -764,7 +764,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         estimate_safetensors_dense_mib,
         file_size_mib,
     )
-    from core.inference.mac_native_route import gguf_outgrows_mac
+    from core.inference.mac_native_route import gguf_outgrows_torch
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_MLX
 
     repo, name = request.model_path, request.gguf_filename
@@ -778,7 +778,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         transformer_quant = getattr(request, "transformer_quant", None),
         text_encoder_quant = getattr(request, "text_encoder_quant", None),
     )
-    outgrows_mac = gguf_outgrows_mac(
+    outgrows_torch = gguf_outgrows_torch(
         fam,
         repo,
         name,
@@ -788,6 +788,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         load_blocker = blocker,
         allow_oversized = bool(getattr(request, "allow_oversized_load", False)),
         allow_network = False,
+        gpu_ordinal = gpu_ordinal,
     )
     engine = predict_engine(
         fam,
@@ -797,7 +798,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         engine = getattr(request, "engine", None),
         with_loras = has_active_loras(getattr(request, "loras", None)),
         mlx_blocker = blocker,
-        **({"outgrows_mac": True} if outgrows_mac else {}),
+        **({"outgrows_torch": True} if outgrows_torch else {}),
     )
     if engine == ENGINE_MLX:
         return _mlx_image_need(request, fam)

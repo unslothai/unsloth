@@ -1543,7 +1543,7 @@ def _mac_memory(
     return metal
 
 
-MAC_OTHER_USE_MIB = 4096
+OTHER_USE_MIB = 4096
 
 
 def mac_memory_at_best(target: Any) -> Optional[DeviceMemory]:
@@ -1551,8 +1551,90 @@ def mac_memory_at_best(target: Any) -> Optional[DeviceMemory]:
     if total is None:
         return None
     working_set, _in_use = _metal_working_set_mib()
-    free = max(0, int(total) - MAC_OTHER_USE_MIB)
+    free = max(0, int(total) - OTHER_USE_MIB)
     return _mac_memory(target.backend, target.device, free, total, working_set, 0)
+
+
+def apu_memory_at_best(
+    target: Any, ordinal: Optional[int] = None
+) -> Optional[tuple[DeviceMemory, int]]:
+    total, _free = _system_memory_mib()
+    _pool_free, pool, kind, _basis = _cuda_memory_reading(target.backend, ordinal = ordinal)
+    if total is None or pool is None or kind != "unified_memory":
+        return None
+    if sys.platform == "win32":
+        # Vulkan on Windows: the whole shared part counts, not just the HIP share.
+        share = windows_apu_share_mib(ordinal, whole = True)
+        if share is None:
+            return None
+        pool = min(pool, share[1])
+    ram = max(0, int(total) - OTHER_USE_MIB)
+    free = min(ram + apu_dedicated_mib(), int(pool))
+    return DeviceMemory(target.backend, target.device, "unified_memory", free, int(pool)), ram
+
+
+SHARED_GPU_KEEP_FREE_MIB = 1536
+_SMALL_WINDOWS_PC_MIB = 20480
+
+
+_apu_dedicated_mib: Optional[int] = None
+
+
+def apu_dedicated_mib() -> int:
+    global _apu_dedicated_mib
+    if _apu_dedicated_mib is not None:
+        return _apu_dedicated_mib
+    size = None
+    try:
+        if sys.platform == "win32":
+            from utils.hardware import rocm_windows_apu_card_bytes
+            card = rocm_windows_apu_card_bytes(0.0)
+            size = None if card is None else card[1]
+        elif sys.platform.startswith("linux"):
+            from .video_minimax_h3 import amdgpu_vram_reading
+
+            size = amdgpu_vram_reading()[1]
+            total, _free = _system_memory_mib()
+            # Kernel offers max(VRAM, GTT); GTT defaults to half the RAM, so smaller VRAM adds nothing.
+            if size is not None and (total is None or size >> 20 <= total // 2):
+                size = 0
+    except Exception:  # noqa: BLE001
+        size = None
+    if size is not None:
+        _apu_dedicated_mib = size >> 20
+    return _apu_dedicated_mib or 0
+
+
+def free_apu_dedicated_mib(ordinal: Optional[int] = None) -> int:
+    own = apu_dedicated_mib()
+    return min(own, int(_cuda_memory_reading("rocm", ordinal = ordinal)[0] or 0)) if own else 0
+
+
+def small_windows_radeon_pc() -> bool:
+    if sys.platform != "win32" or "torch" not in sys.modules:
+        return False
+    from core.inference.host_pinning import rocm_is_integrated
+
+    total, _free = _system_memory_mib()
+    if total is None or total > _SMALL_WINDOWS_PC_MIB or not rocm_is_integrated():
+        return False
+    return total + apu_dedicated_mib() <= _SMALL_WINDOWS_PC_MIB
+
+
+def shared_gpu_room_mib(
+    resident_mib: int,
+    encoder_mib: int,
+    ordinal: Optional[int] = None,
+) -> Optional[int]:
+    free = _cuda_memory_reading("rocm", ordinal = ordinal)[0]
+    ram = _available_system_memory_mib()
+    if free is None or ram is None:
+        return None
+    ram += apu_dedicated_mib() - SHARED_GPU_KEEP_FREE_MIB
+    if sys.platform == "win32":
+        free = min(free, (windows_apu_share_mib(ordinal, whole = True) or (free, 0))[0])
+        ram -= encoder_mib
+    return max(0, min(int(free), int(ram)) - resident_mib)
 
 
 def _metal_working_set_mib() -> tuple[Optional[int], int]:
@@ -1819,7 +1901,9 @@ def _cuda_memory_reading(
         return None, None, "discrete_vram", None
 
 
-def windows_apu_share_mib(ordinal: Optional[int] = None) -> Optional[tuple[int, int]]:
+def windows_apu_share_mib(
+    ordinal: Optional[int] = None, whole: bool = False
+) -> Optional[tuple[int, int]]:
     """Usable (free, size) MiB on a Windows shared-RAM Radeon; use past it ends the process (#24653). Else None."""
     if sys.platform != "win32":
         return None
@@ -1828,7 +1912,9 @@ def windows_apu_share_mib(ordinal: Optional[int] = None) -> Optional[tuple[int, 
         from utils.hardware import rocm_windows_apu_card_bytes, rocm_windows_apu_own_memory
 
         device = None if ordinal is None else f"cuda:{ordinal}"
-        card = rocm_windows_apu_card_bytes(_windows_hip_shared_cap_share(), device)
+        card = rocm_windows_apu_card_bytes(
+            1.0 if whole else _windows_hip_shared_cap_share(), device
+        )
         own = rocm_windows_apu_own_memory(device)
         if card is not None and own is not None:
             card = (min(card[0], own[0]), min(card[1], own[1]))
@@ -3676,8 +3762,11 @@ def _server_ram_mib() -> int:
     return max(0, _process_rss_mib() - torch.cuda.memory_reserved() // (1024 * 1024))
 
 
-def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
-    """Weights kept in ordinary RAM do not count against the GPU's pool, so offload frees room there."""
+def apu_pool_offload_fits(
+    plan: Any,
+    family: Optional[str] = None,
+    ram_mib: Optional[int] = None,
+) -> bool:
     # MiniMax-H3 has its own offload and RAM checks.
     if _env_off(APU_POOL_OFFLOAD_ENV) or family == "minimax-h3":
         return False
@@ -3689,7 +3778,9 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
         # Free memory is unset in the check before a download, which asks what the PC can hold.
         before_download = memory.free_mib is None
         on_windows = windows_apu_share_mib() is not None
-        if not before_download:
+        if ram_mib is not None:
+            ram = ram_mib
+        elif not before_download:
             ram = _available_system_memory_mib()
         elif on_windows:
             ram = _windows_ram_for_download_mib()
@@ -3711,11 +3802,13 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
         )
         # The server's own growth: what it already holds is missing from ram, so that is subtracted.
         overhead = int(plan.estimates.get("base_overhead_mib") or 0)
-        if not (before_download and on_windows):  # that reading counts it as free
+        if ram_mib is not None:
+            overhead = 0  # OTHER_USE_MIB counts the server
+        elif not (before_download and on_windows):  # that reading counts it as free
             overhead -= _server_ram_mib()
         needed = int(weights) + int(working or 0) + max(0, overhead)
         if (
-            on_windows
+            on_windows and ram_mib is None
         ):  # a page file too small for the weights fails the load, however much RAM is free
             commit = _windows_commit_headroom_mib()
             if commit is None or needed > commit + (_process_rss_mib() if before_download else 0):
