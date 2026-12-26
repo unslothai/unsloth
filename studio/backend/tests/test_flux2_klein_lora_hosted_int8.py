@@ -134,6 +134,35 @@ def test_a_file_replaced_on_disk_is_read_again(monkeypatch, tmp_path):
     assert _plan(monkeypatch, sources, loras = [("mine", 1.0)]) is None
 
 
+@pytest.mark.parametrize("kind, scheme", [("peft", "int8"), ("bfl", None)])
+def test_a_load_from_disk_only_never_asks_the_hub(monkeypatch, tmp_path, kind, scheme):
+    import huggingface_hub
+
+    from utils import hf_xet_fallback
+
+    path = _file(tmp_path, "x", (ORDINARY | FUSED)[kind])
+
+    def cached(repo, name, token, *, local_files_only, **_kwargs):
+        assert local_files_only and (repo, name) == ("a/lora", "x.safetensors")
+        return path
+
+    def hub(*_a, **_k):
+        raise AssertionError("asked the Hub")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda *_a, **_k: str(tmp_path))
+    monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", cached)
+    for name in ("list_repo_files", "parse_safetensors_file_metadata"):
+        monkeypatch.setattr(huggingface_hub.HfApi, name, hub)
+    seen = []
+    takes = D.hosted_int8_takes_lora_files
+    monkeypatch.setattr(
+        D, "hosted_int8_takes_lora_files", lambda *a, **k: seen.append(k) or takes(*a, **k)
+    )
+    monkeypatch.setattr(D, "denoiser_prequant_cached", lambda *_a, **_k: True)
+    plan = _plan(monkeypatch, None, loras = [("a/lora", 1.0)], local_files_only = True)
+    assert (plan, seen) == (scheme, [{"local_files_only": True}])
+
+
 def test_a_hub_that_does_not_answer_is_asked_again(monkeypatch):
     def down(*_a, **_k):
         raise OSError("offline")

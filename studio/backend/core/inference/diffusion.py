@@ -10145,7 +10145,9 @@ class DiffusionBackend:
                     if (
                         seed == TQ_INT8
                         and lora
-                        and not hosted_int8_takes_lora_files(fam, loras, hf_token, logger)
+                        and not hosted_int8_takes_lora_files(
+                            fam, loras, hf_token, logger, local_files_only = local_files_only
+                        )
                     ):
                         return None
                     return seed
@@ -10255,7 +10257,9 @@ class DiffusionBackend:
                     scheme != TQ_INT8
                     or native_quant_scheme(target, scheme, family = getattr(fam, "name", None))
                     is not None
-                    or not hosted_int8_takes_lora_files(fam, loras, hf_token, logger)
+                    or not hosted_int8_takes_lora_files(
+                        fam, loras, hf_token, logger, local_files_only = local_files_only
+                    )
                 ):
                     return None
                 # Under auto, an offloading rung yields to the next resident one; an explicit scheme is never swapped.

@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from contextlib import nullcontext
 from typing import Any, Optional
 
 from .diffusion_families import IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME
@@ -73,26 +74,28 @@ def hosted_int8_takes_lora_files(
     loras: Any,
     hf_token: Optional[str] = None,
     logger: Any = None,
+    local_files_only: bool = False,
 ) -> bool:
     if getattr(fam, "name", None) not in _FUSED_QKV_LOKR_FAMILIES:
         return True
-    from .diffusion_lora import lora_file_keys, lora_sources
+    from .diffusion_lora import cache_only_loras, lora_file_keys, lora_sources
 
     try:
         for lora in loras:
             spec_id, weight = (lora.id, lora.weight) if hasattr(lora, "id") else lora
             if not weight:
                 continue
-            seen = _KINDS_SEEN.get(spec_id)
+            seen = _KINDS_SEEN.get((spec_id, local_files_only))
             if seen is None or time.monotonic() - seen[0] > _KINDS_TTL_S:
-                sources = lora_sources([(spec_id, weight)], family = fam.name, hf_token = hf_token)
-                seen = (
-                    time.monotonic(),
-                    any(lora_keys_need_dense(fam, lora_file_keys(s, hf_token)) for s in sources),
-                )
+                with cache_only_loras() if local_files_only else nullcontext():
+                    sources = lora_sources([(spec_id, weight)], family = fam.name, hf_token = hf_token)
+                    dense = any(
+                        lora_keys_need_dense(fam, lora_file_keys(s, hf_token)) for s in sources
+                    )
+                seen = (time.monotonic(), dense)
                 # A file on disk can be replaced under its name.
                 if all(isinstance(s, tuple) for s in sources):
-                    _KINDS_SEEN[spec_id] = seen
+                    _KINDS_SEEN[(spec_id, local_files_only)] = seen
             if seen[1]:
                 if logger is not None:
                     logger.info(
