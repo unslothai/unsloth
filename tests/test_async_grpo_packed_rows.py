@@ -45,6 +45,9 @@ def _load():
         "copy": copy,
         "logger": logging.getLogger(__name__),
     }
+    # _packing_honored's helper, a file without imports.
+    helper = os.path.join(os.path.dirname(RL_SOURCE_PATH), "_compute_device.py")
+    exec(open(helper, encoding = "utf-8").read(), ns)
     for node in ast.parse(src).body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in NAMES:
             exec(compile(ast.Module([node], []), RL_SOURCE_PATH, "exec"), ns)
