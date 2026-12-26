@@ -3369,6 +3369,10 @@ def _offline_quantize_to_fp8(
             is_vlm = False
 
     temp_dir = _private_fp8_cache_dir()
+    if text_config is not None:
+        # Own folder: earlier copies kept the whole model's weight names and do not load. The copy's name is read elsewhere.
+        temp_dir = os.path.join(temp_dir, "text")
+        os.makedirs(temp_dir, mode = 0o700, exist_ok = True)
     # Cache text-only and full-VLM artifacts separately so neither reuses the other (#5816).
     cache_name = model_name.split("/")[-1] + "-fp8-" + fp8_mode
     # The basename alone would let org-a/model and org-b/model share one artifact.
@@ -3434,7 +3438,13 @@ def _offline_quantize_to_fp8(
         # Atomic publish: the isdir check above must never see another rank's half-written artifact.
         partial = tempfile.mkdtemp(prefix = cache_name + ".partial-", dir = temp_dir)
         try:
-            model.save_pretrained(partial, safe_serialization = False)
+            names = {}
+            if text_config is not None and (
+                "save_original_format" in inspect.signature(model.save_pretrained).parameters
+            ):
+                # Else Transformers puts the whole model's weight names back, which the text-only class does not know.
+                names["save_original_format"] = False
+            model.save_pretrained(partial, safe_serialization = False, **names)
             del model
             for _ in range(2):
                 clean_gpu_cache()
@@ -3971,7 +3981,10 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
         if type(module) is torch.nn.Linear and isinstance(
             getattr(weight, "data", weight), Float8Tensor
         ):
-            module.forward = types.MethodType(_float8_tensor_linear_forward, module)
+            # Behind an Accelerate hook, which moves offloaded weights in: replacing `forward` would drop it.
+            slots = module.__dict__
+            slot = "_old_forward" if "_hf_hook" in slots and "_old_forward" in slots else "forward"
+            setattr(module, slot, types.MethodType(_float8_tensor_linear_forward, module))
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
@@ -7037,6 +7050,12 @@ def _allow_torchao_perblock_safetensors():
     allowed = getattr(safetensors_utils, "ALLOWED_CLASSES", None)
     if isinstance(allowed, dict):
         allowed.setdefault("PerBlock", PerBlock)
+
+
+def _allow_perblock_checkpoint(config):
+    """The same for a block FP8 checkpoint that torchao already converted and that is loaded by name."""
+    if _loaded_quant_method(config) == "torchao":
+        _allow_torchao_perblock_safetensors()
 
 
 def _get_fp8_mode_and_check_settings(

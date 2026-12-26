@@ -661,6 +661,19 @@ def _cpu_load_gguf(
     unsloth_tiled_mlp = False,
     **kwargs,
 ):
+    model_name = kwargs.get("model_name", args[0] if args else None)
+    if not kwargs.get("gguf_packed") and isinstance(model_name, (str, os.PathLike)):
+        from ._gguf_load import adapter_base
+
+        where = {
+            k: kwargs.get(k)
+            for k in ("token", "revision", "cache_dir", "local_files_only", "subfolder")
+        }
+        hub = [where[k] for k in ("token", "revision", "cache_dir")]
+        base = adapter_base(os.fspath(model_name), *hub, bool(where["local_files_only"]))
+        kwargs = _gguf_packed_module().packed_kwargs_if_misread(
+            os.fspath(model_name), kwargs, where, base
+        )
     if kwargs.get("gguf_packed"):
         return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
     try:
@@ -1645,6 +1658,16 @@ for _kind in ("GRPO", "RLOO"):
     _install_cpu_repeat_sampler_resume(getattr(_module, f"{_kind}Trainer", None))
     _install_cpu_single_bos_prompts(getattr(_module, f"{_kind}Trainer", None))
 del _kind, _module
+
+
+# The GPU route checks in the __init__ it generates (models/rl.py).
+from .import_fixes import name_empty_train_dataset
+
+for _kind in ("DPO", "KTO", "GRPO", "RLOO"):
+    _module = sys.modules.get(f"trl.trainer.{_kind.lower()}_trainer")
+    name_empty_train_dataset(getattr(_module, f"{_kind}Trainer", None))
+name_empty_train_dataset(None if _SFTTrainer is _SFTConfig else _SFTTrainer)
+del _kind, _module, name_empty_train_dataset
 
 
 @contextlib.contextmanager

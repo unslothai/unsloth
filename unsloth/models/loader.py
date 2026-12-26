@@ -93,6 +93,8 @@ from .loader_utils import (
     _loaded_quant_method,
     _fp8_needs_offline_quantize,
     _offline_quantize_to_fp8,
+    _allow_perblock_checkpoint,
+    _enable_float8_tensor_backward,
     _tag_model_with_fp8_torchao_config,
     get_model_name,
     gpt_oss_checkpoint_has_fused_experts,
@@ -2927,6 +2929,7 @@ class FastLanguageModel(FastLlamaModel):
         except Exception as e:
             print(f"Unsloth: Could not patch bitsandbytes for torch.compile - {e}")
 
+        _allow_perblock_checkpoint(model_config)
         model, tokenizer = dispatch_model.from_pretrained(
             model_name = model_name,
             max_seq_length = max_seq_length,
@@ -3023,6 +3026,8 @@ class FastLanguageModel(FastLlamaModel):
 
         if load_in_fp8 != False:
             _tag_model_with_fp8_torchao_config(model, fp8_mode)
+        elif _loaded_quant_method(model.config) == "torchao":
+            _enable_float8_tensor_backward(model)
 
         if is_peft:
             # From huggingface/peft#184. Warm the adapter repo: PeftModel downloads it in-process and can hang on Xet, and it always loads in-process, so warm it even under fast_inference.
@@ -4672,6 +4677,7 @@ class FastModel(FastBaseModel):
                 and _adapter_rows > _base_vocab
             )
 
+        _allow_perblock_checkpoint(model_config)
         model, tokenizer = FastBaseModel.from_pretrained(
             model_name = model_name,
             max_seq_length = max_seq_length,
@@ -4783,6 +4789,8 @@ class FastModel(FastBaseModel):
 
         if load_in_fp8 != False:
             _tag_model_with_fp8_torchao_config(model, fp8_mode)
+        elif _loaded_quant_method(model.config) == "torchao":
+            _enable_float8_tensor_backward(model)
 
         if is_peft:
             # Gemma4 ClippableLinear wraps nn.Linear and PEFT cannot inject LoRA on it directly, so patch PEFT to target the inner .linear child (same patch as vision.py). See huggingface/peft#3129.

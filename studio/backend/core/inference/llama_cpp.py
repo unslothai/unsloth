@@ -17587,6 +17587,18 @@ _PIN_OPT_INS = (
         )
         for system, archs in _CKPT_MIN_SPAN_ARCHS.items()
     ),
+    # Spilled Inkling-2-Mini, 16 GB cards: a new short chat's first word takes 0.76x to 0.91x the time. Not with the whole model
+    # on the card, where the next turn takes 1.07x (RTX 5090), and not on Windows (not measured).
+    _PinOptIn(
+        _CKPT_MIN_SPAN_ENV,
+        "UNSLOTH_SERVER_CKPT_MIN_SPAN",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _INKLING2_ARCHS,
+        when = _moe_cache_on,
+        host = lambda: sys.platform.startswith("linux"),
+        value = "64",
+        gpu_only = True,
+    ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
     _PinOptIn(
