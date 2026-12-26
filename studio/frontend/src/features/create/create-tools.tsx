@@ -38,8 +38,9 @@ const SURFACE =
 
 export const TOOL_RAIL_PANE =
   "-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(76px*var(--ui-space-scale,1))]";
+/** Beside the pictures from a 1024px window up, over them in a smaller one. */
 export const TOOL_RAIL_OVER =
-  "-mt-(--create-top) [--wall-rail:0px] @[44rem]:tool-rail:[--tool-rail:calc(64px*var(--ui-space-scale,1))]";
+  "-mt-(--create-top) [--wall-rail:0px] @[44rem]:lg:tool-rail:[--wall-rail:calc(64px*var(--ui-space-scale,1))] @[44rem]:tool-rail:[--tool-rail:calc(64px*var(--ui-space-scale,1))]";
 
 function ToolButtons({
   tools,

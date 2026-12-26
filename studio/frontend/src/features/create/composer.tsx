@@ -401,7 +401,7 @@ export const EVEN_LABELS =
   "[&_.text-xs.font-medium.text-muted-foreground]:text-ui-13 [&_.text-xs.font-medium.text-muted-foreground]:text-nav-fg";
 
 export const COMPOSER_QUEUE =
-  "create-rise unsloth-composer-surface overflow-hidden !pt-0 text-ui-13 @[44rem]:@max-[64rem]:tool-rail:self-end @[44rem]:@max-[64rem]:tool-rail:w-[calc(100%-68px*var(--ui-space-scale,1))]!";
+  "create-rise unsloth-composer-surface overflow-hidden !pt-0 text-ui-13 @[44rem]:max-lg:tool-rail:self-end @[44rem]:max-lg:tool-rail:w-[calc(100%-68px*var(--ui-space-scale,1))]!";
 
 const RING = 2 * Math.PI * 8;
 
