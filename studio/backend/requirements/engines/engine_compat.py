@@ -2,8 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Writes <lock>.compat.json after uv pip compile; shared engine skips a locked package when Studio
-already has a version all constraints accept, so its own graph and security-floors.constraints
-decide, not the pin; TARGETS locks priced from index, requirements not read; .in pins excluded."""
+already has a version all constraints accept, so its own graph and security floors decide, not the pin."""
 
 from __future__ import annotations
 
@@ -62,7 +61,6 @@ def locked(lock: Path) -> dict[str, str]:
 
 
 def specifiers(path: Path) -> dict[str, str]:
-    """{name: specifier} of a constraints or overrides file, {} when a lock has none."""
     lines = path.read_text(encoding = "utf-8").splitlines() if path.is_file() else []
     wanted = [Requirement(line) for line in lines if line and not line.startswith("#")]
     return {normalize(requirement.name): str(requirement.specifier) for requirement in wanted}
@@ -169,7 +167,6 @@ def build(stem: str) -> dict:
         sizes[name] = wheel_size(files, None, target["python"], target["glibc"])
     markers = environment(target["python"])
     extras: dict[str, set[str]] = {name: {""} for name in pins}
-    # A floor counts as a requirement: a shared engine must not reuse an older copy of Studio's.
     floors = specifiers(HERE / "security-floors.constraints")
     requires: dict[str, set[str]] = {name: {floors[name]} for name in floors if name in pins}
     changed = True
@@ -189,7 +186,6 @@ def build(stem: str) -> dict:
                 if new:
                     extras[target] |= new
                     changed = True
-    # An override replaces what packages declare, as in the compile, but not the floor.
     for name, override in specifiers(lock.with_suffix(".overrides")).items():
         requires[name] = {override, floors.get(name, override)}
     return {

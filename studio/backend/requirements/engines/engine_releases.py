@@ -9,8 +9,7 @@
 
 `lock` copies the engine's newest `.in` / `.excludes`, moves the engine, torch, torchvision,
 torchaudio and transformers pins to the release's own, writes `.overrides` when the release pins
-another torch patch than the one asked for (vLLM 0.35.0 pins 2.14.0, Studio and SGLang use 2.14.1)
-or the copied lock overrides another package,
+another torch patch than the one asked for or the copied lock overrides another package,
 runs `uv pip compile` and engine_compat.py, and prints the PROFILES row to add to
 core/inference/engine_install.py. Only stable releases are considered. Imports nothing of Studio's."""
 

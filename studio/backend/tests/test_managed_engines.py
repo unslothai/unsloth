@@ -423,7 +423,6 @@ def test_locks_name_no_version_with_a_known_serious_flaw(monkeypatch, stem):
     assert {"pillow", "aiohttp", "starlette", "python-multipart"} <= pins.keys()
     below = {n: pins[n] for n, floor in floors.items() if n in pins and not floor.contains(pins[n])}
     assert not below, "recompile with --constraints security-floors.constraints"
-    # The floor also decides whether a shared engine may reuse Studio's copy.
     compat = install._REQUIREMENTS / f"{stem}.compat.json"
     compat = json.loads(compat.read_text(encoding = "utf-8"))["requires"]
     for name in floors.keys() & pins.keys():
