@@ -38062,7 +38062,11 @@ async def produce_openai_chat_completions(
         cancel_on_disconnect = cancel_on_disconnect,
         stopped = stopped,
     )
-    from core.inference.chat_media_swap import attached_pictures, request_image_model
+    from core.inference.chat_media_swap import (
+        attached_pictures,
+        connected_orders,
+        request_image_model,
+    )
     from core.inference.temporary_media import temporary_chat
 
     connected_generator = hosted_images.parse_generator(payload.image_generator) is not None
@@ -38084,6 +38088,7 @@ async def produce_openai_chat_completions(
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
     attached_pictures.set(_attached_pictures(payload))
+    connected_orders.set([])
     temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
     _ui_events = _ui_stream_events_enabled(request)
     _drop_keepalive = _DroppedFrameKeepalive()
@@ -58897,7 +58902,9 @@ async def _external_image_generation(
             size = f"{body.width}x{body.height}",
         )
     )
-    _external_image_runs.setdefault(owner, set()).add(task)
+    if request is not None:
+        # The page's Stop and progress; chat stops its own picture, never another tab's.
+        _external_image_runs.setdefault(owner, set()).add(task)
     try:
         try:
             try:

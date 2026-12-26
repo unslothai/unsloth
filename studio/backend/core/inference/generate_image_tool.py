@@ -33,6 +33,16 @@ ERR_TIMEOUT = "Error: image generation took too long and was stopped."
 ERR_OTHER_ACCOUNT = (
     "Error: another account is generating on the image model. Try again when it finishes."
 )
+# As many as one request on the Images page. A model may repeat this tool without end, and each call is paid for.
+_MAX_CONNECTED_PER_REPLY = 10
+ERR_ENOUGH_ORDERED = (
+    f"Error: this reply already ordered {_MAX_CONNECTED_PER_REPLY} pictures on the user's own account. "
+    "Stop calling generate_image and ask the user before making more."
+)
+STILL_DRAWING = (
+    "The provider is still drawing this picture and charges for it either way. It is saved to the Images "
+    "gallery when it arrives. Do not order it again; tell the user where to find it."
+)
 ERR_NO_LOOP = "Error: Unsloth Studio could not reach its server loop to run this tool. Try again."
 
 _DESCRIPTION = (
@@ -663,7 +673,10 @@ def _run_connected(
     from routes.inference import _external_image_generation
     from utils.account_context import arun_as
 
+    from core.inference.chat_media_swap import connected_orders
+
     provider_id, model = connected
+    ordered = connected_orders.get()
 
     def side(name: str) -> int:
         value = arguments.get(name)
@@ -681,15 +694,37 @@ def _run_connected(
         )
     except (TypeError, ValueError) as exc:
         return f"Error: invalid generate_image arguments: {exc}"
+    if ordered is not None:
+        if len(ordered) >= _MAX_CONNECTED_PER_REPLY:
+            return ERR_ENOUGH_ORDERED
+        ordered.append(model)
     future = asyncio.run_coroutine_threadsafe(
         arun_as(account, _external_image_generation(request, None)), loop
     )
-    return _await_render(future, future.cancel, prompt, workdir, cancel_event, timeout, account)
+    return _await_render(
+        future,
+        future.cancel,
+        prompt,
+        workdir,
+        cancel_event,
+        timeout,
+        account,
+        late = STILL_DRAWING,
+    )
 
 
 def _await_render(
-    future, stop, prompt: str, workdir: str, cancel_event, timeout: Optional[float], account
+    future,
+    stop,
+    prompt: str,
+    workdir: str,
+    cancel_event,
+    timeout: Optional[float],
+    account,
+    *,
+    late: Optional[str] = None,
 ) -> str:
+    """``late``: the answer for a picture that goes on without this tool once the time is up."""
     from fastapi import HTTPException
 
     from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
@@ -701,6 +736,8 @@ def _await_render(
         if cancel_event is not None and cancel_event.is_set():
             stopped = ERR_STOPPED
         elif time.monotonic() >= deadline:
+            if late:
+                return late
             stopped = ERR_TIMEOUT
         if stopped:
             stop()
