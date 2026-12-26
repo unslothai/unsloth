@@ -25,6 +25,7 @@ import { type RunSettingsNaming, RunSettingsPicker } from "./saved-run-settings-
 import { LlamaRuntimeChoice, NamedRuntimeGpuChoice } from "./llama-runtime-choice";
 import {
   adoptRememberedRunSettings,
+  applySavedSetRuntimeChoice,
   deleteSavedRunSettings,
   findSavedRunSettings,
   getPinnedRunSettings,
@@ -4718,7 +4719,12 @@ export function ModelConfigPage({
     clearExtraArgsEditForDraft(draftKey);
     const applied: PerModelConfig = {
       ...DEFAULT_PER_MODEL_CONFIG,
-      ...next,
+      ...applySavedSetRuntimeChoice(
+        next,
+        configRef.current,
+        resolveInitialConfig(configId, target.ggufVariant).config,
+        target.isGguf && isExtraArgsHydratedForDraft(draftKey),
+      ),
       // null, not absent: absent makes a reload inherit the running process's arguments.
       llamaExtraArgs: next.llamaExtraArgs ?? null,
     };

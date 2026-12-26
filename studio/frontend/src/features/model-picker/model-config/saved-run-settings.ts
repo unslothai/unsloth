@@ -36,6 +36,24 @@ export interface SavedRunSettings {
   config: PerModelConfig;
 }
 
+/** An older set implies stock, but do not clear a server choice we could not read. */
+export function applySavedSetRuntimeChoice(
+  next: PerModelConfig,
+  current: PerModelConfig,
+  remembered: PerModelConfig | undefined,
+  hydrated: boolean,
+): PerModelConfig {
+  const named = (id: string | undefined) => id !== undefined && id !== "default";
+  if (
+    hydrated &&
+    next.llamaRuntimeId === undefined &&
+    (named(current.llamaRuntimeId) || named(remembered?.llamaRuntimeId))
+  ) {
+    return { ...next, llamaRuntimeId: "default" };
+  }
+  return next;
+}
+
 type StoredEntry = { name: string; savedAt: number; config: unknown };
 type StoredMap = Record<string, StoredEntry[]>;
 /** model + quant key -> set name, or null for Default. Absent = never chosen. */

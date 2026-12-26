@@ -69,6 +69,7 @@ function OwnerRuntimeCatalog() {
   const [view, setView] = useState<View | null>(null);
   const [absent, setAbsent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pollError, setPollError] = useState<string | null>(null);
   const [jobs, setJobs] = useState<RuntimeInstallJob[]>([]);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [label, setLabel] = useState("");
@@ -129,6 +130,7 @@ function OwnerRuntimeCatalog() {
       setView({ registry, catalog });
       setAbsent(false);
       setError(null);
+      setPollError(null);
       setJobs((old) =>
         catalog.jobs.map((job) => {
           const prior = old.find((item) => item.job_id === job.job_id);
@@ -168,6 +170,7 @@ function OwnerRuntimeCatalog() {
       setView(null);
       setJobs([]);
       setError(null);
+      setPollError(null);
       setBusy(false);
       closeEditor();
       void refresh();
@@ -194,6 +197,7 @@ function OwnerRuntimeCatalog() {
     .join(",");
   useEffect(() => {
     if (!activeJobIds) {
+      setPollError(null);
       return;
     }
     let active = true;
@@ -216,6 +220,7 @@ function OwnerRuntimeCatalog() {
         ) {
           return;
         }
+        setPollError(null);
         setJobs((old) =>
           old.map((job) => {
             const found = results.find(
@@ -234,7 +239,7 @@ function OwnerRuntimeCatalog() {
           epoch === getAuthSessionEpoch() &&
           generation === operation.current
         ) {
-          setError(reason instanceof Error ? reason.message : String(reason));
+          setPollError(reason instanceof Error ? reason.message : String(reason));
         }
       } finally {
         polling = false;
@@ -394,9 +399,9 @@ function OwnerRuntimeCatalog() {
           </Button>
         </div>
       </SettingsRow>
-      {error ? (
+      {error || pollError ? (
         <p role="alert" className="pb-2 text-xs text-destructive">
-          {error}
+          {error ?? pollError}
         </p>
       ) : null}
       {view ? (

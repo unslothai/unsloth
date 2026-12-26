@@ -170,3 +170,13 @@ test("an unavailable server sentinel is a blocked choice alongside selectable De
   assert.equal(choices.find(row=>row.id==="default")?.availability,"default");
   assert.throws(()=>runtimeChoicesForSelection([...options],"C:/untrusted.exe","Unavailable"),/Invalid saved/);
 });
+
+test("successful accepted job polling clears only its own transient error", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../src/features/settings/components/llama-runtime-catalog-section.tsx", import.meta.url), "utf8");
+  const poll = source.slice(source.indexOf("async function poll()"), source.indexOf("void poll();", source.indexOf("async function poll()")));
+  assert.match(poll, /generation !== operation.current[\s\S]*?return;[\s\S]*?setPollError\(null\);[\s\S]*?setJobs\(/);
+  assert.match(poll, /catch \(reason\)[\s\S]*?epoch === getAuthSessionEpoch\(\)[\s\S]*?generation === operation.current[\s\S]*?setPollError\(/);
+  assert.doesNotMatch(poll, /\bsetError\(/);
+  assert.match(source, /\{error \?\? pollError\}/);
+});

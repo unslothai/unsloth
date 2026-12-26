@@ -566,3 +566,20 @@ test("while a set is pinned, picking or loading another uses it once", () => {
     /if \(name === pinnedSet\) \{[\s\S]{0,120}pickSet\(wasSelected \? null : selectedSet, null\);/,
   );
 });
+
+test("legacy saved sets explicitly replace known named choices without overwriting an unread row", async () => {
+  const profile = "00000000-0000-4000-8000-000000000001";
+  const oldSet = config(4096);
+  const named = {...config(8192), llamaRuntimeId: profile};
+  const unavailable = {...named, llamaRuntimeId: "unavailable"};
+  const applied = (current: typeof named, remembered: typeof named | undefined, read: boolean) =>
+    saved.applySavedSetRuntimeChoice(oldSet, current, remembered, read).llamaRuntimeId;
+  assert.equal(applied(named, named, true), "default");
+  assert.equal(applied(unavailable, unavailable, true), "default");
+  assert.equal(applied({...named, llamaRuntimeId: "default"}, named, true), "default");
+  assert.equal(applied(named, named, false), undefined);
+  assert.equal(saved.applySavedSetRuntimeChoice(oldSet, oldSet, oldSet, true).llamaRuntimeId, undefined);
+  assert.equal(saved.applySavedSetRuntimeChoice(named, oldSet, oldSet, false).llamaRuntimeId, profile);
+  const page = readFileSync(new URL("../src/features/model-picker/components/model-config-page.tsx", import.meta.url), "utf8");
+  assert.match(page, /const applyToPanel = [\s\S]*?applySavedSetRuntimeChoice\([\s\S]*?isExtraArgsHydratedForDraft\(draftKey\)/);
+});
