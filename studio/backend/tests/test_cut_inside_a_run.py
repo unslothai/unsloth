@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A tool run that was compacted while it worked: the next message goes on from its last prompt."""
+
+import collections
+import json
+
+import pytest
+import test_llama_cpp_tool_loop as loop
+
+from core.inference import llama_cpp, turn_record
+
+CHAT = "run"
+WINDOW = 8192
+CALLS = 40
+TOOLS = [
+    {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+    for name in ("terminal", "search_conversation")
+]
+
+
+def _text(text):
+    return [{"type": "text", "text": text}]
+
+
+def _tokens(messages, *_a, **_kw):
+    return sum(
+        8 + (len(str(m.get("content") or "")) + len(json.dumps(m.get("tool_calls") or ""))) // 3
+        for m in messages
+    )
+
+
+def _plain(message):
+    """What a template renders: the client writes null for no text, and spaces into the arguments."""
+    calls = [
+        (call["function"]["name"], json.loads(call["function"]["arguments"]))
+        for call in message.get("tool_calls") or ()
+    ]
+    return message["role"], message.get("content") or "", calls
+
+
+class Chat:
+    def __init__(self, monkeypatch, saved = True):
+        monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict())
+        monkeypatch.setattr(llama_cpp, "_LIVE_TOOL_TURNS", collections.OrderedDict())
+        monkeypatch.setattr(turn_record, "_SENT", collections.OrderedDict())
+        monkeypatch.setattr(llama_cpp, "_backend_supports_tools", lambda *_a: True)
+        monkeypatch.setattr(
+            "core.inference.tools.execute_tool",
+            lambda _name, arguments, **_kw: self.output(arguments["command"]),
+        )
+        self.streams, self.payloads = [], []
+        self.backend = loop._make_backend(monkeypatch, self.streams, self.payloads)
+        self.backend._effective_context_length = WINDOW
+        monkeypatch.setattr(self.backend, "count_chat_tokens", _tokens)
+        self.saved, self.history, self.rows = saved, [], 0
+        if saved:
+            from storage import studio_db
+
+            studio_db.upsert_chat_thread(
+                {"id": CHAT, "title": "t", "modelType": "base", "modelId": "m", "createdAt": 1}
+            )
+
+    @staticmethod
+    def output(command):
+        return f"output of {command}\n" + f"{command} line\n" * 40
+
+    def _save(self, role, content, truncation = None):
+        if not self.saved:
+            return
+        from storage import studio_db
+
+        studio_db.upsert_chat_message(
+            {
+                "id": f"{CHAT}-{self.rows}",
+                "threadId": CHAT,
+                "role": role,
+                "content": content,
+                "createdAt": self.rows + 2,
+                "parentId": f"{CHAT}-{self.rows - 1}" if self.rows else None,
+                "metadata": {"custom": {"contextTruncation": truncation}} if truncation else {},
+            }
+        )
+        self.rows += 1
+
+    def say(self, text, calls = 0, notice_at = None, stop_after = None):
+        """One message; returns the prompts sent for it and the merged report the page saves."""
+        self._save("user", _text(text))
+        self.history.append({"role": "user", "content": text})
+        first = len(self.payloads)
+        commands = [f"step {first}-{index}" for index in range(calls)]
+        self.streams[:] = [
+            [
+                loop._tool_call_sse("terminal", {"command": command}, f"call-{command}"),
+                loop._finish("tool_calls"),
+                loop._done(),
+            ]
+            for command in commands
+        ]
+        if notice_at is not None:
+            plan = "I will now read the next file with the terminal."
+            self.streams.insert(
+                notice_at, [loop._sse({"content": plan}), loop._finish("stop"), loop._done()]
+            )
+        self.streams.append(
+            [loop._sse({"content": "Done."}), loop._finish("stop"), loop._done()]
+        )
+        report, results = {}, {}
+        for event in self.backend.generate_chat_completion_with_tools(
+            messages = [dict(message) for message in self.history],
+            tools = TOOLS,
+            max_tool_iterations = 999,
+            context_overflow = "truncate_oldest",
+            max_tokens = WINDOW,
+            nudge_tool_calls = True,
+            **({"thread_id": CHAT} if self.saved else {}),
+        ):
+            if event.get("type") == "context_truncated":
+                report.update(event)
+            if event.get("type") == "tool_end":
+                results[event["tool_call_id"]] = event["result"]
+            if stop_after and len(results) >= stop_after:
+                break
+        parts = []
+        for command in commands:
+            call_id = f"call-{command}"
+            if call_id not in results:
+                continue
+            arguments = {"command": command}
+            function = {"name": "terminal", "arguments": json.dumps(arguments)}
+            self.history += [
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{"id": call_id, "type": "function", "function": function}],
+                },
+                {"role": "tool", "tool_call_id": call_id, "name": "terminal", "content": results[call_id]},
+            ]
+            parts.append(
+                {
+                    "type": "tool-call",
+                    "toolCallId": call_id,
+                    "toolName": "terminal",
+                    "args": arguments,
+                    "argsText": function["arguments"],
+                    "result": results[call_id],
+                }
+            )
+        if not stop_after:
+            self.history.append({"role": "assistant", "content": "Done."})
+            parts += _text("Done.")
+        self._save("assistant", parts, report or None)
+        return [list(map(_plain, sent["messages"])) for sent in self.payloads[first:]], report
+
+
+@pytest.fixture
+def chat(rag_conn, stub_embeddings, monkeypatch):
+    return lambda **options: Chat(monkeypatch, **options)
+
+
+def _results(prompt):
+    return [text for role, text, _ in prompt if role == "tool"]
+
+
+@pytest.mark.parametrize(
+    "saved, notice_at", [(True, None), (True, 30), (True, 38), (False, None)]
+)
+def test_the_next_message_goes_on_from_the_prompt_of_the_run(chat, saved, notice_at):
+    chat = chat(saved = saved)
+    sent, report = chat.say("Read all files.", calls = CALLS, notice_at = notice_at)
+    assert report["dropped_messages"] and len(_results(sent[-1])) < CALLS
+
+    for text in ("Make a commit.", "Thanks."):
+        before = [*sent[-1], ("assistant", "Done.", [])]
+        sent, report = chat.say(text)
+        assert sent[0] == [*before, ("user", text, [])]
+        assert not report.get("checkpoint_started")
+
+
+def test_a_stopped_run_keeps_its_results_too(chat):
+    chat = chat()
+    sent, _ = chat.say("Read all files.", calls = CALLS, stop_after = 34)
+    before = sent[-1]
+    sent, report = chat.say("Make a commit.")
+    assert sent[0][: len(before)] == before
+    assert not report["checkpoint_started"]
+
+
+def test_the_cut_outlives_a_restart(chat):
+    chat = chat()
+    sent, _ = chat.say("Read all files.", calls = CALLS)
+    kept = _results(sent[-1])
+    turn_record._SENT.clear()
+    llama_cpp._LIVE_TOOL_TURNS.clear()
+    sent, report = chat.say("Make a commit.")
+    assert not report["checkpoint_started"]
+    # Not the record of the run: two notes that stand for the removed results.
+    assert _results(sent[0]) == kept[-len(_results(sent[0])) :] and len(kept) - len(_results(sent[0])) <= 2
+
+
+@pytest.mark.parametrize("change", ["smaller window", "edited"])
+def test_a_cut_that_no_longer_fits_the_chat_compacts_as_before(chat, change):
+    chat = chat()
+    chat.say("Read all files.", calls = CALLS)
+    if change == "smaller window":
+        chat.backend._effective_context_length = WINDOW // 4
+    else:
+        for message in chat.history:
+            for call in message.get("tool_calls") or ():
+                call["id"] = "new-" + call["id"]
+            if message["role"] == "tool":
+                message["tool_call_id"] = "new-" + message["tool_call_id"]
+    sent, report = chat.say("Make a commit.")
+    assert report["checkpoint_started"]
+    assert len(_results(sent[0])) < 8
+
+
+def test_another_chat_never_gets_the_record(monkeypatch):
+    monkeypatch.setattr(turn_record, "_SENT", collections.OrderedDict())
+    turn_record.TurnRecord(list, ("me", "a")).remember("call-1", [{"role": "tool", "content": "mine"}])
+    for other in (("me", "b"), ("you", "a"), None):
+        assert turn_record.TurnRecord(list, other).earlier("call-1") == []
+    assert turn_record.TurnRecord(list, ("me", "a")).earlier("call-2") == []
+    assert turn_record.TurnRecord(list, ("me", "a")).earlier("call-1")[0]["content"] == "mine"

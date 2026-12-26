@@ -370,6 +370,7 @@ def _fit_context(messages, **kwargs):
     recovering_thought = kwargs.pop("recovering_thought", False)
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
     sticky_exchanges = kwargs.pop("sticky_exchanges", None)
+    sticky_call = kwargs.pop("sticky_call", None)
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     retain_tool_receipts = kwargs.pop("retain_tool_receipts", False)
     replay_only = bool(kwargs.pop("replay_only", False))
@@ -404,6 +405,7 @@ def _fit_context(messages, **kwargs):
                 else False,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
+                sticky_call = sticky_call,
                 checkpoint_source = checkpoint_source,
                 retain_tool_receipts = retain_tool_receipts,
                 replay_only = True,
@@ -428,6 +430,7 @@ def _fit_context(messages, **kwargs):
                 searchable = False,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
+                sticky_call = sticky_call,
                 checkpoint_source = checkpoint_source,
                 retain_tool_receipts = retain_tool_receipts,
                 **kwargs,
@@ -456,6 +459,7 @@ def _fit_context(messages, **kwargs):
                 recovering_thought = recovering_thought,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
+                sticky_call = sticky_call,
                 checkpoint_source = checkpoint_source,
                 **kwargs,
             )
@@ -2680,6 +2684,14 @@ def _sticky_compaction_details(
             return 0, False, False
         if recap is not None and all(origins):
             recap["sticky_exchanges"] = min(exchanges)
+            from core.inference.checkpoint import cut_inside_turn
+
+            call = states[0].truncation.get("boundary_call") if len(states) == 1 else None
+            inside = cut_inside_turn(_branch_non_system(branch_messages), call)
+            if inside:
+                recap["sticky_call"] = call
+                # Every message before it but the request.
+                boundaries = [inside[1] - 1]
             if min(thoughts):
                 recap["sticky_thoughts"] = min(thoughts)
         return min(boundaries), all(origins), all(manual)
@@ -3104,6 +3116,14 @@ def _sticky_key(thread_id: str) -> tuple[str, str]:
     return current_account_id(), thread_id
 
 
+def _record_key(thread_id: Optional[str], messages: list[dict]) -> tuple:
+    if thread_id:
+        return _sticky_key(thread_id)
+    # Not saved: known by how it opens. The call it was cut at has to be in it too.
+    opening = next((_user_text(m) for m in messages if m.get("role") == "user"), "")
+    return *_sticky_key(""), _message_digest({"content": opening})
+
+
 def _stored_recall_prefixes(thread_id: str) -> list[str]:
     with _STICKY_RECALL_LOCK:
         state = _STICKY_RECALL.get(_sticky_key(thread_id)) or {}
@@ -3485,9 +3505,13 @@ def _live_tool_turn_tail(turn: dict) -> Optional[list]:
     sent, start = turn["sent"], turn["start"]
     if not sent or len(sent) <= len(start):
         return None
-    if tuple(_message_digest(message) for message in sent[: len(start)]) != start:
-        return None  # compacted or fitted: the sent prompt no longer extends the request
     tail = sent[len(start) :]
+    if turn.get("call"):
+        tail = turn["after_cut"]
+        if not tail:
+            return None
+    elif tuple(_message_digest(message) for message in sent[: len(start)]) != start:
+        return None  # compacted or fitted: the sent prompt no longer extends the request
     last = tail[-1]
     if not isinstance(last, dict) or (
         last.get("role") == "assistant" and not last.get("tool_calls")
@@ -3517,6 +3541,8 @@ def _splice_live_tool_turns(
     """Restores matching earlier tool turns as last sent; the final answer stays as the client sent it."""
     if not thread_id:
         return messages
+    from core.inference.checkpoint import cut_inside_turn
+
     with _LIVE_TOOL_TURNS_LOCK:
         turns = list((_LIVE_TOOL_TURNS.get(thread_id) or {}).values())
     plans = []
@@ -3547,6 +3573,11 @@ def _splice_live_tool_turns(
         tail = _live_tool_turn_tail(turn)
         if tail is None:
             continue
+        if turn.get("call"):
+            inside = cut_inside_turn(messages[:user_at], turn["call"])
+            if inside is None:
+                continue
+            start = inside[1]
         replayed = messages[start : user_at - 1]
         ids = _tool_result_ids(tail)
         if ids is None or ids != _tool_result_ids(replayed):
@@ -68128,7 +68159,10 @@ class LlamaCppBackend:
             return _live_branch
 
         # Read only when a fit resets, which is before the branch gets the messages it drops.
-        _turn_record = TurnRecord(lambda: [*_live_branch, *_new_to_branch(conversation)])
+        _turn_record = TurnRecord(
+            lambda: [*_live_branch, *_new_to_branch(conversation)],
+            _record_key(thread_id, conversation),
+        )
 
         def _keep_recalled(anchored: list[dict]) -> None:
             nonlocal _conversation_recall_done
@@ -68670,7 +68704,11 @@ class LlamaCppBackend:
 
         def _sendable(messages, markup_cache):
             if _live_turn is not None:
-                _live_turn["sent"] = list(messages)
+                _live_turn.update(
+                    sent = list(messages),
+                    call = _turn_record.cut,
+                    after_cut = _turn_record.after_cut(messages),
+                )
             sent = neutralize_control_markup_in_messages(
                 tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
             )

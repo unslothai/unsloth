@@ -9,8 +9,9 @@ import json
 import math
 import os
 import re
+import threading
 from bisect import bisect_right
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -19,7 +20,7 @@ from itertools import accumulate, chain, groupby, islice, zip_longest
 from typing import NamedTuple, Optional
 
 from core.inference import instruction_pin
-from core.inference.checkpoint import _followup_index, _text_of
+from core.inference.checkpoint import _followup_index, _text_of, remember_cut, same_cut
 from core.inference.context_window import (
     _reply_floor,
     _reply_shows_execution,
@@ -1095,9 +1096,19 @@ class _Notes:
         ]
 
 
+# The record each chat's newest cut was sent with. Sent again, the next message finds its prompt in the cache.
+_SENT: OrderedDict = OrderedDict()
+_SENT_CHATS = 32
+_SENT_LOCK = threading.Lock()
+
+
 class TurnRecord:
-    def __init__(self, branch: Callable[[], list[dict]]):
+    def __init__(self, branch: Callable[[], list[dict]], chat: Optional[tuple] = None):
         self._branch = branch
+        self._chat = chat
+        # The last call the newest cut inside this turn took, and what stands in its place.
+        self.cut: Optional[str] = None
+        self._between: list[dict] = []
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
         # Each compaction goes through all the removed results again: what a passage says stays.
@@ -1114,6 +1125,36 @@ class TurnRecord:
 
     def owns(self, message: dict) -> bool:
         return id(message) in self._made
+
+    def remember(self, call_id: Optional[str], between: list[dict]) -> None:
+        self.cut, self._between = call_id, between
+        if self._chat is None or not call_id:
+            return
+        with _SENT_LOCK:
+            _SENT.pop(self._chat, None)
+            _SENT[self._chat] = call_id, between
+            while len(_SENT) > _SENT_CHATS:
+                _SENT.popitem(last = False)
+
+    def after_cut(self, prompt: list[dict]) -> list[dict]:
+        """What the running turn was sent with after that place."""
+        between = {id(message) for message in self._between}
+        place = max((i for i, message in enumerate(prompt) if id(message) in between), default = None)
+        return prompt[place + 1 :] if self.cut and place is not None else []
+
+    def cut_before(self) -> Optional[str]:
+        """The cut of this chat, for one whose messages Studio does not save."""
+        with _SENT_LOCK:
+            return _SENT.get(self._chat, (None,))[0]
+
+    def earlier(self, call_id: Optional[str]) -> list[dict]:
+        """What a cut inside an earlier turn was sent with in place of the calls up to that one."""
+        with _SENT_LOCK:
+            sent, made = _SENT.get(self._chat, (None, []))
+        if sent != call_id:
+            return []
+        self._made.update((id(message), message) for message in made)
+        return list(made)
 
     def originals(self, messages: list[dict]) -> list[dict]:
         return [message for message in messages if id(message) not in self._made]
@@ -1356,7 +1397,29 @@ def fit_without_reset(
 
     prompt_target = context_window.prompt_budget(context_length, max_tokens)
     draft = turn_record.open(messages, source)
-    if draft is None:
+
+    def report(dropped: int, before: int, after: int) -> dict:
+        return {
+            "dropped_messages": dropped,
+            "prompt_tokens_before": before,
+            "prompt_tokens_after": after,
+            "context_length": context_length,
+            "fits": True,
+        }
+
+    # No call yet in this turn: where the last one was cut while it ran, its prompt goes on.
+    cut = (
+        same_cut(
+            messages,
+            turn_record.cut_before(),
+            turn_record,
+            protected_message_ids = protected_message_ids,
+            estimate_message = estimate_message,
+        )
+        if draft is None and not force
+        else None
+    )
+    if draft is None and cut is None:
         return None
     base = turn_record.originals(messages)
     # Proves a long history too long from its newest part, without rendering all of it.
@@ -1374,12 +1437,15 @@ def fit_without_reset(
             prompt_target + 1,
             context_window._calibrated_total(total, window, window_tokens, estimate_message),
         )
+    if cut is not None:
+        tokens = count_tokens(cut[0])
+        return None if tokens > prompt_target else (cut[0], report(cut[1], before, tokens))
     ratio = context_window.clamp_compaction_headroom_ratio(headroom_ratio)
     if ratio is None:
         ratio = context_window._COMPACTION_HEADROOM_RATIO
     hold_target = prompt_target - int(prompt_target * ratio)
 
-    def cut(least: int) -> tuple[list[dict], int, bool]:
+    def shortened(least: int) -> tuple[list[dict], int, bool]:
         kept, _ = context_window.truncate_oldest_messages(
             base,
             1.0,
@@ -1391,10 +1457,10 @@ def fit_without_reset(
         return kept, tokens, tokens <= hold_target - draft.reserve(kept, prompt_target)
 
     low, high = max(least_dropped, sticky_dropped or 0), len(base)
-    kept, tokens, roomy = cut(high)
+    kept, tokens, roomy = shortened(high)
     while roomy and low < high:
         middle = (low + high) // 2
-        trial = cut(middle)
+        trial = shortened(middle)
         if trial[2]:
             kept, tokens, high = trial[0], trial[1], middle
         else:
@@ -1424,13 +1490,8 @@ def fit_without_reset(
         count_tokens = count_tokens,
         searchable = searchable,
     )
-    return projected, {
-        "dropped_messages": len(messages) - len(kept),
-        "prompt_tokens_before": before,
-        "prompt_tokens_after": tokens,
-        "context_length": context_length,
-        "fits": True,
-    }
+    remember_cut(messages, kept, projected, source, turn_record)
+    return projected, report(len(messages) - len(kept), before, tokens)
 
 
 __all__ = [

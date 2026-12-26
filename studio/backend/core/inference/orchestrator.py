@@ -3973,7 +3973,7 @@ class InferenceOrchestrator:
     ):
         """Runs the safetensors tool loop in the parent, calling the worker per turn; events match GGUF's."""
         from core.inference.chat_template_helpers import trailing_assistant_resume_kind
-        from core.inference.llama_cpp import _compaction_reporter
+        from core.inference.llama_cpp import _compaction_reporter, _record_key
         from core.inference.safetensors_agentic import run_safetensors_tool_loop
         from core.inference.tools import execute_tool
         from core.inference.turn_record import TurnRecord
@@ -4135,7 +4135,7 @@ class InferenceOrchestrator:
                 *(m for m in _current if id(m) not in known and m.get("role") != "user"),
             ]
 
-        _turn_record = TurnRecord(_whole_turn)
+        _turn_record = TurnRecord(_whole_turn, _record_key(thread_id, initial))
         # Later fits run on the cut history, so the cut stays put even without a saved thread.
         _loop_cut = False
         # Loop notices are user turns, so the fit stops protecting the question as the newest user turn.

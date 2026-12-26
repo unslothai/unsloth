@@ -777,6 +777,7 @@ export interface OpenAIChatChunk {
     shared_prompt_tokens?: number;
     // Stops repeated refits advancing past evicted turns.
     boundary_messages?: number;
+    boundary_call?: string | null;
     // absent for a rolling cut
     checkpoint?: boolean;
     checkpoint_started?: boolean;

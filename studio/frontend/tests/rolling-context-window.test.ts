@@ -378,3 +378,10 @@ test("later tool-loop fits cannot erase a checkpoint started earlier in the same
   assert.equal(shouldShowCompactionNotice(merged, 0), true);
   assert.equal(shouldShowCompactionNotice({ ...merged, checkpoint_started: false }, 0), false);
 });
+
+test("the message after a run that was compacted while it worked shows no second notice", () => {
+  const next = { dropped_messages: 18, boundary_messages: 18, checkpoint_started: false, fits: true };
+  assert.equal(shouldShowCompactionNotice({ ...next, boundary_call: "call-17" }, 0), false);
+  assert.equal(shouldShowCompactionNotice({ ...next, boundary_call: null }, 0), true);
+  assert.equal(shouldShowCompactionNotice({ ...next, boundary_call: "call-40", checkpoint_started: true }, 18), true);
+});

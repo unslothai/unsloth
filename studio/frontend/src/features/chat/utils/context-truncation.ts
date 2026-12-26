@@ -41,7 +41,9 @@ export function shouldShowCompactionNotice(
   return (
     promptWasShortened(truncation) &&
     (truncation.checkpoint_started === true ||
-      compactionBoundary(truncation) > previousBoundary)
+      // The cut an earlier run made while it worked: its own notice stands in that run.
+      (compactionBoundary(truncation) > previousBoundary &&
+        !(truncation.checkpoint_started === false && truncation.boundary_call)))
   );
 }
 

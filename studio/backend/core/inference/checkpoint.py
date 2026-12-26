@@ -533,6 +533,73 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
     return next((index for index in reversed(real) if matches(messages[index])), None)
 
 
+def cut_inside_turn(messages: list[dict], call_id: Optional[str]) -> Optional[tuple[int, int]]:
+    """(request, first message left) of the turn a cut went through while it ran; ``call_id`` left last."""
+    for at in reversed(range(len(messages) if call_id else 0)):
+        calls = messages[at].get("tool_calls") or ()
+        if any(isinstance(call, dict) and call.get("id") == call_id for call in calls):
+            break
+    else:
+        return None
+    asked = next((i for i in reversed(range(at)) if messages[i].get("role") == "user"), None)
+    at += 1
+    while at < len(messages) and messages[at].get("role") == "tool":
+        at += 1
+    return None if asked is None or at == len(messages) else (asked, at)
+
+
+def same_cut(
+    messages: list[dict],
+    call_id: Optional[str],
+    turn_record: Optional["TurnRecord"],
+    *,
+    protected_message_ids: Optional[set[int]] = None,
+    estimate_message: Callable[[dict], int] = estimate_message_tokens,
+) -> Optional[tuple[list[dict], int]]:
+    """The cut a finished turn was sent with while it ran, so that the next message goes on from that prompt."""
+    inside = cut_inside_turn(messages, call_id)
+    if inside is None:
+        return None
+    asked, at = inside
+    # With its request held, the turn leaves call by call instead of whole.
+    held = {*(protected_message_ids or ()), *(id(m) for m in (messages[asked], *messages[at:]))}
+    kept, dropped = truncate_oldest_messages(
+        messages,
+        1.0,
+        protected_message_ids = held,
+        min_dropped = len(messages),
+        estimate_message = estimate_message,
+    )
+    if turn_record is not None:
+        place = next(i for i, message in enumerate(kept) if message is messages[at])
+        kept = [*kept[:place], *turn_record.earlier(call_id), *kept[place:]]
+    return (kept, dropped) if dropped else None
+
+
+def remember_cut(
+    messages: list[dict],
+    kept: list[dict],
+    sent: list[dict],
+    source: Optional[list[dict]],
+    turn_record: Optional["TurnRecord"],
+) -> Optional[str]:
+    """The last call of the running turn that this cut took, None when it took none."""
+    asked, alive = _followup_index(messages, source), {id(message) for message in kept}
+    call_id, left = None, set()
+    for message in messages[len(messages) if asked is None else asked + 1 :]:
+        if not message.get("tool_calls"):
+            continue
+        if id(message) in alive:
+            left.add(id(message))
+        else:
+            call_id, left = message["tool_calls"][-1].get("id"), set()
+    if turn_record is not None:
+        start = _followup_index(sent, source)
+        end = next((i for i, message in enumerate(sent) if id(message) in left), len(sent))
+        turn_record.remember(call_id, sent[start + 1 : end] if start is not None else [])
+    return call_id
+
+
 def _completed_turn(messages: list[dict], end: int) -> Optional[tuple[int, ...]]:
     answer = end - 1
     if answer < 1:
@@ -990,6 +1057,8 @@ def fit_checkpoint_context(
     recovering_thought: bool | str = False,
     sticky_manual: bool = False,
     sticky_exchanges: Optional[int] = None,
+    # Set when the cut in force went through a turn while it ran: the last call it took.
+    sticky_call: Optional[str] = None,
     # The client's request, when `messages` is a tool loop's conversation.
     checkpoint_source: Optional[list[dict]] = None,
     retain_tool_receipts: bool = False,
@@ -1167,7 +1236,13 @@ def fit_checkpoint_context(
     dropped = 0
     is_new_epoch = False
     if sticky_dropped > 0 and (initial_tokens > prompt_target or sticky_manual) and not force_reset:
-        candidate, replayed = truncate_oldest_messages(
+        candidate, replayed = same_cut(
+            messages,
+            sticky_call,
+            turn_record,
+            protected_message_ids = protected_message_ids,
+            estimate_message = estimate_message,
+        ) or truncate_oldest_messages(
             fitted,
             1.0,
             protected_message_ids = protected_message_ids,
@@ -1366,6 +1441,9 @@ def fit_checkpoint_context(
                 count_tokens = count_tokens,
                 searchable = _resolved(searchable),
             )
+    boundary_call = sticky_call
+    if is_new_epoch:
+        boundary_call = remember_cut(messages, fitted, projected, checkpoint_source, turn_record)
     if retain_tool_receipts and dropped and not (force_reset or sticky_manual):
         from core.inference.completed_tools import with_tool_receipts
         projected, current_tokens = with_tool_receipts(
@@ -1381,6 +1459,7 @@ def fit_checkpoint_context(
         "checkpoint_started": is_new_epoch,
         "kept_turns": turns,
         "boundary_exchanges": retained,
+        "boundary_call": boundary_call,
         "carried_forward_chars": len(block),
         # Explicit on a new epoch: the client merges a reply's fits, so a stale True would persist.
         **({"manual": force_reset} if is_new_epoch else {"manual": True} if sticky_manual else {}),
