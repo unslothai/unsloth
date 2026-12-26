@@ -145,6 +145,18 @@ def test_a_resumed_run_keeps_the_decision(model, tmp_path):
     assert _layers(again) == _layers(first) and min(_layers(first)) > 0
 
 
+def test_a_resumed_stage_that_had_no_room_keeps_its_base(model, tmp_path):
+    kw = dict(trainer = "sft", dtype = "auto", env = ENV)
+    args = dict(save_strategy = "steps", save_steps = 1, max_steps = 1)
+    first = script.train(str(tmp_path), "two", model, "pp=2", 2, args = args, no_room = [1], **kw)
+    checkpoint = str(tmp_path / "two_run" / "checkpoint-1")
+    args = dict(max_steps = 2)
+    again = script.train(
+        str(tmp_path), "again", model, "pp=2", 2, args = args, resume = checkpoint, **kw
+    )
+    assert _layers(again) == _layers(first) and _layers(first)[0] > 0 == _layers(first)[1]
+
+
 @pytest.mark.parametrize("trainer", ["sft", "dpo"])
 def test_stages_convert_a_4bit_base(model, trainer, tmp_path):
     pytest.importorskip("bitsandbytes")
@@ -155,6 +167,40 @@ def test_stages_convert_a_4bit_base(model, trainer, tmp_path):
     found = [log.split("CONVERTS ")[1].split()[0] for log in logs]
     # Every target layer of a stage, minus the one MLP output with the huge activation on the first stage.
     assert found == [str(LAYERS // 2 * 7 - 1), str(LAYERS // 2 * 7)]
+
+
+def test_a_second_trainer_keeps_and_records_the_int8_base(monkeypatch):
+    from types import SimpleNamespace
+
+    import torch
+
+    from unsloth.models import int8_lora_ddp, int8_lora_stage as stages
+
+    model = torch.nn.Module()
+    model.__dict__[stages._PENDING] = True
+    stage = SimpleNamespace(model = model, num_stages = 2, stage_index = 0, group = None)
+
+    def gather(
+        every,
+        mine,
+        group = None,
+    ):
+        every[:] = [mine, mine]
+
+    converted = []
+    monkeypatch.setattr(torch.distributed, "all_gather_object", gather)
+    monkeypatch.setattr(
+        stages, "_refusal", lambda *a: ("moved" if converted else None, False, False)
+    )
+    monkeypatch.setattr(stages, "_spike_layers", lambda *a: {})
+    monkeypatch.setattr(stages, "_convert", lambda *a: converted.append(1) or 5)
+    for _ in range(2):
+        trainer = SimpleNamespace(state = SimpleNamespace(stateful_callbacks = {}))
+        stages.settle(trainer, stage, {})
+        assert int8_lora_ddp._recorded_layers(trainer) == 10
+        assert int8_lora_ddp._recorded_layers(trainer, 1, 2) == 5
+        assert trainer._unsloth_int8_lora_auto_settled
+    assert converted == [1]
 
 
 def test_a_stage_stays_on_its_gpu_when_weights_wait_in_host_ram():

@@ -14,6 +14,7 @@ import torch
 
 _PENDING = "_unsloth_int8_lora_stage"
 _SETTLED = "_unsloth_int8_lora_stage_settled"
+_LAYERS = "_unsloth_int8_lora_stage_layers"  # of every stage: on the model, and on each trainer that trains it
 
 
 def plain_pipeline_launch():
@@ -243,14 +244,17 @@ def settle(trainer, stage, inputs):
     model = stage.model
     if not _pending(model):
         return None
+    if any(model.__dict__.get(_LAYERS, ())):
+        return _note_layers(trainer, model.__dict__[_LAYERS])  # converted under an earlier trainer
     inputs = _as_batch(inputs)
     import torch.distributed as dist
 
     from . import float8_training as f8t
-    from .int8_lora_ddp import _recorded_layers, keep_record
+    from .int8_lora_ddp import _recorded_layers
 
     try:
-        why, nf4, told = _refusal(trainer, stage, inputs, _recorded_layers(trainer))
+        recorded = _recorded_layers(trainer, stage.stage_index, stage.num_stages)
+        why, nf4, told = _refusal(trainer, stage, inputs, recorded)
     except Exception as error:
         why, nf4, told = f"{type(error).__name__}: {error}", False, True
     every = [None] * stage.num_stages
@@ -273,15 +277,24 @@ def settle(trainer, stage, inputs):
             )
         if why is None:
             count = _convert(trainer, stage, inputs, nf4)
-            # The last stage runs the trainer's own step too, which would decide once more.
-            trainer.__dict__["_unsloth_int8_lora_auto_settled"] = True
     counts = [None] * stage.num_stages
     dist.all_gather_object(counts, count, group = stage.group)
     if stage.stage_index == 0:
         _report(every, counts)
-    trainer.__dict__["_unsloth_int8_lora_ddp_layers"] = sum(counts)
-    keep_record(trainer)
+    model.__dict__[_LAYERS] = counts
+    _note_layers(trainer, counts)
     return count
+
+
+def _note_layers(trainer, counts):
+    from .int8_lora_ddp import keep_record
+
+    if any(counts):
+        # The last stage runs the trainer's own step too, which would decide once more.
+        trainer.__dict__["_unsloth_int8_lora_auto_settled"] = True
+    trainer.__dict__["_unsloth_int8_lora_ddp_layers"] = sum(counts)
+    trainer.__dict__[_LAYERS] = counts
+    keep_record(trainer)
 
 
 def _report(reasons, counts):

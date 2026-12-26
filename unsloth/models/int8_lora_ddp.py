@@ -127,11 +127,19 @@ def _lowest(ddp, values):
     return _reduce(ddp, values, torch.distributed.ReduceOp.MIN)
 
 
-def _recorded_layers(trainer):
-    """Layers in int8 when the resumed checkpoint was saved (0: none), else -1."""
+def _recorded_layers(
+    trainer,
+    stage = 0,
+    stages = 1,
+):
+    """Layers in int8 when the resumed checkpoint was saved (0: none), else -1. Of this pipeline stage alone when the
+    run has as many stages as then."""
     record = getattr(getattr(trainer, "state", None), "stateful_callbacks", None)
     record = record.get(RECORD_KEY) if isinstance(record, dict) else None
     layers = record.get("int8_layers") if isinstance(record, dict) else None
+    counts = record.get("stages") if isinstance(record, dict) else None
+    if isinstance(counts, list) and len(counts) == stages:
+        layers = counts[stage]
     return layers if isinstance(layers, int) and layers >= 0 else -1
 
 
@@ -143,6 +151,9 @@ def keep_record(trainer):
     record = getattr(getattr(trainer, "state", None), "stateful_callbacks", None)
     if isinstance(record, dict) and RECORD_KEY not in record:
         record[RECORD_KEY] = {"int8_layers": layers}
+        counts = trainer.__dict__.get("_unsloth_int8_lora_stage_layers")
+        if counts is not None:
+            record[RECORD_KEY]["stages"] = counts
 
 
 def _lora_bases(model):
