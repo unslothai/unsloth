@@ -28,9 +28,8 @@ export interface TrainingStartRequest {
   load_in_4bit: boolean;
   max_seq_length: number;
   vision_image_size?: number | null;
-  /** Only enable for repos you trust. */
   trust_remote_code?: boolean;
-  /** sha256 fingerprint pinning user approval of this exact custom-code version. */
+  /** sha256 of the exact custom code the user approved. */
   approved_remote_code_fingerprint?: string | null;
   hf_dataset: string | null;
   dataset_known_cached?: boolean;
@@ -76,7 +75,7 @@ export interface TrainingStartRequest {
   offload_layers: number | "auto";
   offload_vram_gb: number | null;
   offload_vram_gb_per_device: (number | null)[] | null;
-  /** Multi-GPU hosts only; absent = the backend's legacy single / layer-split choice. */
+  /** Multi-GPU only; absent = backend picks single or layer split. */
   parallel_mode?: ParallelModeChoice;
   parallel_spec?: string;
   gpu_ids?: number[];
@@ -111,14 +110,12 @@ export interface TrainingStartRequest {
   enable_tensorboard: boolean;
   tensorboard_dir: string | null;
   resume_from_checkpoint?: string | null;
-  /** Omitted unless the user turned drafter training on (requests stay byte-identical otherwise). */
+  /** Omitted unless enabled, so requests stay byte-identical. */
   drafter?: DrafterTrainingRequest;
   grpo?: GrpoTrainingRequest;
-  /** DPO / ORPO / KTO runs only (training_type names the method). */
   preference?: PreferenceTrainingRequest;
 }
 
-/** Unset (null) columns auto-detect; unset numbers keep TRL's defaults. */
 export interface PreferenceTrainingRequest {
   prompt_column: string | null;
   chosen_column: string | null;
@@ -141,7 +138,6 @@ export interface GrpoRewardRequest extends GrpoRewardOptions {
   target_chars?: number;
 }
 
-/** Unset (null) optional fields keep Unsloth's GRPO defaults. */
 export interface GrpoTrainingRequest {
   prompt_column: string | null;
   answer_column: string | null;
@@ -168,7 +164,6 @@ export interface DrafterTrainingRequest {
   draft_steps: number;
 }
 
-/** GET /api/train/drafter-capability: which drafter this model can train, and where it runs. */
 export interface DrafterCapability {
   model_name: string;
   has_native_mtp: boolean;
@@ -179,7 +174,7 @@ export interface DrafterCapability {
   llama_cpp: boolean;
   dspark?: boolean;
   dspark_reason?: string | null;
-  /** The probe could not run (timeout, crash): retried, never a refusal. */
+  /** A failed probe (timeout, crash) is retried, not a refusal. */
   inconclusive?: boolean;
 }
 

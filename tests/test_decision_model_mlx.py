@@ -186,7 +186,7 @@ def test_decision_helpers_are_one_torch_free_module_for_both_backends():
     assert unsloth._decision_mlx._metrics is common._metrics
     root = Path(unsloth.__file__).parent / "models"
     shared = ast.parse((root / "_decision_common.py").read_text(encoding = "utf-8")).body
-    # Loaded by path on MLX, where unsloth.models and its torch imports are never imported.
+    # MLX loads this file by path, never importing unsloth.models or torch.
     modules = [a.name for n in shared if isinstance(n, ast.Import) for a in n.names]
     modules += [n.module for n in shared if isinstance(n, ast.ImportFrom)]
     assert {name.split(".")[0] for name in modules}.isdisjoint({"torch", "transformers"})
@@ -217,7 +217,7 @@ def clef_checkpoint(tmp_path, monkeypatch):
 
     text = {"model_type": "qwen3_5_text", "hidden_size": 64, "intermediate_size": 128}
     text.update(num_hidden_layers = 4, num_attention_heads = 2, num_key_value_heads = 1)
-    # The default recurrent state is the full model's, megabytes per token whatever the hidden size.
+    # The default recurrent state is megabytes per token whatever the hidden size.
     text.update(linear_num_value_heads = 4, linear_num_key_heads = 2)
     text.update(linear_key_head_dim = 32, linear_value_head_dim = 16)
     args = qwen3_5.ModelArgs(model_type = "qwen3_5", text_config = {**text, "vocab_size": 512})
@@ -242,7 +242,7 @@ def clef_checkpoint(tmp_path, monkeypatch):
             stored = mx.load(weights).items()
             model.update(tree_unflatten([(renamed(k, False), kernel(v)) for k, v in stored]))
         if quantized:
-            # Stands in for the loader's 4-bit quantization, finely enough to compare with the saved model.
+            # Stands in for the loader's 4-bit quantization, at 8 bits to compare with the saved model.
             nn.quantize(model, group_size = 64, bits = 8)
         return model
 
@@ -280,7 +280,6 @@ def test_clef_trains_calibrates_saves_and_reloads(
     model, tokenizer = FastDecisionModel.from_pretrained(
         str(clef_checkpoint), full_finetuning = full, max_seq_length = 2048, load_in_4bit = four_bit
     )
-    # Full fine-tuning drops the 4-bit request, as the torch loader does.
     quantized = any(name.endswith("scales") for name, _ in tree_flatten(model.parameters()))
     assert quantized == (four_bit and not full)
     model = FastDecisionModel.get_peft_model(model, r = 8, lora_alpha = 16)
@@ -291,7 +290,7 @@ def test_clef_trains_calibrates_saves_and_reloads(
     assert (report["total"], report["skipped"], len(items)) == (121, 1, 40)
     assert "instructions" in report["reason"] and sum(len(item["labels"]) for item in held) == 30
     assert max(len(item["input_ids"]) for item in items) == 2048 == len(items[0]["input_ids"])
-    # Scored per question, typed as the shared metrics number them: choice, score, noul.
+    # qtype numbers from the shared metrics: 0 choice, 1 score, 2 noul.
     assert [
         q["qtype"] for q in unsloth._decision_mlx._decision_logits(model, tokenizer, held[:1])[1]
     ] == [
@@ -318,7 +317,6 @@ def test_clef_trains_calibrates_saves_and_reloads(
     assert full != any(name.endswith("lora_b") for name in trained)
     assert FastDecisionModel.calibrate(model, tokenizer, held)["fitted_types"] == [0, 1, 2]
     calibrated = FastDecisionModel.evaluate(model, tokenizer, held, batch_size = 4)
-    # A backbone frozen after it trained is still saved as trained, and stays frozen.
     FastDecisionModel.freeze_backbone(model)
     with pytest.raises(ValueError, match = "saved over"):
         model.save_pretrained_merged(clef_checkpoint)
@@ -333,7 +331,6 @@ def test_clef_trains_calibrates_saves_and_reloads(
     held = FastDecisionModel.build_dataset([rows[item["row"]] for item in held], tokenizer, served)
     loss = FastDecisionModel.evaluate(served, tokenizer, held[0])["loss"]
     assert loss == pytest.approx(calibrated["loss"], abs = 3e-2)
-    # save_pretrained keeps LoRA adapters as adapters over their base; a full fine-tune has none and saves merged.
     model.save_pretrained(tmp_path / "lora")
     assert (tmp_path / "lora" / "adapter_model.safetensors").exists() != full
     assert (tmp_path / "lora" / "model.safetensors").exists() == full
@@ -346,26 +343,21 @@ def test_clef_trains_calibrates_saves_and_reloads(
         loss, abs = 3e-2
     )
     if not full:
-        # Loaded adapters are the ones that go on training, and they save as adapters again.
         with pytest.raises(RuntimeError, match = "already added"):
             FastDecisionModel.get_peft_model(again, r = 64)
         tuned = dict(tree_flatten(again.trainable_parameters()))
         assert sorted(tuned) == sorted(trained)
         assert {v.shape[1] for k, v in tuned.items() if k.endswith("lora_a")} == {8}
         again.save_pretrained(tmp_path / "again")
-        # Without a decision config, the adapters still name their base.
         (tmp_path / "again" / "unsloth_decision_config.json").unlink()
         bare = FastDecisionModel.from_pretrained(str(tmp_path / "again"))[0]
         assert bare.decision_config["base_model"] == str(clef_checkpoint)
-        # Merged, they go into the base's weights, which the adapter folder does not hold.
         again.save_pretrained_merged(tmp_path / "whole")
         whole, tokenizer = FastDecisionModel.from_pretrained(str(tmp_path / "whole"))
         merged = FastDecisionModel.evaluate(whole, tokenizer, held[0])["loss"]
         assert merged == pytest.approx(loss, abs = 3e-2)
-    # The GGUF export converts a merged save, whatever the model trained through.
     seen, gguf = [], unsloth._decision_mlx._decision_gguf()
     monkeypatch.setattr(gguf, "_converter_dir", lambda *args: None)
-    # The exporter reads the checkpoint through the helpers both backends share.
     assert gguf._layout(clef_checkpoint) == "clef" and gguf._layout(tmp_path) is None
     assert gguf._laya_max_head_tokens(tmp_path, {"head_max_len": 64}) == 256
     assert gguf.effective_temperatures({"temperature": [2.0, 1.0, 1.0]}, "laya")["choice"] == 2.0
@@ -373,7 +365,6 @@ def test_clef_trains_calibrates_saves_and_reloads(
         (sorted(os.listdir(folder)), method, kwargs["output_dir"], Path(folder).name)
     )
     monkeypatch.setattr(gguf, "export_decision_gguf", export)
-    # A merge an ended process left behind is swept, and this one is named for its own process.
     monkeypatch.setattr(gguf, "_pid_alive", lambda pid: False)
     (tmp_path / "gguf" / ".unsloth-merged-1-left").mkdir(parents = True)
     model.save_pretrained_gguf(tmp_path / "gguf", tokenizer)
@@ -455,7 +446,6 @@ def test_clef_reads_a_json_text_state_as_written(clef_checkpoint, monkeypatch, c
     assert report["json_text_states"] == 1
     FastDecisionModel.predict(model, tokenizer, JSON_TEXT, QUESTIONS)
     assert seen == states + [JSON_TEXT]
-    # An object reads as its sorted compact JSON; JSON text in another form reads apart from it.
     ids = [item["input_ids"] for item in items]
     assert ids[2] == ids[3] != ids[1]
     assert "1 of 4 states are JSON text" in capsys.readouterr().out
@@ -498,7 +488,6 @@ def test_the_images_of_a_row_reach_the_clef_trainer_and_predict(
         {**_row(4), "images": [{"bytes": b"cut"}]},
         {**_row(5), "images": [{"bytes": None, "path": str(tmp_path / "i.png")}]},
     ]
-    # This decoder has no vision tower: a row with images is skipped, and says why.
     items, report = FastDecisionModel.build_dataset(rows, tokenizer, model)
     assert [item["row"] for item in items] == [2] and "does not support images" in report["reason"]
 
@@ -540,7 +529,6 @@ def test_the_images_of_a_row_reach_the_clef_trainer_and_predict(
         model, tokenizer, "s", {"q": {"type": "noul", "instructions": "i"}}, images = url
     )
     assert seen[-1] == [url]
-    # Audio rows: data URLs as they are, an undecoded column's bytes or file as one, a decoded clip with its rate.
     (tmp_path / "a.wav").write_bytes(b"RIFF")
     sound = "data:audio/wav;base64," + base64.b64encode(b"RIFF").decode()
     clip = {"path": None, "array": [0.0, 1.0], "sampling_rate": 16000}
@@ -574,7 +562,6 @@ def test_the_images_of_a_row_reach_the_clef_trainer_and_predict(
         model, tokenizer, "s", {"q": {"type": "noul", "instructions": "i"}}, audio = sound
     )
     assert seen[-1] == [sound]
-    # An unsloth-zoo that takes no images says so, where skipping the rows would train without them.
     monkeypatch.setattr(
         zoo,
         "clef_training_item",
@@ -610,7 +597,6 @@ def test_a_plain_language_model_trains_as_a_clef(clef_checkpoint, tmp_path, four
         (clef_checkpoint / name).unlink()
     with pytest.raises(NotImplementedError, match = "head_init"):
         FastDecisionModel.from_pretrained(str(clef_checkpoint), head_init = "org/clef")
-    # Without head files the folder is a plain language model, which gets a new joint head.
     model, tokenizer = FastDecisionModel.from_pretrained(
         str(clef_checkpoint), head_width = 32, load_in_4bit = four_bit, random_state = 1
     )
@@ -624,7 +610,6 @@ def test_a_plain_language_model_trains_as_a_clef(clef_checkpoint, tmp_path, four
     FastDecisionModel.freeze_backbone(model)
     assert {name.split(".")[0] for name in names()} == {"head"}
     FastDecisionModel.unfreeze_backbone(model)
-    # Exactly the weights that trained before: the adapters, not the base weights under them.
     assert names() == adapters and any(name.startswith("encoder") for name in adapters)
     confidence = _predicted_shapes(FastDecisionModel.predict(model, tokenizer, "s", QUESTIONS))
     model.save_pretrained_merged(tmp_path / "out")

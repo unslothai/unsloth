@@ -204,8 +204,7 @@ def _demote_fixture(monkeypatch, available_mib):
     import sys
     import types
 
-    # A stand-in module, not importorskip: an earlier diffusers import that cached xformers as available
-    # makes the real import raise under hide_xformers_built_for_another_torch, which skipped these tests.
+    # Stubbed: a cached xformers check can make the real import raise.
     cm = types.ModuleType("diffusers.modular_pipelines.components_manager")
     cm.custom_offload_with_hook = None
     monkeypatch.setitem(sys.modules, cm.__name__, cm)

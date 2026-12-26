@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""POST /audio/run with workflow edit, on test_audio_run_route's stub orchestrator: never a client
-path in, never a server path in a response or sidecar."""
-
 from __future__ import annotations
 
 import json

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel on a model whose attention owns a parameter directly (gpt-oss attention sinks) is refused by
-the capability registry, with tp_native's reason, before any weight is loaded or sharded. CPU only."""
-
 import types
 
 import pytest
@@ -30,7 +27,7 @@ def _meta(repo):
         model = AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(repo))
     return model.requires_grad_(
         False
-    )  # a frozen base (LoRA), so the pp x mode rule does not answer first
+    )  # frozen base (LoRA), so the pp x mode rule does not answer first
 
 
 def _check(model, **sizes):

@@ -285,8 +285,7 @@ class _Sheet:
             return cells if len(cells) == len(table.names) else []
         most = max(table.width, len(table.names))
         above = len(self._row(i - 1)) if self.starts[i] > table.body else most
-        # A line break in a cell leaves two short lines; " | " in one adds a column.
-        # A lone line above can also end a note, the last cell of the row before it.
+        # A cell's line break leaves two short lines; a lone line above can also end the previous row's last cell.
         if above == 1 and len(cells) == most and not any(table.kinds[most - 1 : most]):
             above = most
         part = above < table.width and above + len(cells) - 1 <= most

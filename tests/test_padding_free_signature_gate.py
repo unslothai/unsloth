@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Turn padding-free off only where the forward signature shows it cannot accept packed_seq_lengths."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -20,17 +18,11 @@ except ImportError:
 
 @pytest.fixture(autouse = True)
 def _return_logits_unset(monkeypatch):
-    """UNSLOTH_RETURN_LOGITS=1 blocks packing and padding-free outright, so with it set the
-    gate never runs and these tests see neither the refusal nor the metadata hook. Product
-    paths set it process-wide (the eval prediction_step, zoo's compiler), and
-    an earlier test in the same xdist worker leaving it at "1" failed a different subset of
-    this file on each run. Tests that want it set still say so with monkeypatch.setenv."""
+    """Product paths and earlier xdist tests leave UNSLOTH_RETURN_LOGITS=1, which keeps the gate from running."""
     monkeypatch.delenv("UNSLOTH_RETURN_LOGITS", raising = False)
 
 
 class _NoKwargs(nn.Module):
-    """microsoft/Phi-4-reasoning-vision-15B's shape: no **kwargs, no packing."""
-
     def forward(
         self,
         input_ids = None,
@@ -59,7 +51,7 @@ class _NamesPacking(nn.Module):
 
 
 class _FakePeft(nn.Module):
-    """PEFT forwards **kwargs through, so the wrapper says yes for a checkpoint that does not."""
+    """PEFT forwards **kwargs, so the wrapper says yes even when the checkpoint does not."""
 
     def __init__(self, inner):
         super().__init__()
@@ -73,8 +65,7 @@ class _FakePeft(nn.Module):
 
 
 class _InnerDecoderTakesKwargs(nn.Module):
-    """`PreTrainedModel.base_model` reaches the inner decoder, which usually does take
-    **kwargs, so following it answers for the wrong module."""
+    """PreTrainedModel.base_model reaches the inner decoder, so following it checks the wrong module."""
 
     def __init__(self):
         super().__init__()
@@ -129,18 +120,16 @@ def test_gate(model, expected, why):
 
 
 def test_the_defect_is_real():
-    """Negative control: the rejected shape really does raise."""
     with pytest.raises(TypeError, match = "packed_seq_lengths"):
         _NoKwargs()(input_ids = torch.zeros(1, 4).long(), packed_seq_lengths = [4])
 
 
 def test_the_accepted_shape_really_accepts_it():
-    """And the shape the gate allows really does tolerate the argument."""
     _TakesKwargs()(input_ids = torch.zeros(1, 4).long(), packed_seq_lengths = [4])
 
 
 def test_the_blocker_names_itself_in_the_warning(monkeypatch, caplog):
-    """Run with UNSLOTH_RETURN_LOGITS also set, so the warning must name the real blocker, not the flag."""
+    """UNSLOTH_RETURN_LOGITS is also set so the warning must name the real blocker."""
     import logging
     from types import SimpleNamespace
 
@@ -177,7 +166,7 @@ def test_the_blocker_names_itself_in_the_warning(monkeypatch, caplog):
 
 
 def test_the_signature_probe_runs_once_per_call():
-    """The signature probe can reach remote-code resolution, so it must run once per call."""
+    """The signature probe can reach remote-code resolution."""
     import inspect as _inspect
 
     from unsloth import trainer as trainer_module
@@ -188,7 +177,6 @@ def test_the_signature_probe_runs_once_per_call():
 
 @pytest.mark.parametrize("packing", [False, True])
 def test_a_string_model_is_rechecked_once_trl_has_built_it(monkeypatch, packing):
-    """Unresolved string models are rechecked after init and refused, since flags alone lose boundaries."""
     from types import SimpleNamespace
 
     import unsloth.trainer as trainer_module
@@ -224,7 +212,6 @@ def test_a_string_model_is_rechecked_once_trl_has_built_it(monkeypatch, packing)
 
 
 def test_a_string_model_that_can_take_the_metadata_is_left_alone(monkeypatch):
-    """The refusal must fire only on the signature, never on the string itself."""
     from types import SimpleNamespace
 
     import unsloth.trainer as trainer_module
@@ -258,7 +245,6 @@ def test_a_string_model_that_can_take_the_metadata_is_left_alone(monkeypatch):
 
 
 def _fake_config():
-    """A config just real enough for the model-type lookup the wrapper does first."""
     from types import SimpleNamespace
     return SimpleNamespace(
         model_type = "llama",
@@ -270,7 +256,6 @@ def _fake_config():
 
 
 def test_the_class_behind_a_string_is_resolved_without_downloading_weights():
-    """`from_pretrained` is never called, so a config built in memory is enough."""
     from transformers import LlamaConfig, LlamaForCausalLM
 
     from unsloth.trainer import _resolve_string_model_class
@@ -284,7 +269,6 @@ def test_the_class_behind_a_string_is_resolved_without_downloading_weights():
 
 
 def test_a_native_architecture_is_answered_without_touching_remote_code():
-    """Native config.architectures wins over auto_map, as TRL resolves it, so the loader is never called."""
     from types import SimpleNamespace
 
     import transformers
@@ -320,7 +304,7 @@ def test_a_native_architecture_is_answered_without_touching_remote_code():
         ({}, True, True),
         ({}, False, False),
         ({}, None, False),
-        # An explicit None is not a grant and must match _resolve_string_model_config's reading.
+        # An explicit None is not a grant, matching _resolve_string_model_config.
         ({"trust_remote_code": None}, True, False),
         ({"trust_remote_code": False}, True, False),
         ({"trust_remote_code": True}, False, True),
@@ -355,7 +339,6 @@ def test_the_remote_code_grant_is_read_by_membership(init_kwargs, top_level, may
 
 
 def test_the_same_auth_keys_reach_both_fetches():
-    """Config and class fetches must send the same auth keys, incl. the deprecated use_auth_token alias."""
     import inspect as _inspect
     from types import SimpleNamespace
 
@@ -405,7 +388,6 @@ def test_the_same_auth_keys_reach_both_fetches():
 
 
 def test_an_unresolvable_string_returns_none_rather_than_guessing():
-    """None leaves the post-init backstop in charge, which is the safe answer."""
     from transformers import LlamaConfig
 
     from unsloth.trainer import _resolve_string_model_class
@@ -421,7 +403,6 @@ def test_an_unresolvable_string_returns_none_rather_than_guessing():
 
 
 def test_a_resolvable_string_is_blocked_silently_instead_of_raising(monkeypatch):
-    """No exception, just padding-free turned off: the user configured nothing."""
     from types import SimpleNamespace
 
     import unsloth.trainer as trainer_module
@@ -455,7 +436,6 @@ def test_a_resolvable_string_is_blocked_silently_instead_of_raising(monkeypatch)
 
 
 def test_a_resolvable_string_that_accepts_the_metadata_keeps_padding_free(monkeypatch):
-    """The control: resolving early must not cost a normal checkpoint its padding-free."""
     from types import SimpleNamespace
 
     import unsloth.trainer as trainer_module
@@ -492,7 +472,6 @@ def test_a_resolvable_string_that_accepts_the_metadata_keeps_padding_free(monkey
 
 
 def test_the_warning_names_the_resolved_class_not_str(monkeypatch, caplog):
-    """`str.forward()` would name the spelling rather than the checkpoint."""
     import logging
     from types import SimpleNamespace
 
@@ -527,7 +506,6 @@ def test_the_warning_names_the_resolved_class_not_str(monkeypatch, caplog):
 
 
 def test_a_class_that_disagrees_with_the_built_model_is_still_caught(monkeypatch):
-    """A resolved class is not proof about the built instance, so the post-init check stays armed."""
     from types import SimpleNamespace
 
     import unsloth.trainer as trainer_module
@@ -558,7 +536,6 @@ def test_a_class_that_disagrees_with_the_built_model_is_still_caught(monkeypatch
 
 
 def test_a_resolver_that_explodes_falls_back_to_the_backstop(monkeypatch):
-    """Resolution is best-effort; a failure must not become the user's problem."""
     from types import SimpleNamespace
 
     import unsloth.trainer as trainer_module
@@ -592,7 +569,6 @@ def test_a_resolver_that_explodes_falls_back_to_the_backstop(monkeypatch):
 
 
 def test_a_mixed_adapter_wrapper_is_unwrapped_to_the_checkpoint():
-    """PeftMixedModel has no get_base_model, so the gate must unwrap it to the checkpoint."""
     peft = pytest.importorskip("peft")
     transformers = pytest.importorskip("transformers")
 
@@ -631,7 +607,6 @@ def test_a_mixed_adapter_wrapper_is_unwrapped_to_the_checkpoint():
 
 
 def test_every_delegating_wrapper_is_unwrapped():
-    """Driven over the whole registered family, so a wrapper added without an unwrap fails here."""
     from unsloth.trainer import _DELEGATING_MODULE_WRAPPERS
     from unsloth.trainer import _forward_accepts_packing_kwargs as gate
 

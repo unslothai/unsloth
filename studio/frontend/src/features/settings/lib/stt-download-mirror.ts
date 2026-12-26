@@ -32,15 +32,12 @@ import {
   sttReplacementAction,
 } from "./stt-download-trackers";
 
-/** The STT sidecars own the transfer, so progress is polled from their status. */
-
 const POLL_MS = 750;
-// A starting worker reports nothing at first; without this grace it would read as finished.
+// A starting worker that reports nothing yet must not read as finished.
 const START_GRACE_MS = 8_000;
 
 const trackers = new SttDownloadTrackers();
 const warmSelectedVoiceModelOnComplete = new Map<string, boolean>();
-// The quant each tracked download fetches, when its starter knew it.
 const trackedVariants = new Map<string, string | null>();
 const trackedDownloadIds = new Map<string, string | null>();
 const trackedStartedAt = new Map<string, number>();
@@ -50,9 +47,7 @@ interface TrackSttDownloadOptions {
   warmSelectedVoiceModelOnComplete?: boolean;
   engine?: SttEngine;
   repoId?: string;
-  /** The quant this download fetches, so a quant picked meanwhile is not warmed. */
   ggufVariant?: string | null;
-  /** The backend attempt this row may cancel. */
   downloadId?: string | null;
 }
 
@@ -105,9 +100,7 @@ function settle(
   trackedVariants.delete(key);
   trackedDownloadIds.delete(key);
   trackedStartedAt.delete(key);
-  // Only warm what the user is still pointed at. Selecting another model or
-  // quant, or leaving local dictation, during the download means this one is
-  // not wanted and loading it would undo the unload that switch performed.
+  // Don't warm after a model, quant or engine switch; that would undo its unload.
   const { sttModel, sttGgufVariant, dictationEngine } =
     useVoiceSettingsStore.getState();
   const variant = sttModelVariant(model, sttGgufVariant);
@@ -116,7 +109,7 @@ function settle(
     outcome === "complete" &&
     dictationEngine === "model" &&
     sttModel === model &&
-    // An adopted download's quant is unknown; it can only be what an unpinned row runs.
+    // An adopted download's quant is unknown, so it only matches an unpinned row.
     (tracked === undefined ? variant === null : tracked === variant)
   ) {
     void loadAndAnnounce(model, engine, variant);
@@ -136,7 +129,6 @@ async function poll(
       engine === undefined || engine === "transformers" ? model : undefined,
     );
   } catch {
-    // A dropped poll is not a failed download; the next one decides.
     return;
   }
   if (!trackers.has(key)) return;
@@ -149,7 +141,7 @@ async function poll(
     download?.download_id &&
     requestedDownloadId !== download.download_id
   ) {
-    // Attempt history, not row-level downloaded_models (could be an older quant), decides.
+    // Row-level downloaded_models could be an older quant; attempt history decides.
     if (download.completed_download_ids?.includes(requestedDownloadId)) {
       settle(model, "complete", undefined, engine);
       return;
@@ -174,8 +166,7 @@ async function poll(
     return;
   }
 
-  // Before the downloaded check: a row lists as downloaded once any quant of it is cached, so a
-  // stopped download of another quant would read as complete. start() clears both flags.
+  // Check cancel first: another cached quant makes the row read as complete.
   if (download?.cancelled && (download.cancelled_model ?? model) === model) {
     settle(model, "cancelled", undefined, engine);
     return;
@@ -198,7 +189,6 @@ async function poll(
   }
 }
 
-/** Adopting an already tracked attempt must not take over its starter's completion policy. */
 export function isTrackingSttDownload(
   model: SttModel,
   engine?: SttEngine,
@@ -212,10 +202,6 @@ export function isTrackingSttDownload(
   );
 }
 
-/**
- * Mirror an already-started download of `model` into the panel. Any other
- * model's download keeps its own row: switching models does not stop it.
- */
 function trackSttDownloadNow(
   model: SttModel,
   options: TrackSttDownloadOptions,
@@ -249,7 +235,6 @@ function trackSttDownloadNow(
   startExternalJob({
     key: jobKey(model, resolvedEngine),
     repoId: options.repoId ?? getSttModelRepo(model),
-    // A folder row's name already heads the entry; its quant is what tells downloads apart.
     variant: isAudioCppFolderId(model)
       ? (trackedVariants.get(key) ?? null)
       : sttModelName(model),
@@ -267,7 +252,7 @@ function trackSttDownloadNow(
           translate("settings.voice.dictation.sttCancelDownloadFailed"),
           { description: error instanceof Error ? error.message : undefined },
         );
-        // The row already shows "cancelling" and progress never resets state, so restore it.
+        // Rethrow so the row leaves "cancelling"; progress never resets it.
         throw error;
       }
     },

@@ -1,22 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * Kept free of JSX and import.meta so node --experimental-strip-types tests can load it.
- * Unset resolves to the ship default (on); an unrecognised value deliberately resolves to "off".
- */
 export type MathBlockMode = "off" | "contain";
 
-/* Find-in-page is handled by gateOnEngine; list numbering by math-block-marker.ts. */
 export const SHIP_DEFAULT: MathBlockMode = "contain";
 
-/*
- * WebKit before Safari 26 cannot find skipped content-visibility content (webkit.org/b/283846).
- * Anchor positioning shipped in the same release, so it is the proxy; WebKitGTK freezes its UA.
- */
+/* Proxy for the Safari 26 find-in-page fix (webkit.org/b/283846). */
 export const FIND_IN_PAGE_PROBE = "anchor-name: --unsloth-probe";
 
-/** An explicit runtime override wins over the probe; a build flag does not. */
 export const gateOnEngine = (
   mode: MathBlockMode,
   engineFindsSkippedContent: boolean,
@@ -27,10 +18,6 @@ export const gateOnEngine = (
 export const isRuntimeForced = (runtime: unknown): boolean =>
   runtime === true || runtime === "1" || runtime === "contain";
 
-/**
- * @param runtime  `__UNSLOTH_MATH_BLOCK_CONTAINMENT__`: string, boolean (console form) or absent.
- * @param build    `VITE_UNSLOTH_MATH_BLOCK_CONTAINMENT`, `""` when never set.
- */
 export const resolveMathBlockMode = (
   runtime: unknown,
   build: string,
@@ -50,11 +37,9 @@ export const resolveMathBlockMode = (
       : "off";
 };
 
-/** On documentElement so it is reachable before any thread mounts and flips without a render. */
 export const MATH_BLOCK_CONTAINMENT_ATTRIBUTE = "data-math-block-containment";
 export const MATH_BLOCK_CONTAINMENT_ON = "on";
 
-/* Redefine the global as an accessor so assigning it from devtools after load reapplies. */
 export const installOverrideWatcher = (
   scope: Record<string, unknown>,
   apply: () => MathBlockMode,
@@ -72,7 +57,6 @@ export const installOverrideWatcher = (
     });
     return true;
   } catch {
-    // A hostile global must not fail startup: this runs before the first render.
     return false;
   }
 };

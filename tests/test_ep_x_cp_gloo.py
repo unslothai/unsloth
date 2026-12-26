@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Expert parallel x Ulysses cp via SFTTrainer on gloo vs one process; expert grads keep DDP's 1 / world scale."""
-
 import os
 import sys
 
@@ -13,7 +11,6 @@ from test_parallel_cp_compose_gloo import SEQ, _close, _ref, _same_rows, _spawn 
 
 import transformers  # noqa: E402
 
-# Expert parallel shards fused expert stacks: transformers 4.x keeps Qwen3-MoE experts as per-expert modules.
 _FUSED = pytest.mark.skipif(
     int(transformers.__version__.split(".")[0]) < 5,
     reason = "expert parallel needs fused MoE expert stacks (transformers >= 5)",
@@ -53,8 +50,7 @@ def test_ep_x_cp_qwen3_moe_lora_matches_one_process(world, ep, aux):
 @_FUSED
 @pytest.mark.parametrize("arch", ["olmoe", "gpt_oss"])
 def test_ep_x_cp_moe_family_lora_matches_one_process(arch):
-    """ep2 x cp2 on 2 ranks vs one process. OLMoE's q_norm / k_norm span every head (Ulysses keeps them whole);
-    gpt-oss runs eager (sinks have no SDPA path) and PEFT adapts its attention only."""
+    """gpt-oss runs eager because sinks have no SDPA path."""
     cp = 2
     kw = dict(arch = arch, mode = "lora")
     if arch == "gpt_oss":
@@ -77,7 +73,6 @@ def test_ep_x_cp_moe_family_lora_matches_one_process(arch):
 
 @_FUSED
 def test_ep_x_cp_from_the_launch_variables_matches_one_process():
-    """UNSLOTH_PARALLEL="ep=2,cp=2" passes the registry check and trains like one process."""
     kw = dict(arch = "qwen3_moe", mode = "lora")
     ref = _ref(2, **kw)
     env = {"UNSLOTH_EP_SIZE": "2", "UNSLOTH_CP_SIZE": "2", "UNSLOTH_CP_BACKEND": "ulysses"}
@@ -93,7 +88,6 @@ def test_ep_x_cp_from_the_launch_variables_matches_one_process():
 
 @_FUSED
 def test_ep_x_ring_cp_is_refused():
-    """Only Ulysses has ep x cp evidence: ring attention under expert parallel is refused before training."""
     env = {"UNSLOTH_EP_SIZE": "2", "UNSLOTH_CP_SIZE": "2", "UNSLOTH_CP_BACKEND": "ring"}
     for res in _spawn("train", 2, env, bs = 2, cp = 2, sft_cp = False, arch = "qwen3_moe", mode = "lora"):
         assert "no supported cell covers it" in (res.get("error") or ""), res.get(

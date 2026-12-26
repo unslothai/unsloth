@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A graphs-on load that stays streamed places from the graph-free learned peak; CPU only.
-
-A streamed denoiser whose guidance branches pair per streamed block never arms CUDA graphs
-(arm_graphs_after_placement), so the graphs-on envelope (graphs:step / graphs:blocks peaks recorded at a larger budget
-on the same card) must not size it. Numbers from the Qwen-Image-2.1 int8 8 GB load log: 6922 MiB int8 DiT, 8917 MiB
-int8 text encoder, 645 MiB VAE, 625 MiB prefetch window, 5224 MiB safe budget, graphs:step peak 2488 MiB."""
+"""Peak numbers come from the Qwen-Image-2.1 int8 8 GB load log."""
 
 from __future__ import annotations
 
@@ -48,7 +43,6 @@ def pipe(tmp_path, monkeypatch):
     monkeypatch.setattr(dm, "_stream_window_mib", lambda pipe: 625)
     monkeypatch.setattr(dm, "_top_level_group_mib", lambda pipe: 300)
     monkeypatch.setattr(dm, "planned_vae_saver_tag", lambda pipe, plan: "tiled")
-    # the guidance branches would pair once a block streams (the Qwen-Image-2.1 route)
     monkeypatch.setattr(dm, "graphs_off_when_streamed", lambda pipe: True, raising = False)
     return types.SimpleNamespace(_unsloth_phase_seeds = True, _unsloth_peak_expects_cfg = True)
 
@@ -88,20 +82,19 @@ def _prime(
     assert mp.record(**BUCKET, quant = f"{LABEL}|graphs:{mode}", peak_mib = peak, phases = phases)
 
 
-# the graph-free 8 GB render's own record (Colab A100, ballast to 7787 MiB free, 8188 MiB total)
+# The graph-free 8 GB render's own record.
 OFF_8G = {"pre_decode": 1188, "decode": 1831, "decode_unpadded": 1831, "unpadded": 1831}
 
 
 def test_streamed_load_keeps_the_fresh_store_residency_after_a_graphs_on_peak(pipe):
     fresh = _place(pipe)
-    assert fresh.resident_transformer_mib < 6922  # partly streamed at 8 GB
-    assert fresh.estimates["measured_runtime_headroom_mib"] == 2304  # static seed
-    _prime("step", 2488)  # a 12 / 16 GB render on the same card, graphs armed
+    assert fresh.resident_transformer_mib < 6922
+    assert fresh.estimates["measured_runtime_headroom_mib"] == 2304
+    _prime("step", 2488)
     primed = _place(pipe)
     assert primed.resident_transformer_mib == fresh.resident_transformer_mib
     assert primed.estimates["measured_runtime_headroom_mib"] == 2304
     assert _planned(pipe)
-    # the render records, and the next load reads, under the key it actually ran
     assert pipe._unsloth_peak_identity[1].endswith("|graphs:off")
 
 
@@ -111,7 +104,6 @@ def test_a_store_with_both_graph_modes_reads_the_graph_free_record(pipe, monkeyp
     head = _place(pipe)
     assert _planned(pipe)
     assert head.estimates["measured_learned_peak_mib"] == 1831
-    # the pre-fix read: the graph envelope
     monkeypatch.setenv(GRAPHS_OFF_ENV, "0")
     before = _place(pipe)
     assert before.estimates["measured_runtime_headroom_mib"] == 3072
@@ -119,8 +111,7 @@ def test_a_store_with_both_graph_modes_reads_the_graph_free_record(pipe, monkeyp
 
 
 def test_only_8gb_records_keep_the_seed_placement(pipe):
-    # a user who only ever renders at this budget: no graph peak recorded, so the envelope read is the seed, and the
-    # graph-free record (its denoise phase above the seed's) must not shrink the placement the seed gave before
+    # No graph peak is recorded, so the graph-free record must not shrink the seed placement.
     fresh = _place(pipe)
     _prime("off", 1831, OFF_8G)
     kept = _place(pipe)
@@ -131,7 +122,6 @@ def test_only_8gb_records_keep_the_seed_placement(pipe):
 def test_graphs_that_still_arm_keep_the_graph_envelope(pipe, monkeypatch):
     fresh = _place(pipe)
     _prime("step", 2488)
-    # pairing declined for another reason (two experts, compiled whole, a step cache): graphs arm, so pay for them
     monkeypatch.setattr(dm, "graphs_off_when_streamed", lambda pipe: False, raising = False)
     kept = _place(pipe)
     assert kept.estimates["measured_runtime_headroom_mib"] == 3072
@@ -190,7 +180,6 @@ def test_planned_graph_free_load_never_arms_graphs(monkeypatch):
     applied = ds.arm_graphs_after_placement(pipe, {"cuda_graph": False})
     assert applied["cuda_graph"] is False
     assert pipe._unsloth_cuda_graph_reason == "placed from the graph-free peak"
-    # nor per block
     pipe._unsloth_cuda_graphs = ("handle",)
     applied = {"cuda_graph": True}
     assert (
@@ -215,7 +204,6 @@ def test_pairing_is_predicted_before_placement(monkeypatch):
 
     QwenImage21Transformer2DModel.__module__ = "diffusers.models.fake"
     dit = QwenImage21Transformer2DModel()
-    # unplaced: the hook checks wait for the placement, the class checks answer now
     assert cp.pair_decline(dit, dit.forward) is not None
     assert cp.pair_decline(dit, dit.forward, placed = False) is None
     pipe = types.SimpleNamespace(transformer = dit)
@@ -237,7 +225,7 @@ FREE_6G, TOTAL_6G = 5300, 6144
 def test_a_graph_envelope_that_streams_everything_still_tries_the_graph_free_peak(
     pipe, monkeypatch
 ):
-    # 6 GB: the graphs:step envelope leaves no room for a resident group, so its plan comes back unrefined
+    # At 6 GB the graphs:step envelope leaves no resident group, so its plan is unrefined.
     fresh = _place(pipe, free = FREE_6G, total = TOTAL_6G)
     assert fresh.resident_transformer_mib
     _prime("step", 2488)
@@ -270,7 +258,6 @@ def test_a_load_a_second_card_could_split_keeps_the_graph_envelope(pipe, monkeyp
 
 @pytest.mark.parametrize("off_peak", [None, 1831])
 def test_a_budget_with_no_room_for_any_group_keeps_its_labels(pipe, off_peak):
-    # both reads leave nothing resident: the same placement, so nothing is planned off or relabelled
     if off_peak:
         _prime("off", off_peak, OFF_8G)
     placed = _place(pipe, free = 2800, total = 4096)
@@ -294,7 +281,6 @@ def test_uninstalled_block_graphs_report_the_graph_free_reason(monkeypatch):
 
 
 def test_a_graph_free_peak_that_would_pin_the_whole_denoiser_keeps_the_envelope(pipe):
-    # the envelope streams part of the denoiser, the graph-free peak would keep all of it: graphs arm there
     _prime("step", 2488)
     _prime("off", 1831, OFF_8G)
     kept = _place(pipe, free = 11500, total = 12288)
@@ -351,8 +337,6 @@ def _denoise_reserve(plan) -> int:
     ids = ["higher_graph_free_denoise_phase", "phase_less_graph_free_record"],
 )
 def test_a_graph_free_denoise_phase_is_never_under_reserved(pipe, monkeypatch, off_phases):
-    # the graph peak splits a small denoise phase from a larger decode; the graph-free record's whole-render peak is
-    # lower, but its denoise phase (or, phase-less, its whole render) needs more room than the graph split reserves
     _prime(
         "step",
         2488,
@@ -365,7 +349,6 @@ def test_a_graph_free_denoise_phase_is_never_under_reserved(pipe, monkeypatch, o
     assert _denoise_reserve(off) > _denoise_reserve(envelope)
     monkeypatch.delenv(GRAPHS_OFF_ENV)
     placed = _place(pipe)
-    # streamed, so graphs stay off: the denoise phase gets at least the graph-free room
     assert _planned(pipe)
     assert _denoise_reserve(placed) >= _denoise_reserve(off)
 
@@ -374,9 +357,7 @@ def test_a_graph_free_denoise_phase_is_never_under_reserved(pipe, monkeypatch, o
     "budget", [(FREE_8G, 8192), (5300, 6144)], ids = ["8gb", "6gb_envelope_unrefined"]
 )
 def test_a_guided_graph_peak_beside_an_unguided_graph_free_record_keeps_the_envelope(pipe, budget):
-    # an earlier guidance-free render recorded only graphs:off|cfg:off: sizing from it would make every guided render
-    # fall back to the flat estimate and onload the resident groups again before each request (at 6 GB the guided
-    # envelope leaves no room for a group, so it reads no reserve)
+    # Sizing from a cfg:off record would push guided renders back to the flat estimate.
     free, total = budget
     _prime("step", 2488)
     assert mp.record(
@@ -388,8 +369,7 @@ def test_a_guided_graph_peak_beside_an_unguided_graph_free_record_keeps_the_enve
 
 
 def test_an_unrefined_graph_free_small_host_plan_never_wins(monkeypatch):
-    # a small-host plan already carries a flat resident figure; unrefined (no graph-free reserve read) it must not
-    # beat a refined graph envelope on residency
+    # A small-host plan already carries a flat resident figure even when unrefined.
     raw = types.SimpleNamespace(
         stream_transformer = True,
         offload_policy = dm.OFFLOAD_GROUP,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Repeats are caught on the tool result, not the arguments, which differed on every retry."""
-
 from __future__ import annotations
 
 import contextlib
@@ -138,8 +136,6 @@ def _tool_results(events: list[dict]) -> list[str]:
 
 @pytest.mark.parametrize("seconds", [0, 60])
 def test_a_tool_repeating_one_answer_is_told_so(monkeypatch, tool_clock, seconds):
-    """The arguments vary every time, so only the RESULT can reveal the dead end."""
-
     def search(*_args, **_kwargs):
         tool_clock[0] += seconds
         return _TRUNCATION_NOTICE
@@ -157,8 +153,6 @@ def test_a_tool_repeating_one_answer_is_told_so(monkeypatch, tool_clock, seconds
 
 
 def test_the_run_is_not_stopped_only_the_model_is_told(monkeypatch):
-    """Hard-stopping a turn that is otherwise healthy trades one dead end for a worse one."""
-
     streams = [[_call(f"attempt {i}", i), _done()] for i in range(_MAX_IDENTICAL_TOOL_RESULTS)]
     streams.append([_sse({"content": "Working from what I have."}), _done()])
     payloads: list[dict] = []
@@ -172,8 +166,6 @@ def test_the_run_is_not_stopped_only_the_model_is_told(monkeypatch):
 
 
 def test_changing_results_are_never_interrupted(monkeypatch):
-    """Polling is the case a result-keyed guard has to leave alone."""
-
     streams = [[_call(f"attempt {i}", i), _done()] for i in range(_MAX_IDENTICAL_TOOL_RESULTS + 2)]
     streams.append([_sse({"content": "Done."}), _done()])
     payloads: list[dict] = []
@@ -191,8 +183,6 @@ def test_changing_results_are_never_interrupted(monkeypatch):
 
 
 def _thread_with_a_big_completed_call(body_chars: int = 9000) -> list[dict]:
-    """A finished edit_file whose arguments are still being replayed in full."""
-
     body = "<div>x</div>" * (body_chars // 12)
     return [
         {"role": "user", "content": "Create a Flappy Bird game in HTML"},
@@ -226,8 +216,6 @@ def _thread_with_a_big_completed_call(body_chars: int = 9000) -> list[dict]:
 
 
 def test_a_tool_is_not_priced_at_zero_behind_a_finished_call(monkeypatch):
-    """A tool must never be priced at zero behind a finished call; this covers pricing, not the rescue."""
-
     received: list[object] = []
 
     def _record(*_args, **kwargs):
@@ -259,8 +247,6 @@ def test_a_tool_is_not_priced_at_zero_behind_a_finished_call(monkeypatch):
 
 
 def test_a_repeat_that_stops_repeating_resets(monkeypatch):
-    """Two identical answers either side of a different one are not a dead end."""
-
     streams = [[_call(f"attempt {i}", i), _done()] for i in range(4)]
     streams.append([_sse({"content": "Done."}), _done()])
     payloads: list[dict] = []
@@ -274,8 +260,6 @@ def test_a_repeat_that_stops_repeating_resets(monkeypatch):
 
 
 def test_distinct_calls_answered_with_the_same_acknowledgement_are_left_alone(monkeypatch):
-    """Distinct calls answered with the same generic OK are not repeats, so the nudge must not fire."""
-
     streams = [[_call(f"record-{i}", i), _done()] for i in range(_MAX_IDENTICAL_TOOL_RESULTS + 1)]
     streams.append([_sse({"content": "All three updated."}), _done()])
     payloads: list[dict] = []
@@ -289,12 +273,10 @@ def test_distinct_calls_answered_with_the_same_acknowledgement_are_left_alone(mo
 
 
 def _starve_the_budget(monkeypatch):
-    """Force every result budget under _MIN_USEFUL_RESULT_TOKENS, as a tight window does."""
     monkeypatch.setattr(_lc, "tool_result_budget", lambda *_a, **_k: 0)
 
 
 def test_a_short_result_that_fit_is_not_called_starved(monkeypatch):
-    """A result that fit is not starved: the budget reports the window size, not the output."""
     _starve_the_budget(monkeypatch)
     streams = [[_call("make the file", 0), _done()], [_sse({"content": "Done."}), _done()]]
     payloads: list[dict] = []
@@ -308,7 +290,6 @@ def test_a_short_result_that_fit_is_not_called_starved(monkeypatch):
 
 
 def test_a_result_the_window_actually_cut_is_still_called_starved(monkeypatch):
-    """The case the nudge exists for must survive the new evidence requirement."""
     _starve_the_budget(monkeypatch)
     streams = [[_call("read the file", 0), _done()], [_sse({"content": "Done."}), _done()]]
     payloads: list[dict] = []
@@ -322,13 +303,13 @@ def test_a_result_the_window_actually_cut_is_still_called_starved(monkeypatch):
 
 
 def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
-    """The rescue recount must use the same empty tool stand-in as sizing, or the call's args drop out."""
+    """The rescue recount needs the empty tool stand-in, or the call's args drop out."""
 
     counted: list[list] = []
 
     def fake_count(messages, *_args, **_kwargs):
         counted.append(list(messages))
-        # Under the fit target; the bar raised below makes this room too small, so rescue runs.
+        # Under the fit target; the raised bar below makes this too small, so rescue runs.
         return 3050
 
     payloads: list[dict] = []
@@ -339,7 +320,7 @@ def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
     )
     monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
     monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "contents")
-    # Results may cross the fit target (#25533), leaving 751 tokens here; raise the bar above it.
+    # Results may cross the fit target (#25533), so raise the bar above what is left.
     monkeypatch.setattr(llama_cpp_module, "_MIN_USEFUL_RESULT_TOKENS", 800)
 
     rescued: list[int] = []
@@ -353,7 +334,7 @@ def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
 
     monkeypatch.setattr(llama_cpp_module, "compact_completed_tool_arguments", spy_compact)
 
-    # Two calls: the rescue protects the newest, so one call leaves nothing to compact.
+    # The rescue protects the newest call, so one call leaves nothing to compact.
     _thread = _thread_with_a_big_completed_call()
     _older = copy.deepcopy(_thread[1:3])
     _older[0]["tool_calls"][0]["id"] = "c0"
@@ -423,7 +404,6 @@ def _starved_run(
     fail_result_count = False,
     fail_rescue_count = False,
 ):
-    """Returns the starved call's budget and, per completed call, whether its arguments were resent unchanged."""
     failed = [False]
 
     def fake_count(messages, *_args, **_kwargs):
@@ -466,7 +446,7 @@ def _starved_run(
             messages = thread,
             tools = [_WEB_SEARCH_TOOL],
             max_tool_iterations = 4,
-            # Auto-compaction off: with it on, the next fit makes the room (#25533).
+            # With auto-compaction on, the next fit would make the room (#25533).
             context_overflow = "error",
         )
     )
@@ -486,7 +466,7 @@ def test_a_rescued_result_gets_the_room_compaction_frees_but_only_the_newest_cal
     received, kept = _starved_run(monkeypatch, thread, "the page", limit = 12_000)
 
     assert len(json.dumps(thread)) // 4 > 12_000, "the fixture no longer starves the result"
-    # Priced as if all four were compacted, as before #21527, not the 64-token floor it later used.
+    # Priced as if all four were compacted (#21527), not at a 64-token floor.
     assert received and received[0] > 10_000, received
     assert kept == [True, True, True, False]
 
@@ -501,7 +481,6 @@ def test_a_large_rescued_result_compacts_as_many_newest_calls_as_it_needs(monkey
 
 
 def test_a_rescued_result_that_fits_compacts_nothing(monkeypatch):
-    """Starved on the empty stand-in, yet the real two-character result fits: the cache is kept whole."""
     received, kept = _starved_run(monkeypatch, _thread_with_completed_calls(4), "ok")
 
     assert received and received[0] > _lc._MIN_USEFUL_RESULT_TOKENS, received
@@ -509,7 +488,6 @@ def test_a_rescued_result_that_fits_compacts_nothing(monkeypatch):
 
 
 def test_a_result_that_cannot_be_counted_gets_the_compaction_it_was_priced_against(monkeypatch):
-    """Skipping it would leave the prompt over the line, and the next fit would drop history instead."""
     received, kept = _starved_run(
         monkeypatch,
         _thread_with_completed_calls(4),
@@ -594,7 +572,6 @@ def _rescued_turn(monkeypatch, turns, sizes):
 
 @pytest.mark.parametrize("size", [8_000, 2])
 def test_a_rescued_result_leaves_its_batch_siblings_their_share(monkeypatch, size):
-    """Results that fit (size 2) compact nothing, keeping the cached prefix."""
     queries = ["first", "second", "third"]
     budgets, thread, final = _rescued_turn(monkeypatch, [queries], dict.fromkeys(queries, size))
 
@@ -612,7 +589,6 @@ def test_the_call_after_a_rescued_result_is_rescued_too(monkeypatch):
 
 
 def test_a_later_rescue_leaves_the_next_call_room(monkeypatch):
-    """A later call that already had room must not take all that compaction frees and starve the call after it."""
     thread = _thread_with_completed_calls(4)
     newest = _thread_with_completed_calls(1, body_chars = 40_000)[1:]
     newest[0]["tool_calls"][0]["id"] = newest[1]["tool_call_id"] = "c9"
@@ -629,7 +605,7 @@ def test_a_later_rescue_leaves_the_next_call_room(monkeypatch):
 
 
 def test_compacting_for_a_result_keeps_the_rest_of_its_batch(monkeypatch):
-    """Compaction rebuilds the batch's message; later calls must join the live one, or their results are sent without them."""
+    """Compaction rebuilds the batch's message; later calls must join it or lose results."""
 
     def fake_count(messages, *_args, **_kwargs):
         return len(json.dumps(messages)) // 4
@@ -698,7 +674,6 @@ def test_the_compaction_log_names_where_the_prompt_first_changes():
 
 
 def test_the_zero_room_stub_counts_as_a_window_notice(monkeypatch):
-    """A zero-budget stub must count as a window notice, or the nudge is skipped silently."""
     from core.inference.tools import _zero_room_stub
 
     stub = _zero_room_stub(2401, None, True)
@@ -717,8 +692,6 @@ def test_the_zero_room_stub_counts_as_a_window_notice(monkeypatch):
 
 
 def test_a_resumed_turn_prices_its_tool_result_by_what_is_left(monkeypatch):
-    """A resumed turn must price its tool result by what is left, not the whole cap, or it is starved."""
-
     caps: list[object] = []
 
     real_budget = _lc.tool_result_budget
@@ -755,8 +728,6 @@ def test_a_resumed_turn_prices_its_tool_result_by_what_is_left(monkeypatch):
 
 
 def test_a_resumed_turn_sizes_its_recall_by_what_is_left(monkeypatch):
-    """retrieval_budget reserves the output allowance first, so a resumed turn keeps its recall room."""
-
     caps: list[object] = []
 
     real_budget = _lc._retrieval_budget
@@ -797,7 +768,7 @@ def test_a_resumed_turn_sizes_its_recall_by_what_is_left(monkeypatch):
 
 
 def test_the_pre_execution_fit_keeps_the_rest_of_its_batch(monkeypatch):
-    """The pre-execution fit rebuilds the batch's message; the next call must join the live one."""
+    """The pre-execution fit rebuilds the batch message; the next call must join it."""
 
     def fake_count(messages, *_args, **_kwargs):
         return len(json.dumps(messages)) // 4

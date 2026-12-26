@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses packed Flash attention reads no device scalar per layer: the padded cu_seqlens and the longest segment
-come from the host lengths the packed metadata already holds (one build per step), with the same values as before.
-CPU, a one-rank gloo group, a stub flash attention function."""
-
 import os
 import tempfile
 

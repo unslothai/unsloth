@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Streamdown's default sanitize schema strips `data:image` srcs before harden runs, and it only
- * extends the schema with `allowedTags` for its own default pipeline (identity check), so callers
- * passing one must merge it themselves. Unknown tags are made text before `raw` so they survive.
- * Sanitize and harden still decide every element.
- */
+/** Streamdown merges allowedTags only into its default pipeline; custom pipelines must merge them. */
 import type { Element, Root, RootContent } from "hast";
 import type { Pluggable, Plugin } from "unified";
 import { defaultRehypePlugins } from "streamdown";
@@ -20,7 +15,6 @@ interface SanitizeSchema {
 
 const HTML_TAG_NAME = /^\s*<\/?([a-z][^\s/<>]*)/i;
 const INNER_TAG = /<(\/?)([a-z][^\s/<>]*)/gi;
-// Formatting tags left for sanitize to unwrap: in raw HTML blocks always, in prose only matched.
 const UNWRAPPED_TAGS = new Set([
   "abbr",
   "big",
@@ -35,7 +29,6 @@ const UNWRAPPED_TAGS = new Set([
   "small",
   "u",
 ]);
-// In prose a schema tag is markup only when closed later; void ones never close.
 const BLOCK_PARENTS = new Set(["blockquote", "li"]);
 const BARE_VOID_TAGS = new Set(["br", "hr"]);
 const VOID_TAGS = new Set([
@@ -85,7 +78,7 @@ interface LiteralTagOptions {
   unwrapFormatting: boolean;
 }
 
-// One options object: Streamdown keys its processor cache on a plugin's first option only.
+// Streamdown caches by a plugin's first option only, so pass one object.
 const rehypeLiteralUnknownTags: Plugin<[LiteralTagOptions], Root> =
   function rehypeLiteralUnknownTags({ tagNames, unwrapFormatting }) {
     const schemaTags = new Set(tagNames);
@@ -145,7 +138,7 @@ const rehypeLiteralUnknownTags: Plugin<[LiteralTagOptions], Root> =
             );
             return;
           }
-          // Streamdown's memoised components only re-render when the node position changes.
+          // Streamdown memo re-renders only when node position changes.
           const { position } = child;
           const text = { type: "text" as const, value: child.value, position };
           children[index] =
@@ -175,7 +168,7 @@ function literalTagPipeline(
     SanitizeSchema,
   ];
   const [sanitizePlugin, schema] = sanitize;
-  // Positional on purpose: Streamdown builds its default pipeline from `Object.values` in order.
+  // Positional: Streamdown uses `Object.values` order.
   const [raw, , harden] = Object.values(defaultRehypePlugins);
   const tagNames = [...(schema.tagNames ?? []), ...Object.keys(allowedTags)];
   return [
@@ -202,7 +195,6 @@ function literalTagPipeline(
 export function withLiteralUnknownTags(
   allowedTags: Record<string, string[]> = {},
   beforeHarden: Pluggable[] = [],
-  // Model cards inline icons as `data:image/svg+xml`; harden still only honors `data:image/*` on img.
   { dataImages = false }: { dataImages?: boolean } = {},
 ): Pluggable[] {
   return literalTagPipeline(
@@ -217,7 +209,6 @@ export function withDataImageSupport(
   allowedTags: Record<string, string[]>,
   beforeHarden: Pluggable[] = [],
 ): Pluggable[] {
-  // Harden still gates on `allowDataImages` and only honors `data:image/*`.
   // Replies mention tags in prose, so none are unwrapped.
   return literalTagPipeline(allowedTags, ["data"], beforeHarden, false);
 }

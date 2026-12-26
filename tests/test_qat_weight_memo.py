@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA + QAT fake quantizes the frozen base weight once (unsloth/models/_qat_weight_memo.py).
-
-The cached tensor is the quantizer's own output, so outputs and LoRA gradients must be bitwise identical
-to UNSLOTH_QAT_WEIGHT_MEMO=0; the cache must refresh on an in-place weight change and PEFT merge / unmerge,
-never hold a trainable weight, never cache in inference mode, and leave a torch.compile trace unchanged.
-"""
-
 import copy
 import pickle
 
@@ -45,7 +38,7 @@ def _fresh_state():
 
 
 def _arm():
-    """One optimizer step anywhere in the process arms the cache (the run's own peak is then known)."""
+    """One optimizer step anywhere in the process arms the cache."""
     p = torch.nn.Parameter(torch.zeros(1))
     p.grad = torch.zeros(1)
     torch.optim.SGD([p], lr = 0.0).step()
@@ -69,9 +62,7 @@ def _model(
     for name, p in model.named_parameters():
         if "lora_B" in name:
             torch.nn.init.normal_(p, std = 0.02)
-    if (
-        scheme == "int8-int4"
-    ):  # the built-in recipe also unties embeddings, which this block has none of
+    if scheme == "int8-int4":  # the built-in recipe also unties embeddings; this block has none
         from torchao.quantization import Int8DynamicActivationIntxWeightConfig
         from torchao.quantization.granularity import PerGroup
 
@@ -109,16 +100,16 @@ def _hits():
 @pytest.mark.parametrize("scheme", ["int4", "int8", "int8-int4", "cactus"])
 def test_bitwise_and_engaged(scheme, monkeypatch):
     model = _model(scheme, monkeypatch)
-    assert memo.install_qat_weight_memo(model) == 2  # idempotent: the two base layers, no adapters
+    assert memo.install_qat_weight_memo(model) == 2
     x = torch.randn(4, DIM, requires_grad = True)
     monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
     ref = _run(model, x)
     h0 = _hits()
-    assert _equal(ref, _run(model, x)) and _hits() == h0  # kill switch: A/A bitwise, no cache hit
+    assert _equal(ref, _run(model, x)) and _hits() == h0
     monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "auto")
     for _ in range(3):
         assert _equal(ref, _run(model, x))
-    assert _hits() - h0 >= 2  # first call remembers, second caches, third serves both layers
+    assert _hits() - h0 >= 2
 
 
 def test_refresh_on_weight_change_and_merge(monkeypatch):
@@ -128,7 +119,7 @@ def test_refresh_on_weight_change_and_merge(monkeypatch):
         _run(model, x)
     base = model.base_model.model.up_proj.base_layer
     with torch.no_grad():
-        base.weight.mul_(1.5)  # bumps the version counter
+        base.weight.mul_(1.5)
 
     def off_on():
         monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
@@ -144,7 +135,7 @@ def test_refresh_on_weight_change_and_merge(monkeypatch):
     assert off_on()
     model.unmerge_adapter()
     assert off_on()
-    base.weight.data = base.weight.data.to(torch.float32).clone()  # new storage, same object
+    base.weight.data = base.weight.data.to(torch.float32).clone()
     assert off_on()
 
 
@@ -193,8 +184,7 @@ def test_compile_trace_unchanged(scheme, monkeypatch):
     try:
         frames, out = _compile_count(model, x)
     except Exception as error:
-        # Some torchao/torch pairs cannot trace quantizers fullgraph (torchao 0.17 + torch 2.11
-        # skips the qparam check); only unwrapped forward tracing matters
+        # Some torchao/torch pairs cannot trace quantizers fullgraph (torchao 0.17 + torch 2.11).
         owners = {
             owner
             for m in model.modules()
@@ -222,11 +212,11 @@ def test_copy_and_pickle(monkeypatch):
     x = torch.randn(4, DIM)
     for _ in range(3):
         _run(model, x)
-    clone = copy.deepcopy(model)  # (the model itself does not pickle: torchao_config holds lambdas)
+    clone = copy.deepcopy(model)  # The model itself does not pickle: torchao_config holds lambdas.
     state = clone.base_model.model.up_proj.base_layer.weight_fake_quantizer.__dict__[
         "_unsloth_qat_weight_memo"
     ]
-    assert state.out is None  # caches never travel with a copy
+    assert state.out is None
     with torch.no_grad():
         assert torch.equal(clone(x), model(x))
     quantizer = pickle.loads(
@@ -242,7 +232,7 @@ def _memo_of(model, name = "up_proj"):
 
 
 def test_nothing_cached_before_first_optimizer_step(monkeypatch):
-    # The first optimizer step must run exactly as without the cache, so its peak is the run's own.
+    # The first optimizer step runs uncached so its peak is the run's own.
     model = _model("int8", monkeypatch, arm = False)
     x = torch.randn(4, DIM)
     stores = memo.qat_weight_memo_stats()["stores"]
@@ -256,7 +246,6 @@ def test_nothing_cached_before_first_optimizer_step(monkeypatch):
 
 
 def test_limit_from_observed_peak_and_full_length_batch(monkeypatch):
-    """Accelerator budget: only what stays free at the observed peak, minus a full length batch's extra."""
     GiB = 2**30
     model = _model("int8", monkeypatch, arm = False)
     x = torch.randn(4, DIM)
@@ -266,16 +255,16 @@ def test_limit_from_observed_peak_and_full_length_batch(monkeypatch):
     monkeypatch.setattr(memo, "_device_stats", lambda device: stats["now"])
     monkeypatch.setattr(memo, "_unlimited", lambda: False)
     monkeypatch.setattr(memo, "_bounded", lambda device: True)  # treat the CPU as a 15 GiB card
-    # A 15 GiB card: model 8 GiB, step peak 11 GiB with a 256 token batch, max_seq_length 2048.
+    # Model 8 GiB, step peak 11 GiB with a 256-token batch, max_seq_length 2048.
     memo._STATE.update(tokens = 256, rows = 1, max_seq = 2048, quadratic = False)
     stats["now"] = (int(3.5 * GiB), 15 * GiB, int(11.5 * GiB), 8 * GiB, 11 * GiB)
     _arm()
     budget = memo._BUDGET[torch.device("cpu")]
-    assert budget[0] == 0  # 3 GiB swing x 8 for a 2048 token batch does not fit: cache nothing
+    assert budget[0] == 0
     _run(model, x)
     _run(model, x)
     assert _memo_of(model).out is None
-    # A 2048 token batch was seen and peaked at 13 GiB: 2 GiB free at the peak, minus the margin.
+    # A 2048-token batch peaked at 13 GiB: 2 GiB free, minus the margin.
     memo._STATE.update(tokens = 2048, rows = 1)
     stats["now"] = (int(1.5 * GiB), 15 * GiB, int(13.5 * GiB), 8 * GiB, 13 * GiB)
     _arm()
@@ -284,7 +273,7 @@ def test_limit_from_observed_peak_and_full_length_batch(monkeypatch):
     _run(model, x)
     _run(model, x)
     assert _memo_of(model).out is not None
-    # The cache filled during that step and the peak rose by exactly its size: same limit, no eviction.
+    # The peak rose by exactly the cache size, so nothing is evicted.
     limit, held = budget[0], budget[1]
     evictions = memo.qat_weight_memo_stats()["evictions"]
     assert held > 0
@@ -299,7 +288,6 @@ def test_limit_from_observed_peak_and_full_length_batch(monkeypatch):
     _arm()
     assert budget[0] == limit and budget[1] == held
     assert memo.qat_weight_memo_stats()["evictions"] == evictions
-    # The next step peaks higher than the cache allows: it is evicted down to the new limit.
     memo._STATE.update(tokens = 2048, rows = 1)
     stats["now"] = (int(0.2 * GiB), 15 * GiB, int(14.8 * GiB), 8 * GiB + budget[1], 14.6 * GiB)
     _arm()
@@ -354,7 +342,7 @@ def test_batch_size_seen_by_the_model(monkeypatch):
     assert memo._STATE["tokens"] == 300 and memo._STATE["rows"] == 3
     model.eval()
     memo._record_batch(model, (), {"input_ids": torch.zeros(8, 2048, dtype = torch.long)})
-    assert memo._STATE["tokens"] == 300  # evaluation batches do not count
+    assert memo._STATE["tokens"] == 300
 
 
 def test_waits_while_a_checkpoint_skip_plan_is_pending(monkeypatch):
@@ -377,7 +365,7 @@ def test_waits_while_a_checkpoint_skip_plan_is_pending(monkeypatch):
 
 
 def test_checkpoint_skip_planner_arms_one_step_later(monkeypatch):
-    # UNSLOTH_GC_KEEP_LAYERS applies its plan from the second step: the cache waits for a step with it.
+    # UNSLOTH_GC_KEEP_LAYERS applies its plan from the second step; the cache waits for it.
     monkeypatch.setenv("UNSLOTH_GC_KEEP_LAYERS", "auto")
     model = _model("int8", monkeypatch, arm = False)
     x = torch.randn(4, DIM)
@@ -392,7 +380,6 @@ def test_checkpoint_skip_planner_arms_one_step_later(monkeypatch):
 
 
 def test_deleted_model_releases_its_budget(monkeypatch):
-    # A notebook that deletes a model and loads another must not keep the old caches' bytes as used.
     import gc
 
     model = _model("int8", monkeypatch)
@@ -404,21 +391,18 @@ def test_deleted_model_releases_its_budget(monkeypatch):
     before = memo.qat_weight_memo_stats()["cached_bytes"]
     del model
     gc.collect()
-    assert memo.qat_weight_memo_stats()["cached_bytes"] == before - held  # no optimizer step needed
+    assert memo.qat_weight_memo_stats()["cached_bytes"] == before - held
     other = _model("int8", monkeypatch)
     for _ in range(2):
         _run(other, x)
     _memo_of(other).drop()
-    _memo_of(
-        other, "down_proj"
-    ).drop()  # an explicit drop, then the release at deletion: no double count
+    _memo_of(other, "down_proj").drop()
     del other
     gc.collect()
     assert memo.qat_weight_memo_stats()["cached_bytes"] == before - held
 
 
 def test_lora_ga_rebase_refreshes_cache(monkeypatch, tmp_path):
-    # Loading a converted residual (LoRA-GA) adapter re-bases the frozen base weight in place.
     from safetensors.torch import save_file
 
     from unsloth.models._utils import _native_from_converted
@@ -433,7 +417,7 @@ def test_lora_ga_rebase_refreshes_cache(monkeypatch, tmp_path):
     B0_live = torch.randn(2 * DIM, r)
     layer._unsloth_initial_lora = {"default": (A0_live, B0_live, layer.scaling["default"])}
     name = "base_model.model.up_proj"
-    A = torch.cat([torch.randn(r, DIM), torch.randn(r, DIM)])  # saved A0 differs from the live one
+    A = torch.cat([torch.randn(r, DIM), torch.randn(r, DIM)])
     B = torch.cat([torch.randn(2 * DIM, r), torch.randn(2 * DIM, r)], dim = 1)
     save_file(
         {f"{name}.lora_A.weight": A, f"{name}.lora_B.weight": B},
@@ -442,7 +426,7 @@ def test_lora_ga_rebase_refreshes_cache(monkeypatch, tmp_path):
     assert _memo_of(model).out is not None
     before = layer.get_base_layer().weight.clone()
     assert _native_from_converted(model, "default", str(tmp_path)) is not None
-    assert not torch.equal(before, layer.get_base_layer().weight)  # the base was re-based
+    assert not torch.equal(before, layer.get_base_layer().weight)
     monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
     with torch.no_grad():
         want = model(x)
@@ -453,7 +437,6 @@ def test_lora_ga_rebase_refreshes_cache(monkeypatch, tmp_path):
 
 
 def test_a_new_model_profiles_its_first_step_uncached(monkeypatch):
-    # A notebook that trains one QAT model, then prepares another, must not reuse the old arming / budget.
     model = _model("int8", monkeypatch)
     x = torch.randn(4, DIM)
     for _ in range(2):
@@ -469,9 +452,7 @@ def test_a_new_model_profiles_its_first_step_uncached(monkeypatch):
     _arm()
     _run(other, x)
     assert _memo_of(other).out is not None
-    assert (
-        memo.install_qat_weight_memo(other) > 0 and memo._STATE["armed"]
-    )  # re-installing the same model keeps its arming
+    assert memo.install_qat_weight_memo(other) > 0 and memo._STATE["armed"]
 
 
 def test_switching_the_memo_off_mid_run_frees_the_cache(monkeypatch):
@@ -531,7 +512,6 @@ def test_int4_row_blocks_skip_small_and_trainable_weights(monkeypatch):
 
 
 def _saved_float32_bytes(fn):
-    """Bytes of float32 tensors autograd saves for backward while fn runs."""
     saved = []
 
     def pack(t):
@@ -546,7 +526,7 @@ def _saved_float32_bytes(fn):
 
 @pytest.mark.parametrize("memo_mode", ["0", "auto"])
 def test_int4_trainable_vocabulary_weight_recomputed_in_row_blocks(monkeypatch, memo_mode):
-    # Full fine-tuning trains the lm_head: torchao's bf16 INT4 path saves float32 copies of the whole weight.
+    # torchao's bf16 INT4 path saves float32 copies of a whole trainable weight.
     monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", memo_mode)
     monkeypatch.setenv("UNSLOTH_QAT_TRAINABLE_RECOMPUTE", "1")
     quantizer, rows = _int4_quantizer(monkeypatch)
@@ -566,16 +546,14 @@ def test_int4_trainable_vocabulary_weight_recomputed_in_row_blocks(monkeypatch, 
         and max(forward_rows) <= w.shape[0] // 4
         and sum(forward_rows) == w.shape[0]
     )
-    # Disabled before backward (QAT distillation): the replay still uses the forward's quantizer state.
+    # QAT distillation disables before backward; the replay uses the forward's quantizer state.
     quantizer.enabled = False
     (grad,) = torch.autograd.grad(out, w, upstream)
     assert torch.equal(grad, ref_grad)
-    # One replay per block in backward (autograd visits them in reverse).
     assert sorted(rows[len(forward_rows) :]) == sorted(forward_rows)
 
 
 def test_int4_trainable_recompute_only_when_memory_is_short(monkeypatch):
-    # The replay costs a second fake quantization per step: by default only once the temporaries would not fit.
     monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
     monkeypatch.delenv("UNSLOTH_QAT_TRAINABLE_RECOMPUTE", raising = False)
     quantizer, rows = _int4_quantizer(monkeypatch)
@@ -589,7 +567,6 @@ def test_int4_trainable_recompute_only_when_memory_is_short(monkeypatch):
     headroom[0] = need - 1
     quantizer(w)
     assert len(rows) > 1 and sum(rows) == w.shape[0]
-    # Stays on for the rest of the run, also once the lower peak leaves room again.
     rows.clear()
     headroom[0] = 10 * need
     quantizer(w)
