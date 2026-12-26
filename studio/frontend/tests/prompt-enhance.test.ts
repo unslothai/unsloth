@@ -87,7 +87,6 @@ test("the saved draft slot matches the composer's: query chats and shared drafts
     MENU,
     /if \(shared\) publishDraft\(text, ENHANCE_DRAFT_SOURCE\);/,
   );
-  assert.match(MENU, /if \(temporaryDraftId\(newChatNonce\)\) return;\n\s+writeComposerDraft/);
 });
 
 test("leaving the chat does not save over another writer's draft", () => {

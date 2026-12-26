@@ -469,6 +469,30 @@ for (const [place, search, saved] of [
     assert.deepEqual(written, [], "a visit never stores it, not even for a moment");
   });
 
+test("rewrite Undo can update a saved chat without writing its former temporary draft", async () => {
+  const drafts = await import(`../src/features/chat/utils/composer-draft.ts?tab=${++tabs}`);
+  const menu = readSrc("components/assistant-ui/prompt-enhance-menu.tsx");
+  const start = menu.indexOf("const saveDraft = useChatRuntimeStore");
+  const callback = compiled(menu.slice(start, menu.indexOf("void runEnhance(", start)) + "\nreturn saveDraft;");
+  const undo = (remoteId: string | null) => {
+    const scope = {
+      ...drafts,
+      item: { remoteId }, newChatNonce: "nonce", shared: false,
+      draftKey: drafts.composerDraftKey(remoteId ?? "__new__"),
+      useChatRuntimeStore: { getState: () => ({ incognito: false }) },
+    };
+    return new Function(...Object.keys(scope), callback)(...Object.values(scope));
+  };
+  const unsent = undo(null);
+  drafts.takeDraftIntoMemory("nonce");
+  unsent("private");
+  assert.deepEqual(stored(), []);
+  drafts.endTemporaryDraft(drafts.temporaryDraftId("nonce"));
+  drafts.writeComposerDraft(drafts.composerDraftKey("saved"), "rewritten");
+  undo("saved")("original");
+  assert.equal(local.getItem(drafts.composerDraftKey("saved")), "original");
+});
+
 test("going temporary during a read leaves a newer attachment in the other tab", async () => {
   const tab = await import(`../src/features/chat/utils/draft-files.ts?tab=${++tabs}`);
   const key = "chat-draft:__new__";
