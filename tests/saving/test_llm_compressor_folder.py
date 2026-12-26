@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Under transformers 5 a compressed-tensors export takes llm-compressor from a folder of its own: nothing is installed into
-the environment, and a failed download leaves no half of the folder behind."""
-
 import importlib.metadata
 import importlib.util
 import os
@@ -74,7 +71,6 @@ def test_release_for_a_transformers(version, release):
 
 
 def _package(place):
-    """A small `llmcompressor` with the two names the export needs."""
     modifiers = place / "llmcompressor" / "modifiers"
     (modifiers / "quantization").mkdir(parents = True)
     (place / "llmcompressor" / "__init__.py").write_text("oneshot = None")
@@ -83,7 +79,6 @@ def _package(place):
 
 
 def test_a_fresh_process_imports_from_the_folder_only(tmp_path, monkeypatch):
-    """With a real process: the folder has to reach it, in front of what the caller had on PYTHONPATH."""
     full, empty, callers = tmp_path / "full", tmp_path / "empty", tmp_path / "callers"
     for place in (full, empty, callers):
         place.mkdir()
@@ -99,7 +94,6 @@ def test_a_fresh_process_imports_from_the_folder_only(tmp_path, monkeypatch):
 
 
 def test_a_download_is_imported_before_it_is_kept(home, monkeypatch):
-    """Only the installer is replaced: it puts a small package into the folder it is given."""
     real, installs = subprocess.run, []
 
     def run(cmd, **kwargs):
@@ -110,7 +104,7 @@ def test_a_download_is_imported_before_it_is_kept(home, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, stdout = "")
 
     monkeypatch.setattr(folder.subprocess, "run", run)
-    for _ in range(2):  # fetched, then found
+    for _ in range(2):
         path, problem = folder.llm_compressor_folder("5.27.1")
         assert problem is None and (Path(path) / "llmcompressor").is_dir()
     assert len(installs) == 1
@@ -133,7 +127,7 @@ def test_the_wheels_go_into_the_folder_and_nothing_else_moves(home, monkeypatch,
     assert "torch" not in " ".join(install) and "transformers" not in " ".join(install)
     said = capsys.readouterr().out
     assert said.count("\n") == 1 and "0.16.0" in said and "1 MB" in said and path in said
-    calls.clear()  # the second export fetches nothing and says nothing
+    calls.clear()
     assert folder.llm_compressor_folder("5.27.1", allow_download = False) == (path, None)
     assert not any("--target" in cmd for cmd, _ in calls) and not capsys.readouterr().out
 

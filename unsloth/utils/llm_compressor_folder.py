@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An llm-compressor for transformers 5, in a folder of its own.
-
-A compressed-tensors export quantizes in a second Python process. The llm-compressor of that process and the two packages
-only it needs come from this folder, put first on its PYTHONPATH; torch, transformers and everything else stay those of the
-user's environment, in which nothing is installed or changed.
-"""
-
 import importlib.metadata
 import os
 import shutil
@@ -16,7 +9,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-# (lowest transformers, highest transformers, packages): the ranges the releases declare themselves.
 _LOGURU = ("loguru==0.7.3", "31a33c10c8e1e10422bfd431aeb5d351c7cf7fa671e3c4df004162264b28220c")
 RELEASES = (
     (
@@ -101,12 +93,10 @@ def _downloads_forbidden():
 
 
 def child_pythonpath(folder):
-    """PYTHONPATH of the second process: `folder` before what this process was started with."""
     return os.pathsep.join(x for x in (folder, os.environ.get("PYTHONPATH", "")) if x)
 
 
 def _imports(folder):
-    """The error of importing llm-compressor in a fresh interpreter with `folder` first, or None."""
     env = {**os.environ, "PYTHONPATH": child_pythonpath(folder)}
     try:
         run = subprocess.run(
@@ -129,7 +119,6 @@ def _imports(folder):
 
 
 def _installed_one_fits(transformers_version):
-    """True if the environment already has an llm-compressor that declares the active transformers and imports."""
     from packaging.requirements import Requirement
 
     try:
@@ -146,7 +135,6 @@ def _installed_one_fits(transformers_version):
 
 
 def _install(packages, folder):
-    """Download the exact wheels, checked by their sha256, into `folder`. Returns the error or None."""
     import importlib.util
 
     lines = "".join(f"{name} --hash=sha256:{digest}\n" for name, digest in packages)
@@ -162,7 +150,7 @@ def _install(packages, folder):
         ]
         installer += ["--retries", "1", "--timeout", "20", "--require-hashes"]
     elif shutil.which("uv") is not None:
-        # --require-hashes would refuse a user's own constraint file; the hashes given here are checked without it too.
+        # Not --require-hashes, which would refuse a user's own constraint file.
         installer = ["uv", "pip", "install", "--python", sys.executable, "--verify-hashes"]
     else:
         return "this environment has neither pip nor uv"
@@ -190,9 +178,7 @@ def _install(packages, folder):
 
 
 def llm_compressor_folder(transformers_version, allow_download = True):
-    """(folder for the second process, or "" if the environment has a fitting llm-compressor; why there is none, or None).
-
-    The folder is made next to its final place and moved there only once it imports, so that no half of it stays."""
+    """Folder for the second process, or "" if a fitting one is installed, or the problem. Moved in only once it imports."""
     packages = _packages(transformers_version)
     if packages is None:
         ranges = ", ".join(f"{low} to {high}" for low, high, _ in RELEASES)
@@ -208,12 +194,11 @@ def llm_compressor_folder(transformers_version, allow_download = True):
     except (
         OSError,
         RuntimeError,
-    ) as error:  # no home folder, one that cannot be read or written, a full disk
+    ) as error:
         return None, f"needs llm-compressor {release}, which has no folder to go into ({error})"
 
 
 def _folder_of(packages, release, name, allow_download):
-    # UNSLOTH_HOME moves ~/.unsloth, as for Unsloth Studio's installer.
     root = os.environ.get("UNSLOTH_HOME", "").strip()
     root = Path(root).expanduser().absolute() if root else Path.home() / ".unsloth"
     place = root / "llm-compressor" / name

@@ -11111,7 +11111,7 @@ def _unsloth_save_compressed_tensors(
     _own_pythonpath = None
     _exceeds, _tf_ver = _transformers_exceeds_llm_compressor_ceiling()
     if _shadow_pythonpath is None and _exceeds:
-        # The llm-compressor releases for transformers 5 go into a folder of their own: nothing is installed here. Asked first, so that an export that cannot run stops before the costly merge.
+        # Transformers 5: llm-compressor comes from its own folder, so nothing is installed here.
         from .utils.llm_compressor_folder import child_pythonpath, llm_compressor_folder
 
         _folder, _problem = llm_compressor_folder(_tf_ver, install_missing_dependencies)
