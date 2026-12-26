@@ -322,12 +322,26 @@ class _Group:
     def linears(self) -> list:
         return [(ref(), first) for ref, first in self.members if ref() is not None]
 
-    def flip(self, exponents: Any) -> bool:
-        """bf16 -> scaled fp16 in the same storage. False: too many entries would change, nothing written."""
+    def ready(self) -> bool:
+        """Whether ``flip`` may write. A move since ``arm`` may have given the parts storage of their own."""
+        import torch
+
         whole = self.members[0][0]()
         if self.kept is not None or whole is None:
             return False
         w = whole.weight.data
+        row = w.shape[1] * 2
+        return (
+            w.dtype is torch.bfloat16
+            and w.device.type == _DEVICE
+            and all(
+                m.weight.data_ptr() == w.data_ptr() + first * row for m, first in self.linears()
+            )
+        )
+
+    def flip(self, exponents: Any) -> bool:
+        """bf16 -> scaled fp16 in the same storage. False: too many entries would change, nothing written."""
+        w = self.members[0][0]().weight.data
         kept = _lossy_entries(w, exponents)
         if kept[0].numel() > _MAX_KEPT_SHARE * w.numel():
             return False
@@ -644,6 +658,8 @@ def arm(
 
 
 def armed(pipe: Any) -> list:
+    if not _CLASS:
+        return []
     found = {}
     for module in denoisers(pipe):
         for sub in module.modules():
@@ -662,7 +678,7 @@ def flip(pipe: Any) -> int:
 
     n = 0
     with torch.inference_mode():
-        groups = [g for g in armed(pipe) if g.kept is None and g.members[0][0]() is not None]
+        groups = [g for g in armed(pipe) if g.ready()]
         if not groups:
             return 0
         exponents = [_row_exponents(g.members[0][0]().weight.data) for g in groups]

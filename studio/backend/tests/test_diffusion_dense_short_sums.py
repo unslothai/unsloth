@@ -259,6 +259,35 @@ def test_the_parts_come_back_after_their_joined_layer_is_gone(card):
     assert same(weights(root), before) and converted(root) == []
 
 
+def test_parts_with_storage_of_their_own_are_not_rewritten(card):
+    """A move to the host and back between ``arm`` and ``flip`` ends the sharing."""
+    from core.inference.diffusion_zimage_fused import _share_storage
+
+    root, x = net(), tokens()
+    attn = root.blocks[0].attn
+    parts = [attn.to_q, attn.to_k, attn.to_v]
+    attn.joined = nn.Linear(K, 3 * K, bias = False, dtype = BF16).requires_grad_(False)
+    attn.joined.weight.data = torch.cat([m.weight.data for m in parts])
+    assert _share_storage(attn.joined, parts)
+    before, want = weights(root), [m(x) for m in (attn.joined, *parts)]
+    pipe = pipe_of(root)
+    assert ds.arm(pipe, None) == 8
+    root._apply(lambda t: t.clone())
+    assert ds.flip(pipe) == 7
+    assert not any(ds._flipped(m) for m in (attn.joined, *parts))
+    assert all(torch.equal(m(x), out) for m, out in zip((attn.joined, *parts), want))
+    saved = root.state_dict()
+    assert all(torch.equal(bits(saved[k + ".weight"]), v) for k, v in before.items())
+
+
+def test_a_weight_on_the_host_is_not_rewritten(card, monkeypatch):
+    root = net()
+    pipe, before = pipe_of(root), weights(root)
+    ds.arm(pipe, None)
+    monkeypatch.setattr(ds, "_DEVICE", "cuda")
+    assert ds.flip(pipe) == 0 and same(weights(root), before)
+
+
 def test_a_weight_somebody_else_reads_is_not_touched(card):
     root = net()
     attn, block = root.blocks[0].attn, root.blocks[1]
