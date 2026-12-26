@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persistent sd-server; ready on 200 from GET /v1/models (not capabilities, which can block);
-routes POST /sdcpp/v1/img_gen and POST /sdcpp/v1/vid_gen; import-light, no torch/diffusers/PIL"""
-
 from __future__ import annotations
 
 import atexit
@@ -44,10 +41,10 @@ from utils.process_lifetime import (
     is_process_shutting_down,
 )
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+from utils.windows_power import full_speed_without_window
 
 logger = logging.getLogger(__name__)
 
-# "server gone / connection refused": not-ready while polling, fatal mid-request.
 _TRANSPORT_ERRORS = (
     httpx.ConnectError,
     httpx.ReadError,
@@ -68,12 +65,12 @@ _TOTAL_PARAMS_VRAM_RE = re.compile(
     re.IGNORECASE,
 )
 
-# sd.cpp auto-fit device line "[I]  CUDA0  <card>  free N MiB, budget M MiB"; the RAM "params budget" line won't match.
+# sd.cpp auto-fit device line: "[I] CUDA0 <card> free N MiB, budget M MiB".
 _AUTO_FIT_DEVICE_FREE_RE = re.compile(
     r"^\[I\]\s+(\S+)\s.*\bfree\s+([0-9]+)\s*MiB,\s*budget\s+[0-9]+\s*MiB\b"
 )
 
-# Its line per module: "[I]  DiT  params N MiB, compute reserve M MiB -> compute MTL0, params MTL0" (or cpu, disk).
+# Auto-fit line per module: "... -> compute MTL0, params MTL0" (or cpu, disk).
 _AUTO_FIT_MODULE_RE = re.compile(r"-> compute (\S+), params (\S+)")
 
 # Short of RAM, a CPU decode drops the model first; the next request reads it from disk again.
@@ -87,14 +84,11 @@ _TERMINAL_CANCELLED = "cancelled"
 _CANCEL_GRACE_S = 5.0
 
 
-# Floor between a log line and the next poll; caps log-driven polling at 50/s.
 _LOG_WAKE_FLOOR_S = 0.02
 
 
 class _LogPacedWait:
-    """Sleeps ``interval`` between polls; a server log line cuts it short and starts polls at ``floor``,
-    doubling back to ``interval``. sd-server logs just before a status flip or port bind, not at it.
-    HTTP status stays the only source of truth."""
+    """sd-server logs just before a status flip or port bind, so only HTTP status is the source of truth."""
 
     def __init__(
         self,
@@ -139,7 +133,6 @@ def _has_ancestor(
     *,
     max_depth: int = 8,
 ) -> bool:
-    """Walks ancestors, since the listener may be a wrapper or shell child of our spawned process."""
     try:
         import psutil
         proc = psutil.Process(pid)
@@ -155,11 +148,11 @@ def _has_ancestor(
 
 
 class SdCppServerUnsupported(RuntimeError):
-    """The sd-server has no route / mode for this job kind; nothing ran, so the caller can fall back to sd-cli."""
+    """Nothing ran, so the caller can fall back to sd-cli."""
 
 
 class SdCppLatentFormatError(RuntimeError):
-    """A completed ``output_latent`` job whose latents this client cannot use; the render can be redone as PNG."""
+    """The job completed but its latents are unusable here; the render can be redone as PNG."""
 
 
 def _route_unsupported(status_code: int, text: str, kind: str) -> bool:
@@ -170,8 +163,6 @@ def _route_unsupported(status_code: int, text: str, kind: str) -> bool:
 
 
 class SdCppServer:
-    """A resident ``sd-server`` subprocess plus the HTTP client that drives it."""
-
     def __init__(
         self,
         binary: str,
@@ -185,19 +176,16 @@ class SdCppServer:
         self._resident_params_vram_gb: Optional[float] = None
         self._planned_free_vram_mib: dict[str, int] = {}
         self._weights_on_device: Optional[bool] = None
-        self.model_dropped = False  # by the last request, for its decode
-        # Bounded tail buffer shared by the drain thread (appends) and readers (diagnostics).
+        self.model_dropped = False
         self._tail: deque[str] = deque(maxlen = 200)
         self._lines_seen = 0
         self._stdout_thread: Optional[threading.Thread] = None
         self._lifecycle_lock = threading.Lock()
         # Set lock-free by stop() so a blocking start()/readiness wait bails promptly.
         self._abort = threading.Event()
-        # Set during a generation so the stdout drain feeds the step-progress callback.
         self._step_listener: Optional[Callable[[str], None]] = None
-        # Set by the stdout drain on every line (and at EOF) so readiness / job polls run sooner.
         self._log_wake = threading.Event()
-        # trust_env=False: loopback-only client must not route through HTTP(S)_PROXY.
+        # This loopback-only client must not route through HTTP(S)_PROXY.
         self._client = httpx.Client(timeout = 30.0, trust_env = False)
         self._scratch_dir: Optional[str] = None
         self.lora_copies = KeptLoraCopies()
@@ -219,7 +207,7 @@ class SdCppServer:
         return self._scratch_dir
 
     def vid_gen_accepts(self, features: tuple[str, ...]) -> bool:
-        """Read once per server, idle only (capabilities can block behind a job); older builds get False."""
+        """Call only while idle: the capabilities endpoint can block behind a job."""
         if not features:
             return True
         caps = self._vid_gen_capabilities()
@@ -228,7 +216,6 @@ class SdCppServer:
         return all(caps[0].get(key) is True for key in features)
 
     def img_gen_accepts(self, features: tuple[str, ...]) -> bool:
-        """``vid_gen_accepts`` for img_gen features (same once-per-server read); older builds get False."""
         if not features:
             return True
         if self._vid_gen_capabilities() is None:
@@ -236,12 +223,10 @@ class SdCppServer:
         return all(self._img_gen_features.get(key) is True for key in features)
 
     def vid_gen_output_formats(self) -> tuple[str, ...]:
-        """The vid_gen ``output_format`` values this server writes (same once-per-server read); () when unknown."""
         caps = self._vid_gen_capabilities()
         return () if caps is None else caps[1]
 
     def _vid_gen_capabilities(self) -> Optional[tuple[dict, tuple[str, ...]]]:
-        """(vid_gen features, vid_gen output formats), read once; None when the read failed (retried next call)."""
         if self._vid_gen_features is None:
             try:
                 resp = self._client.get(f"{self.base_url}{_CAPABILITIES_PATH}", timeout = 10.0)
@@ -284,14 +269,13 @@ class SdCppServer:
         rng: Optional[str] = None,
         metal_vae_conv_direct: bool = False,
     ) -> None:
-        """Spawns the server and blocks until ready under the lifecycle lock; extra_args go last so they win, which pins the CPU-backend restart off the GPU."""
+        """extra_args go last so they win, which pins the CPU-backend restart off the GPU."""
         with self._lifecycle_lock:
             # A stop() that raced in before the lock already closed the client; do not leak a process.
             if self._stopped or self._abort.is_set():
                 raise SdCppCancelled("sd-server start was cancelled before launch.")
             self._abort.clear()
             port = self._find_free_port()
-            # empty scratch dir for sd-server's LoRA/upscaler/embeddings scans (errors if missing)
             self._scratch_dir = tempfile.mkdtemp(prefix = "sdcpp_dirs_")
             cmd = build_sd_cpp_server_command(
                 self.binary,
@@ -322,7 +306,7 @@ class SdCppServer:
                     "starting sd-server: %s",
                     _sd_cpp_command_summary(cmd, default_mode = "server"),
                 )
-            # Clear in place; reassigning [] would drop the maxlen bound and grow unbounded.
+            # Clear in place: reassigning [] would drop the maxlen bound.
             self._tail.clear()
             self._resident_params_vram_gb = None
             self._planned_free_vram_mib = {}
@@ -358,8 +342,8 @@ class SdCppServer:
                     return
                 self._process = proc
                 self.port = port
-                adopt_pid(proc.pid)  # so a global shutdown sweep also reaps it
-                # Recheck after recording: covers the window between the gate and adopt_pid.
+                full_speed_without_window(proc)
+                adopt_pid(proc.pid)
                 if is_process_shutting_down():
                     logger.info("shutdown began during the spawn; killing the new sd-server")
                     try:
@@ -387,7 +371,6 @@ class SdCppServer:
                     proc.wait(timeout = 5)
                 except Exception:  # noqa: BLE001
                     pass
-                # Nobody stops a server that exited by itself.
                 self.lora_copies.close()
 
             self._stdout_thread = threading.Thread(
@@ -412,12 +395,10 @@ class SdCppServer:
         timeout: float,
         interval: float = 0.5,
     ) -> bool:
-        """A 200 is a true ready signal: upstream binds the port only after the model has loaded."""
         deadline = time.monotonic() + timeout
         url = f"{self.base_url}{_READY_PATH}"
         pacer = _LogPacedWait(getattr(self, "_log_wake", None), interval)
         while time.monotonic() < deadline:
-            # stop() sets _abort so the wait bails early instead of holding the load for startup_timeout.
             if self._abort.is_set():
                 logger.info("sd-server startup aborted before ready")
                 return False
@@ -437,11 +418,10 @@ class SdCppServer:
         return False
 
     def _port_is_ours(self) -> bool:
-        """Best-effort: fails only when the port listener is definitely another pid, since another local server can answer /v1/models 200; unknown passes."""
+        """Fails only when the listener is definitely another pid; unknown passes."""
         proc = self._process
         if proc is None or proc.pid is None:
             return True
-        # A child that already exited cannot be the server that answered.
         poll = getattr(proc, "poll", None)
         if callable(poll) and poll() is not None:
             return False
@@ -493,7 +473,7 @@ class SdCppServer:
                 owner = conn.pid
                 # pid 0 is the System Idle Process on Windows: psutil's other "unknown owner".
                 if owner is None or (windows and owner == 0):
-                    continue  # not visible to us; do not punish a healthy start
+                    continue
                 if owner == proc.pid or _has_ancestor(owner, proc.pid):
                     return True
                 logger.error(
@@ -517,10 +497,9 @@ class SdCppServer:
         return True
 
     def _drain_stdout(self, proc: subprocess.Popen) -> None:
-        """Drains stdout (no deadlock); keeps a tail, feeds each line to the step callback."""
         try:
             assert proc.stdout is not None
-            # By record: the engine ends a progress text without a line break, so a line read gets it one step late.
+            # The engine ends progress text without a line break, so a line read gets it one step late.
             for raw in iter_sd_cpp_records(proc.stdout):
                 line = raw.rstrip()
                 if not line:
@@ -561,18 +540,15 @@ class SdCppServer:
 
     @property
     def planned_free_vram_mib(self) -> dict[str, int]:
-        """Free VRAM per device (``{"CUDA0": 6666}``) from sd.cpp's startup auto-fit plan; empty without one."""
         return dict(self._planned_free_vram_mib)
 
     @property
     def weights_on_device(self) -> Optional[bool]:
-        """Whether that plan keeps every module's weights on the device that computes it; None without a plan."""
         return self._weights_on_device
 
     def reclaimable_params_vram_gb(
         self, physical_gpu_id: Optional[int]
     ) -> Optional[dict[int, float]]:
-        """Fails closed (None) when device attribution is missing or the process has exited."""
         process = self._process
         if physical_gpu_id is None or process is None or process.poll() is not None:
             return None
@@ -584,8 +560,6 @@ class SdCppServer:
         return {int(physical_gpu_id): float(value)}
 
     def stop(self) -> None:
-        """SIGTERM then SIGKILL, join the drain, release HTTP client and atexit; idempotent."""
-        # Set abort BEFORE taking the lock so a start() readiness wait bails instead of blocking.
         self._abort.set()
         self._stopped = True
         with self._lifecycle_lock:
@@ -593,7 +567,6 @@ class SdCppServer:
             self._dispose()
 
     def _dispose(self) -> None:
-        """Closes httpx client; drops atexit hook (would pin reloaded instances); never reused."""
         try:
             atexit.unregister(self.stop)
         except Exception:  # noqa: BLE001
@@ -643,8 +616,6 @@ class SdCppServer:
         submit_timeout: float = 60.0,
         total_timeout: float = NATIVE_GENERATION_TIMEOUT_S,
     ) -> list[bytes]:
-        """A set cancel_event cancels the job natively and raises SdCppCancelled; on_step gets
-        stdout lines."""
         return self._run_job(
             "img_gen",
             _IMG_GEN_PATH,
@@ -667,8 +638,7 @@ class SdCppServer:
         submit_timeout: float = 60.0,
         total_timeout: float = NATIVE_GENERATION_TIMEOUT_S,
     ) -> list[tuple[tuple[int, ...], bytes]]:
-        """``img_gen`` with ``output_latent``: the server skips its VAE decode and returns each final latent as
-        ``(shape, float32 bytes)``; only for a server whose capabilities list ``output_latent``."""
+        """Only for a server whose capabilities list output_latent; returns (shape, float32 bytes)."""
         return self._run_job(
             "img_gen",
             _IMG_GEN_PATH,
@@ -691,8 +661,6 @@ class SdCppServer:
         submit_timeout: float = 60.0,
         total_timeout: float = NATIVE_GENERATION_TIMEOUT_S,
     ) -> bytes:
-        """``img_gen``'s contract for one ``vid_gen`` job, returning the container bytes (audio muxed); raises
-        ``SdCppServerUnsupported`` when the server cannot do video."""
         return self._run_job(
             "vid_gen",
             _VID_GEN_PATH,
@@ -718,7 +686,6 @@ class SdCppServer:
         submit_timeout: float = 60.0,
         total_timeout: float = NATIVE_GENERATION_TIMEOUT_S,
     ) -> Any:
-        """Submits and polls one async job; a cancel raises SdCppCancelled (route 409), not a 500; submit or poll failures raise RuntimeError with the log tail."""
         if self._stopped or not self.is_alive():
             if cancel_event is not None and cancel_event.is_set():
                 raise SdCppCancelled("sd-server generation was cancelled.")
@@ -730,7 +697,6 @@ class SdCppServer:
         self.model_dropped = False
         job_mark = self._lines_seen
         job_id: Optional[str] = None
-        # Before submit, so a line logged while the POST is in flight already counts.
         pacer = _LogPacedWait(getattr(self, "_log_wake", None), poll_interval)
         try:
             try:
@@ -774,12 +740,11 @@ class SdCppServer:
                         self.cancel(job_id)
                         cancel_sent_at = time.monotonic()
                     elif time.monotonic() - cancel_sent_at > _CANCEL_GRACE_S:
-                        # sd-server only looks for a cancel between steps: stop it, so the device is free with the generate lock.
+                        # sd-server only looks for a cancel between steps, so stop it to free the device.
                         self.ended_for_job = self.is_alive()
                         self.stop()
                         raise SdCppCancelled("sd-server generation was cancelled.")
                 if not self.is_alive():
-                    # Unwinding a cancel (e.g. unload killed the server): clean cancellation.
                     if cancel_event is not None and cancel_event.is_set():
                         raise SdCppCancelled("sd-server generation was cancelled.")
                     raise RuntimeError(self._died_message(f"{kind} poll", None))
@@ -838,14 +803,12 @@ class SdCppServer:
             self._step_listener = None
 
     def cancel(self, job_id: str) -> None:
-        """Best-effort native cancel of an in-flight job."""
         try:
             self._client.post(f"{self.base_url}{_JOBS_PATH}/{job_id}/cancel", timeout = 5.0)
         except Exception:  # noqa: BLE001 -- cancel is best-effort
             pass
 
     def _fetch_video(self, job: dict[str, Any]) -> bytes:
-        """The finished job's container: raw bytes from ``result.media_url`` (uncompressed AVI), else base64 JSON."""
         result = job.get("result") if isinstance(job, dict) else None
         media_url = result.get("media_url") if isinstance(result, dict) else None
         if not isinstance(media_url, str) or not media_url.startswith("/sdcpp/v1/jobs/"):
@@ -874,7 +837,6 @@ class SdCppServer:
 
     @staticmethod
     def _decode_images(job: dict[str, Any]) -> list[bytes]:
-        # Type-check each level before indexing (guards a misbehaving/older server).
         result = job.get("result") if isinstance(job, dict) else None
         images = result.get("images") if isinstance(result, dict) else None
         items = [it for it in images if isinstance(it, dict)] if isinstance(images, list) else []

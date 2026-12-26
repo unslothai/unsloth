@@ -163,7 +163,6 @@ def test_fp8_with_one_scale_per_tensor_is_no_further_from_16_bit(base, mode):
 @pytest.mark.parametrize("base", ["gguf_q8", "mxfp4", "fp8_lora_row"])
 @pytest.mark.parametrize("layout", ["dp=2,cp=2", "dp=2,tp=2"])
 def test_low_precision_bases_with_data_parallel_match_one_process(base, layout):
-    """Two replicas of a split model on four ranks, each replica on its half of the rows."""
     kw = dict(arch = "llama_wide", base = base, fp32 = True)
     if base == "fp8_lora_row":
         kw["dtype"] = "bfloat16"
