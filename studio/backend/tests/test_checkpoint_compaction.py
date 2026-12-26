@@ -4149,11 +4149,15 @@ _NAMES = (
 )
 
 
-def _tool_turn(text, index):
+def _tool_turn(
+    text,
+    index,
+    tool = "terminal",
+):
     call = {
         "id": f"c{index}",
         "type": "function",
-        "function": {"name": "terminal", "arguments": "{}"},
+        "function": {"name": tool, "arguments": "{}"},
     }
     return [
         {"role": "user", "content": text},
@@ -4198,6 +4202,20 @@ def test_a_rule_beside_a_request_for_the_tools_stays():
     chat += [_tool_turn(f"Read {name}.txt.", index) for index, name in enumerate(_NAMES, 1)]
 
     assert rule in carried_forward_items([row for turn in chat for row in turn])
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_a_look_into_the_chat_or_rounds_of_a_later_request_do_not_finish_a_statement(running):
+    fact = "Our boat arrives on 9 October."
+    chat = [
+        _user_turns("Hello, this is about the depot."),
+        _tool_turn(fact, 0, "search_conversation"),
+    ]
+    chat += [_tool_turn(f"Read {name}.txt.", index) for index, name in enumerate(_NAMES, 1)]
+    if running:
+        chat[1] = [chat[1][0], chat[1][-1], *_tool_turn("", 99)[1:3]]
+
+    assert fact in carried_forward_items([row for turn in chat for row in turn])
 
 
 @pytest.mark.parametrize("budget", [100, 300, 1024])

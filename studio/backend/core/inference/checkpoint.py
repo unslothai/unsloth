@@ -11,8 +11,7 @@ import logging
 import os
 import re
 from bisect import bisect_left
-from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from functools import cache
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any, Optional
@@ -216,7 +215,7 @@ def _pick(
     max_tokens: int,
     max_items: int,
     reserve_oldest: bool = False,
-    worked: frozenset[int] = frozenset(),
+    worked: Collection[int] = (),
 ) -> list[str]:
     """With ``reserve_oldest`` by rank: the newest request, the opening, what changed it, the second one,
     other statements, finished requests. No line stays without the later one that changes it."""
@@ -349,16 +348,25 @@ def _select_items(
         return item, estimate_message({"role": "user", "content": item})
 
     groups = group_turns(evicted)
+    worked: set[int] = set()
+    request: Optional[int] = None
+    for index, group in enumerate(groups):
+        if group[0].get("role") == "user":
+            request = index
+        elif request is not None and group[0].get("tool_calls"):
+            names = {(call.get("function") or {}).get("name") for call in group[0]["tool_calls"]}
+            # Its own notes and a look into the chat are no work: Studio adds the latter to any turn.
+            if names - {"search_conversation", "update_todos"}:
+                worked.add(request)
+        if group[-1].get("role") == "assistant" and not group[-1].get("tool_calls"):
+            # Answered: rounds that follow belong to a request that is still in the chat.
+            request = None
     return _pick(
         [_entry(group) for group in groups],
         max_tokens = max_tokens,
         max_items = max_items,
         reserve_oldest = reserve_oldest,
-        worked = frozenset(
-            index - 1
-            for index, group in enumerate(groups)
-            if group[0].get("tool_calls") and groups[index - 1][-1].get("role") == "user"
-        ),
+        worked = worked,
     )
 
 
