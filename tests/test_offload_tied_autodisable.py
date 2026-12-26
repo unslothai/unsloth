@@ -470,7 +470,7 @@ def test_headless_streamed_table_returns_rows_to_the_decoder_card():
 
 
 def test_accelerator_device_of_a_cpu_or_meta_model_is_none():
-    # The card tests above are skipped without a GPU, so a helper missing from `_load` would go unseen.
+    # Runs without a card, unlike the tests above: a helper missing from `_load` shows here.
     find = _load("_accelerator_device")["_accelerator_device"]
     assert find(nn.Linear(2, 2)) is None
     assert find(nn.Linear(2, 2, device = "meta")) is None

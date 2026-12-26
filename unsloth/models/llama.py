@@ -5871,7 +5871,6 @@ class FastLlamaModel:
                     _offload_frozen_module_for_training(
                         model.get_input_embeddings(), DEVICE_TYPE_TORCH
                     )
-                    # The original table goes to the CPU here too, and stays the first parameter.
                     _pin_device_to_decoder(model.get_base_model(), "_unsloth_embedding_on_cpu")
 
                 if "lm_head" in new_target_modules:
@@ -6215,7 +6214,7 @@ class FastLlamaModel:
             if train_embed_tokens:
                 print("Unsloth: Offloading input_embeddings to disk to save VRAM")
                 offload_input_embeddings(model, temporary_location)
-                # The original table stays the first parameter, on the CPU: model.device must still name the GPU.
+                # The original table stays the first parameter, on the CPU.
                 _pin_device_to_decoder(model, "_unsloth_embedding_on_cpu")
 
             collect_garbage(after = clean_gpu_cache)
