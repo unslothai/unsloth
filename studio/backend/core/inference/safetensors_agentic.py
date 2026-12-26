@@ -795,7 +795,7 @@ def run_safetensors_tool_loop(
         thread_id = thread_id,
         client_tool_names = client_tool_names,
     )
-    rag_progress = RagSearchProgress()
+    rag_progress = RagSearchProgress(conversation)
     final_attempt_done = False
     next_call_id = 0
     reprompt_count = 0

@@ -1233,17 +1233,44 @@ def strip_result_for_model(
 
 
 class RagSearchProgress:
-    __slots__ = ("_seen", "_stale")
+    __slots__ = ("_seen", "_stale", "_last_number")
 
-    def __init__(self) -> None:
+    def __init__(self, conversation: Sequence[Mapping[str, Any]] = ()) -> None:
+        from core.rag.citation_numbers import last_citation
+
         self._seen: set = set()
         self._stale = 0
+        self._last_number = last_citation(conversation)
+
+    def count_from(self, conversation: Sequence[Mapping[str, Any]]) -> None:
+        """Continue after passages that joined the conversation outside a search the model made."""
+        from core.rag.citation_numbers import last_citation
+        self._last_number = max(self._last_number, last_citation(conversation))
+
+    def number(self, tool_name: str, result: Any) -> Any:
+        if tool_name != "search_knowledge_base" or not isinstance(result, str):
+            return result
+        from core.inference.tools import RAG_SOURCES_SENTINEL, _split_frontend_suffix
+        from core.rag.citation_numbers import cite_reminder, renumber
+
+        body, suffix = _split_frontend_suffix(result, tool_name)
+        before, found, payload = suffix.partition(RAG_SOURCES_SENTINEL)
+        try:
+            sources = json.loads(payload) if found else []
+        except ValueError:
+            return result
+        if not sources:
+            return result
+        body = renumber(body, sources, self._last_number) + cite_reminder(sources)
+        self._last_number += len(sources)
+        return body + before + found + json.dumps(sources, ensure_ascii = False)
 
     def annotate(self, tool_name: str, result: Any) -> Any:
         if tool_name not in RAG_SEARCH_TOOLS or not isinstance(result, str):
             return result
         from core.inference.tools import RAG_SOURCES_SENTINEL, _split_frontend_suffix
 
+        result = self.number(tool_name, result)
         body, suffix = _split_frontend_suffix(result, tool_name)
         _, found, payload = suffix.partition(RAG_SOURCES_SENTINEL)
         # A quoted chat message can end in text that only looks like a source map.
