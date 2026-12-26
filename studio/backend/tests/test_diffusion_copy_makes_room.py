@@ -174,3 +174,35 @@ def test_the_next_shared_picture_builds_the_copy_again(studio):
     x = torch.ones(1, 8)
     got = studio.router.run_pair(lambda: studio.model(x), (x,), {})
     assert studio.router.replica is not None and torch.equal(*got)
+
+
+def test_a_guided_picture_uses_the_copy_again_once_the_other_model_is_gone(studio, monkeypatch):
+    router, model = studio.router, studio.model
+    router.secondary, free = torch.device("cpu"), [100]
+    assert mg.release_idle_copy(studio.engine._state.pipe, "a chat model", lambda index: True)
+    monkeypatch.setattr(mg, "replica_need_mib", lambda *a, **k: COPY_MIB)
+    monkeypatch.setattr(mg, "_replica_reserve_mib", lambda *a: 0)
+    asked = []
+    monkeypatch.setattr(
+        router, "_secondary_free_total_mib", lambda: asked.append(1) or (free[0], CARD_MIB)
+    )
+
+    def picture():
+        for step in range(4):
+            latent = torch.full((1, 8), float(step))
+            for _branch in range(2):  # with the prompt, without it
+                assert torch.equal(router(latent), router.orig_forward(latent))
+        router.end_render()
+
+    with torch.no_grad():
+        picture()
+        assert router.replica is None and router.disabled_reason is None
+        assert len(asked) == 1  # once per request, not on every step
+        free[0] = CARD_MIB
+        picture()
+        assert router.replica is not None and router.stats["replica_calls"] > 0
+        # a copy that lent nothing keeps the old rule: one card until the next load
+        router.drop_replica()
+        free[0] = 100
+        picture()
+        assert router.disabled_reason is not None

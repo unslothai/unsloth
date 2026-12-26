@@ -4819,6 +4819,10 @@ def _eager_forced_render() -> bool:
     return bool(eager_forced() and not capture_suppressed())
 
 
+class _NoRoomForCopy(RuntimeError):
+    pass
+
+
 class CfgParallelRouter:
     """A predicted odd branch is used only if the real call passes identical tensors and equal plain values."""
 
@@ -4852,6 +4856,9 @@ class CfgParallelRouter:
         self.replica_factory = replica_factory or (lambda: build_replica(module, self.secondary))
         self.worker: Optional[_ReplicaWorker] = None
         self.disabled_reason: Optional[str] = None
+        # The copy made room for another model: a shortage then ends with that model, so each render asks again.
+        self.lent = False
+        self.short_this_render: Optional[str] = None
         self.prev_latent: Any = None
         self.branch = 0
         self.cfg_seen = False
@@ -4980,6 +4987,7 @@ class CfgParallelRouter:
         self.b0_leaves = {}
 
     def end_render(self) -> None:
+        self.short_this_render = None
         self._drop_pending()
         self.prefetched.clear()
         self.kv_mirrors.clear()
@@ -5817,6 +5825,8 @@ class CfgParallelRouter:
         module = self.module_ref()
         if module is None:
             return "denoiser gone"
+        if self.short_this_render is not None:
+            return self.short_this_render
         from .diffusion_cuda_graph import OutsideWorkRefused, outside_capture
 
         t0 = time.perf_counter()
@@ -5848,7 +5858,7 @@ class CfgParallelRouter:
                     ),
                     own_mib,
                 ):
-                    raise RuntimeError(
+                    raise _NoRoomForCopy(
                         f"{self.secondary} is no longer idle ({free} of {total} MiB free, {util}% busy)"
                     )
             reserve = _replica_reserve_mib(free, total)
@@ -5858,7 +5868,7 @@ class CfgParallelRouter:
                 encode = beside_encoder_extra_mib(ref() if ref else None, module, need_mib, reserve)
             if free is not None and need_mib + encode + reserve > free:
                 beside = f" and {encode} MiB more for the next encode beside it" if encode else ""
-                raise RuntimeError(
+                raise _NoRoomForCopy(
                     f"replica needs {need_mib} MiB{beside}, {free} MiB free on {self.secondary}"
                 )
             self.fingerprint = weights_fingerprint(module)
@@ -5879,6 +5889,7 @@ class CfgParallelRouter:
             self.shared_states = _shared_states(self.pairs)
             self.worker = _ReplicaWorker(self.secondary)
             weakref.finalize(self, self.worker.close)
+            self.lent = False
             self.stats["replica_build_s"] = round(time.perf_counter() - t0, 3)
             if self.logger is not None:
                 self.logger.info(
@@ -5905,6 +5916,14 @@ class CfgParallelRouter:
                         exc,
                     )
                 return f"replica not built at load: {exc}"
+            if self.lent and isinstance(exc, _NoRoomForCopy):
+                self.short_this_render = f"replica unavailable: {exc}"
+                if self.logger is not None:
+                    self.logger.info(
+                        "diffusion.multigpu: one card for this request (%s); the next one asks again",
+                        exc,
+                    )
+                return self.short_this_render
             self.disable(f"replica unavailable: {exc}")
             return f"replica unavailable: {exc}"
         return None
@@ -6901,6 +6920,7 @@ def release_idle_copy(
         return False
     before = _card_mib(router.secondary)
     router.drop_replica()
+    router.lent = True
     gc.collect()  # swapped kernels refer back to their modules
     if router.secondary.type == "cuda":
         with contextlib.suppress(Exception):
