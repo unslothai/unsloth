@@ -23,6 +23,7 @@ from core.inference import diffusion_compat as compat  # noqa: E402
 from core.inference import diffusion_prequant as pq  # noqa: E402
 from core.inference.diffusion_families import detect_family  # noqa: E402
 from core.inference.diffusion_own_files import is_own_file, own_prequant_file  # noqa: E402
+from core.inference.prequant_safetensors import safetensors_prequant_supported  # noqa: E402
 from hub.services.models import account_access  # noqa: E402
 from models.inference import DiffusionLoadRequest  # noqa: E402
 from test_diffusion_int8_rotate_hosted import _inputs, _model_class, build  # noqa: E402,F401
@@ -39,11 +40,6 @@ from test_diffusion_pipeline_prequant import (  # noqa: E402,F401
     hub,
 )
 from test_diffusion_routes import client  # noqa: E402,F401 -- the shared fake-backend client fixture
-
-try:
-    from ._torchao_installed import needs_torchao
-except ImportError:
-    from _torchao_installed import needs_torchao
 
 BASE = "Tongyi-MAI/Z-Image-Turbo"
 NAME = "Z-Image-Turbo-FP8.safetensors"
@@ -71,7 +67,10 @@ def _write(
 
 
 @pytest.fixture(autouse = True)
-def _no_header_memo():
+def _clean(request, monkeypatch):
+    """The checks here are the same on every host, so whether this one's torchao opens the file is left out."""
+    if "build" not in request.fixturenames:
+        monkeypatch.setattr(pq, "restricted_prequant_load_supported", lambda *a, **k: True)
     compat._reset_inner_dim_cache()
     yield
     compat._reset_inner_dim_cache()
@@ -197,7 +196,6 @@ def test_the_picked_file_stands_in_for_the_hosted_one(picked):
     assert pq.resolve_prequant_source(fam, "int8", path_override = own, base_repo = BASE) is None
 
 
-@needs_torchao
 def test_the_header_checks_of_a_download_apply(picked):
     fam = detect_family(BASE)
     good = own_prequant_file(str(picked.parent), NAME)
@@ -368,7 +366,9 @@ def find_the_file(monkeypatch):
     return undo
 
 
-@needs_torchao
+@pytest.mark.skipif(
+    not safetensors_prequant_supported(), reason = "this torchao cannot write the INT8 file"
+)
 def test_the_folder_and_the_hub_cache_give_the_same_picture(
     find_the_file, build, tmp_path, monkeypatch
 ):
