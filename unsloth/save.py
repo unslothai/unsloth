@@ -2236,7 +2236,7 @@ def unsloth_save_model(
     # Other runs may use this folder now, so the save deletes only its own inside. Not beside it: it may be a mount.
     scratch_parent = os.path.abspath(temporary_location)
     os.makedirs(scratch_parent, exist_ok = True)
-    scratch = tempfile.TemporaryDirectory(dir = scratch_parent, ignore_cleanup_errors = True)
+    scratch = tempfile.TemporaryDirectory(dir = scratch_parent)
     temporary_location = scratch.name
 
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
@@ -2493,7 +2493,8 @@ def unsloth_save_model(
     clean_gpu_cache()
     gc.collect()
 
-    scratch.cleanup()
+    with suppress(OSError):  # `ignore_cleanup_errors` needs Python 3.10
+        scratch.cleanup()
     with suppress(OSError):  # not empty: another run uses it
         os.rmdir(scratch_parent)
 
