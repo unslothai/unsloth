@@ -57,6 +57,12 @@ test("Images and Audio close Train on an install that cannot train", () => {
   }
 });
 
+test("the loaded video model's facts leave the tabs and Settings their place below a wide header", () => {
+  const details = readSrc("features/video/loaded-model-details.tsx");
+  assert.match(details, /overflow-hidden @max-\[56rem\]\/header:hidden[^"]*">\s*<span aria-hidden/);
+  assert.match(details, /aria-label="About the loaded model"/);
+});
+
 test("the sibling link keeps its icon where the square button puts it and trails an arrow", () => {
   assert.match(
     LINK,
