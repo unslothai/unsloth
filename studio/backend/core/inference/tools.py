@@ -27355,8 +27355,10 @@ def _bash_exec(
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
-        # A note or an exit code in front would shift the lines.
-        file_read = _SED_READ.fullmatch(command) if result == output else None
+        # A note or an exit code in front would shift the lines, as does a lone \r, read as a line end.
+        ends = getattr(proc.stdout, "newlines", None)
+        same_lines = result == output and "\r" not in (ends if isinstance(ends, tuple) else (ends,))
+        file_read = _SED_READ.fullmatch(command) if same_lines else None
         if proc.returncode != 0:
             hint += add_what_a_run_lacked(result, cancel_event)
         result = _defuse_sentinels(result)
