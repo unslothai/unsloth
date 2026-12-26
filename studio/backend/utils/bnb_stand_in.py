@@ -17,7 +17,7 @@ _MODULE = "_unsloth_bnb_shim_standalone"
 
 
 class LowBitSupport(NamedTuple):
-    """What a process that asks can run: 4-bit weights, LLM.int8 weights, 8-bit optimizer states."""
+    """What an asking process can run: 4-bit and LLM.int8 weights, 8-bit optimizer states."""
 
     four_bit: bool
     eight_bit: bool
@@ -26,8 +26,9 @@ class LowBitSupport(NamedTuple):
 
 
 def low_bit_support() -> LowBitSupport:
-    """One answer for every check that used to look for the bitsandbytes package: the package, or Unsloth's own kernels
-    where they stand in for it (Windows). Imports neither, nor torch; the package's kernels are not tried out."""
+    """One answer for all former bitsandbytes package checks: the package, or Unsloth's own kernels
+    standing in (Windows). Imports neither, nor torch; package kernels are not tried out.
+    """
     install_bnb_stand_in()
     try:
         import importlib.metadata
@@ -63,11 +64,11 @@ def install_bnb_stand_in() -> bool:
             spec = importlib.util.spec_from_file_location(_MODULE, path)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            # An unsloth from before the Windows default would probe, and so import torch and bitsandbytes.
+            # An unsloth from before the Windows default would probe, so importing torch and bitsandbytes.
             if not getattr(module, "_windows_default", lambda: False)():
                 return False
             sys.modules[_MODULE] = module
-        # Inherited by the workers; one that imports unsloth ignores it.
+        # Workers inherit it; one importing unsloth ignores it.
         os.environ.setdefault("UNSLOTH_BNB_SHIM_LIGHT", "1")
         return bool(module.install())
     except Exception:  # noqa: BLE001 -- without it only 4-bit image models fail, with diffusers' own message

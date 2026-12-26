@@ -3097,6 +3097,7 @@ export const ar = {
         moreModels: "المزيد من النماذج",
         pinMoreModels: "ثبّت نماذج أخرى",
         defaultTag: "افتراضي",
+        multilingualTag: "متعدد اللغات · أكثر دقة",
         localModel: "نموذج محلي",
         switched: "تم تعيين نموذج التضمين إلى {model}",
         switchedNeedsDownload: "لم يتم تنزيل {model} بعد",
@@ -3114,6 +3115,19 @@ export const ar = {
         deviceGpu: "GPU",
         deviceLocked: "مضبوط بواسطة {name}.",
         deviceSaveError: "تعذّر تغيير جهاز التضمين",
+        rerank: {
+          label: "إعادة ترتيب النتائج",
+          description:
+            "يضع نموذج صغير ثانٍ أفضل النتائج أولًا قبل أن تقرأها الدردشة.",
+          hint:
+            "يفيد أكثر عندما لا تكون ملفاتك بالإنجليزية أو عندما تتشابه مقاطع كثيرة. يضيف نحو ثانية إلى كل سؤال على GPU ونحو 10 ثوانٍ على CPU. يُحمَّل عند البحث في المستندات ويُزال من الذاكرة بعد بضع دقائق من الخمول.",
+          downloadSize: "يُنزّل {size} عند تشغيله",
+          downloading: "جارٍ التنزيل: {done} من {total}",
+          unfinished: "لم يكتمل التنزيل.",
+          retry: "إعادة المحاولة",
+          loadError: "تعذّر تحميل إعداد إعادة الترتيب",
+          saveError: "تعذّر حفظ إعداد إعادة الترتيب",
+        },
       },
       storage: {
         sectionTitle: "التخزين",

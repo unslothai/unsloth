@@ -44,7 +44,7 @@ function liveThreadState(threadId: string) {
       if (item.id !== view.threads().getState().mainThreadId) continue;
       return view.thread().getState();
     } catch {
-      // A view torn down mid-switch has no thread to read.
+      // A view torn down mid-switch has no thread.
     }
   }
   return null;

@@ -78,7 +78,7 @@ export function isSttModelLanguageCompatible(
 
 export type DictationEngine = "browser" | "model" | "custom";
 
-/** "model" attaches audio for an audio-input model, else falls back to "asr". */
+/** "model" attaches audio for an audio-input model, else uses "asr". */
 export type MicTarget = "asr" | "model";
 
 export type SttDevice = "auto" | "cpu";
@@ -115,7 +115,7 @@ export interface VoiceSettingsState {
   sttDevice: SttDevice;
   setSttDevice: (value: SttDevice) => void;
 
-  /** Qwen3-ASR context: zero fits each recording; a positive value is a fixed limit. */
+  /** Qwen3-ASR context: zero fits each recording; positive is a fixed limit. */
   sttContextLength: number;
   setSttContextLength: (value: number) => void;
 
@@ -189,7 +189,7 @@ const quotaSafeLocalStorage = {
       localStorage.setItem(key, value);
       return;
     } catch {
-      // Quota exceeded: trim dictation history, oldest first, and retry.
+      // Over quota: trim oldest dictation history; retry.
     }
     let parsed: { state?: { recentDictations?: RecentDictation[] } };
     try {
@@ -200,7 +200,7 @@ const quotaSafeLocalStorage = {
     const state = parsed.state;
     const recents = state?.recentDictations;
     if (!state || !Array.isArray(recents)) return;
-    // Halve down to empty: another store may have consumed the quota.
+    // Halve to empty: another store may have used the quota.
     let keep = Math.min(QUOTA_TRIM_KEEP, recents.length);
     for (;;) {
       keep = keep >= recents.length ? Math.floor(recents.length / 2) : keep;
@@ -606,7 +606,7 @@ export function applyDictationDictionary(
         `(^|[^\\p{L}\\p{N}])(${pattern})(?![\\p{L}\\p{N}])`,
         "giu",
       );
-      // Callback form avoids $-pattern expansion.
+      // Callback avoids $-pattern expansion.
       result = result.replace(regex, (_match, prefix) => `${prefix}${trimmed}`);
     } catch {
       // Skip entries that produce an invalid pattern.

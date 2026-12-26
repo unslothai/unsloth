@@ -23,7 +23,7 @@ import sys
 
 _INTRO_PREFIX = "to run this, press"
 
-# Baked tqdm widgets render stuck on "Loading widget...".
+# Baked tqdm widgets stick on "Loading widget...".
 _WIDGET_VIEW_MIME = "application/vnd.jupyter.widget-view+json"
 
 
@@ -153,7 +153,7 @@ def _stage_clean(path):
 
 def _publish(tmp, path, before):
     try:
-        # JupyterLab is serving the tree, so recheck before replacing.
+        # JupyterLab serves the tree: recheck before replacing.
         if _sha256(path) != before:
             _unlink(tmp)
             return False
@@ -180,7 +180,7 @@ def _write_state(state_path, lines):
 
 
 def _resume(path, rec):
-    """Finish an interrupted publish, which would otherwise read as a user edit."""
+    """Finish a cut-off publish, or it reads as a user edit."""
     st = _stage_clean(path)
     if st is None:
         return False
@@ -218,7 +218,7 @@ def _sha256(path):
 
 
 def _clean_marker(state_path):
-    """The key covers the state and these rules, so a change to either rechecks."""
+    """Key covers state and these rules: changing either rechecks."""
     key = hashlib.sha256(_read(state_path) + b"\0" + _read(__file__)).hexdigest()
     return os.path.join(os.path.dirname(state_path), ".unsloth_sync_clean"), key.encode()
 
@@ -258,7 +258,7 @@ def _own_like(path, ref):
 
 
 def _create(path, data, mode, times):
-    """A half-written file would pass for the user's own."""
+    """Half-written files look user-made."""
     folder, name = os.path.split(path)
     _mkdirs(folder)
     tmp = os.path.join(folder, ".unsloth_nb_new." + name)
@@ -287,7 +287,7 @@ def populate(
     dest,
     keep_intro = False,
 ):
-    """A stop midway leaves no state; the next start adopts files by their bytes."""
+    """A stop midway leaves no state; the next start adopts files by bytes."""
     try:
         _unlink(state_path + ".tmp")
         open(state_path + ".tmp", "w").close()
@@ -324,7 +324,7 @@ def populate(
                     except OSError:
                         have = None
                     if have is None or have not in (data, new):
-                        # Recorded user files would look pristine to the refresh.
+                        # Refresh would see recorded user files as pristine.
                         print(f"[unsloth-nb] kept existing user file: {path}")
                         continue
                     if new is not None and have == data:
@@ -341,7 +341,7 @@ def populate(
 
     lines = ["%s  %s" % (digest, rel) for rel, digest in records.items()]
     if os.path.isfile(state_path):
-        # Keep old records, else notebooks read as user edits.
+        # Keep old records, or notebooks read as user edits.
         all_clean = False
         try:
             old = _read(state_path).decode("utf-8", "surrogateescape").split("\n")
@@ -357,7 +357,7 @@ def populate(
             if rel and rel not in records:
                 lines.append(line)
     if not failed:
-        # Stamp before state: a stop between them must not lose the stamp.
+        # Stamp before state: a stop between must not lose the stamp.
         try:
             shutil.copy2(
                 os.path.join(template, ".unsloth_template_commit"),
@@ -382,7 +382,7 @@ def populate(
 
 
 def migrate(state_path, dest):
-    """Record each hash before publishing, in case a state write is lost."""
+    """Record hashes before publishing: state writes may be lost."""
     if _is_marked_clean(state_path):
         return 0
     try:
@@ -394,7 +394,7 @@ def migrate(state_path, dest):
     out = list(lines)
     changed = 0
     stopped = False
-    settled = True  # False after an I/O failure: retry next start
+    settled = True  # False on I/O failure: retry next start
     for i, line in enumerate(lines):
         parts = line.split("  ", 1)
         if len(parts) != 2:

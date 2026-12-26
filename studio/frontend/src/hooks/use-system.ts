@@ -39,7 +39,7 @@ export interface GpuDevice {
   power_limit_w?: number | null;
   pcie_link_width?: number;
   pcie_link_gen?: number;
-  /** Inference inventory only. true: proven a displayed /api/system GPU; false: proven not; else unknown. */
+  /** Inference inventory only. true: proven displayed /api/system GPU; false: proven not; else unknown. */
   is_displayed_gpu?: boolean | null;
 }
 
@@ -58,7 +58,7 @@ export { aggregateGpuMemoryTotalGb } from "./gpu-vram";
 
 export interface SystemInfoResponse {
   memory_refreshed?: boolean;
-  /** Set client-side. Check before rendering a host verdict, or the placeholder reads as fact. */
+  /** Client-set: check before showing host verdicts, or placeholders read as fact. */
   status: SystemInfoStatus;
   stale?: boolean;
   platform: string;
@@ -80,14 +80,14 @@ export interface SystemInfoResponse {
   checkpoint_quant_formats?: string[];
   checkpoint_quant_dequant_only?: string[];
   int8_full_finetuning?: boolean;
-  /** null while pending, {} when nothing is gated. */
+  /** null: pending; {}: nothing gated. */
   lora_precision_support?: Partial<
     Record<"fp8_lora" | "gguf_int8_base", { supported: boolean; reason: string | null }>
   > | null;
   repair_recommendation?: RepairRecommendation | null;
   quantised_streaming?: boolean;
   media_capabilities_pending?: boolean;
-  /** Lower-cased repo ids; GiB; absent on older backends. */
+  /** Lowercase repo ids; GiB; absent on older backends. */
   diffusers_offload_tiers?: Record<
     string,
     Array<{
@@ -144,7 +144,7 @@ let vulkanRetrySubscribers = 0;
 let vulkanRetryId: number | null = null;
 let vulkanRetryAttempt = 0;
 let vulkanRetryDeferred = false;
-// A hung request must not hold systemFetchPromise, which refreshMemory callers await.
+// Hung requests must not hold systemFetchPromise: refreshMemory callers await it.
 const SYSTEM_FETCH_TIMEOUT_MS = 15_000;
 
 const DEFAULT_SYSTEM: SystemInfoResponse = {
@@ -242,7 +242,7 @@ export function systemUrl(
   if (gpuMaxAgeMs !== undefined && Number.isFinite(gpuMaxAgeMs) && gpuMaxAgeMs > 0) {
     params.set("gpu_max_age", String(gpuMaxAgeMs / 1000));
   }
-  // The backend's default probe spawns a torch-importing process.
+  // Backend's default probe spawns a torch-importing process.
   if (!probeLoraPrecision) params.set("probe_lora_precision", "false");
   const query = params.toString();
   return query ? `/api/system?${query}` : "/api/system";
@@ -258,15 +258,15 @@ export async function fetchSystemInfo({
 }: {
   force?: boolean;
   refreshMemory?: boolean;
-  /** The backend clamps to 1-10 s. */
+  /** Backend clamps to 1-10 s. */
   gpuMaxAgeMs?: number;
   probeMedia?: boolean;
   probeLoraPrecision?: boolean;
-  /** Never joins a read already under way: that one may predate the caller's change. */
+  /** Never joins an in-flight read: it may predate the caller's change. */
   fresh?: boolean;
 } = {}): Promise<SystemInfoResponse | null> {
   if (systemFetchPromise) {
-    // A pending fetch with a looser GPU bound would hand a fast poll the 10 s cache.
+    // Pending fetches with looser GPU bounds give fast polls the 10 s cache.
     const looser =
       gpuMaxAgeMs !== undefined &&
       (systemFetchGpuMaxAgeMs === undefined || systemFetchGpuMaxAgeMs > gpuMaxAgeMs);
@@ -326,7 +326,7 @@ export async function fetchSystemInfo({
   return systemFetchPromise;
 }
 
-/** Retries until answered: the first probe's import can outlast its request. */
+/** Retry until answered: first probe's import can outlast its request. */
 export async function probeMediaCapabilities(
   signal: AbortSignal,
   retryMs = 1000,

@@ -21,6 +21,7 @@ from typing import NamedTuple, Optional
 from core.inference import instruction_pin
 from core.inference.checkpoint import _followup_index, _text_of
 from core.inference.context_window import (
+    _ARG_COMPACTION_TOTAL_FLOOR_CHARS,
     _reply_floor,
     _reply_shows_execution,
     compact_completed_tool_arguments,
@@ -1043,8 +1044,8 @@ def _standins(exchange: _Exchange) -> tuple[dict, dict]:
     pair = [host, {**reply, "content": exchange.body}]
     if _reply_shows_execution(exchange.body):
         host = compact_completed_tool_arguments(pair)[0][0]
-    else:
-        # The turn holds a declined call whole; the loop shows it like this.
+    elif len(call["function"]["arguments"]) >= _ARG_COMPACTION_TOTAL_FLOOR_CHARS:
+        # The turn may hold a declined call whole; without room the loop shows it like this.
         host = compact_refused_tool_arguments(pair, call["id"])[0]
     return dict(host), reply
 
