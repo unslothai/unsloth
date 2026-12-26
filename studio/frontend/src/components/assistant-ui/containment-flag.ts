@@ -82,7 +82,6 @@ export function defineContainmentFlag({
         return true;
       } catch {
         // A hostile global must not fail startup: this runs before the first render.
-        // Runs before first render: hostile globals must not fail startup.
         return false;
       }
     },

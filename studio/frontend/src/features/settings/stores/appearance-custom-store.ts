@@ -873,7 +873,7 @@ export function applyCustomizationToDocument(
     setVar(name, accent ? readableForeground(accent) : null);
   }
   setVar("--background", colors.background);
-  // Set the base so a custom foreground still follows the contrast curve.
+  // Set as the base so a custom foreground still follows the contrast curve.
   setVar("--foreground-base", colors.foreground);
   // Clear the token older builds wrote inline; it would pin the ink.
   setVar("--foreground", null);

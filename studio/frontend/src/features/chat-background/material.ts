@@ -242,7 +242,7 @@ export function WindowMaterialMount({ route }: { route?: BackgroundRoute }) {
     );
   }, [material, here]);
   useEffect(() => {
-    // Pause only in software compositing; only Windows Desktop blurs transparent.
+    // Pause only under software compositing; transparent blurs only on Windows Desktop.
     const root = document.documentElement;
     const clearBlur =
       material === "transparent" &&

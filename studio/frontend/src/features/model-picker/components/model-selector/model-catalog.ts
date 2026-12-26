@@ -478,7 +478,7 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     artifacts: [bf16Mirror("Alpha-VLLM/Lumina-Image-2.0", 11, { totalParams: 2609769152 })],
   },
   {
-    // bf16 only: the unpublished QuantStack GGUF has no vetted replacement.
+    // bf16 only: the QuantStack GGUF was unpublished and has no vetted replacement.
     canonicalId: "hunyuanvideo-community/HunyuanImage-2.1-Diffusers",
     displayName: "HunyuanImage 2.1",
     description: "Text-to-image",

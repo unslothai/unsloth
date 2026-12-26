@@ -2309,7 +2309,7 @@ function writeThreadScopedSettings(
   const previous = threadSettingsWriteChains.get(threadId) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
-    // Last session's replays go first: only this orders them, as their writer id differs.
+    // Previous session's replays go first: their writer id differs, so nothing else orders them.
     .then(() => threadSettingsReplaySettled)
     .catch(() => undefined)
     .then(async () => {
@@ -8736,7 +8736,7 @@ export function isOnNewChatModel(
   );
 }
 
-/** A finished load never reaches setCheckpoint as a change: setParams moved it first. */
+/** A finished load never reaches setCheckpoint as a change: setParams moved the checkpoint first. */
 export function noteLoadedModelForNewChat(model: NewChatModel, pickedInChat: boolean): void {
   const current = useChatRuntimeStore.getState().newChatModel;
   const same = current.modelId === model.modelId && current.ggufVariant === model.ggufVariant;

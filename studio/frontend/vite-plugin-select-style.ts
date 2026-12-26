@@ -5,7 +5,7 @@ import type { Plugin } from "vite";
 
 const RADIX_SELECT = /[\\/]node_modules[\\/]@radix-ui[\\/]react-select[\\/]dist[\\/]index\.mjs(?:$|\?)/;
 const VIEWPORT_STYLE = /jsx\(\s*"style",\s*\{\s*dangerouslySetInnerHTML:\s*\{\s*__html:\s*`([^`]*)`\s*\},\s*nonce\s*\}\s*\)/g;
-/** Also in index.css. */
+/** index.css holds the same rules. */
 export const VIEWPORT_CSS =
   "[data-radix-select-viewport]{scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;}[data-radix-select-viewport]::-webkit-scrollbar{display:none}";
 
