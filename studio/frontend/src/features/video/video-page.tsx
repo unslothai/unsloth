@@ -6435,7 +6435,7 @@ function VideoGenerator({
                 )}
                 {/* No button borders: focus returning from a menu would draw one. */}
                 <div className={cn("absolute bottom-4 right-4 flex items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted", picked.on && "invisible")}>
-                  {/* Clicking the video does not open the viewer: native controls and double-click fullscreen use those clicks. */}
+                  {/* No click-to-open viewer: native controls and double-click fullscreen use those clicks. */}
                   <Button
                     size="icon-sm"
                     variant="ghost"

@@ -193,7 +193,6 @@ export interface VideoGenerateRequest {
   connection_options?: Record<string, string>;
   duration_s?: number;
   aspect_ratio?: string;
-  // Omitted means on.
   live_preview?: boolean;
   negative_prompt?: string;
   // If sent, num_frames is k*frame_step+1; size is a preset or fits custom_size and resolution_multiple, else 422.
