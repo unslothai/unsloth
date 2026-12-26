@@ -54,7 +54,8 @@ def _shim_steps(
             torch.zeros(16),
         ]
         zero = int((q1 == 0).nonzero()[0])
-        state[0].fill_(zero)
+        # bitsandbytes starts at code 0, which reads as -0.0 while absmax is 0.
+        state[0].fill_(zero if weights is None else 0)
     s1, s2, a1, a2 = state
     if lift:
         own.lift_zero_second_moment(s1, s2, q1)
@@ -217,16 +218,16 @@ first[1::4] = -0.0
 
 def run(step_fn, **kw):
     p = torch.zeros(n)
-    s1, s2 = torch.full((2, n), 127, dtype = torch.uint8), torch.zeros(n, dtype = torch.uint8)
+    s1, s2 = torch.zeros((2, n), dtype = torch.uint8), torch.zeros(n, dtype = torch.uint8)
     a1, a2 = torch.zeros(2, 4), torch.zeros(4)
     step_fn(p, first.clone(), s1, s2, q1, q2, a1, a2, 1, 1e-3, 0.9, 0.999, 0.9999, 5.0, 1e-8, 0.0, **kw)
-    return s2
+    return s2, int((s1[:, first == 0] != 127).sum())
 
 
 for switch in ("1", "0"):
     os.environ["UNSLOTH_8BIT_SECOND_MOMENT_FLOOR"] = switch
-    ours, want = run(kernel), run(ref, v_floor = switch == "1")
-    print("ZEROS", switch, int((ours == 0).sum()), bool(torch.equal(ours, want)))
+    (ours, moving), (want, ref_moving) = run(kernel), run(ref, v_floor = switch == "1")
+    print("ZEROS", switch, int((ours == 0).sum()), bool(torch.equal(ours, want)), moving, ref_moving)
 """
 
 
@@ -243,5 +244,7 @@ def test_the_ademamix_kernel_floors_like_the_torch_step_interpreted(tmp_path):
     )
     assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
     rows = [line.split()[1:] for line in out.stdout.splitlines() if line.startswith("ZEROS")]
-    assert rows[0] == ["1", "0", "True"], rows
-    assert rows[1][0] == "0" and int(rows[1][1]) > 0 and rows[1][2] == "True", rows
+    assert rows[0] == ["1", "256", "True", "0", "0"], rows  # only the weights without a gradient
+    assert (
+        rows[1][0] == "0" and int(rows[1][1]) > 256 and rows[1][2:] == ["True", "512", "512"]
+    ), rows
