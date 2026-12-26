@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""torch 2.13 and 2.14: fall back when Triton cannot build its C helper (pytorch#196977, fixed in torch 2.15).
-
-They send an outer-product ``torch.bmm`` on a GPU (every rotary embedding) to a Triton kernel with no fallback.
-Standard library only at import: Studio loads this file by path in processes that never import unsloth."""
+"""Studio loads this file by path in processes that never import unsloth: standard library only at import."""
 
 import glob
 import inspect
