@@ -3393,7 +3393,7 @@ def _uses_vllm(trainer) -> bool:
 
 
 def _vllm_beside_shards(trainer) -> bool:
-    """vLLM sharded by TP, PP or EP: ranks need the same rows, so no peer splits generation."""
+    """vLLM while TP, PP or EP shards the model: those ranks need the same completions, but each would sample its own."""
     model = getattr(trainer, "model", None)
     engine = getattr(model, "vllm_engine", None)
     return bool(
