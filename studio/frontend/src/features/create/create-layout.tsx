@@ -139,6 +139,15 @@ function MediaSwitch({
   const current = kind === "images" && favorites ? "favorites" : kind;
   const open = (value: MediaRailKind | "favorites") => {
     setFavorites(value === "favorites");
+  const nav = useRef<HTMLElement>(null);
+  // On a narrow phone the tabs scroll, and the open one can start out of view.
+  useEffect(() => {
+    const row = nav.current;
+    const tab = row?.querySelector<HTMLElement>("[aria-current=page]");
+    if (row && tab && row.scrollWidth > row.clientWidth)
+      row.scrollLeft =
+        tab.offsetLeft - row.offsetLeft + tab.offsetWidth - row.clientWidth;
+  }, [current, any]);
     const page = MEDIA.find((entry) => entry.value === value) ?? MEDIA[0];
     if (page.value === kind) onAgain();
     else void navigate({ to: page.to });
@@ -147,6 +156,7 @@ function MediaSwitch({
     <nav
       aria-label="What to make"
       className="pointer-events-auto flex min-w-0 items-center gap-1.5 overflow-x-auto @max-[44rem]/header:gap-0 [scrollbar-width:none]!"
+      ref={nav}
     >
       {any && (
         <>
