@@ -9,7 +9,7 @@ import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from core.inference.family_name_match import model_identity
 from core.inference.diffusion_memory import (
@@ -533,6 +533,19 @@ def apple_silicon_machine() -> bool:
     except Exception:  # noqa: BLE001 -- no answer means an Intel Mac
         pass
     return False
+
+
+def torch_spec() -> Any:
+    import importlib.util
+    try:
+        return importlib.util.find_spec("torch")
+    except (ImportError, ValueError):
+        return None
+
+
+def metal_without_torch() -> bool:
+    """No PyTorch to name the device, yet the engine draws on this Mac's graphics chip."""
+    return apple_silicon_machine() and torch_spec() is None and not metal_is_paravirtual()
 
 
 def forces_cpu_backend(device: Optional[str]) -> bool:

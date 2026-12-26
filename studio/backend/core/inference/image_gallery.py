@@ -663,6 +663,15 @@ def release_uploads(directory: Path, keys: set[str]) -> None:
         logger.warning("image_gallery: kept the uploads of deleted edits: %s", exc)
 
 
+def sweep_uploads() -> None:
+    """Uploads of edits that a Studio which was stopped or crashed never saved."""
+    try:
+        directory = gallery_dir()
+        release_uploads(directory, image_sources.old_uploads(directory))
+    except OSError as exc:
+        logger.warning("image_gallery: kept the old uploads: %s", exc)
+
+
 def delete(image_id: str) -> bool:
     path = image_path(image_id)
     meta = _read_meta(path, strict_io = True) if path is not None else None
