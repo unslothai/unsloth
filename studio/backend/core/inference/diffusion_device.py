@@ -636,9 +636,7 @@ def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
         except Exception:  # noqa: BLE001 -- an unreadable card sorts last rather than failing the load
             return -(1 << 62)
 
-    return sorted(
-        ordinals, key = lambda ordinal: (ordinal in missing, -_free_vram(ordinal), ordinal)
-    )
+    return sorted(ordinals, key = lambda ordinal: (ordinal in missing, -_free_vram(ordinal), ordinal))
 
 
 def _ordinals_without_torch_kernels() -> set[int]:

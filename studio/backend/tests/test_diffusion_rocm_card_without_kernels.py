@@ -16,7 +16,9 @@ from utils.hardware import hardware as hw
 
 GIB = 1024**3
 # get_arch_list() of AMD's multi-arch wheel names every arch; only the installed packs carry kernels.
-ARCH_LIST = "gfx1030 gfx1031 gfx1032 gfx1034 gfx1035 gfx1036 gfx1100 gfx1101 gfx1102 gfx1103".split()
+ARCH_LIST = (
+    "gfx1030 gfx1031 gfx1032 gfx1034 gfx1035 gfx1036 gfx1100 gfx1101 gfx1102 gfx1103".split()
+)
 RX_7600M_XT = ("AMD Radeon RX 7600M XT", "gfx1102", 8, False)
 RX_6950_XT = ("AMD Radeon RX 6950 XT", "gfx1030", 16, False)
 IGPU = ("AMD Radeon(TM) Graphics", "gfx1036", 24, True)
@@ -74,7 +76,6 @@ def test_automatic_load_moves_to_the_card_with_kernels(host):
 
 def test_the_route_plans_the_same_card(host):
     from routes import inference as routes
-
     host(REPORTED, ["gfx1030"])
     assert asyncio.run(routes._selected_gpu_ordinal(None)) == 1
 
