@@ -49946,9 +49946,11 @@ class LlamaCppBackend:
                                                 * 1024
                                                 * 1024,
                                                 model_size,
-                                                # ROCm keeps the whole-GGUF gate: the mapped-load trade is measured on CUDA only.
+                                                # ROCm keeps the whole-GGUF gate (the mapped-load trade is measured on CUDA only),
+                                                # unless hidden memory shrank the budget: the long context would cost MTP there.
                                                 (lambda: 0)
-                                                if self._llama_server_runs_on_rocm(binary)
+                                                if not _amd_others_mib
+                                                and self._llama_server_runs_on_rocm(binary)
                                                 else lambda: self._lazy_read_host_bytes(
                                                     model_path,
                                                     caps = server_caps,
