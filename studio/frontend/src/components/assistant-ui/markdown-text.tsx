@@ -1763,7 +1763,7 @@ const MarkdownTextImpl = () => {
       !message.parts.slice((partIndex ?? 0) + 1).some((part) => part.type === "text"),
   );
 
-  const citations = useMessageCitations(allowSearchImages);
+  const citations = useMessageCitations(allowSearchImages, messageId);
 
   return (
     <CitationsProvider value={citations}>

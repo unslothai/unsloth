@@ -50,10 +50,13 @@ SEARCH_KNOWLEDGE_BASE_TOOL = {
 }
 
 
+_MAX_PICKED_KBS = 50
+
+
 def picked_kb_ids(rag_scope: dict) -> list[str]:
     more = rag_scope.get("kb_ids")
     ids = [rag_scope.get("kb_id"), *(more if isinstance(more, list) else [])]
-    return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))
+    return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))[:_MAX_PICKED_KBS]
 
 
 def _kb_scopes(kb_id: str | Sequence[str] | None) -> list[str]:
@@ -402,9 +405,12 @@ def _reranked(
     texts = [_row_value(rows.get(h.chunk_id), "text") or "" for h in head]
     # Scored both ways: alone a follow-up lacks its subject, after earlier questions a new subject loses to theirs.
     asked = [query, "\n".join([*reversed(context), query])] if context else [query]
-    passes = [reranker.rerank(q, texts, share = 1 / len(asked)) for q in asked]
-    if None in passes:
-        return hits
+    passes = []
+    for question in asked:
+        scored = reranker.rerank(question, texts, share = 1 / len(asked))
+        if scored is None:  # a second pass would wait out the time limit again
+            return hits
+        passes.append(scored)
     scores = [
         sum(weight * s for weight, s in zip((1.0, _RERANK_CONTEXT_WEIGHT), each))
         for each in zip(*map(retrieval.spread, passes))

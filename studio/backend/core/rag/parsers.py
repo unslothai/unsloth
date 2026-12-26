@@ -21,7 +21,7 @@ import sys
 import threading
 import unicodedata
 import zipfile
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
@@ -1009,10 +1009,13 @@ _LTR_LETTER = rf"[^\W\d_{_ALEF}]"
 # After Arabic letters a sign or a dash is not part of a number (UAX #9, rules W2 and W4).
 _HEBREW_NUMBER = r"[-+\u2212±#$€£₪]?\d+(?:[-+\u2212±.,:/°′\u00a0\u066b\u066c]\d+)*[%٪‰°′″]*"
 _ARABIC_NUMBER = r"\d+(?:[.,:/\u00a0\u066b\u066c]\d+)*"
-_IN_PHRASE = rf"(?:(?!\s[,;\u060c]\S)[^{_ALEF}])*"
+_PHRASE_CHAR = rf"(?:(?!\s[,;\u060c]\S)[^{_ALEF}])"
+_IN_PHRASE = f"{_PHRASE_CHAR}*"
+# Bounded, or a long row of dots is read again from each of them.
+_LETTER_AHEAD = rf"(?={_PHRASE_CHAR}{{0,200}}?{_LTR_LETTER})"
 _HEBREW_PIECES, _ARABIC_PIECES = (
     re.compile(
-        rf"(?={_IN_PHRASE}{_LTR_LETTER})(?:{number}|{_LTR_LETTER})"
+        rf"{_LETTER_AHEAD}(?:{number}|{_LTR_LETTER})"
         rf"(?:{_IN_PHRASE}(?:{number}|{_LTR_LETTER}))?|{number}|.",
         re.DOTALL,
     )
@@ -1228,17 +1231,20 @@ def _rtl_reading_order(page, text: str) -> str:
         return 2 * rtl > sum(c.isalpha() for c in chars)
 
     rtl_page = more_rtl(text)
+    lefts, rights = map(sorted, zip(*edges))
+
+    def aligned(sides: list[float], side: float) -> int:
+        return bisect_left(sides, side + 1) - bisect_right(sides, side - 1)
 
     def is_rtl_line(run: list[_Glyph]) -> bool:
         mostly_rtl = more_rtl("".join(g.text for g in run))
         if mostly_rtl and rtl_page:
             return True
         left, right = run[0].left, run[-1].right
-        lean = sum(abs(e[1] - right) < 1 for e in edges) - sum(abs(e[0] - left) < 1 for e in edges)
+        lean = aligned(rights, right) - aligned(lefts, left)
         if lean:
             return lean > 0
-        indent = left - min(e[0] for e in edges)
-        return (rtl_page or mostly_rtl) and indent > max(e[1] for e in edges) - right
+        return (rtl_page or mostly_rtl) and left - lefts[0] > rights[-1] - right
 
     split = {number: [(run, is_rtl_line(run)) for run in runs] for number, runs in split.items()}
 

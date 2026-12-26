@@ -4,6 +4,7 @@
 """Right-to-left PDF pages are indexed in reading order, whichever way the file draws them."""
 
 import re
+import time
 
 import pytest
 
@@ -126,3 +127,10 @@ def test_left_to_right_lines_of_a_mixed_page_stay_as_they_are():
         "1. שלום לכולם",
         "before א, ב, ג respectively",
     ]
+
+
+def test_a_long_row_of_dots_is_read_in_linear_time():
+    line = [parsers._Glyph(c, i * 5, i * 5 + 5, 10) for i, c in enumerate("א" + "." * 60_000)]
+    started = time.monotonic()
+    assert parsers._read_run(line, True, False) == "." * 60_000 + "א"
+    assert time.monotonic() - started < 30  # rereading the row from every dot took minutes

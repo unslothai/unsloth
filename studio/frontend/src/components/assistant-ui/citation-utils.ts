@@ -191,6 +191,23 @@ export function numberedCitations(parts: MessageParts): Citation[] {
   });
 }
 
+/** Older versions number every search from 1, so there a repeated number names no single passage. */
+export function citationsByNumber(
+  citations: readonly Citation[],
+): Map<number, Citation> {
+  const byNumber = new Map<number, Citation>();
+  const repeated = new Set<number>();
+  for (const citation of citations) {
+    if (citation.number == null) continue;
+    const held = byNumber.get(citation.number);
+    if (held && held.chunkId !== citation.chunkId)
+      repeated.add(citation.number);
+    byNumber.set(citation.number, citation);
+  }
+  for (const number of repeated) byNumber.delete(number);
+  return byNumber;
+}
+
 export function isPassage(citation: Citation): boolean {
   return citation.text.trim().length > 0;
 }

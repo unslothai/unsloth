@@ -15,6 +15,7 @@ from collections import OrderedDict
 
 import httpx
 
+from utils import gpu_stop
 from utils.account_context import account_thread
 from utils.reranker_settings import get_reranker_enabled
 
@@ -150,6 +151,8 @@ class _RerankServer(LlamaServerBackend):
     def _request(self, path: str, payload: dict, deadline: float) -> dict:
         for attempt in range(3):
             self._ensure_ready()
+            pid = getattr(self._process, "pid", None)
+            gpu_stop.begin_work(pid)
             try:
                 resp = self._client.post(
                     f"{self._base_url}{path}",
@@ -157,6 +160,7 @@ class _RerankServer(LlamaServerBackend):
                     headers = self._auth_headers(),
                     timeout = max(0.1, deadline - time.monotonic()),
                 )
+                gpu_stop.end_work(pid)
                 resp.raise_for_status()
                 return resp.json()
             except _TRANSPORT_ERRORS:

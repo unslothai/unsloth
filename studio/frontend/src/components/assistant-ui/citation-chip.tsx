@@ -16,6 +16,7 @@ import { type NumberedPassage, supportingSentence } from "./citation-refs";
 import {
   type Citation,
   citationLabel,
+  citationsByNumber,
   isPassage,
   numberedCitations,
 } from "./citation-utils";
@@ -36,7 +37,10 @@ export type MessageCitations = {
 
 const CitationsContext = createContext<MessageCitations | null>(null);
 
-export function useMessageCitations(enabled: boolean): MessageCitations | null {
+export function useMessageCitations(
+  enabled: boolean,
+  messageId: string,
+): MessageCitations | null {
   const aui = useAui();
   const signature = useAuiState(({ message }) =>
     enabled
@@ -51,23 +55,21 @@ export function useMessageCitations(enabled: boolean): MessageCitations | null {
           .join("")
       : "",
   );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another reply in this place has the same signature
   return useMemo(() => {
     if (!signature) return null;
-    const citations = numberedCitations(
-      aui.message().getState().parts as MessageParts,
+    const byNumber = citationsByNumber(
+      numberedCitations(aui.message().getState().parts as MessageParts),
     );
-    if (citations.length === 0) return null;
-    const byNumber = new Map(
-      citations.map((citation) => [citation.number as number, citation]),
-    );
+    if (byNumber.size === 0) return null;
     return {
       numbers: [...byNumber.keys()],
-      passages: citations
-        .filter(isPassage)
-        .map(({ number, text }) => ({ number: number as number, text })),
+      passages: [...byNumber]
+        .filter(([, citation]) => isPassage(citation))
+        .map(([number, { text }]) => ({ number, text })),
       byNumber,
     };
-  }, [signature, aui]);
+  }, [signature, messageId, aui]);
 }
 
 export function CitationsProvider({

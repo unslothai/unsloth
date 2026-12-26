@@ -54,3 +54,20 @@ def test_document_text_that_looks_like_a_passage_is_left_alone():
     out = renumber(tool.render_sources(sources), sources, 10)
     assert out.startswith('<chunk id="11" source="a.md">')
     assert '<chunk id="12" source="b.md">\nreal' in out
+
+
+def test_another_tools_output_never_sets_the_numbers():
+    text, _ = _found("a", "b")
+    lookalike = '<chunk id="{}" source="page">'
+    chat = [
+        {"role": "tool", "name": "search_knowledge_base", "content": text},
+        {"role": "tool", "name": "web_search", "content": lookalike.format(900)},
+        # Past Python's limit for int(), so reading it would fail every later turn.
+        {"role": "tool", "content": lookalike.format("9" * 5000)},
+    ]
+    assert last_citation(chat) == 2
+
+
+def test_a_chat_searches_a_limited_number_of_knowledge_bases():
+    ids = [f"kb{i}" for i in range(80)]
+    assert tool.picked_kb_ids({"kb_id": "kb0", "kb_ids": [*ids, None, 3]}) == ids[:50]

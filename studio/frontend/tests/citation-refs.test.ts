@@ -13,6 +13,10 @@ import {
   supportingSentence,
   withoutCitationMarkers,
 } from "../src/components/assistant-ui/citation-refs.ts";
+import {
+  citationsByNumber,
+  numberedCitations,
+} from "../src/components/assistant-ui/citation-utils.ts";
 
 const el = (tagName: string, ...children: (Element | string)[]): Element => ({
   type: "element",
@@ -128,4 +132,27 @@ test("read aloud leaves out citations, and only in replies that have them", () =
     withoutCitationMarkers("The output is [2]."),
     "The output is [2].",
   );
+});
+
+test("a number that two searches of an old reply share names no passage", () => {
+  const search = (...rows: [number, string][]) => ({
+    type: "tool-call",
+    toolName: "search_knowledge_base",
+    result: `passages\n__RAG_SOURCES__:${JSON.stringify(
+      rows.map(([citationId, chunkId]) => ({
+        citationId,
+        chunkId,
+        filename: "a.md",
+        text: chunkId,
+      })),
+    )}`,
+  });
+  const numbers = (...parts: ReturnType<typeof search>[]) => [
+    ...citationsByNumber(numberedCitations(parts)).keys(),
+  ];
+  assert.deepEqual(
+    numbers(search([1, "a"], [2, "b"], [3, "c"]), search([1, "d"], [2, "b"])),
+    [2, 3],
+  );
+  assert.deepEqual(numbers(search([1, "a"]), search([2, "d"])), [1, 2]);
 });

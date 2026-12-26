@@ -192,6 +192,33 @@ def test_a_request_past_the_limit_stops_the_server_and_pauses(server):
     assert reranker.rerank("q", ["b"]) is None
 
 
+def test_a_request_given_up_on_stays_counted_as_work_on_the_card(monkeypatch, server):
+    noted = []
+    monkeypatch.setattr(reranker.gpu_stop, "begin_work", lambda pid: noted.append("begin"))
+    monkeypatch.setattr(reranker.gpu_stop, "end_work", lambda pid: noted.append("end"))
+    assert reranker.rerank("q", ["a"]) == [1.0]
+    assert noted == ["begin", "end"]
+
+    def hang(text):
+        raise httpx.ReadTimeout("slow")
+
+    server.score = hang
+    assert reranker.rerank("q", ["b"]) is None
+    assert noted == ["begin", "end", "begin"]
+
+
+def test_a_failed_pass_is_not_followed_by_another(monkeypatch):
+    from core.rag import retrieval, tool
+
+    asked = []
+    monkeypatch.setattr(reranker, "enabled", lambda: True)
+    monkeypatch.setattr(reranker, "rerank", lambda q, texts, share = 1.0: asked.append(q))
+    monkeypatch.setattr(tool, "store_rows", lambda conn, hits: {})
+    hits = [retrieval.Hit("a", 1.0), retrieval.Hit("b", 0.5)]
+    assert tool._reranked(None, "how long?", hits, ["the kettle"]) is hits
+    assert asked == ["how long?"]
+
+
 def test_idle_unloads_and_the_next_question_reloads(monkeypatch, server):
     monkeypatch.setattr(reranker, "IDLE_S", 0.05)
     reranker.rerank("q", ["a"])

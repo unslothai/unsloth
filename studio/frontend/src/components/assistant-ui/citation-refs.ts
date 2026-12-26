@@ -169,6 +169,7 @@ const COMMON = new Set(
   ),
 );
 const WORD = /[\p{L}\p{M}\p{N}]+(?:[.,:/-]\p{N}+)*/gu;
+const HAS_NUMBER = /\p{N}/u;
 const UNSPACED = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0e00-\u0eff]/;
 
 function terms(text: string): string[] {
@@ -176,7 +177,7 @@ function terms(text: string): string[] {
   for (const [word] of text.normalize("NFKC").toLowerCase().matchAll(WORD)) {
     if (UNSPACED.test(word)) {
       for (let i = 0; i + 1 < word.length; i++) out.push(word.slice(i, i + 2));
-    } else if (/\p{N}/u.test(word)) out.push(word);
+    } else if (HAS_NUMBER.test(word)) out.push(word);
     else if (word.length > 2 && !COMMON.has(word))
       out.push(word.length > 5 ? word.replace(/(?:ing|ed|es|s)$/, "") : word);
   }
@@ -195,17 +196,31 @@ export function splitSentences(text: string): string[] {
   return out;
 }
 
+type IndexedSentence = { sentence: string; found: ReadonlySet<string> };
+
+function indexSentences(passage: string): IndexedSentence[] {
+  return splitSentences(passage).map((sentence) => ({
+    sentence,
+    found: new Set(terms(sentence)),
+  }));
+}
+
 export function supportingSentence(
   claim: string,
   passage: string,
 ): string | null {
-  const wanted = new Set(terms(claim));
+  return bestSentence(new Set(terms(claim)), indexSentences(passage));
+}
+
+function bestSentence(
+  wanted: ReadonlySet<string>,
+  sentences: readonly IndexedSentence[],
+): string | null {
   let best: { sentence: string; shared: number } | null = null;
-  for (const sentence of splitSentences(passage)) {
-    const found = new Set(terms(sentence));
+  for (const { sentence, found } of sentences) {
     let shared = 0;
     for (const term of wanted)
-      if (found.has(term)) shared += /\p{N}/u.test(term) ? 2 : 1;
+      if (found.has(term)) shared += HAS_NUMBER.test(term) ? 2 : 1;
     if (shared > (best?.shared ?? 1))
       best = { sentence: sentence.trim(), shared };
   }
@@ -215,30 +230,45 @@ export function supportingSentence(
 const NEGATION =
   /(?<!\p{L})(?:not?|never|none|cannot|without|nicht|kein\p{L}*|ohne|pas|jamais|sans|nunca|sin|não|sem|non|senza|не|нет|без)(?!\p{L})|n['’]t(?!\p{L})|[不没沒未無]|ない|ません|않|없|ไม่/iu;
 
+type IndexedPassage = {
+  number: number;
+  terms: ReadonlySet<string>;
+  sentences: () => IndexedSentence[];
+};
+
+function indexPassage({ number, text }: NumberedPassage): IndexedPassage {
+  let sentences: IndexedSentence[] | undefined;
+  return {
+    number,
+    terms: new Set(terms(text)),
+    sentences: () => (sentences ??= indexSentences(text)),
+  };
+}
+
 /** Shared words alone would let "is not covered" or "99 months" cite a passage that says otherwise. */
-function contradicts(sentence: string, passage: string): boolean {
-  const known = new Set(terms(passage));
-  if (terms(sentence).some((term) => /\p{N}/u.test(term) && !known.has(term)))
+function contradicts(
+  sentence: string,
+  wanted: readonly string[],
+  passage: IndexedPassage,
+): boolean {
+  if (wanted.some((term) => HAS_NUMBER.test(term) && !passage.terms.has(term)))
     return true;
-  const support = supportingSentence(sentence, passage) ?? "";
+  const support = bestSentence(new Set(wanted), passage.sentences()) ?? "";
   return NEGATION.test(sentence) !== NEGATION.test(support);
 }
 
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 
-export function passageMatcher(
+function passageMatcher(
   passages: readonly NumberedPassage[],
 ): (sentence: string) => number | null {
-  const indexed = passages.map(({ number, text }) => ({
-    number,
-    terms: new Set(terms(text)),
-  }));
+  const indexed = passages.map(indexPassage);
   const weight = (term: string) => {
     const holders = indexed.filter((passage) => passage.terms.has(term)).length;
     return (
       Math.log(1 + (indexed.length + 1) / (holders + 0.5)) *
-      (/\p{N}/u.test(term) ? 2 : 1)
+      (HAS_NUMBER.test(term) ? 2 : 1)
     );
   };
   return (sentence) => {
@@ -248,7 +278,7 @@ export function passageMatcher(
     const total = weights.reduce((sum, w) => sum + w, 0);
     const shares = indexed
       .map((passage) => ({
-        number: passage.number,
+        passage,
         share:
           wanted.reduce(
             (sum, term, i) => sum + (passage.terms.has(term) ? weights[i]! : 0),
@@ -258,9 +288,12 @@ export function passageMatcher(
       .sort((a, b) => b.share - a.share);
     const [first, second] = shares;
     if (!first || first.share < MIN_SHARE) return null;
-    if (second && second.share === first.share)
-      return Math.min(first.number, second.number);
-    return first.number;
+    const { passage } =
+      second?.share === first.share &&
+      second.passage.number < first.passage.number
+        ? second
+        : first;
+    return contradicts(sentence, wanted, passage) ? null : passage.number;
   };
 }
 
@@ -313,11 +346,7 @@ export function addMissingCitations(
         open = "";
       }
       if (open) sentences.push(open);
-      const cited = sentences.map((sentence) => {
-        const number = match(sentence);
-        const passage = passages.find((p) => p.number === number);
-        return passage && !contradicts(sentence, passage.text) ? number : null;
-      });
+      const cited = sentences.map(match);
       return sentences
         .map((sentence, i) => {
           const number = cited[i];

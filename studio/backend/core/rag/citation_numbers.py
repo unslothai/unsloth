@@ -12,16 +12,19 @@ from typing import Any
 # Beside the passages, as small models pass over the same request in the system prompt.
 CITE_REMINDER = "\n\n(End each sentence that uses a passage with that passage's id in square brackets, like [{example}].)"
 
-_HEADER = re.compile(r'^<chunk id="(\d+)" source=', re.MULTILINE)
+_HEADER = re.compile(r'^<chunk id="(\d{1,6})" source=', re.MULTILINE)
 
 
 def last_citation(conversation: Sequence[Mapping[str, Any]]) -> int:
+    from core.inference.tool_call_parser import RAG_SEARCH_TOOLS
     from core.inference.tools import _DOCUMENT_MOVED_NOTE
 
     highest = 0
     for message in conversation:
         content = message.get("content")
-        # Not by tool name, which a replayed result may lack.
+        # A replayed result may lack its tool's name; another tool's output may only look like passages.
+        if message.get("name") and message["name"] not in RAG_SEARCH_TOOLS:
+            continue
         if message.get("role") == "tool" and isinstance(content, str):
             if _HEADER.match(content) or content.startswith(_DOCUMENT_MOVED_NOTE):
                 highest = max([highest, *(int(n) for n in _HEADER.findall(content))])
