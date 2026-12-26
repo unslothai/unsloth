@@ -1057,8 +1057,7 @@ function looksLikeMathBody(body: string): boolean {
 function hasInlineMathCloser(
   content: string,
   offset: number,
-  mathRegions: Array<[number, number]>,
-  codeRegions: Array<[number, number]>,
+  protectedAt: (position: number) => boolean,
   shellQuoteStates: Map<number, number>,
   legacyArithmeticCloses: Int32Array | undefined,
   isStreaming: boolean,
@@ -1071,15 +1070,21 @@ function hasInlineMathCloser(
     if (c !== "$") continue;
     if (content[i - 1] === "\\") continue;
     // Generated `\(...\)` openers cannot close currency spans because they would consume the price as math.
-    if (isInRegion(i, mathRegions) || isInRegion(i, codeRegions)) return false;
+    if (protectedAt(i)) return false;
     if (content[i + 1] === "$") {
       i++;
       continue;
     }
     // A new formula after a price needs its own closer, unlike the unit in "$2 \pi $kg".
     if (/[\s([*_]/.test(content[i - 1]) && /[\p{L}\p{N}({\\+-]/u.test(content[i + 1] ?? "")) {
-      const end = content.indexOf("$", i + 1);
-      if (end > i + 1 && end <= i + maxSpan && !/\s$|\n/.test(content.slice(i + 1, end))) {
+      let end = content.indexOf("$", i + 1);
+      while (end !== -1 && end <= i + maxSpan && content[end - 1] === "\\") {
+        end = content.indexOf("$", end + 1);
+      }
+      if (
+        end > i + 1 && end <= i + maxSpan && !protectedAt(end) &&
+        content[end + 1] !== "$" && !/\s$|\n/.test(content.slice(i + 1, end))
+      ) {
         return false;
       }
     }
@@ -1237,8 +1242,9 @@ export function preprocessLaTeX(
 
   let proseBudget = VARIABLE_PROSE_BUDGET;
   const codeRegions = findCodeBlockRegions(text);
+  const destinations = findLinkDestinationRegions(text);
   const linkRegions = mergeRegions(
-    findLinkDestinationRegions(text),
+    destinations,
     text.includes("<") || text.includes("://") || text.includes("www.")
       ? findAutolinkRegions(text)
       : [],
@@ -1254,6 +1260,10 @@ export function preprocessLaTeX(
   const inLink = regionCursor(linkRegions);
   const inMath = regionCursor(mathRegions);
   const inRawText = regionCursor(rawTextRegions);
+  // Autolinks can extend past the closing dollar of a URL inside \text{...}.
+  const protectedAt = (position: number) =>
+    isInRegion(position, mathRegions) || isInRegion(position, codeRegions) ||
+    isInRegion(position, destinations) || isInRegion(position, rawTextRegions);
   let closer = -1;
   let lineStart = 0;
   let nextNewline = text.indexOf("\n");
@@ -1281,8 +1291,7 @@ export function preprocessLaTeX(
       !hasInlineMathCloser(
         text,
         offset,
-        mathRegions,
-        codeRegions,
+        protectedAt,
         shellQuoteStates,
         legacyArithmeticCloses,
         isStreaming,

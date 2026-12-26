@@ -179,6 +179,8 @@ test("research reports draw every formula that chat replies draw", () => {
   for (const text of [
     "**$2 + 3 $**", "_$2 x_i $_", "$2 \\pi $[Source](https://example.com)",
     "$2 + 3 $kg.", "$2 + 3 $个", "$2 + 3 $-fold",
+    "Mass $2 \\pi $kg, fee \\$5.", "Mass $2 \\pi $kg, see `$WEIGHT`.",
+    "Mass $2 \\pi $kg, see [units](https://example.com/$unit).",
   ]) {
     assert.equal(formulas(report(text)), 1, text);
   }
