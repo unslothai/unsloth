@@ -57,6 +57,15 @@ def test_windows_upgrade_removes_the_installer_it_no_longer_ships() -> None:
         ), f"{macro} must remove the install.sh a pre-split release left behind"
 
 
+def test_update_into_a_read_only_install_dir_relaunches_elevated_once() -> None:
+    hooks = (REPO / "studio/src-tauri/windows/hooks.nsh").read_text(encoding = "utf-8")
+    body = hooks.split("!macro NSIS_HOOK_PREINSTALL", 1)[1].split("!macroend", 1)[0]
+    assert "${If} $UpdateMode = 1" in body
+    assert 'ExecShell "runas" "$EXEPATH" "/UNSLOTHRELAUNCH $1 /D=$INSTDIR"' in body
+    assert '${GetOptions} $CMDLINE "/UNSLOTHRELAUNCH" $1' in body
+    assert body.index("ExecShell") < body.index('Delete "$INSTDIR\\install.sh"')
+
+
 def test_uninstall_deletes_models_only_when_ticked_and_never_on_update() -> None:
     hooks = (REPO / "studio/src-tauri/windows/hooks.nsh").read_text(encoding = "utf-8")
     body = hooks.split("!macro NSIS_HOOK_POSTUNINSTALL", 1)[1].split("!macroend", 1)[0]
