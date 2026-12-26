@@ -27,6 +27,7 @@ _KEPT = {}  # (address, type, N, K) of a packed weight -> its launches: addresse
 _HOOKED = [
     False
 ]  # read by _with_lora: compiled code of a recorded step then serves recorded steps only
+_ROWS = "_unsloth_gguf_one_launch_rows"  # on a LoRA layer: {adapter: most rows}
 _ADAPTERS = {}  # address of a LoRA A -> weak references to it and its B: the A Parameter holds both 16-bit copies
 
 
@@ -115,9 +116,9 @@ def _lora_fake(x, packed, ggml_type, N, A, B, scale, bias):
     return x.new_empty((*x.shape[:-1], N))
 
 
-@torch.compiler.assume_constant_result
 def _lora_rows(index, ggml_type, N, columns, rank):
-    if not 0 < rank <= NF4.MAX_RANK or ggml_type not in G.TYPES or not in_recorded_step():
+    """Most rows for which a layer with a LoRA of this rank takes the kernel on card `index`."""
+    if not 0 < rank <= NF4.MAX_RANK or ggml_type not in G.TYPES:
         return 0
     if columns % max(64, G.TYPES[ggml_type][0]) or not G._pays(2, N, columns, ggml_type, True):
         return 0
@@ -135,6 +136,7 @@ def _with_lora(layer, x):
         or not x.is_cuda
         or x.dtype not in _DTYPES
         or torch.is_grad_enabled()
+        or not (torch.compiler.is_compiling() or in_recorded_step())  # another thread's plain step
         or layer.disable_adapters
         or layer.merged
     ):
@@ -143,6 +145,12 @@ def _with_lora(layer, x):
     if len(adapters) != 1 or adapters[0] not in layer.lora_A or adapters[0] in layer.lora_variant:
         return None
     adapter = adapters[0]
+    # Written by prepare(). Not worked out here: a block compiled for every size does not know a layer's sizes, and asking
+    # for them would split it in front of this layer. The part before the split has no check for a recorded step, so later
+    # plain steps would run it too.
+    rows = layer.__dict__.get(_ROWS, {}).get(adapter, 0)
+    if not rows:
+        return None
     lora_A, lora_B, dropout = (
         layer.lora_A[adapter],
         layer.lora_B[adapter],
@@ -165,15 +173,14 @@ def _with_lora(layer, x):
     ggml_type, scale = base.ggml_type, layer.scaling[adapter]
     if type(scale) not in (int, float) or scale == 0:
         return None
-    rows = _lora_rows(x.device.index or 0, ggml_type, N, columns, lora_A.weight.shape[0])
-    if not rows or x.shape[0] > rows:
+    if x.shape[0] > rows:
         return None
     return _lora_op(x, packed, ggml_type, N, lora_A.weight, lora_B.weight, float(scale), base.bias)
 
 
 def keep_lora_casts(model):
-    """Lets the operator find each layer's own 16-bit copies of its adapters from their addresses. False without a packed
-    GGUF layer."""
+    """Lets the operator find each layer's own 16-bit copies of its adapters from their addresses, and notes on each layer
+    for how many rows it takes the kernel. False without a packed GGUF layer."""
     packed = False
     for module in model.modules():
         packed = packed or getattr(type(module), "_unsloth_gguf_packed_linear", False)
@@ -181,6 +188,7 @@ def keep_lora_casts(model):
         if base is None or not getattr(type(base), "_unsloth_gguf_packed_linear", False):
             continue
         lora_A, lora_B = module._modules.get("lora_A"), module._modules.get("lora_B")
+        rows = {}
         for name, part in lora_A.items() if lora_A is not None else ():
             A = getattr(part, "weight", None)
             B = getattr(lora_B[name], "weight", None) if name in lora_B else None
@@ -190,6 +198,11 @@ def keep_lora_casts(model):
                 and A.is_cuda
             ):
                 _ADAPTERS[A.data_ptr()] = (weakref.ref(A), weakref.ref(B))
+                rows[name] = _lora_rows(
+                    A.device.index, base.ggml_type, base.out_features, base.in_features, A.shape[0]
+                )
+        if module.__dict__.get(_ROWS) != rows:
+            module.__dict__[_ROWS] = rows
     return packed
 
 

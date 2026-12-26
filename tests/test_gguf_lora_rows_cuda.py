@@ -337,11 +337,23 @@ def test_reordered_inputs_are_read_from_the_packed_weight(monkeypatch, ggml_type
 
 def test_only_recorded_steps_take_the_one_launch_route(monkeypatch):
     monkeypatch.setattr(G, "_most_rows", lambda index: 32)
-    asked = lambda: (D._base_rows(0, 12, 512, 2048), D._lora_rows(0, 12, 512, 2048, 16))  # noqa: E731
-    assert asked() == (0, 0)
+    asked = lambda: D._base_rows(0, 12, 512, 2048)  # noqa: E731
+    assert asked() == 0
     with _recorded_step():
-        assert asked() == (32, 32)
-    assert asked() == (0, 0)
+        assert asked() == 32
+    assert asked() == 0
+    layer = _lora_layer(12, 512, 2048, "cpu")
+    layer.__dict__[D._ROWS] = {"default": 32}
+    x = types.SimpleNamespace(dim = lambda: 3, shape = (4, 1, 2048), is_cuda = True, dtype = DTYPE)
+    x.device = torch.device("cpu")
+    took = []
+    monkeypatch.setattr(D, "_lora_op", lambda *a: took.append(1))
+    with torch.no_grad():
+        for hooked in (False, True, False):
+            with _recorded_step() if hooked else contextlib.nullcontext():
+                D._with_lora(layer, x)
+            assert len(took) == int(hooked or bool(took))
+    assert took == [1]
 
 
 def _python_calls(run):
@@ -407,6 +419,52 @@ def test_a_compiled_layer_has_a_version_of_its_own_for_recorded_steps(lora):
             with _recorded_step() if hooked else contextlib.nullcontext():
                 run(x)
             assert len(graphs) == count
+
+
+@pytest.mark.parametrize("dynamic", (None, True))
+def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynamic):
+    """A block split at the hook lost its check for a recorded step: later plain steps ran the pieces."""
+    import inspect
+
+    source = inspect.getsource(D._with_lora)
+    assert (
+        source.count("or not x.is_cuda") == 1
+    )  # the only thing the CPU cannot answer as a card does
+    monkeypatch.setattr(D, "_with_lora", D._with_lora)
+    exec(compile(source.replace("or not x.is_cuda", ""), D.__file__, "exec"), D.__dict__)
+
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up = _lora_layer(12, 256, 512, "cpu")
+            self.down = _lora_layer(12, 512, 256, "cpu")
+            self.out = _lora_layer(12, 256, 512, "cpu").base_layer
+
+        def forward(self, x):
+            small = lambda y: (y.float() / y.float().abs().amax()).to(x.dtype)  # noqa: E731
+            y = small(torch.nn.functional.gelu(small(self.up(small(x))).float()))
+            return self.out(small(self.down(y)))
+
+    block, graphs = Block().eval(), []
+    for layer in (block.up, block.down):
+        layer.__dict__[D._ROWS] = {"default": 32}
+
+    def backend(graph, inputs):
+        graphs.append(sum("gguf_lora_step" in str(node.target) for node in graph.graph.nodes))
+        return graph
+
+    run = torch.compile(block, backend = backend, dynamic = dynamic)
+    with torch.no_grad():
+        for rows in (4, 3):
+            x = torch.randn(rows, 1, 512, dtype = DTYPE)
+            plain, before = run(x), len(graphs)
+            with _recorded_step():
+                run(x)
+            assert graphs[before:] in ([2], [])  # one graph, both layers in it
+            taken, again = len(graphs), run(x)
+            assert len(graphs) == taken
+            assert plain.isfinite().all() and torch.equal(again, plain)
+    assert 2 in graphs
 
 
 def test_a_model_without_packed_layers_gets_no_hook(monkeypatch):
