@@ -370,6 +370,7 @@ def test_a_change_that_does_not_fit_stops_the_load_before_anything_is_written(
     assert before.keys() == after.keys() and all(torch.equal(before[k], after[k]) for k in before)
 
 
+@pytest.mark.filterwarnings("ignore:The given NumPy array is not writable")
 def test_a_read_only_page_of_the_model_file_is_not_written(tmp_path):
     import numpy as np
 

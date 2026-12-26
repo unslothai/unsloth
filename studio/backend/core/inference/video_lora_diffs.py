@@ -40,6 +40,19 @@ def _norm_name(module: str) -> Optional[str]:
     return f"{block}{_ATTN.get(attn, attn)}.{norm.replace('norm_k_img', 'norm_added_k')}"
 
 
+def _has_bias(module: str) -> bool:
+    from .video_lora import _WAN_NATIVE_LEAF, _WAN_NONBLOCK_RENAMES
+
+    leaf = re.sub(r"^blocks\.\d+\.", "", module)
+    if leaf != module:
+        return leaf == "norm2" or leaf in _WAN_NATIVE_LEAF.values()
+    return module in {
+        "patch_embedding",
+        *_NOT_IN_BLOCKS.values(),
+        *_WAN_NONBLOCK_RENAMES.values(),
+    }
+
+
 def parameter_name(key: str) -> Optional[str]:
     """The parameter that a bias, norm or modulation entry changes; None for any other key."""
     from .video_lora import _PREFIXES, _diffusers_module_name
@@ -50,7 +63,8 @@ def parameter_name(key: str) -> Optional[str]:
             break
     if key.endswith(".diff_b"):
         module = key[: -len(".diff_b")]
-        return (_norm_name(module) or _diffusers_module_name(module)) + ".bias"
+        module = _norm_name(module) or _diffusers_module_name(module)
+        return f"{module}.bias" if _has_bias(module) else None
     if not key.endswith(".diff"):
         return None
     module = key[: -len(".diff")]
