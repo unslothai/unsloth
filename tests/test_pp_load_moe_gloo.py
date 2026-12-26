@@ -11,6 +11,7 @@ if multiprocessing.parent_process() is not None or getattr(
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -106,6 +107,7 @@ def _case_load_nemochonk(rank, world, tmp, ckpt):
     from unsloth.models import pp_load, pp_native
     from unsloth.models.nemochonk import register_nemochonk
     from unsloth.models.nemochonk.modeling import NemoChonkForCausalLM
+    from unsloth.models.pp_driver import PipelineDriver
 
     register_nemochonk()
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"]
@@ -136,12 +138,18 @@ def _case_load_nemochonk(rank, world, tmp, ckpt):
         models[name] = pp
     packed = torch.arange(12).repeat(4, 2)
     out["packed"] = {}
-    for call in ("step", "eval_loss"):
+    full = models["full"]
+    driver = SimpleNamespace(stage = full, ctx = full.ctx)
+    for name, call in {
+        "step": lambda: full.step(ids, ids.clone(), position_ids = packed),
+        "eval_loss": lambda: full.eval_loss(ids, ids.clone(), position_ids = packed),
+        "driver": lambda: PipelineDriver.run_decoder(driver, ids, position_ids = packed),
+    }.items():
         try:
-            getattr(models["full"], call)(ids, ids.clone(), position_ids = packed)
-            out["packed"][call] = ""
+            call()
+            out["packed"][name] = ""
         except Exception as exc:
-            out["packed"][call] = f"{exc} {exc.__cause__}"
+            out["packed"][name] = f"{exc} {exc.__cause__}"
     return out
 
 

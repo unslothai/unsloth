@@ -43,6 +43,12 @@ del _install_scipy_stand_ins
 
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
 
+# Before anything asks for a GPU: NVIDIA's driver reads CUDA_VISIBLE_DEVICES once, at the first question.
+from ._windows_empty_cuda_mask import install as _hide_gpus_for_an_empty_mask
+
+_hide_gpus_for_an_empty_mask()
+del _hide_gpus_for_an_empty_mask
+
 # Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers
 # stay committed for the next step instead of coming back as fresh zero-filled pages. UNSLOTH_CPU_HEAP_REUSE=0 opts out.
 from ._cpu_allocator_env import keep_freed_cpu_memory_committed as _keep_freed_cpu_memory_committed
@@ -2526,6 +2532,12 @@ else:
         from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
         _patch_max_steps_none()
         del _patch_max_steps_none
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_trainer_zero_steps as _patch_zero_steps
+        _patch_zero_steps()
+        del _patch_zero_steps
     except Exception:
         pass
     try:

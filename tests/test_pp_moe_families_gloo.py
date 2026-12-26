@@ -201,3 +201,24 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
     for step, want in one["grads"].items():
         _close({**two[0]["grads"][step], **two[1]["grads"][step]}, want, 5e-3 if step else 1e-5)
     _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], 5e-3)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_pp2_moe_family_with_a_loss_of_the_trainer_matches_one_process(family, tmp_path):
+    """label_smoothing_factor: the last stage runs the trainer's own step (pp_driver), not the schedule."""
+    pytest.importorskip("torch.distributed.pipelining")
+    pytest.importorskip("transformers.models." + {"nemochonk": "nemotron_h"}.get(family, family))
+    path = str(tmp_path / "model")
+    _save(family, path)
+    extra = dict(TEST_ARGS = json.dumps(dict(label_smoothing_factor = 0.1)))
+    extra["TEST_WRAPPER"] = str(int(family != "nemochonk"))
+    if family == "gemma4":
+        extra["TEST_DTYPE"] = "float64"
+    [one] = _train(str(tmp_path), "one", 1, path, CASES["lora_experts"], False, **extra)
+    two = _train(str(tmp_path), "two", 2, path, CASES["lora_experts"], False, **extra)
+    for rank, res in enumerate(two):
+        assert f"stage {rank}" in res["stage"]
+        assert res["loss"] == pytest.approx(one["loss"], abs = 5e-5)
+    for step, want in one["grads"].items():
+        _close({**two[0]["grads"][step], **two[1]["grads"][step]}, want, 5e-3 if step else 1e-5)
+    _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], 5e-3)
