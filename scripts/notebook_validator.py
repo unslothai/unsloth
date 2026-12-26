@@ -2254,6 +2254,7 @@ _RESOLVE_ANYWAY_SHORT = frozenset({"U", "I"})
 
 
 def _is_dry_run(inv: "PipInvocation") -> bool:
+    """pip then changes nothing (https://pip.pypa.io/en/stable/cli/pip_install/)."""
     return "--dry-run" in inv.flags
 
 
