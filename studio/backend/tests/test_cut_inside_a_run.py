@@ -65,6 +65,7 @@ class Chat:
         saved = True,
         template = KEEPS,
         thought = "",
+        ids = "call-{}",
     ):
         monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict())
         monkeypatch.setattr(llama_cpp, "_LIVE_TOOL_TURNS", collections.OrderedDict())
@@ -78,7 +79,7 @@ class Chat:
         self.backend = loop._make_backend(monkeypatch, self.streams, self.payloads)
         self.backend._effective_context_length = WINDOW
         self.backend._chat_template = template
-        self.thought = thought
+        self.thought, self.ids = thought, ids
         monkeypatch.setattr(self.backend, "count_chat_tokens", _tokens)
         self.saved, self.history, self.rows = saved, [], 0
         if saved:
@@ -141,7 +142,7 @@ class Chat:
         self.streams[:] = [
             [
                 loop._sse({"reasoning_content": self.thought}) if self.thought else "",
-                loop._tool_call_sse("terminal", {"command": command}, f"call-{command}"),
+                loop._tool_call_sse("terminal", {"command": command}, self.ids.format(command)),
                 loop._finish("tool_calls"),
                 loop._done(),
             ]
@@ -243,6 +244,32 @@ def test_calls_from_before_the_run_change_nothing(chat):
         sent, report = chat.say(text)
         assert sent[0] == [*before, ("user", text, [])]
         assert not report["checkpoint_started"]
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_model_that_gives_every_call_the_same_id(chat, saved):
+    chat = chat(saved = saved, ids = "call_0")
+    sent, _ = chat.say("Read all files.", calls = CALLS)
+    for text in ("Make a commit.", "Look at one more.", "Thanks."):
+        before = [*sent[-1], ("assistant", "Done.", [])]
+        sent, report = chat.say(text, calls = 1)
+        assert sent[0] == [*before, ("user", text, [])]
+        assert not report["checkpoint_started"]
+
+
+def test_one_call_made_twice_under_one_id_compacts_as_before():
+    call = {"id": "call_0", "function": {"name": "terminal", "arguments": '{"command": "ls"}'}}
+    made = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "content": "a"},
+    ]
+    other = {**call, "function": {**call["function"], "arguments": "{}"}}
+    done = {"role": "assistant", "content": "Done."}
+    assert turn_record.rows_after_cut([*made, done], call) == [done]
+    assert turn_record.rows_after_cut([*made, {**made[0], "tool_calls": [other]}, done], call)[
+        1:
+    ] == [done]
+    assert turn_record.rows_after_cut([*made, *made, done], call) is None
 
 
 @pytest.mark.parametrize("again", ["Make a commit.", "Something else."])

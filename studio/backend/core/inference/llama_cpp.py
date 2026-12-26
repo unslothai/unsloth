@@ -3604,7 +3604,7 @@ def _splice_live_tool_turns(
     """Restores matching earlier tool turns as last sent; the final answer stays as the client sent it."""
     if not thread_id:
         return messages
-    from core.inference.turn_record import cut_inside_turn
+    from core.inference.turn_record import rows_after_cut
 
     with _LIVE_TOOL_TURNS_LOCK:
         turns = list((_LIVE_TOOL_TURNS.get(thread_id) or {}).values())
@@ -3637,10 +3637,10 @@ def _splice_live_tool_turns(
         if tail is None:
             continue
         if turn.get("cut"):
-            inside = cut_inside_turn(messages[:user_at], turn["cut"])
-            if inside is None:
+            left = rows_after_cut(messages[start:user_at], turn["cut"])
+            if left is None:
                 continue
-            start = inside[1]
+            start = user_at - len(left)
         replayed = messages[start : user_at - 1]
         ids = _tool_result_ids(tail)
         if ids is None or ids != _tool_result_ids(replayed):

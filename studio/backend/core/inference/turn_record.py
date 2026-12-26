@@ -1099,19 +1099,33 @@ class _Notes:
         ]
 
 
-def cut_inside_turn(messages: list[dict], call_id: Optional[str]) -> Optional[tuple[int, int]]:
-    """(request, first message left) of the turn a cut went through while it ran; ``call_id`` left last."""
-    for at in reversed(range(len(messages) if call_id else 0)):
-        calls = messages[at].get("tool_calls") or ()
-        if any(isinstance(call, dict) and call.get("id") == call_id for call in calls):
-            break
-    else:
+def _named(call: dict) -> tuple:
+    function = call.get("function") or {}
+    arguments = function.get("arguments")
+    try:
+        arguments = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except ValueError:
+        pass
+    return function.get("name"), arguments
+
+
+def rows_after_cut(rows: list[dict], cut: Optional[dict]) -> Optional[list[dict]]:
+    """What stands in ``rows`` after the call ``cut`` and its results; None when it is not clear which call that is."""
+    found = [
+        (at, call)
+        for at, row in enumerate(rows if cut else ())
+        for call in row.get("tool_calls") or ()
+        if isinstance(call, dict) and call.get("id") == cut["id"]
+    ]
+    if len(found) > 1:
+        # Some models start again at call_0 in every reply.
+        found = [(at, call) for at, call in found if _named(call) == _named(cut)]
+    if len(found) != 1:
         return None
-    asked = next((i for i in reversed(range(at)) if messages[i].get("role") == "user"), None)
-    at += 1
-    while at < len(messages) and messages[at].get("role") == "tool":
+    at = found[0][0] + 1
+    while at < len(rows) and rows[at].get("role") == "tool":
         at += 1
-    return None if asked is None or at == len(messages) else (asked, at)
+    return rows[at:] or None
 
 
 def _said(messages: list[dict]) -> list[tuple]:
@@ -1122,7 +1136,7 @@ def _said(messages: list[dict]) -> list[tuple]:
 class _Sent(NamedTuple):
     """How the prompt of a run began after its newest cut."""
 
-    call_id: str
+    cut: dict
     said: list[tuple]
     before: list[dict]
     between: list[dict]
@@ -1170,16 +1184,16 @@ class TurnRecord:
         self._sent = None
         asked, start = _followup_index(messages, source), _followup_index(sent, source)
         alive = {id(message) for message in kept}
-        call_id, left = None, set()
+        cut, left = None, set()
         for message in messages[len(messages) if asked is None else asked + 1 :]:
             if message.get("tool_calls") and id(message) in alive:
                 left.add(id(message))
             elif message.get("tool_calls"):
-                call_id, left = message["tool_calls"][-1].get("id"), set()
-        if call_id and source and start is not None:
+                cut, left = message["tool_calls"][-1], set()
+        if cut and cut.get("id") and source and start is not None:
             end = next((i for i, message in enumerate(sent) if id(message) in left), len(sent))
             if end > start + 1:
-                self._sent = _Sent(call_id, _said(source), sent[:start], sent[start + 1 : end])
+                self._sent = _Sent(cut, _said(source), sent[:start], sent[start + 1 : end])
         if self._chat is None:
             return
         with _SENT_LOCK:
@@ -1189,13 +1203,13 @@ class TurnRecord:
             while len(_SENT) > _SENT_CHATS:
                 _SENT.popitem(last = False)
 
-    def after_cut(self, prompt: list[dict]) -> tuple[Optional[str], list[dict]]:
+    def after_cut(self, prompt: list[dict]) -> tuple[Optional[dict], list[dict]]:
         """The last call the cut took, and what the running turn was sent with after it."""
         between = {id(message) for message in self._sent.between} if self._sent else ()
         place = max((i for i, message in enumerate(prompt) if id(message) in between), default = None)
         if place is None or not self._stays(prompt[place + 1 :]):
             return None, []
-        return self._sent.call_id, prompt[place + 1 :]
+        return self._sent.cut, prompt[place + 1 :]
 
     def _stays(self, run: list[dict]) -> bool:
         """A template that drops earlier thoughts would have the server read the whole run again."""
@@ -1205,15 +1219,25 @@ class TurnRecord:
         """The prompt a finished run was sent with, and what was said since; None when that is not in the cache."""
         with _SENT_LOCK:
             sent = _SENT.get(self._chat)
-        inside = cut_inside_turn(messages, sent.call_id) if sent else None
-        if inside is None:
+        if sent is None:
             return None
-        asked, at = inside
-        if _said(messages[: asked + 1]) != sent.said or not self._stays(messages[at:]):
+        said: list[tuple] = []
+        for asked, message in enumerate(messages):
+            said += _said([message])
+            if message.get("role") == "user" and said == sent.said:
+                break
+            if len(said) > len(sent.said):
+                return None
+        else:
             return None
-        before, between = ([SentAgain(message) for message in part] for part in sent[2:])
+        run = rows_after_cut(messages[asked + 1 :], sent.cut)
+        if run is None or not self._stays(run):
+            return None
+        before, between = (
+            [SentAgain(message) for message in part] for part in (sent.before, sent.between)
+        )
         self._made.update((id(message), message) for message in (*before, *between))
-        return [*before, messages[asked], *between, *messages[at:]]
+        return [*before, messages[asked], *between, *run]
 
     def originals(self, messages: list[dict]) -> list[dict]:
         return [message for message in messages if id(message) not in self._made]
@@ -1457,7 +1481,9 @@ def fit_as_sent(
     else:
         before = max(target + 1, sum(map(estimate_message, messages)))
     alive = {id(message) for message in prompt}
-    dropped = sum(id(m) not in alive and m.get("role") not in ("system", "developer") for m in messages)
+    dropped = sum(
+        id(m) not in alive and m.get("role") not in ("system", "developer") for m in messages
+    )
     return prompt, {
         "dropped_messages": dropped,
         "prompt_tokens_before": before,
@@ -1570,7 +1596,7 @@ def fit_without_reset(
 
 __all__ = [
     "TurnRecord",
-    "cut_inside_turn",
+    "rows_after_cut",
     "fit_as_sent",
     "fit_without_reset",
     "recall_budget",
