@@ -428,7 +428,7 @@ jobs:
       # Verified secrets only; PRs scan base..head.
       - name: TruffleHog (secrets in diff)
         continue-on-error: true
-        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71  # v3.100.1
+        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821  # v3.100.2
         with:
           path: ./
           base: ${{ github.event.pull_request.base.sha || '' }}
