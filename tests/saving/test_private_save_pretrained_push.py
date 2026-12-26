@@ -171,6 +171,12 @@ def processor(monkeypatch):
     monkeypatch.setattr(
         _Processor, "_create_repo", lambda self, repo_id, **kwargs: repo_id, raising = False
     )
+    # transformers 5.27 calls HfApi().create_repo, 5.5 the function, 4.57 the method above.
+    monkeypatch.setattr(
+        huggingface_hub.HfApi,
+        "create_repo",
+        lambda self, repo_id, **kwargs: SimpleNamespace(repo_id = repo_id),
+    )
     monkeypatch.setattr(
         processing_utils,
         "create_repo",
