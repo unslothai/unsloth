@@ -158,6 +158,22 @@ export const tileMembers = (
     : [item];
 };
 
+/** A song split into stems has one tile, starred when any of its stems is. */
+export const starredGroups = (
+  items: readonly LibraryItem[],
+  favorites: ReadonlySet<string>,
+): ReadonlySet<string> =>
+  new Set(
+    items.flatMap(({ id, audio }) =>
+      audio?.groupId && favorites.has(id) ? [audio.groupId] : [],
+    ),
+  );
+
+export function clockText(seconds: number): string {
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
 /** Versions and stems left in front of the new place go too, or one would show there. */
 export function tileMoves(
   { item, versions }: WallStack,

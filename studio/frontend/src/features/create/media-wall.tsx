@@ -94,7 +94,9 @@ import {
 } from "./wall-actions";
 import {
   type WallMedia,
+  clockText,
   finishedItem,
+  starredGroups,
   tileMembers,
   tileMoves,
   wallMedia,
@@ -143,11 +145,6 @@ const FILES: Record<WallMedia, string> = {
   audio: "clips",
 };
 const GALLERY_KINDS: GalleryKind[] = ["images", "videos", "audio"];
-
-const formatClock = (seconds: number) => {
-  const whole = Math.round(seconds);
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
-};
 
 function PendingTile({
   tile,
@@ -287,7 +284,7 @@ function AudioFace({ item }: { item: LibraryItem }) {
         ))}
         {seconds ? (
           <span className="pl-2.5 text-ui-12 tabular-nums text-muted-foreground">
-            {formatClock(seconds)}
+            {clockText(seconds)}
           </span>
         ) : null}
       </div>
@@ -478,7 +475,7 @@ const WallTile = memo(function WallTile({
           )}
           <span className="pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1 @max-[13rem]/tile:group-hover/tile:hidden">
             {visual && media === "video" && seconds ? (
-              <span className={TILE_NOTE}>{formatClock(seconds)}</span>
+              <span className={TILE_NOTE}>{clockText(seconds)}</span>
             ) : null}
             {item.media?.draft && <span className={TILE_NOTE}>Draft</span>}
           </span>
@@ -982,6 +979,10 @@ export function MediaWall({
     },
   });
 
+  const groups = useMemo(
+    () => starredGroups(all, favorites),
+    [all, favorites],
+  );
   const query = useCreateView((s) => s.query);
   const narrowed = starred || origin !== "all" || query.trim() !== "";
   const shown = narrowed ? [] : pending;
@@ -1167,7 +1168,10 @@ export function MediaWall({
                         versions={
                           stacks[index - shown.length].versions.length
                         }
-                        favorite={favorites.has(item.id)}
+                        favorite={
+                          favorites.has(item.id) ||
+                          groups.has(item.audio?.groupId ?? "")
+                        }
                         picking={picked.on}
                         ticked={picked.ids.has(item.id)}
                         active={active}

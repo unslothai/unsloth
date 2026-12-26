@@ -11,7 +11,7 @@ import { readSrc } from "./helpers/kit.ts";
 register("./bundler-resolver.mjs", import.meta.url);
 const { columnCount, columnSpots, gridSpots, nearView, spotBeside, spotInColumn, wallHeight } =
   await import("../src/features/create/wall-layout.ts");
-const { finishedItem, pastPromptItems, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
+const { clockText, finishedItem, pastPromptItems, starredGroups, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
   await import("../src/features/create/wall-items.ts");
 
 const item = (id: string, extra: Partial<LibraryItem> = {}) =>
@@ -180,3 +180,13 @@ test("a run opened large turns into its own picture, not one that was there, arc
   assert.equal(finishedItem(items.slice(0, 3), new Set(["image:old"]), "image"), undefined);
 });
 
+test("a split song counts as starred when one of its stems is", () => {
+  const stems = [song("audio:drums"), song("audio:voice"), item("audio:other")];
+  const starred = (...stars: string[]) => [...starredGroups(stems, new Set(stars))];
+  assert.deepEqual(starred("audio:voice"), ["song"]);
+  assert.deepEqual(starred("audio:other"), []);
+});
+
+test("a length rounds up into the next minute", () => {
+  assert.deepEqual([59.4, 59.6, 119.7, 0.2].map(clockText), ["0:59", "1:00", "2:00", "0:00"]);
+});
