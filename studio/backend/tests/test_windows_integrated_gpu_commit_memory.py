@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows RTX Spark iGPU: system commit bounds the credit. Fixtures are real RTX Spark readings."""
+"""Fixtures are real RTX Spark readings."""
 
 from __future__ import annotations
 
@@ -96,7 +96,6 @@ def test_windows_integrated_gpu_is_bounded_by_commit(monkeypatch):
     memory = _snapshot()
 
     assert memory.memory_kind == "unified_memory"
-    # Before: max(cuda_free, min(os_available, cuda_total)) = 109.5 GiB credited.
     assert memory.free_mib == COMMIT_AVAIL_MIB
     assert memory.total_mib == COMMIT_LIMIT_MIB
     assert memory.credit_basis == diffusion_memory.WINDOWS_COMMIT_CREDIT
@@ -132,7 +131,6 @@ def test_unreadable_commit_falls_back_to_the_previous_credit(monkeypatch, commit
 
 
 def test_linux_integrated_gpu_is_unchanged(monkeypatch):
-    """DGX Spark / Jetson keep max(cuda_free, min(os_available, cuda_total)); the commit reader is never asked."""
     monkeypatch.delenv("UNSLOTH_DIFFUSION_WIN_IGPU_COMMIT_CAP", raising = False)
     calls = _install(monkeypatch, platform = "linux", props = _RtxSparkProps())
     memory = _snapshot()
@@ -189,7 +187,6 @@ def test_windows_rocm_apu_is_unchanged(monkeypatch):
 
 
 def test_commit_credit_never_exceeds_the_driver_reading(monkeypatch):
-    """Commit headroom above cuda_free (a near-full carve-out) still credits only cuda_free."""
     monkeypatch.delenv("UNSLOTH_DIFFUSION_WIN_IGPU_COMMIT_CAP", raising = False)
     _install(monkeypatch, platform = "win32", props = _RtxSparkProps(), free_b = 20 * GIB)
     memory = _snapshot()

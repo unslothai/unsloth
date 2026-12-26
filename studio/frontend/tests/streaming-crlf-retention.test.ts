@@ -48,8 +48,7 @@ function stream(reply: string, step: number) {
 }
 
 test("a CRLF reply retains as much as the same reply in LF", () => {
-  // The cache compares offsets against blocks with normalised line endings; CRLF used to
-  // defeat retention silently, re-lexing the whole reply every frame.
+  // Offsets compare against line-ending-normalised blocks, so CRLF can defeat retention.
   const lf = buildReply(160);
   const crlf = asCrlf(lf);
   assert.ok(lf.length > 8_000, `fixture too small: ${lf.length}`);
@@ -70,13 +69,12 @@ test("a CRLF reply retains as much as the same reply in LF", () => {
 });
 
 test("a CRLF reply matches a whole-document split at every prefix", () => {
-  // Compare against the NORMALISED text: CommonMark treats LF, CR and CRLF as one line ending.
+  // Compare normalised text: CommonMark treats LF, CR and CRLF as one line ending.
   const sources = [
     "para one\r\n\r\npara two\r\n\r\npara three\r\n\r\npara four\r\n\r\n",
     asCrlf("Cost $1,200 now.\n\nThe value \\(x^2\\) here.\n\n\\[a = b\\]\n\ndone\n\n"),
     asCrlf("```sh\nrun --seed $1\n```\n\nAfter the fence $5.\n\n"),
     asCrlf("| a | b |\n| --- | --- |\n| $5 | \\(x\\) |\n\nAfter the table.\n\n"),
-    // A lone trailing CR may have its LF still to come, so it must read as a line ending.
     "a\r\n\r\nb\r",
   ];
   for (const source of sources) {

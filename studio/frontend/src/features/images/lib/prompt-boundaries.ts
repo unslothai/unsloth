@@ -8,7 +8,6 @@ export function promptBoundaryIds(images: readonly Pick<GalleryImage, "id" | "pr
   for (let index = 1; index < images.length; index++) {
     const previous = images[index - 1].prompt;
     const current = images[index].prompt;
-    // Missing prompts do not tell us whether the neighboring generations differ.
     if (previous.trim() && current.trim() && previous !== current) {
       boundaries.add(images[index].id);
     }

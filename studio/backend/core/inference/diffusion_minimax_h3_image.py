@@ -6503,12 +6503,12 @@ def install_te_page_drop(layers: Any, keep_bytes: Optional[int], sizes: Sequence
         layer.register_forward_hook(_after)
     tail = sum(int(s) for s in list(sizes)[head:])
     logger.info(
-        "diffusion.minimax_h3_image: encoder layers %d-%d (%.1f GB) leave the page cache after use; layers 0-%d "
+        "diffusion.minimax_h3_image: encoder layers %d-%d (%.1f GB) leave the page cache after use; the first %d "
         "(%.1f GB) stay cached for the next prompt",
         head,
         len(layers) - 1,
         tail / 1e9,
-        head - 1,
+        head,
         kept / 1e9,
     )
     return len(layers) - head

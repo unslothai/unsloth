@@ -14,13 +14,12 @@ import {
 export const isSentText = ({ kind, file }: AttachmentSource) => !file && (kind === "text" || kind === "document");
 export const keepsOriginal = (source: AttachmentSource) => source.hasOriginal && isSentText(source);
 
-// Graphviz .dot and gettext .pot files share their endings with old Word and PowerPoint templates.
+// Graphviz .dot and gettext .pot share endings with Office templates.
 const TEMPLATE_NAMESAKES: [name: RegExp, text: RegExp][] = [
   [/\.dot$/i, /\b(?:di)?graph\b[^{}]{0,200}\{/i],
   [/\.pot$/i, /^msgid\b/m],
 ];
 
-/** Whether a sent file's text was read out of it, rather than being the file itself. */
 export function isExtracted({ name, contentType, text = "" }: AttachmentSource): boolean {
   const namesake = TEMPLATE_NAMESAKES.find(([ending]) => ending.test(name));
   if (namesake) return !namesake[1].test(text);
@@ -49,7 +48,7 @@ export async function storedOriginal(
     source.text === undefined
       ? await fetchChatAttachmentBlob(messageId, attachmentId)
       : await fetchChatAttachmentBlob(messageId, attachmentId, true);
-  // The server answers with the text when the original is gone, or 404 once the attachment was deleted.
+  // A text reply means the original is gone.
   if (!blob || blob.type.startsWith("text/")) return null;
   return new File([blob], source.name || "attachment", { type: source.contentType || blob.type });
 }

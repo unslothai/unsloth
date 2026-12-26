@@ -79,7 +79,6 @@ test("missing, oversized and non-image responses leave their references alone", 
         throw new Error("missing");
       }
       if (String(path).includes("b.png")) {
-        // A type that is not an embeddable image is not downloaded.
         return {
           ok: true,
           headers: new Headers({ "Content-Type": "text/plain", "Content-Length": "4" }),
@@ -88,7 +87,7 @@ test("missing, oversized and non-image responses leave their references alone", 
         } as unknown as Response;
       }
       if (String(path).includes("g.png")) {
-        // A file named .png (or a link to one) whose bytes are not a PNG.
+        // Named .png, but the bytes are not a PNG.
         return new Response("KEY=secret", { headers: { "Content-Type": "image/png", "Content-Length": "10" } });
       }
       if (String(path).includes("e.png")) {
@@ -159,7 +158,7 @@ test("the byte budget counts every reference and skips reads it cannot afford", 
   const fetchSmall = async (path: RequestInfo | URL) => image(/(\w+)\.png/.exec(String(path))![1], 4);
   assert.equal(await embedSandboxImages(html, target, fetchSmall, { maxBytes: 2 }), html);
   assert.deepEqual(read, []);
-  // A budget above the cap is still capped: two 30 MiB images cannot both fit in 48 MiB.
+  // Two 30 MiB images cannot both fit under the 48 MiB cap.
   const huge = async (path: RequestInfo | URL) => image(/(\w+)\.png/.exec(String(path))![1], 30 * 1024 * 1024);
   await embedSandboxImages("<img src=x.png><img src=y.png>", target, huge, { maxBytes: Infinity });
   assert.equal(read.length, 1);
@@ -189,7 +188,6 @@ test("images still pending at the deadline are left alone and the rest embed", {
   assert.equal(result, '<img src=slow.png><img src="data:image/png;base64,iVBORw==">');
   assert.equal(slowSignal?.aborted, true);
 
-  // One that answers after the deadline is not read.
   let readLate = false;
   const lateResponse = {
     ok: true,

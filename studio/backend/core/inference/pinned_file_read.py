@@ -325,13 +325,19 @@ class PinnedFileReader:
         out = torch.empty(src.shape, dtype = src.dtype)
         return out if self.fill(out, src) else None
 
-    def close(self) -> None:
+    def close_files(self) -> None:
+        """Once the threads that read have ended: their handles, which no later thread takes over."""
         with self._lock:
             files, self._files = self._files, []
-            pagemap, self._pagemap = self._pagemap, None
-            self._maps = []
+            self._local = threading.local()
         for handle in files:
             handle.close()
+
+    def close(self) -> None:
+        self.close_files()
+        with self._lock:
+            pagemap, self._pagemap = self._pagemap, None
+            self._maps = []
         if pagemap is not None:
             os.close(pagemap)
 

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Data exports' `conversations.json` records, in the `{title, created_at, messages}` shape the JSON importer reads. */
-
 import {
   isSafeNavigableSourceUrl,
   webLinkMarkdown,
@@ -48,11 +46,9 @@ const objects = (value: unknown): Json[] =>
 const fileName = (name: unknown): string =>
   typeof name === "string" && name.trim() ? name : "Attachment";
 
-// ChatGPT marks citations and entities inline between private-use delimiters.
 const INLINE_MARKERS = /\ue200[^\ue201]*\ue201/g;
 const NAME_MARKERS =
   /\ue200(?:product_)?entity\ue202([^\ue200\ue201]*)\ue201/g;
-// A label can hold a name marker of its own.
 const URL_MARKERS =
   /\ue200url\ue202((?:\ue200[^\ue201]*\ue201|[^\ue200-\ue202])*)(?:\ue202([^\ue201]*))?\ue201/g;
 
@@ -80,7 +76,7 @@ function markerName(payload: string): string {
 const withNames = (text: string): string =>
   text.replace(NAME_MARKERS, (_, payload: string) => markerName(payload));
 
-// LaTeX often comes unescaped in this JSON, where \frac would read as a form feed and \nu as a new line.
+// Unescaped LaTeX in this JSON would read \frac as a form feed and u as a new line.
 const LATEX_AFTER_N =
   "(?:abla|atural|cong|e|earrow|eg|eg(?:med|thick|thin)space|eq|ewcommand|ewline|exists|(?:geq|leq)(?:q|slant)?|gtr|i|less|(?:left|right|leftright|Left|Right|Leftright)arrow|mid|obreak(?:space)?|olimits|onumber|ormalsize|ot|otag|ot(?:in|ni)|parallel|(?:prec|succ)(?:eq)?|short(?:mid|parallel)|sim|su[bp]seteqq?|triangle(?:left|right)(?:eq)?|u|[Vv][Dd]ash|warrow)(?![A-Za-z])";
 const READ_AS_CONTROL = /[\b\f\r\t](?=[A-Za-z])/;
@@ -129,7 +125,6 @@ function withoutMarkers(text: string, references: unknown): string {
   return withSourceLinks(read, references);
 }
 
-// A citation names its pages like turn0search1; their addresses stand beside the text.
 function citedAddresses(references: unknown): Map<string, unknown> {
   const addresses = new Map<string, unknown>();
   for (const { url, supporting_websites, refs } of objects(references).flatMap(({ items }) => objects(items))) {
@@ -152,7 +147,6 @@ function withSourceLinks(text: string, references: unknown): string {
   const addresses = citedAddresses(references);
   // A fence with a mark behind it would not read as closed.
   const read = text.replace(CITED_FENCE, "$1$2\n$1");
-  // Some answers cite one page at every point: a paragraph or table row links it once.
   const linked = new Set<string>();
   let from = 0;
   return read.replace(
@@ -214,7 +208,6 @@ export function isClaudeExportRecord(record: unknown): record is Json {
   );
 }
 
-/** The thread the user last saw: from `current_node` up its parents, so edits and regenerations drop. */
 function chatGPTBranch(record: Json): Json[] {
   const mapping = record.mapping as Record<string, unknown>;
   const branch: Json[] = [];
@@ -270,7 +263,7 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
       typeof content.text === "string"
         ? content.text
         : joinedText(content.parts);
-    // A tool's input and output are not markdown: an escape would break a call's JSON.
+    // Tool input and output are not markdown: an escape would break a call's JSON.
     const forTool =
       role === "tool" ||
       (typeof message.recipient === "string" && message.recipient !== "all");
@@ -298,7 +291,6 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
       const recipient =
         typeof message.recipient === "string" ? message.recipient : "all";
       if (recipient !== "all") {
-        // Addressed to a tool (python, web, canvas): a call whose result is the next tool message.
         openCall =
           typeof message.id === "string" ? message.id : crypto.randomUUID();
         let args: unknown = kind === "code" ? { code: text } : { input: text };
@@ -352,7 +344,6 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
   };
 }
 
-/** Exports that keep edits and retries link messages by parent; take the branch ending last. */
 function claudeBranch(chat: Json[]): Json[] {
   if (!chat.some((message) => typeof message.parent_message_uuid === "string"))
     return chat;
@@ -382,7 +373,7 @@ function claudeBranch(chat: Json[]): Json[] {
 const webResultUrl = (part: Json): string =>
   part.type === "knowledge" ? isSafeNavigableSourceUrl(part.url) : "";
 
-// The form Studio's own search returns, which its card reads.
+// The form Studio's search card reads.
 function webResultsText(parts: Json[]): string {
   return parts
     .flatMap((part) => {
@@ -408,7 +399,6 @@ function toolResultText(content: unknown): string {
   return text || (content === undefined ? "" : JSON.stringify(content));
 }
 
-// Code, formulas and links, which a link inside would break.
 const UNLINKABLE = new RegExp(`${CODE_AND_LINKS}|${/\$\$[\s\S]*?(?:\$\$|$)/.source}`, "g");
 
 function withCitedLinks(text: string, citations: unknown): string {
@@ -422,7 +412,6 @@ function withCitedLinks(text: string, citations: unknown): string {
     const link = isObject(details) ? webLinkMarkdown(details.url) : "";
     if (!link) continue;
     let at = offsets[end as number] ?? text.length;
-    // Before a closing space or table bar.
     while (at > 0 && /[\s|]/.test(text[at - 1])) at--;
     at = ranges.find(([from, to]) => from < at && at < to)?.[1] ?? at;
     links.set(at, (links.get(at) ?? new Set()).add(link));

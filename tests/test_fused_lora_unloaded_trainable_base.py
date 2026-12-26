@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An unloaded (plain nn.Linear) projection with a trainable weight and frozen X must skip the fused
-Functions, whose backward crashed on absent LoRA weights."""
-
 from __future__ import annotations
 
 import os

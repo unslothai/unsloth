@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A trim must not change the tools block: it sits near the top of the prompt, so the next turn re-reads it all."""
+"""A trim must not change the tools block, or the next turn re-reads the whole prompt."""
 
 from __future__ import annotations
 
@@ -66,7 +66,6 @@ def _rendered(
     checkpoint_fitted = False,
     payload = None,
 ):
-    """The two prompt pieces the selection decides: the tools block and the system nudge."""
     nudge = routes_mod._apply_compaction_nudge(
         "base.", tools, checkpoint_fitted = checkpoint_fitted, payload = payload
     )
@@ -98,12 +97,10 @@ def test_the_nudge_offered_before_any_trim_does_not_claim_turns_were_removed(sav
 
 
 def test_no_offer_when_nothing_can_be_archived(saved_thread, monkeypatch):
-    # No truncation requested: no trim, so no archive.
     assert "search_conversation" not in _names(_select(_payload(context_overflow = None)))
-    # An incognito chat is never saved, so nothing it says is ever archived.
+    # An incognito chat is never saved, so never archived.
     monkeypatch.setattr(conversation_archive, "can_archive", lambda thread_id: False)
     assert "search_conversation" not in _names(_select(_payload()))
-    # No thread at all.
     assert "search_conversation" not in _names(_select(_payload(thread_id = None)))
 
 

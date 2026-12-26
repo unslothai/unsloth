@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: a plain resume of a tensor / pipeline / expert parallel checkpoint that holds only per-rank
-optimizer shards (unsloth_tp/ or unsloth_ep/, no optimizer.pt) is refused instead of restarting AdamW."""
 
 from __future__ import annotations
 
@@ -122,11 +120,9 @@ def test_cpu_plain_resume_refuses_shard_only_parallel_checkpoint(tmp_path, trito
             pytest.skip(reason = "installed unsloth_zoo predates the CPU backend")
         raise AssertionError(out.stdout[-4000:] + out.stderr[-4000:])
     result = json.loads(lines[-1][6:])
-    # Shard-only parallel checkpoints: refused before training, not a silent AdamW restart (steps [1]).
     assert result["ep_shards"] == "refused", result
     assert result["tp_shards"] == "refused", result
     # A positional optimizer.pt beside expert parallel shards holds rank 0's experts only: refused.
     assert result["ep_positional"] == "refused", result
-    # A name-keyed optimizer.pt beside the shards, and an ordinary checkpoint, resume as before.
     assert result["ep_portable"] == [2], result
     assert result["plain"] == [2], result

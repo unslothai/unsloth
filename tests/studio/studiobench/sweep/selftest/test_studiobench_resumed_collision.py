@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Repeated completed cell_id is a resume or concurrency: refuse overlapping or undated sessions."""
-
 from __future__ import annotations
 
 import pytest
@@ -13,7 +11,7 @@ from tests.studio.studiobench.sweep import floor_table
 METRIC = "message_menu.open_close_ms"
 
 
-#: Wall clock per session; `_at` reproduces the 16-minute overlap of concurrent launchers.
+# `_at` reproduces the 16-minute overlap of concurrent launchers.
 _STARTED = {
     "s1": "2026-08-23T00:00:00",
     "t2": "2026-08-23T02:00:00",
@@ -81,7 +79,7 @@ def _arm(
     completed: bool = True,
     ok: bool = True,
 ) -> list[dict]:
-    """One attempt at one arm: its action row, then the cell row, written only if the process survives."""
+    """The cell row is written only if the process survives."""
     return [_action(cid, sid, ms, ok), _cell(cid, sid, completed)]
 
 
@@ -110,7 +108,7 @@ def _resumed(tmp_path, name = "resumed"):
 
 
 def _interleaved(tmp_path, name = "concurrent"):
-    """The file two overlapping sessions leave behind; one Recorder, since the run lock blocks two."""
+    """One Recorder, since the run lock blocks two."""
     rows = [_meta("a"), _action(BASE, "a", 1000.0), _meta("b"), _action(BASE, "b", 1400.0)]
     rows += [_cell(BASE, "a", True), _action(TREAT, "a", 980.0), _cell(BASE, "b", True)]
     rows += [_cell(TREAT, "a", True), _action(TREAT, "b", 1390.0), _cell(TREAT, "b", True)]
@@ -130,8 +128,6 @@ def test_a_resumed_ab_is_scored_rather_than_refused(tmp_path):
 
 
 def test_the_superseded_attempt_is_not_a_second_repetition(tmp_path):
-    """A finished ladder re-run pairs ONCE. Keyed per session without superseding it pairs twice,
-    and one repetition enters the pool under two different sets of numbers."""
     rows = [_meta("s1")] + _arm(BASE, "s1", 1000.0) + _arm(TREAT, "s1", 500.0)
     rows += [_meta("s2")] + _arm(BASE, "s2", 1000.0) + _arm(TREAT, "s2", 900.0)
     pooled = floor_table.paired(floor_table.read_rows(_write(tmp_path, "rerun", rows)))
@@ -141,7 +137,6 @@ def test_the_superseded_attempt_is_not_a_second_repetition(tmp_path):
 
 
 def test_a_resume_that_was_itself_hard_killed_resurrects_nothing(tmp_path):
-    """A resume that was itself hard-killed must not let the older completed reading stand in for it."""
     rows = [_meta("s1")] + _arm(BASE, "s1", 1000.0) + _arm(TREAT, "s1", 500.0)
     rows += [_meta("s2")] + _arm(BASE, "s2", 1010.0) + [_action(TREAT, "s2", 111.0)]
     pooled = floor_table.paired(floor_table.read_rows(_write(tmp_path, "killed", rows)))
@@ -152,7 +147,6 @@ def test_a_resume_that_was_itself_hard_killed_resurrects_nothing(tmp_path):
 
 
 def test_the_floor_side_is_reduced_the_same_way(tmp_path):
-    """A resumed null control yields a floor from the resume's numbers, not the attempt it replaced."""
     floors = floor_table.summarise([_resumed(tmp_path, "null_resumed")])
     assert METRIC in floors
     assert floors[METRIC]["n"] == 1
@@ -177,7 +171,6 @@ def test_the_null_control_side_refuses_concurrency_too(tmp_path):
 
 
 def test_a_second_run_nested_inside_a_stalled_one_is_caught(tmp_path):
-    """A run nested inside a stalled run's gap still overlaps it, so spans are compared, not write order."""
     rows = [_meta("outer"), _action(BASE, "outer", 1000.0)]
     rows += [_meta("inner")] + _arm(BASE, "inner", 1400.0) + _arm(TREAT, "inner", 1390.0)
     rows += [_cell(BASE, "outer", True)] + _arm(TREAT, "outer", 980.0)
@@ -187,7 +180,6 @@ def test_a_second_run_nested_inside_a_stalled_one_is_caught(tmp_path):
 
 
 def test_an_unrelated_interleaved_session_does_not_condemn_a_resume(tmp_path):
-    """Only the colliding sessions are refused; an unrelated interleaved one must not condemn a resume."""
     rows = [_meta("s1")] + _arm(BASE, "s1", 1000.0)
     rows += _arm(TREAT, "s1", 900.0, completed = False)
     rows += [_meta("s2")] + _arm(BASE, "s2", 1010.0) + _arm(TREAT, "s2", 505.0)
@@ -198,7 +190,6 @@ def test_an_unrelated_interleaved_session_does_not_condemn_a_resume(tmp_path):
 
 
 def test_a_superseded_dead_attempt_does_not_mark_a_metric_censored(tmp_path):
-    """Superseded attempts' failed assertions must not mark a metric censored in the resumed run."""
     rows = [_meta("s1")] + _arm(BASE, "s1", 1000.0, ok = False)
     rows += _arm(TREAT, "s1", 900.0, completed = False, ok = False)
     rows += [_meta("s2")] + _arm(BASE, "s2", 1010.0) + _arm(TREAT, "s2", 505.0)
@@ -217,7 +208,6 @@ def test_an_ordinary_single_session_payload_is_untouched(tmp_path):
 
 
 def test_sequential_sessions_with_no_repeated_id_still_pair_within_themselves(tmp_path):
-    """Sharding and extension append sessions legitimately and repeat no id. Unchanged."""
     rows = [_meta("s1")] + _arm(BASE, "s1", 1000.0) + _arm(TREAT, "s1", 500.0)
     rows += [_meta("s2")]
     rows += _arm("r1K.base.rep0", "s2", 20.0) + _arm("r1K.treatment.rep0", "s2", 10.0)
@@ -226,7 +216,6 @@ def test_sequential_sessions_with_no_repeated_id_still_pair_within_themselves(tm
 
 
 def test_sessions_that_overlap_in_time_are_refused_even_when_the_file_looks_sequential(tmp_path):
-    """Sessions whose clocks overlap are refused even when their rows sit sequentially in the file."""
     rows = [dict(_meta("a"), started_at = "2026-08-23T00:00:00")]
     rows += _arm(BASE, "a", 1000.0) + _arm(TREAT, "a", 980.0)
     rows += [dict(_meta("b"), started_at = "2026-08-23T00:00:01")]
@@ -238,7 +227,6 @@ def test_sessions_that_overlap_in_time_are_refused_even_when_the_file_looks_sequ
 
 
 def test_a_payload_that_cannot_say_when_its_sessions_ran_is_still_refused(tmp_path):
-    """No run_meta means no session dates, so such a payload is refused, not superseded by file order."""
     rows = _arm(BASE, "s1", 1000.0) + _arm(TREAT, "s1", 500.0)
     rows += _arm(BASE, "s2", 1010.0) + _arm(TREAT, "s2", 505.0)
     rows = [{k: v for k, v in r.items() if k != "ts_ms"} for r in rows]
@@ -248,7 +236,6 @@ def test_a_payload_that_cannot_say_when_its_sessions_ran_is_still_refused(tmp_pa
 
 
 def test_naming_a_session_still_reads_that_session(tmp_path):
-    """Naming a session must still read that session; superseding must not empty the older one."""
     path = _resumed(tmp_path, "hatch")
     rows = floor_table.read_rows(path)
     first = floor_table.cell_metrics(rows, session = "s1")
@@ -256,7 +243,6 @@ def test_naming_a_session_still_reads_that_session(tmp_path):
 
 
 def test_a_whole_payload_read_does_not_fall_back_to_the_superseded_cell_row(tmp_path):
-    """A whole-payload read must not return a superseded cell row when a resume died inside that cell."""
     rows = [_meta("s1")] + _arm(BASE, "s1", 1000.0) + _arm(TREAT, "s1", 500.0)
     rows += [_meta("s2")] + _arm(BASE, "s2", 1010.0) + [_action(TREAT, "s2", 111.0)]
     cells = floor_table.cell_metrics(floor_table.read_rows(_write(tmp_path, "whole", rows)))
@@ -268,7 +254,6 @@ def test_a_whole_payload_read_does_not_fall_back_to_the_superseded_cell_row(tmp_
 
 
 def test_the_file_order_witness_looks_past_the_first_pair_of_sessions(tmp_path):
-    """File-order overlap check must examine every adjacent pair, not only the first two sessions."""
     rows = [_meta("s1")] + _arm(BASE, "s1", 1000.0) + _arm(TREAT, "s1", 500.0)
     rows += [_meta("t2"), _action(BASE, "t2", 1400.0)]
     rows += [_meta("t3"), _action(BASE, "t3", 1500.0), _cell(BASE, "t2", True)]

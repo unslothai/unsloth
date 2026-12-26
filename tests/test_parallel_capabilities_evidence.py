@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The registry follows the measured composition evidence. CPU only."""
-
 import dataclasses
 import types
 
@@ -62,9 +60,6 @@ def _packed(**kw):
     return caps.Query(**base)
 
 
-# Hybrid (Gated DeltaNet + attention) cp x native FSDP2.
-
-
 def _hybrid(**kw):
     base = dict(
         trainer = "sft",
@@ -108,9 +103,6 @@ def test_hybrid_cp_x_native_fsdp2_outside_the_measured_cell_stays_unverified(kw,
     clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
     with pytest.raises(NotImplementedError, match = "no numeric parity"):
         caps.check(_hybrid(**kw))
-
-
-# Packed / padding-free rows x cp Ulysses.
 
 
 @pytest.mark.parametrize(
@@ -200,9 +192,6 @@ def test_kept_refusals_flex_and_ring_with_packing_or_window():
         caps.check(_packed(cp_backend = "ring", packing = False, windowed = True, sm = 9))
 
 
-# Memory: Unsloth's checkpoint and tiling.
-
-
 @pytest.mark.parametrize(
     "fn_name, offloads, want",
     [
@@ -276,8 +265,7 @@ def test_unsloth_checkpoint_is_seen_and_covered_by_the_cells_that_measured_it(mo
     ids = ["full", "lora", "lora+experts"],
 )
 def test_kimi_linear_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
-    # tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process: sdpa / eager, none / HF
-    # checkpointing, cp 2 and dp 2 x cp 2. Unsloth's checkpoint, FSDP2 x cp and the router loss stay refused.
+    # Evidence: tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process
     kw = dict(
         trainer = "sft",
         family = "kimi_linear",
@@ -310,8 +298,7 @@ def test_kimi_linear_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     ids = ["full", "lora", "lora+experts"],
 )
 def test_minimax_moe_under_cp_follows_its_gloo_evidence(family, mode, expert_lora):
-    # tests/test_ulysses_minimax_parity.py::test_minimax_model_matches_upstream: sdpa / eager, none / HF
-    # checkpointing, cp 2 and dp 2 x cp 2. Unsloth's checkpoint, FSDP2 x cp and the router loss stay refused.
+    # Evidence: tests/test_ulysses_minimax_parity.py::test_minimax_model_matches_upstream
     kw = dict(
         trainer = "sft",
         family = family,
@@ -342,8 +329,7 @@ def test_minimax_moe_under_cp_follows_its_gloo_evidence(family, mode, expert_lor
 
 
 def test_minimax_evidence_ids_are_real_parity_cases():
-    # Every case a MiniMax cell names exists in the parity test, so a renamed case cannot leave a cell
-    # pointing at nothing.
+    # A renamed parity case must not leave a MiniMax cell pointing at nothing.
     import re
 
     from tests import test_ulysses_minimax_parity as parity
@@ -360,8 +346,7 @@ def test_minimax_evidence_ids_are_real_parity_cases():
     ids = ["full", "lora", "lora+experts"],
 )
 def test_deepseek_moe_under_cp_follows_its_gloo_evidence(family, mode, expert_lora):
-    # tests/test_ulysses_deepseek_reference.py::test_deepseek_cp_matches_fp64_reference: cp 2 / 4, dp 2 x cp 2,
-    # HF checkpointing, sdpa and eager (V4: eager). Unsloth's checkpoint, FSDP2 x cp and the router loss stay refused.
+    # Evidence: tests/test_ulysses_deepseek_reference.py::test_deepseek_cp_matches_fp64_reference
     kw = dict(
         trainer = "sft",
         family = family,
@@ -499,7 +484,7 @@ def test_gpt_oss_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     ):
         with pytest.raises(NotImplementedError, match = match):
             caps.check(caps.Query(**{**kw, **extra}))
-    # The router aux loss under cp has its own gloo parity for full and lora (850983b8e3); expert LoRA has none.
+    # Router aux loss under cp has gloo parity for full and lora, not for expert LoRA.
     aux = caps.Query(**{**kw, "router_aux_loss": True})
     status, cell = caps.cell_status(aux)
     if expert_lora:
@@ -589,9 +574,6 @@ def test_every_feature_module_path_exists():
         local = feature.module.split("unsloth_zoo")[0]
         for path in re.findall(r"[\w/]+\.py", local):
             assert os.path.exists(os.path.join(root, path)), (feature.name, path)
-
-
-# Block swap.
 
 
 def _swap(model, variant):
@@ -762,8 +744,6 @@ def test_native_port_attention_is_not_the_fast_kernels():
     assert not caps._kernels(torch.nn.Sequential(native()))
     assert caps._kernels(torch.nn.Sequential(fast()))
 
-
-# Legacy layouts (pp x tp, pp x dp, dp x tp) with their gloo evidence.
 
 _LEGACY_LAYOUTS = {
     "pp2_x_tp2": (dict(pp = 2, tp = 2, pp_schedule = "1f1b"), "pp x tp"),
