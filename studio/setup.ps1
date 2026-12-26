@@ -9255,6 +9255,7 @@ if (Test-SetupScriptReplaced) {
     }
     Invoke-HnswBackfill
     try { & python (Join-Path $PSScriptRoot "install_python_stack.py") --add-missing-triton-helper } catch {}
+    try { & python (Join-Path $PSScriptRoot "install_python_stack.py") --retry-security-floors } catch {}
     $ErrorActionPreference = $prevEAP
 }
 Complete-FrontendBuildBackground -IfDone
