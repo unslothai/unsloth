@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unloading a diffusion pipeline restores the process-global TunableOp state (a fake torch.cuda.tunable; no GPU)."""
-
 from __future__ import annotations
 
 import types
@@ -100,7 +98,7 @@ def test_unload_restores_tunableop_only_after_the_last_pipeline(fake):
     assert rt.install_for_pipe(image) and fake.enabled
     assert rt.install_for_pipe(video)
     diffusion_speed.release_rocm_tunableop(image)
-    assert fake.enabled and rt.is_active()  # the co-resident pipeline still uses the table
+    assert fake.enabled and rt.is_active()
     diffusion_speed.release_rocm_tunableop(video)
     assert not fake.enabled and not rt.is_active()
 

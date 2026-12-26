@@ -21,7 +21,6 @@ from _playwright_robust import start_vite, stop_process, wait_for_smoke_page
 
 NAV_TIMEOUT_MS = 90_000
 PAGE = "smoke-tooltip-switch.html"
-# Points inside the round button; its bounding-box corners are not on the button.
 OFFSETS = [(dx, dy) for dx in (-0.3, 0, 0.3) for dy in (-0.3, 0, 0.3)]
 
 OPEN_LABELS = """() => [...document.querySelectorAll('[data-slot="tooltip-content"]')]

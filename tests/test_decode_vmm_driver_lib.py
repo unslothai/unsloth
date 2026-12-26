@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""CPU checks of which CUDA driver library _decode_vmm loads per platform (no GPU, no driver needed)."""
-
 import importlib.util
 import os
 import sys
@@ -20,7 +18,7 @@ _PATH = os.path.join(
 
 @pytest.fixture
 def V():
-    # Loaded from the file so the check needs neither a GPU nor the unsloth package import.
+    # Loaded from the file, so no GPU or unsloth package import is needed.
     spec = importlib.util.spec_from_file_location("_decode_vmm_under_test", _PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -28,8 +26,6 @@ def V():
 
 
 class _FakeDriver:
-    """Every cu* symbol, with cuDeviceGet / cuDeviceGetAttribute answering 'VMM supported'."""
-
     def __init__(self, vmm = 1):
         self.vmm = vmm
 

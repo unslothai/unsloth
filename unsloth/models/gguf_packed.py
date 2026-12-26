@@ -49,6 +49,7 @@ from ..kernels import dequant_cache as _dequant_cache
 from ._transformers_minimum import raise_if_transformers_too_old_in_chain
 from ..kernels import gguf_reference as _ref
 from .packed_weight_metadata import weight_metadata
+from .._module_walk import walk_modules
 
 __all__ = [
     "GGUF_PACKED_KWARG",
@@ -1291,19 +1292,20 @@ def _peft_forward_asks_base():
         return False
 
 
-def mark_gguf_fused_lora(model):
+def mark_gguf_fused_lora(model, modules = None):
     from ..kernels.fast_lora import int8_gguf_lora_forward, packed_gguf_lora_forward
 
+    modules = modules or walk_modules(model)
     try:
         from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model)
+        swapped = _block_swapped_modules(model, modules)
     except Exception:
         swapped = set()
     mode = os.environ.get("UNSLOTH_GGUF_FUSED_LORA", "auto").strip()
     wanted = mode != "0" and _peft_forward_asks_base()
     forward = packed_gguf_lora_forward if mode == "1" else int8_gguf_lora_forward
     marked = 0
-    for module in model.modules():
+    for module in modules:
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear) or "lora_A" not in module._modules:
             continue
@@ -1315,23 +1317,23 @@ def mark_gguf_fused_lora(model):
     return marked
 
 
-def _marked_gguf_bases(model):
+def _marked_gguf_bases(model, modules = None):
     return {
         id(module)
-        for module in model.modules()
+        for module in modules or walk_modules(model)
         if isinstance(module, UnslothGGUFLinear)
         and "_unsloth_fused_lora_forward" in module.__dict__
     }
 
 
-def _gguf_int8_fused_bases(model):
+def _gguf_int8_fused_bases(model, modules = None):
     """Ids of base Linears under the fused LoRA kernels, None if unknown. Auto int8s only these: the others measured less accurate."""
     try:
         from . import llama as _llama
     except Exception:
         return None
     groups = []
-    for module in model.modules():
+    for module in modules or walk_modules(model):
         if getattr(module, "apply_qkv", None) is _llama.apply_lora_qkv:
             groups.append((module, ("q_proj", "k_proj", "v_proj")))
         if getattr(module, "apply_o", None) is _llama.apply_lora_o:
@@ -1801,7 +1803,8 @@ def prepare_gguf_int8(model):
     enabled, auto = _gguf_int8_live_mode()
     if model is None:
         return 0
-    mark_gguf_fused_lora(model)
+    modules = walk_modules(model)
+    mark_gguf_fused_lora(model, modules)
     roots = _gguf_int8_roots(model)
     if not enabled or (auto and any(_GGUF_INT8_LEFT in root.__dict__ for root in roots)):
         drop_gguf_int8_codes(model)
@@ -1812,19 +1815,19 @@ def prepare_gguf_int8(model):
         return 0  # each rank prepares its own blocks once tensor parallel has cut them
     try:
         from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model)
+        swapped = _block_swapped_modules(model, modules)
     except Exception:
         swapped = set()
     bases = []
     returned = []
     marked = False
     fsdp = any(root.__dict__.get(_GGUF_INT8_FSDP) for root in _gguf_int8_roots(model))
-    fused = _gguf_int8_fused_bases(model) if auto or fsdp else None
+    fused = _gguf_int8_fused_bases(model, modules) if auto or fsdp else None
     if fused is not None and not fsdp:
         if not any(_GGUF_INT8_ROLLOUTS in root.__dict__ for root in roots):
-            fused = fused | _marked_gguf_bases(model)
+            fused = fused | _marked_gguf_bases(model, modules)
     unforced = []
-    for module in model.modules():
+    for module in modules:
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear):
             continue
@@ -5585,6 +5588,13 @@ def _on_accelerator(tensor):
 
 def _host_decoded_input_embedding(model, output_embeddings):
     """Embedding to decode on the host, or None: tied (lm_head reads it), split across devices, or already on host."""
+    embedding = _untied_input_embedding(model, output_embeddings)
+    if embedding is None or not _on_accelerator(embedding.weight):
+        return None
+    return embedding
+
+
+def _untied_input_embedding(model, output_embeddings):
     if not _INPUT_EMBEDDING_ON_HOST.get():
         return None
     try:
@@ -5592,7 +5602,7 @@ def _host_decoded_input_embedding(model, output_embeddings):
     except Exception:
         return None
     weight = getattr(embedding, "weight", None)
-    if weight is None or not _on_accelerator(weight):
+    if weight is None:
         return None
     if getattr(model.config.get_text_config(), "tie_word_embeddings", False):
         return None
@@ -5602,6 +5612,105 @@ def _host_decoded_input_embedding(model, output_embeddings):
     if isinstance(device_map, dict) and len(set(device_map.values())) > 1:
         return None
     return embedding
+
+
+def _is_host_decoded_table(model, name):
+    if model is None or not name or not _INPUT_EMBEDDING_ON_HOST.get():
+        return False
+    module_name, _, leaf = name.rpartition(".")
+    if leaf != "weight":
+        return False
+    embedding = _untied_input_embedding(model, model.get_output_embeddings())
+    try:
+        return embedding is not None and model.get_submodule(module_name) is embedding
+    except AttributeError:
+        return False
+
+
+def _room_for_whole_table(model, table_bytes, ggml_types, device):
+    """Whether the card holds a whole unpacked table (twice, while it is cast) beside every weight still to load."""
+    from ._utils import usable_cuda_bytes
+
+    if device.type != "cuda":
+        return False
+    waiting = 0
+    for name, param in model.named_parameters():
+        if param.is_meta:
+            elements, size = _ref.GGML_BLOCK.get(int(ggml_types.get(name, -1)), (1, 4))
+            waiting += param.numel() // elements * size
+    return usable_cuda_bytes(device) >= waiting + 2 * table_bytes + (1 << 30)
+
+
+@functools.lru_cache(maxsize = None)
+def _host_table_dequantize_class(base):
+    class HostTableDequantize(base):
+        # transformers keeps only a plain nn.Embedding packed; a table with its own class is unpacked while loading.
+        _unsloth_host_table = True
+
+        @torch.no_grad
+        def convert(
+            self,
+            input_dict,
+            source_patterns,
+            target_patterns,
+            full_layer_name = None,
+            **kwargs,
+        ):
+            model = kwargs.get("model")
+            if len(input_dict) == 1 and _is_host_decoded_table(model, full_layer_name):
+                blocks = next(iter(input_dict.values()))
+                blocks = blocks[0] if isinstance(blocks, list) else blocks
+                ggml_type = self.ggml_types.get(full_layer_name)
+                if (
+                    ggml_type is not None
+                    and blocks.dtype == torch.uint8
+                    and blocks.dim() == 2
+                    and _on_accelerator(blocks)
+                    and not _room_for_whole_table(
+                        model,
+                        blocks.numel()
+                        // _ref.GGML_BLOCK[int(ggml_type)][1]
+                        * _ref.GGML_BLOCK[int(ggml_type)][0]
+                        * self.dtype.itemsize,
+                        self.ggml_types,
+                        blocks.device,
+                    )
+                ):
+                    block_elements, block_bytes = _ref.GGML_BLOCK[int(ggml_type)]
+                    table = _dequantize_gguf_rows(
+                        blocks,
+                        int(ggml_type),
+                        blocks.shape[0],
+                        blocks.shape[-1] // block_bytes * block_elements,
+                        self.dtype,
+                        device = "cpu",
+                    )
+                    setattr(model, GGUF_EMBEDDING_HOME, blocks.device)
+                    return {full_layer_name: table}
+            return super().convert(
+                input_dict,
+                source_patterns,
+                target_patterns,
+                full_layer_name = full_layer_name,
+                **kwargs,
+            )
+
+    return HostTableDequantize
+
+
+def _host_table_dequantize(quantizer, conversions):
+    if (
+        not _INPUT_EMBEDDING_ON_HOST.get()
+        or not getattr(quantizer, "supported", False)
+        or not isinstance(conversions, list)
+    ):
+        return conversions
+    from transformers.integrations.gguf.gguf_conversion_mapping import Dequantize
+
+    for op in (op for c in conversions for op in getattr(c, "operations", None) or ()):
+        if isinstance(op, Dequantize) and not getattr(op, "_unsloth_host_table", False):
+            op.__class__ = _host_table_dequantize_class(type(op))
+    return conversions
 
 
 def _gguf_model_paths(model_name, gguf_file, hub_kwargs):
@@ -6633,13 +6742,16 @@ def _gguf_packed_patches():
         ):
             # transformers before 5.24 passes no model (and has no model with float32-strict modules to keep).
             if model is None:
-                return _per_source_dequantize(
-                    self, saved_update_conversions(self, weight_conversions)
+                return _host_table_dequantize(
+                    self,
+                    _per_source_dequantize(
+                        self, saved_update_conversions(self, weight_conversions)
+                    ),
                 )
             conversions = saved_update_conversions(self, weight_conversions, model)
             if getattr(self, "supported", False) and isinstance(conversions, list):
                 conversions = _keep_float32_casts(conversions, model, self.dtype)
-            return _per_source_dequantize(self, conversions)
+            return _host_table_dequantize(self, _per_source_dequantize(self, conversions))
 
         quantizer_cls.read_header = read_header
         quantizer_cls.get_state_dict = get_state_dict
@@ -6883,6 +6995,10 @@ def convert_gguf_packed_model(model, dtype = None):
     dense_of = {}
     output_embeddings = model.get_output_embeddings()
     host_embedding = _host_decoded_input_embedding(model, output_embeddings)
+    if getattr(model, GGUF_EMBEDDING_HOME, None) is not None:
+        table = model.get_input_embeddings()
+        if table.weight.device.type == "cpu":
+            census["embedding_on_host"] = next(n for n, m in model.named_modules() if m is table)
     for name, module in list(model.named_modules()):
         if isinstance(module, GgufEmbedding):
             key = module.weight

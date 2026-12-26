@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Device-side uint8 postprocess for output_type pil, bit-identical to stock numpy; other cases take
-the stock path; NaN raises instead of saving blank"""
+"""Device-side uint8 postprocess for pil output, bit-identical to stock numpy; NaN raises."""
 
 from __future__ import annotations
 
@@ -50,7 +49,7 @@ def to_pil_on_device(
     image: Any,
     do_denormalize: Optional[list] = None,
 ) -> Optional[list]:
-    """The PIL list stock ``postprocess(image, "pil", do_denormalize)`` returns, or None when the stock path must run."""
+    """None means the stock path must run."""
     import torch
 
     if not isinstance(image, torch.Tensor) or image.device.type == "cpu":
@@ -101,7 +100,6 @@ def uint8_hwc(image: Any) -> Any:
 
 
 def install(pipe: Any, logger: Any = None) -> bool:
-    """Idempotent; an instance attribute, so ``uninstall`` restores stock."""
     if disabled():
         return False
     processor = getattr(pipe, "image_processor", None)

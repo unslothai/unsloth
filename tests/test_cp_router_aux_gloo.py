@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MoE router aux loss under Ulysses cp (statistics summed over the cp group) vs one process, via SFTTrainer on gloo."""
-
 import os
 import re
 import sys
@@ -52,9 +50,9 @@ _NO_FUSED_FORWARD = {"UNSLOTH_FUSED_FORWARD": "0"}
     ],
 )
 def test_router_aux_loss_under_cp_matches_one_process(mode, world, env, kw):
-    """The aux loss is per micro-batch, so dp replicas count as accumulation steps in the reference."""
+    """Aux loss is per micro-batch: the reference counts dp replicas as accumulation."""
     cp, dp = 2, world // 2
-    ref_kw = {k: v for k, v in kw.items() if k != "gc"}  # checkpointing does not change the math
+    ref_kw = {k: v for k, v in kw.items() if k != "gc"}
     ref_env = {k: v for k, v in env.items() if k == "UNSLOTH_FUSED_FORWARD"}
     ref_args = dict(bs = 2, ga = 2 * dp, mode = mode, **ref_kw)
     (ref,) = _spawn("train", 1, ref_env, router_aux = True, **_AUX, **ref_args)
@@ -79,7 +77,7 @@ def test_router_aux_loss_under_cp_matches_one_process(mode, world, env, kw):
             assert res["memory"] == "unsloth_offload" and res["gc"]["checkpoint_calls"] > 0, res[
                 "gc"
             ]
-        # Adam turns the rounding of a LoRA gradient near zero into a visible step; the gradients are held to 1e-6.
+        # Adam makes near-zero LoRA gradient rounding visible in state; gradients are still held to 1e-6.
         _close(
             res, ref, what = (mode, world, env, kw, rank), state_atol = 1e-5 if mode == "full" else 5e-5
         )
@@ -87,7 +85,6 @@ def test_router_aux_loss_under_cp_matches_one_process(mode, world, env, kw):
 
 @_cp_moe_needs_fused_experts
 def test_router_aux_loss_under_cp_with_reentrant_checkpointing_is_refused():
-    """Reentrant checkpointing runs under no_grad, so the aux loss would get no gradient."""
     for res in _spawn("train", 2, bs = 2, cp = 2, router_aux = True, gc = "unsloth", **_AUX):
         error = res.get("error") or ""
         assert "reentrant checkpointing would drop its gradient" in error, error or res["losses"]
@@ -104,8 +101,6 @@ _ROUTES = {
 @pytest.mark.parametrize("padding", ["right", "odd"], ids = ["right_pad", "cp_pad"])
 @pytest.mark.parametrize("route", list(_ROUTES))
 def test_router_aux_eval_loss_under_cp_matches_one_process(route, padding):
-    """evaluate() under cp 2 reports one process's eval loss (token CE + coef x aux) for each route the aux term
-    enters by, with right padded rows or a cp-appended token and no attention_mask."""
     env, kw = _ROUTES[route]
     args = dict(bs = 2, ga = 1, steps = 2, eval_only = True, padding = padding, **_AUX, **kw)
     (ref,) = _spawn("train", 1, env, router_aux = True, **args)
@@ -129,7 +124,6 @@ def test_router_aux_eval_loss_under_cp_matches_one_process(route, padding):
 @_cp_moe_needs_fused_experts
 @pytest.mark.parametrize("padding", ["right", "odd"], ids = ["right_pad", "cp_pad"])
 def test_router_aux_eval_loss_under_cp_inside_no_grad_matches_one_process(padding):
-    """evaluate() called under torch.no_grad() still drops the cp-appended token from the router statistics."""
     args = dict(bs = 2, ga = 1, steps = 2, eval_only = True, padding = padding, **_AUX)
     (ref,) = _spawn("train", 1, {}, router_aux = True, eval_no_grad = True, **args)
     assert "error" not in ref, ref
@@ -146,8 +140,7 @@ def test_router_aux_eval_loss_under_cp_inside_no_grad_matches_one_process(paddin
         )
 
 
-# Families beside qwen3_moe whose router aux loss cp forms from summed statistics (tiny random configs in
-# test_parallel_cp_compose_gloo._MOE_CONFIGS). gpt_oss has no sdpa attention in transformers: eager.
+# gpt_oss has no sdpa attention in transformers: eager.
 _FAMILIES = {
     "mixtral": {},
     "qwen2_moe": {},
@@ -173,8 +166,6 @@ _FAMILY_ARCHS = [
 )
 @pytest.mark.parametrize("arch", _FAMILY_ARCHS)
 def test_family_router_aux_loss_under_cp_matches_one_process(arch, mode, padding):
-    """Per family, Ulysses cp 2 vs one process with the aux loss on (and changing the loss): losses, first-step
-    gradients (1e-6) and the trained state. Full finetuning also checks the routers' own gradients."""
     kw = dict(arch = arch, aux_coef = 0.5, mode = mode, bs = 2, **_FAMILIES[arch])
     if padding:
         kw["padding"] = padding
@@ -190,13 +181,12 @@ def test_family_router_aux_loss_under_cp_matches_one_process(arch, mode, padding
         if mode == "full":
             routers = [k for k in res["grads"] if re.search(r"\.mlp\.(gate|router)\.weight$", k)]
             assert routers and all(res["grads"][k].abs().sum() > 0 for k in routers), routers
-        # Two Adam steps (eps 1e-4) carry first-step gradient differences of ~1e-7 into the state at ~1e-6.
+        # Two Adam steps (eps 1e-4) carry ~1e-7 gradient differences into the state at ~1e-6.
         _close(res, ref, what = (arch, mode, padding, rank), state_atol = 1e-5)
 
 
 @pytest.mark.parametrize("arch", _FAMILY_ARCHS)
 def test_family_router_aux_eval_loss_under_cp_matches_one_process(arch):
-    """evaluate() under cp 2 with a cp-appended token equals one process's eval loss, per family."""
     args = dict(bs = 2, ga = 1, steps = 2, eval_only = True, padding = "odd", arch = arch, aux_coef = 0.5)
     args.update(_FAMILIES[arch])
     (ref,) = _spawn("train", 1, router_aux = True, **args)
@@ -210,7 +200,6 @@ def test_family_router_aux_eval_loss_under_cp_matches_one_process(arch):
 
 
 def test_phimoe_router_aux_loss_under_cp_is_refused():
-    """PhiMoE's SparseMixer samples its training routes from the torch RNG: cp keeps refusing its aux loss."""
     for res in _spawn(
         "train", 2, bs = 2, cp = 2, mode = "full", router_aux = True, arch = "phimoe", aux_coef = 0.5
     ):

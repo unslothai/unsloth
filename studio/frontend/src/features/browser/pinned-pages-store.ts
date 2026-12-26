@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The tab showing a pinned page carries its id (BrowserTab.pinnedId).
-
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { accountDatabaseName } from "@/lib/account-transition";
@@ -23,7 +21,7 @@ const newId = () => `pin-${Date.now().toString(36)}-${(nextId++).toString(36)}`;
 
 interface PinnedPagesState {
   pages: PinnedPage[];
-  /** Pins `url`, or returns the pin it already has; null for an address too long to keep. */
+  /** Returns any existing pin; null for an address too long to keep. */
   pin: (url: string, title: string) => PinnedPage | null;
   unpin: (id: string) => void;
   rename: (id: string, title: string) => void;

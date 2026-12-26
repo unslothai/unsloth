@@ -1,9 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# uninstall.ps1 must remove the same ~/.unsloth artifacts as uninstall.sh; one leftover lock
-# blocks the ~/.unsloth prune. The body cannot run here, so this asserts list parity.
-# Run: pwsh -NoProfile -File tests/studio/test_uninstall_prebuilt_parity.ps1
+# The uninstall.ps1 body cannot run here, so assert list parity with uninstall.sh.
 
 $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -47,7 +45,6 @@ foreach ($lock in $shLocks) {
 Check "uninstall.sh removes the audio.cpp link farm"  ($shText  -match 'unsloth-audiocpp-links')
 Check "uninstall.ps1 removes the audio.cpp link farm" ($ps1Text -match 'unsloth-audiocpp-links')
 
-# A crash in install_node_prebuilt.py can strand a `.stale.<pid>` lock, blocking the prune.
 Check "uninstall.sh sweeps stale install locks"  ($shText  -match '\.install\.lock\.stale\.')
 Check "uninstall.ps1 sweeps stale install locks" ($ps1Text -match '\.install\.lock\.stale\.')
 

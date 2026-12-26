@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Keep probing past an unusable nvidia-smi; else mixed AMD+NVIDIA Windows hosts swap CUDA for ROCm."""
-
 import importlib.util
 import os
 import pathlib
@@ -20,7 +18,6 @@ _WORKING = 'echo "GPU 0: NVIDIA H100 (UUID: GPU-abc)"; exit 0'
 
 
 def _load_module():
-    # backend.utils.wheel_utils resolves only with studio/ on sys.path.
     if str(_STUDIO) not in sys.path:
         sys.path.insert(0, str(_STUDIO))
     spec = importlib.util.spec_from_file_location("_ips_probe_under_test", _SRC)
@@ -32,7 +29,7 @@ def _load_module():
 
 def _write_stub(path: pathlib.Path, body: str) -> None:
     path.parent.mkdir(parents = True, exist_ok = True)
-    # Not /usr/bin/env: PATH is narrowed to the stub directory below.
+    # No /usr/bin/env: PATH is narrowed.
     path.write_text("#!/bin/bash\n" + body + "\n")
     path.chmod(0o755)
 
@@ -65,7 +62,7 @@ def probe(tmp_path, monkeypatch):
             monkeypatch.setenv("CUDA_VISIBLE_DEVICES", cuda_visible_devices)
         module = _load_module()
         monkeypatch.setattr(module, "IS_WINDOWS", True)
-        # Pose as win32 so the Linux /proc fallback cannot answer True for us.
+        # Stops the Linux /proc fallback saying True.
         monkeypatch.setattr(module, "sys", types.SimpleNamespace(platform = "win32"))
         return module._has_usable_nvidia_gpu()
 
@@ -89,7 +86,6 @@ def test_no_nvidia_smi_anywhere_reports_no_gpu(probe):
 
 
 def test_stale_everywhere_reports_no_gpu(probe):
-    # Must stay False, or an AMD-only host with a leftover nvidia-smi loses ROCm.
     assert probe(_STALE, _STALE) is False
 
 

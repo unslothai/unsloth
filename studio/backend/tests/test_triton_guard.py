@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A machine where Triton cannot build its C helper still renders. Each case runs in its own process: the guard
-changes sys.modules and torch's compile switch for good."""
+"""The guard's changes are permanent, so use subprocesses."""
 
 from __future__ import annotations
 
@@ -577,15 +576,15 @@ from core.inference.diffusion_auto_policy import precision_refusal_message
 target = types.SimpleNamespace(backend = "cuda", device = "cuda", dtype = torch.bfloat16, supports_default_torch_compile = True)
 reason = diffusion._pipeline_quant_uncompilable_reason(target, None, None, model_kind = "pipeline")
 out(before = before, warnings = records,
-    refused = precision_refusal_message("transformer_quant", "int8", reason, off_label = "Off to run the checkpoint as-is"))
+    refused = precision_refusal_message("transformer_quant", "fp8", reason, off_label = "Off to run the checkpoint as-is"))
 """
     )
     assert got["before"] is None and len(got["warnings"]) == 1
     warning, refused = got["warnings"][0], got["refused"]
     assert "still work, only slower, with Precision (Advanced settings) on Auto" in warning
-    assert "INT8" in warning and "restart Studio" in warning
+    assert "FP8" in warning and "INT8" not in warning and "restart Studio" in warning
     assert refused.startswith(
-        "transformer_quant='int8' could not be used: "
+        "transformer_quant='fp8' could not be used: "
     )  # the page's toast looks for this
     assert (
         "Smart App Control blocked" in refused

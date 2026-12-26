@@ -6,14 +6,12 @@ import { useEffect } from "react";
 const RESIZE_MS = 220;
 const RESIZE_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 
-/** Glides a list to its new height when its rows change, so a panel opened upward does not jump. */
 export function useAnimatedListHeight(el: HTMLElement | null): void {
   useEffect(() => {
     if (!el) {
       return;
     }
     const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    // The observer fires after the change, so the resting height is remembered.
     let shown = el.getBoundingClientRect().height;
     const release = () => {
       el.style.height = "";
@@ -49,7 +47,7 @@ export function useAnimatedListHeight(el: HTMLElement | null): void {
         release();
       }
     };
-    // A microtask, before paint: no frame shows the new rows at the old height.
+    // A microtask runs before paint, so new rows never show at the old height.
     const observer = new MutationObserver(glide);
     observer.observe(el, { childList: true, subtree: true });
     el.addEventListener("transitionend", onEnd);

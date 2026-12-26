@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Read-only Hub API over ModelScope for HF_ENDPOINT: loopback server on its own thread, not the
-main event loop; browser uses the main-app mount, whose catalog routes need Studio auth"""
+"""Read-only Hub API over ModelScope. Loopback server has its own thread; main-app catalog routes need auth."""
 
 from __future__ import annotations
 
@@ -105,8 +104,7 @@ def build_router(*, browser: bool) -> APIRouter:
         except ValueError:
             page = 1
         text, author = query.get("search") or "", query.get("author") or ""
-        # No creation sort upstream: re-sorting the newest edits is exact (a newer repo was
-        # edited inside the window). Searches keep last_modified: one call per keystroke pause.
+        # ModelScope has no creation sort, so re-sort the newest edits; searches keep last_modified to save calls.
         newest = query.get("sort") == "createdAt" and page == 1 and not text
 
         def keep(items: list) -> list:

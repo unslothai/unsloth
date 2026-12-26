@@ -36,9 +36,7 @@ def _trl_0_27(helper):
 def test_function_style_checks_return_bools():
     tiu = _trl_0_27(_transformers_5_3_helper)
     assert tiu.is_weave_available() == (False, None)
-    is_weave_available = (
-        tiu.is_weave_available
-    )  # bound before the fix, like `from trl.import_utils import ...`
+    is_weave_available = tiu.is_weave_available  # bound before the fix
     _coerce_trl_available_checks(tiu)
     assert tiu.is_weave_available() is False
     assert is_weave_available() is False
@@ -57,7 +55,6 @@ def test_idempotent():
 
 @pytest.mark.parametrize("helper", [_transformers_5_2_helper, None])
 def test_bool_helpers_are_left_alone(helper):
-    # transformers <= 5.2 and TRL >= 0.29 (its own helper) already return bools
     tiu = _trl_0_27(helper or (lambda pkg_name, return_version = False: pkg_name in INSTALLED))
     before = tiu._is_package_available
     _coerce_trl_available_checks(tiu)

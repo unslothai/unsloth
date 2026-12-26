@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RAG callers stop opening an account's storage once retirement starts."""
-
 from storage import rag_db as _db
 from core.training.account_jobs import account_is_retired
 

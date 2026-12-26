@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The FLUX.3 Q / K kernel adds its 32 lane partials in torch's warp shuffle order (l + 16, 8, 4, 2, 1) on every
-Triton: 3.7+ lowers ``tl.sum`` to that butterfly, 3.5 / 3.6 do not, so there the pairs are explicit. CPU only."""
-
 from __future__ import annotations
 
 import inspect
@@ -77,7 +74,7 @@ def _compile_ttgir(
     dim,
     tree = None,
 ):
-    """``tree=None``: what ``launch`` passes on this Triton."""
+    """tree=None means what launch passes on this Triton."""
     triton = pytest.importorskip("triton")
     try:
         from triton.backends.compiler import GPUTarget
@@ -122,7 +119,7 @@ def _compile_ttgir(
 
 
 def _reduce_layouts(ttgir):
-    """Blocked layout of every ``tt.reduce`` input: (sizePerThread, threadsPerWarp, warpsPerCTA)."""
+    """Returns (sizePerThread, threadsPerWarp, warpsPerCTA) of every tt.reduce input."""
     defs = {}
     for name, body in re.findall(r"^#(\w+) = #(?:ttg|triton_gpu)\.blocked<\{(.*)\}>", ttgir, re.M):
         defs[name] = tuple(
@@ -150,9 +147,6 @@ def _reduce_layouts(ttgir):
     ],
 )
 def test_compiled_lane_sum_is_torch_shuffle_order(arch, x_dtype, w_dtype, dim):
-    """As launched on this Triton: either no reduce at all (explicit pairs) or one lane butterfly per warp of data.
-
-    Fails before the change on Triton 3.5 / 3.6 (threadsPerWarp [16, 2], warpsPerCTA [1, 4])."""
     ttgir = _compile_ttgir(arch, x_dtype, w_dtype, dim)
     for size, threads, warps in _reduce_layouts(ttgir):
         assert (size[1], threads[1], warps[1]) == (1, 32, 1), (size, threads, warps)

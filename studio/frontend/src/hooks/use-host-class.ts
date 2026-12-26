@@ -32,7 +32,7 @@ export function useNvfp4Diffusion(): boolean {
   return useGpuInfo().nvfp4Diffusion;
 }
 
-/** Whether /api/system answered, so a false useNvfp4Diffusion() is not just the unloaded default. */
+/** True once /api/system has answered. */
 export function useNvfp4DiffusionKnown(): boolean {
   return useGpuInfo().budgetKnown;
 }
