@@ -117,7 +117,6 @@ def test_both_scripts_try_again_when_they_skip_the_pass(script) -> None:
 
 
 def test_the_limits_agree_with_the_versions_windows_gets() -> None:
-    """A limit above the pin in constraints.txt could never be met there."""
     text = (ips.SINGLE_ENV / "constraints.txt").read_text(encoding = "utf-8")
     for spec in ips._SECURITY_FLOORS:
         name, floor = spec.split(">=")

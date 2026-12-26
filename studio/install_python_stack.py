@@ -8605,18 +8605,18 @@ def _ensure_trust_floor() -> None:
         _note("warning: could not install " + ", ".join(missing) + "; retrying on the next update")
 
 
-# Nothing else raises these in an old installation. Each limit is the first release without the flaw.
+# Nothing else raises these in an old install. The last three fix denial of service.
 _SECURITY_FLOORS = (
-    "pillow>=13.0.0",  # code execution by a picture (GHSA-5x8w-8jj5-q52h, GHSA-8g5g-8vmr-9782)
-    "brotli>=1.2.1",  # memory corruption by a web page (GHSA-9v8h-qqgm-4m35)
-    "aiohttp>=3.14.4",  # these three: a server or a request can use up memory or CPU
+    "pillow>=13.0.0",  # GHSA-5x8w-8jj5-q52h, GHSA-8g5g-8vmr-9782
+    "brotli>=1.2.1",  # GHSA-9v8h-qqgm-4m35
+    "aiohttp>=3.14.4",
     "starlette>=1.3.1",
     "python-multipart>=0.0.30",
 )
 
 
 def _security_floor_specs() -> list[str]:
-    # Without its own environment this is the Python of a Colab notebook, which may have Pillow loaded already.
+    # Outside a venv (e.g. Colab) the Python may already have Pillow loaded; leave it alone.
     if sys.version_info < (3, 10) or sys.prefix == sys.base_prefix:
         return []
     importlib.invalidate_caches()
@@ -8638,7 +8638,6 @@ def _ensure_security_floors() -> None:
 
 
 def _retry_security_floors() -> None:
-    """For an update that skips the dependency pass."""
     global USE_UV
     if _uv_is_offline() or not _security_floor_specs():
         return
