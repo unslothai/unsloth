@@ -1157,7 +1157,7 @@ const SMALL_PC_PINNED_IMAGE_GROUPS: readonly string[] = [
   "black-forest-labs/flux-3-image-klein",
 ];
 
-/** A 16 GB PC's shared GPU reports at most 8 GB; Macs and 32 GB PCs report more. */
+/** A 16 GB PC's shared GPU reports at most 8 GB; 16 GB Macs and 32 GB PCs report more. */
 const SMALL_SHARED_GPU_GB = 9;
 
 export function isSmallSharedGpu(gpu: {
