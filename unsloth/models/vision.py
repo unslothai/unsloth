@@ -274,6 +274,7 @@ from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._frozen_prefix import install_frozen_prefix_skip
 from .float8_training import (
     enable_fp8_lora,
+    enable_fp8_lora_for_training,
     fp8_lora_attached,
     reattach_fp8_lora_on_train,
     fp8_checkpoint_before_peft,
@@ -8242,7 +8243,7 @@ class FastBaseModel:
             m = m.model
         _for_training(m)
         apply_training_mode()
-        enable_fp8_lora(model)
+        enable_fp8_lora_for_training(model)
         # Since transformers 4.53, this must be turned on explicitly.
         for module in checkpointing:
             set_module_gradient_checkpointing(module, use_gradient_checkpointing)

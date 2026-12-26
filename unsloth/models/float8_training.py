@@ -3192,12 +3192,29 @@ def _reattach_fp8_lora(model):
         failure = f"reattaching ran out of GPU memory: {error}"
     except Exception as error:
         failure = f"reattaching failed: {type(error).__name__}: {error}"
+    _int8_lora_off(model, owner, nf4, failure)
+
+
+def _int8_lora_off(model, owner, nf4, failure):
     _undo_int8_lora_conversion(model, owner, failure)
     if nf4:
         _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
     print(
         f"Unsloth: the LoRA base stays off the int8 / fp8 kernels for the rest of training ({failure})."
     )
+
+
+def enable_fp8_lora_for_training(model):
+    """for_training's attach. The int8 base of a 4-bit model is optional: out of memory it must not end the run."""
+    if _model_attr(model, "_unsloth_int8_lora_nf4", str) != INT8_LORA_NF4_ON:
+        enable_fp8_lora(model)
+        return
+    try:
+        enable_fp8_lora(model)
+        return
+    except torch.cuda.OutOfMemoryError as error:
+        failure = f"attaching ran out of GPU memory: {error}"
+    _int8_lora_off(model, _fp8_lora_owner(model), True, failure)
 
 
 def reattach_fp8_lora_on_train(model):
@@ -3394,6 +3411,22 @@ def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
     return converted
 
 
+_NO_ROOM_FOR_INT8 = "_unsloth_int8_lora_no_room"
+
+
+def _room_beside_fp8(model, bases) -> bool:
+    """Whether the largest FP8 layer of `bases` fits on its GPU a second time in 16 bit, the most a conversion holds."""
+    need = {}
+    for module in model.modules():
+        if id(module) in bases:
+            device = module.weight.device
+            need[device] = max(need.get(device, 0), module.weight.numel() * 2)
+    try:
+        return all(_cuda_free_bytes(device) >= nbytes for device, nbytes in need.items())
+    except Exception:
+        return True
+
+
 def enable_fp8_lora(
     model,
     recipe = None,
@@ -3427,6 +3460,8 @@ def _enable_fp8_lora(
         _fp8_lora_owner(model).__dict__.setdefault("_unsloth_fp8_lora_bases", ())
         return []
     small_batch = _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_auto_small_batch")
+    if int8 and _fp8_lora_owner(model).__dict__.get(_NO_ROOM_FOR_INT8):
+        return []
     if int8 and small_batch is not None:
         # settle_int8_lora_auto put this run back on bfloat16.
         return []
@@ -3471,6 +3506,14 @@ def _enable_fp8_lora(
     if int8 and from_fp8 is None:
         # Not every FP8 layer converts: a checkpoint kept for the int8 base goes 16 bit like the copy it replaced.
         _fp8_checkpoint_to_16bit(model)
+    if from_fp8 and not _room_beside_fp8(model, from_fp8):
+        # Decided once: the bases train in FP8 as loaded.
+        _fp8_lora_owner(model).__dict__[_NO_ROOM_FOR_INT8] = True
+        print(
+            "Unsloth: no GPU memory left to turn this model's FP8 layers into int8, so they train in FP8."
+        )
+        _record_engagement(model, recipe, 0, detail = {"skipped": "GPU memory"})
+        return []
     uses = {}
     for _, p in model.named_parameters(remove_duplicate = False):
         uses[id(p)] = uses.get(id(p), 0) + 1

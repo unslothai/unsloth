@@ -118,6 +118,7 @@ from .loader_utils import (
 from .fsdp2_qlora import prepare_fsdp2_qlora, set_fsdp2_quant_storage
 from .float8_training import (
     enable_fp8_lora,
+    enable_fp8_lora_for_training,
     fp8_checkpoint_before_peft,
     fp8_lora_attached,
     reattach_fp8_lora_on_train,
@@ -6508,7 +6509,7 @@ class FastLlamaModel:
             m = m.model
         _for_training(m)
         apply_training_mode()
-        enable_fp8_lora(model)
+        enable_fp8_lora_for_training(model)
         # Since transformers 4.53, this must be turned on explicitly.
         for module in checkpointing:
             set_module_gradient_checkpointing(module, use_gradient_checkpointing)
