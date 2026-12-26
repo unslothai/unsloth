@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import os
@@ -584,6 +585,95 @@ def test_only_this_chats_changes_to_a_shared_attachment_are_read(chats, monkeypa
 
     block = _files_in(prompts)
     assert block == ARTICLE.strip() if mine != "after" else "Paul Aldous" in block
+
+
+@pytest.mark.parametrize("attached", [False, True])
+@pytest.mark.parametrize("then", ["", "edited by hand", "edited by the chat"])
+def test_another_chats_text_brought_out_of_a_project_is_not_read(
+    chats, monkeypatch, attached, then
+):
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.move("thread-1", "p1")
+    path, drafts, made = "report.md", None, ["report.md"]
+    if attached:
+        sha256, path = chats.attach("thread-1", "draft.md", ARTICLE.encode())
+        chats.attach("thread-2", "draft.md", ARTICLE.encode())
+        drafts, made = [{**_document(ARTICLE, "draft.md"), "original": {"sha256": sha256}}], []
+    else:
+        chats.edit("thread-1", path, ARTICLE)
+    chats.edit("thread-2", path, "LOTUS-184", old = "BIRCH-114")
+    chats.move("thread-1", None)
+    copy = chats.folder("thread-1") / path
+    assert "LOTUS-184" in copy.read_text()
+    if then == "edited by hand":
+        copy.write_text(copy.read_text() + "By hand.")
+    if then == "edited by the chat":
+        chats.edit("thread-1", path, "Paul", old = "Peter")
+    prompts, _ = _research(monkeypatch, _made(*made, session = "project-p1"), drafts)
+
+    block = _files_in(prompts)
+    if then == "edited by the chat":
+        assert "by Paul Aldous" in block
+    else:
+        assert block == (ARTICLE.strip() if attached else "")
+
+
+@pytest.mark.parametrize("tool", ["edit_file", "create", "python", "python, at the end"])
+def test_an_edit_another_chat_makes_meanwhile_is_not_this_chats(chats, monkeypatch, tool):
+    from core import library
+    from core.inference import file_history, tools
+
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.move("thread-1", "p1")
+    sha256, path = chats.attach("thread-1", "draft.md", ARTICLE.encode())
+    chats.attach("thread-2", "draft.md", ARTICLE.encode())
+    copy = chats.folder("project-p1") / path
+    module, name = {
+        "edit_file": (library, "replace_file"),
+        "create": (tools, "_edit_file_create"),
+        "python": (tools, "_drain_process_output"),
+        "python, at the end": (tools, "_file_digest"),
+    }[tool]
+    real, theirs = getattr(module, name), []
+
+    def then_the_other_chat(*args, **kwargs):
+        first = tool == "python, at the end" or real(*args, **kwargs)
+        if not theirs:
+            theirs.append("started")
+            edit = contextvars.copy_context().run
+            theirs.append(edit(chats.edit, "thread-2", path, "LOTUS-184", old = "BIRCH-114"))
+        return real(*args, **kwargs) if tool == "python, at the end" else first
+
+    monkeypatch.setattr(module, name, then_the_other_chat)
+    if tool == "create":
+        copy.unlink()
+        chats.edit("thread-1", path, ARTICLE.replace("Peter", "Paul"))
+    elif tool == "edit_file":
+        chats.edit("thread-1", path, "Paul", old = "Peter")
+    else:
+        file_history.set_turn("thread-1", "turn-0")
+        code = f"p = {path!r}; t = open(p).read(); open(p, 'w').write(t.replace('Peter', 'Paul'))"
+        tools.execute_tool("python", {"code": code}, session_id = "project-p1", thread_id = "thread-1")
+    assert theirs[1].startswith("Edited")
+    assert "LOTUS-184" in copy.read_text() and "Paul" in copy.read_text()
+    draft = {**_document(ARTICLE, "draft.md"), "original": {"sha256": sha256}}
+    prompts, _ = _research(monkeypatch, _made(session = "project-p1"), [draft])
+
+    assert _files_in(prompts) == ARTICLE.strip()
+
+
+def test_an_attachment_written_anew_in_a_project_is_read(chats, monkeypatch):
+    chats.project("p1")
+    chats.move("thread-1", "p1")
+    sha256, path = chats.attach("thread-1", "draft.md", ARTICLE.encode())
+    (chats.folder("project-p1") / path).unlink()
+    assert chats.edit("thread-1", path, "Four arches.").startswith("Created")
+    draft = {**_document(ARTICLE, "draft.md"), "original": {"sha256": sha256}}
+    prompts, _ = _research(monkeypatch, _made(session = "project-p1"), [draft])
+
+    assert "Four arches." in _files_in(prompts)
 
 
 @pytest.mark.parametrize("tool", ["python", "terminal"])

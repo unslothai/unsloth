@@ -13041,6 +13041,7 @@ def _edit_file_write(
     *,
     expect: "bytes | None" = None,
     workdir: "str | None" = None,
+    history: "dict | None" = None,
 ) -> str:
     """Atomic rename from a temp file; will not revert a file another chat rewrote since expect; containment rechecked before the rename catches a symlink swap."""
     payload = (bom + text.replace("\n", newline)).encode("utf-8")
@@ -13086,6 +13087,8 @@ def _edit_file_write(
 
         library.replace_file(tmp, path, dir_fd = dir_fd)
         tmp = ""
+        if history is not None:
+            history["written"] = payload
     except OSError as exc:
         return f"Error: cannot write '{os.path.basename(path)}': {exc}"
     finally:
@@ -13251,6 +13254,7 @@ def _edit_file_create(
     newline: str,
     workdir: "str | None" = None,
     require_absent: bool = False,
+    history: "dict | None" = None,
 ) -> str:
     """O_EXCL, not a lexists check, so two chats cannot drop each other's file."""
     payload = (new.replace("\n", newline)).encode("utf-8")
@@ -13287,6 +13291,8 @@ def _edit_file_create(
         finally:
             if dir_fd is not None:
                 os.close(dir_fd)
+        if history is not None:
+            history["written"] = payload
         return f"Created {name} ({new.count(chr(10)) + 1 if new else 0} lines)"
     try:
         st = os.stat(target)
@@ -13299,7 +13305,7 @@ def _edit_file_create(
             "creates a new file; to change this one, pass the exact text to "
             "replace."
         )
-    error = _edit_file_write(target, new, newline, "", expect = b"", workdir = workdir)
+    error = _edit_file_write(target, new, newline, "", expect = b"", workdir = workdir, history = history)
     if error:
         return error
     return f"Created {name} ({new.count(chr(10)) + 1 if new else 0} lines)"
@@ -13542,6 +13548,7 @@ def _edit_file_apply(
             "\n",
             workdir = None if disable_sandbox else _get_workdir(session_id),
             require_absent = edit_version is not None,
+            history = history,
         )
         if result.startswith("Created "):
             created.append(target)
@@ -13599,6 +13606,7 @@ def _edit_file_apply(
         bom,
         expect = data,
         workdir = None if disable_sandbox else _get_workdir(session_id),
+        history = history,
     )
     if error:
         return error
@@ -13607,7 +13615,6 @@ def _edit_file_apply(
         if relative is not None:
             # The ./ form records the resolved sandbox path without adding another download chip.
             name = f"./{relative}"
-            _note_attachment_edits(_get_workdir(session_id), [relative])
     receipt = _edit_file_receipt(
         before,
         first_old,
@@ -26122,9 +26129,10 @@ def _snapshot_and_history_begin(
 
 
 def _history_begin_file(session_id: "str | None", target: str) -> dict:
-    if file_history.current_turn() is None or not session_id:
+    if not session_id:
         return {}
-    workdir = os.path.realpath(_get_workdir(session_id))
+    shared = _get_workdir(session_id)
+    workdir = os.path.realpath(shared)
     try:
         rel = os.path.relpath(os.path.realpath(target), workdir)
     except ValueError:  # Windows: another drive, so outside the folder
@@ -26132,6 +26140,11 @@ def _history_begin_file(session_id: "str | None", target: str) -> dict:
     if rel.startswith(os.pardir) or os.path.isabs(rel):
         return {}
     rel = rel.replace(os.sep, "/")
+    if rel.startswith(_ATTACHMENTS_DIR + "/"):
+        # Registered as a call so code running meanwhile cannot claim the edit.
+        return {"attachment": rel, "call": _call_started(shared)}
+    if file_history.current_turn() is None:
+        return {}
     if (
         not all(map(_servable_segment, rel.split("/")))
         or rel in _INTERNAL_SANDBOX_FILES
@@ -26163,6 +26176,13 @@ def _history_file_snapshot(workdir: str, rel: str) -> dict:
 
 
 def _history_end_file(history: dict) -> None:
+    if "attachment" in history:
+        if "written" in history:
+            _note_attachment_edit(
+                history["attachment"], hashlib.sha256(history["written"]).hexdigest()
+            )
+        _call_finished(history["call"])
+        return
     if history.get("token") is None:
         return
     file_history.end_call(
@@ -26172,15 +26192,14 @@ def _history_end_file(history: dict) -> None:
     )
 
 
-def _note_attachment_edits(workdir: str, names: "list[str]") -> None:
+def _note_attachment_edit(name: str, digest: "str | None") -> None:
     turn = file_history.current_turn()
-    for name in names if turn else ():
-        if name.startswith(_ATTACHMENTS_DIR + "/"):
-            digest = _file_digest(os.path.join(os.path.realpath(workdir), *name.split("/")))
-            try:
-                file_history.store().note_attachment_edit(turn[0], name, digest)
-            except Exception:
-                logger.warning("file history: could not record an attachment", exc_info = True)
+    if turn is None:
+        return
+    try:
+        file_history.store().note_attachment_edit(turn[0], name, digest)
+    except Exception:
+        logger.warning("file history: could not record an attachment", exc_info = True)
 
 
 def _snapshot_differs(before: tuple, after: tuple) -> bool:
@@ -26248,7 +26267,12 @@ def _created_file_sentinels(
     )
     if not changed:
         return folder
-    _note_attachment_edits(workdir, changed)
+    for name in changed:
+        if name.startswith(_ATTACHMENTS_DIR + "/"):
+            digest = _file_digest(os.path.join(os.path.realpath(workdir), *name.split("/")))
+            # Checked after the read: a call that started before it may have written those bytes.
+            if token is not None and not token.get("shared"):
+                _note_attachment_edit(name, digest)
 
     import json as _json
 

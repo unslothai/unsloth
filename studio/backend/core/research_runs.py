@@ -478,7 +478,9 @@ def _chat_file(
         digest = hashlib.sha256(data).hexdigest()
         history = file_history.store()
         # The chats of a project share its folder, and one copy of a file they all attach.
-        own = history.no_other_chat_wrote if session == thread_id else history.last_wrote
+        # Moving out of it can take along what another one wrote.
+        shared = session != thread_id or name in history.others_texts(thread_id, session)
+        own = history.last_wrote if shared else history.no_other_chat_wrote
         if len(data) > MAX_BYTES or digest == original or not own(thread_id, folder, name, digest):
             return ""
         with tempfile.TemporaryDirectory() as spare:
