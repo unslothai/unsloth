@@ -2934,19 +2934,19 @@ def _several_answer(conn, scope: str, words: list[str], on_branch) -> bool:
         return False
     with _word_parts_lock:
         parts, places = _parts_by_word(conn, scope)
-        total = len(parts) - parts.count(None)
-        if total < 2:
-            return False
-        found = [
-            {
-                at
+        # Copies: another request appends to the places, though never to this list of parts.
+        copies = [
+            [
+                places[form][:]
                 for form in ((word, word + "s") if len(word) > 2 else (word,))
-                for at in places.get(form, ())
-                if parts[at]
-            }
+                if form in places
+            ]
             for word in words
         ]
-        documents = [part and part[1] for part in parts]
+    total = len(parts) - parts.count(None)
+    if total < 2:
+        return False
+    found = [{at for some in forms for at in some if parts[at]} for forms in copies]
     rare = [math.log((total + 1) / (len(at) + 0.5)) for at in found]
     needed = _SEVERAL_SHARE * sum(rare)
     share: dict[int, float] = {}
@@ -2999,7 +2999,7 @@ def _several_answer(conn, scope: str, words: list[str], on_branch) -> bool:
         return []
 
     while chosen := together():
-        gone = [at for at in chosen if not on_branch(documents[at])]
+        gone = [at for at in chosen if not on_branch(parts[at][1])]
         if not gone:
             return True
         for at in gone:
