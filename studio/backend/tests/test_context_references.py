@@ -11,8 +11,10 @@ from core.inference.checkpoint import (
     fit_checkpoint_context,
     fit_keeping_requests,
     prompt_budget,
+    without_notes,
 )
 from core.inference.context_window import fit_rolling_context
+from storage import studio_db
 
 ORDER = "<pasted_text name=ORDER.txt bytes=200>\nRule: the code word is TAMARIND.\n</pasted_text>"
 
@@ -166,46 +168,112 @@ def test_a_smaller_window_drops_the_names_before_it_refuses():
     assert shorter[1:] == out[1:] and info["prompt_tokens_after"] == count(shorter)
 
 
-@pytest.mark.parametrize("room", range(-150, 700, 50))
-def test_later_messages_keep_the_block_until_it_would_cost_a_turn(room, monkeypatch):
+def _count(messages):
+    return sum(len(str(m.get("content") or "")) // 4 for m in messages)
+
+
+@pytest.mark.parametrize("over", range(-600, 200, 50))
+@pytest.mark.parametrize("reply", [2000, 400])
+def test_later_messages_keep_the_block_and_the_turns(reply, over, monkeypatch):
     from core.inference import checkpoint
 
-    count = lambda ms: sum(len(str(m.get("content") or "")) // 4 for m in ms)
-    fit = lambda messages, dropped: fit_checkpoint_context(
-        messages,
+    def fit(messages, saved):
+        return fit_checkpoint_context(
+            messages,
+            context_length = 8000,
+            max_tokens = reply,
+            count_tokens = _count,
+            can_reset = True,
+            sticky_dropped = saved.get("dropped_messages", 0),
+            sticky_exchanges = saved.get("boundary_exchanges"),
+            sticky_notes = saved.get("boundary_notes", 0),
+        )
+
+    messages = _history("Never stop. " + "detail " * 4000 + "\n" + _files(0, 8))
+    first, info = fit(messages, {})
+    notes = info["boundary_notes"]
+    assert 250 < notes < 350
+    left = prompt_budget(8000, reply) - _count(first)
+    messages.append({"role": "assistant", "content": "ok"})
+    messages.append({"role": "user", "content": "q" * 4 * (left + over)})
+    later, truncation = fit(messages, info)
+    # They may take a quarter of the reply's room, so that the server need not read the prompt again.
+    stays = over <= min(notes, (8000 - prompt_budget(8000, reply)) // 4)
+    if over < notes - 1:
+        assert not truncation["checkpoint_started"]
+        assert (later[0] == first[0]) == stays == bool(truncation["boundary_notes"])
+    if over < notes - 1 and not stays:
+        # They left once; a shorter question does not bring them back.
+        messages[-1] = {"role": "user", "content": "q" * 4 * (left - 100)}
+        assert fit(messages, truncation)[0][0] == later[0]
+        messages[-1] = {"role": "user", "content": "q" * 4 * (left + over)}
+    monkeypatch.setattr(checkpoint, "_notes", lambda *_args: [])
+    plain, without = fit(messages, info)
+    assert later[1:] == plain[1:]
+    assert truncation["checkpoint_started"] == without["checkpoint_started"]
+
+
+@pytest.mark.parametrize("saved", [True, False])
+@pytest.mark.parametrize("reply", [2000, 100])
+def test_a_tool_result_does_not_compact_because_of_the_notes(reply, saved):
+    def fit(messages):
+        options = dict(context_length = 8000, max_tokens = reply, count_tokens = _count)
+        if saved:
+            return fit_checkpoint_context(messages, can_reset = True, **options)
+        return fit_keeping_requests(fit_rolling_context, messages, **options)
+
+    out, _ = fit(_history(_files(0, 8))[:2] + _history("x")[2:])
+    size = _count(out) - _count(without_notes(out))
+    assert "file_7.txt" in out[0]["content"] and size > 25
+    target = prompt_budget(8000, reply)
+    loop = [*out, {"role": "tool", "content": "r" * 4 * (target - _count(out) + size)}]
+    fitted, truncation = fit(loop)
+    assert fitted[1:] == loop[1:]
+    if reply == 2000:
+        assert truncation is None and fitted == loop
+    else:
+        # No room to borrow: the lines go, no message does.
+        assert truncation["fits"] and not truncation.get("checkpoint_started")
+        assert "file_7.txt" not in fitted[0]["content"] and _count(fitted) <= target
+
+
+def test_a_compaction_in_a_tool_loop_names_the_files_of_the_whole_chat():
+    # The notes had left the prompt; the request still holds the messages.
+    source = _history("See these.\n" + _files(0, 3))
+    kept = [{"role": "system", "content": "s"}, source[-1]]
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    turns = [
+        {"role": "assistant", "content": "a " * 9000, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c", "content": "r " * 4000},
+        {"role": "assistant", "content": "b", "tool_calls": [{**call, "id": "d"}]},
+        {"role": "tool", "tool_call_id": "d", "content": "done"},
+    ]
+    out, info = fit_checkpoint_context(
+        [*kept, *turns],
         context_length = 8000,
         max_tokens = 2000,
-        count_tokens = count,
+        count_tokens = _count,
         can_reset = True,
-        sticky_dropped = dropped,
+        checkpoint_source = [*source, *turns],
     )
-    messages = _history("Never stop. " + "detail " * 4000 + "\n" + _files(0, 8))
-    first, info = fit(messages, 0)
-    left = prompt_budget(8000, 2000) - count(first)
-    messages.append({"role": "assistant", "content": "ok"})
-    messages.append({"role": "user", "content": "q" * 4 * (left - room)})
-    later, truncation = fit(messages, info["dropped_messages"])
-    assert not truncation["checkpoint_started"]
-    assert (later[0] == first[0]) == (room >= 0)
-    monkeypatch.setattr(checkpoint, "_notes", lambda *_args: [])
-    plain, _ = fit(messages, info["dropped_messages"])
-    assert later[1:] == plain[1:]
+    assert info["checkpoint_started"] and "file_2.txt" in out[0]["content"]
 
 
-def test_a_tool_result_overflowing_by_the_block_is_still_fitted():
-    out, _ = _fit(_history(ORDER))
-    count = lambda ms: sum(len(str(m.get("content") or "")) // 4 for m in ms)
-    target = prompt_budget(160000, 131072)
-    loop = [*out, {"role": "tool", "content": "r" * ((target - count(out)) * 4 + 8)}]
-    assert count(loop) > target
-    fitted, truncation = fit_checkpoint_context(
-        loop,
-        context_length = 160000,
-        max_tokens = 131072,
-        count_tokens = count,
-        can_reset = True,
+@pytest.mark.parametrize(("recorded", "read"), [(120, 120), (0, 0), (None, 0), (True, 0)])
+def test_the_saved_reply_says_whether_the_notes_still_stand(recorded, read, monkeypatch):
+    truncation = {
+        "fits": True,
+        "checkpoint": True,
+        "dropped_messages": 2,
+        "boundary_notes": recorded,
+    }
+    state = lc._CompactionBranchState({}, truncation, 2)
+    monkeypatch.setattr(studio_db, "chat_thread_has_context_truncation", lambda _thread: True)
+    recap = {}
+    details = lc._sticky_compaction_details(
+        "t", [], context_policy = "checkpoint", recap = recap, branch_states = [state]
     )
-    assert truncation is not None and count(fitted) <= target
+    assert details[0] == 2 and recap["sticky_notes"] == read
 
 
 def test_a_sandbox_note_and_its_attachment_name_one_file():
