@@ -19,7 +19,7 @@ _waits_at_exit = False
 
 
 def _wait_at_exit():
-    """The worker thread takes the GIL to free its last all-reduce. Python before 3.14 ends a thread that asks for it
+    """The worker thread takes the GIL to free its last all-reduce. Python 3.12 ends a thread that asks for it
     during shutdown, which aborts the process inside a C++ destructor. Asleep, this thread lets it have the GIL before."""
     global _waits_at_exit
     if not _waits_at_exit and os.environ.get("UNSLOTH_GLOO_EXIT_WAIT", "1") != "0":
