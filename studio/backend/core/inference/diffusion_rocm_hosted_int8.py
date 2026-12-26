@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 ROCM_IMAGE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
 # ``0`` keeps arch-free rdna_auto_w8a8 families on the dense at-load AUTO build.
 ROCM_IMAGE_HOSTED_INT8_AUTO_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO"
@@ -290,6 +292,7 @@ def load_rocm_hosted_transformer(
             pass
         return module
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the dense build
+        raise_if_load_stopped()
         from .diffusion_native_hosted import raise_if_allocation_failure
 
         raise_if_allocation_failure(exc)

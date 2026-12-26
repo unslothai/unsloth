@@ -628,6 +628,13 @@ def _cast_fp8(encoder: Any, target: Any) -> None:
     if getattr(encoder, "_unsloth_te_cast_complete", False) and _has_layerwise_hooks(encoder):
         return
 
+    class _AskPerLayer(tuple):
+        """diffusers reads the patterns once per module: the only place to stop its walk."""
+
+        def __iter__(self):
+            raise_if_load_stopped()
+            return super().__iter__()
+
     skip = tuple(DEFAULT_SKIP_MODULES_PATTERN)
 
     # T5's gated FF casts activations to the wo weight dtype, racing the upcast hook.
@@ -656,7 +663,7 @@ def _cast_fp8(encoder: Any, target: Any) -> None:
         encoder,
         storage_dtype = torch.float8_e4m3fn,
         compute_dtype = target.dtype,
-        skip_modules_pattern = skip,
+        skip_modules_pattern = _AskPerLayer(skip),
         # fp8 embeddings would put every prompt token on the coarse grid.
         skip_modules_classes = (torch.nn.Embedding,),
     )

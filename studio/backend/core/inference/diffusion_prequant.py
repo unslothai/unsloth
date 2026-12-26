@@ -2586,6 +2586,7 @@ def load_prequantized_transformer(
                 logger = logger,
             )
         except Exception as exc:  # noqa: BLE001 - optimisation only
+            raise_if_load_stopped()
             _warn(logger, f"{scheme}:runtime leftovers", exc)
         quantize_streamed_weight_only(
             transformer,
@@ -2628,6 +2629,7 @@ def load_prequantized_transformer(
         # Partly assigned: falling back would mix two builds.
         raise
     except Exception as exc:  # noqa: BLE001 - fall back to the dense-quantise path
+        raise_if_load_stopped()
         if (cancel_event is not None and cancel_event.is_set()) or (
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):

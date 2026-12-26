@@ -34,6 +34,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Iterable, Optional
 
 from .diffusion_batched import HostMemoryLoadError, is_host_memory_error, host_memory_load_error
+from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_prequant import (
     ALLOW_LOCAL_PREQUANT_PATH_ENV,
     _local_prequant_path_allowed,
@@ -1703,6 +1704,7 @@ def load_prequant_text_encoder(
             )
         return encoder
     except Exception as exc:  # noqa: BLE001 - fall back to the dense download + cast
+        raise_if_load_stopped()
         _warn(logger, f"{scheme}:{component}:{source.kind}", exc)
         short = (
             on_host_memory_error(exc)

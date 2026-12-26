@@ -103,7 +103,7 @@ def _write_local_pipeline(root) -> None:
     (root / "transformer" / "diffusion_pytorch_model.safetensors").write_bytes(b"x")
 
 
-def _prepare_backend_load(monkeypatch, tmp_path, denoiser: nn.Module):
+def _prepare_backend_load(monkeypatch, tmp_path, denoiser):
     import diffusers
     from core.inference import diffusion as dmod
     from core.inference.diffusion import DiffusionBackend
@@ -134,12 +134,12 @@ def _prepare_backend_load(monkeypatch, tmp_path, denoiser: nn.Module):
     class _FakeFlux2Transformer:
         @classmethod
         def from_pretrained(cls, *args, **kwargs):
-            return denoiser
+            return denoiser()
 
     class _FakeFlux2KleinPipeline:
         @classmethod
         def from_pretrained(cls, *args, **kwargs):
-            return _MiniPipe(kwargs.get("transformer") or denoiser)
+            return _MiniPipe(kwargs.get("transformer") or denoiser())
 
     monkeypatch.setattr(diffusers, "Flux2Transformer2DModel", _FakeFlux2Transformer, raising = False)
     monkeypatch.setattr(diffusers, "Flux2KleinPipeline", _FakeFlux2KleinPipeline, raising = False)
@@ -154,7 +154,7 @@ def test_load_pipeline_torchao_convrot_int8_stops_between_linears(monkeypatch, t
     from core.inference import diffusion_transformer_quant as tq
 
     denoiser = _MiniFlux2Transformer(n_blocks = 4, width = 512)  # 12 linears
-    backend = _prepare_backend_load(monkeypatch, tmp_path, denoiser)
+    backend = _prepare_backend_load(monkeypatch, tmp_path, lambda: denoiser)
 
     for mod in (dmod, tq):
         monkeypatch.setattr(mod, "native_quant_scheme", lambda *a, **k: None)
@@ -221,8 +221,12 @@ def test_load_pipeline_native_w8a8_stops_between_linears_and_closes_mover(monkey
     from core.inference import diffusion_native_quant as nq
     from core.inference import diffusion_transformer_quant as tq
 
-    denoiser = _MiniFlux2Transformer(n_blocks = 4, width = 512)  # 12 linears
-    backend = _prepare_backend_load(monkeypatch, tmp_path, denoiser)
+    denoisers = [_MiniFlux2Transformer(n_blocks = 4, width = 512)]  # 12 linears
+    backend = _prepare_backend_load(monkeypatch, tmp_path, lambda: denoisers[0])
+    saved: list = []
+    monkeypatch.setattr(
+        backend, "_save_pipeline_quant_to_cache", lambda *a, **k: saved.append(a[0].transformer)
+    )
 
     for mod in (dmod, tq):
         monkeypatch.setattr(mod, "native_quant_scheme", lambda *a, **k: "int8")
@@ -250,20 +254,34 @@ def test_load_pipeline_native_w8a8_stops_between_linears_and_closes_mover(monkey
     monkeypatch.setattr(nq, "native_linear_class", lambda: counted_cls)
     monkeypatch.setattr(nq._HostLinearMover, "close", counted_close)
 
-    token = backend._load_token
-    with pytest.raises(RuntimeError, match = "(?i)cancelled"):
+    def load():
         backend.load_pipeline(
             str(tmp_path),
             model_kind = "pipeline",
             family_override = "flux.2-klein",
             transformer_quant = "int8",
             local_files_only = True,
-            _load_token = token,
+            _load_token = backend._load_token,
         )
+
+    with pytest.raises(RuntimeError, match = "(?i)cancelled"):
+        load()
     _cancel_finished(threads)
 
     assert built_count[0] == 2, f"built {built_count[0]}/12 native Linears after Cancel"
     assert closed_count[0] == 1, "expected _HostLinearMover.close() to run on Cancel"
+    assert not saved, "a half-built model went to the quantized-model cache"
+
+    def reached(*args, **kwargs):
+        saved.append(args[0].transformer)
+        raise RuntimeError("the next load converted the model")
+
+    monkeypatch.setattr(backend, "_save_pipeline_quant_to_cache", reached)
+    denoisers[0] = _MiniFlux2Transformer(n_blocks = 4, width = 512)
+    with pytest.raises(RuntimeError, match = "the next load converted the model"):
+        load()
+    assert built_count[0] == 2 + 12
+    assert sum(map(nq.is_native_linear, saved[0].modules())) == 12
 
 
 def test_hop_loop_nvfp4_policy_and_te_quant_stop_and_propagate_cancel(monkeypatch):
@@ -421,3 +439,163 @@ def test_comfy_quant_single_file_load_stops_between_layers(monkeypatch, tmp_path
             family = "flux.2-klein",
         )
     assert dequant_calls[0] == 2, f"dequantized {dequant_calls[0]}/12 layers after Cancel"
+
+
+class _Stop(RuntimeError):
+    pass
+
+
+class _StopAfter:
+    """The cancel arrives while layer ``n`` is worked on."""
+
+    def __init__(self, n: int) -> None:
+        self.n, self.seen = n, 0
+
+    def count(self, *args, **kwargs):
+        self.seen += 1
+
+    def check(self) -> None:
+        if self.seen >= self.n:
+            raise _Stop("Model load cancelled.")
+
+
+def _fp8_text_encoder(monkeypatch, tmp_path, cancel):
+    from core.inference import diffusion_precision as prec
+    from diffusers.hooks.layerwise_casting import LayerwiseCastingHook
+
+    real = LayerwiseCastingHook.initialize_hook
+    monkeypatch.setattr(
+        LayerwiseCastingHook, "initialize_hook", lambda s, m: (cancel.count(), real(s, m))[1]
+    )
+    monkeypatch.setattr(prec, "te_quant_supported", lambda *a, **k: True)
+    pipe = types.SimpleNamespace(text_encoder = _MiniFlux2Transformer())
+    target = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16)
+    return lambda: prec.quantize_text_encoders(
+        pipe, target, mode = "fp8", family = "flux.2-klein", offload_active = True
+    )
+
+
+def _hosted_int8_rotation(monkeypatch, tmp_path, cancel):
+    from core.inference import diffusion_convrot as convrot
+    from core.inference import diffusion_convrot_hosted as hosted
+
+    model = _MiniFlux2Transformer()
+    linears = [(n, m) for n, m in model.named_modules() if isinstance(m, nn.Linear)]
+    monkeypatch.setattr(hosted, "rotate_hosted_enabled", lambda: True)
+    monkeypatch.setattr(hosted, "_targets", lambda *a: (linears, []))
+    monkeypatch.setattr(hosted, "_work_device", lambda *a: torch.device("cpu"))
+    monkeypatch.setattr(hosted, "_host_has_room", lambda *a, **k: True)
+    monkeypatch.setattr(hosted, "_rotate_weight_", cancel.count)
+    monkeypatch.setattr(convrot, "_install_rotation", lambda *a: None)
+    return lambda: hosted.rotate_hosted_int8(model, "int8", "flux.2-klein", {}, device = "cpu")
+
+
+def _video_lora_bake(monkeypatch, tmp_path, cancel):
+    from core.inference import lora_rounding, video_lora
+
+    model = _MiniFlux2Transformer(width = 64)
+    names = [n for n, m in model.named_modules() if isinstance(m, nn.Linear)]
+    deltas = {n: [(torch.ones(1, 64), torch.ones(64, 1), 1.0)] for n in names}
+    real = lora_rounding.round_merged
+    monkeypatch.setattr(video_lora, "read_deltas", lambda *a, **k: deltas)
+    monkeypatch.setattr(lora_rounding, "round_merged", lambda *a: (cancel.count(), real(*a))[1])
+    return lambda: video_lora.bake_into_module_(model, [("lora.safetensors", 1.0)])
+
+
+def _modelopt_fp8_file(monkeypatch, tmp_path, cancel):
+    from core.inference import diffusion_modelopt_fp8 as mo
+    from .test_diffusion_modelopt_fp8 import EDGE, Cosmos3OmniTransformer, _write_checkpoint
+
+    root = _write_checkpoint(tmp_path, EDGE)[0]
+    real = mo._scale_check
+    monkeypatch.setattr(mo, "_scale_check", lambda *a: (cancel.count(), real(*a))[1])
+    return lambda: mo.load_modelopt_fp8_transformer(
+        Cosmos3OmniTransformer, root, runtime = mo.RUNTIME_DEQUANT
+    )
+
+
+def _back_to_host(monkeypatch, tmp_path, cancel):
+    from core.inference import video
+
+    class _Unit(nn.Linear):
+        def to(self, *args, **kwargs):
+            cancel.count()
+            return super().to(*args, **kwargs)
+
+    units = [_Unit(8, 8) for _ in range(12)]
+    return lambda: video._unstage_modules(units)
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        _fp8_text_encoder,
+        _hosted_int8_rotation,
+        _video_lora_bake,
+        _modelopt_fp8_file,
+        _back_to_host,
+    ],
+)
+def test_the_other_layer_loops_of_a_load_stop_too(monkeypatch, tmp_path, step):
+    from core.inference import diffusion_load_stop as stop
+
+    cancel = _StopAfter(2)
+    run = step(monkeypatch, tmp_path, cancel)
+    with stop.load_stop_scope(cancel.check), pytest.raises(_Stop):
+        run()
+    # a ModelOpt layer checks up to three scales
+    assert 2 <= cancel.seen <= 3, f"{cancel.seen} layers were still worked on after Cancel"
+
+
+@pytest.mark.parametrize(
+    "reader, inner, args, kwargs",
+    [
+        (
+            "diffusion_prequant.load_prequantized_transformer",
+            "diffusion_prequant.hosted_prequant_refusal",
+            (None, "base", types.SimpleNamespace(kind = "repo", location = "x")),
+            {"device": "cpu", "dtype": None, "scheme": "int8"},
+        ),
+        (
+            "diffusion_native_hosted.load_native_from_hosted",
+            "diffusion_native_hosted.hosted_metadata",
+            ("x.safetensors", None, "base"),
+            {"spec": {}, "family": None},
+        ),
+        (
+            "diffusion_denoiser_prequant._denoiser_prequant_pipe_kwargs",
+            "diffusion_denoiser_prequant.pipeline_seed_supported",
+            (None, "base"),
+            {"scheme": "int8", "dtype": None, "device": "cpu"},
+        ),
+        (
+            "video_denoiser_prequant.denoiser_prequant_pipe_kwargs",
+            "video_denoiser_prequant.denoiser_prequant_sources",
+            (None, "base"),
+            {"scheme": "int8", "dtype": None, "device": "cpu"},
+        ),
+        (
+            "video_ltx2.load_ltx23_prequant_transformer",
+            "video_ltx2.ltx23_source_file_verified",
+            (None, "fp8", "x"),
+            {"config_repo": "base", "device": "cpu", "dtype": None},
+        ),
+    ],
+    ids = ["prequant", "native_int8", "image_seed", "video_seed", "ltx23"],
+)
+def test_a_cancel_while_a_ready_file_is_read_does_not_start_the_full_size_load(
+    monkeypatch, reader, inner, args, kwargs
+):
+    import importlib
+
+    from core.inference import diffusion_load_stop as stop
+
+    def cancelled(*_args, **_kwargs):
+        raise _Stop("Model load cancelled.")
+
+    monkeypatch.setattr(f"core.inference.{inner}", cancelled)
+    module, name = reader.split(".")
+    read = getattr(importlib.import_module(f"core.inference.{module}"), name)
+    assert not read(*args, **kwargs), "outside a load the reader falls back as before"
+    with stop.load_stop_scope(cancelled), pytest.raises(_Stop):
+        read(*args, **kwargs)
