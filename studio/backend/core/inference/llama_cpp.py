@@ -16727,7 +16727,7 @@ _PROMPT_FREE_FLOORS = (
         for free, room in (
             (_KV_LEND_FREE_MIB_10, 320),
             ((10 * 1024, 11648), 320),  # q8_0 K/V up to here, f16 above
-            ((11648, 13 * 1024), 256),
+            ((11648, 15 * 1024), 256),  # measured at 11,916 and 15,053
             (_KV_LEND_FREE_MIB_16, 320),
         )
     ),
