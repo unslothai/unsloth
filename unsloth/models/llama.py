@@ -4308,6 +4308,12 @@ def _fused_lora_layers(layers, mlp_function):
 def _legacy_block_compile(model):
     """Per-block compile for FastLanguageModel LoRA. Off before torch 2.11 unless =1: untraced
     fused LoRA (fast_lora.TRACE_LORA_FUNCTIONS) splits each block."""
+    try:
+        # Before the returns below: without regions zoo compiles each norm on its own, and it needs one block size too.
+        from ._block_compile import norm_sums_in_fixed_blocks
+        norm_sums_in_fixed_blocks()
+    except Exception as e:
+        logger.warning(f"Unsloth: norms keep Inductor's block sizes: {e}")
     mode = os.environ.get("UNSLOTH_BLOCK_COMPILE_LEGACY", "auto")
     if mode == "0":
         return []
