@@ -76,6 +76,23 @@ if (
     _COMPILE_OPTIONS["emulate_precision_casts"] = True
 
 
+def _fixed_sum_blocks_supported():
+    try:
+        import torch._inductor.config as inductor_config
+    except Exception:
+        return False
+    return hasattr(inductor_config, "dynamic_scale_rblock")
+
+
+# One block size for the sum in a norm (_norm_sums_in_fixed_blocks). Inductor times two about equally fast ones per graph,
+# so a DPO policy and its reference could round apart. UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves the size to Inductor.
+if (
+    os.environ.get("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", "1").strip() != "0"
+    and _fixed_sum_blocks_supported()
+):
+    _COMPILE_OPTIONS["dynamic_scale_rblock"] = False
+
+
 _BLOCK_STATS = {}
 _WARNED_CAUSES = set()
 _STATS_GEN = [0]
@@ -2558,6 +2575,22 @@ def _graphs_unsafe_int8(layer, note = True):
     return int8
 
 
+@functools.lru_cache(maxsize = None)
+def _cut_graphs_keep_results():
+    """Whether unsloth_zoo keeps apart what one piece of a cut graph hands to the next. Older versions do not have the
+    module: 4-bit DoRA with graphs trained with a NaN loss there."""
+    try:
+        from unsloth_zoo.inductor_partition_outputs import patch_inductor_partition_outputs
+        return bool(patch_inductor_partition_outputs())
+    except Exception:
+        return False
+
+
+def _nf4_base(module):
+    weight = getattr(module._modules.get("base_layer"), "_parameters", {}).get("weight")
+    return getattr(getattr(weight, "quant_state", None), "quant_type", None) == "nf4"
+
+
 def _packed_base(module):
     """Whether a LoRA module's base holds anything but plain 16 / 32-bit floats: bitsandbytes 4-bit, packed GGUF, NVFP4 /
     MXFP4, FP8, int8. _parameters, not .weight: a packed GGUF linear's weight property unpacks the projection."""
@@ -2565,15 +2598,14 @@ def _packed_base(module):
     weight = getattr(base, "_parameters", {}).get("weight")
     return (
         weight is None
-        or weight.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
         or getattr(weight, "quant_state", None) is not None
+        or weight.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
         or "_unsloth_fp8_lora" in base.__dict__
     )
 
 
-def _graphs_unsafe_dora(layer, note = True):
-    """An active DoRA adapter on packed weights. With graphs the loss became NaN for bitsandbytes 4-bit (RTX 4060 Ti, in
-    pipeline and FSDP2 runs); 16-bit DoRA and 4-bit LoRA were right. Other packed formats are untested with graphs."""
+def _dora_modules(layer):
+    """The LoRA modules of `layer` whose active adapter is DoRA."""
     d = layer.__dict__
     _watch_registrations()
     gen = _PARAMS_GEN[0]
@@ -2581,18 +2613,43 @@ def _graphs_unsafe_dora(layer, note = True):
     if modules is None or gen is False or gen_seen != gen:  # adapters can still be added
         modules = [m for m in layer.modules() if "lora_magnitude_vector" in m._modules]
         d["_unsloth_block_lora_modules"] = (gen, modules)
-    dora = any(
-        any(name in m._modules["lora_magnitude_vector"] for name in m.active_adapters)
-        and _packed_base(m)
+    return [
+        m
         for m in modules
-    )
-    if dora and note:
+        if any(name in m._modules["lora_magnitude_vector"] for name in m.active_adapters)
+    ]
+
+
+def _dora_block_input(layer, hidden_states):
+    """PEFT leaves the output of DoRA on bitsandbytes layers in float32 under autocast (its other layers cast it back),
+    so every block after the first gets float32: no varlen kernel takes that, and packed rows ran them uncompiled."""
+    device = hidden_states.device.type
+    if (
+        torch.is_autocast_enabled(device)
+        and torch.get_autocast_dtype(device) is torch.bfloat16
+        and any(type(m).__name__ in ("Linear4bit", "Linear8bitLt") for m in _dora_modules(layer))
+    ):
+        return hidden_states.to(torch.bfloat16)
+    return hidden_states
+
+
+def _graphs_unsafe_dora(layer, note = True):
+    """An active DoRA adapter on packed weights. NF4 takes graphs when unsloth_zoo keeps the pieces of a cut graph apart:
+    its weight stays packed until the norm op reads it (kernels/dora.py). The other formats have not run so."""
+    packed = [m for m in _dora_modules(layer) if _packed_base(m)]
+    nf4 = bool(packed) and all(map(_nf4_base, packed))
+    if not packed or (nf4 and _cut_graphs_keep_results()):
+        return False
+    if note:
         _rank0_note(
             "dora",
-            "Unsloth: block CUDA graphs do not support DoRA on 4-bit and other packed weights "
+            "Unsloth: block CUDA graphs with DoRA on 4-bit weights need a newer unsloth_zoo "
+            "(pip install --upgrade unsloth_zoo); these blocks run compiled without graphs."
+            if nf4
+            else "Unsloth: block CUDA graphs do not support DoRA on packed GGUF, FP8, NVFP4 or 8-bit weights "
             "(UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored); these blocks run compiled without graphs.",
         )
-    return dora
+    return True
 
 
 def _flex_block_mask_call(
@@ -6248,6 +6305,39 @@ def _sdpa_alignment_without_guard():
     return bool(replaced)
 
 
+def _norm_sums_in_fixed_blocks():
+    """Inductor reads the block size off loads + sums: up to 8 it times a second, larger block, from 10 on it halves the
+    block, and fused norms can reach 10 with gradients only. So kernels of our regions always report 9 (one sum) or 10.
+    `dynamic_scale_rblock` marks our regions and is part of the compile cache key."""
+    if _COMPILE_OPTIONS.get("dynamic_scale_rblock", True):
+        return False
+    try:
+        import torch._inductor.config as inductor_config
+        from torch._inductor.codegen.triton import TritonKernel
+    except Exception:
+        return False
+    original = getattr(TritonKernel, "codegen_kernel", None)
+    if original is None:
+        return False
+    if getattr(original, "_unsloth_fixed_sum_blocks", False):
+        return True
+
+    @functools.wraps(original)
+    def codegen_kernel(self, *args, **kwargs):
+        loads, sums = getattr(self, "num_load", 0), getattr(self, "num_reduction", 0)
+        if not loads or not sums or inductor_config.dynamic_scale_rblock:
+            return original(self, *args, **kwargs)
+        self.num_load = max((10 if sums > 1 else 9) - sums, 0)
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            self.num_load = loads
+
+    codegen_kernel._unsloth_fixed_sum_blocks = True
+    TritonKernel.codegen_kernel = codegen_kernel
+    return True
+
+
 def _flex_split_hook():
     """Lets a block keep flex_attention out of its graph. Some masks do not lower inside a larger
     graph (torch 2.13, Gemma-4 12B blockwise mask: `unsupported operand type(s) for &:
@@ -7200,6 +7290,8 @@ def _wrap(
             # PrefixGrouper's int segment table would recompile at every new GRPO length.
             or kwargs.get("prefix_seg_info") is not None
         )
+        if not stock and not tracing and hidden_states.dtype is torch.float32:
+            hidden_states = _dora_block_input(self, hidden_states)
         if not stock and unsloth_forward and kwargs.get("packed_seq_lengths") is not None:
             # Packed lengths -> device cu_seqlens; no traceable varlen kernel keeps the stock forward.
             prepare = getattr(sys.modules.get(_DISPATCH_MODULE), "prepare_packed_block", None)
@@ -8143,6 +8235,7 @@ def patch_block_compile(model):
     _flex_split_hook()
     _close_abandoned_contexts()
     _sdpa_alignment_without_guard()
+    _norm_sums_in_fixed_blocks()
     _gemma4_router_hook()
     _stable_parametrized_classes()
     if any(type(m).__name__ == "Linear4bit" for m in model.modules()):

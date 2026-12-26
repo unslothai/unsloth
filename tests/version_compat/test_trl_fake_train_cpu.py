@@ -687,10 +687,8 @@ def test_sft_eval_with_empty_label_names(tmp_path):
 def _clear_moe_backend_caches():
     # zoo caches its MoE backend per module, the unsloth_compiled_cache copy of moe_utils included.
     for module in list(sys.modules.values()):
-        try:
-            clear = getattr(module, "_clear_selected_moe_backend", None)
-        except Exception:
-            continue
+        # Not getattr: where Triton is missing, its stand-in module has every name.
+        clear = getattr(module, "__dict__", {}).get("_clear_selected_moe_backend")
         if callable(clear):
             clear()
 

@@ -3257,7 +3257,10 @@ def _render(
             return runner(**params)
 
     if dev:
-        call = dict(base, width = width, height = height, num_inference_steps = steps)
+        from .video_ltx2 import ltx2_dev_guidance_kwargs
+
+        call = ltx2_dev_guidance_kwargs(call_params, base.get("guidance_scale"))
+        call.update(base, width = width, height = height, num_inference_steps = steps)
         call.update(_conditions(1.0))
         cb = _callback(0)
         if cb is not None:
