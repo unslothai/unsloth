@@ -67,7 +67,6 @@ export function holdAutoContinueRun(
   timer ??= setInterval(tick, AUTO_CONTINUE_LEASE_RENEW_MS);
 }
 
-/** Ends user-stopped preflight holds. */
 export function watchAutoContinueRun(
   messageId: string,
   threadId: string | undefined,

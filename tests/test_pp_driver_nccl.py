@@ -41,7 +41,7 @@ def test_pp2_default_run_matches_one_gpu(case, family, tmp_path):
     trainer, args = CASES[case]
     checkpoint(family, str(tmp_path / "model"))
     path = str(tmp_path / "model")
-    # TRL refuses a router loss for a model without routers.
+    # TRL refuses router loss without routers.
     args = dict(args, router_aux_loss_coef = 0.001 if family in MOE and trainer != "grpo" else 0.0)
     kw = dict(trainer = trainer, args = args, rows = 80, gc = "default", max_seq_length = 1024)
     [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)

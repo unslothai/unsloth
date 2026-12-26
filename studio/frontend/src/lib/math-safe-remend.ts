@@ -199,7 +199,6 @@ export function stripIncompleteHtmlTag(text: string): string {
   let inMath: boolean[] | undefined;
   for (let k = 0; k < candidates.length; k++) {
     const index = candidates[k];
-    // A bare CR limits the cut without bypassing an earlier code candidate.
     if (code[index]) return text;
     if (
       index >= lineStart &&

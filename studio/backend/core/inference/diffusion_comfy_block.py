@@ -51,7 +51,6 @@ def untile_scales(tiled: Any, rows: int, blocks: int) -> Any:
 
 
 def tile_scales(plain: Any) -> Any:
-    """Inverse of untile_scales: a flat 128x4-tiled buffer, zero padded."""
     import torch
 
     rows, blocks = plain.shape
@@ -73,7 +72,7 @@ def swap_nibbles(packed: Any) -> Any:
     from .diffusion_single_file_converters import charge_host_ram
 
     u = packed.view(torch.uint8) if packed.dtype != torch.uint8 else packed
-    # Filled in row chunks: a single expression would hold three packed copies at once.
+    # A single expression would hold three packed copies at once.
     flat = u.reshape(u.shape[0], -1) if u.dim() > 1 else u.reshape(-1, 1)
     row = max(1, int(flat.shape[1]))
     chunk = max(1, min(int(flat.shape[0]), _DEQUANT_CHUNK_BYTES // row))

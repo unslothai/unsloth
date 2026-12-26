@@ -215,7 +215,61 @@ def _native_layers_as_linears(root: Any) -> Iterator[None]:
                     setattr(parent, attr, held[child])
 
 
+class LoraFileError(ValueError):
+    """Names the exact fault in the file already, so load_adapter keeps its text."""
+
+
+def _source_keys(source: Any) -> list:
+    if isinstance(source, dict):
+        return list(source)
+    try:
+        return _lora_keys(str(source))
+    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it
+        return []
+
+
+def _warn_dora_scale(source: Any, name: str) -> None:
+    if any(key.endswith(".dora_scale") for key in _source_keys(source)):
+        logger.warning(
+            "diffusion.lora: %s is a DoRA file whose strengths are saved as dora_scale; they are not applied, so it "
+            "runs as a plain LoRA and its pictures differ from the ones it was trained for",
+            name,
+        )
+
+
+def _unusable_kind(path: str, exc: BaseException) -> Optional[str]:
+    unquantizable = isinstance(exc, NotImplementedError) and "unimplemented operator" in str(exc)
+    if not (unquantizable or isinstance(exc, (ValueError, KeyError, AttributeError))):
+        return None
+    keys = _source_keys(path)
+    if any(".hada_" in key for key in keys):
+        return "is a LoHa file. Studio cannot apply LoHa to this model. Pick a plain LoRA."
+    # LoKr and dotted lora_down files load on some models, so only a failure they cause gets their words.
+    if unquantizable and any(".lokr_" in key for key in keys):
+        return (
+            "is a LoKr file that Studio cannot apply to this quantized model. Load the model with Precision set to "
+            "Off, or pick a plain LoRA."
+        )
+    if isinstance(exc, LoraFileError) or not isinstance(exc, ValueError):
+        return None
+    if any(".lokr_" in key for key in keys):
+        return (
+            "is a LoKr file that Studio cannot apply to this model: it was made for another model, or it names the "
+            "layers in a way that is not known here. Pick a plain LoRA."
+        )
+    if any(
+        key.endswith(".lora_down.weight") and "." in key[: -len(".lora_down.weight")]
+        for key in keys
+    ):
+        return (
+            "names its layers in a way Studio cannot read for this model (lora_down after dotted layer names), or it "
+            "was made for another model. Pick a version with lora_A / lora_B names."
+        )
+    return None
+
+
 def _load_lora_weights(pipe: Any, source: Any, name: str) -> None:
+    _warn_dora_scale(source, name)
     header = compatible_lora_header(source) if isinstance(source, (str, os.PathLike)) else None
     with _native_layers_as_linears(getattr(pipe, "transformer", None)):
         if header is None:
@@ -492,7 +546,7 @@ def _qwen21_split_gate_up(state: dict) -> dict:
             continue
         stem, suffix = match.groups()
         if suffix == "dora_scale":
-            raise ValueError(
+            raise LoraFileError(
                 f"{key}: a fused gate_up DoRA saved as dora_scale is not supported (the magnitudes would be dropped)"
             )
         if suffix.startswith("lora_A."):
@@ -500,10 +554,10 @@ def _qwen21_split_gate_up(state: dict) -> dict:
                 out[f"{stem}{name}.{suffix}"] = value
             continue
         if value.dim() == 0:
-            raise ValueError(f"{key}: a fused gate_up tensor must have an output-row dimension")
+            raise LoraFileError(f"{key}: a fused gate_up tensor must have an output-row dimension")
         rows = int(value.shape[0])
         if rows % 2:
-            raise ValueError(
+            raise LoraFileError(
                 f"{key}: a fused gate_up LoRA with an odd row count ({rows}) cannot be split into gate_layer and proj"
             )
         half = rows // 2
@@ -553,7 +607,9 @@ def _qwen21_kohya_rename(pipe: Any, raw: dict) -> Optional[dict]:
         stem, _, suffix = key[len("lora_unet_") :].partition(".")
         hits = flat.get(stem, ())
         if len(hits) != 1:
-            raise ValueError(f"LoRA key {key} names no single layer of this Qwen-Image-2.1 model")
+            raise LoraFileError(
+                f"LoRA key {key} names no single layer of this Qwen-Image-2.1 model"
+            )
         out[f"diffusion_model.{next(iter(hits))}.{suffix}"] = value
     return out
 
@@ -995,7 +1051,7 @@ def zimage_native_lora(state: dict, metadata: Optional[dict] = None) -> dict:
         match = re.match(r"^(.*\.attention\.)(qkv|out)\.(lora_[AB]\.(?:weight|bias))$", stem)
         if match is None:
             if re.search(r"\.attention\.(?:qkv|out)\.", stem) and not stem.endswith(".alpha"):
-                raise ValueError(
+                raise LoraFileError(
                     f"{key}: a fused Z-Image attention tensor this loader cannot split"
                 )
             out[stem] = value
@@ -1009,7 +1065,7 @@ def zimage_native_lora(state: dict, metadata: Optional[dict] = None) -> dict:
         else:
             rows = int(value.shape[0]) if value.dim() else 0
             if rows == 0 or rows % 3:
-                raise ValueError(
+                raise LoraFileError(
                     f"{key}: a fused qkv LoRA with {rows} rows cannot be split into q / k / v"
                 )
             for name, piece in zip(("to_q", "to_k", "to_v"), value.chunk(3, dim = 0)):
@@ -1089,7 +1145,7 @@ def check_alphas(path: str, name: str) -> None:
             values = handle.get_tensor(key).float().flatten().tolist()
             bad = next((v for v in values if not (math.isfinite(v) and v >= 0)), None)
             if not values or bad is not None:
-                raise ValueError(
+                raise LoraFileError(
                     f"{name}: {key} is {bad if values else 'empty'}; a LoRA alpha must be a positive number "
                     "(the adapter is scaled by alpha / rank)"
                 )
@@ -1188,7 +1244,7 @@ def flux3_module_name(stem: str) -> tuple[str, bool]:
 def _flux3_kohya_stem(flat: str, names: set) -> tuple[str, bool]:
     tokens = flat.split("_")
     if len(tokens) > 16:
-        raise ValueError(f"LoRA key {flat} names no layer of this FLUX.3 model")
+        raise LoraFileError(f"LoRA key {flat} names no layer of this FLUX.3 model")
     found = set()
     for mask in range(1 << (len(tokens) - 1)):
         path = tokens[0] + "".join(
@@ -1198,7 +1254,7 @@ def _flux3_kohya_stem(flat: str, names: set) -> tuple[str, bool]:
         if target[0] in names:
             found.add(target)
     if len(found) != 1:
-        raise ValueError(f"LoRA key {flat} names no single layer of this FLUX.3 model")
+        raise LoraFileError(f"LoRA key {flat} names no single layer of this FLUX.3 model")
     return next(iter(found))
 
 
@@ -1259,14 +1315,16 @@ def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
             else:
                 target = flux3_module_name(module)
                 if target[0] not in names:
-                    raise ValueError(f"LoRA key {key} names no layer of this FLUX.3 model")
+                    raise LoraFileError(f"LoRA key {key} names no layer of this FLUX.3 model")
             resolved[(layout, module)] = target
         target, swap = resolved[(layout, module)]
         if swap:
             swapped.add(target)
         out_key = f"transformer.{target}.{suffix}"
         if out_key in renamed:
-            raise ValueError(f"LoRA key {key} names a layer another key already adapts ({target})")
+            raise LoraFileError(
+                f"LoRA key {key} names a layer another key already adapts ({target})"
+            )
         renamed[out_key] = raw[key]
     normalized = normalize_lora(renamed, FLUX3_FAMILIES[0], _rewrite_metadata(path))
     for target in swapped:
@@ -1289,6 +1347,21 @@ def _load_flux3(pipe: Any, path: str, name: str) -> None:
 
 
 def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
+    from .diffusion_lora import LoraSelectionError
+    try:
+        _load_adapter(pipe, path, name, family)
+    except LoraSelectionError:
+        raise
+    except Exception as exc:
+        # these families read LoKr and LoRA names themselves and say what is wrong
+        why = None if family in NORMALIZED_FAMILIES else _unusable_kind(path, exc)
+        if why is None:
+            raise
+        logger.warning("diffusion.lora: %s did not load: %s: %s", name, type(exc).__name__, exc)
+        raise LoraSelectionError(f"{name} {why}") from exc
+
+
+def _load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
     from .diffusion_lora_addmm import install as _install_lora_addmm
     from .diffusion_lora_addmm import prepare as _prepare_lora_sum
 

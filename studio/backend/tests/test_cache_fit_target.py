@@ -385,6 +385,19 @@ def test_qwen4_on_24gb_groups_prompts_with_the_measured_floor(
     assert (b._pin_opt_in_spawn_env(cmd, env, (0,)) or env).get(FLOOR) == env.get(FLOOR)
 
 
+def test_the_longer_qwen4_context_on_24gb_groups_prompts_with_its_own_floor(monkeypatch, linux):
+    b = object.__new__(L.LlamaCppBackend)
+    b._architecture, b._detected_gpu_free_mib = "qwen4exp", (24163,)
+    b._detected_gpu_total_mib = (24576,)
+    b._qsa_pool_inplace = True
+    monkeypatch.setattr(L, "_pin_opt_in_env", lambda *a, **kw: [])
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda binary: "cuda", raising = False)
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *a: True)
+    env = b._pin_opt_in_spawn_env(_card24(ctx = "167168"), {}, (0,))
+    assert (env.get(FLOOR), env.get("LLAMA_QSA_COMPACT_INDEXER")) == ("320", "1")
+    assert not b._pin_opt_in_spawn_env(_card24(ctx = "167168", spec = ()), {}, (0,))
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_gemma_on_12gb_groups_its_prompts_only_with_the_larger_reserve(tmp_path):
     def card(free, *extra, **env):

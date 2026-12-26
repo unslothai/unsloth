@@ -92,7 +92,7 @@ export function VramBudgetControl({
     };
   }, [isMac, modelLoading]);
 
-  // Flush, do not drop: the fraction is held nowhere else.
+  // Flush: the fraction is held nowhere else.
   useEffect(
     () => () => {
       if (saveTimer.current) {
@@ -125,7 +125,7 @@ export function VramBudgetControl({
       clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    // Drop a queued drag, or its debounce would undo this reset.
+    // A queued drag's debounce would undo this reset.
     stageVramBudgetSave(null);
     updateVramBudgetSettings(null)
       .then((next) => {

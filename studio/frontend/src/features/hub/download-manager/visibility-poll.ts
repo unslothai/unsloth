@@ -10,7 +10,6 @@ export interface VisibilityPollTargets {
 }
 
 export interface VisibilityPoll {
-  /** No-op mid-run or if ended. */
   refresh: () => void;
   restart: () => void;
   stop: () => void;
@@ -24,7 +23,7 @@ function browserTargets(): VisibilityPollTargets {
   };
 }
 
-/** `run` must not reject; false stops until restart. wakeOnVisible false only if `delay` never returns null. */
+/** `run` must not reject; false stops until restart. wakeOnVisible false needs a never-null `delay`. */
 export function startVisibilityPoll(
   run: () => Promise<boolean>,
   delay: (hidden: boolean) => number | null,

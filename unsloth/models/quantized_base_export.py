@@ -451,8 +451,7 @@ def _reloaded_torchao(model):
 
 
 def patch_packed_experts_save():
-    """Save packed experts in 16 bit with no quantization config: loaders look up experts by the config's names.
-    A load_in_fp8 model too, where transformers' save_pretrained stops."""
+    """Save packed experts (load_in_fp8 too) in 16 bit, no quantization config: loaders find experts by its names."""
     from transformers import PreTrainedModel
 
     original = PreTrainedModel.save_pretrained
