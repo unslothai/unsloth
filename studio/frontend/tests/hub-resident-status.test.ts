@@ -72,8 +72,7 @@ test("an API auto-switch under the tab re-pins the model and the quant", () => {
 });
 
 test("the status applied is the one from before the checkpoint moved", () => {
-  // The applier tells hydration from steady state by the previous checkpoint/quant,
-  // so it must be read before setCheckpoint.
+  // Must be read before setCheckpoint.
   const { previouslySeen, actions } = spies();
   adoptResidentModelStatus(
     RESIDENT,

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""INT8 and INT8-ConvRot share ``transformer_quant="int8"``; a bundle from one reported a hit for the other, then
-recompiled in full. The key now carries ``graph_variant`` for quantized loads; dense and GGUF keys are unchanged."""
-
 from __future__ import annotations
 
 import json
@@ -88,7 +85,6 @@ def test_w8a8_and_weight_only_key_apart():
 
 
 def test_runtime_quantise_and_prequant_scale_dtype_key_apart():
-    # v2 hosted stores fp32 scales; runtime quantise or v1 bf16 scales need a different key.
     a, b = _int8(), _int8()
     w = b[0].weight
     if type(w).__name__ != "Int8Tensor":
@@ -101,7 +97,6 @@ def test_runtime_quantise_and_prequant_scale_dtype_key_apart():
 
 
 def test_a_native_twin_keys_apart_from_torchao():
-    # A ComfyUI file served by native layers instead of torchao: different module class, different key.
     a = _int8()
     b = _int8()
     native_cls = type("NativeInt8Linear", (nn.Linear,), {})
@@ -112,7 +107,7 @@ def test_a_native_twin_keys_apart_from_torchao():
 def test_an_instance_forward_swap_keys_apart():
     a, b = _int8(), _int8()
 
-    def fused_forward(self, x):  # stands in for a fused-kernel swap installed at load
+    def fused_forward(self, x):
         return x
 
     b[0].forward = types.MethodType(fused_forward, b[0])
@@ -186,7 +181,6 @@ def test_an_offload_hook_forward_alone_keeps_a_dense_key():
 
 
 def test_dense_and_gguf_keys_are_unchanged():
-    # No variant on a dense or GGUF load, so their existing bundles keep hitting.
     m = _model()
     for quant in (None, "gguf"):
         fp = cc.model_fingerprint(transformer = m, quant = quant, **_FP_KW)
@@ -226,7 +220,6 @@ def test_a_bundle_saved_for_one_variant_is_a_miss_for_the_other(monkeypatch, tmp
 
 @pytest.mark.parametrize("default", ["auto", ""])
 def test_protect_steps_key_apart_only_off_the_cards_default(monkeypatch, default):
-    """sm_100-class cards default to auto, others to off: the unset run shares its card's default bundle."""
     from core.inference import diffusion_nvfp4_protect as pr
 
     monkeypatch.setattr(pr, "default_model_spec", lambda device = None: default)
@@ -298,7 +291,6 @@ def _stored_fp8(fmt):
 
 
 def test_stored_fp8_formats_key_apart_and_each_keys_stable():
-    """E4M3 and E5M2 codes decode through different integer graphs, so they never share a bundle."""
     e4, e5 = _stored_fp8("float8_e4m3fn"), _stored_fp8("float8_e5m2")
     assert e4[0].fp8_format == "float8_e4m3fn" and e5[0].fp8_format == "float8_e5m2"
     assert _key(e4, "fp8") != _key(e5, "fp8")

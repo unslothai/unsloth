@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# _radeon_fetch_listing separates "no such release" (HTTP 404/410) from "host unreachable".
+# "no such release" (HTTP 404/410) differs from "host unreachable".
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -19,8 +19,7 @@ echo cp312
 STUB
 chmod +x "$_STUB_DIR/fakepy"
 
-# $1 = stub curl exit code, $2 = the %{http_code} it writes (curl -w does even on failure),
-# $3 = body sent first.
+# $1 = curl exit code, $2 = %{http_code}, $3 = body.
 run_fetch() {
     _curl_dir=$(mktemp -d)
     cat > "$_curl_dir/curl" <<STUB
@@ -105,7 +104,6 @@ _result=$(PATH="$_curl_dir:$PATH" bash -c "
 assert_eq "a served listing -> fetch succeeds" "ok answered=false pytag=cp312" "$_result"
 rm -rf "$_curl_dir"
 
-# Two attempts (X.Y.Z, then X.Y): "no release" only if BOTH were 404/410.
 # $1/$2 = first call's rc/http, $3/$4 = second call's.
 run_two() {
     _curl_dir=$(mktemp -d)

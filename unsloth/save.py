@@ -13,7 +13,7 @@
 from unsloth_zoo.utils import Version
 from importlib.metadata import version as importlib_version
 from unsloth_zoo.hf_utils import dtype_from_config, HAS_TORCH_DTYPE
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from unsloth_zoo.llama_cpp import (
     convert_to_gguf,
     quantize_gguf,
@@ -52,7 +52,7 @@ import torch
 import os
 import json
 import shutil
-import pickle
+import tempfile
 import gc
 import time
 import contextvars
@@ -105,6 +105,7 @@ from .models._utils import (
     RESIDUAL_INIT_LORA_WEIGHTS,
     lora_relative_to_original_base,
     lora_saved_relative_to_original_base,
+    map_through_disk,
 )
 from .lora_server import is_lora_server, save_lora_server, warn_expert_lora_servers
 from .models.mistral_format import raise_if_merging_mistral_format_view
@@ -2232,8 +2233,11 @@ def unsloth_save_model(
     if IS_KAGGLE_ENVIRONMENT:
         temporary_location = os.path.join(KAGGLE_TMP, temporary_location)
 
-    if not os.path.exists(temporary_location):
-        os.makedirs(temporary_location)
+    # Scratch goes inside the folder, not beside it: the folder may be a mount on another disk.
+    scratch_parent = os.path.abspath(temporary_location)
+    os.makedirs(scratch_parent, exist_ok = True)
+    scratch = tempfile.TemporaryDirectory(dir = scratch_parent)
+    temporary_location = scratch.name
 
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
 
@@ -2302,16 +2306,7 @@ def unsloth_save_model(
             else:
                 logger.warning_once("\nWe will save to Disk and not RAM now.")
                 filename = os.path.join(temporary_location, f"{name}.pt")
-                torch.save(
-                    W,
-                    filename,
-                    pickle_module = pickle,
-                    pickle_protocol = pickle.HIGHEST_PROTOCOL,
-                )
-                # weights_only = True weirdly fails.
-                state_dict[name] = torch.load(
-                    filename, map_location = "cpu", mmap = True, weights_only = False
-                )
+                state_dict[name] = map_through_disk(W, filename)[0]
         for item in LLAMA_LAYERNORMS:
             try:
                 state_dict[f"model.layers.{j}.{item}.weight"] = eval(f"layer.{item}.weight.data")
@@ -2498,7 +2493,10 @@ def unsloth_save_model(
     clean_gpu_cache()
     gc.collect()
 
-    shutil.rmtree(temporary_location, ignore_errors = True)
+    with suppress(OSError):  # `ignore_cleanup_errors` needs Python 3.10
+        scratch.cleanup()
+    with suppress(OSError):  # not empty: another run uses it
+        os.rmdir(scratch_parent)
 
     _collect_garbage(before = clean_gpu_cache)
     return save_directory, username
@@ -11108,14 +11106,19 @@ def _unsloth_save_compressed_tensors(
 
     # Prepare the quantization runtime BEFORE merging, so an unusable config fails fast instead of writing a full 16bit checkpoint first. Under the llm-compressor-main shadow the subprocess validates itself, so the workspace install / ceiling / scheme checks are skipped.
     _shadow_pythonpath = _compressed_quantize_pythonpath()
-    if _shadow_pythonpath is None:
-        # llm-compressor cannot run under a newer transformers than its ceiling: the subprocess dies on a cryptic TORCH_INIT_FUNCTIONS ImportError only AFTER the costly merge. Asked first, so that nothing is installed for an export that cannot run.
-        _exceeds, _tf_ver = _transformers_exceeds_llm_compressor_ceiling()
-        if _exceeds:
+    _own_pythonpath = None
+    _exceeds, _tf_ver = _transformers_exceeds_llm_compressor_ceiling()
+    if _shadow_pythonpath is None and _exceeds:
+        # Transformers 5: llm-compressor comes from its own folder, so nothing is installed here.
+        from .utils.llm_compressor_folder import child_pythonpath, llm_compressor_folder
+
+        _folder, _problem = llm_compressor_folder(_tf_ver, install_missing_dependencies)
+        if _problem:
             raise RuntimeError(
-                f"Unsloth: this FP8/FP4 export needs llm-compressor, which runs with transformers up to "
-                f"{_LLM_COMPRESSOR_MAX_TRANSFORMERS}, not with your {_tf_ver}. {_WITHOUT_LLM_COMPRESSOR}"
+                f"Unsloth: this FP8/FP4 export {_problem}. {_WITHOUT_LLM_COMPRESSOR}"
             )
+        _own_pythonpath = child_pythonpath(_folder)
+    elif _shadow_pythonpath is None:
         install_llm_compressor(install_missing_dependencies = install_missing_dependencies)
         if not _scheme_is_available(scheme):
             try:
@@ -11285,6 +11288,8 @@ def _unsloth_save_compressed_tensors(
         # Clean PYTHONPATH means shadow only: torch still comes from site-packages while transformers 5.x and llm-compressor main come from the shadow, and dropping the inherited PYTHONPATH removes any parent transformers sidecar.
         if _shadow_pythonpath is not None:
             env["PYTHONPATH"] = _shadow_pythonpath
+        elif _own_pythonpath:
+            env["PYTHONPATH"] = _own_pythonpath
 
         print(
             f"Unsloth: Quantizing the merged model to {scheme} with llm-compressor "

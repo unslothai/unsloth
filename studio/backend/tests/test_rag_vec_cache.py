@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The dense cache answers exactly what vec0 answers, and never from a snapshot it was not built at."""
-
 import math
 import sqlite3
 
@@ -47,7 +45,7 @@ def _vectors(
 ):
     rng = np.random.default_rng(seed)
     out = rng.standard_normal((n, dim)).astype(np.float32)
-    out[::7] *= 9.0  # unnormalised rows
+    out[::7] *= 9.0
     return out
 
 
@@ -73,7 +71,7 @@ def _same(a, b):
         assert abs(sa - sb) < 1e-5, (ca, sa, cb, sb)
     if not a:
         return
-    # Rows tied with the last kept score may be swapped for one another; everything above it must agree.
+    # Rows tied with the last kept score may be swapped; everything above must agree.
     edge = a[-1][1] + 1e-5
     assert {c for c, s in a if s > edge} == {c for c, s in b if s > edge}
 
@@ -92,14 +90,14 @@ def _hit(conn, scope, q, k, monkeypatch):
 def test_cache_matches_vec0_on_unnormalised_nan_zero_and_tied_rows(
     rag_conn, monkeypatch, block, fetch
 ):
-    # Small sizes push the build across fetch blocks and the scan across matvec blocks.
+    # Small sizes push the build and scan across block boundaries.
     if block:
         monkeypatch.setattr(vec_cache, "_BLOCK", block)
         monkeypatch.setattr(vec_cache, "_FETCH", fetch)
     rows = _vectors(300)
     rows[5] = np.nan
     rows[9] = 0.0
-    rows[11] = rows[12] = rows[13]  # ties
+    rows[11] = rows[12] = rows[13]
     _add(rag_conn, "kb_a", "d", rows)
     q = rows[13] * 3 + 0.01
     _warm(rag_conn, "kb_a", q, monkeypatch)
@@ -180,7 +178,7 @@ def test_no_stale_answer_after_any_write(rag_conn, monkeypatch, writer):
         for doc in ("d1", "d2"):
             store.delete_document(rag_conn, doc)
     elif writer == "raw_sql_insert":
-        # An older build appending rows never calls note_append; the scope's newest rowid still moves.
+        # An older build never calls note_append; the scope's newest rowid still moves.
         other = rag_db.get_connection()
         try:
             other.execute(
@@ -195,7 +193,7 @@ def test_no_stale_answer_after_any_write(rag_conn, monkeypatch, writer):
         finally:
             other.close()
     else:
-        # An older build deleting rows knows nothing of the cache; the triggers still fire.
+        # An older build knows nothing of the cache; the triggers still fire.
         other = rag_db.get_connection()
         try:
             other.execute(
@@ -223,7 +221,7 @@ def test_a_reader_snapshot_never_sees_a_later_commit(rag_conn, monkeypatch):
         writer = rag_db.get_connection()
         try:
             _add(writer, "kb_a", "late", [q])
-            # Same chunk ids, new vectors: only the epoch tells the old snapshot these are not its rows.
+            # Same chunk ids, new vectors: only the epoch marks the old snapshot stale.
             monkeypatch.setattr(config, "effective_embedding_model", lambda fresh = False: "m")
             moved = _vectors(30, seed = 8)
             moved[3] = q
@@ -297,8 +295,7 @@ def test_the_builder_opens_and_closes_through_the_connection_gate(monkeypatch, t
     real = sqlite_gate.connect
     monkeypatch.setattr(sqlite_gate, "connect", lambda *a, **kw: opened.append(a) or real(*a, **kw))
     if not hasattr(sqlite3.Connection, "enable_load_extension"):
-        # This Python's sqlite3 cannot load extensions (the macos-15 runner's): the open still goes
-        # through the gate, and the refusal closes the connection it opened.
+        # Some Pythons (macos-15 runner) cannot load sqlite extensions; the open still goes through the gate.
         closed = []
         real_close = sqlite_gate.GatedConnection.close
         monkeypatch.setattr(
@@ -326,7 +323,6 @@ def test_appends_write_in_place_and_an_older_entry_keeps_its_rows(rag_conn, monk
         (cur,) = vec_cache._entries.values()
         stores.add(id(cur.store))
     assert cur.n == 70
-    # Geometric growth: six appends reallocate at most a couple of times, not once each.
     assert len(stores) <= 3
     # _search_entry gives distances; search_dense gives 1 - distance.
     assert vec_cache._search_entry(np, old, q, 10)[0] == [
@@ -352,7 +348,7 @@ def test_block_scan_scratch_stays_bounded_by_block_plus_fetch(monkeypatch):
     vec_cache._search_entry(np, entry, [1.0], f)
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
-    # Result list aside, a scan that kept every block's candidates would hold ~n * 12 bytes (2.4 MB).
+    # Keeping every block's candidates would hold about n * 12 bytes.
     assert peak < 1.5 * 2**20, peak
 
 

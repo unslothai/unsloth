@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests the Windows resolver for pip-installed NVIDIA DLL dirs that llama-server.exe needs for CUDA."""
-
 from __future__ import annotations
 
 import sys
@@ -57,7 +55,6 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 
 def _make_nvidia_layout(prefix: Path, pkgs_with_layout: dict[str, str]):
-    """Build a fake nvidia/<pkg>/{bin|Library/bin} tree with a stub DLL per leaf."""
     nv = prefix / "Lib" / "site-packages" / "nvidia"
     for pkg, layout in pkgs_with_layout.items():
         if layout == "bin":
@@ -127,7 +124,6 @@ class TestWindowsPipNvidiaDllDirs:
         assert result == []
 
     def test_picks_up_torch_lib(self, tmp_path):
-        # The Windows CUDA torch wheel bundles cudart/cublas DLLs under torch/lib.
         torch_lib = tmp_path / "Lib" / "site-packages" / "torch" / "lib"
         torch_lib.mkdir(parents = True)
         (torch_lib / "cudart64_12.dll").write_bytes(b"")
@@ -171,7 +167,6 @@ class TestWindowsPipNvidiaDllDirs:
         assert result == []
 
     def test_picks_up_cu13_bin_x86_64_layout(self, tmp_path):
-        # nvidia 13.x Windows wheels ship DLLs under nvidia/cu13/bin/x86_64/.
         dll_dir = tmp_path / "Lib" / "site-packages" / "nvidia" / "cu13" / "bin" / "x86_64"
         dll_dir.mkdir(parents = True)
         for name in ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"):
@@ -198,7 +193,7 @@ class TestWindowsPipNvidiaDllDirs:
         assert cu13_arch in result_set
 
     def test_glob_meta_in_prefix_is_safe(self, tmp_path):
-        # Windows paths can contain [ ]; a glob-based resolver would read them as a char class.
+        # Paths can contain [ ], which a glob-based resolver would read as a character class.
         prefix = tmp_path / "studio_[gpu]_install"
         dll_dir = prefix / "Lib" / "site-packages" / "nvidia" / "cuda_runtime" / "bin"
         dll_dir.mkdir(parents = True)
@@ -207,7 +202,7 @@ class TestWindowsPipNvidiaDllDirs:
         assert str(dll_dir) in result, f"bracket-prefixed path returned empty: {result}"
 
     def test_arch_subdir_listed_before_parent_bin(self, tmp_path):
-        # The arch subdir must come first so the DLL search finds cudart if parent bin is empty.
+        # The arch subdir must come first so DLL search finds cudart if parent bin is empty.
         site = tmp_path / "Lib" / "site-packages"
         outer_bin = site / "nvidia" / "cu13" / "bin"
         arch_bin = outer_bin / "x86_64"

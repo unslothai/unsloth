@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4's Jinja template lives in tokenizer-compat/; without it, labels render as ChatML and get fully masked."""
+"""Without the tokenizer-compat/ template, labels render as ChatML and get fully masked."""
 
 import ast
 import os
@@ -10,8 +10,7 @@ from pathlib import Path
 import pytest
 
 transformers = pytest.importorskip("transformers")
-# Resolved at collection: under xdist, other files stub or purge transformers modules, and a later lazy
-# `from transformers import AutoTokenizer` then fails ("Could not import module 'AutoTokenizer'").
+# Resolved at collection: under xdist, other files stub or purge transformers modules.
 _REAL_AUTO_TOKENIZER = transformers.AutoTokenizer
 _REAL_FAST_TOKENIZER = transformers.PreTrainedTokenizerFast
 
@@ -96,8 +95,7 @@ def _loader():
 
 
 def test_root_without_a_loadable_tokenizer_takes_tokenizer_compat(tmp_path):
-    """A Hub id of Qwen4-35B-A3B: the root tokenizer is remote code transformers cannot build, tokenizer-compat/ has
-    a conventional one."""
+    """The Hub root tokenizer is remote code transformers cannot build."""
     _skip_below_5()
     repo = _hub_like_repo(tmp_path)
     with pytest.raises(Exception):
@@ -108,7 +106,6 @@ def test_root_without_a_loadable_tokenizer_takes_tokenizer_compat(tmp_path):
 
 
 def test_adapter_without_tokenizer_takes_its_bases_tokenizer_compat(tmp_path, monkeypatch):
-    """A Qwen4 LoRA adapter saved without tokenizer files: its base needs the same tokenizer-compat retry."""
     import sys
     import types
 

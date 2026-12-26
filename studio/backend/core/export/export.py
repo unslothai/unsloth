@@ -90,7 +90,7 @@ def _resolve_adapter_format(adapter_format: Optional[str]) -> Tuple[Optional[str
 
 
 def _load_in_4bit_kwargs(load_in_4bit: bool) -> dict:
-    # True is the loaders' default; passing it reads as an explicit request to requantize fp8 checkpoints to NF4.
+    # Passing the default True reads as an explicit request to requantize fp8 checkpoints to NF4.
     return {} if load_in_4bit else {"load_in_4bit": False}
 
 

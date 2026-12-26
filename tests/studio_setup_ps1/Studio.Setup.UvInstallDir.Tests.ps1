@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-<#
-    Get-UvInstallDir is shared by the uv installer and the probe so they cannot drift; PATH alone
-    misses a uv already on disk. Join-Path returns null for a nonexistent drive under Continue.
-#>
+<# Shared by the uv installer and probe so they cannot drift. #>
 
 BeforeAll {
     $setup = Join-Path $PSScriptRoot "../../studio/setup.ps1"
@@ -11,7 +8,7 @@ BeforeAll {
     if (-not $match.Success) { throw "Get-UvInstallDir is no longer a top-level function in setup.ps1" }
     Invoke-Expression $match.Value
 
-    # The block Get-UvInstallDir was extracted from, kept verbatim as the oracle.
+    # The pre-extraction inline block, kept verbatim as the oracle.
     function Original-Inline {
         $destDir = $null
         foreach ($candidate in @($env:UV_INSTALL_DIR, $env:UV_UNMANAGED_INSTALL, $env:XDG_BIN_HOME)) {

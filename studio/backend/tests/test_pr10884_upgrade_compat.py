@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Saved per-model overrides must not yield a tensor_split ratio on load, so the upgrade is safe."""
-
 from __future__ import annotations
 
 import sys
@@ -34,7 +32,6 @@ LEGACY_OVERRIDE = {
 
 
 def test_a_saved_setting_can_never_carry_a_tensor_split():
-    """The allow-list is the whole attack surface: a stored override can never carry a ratio."""
     stored = normalize_model_override(dict(LEGACY_OVERRIDE))
     assert "tensor_split" not in stored
 
@@ -48,7 +45,6 @@ def test_a_saved_setting_can_never_carry_a_tensor_split():
     ],
 )
 def test_a_ratio_written_into_the_settings_row_by_hand_is_dropped(smuggled):
-    """The sqlite row is editable JSON, so a hand-written ratio is dropped unless the allow-list changes."""
     stored = normalize_model_override({**LEGACY_OVERRIDE, **smuggled})
     assert "tensor_split" not in stored
     assert "tensorSplit" not in stored
@@ -65,14 +61,12 @@ def test_a_saved_ratio_needs_the_exact_gpu_ids_it_was_written_for(ids):
 
 @pytest.mark.parametrize("is_gguf", [True, False])
 def test_the_replayed_load_asks_for_no_ratio(is_gguf):
-    """The other end of the same path: what the replay actually sends."""
     stored = normalize_model_override(dict(LEGACY_OVERRIDE))
     kwargs = model_override_load_kwargs(stored, is_gguf = is_gguf)
     assert "tensor_split" not in kwargs
 
 
 def test_the_replayed_load_is_unchanged_in_every_other_respect():
-    """Pins the replayed load so a later edit cannot silently change what an existing install replays."""
     stored = normalize_model_override(dict(LEGACY_OVERRIDE))
     kwargs = model_override_load_kwargs(stored, is_gguf = True)
 
@@ -88,7 +82,6 @@ def test_the_replayed_load_is_unchanged_in_every_other_respect():
 
 
 def test_an_override_from_a_newer_version_loses_nothing_an_older_one_kept():
-    """Normalizing a stored row must be idempotent, or a rolled-back install finds settings rewritten."""
     once = normalize_model_override(dict(LEGACY_OVERRIDE))
     twice = normalize_model_override(dict(once))
     assert once == twice

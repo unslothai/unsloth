@@ -33,9 +33,7 @@ export interface LlamaUpdateJob {
   error: string | null;
   progress: number | null;
   started_at: string | null;
-  // Tells a repeated fetch of the same success apart from the next one.
   finished_at: string | null;
-  // The chained phase installing right now, when the backend reports phases.
   runningPhase: "llama" | "whisper" | "audio" | null;
   whisperFailed: boolean;
 }
@@ -53,16 +51,12 @@ export interface LlamaUpdateStatus {
   update_available: boolean;
   source_build: boolean;
   component: "llama.cpp" | "whisper.cpp" | "audio.cpp";
-  // Carried per component whatever the card names: several can be behind at once,
-  // and the card lists every one the notification settings allow.
   llama: ComponentOffer;
   whisper: ComponentOffer | null;
-  // The newest audio.cpp release, when the managed runtime is behind it.
   audio: ComponentOffer | null;
   installed_tag: string | null;
   latest_tag: string | null;
   update_size_bytes: number | null;
-  // Recorded "auto" now resolves elsewhere; reported only when the release is current.
   backend_migration_available: boolean;
   from_backend: string | null;
   to_backend: string | null;
@@ -163,8 +157,7 @@ function parseStatus(value: unknown): LlamaUpdateStatus | null {
         : "llama.cpp";
   const whisper = nestedOffer(s.whisper);
   const audio = nestedOffer(s.audio);
-  // Legacy top-level version fields keep their llama meaning; a whisper-only or audio-only update
-  // must show the nested release, not equal llama tags as a new llama update.
+  // Top-level versions mean llama, so show nested releases for whisper/audio-only updates.
   const details =
     component === "whisper.cpp" && whisper
       ? whisper
@@ -185,7 +178,7 @@ function parseStatus(value: unknown): LlamaUpdateStatus | null {
         ? details.update_size_bytes
         : null,
     llama: {
-      // Absent on backends before the whisper piggyback, where the legacy union is llama's answer.
+      // Older backends lack this; their update_available then answers for llama.
       update_available:
         typeof s.llama_update_available === "boolean"
           ? s.llama_update_available
@@ -199,8 +192,6 @@ function parseStatus(value: unknown): LlamaUpdateStatus | null {
     },
     whisper: whisper ? parseOffer(whisper) : null,
     audio: audio ? parseOffer(audio) : null,
-    // Always from the top level: the backend belongs to the llama.cpp install whatever
-    // component the version fields describe.
     backend_migration_available: s.backend_migration_available === true,
     from_backend: typeof s.from_backend === "string" ? s.from_backend : null,
     to_backend: typeof s.to_backend === "string" ? s.to_backend : null,
@@ -208,14 +199,12 @@ function parseStatus(value: unknown): LlamaUpdateStatus | null {
   };
 }
 
-// The backend keeps "success" until the next update, so persist the handled marker across mounts
-// and tabs, or a fresh mount replays it.
+// The backend keeps "success" until the next update; persist the handled marker.
 const HANDLED_RELOAD_STORAGE_KEY = "unsloth_llama_update_reload_handled_at";
-// sessionStorage, not localStorage: a skip kept for good stranded the install on that release.
+// sessionStorage: a permanently kept skip stranded installs on that release.
 const OFFER_SUPPRESSION_STORAGE_KEY = "unsloth_llama_update_offer_suppression";
 const OFFER_SUPPRESSION_EVENT = "unsloth:llama-update-offer-suppression";
 
-// Retires the permanent record older builds wrote.
 try {
   localStorage.removeItem(OFFER_SUPPRESSION_STORAGE_KEY);
 } catch {
@@ -236,7 +225,7 @@ export function offerKey(status: LlamaUpdateStatus): string {
     llama: status.llama.update_available
       ? [status.llama.installed_tag, status.llama.latest_tag]
       : null,
-    // whisper.cpp rides along; null matches keys stored before it joined.
+    // Stays null to match keys stored before whisper.cpp joined.
     whisper: null,
     migration: status.backend_migration_available
       ? [
@@ -246,7 +235,7 @@ export function offerKey(status: LlamaUpdateStatus): string {
           status.to_backend,
         ]
       : null,
-    // Only when offered, so keys stored before audio.cpp joined the card still match.
+    // Added only when offered, so older stored keys still match.
     ...(status.audio?.update_available
       ? { audio: [status.audio.installed_tag, status.audio.latest_tag] }
       : {}),
@@ -261,7 +250,6 @@ export function offerKey(status: LlamaUpdateStatus): string {
   });
 }
 
-/** The previous format recorded the whisper.cpp release in the key; ignore it so a new whisper.cpp release keeps the suppression. */
 export function offerKeyMatches(
   key: string,
   status: LlamaUpdateStatus,
@@ -375,16 +363,13 @@ async function fetchStatus(
   }
 }
 
-// Copies share an in-flight forced read; an auto check soon after one reads the server cache. refresh() always forces.
 const FORCED_REUSE_MS = 5 * 60 * 1000;
 const FORCED_AT_STORAGE_KEY = "unsloth_llama_update_forced_at";
 let forcedInFlight: Promise<LlamaUpdateStatus | null> | null = null;
 let forcedAt: number | null = null;
 
-/** "cached" reads the server's cache, "auto" is a scheduled check, "explicit" is a user's Check. */
 type StatusRead = "cached" | "auto" | "explicit";
 
-// Only "Whenever available" needs hourly GitHub checks; a cached read already refreshes the daily server cache.
 function scheduledChecksForce(): boolean {
   return (
     getNotificationFrequency("llama") === "always" ||
@@ -437,9 +422,9 @@ function fetchStatusFor(read: StatusRead): Promise<LlamaUpdateStatus | null> {
 
 interface UseLlamaUpdateCheckOptions {
   enabled?: boolean;
-  /** The update unloaded the model server-side; resync chat. Also fires for cross-tab updates. */
+  /** The update unloaded the model server-side; resync chat. */
   onReloadRequired?: () => void;
-  /** Reads the cached status once on mount; only refresh() asks GitHub. For Settings, which remounts on every open. */
+  /** Only refresh() asks GitHub. */
   passive?: boolean;
 }
 
@@ -448,7 +433,6 @@ export interface LlamaApplyResult {
   tag?: string | null;
   reloadRequired?: boolean | null;
   error?: string | null;
-  // A migration can finish at the release and on the old backend; "updated to <tag>" fits neither.
   message?: string;
 }
 
@@ -539,13 +523,10 @@ export function useLlamaUpdateCheck({
     [presentStatus, clearSuppression],
   );
 
-  // Read through a ref so startJobPoll stays stable (apply/surfaceIfAvailable
-  // depend on it) while still calling the latest callback.
   const onReloadRequiredRef = useRef(onReloadRequired);
   useEffect(() => {
     onReloadRequiredRef.current = onReloadRequired;
   }, [onReloadRequired]);
-  // Once per completed job, keyed by finished_at and seeded from localStorage.
   const reloadNotifiedForRef = useRef<string | null>(getHandledReloadAt());
 
   const clearPollTimer = useCallback(() => {
@@ -555,12 +536,11 @@ export function useLlamaUpdateCheck({
     }
   }, []);
 
-  // Shared by the poll, surface and stale-click paths so none drop or double-fire.
   const notifyReloadIfNeeded = useCallback(
     (
       job: Pick<LlamaUpdateJob, "state" | "reload_required" | "finished_at">,
     ) => {
-      // "error" too: a chained update can unload the server before a later phase fails.
+      // "error" too: a chained update can unload the server before failing.
       if (
         (job.state === "success" || job.state === "error") &&
         job.reload_required &&
@@ -574,8 +554,7 @@ export function useLlamaUpdateCheck({
     [],
   );
 
-  // The update stops a loaded dictation sidecar and may swap the audio.cpp runtime without asking for a
-  // reload, so the Audio page re-reads STT and runtime status once per finished job, whichever path saw it.
+  // The update may swap audio.cpp without a reload, so Audio re-reads status.
   const settledNotifiedForRef = useRef<string | null>(null);
   const notifySettledOnce = useCallback(
     (job: Pick<LlamaUpdateJob, "state" | "finished_at">) => {
@@ -590,14 +569,12 @@ export function useLlamaUpdateCheck({
     [],
   );
 
-  // Used by apply() and another-tab job tracking.
   const startJobPoll = useCallback(
     (onDone?: (result: LlamaApplyResult) => void) => {
       clearPollTimer();
       const timer = setInterval(async () => {
         const s = await readStatus();
-        // Polls overlap: a "running" answer landing after a later poll saw the job
-        // finish would re-set applying with no timer left to clear it.
+        // Polls overlap: a late "running" answer would re-set applying with no timer left.
         if (!s || pollTimer.current !== timer) return;
         const presentation = commitStatus(s);
         if (presentation.running) return;
@@ -605,7 +582,6 @@ export function useLlamaUpdateCheck({
         notifySettledOnce(s.job);
         afterLlamaInstallChanged();
         if (s.job.state === "success") {
-          // Fires here, not only in apply's onDone, so cross-tab updates are covered.
           notifyReloadIfNeeded(s.job);
           onDone?.({
             ok: true,
@@ -614,7 +590,6 @@ export function useLlamaUpdateCheck({
             message: s.job.message,
           });
         } else if (s.job.state === "error") {
-          // Keep the banner for retry; a partial update may still have unloaded the server.
           notifyReloadIfNeeded(s.job);
           onDone?.({ ok: false, error: s.job.error });
         } else {
@@ -694,7 +669,6 @@ export function useLlamaUpdateCheck({
     presentStatus,
   ]);
 
-  // The storage event fires only in other tabs, so they recheck promptly after another tab applies.
   useEffect(() => {
     const acceptSuppression = (suppression: OfferSuppression | null) => {
       if (suppressionRef.current === suppression) return;
@@ -743,7 +717,7 @@ export function useLlamaUpdateCheck({
       void readStatus().then((next) => {
         if (activeRef.current) surfaceIfAvailable(next);
       });
-    // A llama.cpp folder change runs no job, so the installed tag held here would stay the old folder's.
+    // A llama.cpp folder change runs no job, yet changes the installed tag.
     folderChangedListeners.add(reread);
     const unsubscribe = subscribeToLlamaJobStarted(reread);
     return () => {
@@ -765,7 +739,6 @@ export function useLlamaUpdateCheck({
     return suppression.offerKey;
   }, [presentStatus]);
 
-  // a later snooze or a skip of another offer is left alone.
   const undoDismiss = useCallback(
     (key: string) => {
       const suppression = suppressionRef.current;
@@ -820,16 +793,14 @@ export function useLlamaUpdateCheck({
     }
 
     const actionJob = parseJob(action?.job);
-    // Signal both a new and a discovered running job so every Settings surface follows it.
     signalRunningLlamaJob(actionJob);
 
-    // Skip backend switches: they share this job but install no release.
     if (
       action &&
       action.started === false &&
       !llamaUpdateAdoptsRunningJob(action.reason, actionJob)
     ) {
-      // A stale click's response carries another tab's completed job; process its reload_required here.
+      // A stale click returns another tab's completed job; honor its reload_required.
       notifyReloadIfNeeded(actionJob);
       setApplying(false);
       return {

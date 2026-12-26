@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`unsloth_save_model(save_method="merged_16bit")` on a bitsandbytes 4-bit LoRA model must write the
-16-bit merged weights it builds, not the live 4-bit `state_dict()`: `save_pretrained` replaces a
-caller-supplied `state_dict` whenever the model carries an `hf_quantizer`. Runs on CPU."""
+"""save_pretrained replaces a passed state_dict when the model has an hf_quantizer."""
 
 import glob
 import json
@@ -33,7 +31,7 @@ def _cpu_dequantize(
     dtype = None,
     **kwargs,
 ):
-    # The fused dequant kernel is CUDA only; bitsandbytes' own dequant is the same math on CPU.
+    # The fused dequant kernel is CUDA only; bitsandbytes' dequant is the same math on CPU.
     return bnb.functional.dequantize_4bit(W, quant_state).to(dtype or quant_state.dtype)
 
 
@@ -103,7 +101,6 @@ def test_legacy_merged_16bit_writes_merged_16bit_weights(nf4_lora, tmp_path):
     with open(out / "config.json") as handle:
         assert "quantization_config" not in json.load(handle)
 
-    # The quantizer is restored on the live model.
     assert model.base_model.model.hf_quantizer is quantizer
 
     reloaded = AutoModelForCausalLM.from_pretrained(out, dtype = torch.bfloat16)
@@ -134,15 +131,43 @@ def test_merge_needs_cache_purge(monkeypatch):
     assert S._merge_needs_cache_purge(object(), ".") is False
     monkeypatch.setattr(S, "free_bytes", lambda path: 19)
     assert S._merge_needs_cache_purge(object(), ".") is True
-    # Unmeasurable keeps the purge.
     monkeypatch.setattr(S, "free_bytes", lambda path: None)
     assert S._merge_needs_cache_purge(object(), ".") is True
     monkeypatch.setattr(S, "model_16bit_bytes", lambda model: 0)
     monkeypatch.setattr(S, "free_bytes", lambda path: 20)
     assert S._merge_needs_cache_purge(object(), ".") is True
-    # A roomy destination does not hide a short spill disk.
     monkeypatch.setattr(S, "model_16bit_bytes", lambda model: 10)
     monkeypatch.setattr(S, "free_bytes", lambda path: 100 if path == "dest" else 19)
     assert S._merge_needs_cache_purge(object(), "dest", "spill") is True
     monkeypatch.setattr(S, "free_bytes", lambda path: 100)
     assert S._merge_needs_cache_purge(object(), "dest", "spill") is False
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_merge_leaves_the_files_of_other_runs_alone(nf4_lora, tmp_path, monkeypatch, shared):
+    scratch = tmp_path / "scratch"
+    if shared:
+        scratch.mkdir()
+        (scratch / "model.layers.0.self_attn.q_proj.weight.pt").write_bytes(b"another run")
+    made_in = []
+    make = S.tempfile.TemporaryDirectory
+
+    def record(*args, **kwargs):
+        made_in.append(kwargs.get("dir"))
+        return make(*args, **kwargs)
+
+    monkeypatch.setattr(S.tempfile, "TemporaryDirectory", record)
+    S.unsloth_save_model(
+        nf4_lora,
+        None,
+        str(tmp_path / "merged"),
+        save_method = "merged_16bit",
+        temporary_location = str(scratch),
+    )
+    assert str(scratch) in made_in
+    left = sorted(p.name for p in tmp_path.iterdir() if p.name != "base")
+    if shared:
+        assert [p.name for p in scratch.iterdir()] == ["model.layers.0.self_attn.q_proj.weight.pt"]
+        assert left == ["merged", "scratch"]
+    else:
+        assert left == ["merged"]
