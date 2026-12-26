@@ -95,11 +95,8 @@ class Store:
         steps = [-(-t.numel() * t.element_size() // 512) * 512 for t in (entry.k, entry.v)]
         try:
             if self.card is None or self.card[0] != branch:
-                self.card = (
-                    branch,
-                    None,
-                    0,
-                )  # stays so when there is no room: this branch is not packed then
+                # stays so when there is no room: this branch is not packed then
+                self.card = (branch, None, 0)
                 left = range(index, (branch + 1) * self.layers)
                 left = sum(self._chosen(i, size) for i in left)
                 buffer = torch.empty(left * sum(steps), dtype = torch.uint8, device = entry.k.device)
