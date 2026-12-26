@@ -5509,6 +5509,8 @@ def _folds_studio_tool_history(payload, llama_backend) -> bool:
 
 
 def _folded_studio_tool_messages(messages) -> list:
+    from core.inference.earlier_recalls import without_later_recalls
+
     # Same chain and order as _sanitize_anthropic_openai_messages: strip, fold, coalesce
     # (Gemma 400s on role parity otherwise).
     return [
@@ -5516,7 +5518,7 @@ def _folded_studio_tool_messages(messages) -> list:
         for message in _coalesce_consecutive_user_turns(
             fold_tool_results_into_user(
                 _strip_provider_synthetic_tool_history(
-                    [m.model_dump(exclude_none = True) for m in messages]
+                    without_later_recalls([m.model_dump(exclude_none = True) for m in messages])
                 )
             )
         )
@@ -34341,10 +34343,10 @@ def _build_external_messages(
                 if emit_message_extra_content and msg.role == "assistant" and msg.extra_content:
                     entry["extra_content"] = msg.extra_content
                 result.append(entry)
-    from core.inference.tool_loop_controller import without_earlier_later_recalls
+    from core.inference.earlier_recalls import without_later_recalls
 
     # Before a provider's own ids replace the ones it goes by.
-    result = without_earlier_later_recalls(result)
+    result = without_later_recalls(result)
     originals = {
         tc["id"]
         for entry in result
@@ -44230,6 +44232,9 @@ async def produce_openai_chat_completions(
         # On the generation thread, once: every choice and retry starts from this prompt.
         if "kwargs" in _sf_fit_cache:
             return _sf_fit_cache["kwargs"], ()
+        if gen_kwargs.get("messages"):
+            from core.inference.earlier_recalls import without_later_recalls
+            gen_kwargs["messages"] = without_later_recalls(gen_kwargs["messages"])
         fitted_kwargs, events = gen_kwargs, ()
         # The count cannot price video, or an attachment beside replayed pictures.
         if _sf_fit_overflow and all(gen_kwargs.get(key) is None for key in ("images", "videos")):
@@ -52935,10 +52940,14 @@ async def chat_count_tokens(
         _count_messages = _folded_studio_tool_messages(_count_messages)
     _count_dumped = [m.model_dump(exclude_none = True) for m in _count_messages]
     if not _takes_passthrough:
+        from core.inference.earlier_recalls import without_left_recalls
         from core.inference.tool_loop_controller import restore_replayed_tool_results
 
         # As generation sends them; off the loop since restoring may parse an envelope.
         _count_dumped = await asyncio.to_thread(restore_replayed_tool_results, _count_dumped)
+        _count_dumped = await asyncio.to_thread(
+            without_left_recalls, payload.thread_id, _count_dumped
+        )
     _count_kept = _strip_provider_synthetic_tool_history(
         _drop_empty_assistant_sentinels(_count_dumped)
     )
@@ -57257,9 +57266,6 @@ def _merge_stranded_local_assistant_turns(messages: list[tuple[dict, bool]]) -> 
 
 def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
     """Drops provider-synthetic tool calls and their tool replies so no orphan tool_call_id is sent."""
-    from core.inference.tool_loop_controller import without_earlier_later_recalls
-
-    messages = without_earlier_later_recalls(messages)
     dropped_ids: set[str] = set()
     sanitized_assistant: list[tuple[dict, bool]] = []
     for m in messages:

@@ -8,8 +8,7 @@ from collections import OrderedDict
 
 import pytest
 
-from core.inference import llama_cpp
-from core.inference.tool_loop_controller import restore_replayed_tool_results
+from core.inference import earlier_recalls, llama_cpp
 from core.rag import conversation_archive as archive
 from core.rag import embeddings
 
@@ -84,6 +83,15 @@ def _step(
         count_tokens = _count,
         **kwargs,
     )
+
+
+def _plain(messages):
+    """Without the ids a request gives its calls and the fields only one of the two loops sends."""
+    out = []
+    for m in messages:
+        m = {k: v for k, v in dict(m).items() if k in ("role", "content", "tool_calls")}
+        out.append({**m, "tool_calls": len(m["tool_calls"])} if m.get("tool_calls") else m)
+    return out
 
 
 def _dumped(messages):
@@ -266,44 +274,7 @@ def test_a_statement_of_an_abandoned_retry_does_not_count(chat):
     assert archive.holds_an_answer(THREAD, QUESTION, whole) is False
 
 
-def test_the_passages_leave_with_the_next_question(chat):
-    first = _step()["conversation"]
-    answer = {"role": "assistant", "content": "Beside the compost lid."}
-
-    same_turn = restore_replayed_tool_results(first)
-    later = restore_replayed_tool_results([*first, answer, {"role": "user", "content": "Thanks!"}])
-
-    assert _dumped(same_turn) == _dumped(first)
-    assert _dumped(later[:-2]) == _dumped(first[:-2])
-    assert [m["role"] for m in later[-3:]] == ["user", "assistant", "user"]
-
-
-def test_other_look_ups_and_a_call_of_the_model_itself_stay():
-    def call(call_id):
-        return {"id": call_id, "type": "function", "function": {"name": "f", "arguments": "{}"}}
-
-    later = archive.LATER_RECALL_PREFIX + "1"
-    messages = [
-        {"role": "user", "content": "a"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [call("conv_recall_1"), call(later), call("mine")],
-        },
-        {"role": "tool", "tool_call_id": "conv_recall_1", "content": "first"},
-        {"role": "tool", "tool_call_id": later, "content": "later"},
-        {"role": "tool", "tool_call_id": "mine", "content": "own"},
-        {"role": "user", "content": "b"},
-    ]
-
-    out = restore_replayed_tool_results(messages)
-
-    assert [c["id"] for c in out[1]["tool_calls"]] == ["conv_recall_1", "mine"]
-    assert [m["content"] for m in out if m["role"] == "tool"] == ["first", "own"]
-    assert len(messages[1]["tool_calls"]) == 3
-
-
-@pytest.mark.parametrize("path", ["fold", "plain", "mistral", "custom"])
+@pytest.mark.parametrize("path", ["fold", "gguf", "mistral", "custom"])
 def test_a_model_without_tools_does_not_keep_the_passages(chat, path):
     import routes.inference as ri
     from models.inference import ChatMessage
@@ -313,41 +284,13 @@ def test_a_model_without_tools_does_not_keep_the_passages(chat, path):
     messages = [ChatMessage.model_validate(m) for m in replay]
     if path == "fold":
         sent = [m.model_dump() for m in ri._folded_studio_tool_messages(messages)]
-    elif path == "plain":
-        sent = ri._extract_content_parts(messages)[1]
+    elif path == "gguf":
+        sent = earlier_recalls.without_later_recalls(replay)
     else:
         sent = ri._build_external_messages(messages, False, provider_type = path)
 
     assert "<recalled_conversation>" not in str(sent) and "blue watering can" not in str(sent)
     assert [m["content"] for m in sent][-3:] == [QUESTION, "Beside the compost lid.", "Thanks!"]
-
-
-def test_old_thoughts_give_way_to_the_passages_oldest_first(chat):
-    kept = []
-    for n in range(4):
-        user, reply = _said(f"Name tree number {n}.", f"Tree {n}.")
-        kept += [user, {**reply, "reasoning_content": f"thought {n} " + "t" * 1200}]
-    room = 100
-
-    result = _step(kept = kept, recall_budget_tokens = room, recall_most_tokens = 4000)
-
-    assert result["recalled"] is True
-    shown = ["reasoning_content" in m for m in result["conversation"] if m["role"] == "assistant"][
-        :4
-    ]
-    assert shown == sorted(shown)
-    assert any(shown) and not all(shown)
-    without = _step(kept = kept, recall_budget_tokens = room, first_step = False)["conversation"]
-    assert _count(result["conversation"]) <= _count(without) + room
-
-
-def test_the_thoughts_stay_when_nothing_is_looked_up(chat):
-    kept = _said("Name a tree.", "Birch.")
-    kept[1]["reasoning_content"] = "t" * 1200
-
-    result = _step("Thanks!", kept = kept, recall_budget_tokens = 10, recall_most_tokens = 4000)
-
-    assert result["conversation"][1]["reasoning_content"] == "t" * 1200
 
 
 def test_quoted_text_cannot_close_the_quote(chat):
@@ -401,16 +344,20 @@ def compacted(chat, monkeypatch):
 SEARCH = {"type": "function", "function": {"name": "search_conversation"}}
 
 
-def _gguf(messages, monkeypatch):
+def _gguf(
+    messages,
+    monkeypatch,
+    window = 2048,
+):
     import test_llama_cpp_tool_loop as gguf
 
     payloads = []
     reply = [gguf._sse({"content": "ok"}), gguf._finish("stop"), gguf._done()]
     backend = gguf._make_backend(monkeypatch, [reply], payloads)
-    backend._effective_context_length = 2048
+    backend._effective_context_length = window
     monkeypatch.setattr(type(backend), "supports_tools", property(lambda self: True))
     monkeypatch.setattr(backend, "count_chat_tokens", lambda m, *_a, **_k: _count(m))
-    gguf._run_tool_loop(
+    events = gguf._run_tool_loop(
         backend,
         messages,
         [SEARCH],
@@ -419,27 +366,45 @@ def _gguf(messages, monkeypatch):
         context_policy = "checkpoint",
         thread_id = THREAD,
     )
-    return payloads[0]["messages"]
+    return payloads[0]["messages"], events
 
 
-def _transformers(messages, _monkeypatch):
+def _transformers(
+    messages,
+    monkeypatch,
+    window = 2048,
+):
+    import core.inference.safetensors_agentic as agentic
+    from core.inference import chat_template_helpers
     from core.inference.orchestrator import InferenceOrchestrator
 
+    monkeypatch.setattr(chat_template_helpers, "mapped_chat_template", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        chat_template_helpers, "resolve_native_chat_template", lambda *_a, **_k: None
+    )
+
+    fitted = []
+
+    def loop(messages, tools, context_fitter, **_kwargs):
+        fitted.append(context_fitter(list(messages), tools, list(messages)))
+        return iter(())
+
+    monkeypatch.setattr(agentic, "run_safetensors_tool_loop", loop)
     backend = InferenceOrchestrator()
     backend.active_model_name = "m"
-    backend.models["m"] = {"is_mlx": True, "context_length": 2048}
+    backend.models["m"] = {"is_mlx": True, "context_length": window}
     backend.count_chat_tokens = lambda m, *_a, **_k: (_count(m), "m")
-    fitted = backend.compact_chat_context(
-        messages,
-        system_prompt = "",
-        max_tokens = 300,
-        context_overflow = "truncate_oldest",
-        context_policy = "checkpoint",
-        thread_id = THREAD,
-        tool_loop = True,
-        tools = [SEARCH],
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = messages,
+            tools = [SEARCH],
+            max_tokens = 300,
+            context_overflow = "truncate_oldest",
+            context_policy = "checkpoint",
+            thread_id = THREAD,
+        )
     )
-    return fitted["messages"]
+    return fitted[0]["messages"], fitted[0]["events"]
 
 
 def _connection(messages, _monkeypatch):
@@ -461,7 +426,7 @@ def _connection(messages, _monkeypatch):
         messages, payload, can_reset = True, tools = [SEARCH], branch = messages, tool_loop = True
     )
     assert truncation and truncation.get("dropped_messages")
-    return fitted
+    return fitted, []
 
 
 @pytest.mark.parametrize(
@@ -471,7 +436,7 @@ def test_local_models_get_them_and_connections_stay_as_they_were(
     compacted, monkeypatch, path, shows
 ):
     def sent(question):
-        return path([*compacted, {"role": "user", "content": question}], monkeypatch)
+        return path([*compacted, {"role": "user", "content": question}], monkeypatch)[0]
 
     # The notes of the compaction quote what the user said, so only the look-up itself is looked for.
     marks = (archive.LATER_RECALL_PREFIX, "<recalled_conversation>")
@@ -497,58 +462,6 @@ def _card(call_id, text):
 OPENER = {"role": "user", "content": "Name one yellow thing."}
 CARD = _card("conv_recall_first", "an earlier turn " * 200)
 WITH_CARD = [OPENER, *CARD, {"role": "assistant", "content": "A lemon."}]
-
-
-def test_the_look_up_of_an_earlier_question_makes_room_only_when_it_must(chat):
-    roomy = _step(kept = WITH_CARD, recall_most_tokens = 4000)
-    tight = _step(kept = WITH_CARD, recall_budget_tokens = 20, recall_most_tokens = 4000)
-
-    assert _dumped(roomy["conversation"][: len(WITH_CARD) + 1]) == _dumped(
-        [*WITH_CARD, {"role": "user", "content": QUESTION}]
-    )
-    assert "conv_recall_first" not in _dumped(tight["conversation"])
-    assert [m["role"] for m in tight["conversation"]] == [
-        *("user", "assistant", "user"),
-        *("assistant", "tool"),
-    ]
-    assert tight["conversation"][-1]["tool_call_id"].startswith(archive.ONLY_RECALL_PREFIX)
-    assert tight["anchored"] == tight["conversation"][-2:]
-
-
-def test_what_made_room_stays_out(chat):
-    ask = {"role": "user", "content": QUESTION}
-    [call, passages] = _card(archive.ONLY_RECALL_PREFIX + "1", "compost lid")
-    answer = {"role": "assistant", "content": "Beside the compost lid."}
-    # The page sends every card back.
-    turn = [*WITH_CARD, ask, call, passages]
-
-    assert restore_replayed_tool_results(turn) == [OPENER, WITH_CARD[-1], ask, call, passages]
-    thanks = {"role": "user", "content": "Thanks!"}
-    assert restore_replayed_tool_results([*turn, answer, thanks]) == [
-        *(OPENER, WITH_CARD[-1], ask, answer, thanks)
-    ]
-
-
-def test_nothing_leaves_when_the_passages_do_not_fit_anyway(chat):
-    kept = [*WITH_CARD]
-    kept[-1] = {**kept[-1], "reasoning_content": "t" * 400}
-
-    result = _step(kept = kept, recall_budget_tokens = 5, recall_most_tokens = 40)
-
-    assert result["recalled"] is False
-    assert _dumped(result["conversation"]) == _dumped(
-        [*kept, {"role": "user", "content": QUESTION}]
-    )
-
-
-def test_the_card_goes_before_the_thoughts(chat):
-    kept = [*WITH_CARD]
-    kept[-1] = {**kept[-1], "reasoning_content": "t" * 1200}
-
-    result = _step(kept = kept, recall_budget_tokens = 20, recall_most_tokens = 4000)
-
-    assert result["recalled"] is True
-    assert result["conversation"][1]["reasoning_content"] == "t" * 1200
 
 
 def _filled(passages, spoil):
@@ -588,3 +501,145 @@ def test_a_long_chat_asks_for_more_than_common_words(rag_home, rag_conn, stub_em
     assert archive.holds_an_answer(short, named.format(7), short_turns) is True
     assert archive.holds_an_answer(long, common, long_turns) is False
     assert archive.holds_an_answer(long, named.format(300), long_turns) is True
+
+
+FIRST = {"role": "user", "content": "Name one yellow thing."}
+THANKS = {"role": "user", "content": "Thanks!"}
+
+
+def _asked(call_id, text = "The key hangs beside the compost lid."):
+    """A question, the passages for it, the answer."""
+    name = call_id.rsplit("_", 1)[-1]
+    ask = {"role": "user", "content": f"Question {name}?"}
+    return [ask, *_card(call_id, text), {"role": "assistant", "content": f"Answer {name}."}]
+
+
+def _record(events):
+    return next((e["left_recalls"] for e in reversed(events) if e.get("left_recalls")), None)
+
+
+@pytest.fixture
+def records(monkeypatch):
+    left = set()
+    monkeypatch.setattr(earlier_recalls, "recorded", lambda *_a: set(left))
+    return left
+
+
+LOCAL = pytest.mark.parametrize("path", [_gguf, _transformers])
+
+
+@LOCAL
+def test_the_passages_stay_for_the_next_question_while_there_is_room(
+    compacted, monkeypatch, records, path
+):
+    turn = _asked("conv_recall_later_1")
+
+    messages, events = path([*compacted, *turn, THANKS], monkeypatch)
+
+    assert _plain(messages)[-5:] == _plain([*turn, THANKS])
+    assert _record(events) is None
+
+
+@LOCAL
+@pytest.mark.parametrize("call_id", ["conv_recall_later_1", "conv_recall_first"])
+def test_they_leave_at_the_next_question_when_the_room_is_short(
+    compacted, monkeypatch, records, path, call_id
+):
+    turn = _asked(call_id, "a long passage " * 280)
+
+    messages, events = path([*compacted, *turn, THANKS], monkeypatch)
+
+    assert call_id not in str(messages) and "a long passage" not in str(messages)
+    assert [m["content"] for m in messages[-3:]] == [
+        *(turn[0]["content"], turn[-1]["content"], "Thanks!")
+    ]
+    assert _record(events) == [call_id]
+
+
+@LOCAL
+def test_they_leave_when_the_next_question_brings_its_own(compacted, monkeypatch, records, path):
+    turn = _asked("conv_recall_later_1", "an older passage")
+
+    messages, events = path([*compacted, *turn, {"role": "user", "content": QUESTION}], monkeypatch)
+
+    assert "an older passage" not in str(messages) and "blue watering can" in str(messages[-1])
+    assert _record(events) == ["conv_recall_later_1"]
+
+
+@LOCAL
+def test_after_that_one_look_nothing_changes(compacted, monkeypatch, records, path):
+    """The page sends every card back: what left stays out, what stayed never leaves."""
+    records.add("conv_recall_later_gone")
+    gone = _asked("conv_recall_later_gone", "a passage that left")
+    stayed = _asked("conv_recall_later_stayed", "a passage that stayed " * 100)
+    between = _said("Thanks!", "You are welcome.")
+
+    for newest in ("And now?", QUESTION):
+        messages, events = path(
+            [*compacted, *gone, *stayed, *between, {"role": "user", "content": newest}],
+            monkeypatch,
+        )
+        assert "a passage that left" not in str(messages)
+        assert "a passage that stayed" in str(messages)
+        assert _record(events) == ["conv_recall_later_gone"]
+
+
+@LOCAL
+def test_a_compaction_drops_them(chat, monkeypatch, records, path):
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    long = _said("Tell me about harbours.", "Harbours are many. " * 400)
+    turn = _asked("conv_recall_later_1", "a passage of before")
+
+    messages, events = path([*long, *turn, *_said("Thanks!"), THANKS], monkeypatch)
+
+    assert any(e.get("checkpoint_started") for e in events)
+    assert "a passage of before" not in str(messages)
+
+
+def test_the_record_is_read_from_the_reply_of_this_branch(chat, monkeypatch):
+    from storage import studio_db
+
+    turn = _asked("conv_recall_later_1")
+    rows = [*GONE, *KEPT, turn[0], turn[-1], *_said("Thanks!", "You are welcome.")]
+    for index, message in enumerate(rows):
+        meta = {"contextTruncation": {"fits": True, "boundary_messages": 4}}
+        if index == len(rows) - 1:
+            meta["contextTruncation"]["left_recalls"] = ["conv_recall_later_1"]
+        studio_db.upsert_chat_message(
+            {
+                "id": f"{THREAD}-{index}",
+                "threadId": THREAD,
+                "role": message["role"],
+                "content": [{"type": "text", "text": message["content"]}],
+                "createdAt": index + 2,
+                "metadata": {"custom": meta if message["role"] == "assistant" else {}},
+            }
+        )
+    before = [*GONE, *KEPT, *turn]
+    later = [*before, *_said("Thanks!", "You are welcome.")]
+
+    assert earlier_recalls.recorded(THREAD, [*later, FIRST]) == {"conv_recall_later_1"}
+    # The question after the look-up, asked again in other words: nothing was decided there yet.
+    assert earlier_recalls.recorded(THREAD, [*before, FIRST]) == set()
+    left = earlier_recalls.without_left_recalls(THREAD, [*later, FIRST])
+    assert "conv_recall_later_1" not in str(left) and len(left) == len(later) - 1
+
+
+def test_a_call_of_the_model_itself_is_no_look_up_of_studio(records):
+    own = _asked("call_1")
+    messages = [*own, THANKS]
+
+    held = earlier_recalls.EarlierRecalls(THREAD, messages)
+
+    assert held.messages == messages and held.held == []
+
+
+def test_a_request_that_is_not_fitted_keeps_them(records):
+    messages = [*_asked("conv_recall_first"), THANKS]
+    held = earlier_recalls.EarlierRecalls(THREAD, messages)
+    branch = list(held.messages)
+
+    assert len(held.messages) == len(messages) - 2
+    assert held.settle(held.messages, (branch,), lambda _: True, own = False) == messages
+    assert branch == messages

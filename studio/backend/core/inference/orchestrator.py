@@ -3614,9 +3614,6 @@ class InferenceOrchestrator:
                 style = "tool" if recall_offered else "inline",
                 force_recall = bool(truncation.get("checkpoint_started", True)),
                 first_step = recall_offered and replay_boundary,
-                recall_most_tokens = retrieval_budget(
-                    context_length, fit_max_tokens, 0, reply_returns = calls_tools
-                ),
                 # A rescued refusal may evict messages; archive them without recall.
                 recall_done = (recall_done and not released) or not truncation["fits"],
                 recall_budget_tokens = recall_budget,
@@ -4158,7 +4155,11 @@ class InferenceOrchestrator:
                             turn.update(finish_reason = "length", thought_cut = True)
                     stats_holder["stats"] = _summed_tool_loop_stats(stats_holder.get("stats"), turn)
 
-        initial = list(messages)
+        from core.inference.earlier_recalls import RECORD, EarlierRecalls, room_line
+        from core.inference.tool_loop_controller import restore_replayed_tool_results
+
+        _earlier = EarlierRecalls(thread_id, restore_replayed_tool_results(messages))
+        initial = list(_earlier.messages)
         if system_prompt:
             initial = [{"role": "system", "content": system_prompt}] + initial
 
@@ -4294,8 +4295,51 @@ class InferenceOrchestrator:
                     # Inline recall rewrites the user's own turn, which no reset may drop.
                     if message.get("role") != "user":
                         _epoch_recall_ids.add(id(message))
+            _place_earlier_recalls(result, active_tools, percent)
             result["stand_ins"] = [m for m in result["messages"] if _turn_record.owns(m)]
             return result
+
+        def _place_earlier_recalls(result: dict, active_tools: list, percent) -> None:
+            fits = next((e for e in result.get("events") or () if "fits" in e), {})
+            tokens = None
+            if fits.get("checkpoint_started"):
+                shorter = _earlier.drop(result["messages"], (_request_branch,))
+                if shorter is not result["messages"]:
+                    result["messages"] = shorter
+                    tokens = _count_prompt(shorter, active_tools)
+            if _earlier.held:
+                size = [None]
+
+                def leaves_room(whole: list) -> bool:
+                    size[0] = _count_prompt(whole, active_tools) if _fits else 0
+                    line = room_line(
+                        prompt_budget(
+                            *local_fit_limits(
+                                int(_model_info.get("context_length") or 0), max_new_tokens, percent
+                            )
+                        ),
+                        compaction_headroom_ratio,
+                    )
+                    return size[0] is not None and size[0] <= line
+
+                settled = _earlier.settle(
+                    result["messages"],
+                    (_request_branch,),
+                    leaves_room,
+                    own = bool(fits)
+                    and (
+                        not fits.get("fits")
+                        or bool(fits.get("checkpoint_started"))
+                        or bool(result.get("recalled"))
+                    ),
+                )
+                if settled is not result["messages"]:
+                    result["messages"], tokens = settled, size[0]
+            if fits:
+                if tokens:
+                    fits["prompt_tokens_after"] = tokens
+                if _earlier.left:
+                    fits[RECORD] = sorted(_earlier.left)
 
         def _count_prompt(conversation: list, active_tools: list) -> Optional[int]:
             if loop_images or loop_audios:

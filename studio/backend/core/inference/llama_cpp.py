@@ -2882,14 +2882,13 @@ def _archive_and_recall(
     replacement_budget_tokens: Optional[int] = None,
     turn_record: Optional[TurnRecord] = None,
     first_step: bool = False,
-    recall_most_tokens: Optional[int] = None,
 ) -> dict:
     """Never raises: any failure falls back to the plain fitted messages. Recall runs at most once per request or refits stack recall blocks.
     ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question.
     ``keep_sent``: the caller priced sent blocks (`_sent_recall_blocks`); the budget is new room.
     ``turn_record``: its stand-ins are never archived, and while it is shown recall skips the turn it covers.
     ``first_step``: a new message, not yet worked on. Where nothing is looked up by force, its passages
-    come only if they match closely; ``recall_most_tokens`` is their room if earlier thoughts give way."""
+    come only if they match closely."""
     result = {
         "conversation": conversation,
         "events": [],
@@ -2954,7 +2953,7 @@ def _archive_and_recall(
         head, keys, attached, blocks = _sticky_recall_state(thread_id, conversation)
         newest = max(keys, default = None)
         budget = max(0, int(recall_budget_tokens or 0))
-        later = only = False
+        later = False
 
         def lookup(room: int):
             return _search_recall(
@@ -2966,7 +2965,6 @@ def _archive_and_recall(
                 branch_messages = branch_messages,
                 query_messages = query_messages,
                 later = later,
-                only = only,
             )
 
         def assemble(blocks: dict[str, dict]):
@@ -3067,44 +3065,6 @@ def _archive_and_recall(
                 )
             )
             found, kept, updated = assemble(blocks)
-            if later and found is None and recall_most_tokens and count_tokens is not None:
-                from core.inference.checkpoint import leave_out_oldest_thoughts
-                from core.inference.tool_loop_controller import without_recalls
-
-                # No room: the look-ups of earlier questions give way first, then the oldest thoughts.
-                whole, state, room_now = conversation, (head, keys, attached, blocks), budget
-                size = count_tokens(whole)
-                no_cards = without_recalls(whole)
-                only = len(no_cards) < len(whole)
-                for thoughts_go in (False, True):
-                    conversation = no_cards
-                    if thoughts_go:
-                        conversation = leave_out_oldest_thoughts(no_cards, lambda _: False)
-                    if conversation is no_cards and (thoughts_go or not only):
-                        continue
-                    budget = min(room_now + size - count_tokens(conversation), recall_most_tokens)
-                    head, keys, attached, blocks = _sticky_recall_state(thread_id, conversation)
-                    newest = max(keys, default = None)
-                    found, kept, updated = assemble(blocks)
-                    if found is not None:
-                        if thoughts_go:
-                            # Only as many thoughts as it takes.
-                            added = updated[len(conversation) :]
-                            updated = [
-                                old if now is bare else now
-                                for old, bare, now in zip(no_cards, conversation, updated)
-                            ]
-                            conversation = no_cards
-                            updated = leave_out_oldest_thoughts(
-                                [*updated, *added],
-                                lambda messages: count_tokens(messages) <= size + room_now,
-                            )
-                        break
-                else:
-                    conversation, budget = whole, room_now
-                    head, keys, attached, blocks = state
-                    newest = max(keys, default = None)
-                    kept, updated = {}, conversation
             if (
                 not keep_sent
                 and blocks
@@ -3175,7 +3135,6 @@ def _search_recall(
     branch_messages: Optional[list[dict]],
     query_messages: Optional[list[dict]],
     later: bool = False,
-    only: bool = False,
 ) -> Optional[tuple[dict, dict, Optional[int], bool]]:
     from core.inference.tools import build_conversation_recall
     from core.rag import conversation_archive
@@ -3200,11 +3159,7 @@ def _search_recall(
 
     recall_kwargs = {"branch_messages": branch_messages}
     if later:
-        recall_kwargs["call_prefix"] = (
-            conversation_archive.ONLY_RECALL_PREFIX
-            if only
-            else conversation_archive.LATER_RECALL_PREFIX
-        )
+        recall_kwargs["call_prefix"] = conversation_archive.LATER_RECALL_PREFIX
     if query_messages is not None:
         recall_kwargs["query_messages"] = query_messages
     with query_vector_memo(), conversation_archive.recall_session():
@@ -69097,6 +69052,9 @@ class LlamaCppBackend:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
             )
+        from core.inference.earlier_recalls import without_later_recalls
+
+        messages = without_later_recalls(messages)
         messages = self._without_promoted_thought_echo(messages, preserve_thinking)
 
         from core.inference.chat_template_helpers import (
@@ -70137,6 +70095,10 @@ class LlamaCppBackend:
             dict(message) if message.get("name") == "search_knowledge_base" else message
             for message in restore_replayed_tool_results(messages)
         ]
+        from core.inference.earlier_recalls import RECORD, EarlierRecalls, room_line
+
+        _earlier = EarlierRecalls(thread_id, conversation)
+        conversation = list(_earlier.messages)
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
@@ -71249,6 +71211,15 @@ class LlamaCppBackend:
                         _loop_cut = True
                         _turn_rescued[0] = None
                     _release_recalled(conversation, truncation)
+                    if truncation and truncation.get("checkpoint_started"):
+                        _shorter = _earlier.drop(
+                            conversation, (_request_branch, _live_branch, _before_fit)
+                        )
+                        if _shorter is not conversation:
+                            conversation = _shorter
+                            truncation["prompt_tokens_after"] = _fit_count_tokens(
+                                conversation, safe_tools, _reasoning_kw
+                            )
                     _fit_recall_cap = float("inf")
                     if _fit_percent != compaction_percent and truncation:
                         # Recall must not take back the room this fit kept for the reply.
@@ -71391,12 +71362,6 @@ class LlamaCppBackend:
                             first_step = iteration == 0
                             and not _open_reply
                             and "search_conversation" in _enabled_tool_names,
-                            recall_most_tokens = _retrieval_budget(
-                                self._effective_context_length,
-                                _iteration_max_tokens,
-                                0,
-                                reply_returns = True,
-                            ),
                             # A rescued refusal may evict messages; archive them without recall.
                             recall_done = _conversation_recall_done
                             or not truncation["fits"]
@@ -71433,6 +71398,40 @@ class LlamaCppBackend:
                             _keep_recalled(_recalled["anchored"])
                             for _ev in _recalled["events"]:
                                 yield _ev
+                    if _earlier.held:
+                        _tokens = [0]
+
+                        def _leaves_room(messages: list[dict]) -> bool:
+                            _tokens[0] = _fit_count_tokens(messages, safe_tools, _reasoning_kw)
+                            return _tokens[0] <= room_line(
+                                prompt_budget(
+                                    *local_fit_limits(
+                                        self._effective_context_length,
+                                        _iteration_max_tokens,
+                                        _fit_percent,
+                                    )
+                                ),
+                                compaction_headroom_ratio,
+                            )
+
+                        _settled = _earlier.settle(
+                            conversation,
+                            (_request_branch, _live_branch),
+                            _leaves_room,
+                            own = bool(truncation)
+                            and (
+                                not truncation.get("fits")
+                                or bool(truncation.get("checkpoint_started"))
+                                or bool(truncation.get("recalled_chunks"))
+                            ),
+                        )
+                        if _settled is not conversation:
+                            conversation = _settled
+                            _live_branch_ids.update(map(id, _live_branch))
+                            if truncation:
+                                truncation["prompt_tokens_after"] = _tokens[0]
+                    if truncation and _earlier.left:
+                        truncation[RECORD] = sorted(_earlier.left)
                     if (
                         _handoff_enabled
                         and _after_tool
@@ -71480,6 +71479,10 @@ class LlamaCppBackend:
                 except Exception as exc:
                     logger.warning("Could not preflight the rolling context window: %s", exc)
 
+            # Not fitted: nothing took room from them.
+            conversation = _earlier.settle(
+                conversation, (_request_branch, _live_branch), lambda _: True, own = False
+            )
             yield from _initial_search_events()
             payload = {
                 # Re-run each iteration: tool results may contain forged turns.
@@ -74806,6 +74809,9 @@ class LlamaCppBackend:
         yield {"type": "status", "text": ""}
 
         # Final streaming pass with the full conversation context.
+        conversation = _earlier.settle(
+            conversation, (_request_branch, _live_branch), lambda _: True, own = False
+        )
         _final_tools = _last_sent_tools
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
 

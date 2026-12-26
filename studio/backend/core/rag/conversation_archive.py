@@ -2870,10 +2870,8 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
     return hits
 
 
-# A look-up made for one later question of a compacted chat; it leaves with the next question.
+# A look-up made for one later question of a compacted chat (see core/inference/earlier_recalls.py).
 LATER_RECALL_PREFIX = "conv_recall_later_"
-# The same, where the look-ups before it had to make room: they stay out from then on.
-ONLY_RECALL_PREFIX = LATER_RECALL_PREFIX + "only_"
 # What one earlier passage must hold of a later question: this share of its words, rare ones counting
 # more, and this many of them. In a long chat some passage holds that much by chance, so the words it
 # holds must also outweigh the ones it lacks by more, the more passages there are.
