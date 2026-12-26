@@ -1064,12 +1064,14 @@ _AMOUNT = re.compile(
     rf"\(?[-+\u2212]?\s*(?:{_CURRENCY}\s*)?[-+\u2212]?[0-9]{{1,3}}(?:[ ,.\u00a0]?[0-9]{{3}})*"
     rf"(?:[.,](?:[0-9]{{1,2}}|[-\u2013]{{1,2}}))?(?:\s*{_CURRENCY})?\)?[-*+]?"
 )
+_GROUPED = re.compile(r"(?<=[0-9])[ ,.\u00a0](?=[0-9]{3}(?![0-9]))")
 _NOT_GIVEN = re.compile(r"n/?a", re.IGNORECASE)
 _DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015"
 _RTL_TEXT = re.compile(r"[\u0590-\u08ff\ufb1d-\ufdfb\ufe70-\ufefc]")
 
 
 def _number(text: str) -> float:
+    text = _GROUPED.sub("", text)
     try:
         return float(
             re.sub("[^0-9.-]", "", re.sub("[\u2212\u2013]", "-", text.replace(",", ".", 1)))
@@ -1099,7 +1101,40 @@ def _meets(line: _PdfLine, extent: tuple[float, float]) -> bool:
     return line.left < extent[1] and line.right > extent[0]
 
 
-def _amounts_beside_names(blocks: list[dict], area_of) -> dict[tuple[int, int], list[_PdfLine]]:
+def _flat_rules(page) -> list[list[float]]:
+    rules = []
+    for path in page.get_drawings():
+        for kind, *points in path["items"]:
+            if kind == "l":
+                (x0, y0), (x1, y1) = points
+                edges = [(min(x0, x1), y0, max(x0, x1), y1)]
+            elif kind == "re":
+                x0, y0, x1, y1 = points[0]
+                edges = [
+                    (x0, y0, x1, y1),
+                    *([(x0, y0, x1, y0), (x0, y1, x1, y1)] if path["color"] else []),
+                ]
+            else:
+                continue
+            rules += [
+                [(top + bottom) / 2, x0, x1]
+                for x0, top, x1, bottom in edges
+                if abs(bottom - top) <= 3
+            ]
+    joined = []
+    for at, left, right in sorted(rules):
+        if joined and joined[-1][0] == at and left <= joined[-1][2] + 3:
+            joined[-1][2] = max(joined[-1][2], right)
+        else:
+            joined.append([at, left, right])
+    return joined
+
+
+def _amounts_beside_names(
+    blocks: list[dict],
+    area_of,
+    flat = (),
+) -> dict[tuple[int, int], list[_PdfLine]]:
     """The amounts that a page draws as a list of their own, by the line of the name each is printed beside.
     The rules are those of amountsBesideNames in the chat's attachment-content.ts."""
     lines, runs = [], [[]]
@@ -1167,6 +1202,18 @@ def _amounts_beside_names(blocks: list[dict], area_of) -> dict[tuple[int, int], 
             (name for name in names if name.right > column.left), key = lambda name: abs(name.y - l.y)
         )
 
+    # Rules over and under an amount and its neighbour that both end before the name are those of a table the name is not in.
+    def is_apart(l, name, row):
+        across = [rule for rule in flat if rule[1] <= l.left and rule[2] >= l.right]
+        over = next((rule for rule in reversed(across) if rule[0] < l.y), None)
+        under = next((rule for rule in across if rule[0] >= l.y), None)
+        return all(
+            rule
+            and (rule[1] > name.left or rule[2] < name.right)
+            and any(o is not l and o.left >= rule[1] and o.right <= rule[2] for o in row)
+            for rule in (over, under)
+        )
+
     def place(l):
         row = row_of(l, 0.4)
         name = next(iter(names_before(l, row)), None)
@@ -1179,6 +1226,8 @@ def _amounts_beside_names(blocks: list[dict], area_of) -> dict[tuple[int, int], 
             and abs(other.y - l.y) - abs(name.y - l.y) < l.em * 0.3
             for other in row_of(l, 0.8)
         ):
+            name = None
+        if name and is_apart(l, name, row):
             name = None
         return (
             name,
@@ -1322,6 +1371,10 @@ def _lines_beside_tables_kept():
             )
         if page.amounts is None:
             page.amounts = _amounts_beside_names(textpage.extractDICT()["blocks"], area_of)
+            if page.amounts and (flat := _flat_rules(page.page)):
+                page.amounts = _amounts_beside_names(
+                    textpage.extractDICT()["blocks"], area_of, flat
+                )
         if not page.tabs and not page.amounts:
             return get_raw_lines(textpage, clip = clip, **kwargs)
         blocks = textpage.extractDICT()["blocks"]
