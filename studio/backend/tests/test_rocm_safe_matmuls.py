@@ -66,6 +66,7 @@ def zoo(tmp_path, monkeypatch):
     monkeypatch.setenv(LIBPATH, "")
     monkeypatch.delenv(LIBPATH)
     monkeypatch.setattr(rocm_blas_env, "_PROTECTED", [], raising = False)
+    monkeypatch.setattr(rocm_blas_env, "_SETTING", {}, raising = False)
     return package
 
 
@@ -151,3 +152,84 @@ def test_speech_to_text_sets_them_before_the_model_loads(zoo, monkeypatch):
     with pytest.raises(Stop):
         worker.load_whisper("x", "cuda", "float16")
     assert torch.events == [("protect", ("gfx1201",))]
+
+
+@pytest.mark.parametrize("fp16_checkpoint", [True, False])
+def test_decision_models_set_them_for_either_precision(zoo, monkeypatch, fp16_checkpoint):
+    from core.systemone import laya_runtime
+
+    torch = fake_torch("gfx1201")
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    laya_runtime._precision(types.SimpleNamespace(type = "cuda", index = 0), fp16_checkpoint)
+    assert torch.events[0] == ("protect", ("gfx1201",))
+
+
+def test_the_segmenter_sets_them(zoo, monkeypatch):
+    from contextlib import nullcontext
+
+    from core.inference import diffusion_segment as segment
+
+    torch = fake_torch("gfx1201")
+    torch.cuda.device = lambda _i: nullcontext()
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(segment, "_resident_cuda_ordinal", lambda: 0)
+    monkeypatch.setattr(segment, "_other_owner_on", lambda _i: None)
+    monkeypatch.setattr(segment, "_cuda_free_mib", lambda _i: (None, None))
+    assert segment.choose_device() == ("cuda:0", "bf16")
+    assert [e[0] for e in torch.events] == ["protect", "card used"]
+
+
+def test_the_ltx_text_encoder_worker_sets_them(zoo, monkeypatch):
+    from core.inference import video_ltx25_te_worker as worker
+
+    torch = fake_torch("gfx1201")
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(__version__ = "4.0.0"))
+    for name in ("utils.lean_media_imports", "utils.torch_native_fallback"):
+        stub = types.SimpleNamespace(install = lambda: None, install_lean_media_imports = lambda: None)
+        monkeypatch.setitem(sys.modules, name, stub)
+    with pytest.raises(RuntimeError, match = "sidecar provides"):
+        worker._load({"device": "cuda:0"})
+    assert torch.events == [("protect", ("gfx1201",))]
+
+
+def test_the_attention_checks_get_them_after_unsloth_zoo_took_the_variable_out(zoo, monkeypatch):
+    import subprocess
+
+    from core.inference import diffusion_attention as attention
+
+    rocm_blas_env.protect_torch_matmuls(fake_torch("gfx1201"))
+    monkeypatch.delenv(LIBPATH)
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(kwargs["env"].get(LIBPATH))
+        raise OSError("not started here")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(attention, "_rocm_children_experimental", lambda _device: True)
+    attention._run_rocm_sdpa_children("cuda:0", "torch.bfloat16")
+    assert seen and set(seen) == {"/safe/tables"}
+
+
+def _fingerprint(monkeypatch, torch):
+    from core.inference import diffusion_probe_cache as cache
+
+    torch.version.cuda = None
+    torch.cuda.get_device_properties(0).uuid = "u"
+    torch.cuda.get_device_properties(0).name = "card"
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    for name in ("_driver_identity", "_rocm_distributions", "_triton_version", "_version"):
+        monkeypatch.setattr(cache, name, lambda *_a: "1")
+    return cache.fingerprint("cuda:0")
+
+
+def test_checks_stored_with_the_old_kernels_are_made_again(zoo, monkeypatch):
+    new = _fingerprint(monkeypatch, fake_torch("gfx1201"))
+    assert new["matmuls"] == "tables"
+    assert _fingerprint(monkeypatch, fake_torch("gfx1201")) == new
+
+
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1100"])
+def test_other_cards_keep_their_stored_checks(zoo, monkeypatch, arch):
+    assert "matmuls" not in _fingerprint(monkeypatch, fake_torch(arch))

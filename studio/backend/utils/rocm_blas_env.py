@@ -23,6 +23,7 @@ def strip_torch_blas_env(env: MutableMapping[str, str]) -> None:
 
 _PROTECT_LOCK = threading.Lock()
 _PROTECTED: list = []  # [unsloth_zoo's answer], once asked
+_SETTING: dict = {}  # what it put into the environment; importing unsloth_zoo later takes that out again
 
 
 def _gemm_tables_module() -> Optional[Any]:
@@ -56,10 +57,19 @@ def protect_torch_matmuls(torch: Any) -> Optional[str]:
                 if archs.intersection(_RX9000_ARCHS):
                     tables = _gemm_tables_module()
                     how = None if tables is None else tables.protect(torch, archs, say = logger.info)
+                    if how in ("tables", "rocblas"):
+                        names = (HIPBLASLT_LIBPATH_ENV, "ROCBLAS_USE_HIPBLASLT")
+                        _SETTING.update({k: os.environ[k] for k in names if k in os.environ})
         except Exception as exc:  # noqa: BLE001 - the matmuls run as they did before
             logger.warning("ROCm matmul kernels left as they are: %r", exc)
         _PROTECTED.append(how)
         return how
+
+
+def add_torch_matmul_env(env: MutableMapping[str, str]) -> None:
+    """The same setting for a child that uses this PyTorch and does not call ``protect_torch_matmuls`` itself."""
+    for name, value in _SETTING.items():
+        env.setdefault(name, value)
 
 
 # hipBLASLt before rocm-libraries#16097 may return wrong RX 9000 16-bit products (rocm-libraries#17314).
