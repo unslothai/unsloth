@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -525,6 +526,23 @@ def test_missing_plugin_is_probed_once(monkeypatch, tmp_path):
     assert seed_route._chunking() is None
     assert seed_route._chunking() is None
     assert blocker.attempts == 1
+
+
+def test_an_upload_before_the_first_use_does_not_hide_the_plugin_installed_after_it(
+    monkeypatch, tmp_path
+):
+    seed_route = _load_seed_route(monkeypatch, tmp_path)
+    _without_plugin(monkeypatch, seed_route)
+    monkeypatch.setattr(seed_route.packages, "installed", lambda: False)
+    source = tmp_path / "notes.txt"
+    source.write_text("a", encoding = "utf-8")
+    assert seed_route._extract_text_from_file(source, ".txt") == "a"
+
+    plugin = types.ModuleType("data_designer_unstructured_seed")
+    plugin.chunking = types.SimpleNamespace(normalize_unstructured_text = str.upper)
+    monkeypatch.setitem(sys.modules, plugin.__name__, plugin)
+    monkeypatch.setattr(seed_route.packages, "installed", lambda: True)
+    assert seed_route._extract_text_from_file(source, ".txt") == "A"
 
 
 def test_text_extraction_falls_back_to_raw_without_the_plugin(monkeypatch, tmp_path):
