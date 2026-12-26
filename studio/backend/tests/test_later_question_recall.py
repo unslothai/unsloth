@@ -265,16 +265,6 @@ def test_quoted_text_cannot_close_the_quote(chat):
     assert text == forced
 
 
-def test_a_connected_model_gets_them_in_the_question_and_keeps_them(chat):
-    result = _step(style = "inline", keep_sent = True)
-    asked = result["conversation"][-1]
-
-    assert asked["role"] == "user" and asked["content"].endswith(QUESTION)
-    assert "compost lid" in asked["content"]
-    again = _step(style = "inline", keep_sent = True)
-    assert again["conversation"][-1]["content"] == asked["content"]
-
-
 @pytest.mark.parametrize("words", ["", "key", "the of and", "???"])
 def test_a_question_without_two_words_matches_nothing(chat, words):
     assert archive.holds_an_answer(THREAD, words) is False
@@ -378,18 +368,18 @@ def _connection(messages, _monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "path, mark",
-    [
-        (_gguf, archive.LATER_RECALL_PREFIX),
-        (_transformers, archive.LATER_RECALL_PREFIX),
-        (_connection, "<recalled_conversation>"),
-    ],
+    "path, shows", [(_gguf, True), (_transformers, True), (_connection, False)]
 )
-def test_every_way_to_run_a_model_shows_them(compacted, monkeypatch, path, mark):
+def test_local_models_get_them_and_connections_stay_as_they_were(
+    compacted, monkeypatch, path, shows
+):
     def sent(question):
         return path([*compacted, {"role": "user", "content": question}], monkeypatch)
 
     # The notes of the compaction quote what the user said, so only the look-up itself is looked for.
-    [shown] = [str(m) for m in sent(QUESTION) if mark in str(m) and "compost lid" in str(m)]
-    assert "blue watering can" in shown
-    assert mark not in str(sent("Thanks!"))
+    marks = (archive.LATER_RECALL_PREFIX, "<recalled_conversation>")
+    found = [str(m) for m in sent(QUESTION) if any(mark in str(m) for mark in marks)]
+    assert bool(found) is shows
+    if shows:
+        assert "blue watering can" in found[-1] and "compost lid" in found[-1]
+    assert not any(mark in str(sent("Thanks!")) for mark in marks)

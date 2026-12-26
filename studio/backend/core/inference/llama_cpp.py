@@ -3024,10 +3024,8 @@ def _archive_and_recall(
                         ):
                             found, earlier = fresh, []
                 elif later:
-                    # Beside the kept blocks or not at all: a provider has the prompt before it cached.
-                    left = room - (
-                        0 if keep_sent else sum(blocks[keys[index]]["cost"] for index in earlier)
-                    )
+                    # Beside the kept blocks or not at all.
+                    left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
                     found = lookup(left) if left > 0 else None
             kept = {}
             updated = conversation

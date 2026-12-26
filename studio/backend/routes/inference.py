@@ -35129,7 +35129,6 @@ def _fit_external_context(
             thread_id = str(thread_id) if thread_id else None,
             style = "inline",
             force_recall = looks_up(truncation),
-            first_step = first_pass,
             recall_done = not truncation.get("fits", True),
             **_recall_budgets(
                 context_length,
@@ -35481,7 +35480,6 @@ async def _finish_external_compaction(
             thread_id = thread_id,
             style = "inline",
             force_recall = not recall_offered or summarised_now,
-            first_step = True,
             recall_done = refusal is not None,
             **_recall_budgets(
                 room_for,
