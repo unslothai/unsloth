@@ -507,7 +507,7 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
     const buffer = new Uint8Array(await file.arrayBuffer());
     return getDocumentProxy(buffer, { cMapUrl, cMapPacked, ...options, ...(password ? { password } : {}) });
   };
-  // Leaves every picture out, else listing a page's operators for its table rules decodes them. Quiet: pdf.js warns of each.
+  // No images: listing operators for table rules would decode them. Quiet: pdf.js warns of each picture.
   const pdf = await open({ maxImageSize: 0, verbosity: 0 });
   let pages: string[];
   let tabled: string[] = [];
@@ -563,7 +563,6 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
       const { OPS } = await getResolvedPDFJS();
       const pictured = await open();
       try {
-        // Sequential: listing a page's operators decodes its images.
         for (const index of candidates) {
           const page = await pictured.getPage(index + 1);
           hasScannedPage = await page
