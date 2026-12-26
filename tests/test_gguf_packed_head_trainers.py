@@ -173,7 +173,6 @@ def test_grpo_reads_the_head_where_it_scores_without_decoding_it(packed, kernels
     assert rl._grpo_hidden_states_reproduce_logits(packed, states, out.logits) is True
     assert rl._grpo_hidden_states_reproduce_logits(packed, states, -out.logits) is False
     assert rl._grpo_head_input_match_is_decisive(packed, states)
-    # Scorers read the head through the stand-in; `output_embeddings.weight` appears once, as the fallback.
     for source in (
         inspect.getsource(rr.grpo_trainer__get_per_token_logps_and_entropies),
         inspect.getsource(zoo_rr.grpo_accumulated_loss),

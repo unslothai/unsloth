@@ -6829,7 +6829,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 pass
 
             output_embeddings = unwrapped_model.get_output_embeddings()
-            # A packed GGUF head gives a stand-in here, which the zoo scores without decoding all of it.
             _head_weight = getattr(
                 output_embeddings, "unsloth_scoring_weight", lambda: output_embeddings.weight
             )

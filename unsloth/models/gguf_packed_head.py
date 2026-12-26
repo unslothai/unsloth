@@ -94,7 +94,6 @@ def _chunked_logits(head, x):
         and 0 < x2.shape[0] <= _rows_read_packed(packed, head.ggml_type, (V, H), x2.dtype)
         and not torch.compiler.is_compiling()
     ):
-        # Nothing is decoded, so one launch needs no more memory than one per vocabulary chunk.
         y = _gp._packed_matmul(x2, packed, head.ggml_type, (V, H), None, None, False)
         return y.view(*x.shape[:-1], V)
     out = x2.new_empty((x2.shape[0], V))
@@ -219,7 +218,6 @@ def _scores_by_vocabulary_chunk(args):
 
 
 def share_packed_output_head(model, args = None):
-    """True keeps the head packed for GRPO; False decodes it once, e.g. where rollouts run slower packed and the card has room."""
     flag = os.environ.get("UNSLOTH_GRPO_PACKED_LM_HEAD", "1").strip().lower()
     if flag in ("0", "false", "no", "off") or not isinstance(model, nn.Module):
         return False
