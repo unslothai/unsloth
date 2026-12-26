@@ -55,7 +55,11 @@ def _device_gfx_arch(torch: Any, ordinal: Optional[int]) -> str:
 
 
 def rocm_bf16_supported(torch: Any, ordinal: Optional[int] = None) -> bool:
-    """Native bf16 on the ROCm card ``ordinal`` (current device when None); HIP builds only. Raises what torch raises."""
+    """Native bf16 on the ROCm card ``ordinal`` (current device when None); HIP builds only. Raises what torch raises.
+    Every load that picks its precision here asks before its first product, so the safe matmuls are set here too."""
+    from utils.rocm_blas_env import protect_torch_matmuls
+
+    protect_torch_matmuls(torch)
     if rocm_bf16_forced_off():
         return False
     override = os.environ.get(ROCM_BF16_ENV, "").strip().lower()
