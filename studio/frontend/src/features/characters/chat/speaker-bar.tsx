@@ -64,7 +64,9 @@ export function CharacterSpeakerBar() {
   if (thread?.soloAssistant) {
     const settings = thread.soloAssistant.assistant;
     const starters = showStarters ? (settings?.starters ?? []) : [];
-    const chosen = speakerModelOf(thread.soloAssistant)?.model;
+    // An explicitly picked model is loaded by the turn itself, so only a card's hint is suggested.
+    const own = speakerModelOf(thread.soloAssistant);
+    const chosen = own?.preferred ? own.model : null;
     const wanted = chosen && !isExternalModelId(chosen.id) ? { modelId: chosen.id, ggufVariant: chosen.variant ?? null } : null;
     const suggested =
       showModelHint && wanted && !chatModelIsResident(wanted, checkpoint, variant ?? null) && !chatModelLoadedTarget(wanted, loadedModels)

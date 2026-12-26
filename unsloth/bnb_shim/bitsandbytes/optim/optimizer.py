@@ -1654,7 +1654,7 @@ def _ademamix_update(p, grad, state, config, beta3, alpha):
         ademamix_8bit_blockwise_torch(
             p, grad, state["state1"], state["state2"], state["qmap1"], state["qmap2"],
             state["absmax1"], state["absmax2"], step, lr, beta1, beta2, beta3, alpha, eps,
-            weight_decay,
+            weight_decay, v_floor = _v_floor_of(p),
         )  # fmt: skip
     else:
         ademamix_32bit_torch(
@@ -1740,6 +1740,8 @@ class Optimizer1State(Optimizer8bit):
                 self.fill_qmap()
             self.name2qmap["dynamic"] = self.name2qmap["dynamic"].to(p.device)
             state["state1"] = self.get_state_buffer(p, dtype = torch.uint8)
+            if _v_floor_of(p):
+                state["state1"].fill_(127)  # own_8bit._lion_init_state
             state["qmap1"] = self.name2qmap["dynamic"]
             n = p.numel()
             blocks = (n // 256) + bool(n % 256)

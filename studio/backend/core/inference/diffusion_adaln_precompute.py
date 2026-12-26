@@ -15,6 +15,7 @@ import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 ENV = "UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE"
 VERIFY_ENV = "UNSLOTH_DIFFUSION_ADALN_VERIFY"
@@ -796,6 +797,7 @@ def install(
         ]
     )
     for name, parent, attr, kind in sites:
+        raise_if_load_stopped()
         orig = parent._modules[attr] if attr in parent._modules else getattr(parent, attr)
         moved += _to_host(orig, pin)
         stand = AdaLNTable(orig, name, kind)

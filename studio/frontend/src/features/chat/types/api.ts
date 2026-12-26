@@ -194,6 +194,9 @@ export interface GgufVariantsResponse {
   variant_format?: string | null;
   engram_tables?: EngramTableDetail[];
   engram_supported?: boolean | null;
+  /** Separate-file drafters the repo or cache has; null when the Hub's list was not available. */
+  drafter_kinds?: string[] | null;
+  extras_pending?: boolean;
 }
 
 export function isMultimodalResponse(
@@ -503,6 +506,7 @@ export interface InferenceStatusResponse {
   spec_probe_retry_pending?: boolean | null;
   spec_dflash_retry_pending?: boolean | null;
   spec_dspark_sidecar_absent?: boolean | null;
+  spec_dflash_sidecar_absent?: boolean | null;
   tensor_parallel_dropped_by_arch_gate?: boolean | null;
   gpu_placement_paravirtual?: boolean | null;
   audio_probe_pending?: boolean | null;
@@ -758,6 +762,7 @@ export interface OpenAIChatChunk {
   };
   timings?: Record<string, number>;
   quote_cut?: boolean;
+  repeating?: boolean;
   reasoning_checkpoint?: boolean;
   context_truncated?: {
     dropped_messages: number;
@@ -773,6 +778,8 @@ export interface OpenAIChatChunk {
     shared_prompt_tokens?: number;
     // Stops repeated refits advancing past evicted turns.
     boundary_messages?: number;
+    // absent for a rolling cut
+    checkpoint?: boolean;
     checkpoint_started?: boolean;
     manual?: boolean;
     summarized?: boolean;

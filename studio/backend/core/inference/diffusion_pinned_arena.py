@@ -9,6 +9,8 @@ import contextlib
 import os
 from typing import Any, Callable, Iterator, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 PIN_ARENA_ENV = "UNSLOTH_DIFFUSION_PIN_ARENA"
 DEFAULT_SLAB_BYTES = 1 << 30
 _ALIGN = 512
@@ -262,6 +264,7 @@ def pinned_arena_for_group_offload(
             or tensor.device.type != "cpu"
         ):
             return original.__func__(tensor, low_cpu_mem_usage)
+        raise_if_load_stopped()  # outside the try: a cancelled load must not take the stock pin instead
         try:
             pinned = arena.pin(tensor)
         except Exception:  # noqa: BLE001 -- any surprise keeps the stock per-tensor pin
