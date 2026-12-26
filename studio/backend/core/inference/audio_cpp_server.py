@@ -378,7 +378,7 @@ def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
 
 
 def _vulkan_lists_no_gpu(binary: str) -> bool:
-    """The Vulkan server exits without a device. A failed listing is no answer."""
+    """Only a successful listing is cached, so a cached empty listing means no GPU."""
     return not _vulkan_device_rows(binary) and (
         binary_scan.file_identity(binary) in _vulkan_rows_cache
     )

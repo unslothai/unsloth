@@ -336,7 +336,7 @@ def _vulkan_driver_manifests() -> list[str]:
         else:
             from install_llama_prebuilt import _amd_vulkan_icd_manifest_paths  # type: ignore[no-redef]
         return list(_amd_vulkan_icd_manifest_paths())
-    except Exception:  # noqa: BLE001 - the loader and device nodes still count
+    except Exception:  # noqa: BLE001
         return []
 
 
