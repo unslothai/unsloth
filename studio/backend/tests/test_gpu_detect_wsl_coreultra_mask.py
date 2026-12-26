@@ -90,6 +90,52 @@ def test_wsl_nvidia_smi_off_path_answers_the_gguf_load_queries(monkeypatch):
     assert LlamaCppBackend._nvidia_host_links() == pytest.approx({0: 31.504, 1: 7.88})
 
 
+def test_wsl_nvidia_smi_off_path_serves_image_offload_and_audio(monkeypatch):
+    from core.inference import audio_cpp_server, sd_cpp_backend
+
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append((argv[0], kwargs))
+        return subprocess.CompletedProcess(argv, 0, stdout = "16376, 576, [N/A]\n")
+
+    _host(monkeypatch, system = "Linux", which = None, wsl_file = True)
+    monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", run)
+    monkeypatch.setattr(
+        nvidia, "_windows_hidden_subprocess_kwargs", lambda: {"creationflags": 0x08000000}
+    )
+    assert sd_cpp_backend._sole_nvidia_card_mib() == (15800, 16376)
+    assert seen[0][0] == nvidia._WSL_NVIDIA_SMI
+    assert seen[0][1]["creationflags"] == 0x08000000
+
+    monkeypatch.delenv("UNSLOTH_AUDIO_CPP_BACKEND", raising = False)
+    monkeypatch.setattr(audio_cpp_server.sys, "platform", "linux")
+    monkeypatch.setattr(audio_cpp_server, "read_install_record", lambda _binary: {})
+    monkeypatch.setattr(audio_cpp_server, "compiled_backends", lambda _binary: None)
+    monkeypatch.setattr(audio_cpp_server, "_gpu_vendors", lambda: {"nvidia"})
+    assert audio_cpp_server.select_backend("server", False) == "cuda"
+    _host(monkeypatch, system = "Linux", which = None, wsl_file = False)
+    assert audio_cpp_server.select_backend("server", False) == "cpu"
+
+
+def test_a_hung_nvidia_smi_is_a_warning_and_an_absent_one_is_not(monkeypatch):
+    logged = []
+    monkeypatch.setattr(nvidia.logger, "warning", lambda *a, **_k: logged.append(a), raising = False)
+    monkeypatch.setattr(nvidia.logger, "debug", lambda *_a, **_k: None, raising = False)
+    for error in (FileNotFoundError("nvidia-smi"), subprocess.TimeoutExpired("nvidia-smi", 5)):
+
+        def run(
+            argv,
+            _error = error,
+            **_kwargs,
+        ):
+            raise _error
+
+        monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", run)
+        assert nvidia.query_rows("index,uuid") is None
+    assert len(logged) == 1
+
+
 def test_nvidia_smi_on_path_is_still_the_one_spawned(monkeypatch):
     calls = []
     _host(monkeypatch, system = "Linux", which = "/usr/bin/nvidia-smi", wsl_file = True)

@@ -432,7 +432,9 @@ def query_rows(fields: str, timeout: float = 5) -> Optional[list[list[str]]]:
             for line in result.stdout.strip().splitlines()
         ]
     except Exception as e:
-        logger.debug("nvidia-smi query of %s failed: %s", fields, e)
+        # Absent is normal on non-NVIDIA hosts; a hung or refused one is not.
+        log = logger.debug if isinstance(e, FileNotFoundError) else logger.warning
+        log("nvidia-smi query of %s failed: %s", fields, e)
         return None
 
 
