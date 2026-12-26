@@ -159,6 +159,31 @@ def test_wsl_nvidia_smi_is_found_off_path(monkeypatch, present):
     assert nvidia._nvidia_smi_executable() == expected
 
 
+def test_the_link_speed_is_read_where_wsl_keeps_nvidia_smi(monkeypatch):
+    import subprocess
+
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    asked = []
+
+    def run(argv, **_kwargs):
+        asked.append(argv[0])
+        if argv[0] != nvidia._WSL_NVIDIA_SMI:
+            raise FileNotFoundError(argv[0])
+        rows = "0, 4, 16, 16\n" if "index" in argv[1] else "4, 16, 16\n"
+        return subprocess.CompletedProcess(argv, 0, rows, "")
+
+    monkeypatch.setattr(nvidia.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(nvidia.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(nvidia.os.path, "isfile", lambda p: p == nvidia._WSL_NVIDIA_SMI)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sys, "platform", "linux")
+    link = LlamaCppBackend._nvidia_host_link()
+    assert link is not None and link[1] == 4
+    assert LlamaCppBackend._nvidia_host_links() == {0: link[0]}
+    assert set(asked) == {nvidia._WSL_NVIDIA_SMI}
+
+
 def test_path_still_wins_over_the_wsl_location(monkeypatch):
     monkeypatch.setattr(nvidia.platform, "system", lambda: "Linux")
     monkeypatch.setattr(nvidia.shutil, "which", lambda _name: "/usr/bin/nvidia-smi")
