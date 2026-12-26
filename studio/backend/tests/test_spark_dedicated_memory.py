@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An RTX Spark under Windows has 64 GB of GPU memory of its own and borrows the rest from RAM."""
-
 from __future__ import annotations
 
 import sys
@@ -23,7 +21,7 @@ LUID = 0x1_0000A5B3
 STALE_LUID = 0x1_00001111
 
 POOL_GB = 109.72
-DEDICATED_GB = 62.5  # nvidia-smi: 64000 MiB
+DEDICATED_GB = 62.5
 RAM_GB = 63.98
 RAM_FREE_GB = 44.44
 CARD_USED_GB = 0.96
@@ -146,13 +144,12 @@ def test_the_dedicated_memory_is_not_counted_as_ram(monkeypatch):
 def test_used_memory_is_what_is_on_the_card(monkeypatch):
     _host(monkeypatch, _Spark())
     row = _usage()
-    assert row["vram_used_gb"] == CARD_USED_GB  # was 19.54, the RAM in use
+    assert row["vram_used_gb"] == CARD_USED_GB
     assert row["vram_total_gb"] == POOL_GB
     assert row["vram_utilization_pct"] == 0.9
 
 
 def test_a_small_dedicated_part_does_not_hide_the_borrowed_ram(monkeypatch):
-    """The 64 GB model: 8 GB of its own, 45 GB with what it borrows."""
     small = type("_Small", (_Spark,), {"total_memory": int(45.39 * GIB)})
     _host(monkeypatch, small(), smi_total = 7.94, smi_used = 5.73)
     row = _usage()
@@ -171,7 +168,6 @@ def test_borrowed_ram_in_use_is_added(monkeypatch):
     "commit_free_mib, free_gb",
     [
         (COMMIT_FREE_MIB, 46.0),
-        # Without a commit reading: the free dedicated part and the RAM that is free now.
         (None, round(DEDICATED_GB - CARD_USED_GB + RAM_FREE_GB, 2)),
     ],
 )
@@ -207,7 +203,6 @@ def test_the_hardware_summary_reads_the_same_free_memory(monkeypatch):
 
 @pytest.mark.parametrize("smi", [True, False])
 def test_without_nvidia_smi_the_split_comes_from_windows(monkeypatch, smi):
-    """nvidia-smi missing, or answering N/A."""
     counters = {
         LUID: {"Dedicated Usage": 1.0, "Shared Usage": 0.5},
         0x2_00000001: {"Dedicated Usage": 9.0, "Shared Usage": 9.0},
@@ -274,7 +269,6 @@ def test_a_row_without_the_split_keeps_total_minus_used():
     assert hw.device_free_vram_gb({"vram_total_gb": 107.9, "vram_used_gb": 7.9}) == 100.0
     assert hw.device_free_vram_gb({"vram_total_gb": 8.0, "vram_used_gb": 9.0}) == 0.0
     assert hw.device_free_vram_gb({"vram_total_gb": 8.0, "vram_used_gb": None}) is None
-    # Apple's own free figure keeps its old readers.
     assert (
         hw.device_free_vram_gb({"vram_total_gb": 64.0, "vram_used_gb": 4.0, "vram_free_gb": 30.0})
         == 60.0

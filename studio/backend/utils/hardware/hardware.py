@@ -5680,7 +5680,6 @@ _NVIDIA_PCI_VENDOR_ID = 0x10DE
 
 
 def _windows_nvidia_adapter() -> tuple[Optional[int], Optional[float]]:
-    """(LUID, dedicated GiB) of the only NVIDIA adapter Windows counts; a second one cannot be told apart."""
     if platform.system() != "Windows":
         return None, None
     records = _windows_amd_adapter_records_by_luid(_NVIDIA_PCI_VENDOR_ID) or {}
@@ -5717,7 +5716,6 @@ def _integrated_dedicated_gb(
 def _apply_integrated_dedicated_memory(
     dev: Dict[str, Any], dedicated_gb: float, total_gb: float
 ) -> None:
-    """RAM in use is not card memory in use, and an unread card stays unknown."""
     used_gb = dev.get("vram_used_gb")
     shared_used_gb = 0.0
     if platform.system() == "Windows":
@@ -5738,14 +5736,13 @@ def _apply_integrated_dedicated_memory(
         return
     used_gb = min(used_gb + shared_used_gb, total_gb)
     free_gb = total_gb - used_gb
-    # The part beyond the dedicated memory is ordinary RAM, so it is there only while RAM is free.
     ram_gb = _host_memory_available_gb()
     if ram_gb is not None:
         free_gb = min(free_gb, max(dedicated_gb - used_gb, 0.0) + ram_gb)
     try:
         from utils import host_memory
         commit = host_memory.windows_commit_mib()
-    except Exception:  # noqa: BLE001 - no commit reading, no cap
+    except Exception:  # noqa: BLE001
         commit = None
     if commit is not None:
         # Windows charges every GPU allocation to commit, the llama.cpp planner's limit too.
@@ -5756,7 +5753,6 @@ def _apply_integrated_dedicated_memory(
 
 
 def device_free_vram_gb(device: Dict[str, Any]) -> Optional[float]:
-    """Free GiB of a utilization row, None when unknown. An RTX Spark's free is less than total minus used."""
     if device.get("vram_dedicated_gb") is not None:
         return device.get("vram_free_gb")
     total_gb, used_gb = device.get("vram_total_gb"), device.get("vram_used_gb")
@@ -5769,7 +5765,7 @@ def _host_memory_available_gb() -> Optional[float]:
     try:
         import psutil
         available_gb = psutil.virtual_memory().available / (1024**3)
-    except Exception as e:  # noqa: BLE001 - an unread RAM sets no limit
+    except Exception as e:  # noqa: BLE001
         logger.debug("host memory probe failed while sizing an integrated GPU: %s", e)
         return None
     cgroup_gb = _cgroup_available_memory_gb()
@@ -5828,7 +5824,7 @@ def _reconcile_cuda_integrated_memory(
             _apply_integrated_dedicated_memory(dev, dedicated_gb, total_gb)
             continue
         if platform.system() == "Windows":
-            # Windows keeps the split to itself here, and the RAM in use says nothing about the card.
+            # Windows has no split here; RAM in use says nothing about the card.
             dev["vram_total_gb"] = total_gb
             dev["vram_utilization_pct"] = (
                 None if cli_used_gb is None else round(cli_used_gb / total_gb * 100, 1)

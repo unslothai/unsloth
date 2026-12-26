@@ -41,7 +41,6 @@ class _DiscreteProps:
 
 @pytest.fixture(autouse = True)
 def _linux(monkeypatch):
-    """A driver total below the pool on Linux; test_spark_dedicated_memory.py has Windows."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
 
 

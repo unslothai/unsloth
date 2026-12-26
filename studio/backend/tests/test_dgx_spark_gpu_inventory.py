@@ -19,7 +19,6 @@ SPARK_TOTAL_GB = round(SPARK_TOTAL_BYTES / GIB, 2)
 
 @pytest.fixture(autouse = True)
 def _linux(monkeypatch):
-    """A DGX Spark runs Linux; test_spark_dedicated_memory.py has Windows."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
 
 

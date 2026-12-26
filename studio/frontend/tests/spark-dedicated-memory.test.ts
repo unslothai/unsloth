@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// RTX Spark under Windows: 64 GB of GPU memory of its own plus borrowed RAM, not one pool of RAM.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gpuMemoryDisplay } from "../src/hooks/gpu-memory-display.ts";
@@ -53,7 +51,6 @@ const spark = {
   vram_used_gb: 0.96,
   vram_free_gb: 46,
 };
-// The answer of the same laptop before the fix.
 const { vram_dedicated_gb: _none, ...rest } = spark;
 const sparkBefore = {
   ...rest,
@@ -128,7 +125,6 @@ test("the memory estimate of a model counts the dedicated memory as free", () =>
       systemRamAvailableKnown: true,
     }).gb;
   assert.equal(freeOf({ dedicatedMemoryReported: true }), 56.71);
-  // Strix Halo and DGX Spark keep the free RAM of the PC.
   assert.equal(freeOf({}), 42.44);
 });
 
