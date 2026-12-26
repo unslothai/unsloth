@@ -335,6 +335,35 @@ def test_the_finished_lora_of_a_real_family_loads_with_plain_peft(tmp_path, name
     assert count(loaded) == count(model)
 
 
+@pytest.mark.parametrize("name", ["Llama4", "Qwen3_5Moe"])
+@pytest.mark.parametrize("saved", [["embed_tokens"], ["model.embed_tokens", "lm_head"]])
+def test_trained_embeddings_load_with_plain_peft(tmp_path, name, saved):
+    peft = pytest.importorskip("peft")
+    if not hasattr(peft, "PeftModel") or isinstance(peft, MagicMock):
+        pytest.skip("needs a real peft")
+    from core.training.text_only_load import name_layers_as_full_model
+
+    full, decoder = _tiny(name)
+    x = torch.arange(5, 20)[None]
+    model = peft.get_peft_model(
+        decoder, peft.LoraConfig(r = 2, target_modules = ["q_proj"], modules_to_save = saved)
+    )
+    with torch.no_grad():
+        for parameter in model.parameters():
+            if parameter.requires_grad:
+                parameter.add_(torch.randn_like(parameter) * 0.1)
+        trained, plain = model(input_ids = x).logits, full(input_ids = x).logits
+    assert not torch.allclose(trained, plain, atol = 1e-3)
+    model.save_pretrained(str(tmp_path))
+    assert name_layers_as_full_model(str(tmp_path), decoder.config.model_type)
+    loaded = peft.PeftModel.from_pretrained(full, str(tmp_path)).eval()
+    with torch.no_grad():
+        assert torch.allclose(loaded(input_ids = x).logits, trained, atol = 1e-4)
+        with loaded.disable_adapter():
+            # PEFT writes an unmatched module over the base, which breaks a tied lm_head.
+            assert torch.allclose(loaded(input_ids = x).logits, plain, atol = 1e-4)
+
+
 def test_target_names_stay_inside_the_language_model():
     from core.training.text_only_load import _full_target_modules
 

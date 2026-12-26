@@ -102,8 +102,13 @@ def name_layers_as_full_model(folder: str, model_type: str = "") -> bool:
     config["target_modules"] = _full_target_modules(
         config.get("target_modules"), tensors, parameters
     )
-    if parameters:
-        config["target_parameters"] = [_full_name(name, wrapped) for name in parameters]
+    for field in ("target_parameters", "modules_to_save"):
+        # A bare `lm_head` matches in either layout.
+        if config.get(field):
+            config[field] = [
+                _full_name(name, wrapped) if name.startswith(_TEXT) else name
+                for name in config[field]
+            ]
     new_weights, new_config = folder / "adapter_model.tmp", folder / "adapter_config.tmp"
     try:
         save_file(renamed, str(new_weights), metadata = metadata)
