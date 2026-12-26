@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A provenance-blocked resume must not get the checkpoint message; the exact blocker reason is used."""
-
 import pytest
 
 from core.training.provenance import (
@@ -23,13 +21,12 @@ def _config(**overrides):
 
 @pytest.fixture
 def resources_available(monkeypatch):
-    """Stubs the exact-resource check, which rejects any synthetic config as an unattested revision."""
+    """The real check rejects any synthetic config as an unattested revision."""
     from core.training import provenance as provenance_mod
     monkeypatch.setattr(provenance_mod, "exact_resume_resource_requirements", lambda config: None)
 
 
 def test_a_run_without_provenance_is_not_blocked(resources_available):
-    """Runs written before this rework carry no marker and must stay resumable."""
     config = _config()
     config.pop(RESOURCE_PROVENANCE_KEY)
 
@@ -74,7 +71,6 @@ def test_an_unresumable_status_explains_itself(resources_available):
 
 
 def test_missing_exact_resources_surface_their_own_message(monkeypatch):
-    """The precise reason from the requirements check must reach the caller."""
     from core.training import provenance as provenance_mod
 
     message = "The exact model snapshot for this run is no longer available."
@@ -89,7 +85,6 @@ def test_missing_exact_resources_surface_their_own_message(monkeypatch):
 
 
 def test_the_two_helpers_cannot_disagree(resources_available):
-    """allows_resume is defined in terms of the blocker, so they stay in step."""
     for status in ("pending", "incomplete", "complete", "failed", "bogus", None):
         config = _config(**{RESOURCE_PROVENANCE_KEY: {"version": 1, "status": status}})
         blocked = resource_provenance_resume_blocker(config) is not None
@@ -97,7 +92,6 @@ def test_the_two_helpers_cannot_disagree(resources_available):
 
 
 def test_the_start_route_prefers_the_provenance_reason():
-    """The start route must let the provenance reason override the generic checkpoint text."""
     import inspect
 
     from routes import training as training_routes

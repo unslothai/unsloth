@@ -10,9 +10,8 @@ export type FindTarget = {
   search: (query: string) => void;
   step: (delta: -1 | 1) => void;
   result: () => FindTargetResult;
-  /** When keys are inside it but outside this document (a native page), moves them here: true. */
+  /** True when keys were in a native page outside this document and were moved here. */
   takeFocus?: () => boolean;
-  /** Gives keys back after `takeFocus`, as the bar closes. */
   returnFocus?: () => void;
 };
 
@@ -60,7 +59,6 @@ export function findTargetHolding(node: Node | null): FindTarget | undefined {
   return availableFindTargets().find((target) => target.contains(node));
 }
 
-/** The target holding keyboard focus outside this document, which hands it back for the bar. */
 export function takeFindFocus(): FindTarget | undefined {
   return availableFindTargets().find((target) => target.takeFocus?.() === true);
 }

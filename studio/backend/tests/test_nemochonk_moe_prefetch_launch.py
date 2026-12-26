@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LLAMA_NEMOCHONK_MOE_PREFETCH must reach the child env of a normal (not text-only retry) NemoChonk launch."""
-
 import json
 import os
 from pathlib import Path
@@ -32,7 +30,6 @@ def _capture(root):
     import core.inference.llama_cpp as L
 
     LlamaCppBackend._find_free_port = staticmethod(lambda: 18431)
-    # Record what each cell's launch hands the gate (GPU count, backend); forked cells append to one file.
     real, calls = L._nemochonk_moe_prefetch, root / "calls.jsonl"
 
     def _spy(cmd, env, **kw):
@@ -116,7 +113,7 @@ def test_gated_launches_leave_it_unset(plans, name):
     if name == "no_cache":
         assert not _cache(row), row["argv"]
     else:
-        # The gate under test is the only thing that closes: the launch still carries the expert cache.
+        # The launch still carries the expert cache, so only the gate under test closes.
         assert _cache(row), row["argv"]
 
 
@@ -126,7 +123,6 @@ def test_user_value_reaches_the_child_unchanged(plans, name, value):
 
 
 def test_normal_launch_passes_one_cuda_gpu(plans):
-    # The spawn the user sees, not only the text-only retry, consults the gate with the real GPU count.
     assert {"architecture": "nemochonk", "backend": "cuda", "n_gpus": 1} in plans["cuda"].get(
         "calls", []
     )

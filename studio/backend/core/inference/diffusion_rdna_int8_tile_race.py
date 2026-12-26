@@ -76,8 +76,15 @@ _H3_VIDEO_TEXT_PRERACED = (
     "5376x5120|m4096|torch.bfloat16|bias1|today128x128x128x8x8x2",
     "5376x5120|m8192|torch.bfloat16|bias1|today128x128x128x8x8x2",
 )
+# LTX-2.5's feed-forward at 1280x704, 121 frames (3520 and 14080 tokens) held up the first clip for up to 12 s: today
+# kept in both of two first starts, the best other tile 0 to 2.0% faster
+_LTX25_PRERACED = (
+    "16384x4096|m2048|torch.bfloat16|bias0|today64x128x128x8x4x2",
+    "16384x4096|m8192|torch.bfloat16|bias0|today64x128x128x8x4x2",
+    "4096x16384|m8192|torch.bfloat16|bias0|today128x128x128x8x8x2",
+)
 # arch -> store keys whose race keeps today's tile (gfx1151 FLUX.3 Klein, rows 4096 / 8192; MiniMax-H3 video, rows
-# 8192 / 16384 and up, its text rows): no first-session race. Today's tile is the default build, so output is unchanged;
+# 8192 / 16384 and up, its text rows; LTX-2.5): no first-session race. Today's tile is the default build, so output is unchanged;
 # UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=1 races them.
 PRERACED_TODAY: dict = {
     "gfx1151": frozenset(
@@ -90,6 +97,7 @@ PRERACED_TODAY: dict = {
             "3072x9216|m8192|torch.bfloat16|bias0|today128x128x128x8x8x2",
             *_H3_VIDEO_PRERACED,
             *_H3_VIDEO_TEXT_PRERACED,
+            *_LTX25_PRERACED,
         }
     ),
 }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fallback markers must match the rendered chat template, or every assistant token is masked."""
+"""Fallback markers must match the chat template."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-# model_mappings is dependency-free; load it directly without the studio venv.
+# Loaded by path so the studio venv is not needed.
 _MM_PATH = Path(_BACKEND_DIR) / "utils" / "datasets" / "model_mappings.py"
 _mm_spec = importlib.util.spec_from_file_location("_marker_test_mm", _MM_PATH)
 model_mappings = importlib.util.module_from_spec(_mm_spec)

@@ -15,9 +15,8 @@ const BACKEND_TRAINING_TYPE: Record<TrainingMethod, string> = {
   lora: "LoRA/QLoRA",
   full: "Full Finetuning",
   cpt: "Continued Pretraining",
-  // The API takes "GRPO" and stores it as a LoRA/QLoRA run with rl_method "grpo".
   grpo: "GRPO",
-  // DPO / ORPO / KTO: a LoRA/QLoRA run; the request's rl_method names the objective.
+  // The request's rl_method names the DPO / ORPO / KTO objective.
   preference: "LoRA/QLoRA",
 };
 
@@ -98,7 +97,6 @@ export function parseBackendTrainingMethod(
   return "full";
 }
 
-/** GRPO phase 1: text models on a CUDA / ROCm GPU (no MLX, embedding, decision, vision or audio models). */
 export function isGrpoSupported(
   modelType: ModelType | null | undefined,
   deviceType?: string,
@@ -106,15 +104,22 @@ export function isGrpoSupported(
 ): boolean {
   return (
     deviceType !== "mac" &&
-    (modelType === "text" || modelType == null) &&
-    !flags.isVisionModel &&
-    !flags.isAudioModel &&
+    (modelType === "text" || modelType === "vision" || modelType == null) &&
+    // Gemma 4 E2B reads images and audio: a vision model here.
+    (!flags.isAudioModel || flags.isVisionModel === true) &&
     !flags.isEmbeddingModel
   );
 }
 
-/** DPO / ORPO / KTO in Studio: the same text-only GPU scope as GRPO. */
 export const isPreferenceSupported = isGrpoSupported;
+
+/** A dataset not yet checked passes. */
+export function isTextDataset(config: {
+  isDatasetImage: boolean | null;
+  isDatasetAudio: boolean;
+}): boolean {
+  return config.isDatasetImage !== true && !config.isDatasetAudio;
+}
 
 export function isPreferenceMethod(value: unknown): value is PreferenceMethod {
   return value === "dpo" || value === "orpo" || value === "kto";

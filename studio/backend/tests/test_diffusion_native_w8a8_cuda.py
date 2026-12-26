@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the NVIDIA native W8A8 fused rotation + act quant (diffusion_native_w8a8_cuda): the reference equals
-the Linear's own rotation + quant, the routed forward equals the stock traced forward, routing gates (compiled only,
-bf16, CUDA, probed card, no input grad), kill switches, and the install point ahead of the compile."""
-
 from __future__ import annotations
 
 import ast
@@ -188,7 +184,7 @@ def test_candidates_and_install_without_cuda(cr, monkeypatch):
 
 
 def test_install_probes_the_compute_card_and_reports_the_count(cr, monkeypatch):
-    # built first: on a live CUDA context the Linears probe the current card themselves at construction
+    # Built first, because Linears on a live CUDA context probe the current card at construction.
     t = _wrap(_linear(), _linear())
     seen = []
     monkeypatch.setattr(cr, "prepare", lambda device = None: seen.append(device) or True)
@@ -317,10 +313,10 @@ def test_share_pass_install_respects_switch_and_an_existing_pass(cr, monkeypatch
     assert isinstance(
         knobs[("torch._inductor.config", "post_grad_custom_pre_pass")], cr.ShareRotqPass
     )
-    assert cr._install_share_pass() is True  # idempotent
+    assert cr._install_share_pass() is True
     other = object()
     knobs[("torch._inductor.config", "post_grad_custom_pre_pass")] = other
-    assert cr._install_share_pass() is False  # never replaces another pass
+    assert cr._install_share_pass() is False
     assert knobs[("torch._inductor.config", "post_grad_custom_pre_pass")] is other
     assert isinstance(cr.ShareRotqPass().uuid(), str)
 
@@ -410,8 +406,7 @@ def test_gemm_kernel_native_flag(monkeypatch):
 
 
 def _fold_block(cr, tracing_mode = "fake"):
-    """A post-grad-like aten graph (make_fx with Inductor's decompositions) of an LTX-2.5 style sublayer pair: RMSNorm +
-    AdaLN into a quant, the fused GEMM, tanh GELU into a quant, the GEMM, gated residual."""
+    """A post-grad-like aten graph of an LTX-2.5 style sublayer pair."""
     import torch
     from torch._inductor.decomposition import select_decomp_table
     from torch.fx.experimental.proxy_tensor import make_fx
@@ -461,7 +456,7 @@ def _arm_all(cr):
 
 
 def test_folds_match_and_keep_the_maths(cr):
-    """Folds match the decomposed graph within int8 code-flip noise; they read bf16 modulation and gate."""
+    """Folds match the decomposed graph only within int8 code-flip noise."""
     _arm_all(cr)
     gm, args, ref = _fold_block(cr)
     assert cr.fold_gelus(gm.graph) == 1
@@ -480,7 +475,7 @@ def test_folds_match_and_keep_the_maths(cr):
     assert not any("tanh" in str(n.target) for n in gm.graph.nodes)
     out = gm(*args)
     assert out.shape == ref.shape and out.dtype == ref.dtype
-    # a bf16 step in the modulation / gate can flip an int8 code in the next quant: compare the block, not values
+    # A bf16 modulation or gate step can flip an int8 code, so compare the block norm.
     rel = float((out.float() - ref.float()).norm() / ref.float().norm())
     assert rel < 5e-3, rel
 
@@ -495,7 +490,7 @@ def test_folds_need_their_probe_and_respect_other_users(cr):
     assert cr.fold_gelus(gm.graph) == 0
     assert cr.fold_norms(gm.graph) == 0
     assert cr.fold_residuals(gm.graph) == 0
-    # a second user of the modulated input (a bf16 Linear such as LTX-2.5's attention gate logits) keeps the norm
+    # A second user of the modulated input, such as LTX-2.5's gate logits, keeps the norm.
     _arm_all(cr)
     gm, _args, _ref = _fold_block(cr)
     rotq = [n for n in gm.graph.nodes if str(n.target).endswith("native_cuda_rotq.default")][0]
@@ -514,7 +509,6 @@ def test_folds_need_their_probe_and_respect_other_users(cr):
 def test_fold_switches_and_defaults(cr, monkeypatch):
     for env in cr.FOLD_ENVS.values():
         monkeypatch.delenv(env, raising = False)
-    # norm prologue opt-in (measured no faster on an L4), GELU and residual epilogues on
     assert set(cr.ShareRotqPass().folds) == {"gelu", "residual"}
     monkeypatch.setenv(cr.FOLD_ENVS["norm"], "1")
     assert cr.fold_enabled("norm") and "norm" in cr.ShareRotqPass().folds
@@ -535,7 +529,6 @@ def test_pass_runs_the_folds_it_was_built_with(cr):
 
 
 def _fold_add(cr, gm, site):
-    """The ``aten.add`` node of ``site`` in the ``_fold_block`` graph."""
     import torch
 
     aten = torch.ops.aten
@@ -573,8 +566,7 @@ def _fold_add(cr, gm, site):
 )
 @pytest.mark.parametrize("alpha", [2, -1, 0.5])
 def test_folds_refuse_a_scaled_add(cr, fold, site, alpha):
-    """``torch.add(x, y, alpha = a)`` is ``x + a * y``; every fold rebuilds the unit-coefficient add, so a non-unit
-    alpha anywhere in a matched pattern must keep the graph (and its result) as traced. ``alpha = 1`` still folds."""
+    """Folds rebuild a unit-coefficient add, so a non-unit alpha must keep the graph as traced."""
     import torch
 
     _arm_all(cr)
@@ -611,21 +603,18 @@ def test_pass_uuid_names_the_alpha_aware_folds(cr):
     "fold, expected", [("fold_gelus", 1), ("fold_norms", 0), ("fold_residuals", 0)]
 )
 def test_folds_keep_a_dynamic_graph_dynamic(cr, fold, expected):
-    """dynamic=True: a fold that bakes the token count adds a shape guard and recompiles per count;
-    norm and residual folds keep the traced maths; GELU fold still folds."""
+    """With dynamic shapes, a fold that bakes the token count would add a guard and recompile per count."""
     _arm_all(cr)
     gm, _args, _ref = _fold_block(cr, tracing_mode = "symbolic")
     x = next(n for n in gm.graph.nodes if n.op == "placeholder").meta["val"]
     env = x.fake_mode.shape_env
-    assert not all(isinstance(d, int) for d in x.shape)  # the graph really is symbolic
+    assert not all(isinstance(d, int) for d in x.shape)
     before = [str(g.expr) for g in env.guards]
     assert getattr(cr, fold)(gm.graph) == expected
     assert [str(g.expr) for g in env.guards] == before
 
 
 def test_epilogue_and_prologue_references_on_cpu(cr):
-    """The ops' CPU fallbacks equal their references: GELU = the tanh decomposition on the bf16 Linear out, RMSNorm +
-    AdaLN per batch and per token, and the residual = bf16 Linear out, fp32 ``r + y * g``, one round."""
     import torch
 
     x = _x(rows = 48, k = 512)
@@ -664,8 +653,7 @@ def test_epilogue_and_prologue_references_on_cpu(cr):
 
 
 def test_gemm_probe_does_not_need_the_torchao_route(cr, monkeypatch):
-    """A card the torchao route's own probe turns down still takes the native epilogue on the arch tile, probed here;
-    no arch tile (gated / switched off) keeps cuBLAS."""
+    """A card failing torchao's route probe still takes the native epilogue on the arch tile."""
     import torch
 
     from core.inference import diffusion_int8_gemm as g8
@@ -681,8 +669,7 @@ def test_gemm_probe_does_not_need_the_torchao_route(cr, monkeypatch):
 
 
 def test_native_epilogue_kernel_source():
-    """addcmul is one FMA on CUDA, so the native bias epilogue is too; the residual epilogue rounds the Linear out to
-    bf16 before ``fma(y, gate, residual)``; the GELU epilogue runs on the bf16 Linear out."""
+    """addcmul is one FMA on CUDA, so the native bias epilogue is one too."""
     from core.inference import diffusion_int8_gemm as g8
 
     src = inspect.getsource(g8._kernels)
@@ -723,7 +710,7 @@ def test_a_later_load_with_the_switch_off_does_not_inherit_the_route(cr, monkeyp
     else:
         assert later._cuda_rotq_on(_fake_x()) and not later._cuda_gemm_load
     monkeypatch.delenv(env)
-    cr.install(t)  # a reload with the switch back on re-arms the same denoiser
+    cr.install(t)
     assert later._cuda_rotq_on(_fake_x()) and later._cuda_gemm_load
 
 

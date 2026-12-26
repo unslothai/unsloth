@@ -26,7 +26,6 @@ const GROUPS: { heading: string; match: (l: DiffusionLoraInfo) => boolean }[] =
     },
   ];
 
-/** Keeps catalog order within each group. */
 export function loraAddGroups(
   catalog: readonly DiffusionLoraInfo[],
   takenIds: ReadonlySet<string>,
@@ -48,7 +47,6 @@ export function loraAddGroups(
   })).filter((g) => g.options.length > 0);
 }
 
-/** A typed `owner/name[:file]` not in the catalog, offered as a Hugging Face id. */
 export function customLoraId(
   query: string,
   catalog: readonly DiffusionLoraInfo[],

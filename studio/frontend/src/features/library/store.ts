@@ -11,6 +11,7 @@ import {
 import { usePinnedModelsStore } from "@/features/model-picker";
 import { translate } from "@/i18n";
 import { type GalleryKind, notifyGalleryChanged } from "@/lib/gallery-flags";
+import { keepUnchanged } from "@/lib/keep-unchanged";
 import {
   type LibraryFolder,
   type LibraryItem,
@@ -76,18 +77,6 @@ function undoEdit<T extends { id: string }>(now: T[], before: T[], after: T[] | 
     }
   }
   return restored;
-}
-
-/** The page asks again on every return to the window, and new objects would redraw every card. */
-export function keepUnchanged<T extends { id: string }>(next: T[], before: T[]): T[] {
-  const known = new Map(before.map((entry) => [entry.id, entry]));
-  const kept = next.map((entry) => {
-    const was = known.get(entry.id);
-    return was && JSON.stringify(was) === JSON.stringify(entry) ? was : entry;
-  });
-  return kept.length === before.length && kept.every((entry, index) => entry === before[index])
-    ? before
-    : kept;
 }
 
 // Optimistic edits: a snapshot fetched during or before an in-flight edit is dropped and

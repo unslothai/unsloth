@@ -100,8 +100,7 @@ def test_models_without_float8_are_not_refused():
 
 
 def test_accelerate_prepare_hook_refuses_float8_under_the_policy_it_installs(monkeypatch):
-    # mixed_precision="no" + bf16/float32 trainables: the bf16 gather policy is installed after the first check;
-    # the refusal must leave the model and plugin as they were.
+    # The bf16 gather policy is installed after the first check; a refusal must change nothing.
     import accelerate.accelerator as accelerator_module
 
     calls = []

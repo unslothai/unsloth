@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel Trainer resume on two gloo CPU ranks: the rank state is checked on every rank before any
-rank copies from it, and each rank file is read once per resume."""
 
 import multiprocessing
 import os
@@ -20,7 +18,7 @@ import torch  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "_shared"))
 
-_TIMEOUT_S = 60  # gloo collective timeout (no arm waits it out)
+_TIMEOUT_S = 60
 
 
 def _case(rank, world, tmp):
@@ -45,7 +43,6 @@ def _case(rank, world, tmp):
         directory = os.path.join(tmp, arm)
         path = epn._rank_path(directory)
         os.makedirs(os.path.dirname(path), exist_ok = True)
-        # Only rank 1's saved tensor has the wrong shape in the mismatch arm.
         shape = (3, 2) if arm == "mismatch" and rank == 1 else (2, 2)
         torch.save(
             {
@@ -97,7 +94,7 @@ def _worker(rank, world, tmp):
     torch.set_num_threads(1)
     from unsloth_models_loader import load_models_module
 
-    # Imported before the rendezvous, so a slow import on one rank does not eat into the collective timeout.
+    # Import before the rendezvous so a slow import does not eat into the collective timeout.
     load_models_module("ep_native")
     load_models_module("tp_native")
     dist.init_process_group(
@@ -149,9 +146,7 @@ def test_ep_resume_checks_every_rank_before_any_copy_and_reads_once():
         valid, bad = r["valid"], r["mismatch"]
         assert valid["error"] is None and valid["weight_sum"] == 4.0, r
         assert valid["optimizer_restored"], r
-        # One deserialization of the rank file serves the mode check, the weights and the optimizer state.
         assert valid["reads"] == 1, r
-        # Rank 1's file does not match: every rank refuses, and no rank has copied a tensor.
         assert bad["error"] is not None, r
         assert bad["weight_sum"] == 0.0, r
         assert not bad["optimizer_restored"], r

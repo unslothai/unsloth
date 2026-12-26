@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""One OOM near the memory ceiling must not turn a fast path off for the rest of the process, and checkpoint control
-flow must not read as a kernel failure. Each test injects the error once, then the next call takes the fast path.
-CPU only: every module is loaded by file path, so no accelerator is needed."""
-
 import ast
 import importlib.util
 import os
@@ -33,15 +29,12 @@ def _oom():
 
 
 def _compile_oom():
-    # What Dynamo raises when the OOM happens while Inductor compiles or autotunes the graph.
+    # Dynamo raises this when an OOM happens while Inductor compiles or autotunes.
     from torch._dynamo.exc import BackendCompilerFailed
     try:
         return BackendCompilerFailed(lambda *a: None, _oom(), None)
     except TypeError:  # older signature without first_useful_frame
         return BackendCompilerFailed(lambda *a: None, _oom())
-
-
-# Block compile: BackendCompilerFailed wrapping an OOM must not demote the block.
 
 
 def _toy_class():
@@ -83,14 +76,10 @@ def test_block_compile_oom_while_compiling_does_not_demote(monkeypatch):
         layer(x)
     assert isinstance(getattr(error.value, "inner_exception", None), torch.OutOfMemoryError)
     assert layer._unsloth_block_mode == M._FIRST_MODE
-    # The next call compiles the block in its first mode again.
     out = layer(x)
     assert calls[-1] == M._FIRST_MODE
     torch.testing.assert_close(out, layer.proj(x) + x)
     assert layer._unsloth_block_mode == M._FIRST_MODE
-
-
-# Block compile: an OOM in the band kernel's self check must not cache "not ready" on the layer.
 
 
 def test_band_kernel_self_check_oom_is_not_cached(monkeypatch):
@@ -132,9 +121,6 @@ def test_band_kernel_self_check_oom_is_not_cached(monkeypatch):
     assert layer.__dict__["_unsloth_band_kernel_ready"] == ("cuda:0", True)
 
 
-# GRPO no-grad PrefixGrouper: an OOM skips PG for this batch only.
-
-
 def _pg_handler():
     path = os.path.join(_ROOT, "models", "rl_replacements.py")
     tree = ast.parse(open(path, encoding = "utf-8").read())
@@ -167,11 +153,7 @@ def test_prefix_grouper_nograd_oom_does_not_disable_it(monkeypatch, make_error, 
     }
     exec(code, namespace)
     assert namespace["_pg_use"] is False and namespace["_pg_result"] is None
-    # The gate the next batch reads: still off only after a real failure.
     assert getattr(model, "_unsloth_prefix_grouper_nograd_disabled", False) is latched
-
-
-# large_head_attention: checkpoint control flow must propagate and keep the kernel on.
 
 
 def _large_head(monkeypatch):
@@ -219,9 +201,6 @@ def test_large_head_checkpoint_control_flow_propagates(monkeypatch, error_name):
     assert LH._SELF_CHECK[key] is True and seen == []
     out, _ = router(module, q, kv, kv, None)
     assert isinstance(out, torch.Tensor) and seen == []
-
-
-# Gemma2 softcapping attention: control flow and an OOM while compiling must not latch eager.
 
 
 @pytest.mark.parametrize("make_error", ["stop", "checkpoint", "compile_oom"])

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Radix closes an Action dialog synchronously on click unless the event is defaulted,
- * racing the in-flight /api/shutdown. The harness models that contract.
- */
+/** Radix closes an Action dialog synchronously on click unless the event is defaulted. */
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -30,7 +27,6 @@ function findByType(node: unknown, type: string): StubElement | null {
   return findByType((element.props ?? {}).children, type);
 }
 
-/** `useState` is cell-backed across renders, so the error path's reset is observable. */
 async function clickStopServer(outcome: Outcome) {
   const toasts: string[] = [];
   const fetched: string[] = [];

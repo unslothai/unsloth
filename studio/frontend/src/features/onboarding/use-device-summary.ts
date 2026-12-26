@@ -44,7 +44,7 @@ async function readRamGb(): Promise<number | null> {
 const DETECT_POLL_MS = 1500;
 const DETECT_TIMEOUT_MS = 60_000;
 
-// Reactive, not a snapshot: on a first run the verdict is still a guess when the dialog mounts.
+// Reactive: on first run the verdict is still a guess at mount.
 export function useDeviceSummary(): DeviceSummary {
   const hardware = useHardwareInfo();
   const inference = useInferenceGpuInfo();

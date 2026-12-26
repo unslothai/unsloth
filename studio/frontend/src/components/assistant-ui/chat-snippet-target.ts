@@ -4,7 +4,6 @@
 import type { Element, Root } from "hast";
 import type { Plugin } from "unified";
 
-/** Streamdown renders nested fences and indented code through its Markdown pipeline. */
 export const rehypeChatSnippets: Plugin<[], Root> =
   function rehypeChatSnippets() {
     return (tree, file) => {
@@ -23,7 +22,7 @@ export const rehypeChatSnippets: Plugin<[], Root> =
             code?.type === "element" && code.tagName === "code"
               ? code.children[0]
               : null;
-          // Raw HTML and display math also produce <pre>, but are not Markdown code blocks.
+          // Raw HTML and display math also produce <pre> but aren't code blocks.
           if (
             offset !== undefined &&
             /[ `~\t]/.test(markdown[offset] ?? "") &&
@@ -54,6 +53,5 @@ export function findChatSnippetTarget(
   );
   if (!part) return null;
   const blocks = part.querySelectorAll<HTMLElement>("[data-chat-snippet]");
-  // A fallback renderer may show fewer blocks. Keep the containing text in view until it resolves.
   return blocks.length === blockCount ? (blocks[blockIndex] ?? part) : part;
 }

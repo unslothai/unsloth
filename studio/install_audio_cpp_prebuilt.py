@@ -155,6 +155,33 @@ def _record_is_current(record_tag: Optional[str], latest_tag: Optional[str]) -> 
     return installed is not None and latest is not None and installed > latest
 
 
+# Same line as utils.prebuilt.freshness_flow, which this script runs too early to import.
+_WITHDRAWN_LINE = re.compile(r"^[ \t]*withdrawn:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
+
+
+def _was_withdrawn(record: dict, latest_tag: Optional[str], token: Optional[str]) -> bool:
+    tag = record.get("release_tag")
+    if (
+        not latest_tag
+        or tag == latest_tag
+        or record.get("published_repo") != _repo()
+        or record.get("release_pinned")
+        or os.environ.get("UNSLOTH_KEEP_WITHDRAWN_ENGINE") == "1"
+        or not _record_is_current(tag, latest_tag)
+    ):
+        return False
+    token = token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    try:
+        release = _fetch_release(_repo(), tag, token) or {}
+    except Exception as exc:  # noqa: BLE001 - offline or rate-limited says nothing about the release
+        print(f"audio.cpp: could not look up {tag} ({exc})", file = sys.stderr, flush = True)
+        return False
+    if not release.get("prerelease") or not _WITHDRAWN_LINE.search(release.get("body") or ""):
+        return False
+    print(f"audio.cpp: {tag} has a fault and was taken back; returning to {latest_tag}", flush = True)
+    return True
+
+
 _GLIBC_MIN_OS = re.compile(r"glibc-(\d+)\.(\d+)")
 
 
@@ -1469,11 +1496,13 @@ def _install_locked(
         if server is not None:
             print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
             return server
+    withdrawn = False
     if not force:
         # Pinned: no network. Newest: one HEAD, reused as the tag a full install then looks up.
         latest = pin or _latest_tag_via_download_host(_repo())
+        withdrawn = pin is None and _was_withdrawn(existing, latest, token)
         server = _current_install_matches(
-            target, existing, requested, detected, latest, pinned = pin is not None
+            target, existing, requested, detected, latest, pinned = pin is not None or withdrawn
         )
         if server is not None:
             print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
@@ -1533,6 +1562,7 @@ def _install_locked(
     if (
         not force
         and pin is None
+        and not withdrawn
         and existing.get("published_repo") == repo
         and existing.get("release_tag") != tag
         and _record_is_current(existing.get("release_tag"), tag)
@@ -1652,6 +1682,7 @@ def _install_locked(
             "component": "audio.cpp",
             "published_repo": repo,
             "release_tag": tag,
+            **({"release_pinned": True} if tag and tag == _pinned_tag() else {}),
             "source_commit": source_commit,
             "asset": chosen,
             "asset_sha256": digest,

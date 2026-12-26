@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Clef (a Qwen3.5 backbone) installs the prebuilt causal-conv1d and its availability hook, whose
-setup also applies the FLA TileLang guard, unless unsloth_zoo's Triton conv covers it."""
-
 import sys
 from pathlib import Path
 

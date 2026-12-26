@@ -1,4 +1,4 @@
-"""Regression coverage for the FlashAttention generation fallback."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import copy
@@ -14,8 +14,7 @@ from packaging.version import Version
 
 VISION_PATH = Path(__file__).parents[1] / "unsloth" / "models" / "vision.py"
 
-# packaging/importlib.metadata instead of unsloth_zoo: importing zoo pulls in bitsandbytes and
-# CUDA, which is why this file rebuilds the function from source.
+# Importing unsloth_zoo pulls in bitsandbytes and CUDA, so the function is rebuilt from source.
 TRANSFORMERS_VERSION = installed_version("transformers")
 
 

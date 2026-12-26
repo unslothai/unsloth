@@ -1029,7 +1029,7 @@ class GgufPackedState:
     """Quant state for a packed GGUF base in Unsloth's LoRA kernels: `W` is `weight_packed` (or its `.t()`)."""
 
     _unsloth_packed_weight_state = True
-    # FastLanguageModel's fused LoRA kernels call lora_first / dgrad / dgrad_accum: base + LoRA is rounded once, as on a dense base.
+    # The fused LoRA kernels call lora_first / dgrad / dgrad_accum: base + LoRA is rounded once, as on a dense base.
     _unsloth_fp8_dgrad = True
     _unsloth_gguf_blocks = True  # `packed` is what the GEMMs read
 
@@ -1283,9 +1283,49 @@ def _gguf_int8_auto_margin(device):
     return max(4 << 30, _gguf_int8_capped_total(device) // 4)
 
 
+def _peft_forward_asks_base():
+    try:
+        from peft.tuners.lora.layer import Linear
+        return "_unsloth_fused_lora_forward" in str(Linear.forward.__code__.co_consts)
+    except Exception:
+        return False
+
+
+def mark_gguf_fused_lora(model):
+    from ..kernels.fast_lora import int8_gguf_lora_forward, packed_gguf_lora_forward
+
+    try:
+        from .float8_training import _block_swapped_modules
+        swapped = _block_swapped_modules(model)
+    except Exception:
+        swapped = set()
+    mode = os.environ.get("UNSLOTH_GGUF_FUSED_LORA", "auto").strip()
+    wanted = mode != "0" and _peft_forward_asks_base()
+    forward = packed_gguf_lora_forward if mode == "1" else int8_gguf_lora_forward
+    marked = 0
+    for module in model.modules():
+        base = module._modules.get("base_layer")
+        if not isinstance(base, UnslothGGUFLinear) or "lora_A" not in module._modules:
+            continue
+        if wanted and id(base) not in swapped:
+            base.__dict__["_unsloth_fused_lora_forward"] = forward
+            marked += 1
+        else:
+            base.__dict__.pop("_unsloth_fused_lora_forward", None)
+    return marked
+
+
+def _marked_gguf_bases(model):
+    return {
+        id(module)
+        for module in model.modules()
+        if isinstance(module, UnslothGGUFLinear)
+        and "_unsloth_fused_lora_forward" in module.__dict__
+    }
+
+
 def _gguf_int8_fused_bases(model):
-    """ids of base Linears under Unsloth's fused LoRA kernels; None if unknown. Auto runs only these as int8: the
-    other LoRA bases (FastModel's PEFT forward, e.g. Gemma 4) gained less and lost more accuracy when measured."""
+    """Ids of base Linears under the fused LoRA kernels, None if unknown. Auto int8s only these: the others measured less accurate."""
     try:
         from . import llama as _llama
     except Exception:
@@ -1304,8 +1344,22 @@ def _gguf_int8_fused_bases(model):
             proj = getattr(module, name, None)
             base = getattr(proj, "base_layer", None)
             if base is not None:
-                ids.add(id(base))
+                ids.update((id(base), id(_tp_shard(base))))
     return ids
+
+
+def _tp_shard(base):
+    """Under tensor parallel, the Linear over this rank's blocks (tp_native._shard_gguf), else `base` itself."""
+    held = base.__dict__.get("_unsloth_tp_local_base")
+    return base if held is None else held[0]
+
+
+def _modules_and_shards(model):
+    for module in model.modules():
+        yield module
+        held = module.__dict__.get("_unsloth_tp_local_base")
+        if held is not None:
+            yield held[0]
 
 
 # With int8 codes on the GPU, the int8 GEMMs (fused LoRA kernels or forward) never read the packed GGUF blocks, so
@@ -1543,7 +1597,7 @@ def _gguf_int8_roots(model):
 def holds_gguf_int8_codes(model):
     """Whether a layer holds int8 codes (an out-of-memory generate() frees them and retries)."""
     return model is not None and any(
-        "_unsloth_gguf_int8_codes" in m.__dict__ for m in model.modules()
+        "_unsloth_gguf_int8_codes" in m.__dict__ for m in _modules_and_shards(model)
     )
 
 
@@ -1582,7 +1636,7 @@ def drop_gguf_int8_codes(model, force = False):
         return
     modules = [
         module
-        for module in model.modules()
+        for module in _modules_and_shards(model)
         if (
             "_unsloth_gguf_int8_ok" in module.__dict__
             or "_unsloth_gguf_int8_codes" in module.__dict__
@@ -1679,6 +1733,38 @@ def _trainable_bytes(model, device):
     )
 
 
+_GGUF_INT8_ROLLOUTS = "_unsloth_gguf_int8_rollouts"
+
+
+def settle_gguf_int8_rollouts(model, rollouts):
+    """Int8 gains little when answers are written inside the step: GRPO on Gemma 4 E4B took 4.32 s with it, 4.35 s without, for 3.4 GB more."""
+    if model is None or not _gguf_int8_live_mode()[1]:
+        return
+    roots = _gguf_int8_roots(model)
+    if rollouts == any(_GGUF_INT8_ROLLOUTS in root.__dict__ for root in roots):
+        return
+    ids = _marked_gguf_bases(model) - (_gguf_int8_fused_bases(model) or set())
+    bases = [m for m in model.modules() if id(m) in ids]
+    if not bases:
+        return
+    for root in roots:
+        if rollouts:
+            root.__dict__[_GGUF_INT8_ROLLOUTS] = True
+        else:
+            root.__dict__.pop(_GGUF_INT8_ROLLOUTS, None)
+    held = any("_unsloth_gguf_int8_codes" in base.__dict__ for base in bases)
+    for base in bases:
+        base.__dict__.pop(_GGUF_INT8_TIGHT, None)
+        if not rollouts and base.__dict__.pop("_unsloth_gguf_int8_auto_refused", None):
+            base.__dict__.pop("_unsloth_gguf_int8_ok", None)
+    prepare_gguf_int8(model)
+    if rollouts and held:
+        print(
+            "Unsloth: this trainer writes its answers inside the step, where int8 saves no time: the packed GGUF base "
+            "stays as is (UNSLOTH_GGUF_LORA_INT8=1 forces int8)."
+        )
+
+
 def settle_tight_gguf_int8(model, can_retry):
     if model is None:
         return 0
@@ -1715,10 +1801,15 @@ def prepare_gguf_int8(model):
     enabled, auto = _gguf_int8_live_mode()
     if model is None:
         return 0
+    mark_gguf_fused_lora(model)
     roots = _gguf_int8_roots(model)
     if not enabled or (auto and any(_GGUF_INT8_LEFT in root.__dict__ for root in roots)):
         drop_gguf_int8_codes(model)
         return 0
+    from .float8_training import _tensor_parallel_pending, _tensor_parallel_shards
+
+    if _tensor_parallel_pending() and not _tensor_parallel_shards(model):
+        return 0  # each rank prepares its own blocks once tensor parallel has cut them
     try:
         from .float8_training import _block_swapped_modules
         swapped = _block_swapped_modules(model)
@@ -1729,11 +1820,15 @@ def prepare_gguf_int8(model):
     marked = False
     fsdp = any(root.__dict__.get(_GGUF_INT8_FSDP) for root in _gguf_int8_roots(model))
     fused = _gguf_int8_fused_bases(model) if auto or fsdp else None
+    if fused is not None and not fsdp:
+        if not any(_GGUF_INT8_ROLLOUTS in root.__dict__ for root in roots):
+            fused = fused | _marked_gguf_bases(model)
     unforced = []
     for module in model.modules():
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear):
             continue
+        base = _tp_shard(base)
         decided = base.__dict__.get("_unsloth_gguf_int8_ok")
         if decided is False and "_unsloth_gguf_packed_home" in base.__dict__:
             # A restore that ran out of memory when the layer was turned off: its blocks come back first.
@@ -2997,7 +3092,14 @@ def _install_gguf_metadata_memo():
     except Exception:
         _GGUF_METADATA_HOOKED.append(None)
         return
-    from .gguf_fast_metadata import copy_parsed, fast_load_gguf_checkpoint, fast_read_metadata
+    from .gguf_fast_metadata import (
+        _open_reader,
+        complete_gguf_config,
+        copy_parsed,
+        fast_load_gguf_checkpoint,
+        fast_read_metadata,
+        noting_metadata,
+    )
 
     # Same output, large arrays (the vocabulary) read whole instead of element by element.
     fast = fast_load_gguf_checkpoint(original) or original
@@ -3021,7 +3123,12 @@ def _install_gguf_metadata_memo():
             return fast(gguf_checkpoint_path, return_tensors)
         parsed = memo.get(key)
         if parsed is None:
-            parsed = memo[key] = fast(gguf_checkpoint_path, return_tensors)
+            with noting_metadata() as notes:
+                parsed = fast(gguf_checkpoint_path, return_tensors)
+                if not notes:  # read by the gguf package's own reader
+                    _open_reader(gguf_checkpoint_path)
+            complete_gguf_config(parsed["config"], notes)
+            memo[key] = parsed
         # Callers edit what they get (the config dict): never hand out the kept one.
         return copy_parsed(parsed)
 
@@ -3173,6 +3280,38 @@ def gguf_packed_retry_kwargs(
         ) from error
     print(f"{what}: loading it with gguf_packed = True.")
     return {**kwargs, GGUF_PACKED_KWARG: True}
+
+
+# transformers unpacks these wrongly: gemma4 loses its shared KV layers, score cap and layer scales, gpt-oss its RoPE.
+_MISREAD_UNPACKED_ARCHS = frozenset(("gemma4", "gpt-oss"))
+
+
+def packed_kwargs_if_misread(
+    model_name,
+    kwargs,
+    where,
+    base = None,
+):
+    """`base` is the adapter's base model, which holds the GGUF: the adapter's revision and subfolder do not apply."""
+    if kwargs.get(GGUF_PACKED_KWARG) or gguf_packed_supported() is not None:
+        return kwargs
+    if base:
+        model_name, where = base, {**where, "revision": None, "subfolder": None}
+    gguf_file = kwargs.get("gguf_file")
+    if where.get("subfolder") and isinstance(gguf_file, str):
+        gguf_file = f"{where['subfolder'].strip('/')}/{gguf_file}"
+    arch = _gguf_header_arch(
+        model_name,
+        gguf_file,
+        where.get("token"),
+        where.get("revision"),
+        where.get("cache_dir"),
+        bool(where.get("local_files_only")),
+    )
+    if arch not in _MISREAD_UNPACKED_ARCHS:
+        return kwargs
+    error = ValueError(f"GGUF model with architecture {arch} is not supported yet.")
+    return gguf_packed_retry_kwargs(error, kwargs) or kwargs
 
 
 def _forget_load_probes():
@@ -3365,6 +3504,7 @@ def gguf_packed_config_scope(fn):
         )
         if base:
             names.add(base)
+        kwargs = packed_kwargs_if_misread(name, kwargs, where, base)
         token = _GGUF_CONFIG_SOURCE.set((frozenset(names), gguf_file))
         scan = _scanning_gguf_splits()
         scan.__enter__()
@@ -6587,17 +6727,25 @@ def _gguf_packed_head():
 _FSDP2_PRELOAD = "_unsloth_fsdp2_preload"
 
 
+# What tp_native._load_gguf_slices leaves on the slice of a weight it read for this tensor parallel rank.
+_TP_SLICE_MARKS = ("_unsloth_tp_preloaded", "_unsloth_tp_full_shape", "_unsloth_tp_preload_ranks")
+
+
 def _packed_linear_of(weight, ggml_type, in_features, out_features, **kwargs):
     """UnslothGGUFLinear over the blocks; a sharded row chunk stays the chunk (the module keeps the whole shape)."""
     chunk = getattr(weight, _FSDP2_PRELOAD, None)
-    if chunk is None:
+    tp_slice = {k: v for k, v in weight.__dict__.items() if k in _TP_SLICE_MARKS}
+    if chunk is None and not tp_slice:
         return UnslothGGUFLinear.from_packed(
             weight.data, ggml_type, in_features, out_features, **kwargs
         )
-    whole = torch.empty(tuple(chunk["shape"]), dtype = weight.dtype, device = "meta")
+    shape = tp_slice["_unsloth_tp_full_shape"] if chunk is None else chunk["shape"]
+    whole = torch.empty(tuple(shape), dtype = weight.dtype, device = "meta")
     module = UnslothGGUFLinear.from_packed(whole, ggml_type, in_features, out_features, **kwargs)
     packed = nn.Parameter(weight.data, requires_grad = False)
-    setattr(packed, _FSDP2_PRELOAD, chunk)
+    if chunk is not None:
+        setattr(packed, _FSDP2_PRELOAD, chunk)
+    packed.__dict__.update(tp_slice)
     module.weight_packed = packed
     _set_type_tag(module)
     return module

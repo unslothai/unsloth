@@ -27,8 +27,7 @@ _GA = 4
 def dora_mod(monkeypatch):
     from torch.optim import optimizer
 
-    # Reloaded copies install global hooks and replace the custom op's implementation.
-    # Keep both local to the test so later compiled optimizers cannot inherit them.
+    # Keep reloads' global hooks and op rebinding test-local.
     monkeypatch.setattr(
         optimizer, "_global_optimizer_post_hooks", optimizer._global_optimizer_post_hooks.copy()
     )

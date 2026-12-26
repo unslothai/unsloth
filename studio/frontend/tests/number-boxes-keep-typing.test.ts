@@ -115,8 +115,7 @@ function load(hooks: ReturnType<typeof react>) {
   return { dropoutRow, denoiseBox, NumberInput };
 }
 
-/** Types into a number input the way a browser and React do: a half-typed number reads as empty, and
- * a value prop that differs from it replaces the text. */
+/** As in browsers and React, a half-typed number reads as empty. */
 function type(render: () => Node, keys: string) {
   const reads = (text: string) =>
     /^-?(\d+|\d*\.\d+)(e[+-]?\d+)?$/i.test(text) ? text : /^\d+\.$/.test(text) ? text.slice(0, -1) : "";

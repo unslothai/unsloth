@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CUDA prices Inkling 2's pinned experts beside the prompt cache the plan gives, not beside the 8 GB default
-(UNSLOTH_MOE_PIN_SIZED_CACHE: "0" sets the 8 GB aside, "on" does it for every MoE)."""
-
 from __future__ import annotations
 
 import sys

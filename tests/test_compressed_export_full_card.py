@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An FP8 / FP4 export goes on with the CPU when the card is too full, at the start or later on."""
-
 import ast
 import importlib.util
 import json
@@ -49,7 +47,7 @@ def _card(monkeypatch, *free):
 
 
 def test_what_an_export_needs_on_the_card(tmp_path, monkeypatch):
-    # About Qwen3-4B, which took 8.29 GB as FP8 and at most 11.56 GB as NVFP4.
+    # About Qwen3-4B: 8.29 GB as FP8, at most 11.56 GB as NVFP4.
     layers = {f"{i}.up_proj.weight": (9728, 2560) for i in range(145)}
     folder = _checkpoint(
         tmp_path / "m", layers | {"wte.weight": (151936, 2560), "norm.weight": (2560,)}
@@ -57,7 +55,7 @@ def test_what_an_export_needs_on_the_card(tmp_path, monkeypatch):
     (folder / "config.json").write_text(json.dumps({"vocab_size": 151936}))
     fp8, fp4 = (child._card_bytes_needed(str(folder), s) for s in ("FP8_DYNAMIC", "NVFP4A16"))
     assert 8.29 * GB < fp8 < 9 * GB < fp4 < 11.56 * GB
-    # A model that keeps the size of its vocabulary elsewhere.
+    # A model that keeps its vocab_size in text_config.
     (folder / "config.json").write_text(json.dumps({"text_config": {"vocab_size": 151936}}))
     assert child._card_bytes_needed(str(folder), "FP8_DYNAMIC") == fp8
     _card(monkeypatch, 6 * GB)
@@ -134,7 +132,6 @@ def test_a_card_that_fills_up_later(tmp_path, monkeypatch, capsys):
         with pytest.raises(ValueError):
             _run(monkeypatch, tmp_path, *flags, error = error)
         assert text in capsys.readouterr().out
-    # Any other error is not taken for a full card.
     with pytest.raises(KeyError):
         _run(monkeypatch, tmp_path, "--or-cpu", error = KeyError("weight"))
 
@@ -152,7 +149,6 @@ def test_the_cpu_run_does_not_see_the_card(tmp_path, monkeypatch):
 
 @pytest.fixture
 def parent(monkeypatch, tmp_path):
-    """The two functions of save.py, without the rest of the package."""
     names = ("_enough_ram_to_quantize", "_run_compressed_quantize")
     tree = ast.parse((ROOT / "save.py").read_text(encoding = "utf-8"))
     body = [x for x in tree.body if isinstance(x, ast.FunctionDef) and x.name in names]
@@ -204,7 +200,7 @@ def test_only_once_and_only_for_a_full_card(parent, tmp_path):
 def test_samples_or_little_ram_keep_the_card(parent, tmp_path, name):
     parent.run(str(tmp_path), str(tmp_path / "o"), True)
     (tmp_path / "model.safetensors").unlink()
-    # 100 MB of weights, 2.15 GB of RAM needed.
+    # 100 MB of weights needs 2.15 GB of RAM.
     with open(tmp_path / name, "wb") as file:
         file.truncate(10**8)
     parent.ram = 21 * GB // 10
@@ -213,7 +209,6 @@ def test_samples_or_little_ram_keep_the_card(parent, tmp_path, name):
     parent.ram = 22 * GB // 10
     parent.run(str(tmp_path), str(tmp_path / "o"), False)
     assert parent.ran[2:] == [["--or-cpu"]]
-    # The size is not known.
     (tmp_path / name).unlink()
     parent.run(str(tmp_path), str(tmp_path / "o"), False)
     assert parent.ran[3:] == [[]]

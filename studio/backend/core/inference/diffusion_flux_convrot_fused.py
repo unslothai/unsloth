@@ -23,6 +23,7 @@ buffer (the weights become row slices of it, so memory is unchanged; bit-identic
 from __future__ import annotations
 
 import functools
+import logging
 import os
 import threading
 from typing import Any, Optional
@@ -1202,23 +1203,52 @@ def _rotated_linears(transformer: Any) -> int:
     )
 
 
+def _onload_cards(transformer: Any) -> tuple:
+    if type(transformer).__name__ != "Flux3Transformer2DModel":
+        return ()
+    try:
+        from .rocm_bf16 import is_rocm_torch
+
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
+            return ()
+        from .diffusion_memory import _offload_groups
+
+        devices = [getattr(g, "onload_device", None) for g in _offload_groups(transformer) or ()]
+        cards = {torch.device(d) for d in devices if d is not None}
+        return tuple(
+            sorted(
+                {
+                    torch.cuda.current_device() if d.index is None else d.index
+                    for d in cards
+                    if d.type == "cuda"
+                }
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger(__name__).debug("diffusion.flux_convrot_fused: no onload card (%r)", exc)
+        return ()
+
+
 def _arm_cards(transformer: Any, logger: Any = None) -> list:
-    """``rotq_h16x`` on every card the denoiser sits on (outside any trace / capture)."""
+    """Arm the rotation kernels on resident cards and a streamed FLUX.3's compute card (outside any trace / capture); ``merge_qkv`` rewrites the weights, so it stays resident only."""
     from .diffusion_convrot_quant import _arm_gelu, _arm_producer
     from .diffusion_int8_fused import resident_cuda_cards
 
+    onload: tuple = ()
     if type(transformer).__name__ == "FluxTransformer2DModel":
         cards = [
             index for index in resident_cuda_cards(transformer) or () if _arm_gelu(index, logger)
         ]
     else:
-        cards = [index for index in resident_cuda_cards(transformer) or () if _arm_producer(index)]
+        resident = resident_cuda_cards(transformer)
+        onload = () if resident else _onload_cards(transformer)
+        cards = [index for index in resident or onload if _arm_producer(index)]
     try:
         merge_qkv(transformer, logger)
     except Exception as exc:  # noqa: BLE001 - optimisation only: three GEMMs stay
         if logger is not None:
             logger.info("diffusion.flux_convrot_fused: Q / K / V kept as three GEMMs (%s)", exc)
-    _step.try_install(transformer, logger)
+    _step.try_install(transformer, logger, onload)
     if logger is not None:
         logger.info(
             "diffusion.flux_convrot_fused: %d swapped rotated int8 Linears; producer-fused rotation on cards %s",

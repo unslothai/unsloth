@@ -1,19 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Badges decide from both requested and engaged values, so a declined explicit request is visible. */
-
-// Shared by image and video status payloads; declared here to avoid importing either feature.
 export interface ResolvedControl {
   value: string | boolean | null;
-  // Absent on older backends.
   requested?: string | boolean | null;
   source: "auto" | "explicit";
-  // "applied" | "fell_back" | "unsupported". Absent on older backends, which only ever applied.
+  // "applied" | "fell_back" | "unsupported"; absent on older backends.
   status?: string;
   reason: string;
-  // int8_attention: whether Studio's INT8 attention kernel engaged (boolean), which build, how many modules.
-  // attention_backend: the backend the modules run, its module count (null if uncountable), `routed` counts.
   engaged?: boolean | string;
   impl?: string | null;
   modules?: number | null;
@@ -28,7 +22,6 @@ export interface ResolvedBadgeInfo {
   tooltip: string;
 }
 
-// Toast title for an explicit precision the backend refuses (409 or load-progress error).
 export const PRECISION_REFUSAL_TITLE = "Requested precision is not available";
 
 /** Mirrors the backend constant. */
@@ -53,7 +46,6 @@ function isOff(value: string | boolean | null | undefined): boolean {
 
 const ENGINE_LABELS: Record<string, string> = { sd_cpp: "Native", diffusers: "Diffusers", mlx: "MLX" };
 
-/** The engaged value of a resolved Advanced control, formatted for its badge. */
 export function formatResolvedValue(key: string, value: string | boolean | null | undefined): string {
   if (key === "cpu_offload") return value ? "On" : "Off";
   if (key === "engine" && typeof value === "string") {
@@ -64,16 +56,11 @@ export function formatResolvedValue(key: string, value: string | boolean | null 
   if (value === "_native_cudnn" || value.toLowerCase() === "cudnn") return "cuDNN";
   if (value === "sage_hub") return "SAGE";
   if (value === "unsloth_int8") return "INT8";
-  // Deferred speed auto: the dense pipe compiles on the 3rd image.
   if (value === "deferred") return "On from 3rd image";
   return value.toUpperCase();
 }
 
-/**
- * `status` is authoritative, since some controls report in a different vocabulary than requested.
- * Only explicit decline statuses count, so an unknown newer status is not shown as a failure.
- * Older backends without `status` fall back to comparing requested and engaged values.
- */
+/** Unknown newer statuses are not shown as failures. */
 export function isResolvedHonored(resolved: ResolvedControl | undefined | null): boolean {
   if (!resolved) return true;
   if (resolved.source === "auto") return true;
@@ -87,7 +74,6 @@ export function isResolvedHonored(resolved: ResolvedControl | undefined | null):
   );
 }
 
-/** Null when the caller set it and got it. A declined request shows both, e.g. "FP8 -> OFF". */
 export function resolvedBadge(
   key: string,
   resolved: ResolvedControl | undefined | null,
@@ -109,7 +95,6 @@ export function resolvedBadge(
   return { label: `Auto: ${engaged}`, tone: "auto", tooltip: resolved.reason };
 }
 
-/** A declined explicit request maps to the engaged value, so the select stops showing a stale ask. */
 export function resolvedSelectValue<T extends string>(
   resolved: ResolvedControl | undefined | null,
   toOption: (value: string) => T | null,
@@ -123,7 +108,6 @@ export function resolvedSelectValue<T extends string>(
   return toOption(String(source));
 }
 
-/** The backend the attention modules actually run (not the pick); null for native SDPA. */
 export function engagedAttentionBackend(status: {
   attention_backend?: string | null;
   resolved?: Record<string, ResolvedControl> | null;
@@ -133,7 +117,7 @@ export function engagedAttentionBackend(status: {
   return value && value !== "native" ? value : null;
 }
 
-/** Keep the user's pick on fallback: the badge says what ran, the next load retries the pick. */
+/** Keeps the user's pick on fallback, so the next load retries it. */
 export function resolvedRequestSelectValue<T extends string>(
   resolved: ResolvedControl | undefined | null,
   toOption: (value: string) => T | null,
@@ -146,11 +130,7 @@ export function resolvedRequestSelectValue<T extends string>(
   return toOption(String(requested));
 }
 
-/**
- * Keys only the load-time half of the record: the backend rewrites some entries at generation
- * time, which would reseed mid-session and overwrite a Precision picked but not yet loaded.
- * Attention keys only its request, since generation rewrites its `value`.
- */
+/** Omits values the backend rewrites at generation, to keep unloaded picks. */
 export function resolvedSeedKey(
   resolved: Record<string, ResolvedControl> | null | undefined,
 ): string | null {
@@ -167,7 +147,6 @@ export function resolvedSeedKey(
     part(resolved.attention_backend, false),
     part(resolved.int8_attention, true),
     part(resolved.family_override, true),
-    // The ask, not the outcome: a reload with another lora_fuse choice reseeds the Merge LoRA select.
     part(resolved.lora_fuse, false),
   ].join("|");
 }
@@ -191,10 +170,6 @@ export function engineWeightsPrompt(
   return Boolean(status?.loaded && isNativeEngineStatus(status) && status.parses_prompt_attention !== false);
 }
 
-/**
- * BF16 is the last resort: GGUF and native sd.cpp loads run the checkpoint's own quantisation.
- * single_file loads are upcast to `torch_dtype`, so they read the dtype like any dense load.
- */
 export function denseTransformerBuildLabel(status: {
   model_kind?: string | null;
   dtype?: string | null;
@@ -203,7 +178,6 @@ export function denseTransformerBuildLabel(status: {
   return denseDtypeLabel(status.dtype);
 }
 
-/** Loaded transformer precision: engaged quant, else GGUF as stored, else dense dtype; null when nothing is loaded. */
 export function loadedTransformerPrecisionLabel(status: {
   loaded?: boolean;
   transformer_quant?: string | null;
@@ -221,7 +195,6 @@ export function loadedTransformerPrecisionLabel(status: {
   return denseDtypeLabel(status.dtype);
 }
 
-/** CPU, older accelerators and fp16-incompatible families load in other dtypes; unknown is BF16. */
 function denseDtypeLabel(dtype: string | null | undefined): string {
   const text = String(dtype ?? "").trim().toLowerCase();
   if (text.includes("bfloat16") || text === "bf16") return "BF16";
@@ -231,7 +204,7 @@ function denseDtypeLabel(dtype: string | null | undefined): string {
   return "BF16";
 }
 
-/** sd.cpp has no runtime TE quant, so a null there means "as stored", not BF16. */
+/** "gguf" means as stored, not BF16: sd.cpp has no runtime TE quant. */
 export function denseTextEncoderBuildLabel(status: { dtype?: string | null }): string {
   return status.dtype === "gguf" ? "As in checkpoint" : denseDtypeLabel(status.dtype);
 }
@@ -260,7 +233,6 @@ export function denoiserPlacement(
   return (denoiserOffload && DENOISER_PLACEMENTS[denoiserOffload]) || null;
 }
 
-/** sd.cpp never runs the memory planner, so an absent `memory_mode` reports the offload alone. */
 export function memoryRecipeValue(
   memoryMode: string | null | undefined,
   offloadPolicy: string | null | undefined,

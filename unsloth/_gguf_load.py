@@ -404,7 +404,8 @@ def recorded_gguf_retry_kwargs(model_name, kwargs):
     return {
         **kwargs,
         "gguf_file": recorded["gguf_file"],
-        "gguf_packed": recorded["gguf_packed"] if packed is None else packed,
+        # None, not a recorded False: only the user's own False refuses a GGUF that now loads packed.
+        "gguf_packed": (recorded["gguf_packed"] or None) if packed is None else packed,
     }
 
 

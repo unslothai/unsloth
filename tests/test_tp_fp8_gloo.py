@@ -236,15 +236,16 @@ def _case_refusals(rank, world):
         out["bad_scale"] = None
     except ValueError as e:
         out["bad_scale"] = str(e)
-    # The fp8 training layer marker stays refused.
-    model = _fp8_model("row")
-    m = model.base_model.model.model.layers[0].mlp.up_proj.base_layer
-    m.__dict__["_unsloth_fp8_lora"] = True
+    # INT8 full finetuning: its layers would run in 16-bit on the shards.
+    model = build(LLAMA, SIZES)
+    model.base_model.model.model.layers[0].mlp.up_proj.base_layer.__class__ = type(
+        "Int8TrainingLinear", (torch.nn.Linear,), {}
+    )
     try:
         tpn.apply_tensor_parallel(model, mesh["tp"])
-        out["fp8_lora"] = None
+        out["int8_full"] = None
     except ValueError as e:
-        out["fp8_lora"] = str(e)
+        out["int8_full"] = str(e)
     # A 16-bit weight with a leftover weight_scale_inv shards as on main (its forward ignores the scale).
     model = build(LLAMA, SIZES)
     m = model.base_model.model.model.layers[0].mlp.up_proj.base_layer
@@ -338,5 +339,5 @@ def test_tp2_fp8_refusals_leave_the_model_untouched():
         assert "column sharding would split weight_scale_inv blocks" in (res["misaligned"] or "")
         assert res["unchanged"]
         assert "only per-tensor, per-row (out, 1) and block" in (res["bad_scale"] or "")
-        assert "fp8 training layers" in (res["fp8_lora"] or "")
+        assert "INT8 full finetuning" in (res["int8_full"] or "")
         assert res["bf16_scale_inv"]

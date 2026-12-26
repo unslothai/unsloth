@@ -32,8 +32,6 @@ export function PillTabs({
   compact?: boolean;
   dataTour?: string;
   disabled?: boolean;
-  /** Size each tab to its label instead of equal widths. Tabs only shrink
-   * when their combined intrinsic width exceeds the available space. */
   fit?: boolean;
 }) {
   const pillId = useId();
@@ -45,7 +43,7 @@ export function PillTabs({
       className={cn(
         "hub-menu-trigger hub-tab-toggle relative inline-flex items-center rounded-full",
         compact ? "h-7" : "h-(--picker-control-h)",
-        // Do not stretch in a flex-column parent, and never compress so the last tab keeps its padding.
+        // Never compress, so the last tab keeps its padding.
         fit && "w-fit max-w-full shrink-0 self-start",
         className,
       )}
@@ -56,7 +54,6 @@ export function PillTabs({
           type="button"
           role="tab"
           aria-selected={value === tab.value}
-          // Roving tabindex (WAI-ARIA tablist); ArrowDown bubbles to the picker's enter-the-list handler.
           tabIndex={value === tab.value ? 0 : -1}
           disabled={disabled || tab.disabled}
           title={tab.title}
@@ -90,8 +87,7 @@ export function PillTabs({
         >
           {value === tab.value && <SegmentedPill group={`${pillId}-pill`} />}
           {tab.icon}
-          {/* Consumers target the label by this marker; a bare `> span`
-              would also match the pill. */}
+          {/* Consumers target the label by this marker; a bare `> span` would match the pill. */}
           <span data-pill-tab-label className="min-w-0 truncate">
             {tab.label}
           </span>

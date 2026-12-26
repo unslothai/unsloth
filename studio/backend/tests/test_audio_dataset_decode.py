@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Audio datasets stay readable when torchcodec cannot load its FFmpeg libraries."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -32,7 +30,6 @@ def _wav_bytes(samples = 1600, sampling_rate = 16000):
 
 @pytest.fixture
 def broken_torchcodec(monkeypatch):
-    """What disable_torchcodec_if_broken leaves behind on a host with no FFmpeg."""
     from datasets import config
     from datasets.features.audio import Audio
 
@@ -67,7 +64,7 @@ def test_the_soundfile_decoder_resamples_to_the_cast_rate(broken_torchcodec):
 
 
 def _m4a_bytes(seconds = 1.0, sampling_rate = 22050):
-    """An AAC file in an MP4 container: what torchcodec decoded and libsndfile cannot."""
+    """AAC in an MP4 container, which libsndfile cannot read."""
     av = pytest.importorskip("av")
     t = np.arange(int(seconds * sampling_rate)) / sampling_rate
     tone = (0.5 * np.sin(2 * np.pi * 440 * t)).astype("float32")
@@ -108,7 +105,7 @@ def test_an_m4a_row_decodes_through_pyav_when_torchcodec_is_broken(broken_torchc
 
 
 def _two_stream_m4a_bytes(rate = 22050, freqs = (440, 880)):
-    """One MP4 holding two AAC tracks, a tone per stream; the second is the one a stream_index must reach."""
+    """The second AAC track is the one a stream_index must reach."""
     av = pytest.importorskip("av")
     t = np.arange(rate) / rate
     buf = io.BytesIO()
@@ -152,7 +149,6 @@ def test_the_stream_index_selects_the_track(broken_torchcodec):
 
 
 def test_a_missing_index_picks_the_default_track_not_the_first(broken_torchcodec, tmp_path):
-    # Default disposition beats position, as in av_find_best_stream.
     import shutil
     import subprocess
 
@@ -196,7 +192,7 @@ def test_a_missing_index_picks_the_default_track_not_the_first(broken_torchcodec
 
 
 def test_a_channel_first_array_round_trips_through_the_encoder(broken_torchcodec):
-    # torchcodec gives (channels, samples); libsndfile wants (frames, channels).
+    # torchcodec: (channels, samples); libsndfile: (frames, channels).
     from datasets import Audio, Dataset
 
     assert audio_decode.ensure_audio_decoding() is True
@@ -372,8 +368,7 @@ def test_ffmpeg_on_path_needs_every_library(monkeypatch, tmp_path):
 
 
 def test_a_stereo_source_keeps_its_frames(broken_torchcodec):
-    """soundfile returns (frames, channels), torchcodec (channels, frames): the wrong
-    axis collapsed a clip to one sample per channel and trained on near-silence."""
+    """A swapped frame/channel axis trains on near-silence."""
     from datasets import Audio, Dataset
 
     buf = io.BytesIO()
@@ -386,7 +381,7 @@ def test_a_stereo_source_keeps_its_frames(broken_torchcodec):
 
 
 def test_a_decoder_that_cannot_resample_reports_unusable(monkeypatch, broken_torchcodec):
-    """Every trainer cast names a target rate, so soundfile alone is not enough."""
+    """Trainers cast to a target rate, so soundfile alone is not enough."""
     import builtins
 
     real_import = builtins.__import__
@@ -401,13 +396,11 @@ def test_a_decoder_that_cannot_resample_reports_unusable(monkeypatch, broken_tor
 
 
 def test_the_dataset_format_check_installs_the_decoder():
-    """The preview reads audio rows, so the wiring is the fix, not the module."""
     import inspect
 
     from hub.services.datasets import formatting
 
-    # check_format_response reads its rows through load_preview_slice (#13850), so the decoder
-    # has to be installed there, ahead of every tier that can decode an audio row.
+    # Reads go through load_preview_slice (#13850), so install the decoder ahead of every tier.
     check = inspect.getsource(formatting.check_format_response)
     assert "load_preview_slice(" in check, "check-format no longer reads through load_preview_slice"
     loader = inspect.getsource(formatting.load_preview_slice)
@@ -434,7 +427,7 @@ def test_the_audio_trainer_paths_install_the_decoder():
 def test_a_concurrent_first_install_captures_the_original_encode_once(
     monkeypatch, broken_torchcodec
 ):
-    """Concurrent first installs must capture the original encode once, or the shim recurses into itself."""
+    """Concurrent first installs must capture the original encode once, or the shim recurses."""
     import threading
 
     from datasets.features.audio import Audio
@@ -467,7 +460,6 @@ def test_a_concurrent_first_install_captures_the_original_encode_once(
 
 
 def test_a_multi_repo_mapping_picks_the_token_of_the_source_repo():
-    """Takes the token of the URL's own repo, since another repo's credential must not reach this host."""
     from datasets import config
 
     tokens = {"org/first": "token-first", "org/second": "token-second"}
@@ -479,7 +471,7 @@ def test_a_multi_repo_mapping_picks_the_token_of_the_source_repo():
 
 
 def test_a_chained_url_is_keyed_on_the_repo_it_actually_fetches():
-    """Compressed streaming shards arrive as "zip://inner::https://outer" chains."""
+    """Streaming shards arrive as zip://inner::https://outer chains."""
     from datasets import config
 
     tokens = {"org/first": "token-first", "org/second": "token-second"}
@@ -496,7 +488,6 @@ def test_an_unknown_host_gets_no_token_when_the_mapping_is_ambiguous():
 
 
 def test_a_repo_absent_from_the_mapping_sends_no_credential():
-    """A public repo mixed in with private ones must not borrow their token."""
     tokens = {"org/private": "token-private"}
     url = "hf://datasets/org/public@main/data/clip.wav"
     assert audio_decode._token_for_url(url, tokens) is None

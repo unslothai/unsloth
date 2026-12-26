@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/optimizers/flat_adamw8bit.py on the CPU: eligibility, install and the fused step itself.
-
-bitsandbytes >= 0.50 steps blockwise 8-bit Adam on CPU tensors, so the fused path runs here bitwise
-against the stock step with the module's device type switched to "cpu" (the default-stream check is
-CUDA-only and is stubbed; its own test flips it)."""
+"""bitsandbytes >= 0.50 runs blockwise 8-bit Adam on CPU, so the fused path is tested there."""
 
 import copy
 import importlib.util
@@ -136,9 +132,6 @@ def _pair(
     return pa, pb, oa, ob
 
 
-# ---- the fused step: parity, chunking, engagement --------------------------------------------------
-
-
 @needs_cpu_kernels
 @pytest.mark.parametrize("cls_name", ["Adam", "AdamW", "Adam8bit", "AdamW8bit"])
 @pytest.mark.parametrize("chunk", ["4096", "12288", "1e9"])
@@ -156,7 +149,6 @@ def test_bitwise_equal_to_stock(cpu, monkeypatch, cls_name, chunk):
 
 @needs_cpu_kernels
 def test_checkpoint_resume_and_move_to_device(cpu):
-    # Row 3: both forms of move_to_device reach bitsandbytes; the restored state is repacked.
     pr = _params()
     orf = _make(pr)
     _run(orf, pr, 6)
@@ -192,9 +184,6 @@ def test_empty_group_and_hooks_once(cpu):
     _grads(p, 0)
     assert opt.step(closure = lambda: torch.tensor(3.0)).item() == 3.0
     assert calls == ["pre", "post"] and _fused(opt) == 1
-
-
-# ---- optimizer-wide eligibility: every row falls back to the stock step, bitwise ------------------
 
 
 def _flip_stream(s, opt, params):
@@ -263,8 +252,7 @@ def test_row7_replaced_member_rebuilds_plan(cpu):
     live_b = pb[:8] + [pb[-1]] + pb[9:12]
     _run(oa, live_a, 2, start = 2)
     _run(ob, live_b, 2, start = 2)
-    # The new member has no state (then a younger step counter): stock from here, as it must be,
-    # and the cached plan never touches the removed parameter.
+    # The new member has no state, so steps run stock; the plan never touches the removed one.
     assert _fused(ob) == 2
     assert torch.equal(removed_b, removed_before)
     _same(live_a, live_b, oa, ob)
@@ -280,7 +268,7 @@ def test_row9_ineligible_later_group_allocates_nothing(cpu):
     plans = ob.__dict__.get("_unsloth_flat_plans", {})
     assert not any(plan["packed"] for plan in plans.values())
     for p in pb:
-        assert ob.state[p]["state1"]._base is None  # never rebound into a packed buffer
+        assert ob.state[p]["state1"]._base is None
     _same(pa, pb, oa, ob)
 
 
@@ -306,7 +294,6 @@ def test_row5_pack_oom_falls_back_untouched(cpu, monkeypatch):
     _run(ob, pb, 1)
     monkeypatch.setattr(flat.torch, "empty", real_empty)
     assert _fused(ob) == 0
-    # The failed chunk kept its own tensors; the step ran stock.
     (s0, e0), (s1, e1) = _multi_segments(ob)[:2]
     assert all(ob.state[p]["state1"]._base is not None for p in pb[s0:e0])
     assert all(ob.state[p]["state1"]._base is None for p in pb[s1:e1])
@@ -341,8 +328,7 @@ def test_row21_chunk_failure_keeps_counters_consistent(cpu, monkeypatch):
 
 
 def _raise_oom_in(monkeypatch, when):
-    """torch.empty / torch.cat called from the module raise OOM when they would allocate and
-    when(frame) holds (torch.cat with out= writes into an existing buffer and is let through)."""
+    """torch.cat with out= writes into an existing buffer, so it is let through."""
     import sys
 
     real_empty, real_cat, raised = torch.empty, torch.cat, []
@@ -364,8 +350,7 @@ def _raise_oom_in(monkeypatch, when):
 
 @needs_cpu_kernels
 def test_oom_after_first_update_cannot_happen(cpu, monkeypatch):
-    # Any allocation the fused step makes once a parameter has been updated fails: the step must
-    # still complete, bitwise the stock one, with every counter advanced once.
+    # Allocations after the first parameter update fail; the step must still complete.
     pa, pb, oa, ob = _pair()
     _run(oa, pa, 2)
     _run(ob, pb, 1)
@@ -534,7 +519,6 @@ def test_row22_row24_offload_and_parking_run_stock(cpu):
     _run(ob, pb, 1, start = 1)
     assert _fused(ob) == 1
     _same(pa, pb, oa, ob)
-    # Programmatic offload_optimizer_state drops the packed buffers and the step runs stock.
     del ob.__dict__["_unsloth_flat_disabled"]
     assert ob.__dict__["_unsloth_flat_plans"]
     assert offload.offload_optimizer_state(ob, pin_memory = False) is None  # CPU params: no-op
@@ -570,9 +554,6 @@ def test_pickle_roundtrip_is_stock_class(cpu):
     _run(ob, pb, 1)
     clone = pickle.loads(pickle.dumps(ob))
     assert type(clone) is bnb.optim.AdamW8bit
-
-
-# ---- static eligibility: options, wrappers, install refusals ------------------------------------
 
 
 class _FakeParam:
@@ -636,7 +617,7 @@ def test_install_refusals(cpu):
     opt.update_step = opt.update_step
     assert flat.install_flat_adamw8bit(opt) is None
     opt = _make(_params())
-    opt.step = lambda *a, **k: None  # some other instance step wrapper
+    opt.step = lambda *a, **k: None
     assert flat.install_flat_adamw8bit(opt) is None
 
 
@@ -677,9 +658,6 @@ def test_nested_profile_wrapper_declined():
 
     A.step = outer
     assert flat._stock_step_for(A) is None
-
-
-# ---- Trainer / distributed install points --------------------------------------------------------
 
 
 def _trainer(**attrs):
@@ -753,7 +731,7 @@ def test_hook_installs_at_create_optimizer_and_rechecks(cpu):
     trainer.optimizer = _make(_params())
     assert trainer.create_optimizer() is trainer.optimizer
     assert calls == [1] and type(trainer.optimizer)._unsloth_flat_adamw8bit
-    # FSDP switched on after Trainer.__init__ (before create_optimizer): the class stays stock.
+    # FSDP enabled after Trainer.__init__ but before create_optimizer keeps the stock class.
     trainer.is_fsdp_enabled = True
     trainer.optimizer = _make(_params())
     trainer.create_optimizer()
@@ -761,8 +739,7 @@ def test_hook_installs_at_create_optimizer_and_rechecks(cpu):
 
 
 def test_localize_restores_flat_class_for_fsdp2(cpu):
-    # accelerate FSDP2 prepare -> _localize_or_refuse_bnb -> localize_bnb_optimizer: the flat class
-    # overrides step, so the plain-class check refused it and the Trainer raised ValueError.
+    # The flat class overrides step; FSDP2 localizing must still accept it, not raise.
     opt = _make(_params())
     assert flat.install_flat_adamw8bit(opt) is opt
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: 1.0)
@@ -810,8 +787,7 @@ def test_install_refuses_dtensor_params(cpu, _single_rank_gloo):
 
 @needs_cpu_kernels
 def test_real_trainer_installs_before_prepare(cpu, monkeypatch, tmp_path):
-    # Row 10: transformers 5.x prepares the optimizer before create_scheduler; Accelerate (fp16
-    # GradScaler) captures optimizer.step at prepare, so the fused class must be in place by then.
+    # transformers 5.x with Accelerate captures optimizer.step at prepare; install before it.
     transformers = pytest.importorskip("transformers")
     from accelerate import Accelerator
 

@@ -20,11 +20,14 @@ import structlog
 from utils.llama_cpp_freshness import (
     _INSTALL_MARKER_NAME,
     check_prebuilt_freshness,
+    is_behind,
+    latest_is_confirmed,
     latest_published_release,
     latest_release_assets,
     parse_base_build,
     read_install_marker,
     reset_caches,
+    sizes_known,
     update_download_size_bytes,
 )
 from utils.llama_cpp_changelog import (
@@ -386,6 +389,8 @@ def _merge_whisper_status(status: dict, *, force_refresh: bool = False) -> dict:
         "update_size_bytes": sub.get("update_size_bytes"),
         "skip_reason": plan.get("skip_reason"),
     }
+    if plan.get("update_available") and sub.get("withdrawn"):
+        status["whisper"]["withdrawn"] = True
     status["update_component"] = "llama" if status["llama_update_available"] else None
     return status
 
@@ -398,13 +403,13 @@ def _whisper_retry_owed() -> bool:
 
 
 def _settle_whisper_rider(status: dict) -> dict:
-    """List a pending whisper.cpp release only beside a llama.cpp update, backend migration or audio.cpp update it can ride with, or for the Retry of a whisper phase that failed."""
+    """List a pending whisper.cpp release only beside a llama.cpp, backend or audio.cpp update, to retry a failed whisper phase, or to leave a withdrawn release."""
     whisper = status.get("whisper")
     if not whisper or not whisper.get("update_available"):
         return status
     if status.get("update_available") or status.get("backend_migration_available"):
         return status
-    if _whisper_retry_owed():
+    if whisper.get("withdrawn") or _whisper_retry_owed():
         status["update_available"] = True
         status["update_component"] = "whisper"
         return status
@@ -438,6 +443,8 @@ def _merge_audio_status(status: dict, *, force_refresh: bool = False) -> dict:
         "update_size_bytes": sub.get("update_size_bytes"),
         "skip_reason": plan.get("skip_reason"),
     }
+    if audio_update_available and sub.get("withdrawn"):
+        status["audio"]["withdrawn"] = True
     if audio_update_available:
         status["update_available"] = True
         if status.get("update_component") is None:
@@ -484,7 +491,12 @@ def get_update_changelog(
     latest = freshness.get("latest_tag")
     empty["installed_tag"] = freshness.get("installed_tag")
     empty["latest_tag"] = latest
-    if not freshness.get("behind") or not installed_full or not latest:
+    if (
+        not freshness.get("behind")
+        or freshness.get("withdrawn")
+        or not installed_full
+        or not latest
+    ):
         return empty
     # Answer about the caller's pair, not whatever the shared latest-release memo now holds: any other surface's forced status check advances it process-wide and the frontend rejects a mismatched answer, Retry included. Only while the install still matches.
     if latest_tag and installed_tag and installed_tag == empty["installed_tag"]:
@@ -556,7 +568,7 @@ def _llama_only_status(
 
     # Size of the prebuilt Update would download, for the banner. Only when an update is offered; fails open to None.
     update_size_bytes = None
-    if update_available:
+    if update_available and (not freshness.get("withdrawn") or force_refresh or sizes_known(repo)):
         try:
             update_size_bytes = update_download_size_bytes(
                 marker,
@@ -580,6 +592,7 @@ def _llama_only_status(
     return {
         "supported": bool(freshness.get("has_marker")),
         "update_available": update_available,
+        "withdrawn": bool(freshness.get("withdrawn")),
         "stale": bool(freshness.get("stale")),
         "installed_tag": installed,
         "latest_tag": latest,
@@ -868,6 +881,7 @@ def _run_llama_phase(
     rocm_gfx: Optional[str] = None,
     backend_request: Optional[str] = None,
     migration_target: Optional[str] = None,
+    withdrawn: bool = False,
 ) -> dict:
     """The llama phase of a chained update: put the backend into a maintenance state, run the installer for the latest prebuilt, then refresh caches so the next load uses the new build. Returns {to_tag, reload_required, message}; raises on failure. pin_release_tag pins the installer to that exact published release instead of letting it re-resolve "latest" (see start_update)."""
     backend = None
@@ -946,6 +960,12 @@ def _run_llama_phase(
         # A Vulkan asset name carries no arch, so the marker is the only record of the gfx an automatic AMD route used. Automatic only: elsewhere the asset has the arch and replaying it would assert ROCm on a host whose AMD GPU is gone. Advisory even then, applied only if this host's own probe finds none.
         if rocm_gfx and llama_backend == "auto":
             env["UNSLOTH_ROCM_GFX_REMEMBERED"] = rocm_gfx
+        if (
+            backend_request is not None
+            and pin_release_tag
+            and (prior_marker or {}).get("release_pinned")
+        ):
+            env["UNSLOTH_LLAMA_RELEASE_TAG"] = pin_release_tag
         installer_reasons: list[str] = []
         runs_on_cpu = _flow.stream_installer(
             cmd,
@@ -1052,7 +1072,12 @@ def _run_llama_phase(
                 f"install was kept.{reason_text} Try again later."
             )
         else:
-            message = f"Updated Unsloth optimized llama.cpp to {new_tag}.{reload_hint}"
+            message = (
+                f"Unsloth optimized llama.cpp is back on {new_tag}, because {prior_tag} has a fault "
+                f"and was taken back.{reload_hint}"
+                if withdrawn
+                else f"Updated Unsloth optimized llama.cpp to {new_tag}.{reload_hint}"
+            )
             if backend_moved:
                 _names = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": "CPU"}
                 _was = _names.get(prior_backend, prior_backend)
@@ -1381,6 +1406,24 @@ def _plan_llama_phase(backend_request: Optional[str] = None) -> dict:
         wanted_tag = (
             installed_release_tag if backend_request is not None else status.get("latest_tag")
         )
+        withdrawn = bool(status.get("withdrawn"))
+        if backend_request is None and (withdrawn or not latest_is_confirmed(repo)):
+            # Going back, or with a cached latest, installs only the build github.com names; an API answer alone cannot push one.
+            confirmed = _freshness_flow.latest_pointer_tag(repo)
+            if not withdrawn and is_behind(installed_release_tag, confirmed):
+                wanted_tag = confirmed
+            if confirmed != wanted_tag:
+                return {
+                    "skip_reason": "latest_unconfirmed",
+                    "refusal": {
+                        "started": False,
+                        "reason": "latest_unconfirmed",
+                        "message": (
+                            f"GitHub did not confirm {wanted_tag} as the latest release, so the "
+                            "installed Unsloth optimized llama.cpp was kept. Try again later."
+                        ),
+                    },
+                }
         pin_release_tag = None if sys.platform == "darwin" else wanted_tag
     elif backend_request is not None:
         return {
@@ -1430,6 +1473,7 @@ def _plan_llama_phase(backend_request: Optional[str] = None) -> dict:
         rocm_gfx = None
         # No pin: source-build detection resolves via --resolve-prebuilt latest, the same resolver the unpinned apply uses, so the two already agree.
         pin_release_tag = None
+        withdrawn = False
         migration = False
         migration_target = None
 
@@ -1456,6 +1500,7 @@ def _plan_llama_phase(backend_request: Optional[str] = None) -> dict:
             # So the caller keeps presenting this as the update it is, not the switch its backend_request would make it look like.
             "migration": migration,
             "migration_target": migration_target,
+            "withdrawn": withdrawn,
         }
     }
 
@@ -1534,8 +1579,18 @@ def _whisper_phase_plan(
     llama_will_run: bool,
     llama_skip_reason: Optional[str] = None,
     migration: bool = False,
+    llama_goes_back: bool = False,
 ) -> dict:
     """Whisper's half of the chained job: catch up on releases for an update, or re-pair with the new backend for a switch. A switch that installs nothing leaves llama's ggml where it was, so there is nothing to re-pair and a refused switch stays refused instead of becoming a whisper-only job. The exception is what a failed re-pair leaves behind: llama runs first and records the new backend, so a retryable whisper failure ends with llama on the requested backend and dictation still hardlinked to the old runtime, making a retry ``already_selected`` and stranding the user unless they switch away and back. So allow a repair-only job for that one refusal, and only while the pairing is genuinely stale."""
+    if llama_goes_back:
+        try:
+            from utils import whisper_cpp_update
+            follow = whisper_cpp_update.follow_llama_plan()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.debug("llama update: whisper follow probe failed", error = str(exc))
+            return {}
+        if follow.get("skip_reason") not in ("not_installed", "self_contained"):
+            return follow
     # A migration needs whisper's chained plan; the repair-only branch drops updates.
     if backend_request is None or migration:
         chained = (
@@ -1698,10 +1753,16 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
             llama_will_run = llama_spec is not None,
             llama_skip_reason = llama_plan.get("skip_reason"),
             migration = migration,
+            llama_goes_back = bool((llama_spec or {}).get("withdrawn")),
         )
         whisper_spec = (whisper_plan or {}).get("phase")
         # audio.cpp ships its own ggml, so a backend switch never touches it.
-        audio_plan = (_audio_chain_status() or {}) if backend_request is None or migration else {}
+        # Forced like the other two: a cached "latest" may have been taken back since.
+        audio_plan = (
+            (_audio_chain_status(force_refresh = True) or {})
+            if backend_request is None or migration
+            else {}
+        )
         audio_spec = audio_plan.get("phase")
         if (
             backend_request is None
@@ -1709,6 +1770,7 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
             and audio_spec is None
             and whisper_spec is not None
             and not whisper_spec.get("repair")
+            and not whisper_spec.get("withdrawn")
             and not whisper_retry
         ):
             # whisper.cpp rides along with a llama.cpp or audio.cpp update and never runs a job by itself.
@@ -1767,6 +1829,7 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
                             rocm_gfx = llama_spec.get("rocm_gfx"),
                             backend_request = llama_spec.get("backend_request"),
                             migration_target = llama_spec.get("migration_target"),
+                            withdrawn = bool(llama_spec.get("withdrawn")),
                         )
                     )
                     if llama_spec

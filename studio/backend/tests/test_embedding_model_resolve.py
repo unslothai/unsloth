@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fetch plan must name the same repo and file the loader uses, and the PUT must agree."""
-
 from pathlib import Path
 import sys
 import time
@@ -42,7 +40,6 @@ def _resolve(c, model = "unsloth/bge-small-en-v1.5"):
 
 
 def test_sentence_transformers_backend_points_at_the_model_repo(client, monkeypatch):
-    """No GGUF here: ST loads the repo itself, so the cache check is the plain snapshot probe."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
     import utils.utils as utils
 
@@ -74,8 +71,7 @@ def test_uncached_sentence_transformers_plan_reports_snapshot_size(client, monke
 
 
 def test_a_repo_with_no_loadable_checkpoint_is_refused_not_offered(client, monkeypatch):
-    """A feature-extraction repo with only GGUF passes the tag gate, so it must be refused rather
-    than offered for an ST download it cannot open."""
+    """A GGUF-only feature-extraction repo passes the tag gate but ST cannot open it."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
     monkeypatch.setattr(settings, "_st_weight_files", lambda m, t: None)
     import utils.utils as utils
@@ -107,7 +103,7 @@ def test_resolution_selects_the_backend_for_the_new_model_not_the_old_one(client
 
 @pytest.mark.parametrize(
     "runtime_available, can_load",
-    # ST cannot run at all, or it runs but cannot open this model (a repo saved by a newer major).
+    # ST cannot run at all, or it runs but cannot open this model (saved by a newer major).
     [(False, True), (True, False)],
 )
 def test_runtime_st_failure_is_planned_as_a_managed_gguf_download(
@@ -197,7 +193,6 @@ def test_sentence_transformers_local_path_is_already_present(client, monkeypatch
 
 
 def test_uncached_gguf_names_the_one_file_the_loader_would_open(client, monkeypatch):
-    """Fetch only the variant the embedder opens from the GGUF companion, not every quant."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
     monkeypatch.setattr(
         settings, "_cached_embedding_gguf", lambda candidates, require_variant: None
@@ -219,7 +214,6 @@ def test_uncached_gguf_names_the_one_file_the_loader_would_open(client, monkeypa
 
 
 def test_relaxed_cache_does_not_hide_the_preferred_online_variant(client, monkeypatch):
-    """Fallback is only the offline last resort, so it must not block the preferred download."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
     seen = []
 
@@ -260,8 +254,6 @@ def test_cached_gguf_asks_for_no_download(client, monkeypatch):
 
 
 def test_the_search_fallback_finds_an_off_convention_name(client, monkeypatch):
-    """The companion may not be named "<model>-GGUF" at all, so the owner's repos
-    are searched before giving up."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
     monkeypatch.setattr(
         settings, "_cached_embedding_gguf", lambda candidates, require_variant: None
@@ -284,8 +276,7 @@ def test_the_search_fallback_finds_an_off_convention_name(client, monkeypatch):
 
 
 def test_the_search_never_leaves_the_model_owner(monkeypatch):
-    """Picking unsloth/X must download unsloth's own weights. A repo name is not
-    proof of provenance, so a third party's "X-GGUF" is not an acceptable source."""
+    """A repo name is not proof of provenance, so third-party "X-GGUF" repos are not accepted."""
     seen: dict = {}
 
     class _Hit:
@@ -450,7 +441,6 @@ def _no_gguf_anywhere(monkeypatch):
 
 
 def test_no_gguf_falls_back_to_the_models_own_safetensors(client, monkeypatch):
-    """Safetensors cost 1 GB more memory but load, beating refusal or a stranger's conversion."""
     _no_gguf_anywhere(monkeypatch)
     monkeypatch.setattr(settings, "_safetensors_plan", lambda m, token: (m, ["model.safetensors"]))
     monkeypatch.setattr(settings, "_hf_snapshot_size", lambda repo, token: 4096)
@@ -521,7 +511,6 @@ def test_explicit_llama_policy_does_not_offer_safetensors(client, monkeypatch):
 
 
 def test_no_safetensors_fallback_for_a_model_st_cannot_open(client, monkeypatch):
-    """A llama-only model must not fall back to an ST download that ST cannot open."""
     from core.rag import embeddings
 
     _no_gguf_anywhere(monkeypatch)
@@ -542,8 +531,7 @@ def test_no_safetensors_fallback_for_a_model_st_cannot_open(client, monkeypatch)
 
 
 def test_a_spent_budget_does_not_undo_a_proven_incompatibility(client, monkeypatch):
-    """The backend check proves ST cannot open the model, then the GGUF search spends the whole budget. The
-    fallback check that follows cannot run, and must not answer "loadable" and offer the cached safetensors."""
+    """The check after a spent budget cannot run and must not answer "loadable"."""
     from core.rag import embeddings
 
     monkeypatch.setattr(embeddings.config, "EMBED_BACKEND", "auto")
@@ -600,7 +588,6 @@ def test_st_load_check_keeps_the_plan_once_the_resolve_budget_is_spent(monkeypat
 
 
 def test_the_fallback_stays_in_the_models_own_repo(monkeypatch):
-    """Same rule as the GGUF search: only the publisher is a source."""
     monkeypatch.setattr(settings, "_st_backend_available", lambda: True)
     monkeypatch.setattr(
         settings,
@@ -615,14 +602,12 @@ def test_the_fallback_stays_in_the_models_own_repo(monkeypatch):
 
 
 def test_a_gguf_only_install_is_not_offered_safetensors(monkeypatch):
-    """No torch here, so ST is not a working answer and the save reason stands."""
     monkeypatch.setattr(settings, "_st_backend_available", lambda: False)
     monkeypatch.setattr(settings, "_st_weight_files", lambda m, token: ["model.safetensors"])
     assert settings._safetensors_plan("acme/embedder", None) is None
 
 
 def test_nothing_anywhere_still_reports_the_save_reason(client, monkeypatch):
-    """Only when the name candidates, the Hub search AND safetensors come up empty."""
     _no_gguf_anywhere(monkeypatch)
     monkeypatch.setattr(settings, "_safetensors_plan", lambda m, token: None)
     body = _resolve(client, "unsloth/nothing-like-this").json()
@@ -634,7 +619,6 @@ def test_nothing_anywhere_still_reports_the_save_reason(client, monkeypatch):
 
 def test_a_local_gguf_is_already_the_artifact(client, monkeypatch):
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
-    # the test host has no llama-server binary
     monkeypatch.setattr(settings, "_llama_runtime_available", lambda: True)
     monkeypatch.setattr(settings, "_resolves_as_local_gguf", lambda m: True)
 
@@ -645,7 +629,6 @@ def test_a_local_gguf_is_already_the_artifact(client, monkeypatch):
 
 
 def test_candidates_follow_the_loader_order(monkeypatch):
-    """One helper builds them, so the picker cannot fetch a repo the loader would not open."""
     assert settings._embedding_gguf_candidates("acme/embedder") == [
         "acme/embedder-GGUF",
         "acme/embedder",
@@ -732,7 +715,6 @@ def test_the_resolved_repo_is_what_the_loader_opens(monkeypatch):
 
 
 def test_the_chosen_backend_is_read_back_by_the_loader(monkeypatch):
-    """Safetensors-only models never reach llama-server; `auto` honours the recorded backend."""
     import storage.studio_db as db
 
     store: dict = {}
@@ -765,7 +747,6 @@ def test_the_chosen_backend_is_read_back_by_the_loader(monkeypatch):
 
 
 def test_the_token_is_a_header_not_a_query_parameter(client, monkeypatch):
-    """A gated repo's credential must stay out of URLs and access logs."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
     monkeypatch.setattr(
         settings, "_cached_embedding_gguf", lambda candidates, require_variant: None
@@ -790,9 +771,7 @@ def test_the_token_is_a_header_not_a_query_parameter(client, monkeypatch):
 def test_a_local_gguf_is_not_reported_as_a_ready_sentence_transformers_model(
     client, monkeypatch, tmp_path
 ):
-    """The presence probe accepted any existing path. `auto` now routes a local
-    .gguf to llama-server; this covers an explicit sentence-transformers setting,
-    where the no-loadable-weights error is the honest answer."""
+    """Covers an explicit sentence-transformers setting; `auto` routes a local .gguf to llama-server."""
     gguf = tmp_path / "embed.gguf"
     gguf.write_bytes(b"GGUF")
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
@@ -813,8 +792,7 @@ def test_a_local_gguf_is_not_reported_as_a_ready_sentence_transformers_model(
 
 
 def test_a_cached_gguf_only_repo_is_not_reported_as_a_ready_st_model(client, monkeypatch, tmp_path):
-    """hf_cache_snapshot_is_loadable counts .gguf, right for llama and wrong here:
-    a cached GGUF-only repo came back ready, skipping the Hub weight check."""
+    """hf_cache_snapshot_is_loadable counts .gguf, which is wrong for ST."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "config.json").write_text("{}")
@@ -841,7 +819,6 @@ def test_a_cached_gguf_only_repo_is_not_reported_as_a_ready_st_model(client, mon
 
 
 def test_a_cached_safetensors_model_is_selectable_offline(client, monkeypatch, tmp_path):
-    """Weights were checked only remotely, so a fully cached model was unselectable offline."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "config.json").write_text("{}")
@@ -870,7 +847,6 @@ def test_a_cached_safetensors_model_is_selectable_offline(client, monkeypatch, t
 
 
 def test_a_local_dir_without_weights_is_not_already_present(client, monkeypatch, tmp_path):
-    """A dir with modules.json but no weights is not cached; it would fail at the first index."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
     monkeypatch.setattr(settings, "_st_weight_files", lambda m, t: None)
     import utils.utils as utils
@@ -896,9 +872,7 @@ def test_a_local_dir_without_weights_is_not_already_present(client, monkeypatch,
 
 
 def test_a_slashless_alias_resolves_under_the_sentence_transformers_namespace(client, monkeypatch):
-    """A slashless name resolves under sentence-transformers/, as the loader's own
-    st_repo_id_candidates encodes. Probing only the literal id refused a download
-    that worked before this picker existed."""
+    """A slashless name resolves under sentence-transformers/, as st_repo_id_candidates encodes."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
     listed = []
 
@@ -920,7 +894,6 @@ def test_a_slashless_alias_resolves_under_the_sentence_transformers_namespace(cl
 
 
 def test_a_bare_checkpoint_file_is_not_a_local_sentence_transformer(client, monkeypatch, tmp_path):
-    """SentenceTransformer takes a directory or a repo id, never a bare file."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
     monkeypatch.setattr(settings, "_st_weight_files", lambda m, t: None)
     import utils.utils as utils
@@ -937,7 +910,6 @@ def test_a_bare_checkpoint_file_is_not_a_local_sentence_transformer(client, monk
 
 
 def test_a_tokenizer_bin_is_not_mistaken_for_a_checkpoint(client, monkeypatch, tmp_path):
-    """A bare .bin is too loose a suffix: tokenizer.bin would wrongly count as a checkpoint."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
     monkeypatch.setattr(settings, "_st_weight_files", lambda m, t: None)
     import utils.utils as utils
@@ -959,7 +931,6 @@ def test_a_tokenizer_bin_is_not_mistaken_for_a_checkpoint(client, monkeypatch, t
 
 
 def test_the_cached_snapshot_probe_uses_the_same_filename_family(monkeypatch, tmp_path):
-    """The cached-snapshot probe had the same suffix-only test as the local one."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "config.json").write_text("{}")
@@ -977,9 +948,6 @@ def test_the_cached_snapshot_probe_uses_the_same_filename_family(monkeypatch, tm
 
 
 def test_a_cached_alias_names_the_namespace_it_is_filed_under(client, monkeypatch, tmp_path):
-    """hf_cache_snapshot_dir is alias-aware, so a slashless name finds its snapshot
-    under sentence-transformers/. Returning the literal id as the download repo
-    sent the manager at a top-level repo that usually does not exist."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "config.json").write_text("{}")
@@ -1005,7 +973,6 @@ def test_a_cached_alias_names_the_namespace_it_is_filed_under(client, monkeypatc
 def test_a_stale_literal_cache_does_not_hide_a_complete_alias_snapshot(
     client, monkeypatch, tmp_path
 ):
-    """A stale literal cache must not hide a complete sentence-transformers alias snapshot."""
     literal = tmp_path / "literal"
     literal.mkdir()
     (literal / "config.json").write_text("{}")
@@ -1034,7 +1001,6 @@ def test_a_stale_literal_cache_does_not_hide_a_complete_alias_snapshot(
 
 
 def test_a_remote_gguf_repo_is_served_by_llama_server_on_an_st_host(monkeypatch):
-    """A remote GGUF repo on an ST host must route to llama-server, not fail the safetensors search."""
     from core.rag import embeddings as rag_embeddings
     import utils.embedding_model_settings as ems
 
@@ -1049,9 +1015,6 @@ def test_a_remote_gguf_repo_is_served_by_llama_server_on_an_st_host(monkeypatch)
 
 
 def test_a_local_directory_named_gguf_is_still_a_sentence_transformers_model(monkeypatch, tmp_path):
-    """The remote rule is a name test, and a directory may be named anything. Only
-    the filesystem can say what ``~/models/my-gguf`` holds, and here it holds
-    safetensors."""
     from core.rag import embeddings as rag_embeddings
     import utils.embedding_model_settings as ems
 
@@ -1067,7 +1030,6 @@ def test_a_local_directory_named_gguf_is_still_a_sentence_transformers_model(mon
 
 
 def test_a_gguf_only_model_is_refused_when_llama_server_is_missing(client, monkeypatch):
-    """A GGUF-only model is refused when the llama-server binary is missing, not advertised as valid."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
     monkeypatch.setattr(settings, "_llama_runtime_available", lambda: False)
 
@@ -1077,8 +1039,6 @@ def test_a_gguf_only_model_is_refused_when_llama_server_is_missing(client, monke
 
 
 def test_a_safetensors_model_still_falls_back_when_llama_server_is_missing(client, monkeypatch):
-    """The refusal applies only to models llama alone can serve; a model with safetensors has a
-    usable plan on the other backend and must not error."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
     monkeypatch.setattr(settings, "_llama_runtime_available", lambda: False)
     monkeypatch.setattr(settings, "_resolves_as_local_gguf", lambda m: False)
@@ -1097,7 +1057,6 @@ def test_a_safetensors_model_still_falls_back_when_llama_server_is_missing(clien
 
 
 def test_a_cached_alias_is_verified_under_the_namespace_it_is_filed_under(client, monkeypatch):
-    """Verify a cached slashless alias under sentence-transformers/, where it is filed."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
     monkeypatch.setattr(
         settings,
@@ -1112,7 +1071,6 @@ def test_a_cached_alias_is_verified_under_the_namespace_it_is_filed_under(client
 
 
 def test_a_validated_backend_outranks_the_gguf_name_heuristic(monkeypatch):
-    """Validated backends outrank the -GGUF name heuristic; otherwise the first index fails."""
     from core.rag import embeddings as rag_embeddings
     import utils.embedding_model_settings as ems
 
@@ -1127,8 +1085,7 @@ def test_a_validated_backend_outranks_the_gguf_name_heuristic(monkeypatch):
 
 
 def test_a_torn_local_checkpoint_is_not_reported_as_present(client, monkeypatch, tmp_path):
-    """A local checkpoint must be complete like a Hub snapshot: one matching filename let half a
-    shard family pass."""
+    """One matching filename must not let half a shard family pass."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
     torn = tmp_path / "half-copied"
     torn.mkdir()
@@ -1146,7 +1103,6 @@ def test_a_torn_local_checkpoint_is_not_reported_as_present(client, monkeypatch,
 
 
 def test_a_declared_module_the_directory_lacks_is_not_present(client, monkeypatch, tmp_path):
-    """A module named in modules.json but missing on disk means a torn copy."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
     partial = tmp_path / "missing-module"
     partial.mkdir()
@@ -1163,7 +1119,6 @@ def test_a_declared_module_the_directory_lacks_is_not_present(client, monkeypatc
 
 
 def test_an_explicit_llama_policy_refuses_any_model_without_the_binary(client, monkeypatch):
-    """An explicit RAG_EMBED_BACKEND=llama-server must refuse any model when the binary is missing."""
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
     monkeypatch.setattr(settings, "_llama_runtime_available", lambda: False)
     monkeypatch.setattr(settings, "_sentence_transformers_fallback_allowed", lambda model: False)
@@ -1179,7 +1134,6 @@ def test_an_explicit_llama_policy_refuses_any_model_without_the_binary(client, m
 
 
 def test_a_whole_segment_gguf_name_routes_to_llama_server(monkeypatch):
-    """gguf as a whole name segment (owner/GGUF-model) must route to llama-server, not ST."""
     from core.rag import embeddings as rag_embeddings
     import utils.embedding_model_settings as ems
 

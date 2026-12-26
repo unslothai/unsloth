@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// decode_b64_image (studio/backend/core/inference/diffusion.py) refuses a source image above this per side.
+// Matches decode_b64_image in diffusion.py.
 export const MAX_UPLOAD_IMAGE_SIDE = 4096;
-// DiffusionGenerateRequest.init_image max_length (studio/backend/models/inference.py).
+// Matches init_image max_length.
 const MAX_UPLOAD_DATA_URL_LENGTH = 32 * 1024 * 1024;
 
 export function fitWithinMaxSide(
@@ -20,7 +20,7 @@ export function fitWithinMaxSide(
   };
 }
 
-/** JPEG only for a JPEG source: a JPEG export paints transparent pixels black. */
+/** JPEG turns transparency black. */
 export function fitOutputType(dataUrl: string): "image/jpeg" | "image/png" {
   return /^data:image\/(jpeg|jpg|pjpeg)[;,]/i.test(dataUrl) ? "image/jpeg" : "image/png";
 }
@@ -35,7 +35,6 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-/** Anything that fits, or that this browser cannot decode, is returned unchanged so the server still reports it. */
 export async function fitImageDataUrl(dataUrl: string, maxSide: number): Promise<string> {
   let image: HTMLImageElement;
   try {
@@ -48,7 +47,6 @@ export async function fitImageDataUrl(dataUrl: string, maxSide: number): Promise
   } catch {
     return dataUrl;
   }
-  // naturalWidth/Height and drawImage both follow EXIF orientation, so the result is upright.
   const size = fitWithinMaxSide(image.naturalWidth, image.naturalHeight, maxSide);
   if (!size) return dataUrl;
   const canvas = document.createElement("canvas");
@@ -60,7 +58,6 @@ export async function fitImageDataUrl(dataUrl: string, maxSide: number): Promise
   context.drawImage(image, 0, 0, size.width, size.height);
   const type = fitOutputType(dataUrl);
   let fitted = canvas.toDataURL(type, 0.92);
-  // A photographic 4096px PNG can pass the request cap; WebP keeps alpha at a fraction of the size.
   if (type === "image/png" && fitted.length > MAX_UPLOAD_DATA_URL_LENGTH) {
     fitted = canvas.toDataURL("image/webp", 0.92);
   }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-Edit prompt embeddings match a Qwen2.5-VL forward given the processor's own inputs (diffusers #14189)."""
+"""diffusers #14189"""
 
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ def test_edit_prompt_embeds_match_the_processor_reference(tiny_vl):
     accepts = "mm_token_type_ids" in inspect.signature(model.forward).parameters
     with torch.no_grad():
         stock, _ = pipe._get_qwen_prompt_embeds(prompt, images, device = torch.device("cpu"))
-    # transformers 5.x: the stock pipeline drops the ids and its image tokens get 1D positions.
+    # transformers 5.x: the stock pipeline drops the ids, so image tokens get 1D positions.
     assert torch.equal(stock[0], reference) != accepts
 
     engaged = mm_types.forward_mm_token_type_ids(pipe)
@@ -98,7 +98,6 @@ def test_edit_prompt_embeds_match_the_processor_reference(tiny_vl):
     assert mask.shape[1] == reference.shape[0]
     assert torch.equal(embeds[0], reference)
 
-    # The hook is scoped to the prompt encode: a direct encoder call afterwards is unchanged.
     assert not model._forward_pre_hooks
 
 

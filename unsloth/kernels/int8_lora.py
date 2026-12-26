@@ -1682,6 +1682,24 @@ class _Int8FrozenLinear(torch.autograd.Function):
         return dx.view(*shape[:-1], dx.shape[-1]), None, None, None, None
 
 
+class _Int8FrozenLinearAdd(torch.autograd.Function):
+    """delta + x @ W.T for x [M, K], rounded once: delta is a LoRA term."""
+
+    @staticmethod
+    def forward(ctx, delta, x, weight, wq, ws, wqt):
+        ctx.has_t = wqt is not None
+        ctx.save_for_backward(wq, ws, wqt if wqt is not None else ws)
+        return int8_lora_fwd(x, wq, ws, delta)
+
+    @staticmethod
+    def backward(ctx, dy):
+        wq, ws, wqt = ctx.saved_tensors
+        dx = None
+        if ctx.needs_input_grad[1]:
+            dx = int8_lora_dgrad(dy, wq, ws, wqt if ctx.has_t else None, None)
+        return dy, dx, None, None, None, None
+
+
 def _int8_base_forward(self, x):
     """nn.Linear.forward of a converted base when Unsloth's fused LoRA kernels do not run it."""
     state = self.__dict__.get("_unsloth_fp8_lora")
@@ -2156,6 +2174,20 @@ def _int8_nf4_base_forward(self, x):
     return y
 
 
+def _int8_nf4_lora_add(self, x):
+    """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
+    once; None when it cannot. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA term as delta."""
+    state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
+    if state.wq is None:
+        return None
+    if not state._use_fp8(x):
+        _count("fwd_16bit")
+        return lambda delta: torch.addmm(delta, x, state._dense(None).to(x.dtype).t())
+    return lambda delta: _Int8FrozenLinearAdd.apply(
+        delta, x, state.proxy, state.wq, state.ws, state.wqt
+    )
+
+
 def nf4_eligible_base(module) -> Optional[str]:
     nvfp4, fp8 = _nvfp4_base(module), _fp8_row_base(module)
     weight = getattr(module, "weight", None)
@@ -2234,6 +2266,7 @@ def attach_int8_nf4_base(module, offload: bool = True) -> Int8NF4BaseState:
             state, apply = Int8NF4BaseState(module.weight), _fp8_base_apply
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_nf4_base_forward, module)
+        module._unsloth_lora_add = types.MethodType(_int8_nf4_lora_add, module)
         module._apply = types.MethodType(apply, module)
         inert = module.__dict__.pop("_unsloth_nf4_inert_load_hook", None)
         if inert is not None:

@@ -16,7 +16,7 @@ import {
   removeScanFolderFromStore,
   scanFolderStatusCopy,
   revalidateScanFolders,
-  useScanFolders,
+  useScanFolderList,
 } from "@/features/hub";
 import { FolderBrowser } from "@/features/model-picker";
 import { pickNativeModelFolder } from "@/features/native-intents";
@@ -56,7 +56,7 @@ export function useCustomFolders({
   prefetch?: boolean;
   onFoldersChange?: () => void;
 }): { actions: ReactNode; body: ReactNode } {
-  const { folders } = useScanFolders(enabled);
+  const folders = useScanFolderList(enabled);
   const [recommended, setRecommended] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [browsing, setBrowsing] = useState(false);

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pipeline_sharded_loading on a gloo CPU world (2 / 4 ranks): each rank reads only its stages' layers (and the
-embedding / head where their stage lives), and the split model trains bitwise like a full load split by
-apply_pipeline_parallel; refusals before anything is cut."""
-
 import multiprocessing
 import os
 
@@ -84,9 +80,7 @@ def _peft(model, **extra):
     kw = dict(
         r = 4, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = False, lora_dropout = 0.0
     )
-    fast = extra.pop(
-        "_fast", False
-    )  # Unsloth's fast PiSSA / MiCA swap, as FastLanguageModel.get_peft_model
+    fast = extra.pop("_fast", False)
     kw.update(extra)
     with _lora_init().fast_lora_init() if fast else contextlib.nullcontext():
         return get_peft_model(model, LoraConfig(**kw)).train()
@@ -147,7 +141,6 @@ def _train(
     return losses, grads
 
 
-# PEFT-created tensors (not read from the checkpoint), and those whose init is derived from base weights.
 _ADAPTER_KEYS = ("lora_", "modules_to_save.", "trainable_tokens_")
 _DERIVED_KEYS = ("lora_magnitude_vector",)
 
@@ -201,15 +194,13 @@ def _case_load(
     placeholders = _placeholders(model)
     model = _peft(model, **peft)
     peft_bytes = _storage_bytes(model)
-    # Weight-reading inits (PiSSA, OLoRA, MiCA, ...) leave placeholders storage-free and unreplaced.
     after = _placeholders(model)
     placeholders_kept = (
         len(placeholders) > 0
         and {id(p) for p in after} == {id(p) for p in placeholders}
         and all(_zero_stride(p) for p in after)
     )
-    # LoRA of layers this rank read equals the full load's; another rank's (dropped at the split) is only
-    # comparable when its init does not read the weight.
+    # Another rank's LoRA is comparable only when its init does not read the weight.
     weight_init = peft.get("init_lora_weights", False) not in (True, False, "gaussian")
     skipped = {
         name + "."
@@ -231,7 +222,6 @@ def _case_load(
         model, mesh, n_microbatches = n_mb, schedule = schedule, config = config
     )
     sharded_after = _storage_bytes(model)
-    # Same weights where this rank computes: every owned parameter / buffer bitwise equal to the full load.
     a, b = full.state_dict(), model.state_dict()
     diffs = sorted(set(a) ^ set(b)) + [k for k in a if k in b and not torch.equal(a[k], b[k])]
     full_res = _train(full, pp_full, ids, labels)
@@ -370,7 +360,7 @@ def _spawn(
             None,
             None,
             None,
-        ),  # middle ranks hold neither the embedding nor the head
+        ),
         ("llama", 2, "interleaved1f1b", 2, None, None),
         (
             "gemma3",
@@ -379,15 +369,13 @@ def _spawn(
             2,
             True,
             None,
-        ),  # V: rank 0 holds the first and the last stage
-        # Checkpoint-derived trainables (modules_to_save copies, DoRA magnitudes, trainable token rows) of
-        # weights another rank loaded: rank 0's copies come from placeholders and must not reach their owner.
+        ),
+        # Another rank's trainables copied from placeholders must not reach their owner.
         ("llama", 2, "gpipe", None, None, {"modules_to_save": ["input_layernorm"]}),
         ("llama", 4, "gpipe", None, None, {"modules_to_save": ["input_layernorm", "lm_head"]}),
         ("llama", 2, "interleaved1f1b", 2, None, {"use_dora": True}),
         ("qwen3", 2, "1f1b", None, None, {"trainable_token_indices": {"lm_head": [1, 2, 3]}}),
-        # Inits that read / rewrite the base weight skip another rank's placeholders (no dense residual), and
-        # the owner's init from its real weights trains bitwise like the full load's.
+        # Weight-reading inits skip placeholders; the owner's init must train bitwise like the full load's.
         ("llama", 2, "gpipe", None, None, {"init_lora_weights": "pissa"}),
         ("llama", 2, "gpipe", None, None, {"init_lora_weights": "pissa", "_fast": True}),
         ("qwen3", 4, "gpipe", None, None, {"init_lora_weights": "pissa_niter_2"}),
@@ -421,21 +409,17 @@ def test_sharded_loading_matches_full_load_then_split(arch, world, schedule, v, 
         ]
         n = stats["loaded_numel"] + stats["placeholder_numel"]
         total_numel = total_numel or n
-        assert n == total_numel  # every rank saw the whole model, read part of it
+        assert n == total_numel
         assert (
             stats["placeholder_numel"] > 0 and stats["read_bytes"] == stats["loaded_numel"] * 4
         ), stats
-        # Exactly what this rank's stage keeps after a full load is split: nothing more was read.
         assert stats["loaded_numel"] == res["kept_numel"], (
             rank,
             stats["loaded_numel"],
             res["kept_numel"],
         )
-        # Load peak: only this rank's share of the weights exists, and after the split it is what a full load
-        # leaves (same stage).
         assert res["bytes"]["loaded"] < res["bytes"]["full"], res["bytes"]
         assert res["bytes"]["after"] == res["bytes"]["full_after"], res["bytes"]
-        # Adapter creation keeps the bound: no placeholder was densified.
         assert res["placeholders_kept"], "a LoRA init densified a placeholder"
         assert res["bytes"]["peft"] < res["bytes"]["full"], res["bytes"]
         assert not res["weight_init"] or res["skipped_lora_layers"] > 0
@@ -445,10 +429,7 @@ def test_sharded_loading_matches_full_load_then_split(arch, world, schedule, v, 
         assert res["diffs"] == [], res["diffs"][:6]
         full_losses, full_grads = res["full"]
         losses, grads = res["sharded"]
-        assert losses == full_losses, (
-            losses,
-            full_losses,
-        )  # bitwise: same weights, same stage program
+        assert losses == full_losses, (losses, full_losses)
         assert set(grads) == set(full_grads)
         for k, g in grads.items():
             assert torch.equal(g, full_grads[k]), k
@@ -484,14 +465,12 @@ def test_sharded_loading_refusals_leave_the_model_uncut():
     ],
 )
 def test_lora_inits_leave_placeholders_storage_free(init):
-    """Every PEFT init on a layer whose base weight is a placeholder (another stage reads it) leaves it zero-stride
-    and runs nothing on it: LoftQ would quantize on CUDA, CorDA / LoRA-GA would need their calibration data."""
+    """LoftQ would quantize on CUDA; CorDA and LoRA-GA need calibration data."""
     import peft
     from peft import LoraConfig, get_peft_model
     from peft.tuners.lora.layer import LoraLayer
 
     if init in ("mica", "lora_ga") and not hasattr(LoraLayer, f"{init}_init"):
-        # MiCA and LoRA-GA are newer than the PEFT floor (0.18.0): nothing to wrap there.
         pytest.skip(f"peft {peft.__version__} has no {init} initialization")
     ppl = _pp_load()
     ppl.install_placeholder_aware_lora_init()
@@ -505,7 +484,7 @@ def test_lora_inits_leave_placeholders_storage_free(init):
         from peft.tuners.lora.config import CordaConfig
         kw["corda_config"] = CordaConfig()
     if init == "loftq":
-        # LoraConfig refuses "loftq" without scipy (absent here); LoftQ's own quantizer never runs on a placeholder.
+        # LoraConfig refuses "loftq" without scipy, so it is set after construction.
         config = LoraConfig(**{**kw, "init_lora_weights": True})
         config.init_lora_weights, config.loftq_config = "loftq", {"loftq_bits": 4, "loftq_iter": 1}
     else:
@@ -516,7 +495,7 @@ def test_lora_inits_leave_placeholders_storage_free(init):
     weight = peft_model.base_model.model[0].get_base_layer().weight
     assert ppl.is_placeholder(weight) and _zero_stride(weight)
     if init not in ("loftq", "corda", "lora_ga"):
-        # The global RNG advanced exactly as on a real weight, so the ranks' later draws stay in step.
+        # Ranks' later draws stay in step only if the RNG advances as on a real weight.
         real = torch.nn.Sequential(torch.nn.Linear(64, 48, bias = False))
         torch.manual_seed(0)
         get_peft_model(real, LoraConfig(**kw))

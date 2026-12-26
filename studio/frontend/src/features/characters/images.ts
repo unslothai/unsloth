@@ -12,7 +12,7 @@ function avatarKey(kind: AvatarKind, id: string, rev: number): string {
   return `avatar:${kind}:${id}:${rev}`;
 }
 
-/** The avatar's object URL, or null while loading, missing or failed; held while mounted so it is never revoked on screen. */
+/** Held while mounted so the URL is never revoked on screen. */
 export function useAvatarUrl(
   kind: AvatarKind,
   id: string | null | undefined,
@@ -21,7 +21,7 @@ export function useAvatarUrl(
 ): string | null {
   const key = id && hasAvatar ? avatarKey(kind, id, rev) : null;
   const [state, setState] = useState<{ key: string; url: string | null } | null>(null);
-  // Layout effect: an avatar already loaded shows before paint instead of flashing the monogram.
+  // Layout effect: avoids a monogram flash.
   useLayoutEffect(() => {
     if (!key || !id) return;
     let live = true;
@@ -40,7 +40,7 @@ export function useAvatarUrl(
 const cutouts = new Map<string, Promise<boolean>>();
 const cutoutAnswers = new Map<string, boolean>();
 
-/** A figure on a transparent background, judged by a small copy's top rows and side columns (the figure often reaches the bottom). */
+/** Top rows and sides only: the figure often reaches the bottom. */
 function isCutout(url: string): Promise<boolean> {
   let known = cutouts.get(url);
   if (!known) {
@@ -82,7 +82,6 @@ function isCutout(url: string): Promise<boolean> {
   return known;
 }
 
-/** isCutout for a picture on screen; false until it is known, and always false when not enabled. */
 export function useIsCutout(url: string | null, enabled: boolean): boolean {
   const known = url && enabled ? cutoutAnswers.get(url) : false;
   const [cutout, setCutout] = useState(known ?? false);

@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth chat` parses its Markdown when a frame is drawn, not once per streamed chunk."""
-
 from __future__ import annotations
 
 import io
+import re
+from types import SimpleNamespace
 
+import pytest
+import rich.live
 import rich.markdown
 from rich.console import Console
 
@@ -103,3 +105,179 @@ def test_table_preserves_rich_markdown_rendering():
     raw, out = _render(_chunks(text), False, terminal = False)
     assert raw == text
     assert out.strip() == buf.getvalue().strip()
+
+
+_ANSI = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[([?\d;]*)([A-Za-z])|\r|\n|[^\x1b\r\n]+"
+)
+
+
+def _on_screen(output, height):
+    """The cursor cannot go above the window."""
+    scrollback, window, row = [], [""], 0
+    for match in _ANSI.finditer(output):
+        part, count, code = match.group(0), match.group(1), match.group(2)
+        if part == "\n":
+            row += 1
+            if row == len(window):
+                window.append("")
+            if len(window) > height:
+                scrollback.append(window.pop(0))
+                row -= 1
+        elif code == "A":
+            row = max(0, row - int(count))
+        elif code == "K":
+            window[row] = ""
+        elif part != "\r" and not part.startswith("\x1b"):
+            window[row] += part
+    return "\n".join(line.rstrip() for line in scrollback + window).rstrip()
+
+
+def _play(
+    monkeypatch,
+    chunks,
+    *,
+    height = 12,
+    width = 60,
+    on_frame = None,
+):
+    started = []
+    real_start = rich.live.Live.start
+    idle_thread = SimpleNamespace(start = lambda: None, stop = lambda: None, join = lambda: None)
+    monkeypatch.setattr(rich.live, "_RefreshThread", lambda *_args: idle_thread)
+    monkeypatch.setattr(
+        rich.live.Live,
+        "start",
+        lambda self, *a, **k: started.append(self) or real_start(self, *a, **k),
+    )
+    monkeypatch.setenv("TERM", "xterm-256color")  # TERM=dumb (conftest.py) has no live area
+    # A stopped clock: no frame is skipped for a slow one before it.
+    monkeypatch.setattr(inference, "time", SimpleNamespace(monotonic = lambda: 0.0), raising = False)
+    buf = io.StringIO()
+    console = Console(
+        file = buf, width = width, height = height, force_terminal = True, legacy_windows = False
+    )
+
+    def stream():
+        for index, chunk in enumerate(chunks):
+            if isinstance(chunk, BaseException):
+                raise chunk
+            yield chunk
+            if on_frame:
+                on_frame(index, console)
+            started[-1].refresh()
+
+    try:
+        stream_markdown(stream(), False, console = console)
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.undo()
+    return buf.getvalue(), _on_screen(buf.getvalue(), height)
+
+
+def _printed_once(text, width = 60):
+    buf = io.StringIO()
+    console = Console(file = buf, width = width, height = 500, force_terminal = True, legacy_windows = False)
+    console.print(inference._literal_html_markdown(text))
+    return _on_screen(buf.getvalue(), 5000)
+
+
+_CODE = "```python\n" + "".join(f"value_{i} = {i}\n\n" for i in range(40)) + "```\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        PARA * 30,
+        "Before.\n\n" + _CODE + "\nAfter.\n",
+        _CODE.rstrip("`\n"),
+        "".join(f"{i}. item **{i}**\n\n   more\n\n" for i in range(1, 30)) + "End\n",
+        "".join(f"{i if i < 12 else 1}. item {i}\n" for i in range(1, 40)) + "\nEnd\n",
+        "".join(f"- item {i}\n  - nested {i}\n" for i in range(30)) + "\nEnd\n",
+        "See [the docs][1] and [notes].\n\n"
+        + PARA * 10
+        + "[1]: http://docs.example\n[notes]: http://notes.example\n",
+        "See [x].\n\n" + PARA * 10 + "[x]: http://x.example\n",
+        "[1]: http://docs.example\n\n" + PARA * 10 + "Again [1].\n\n" + PARA * 3,
+        "| a | b |\n|---|---|\n" + "".join(f"| {i} | {'x' * i} |\n" for i in range(30)) + "\nEnd\n",
+        "".join(f"> quoted {i}\n>\n" for i in range(30)) + "\nTitle\n---\n\n" + PARA * 3,
+        PARA.replace("\n", "\r\n") * 10,
+        "<think>" + PARA * 10 + "</think>" + PARA * 10,
+    ],
+    ids = "blocks code open-code numbers repeated-numbers bullets late-links late-x links table quote crlf thinking".split(),
+)
+def test_a_reply_taller_than_the_window_is_on_the_screen_once(monkeypatch, text):
+    # One character per frame for numbers, so a frame ends in a bare "2".
+    _, screen = _play(monkeypatch, _chunks(text, 1 if text[0] == "1" else 7))
+    assert screen == _printed_once(inference.visible_text(text, False, final = True))
+
+
+def test_finished_blocks_are_not_parsed_again(monkeypatch):
+    parsed = []
+    real = inference._literal_html_markdown
+    monkeypatch.setattr(
+        inference,
+        "_literal_html_markdown",
+        lambda text, *args: parsed.append(len(text)) or real(text, *args),
+    )
+    chunks = _chunks(PARA * 100, 40)
+    output, _ = _play(monkeypatch, chunks)
+    assert sum(parsed) < 1000 * len(chunks)
+    assert len(output) < 1500 * len(chunks)
+
+
+def test_a_finished_code_line_scrolls_up_while_the_block_is_open(monkeypatch):
+    seen = []
+
+    def look(_index, console):
+        seen.append(_on_screen(console.file.getvalue(), 12))
+
+    _play(monkeypatch, _chunks(_CODE, 20), on_frame = look)
+    assert seen[-1].count("value_0 = 0") == 1
+
+
+def test_a_ticked_box_is_not_taken_for_a_link(monkeypatch):
+    seen = []
+    _play(
+        monkeypatch,
+        _chunks("- [x] done\n\n" + PARA * 20, 20),
+        on_frame = lambda _index, console: seen.append(_on_screen(console.file.getvalue(), 12)),
+    )
+    assert "[x] done" in seen[-1]
+
+
+def test_no_row_is_filled_up_with_spaces(monkeypatch):
+    # Padded rows wrap when the window narrows or "^C" is echoed after them.
+    output, _ = _play(monkeypatch, _chunks("- one\n- two\n\nWords **here**\n\n" * 9, 9))
+    assert not re.search(r" (?:\x1b\[[\d;]*m)*(?:\n|$)", output)
+
+
+def test_a_list_past_a_hundred_items_repeats_no_words(monkeypatch):
+    # The number column widens at 100, so every tenth item would need a second row.
+    text = "".join(f"{i}. item{i:03} {'b' * (28 if i % 10 == 0 else 9)}\n" for i in range(1, 121))
+    _, screen = _play(monkeypatch, _chunks(text, 40), width = 40)
+    assert screen.split() == _printed_once(text, 40).split()
+
+
+def test_an_interrupted_reply_stays_whole(monkeypatch):
+    # The open table is taller than the window.
+    text = "Intro\n\n| a |\n|---|\n" + "".join(f"| row {i} |\n" for i in range(40))
+    _, screen = _play(monkeypatch, [*_chunks(text, 9), KeyboardInterrupt()])
+    assert screen == _printed_once(text)
+
+
+def test_a_resized_window_loses_no_text(monkeypatch):
+    def resize(index, console):
+        console.width = 60 if index % 40 < 20 else 30
+        console.height = 12 if index % 30 < 15 else 6
+
+    text = "".join(f"word{i} " * 9 + "\n\n" for i in range(40)) + _CODE
+    output, _ = _play(monkeypatch, _chunks(text, 11), on_frame = resize)
+    for i in range(40):
+        assert f"word{i} " in output and f"value_{i} = " in re.sub(r"\x1b\[[\d;]*m", "", output)
+
+
+def test_a_reply_with_nothing_to_show_is_one_blank_line(monkeypatch):
+    for text in ("", "  ", "<think>only thoughts</think>"):
+        output, screen = _play(monkeypatch, [text])
+        assert screen == "" and output.count("\n") == 1

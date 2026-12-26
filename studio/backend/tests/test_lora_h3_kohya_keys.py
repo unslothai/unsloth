@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 / H3-Image LoRAs saved by musubi-tuner (kohya ``lora_unet_blocks_0_attn_qkv_proj``, every dot of the
-original module path written as an underscore) read as the same adapter as the dotted original names."""
+"""musubi-tuner's kohya keys write every dot of the module path as an underscore."""
 
 from __future__ import annotations
 

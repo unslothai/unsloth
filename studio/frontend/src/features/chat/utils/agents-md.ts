@@ -7,7 +7,6 @@ export const EMPTY_AGENTS_MD: AgentsMdRecord = { text: "" };
 
 let agentsMdEdits = 0;
 
-/** Bumped when Settings saves memory, so a cached read from before the save is not sent. */
 export function forgetAgentsMd(): void {
   agentsMdEdits += 1;
 }
@@ -16,7 +15,7 @@ export function agentsMdEditCount(): number {
   return agentsMdEdits;
 }
 
-/** The chat's typed system prompt goes last so it has the last word; empty extras keep the old bytes. */
+/** Typed system prompt goes last so it wins. */
 export function composeChatInstructions(parts: {
   agentsMd?: AgentsMdRecord;
   projectInstructions: string;

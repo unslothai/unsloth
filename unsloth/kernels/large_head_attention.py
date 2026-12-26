@@ -17,6 +17,14 @@ import triton
 import triton.language as tl
 
 try:
+    from .triton_launch import launch_eager
+except ImportError:  # this file loaded on its own
+
+    def launch_eager(kernel, grid, args, n_tensors, constexprs, device, **options):
+        kernel[grid](*args, **constexprs, **options)
+
+
+try:
     from triton.tools.tensor_descriptor import TensorDescriptor
 except ImportError:  # Triton < 3.4
     TensorDescriptor = None
@@ -785,10 +793,21 @@ def _launch(kernel, grid, tile, *args, **kwargs):
     if tile is not None:
         bm, bn, w, st = tile
         try:
-            return kernel.fn[grid(bm, bn)](
-                *args, BLOCK_M = bm, BLOCK_N = bn, num_warps = w, num_stages = st, **kwargs
+            fusion = kwargs.pop("enable_fp_fusion")
+            launch_eager(
+                kernel.fn,
+                grid(bm, bn),
+                args,
+                0,
+                dict(kwargs, BLOCK_M = bm, BLOCK_N = bn),
+                args[0].device,
+                num_warps = w,
+                num_stages = st,
+                enable_fp_fusion = fusion,
             )
+            return
         except triton.runtime.errors.OutOfResources:
+            kwargs["enable_fp_fusion"] = fusion
             index = args[0].device.index
             _TILE_CLASS[index if index is not None else torch.cuda.current_device()] = None
     return kernel[lambda meta: grid(meta["BLOCK_M"], meta["BLOCK_N"])](*args, **kwargs)
@@ -952,20 +971,25 @@ def _bwd_impl(do, q, k, v, o, lse, lo, hi, scale):
     qlo = torch.searchsorted(hi, positions, out_int32 = True)
     qhi = torch.searchsorted(lo, positions, right = True, out_int32 = True) - 1
     with torch.cuda.device(q.device):
-        _lh_bwd_pre[(triton.cdiv(S, 16), B * H)](
-            o,
-            do,
-            delta,
-            o.stride(0),
-            o.stride(1),
-            o.stride(2),
-            do.stride(0),
-            do.stride(1),
-            do.stride(2),
-            H,
-            S,
-            HEAD_DIM = D,
-            BLOCK_M = 16,
+        launch_eager(
+            _lh_bwd_pre,
+            (triton.cdiv(S, 16), B * H),
+            (
+                o,
+                do,
+                delta,
+                o.stride(0),
+                o.stride(1),
+                o.stride(2),
+                do.stride(0),
+                do.stride(1),
+                do.stride(2),
+                H,
+                S,
+            ),
+            3,
+            dict(HEAD_DIM = D, BLOCK_M = 16),
+            q.device,
             num_warps = 4,
             enable_fp_fusion = True,
         )

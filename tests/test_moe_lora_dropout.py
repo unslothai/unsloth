@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""lora_dropout != 0 with fused MoE expert LoRA (PEFT target_parameters).
-
-PEFT's ParamWrapper refuses any nonzero lora_dropout, and get_peft_model auto-adds expert LoRA on MoE models, so
-lora_dropout = 0.05 crashed there. Such adapters now train with lora_dropout = 0. CPU only: a tiny random Qwen3-MoE built from a config, no download.
-"""
+"""PEFT refuses nonzero lora_dropout with MoE expert LoRA (target_parameters)."""
 
 import ast
 import importlib.util
@@ -32,7 +28,7 @@ except ImportError:
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MODELS = ROOT / "unsloth" / "models"
 
-# Loaded by path: `import unsloth` needs an accelerator, this module needs only torch and PEFT.
+# Loaded by path: `import unsloth` needs an accelerator.
 _spec = importlib.util.spec_from_file_location("_moe_lora_dropout", MODELS / "_moe_lora_dropout.py")
 moe_dropout = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(moe_dropout)
@@ -76,7 +72,6 @@ def _config(lora_dropout, target_parameters = TARGET_PARAMETERS):
 
 
 def _unsloth_way(lora_dropout, target_parameters = TARGET_PARAMETERS):
-    """What FastModel / FastLanguageModel.get_peft_model now do before PEFT's get_peft_model."""
     config = _config(
         moe_dropout.lora_config_dropout(lora_dropout, target_parameters), target_parameters
     )
@@ -88,7 +83,6 @@ def _ids():
 
 
 def test_main_behaviour_raises():
-    """origin/main passed the caller's lora_dropout straight to LoraConfig: PEFT refuses it."""
     with pytest.raises(ValueError, match = "does not work with lora_dropout != 0"):
         get_peft_model(_tiny_moe(), _config(P))
 
@@ -154,7 +148,6 @@ def _structure(model):
 
 @pytest.mark.parametrize("target_parameters", [TARGET_PARAMETERS, None])
 def test_zero_dropout_is_unchanged(capsys, target_parameters):
-    """lora_dropout = 0 (and non-MoE targets) build exactly what origin/main built."""
     assert moe_dropout.lora_config_dropout(0.0, target_parameters) == 0.0
     torch.manual_seed(0)
     main = get_peft_model(_tiny_moe(), _config(0.0, target_parameters))
@@ -168,14 +161,12 @@ def test_zero_dropout_is_unchanged(capsys, target_parameters):
 
 
 def test_non_moe_dropout_untouched(capsys):
-    """No target_parameters: lora_dropout goes to LoraConfig as before."""
     assert moe_dropout.lora_config_dropout(P, None) == P
     assert moe_dropout.lora_config_dropout(P, []) == P
     assert capsys.readouterr().out == ""
 
 
 def _calls_after(tree, first, then):
-    """Line numbers of `then(...)` calls that follow a `first(...)` call in the same function."""
     found = []
     for function in ast.walk(tree):
         if not isinstance(function, ast.FunctionDef) or function.name != "get_peft_model":

@@ -19949,6 +19949,7 @@ def _fetch_url_raw(
             pdf_text = _kept_web_pdf_text(text_key)
             if pdf_text is None:
                 from ..rag.parsers import MUPDF_LOCK
+                from ..rag.pdf_worker import stop_when
 
                 queued_at = time.monotonic()
                 # Indexing can hold the lock for minutes, so Stop must still work while queued.
@@ -19960,7 +19961,8 @@ def _fetch_url_raw(
                         deadline += time.monotonic() - queued_at
                     pdf_text = _kept_web_pdf_text(text_key)
                     if pdf_text is None:
-                        pdf_text = _extract_pdf_text(raw_bytes, _MAX_FETCH_BYTES)
+                        with stop_when(lambda: cancel_event is not None and cancel_event.is_set()):
+                            pdf_text = _extract_pdf_text(raw_bytes, _MAX_FETCH_BYTES)
                         _kept_web_pdf_text(text_key, pdf_text)
                 except Exception as exc:
                     logger.debug("web PDF text extraction failed (%s)", type(exc).__name__)

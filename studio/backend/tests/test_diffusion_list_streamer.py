@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The shared pinned ModuleList streamer: CPU refusals, plus CUDA parity / prefetch / remove() checks."""
-
 from __future__ import annotations
 
 import pytest
@@ -98,13 +96,11 @@ def test_a_stream_larger_than_the_pin_budget_is_refused(monkeypatch):
     stack = _Stack()
     went_on = []
     monkeypatch.setattr(op, "_list_stream_refusal", lambda device: None)
-    # no diffusers needed: the budget check runs before ModuleGroup is looked up
     monkeypatch.setattr(op, "_go", lambda: type("_Go", (), {"ModuleGroup": object}))
     # the refusal must come from the budget, before any pinning
     monkeypatch.setattr(
         dm, "install_group_offload_buffer_restore", lambda: went_on.append(1) or 1 / 0
     )
-    # compared in bytes, not rounded MiB
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 0)
     assert op.stream_module_list(stack, stack.layers, "cuda", 2) is None
     assert not went_on and not stack.layers[3]._forward_pre_hooks
@@ -121,7 +117,7 @@ def test_the_plan_keeps_room_for_the_prefetched_member():
     one = h3i.plan_placement(**args)
     two = h3i.plan_placement(**args, inflight = 2)
     assert one.placement == two.placement == h3i.PLACE_STREAM
-    assert one.dit_resident_blocks == 28  # the #17453 L4 plan, unchanged at one in flight
+    assert one.dit_resident_blocks == 28
     assert two.dit_resident_blocks in (26, 27)
     a100 = dict(vram_gb = 41.96, host_gb = 86.55, dit_gb = 21.9, te_gb = 27.2)
     assert h3i.plan_placement(**a100).te_resident_layers == 20
@@ -216,21 +212,21 @@ def _h3():
             86.55,
             True,
             True,
-        ),  # A100 VM: DiT resident, the encoder's streamed layers fit the plan's room
+        ),
         (
             53.97,
             True,
             False,
-        ),  # L4 VM, old accounting: the streamed DiT blocks pin, the 24 GB encoder stays pageable
+        ),
         (
             40.0,
             False,
             False,
-        ),  # 40 GB host (the smallest that loads on L4): nothing pins, everything streams pageable
+        ),  # Smallest host that loads on L4: nothing pins, everything streams pageable.
     ],
 )
 def test_pins_fit_the_plans_host_room(host, dit_room, te_pinned):
-    """Old accounting (pins on top of every copy the plan holds), kept for the plan room arithmetic."""
+    """Old accounting (pins on top of every planned copy), kept for the plan room arithmetic."""
     h3i = _h3()
     vram = 41.96 if host > 80 else 23.46
     plan = h3i.plan_placement(vram_gb = vram, host_gb = host, dit_gb = 21.9, te_gb = 27.2, inflight = 2)
@@ -258,7 +254,6 @@ def test_pins_fit_the_plans_host_room(host, dit_room, te_pinned):
 
 
 def test_a_small_host_streams_pageable_and_still_renders(monkeypatch):
-    """40 GB host, stream tier (about 37 GB is the planner floor): the DiT gets no pin room and runs pageable."""
     h3i = _h3()
     import core.inference.diffusion_offload_prefetch as opf
 
@@ -314,7 +309,6 @@ class _Plan:
 
 @pytest.mark.parametrize("host, credited", [(86.55, True), (53.97, True), (40.0, False)])
 def test_pins_that_replace_counted_copies_cost_the_plan_nothing(host, credited):
-    """L4: the 24 GB encoder's pins take the place of the host copy the plan counts, so it pins beside the DiT."""
     h3i = _h3()
     vram = 41.96 if host > 80 else 23.46
     plan = h3i.plan_placement(vram_gb = vram, host_gb = host, dit_gb = 21.9, te_gb = 27.2, inflight = 2)
@@ -329,7 +323,6 @@ def test_pins_that_replace_counted_copies_cost_the_plan_nothing(host, credited):
 
 
 def _budget_only(monkeypatch, budget_mib: int) -> list:
-    """Records reaching the pinning step, then raises so the call returns None."""
     import core.inference.diffusion_memory as dm
 
     went_on: list = []
@@ -401,8 +394,8 @@ def _record_stream_calls(monkeypatch) -> list:
 @pytest.mark.parametrize(
     "host, per_prompt, want",
     [
-        (53.97, False, True),  # L4: the encoder's pins replace its counted host copy
-        (40.0, False, False),  # host barely fits: pins stay on top of the copies
+        (53.97, False, True),
+        (40.0, False, False),
         (53.97, True, None),  # per-prompt encoder: never pinned, no call
     ],
 )
@@ -555,7 +548,7 @@ def test_the_end_of_a_streamed_forward_never_empties_the_cache_inside_a_capture(
 @pytest.mark.parametrize(
     "total, count, want",
     [
-        # the L4 plan: 19 of 50 streamed, every gap 2 or 3 blocks, the first copy behind 2 resident blocks
+        # L4 plan: every gap is 2 or 3 blocks, first copy behind 2 resident blocks.
         (50, 19, [2, 5, 7, 10, 13, 15, 18, 21, 23, 26, 28, 31, 34, 36, 39, 42, 44, 47, 49]),
         (6, 2, [2, 5]),
         (6, 0, []),
@@ -610,7 +603,7 @@ def test_the_dit_streamer_spreads_its_blocks_and_the_encoder_does_not(monkeypatc
 
 
 def test_the_pageable_streamer_frees_before_it_places(monkeypatch):
-    """Rebuilt after a spread streamer, other blocks become resident: none may land before the streamed ones leave."""
+    """Newly resident blocks must not land on the GPU before the streamed ones leave."""
     h3i = _h3()
     blocks = torch.nn.ModuleList(torch.nn.Linear(4, 4) for _ in range(4))
     where = {id(b): i for i, b in enumerate(blocks)}
@@ -670,7 +663,6 @@ def test_a_spread_stack_is_bit_identical_and_streams_the_spread_blocks(monkeypat
 def test_a_dit_restreamed_after_the_encoder_reserves_the_blocks_it_streams(
     monkeypatch, spread, want
 ):
-    """Blocks of unequal size: the reservation counts the blocks the streamer will pin, spread or tail."""
     import types
 
     h3i = _h3()

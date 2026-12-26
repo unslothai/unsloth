@@ -7,8 +7,7 @@ import { mirrorPins, onPinsRestored } from "../../../lib/pins-mirror.ts";
 
 export const EMBEDDING_PINS_STORAGE_KEY = "unsloth_embedding_pins";
 
-/** Embedding models pinned to the RAG menu for quick switching. A plain id list in localStorage,
- *  mirrored to the account so an account switch's purge does not lose it. */
+/** Mirrored to the account to survive an account switch's purge. */
 interface EmbeddingPinsState {
   pinned: string[];
   togglePin: (model: string) => void;

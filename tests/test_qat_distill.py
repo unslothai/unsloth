@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""QAT distillation (unsloth/models/_qat_distill.py): the teacher is the student with adapters and fake quantizers
-off (the exact 16-bit base, no weight copied), and the mixed CE + KD loss matches an fp64 dense reference, with
-gradient accumulation exact. CPU only: a random-init tiny Qwen3 (hidden 128, so int4 group 128 applies)."""
+"""CPU only; the tiny Qwen3 has hidden size 128, so int4 group 128 applies."""
 
 import copy
 import math
@@ -45,7 +43,7 @@ def _base(seed = 0, dtype = torch.bfloat16):
 
 
 def _hidden_states_forward(model):
-    """Honour UNSLOTH_RETURN_HIDDEN_STATES like Unsloth's CausalLM forward (the head input as .logits)."""
+    """Mimics Unsloth's forward: with UNSLOTH_RETURN_HIDDEN_STATES=1, .logits is the head input."""
 
     def forward(
         self,
@@ -55,7 +53,7 @@ def _hidden_states_forward(model):
         **kwargs,
     ):
         return_dict = kwargs.get("return_dict")
-        if return_dict is None:  # transformers' rule: the call's argument, else the config
+        if return_dict is None:
             return_dict = getattr(self.config, "return_dict", True)
         hidden = self.model(
             input_ids = input_ids, attention_mask = attention_mask, use_cache = False, return_dict = True
@@ -122,17 +120,15 @@ def test_teacher_is_the_exact_16bit_base_and_restores(scheme):
             teacher = student(input_ids = x).logits
             assert all(not getattr(q, "enabled", True) for q in _quantizers(student))
         after = student(input_ids = x).logits
-    # Adapters and every fake quantizer off: bitwise the 16-bit base model.
     assert torch.equal(teacher, base_logits)
     assert not torch.equal(before, base_logits)
     assert torch.equal(after, before)
     assert [getattr(q, "enabled", True) for q in _quantizers(student)] == enabled
-    # No weight copied or rewritten by the teacher pass.
     assert {p.data_ptr() for p in student.parameters()} == ptrs
 
 
 def test_distilling_model_is_not_rounded_and_rounded_model_refuses():
-    # int8 weight-only: Unsloth rounds frozen bases onto the grid in place unless the model distills.
+    # int8 weight-only rounds frozen bases in place unless the model distills.
     student, reference = _student("int8", distill = 0.5)
     assert not qd._rounded_modules(student)
     rounded, _ = _student("int8", distill = None)
@@ -161,7 +157,7 @@ def test_parse():
 
 
 def _oracle(student, x, labels, divisor, coef, beta, temperature):
-    """fp64 dense CE + generalized JSD, differentiable in the student (TRL GKD convention)."""
+    """fp64 dense reference following the TRL GKD convention."""
     os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "1"
     try:
         hs = student(input_ids = x).logits
@@ -218,8 +214,8 @@ def test_loss_and_grads_match_fp64_oracle(beta, temperature, coef, dtype):
     student.train()
     x = _ids(3, 12, seed = 1)
     labels = x.clone()
-    labels[0, :5] = -100  # prompt mask
-    labels[2, :] = -100  # fully masked row
+    labels[0, :5] = -100
+    labels[2, :] = -100
     n = int((labels[:, 1:] != -100).sum())
     loss = qd.qat_distill_compute_loss(_Trainer(), student, {"input_ids": x, "labels": labels})
     assert qd.qat_distill_stats()["fused"] > 0
@@ -230,7 +226,7 @@ def test_loss_and_grads_match_fp64_oracle(beta, temperature, coef, dtype):
     ref.backward()
     want = _lora_grads(student)
     _zero(student)
-    # float32: the fused loss is the oracle to fp32 rounding; bfloat16 adds the model's own backward rounding.
+    # bfloat16 tolerances are looser because the model's own backward adds rounding.
     loss_tol, grad_tol = (1e-5, 1e-4) if dtype == torch.float32 else (2e-3, 3e-2)
     assert abs(loss.item() - ref.item()) <= loss_tol * abs(ref.item()) + 1e-7
     num = sum(((got[k].double() - want[k].double()) ** 2).sum() for k in got) ** 0.5
@@ -264,17 +260,13 @@ def test_gradient_accumulation_is_exact_with_num_items():
     g_parts = _lora_grads(student)
     _zero(student)
     assert abs(full.item() - parts.item()) <= 1e-4 * abs(full.item())
-    # Relative to the whole gradient, not per element: a split batch runs its bf16 matmuls at another shape, and
-    # on some CPUs that lands int8 fake-quantised activations one step over. CI measured 2.4e-3 (1e-7 here);
-    # dividing each half by its own token count instead of num_items_in_batch gives 0.95. 3e-2 is the bf16
-    # gradient tolerance of the oracle test above.
+    # Compare whole gradients: a split batch may shift int8 fake-quantised activations a step on some CPUs.
     num = sum(((g_full[k].double() - g_parts[k].double()) ** 2).sum() for k in g_full) ** 0.5
     den = sum((g_full[k].double() ** 2).sum() for k in g_full) ** 0.5
     assert den > 0 and num / den < 3e-2, (num / den).item()
 
 
 def test_identity_gives_zero_kd():
-    # Student == teacher (adapter B = 0 and no fake quantizer active): KD is zero, loss is the pure CE.
     student, _ = _student("int8", distill = 1.0)
     student.train()
     for name, p in student.named_parameters():
@@ -334,8 +326,7 @@ def test_dense_fallback_matches_fused():
 @pytest.mark.parametrize("fused", ["1", "0"])
 @pytest.mark.parametrize("name", ["logits_to_keep", "num_logits_to_keep"])
 def test_logits_slicing_arguments_do_not_reach_the_label_free_forwards(name, fused, monkeypatch):
-    """A batch carrying logits_to_keep: the labelled training forward ignores it, so the QAD forwards (run
-    without labels) must not slice either, or the outputs stop lining up with the shifted labels."""
+    """The labelled forward ignores logits_to_keep, so the label-free QAD forwards must not slice either."""
     student, _ = _student("int8", distill = {"coef": 0.5, "beta": 0.0, "temperature": 1.0})
     student.train()
     monkeypatch.setenv("UNSLOTH_FUSED_LINEAR", fused)
@@ -349,8 +340,6 @@ def test_logits_slicing_arguments_do_not_reach_the_label_free_forwards(name, fus
 
 @pytest.mark.parametrize("fused", ["1", "0"])
 def test_return_dict_false_config_still_distills(fused, monkeypatch):
-    """A config with return_dict = False makes the forwards return tuples; the QAD forwards ask for structured
-    outputs, so the loss matches the default config."""
     student, _ = _student("int8", distill = {"coef": 0.5, "beta": 0.0, "temperature": 1.0})
     student.train()
     monkeypatch.setenv("UNSLOTH_FUSED_LINEAR", fused)
@@ -375,8 +364,6 @@ def test_disabling_clears_the_stored_config():
 
 
 def test_dense_fallback_does_not_transform_logits_twice(monkeypatch):
-    """The forward already applied the logit scale / softcapping to the logits it returns (Gemma 2 and the like):
-    the dense fallback must score those logits as they are."""
     import unsloth.models.rl_replacements as rl
 
     student, _ = _student("int8", distill = {"coef": 0.5, "beta": 0.0, "temperature": 1.0})
@@ -411,8 +398,7 @@ def test_encoder_decoder_models_are_refused():
 
 
 def test_frozen_packed_expert_stacks_are_refused_before_rounding():
-    """QAT rounds frozen packed 3-D MoE expert stacks in place, which would leave QAD a quantized teacher: the
-    combination is refused before any stack is rounded (the weights stay 16-bit)."""
+    """QAT rounds frozen packed 3-D MoE stacks in place, which would quantize the QAD teacher."""
     import transformers
     from unsloth.models._utils import _prepare_model_for_qat
 
@@ -512,7 +498,7 @@ def test_candidate_k_fused_matches_dense_fallback():
     full_student.train()
     full = qd.qat_distill_compute_loss(_Trainer(), full_student, {"input_ids": x, "labels": labels})
     assert abs(fused.item() - dense.item()) <= 1e-5 * abs(dense.item())
-    assert abs(fused.item() - full.item()) > 1e-3 * abs(full.item())  # a different objective
+    assert abs(fused.item() - full.item()) > 1e-3 * abs(full.item())
 
 
 def _dense_inputs(
@@ -529,7 +515,6 @@ def _dense_inputs(
 
 
 def _dense_reference(s, t, labels, divisor, beta, temperature, scale, softcap, candidate_k):
-    """The unchunked formula (the fallback before row chunking), in float64."""
     keep = labels.reshape(-1) != -100
     vocab = s.shape[-1]
     s = s.reshape(-1, vocab)[keep].double() * scale
@@ -556,7 +541,6 @@ def _dense_reference(s, t, labels, divisor, beta, temperature, scale, softcap, c
 @pytest.mark.parametrize("beta", [0.0, 0.5, 1.0])
 @pytest.mark.parametrize("candidate_k", [None, 8])
 def test_dense_fallback_row_chunks_match_the_unchunked_formula(beta, candidate_k, monkeypatch):
-    """Several row chunks (forced small) give the same CE, KD and student gradient as the float64 formula."""
     if hasattr(qd, "_DENSE_CHUNK_ELEMENTS"):
         monkeypatch.setattr(
             qd, "_DENSE_CHUNK_ELEMENTS", 5 * 96
@@ -576,7 +560,6 @@ def test_dense_fallback_row_chunks_match_the_unchunked_formula(beta, candidate_k
 
 
 def _graph_saved_bytes(roots, exclude):
-    """Bytes of the distinct tensors the autograd graph behind `roots` saved for backward (inputs excluded)."""
     seen, storages, stack = set(), {}, [r.grad_fn for r in roots if r.grad_fn is not None]
     while stack:
         node = stack.pop()
@@ -610,8 +593,6 @@ def _graph_saved_bytes(roots, exclude):
 
 
 def test_dense_fallback_saves_no_float32_logits_copy():
-    """Flip test: the unchunked fallback's autograd graph kept several float32 [tokens, V] copies of the logits
-    (upcast, log-softmax planes, exp) until backward; the row-chunked one keeps two gradients in the logits dtype."""
     s, t, labels = _dense_inputs(rows = 64, vocab = 512)
     ce, kd = qd.dense_qat_distill_losses(s, t, labels, torch.tensor(1.0), 0.5, 1.0)
     exclude = {s.untyped_storage().data_ptr(), t.untyped_storage().data_ptr()}
@@ -633,7 +614,6 @@ def test_dense_fallback_without_labelled_tokens_is_zero():
 
 
 def test_dense_fallback_pure_kd_keeps_one_gradient():
-    """coef 1 (the default) backpropagates KD only: no CE gradient is stored, and the KD gradient is unchanged."""
     s, t, labels = _dense_inputs(rows = 64, vocab = 512)
     ce, kd = qd.dense_qat_distill_losses(s, t, labels, torch.tensor(3.0), 0.5, 1.0, ce_grad = False)
     saved = _graph_saved_bytes(
@@ -686,8 +666,7 @@ def test_fused_pure_kd_builds_no_ce_gradient(coef, monkeypatch):
 
 
 def test_dense_fallback_float16_small_gradients_survive_loss_scaling():
-    """float16 logits: gradients below float16's range must reach the student once the loss scale is applied, as on the
-    unchunked float32 graph (a float16 copy stored before backward would flush them to zero)."""
+    """float16 gradients stored before loss scaling is applied would flush to zero."""
     vocab, scale = 65536, 2.0**16
     s = torch.zeros(1, 1, vocab, dtype = torch.float16, requires_grad = True)
     t = torch.zeros(1, 1, vocab, dtype = torch.float16)
@@ -705,12 +684,9 @@ def test_dense_fallback_float16_small_gradients_survive_loss_scaling():
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 @pytest.mark.parametrize("ce_grad", [False, True])
 def test_dense_fallback_candidate_k_saves_only_candidate_gradients(dtype, ce_grad, monkeypatch):
-    """Flip test: with candidate_k the KD gradient is zero off the teacher's top-K ids, so the dense fallback keeps
-    only the [rows, K] candidate gradients (+ ids) for backward, not a [rows, V] plane; the result still matches the
-    float64 formula, ties included."""
-    monkeypatch.setattr(qd, "_DENSE_CHUNK_ELEMENTS", 5 * 512)  # several chunks, a ragged last one
+    monkeypatch.setattr(qd, "_DENSE_CHUNK_ELEMENTS", 5 * 512)
     s, t, labels = _dense_inputs(rows = 64, vocab = 512, dtype = dtype)
-    t[0, 0, :3] = 50.0  # tied top teacher logits
+    t[0, 0, :3] = 50.0
     k, divisor = 8, torch.tensor(7.0)
     ce, kd = qd.dense_qat_distill_losses(
         s, t, labels, divisor, 0.5, 2.0, candidate_k = k, ce_grad = ce_grad

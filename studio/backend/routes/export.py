@@ -160,6 +160,7 @@ async def load_checkpoint(
             max_seq_length = request.max_seq_length,
             load_in_4bit = load_in_4bit,
             offload_layers = request.offload_layers,
+            adapter_only = request.adapter_only,
             # Downgraded, not refused: the Export tab always sends true for local models.
             trust_remote_code = request.trust_remote_code and not managed_remote_code_refused(),
             approved_remote_code_fingerprint = request.approved_remote_code_fingerprint,
@@ -957,7 +958,8 @@ async def _drive_export_run(
 
     backend = get_export_backend()
     tie = {"op_id": request.op_id, "expected_checkpoint": request.load.checkpoint_path}
-    load = request.load.model_copy(update = {"op_id": request.op_id})
+    adapter_only = request.lora is not None and not request.merged and request.gguf is None
+    load = request.load.model_copy(update = {"op_id": request.op_id, "adapter_only": adapter_only})
     summary = request.summary
     exports = [(export_merged_model, body) for body in request.merged]
     if request.gguf is not None:

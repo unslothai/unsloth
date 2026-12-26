@@ -9,13 +9,11 @@ export interface PasteNode {
   getAttribute?: (name: string) => string | null;
 }
 
-// white-space: collapse (normal/nowrap), line (pre-line: newlines only), pre (pre/pre-wrap/break-spaces).
 type Ctx = {
   space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean;
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
 };
 
-// Everything convert() can turn into Markdown, styled spans included.
 const STRUCTURE =
   /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic/i;
 const SKIP = new Set([
@@ -31,7 +29,6 @@ const SCOPE = new Set(["ARTICLE", "ASIDE", "MAIN", "SECTION"]);
 const INDENT = "\u0001";
 const FENCE_OPEN = "\u0002";
 const FENCE_CLOSE = "\u0003";
-// Tag a fence as inline code or a code block, so it is told apart from preserved whitespace.
 const CODE = "\u0004";
 const CODE_BLOCK = "\u0005";
 const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
@@ -51,7 +48,7 @@ function children(node: PasteNode, ctx: Ctx): string {
   const parts = Array.from(node.childNodes);
   const flex = ctx.labels && FLEX.test(attr(node, "style"));
   if (!flex && node.nodeName.toUpperCase() !== "BUTTON") return parts.map((part) => convert(part, ctx)).join("");
-  // Button parts copy with no space; text beside an element is apart only in a flex box, which Chromium and WebKit copy, not Firefox.
+  // Button parts copy with no space, so add one where the parts are visibly apart.
   let said = "";
   const inner = parts.map((part, i) => {
     const words = convert(part, ctx);
@@ -101,7 +98,7 @@ function trimLineEnd(line: string): string {
 
 function clean(text: string): string {
   const fences: string[] = [];
-  // Per-line index trim: a `[ \t\u00a0]+\n` regex is quadratic on long non-breaking space runs.
+  // Trim per line: a `[ \t\u00a0]+ ` regex is quadratic on long space runs.
   return text
     .replace(FENCED, (block) => `${FENCE_OPEN}${fences.push(block) - 1}${FENCE_CLOSE}`)
     .split("\n")
@@ -117,9 +114,9 @@ const EDGE = new RegExp(`[\\s${FENCE_OPEN}${FENCE_CLOSE}]`);
 const MARKS = new RegExp(`[${FENCE_OPEN}${FENCE_CLOSE}]`, "g");
 const NOT_MARKS = new RegExp(`[^${FENCE_OPEN}${FENCE_CLOSE}]`, "g");
 
-// Edge whitespace moves out past fence marks, so `**bold **` never forms; it stays fenced if it was.
+// Move edge whitespace past fence marks, so `**bold **` never forms.
 function edges(inner: string): [string, string, string] {
-  // Index scans, not a regex: a backtracking edge match is quadratic on long whitespace runs.
+  // A backtracking edge regex is quadratic on long whitespace runs.
   let start = 0;
   let end = inner.length;
   while (start < end && EDGE.test(inner[start])) start++;
@@ -136,7 +133,6 @@ function edges(inner: string): [string, string, string] {
 const PARAGRAPH = new RegExp(`\\n[ \\t\\u00a0${FENCE_OPEN}${FENCE_CLOSE}]*\\n`, "g");
 const CODE_RANGE = new RegExp(`${FENCE_OPEN}[${CODE}${CODE_BLOCK}][^${FENCE_CLOSE}]*${FENCE_CLOSE}`, "g");
 
-// Paragraph breaks outside code, as [text, break, text, ...].
 function paragraphs(body: string): string[] {
   const code = [...body.matchAll(CODE_RANGE)].map((m) => [m.index, m.index + m[0].length]);
   const parts: string[] = [];
@@ -152,7 +148,7 @@ function paragraphs(body: string): string[] {
   return parts;
 }
 
-// Emphasis and link text cannot span paragraphs or open a code block, so each paragraph is built alone.
+// Emphasis and link text cannot span paragraphs, so each paragraph is built alone.
 function perParagraph(inner: string, build: (body: string) => string): string {
   const [lead, body, trail] = edges(inner);
   const core = body.replaceAll(`${FENCE_OPEN}${FENCE_CLOSE}`, "");
@@ -160,7 +156,6 @@ function perParagraph(inner: string, build: (body: string) => string): string {
   if (block || !body.replace(MARKS, "")) return inner;
   const parts = paragraphs(body);
   if (parts.length === 1) return `${lead}${build(body)}${trail}`;
-  // A split can cut a fence; close it at each piece's end and reopen it in the next.
   let open = false;
   const pieces = parts.map((part, i) => {
     const reopen = open ? FENCE_OPEN : "";
@@ -199,7 +194,7 @@ function isLine(node: PasteNode): boolean {
   );
 }
 
-// textContent drops <br> and the end of a line drawn as its own block, as Studio's code blocks do.
+// textContent drops <br> and block-drawn line ends.
 function preText(node: PasteNode): string {
   if (node.nodeType === 3) return text(node);
   if (node.nodeName.toUpperCase() === "BR") return "\n";
@@ -237,7 +232,6 @@ function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
       continue;
     }
     const marker = ordered ? `${index++}.` : "-";
-    // Blank lines are kept only inside fenced code.
     let fenced = false;
     const body = clean(children(item, resolve(item, ctx)))
       .split("\n")
@@ -265,7 +259,7 @@ function tableRows(node: PasteNode, ctx: Ctx): [PasteNode, Ctx][] {
   return rows;
 }
 
-// Split, not `/\s*\n\s*/`, which is quadratic on long whitespace runs; input is already trimmed.
+// `/\s* \s*/` is quadratic on long whitespace runs.
 const flatten = (text: string) =>
   text
     .split("\n")
@@ -280,7 +274,6 @@ function span(cell: PasteNode, name: string, max: number): number {
 
 function table(node: PasteNode, ctx: Ctx): string {
   const physical = tableRows(node, ctx);
-  // Lay merged cells onto the grid so every value stays under its own header.
   const rows: string[][] = physical.map(() => []);
   physical.forEach(([row, rowCtx], r) => {
     let c = 0;
@@ -349,7 +342,7 @@ function convert(node: PasteNode, parent: Ctx): string {
       const plain = text.replace(MARKS, "");
       if (!plain || plain === raw || plain === href || `mailto:${plain}` === raw) return `${lead}${href}${trail}`;
       const linked = perParagraph(inner, (body) => `[${body.replace(/([[\]])/g, "\\$1")}](${href})`);
-      // Only code blocks inside: no link syntax can hold them, so keep the destination after them.
+      // Link syntax cannot hold code blocks, so the URL goes after them.
       return linked === inner ? `${inner.trimEnd()}\n\n${href}\n\n` : linked;
     }
     case "STRONG":
@@ -404,7 +397,7 @@ function convert(node: PasteNode, parent: Ctx): string {
   }
 }
 
-// Non-breaking spaces outside fences are layout; inside code they may be data.
+// Outside fences non-breaking spaces are layout; in code they may be data.
 const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
 
 export function htmlNodeToMarkdown(root: PasteNode): string {
@@ -422,7 +415,6 @@ export function richPasteMarkdown(
   parse: (html: string) => PasteNode | null = parseHtml,
 ): string | null {
   if (!data) return null;
-  // Skip VS Code and other editors' syntax-colored HTML.
   if (Array.from(data.types ?? []).includes("vscode-editor-data")) return null;
   const html = data.getData("text/html");
   if (!html || !STRUCTURE.test(html)) return null;
@@ -431,13 +423,11 @@ export function richPasteMarkdown(
   const markdown = htmlNodeToMarkdown(root).trim();
   const plain = data.getData("text/plain");
   if (!markdown || squash(markdown) === squash(plain)) return null;
-  // Restore the copied text's edge whitespace, which conversion trims.
   return `${plain.slice(0, plain.length - plain.trimStart().length)}${markdown}${plain.slice(plain.trimEnd().length)}`;
 }
 
 function parseHtml(html: string): PasteNode | null {
   if (typeof DOMParser === "undefined") return null;
-  // Inert document: nothing in it runs or loads.
   return new DOMParser().parseFromString(html, "text/html").body as unknown as PasteNode;
 }
 
@@ -464,7 +454,7 @@ export function pasteAsMarkdown(
   setText: (next: string) => void,
   parse?: (html: string) => PasteNode | null,
 ): void {
-  // Files go to the input's own paste handling, so a copied image still attaches.
+  // Let the input handle files, so a copied image still attaches.
   if (event.clipboardData?.files?.length) return;
   const markdown = richPasteMarkdown(event.clipboardData, parse);
   if (markdown === null) return;

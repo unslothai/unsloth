@@ -1,4 +1,4 @@
-"""GRPO logit-scaling helpers must read config through DDP wrappers."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -15,14 +15,12 @@ def _read_source() -> str:
         return fh.read()
 
 
-# Bare `model` is the DDP wrapper (no `.config`); `self.model` is the model inside it, whose config is fine to read.
+# Bare `model` is the DDP wrapper (no .config); self.model.config is fine.
 _BARE_MODEL_CONFIG = re.compile(r"(?<![\w.])model\.config\b")
 
 
 def _model_config_reads(src: str) -> list[int]:
-    """Lines where rl_replacements reads model.config: attribute access in its own code, or the text in a
-    string that can end up in a patched trainer. The one string exempt is the search half of a
-    `.replace(old, new)`: TRL's own `model.config` line being matched there is being removed, not added."""
+    """A .replace() search string is exempt: that TRL line is being removed."""
     tree = ast.parse(src)
     search_targets = {
         id(node.args[0])
@@ -68,7 +66,6 @@ def test_grpo_logit_scaling_uses_model_config_helper():
     assert 'getattr(model.module, "config", None)' in src
     assert "logit_softcapping = _unsloth_get_final_logit_softcapping(model)" in src
     assert "if config is None:" in src.split("def _unsloth_get_final_logit_softcapping")[1]
-    # Whitespace-insensitive: the formatter wraps one of the two calls and not the other.
     flat = "".join(src.split())
     assert (
         flat.count("=_unsloth_resolve_logit_scales(model_config)") == 3
@@ -83,14 +80,12 @@ def test_grpo_logit_scaling_uses_model_config_helper():
 
 
 def test_detect_logit_transforms_reads_the_unwrapped_config():
-    """Pass model_config: DDP wrappers do not forward .config, so transforms read as zeros."""
     src = _read_source()
     assert "detect_logit_transforms(model)" not in src
     assert src.count("detect_logit_transforms(model_config)") >= 2
 
 
 def test_detect_logit_transforms_zeroes_out_on_a_wrapped_model():
-    """Checks the resolved config yields the transforms, not what the helper returns for a bare wrapper."""
     torch = __import__("importlib").import_module("torch")
     transformers = __import__("importlib").import_module("transformers")
     planner = __import__("importlib").import_module("unsloth_zoo.device_map_planner")
@@ -104,8 +99,6 @@ def test_detect_logit_transforms_zeroes_out_on_a_wrapped_model():
             self.config = transformers.Gemma2Config()
 
     class _Wrapper(torch.nn.Module):
-        """Same shape as DistributedDataParallel: real model under .module."""
-
         def __init__(self, module):
             super().__init__()
             self.module = module
@@ -119,7 +112,6 @@ def test_detect_logit_transforms_zeroes_out_on_a_wrapped_model():
 
 
 def _unsloth_get_model_config_reference(model):
-    """Copy of rl_replacements._unsloth_get_model_config, kept local to avoid a heavy import."""
     config = getattr(model, "config", None)
     if config is None and hasattr(model, "module"):
         config = getattr(model.module, "config", None)
@@ -127,7 +119,6 @@ def _unsloth_get_model_config_reference(model):
 
 
 def test_the_model_config_guard_tells_a_search_target_from_a_read():
-    """A replace() search target is TRL's text being removed; a replacement, a snippet or real code is a read."""
     removed = 'f = f.replace("x = model.config.model_type", "x = helper(model)")\n'
     assert _model_config_reads(removed) == []
     assert _model_config_reads(

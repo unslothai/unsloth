@@ -515,7 +515,7 @@ def h3_defer_resident_pin_enabled() -> bool:
 # Partial fits too (24 GB cards): only the blocks that stay streamed are pinned. Pinning all 20.4 GB first and releasing
 # the resident 12.5 GB after made the load the host-RAM peak of the whole run. "0" = pin every block up front.
 H3_DEFER_PARTIAL_PIN_ENV = "UNSLOTH_H3_DEFER_PARTIAL_PIN"
-# Smaller resident prefixes (12 / 16 GB cards) keep the up-front pin: little to skip.
+# Smaller resident prefixes (12 / 16 GB cards) keep the up-front pin: little to skip, unless the PC is short of RAM.
 H3_DEFER_PARTIAL_MIN_BYTES = 8_000_000_000
 # Pin-deferred blocks upload through diffusion_fast_load's bounded pinned ring (8 readers, exact bytes) instead of one
 # pageable copy per tensor. "0" = per-tensor copies.
@@ -535,11 +535,23 @@ def _on_rocm() -> bool:
     return is_rocm_torch(torch)
 
 
+def _defer_partial_min_bytes() -> int:
+    """On a small PC the up-front pin stops at its budget before the last blocks, which then stream unpinned."""
+    from .video_minimax_h3 import H3_RELEASED_SET_MIN_GB, h3_small_host
+
+    try:
+        small = h3_small_host()
+    except Exception:  # noqa: BLE001 -- unreadable RAM keeps the up-front pin
+        small = False
+    least = H3_DEFER_PARTIAL_MIN_BYTES
+    return min(least, int(H3_RELEASED_SET_MIN_GB * 1e9)) if small else least
+
+
 def h3_deferred_prefix(
     top_bytes: int, block_bytes: list, budget_bytes: int
 ) -> Optional[tuple[int, int]]:
     """(blocks, bytes with the top-level group) a pin deferral covers within ``budget_bytes``: every block, or a
-    resident prefix of at least ``H3_DEFER_PARTIAL_MIN_BYTES``; None keeps the up-front pin."""
+    resident prefix of at least ``_defer_partial_min_bytes``; None keeps the up-front pin."""
     left = int(budget_bytes) - int(top_bytes)
     if left < 0 or not block_bytes:
         return None
@@ -549,7 +561,7 @@ def h3_deferred_prefix(
         n += 1
     held = sum(block_bytes[:n])
     if n < len(block_bytes) and (
-        not _env_on(H3_DEFER_PARTIAL_PIN_ENV) or held < H3_DEFER_PARTIAL_MIN_BYTES or _on_rocm()
+        not _env_on(H3_DEFER_PARTIAL_PIN_ENV) or held < _defer_partial_min_bytes() or _on_rocm()
     ):
         return None
     return n, int(top_bytes) + held
@@ -797,6 +809,9 @@ def demote(
 
 class H3Residency:
     """The resident set of one streamed H3 denoiser: the top-level group and a prefix of its block groups."""
+
+    # The load streamed every block when it pinned them: a block that leaves the card later takes back what it gave.
+    budgeted_pins = False
 
     def __init__(
         self,
@@ -1172,6 +1187,15 @@ def pin_streamed_top_level_group(transformer: Any, logger: Any = None) -> bool:
 H3_BLOCK_PIN_ENV = "UNSLOTH_H3_STREAM_BLOCK_PIN"
 
 
+def _block_pin_spare_bytes(blocks: list, streamed: list) -> int:
+    """RAM the block pins leave free beyond the pin reserve, where no block stays on the card from the start."""
+    from .video_minimax_h3 import h3_budgeted_pins_spare_bytes
+    try:
+        return h3_budgeted_pins_spare_bytes() if len(streamed) == len(blocks) else 0
+    except Exception:  # noqa: BLE001 -- unreadable RAM keeps the usual reserve
+        return 0
+
+
 def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int, int]:
     """Pin a lazily streamed denoiser's block groups in place, group by group, while the pin budget holds.
 
@@ -1181,8 +1205,8 @@ def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int
     Returns (groups pinned, block groups). ``UNSLOTH_H3_STREAM_BLOCK_PIN=0`` off."""
     if str(os.environ.get(H3_BLOCK_PIN_ENV, "")).strip().lower() in ("0", "off", "false", "no"):
         return 0, 0
-    _top, blocks = h3_offload_groups(transformer)
-    blocks = [g for g in blocks if not getattr(g, _PIN_DEFERRED_ATTR, False)]
+    _top, groups = h3_offload_groups(transformer)
+    blocks = [g for g in groups if not getattr(g, _PIN_DEFERRED_ATTR, False)]
     lazy = [
         g
         for g in blocks
@@ -1198,6 +1222,7 @@ def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int
     from .diffusion_pinned_arena import pin_arena_enabled, pinned_arena_for_group_offload
     from .video_minimax_h3_te import h3_te_pin_allowed
 
+    spare = _block_pin_spare_bytes(groups, blocks)
     # Per-tensor pin_memory() keeps the pageable copy until the first offload; capped hosts pin each onload anyway.
     if not pin_arena_enabled() or _pinned_memory_capped():
         return 0, len(blocks)
@@ -1210,7 +1235,7 @@ def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int
             if any(getattr(t, "device", None) is None or t.device.type != "cpu" for t in tensors):
                 break
             if not h3_te_pin_allowed(
-                group_payload_bytes(group), getattr(group, "onload_device", None)
+                group_payload_bytes(group), getattr(group, "onload_device", None), spare
             ):
                 break
             saved = (group.low_cpu_mem_usage, group.cpu_param_dict)
@@ -1427,8 +1452,8 @@ def defer_streamed_block_pins(
         return None
     if str(os.environ.get(H3_BLOCK_BACKGROUND_PIN_ENV, "")).strip().lower() in off:
         return None
-    _top, blocks = h3_offload_groups(transformer)
-    blocks = [g for g in blocks if not getattr(g, _PIN_DEFERRED_ATTR, False)]
+    _top, groups = h3_offload_groups(transformer)
+    blocks = [g for g in groups if not getattr(g, _PIN_DEFERRED_ATTR, False)]
     lazy = [
         g
         for g in blocks
@@ -1450,6 +1475,7 @@ def defer_streamed_block_pins(
     from .diffusion_pinned_arena import pin_arena_enabled
     from .video_minimax_h3_te import h3_te_pin_allowed
 
+    spare = _block_pin_spare_bytes(groups, blocks)
     if not pin_arena_enabled() or _pinned_memory_capped():
         return None
     if not _background_pin_enabled(device) or not _fast_pin_supported(device):
@@ -1478,7 +1504,7 @@ def defer_streamed_block_pins(
         lazy,
         device,
         logger,
-        admit = lambda g: h3_te_pin_allowed(group_payload_bytes(g), device),
+        admit = lambda g: h3_te_pin_allowed(group_payload_bytes(g), device, spare),
     )
     # cpu_param_dict already maps each tensor to its pageable host copy; onloads read it until the pin swaps it
     for group in lazy:

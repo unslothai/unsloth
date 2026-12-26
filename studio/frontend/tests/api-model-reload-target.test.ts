@@ -25,7 +25,7 @@ test("the Context fact finds requests logged as <id>:<quant>, and shows chat's p
 test("an MLX precision folder reloads as a model with its folder, not as a GGUF quant", () => {
   assert.match(hook, /const variant = model\.quant \?\? ggufVariant;/);
   assert.match(hook, /kind: variant != null && !mlxFolder \? "gguf" : "model",/);
-  // A kept row has no backend flag: a precision folder name on a non-GGUF repo is MLX too.
+  // A kept row has no backend flag: a precision folder on a non-GGUF repo is MLX too.
   assert.match(hook, /model\.isMlx \|\|\s*\(variant != null && isPrecisionFolderName\(variant\) && !\/gguf\/i\.test\(target\)\)/);
   assert.match(page, /const loadedIsMlx = useChatRuntimeStore\(\(s\) => s\.loadedIsMlx\);/);
   assert.match(page, /isMlx: index === activeIndex && loadedIsMlx === true,/);
@@ -50,7 +50,6 @@ test("a file-picked primary reloads through its file grant, and not once the gra
   assert.match(hook, /model\.active && fileGrant\s*\?\s*grantedTarget\(fileGrant\)\s*:\s*servedTarget\(model\)/);
   assert.match(hook, /nativePathToken: resident\.nativePathToken \?\? undefined,/);
   assert.match(hook, /loadId: target\.loadId,\s*nativePathToken: target\.nativePathToken,\s*nativePathExpiresAtMs: target\.nativePathExpiresAtMs,/);
-  // A primary with no grant (a reloaded tab) is judged by its label like a kept row.
   assert.match(hook, /model\.active && fileGrant\s*\?\s*residentHasRunSettings\(fileGrant\)\s*:\s*!isNativeFileLabel\(model\.checkpoint\)/);
   const residentHook = readSrc("features/api-monitor/use-resident-run-target.ts");
   const grantHook = residentHook.slice(residentHook.indexOf("export function useResidentFileGrant("), residentHook.indexOf("export function useResidentRunTarget("));
@@ -71,7 +70,7 @@ test("Reload all stops when a load is cancelled or a newer pick supersedes it", 
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
   assert.equal(runtime.match(/if \(!stopDecision\.proceed\) \{\s*modelLoadCancelEpoch \+= 1;/g)?.length, 2);
   assert.match(runtime, /modelLoadCancelEpoch \+= 1;\s*run\.abortController\.abort\(\);/);
-  // A declined Hugging Face token prompt also resolves quietly, so it counts as a cancel too.
+  // A declined HF token prompt resolves quietly, so it counts as a cancel.
   assert.match(runtime, /if \(!preparedToken\.proceed\) \{\s*modelLoadCancelEpoch \+= 1;/);
   assert.match(hook, /const before = readModelLoadEpochs\(\);\s*await load\(rowTarget\(model\)\);/);
   assert.match(hook, /after\.cancels !== before\.cancels \|\|\s*after\.intent > before\.intent \+ 1/);

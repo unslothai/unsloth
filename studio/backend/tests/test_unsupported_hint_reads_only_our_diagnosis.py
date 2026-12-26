@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The unsupported-model hint must read only our diagnosis, not llama-server's stdout tail."""
-
 from __future__ import annotations
 
 import pytest
@@ -18,7 +16,6 @@ REWRITE = "This model is not supported yet"
 
 
 def _failure_carrying(child_output: str) -> str:
-    """The API error for a llama-server death whose output is ``child_output``."""
     return LlamaCppBackend._classify_llama_start_failure(
         child_output,
         "/m.gguf",
@@ -79,6 +76,5 @@ def test_the_nvfp4_matcher_also_ignores_the_tail():
     ],
 )
 def test_messages_without_a_diagnostics_block_are_untouched(msg):
-    """Every other error source must behave exactly as it did before."""
     expected = msg.split("\n\nFull log: ")[0]
     assert _diagnosis_text(msg) == expected

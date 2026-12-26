@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The refusal is simulated; its message is the one torch raises."""
-
 import importlib.util
 import sys
 from pathlib import Path
@@ -53,7 +51,7 @@ def test_a_refused_shard_opens_and_reads_the_same(refusing_kernel, shard):
     a, row, b = _read(shard)
     assert torch.equal(a, torch.arange(12.0).view(3, 4)) and torch.equal(row, a[1:2])
     assert b.dtype == torch.bfloat16 and b.sum() == 5
-    a += 1  # private: tensors may be edited in place, the file must not change
+    a += 1
     assert torch.equal(_read(shard)[0], torch.arange(12.0).view(3, 4))
 
 

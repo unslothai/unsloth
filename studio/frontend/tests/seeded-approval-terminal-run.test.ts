@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Bounds the seeded-approval rule: a run that settled while parked can only 404 on confirm.
-// The guard is in the follow loop, unreachable without EventSource, so pin the call site.
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -52,7 +49,6 @@ const enclosingConditions = (node: ts.Node): string[] => {
 };
 
 test("the seeded approvals call exists at all", () => {
-  // Guards against the test below passing vacuously.
   assert.ok(
     seededApprovalCalls().length > 0,
     "no armSeededApprovals call site found in runtime-provider.tsx",
@@ -86,14 +82,13 @@ test("the terminal check is imported, not invented locally", () => {
   );
 });
 
-// The follow loop yields the snapshot before opening /events, which marks the run attended.
-// Awaiting the check here delays attendance so an approval can expire near the ceiling.
+// Awaiting the check delays attendance, so an approval can expire.
 
 const isDirectlyAwaited = (node: ts.Node): boolean => {
   let current: ts.Node | undefined = node.parent;
   while (current) {
     if (ts.isAwaitExpression(current)) return true;
-    // Stop at the first non-transparent wrapper: anything higher awaits a different expression.
+    // Anything above a non-transparent wrapper awaits a different expression.
     if (
       ts.isExpressionStatement(current) ||
       ts.isVariableDeclaration(current) ||
@@ -123,7 +118,6 @@ test("the seeded-approval check does not block the event stream from opening", (
 
 
 // A permanent follower error skips the terminal branch, leaving a seeded card armed.
-// soleRequest counts entries, so a stale card steals later approvals' Enter/Escape chords.
 
 test("disarmAll runs in the recovery's finally, not only on the terminal path", () => {
   const text = readFileSync(SOURCE, "utf8");

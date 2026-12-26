@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Python and Rust share one successful-access rule via tests/fixtures/access_log_records.json."""
+"""Rule shared with Rust via tests/fixtures/access_log_records.json."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def _cases():
 
 
 def is_successful_access_record(line: str) -> bool:
-    """The contract, in Python. ``keep`` in the fixture is the negation of this."""
+    """``keep`` in the fixture is the negation of this."""
     trimmed = line.lstrip()
     if not trimmed.startswith("{"):
         return False
@@ -49,7 +49,6 @@ def test_python_side_matches_the_shared_fixture(case):
 
 
 def test_the_fixture_still_covers_the_edges():
-    """Guard the guard: a fixture quietly emptied of hard cases proves nothing."""
     names = {case["name"] for case in _cases()}
     required = {
         "199 is not success",
@@ -67,8 +66,6 @@ def test_the_fixture_still_covers_the_edges():
 
 
 class TestRustSide:
-    """Checked from Python so a divergence fails even in a Python-only CI job."""
-
     def _source(self) -> str:
         if not _PROCESS_RS.is_file():
             pytest.skip(f"{_PROCESS_RS} not present")

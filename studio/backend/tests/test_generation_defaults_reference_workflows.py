@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default steps / guidance match the reference workflows; frontend tables match the backend."""
-
 from __future__ import annotations
 
 import re
@@ -33,7 +31,7 @@ def _frontend_rows(relative: str) -> dict[str, tuple[int, float]]:
         ("kromoss-Q8_0.gguf", (25, 2.5)),
         ("stabilityai/sdxl-turbo", (1, 0.0)),
         ("unsloth/sdxl-turbo", (1, 0.0)),
-        # Unchanged: already the reference values (Z-Image's diffusers g is the reference cfg minus 1).
+        # Z-Image's diffusers guidance is the reference cfg minus 1.
         ("stabilityai/stable-diffusion-xl-base-1.0", (25, 7.0)),
         ("Tongyi-MAI/Z-Image", (25, 3.0)),
         ("black-forest-labs/FLUX.3-Image-Klein-Base", (50, 4.0)),

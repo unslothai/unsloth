@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Images of a batch that render one after the other reach the gallery as they finish. CPU only."""
-
 from __future__ import annotations
 
 import sys
@@ -36,8 +34,6 @@ GALLERY = "/api/inference/images/gallery"
 
 
 class _Run:
-    """A page's Generate whose fake engine finishes one image each time the test lets it."""
-
     def __init__(
         self,
         client,
@@ -131,13 +127,11 @@ def test_each_image_is_in_the_gallery_while_the_rest_still_render(client, monkey
         shown = run.gallery()
         assert len(ids) == count and set(ids) == set(shown)
         assert run.response is None
-        # in batch order, each under its own seed
         assert [shown[i]["batch_index"] for i in ids] == list(range(count))
         assert [shown[i]["seed"] for i in ids] == [7 + k for k in range(count)]
     run.finish_image()
     response = run.join()
 
-    # An API client still gets one answer with every image, in order, and nothing was saved twice.
     images = response.json()["images"]
     assert response.status_code == 200
     assert [image["seed"] for image in images] == [7, 8, 9, 10]
@@ -176,7 +170,7 @@ def test_progress_stays_active_while_an_early_save_is_still_writing(client, monk
     run.finish_image()
     assert writing.wait(20)
     run.finish_image()
-    # The fake engine reports idle throughout: only the route's own marker can say active.
+    # The fake engine reports idle, so only the route's own marker can say active.
     deadline = time.monotonic() + 5
     active = False
     while not active and time.monotonic() < deadline:
@@ -323,7 +317,7 @@ def test_an_account_sees_only_its_own_finished_images():
 
 
 def _collect(render):
-    """Runs ``render`` inside a scope; returns its result and the (indices, seeds so far) of each offer."""
+    """Returns render's result, the (indices, seeds) offers and each offer's engine."""
     offers, engines = [], []
 
     def save(result, indices, _seconds):
@@ -375,7 +369,6 @@ def test_the_mlx_engine_offers_every_image_but_the_last(env):  # noqa: F811
 
 
 def _native_backend(monkeypatch):
-    """The native engine after its real load, with a stand-in for the sd-server process. -> (backend, server)"""
     import core.inference.sd_cpp_backend as native
 
     backend, servers = native.SdCppDiffusionBackend(), []
@@ -607,7 +600,7 @@ def test_a_card_restarted_with_less_memory_gets_the_rest_as_one_request(monkeypa
 
 
 def test_the_one_picture_program_hands_over_what_it_has(monkeypatch):
-    """Without sd-server, sd-cli runs once per picture on every device: each is there when its run ends."""
+    """Without sd-server, sd-cli runs once per picture."""
     from test_sd_cpp_backend import _loaded_backend
 
     backend, saved, saved_before = _loaded_backend(), [], []

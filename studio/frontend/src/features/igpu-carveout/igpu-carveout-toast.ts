@@ -6,21 +6,17 @@ import { toast } from "@/lib/toast";
 import { dismissCarveoutNotice } from "./api/igpu-carveout-notice";
 import { parseCarveoutAdvice } from "./types";
 
-/** One id so a second load replaces rather than stacks the notice. */
 export const IGPU_CARVEOUT_TOAST_ID = "igpu-carveout-notice";
 
 export const IGPU_CARVEOUT_NOTICE_DURATION_MS = 12000;
 
 export const IGPU_CARVEOUT_NOTICE_TITLE = "This model could run faster";
 
-/** Neutral wash, not sonner's filled default; shared toast CSS floats actions, so override here. */
 export const IGPU_CARVEOUT_ACTION_CLASS =
   "!justify-self-end !h-[calc(26px*var(--ui-space-scale,1))] !border-0 !px-3 !font-medium !text-foreground " +
   "!bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] hover:!bg-[rgb(0_0_0_/_calc(0.09*var(--contrast-wash-gain,1)))] dark:!bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:!bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]";
 
-/**
- * Hub picks are requested by loadId, unloaded by the echoed checkpoint; empty clears on any unload.
- */
+/** Hub picks load by loadId but unload by checkpoint; empty clears on any unload. */
 let advisedModelPaths: string[] = [];
 
 export function dismissCarveoutAdviceForModel(modelPath?: string | null): void {
@@ -29,7 +25,6 @@ export function dismissCarveoutAdviceForModel(modelPath?: string | null): void {
   toast.dismiss(IGPU_CARVEOUT_TOAST_ID);
 }
 
-/** Malformed advice yields no toast rather than one reading "undefined GB". */
 export function showCarveoutAdvice(
   value: unknown,
   ...modelPaths: (string | null | undefined)[]

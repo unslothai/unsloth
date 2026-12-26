@@ -27,7 +27,7 @@ export function chatAboutTranslations(
   runtime.setActiveThreadId(null);
   runtime.setActiveProjectId(null);
   runtime.setIncognito(newChatsStartTemporary());
-  // Staged once the new chat is up: opening one empties the message box, staged text included.
+  // Stage after navigating: a new chat empties the box.
   void navigate({ to: "/chat", search: { new: crypto.randomUUID() } }).then(
     () => useChatArtifactsStore.getState().stageFixPrompt(handoff),
   );

@@ -185,16 +185,21 @@ test("validation refuses preference settings the backend would refuse", () => {
     }),
     "studio.training.validation.preferencePromptLength",
   );
-  assert.equal(
-    errorFor({ modelType: "vision", isVisionModel: true }),
-    "studio.training.validation.preferenceTextOnly",
-  );
+  const vision = { modelType: "vision", isVisionModel: true } as const;
+  assert.equal(errorFor(vision), null);
+  for (const dataset of [{ isDatasetImage: true }, { isDatasetAudio: true }]) {
+    assert.equal(
+      errorFor({ ...vision, ...dataset }),
+      "studio.training.validation.preferenceTextOnly",
+    );
+  }
   assert.equal(
     errorFor({ datasetStreaming: true, maxSteps: 10 }),
     "studio.training.validation.preferenceTextOnly",
   );
   assert.notEqual(errorFor({}, "mac"), null);
   assert.equal(isPreferenceSupported("text", "cuda"), true);
+  assert.equal(isPreferenceSupported("vision", "cuda", { isVisionModel: true }), true);
   assert.equal(isPreferenceSupported("text", "mac"), false);
 });
 

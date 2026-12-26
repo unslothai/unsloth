@@ -67,16 +67,12 @@ class LadderError(AssertionError):
 
 
 def arms_key(arms: Iterable[str]) -> str:
-    """Canonical key for a set of simultaneously applied arms."""
-
     ordered = sorted(set(arms))
     return "+".join(ordered) if ordered else "shipping"
 
 
 @dataclass(frozen = True)
 class Step:
-    """One rung-to-rung transition: which arms are added, which mechanisms that removes."""
-
     arms_before: frozenset[str]
     arms_after: frozenset[str]
     mechanisms: tuple[str, ...]
@@ -122,8 +118,6 @@ class Step:
 
 @dataclass
 class StepResult:
-    """One adjacent difference, which is the only kind of number a ladder may quote."""
-
     step: Step
     difference: Measure
     quotable: bool
@@ -150,8 +144,6 @@ class StepResult:
 
 @dataclass
 class LadderRoute:
-    """One nested route from the shipping build down to the floor."""
-
     route_id: str
     name: str
     steps: tuple[Step, ...]
@@ -209,8 +201,6 @@ class LadderRoute:
 
 @dataclass
 class RouteResult:
-    """A whole route's differences, plus the telescoping identity check."""
-
     route: LadderRoute
     steps: list[StepResult] = field(default_factory = list)
     total: Measure | None = None
@@ -234,8 +224,6 @@ class RouteResult:
 def _cost_of(
     outcomes: Mapping[str, ArmOutcome], arms: frozenset[str]
 ) -> tuple[Measure | None, str, bool]:
-    """Look up one rung's cost, returning (measure, reason, bound_only)."""
-
     key = arms_key(arms)
     outcome = outcomes.get(key)
     if outcome is None:
@@ -257,7 +245,7 @@ def differences(
     *,
     detection_floor_ms: float | None = None,
 ) -> RouteResult:
-    """Identity is checked only when every rung has a reading; a voided rung must not report residual 0."""
+    """A voided rung must not report residual 0, so identity is checked only when every rung is read."""
 
     result = RouteResult(route = route)
     all_readable = True
@@ -339,8 +327,6 @@ def differences(
 
 @dataclass
 class InteractionTerm:
-    """One mechanism, measured on two routes, and how much they disagree."""
-
     mechanism: str
     route_a: str
     route_b: str
@@ -369,7 +355,7 @@ def interaction_terms(
     *,
     detection_floor_ms: float | None = None,
 ) -> list[InteractionTerm]:
-    """Disagreement between two routes to the same floor is an interaction term; never average it away."""
+    """Disagreement between two routes is an interaction term; never average it away."""
 
     if result_a.route.floor != result_b.route.floor:
         raise LadderError(
@@ -483,7 +469,6 @@ ROUTE_VISUAL_FIRST = LadderRoute(
     ),
 )
 
-# Both routes reach the same floor; where per-mechanism numbers differ, that gap is the interaction.
 ROUTE_SCHEDULER_FIRST = LadderRoute(
     route_id = "scheduler_first",
     name = "observers, then React, then paint, then off-screen layout, then geometry",
@@ -530,8 +515,6 @@ DECLARED_ROUTES: tuple[LadderRoute, ...] = (ROUTE_VISUAL_FIRST, ROUTE_SCHEDULER_
 
 
 def required_rungs(routes: Sequence[LadderRoute] = DECLARED_ROUTES) -> list[frozenset[str]]:
-    """Every distinct arm-combination the declared routes need a cell for."""
-
     seen: dict[str, frozenset[str]] = {}
     for route in routes:
         for step in route.steps:

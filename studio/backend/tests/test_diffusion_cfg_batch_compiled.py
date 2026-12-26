@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CFG batching on a compiled + resident Wan denoiser: one doubled call per guided step from step 2, CPU fakes."""
-
 from __future__ import annotations
 
 import pytest
@@ -12,8 +10,6 @@ from core.inference import diffusion_cfg_batch as cb
 
 
 class WanTransformer3DModel(torch.nn.Module):
-    """Stateless per-sample forward in the diffusers Wan call shape (hidden, expanded timestep, text)."""
-
     def __init__(self):
         super().__init__()
         self.w = torch.nn.Parameter(torch.linspace(0.5, 1.5, 8))
@@ -57,7 +53,6 @@ def _wan_loop(
     seed = 0,
     neg_seed = 1,
 ):
-    """WanPipeline's loop: one latent object per step, cond then uncond with ``t.expand(batch)``, CFG combine."""
     torch.manual_seed(seed)
     latents = torch.randn(1, 4, 8)
     pos = torch.randn(1, 5, 8)
@@ -90,9 +85,7 @@ def test_a_compiled_resident_wan_batches_from_step_two_on_every_render(on_cuda):
     for _ in range(3):
         del model.calls[:]
         torch.testing.assert_close(_wan_loop(model), ref, rtol = 0, atol = 0)
-        assert (
-            model.calls == [1, 1] + [2] * 5
-        )  # step 1 plain (records the template), steps 2-6 doubled
+        assert model.calls == [1, 1] + [2] * 5
         cb.end_cfg_batch_render(pipe)
     status = cb.cfg_batch_status(pipe)
     assert status["compiled_resident"] and status["render_off"] is None and router.disabled is None
@@ -153,9 +146,7 @@ def test_a_doubled_call_compiling_on_a_follow_up_render_ends_batching_after_it(
     _wan_loop(model)  # render 1 compiles the batch 2 graph: expected warm-up
     cb.end_cfg_batch_render(pipe)
     graphs = iter(range(1000))
-    monkeypatch.setattr(
-        cb, "_graph_count", lambda: next(graphs)
-    )  # every doubled call "compiles" from now on
+    monkeypatch.setattr(cb, "_graph_count", lambda: next(graphs))
     del model.calls[:]
     _wan_loop(model)
     assert model.calls == [1, 1] + [2] * 5

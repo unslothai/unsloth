@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A user turn is identified by its id, never its text. Source checks only catch the inline shape;
-// behaviour is covered in studio/backend/tests/test_chat_message_identity.py.
+// A user turn is identified by id, never text; see test_chat_message_identity.py for behaviour.
 
 import assert from "node:assert/strict";
 import test from "node:test";

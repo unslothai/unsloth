@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useT } from "@/i18n";
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, memo, useEffect, useRef, useState } from "react";
 
 import {
   Tooltip,
@@ -12,7 +12,7 @@ import {
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-// WebKit re-checks a :has() style over the whole document per keystroke, so the hint marks itself.
+// WebKit re-checks :has() styles document-wide per keystroke, so the hint marks itself.
 const FIELD_ROW = ":is(.diffusion-surface, .hint-on-hover) *";
 
 function useNearFocus(hint: RefObject<HTMLElement | null>): void {
@@ -26,8 +26,6 @@ function useNearFocus(hint: RefObject<HTMLElement | null>): void {
       const near = rows.some((row) => row.querySelector(":focus-visible") !== null);
       if (near !== el.hasAttribute("data-near-focus")) el.toggleAttribute("data-near-focus", near);
     };
-    // Re-checks after focusin, focusout, keydown and pointerdown, once :focus-visible has settled:
-    // keyboard input can set it without moving focus, and a pointer press can clear it.
     const later = () => queueMicrotask(sync);
     const top = rows[rows.length - 1];
     const events = ["focusin", "focusout", "keydown", "pointerdown"] as const;
@@ -39,15 +37,14 @@ function useNearFocus(hint: RefObject<HTMLElement | null>): void {
   }, [hint]);
 }
 
-/** Small "i" tooltip trigger on hover or focus; the standard inline help control in settings. */
-export function InfoHint({
+export const InfoHint = memo(function InfoHint({
   children,
   side = "top",
   hoverOnly = false,
 }: {
   children: ReactNode;
   side?: "top" | "right" | "bottom" | "left";
-  /** Hover only, so a click cannot leave it open; pair it with sr-only text. */
+  /** Hover only so a click cannot leave it open; pair with sr-only text. */
   hoverOnly?: boolean;
 }) {
   const t = useT();
@@ -86,4 +83,4 @@ export function InfoHint({
       </TooltipContent>
     </Tooltip>
   );
-}
+});

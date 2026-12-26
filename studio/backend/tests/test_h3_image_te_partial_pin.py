@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image text encoder partial pinning (CPU, the pinned streamer faked)."""
-
 from __future__ import annotations
 
 import sys
@@ -142,7 +140,7 @@ def test_later_host_bytes_cover_the_parked_pieces_and_the_render():
 def test_a_dit_streamed_again_after_a_replan_keeps_its_pin_over_the_encoder_split(
     tmp_path, monkeypatch
 ):
-    """A re-plan restreaming the DiT after the encoder keeps its pinned streamer: the encoder split leaves its pins."""
+    """A DiT re-planned to restream keeps its pinned streamer, so the encoder split leaves its pins."""
     import copy
 
     import _minimax_h3_image_tiny as tiny

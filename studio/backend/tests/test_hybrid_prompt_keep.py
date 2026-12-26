@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A hybrid model's long chat stays in a lowered prompt cache across helper requests (llama.cpp#781)."""
 
 from __future__ import annotations
 
@@ -123,7 +122,6 @@ def test_plan_ram_and_old_builds(plans, ram, avail):
 
 
 def test_low_ram_hosts_keep_todays_plan(plans):
-    # 16 and 26 GB: the load pages anyway, so Studio leaves llama-server's own prompt cache size.
     for ram, avail in ((16, None), (26, 21)):
         assert _row(plans, _cell(Q4, ram, "c80k", avail))[0] is None
 

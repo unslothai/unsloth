@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""One rank of test_int8_lora_ddp_gloo.py: Unsloth's Trainer patches, accelerate's DDP and the int8 kernels' CPU path."""
 
 from __future__ import annotations
 
@@ -81,7 +80,6 @@ def _train(case, rank, world, out_dir):
     def enable(target, recipe = None):
         seen["enabled"] += 1
         converted = real(target, recipe, allow_cpu = True)
-        # What compiling the blocks again does on a GPU.
         _block_compile._CUDAGRAPH_STATE["auto"] = _block_compile._new_auto_state()
         if mine.get("fail"):
             raise RuntimeError("the kernel did not compile")
@@ -89,7 +87,7 @@ def _train(case, rank, world, out_dir):
 
     f8t.enable_fp8_lora = enable
     f8t._int8_lora_auto_no_room = lambda *a, **k: mine.get("no_room")
-    if mine.get("exact"):  # what the probe of the first token finds on this card
+    if mine.get("exact"):
         found = {id(m): n for n, m in model.named_modules() if n.endswith(mine["exact"])}
         f8t._fp8_lora_owner(model).__dict__[f8t._INT8_EXACT] = found
     if world == 1 and case.get("pending", True):
@@ -151,7 +149,7 @@ def _train(case, rank, world, out_dir):
 
 
 def _cpu_kernels(torch, int8_lora):
-    """The int8 GEMMs need a GPU: on the CPU the same int8 weight codes, multiplied in float32."""
+    """The int8 GEMMs need a GPU, so the CPU multiplies the same weight codes in float32."""
 
     def fwd(
         x,
@@ -171,6 +169,40 @@ def _cpu_kernels(torch, int8_lora):
         return g if delta is None else g + delta
 
     int8_lora.int8_lora_fwd, int8_lora.int8_lora_dgrad = fwd, dgrad
+
+
+def pend(
+    model,
+    rank,
+    world,
+    no_room_on = None,
+):
+    """For test_parallel_cp_compose_gloo.py's runner; returns what to report after training."""
+    import torch
+
+    from unsloth.kernels import fp8_lora, int8_lora
+    from unsloth.models import float8_training as f8t
+    from unsloth.models import int8_lora_ddp
+
+    fp8_lora._OFFLOAD_CPU_WEIGHTS = True
+    _cpu_kernels(torch, int8_lora)
+    calls, fwd, enable = [], int8_lora.int8_lora_fwd, f8t.enable_fp8_lora
+    int8_lora.int8_lora_fwd = lambda *a, **k: (calls.append(1), fwd(*a, **k))[1]
+    f8t.enable_fp8_lora = lambda m, recipe = None: enable(m, recipe, allow_cpu = True)
+    f8t._int8_lora_auto_no_room = lambda *a, **k: (
+        "1 MiB free GPU memory" if rank == no_room_on else None
+    )
+    model._unsloth_fp8_lora_recipe = f8t.INT8_LORA_RECIPE
+    model._unsloth_int8_lora_auto = True
+    if world > 1:
+        model._unsloth_int8_lora_ddp = int8_lora_ddp.INT8_LORA_DDP_PENDING
+    else:
+        f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE)
+    return lambda trainer: {
+        "layers": sum("_unsloth_fp8_lora" in m.__dict__ for m in model.modules()),
+        "forwards": len(calls),
+        "record": trainer.state.stateful_callbacks.get(int8_lora_ddp.RECORD_KEY),
+    }
 
 
 def run_rank(rank, world, port, queue, cases, out_dir):

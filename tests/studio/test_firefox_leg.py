@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The long-chat gate's Firefox leg: its limits, surfaces and fail-closed runs (CI wiring: test_firefox_leg_ci.py)."""
-
 import json
 import sys
 from pathlib import Path
@@ -61,13 +59,11 @@ def test_the_leg_runs_firefox_on_its_own_engine_with_its_own_switch():
 
 
 def test_the_modal_cover_regression_fails():
-    # Before the Firefox-only cover rule, composer menu open and frame at 150 turns must fail.
     res = _result(_cell(110, close_ms = 120, frame = 40), _cell(380, close_ms = 390, frame = 280))
     assert set(_fails(res)) >= {("composer_menu", "open"), ("composer_menu", "open_frame")}
 
 
 def test_the_fixed_reading_passes():
-    # With the cover rule: 133-250 ms open at 150 turns, frames 33-130 ms.
     res = _result(_cell(110, close_ms = 120, frame = 40), _cell(185, close_ms = 200, frame = 110))
     assert not _fails(res)
 
@@ -124,7 +120,6 @@ def test_every_surface_is_a_matrix_area_the_leg_can_time():
             if pred is None or pred[0] == "settle":
                 continue  # settle: timed by the MutationObserver window, no predicate
             wk.pred_js(pred, 1, "x")
-    # The modal surfaces the cover regression hit are all measured.
     assert {
         "settings",
         "composer_menu",
@@ -148,7 +143,7 @@ def test_the_webkit_leg_keeps_its_own_limits():
 
 
 def test_settled_counts_the_frame_that_renders_the_last_mutation():
-    # A slow frame ending long after the last typing mutation must still count as longest.
+    # A slow frame ending long after the last mutation must still count as longest.
     import shutil
     import subprocess
 

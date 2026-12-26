@@ -540,6 +540,7 @@ def _handle_load(backend, cmd: dict, resp_queue: Any) -> None:
             hf_token = hf_token,
             base_model = base_model,
             adapter_free = bool(cmd.get("adapter_free")),
+            adapter_only = bool(cmd.get("adapter_only")),
         )
 
         _send_response(
@@ -590,6 +591,19 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
 
     output_path: Any = None
     try:
+        if export_type != "lora" and getattr(backend, "adapter_only", False):
+            _send_response(
+                resp_queue,
+                {
+                    "type": response_type,
+                    "success": False,
+                    "message": "The LoRA was loaded without its base model. Load the checkpoint "
+                    "again to export it in another format.",
+                    "output_path": None,
+                    "ts": time.time(),
+                },
+            )
+            return
         from core.export.reap import current_reap_key
 
         reap = cmd.get("reap") if export_type in ("merged", "base", "gguf") else None

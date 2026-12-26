@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A video load frees its heap before the pins and compile workers take theirs, and sizes the workers to the host
-RAM left (CPU only). Wan 2.2 5B on a 16 GB card held ~35 GiB anonymous + pinned through its first render."""
-
 from __future__ import annotations
 
 import ast
@@ -48,7 +45,6 @@ def _call_lines(fn, names):
 
 
 def test_compile_workers_are_capped_before_they_start():
-    """Before: the workers started at Inductor's count (32 on a big host, ~12 GiB) whatever host RAM was left."""
     lines = _call_lines(
         _load_pipeline(), {"start_background_pins", "cap_compile_workers", "_start_compile_prewarm"}
     )
@@ -57,7 +53,6 @@ def test_compile_workers_are_capped_before_they_start():
 
 
 def test_the_first_onload_pin_trims_the_heap_it_freed():
-    """Before: the pageable copies a pin replaced stayed in glibc's heap until the render's end trim."""
     tree = ast.parse((BACKEND / "core/inference/diffusion_memory.py").read_text(encoding = "utf-8"))
     names = [getattr(n.func, "id", None) for n in ast.walk(tree) if isinstance(n, ast.Call)]
     assert "trim_host_heap_after_pin" in names
@@ -75,7 +70,7 @@ def test_trim_after_pin_switches(monkeypatch):
     assert dm.trim_host_heap_after_pin(7 << 30, "UMT5EncoderModel", log) is True
     assert "returned 4000 MiB of heap" in log.infos[0]
     assert calls == [1] and "after pinning UMT5EncoderModel" in log.infos[0]
-    # the denoiser's first onload opens step 0 (the CUDA-graph race window): never trimmed there
+    # The denoiser's first onload opens step 0 (CUDA-graph race window): never trim there.
     for name in ("WanTransformer3DModel", "QwenImageTransformer2DModel", "UNet2DConditionModel"):
         assert dm.trim_host_heap_after_pin(4 << 30, name, log) is False
     assert dm.trim_host_heap_after_pin(1 << 30, "AutoencoderKLWan", log) is True
@@ -87,8 +82,7 @@ def test_trim_after_pin_switches(monkeypatch):
 
 
 def test_trim_after_pin_reclaims_without_procfs(monkeypatch):
-    """Before: the switch test indexed the measured-reduction log, which a host without /proc/self/status (macOS,
-    Windows) never writes, so it failed there although the trim itself ran."""
+    """Hosts without /proc/self/status (macOS, Windows) never write the measured-reduction log."""
     import core.inference.diffusion_memory as dm
 
     calls = []
@@ -103,12 +97,12 @@ def test_trim_after_pin_reclaims_without_procfs(monkeypatch):
 @pytest.mark.parametrize(
     "current, available, pending, reserve, want",
     [
-        (32, 200_000, 12_000, 20_000, None),  # roomy host: Inductor's count
+        (32, 200_000, 12_000, 20_000, None),
         (32, 28_000, 12_400, 3_200, 31),  # 32 GB PC: 12.4 GiB of pins to come
         (16, 28_000, 12_400, 3_200, None),  # 16 CPUs already fit
         (32, 14_000, 12_400, 3_200, 1),  # no room: compile in-process
-        (32, None, 0, 0, None),  # host unreadable
-        (1, 1_000, 0, 0, None),  # already in-process
+        (32, None, 0, 0, None),
+        (1, 1_000, 0, 0, None),
         ("x", 1_000, 0, 0, None),
     ],
 )
@@ -175,7 +169,7 @@ def test_cap_sets_inductor_threads_and_a_roomy_load_lifts_it(monkeypatch):
     monkeypatch.setattr(H, "_capped_to", 12)
     monkeypatch.setattr(H, "_original_threads", 32)
     assert H.cap_compile_workers(object(), _Log()) is None
-    assert knobs.sets[-1] == 32  # restored
+    assert knobs.sets[-1] == 32
 
 
 @pytest.mark.parametrize(
@@ -192,7 +186,6 @@ def test_kill_switch_and_explicit_threads_keep_inductors_count(monkeypatch, env)
     "env", [(H.COMPILE_POOL_HOST_RAM_ENV, "0"), ("TORCHINDUCTOR_COMPILE_THREADS", "8")]
 )
 def test_kill_switch_lifts_a_cap_an_earlier_load_set(monkeypatch, env):
-    """Before: the switch returned before the earlier load's cap was restored, so it stayed in effect."""
     knobs = _patch(monkeypatch, available = 4_000, pending = 0)
     assert H.cap_compile_workers(object(), _Log()) == 2
     monkeypatch.setenv(*env)
@@ -251,7 +244,7 @@ def _packed_weight_cls():
 
 
 def test_mapped_host_mib_counts_a_quantized_subclass_by_its_packed_data(tmp_path):
-    """Before: the wrapper's own storage (none, or a null pointer) was read, so a mapped int8 / fp8 weight counted as 0 MiB."""
+    """A quantized wrapper's own storage is empty or null; count its packed data."""
     import sys
 
     import torch
@@ -268,15 +261,13 @@ def test_mapped_host_mib_counts_a_quantized_subclass_by_its_packed_data(tmp_path
 
 
 def test_native_stream_prices_the_mapped_injected_weights():
-    """Before: an injected text encoder read from its mmap beside the dense denoisers was not priced at all."""
     import core.inference.video_native_stream as VS
 
-    # Wan2.2-TI2V-5B's dense load (10903 MiB) on a 24 GB host: fits alone, not with a 7.2 GiB mapped encoder
+    # 10903 MiB dense load on a 24 GB host fits alone, not with a 7.2 GiB mapped encoder.
     engaged, why = VS.decide(10_903, available_mib = 20_000, reserve_mib = 3_072)
     assert engaged is False and "mapped" not in why
     engaged, why = VS.decide(10_903, available_mib = 20_000, reserve_mib = 3_072, held_mib = 7_373)
     assert engaged is True and "7373 MiB of mapped injected weights" in why
-    # a 32 GB PC keeps the dense load
     engaged, why = VS.decide(10_903, available_mib = 28_000, reserve_mib = 3_277, held_mib = 7_373)
     assert engaged is False and "fits" in why
 
@@ -293,8 +284,6 @@ def test_the_stream_build_is_told_the_injected_components():
 
 
 class _FakeSubprocPool:
-    """Stands in for Inductor's SubprocPool (no worker processes): records the worker count it was built with."""
-
     built: list = []
 
     def __init__(self, nprocs, *args, **kwargs):
@@ -314,8 +303,6 @@ class _FakeSubprocPool:
 
 
 class _InductorKnobs(_Knobs):
-    """``set_knob`` that also reaches Inductor's config, as ``diffusion_compile_config`` does."""
-
     def set_knob(self, module, attr, value):
         import torch._inductor.config as inductor_config
 
@@ -326,7 +313,6 @@ class _InductorKnobs(_Knobs):
 
 @pytest.fixture
 def inductor_pool(monkeypatch):
-    """Inductor's real AsyncCompile pool cache, built from a fake subprocess pool at config.compile_threads."""
     import torch._inductor.config as inductor_config
     from torch._inductor import async_compile as ac
 
@@ -343,7 +329,7 @@ def inductor_pool(monkeypatch):
 
 
 def test_a_cap_restarts_a_pool_an_earlier_compile_started(monkeypatch, inductor_pool):
-    """Before: the cap only rewrote compile_threads; AsyncCompile's lru_cache kept the 8-worker pool alive."""
+    """AsyncCompile's lru_cache keeps the old pool alive unless the cap restarts it."""
     old = inductor_pool.process_pool()
     assert old.nprocs == 8
     _patch(monkeypatch, available = 4_000, pending = 0, threads = 8, knobs = _InductorKnobs(8))
@@ -410,7 +396,6 @@ def test_a_running_compile_keeps_its_pool(monkeypatch, inductor_pool):
 
 
 def test_unloading_the_video_model_lifts_its_cap(monkeypatch, inductor_pool):
-    """Before: a cap a tight video load set stayed for every later image compile in the process."""
     import core.inference.diffusion_bg_compile as bg
 
     knobs = _InductorKnobs(8)

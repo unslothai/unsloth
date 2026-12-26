@@ -132,8 +132,7 @@ function modelDefaultsRequestKeysEqual(
 }
 
 let _trainOnCompletionsManuallySet = false;
-// Model whose completions value the user set (toggle or import); CPT entry captures it even while
-// defaults are pending.
+// Model whose completions value the user set; CPT entry captures it while defaults are pending.
 let _trainOnCompletionsExplicitModel: string | null = null;
 
 let _trainingMethodEditGeneration = 0;
@@ -227,8 +226,6 @@ function resolveDecisionSubfolder(
   return preferred.subfolder;
 }
 
-// streamingCompatiblePatch can silently flip streaming-coupled fields, so toast when it does,
-// matching setDatasetStreaming's "tell the user what changed" behavior.
 function notifyStreamingCompat(patch: Partial<TrainingConfigState>): void {
   if (patch.datasetStreaming === false) {
     toast.info(
@@ -421,13 +418,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             }
 
             if (modelDetails.is_lora) {
-              // LoRA / CPT can continue from a saved adapter; full finetune and decision
-              // adapters cannot (#13140).
               const canContinue =
                 isAdapterMethod(get().trainingMethod) &&
                 !modelDetails.is_decision;
-              // Keep the modality the backend reported even when refusing, so switching the
-              // method afterwards still validates the adapter as what it is.
+              // Keep the reported modality even when refusing, so a method switch still validates the adapter.
               set({
                 ...(!canContinue && shouldApplyTrainingDefaults
                   ? {
@@ -630,9 +624,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
             };
 
-            // Fill a copied CPT run's missing history, but preserve values captured by
-            // any method transition the user made while this request was pending.
-            // A switch from Full or CPT to LoRA/QLoRA made before this response used the generic rate: give it the recipe's.
+            // A switch from Full/CPT to LoRA/QLoRA while this request was pending used the generic rate: use the recipe's.
             const { trainingMethodProvenance: liveProvenance } = get();
             const lateAdapterLearningRate =
               options?.fillMethodProvenance &&

@@ -6,7 +6,6 @@ import { register } from "node:module";
 import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
 
-// A Hub that answers 401 is reachable and refusing the saved token.
 register("./store-stub-resolver.mjs", import.meta.url);
 const {
   classifyFetchFailure,
@@ -51,7 +50,6 @@ test("a 401 is a refused token; 403, 404, 429 and 5xx are not", () => {
 });
 
 test("the SDK's error text is enough when the status was not kept", () => {
-  // What @huggingface/hub's createApiError leaves in `message` for a 401.
   for (const message of [
     "OAuth token verification failed: Invalid Compact JWS",
     "Invalid credentials in Authorization header",

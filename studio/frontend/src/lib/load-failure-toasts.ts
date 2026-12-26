@@ -3,7 +3,7 @@
 
 import { toast } from "@/lib/toast";
 
-// Sonner keeps counting behind another window, so the 5 s default expired unread (#21169).
+// 21169: must stay long.
 export const LOAD_FAILURE_TOAST_DURATION = 30_000;
 
 const shown = new Set<string | number>();

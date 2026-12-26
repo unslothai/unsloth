@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Auto offload re-plans for optimizers heavier than adamw_8bit, with the GPU side (free memory, BlockSwap) faked."""
-
 import importlib.util, os, sys, types
 
 import pytest
@@ -168,7 +166,7 @@ def test_4bit_adamw_prices_its_fp32_fallback_tensors():
     big = [torch.zeros(16, 4096, requires_grad = True)]
     assert price(small, "adamw_4bit_unsloth") == price(small, "adamw_torch_4bit") == 8 * 16 * 64
     assert price(big, "adamw_4bit_unsloth") < 2 * 16 * 4096 <= price(big, "adamw_8bit")
-    assert price(small, "adamw_8bit") == 2 * 16 * 64  # the 8-bit pricing is unchanged
+    assert price(small, "adamw_8bit") == 2 * 16 * 64
 
 
 def test_4bit_adamw_fp32_fallback_re_plans():
@@ -329,7 +327,7 @@ def test_expert_adapters_re_plan_without_room_to_restore_moves_layers_out_first(
     ns, state, model, loaded, n = _setup(layer_n = 4, free_n = 5, expert_note = note)
     moved = _host_first(ns, state, n, 4)
     swapper = ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit"))
-    # One more layer (the one farthest from the swapped ones) leaves before the restore: 5n + 4n covers 8n.
+    # The layer farthest from the swapped ones leaves before the restore: 5n + 4n covers 8n.
     assert moved == [7] and state.removed == [loaded]
     assert sorted(swapper.indices) == [0, 1, 7]
     assert swapper.attach_device == "cuda:0"
@@ -444,7 +442,7 @@ def test_failed_host_copy_puts_the_moved_weights_back():
             self.where = "cpu" if target == "cpu" else "cuda"
             return self
 
-    # The third weight was in host RAM before staging (a prepared GGUF block): the undo leaves it there.
+    # The third weight was in host RAM before staging (a prepared GGUF block): undo leaves it there.
     layers = {3: [P(False), P(True)]}
     host = P(False)
     host.where = "cpu"

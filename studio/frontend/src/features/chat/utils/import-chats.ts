@@ -77,10 +77,6 @@ export async function runChatImport(source: ImportSource, target: ChatImportTarg
   }
 }
 
-export function isChatImportRunning(): boolean {
-  return running;
-}
-
 export async function pickAndImportChats(target: ChatImportTarget): Promise<void> {
   if (running) return;
   if (!isTauri) {

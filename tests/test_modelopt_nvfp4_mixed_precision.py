@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""ModelOpt MIXED_PRECISION exports (Qwen4-35B-A3B-NVFP4 layout): NVFP4 W4A4 routed experts plus a per-tensor FP8
-embedding table, everything else 16 bit. The experts load packed, the FP8 table loads as FP8Embedding with its
-scale (not as unscaled e4m3 codes), the 16-bit Linears stay plain, and an FP8 Linear is refused."""
 
 import json
 import os
+import re
 
 import pytest
 import torch
@@ -44,7 +42,7 @@ def _codes(x):
 
 
 def _nvfp4(w):
-    """ModelOpt NVFP4: value = e2m1 * weight_scale * weight_scale_2; returns tensors + exact dequant."""
+    """ModelOpt NVFP4: value = e2m1 * weight_scale * weight_scale_2."""
     o, i = w.shape
     ws2 = (w.float().abs().amax() / (6 * 448)).float()
     wb = w.float().view(o, i // 16, 16)
@@ -111,8 +109,7 @@ def _quant_config(fp8_targets):
             },
         },
         "quantized_layers": layers,
-        # The real export lists globs; the attention Linears are deliberately NOT listed, so only the
-        # quantized_layers allow-list keeps them 16 bit.
+        # Attention Linears are deliberately unlisted: only the quantized_layers allow-list keeps them 16 bit.
         "ignore": ["lm_head", "model.embed_tokens", "model.layers.*.mlp.gate"],
         "quant_algo": "MIXED_PRECISION",
         "producer": {"name": "modelopt", "version": "0.48.0"},
@@ -176,7 +173,6 @@ def test_mixed_precision_config_is_recognised(ckpt):
     plan = mo.modelopt_nvfp4_plan(config)
     assert plan is not None and plan["format"] == "nvfp4-pack-quantized"
     assert mo.modelopt_fp8_embedding_names(config) == ["model.embed_tokens"]
-    # The allow-list ignore entry skips every module except the NVFP4 ones (and their children).
     import re
 
     allow = [e for e in plan["ignore"] if e.startswith("re:^(?!")][0][3:]
@@ -198,6 +194,25 @@ def test_glob_entries_in_quantized_layers():
     allow = [e for e in plan["ignore"] if e.startswith("re:^(?!")][0][3:]
     assert not re.match(allow, "model.layers.7.mlp.experts.0.gate_proj")
     assert re.match(allow, "model.layers.7.self_attn.q_proj")
+
+
+def test_a_list_of_every_expert_becomes_a_few_names():
+    head = "model.layers.3.mlp.experts"
+    every = [f"{head}.{e}.up_proj" for e in range(300)]
+    names = ["model.layers.3.mlp.up_proj", *every]
+    assert len(mo._few_names_for_all_experts(names)) == 6
+    # An unlisted expert keeps its 16-bit weight, so the list stays as it is.
+    assert mo._few_names_for_all_experts(every[:7] + every[8:]) == every[:7] + every[8:]
+    ignored = re.compile(mo._only_these_linears(names, None)[3:])
+    assert [e for e in range(3100) if not ignored.match(f"{head}.{e}.up_proj")] == list(range(300))
+    assert ignored.match(f"{head}.0.down_proj")
+    assert not ignored.match(names[0]) and ignored.match("model.layers.13.mlp.up_proj")
+
+
+@pytest.mark.parametrize("count", (1, 9, 10, 11, 20, 64, 100, 128, 512, 1000))
+def test_expert_globs_match_exactly_the_listed_experts(count):
+    globs = [re.compile(mo._glob_regex(g)) for g in mo._globs_below(count)]
+    assert [e for e in range(1200) if any(g.match(str(e)) for g in globs)] == list(range(count))
 
 
 def test_unknown_mixed_algorithm_is_not_rewritten():
@@ -240,18 +255,55 @@ def test_mixed_precision_loads_packed_experts_and_scaled_fp8_table(ckpt):
     ids = torch.arange(V)
     got = emb(ids).float()
     want = ref["model.embed_tokens"]
-    # The bf16 model dtype rounds the fp32 per-tensor scale and the product (2 bf16 ulps), far below the e4m3 step.
+    # bf16 rounds the fp32 scale and product (2 bf16 ulps), far below the e4m3 step.
     assert ((got - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
     unscaled = emb.weight[ids].float()
-    assert (unscaled - want).abs().max() > 1.0  # the e4m3 codes without their scale are far off
+    assert (unscaled - want).abs().max() > 1.0
     out = model(torch.tensor([[1, 2, 3, 4]])).logits
     assert torch.isfinite(out).all()
 
 
-def test_fp8_linear_in_mixed_checkpoint_is_refused(tmp_path):
-    _write(str(tmp_path), fp8_targets = ("model.layers.0.self_attn.o_proj",))
-    with pytest.raises(RuntimeError, match = "only FP8 embedding tables"):
+FP8_LINEARS = ("model.layers.0.self_attn.o_proj", "model.layers.1.self_attn.q_proj")
+
+
+def test_fp8_linears_in_mixed_checkpoint_are_scaled(tmp_path):
+    ref, dense = _write(str(tmp_path), fp8_targets = FP8_LINEARS)
+    model, info = _load(str(tmp_path))
+    assert not info["missing_keys"] and not info["unexpected_keys"], info
+    for key, want in dense.items():
+        name = key[: -len(".weight")]
+        layer = model.get_submodule(name)
+        if name in FP8_LINEARS:
+            assert type(layer) is torch.nn.Linear and set(layer._parameters) == {"weight", "bias"}
+            want = ref[name].to(torch.bfloat16)
+        assert torch.equal(layer.weight, want), name
+    assert torch.isfinite(model(torch.tensor([[1, 2, 3, 4]])).logits).all()
+    # The saved base holds plain 16-bit weights there: a reload must not scale them twice.
+    saved = str(tmp_path / "saved")
+    model.save_pretrained(saved)
+    again = transformers.AutoModelForCausalLM.from_pretrained(saved, dtype = torch.bfloat16)
+    for name in FP8_LINEARS:
+        assert torch.equal(again.get_submodule(name).weight, model.get_submodule(name).weight), name
+
+
+def test_fp8_linear_without_its_scale_stops(tmp_path, monkeypatch):
+    _write(str(tmp_path), fp8_targets = FP8_LINEARS)
+    index = mo._global_scale_index
+    monkeypatch.setattr(
+        mo,
+        "_global_scale_index",
+        lambda files, suffix = ".weight_scale_2": {} if suffix == ".weight_scale" else index(files),
+    )
+    with pytest.raises(RuntimeError, match = "not with one scale for the layer"):
         _load(str(tmp_path))
+
+
+def test_weight_only_nvfp4_entries_count_as_nvfp4():
+    quant = _quant_config(["model.embed_tokens"])
+    for name, spec in quant["quantized_layers"].items():
+        if spec["quant_algo"] == "NVFP4":
+            spec["quant_algo"] = "W4A16_NVFP4"
+    assert mo.is_modelopt_nvfp4_config(quant)
 
 
 def test_merged_save_is_refused(ckpt):
@@ -262,8 +314,6 @@ def test_merged_save_is_refused(ckpt):
 
 
 def _qwen4_checkpoint(path):
-    """Tiny qwen4_moe in the Qwen4-35B-A3B-NVFP4 export layout: per-expert NVFP4 (+ input_scale), the 8-shard
-    n-gram table in FP8 with one fp32 weight_scale, MIXED_PRECISION quantization_config."""
     if not hasattr(transformers, "Qwen4MoeForConditionalGeneration"):
         pytest.skip("transformers without qwen4_moe")
     from safetensors.torch import load_file
@@ -392,8 +442,7 @@ def _qwen4_checkpoint(path):
 
 @pytest.mark.parametrize("table_mode", ["gpu", "ram"])
 def test_qwen4_moe_nvfp4_export_layout(tmp_path, monkeypatch, table_mode):
-    # ram: unsloth_zoo streams the table off the GPU (auto picks it for the real 20 GB table) and decodes the fp8
-    # rows with weight_scale itself; the MIXED_PRECISION hook must leave that module alone.
+    # The RAM store decodes fp8 rows with weight_scale itself; the MIXED_PRECISION hook must skip it.
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", table_mode)
     ref, table_name = _qwen4_checkpoint(str(tmp_path))
     config = transformers.AutoConfig.from_pretrained(str(tmp_path))
@@ -429,7 +478,7 @@ def test_qwen4_moe_nvfp4_export_layout(tmp_path, monkeypatch, table_mode):
 
 
 def test_glob_end_anchor_of_python_3_14(monkeypatch):
-    # Python 3.14's fnmatch.translate ends with \z instead of \Z; both must leave a prefixable body.
+    # Python 3.14's fnmatch.translate ends with \z instead of \Z.
     real = mo.fnmatch.translate
     monkeypatch.setattr(mo.fnmatch, "translate", lambda p: real(p)[: -len("\\Z")] + "\\z")
     import re
@@ -440,7 +489,6 @@ def test_glob_end_anchor_of_python_3_14(monkeypatch):
 
 
 def test_text_only_names_and_saved_record():
-    # text_only drops the VLM prefix: model.language_model.layers.* loads as model.layers.*.
     class Tower(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -453,7 +501,6 @@ def test_text_only_names_and_saved_record():
     name = "model.language_model.layers.0.ngram_embedding"
     assert mo._swap_in_fp8_tables(model, [name]) == 1
     assert type(model.model.layers[0].ngram_embedding).__name__ == "FP8Embedding"
-    # The record is serialized with the config, so reloading the saved base swaps the table in again.
     saved = getattr(model.config, mo.FP8_TABLES_SAVED_ATTR)
     assert saved == ["model.layers.0.ngram_embedding"]
     reloaded = transformers.PretrainedConfig.from_dict(model.config.to_dict())
@@ -461,14 +508,38 @@ def test_text_only_names_and_saved_record():
     assert reloaded.__dict__[mo._FP8_TABLES_ATTR] == saved
 
 
-def test_saved_base_reloads_the_fp8_table_scaled(ckpt, tmp_path):
+def test_saved_base_is_16bit_with_the_table_scaled(ckpt, tmp_path):
     path, ref, _ = ckpt
     model, _ = _load(path)
     model.save_pretrained(str(tmp_path))
     config = transformers.AutoConfig.from_pretrained(str(tmp_path))
+    assert getattr(config, "quantization_config", None) is None
+    assert getattr(config, mo.FP8_TABLES_SAVED_ATTR, None) is None
+    again = transformers.AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.bfloat16)
+    emb = again.model.embed_tokens
+    assert type(emb).__name__ == "Embedding"
+    want = ref["model.embed_tokens"]
+    assert ((emb.weight.float() - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
+
+
+@pytest.mark.parametrize("pass_config", [True, False])
+def test_a_quantized_saved_base_reloads_the_fp8_table_scaled(
+    ckpt, tmp_path, monkeypatch, pass_config
+):
+    """Folders from before the 16-bit save keep the FP8 table, and only their config names it."""
+    from unsloth.models import quantized_base_export as export
+
+    path, ref, _ = ckpt
+    model, _ = _load(path)
+    with monkeypatch.context() as before:
+        before.setattr(export, "quantized_base_format", lambda model: None)
+        model.save_pretrained(str(tmp_path))
+    config = transformers.AutoConfig.from_pretrained(str(tmp_path))
     check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = str(tmp_path))
+    # FastLanguageModel reloads re-read config.json: only the serialized record names the FP8 table.
+    kwargs = {"config": config} if pass_config else {}
     again = transformers.AutoModelForCausalLM.from_pretrained(
-        str(tmp_path), config = config, dtype = torch.bfloat16
+        str(tmp_path), dtype = torch.bfloat16, **kwargs
     )
     emb = again.model.embed_tokens
     assert type(emb).__name__ == "FP8Embedding"
@@ -479,7 +550,7 @@ def test_saved_base_reloads_the_fp8_table_scaled(ckpt, tmp_path):
 
 @pytest.mark.parametrize("table_mode", ["gpu", "ram"])
 def test_nvfp4_embedding_table_is_refused(tmp_path, monkeypatch, table_mode):
-    # Some exports list the n-gram table as NVFP4; there is no NVFP4 embedding decode, so refuse it clearly.
+    # There is no NVFP4 embedding decode, so an NVFP4 n-gram table is refused.
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", table_mode)
     _, table_name = _qwen4_checkpoint(str(tmp_path))
     cfg_path = os.path.join(str(tmp_path), "config.json")
@@ -535,20 +606,6 @@ def test_serialized_globs_use_the_portable_end_anchor(monkeypatch):
     assert all(not e.endswith("\\z") for e in entries)
 
 
-def test_saved_base_reloads_scaled_without_a_config_argument(ckpt, tmp_path):
-    # FastLanguageModel reloads re-read config.json: only the serialized record names the FP8 table.
-    path, ref, _ = ckpt
-    model, _ = _load(path)
-    model.save_pretrained(str(tmp_path))
-    config = transformers.AutoConfig.from_pretrained(str(tmp_path))
-    check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = str(tmp_path))
-    again = transformers.AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.bfloat16)
-    emb = again.model.embed_tokens
-    assert type(emb).__name__ == "FP8Embedding"
-    want = ref["model.embed_tokens"]
-    assert ((emb(torch.arange(V)).float() - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
-
-
 def test_stale_fp8_record_is_dropped_when_no_table_stays_resident():
     class Frozen(torch.nn.Module):
         pass
@@ -589,10 +646,10 @@ def test_ignore_entries_cover_text_only_names():
 
 def test_mixed_precision_validation_edges():
     quant = _quant_config(["model.embed_tokens"])
-    # hf_quant_config.json style: the block may carry a null group_size; entries hold the real one.
+    # hf_quant_config.json style: group_size may be null here; entries hold the real one.
     quant["quantization"] = {"quant_algo": "MIXED_PRECISION", "group_size": None}
     assert mo.modelopt_nvfp4_plan(type("C", (), {"quantization_config": quant})()) is not None
-    # FP8Embedding applies one scalar scale: block / group FP8 entries are not accepted.
+    # FP8Embedding applies one scalar scale, so block / group FP8 is refused.
     blocked = _quant_config(["model.embed_tokens"])
     blocked["quantized_layers"]["model.embed_tokens"] = {
         "quant_algo": "FP8",

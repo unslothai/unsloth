@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video on 8 and 10 GB NVIDIA cards: the INT8 model is offered, and its default clip is not refused for a
-decode that no longer sits on the card."""
-
 from __future__ import annotations
 
 import os
@@ -30,11 +27,10 @@ diffusers = pytest.importorskip("diffusers")
 FLOOR = "UNSLOTH_H3_SINK_DECODE_FLOOR"
 ROW_12GB = "UNSLOTH_H3_DIFFUSERS_12GB_TIER"
 SINK = "UNSLOTH_H3_VAE_U8_SINK"
-# Built int8 VAEs (video 4.00 + audio 0.61 GB), from the "pinned swap" log lines.
+# Built int8 VAEs: video 4.00 + audio 0.61 GB.
 VAES_GB = 4.61
-# What an RTX 3070 8 GB reported free before a clip.
 RTX_3070_FREE_GB = 8.0
-# Whole-card peak with no block resident, GB: RTX 5090 held to 8.0 and 12.2 GB, RTX 5060 Ti held to 12 GB.
+# Whole-card peak GB with no block resident, per (width, height, frames).
 MEASURED = {(960, 544, 124): 6.88, (1344, 768, 124): 7.60, (1344, 768, 260): 11.80}
 
 
@@ -78,7 +74,7 @@ def test_the_int8_row_is_offered_in_a_64_gb_pc(card_mib):
 @pytest.mark.parametrize(
     "gpu_gib, ram_gib, nvidia, name",
     [
-        (8.0, 28.0, True, "NVIDIA GeForce RTX 4060"),
+        (8.0, 25.0, True, "NVIDIA GeForce RTX 4060"),
         (6.0, 54.0, True, "NVIDIA GeForce RTX 2060"),
         (8.0, 54.0, False, "AMD Radeon RX 7600"),
         (8.0, 54.0, True, "NVIDIA GeForce RTX 4060 Laptop GPU"),
@@ -137,8 +133,6 @@ def test_vaes_that_were_not_quantised_never_raise_the_price():
 
 
 class _Residency:
-    """A fully streamed denoiser: nothing is resident."""
-
     top_bytes = 810_000_000
     released_bytes = 0
 
@@ -184,13 +178,13 @@ def _render(
     frames,
     card_mib = 8192,
 ):
-    """``VideoBackend.generate`` up to the host-RAM check, the first thing behind the VRAM refusal."""
+    """Runs generate up to the host-RAM check, which follows the VRAM refusal."""
     from diffusers.video_processor import VideoProcessor
 
     from utils import hardware
 
     vae = _vae()
-    # The stock decode loop of whichever diffusers is installed counts as the known one here.
+    # The installed diffusers' stock decode loop counts as the known one.
     monkeypatch.setitem(h3_vae._DECODE_LOOP_KNOWN, type(vae), True)
     monkeypatch.setattr(vid, "_h3_vae_device_gb", lambda pipe: VAES_GB)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -244,7 +238,6 @@ def _render(
 def test_an_8_gb_card_renders_the_default_clip(monkeypatch, shape):
     admitted, residency = _render(monkeypatch, RTX_3070_FREE_GB, *shape)
     assert admitted
-    # The plan is not loosened: every block streams.
     assert residency.fits == [0]
 
 

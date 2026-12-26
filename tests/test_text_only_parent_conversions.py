@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""A text-only load of a VLM checkpoint (MiniMax-M3) must still apply the VLM's checkpoint conversions, else MoE / indexer weights load randomly initialised."""
+"""Text-only VLM loads must apply the VLM's checkpoint conversions, else weights load random."""
 
 import pytest
 
@@ -43,7 +43,7 @@ def tiny_minimax(tmp_path_factory):
     ).items():
         setattr(text, key, value)
     text.mlp_layer_types = ["dense"] + ["sparse"] * (layers - 1)
-    # The indexer layer type is named by the config itself ("minimax_m3_sparse" up to 5.2x, "indexed_attention" after).
+    # The config names the indexer layer type, which differs between transformers versions.
     sparse = type(text)(
         num_hidden_layers = layers, sparse_attention_config = {"sparse_attention_freq": [1] * layers}
     ).layer_types[0]
@@ -55,7 +55,7 @@ def tiny_minimax(tmp_path_factory):
         setattr(vision, key, value)
     config.projector_hidden_size = 64
     config.image_token_index = config.video_token_index = 200
-    # Rebuild so fields derived in __post_init__ (merged_hidden_size) follow the shrunk sub-configs.
+    # Rebuild so __post_init__ fields (merged_hidden_size) follow the shrunk sub-configs.
     config = type(config)(**config.to_dict())
     torch.manual_seed(0)
     model = AutoModelForImageTextToText.from_config(config).to(torch.bfloat16)
@@ -141,7 +141,6 @@ def test_other_loads_are_untouched(tiny_minimax):
 
 
 def test_the_parent_conversions_are_per_thread(tiny_minimax):
-    """Carried conversions are thread-local to the requesting load; the lookup is never swapped."""
     import threading
 
     import transformers.conversion_mapping as conversion_mapping

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Hub's dataset filters: modalities (any picked) and a row range over its size categories.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -51,7 +49,7 @@ test("a row range alone lights the filter dot and Reset all", async () => {
 });
 
 test("both thumbs on one stop keep the buckets either side of it", () => {
-  // The dataset sits in 10K<n<100K, so a point at 10K or 100K keeps it and 1M does not.
+  // The dataset is 10K<n<100K, so points at 10K or 100K keep it.
   assert.equal(matchesDatasetFilters(dataset, [], 1e4, 1e4), true);
   assert.equal(matchesDatasetFilters(dataset, [], 1e5, 1e5), true);
   assert.equal(matchesDatasetFilters(dataset, [], 1e6, 1e6), false);

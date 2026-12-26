@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""16-bit VAE decode safety net: a finite decode is the stock one exactly, an injected NaN decode re-decodes once in
-fp32 from the same latents and stays fp32, non-finite latents name the denoiser, GPUs without tensor cores decode
-fp32 from the start, and the weights stay stored in 16 bits throughout."""
-
 from __future__ import annotations
 
 import copy
@@ -61,7 +57,6 @@ def _pipe(vae):
 
 
 def _poison_slot(vae, when = torch.float16):
-    """Fault injection below the check: the 16-bit decode comes back all NaN, fp32 is untouched."""
     slot = vae.decode._unsloth_decode_slot
     inner, calls = slot.decode, []
 
@@ -77,7 +72,7 @@ def _poison_slot(vae, when = torch.float16):
 
 
 def _fp32_reference(cls, z):
-    """The same seeded weights, rounded to fp16 and held in fp32 (a copy of the wrapped VAE would share its closures)."""
+    """A copy of the wrapped VAE would share its closures, so build a fresh seeded one."""
     ref = _tiny_vae(cls).to(torch.float16).to(torch.float32)
     with torch.no_grad():
         return ref.decode(z.float(), return_dict = False)[0]
@@ -241,7 +236,7 @@ def test_fp32_vae_passes_through_unchecked():
     z = torch.randn(1, 4, 8, 8)
     with torch.no_grad():
         got = vae.decode(z, return_dict = False)[0]
-    # Nothing to fall back to: the stock result (here poisoned) is returned, the postprocess check reports it.
+    # With nothing to fall back to, the poisoned stock result is returned for postprocess to report.
     assert calls == [torch.float32] and bool(torch.isnan(got).all()) and vfin.STATS["retries"] == 0
 
 
@@ -270,7 +265,7 @@ def test_idempotent_and_yields_to_owning_fp16_layers():
 
 
 def test_decode_compile_finds_the_slot():
-    """diffusion_speed._compile_vae_decode compiles what sits in the slot, so the check stays eager outside it."""
+    """_compile_vae_decode compiles what sits in the slot, so the check stays eager outside it."""
     vae = _tiny_vae().to(torch.float16)
     vfin.install_finite_decode(_pipe(vae), CUDA)
     outer = vae.__dict__["decode"]

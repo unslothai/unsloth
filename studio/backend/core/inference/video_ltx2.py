@@ -831,6 +831,14 @@ def ltx2_distilled_guidance_kwargs(call_params: Any, guidance: Optional[float]) 
     return kwargs
 
 
+def ltx2_dev_guidance_kwargs(call_params: Any, guidance: Optional[float]) -> dict[str, float]:
+    """Dev LTX-2.x keeps the pipeline's guidance recipe, whose own audio CFG (7) would still run the negative row at
+    Guidance <= 1. CFG off means off for the sound too, as the memory plan counts it."""
+    if guidance is not None and float(guidance) <= 1.0 and "audio_guidance_scale" in call_params:
+        return {"audio_guidance_scale": 1.0}
+    return {}
+
+
 # Hosted 2.3 checkpoints were baked from this file only; distilled-1.1 and dev DiTs may not take them.
 LTX23_PREQUANT_BASE = "Lightricks/LTX-2.3"
 LTX23_PREQUANT_SOURCE_FILES = frozenset({"ltx-2.3-22b-distilled.safetensors"})

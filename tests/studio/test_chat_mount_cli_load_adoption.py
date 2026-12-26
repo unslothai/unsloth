@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat mount must adopt the model the server is loading, not the outgoing one it replaces."""
-
 import json
 import os
 import re
@@ -239,7 +237,6 @@ def _between(source: str, start: str, end: str) -> str:
 
 
 def _build_harness(run_dir: Path) -> None:
-    """Slice the mount path verbatim out of the hook."""
     source = HOOK.read_text(encoding = "utf-8")
     gate = "\n".join(
         line
@@ -401,7 +398,6 @@ MOUNT = """
 
 
 def test_mount_adopts_the_incoming_cli_model_not_the_outgoing_one():
-    """The reported case: A resident, a CLI-requested B in flight, and no local pick to protect."""
     out = _run(
         """
         setScenario({
@@ -418,8 +414,7 @@ def test_mount_adopts_the_incoming_cli_model_not_the_outgoing_one():
 
 
 def test_a_refresh_landing_mid_wait_does_not_end_it_on_the_outgoing_model():
-    """ChatPage refreshes again 1.2s after mount, the lifecycle bus and a returning tab more.
-    None asks to wait, so each would adopt the outgoing model and leave the observer nothing."""
+    """ChatPage, the lifecycle bus and a returning tab refresh again without asking to wait."""
     out = _run(
         """
         setScenario({
@@ -440,8 +435,6 @@ def test_a_refresh_landing_mid_wait_does_not_end_it_on_the_outgoing_model():
 
 
 def test_mount_waits_for_a_cli_load_that_starts_after_it():
-    """The case the PR was opened for: the UI opens before `studio run -m` reaches the loader,
-    so the first read is a bare idle server and the load only shows up a poll or two later."""
     out = _run(
         """
         setScenario({
@@ -459,8 +452,6 @@ def test_mount_waits_for_a_cli_load_that_starts_after_it():
 
 
 def test_a_refresh_that_answers_before_the_mount_sync_does_not_end_the_wait():
-    """Registered before the sync is issued, not after it returns: a refresh issued second can
-    answer first, and inside that window it saw no wait outstanding and adopted the outgoing one."""
     out = _run(
         """
         setScenario({
@@ -482,8 +473,6 @@ def test_a_refresh_that_answers_before_the_mount_sync_does_not_end_the_wait():
 
 
 def test_aborting_the_mount_releases_the_wait_even_on_a_stalled_status_read():
-    """Deferring residency only holds if the wait can end: checked around the request rather
-    than passed into it, an unmount leaves the poll parked and every later refresh behind it."""
     out = _run(
         """
         setScenario({
@@ -512,8 +501,7 @@ def test_aborting_the_mount_releases_the_wait_even_on_a_stalled_status_read():
 
 
 def test_aborting_the_mount_releases_the_wait_even_on_an_unsignalled_read():
-    """And down on the abort itself, not on the way out: listModels and listLoras take no
-    AbortSignal, so waiting for the sync to return leaves the gate up past its own page."""
+    """listModels and listLoras take no AbortSignal, so the gate must drop on the abort itself."""
     out = _run(
         """
         setScenario({
@@ -541,7 +529,6 @@ def test_aborting_the_mount_releases_the_wait_even_on_an_unsignalled_read():
 
 
 def test_mount_publishes_the_model_list_while_it_waits():
-    """Waiting must not cost the selector its inventory: the picker stays usable during the load."""
     out = _run(
         """
         setScenario({
@@ -559,7 +546,6 @@ def test_mount_publishes_the_model_list_while_it_waits():
 
 
 def test_mount_still_adopts_a_settled_model_with_no_load_in_flight():
-    """Nothing loading is the ordinary mount, and it must still hydrate from the first read."""
     out = _run(
         """
         setScenario({
@@ -576,8 +562,7 @@ def test_mount_still_adopts_a_settled_model_with_no_load_in_flight():
 
 
 def test_a_failing_lora_scan_takes_the_model_list_with_it():
-    """Why the mount must not ask for LoRAs: the three reads share one Promise.all and the LoRA
-    handler rethrows, so a rejection skips setModels and the picker offers nothing at all."""
+    """The three reads share one Promise.all, so a LoRA failure also skips setModels."""
     out = _run(
         """
         setScenario({
@@ -595,8 +580,6 @@ def test_a_failing_lora_scan_takes_the_model_list_with_it():
 
 
 def test_the_mount_refresh_does_not_wait_on_the_lora_inventory():
-    """So the mount reads models and status only. The deferred inventory refresh 1.2s later
-    owns the LoRA list, and its failing is survivable: the picker already has its models."""
     source = CHAT_PAGE.read_text(encoding = "utf-8")
     effect = _between(source, "if (getTrainingCompareHandoff()) return;", "}, 1200);")
     assert re.search(r"void refresh\(\{\s*includeLoras: false,", effect), effect
@@ -605,7 +588,6 @@ def test_the_mount_refresh_does_not_wait_on_the_lora_inventory():
 
 
 def test_a_wait_from_the_send_path_also_stops_a_refresh_publishing_the_outgoing_model():
-    """Send-path polls share the gate: a refresh publishing the outgoing model looks like a user pick."""
     out = _run(
         """
         setScenario({
@@ -628,7 +610,6 @@ def test_a_wait_from_the_send_path_also_stops_a_refresh_publishing_the_outgoing_
 
 
 def test_a_stalled_status_read_does_not_park_the_poll_on_one_request():
-    """fetch has no timeout, so each status read needs its own cap or one stalled read parks the poll."""
     out = _run(
         """
         setScenario({
@@ -648,7 +629,6 @@ def test_a_stalled_status_read_does_not_park_the_poll_on_one_request():
 
 
 def test_the_shipped_per_read_cap_is_the_one_the_harness_stands_in_for():
-    """The harness shortens the cap so no test waits it out; this pins what really ships."""
     gate = WAIT_GATE.read_text(encoding = "utf-8")
     assert "export const STATUS_POLL_TIMEOUT_MS = 30_000;" in gate
     assert re.search(r"return parent\s*\?\s*pollSignal\(parent, STATUS_POLL_TIMEOUT_MS\)", gate)
@@ -660,8 +640,6 @@ def test_the_shipped_per_read_cap_is_the_one_the_harness_stands_in_for():
 
 
 def test_a_refresh_that_is_not_the_mount_waiter_still_publishes_residency():
-    """The guard for the commit that removed the blanket loading bail-out: a refresh with no
-    waiter behind it owns residency itself, so a load in flight must not stop it publishing."""
     out = _run(
         """
         setScenario({

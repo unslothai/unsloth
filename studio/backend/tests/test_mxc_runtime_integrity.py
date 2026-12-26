@@ -32,10 +32,7 @@ def _use_pin(
     *,
     base = None,
 ):
-    """Make selected_pin() a pin shaped like the legacy one whose approved bytes are ``approved``.
-
-    ``approved`` maps (architecture, kind) to payload bytes, or to a raw (size, sha256) pair.
-    """
+    """approved maps (arch, kind) to bytes or (size, sha256)."""
     base = base or mxc_runtime.selected_pin()
     artifacts = dict(base.artifacts)
     for key, value in approved.items():

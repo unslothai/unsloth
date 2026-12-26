@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-Edit with two or three pictures: the memory check before a render prices each extra picture at what the
-denoiser needs for it, not at a whole decoded image, so an edit that fits is not refused."""
-
 from __future__ import annotations
 
 import pytest
@@ -20,8 +17,6 @@ CARDS = {"8 GB": 8_188, "10 GB": 10_240, "12 GB": 12_282, "16 GB": 16_376}
 
 
 class _Vae:
-    """What the check reads of the real Qwen-Image VAE: 256 px tiles, tiling and slicing."""
-
     tile_sample_min_height = tile_sample_min_width = 256
     use_tiling = use_slicing = False
 
@@ -43,8 +38,6 @@ class _Vae:
 
 @pytest.fixture
 def on_card(qwen_edit, monkeypatch):  # noqa: F811
-    """The loaded edit model on a card with nothing resident: the most room this card can offer a render."""
-
     def place(total):
         qwen_edit._state.pipe.vae = _Vae()
         snapshot = lambda target, **kw: DeviceMemory(  # noqa: E731
@@ -90,7 +83,7 @@ def test_the_price_covers_the_measured_cost_of_a_picture():
     fam = detect_family("unsloth/Qwen-Image-Edit-2511-GGUF")
     per_picture = 8192 * diff._guard_condition_pixels(fam, True, 1, None) / (1024 * 1024)
     streamed = dm._MEASURED_STREAMED_IMAGE_PEAK_MIB
-    # Edit with one 1 MP source against text-to-image on the same denoiser: more than any further picture took (1032).
+    # 1 MP edit minus text-to-image exceeds any further picture's cost (1032 MiB).
     measured = streamed["qwen-image-edit"] - streamed["qwen-image"]
     assert measured * dm._ACTIVATION_MARGIN <= per_picture < 2 * measured
 
@@ -115,7 +108,7 @@ class _Tensor:
 
 
 class _Int8(_Tensor):
-    """A torchao INT8 weight: its logical size is that of bf16, twice what it holds."""
+    """A torchao INT8 weight's logical size is bf16's, twice what it holds."""
 
     def __init__(self, mib):
         super().__init__(2 * mib)
@@ -138,8 +131,6 @@ class _Denoiser:
 
 @pytest.fixture
 def whole_on_card(on_card):
-    """The placement a 12 GB card gets: the denoiser comes to the card as a whole, still in RAM when the check runs."""
-
     def place(total, policy = "model"):
         backend = on_card(total)
         object.__setattr__(backend._state, "offload_policy", policy)
@@ -151,7 +142,6 @@ def whole_on_card(on_card):
 
 @pytest.mark.parametrize("pictures", [1, 2])
 def test_a_12_gb_card_edits_with_two_pictures_beside_the_whole_denoiser(whole_on_card, pictures):
-    # Measured on a card limited to 12 GB: two pictures fit beside the denoiser, a third one runs out of memory.
     assert len(_edit(whole_on_card(CARDS["12 GB"]), pictures)["images"]) == 1
 
 
@@ -178,7 +168,6 @@ def test_a_streamed_denoiser_needs_no_such_room(whole_on_card, policy):
 
 
 def test_room_that_frees_up_before_the_check_still_counts(whole_on_card, monkeypatch):
-    # Idle CUDA graphs are released right before the check: a request that then fits must not be refused earlier.
     backend = whole_on_card(CARDS["12 GB"])
 
     def release(state, guard_kwargs, rebuild, logger):
@@ -214,7 +203,7 @@ def test_low_vram_is_not_offered_where_it_would_not_help(whole_on_card):
 
 
 def test_math_attention_keeps_the_flat_price(on_card, monkeypatch):
-    # Its score matrix grows with the square of the tokens, so the measured price does not hold there.
+    # Math attention grows quadratically, so the measured price fails there.
     monkeypatch.setattr(diff, "_quadratic_attention", lambda *args: True)
     with pytest.raises(dm.ImageActivationShortfallError, match = "with its input images"):
         _edit(on_card(CARDS["16 GB"]), 3)

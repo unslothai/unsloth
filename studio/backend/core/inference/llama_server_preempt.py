@@ -529,14 +529,6 @@ def parse_notice(line: Union[str, bytes]) -> Optional[tuple[str, Optional[int]]]
     return match.group(1), int(index) if index is not None else None
 
 
-def strip_notices(text: str) -> str:
-    """``text`` without park notice lines, for readers that do not skip SSE comments."""
-    if ":" not in text:
-        return text
-    lines = text.splitlines(keepends = True)
-    return "".join(line for line in lines if parse_notice(line) is None)
-
-
 _KEEPALIVE_KEY = "keepalive"
 _ROW_WAIT_KEY = "row-wait"
 

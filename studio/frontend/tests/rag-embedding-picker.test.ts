@@ -288,8 +288,7 @@ test("only the model rows scroll; the header and Eject stay put", () => {
 });
 
 test("the list header is a page header: its own back button, then a titled page", () => {
-  // Back is a separate round button labelled with where it goes, not an arrow on the title.
-  // Wash on hover or focus only, no resting circle.
+  // Back washes on hover or focus only.
   assert.match(MENU_PICKER, /aria-label=\{t\("settings\.general\.rag\.back"\)\}[\s\S]*?rounded-full text-muted-foreground[^"]*hover:bg-\[/);
   // Title matches the More models link size.
   assert.match(MENU_PICKER, /truncate text-ui-12 font-medium leading-tight text-foreground/);

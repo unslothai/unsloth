@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""STUDIO_UI_CPU_THROTTLE needs CDP, so the driver refuses it on firefox and webkit before launch."""
-
 import ast
 import re
 from pathlib import Path
@@ -13,7 +11,6 @@ DRIVER = DRIVER_PATH.read_text(encoding = "utf-8")
 
 
 def _code_only(source: str) -> str:
-    """The source with comments and string literals removed."""
     stripped = re.sub(r"(?m)#[^\n]*", "", source)
     return re.sub(r'("""|\'\'\')(?:.|\n)*?\1', "", stripped)
 
@@ -22,7 +19,7 @@ CODE = _code_only(DRIVER)
 
 
 def test_the_throttle_is_read_once_into_a_module_constant():
-    """Read at the launch site instead and the refusal cannot see it."""
+    """A read at the launch site would be invisible to the refusal."""
     assert "STUDIO_UI_CPU_THROTTLE" in CODE
     assert re.search(r"(?m)^CPU_THROTTLE\s*=", CODE), (
         "the throttle is no longer a module constant, so the pre-launch "
@@ -47,7 +44,6 @@ def test_a_non_chromium_browser_refuses_the_throttle():
 
 
 def test_the_refusal_precedes_the_first_page():
-    """The refusal must come before the first page; file order says nothing about run order."""
     launch = CODE[CODE.index("browser_type = getattr(p, PLAYWRIGHT_BROWSER)") :]
     guard = launch.index("CPU_THROTTLE > 1 and PLAYWRIGHT_BROWSER")
     first_page = launch.index("new_throttled_page(ctx)")
@@ -58,7 +54,6 @@ def test_the_refusal_precedes_the_first_page():
 
 
 def test_every_page_the_driver_opens_goes_through_one_factory():
-    """Every page must go through the throttled factory, since one opened directly runs unthrottled."""
     factory = re.search(
         r"def new_throttled_page\([^)]*\):(?P<body>(?:\n(?:[ \t].*)?)+?)(?=\ndef |\nclass |\Z)",
         CODE,
@@ -78,8 +73,7 @@ def test_every_page_the_driver_opens_goes_through_one_factory():
 
 
 def test_the_cdp_call_has_exactly_one_owner():
-    # Two owners: apply_cpu_throttle, and close_page_without_waiting, which only reads the page's
-    # target id and is gated on chromium itself. The throttle itself is set in one place only.
+    # close_page_without_waiting only reads the target id and is chromium-gated.
     assert CODE.count("new_cdp_session") == 2, (
         "a CDP session outside apply_cpu_throttle and close_page_without_waiting would "
         "sit outside the chromium refusal and the recovery path"
@@ -103,7 +97,6 @@ def test_the_cdp_call_has_exactly_one_owner():
 
 
 def test_a_replacement_page_is_throttled_again():
-    """A page replaced after a renderer death must be throttled again."""
     assert "recover_or_replace_page as _robust_recover_or_replace_page" in CODE, (
         "the shared helper is imported under its own name, so the call sites "
         "bypass the wrapper that re-throttles a replacement page"
@@ -130,5 +123,4 @@ def test_a_replacement_page_is_throttled_again():
 
 
 def test_the_driver_still_parses():
-    """The regexes above are read against real source, not a fixture."""
     ast.parse(DRIVER)

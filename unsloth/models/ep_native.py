@@ -92,6 +92,17 @@ def ep_env_size():
         raise ValueError(f"Unsloth: {_EP_ENV}={os.environ.get(_EP_ENV)!r} is not an integer.")
 
 
+def _env_size(name):
+    try:
+        return int(os.environ.get(name, "1") or 1)
+    except ValueError:
+        return 1  # parallel_env refuses it
+
+
+def ep_env_group():
+    return ep_env_size() * _env_size("UNSLOTH_TP_SIZE")
+
+
 _ENV_MESH = []
 
 
@@ -117,8 +128,12 @@ def ep_env_mesh():
             from ..nccl_env import init_default_process_group
             init_default_process_group("nccl" if cuda else "gloo")
         ep, world = ep_env_size(), dist.get_world_size()
-        if world % ep:
-            raise ValueError(f"Unsloth: {_EP_ENV}={ep} must divide WORLD_SIZE = {world}.")
+        tp = _env_size("UNSLOTH_TP_SIZE")
+        if world % (ep * tp):
+            axes = f" x UNSLOTH_TP_SIZE={tp}" if tp > 1 else ""
+            raise ValueError(f"Unsloth: {_EP_ENV}={ep}{axes} must divide WORLD_SIZE = {world}.")
+        # tp (innermost in parallel_env's root mesh): ep data parallel rows of tp ranks share the experts.
+        ep *= tp
         device = "cuda" if cuda else "cpu"
         if world == ep:
             mesh = init_device_mesh(device, (ep,), mesh_dim_names = ("ep",))["ep"]
@@ -163,6 +178,19 @@ def ep_env_apply(model, preflight = None):
     return model
 
 
+def _tp_left_experts(model):
+    return any(
+        getattr(m.__dict__.get("_unsloth_tp_plan"), "expert_parallel", 0) for m in _levels(model)
+    )
+
+
+def _tp_share(model):
+    mesh = _tpn()._tp_meshes(model)[0] if _tpn().is_tensor_parallel(model) else None
+    if mesh is None or mesh.size() == 1:
+        return None
+    return mesh.get_group(), mesh.get_local_rank(), mesh.size()
+
+
 def ep_refuse_composition(model):
     """Before apply_expert_parallel changes anything: a pipeline stage, a tensor parallel model or a live vLLM
     engine (its LoRA sync would send one rank's expert slice)."""
@@ -175,10 +203,11 @@ def ep_refuse_composition(model):
             "Unsloth: expert parallel cannot be applied to a pipeline parallel stage (apply_pipeline_parallel): "
             "ep with pipeline parallel is not supported."
         )
-    if _tpn().is_tensor_parallel(model):
+    if _tpn().is_tensor_parallel(model) and not _tp_left_experts(model):
         raise NotImplementedError(
-            "Unsloth: expert parallel cannot be applied to a tensor parallel model (apply_tensor_parallel): "
-            "ep with tensor parallel is not supported."
+            "Unsloth: expert parallel cannot be applied to a tensor parallel model (apply_tensor_parallel) that "
+            "already split its experts over the tp ranks; pass TPConfig(expert_parallel = <ep x tp>) or set "
+            'UNSLOTH_PARALLEL="ep=N,tp=M".'
         )
     from .layout_offload import refuse_swapped
 
@@ -216,8 +245,8 @@ def ep_refuse_per_expert_lists(model):
     tpn, lists = _tpn(), _lists()
     problems = []
     for block in tpn.moe_blocks_with_experts(model):
-        why = lists.fused_list_problem(block, ep_env_size())
-        problem = None if why is None else tpn.expert_shard_problem(block, ep_env_size())
+        why = lists.fused_list_problem(block, ep_env_group())
+        problem = None if why is None else tpn.expert_shard_problem(block, ep_env_group())
         if isinstance(problem, str) and problem.startswith(_PER_EXPERT_LISTS) and why != problem:
             problem = f"{problem}; not shardable as per-expert lists either: {why}"
         problems.append(problem)
@@ -526,6 +555,57 @@ class _Exchange(torch.autograd.Function):
         return (None, None, None) + tuple(_a2a(g, recv, send, group) for g in grads)
 
 
+def _tp_part(rows, share):
+    _, rank, tp = share
+    per = -(-rows // tp)
+    lo = min(rank * per, rows)
+    return slice(lo, min(lo + per, rows))
+
+
+def _join_parts(share, rows, t):
+    import torch.distributed as dist
+
+    group, _, tp = share
+    per = -(-rows // tp)
+    if t.shape[0] < per:  # NCCL gathers equal sizes
+        t = torch.cat([t, t.new_zeros((per - t.shape[0], *t.shape[1:]))])
+    full = t.new_empty((per * tp, *t.shape[1:]))
+    gather_into = getattr(dist, "all_gather_single", None) or dist.all_gather_into_tensor
+    gather_into(full, t.contiguous(), group = group)
+    return full[:rows]
+
+
+class _TakePart(torch.autograd.Function):
+    """This tp rank's rows of tensors every tp rank holds; backward: the whole gradient on each of them."""
+
+    @staticmethod
+    def forward(ctx, share, *tensors):
+        ctx.share, ctx.rows = share, tensors[0].shape[0]
+        part = _tp_part(ctx.rows, share)
+        return tuple(t[part].clone() for t in tensors)
+
+    @staticmethod
+    def backward(ctx, *grads):
+        return (
+            None,
+            *(
+                _join_parts(ctx.share, ctx.rows, g) if need else None
+                for g, need in zip(grads, ctx.needs_input_grad[1:])
+            ),
+        )
+
+
+class _JoinParts(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, share, rows, t):
+        ctx.share, ctx.rows = share, rows
+        return _join_parts(share, rows, t)
+
+    @staticmethod
+    def backward(ctx, grad):
+        return None, None, grad[_tp_part(ctx.rows, ctx.share)].contiguous()
+
+
 class _KeptExchange(torch.autograd.Function):
     """_Exchange in a checkpoint replay whose first pass kept the remote rows: the same result and the same backward
     without asking for the rows again (every rank does so, or none)."""
@@ -569,6 +649,7 @@ def _reset_keep_state(model):
     state = _new_keep_state()
     for shard in _expert_shards(model):
         shard.keep_state = state
+    return state
 
 
 def _room_for_rows(shard, x):
@@ -896,7 +977,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
     tpn = _tpn()
     shape = hidden.shape
     x = hidden.reshape(-1, shape[-1])
-    tokens = x.shape[0]
+    tokens = whole = x.shape[0]
     index = index.reshape(tokens, _route_width(index, tokens))
     dense = tpn._dense_routing(shard, index, weights)
     if dense:
@@ -908,13 +989,22 @@ def _ep_experts(shard, prior, hidden, index, weights):
         index, weights = routing(shard.leaf, index, weights)
     group, ep = shard.group, shard.ep
     shard.calls += 1
+    share = getattr(shard, "tp_share", None)
+    if share is not None:
+        # Every tp rank holds the same tokens: each sends its own part, and all get every output back.
+        part = _tp_part(tokens, share)
+        x, weights = _TakePart.apply(share, x, weights)
+        index = index[part]
+        tokens = x.shape[0]
+        shard.shared_calls = getattr(shard, "shared_calls", 0) + 1
     # Each token goes once to every rank owning one of its experts.
     owner = torch.div(index, shard.per_rank, rounding_mode = "floor").clamp_(0, ep - 1)
     # Masked ids (num_experts, from transformers 4.x gpt-oss) go to spare column ep, sliced off below.
     owner.masked_fill_(index >= shard.experts, ep)
     need = _destinations(owner, ep + 1)[:, :ep]
-    keep = _kept_rows(tokens, need.device, shard)
+    keep = _kept_rows(whole, need.device, shard)
     if keep is not None:
+        keep = keep if share is None else keep[part]
         need &= keep.unsqueeze(1)
         EP_PADDING_STATS["masked_calls"] += 1
         EP_PADDING_STATS["pad_rows"] = EP_PADDING_STATS["pad_rows"] + (~keep).sum()
@@ -973,6 +1063,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
         (y_back,) = _exchange(recv, send, group, kept[2], y_got)
         _keep_rows(shard, call, rows_in, y_back, send, group)
         y = tpn._rows_sum(tokens, token, y_back)
+        y = y if share is None else _JoinParts.apply(share, whole, y)
         return y.reshape(*shape[:-1], y.shape[-1])
     idle = row.numel() == 0
     recv_rows = got_x.shape[0]
@@ -1017,6 +1108,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
     (y_back,) = _exchange(recv, send, group, kept[2], y_got)
     _keep_rows(shard, call, rows_in, y_back, send, group)
     y = tpn._rows_sum(tokens, token, y_back)
+    y = y if share is None else _JoinParts.apply(share, whole, y)
     return y.reshape(*shape[:-1], y.shape[-1])
 
 
@@ -1105,14 +1197,15 @@ def _ep_setup_plan(model, mesh, world):
     if ep * (rep_mesh.size() if rep_mesh is not None else 1) != world:
         raise NotImplementedError(
             f"Unsloth: expert parallel needs ep x replicas = the world size ({world}), got ep {ep}; "
-            "ep with tensor / pipeline / context parallel is not supported."
+            "with tensor parallel the ep mesh spans whole rows of tp ranks; ep with pipeline parallel is not supported."
         )
-    if any(
-        m.__dict__.get("_unsloth_tp_plan") is not None or m.__dict__.get("_unsloth_fsdp2_native")
-        for m in _levels(model)
-    ):
-        raise NotImplementedError(
-            "Unsloth: expert parallel cannot be combined with tensor parallel / FSDP2."
+    if any(m.__dict__.get("_unsloth_fsdp2_native") for m in _levels(model)):
+        raise NotImplementedError("Unsloth: expert parallel must be applied before FSDP2.")
+    share = _tp_share(model)
+    if share is not None and ep % share[2]:
+        raise ValueError(
+            f"Unsloth: with tensor parallel over {share[2]} ranks the expert parallel mesh must span whole rows of "
+            f"them, got {ep} ranks."
         )
     _lists().check_remote_layout(model, ep, rank, ep_mesh.mesh.tolist())
     blocks = tpn.moe_blocks_with_experts(model)
@@ -1155,6 +1248,16 @@ def _ep_setup_plan(model, mesh, world):
             raise NotImplementedError(message)
         reasons = sorted({str(p) for _, p in kept})[:3]
         raise ValueError(f"Unsloth: expert parallel found no shardable MoE block ({reasons}).")
+    # Each tp rank sends its own copy of a token to per-expert modules: another mask per copy, so the ranks would diverge.
+    if share is not None and any(
+        isinstance(m, nn.Dropout) and m.p > 0
+        for b in listed
+        for m in b._modules["experts"].modules()
+    ):
+        raise NotImplementedError(
+            "Unsloth: lora_dropout on the experts is not supported under expert parallel with tensor parallel on "
+            "transformers 4.x. Use lora_dropout = 0, transformers 5, or ep without tp."
+        )
     return ep_mesh, rep_mesh, ep, rank, sharded, kept, listed, fused_lists
 
 
@@ -1363,13 +1466,21 @@ def _apply_expert_parallel(model, mesh, preflight):
                 p._unsloth_auto_bf16_lora = True
     if rep_mesh is not None:
         _sync_replica_adapters(model, rep_mesh)
+    share = _tp_share(model)
+    if share is not None:
+        for block in sharded + fused_lists:
+            block.__dict__["_unsloth_tp_expert_shard"].tp_share = share
+    # The tp ranks of a row share one batch; a per-expert list block still gets it from each of them.
+    repeated = {id(p) for b in listed for p in b.parameters()} if share is not None else ()
+    row = 1 if share is None else share[2]
     for _, p in _ep_params(model):
         if p.is_floating_point():
+            scale = world if id(p) in repeated else world // row
             # / world = DDP's average. Frozen too (register_hook needs requires_grad), for a later set_adapter.
             frozen = not p.requires_grad
             if frozen:
                 p.requires_grad_(True)
-            p.register_hook(lambda g, world = world: g / world)
+            p.register_hook(lambda g, scale = scale: g / scale)
             if frozen:
                 p.requires_grad_(False)
     tpn._drop_remote_device_map(model, ep, rank)
@@ -1975,15 +2086,23 @@ def ep_full_adapter_state_dict(
 
     if adapter is None:
         adapter = _is_peft(model)
+    tpn = _tpn()
     group = _mesh(model).get_group()
     receives = dst is None or dist.get_rank() == dst
     if not receives and dst not in dist.get_process_group_ranks(group):
-        _fsdp2_full_values(model, adapter, dst)  # FSDP2's gathers span every replica group
+        _fsdp2_full_values(
+            model, adapter, dst
+        )  # another replica group: only FSDP2's gathers span it
+        _tp_full_values(model, adapter, dst)
         return None
     state = dict(model.state_dict()) if receives else None
     shared = _fsdp2_full_values(model, adapter, dst)
+    shared.update(_tp_full_values(model, adapter, dst))
     if receives:
         state.update(shared)
+        if adapter and tpn.is_tensor_parallel(model):
+            # The frozen base's shards: not in an adapter, and PEFT may gather a DTensor on this rank alone.
+            state = {k: v for k, v in state.items() if not tpn._is_dtensor(v)}
     lists = bool(_lists().list_blocks(model))  # every rank, also one holding none of the experts
     for n, p in model.named_parameters():
         layout = getattr(p, _EP, None)
@@ -2047,6 +2166,38 @@ def _fsdp2_full_values(
         if gathered[id(p)] is not None:
             out[name] = gathered[id(p)]
     return out
+
+
+def _tp_full_values(
+    model,
+    adapter,
+    dst = None,
+):
+    """Collective over each tp group: {name: whole tensor} of the tp-sharded params this save writes, on dst's CPU
+    (every rank if dst is None)."""
+    import torch.distributed as dist
+
+    tpn = _tpn()
+    if not tpn.is_tensor_parallel(model):
+        return {}
+    include = lambda name, p: True
+    if adapter:
+        from ..save import _fsdp2_peft_saved_frozen
+        include = _fsdp2_peft_saved_frozen(model, {})
+    wanted = [
+        (name, p)
+        for name, p in model.named_parameters()
+        if tpn._is_dtensor(p) and (p.requires_grad or include(name, p))
+    ]
+    layouts = tpn._param_layouts(model)
+    with torch.no_grad():
+        fulls = tpn._full_many((p, p, layouts.get(id(p))) for _, p in wanted)
+        if dst is not None and dist.get_rank() != dst:
+            return {}
+        return {
+            name: full.detach() if dst is None else full.detach().cpu()
+            for (name, _), full in zip(wanted, fulls)
+        }
 
 
 def _held(p):
@@ -2596,6 +2747,8 @@ def ep_trainer_setup(trainer):
     model = getattr(trainer, "model", None)
     if not isinstance(model, nn.Module) or not is_expert_parallel(model):
         return False
+    if _tpn().is_tensor_parallel(model):
+        return False  # tp_native.tp_trainer_setup clips, saves and loads the experts too
     if getattr(trainer, "model_init", None) is not None:
         raise NotImplementedError(_MODEL_INIT_REFUSAL)
     _undo_reentrant_pin(trainer, model)

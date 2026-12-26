@@ -8,20 +8,10 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from utils.bool_settings import read_bool_setting, save_bool_setting
+
 HELPER_PRECACHE_SETTING_KEY = "helper_model_preload_on_startup"
 DEFAULT_HELPER_PRECACHE_ENABLED = False
-
-
-def _coerce_bool(value: Any) -> bool | None:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "on"}:
-            return True
-        if normalized in {"0", "false", "no", "off", ""}:
-            return False
-    return None
 
 
 def helper_model_disabled_by_env() -> bool:
@@ -30,24 +20,13 @@ def helper_model_disabled_by_env() -> bool:
 
 def get_helper_precache_enabled() -> bool:
     """Missing or unreadable settings default to False, so startup makes no optional network calls."""
-    try:
-        from storage.studio_db import get_app_setting
-        stored = get_app_setting(HELPER_PRECACHE_SETTING_KEY, None)
-    except Exception:
-        stored = None
-    parsed = _coerce_bool(stored)
-    return parsed if parsed is not None else DEFAULT_HELPER_PRECACHE_ENABLED
+    return read_bool_setting(HELPER_PRECACHE_SETTING_KEY, DEFAULT_HELPER_PRECACHE_ENABLED)
 
 
 def set_helper_precache_enabled(value: Any) -> bool:
-    parsed = _coerce_bool(value)
-    if parsed is None:
-        raise ValueError("Helper LLM startup pre-cache must be true or false.")
-
-    from storage.studio_db import upsert_app_settings
-
-    upsert_app_settings({HELPER_PRECACHE_SETTING_KEY: parsed})
-    return parsed
+    return save_bool_setting(
+        HELPER_PRECACHE_SETTING_KEY, value, "Helper LLM startup pre-cache must be true or false."
+    )
 
 
 def should_preload_helper_on_startup() -> bool:

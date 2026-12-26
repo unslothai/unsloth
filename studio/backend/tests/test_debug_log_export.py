@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The log export archive must name no host path and carry no credential; other faults only warn."""
-
 from __future__ import annotations
 
 import io
@@ -37,7 +35,7 @@ def _seed_server_log(body: str = "hello\n") -> Path:
     directory = Path(os.environ["UNSLOTH_STUDIO_HOME"]) / "logs" / "server"
     directory.mkdir(parents = True, exist_ok = True)
     path = directory / f"server-20260813-120000-pid{os.getpid()}.log"
-    # newline="": Windows would otherwise write \r\n and shift every byte offset the tests compute.
+    # newline="" stops Windows writing \r , which would shift the test byte offsets.
     path.write_text(body, encoding = "utf-8", newline = "")
     return path
 
@@ -51,7 +49,6 @@ def _seed_llama_log(body: str = "llama runner line\n") -> Path:
 
 
 def _members() -> dict[str, bytes]:
-    """Reads the archive back via testzip() each time, so a half-written member cannot pass."""
     handle = debug_log_export.build_log_archive()
     try:
         with zipfile.ZipFile(handle) as archive:
@@ -89,7 +86,6 @@ def test_the_bundle_is_an_archive_the_stdlib_accepts():
 
 
 def test_a_planted_token_is_masked_in_the_archive():
-    """Reuses the viewer's redactor, so whatever the tab hides, the download must hide too."""
     path = _seed_server_log(
         "loading with HF_TOKEN=hf_AbCdEfGhIjKlMnOpQrStUvWxYz012345\n"
         "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefg\n"
@@ -104,9 +100,7 @@ def test_a_planted_token_is_masked_in_the_archive():
 
 
 def test_a_source_swapped_for_a_symlink_after_enumeration_is_refused(monkeypatch, tmp_path):
-    """Enumeration refuses escaping links, but a swap before the open must be refused as well."""
     path = _seed_server_log("ordinary line\n")
-    # Not named `secret`: CodeQL flags clear-text storage by local variable NAME.
     link_target = tmp_path / "id_rsa"
     link_target.write_text("PRIVATE KEY MATERIAL\n", encoding = "utf-8")
     enumerate_sources = debug_log_sources.list_sources
@@ -129,7 +123,6 @@ def test_a_source_swapped_for_a_symlink_after_enumeration_is_refused(monkeypatch
 
 
 def test_a_file_replaced_between_the_stat_and_the_open_is_refused(monkeypatch):
-    """Compare the descriptor's device and inode with the stat, to catch a swap between stat and open."""
     path = _seed_server_log("ordinary line\n")
     real_open = os.open
     swapped: list[bool] = []
@@ -154,7 +147,7 @@ def test_a_file_replaced_between_the_stat_and_the_open_is_refused(monkeypatch):
 
 
 def test_a_file_truncated_mid_export_warns_without_naming_a_directory(monkeypatch):
-    """Warn by member name, never str(exc): OSError's text appends the filename and leaks a host path."""
+    """Warn by member name, not str(exc): OSError's text leaks the host path."""
     path = _seed_server_log("first line\nsecond line\n")
     real_redact = debug_log_export.redact_log_text
     truncated = []
@@ -215,8 +208,6 @@ def test_a_label_can_never_become_a_path(label, expected):
 
 
 def test_duplicate_labels_are_uniquified_by_a_loop():
-    """One studio home per spelling means two families can hold the same filename; a duplicated
-    member extracts as whichever entry the tool reaches last."""
     used: set[str] = set()
     assert debug_log_export._member_name("server", "a.log", used) == "server/a.log"
     assert debug_log_export._member_name("server", "a.log", used) == "server/a-2.log"
@@ -229,7 +220,7 @@ def test_duplicate_labels_are_uniquified_by_a_loop():
 
 
 def test_two_labels_differing_only_in_case_do_not_extract_over_each_other():
-    """Fold only the collision key: Windows and default APFS fold case, so names would clash on extract."""
+    """Fold only the collision key: Windows and APFS fold case, so names clash."""
     used: set[str] = set()
     assert debug_log_export._member_name("server", "s.log", used) == "server/s.log"
     assert debug_log_export._member_name("server", "S.log", used) == "server/S-2.log"
@@ -240,7 +231,6 @@ def test_two_labels_differing_only_in_case_do_not_extract_over_each_other():
 
 
 def _filesystem_folds_case(directory: Path) -> bool:
-    """Probes case folding; on Windows and default APFS the two-spelling scenario cannot be built."""
     probe = directory / "CaseProbe.tmp"
     try:
         probe.write_text("x", encoding = "utf-8")
@@ -250,7 +240,6 @@ def _filesystem_folds_case(directory: Path) -> bool:
 
 
 def test_two_logs_differing_only_in_case_both_survive_the_round_trip(monkeypatch):
-    """Stub list_sources: Path.glob folds case only on Windows, where the collision actually bites."""
     directory = Path(os.environ["UNSLOTH_STUDIO_HOME"]) / "logs" / "server"
     directory.mkdir(parents = True, exist_ok = True)
     if _filesystem_folds_case(directory):
@@ -298,7 +287,7 @@ def test_the_route_streams_an_attachment(client):
 
 
 def test_the_archive_is_never_written_to_the_browser_cache(client):
-    """The archive must be no-store: an attachment GET is otherwise cacheable and could serve stale logs."""
+    """Must be no-store: an attachment GET is otherwise cacheable and could serve stale logs."""
     _seed_server_log("cacheable?\n")
     response = client.get("/api/settings/debug/logs/export")
     assert response.status_code == 200
@@ -310,13 +299,11 @@ def test_the_archive_is_never_written_to_the_browser_cache(client):
 
 
 def test_the_export_is_owner_gated_exactly_like_the_routes_it_sits_beside():
-    """Behind _require_installation_owner like its sibling routes, or non-owners could download
-    every log."""
+    """Needs _require_installation_owner like its siblings, or non-owners could read logs."""
     routers = {}
     for path in ("/debug/logs", "/debug/logs/sources", "/debug/logs/export"):
         for name in ("router", "_owner_settings_router"):
             candidate = getattr(settings_route, name)
-            # getattr: `.routes` also holds `_IncludedRouter` entries with no path.
             if any(getattr(route, "path", None) == path for route in candidate.routes):
                 routers[path] = name
     assert routers["/debug/logs/export"] == routers["/debug/logs"] == routers["/debug/logs/sources"]
@@ -329,7 +316,6 @@ def test_the_export_is_owner_gated_exactly_like_the_routes_it_sits_beside():
 
 
 def test_an_api_key_session_cannot_download_the_logs():
-    """All host logs are UI-operator material; API-key sessions must not download the bundle."""
     app = FastAPI()
     app.include_router(settings_route.router, prefix = "/api/settings")
     app.dependency_overrides[settings_route.get_current_subject] = lambda: "admin"
@@ -340,7 +326,6 @@ def test_an_api_key_session_cannot_download_the_logs():
 
 
 def test_a_log_larger_than_the_tail_keeps_its_end(monkeypatch):
-    """10-per-family caps bound files, not bytes; the unrotated session log keeps its tail."""
     monkeypatch.setattr(debug_log_export, "MAX_SOURCE_TAIL_BYTES", 512)
     path = _seed_server_log("".join(f"line {index}\n" for index in range(400)))
     assert path.stat().st_size > 512
@@ -353,7 +338,6 @@ def test_a_log_larger_than_the_tail_keeps_its_end(monkeypatch):
 def test_a_truncated_log_never_starts_in_the_middle_of_a_record(monkeypatch):
     """A mid-record cut leaves a secret value without its key, which redaction cannot mask."""
     monkeypatch.setattr(debug_log_export, "MAX_SOURCE_TAIL_BYTES", 300)
-    # Sized so the cut lands inside the secret record: key before the seek point, value after.
     filler = "".join(f"padding line {index}\n" for index in range(40))
     path = _seed_server_log(
         f"{filler}HF_TOKEN=hf_abcdefghijklmnopqrstuvwxyz012345\n" + "tail line\n" * 12
@@ -382,7 +366,7 @@ def test_a_log_inside_the_tail_is_not_truncated_or_warned_about():
 
 
 def test_a_record_cut_by_the_allowance_is_marked_not_presented_as_whole():
-    """Mark allowance-cut records: a cut just past password= leaks the first value characters."""
+    """Cut records are marked: a cut just past password= leaks value characters."""
     directory = Path(os.environ["UNSLOTH_STUDIO_HOME"]) / "logs" / "server"
     directory.mkdir(parents = True, exist_ok = True)
     path = directory / "server-20260101-120000-pid1.log"
@@ -402,7 +386,6 @@ def test_a_record_cut_by_the_allowance_is_marked_not_presented_as_whole():
     assert whole and "password=" in whole[0]
     assert "SECRETVALUE12345" not in whole[0]
 
-    # Exact allowance hits no EOF; only the descriptor tells a whole record from a cut one.
     exact = directory / "server-20260101-120001-pid1.log"
     exact.write_bytes(b"a whole final record with no newline")
     handle, fd = debug_log_export._open_verified(str(exact))
@@ -416,7 +399,6 @@ def test_a_record_cut_by_the_allowance_is_marked_not_presented_as_whole():
 
 
 def test_a_source_that_cannot_get_a_useful_tail_blames_the_budget_not_the_file(monkeypatch):
-    """Blame the exhausted budget, not the file: a short tail with no record boundary is not a log fault."""
     monkeypatch.setattr(debug_log_export, "MAX_TOTAL_SOURCE_BYTES", 4)
     _seed_server_log("a line that does not fit\n")
     _seed_llama_log("another line that does not fit\n")
@@ -427,7 +409,6 @@ def test_a_source_that_cannot_get_a_useful_tail_blames_the_budget_not_the_file(m
 
 
 def test_the_budget_is_spread_across_families_not_drained_by_one(monkeypatch):
-    """list_sources groups by family, so one in-order pass drains the budget on server logs."""
     monkeypatch.setattr(debug_log_export, "MAX_TOTAL_SOURCE_BYTES", 200)
     monkeypatch.setattr(debug_log_export, "MAX_SOURCE_TAIL_BYTES", 100)
     _seed_server_log("server line\n" * 40)
@@ -467,7 +448,6 @@ def test_round_robin_keeps_the_newest_of_each_family_first():
 
 
 def test_one_log_with_no_record_boundary_does_not_abandon_the_rest(monkeypatch):
-    """A newline-less tail must not spend the whole budget and drop later sources that fit."""
     monkeypatch.setattr(debug_log_export, "MAX_TOTAL_SOURCE_BYTES", 1000)
     monkeypatch.setattr(debug_log_export, "MAX_SOURCE_TAIL_BYTES", 1000)
     _seed_server_log("header line\n" + "a" * 4000)
@@ -478,7 +458,7 @@ def test_one_log_with_no_record_boundary_does_not_abandon_the_rest(monkeypatch):
 
 
 def test_a_log_being_appended_to_is_still_bounded(monkeypatch):
-    """A live log has no EOF, so without a ceiling the read would follow the writer forever."""
+    """A live log has no EOF: without a ceiling the read follows the writer forever."""
     monkeypatch.setattr(debug_log_export, "MAX_SOURCE_TAIL_BYTES", 4096)
     monkeypatch.setattr(debug_log_export, "MAX_TOTAL_SOURCE_BYTES", 8192)
     path = _seed_server_log("start\n")
@@ -500,7 +480,6 @@ def test_a_log_being_appended_to_is_still_bounded(monkeypatch):
 
 
 def test_a_failed_read_still_spends_its_budget(monkeypatch):
-    """Bytes already redacted and written are spent even if the read fails before EOF."""
     monkeypatch.setattr(debug_log_export, "MAX_SOURCE_TAIL_BYTES", 1 << 20)
     monkeypatch.setattr(debug_log_export, "MAX_TOTAL_SOURCE_BYTES", 1 << 20)
     path = _seed_server_log("kept line\n" * 200)
@@ -520,13 +499,13 @@ def test_a_failed_read_still_spends_its_budget(monkeypatch):
 
 
 def test_a_record_straddling_the_seek_never_leaks_its_credential(monkeypatch):
-    """Resync the seek forward to a newline, or a credential split across the cut leaks unmasked."""
+    """Resync the seek to a newline, or a credential split across the cut leaks."""
     record_cap = 4096
     monkeypatch.setattr(debug_log_export, "MAX_RECORD_BYTES", record_cap)
     monkeypatch.setattr(debug_log_export, "MAX_SOURCE_TAIL_BYTES", 2 * record_cap)
     monkeypatch.setattr(debug_log_export, "MAX_TOTAL_SOURCE_BYTES", 1 << 20)
 
-    # Not `secret`/`key`: CodeQL flags clear-text storage by local NAME. Synthetic AWS example.
+    # Not named secret/key: CodeQL flags clear-text storage by local name.
     planted_value = "wJalrXUtnFEMIKSECRETDENGbPxRfiCYEXAMPLEKEY"
     anchor = 'aws_secret_access_key="'
     head = "x" * 200
@@ -541,7 +520,6 @@ def test_a_record_straddling_the_seek_never_leaks_its_credential(monkeypatch):
     assert anchor_end == cut, (anchor_end, cut)
     assert len(head) + 1 < size - 2 * record_cap
 
-    # The value must never arrive without its key, which a mid-record start produces.
     for name, body in _members().items():
         assert planted_value.encode() not in body, f"credential leaked into {name}"
 
@@ -565,7 +543,6 @@ def test_an_undecodable_filename_does_not_take_the_export_down():
         raw = os.fsdecode(b"server-\xff\xfe.log")
         (directory / raw).write_bytes(b"a line\n")
     except (OSError, UnicodeError):
-        # Tried, not guessed from the platform: macOS has the POSIX calls yet still refuses it.
         pytest.skip("this platform cannot name a file with undecodable bytes")
     members = _members()
     assert any(name.startswith("server/") for name in members)
@@ -595,8 +572,7 @@ def test_the_warnings_member_does_not_stamp_the_host_clock(monkeypatch):
 
 
 def test_a_pathological_log_cannot_run_past_the_time_budget(monkeypatch):
-    """The byte budget assumes a throughput the redactor does not guarantee: unterminated C1
-    introducers backtrack quadratically and cost thousands of times more than text."""
+    """Unterminated C1 introducers backtrack quadratically; the byte budget cannot bound time."""
     monkeypatch.setattr(debug_log_export, "MAX_BUILD_SECONDS", 0.5)
     real_redact = debug_log_export.redact_log_text
 
@@ -620,8 +596,7 @@ def test_a_pathological_log_cannot_run_past_the_time_budget(monkeypatch):
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason = "no os.mkfifo on this platform")
 def test_a_fifo_in_the_log_directory_does_not_hang_the_export(monkeypatch):
-    """O_NOFOLLOW refuses a symlink but not a FIFO, and opening a FIFO with no
-    writer blocks forever -- before the fstat check gets a turn to reject it."""
+    """O_NOFOLLOW does not refuse a FIFO, and opening one with no writer blocks forever."""
     path = _seed_server_log("ordinary line\n")
     enumerate_sources = debug_log_sources.list_sources
 
@@ -640,7 +615,6 @@ def test_a_fifo_in_the_log_directory_does_not_hang_the_export(monkeypatch):
 
 
 def test_a_second_export_is_refused_rather_than_queued(client, monkeypatch):
-    """The route is a sync def on a shared 40-thread pool; a build is seconds of CPU."""
     _seed_server_log("a line\n")
     settings_route._DEBUG_LOG_EXPORT_LOCK.acquire()
     try:
@@ -651,8 +625,7 @@ def test_a_second_export_is_refused_rather_than_queued(client, monkeypatch):
 
 
 def test_a_utf16_log_never_ships_its_credentials():
-    """UTF-8 replacement decoding of UTF-16 leaves a NUL between characters, so no masking rule
-    matches and the credential is copied through readable."""
+    """UTF-8 decoding of UTF-16 leaves NULs between characters, so no masking rule matches."""
     directory = Path(os.environ["UNSLOTH_STUDIO_HOME"]) / "logs" / "server"
     directory.mkdir(parents = True, exist_ok = True)
     path = directory / "server-20260813-120000-utf16.log"
@@ -673,15 +646,12 @@ def test_an_invalid_utf8_record_is_refused_rather_than_replaced():
 
 
 def test_valid_non_ascii_utf8_is_kept():
-    """Valid non-ASCII UTF-8 is kept; refusal is only for bytes the redactor cannot read."""
     path = _seed_server_log("connexion établie vers le modèle 模型\n")
     body = _members()[f"server/{path.name}"].decode("utf-8")
     assert "établie" in body and "模型" in body
 
 
 def test_an_empty_log_is_an_empty_member_not_a_warning():
-    """(0, 0) satisfies `skipped >= size`, which blamed the export for a file
-    that simply has nothing in it yet."""
     path = _seed_server_log("")
     members = _members()
     assert members[f"server/{path.name}"] == b""
@@ -696,8 +666,6 @@ def test_a_tail_landing_exactly_on_a_boundary_keeps_that_record(monkeypatch):
 
 
 def test_the_tail_scan_does_not_follow_a_growing_log(monkeypatch):
-    """The forward tail scan must stop at the size taken from the descriptor; a live log has no EOF,
-    so scanning to it follows the writer."""
     monkeypatch.setattr(debug_log_export, "MAX_RECORD_BYTES", 512)
     monkeypatch.setattr(debug_log_export, "MAX_SOURCE_TAIL_BYTES", 2048)
     monkeypatch.setattr(debug_log_export, "MAX_TOTAL_SOURCE_BYTES", 1 << 20)

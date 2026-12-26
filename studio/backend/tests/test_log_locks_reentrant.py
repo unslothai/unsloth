@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A finalizer that logs while its thread holds a logging lock must not hang Studio; a plain Lock would."""
-
 from __future__ import annotations
 
 import json
@@ -84,7 +82,7 @@ leave(lambda: log.info("finalizer"))
 run(lambda: (log.info("first /secret/model.gguf"), log.info("second")))
 """
 
-# WHERE picks the thread that collects: in append() (caller) or in __iter__ (the writer's join).
+# WHERE picks the collecting thread: in append() (caller) or in __iter__ (the writer's join).
 _FILE = """
 import run as studio_run
 
@@ -154,7 +152,7 @@ def work():
 run(work)
 """
 
-# Writer collects holding its lock while another thread holds _STDOUT_LOCK and waits for the writer's lock.
+# The writer collects holding its lock while the _STDOUT_LOCK holder waits for that lock.
 _CROSSED = """
 import time
 import run as studio_run
@@ -254,7 +252,7 @@ log.info("finalizer")
 log.info("second")
 """
 
-# The collected client starts the idle worker, which takes every noted chat while note_branch walks them.
+# The collected client starts the idle worker, which takes noted chats while note_branch walks them.
 _NOTED = """
 from core.inference.inference_gate import gated_async_client
 from core.rag import conversation_archive as archive

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
-# Studio's Auto argv for Qwen4-35B-A3B UD-Q4_K_XL on an RTX 5070 12 GB (1 slot, MTP drafter, spilled MoE).
+# Studio's Auto argv, Qwen4-35B-A3B UD-Q4_K_XL, RTX 5070 12 GB, spilled MoE.
 _QWEN4_12 = (
     "--parallel 1 --flash-attn on --no-context-shift -c 49152 --ubatch-size 1536 --cache-ram 8192 "
     "--fit on --fit-target 512 --spec-type draft-mtp --spec-draft-n-max 1 --load-mode none "
@@ -29,7 +29,6 @@ _MARKERS = (
     "LLAMA_MOE_LAYER_MAJOR_UNION",
     "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
 )
-# The 16 GB pair-batch class (studio-moe-lm-pair-batch); the module value once that branch is in.
 
 
 def _write_lib(lib, names):
@@ -70,7 +69,7 @@ def test_measured_plan_gets_the_trio(lib):
     env = {"A": "1"}
     assert _env(lib, env = env) == {"A": "1", **_TRIO}
     assert env == {"A": "1"}
-    # 12 GB class range (5070 at 12227); Studio's -b 2048 or none.
+    # 12 GB class range (a 5070 reports 12227 MiB).
     for total in (11776, 12282, 12288):
         assert _env(lib, total_mib = total) is not None
     assert _env(lib, _QWEN4_12 + ["--batch-size", "2048"]) == {"A": "1", **_TRIO}
@@ -147,21 +146,21 @@ def test_build_without_a_marker_unchanged(lib, missing):
 @pytest.mark.parametrize(
     "kw",
     [
-        dict(total_mib = 10240),  # 10 GB 3080 (the -ub 1024 class)
+        dict(total_mib = 10240),  # 10 GB 3080
         dict(total_mib = 11264),  # 11 GB 2080 Ti
         dict(total_mib = 15360),  # 15 GB T4
         dict(total_mib = 15999),
         dict(total_mib = 16897),
         dict(total_mib = 24564),
         dict(total_mib = None),
-        dict(gpu_sm = 89),  # 4070 12 GB, not timed
-        dict(gpu_sm = 86),  # 3060 12 GB, not timed
+        dict(gpu_sm = 89),  # 4070, not timed
+        dict(gpu_sm = 86),  # 3060, not timed
         dict(gpu_sm = None),  # unknown SM fails closed
         dict(gpu_backend = "rocm"),
         dict(gpu_backend = "vulkan"),
         dict(gpu_backend = "metal"),
-        dict(single_gpu = False),  # multi-GPU
-        dict(qwen4 = False),  # Gemma-4 and every other model
+        dict(single_gpu = False),
+        dict(qwen4 = False),
         dict(model_path = "/m/Qwen4-35B-A3B-UD-IQ3_XXS.gguf"),
         dict(model_path = "/m/Qwen4-35B-A3B-UD-Q3_K_XL.gguf"),
         dict(model_path = "/m/Qwen4-35B-A3B-Q4_K_M.gguf"),
@@ -202,7 +201,7 @@ def test_vram_classes_are_disjoint():
     ranges = sorted(e["vram_mib"] for e in lc._QWEN4_SPILL_PREFILL_CLASSES)
     for (_, hi), (lo, _) in zip(ranges, ranges[1:]):
         assert hi < lo
-    assert lc._qwen4_spill_prefill_class(10240) is None  # the 10 GB -ub 1024 class
+    assert lc._qwen4_spill_prefill_class(10240) is None
     assert lc._qwen4_spill_prefill_class(12227)["ubatch"] == 1536
     sixteen = lc._qwen4_spill_prefill_class(16380)
     assert tuple(sixteen["vram_mib"]) == tuple(lc._LM_PAIR_VRAM_MIB)
@@ -211,7 +210,7 @@ def test_vram_classes_are_disjoint():
         assert all(k.startswith(("LLAMA_MOE_LAYER_MAJOR_", "LLAMA_MTP_")) for k in entry["env"])
 
 
-# Studio's Auto plan for Qwen4-35B-A3B UD-Q4_K_XL on an RTX 4060 Ti 16 GB (#23901's measured argv).
+# Studio's Auto plan, Qwen4-35B-A3B UD-Q4_K_XL, RTX 4060 Ti 16 GB (#23901).
 _QWEN4_16 = (
     "--parallel 2 --flash-attn on -c 65536 --batch-size 2048 --ubatch-size 1024 --fit on --fit-target 512 "
     "--spec-type draft-mtp --spec-draft-n-max 2 --load-mode none --moe-cache-mib auto"
@@ -244,7 +243,7 @@ def _launch16(
     switch_env = None,
     **kw,
 ):
-    """The two rules in spawn order: the trio, then the BATCH=2048 pair rule on what it left."""
+    """Spawn order: the trio, then the BATCH=2048 pair rule on what it left."""
     sw = switch_env or {}
     env = {"A": "1"}
     trio = _env(lib, _QWEN4_16, env = env, total_mib = 16380, gpu_sm = 89, switch_env = sw, **kw)
@@ -254,7 +253,6 @@ def _launch16(
 
 
 def test_16gb_trio_replaces_the_pair_batch_rule(lib):
-    # Any SM, any Qwen4 quant, n_batch left at the library value (no LLAMA_MOE_LAYER_MAJOR_BATCH).
     assert _launch16(lib) == {"A": "1", **_TRIO}
     for total in (16000, 16311, 16896):
         assert _env(lib, _QWEN4_16, total_mib = total, gpu_sm = 120) == {"A": "1", **_TRIO}
@@ -271,7 +269,6 @@ def test_16gb_trio_replaces_the_pair_batch_rule(lib):
     ):
         assert _env(lib, cmd, total_mib = 16380) is None
     assert _env(lib, _QWEN4_16, total_mib = 16380, qwen4 = False) is None
-    # The 12 GB plan on a 12 GB card is not changed by the 16 GB row, and vice versa.
     assert _env(lib, _QWEN4_16) is None
 
 
@@ -280,17 +277,14 @@ def test_16gb_pair_rule_is_the_fallback(lib):
     # Trio switched off: #23901 behaviour returns.
     for name in ("UNSLOTH_QWEN4_PAIR_RESERVE",):
         assert _launch16(lib, switch_env = {name: "0"}) == batch2048
-    # The 12 GB alias only switches the 12 GB row.
     assert _launch16(lib, switch_env = {"UNSLOTH_QWEN4_12GB_PAIR_RESERVE": "0"}) == {
         "A": "1",
         **_TRIO,
     }
-    # UNSLOTH_MOE_LM_PAIR_BATCH=0 only switches the BATCH=2048 rule.
     assert _launch16(lib, switch_env = {"UNSLOTH_MOE_LM_PAIR_BATCH": "0"}) == {"A": "1", **_TRIO}
     assert _launch16(
         lib, switch_env = {"UNSLOTH_MOE_LM_PAIR_BATCH": "0", "UNSLOTH_QWEN4_PAIR_RESERVE": "0"}
     ) == {"A": "1"}
-    # A build with the layer-major BATCH marker but without the trio's markers.
     for missing in _MARKERS:
         if missing == "LLAMA_MOE_LAYER_MAJOR_UNION":
             continue  # the pair rule needs the union too
@@ -298,7 +292,6 @@ def test_16gb_pair_rule_is_the_fallback(lib):
         assert _launch16(lib) == batch2048
     _write_lib(lib, ["LLAMA_MOE_LAYER_MAJOR_UNION"])
     assert _launch16(lib) == batch2048
-    # UNSLOTH_MOE_GROUPS=0 keeps the library default for both.
     _write_lib(lib, _MARKERS)
     assert _launch16(lib, switch_env = {"UNSLOTH_MOE_GROUPS": "0"}) == {"A": "1"}
 
@@ -569,7 +562,6 @@ def test_24gb_reserve_stands_down_when_libllama_sizes_it(lib):
         }
     for off in ("0", "off"):
         assert _env24(lib, switch_env = {"UNSLOTH_QWEN4_24G_LM_RESERVE": off}) is None
-    # Other off switches still win over the keep switch.
     assert (
         _env24(
             lib,
@@ -577,7 +569,6 @@ def test_24gb_reserve_stands_down_when_libllama_sizes_it(lib):
         )
         is None
     )
-    # A user reserve is left alone either way.
     user = {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "300"}
     assert _env24(lib, env = user) is None
     assert _env24(lib, env = user, switch_env = {"UNSLOTH_QWEN4_24G_LM_RESERVE": "1"}) is None

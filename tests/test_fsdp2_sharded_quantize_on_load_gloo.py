@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 sharded loading while quantizing a 16-bit checkpoint to bitsandbytes 4-bit on load (QLoRA of a
-model whose 4-bit form does not fit one GPU), on a gloo CPU world (2 ranks) with real Params4bit: each rank keeps
-only its chunk of every quantized weight (about 1/N of the 4-bit bytes), the chunks and QuantStates equal what a
-full quantize-on-load + shard_model holds, bitwise, and the model trains exactly like the full load."""
-
 import multiprocessing
 import os
 
@@ -40,7 +35,6 @@ if not hasattr(_core_model_loading, "set_param_for_module"):
 
 
 def _source_checkpoint(arch, directory):
-    """A tiny random 16-bit (float32 here) model saved in several safetensors files."""
     overrides = dict(bnb4.SIZES)
     if arch == "qwen3":
         overrides["layer_types"] = ["full_attention"] * bnb4.SIZES["num_hidden_layers"]
@@ -118,9 +112,6 @@ def _case_on_load(
 
 
 def _case_env_auto(rank, world, tmp, ckpt):
-    """UNSLOTH_FSDP2=1 without UNSLOTH_FSDP2_SHARDED_LOAD: a 4-bit quantize-on-load whose 4-bit size does not fit
-    the GPU keeps chunks; one that fits loads whole; UNSLOTH_FSDP2_SHARDED_LOAD=0 opts out (no GPU here: the
-    size decision is stubbed and must receive the 4-bit estimate, not the 16-bit file size)."""
     import importlib
 
     from test_fsdp2_native_units import _load_native
@@ -242,7 +233,7 @@ def test_fsdp2_sharded_loading_quantizing_on_load_keeps_its_4bit_chunks(
         assert res["diffs"] == [], (rank, res["diffs"][:6])
         assert res["sharded"] == res["full"], (rank, res["sharded"], res["full"])
         full, loaded = res["bytes"]
-        # Each rank holds about 1/world of the 4-bit bytes (plus the whole small QuantState maps).
+        # The margin over 1/world covers the whole small QuantState maps each rank keeps.
         assert loaded < full / 2 * 1.15, (rank, loaded, full)
 
 
@@ -255,8 +246,7 @@ def test_native_fsdp2_env_quantizing_on_load_shards_only_when_the_4bit_load_does
             False: False,
             "opted_out": False,
         }, res
-        # Sized as the 4-bit load: the float32 linears at ~0.53 bytes per parameter, the (here dominant)
-        # embedding and output head dense; not as the float32 files.
+        # The estimate is the 4-bit size with dense embedding and head, not the float32 file size.
         assert len(res["estimate"]) == 2 and all(e for e in res["estimate"]), res["estimate"]
         assert all(e == res["expected"] < res["files"] for e in res["estimate"]), res
 
@@ -272,7 +262,6 @@ class _FakeMesh:
 
 
 def _load_with_warmup(record):
-    """_load_quantizing over a stand-in for from_pretrained that runs transformers' warmup the way 5.x does."""
     from transformers import modeling_utils as mu
 
     from unsloth.models.fsdp2_load import _load_quantizing
@@ -302,7 +291,7 @@ def test_chunked_quantize_on_load_sizes_the_allocator_warmup_to_this_ranks_share
     )
     _load_with_warmup(requested)
     assert requested == [{torch.device("cuda", 0): whole // 2}], requested
-    assert mu.get_total_byte_count is counter  # restored after the load
+    assert mu.get_total_byte_count is counter
 
 
 def test_chunked_quantize_on_load_skips_the_warmup_without_get_total_byte_count(monkeypatch):
@@ -314,7 +303,7 @@ def test_chunked_quantize_on_load_skips_the_warmup_without_get_total_byte_count(
     monkeypatch.setattr(mu, "caching_allocator_warmup", warmup)
     _load_with_warmup(calls)
     assert calls == []
-    assert mu.caching_allocator_warmup is warmup  # restored after the load
+    assert mu.caching_allocator_warmup is warmup
 
 
 def _async_env_during_chunked_load():
@@ -335,7 +324,7 @@ def test_chunked_quantize_on_load_forces_synchronous_materialization(monkeypatch
     # transformers 5.0-5.3 queue full-precision GPU copies on worker threads before the setter loop.
     monkeypatch.delenv("HF_DEACTIVATE_ASYNC_LOAD", raising = False)
     assert _async_env_during_chunked_load() == ["1"]
-    assert "HF_DEACTIVATE_ASYNC_LOAD" not in os.environ  # restored after the load
+    assert "HF_DEACTIVATE_ASYNC_LOAD" not in os.environ
 
 
 def test_chunked_quantize_on_load_keeps_a_user_async_setting(monkeypatch):

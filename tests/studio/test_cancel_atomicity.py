@@ -1,4 +1,4 @@
-"""TOCTOU atomicity guards for the cancel path: single _CANCEL_LOCK critical sections; parallel cancel-POST vs __enter__ never drops a cancel."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ _WANTED = {
 
 
 def _load_active_generations():
-    """Loads the real _TrackedCancel registry from disk, avoiding the route package and sys.path."""
+    """Loaded from disk to avoid the route package."""
     path = SOURCE_PATH.parents[1] / "state" / "active_generations.py"
     spec = importlib.util.spec_from_file_location("studio_active_generations", path)
     module = importlib.util.module_from_spec(spec)
@@ -130,7 +130,7 @@ _REGISTRY_SOURCE = None
 
 
 def _registry_source():
-    """Joins the _WANTED top-level definitions verbatim, cached per process because slicing is slow."""
+    """Cached per process because slicing is slow."""
     global _REGISTRY_SOURCE
     if _REGISTRY_SOURCE is not None:
         return _REGISTRY_SOURCE
@@ -244,7 +244,6 @@ def test_cancel_by_keys_tolerates_empty_and_falsy_keys():
 
 
 def test_cancel_by_keys_fans_out_to_all_streams_on_same_session():
-    # Compare mode shares one session_id across concurrent streams; one cancel must hit all.
     m = _load_registry_module()
     m["_CANCEL_REGISTRY"].clear()
     m["_PENDING_CANCELS"].clear()
@@ -285,7 +284,7 @@ def test_cancel_by_cancel_id_is_exclusive_to_single_run():
 
 
 def test_tracked_cancel_exit_is_idempotent():
-    # The outer except and the generator's finally may both call __exit__; must not raise.
+    # The outer except and the generator's finally may both call __exit__.
     m = _load_registry_module()
     m["_CANCEL_REGISTRY"].clear()
     m["_PENDING_CANCELS"].clear()

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""compare_visible must check in_flight_unplaced globally, since per-row checks miss a renamed hook."""
-
 from __future__ import annotations
 
 import sys
@@ -43,11 +41,10 @@ def _page(
     drop_tail: bool = False,
     tail_has_parts: bool = True,
 ) -> str:
-    """The status hook the last assistant message publishes; a renamed hook is what blindness looks like."""
     rows = []
     for i in range(1, 5):
         if drop_tail and i == 4:
-            # Windowed: the arm declares four messages via `aria-setsize` but unmounted the live one.
+            # aria-setsize still says four, but the live message is unmounted.
             continue
         role = "user" if i % 2 else "assistant"
         last = i == 4
@@ -57,14 +54,14 @@ def _page(
         if i == 3:
             body = user_body
         if last and not tail_has_parts:
-            # Before the first part, thread.tsx renders "Generating...", so nothing is published.
+            # thread.tsx shows only "Generating..." before the first part.
             rows.append(
                 f'<div class="row" aria-posinset="{i}" aria-setsize="4">'
                 f'<div data-role="{role}"><span>Generating...</span></div></div>'
             )
             continue
         status = running_value if (last and tail_running) else "complete"
-        # `data-status` is rendered for complete parts too, so a rename applies to every message.
+        # Complete parts have data-status too, so a rename hits every message.
         attr = f'{hook}="{status}"'
         rows.append(
             f'<div class="row" aria-posinset="{i}" aria-setsize="4">'
@@ -110,7 +107,7 @@ def browser():
 
 
 def _capture(browser, **kw) -> dict:
-    """Fresh page per capture: set_content keeps window.__sb, which pins the old observer's viewport."""
+    """Fresh page: set_content keeps window.__sb and its old observer."""
     page = browser.new_page(viewport = {"width": 900, "height": 700})
     try:
         page.set_content(_page(**kw))
@@ -127,11 +124,11 @@ def _capture(browser, **kw) -> dict:
 
 
 _SETTLED = dict(tail = "the whole reply, arrived", tail_running = False, generating = False)
-#: Blind via a changed status vocabulary: settled rows stay identical, only in-flight is lost.
+# A changed status value blinds only the in-flight signal.
 _BLIND = dict(
     tail = "the whole reply, arr", running_value = "streaming", tail_running = True, generating = True
 )
-#: Attribute removed: the one blindness still detectable on a windowed arm.
+# A removed attribute is the one blindness still detectable when windowed.
 _BLIND_ATTR = dict(
     tail = "the whole reply, arr", hook = "data-state", tail_running = True, generating = True
 )
@@ -139,7 +136,6 @@ _MIDSTREAM = dict(tail = "the whole reply, arr", tail_running = True, generating
 
 
 def test_a_blinded_treatment_is_refused_not_scored_as_a_rendering_difference(browser):
-    """THE REGRESSION, end to end: two points in one stream, scored as a difference."""
     base = _capture(browser, **_SETTLED)
     treat = _capture(browser, **_BLIND)
     assert base["ever_visible"] == treat["ever_visible"] == [1, 2, 3, 4]
@@ -156,7 +152,6 @@ def test_a_blinded_treatment_is_refused_not_scored_as_a_rendering_difference(bro
 
 
 def test_the_same_moment_on_a_build_with_the_hook_is_still_residue(browser):
-    """The path that already worked must keep working, and by the route it already took."""
     base = _capture(browser, **_SETTLED)
     treat = _capture(browser, **_MIDSTREAM)
     assert treat["messages"]["4"]["in_flight"] is True
@@ -167,7 +162,6 @@ def test_the_same_moment_on_a_build_with_the_hook_is_still_residue(browser):
 
 
 def test_a_settled_pair_is_not_refused(browser):
-    """The coverage this must not cost: nothing is generating, so nothing is withheld."""
     base = _capture(browser, **_SETTLED)
     treat = _capture(browser, **_SETTLED)
     assert base["streaming"] is False and treat["streaming"] is False
@@ -175,7 +169,6 @@ def test_a_settled_pair_is_not_refused(browser):
 
 
 def test_a_reply_streaming_below_the_fold_refuses_nothing(browser):
-    """Streaming below the fold must refuse nothing: a capture is not blamed for rows it never claimed."""
     cap = _capture(browser, **dict(_MIDSTREAM, tall = True))
     assert 4 not in cap["ever_visible"], cap["ever_visible"]
     assert cap["streaming"] is True
@@ -183,7 +176,6 @@ def test_a_reply_streaming_below_the_fold_refuses_nothing(browser):
 
 
 def test_a_lost_conversation_is_still_a_finding_while_a_reply_runs(browser):
-    """A lost conversation is still a finding while a reply runs; the blind refusal comes after it."""
     base = _capture(browser, **_SETTLED)
     treat = _capture(browser, **dict(_BLIND, tall = True))
     assert treat["in_flight_unplaced"] is True
@@ -191,9 +183,6 @@ def test_a_lost_conversation_is_still_a_finding_while_a_reply_runs(browser):
     got = P.compare_visible(base, treat)
     assert got["verdict"] == P.DIFFER, got
     assert "DIFFERENT MESSAGES on screen" in got["reason"]
-
-
-# User rows and role changes ignore stream progress, so the blind refusal must not hide them.
 
 
 def test_a_changed_user_row_survives_the_blind_refusal(browser):
@@ -211,7 +200,6 @@ def test_a_changed_user_row_survives_the_blind_refusal(browser):
 
 
 def test_the_blind_refusal_still_covers_the_assistant_rows(browser):
-    """The narrowing must not become a hole: only the provable rows come through."""
     base = _capture(browser, **_SETTLED)
     treat = _capture(browser, **_BLIND)
     assert treat["in_flight_unplaced"] is True
@@ -222,7 +210,6 @@ def test_the_blind_refusal_still_covers_the_assistant_rows(browser):
 
 
 def test_a_role_change_on_the_live_row_is_reported_not_elided(browser):
-    """A live row's digest is withheld but its role is still compared, so a role flip is not hidden."""
     base = _capture(browser, **_SETTLED)
     treat = _capture(browser, **dict(_MIDSTREAM, live_role = "user"))
     assert treat["messages"]["4"]["in_flight"] is True, treat["messages"]["4"]
@@ -234,7 +221,6 @@ def test_a_role_change_on_the_live_row_is_reported_not_elided(browser):
 
 
 def test_the_same_row_with_the_same_role_is_still_residue(browser):
-    """The control on the test above: without the role change it stays a refusal."""
     base = _capture(browser, **_SETTLED)
     treat = _capture(browser, **_MIDSTREAM)
     got = P.compare_visible(base, treat)
@@ -243,7 +229,6 @@ def test_the_same_row_with_the_same_role_is_still_residue(browser):
 
 
 def test_a_windowed_arm_that_unmounted_the_live_row_is_not_read_as_blind(browser):
-    """An unmounted live row is not a blind probe; the streaming scan only sees mounted DOM."""
     cap = _capture(browser, **dict(_MIDSTREAM, drop_tail = True))
     assert cap["streaming"] is True
     assert cap["status_hook_present"] is True
@@ -252,28 +237,25 @@ def test_a_windowed_arm_that_unmounted_the_live_row_is_not_read_as_blind(browser
 
 
 def test_a_windowed_arm_is_still_caught_when_the_hook_itself_is_gone(browser):
-    """No hole: a missing row explains a quiet scan; settled rows still publish the attribute."""
     cap = _capture(browser, **dict(_BLIND_ATTR, drop_tail = True))
     assert cap["status_hook_present"] is False
     assert cap["in_flight_unplaced"] is True, cap
 
 
 def test_a_full_mount_is_still_caught_when_only_the_STATUS_VALUE_changed(browser):
-    """Full mount: no row can be missing, so a quiet scan is blindness even with the attribute."""
     cap = _capture(browser, **_BLIND)
     assert cap["status_hook_present"] is True
     assert cap["in_flight_unplaced"] is True, cap
 
 
 def test_what_the_windowed_narrowing_gives_up(browser):
-    """A windowed capture whose status value changed is not caught, since its live row may be unmounted."""
+    """Known gap, not intended behaviour."""
     cap = _capture(browser, **dict(_BLIND, drop_tail = True))
     assert cap["status_hook_present"] is True
     assert cap["in_flight_unplaced"] is False, cap
 
 
 def test_the_gap_before_the_first_part_arrives_is_not_a_blind_probe(browser):
-    """A new reply with no parts yet has no status to publish, so the gap is not a blind probe."""
     cap = _capture(browser, **dict(_MIDSTREAM, tail_has_parts = False))
     assert cap["streaming"] is True
     assert cap["status_hook_present"] is True
@@ -281,7 +263,6 @@ def test_the_gap_before_the_first_part_arrives_is_not_a_blind_probe(browser):
 
 
 def test_that_gap_is_still_caught_if_no_message_publishes_a_status_at_all(browser):
-    """Silence on the last message is ordinary, but silence everywhere means the hook is gone."""
     cap = _capture(browser, **dict(_BLIND_ATTR, tail_has_parts = False))
     assert cap["status_hook_present"] is False
     assert cap["in_flight_unplaced"] is True, cap

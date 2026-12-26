@@ -44,7 +44,7 @@ collect_evidence = _load("studio_ci_collect_evidence", CI_DIR / "collect_evidenc
 
 @pytest.fixture(autouse = True)
 def _no_caller_cuda_visible_devices(monkeypatch):
-    # Samplers scope nvidia-smi by it; an empty value reads as no card visible.
+    # An empty CUDA_VISIBLE_DEVICES reads as no card visible to the samplers.
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
 
 
@@ -54,8 +54,7 @@ def test_compute_apps_parses_the_bare_csv_the_payload_asks_for():
 
 
 def test_compute_apps_parses_the_same_output_with_units_left_on():
-    """Whether nounits is honoured varies by driver, and guessing wrong
-    silently yields an empty dict, which reads as 'nothing on the GPU'."""
+    """Whether nounits is honoured varies by driver; a wrong guess yields an empty dict."""
     assert gpu_assert.parse_compute_apps("1234, 2048 MiB\n") == {1234: 2048}
 
 
@@ -69,9 +68,7 @@ def test_no_compute_apps_at_all_is_an_empty_dict_not_a_crash():
 
 
 def test_listed_pids_are_counted_even_when_no_memory_is_attributed():
-    """Windows (WDDM) and unified-memory parts list every CUDA process with [N/A].
-    The GB10 lists a -ngl 0 server too, so this is neither "nothing on the card" nor
-    proof of offload: it is the signal to fall back to the device delta."""
+    """Windows (WDDM) and unified-memory parts may list processes as [N/A], even without offload."""
     text = "pid, used_gpu_memory\n1234, [N/A]\n5678, [N/A]\n"
     assert gpu_assert.parse_compute_apps(text) == {}
     assert gpu_assert.count_listed_pids(text) == 2
@@ -84,7 +81,7 @@ def test_listed_pids_ignore_the_header_and_junk_rows():
 
 
 def test_an_all_unattributed_listing_reads_as_cannot_enumerate(monkeypatch):
-    import run_studio_gpu  # the payload, on sys.path beside gpu_assert
+    import run_studio_gpu
 
     """So cli_run_gpu_failure takes its device-delta branch rather than concluding that
     no process appeared. Readable rows still come back as the usual dict."""
@@ -113,7 +110,6 @@ def test_the_offload_line_is_read_from_the_most_recent_load():
 
 
 def test_a_log_with_no_offload_line_reports_nothing_rather_than_zero():
-    """None and (0, N) mean opposite things and must not be conflated."""
     assert gpu_assert.offloaded_layers("llama_model_loader: loaded meta data") is None
 
 
@@ -128,7 +124,7 @@ def test_a_cpu_only_log_reports_no_device_buffer():
 
 
 def test_a_cuda_bundle_is_recognised_from_its_marker(tmp_path):
-    """The installer's marker has no install_kind key, so the fixture must use the real marker shape."""
+    """The installer's marker has no install_kind key, so keep the real marker shape."""
     marker = tmp_path / "UNSLOTH_PREBUILT_INFO.json"
     marker.write_text(
         json.dumps(
@@ -146,8 +142,6 @@ def test_a_cuda_bundle_is_recognised_from_its_marker(tmp_path):
 
 @pytest.mark.parametrize("kind", ["linux-cpu", "linux-vulkan", "linux-rocm", None, ""])
 def test_everything_that_is_not_a_cuda_bundle_is_rejected(kind):
-    """A CPU bundle on a box with a working NVIDIA driver is the regression
-    this leg exists to see, so it must not read as 'close enough'."""
     assert not gpu_assert.is_cuda_install(kind)
 
 
@@ -181,8 +175,6 @@ def _verdict(**kw):
 
 
 def test_no_evidence_at_all_is_a_failure_and_not_a_pass():
-    """No evidence at all must fail, not pass: a CPU fallback returns text just like the GPU path,
-    so an unanswerable question was never answered in the affirmative."""
     verdict = _verdict()
     assert not verdict["passed"]
     assert any("no probe could show" in f for f in verdict["failures"])
@@ -206,8 +198,6 @@ def test_the_llama_cpp_offload_line_alone_is_enough():
 
 
 def test_device_vram_growth_alone_is_enough():
-    """The fallback probe for a container where nvidia-smi cannot see the
-    process and llama.cpp's log did not reach us."""
     assert _verdict(device_vram_delta_mib = 1500.0)["passed"]
 
 
@@ -241,7 +231,6 @@ def test_studio_reporting_zero_gpu_layers_fails():
 
 
 def test_a_pid_that_is_not_among_the_gpu_processes_is_not_a_pass():
-    """Something else on the box holding VRAM must not launder a CPU load."""
     verdict = _verdict(server_pid = 42, compute_apps = {99: 8000})
     assert not verdict["passed"]
 
@@ -252,11 +241,9 @@ def test_auto_mode_gpu_layers_of_minus_one_is_not_treated_as_zero():
 
 
 def test_health_is_not_ready_until_hardware_detection_settles():
-    """Unsloth answers healthy while still detecting, and refuses to start a
-    training run or an export in that window."""
     assert not studio_client.health_is_ready({"status": "healthy", "hardware_detecting": True})
     assert studio_client.health_is_ready({"status": "healthy"})
-    # no startup hardware warmup: detection waits for the authenticated request, so the server is up
+    # Without startup warmup, detection waits for an authenticated request, so the server is up.
     deferred = {
         "status": "healthy",
         "hardware_detecting": True,
@@ -302,15 +289,12 @@ def test_wait_times_out_rather_than_looping_forever():
 
 
 def test_wait_gives_up_immediately_when_the_process_it_waits_on_is_dead():
-    """Otherwise every crash at startup costs the full deadline and reports
-    itself as slowness rather than as a crash."""
     ok, _, reason = wait_helper(iter(range(10)), lambda v: False, alive = lambda: False)
     assert not ok
     assert "exited" in reason
 
 
 def test_a_probe_that_raises_is_retried_rather_than_fatal():
-    """Polling a server that is not listening yet is the normal first case."""
     attempts = {"n": 0}
 
     def _probe():
@@ -349,8 +333,6 @@ def test_a_completed_job_is_terminal_and_clean():
 
 @pytest.mark.parametrize("phase", ["error", "stopped"])
 def test_a_failed_job_stops_the_poll_and_names_the_cause(phase):
-    """Waiting out a twenty-minute deadline on a job that already died turns
-    a legible failure into a timeout."""
     terminal, reason = studio_client.training_verdict({"phase": phase, "error": "boom"})
     assert terminal
     assert phase in reason and "boom" in reason
@@ -364,9 +346,7 @@ def test_steps_with_a_logged_loss_are_counted_and_nulls_are_not():
 
 
 def test_an_export_that_has_not_started_is_not_read_as_finished():
-    """is_export_active is false before the job starts as well as after it
-    ends, and there is no job id, so the sequence number is the only thing
-    that distinguishes them."""
+    """is_export_active is false before and after a job, so only the sequence number tells."""
     status = {"last_op_seq": 7, "is_export_active": False, "last_op_status": "success"}
     assert studio_client.export_verdict(status, baseline_seq = 7) == (False, "")
 
@@ -492,8 +472,6 @@ def test_the_built_kernel_is_valid_notebook_json_asking_for_a_gpu(tmp_path):
 
 
 def test_every_generated_cell_compiles(tmp_path):
-    """The notebook leg lost a whole GPU session to a generated cell that had
-    a syntax error, before a single assertion ran."""
     driver = _build(tmp_path)
     for index, cell in enumerate(driver["cells"]):
         compile("".join(cell["source"]), f"driver{index}", "exec")
@@ -502,8 +480,6 @@ def test_every_generated_cell_compiles(tmp_path):
 
 
 def test_no_generated_cell_reads_a_name_nothing_defines(tmp_path):
-    """Cells share one namespace in execution order, so a name used in cell 4
-    has to have been bound by cell 0 through 4 or by a builtin."""
     import builtins
     for cells in (_build(tmp_path)["cells"], _payload_notebook(_build(tmp_path))["cells"]):
         defined = set(dir(builtins))
@@ -542,8 +518,7 @@ def test_the_ref_under_test_is_pinned_into_the_clone(tmp_path):
 
 
 def test_the_payload_never_puts_its_work_under_kaggle_working(tmp_path):
-    """/kaggle/working is 19.5 GB and is also what `kernels output` ships
-    home. A torch install landing there fills the disk mid-run."""
+    """/kaggle/working is 19.5 GB and is shipped home by `kernels output`."""
     cells = _payload_notebook(_build(tmp_path))["cells"]
     setup = "".join(cells[0]["source"])
     assert 'pathlib.Path.home() / "unsloth_studio_ci"' in setup
@@ -567,8 +542,6 @@ def test_payload_args_reach_the_payload(tmp_path):
 
 
 def test_the_builder_refuses_a_payload_directory_that_lost_a_file(tmp_path):
-    """A rename that breaks the kernel should fail on the runner in seconds,
-    not forty minutes into a GPU session."""
     stub = tmp_path / "payload"
     stub.mkdir()
     (stub / "run_studio_gpu.py").write_text("")
@@ -594,7 +567,7 @@ def test_every_file_the_builder_requires_is_actually_in_the_payload_dir():
 
 
 def test_the_result_prefix_matches_the_shared_launcher():
-    """The launcher is reused unchanged; it scrapes this exact prefix."""
+    """The reused launcher scrapes this exact prefix."""
     launcher = (REPO_ROOT / ".github" / "scripts" / "kaggle_t4_ci" / "launch.py").read_text(
         encoding = "utf-8"
     )
@@ -646,8 +619,6 @@ def test_a_bundle_survives_the_round_trip_through_stdout(tmp_path):
 
 
 def test_a_truncated_log_is_refused_rather_than_half_unpacked(tmp_path):
-    """A bundle reassembled from a truncated log decodes to something, and
-    that something is not the evidence."""
     blob = _bundle({"a.txt": b"x" * 4000})
     lines = _chunk_lines(blob)
     log = tmp_path / "kernel.log"
@@ -707,7 +678,6 @@ def test_chunks_are_reassembled_in_order_regardless_of_the_order_seen():
 
 
 def test_a_truncated_duplicate_does_not_overwrite_the_complete_chunk(tmp_path):
-    """A log copy of a chunk can be cut short; it must not overwrite the complete notebook copy."""
     blob = _bundle({"studio_gpu_report.json": b'{"passed": true}', "shot.png": b"\x89PNG"})
     lines = _chunk_lines(blob)
     assert len(lines) > 2, "need a chunk that is neither first nor last"
@@ -738,8 +708,6 @@ def test_a_truncated_duplicate_does_not_overwrite_the_complete_chunk(tmp_path):
 
 
 def test_a_complete_later_copy_repairs_a_truncated_earlier_one():
-    """The cut can land in either copy, so a later sighting that EXTENDS what
-    is held is taken."""
     prefix = collect_evidence.EVIDENCE_PREFIX
     chunks, total = collect_evidence.collect_chunks(
         [f"{prefix}1/2 PP\n{prefix}2/2 QQ", f"{prefix}1/2 PPPP\n{prefix}2/2 QQ"]
@@ -754,7 +722,7 @@ def _workflow() -> dict:
 
 
 def _triggers(wf: dict) -> dict:
-    """The `on:` block. YAML 1.1 reads a bare `on` as the boolean True."""
+    """YAML 1.1 reads a bare `on` as the boolean True."""
     return wf.get("on", wf.get(True))
 
 
@@ -774,10 +742,9 @@ def test_the_workflow_never_cancels_a_run_that_may_hold_a_kernel():
 
 
 def test_the_two_kaggle_legs_fit_the_account_side_by_side():
-    """Pushes from both legs must sum within the 2-kernel per-account cap, not depend on a shared group"""
+    """The two legs' pushes must fit the 2-kernel per-account cap."""
     yaml = pytest.importorskip("yaml")
-    # Read gate.py as text: both kaggle CI dirs ship a `report` module, and importing either would
-    # decide `import report` for every later test in the process.
+    # Read gate.py as text: importing would bind the ambiguous `report` module for later tests.
     gate_src = (REPO_ROOT / ".github" / "scripts" / "kaggle_t4_ci" / "gate.py").read_text(
         encoding = "utf-8"
     )
@@ -796,7 +763,7 @@ def test_the_two_kaggle_legs_fit_the_account_side_by_side():
         "the two legs share a concurrency group again, so Unsloth waits out the "
         "whole notebook job for a Kaggle session that is free"
     )
-    # Not keyed on the ref: one account, so branches of the same workflow must not overlap.
+    # Not keyed on the ref: one account, so branches must not overlap.
     for group in (studio_group, notebook_group):
         assert "github.ref" not in group, group
 
@@ -820,8 +787,6 @@ def test_the_workflow_is_never_preempted_by_the_capacity_sweeper():
 
 
 def test_the_paths_filter_covers_everything_the_payload_depends_on():
-    """A change to the payload, the builder or the shared launcher has to be
-    able to trigger the job that exercises it."""
     triggers = _triggers(_workflow())
     for event in ("pull_request", "push"):
         paths = triggers[event]["paths"]
@@ -833,16 +798,12 @@ def test_the_paths_filter_covers_everything_the_payload_depends_on():
 
 
 def test_the_paths_filter_is_not_the_whole_of_studio():
-    """studio/** would roughly double the eligible stream for coverage this
-    job cannot see, and the budget arithmetic in the header depends on it."""
     triggers = _triggers(_workflow())
     for event in ("pull_request", "push"):
         assert "studio/**" not in triggers[event]["paths"]
 
 
 def test_the_sampling_rate_matches_the_arithmetic_in_the_header():
-    """The header states 5%, ~38 launches and ~28 GPU-h a week. If the flag
-    and the prose disagree, one of them is a lie to whoever reads it next."""
     source = WORKFLOW.read_text(encoding = "utf-8")
     assert "--percent 5" in source
     assert "x sampling rate            0.05" in source
@@ -851,7 +812,6 @@ def test_the_sampling_rate_matches_the_arithmetic_in_the_header():
 
 
 def test_studio_is_sampled_harder_than_the_notebook_leg():
-    """Studio is sampled harder on launches, hours and budget share, but lower on percentage, by design."""
     studio = WORKFLOW.read_text(encoding = "utf-8")
     notebook = (REPO_ROOT / ".github" / "workflows" / "kaggle-t4-notebook-ci.yml").read_text(
         encoding = "utf-8"
@@ -867,7 +827,6 @@ def test_studio_is_sampled_harder_than_the_notebook_leg():
     assert "The split is Unsloth 35, this leg 15" in notebook
     assert "--reserve-hours 20" in notebook and "--reserve-hours 10" in studio
 
-    # The Unsloth block restates the notebook reserve in prose; assert the sentence still agrees.
     assert "reserve-hours is 10 rather than the notebook leg's 20" in studio
 
     assert "kaggle-t4-studio-gpu-ci.yml" in notebook
@@ -875,7 +834,6 @@ def test_studio_is_sampled_harder_than_the_notebook_leg():
 
 
 def test_the_two_legs_together_fit_inside_the_ci_allowance():
-    """Re-derived from the two headers rather than trusting either total."""
     import re
 
     studio = WORKFLOW.read_text(encoding = "utf-8")
@@ -890,7 +848,7 @@ def test_the_two_legs_together_fit_inside_the_ci_allowance():
         return int(found[0]) / 100.0
 
     studio_spend = 760 * rate(studio) * 0.75
-    notebook_spend = 231 * rate(notebook) * 0.25  # busy week, the pessimistic end
+    notebook_spend = 231 * rate(notebook) * 0.25
     assert studio_spend > notebook_spend
     assert studio_spend + notebook_spend <= 50.0
     # With margin: the quota read only sees spend after the hours are gone.
@@ -905,8 +863,7 @@ def test_the_reserve_leaves_ci_the_fifty_hours_it_is_allowed():
 
 
 def test_the_budget_hours_flag_covers_the_reaper_window():
-    """budget-hours is the worst case one invocation can cost and must cover the collector's reaper
-    window, since nothing waits on a kernel that ignores --kernel-timeout-sec."""
+    """budget-hours must cover the reaper window, as a kernel may ignore --kernel-timeout-sec."""
     source = WORKFLOW.read_text(encoding = "utf-8")
     assert "--kernel-timeout-sec 4200" in source
     ceiling_hours = 4200 / 3600
@@ -928,8 +885,6 @@ def test_skipping_the_ui_driver_is_explicit_and_warns():
 
 
 def test_the_gate_and_launcher_are_the_shared_ones():
-    """Reused, not forked. A second copy of the quota and concurrency policy
-    is a second copy that can drift out of agreement with the account."""
     source = WORKFLOW.read_text(encoding = "utf-8")
     assert ".github/scripts/kaggle_t4_ci/gate.py" in source
     assert ".github/scripts/kaggle_t4_ci/launch.py" in source
@@ -949,7 +904,7 @@ _LEG = [{"label": "control", "passed": False, "steps": []}]
         ("partial", [], 0),
         ("infra", [], 0),
         ("fail", _FAILING, 1),
-        # The kernel verdict covers the training legs too; a failing leg must not mark Studio FAIL.
+        # The kernel verdict covers training legs too; their failure must not mark Studio FAIL.
         ("fail", _PASSING + _LEG, 0),
     ],
 )
@@ -988,7 +943,6 @@ def test_a_run_that_reported_nothing_still_names_its_cause(tmp_path):
 
 
 def test_the_summary_says_what_each_assertion_is_worth(tmp_path):
-    """A tick nobody can interpret is a tick nobody should trust."""
     report = _load("studio_ci_report", CI_DIR / "report.py")
     lines = "\n".join(
         report.render(
@@ -1022,16 +976,12 @@ def test_the_summary_says_what_each_assertion_is_worth(tmp_path):
 
 
 def test_the_reporter_survives_the_shared_module_being_unavailable(monkeypatch, tmp_path):
-    """kaggle_t4_ci/report.py is owned elsewhere and under active change; the
-    verdict must not depend on being able to import it."""
     report = _load("studio_ci_report_2", CI_DIR / "report.py")
     monkeypatch.setattr(report, "_SHARED", tmp_path / "gone.py")
     assert report._load_shared() is None
 
 
 class _RecordingStudio(studio_client.Studio):
-    """An Unsloth whose HTTP layer is a script, so login can be driven off-box."""
-
     def __init__(self, responses):
         super().__init__(base_url = "http://127.0.0.1:0")
         self._responses = list(responses)
@@ -1053,7 +1003,6 @@ def _login_ok(must_change):
 
 
 def test_login_retires_a_bootstrap_password_studio_says_must_change():
-    """A bootstrap password left unretired makes load and train return 403, so login must retire it."""
     studio = _RecordingStudio(
         [
             _login_ok(True),
@@ -1078,8 +1027,6 @@ def test_login_retires_a_bootstrap_password_studio_says_must_change():
 
 
 def test_login_leaves_a_password_alone_when_studio_does_not_ask():
-    """An account already past the gate must not have its password rotated as a
-    side effect of logging in."""
     studio = _RecordingStudio([_login_ok(False)])
     studio.login("already-changed")
     assert [c[1] for c in studio.calls] == ["/api/auth/login"]
@@ -1087,8 +1034,6 @@ def test_login_leaves_a_password_alone_when_studio_does_not_ask():
 
 
 def test_a_refused_password_change_is_raised_rather_than_carried_on_with():
-    """Continuing with a token that cannot act is how the first run produced four
-    unmeasured assertions and no explanation."""
     studio = _RecordingStudio([_login_ok(True), (400, {"detail": "nope"})])
     with pytest.raises(studio_client.StudioError) as excinfo:
         studio.login("bootstrap-secret")
@@ -1104,7 +1049,6 @@ def test_a_password_change_without_a_token_is_refused():
 
 
 def test_the_session_remembers_which_password_is_current():
-    """The UI driver needs the password the session is currently authenticated by, not the seeded file."""
     changed = _RecordingStudio([_login_ok(True), (200, {"access_token": "t2"})])
     changed.login("bootstrap-secret")
     assert changed.password not in (None, "", "bootstrap-secret")
@@ -1116,7 +1060,7 @@ def test_the_session_remembers_which_password_is_current():
 
 
 def test_the_ui_driver_gets_a_freshly_seeded_account():
-    """The API and UI driver need opposite auth states; start_server() removes auth to reseed it."""
+    """The UI driver needs a freshly seeded account, which only a server restart provides."""
     source = (PAYLOAD_DIR / "run_studio_gpu.py").read_text(encoding = "utf-8")
     body = source[source.index("def assert_chat_ui") :]
     body = body[: body.index("\n    def ")] if "\n    def " in body else body
@@ -1133,7 +1077,7 @@ def test_the_ui_driver_gets_a_freshly_seeded_account():
 
 
 def test_the_driver_subprocess_timeout_does_not_track_the_ui_wall_budget():
-    """The driver's subprocess backstop must be keyed to the total budget, not ui_wall_timeout + 300."""
+    """The driver's subprocess backstop follows the total budget, not ui_wall_timeout."""
     source = (PAYLOAD_DIR / "run_studio_gpu.py").read_text(encoding = "utf-8")
     body = source[source.index("def assert_chat_ui") :]
     body = body[: body.index("\n    def ")] if "\n    def " in body else body
@@ -1149,10 +1093,8 @@ def test_the_driver_subprocess_timeout_does_not_track_the_ui_wall_budget():
     assert module.UI_DRIVER_PROC_TIMEOUT_S < 120 * 60
 
 
-# install_llama_prebuilt.py resolves a linux-cuda bundle on x64 CUDA hosts; it must actually
-# be installed under STUDIO_HOME or the export assertion fails.
 def _load_payload():
-    """Loads the payload under a private module name so it cannot collide with the copy on sys.path."""
+    """A private module name avoids colliding with the copy on sys.path."""
     spec = importlib.util.spec_from_file_location(
         "_studio_gpu_payload_under_test", PAYLOAD_DIR / "run_studio_gpu.py"
     )
@@ -1162,7 +1104,7 @@ def _load_payload():
 
 
 def _session(module, tmp_path, **overrides):
-    # Built from the real parser so new flags do not break these tests with AttributeError.
+    # Built from the real parser so new flags do not cause AttributeError.
     args = module.parse_args(
         [
             "--outdir",
@@ -1186,7 +1128,7 @@ def _session(module, tmp_path, **overrides):
 
 
 def test_the_llama_cpp_install_actually_invokes_the_installer(tmp_path, monkeypatch):
-    """run() already sets capture_output and text, so passing either again is a TypeError on hardware."""
+    """run() already sets capture_output and text; passing either again is a TypeError."""
     module = _load_payload()
     session = _session(module, tmp_path)
     installer = session.repo_root / "studio" / "install_llama_prebuilt.py"
@@ -1222,7 +1164,6 @@ def test_the_llama_cpp_install_actually_invokes_the_installer(tmp_path, monkeypa
 
 
 def test_a_successful_installer_that_picks_a_cpu_bundle_is_still_a_failure(tmp_path, monkeypatch):
-    """A CPU bundle picked on a CUDA box is a selection bug, separate from an installer that failed."""
     module = _load_payload()
     session = _session(module, tmp_path)
     installer = session.repo_root / "studio" / "install_llama_prebuilt.py"
@@ -1243,8 +1184,6 @@ def test_a_successful_installer_that_picks_a_cpu_bundle_is_still_a_failure(tmp_p
 
 
 def test_a_failed_llama_cpp_install_does_not_stop_the_run():
-    """A failed llama.cpp install must not stop the run, so the other assertions still execute and
-    report."""
     source = (PAYLOAD_DIR / "run_studio_gpu.py").read_text(encoding = "utf-8")
     body = source[source.index("def execute(self)") :]
     body = body[: body.index("\n    def ")]
@@ -1258,8 +1197,6 @@ def test_a_failed_llama_cpp_install_does_not_stop_the_run():
 
 
 def test_the_llama_cpp_marker_falls_back_to_the_canonical_location(tmp_path, monkeypatch):
-    """The llama.cpp marker falls back to ~/.unsloth/llama.cpp, where install.sh --local actually
-    puts it."""
     module = _load_payload()
     fake_home = tmp_path / "home"
     canonical = fake_home / ".unsloth" / "llama.cpp"
@@ -1277,8 +1214,6 @@ def test_the_llama_cpp_marker_falls_back_to_the_canonical_location(tmp_path, mon
 
 
 def test_an_explicit_studio_home_install_wins_over_the_canonical_one(tmp_path, monkeypatch):
-    """Most specific first. A caller who installed into STUDIO_HOME on purpose
-    must not be answered with whatever is in the shared location."""
     module = _load_payload()
     fake_home = tmp_path / "home"
     canonical = fake_home / ".unsloth" / "llama.cpp"
@@ -1297,7 +1232,6 @@ def test_an_explicit_studio_home_install_wins_over_the_canonical_one(tmp_path, m
 
 
 def test_no_llama_cpp_anywhere_is_still_reported_as_absent(tmp_path, monkeypatch):
-    """The fallback must not turn a real absence into a guess."""
     module = _load_payload()
     fake_home = tmp_path / "home"
     fake_home.mkdir()
@@ -1309,7 +1243,6 @@ def test_no_llama_cpp_anywhere_is_still_reported_as_absent(tmp_path, monkeypatch
 
 
 def test_the_marker_never_carried_an_install_kind(tmp_path):
-    """install_kind is printed to stdout, never written to the marker, so reading it there yields None."""
     module = _load_payload()
     marker = tmp_path / "UNSLOTH_PREBUILT_INFO.json"
     marker.write_text(
@@ -1334,15 +1267,13 @@ def test_the_marker_never_carried_an_install_kind(tmp_path):
 
 
 def test_a_non_cuda_runtime_line_is_not_a_cuda_install():
-    """The assertion still has to be able to fail."""
     module = _load_payload()
     for kind in ("cpu", "vulkan", "rocm", "metal", None, ""):
         assert not module.is_cuda_install(kind), f"{kind!r} classified as CUDA"
 
 
 def test_a_future_cuda_major_is_recognised():
-    """Match the CUDA runtime line's shape, not a fixed list of names: a fixed set fails closed on
-    the next CUDA major and reports a working install as not-CUDA."""
+    """A fixed list of CUDA names would reject the next CUDA major."""
     module = _load_payload()
     assert module.is_cuda_install("cuda14")
     assert module.is_cuda_install("app-bX-linux-x64-cuda99-portable.tar.gz")
@@ -1350,8 +1281,6 @@ def test_a_future_cuda_major_is_recognised():
 
 
 class _FakeStudio:
-    """Records calls and answers /api/inference/status from a script."""
-
     def __init__(
         self,
         status_body,
@@ -1390,7 +1319,6 @@ def _baseline_session(
 
 
 def test_the_baseline_waits_for_the_old_model_to_actually_leave(tmp_path, monkeypatch):
-    """Sample the baseline only after the old model unloads, or the load reads as a negative delta."""
     module = _load_payload()
     session = _baseline_session(
         module, tmp_path, {"model_identifier": "chat.gguf"}, [4000.0, 2600.0, 1000.0, 996.0, 996.0]
@@ -1413,8 +1341,6 @@ def test_nothing_loaded_means_nothing_to_unload(tmp_path, monkeypatch):
 
 
 def test_a_refused_unload_does_not_abort_the_probe(tmp_path, monkeypatch):
-    """The delta is evidence, not the assertion. Losing it must not lose the
-    load result that the probe is actually there to record."""
     module = _load_payload()
     session = _baseline_session(
         module, tmp_path, {"model_identifier": "chat.gguf"}, [900.0, 900.0], unload_raises = True
@@ -1425,8 +1351,6 @@ def test_a_refused_unload_does_not_abort_the_probe(tmp_path, monkeypatch):
 
 
 def test_driver_jitter_is_not_mistaken_for_a_release(tmp_path, monkeypatch):
-    """A few MiB of wobble must settle immediately, not burn the full budget
-    and return whatever the last sample happened to be."""
     module = _load_payload()
     session = _baseline_session(module, tmp_path, {}, [1000.0, 995.0, 1000.0])
     monkeypatch.setattr(module, "VRAM_SETTLE_POLL_S", 0.0)
@@ -1435,7 +1359,6 @@ def test_driver_jitter_is_not_mistaken_for_a_release(tmp_path, monkeypatch):
 
 
 def test_a_card_that_never_settles_is_bounded(tmp_path, monkeypatch):
-    """Something else holding the card must not hang the run forever."""
     module = _load_payload()
     session = _session(module, tmp_path, load_timeout = 30.0)
     session.studio = _FakeStudio({})
@@ -1461,7 +1384,6 @@ def test_no_nvidia_smi_at_all_is_not_a_crash(tmp_path, monkeypatch):
 
 
 def test_the_status_fields_read_are_fields_the_response_really_has(tmp_path):
-    """Status fields read must exist on InferenceStatusResponse, so a guessed name fails here."""
     import re
 
     model_src = (REPO_ROOT / "studio" / "backend" / "models" / "inference.py").read_text(
@@ -1481,7 +1403,6 @@ def test_the_status_fields_read_are_fields_the_response_really_has(tmp_path):
 
 
 def test_the_display_name_is_only_a_fallback(tmp_path, monkeypatch):
-    """model_identifier is the loadable one and is what /unload wants."""
     module = _load_payload()
     session = _baseline_session(
         module,
@@ -1508,9 +1429,6 @@ def test_a_loaded_list_alone_is_enough_to_unload(tmp_path, monkeypatch):
 
 # The launcher collects each kernel into its own subdirectory, so the walk must recurse.
 def test_the_bundle_is_found_in_the_per_kernel_directory_the_launcher_writes(tmp_path):
-    """launch.py::fetch_evidence writes kaggle_evidence/<slug>/..., and the
-    workflow passes kaggle_evidence. A top-level glob reported every real run
-    as having emitted no evidence at all."""
     blob = _bundle({"studio_gpu_report.json": b'{"passed": false}'})
     evidence = tmp_path / "kaggle_evidence" / "unsloth-t4-ci-deadbeef"
     evidence.mkdir(parents = True)
@@ -1547,8 +1465,7 @@ def test_a_nested_executed_notebook_is_read_too(tmp_path):
 
 
 def test_evidence_that_is_json_but_not_a_notebook_does_not_raise(tmp_path):
-    """Evidence that is valid JSON but not a notebook, such as [], a string cell or a numeric
-    output, must not raise, since a raise after the verdict was posted fails the job."""
+    """A raise after the verdict is posted fails the job."""
     evidence = tmp_path / "evidence" / "unsloth-t4-ci-1234"
     evidence.mkdir(parents = True)
     (evidence / "a_output.ipynb").write_text("[]", encoding = "utf-8")
@@ -1568,8 +1485,6 @@ def test_evidence_that_is_json_but_not_a_notebook_does_not_raise(tmp_path):
 
 
 def test_the_evidence_unpack_is_best_effort_on_the_gpu_job():
-    """The notebook and scheduled unpacks already are; this one decided the
-    colour of a job whose verdict had already been posted."""
     yaml = pytest.importorskip("yaml")
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))
     steps = [
@@ -1584,8 +1499,7 @@ def test_the_evidence_unpack_is_best_effort_on_the_gpu_job():
 
 
 def test_a_nan_loss_is_not_a_trained_step():
-    """A T4 has no bf16, so training runs in fp16; a diverged fp16 run logs NaN every step yet still
-    completes and saves an adapter, so NaN losses are not trained steps."""
+    """A diverged fp16 run (T4 has no bf16) logs NaN losses yet still completes and saves an adapter."""
     status = {"metric_history": {"loss": [float("nan")] * 8}}
     assert studio_client.trained_steps(status) == 0
     assert len(studio_client.nonfinite_losses(status)) == 8
@@ -1604,8 +1518,7 @@ def test_real_losses_still_count():
 
 
 def test_studio_is_launched_from_the_interpreter_running_the_payload(tmp_path, monkeypatch):
-    """Studio must be launched from the interpreter running the payload, since the venv bin is not
-    on PATH and a global unsloth on PATH would win shutil.which()."""
+    """A global unsloth on PATH would win shutil.which(), since the venv bin is not on PATH."""
     module = _load_payload()
     venv_bin = tmp_path / "venv" / "bin"
     venv_bin.mkdir(parents = True)
@@ -1644,8 +1557,7 @@ def test_without_a_console_script_the_same_interpreter_runs_the_module(tmp_path,
 
 
 def test_the_payload_never_reads_a_pid_the_status_response_does_not_declare():
-    """InferenceStatusResponse declares neither llama_server_pid nor pid, and FastAPI drops
-    undeclared fields, so reading them was always None and the process VRAM probe never fired."""
+    """FastAPI drops fields InferenceStatusResponse does not declare, such as llama_server_pid and pid."""
     import re
 
     model_src = (REPO_ROOT / "studio" / "backend" / "models" / "inference.py").read_text(
@@ -1703,9 +1615,6 @@ def test_the_payload_can_find_a_llama_server_in_the_process_table(tmp_path):
 
 
 def test_an_earlier_loads_offload_line_is_not_evidence_for_the_next(tmp_path):
-    """The exported-model reload used to inherit the chat model's
-    `offloaded 29/29` when its own load logged nothing, so the GPU check
-    passed on evidence from a different model."""
     module = _load_payload()
     server_log = tmp_path / "studio.log"
     home = tmp_path / "home"
@@ -1734,8 +1643,6 @@ def test_a_log_that_was_rotated_under_us_is_read_whole(tmp_path):
 
 
 def test_the_restart_that_reseeds_the_account_keeps_the_earlier_log(tmp_path, monkeypatch):
-    """assert_chat_ui() restarts Unsloth, and a truncating open threw away the
-    backend log of every GPU assertion before the evidence was packaged."""
     module = _load_payload()
     session = _session(
         module,
@@ -1785,9 +1692,6 @@ def _export_session(module, tmp_path, studio):
 
 
 class _ExportStudio:
-    """load-checkpoint fine, the gguf POST times out in transport, and the
-    export finishes on the backend regardless."""
-
     def __init__(self, marker: Path):
         self.marker = marker
         self.polls = 0
@@ -1818,9 +1722,6 @@ class _ExportStudio:
 
 
 def test_an_export_that_outlives_its_http_request_is_still_polled(tmp_path, monkeypatch):
-    """The route blocks for the whole export and the transport timeout is
-    shorter than the export deadline, so a slow quantize raised an unhandled
-    TimeoutError and crashed the payload instead of waiting for the result."""
     module = _load_payload()
     exports = tmp_path / "exports"
     exports.mkdir()
@@ -1848,8 +1749,6 @@ def test_an_export_that_outlives_its_http_request_is_still_polled(tmp_path, monk
 
 
 def test_the_capped_bundle_still_carries_the_logs(tmp_path, monkeypatch):
-    """The size-capped fallback bundle must still carry studio.log and the driver log, not just the
-    report, since those logs matter most in failing runs."""
     module = _load_payload()
     session = _session(module, tmp_path)
     session.outdir = tmp_path / "out"
@@ -1877,8 +1776,7 @@ def test_the_capped_bundle_still_carries_the_logs(tmp_path, monkeypatch):
 
 
 def test_a_crash_while_packaging_the_evidence_does_not_publish_a_pass(tmp_path, monkeypatch):
-    """extract_reports keeps the first report per label|model, so a pass printed before a crash
-    would be published while the later correction goes unread."""
+    """extract_reports keeps the first report per label|model, so an early pass would hide a later correction."""
     module = _load_payload()
     session = _session(
         module,
@@ -1920,8 +1818,7 @@ def _cell_source(driver: dict, needle: str) -> str:
 
 
 def test_a_failing_install_under_test_reports_a_failure_rather_than_infra(tmp_path):
-    """A failing install must report failure, not infra, or the workflow passes the regressions it
-    guards."""
+    """A failing install reported as infra would let the workflow pass the regressions it guards."""
     driver = _build(tmp_path)
     payload_source = _payload_source(driver)
     fail_report_src = (
@@ -1975,8 +1872,6 @@ def test_an_install_that_leaves_no_interpreter_is_also_a_failure(tmp_path):
 
 
 def _run_verify_cell(driver: dict, tmp_path, *, probe: dict, host_gpus: list[str]):
-    """Runs the generated probe cell against a fake venv and nvidia-smi; returns the reports it
-    published."""
     payload_source = _payload_source(driver)
     fail_report_src = (
         "def fail_report" + payload_source.split("def fail_report", 1)[1].split("\n\ndef ", 1)[0]
@@ -2006,9 +1901,6 @@ def _run_verify_cell(driver: dict, tmp_path, *, probe: dict, host_gpus: list[str
 
 
 def test_a_venv_that_cannot_use_cuda_on_a_gpu_box_is_a_failure_not_infra(tmp_path):
-    """`install.sh --local` resolving a CPU-only torch is the CUDA install
-    regression this leg exists to catch, and it left no T4_SMOKE_REPORT at all,
-    so the launcher filed it as `infra` and the reporter exited 0."""
     reports = _run_verify_cell(
         _build(tmp_path),
         tmp_path,
@@ -2022,8 +1914,7 @@ def test_a_venv_that_cannot_use_cuda_on_a_gpu_box_is_a_failure_not_infra(tmp_pat
 
 
 def test_a_session_kaggle_gave_no_gpu_at_all_stays_infra(tmp_path):
-    """Nothing was learned about the code, so this one keeps the no-report path
-    and must NOT turn a pull request red."""
+    """A session with no GPU from Kaggle must stay a no-report infra outcome."""
     reports = _run_verify_cell(
         _build(tmp_path),
         tmp_path,
@@ -2034,8 +1925,6 @@ def test_a_session_kaggle_gave_no_gpu_at_all_stays_infra(tmp_path):
 
 
 def test_a_payload_that_hangs_past_the_driver_deadline_is_a_failure(tmp_path):
-    """papermill killed mid-assertion emitted no report at all, so a hang in
-    the code under test was filed as unavailable infrastructure."""
     driver = _build(tmp_path)
     runner = None
     for cell in driver["cells"]:
@@ -2074,8 +1963,7 @@ def test_a_payload_that_hangs_past_the_driver_deadline_is_a_failure(tmp_path):
 
 
 def test_a_timeout_before_the_payload_started_is_still_infra(tmp_path):
-    """A slow clone or install is Kaggle being slow, and must stay a no-report
-    infra outcome rather than turning a pull request red."""
+    """A slow clone or install is Kaggle being slow, so it stays infra."""
     driver = _build(tmp_path)
     runner = ["".join(c["source"]) for c in driver["cells"] if "papermill" in "".join(c["source"])][
         0
@@ -2105,12 +1993,10 @@ def test_a_timeout_before_the_payload_started_is_still_infra(tmp_path):
 
 
 def test_the_gate_is_told_how_many_kernels_this_leg_actually_pushes():
-    """This leg pushes ONE kernel and leaves the second T4 idle. The gate
-    defaults to two, and refuses unless that many slots are free."""
+    """This leg pushes one kernel, but the gate defaults to requiring two free slots."""
     import re
 
     text = WORKFLOW.read_text(encoding = "utf-8")
-    # Find every gate.py invocation (gate and recheck), not the first textual mention.
     invocations = re.findall(r"kaggle_t4_ci/gate\.py \\\n.*?(?=\n\s*\n|\Z)", text, re.DOTALL)
     assert invocations, "the workflow never runs the gate"
     for invocation in invocations:
@@ -2119,8 +2005,7 @@ def test_the_gate_is_told_how_many_kernels_this_leg_actually_pushes():
 
 
 def test_the_opt_in_label_can_actually_start_the_workflow():
-    """GitHub's default pull_request activity types are opened, synchronize
-    and reopened, so adding the advertised label started nothing."""
+    """GitHub's default pull_request types omit labeled."""
     triggers = _triggers(_workflow())
     assert "labeled" in triggers["pull_request"]["types"]
     for default in ("opened", "synchronize", "reopened"):
@@ -2128,8 +2013,7 @@ def test_the_opt_in_label_can_actually_start_the_workflow():
 
 
 def test_an_unrelated_label_cannot_start_a_seventy_minute_kaggle_run():
-    """GitHub has no per-label event filter, so labeled fires for every label while the gate reads
-    the whole label list; the job if must screen out unrelated labels."""
+    """GitHub fires labeled for every label, so the job if must screen out unrelated ones."""
     condition = " ".join(_workflow()["jobs"]["gate"]["if"].split())
     assert "github.event.action != 'labeled'" in condition
     assert "github.event.label.name == 'kaggle-studio-gpu-ci'" in condition
@@ -2162,8 +2046,6 @@ class _LoadStudio:
 
 
 def test_load_model_does_not_inherit_the_previous_loads_offload_line(tmp_path, monkeypatch):
-    """The end-to-end shape of the scoping fix: a reload whose own load logged
-    nothing must not pass on the chat model's `offloaded 29/29`."""
     module = _load_payload()
     session = _session(module, tmp_path, load_timeout = 5.0, gpu_layers = 99)
     session.outdir = tmp_path / "out"
@@ -2183,8 +2065,7 @@ def test_load_model_does_not_inherit_the_previous_loads_offload_line(tmp_path, m
 
 
 def test_a_box_without_nvidia_smi_reports_no_gpu_rather_than_crashing(tmp_path, monkeypatch):
-    """environment() runs inside finish() on every path, so a missing nvidia-smi (FileNotFoundError)
-    must read as no GPU, not end the run with no report at all."""
+    """environment() runs inside finish() on every path, so a missing nvidia-smi must not raise."""
     module = _load_payload()
     monkeypatch.setenv("PATH", str(tmp_path))
     assert module.gpu_inventory() == []
@@ -2204,7 +2085,6 @@ def test_the_kaggle_client_is_new_enough_to_read_the_only_credential_we_have():
 
 
 def test_no_studio_assertion_is_wired_to_a_constant_branch():
-    """A constant test in an assert method is a branch that can never be taken or always taken."""
     import ast
 
     src = (
@@ -2225,8 +2105,6 @@ def test_no_studio_assertion_is_wired_to_a_constant_branch():
 
 
 def test_every_assertion_carries_its_own_wall_clock():
-    """Each Studio assertion needs its own wall clock, or the longest payload's time cannot be
-    attributed."""
     import importlib.util
     import types
 
@@ -2248,21 +2126,17 @@ def test_every_assertion_carries_its_own_wall_clock():
 
     names = [a["name"] for a in runner.assertions]
     assert names == ["first", "second"]
-    # The first entry measures from process start, capturing setup time.
     assert runner.assertions[0]["seconds_since_previous"] >= 5.0
     assert runner.assertions[1]["seconds_since_previous"] < 1.0
     assert runner.assertions[1]["at_seconds"] >= runner.assertions[0]["at_seconds"]
 
 
 class TestAMixedListingIsNotProofOfCpu:
-    """A readable row on one GPU must not hide an [N/A] server, which may still be on the card."""
-
     @staticmethod
     def _verdict(**kwargs):
         return run_studio_gpu.cli_run_gpu_failure(**kwargs)
 
     def test_an_appeared_but_unattributed_pid_defers_to_the_device_delta(self):
-        """On a card this run OWNS: nothing was there before, so the total is ours."""
         failure, detail = self._verdict(
             apps_before = {},
             apps_after = {},
@@ -2301,7 +2175,6 @@ class TestAMixedListingIsNotProofOfCpu:
         assert failure is not None and "unmeasured" in failure
 
     def test_an_attributed_new_process_is_unaffected(self):
-        """The ordinary path must not start deferring to the shared device counter."""
         failure, detail = self._verdict(
             apps_before = {111: 500},
             apps_after = {111: 500, 222: 2600},
@@ -2314,7 +2187,6 @@ class TestAMixedListingIsNotProofOfCpu:
         assert detail["process_vram_mib"] == 2600
 
     def test_a_pid_already_present_but_unattributed_is_not_new(self):
-        """Only a pid that APPEARED counts; a co-tenant showing [N/A] throughout is theirs."""
         failure, detail = self._verdict(
             apps_before = {111: 500},
             apps_after = {111: 500},
@@ -2327,7 +2199,6 @@ class TestAMixedListingIsNotProofOfCpu:
         assert failure is not None and "no process appeared" in failure
 
     def test_the_old_callers_still_work(self):
-        """The listed sets are optional, so a caller that has none keeps the old verdict."""
         failure, _ = self._verdict(
             apps_before = {},
             apps_after = {222: 2600},
@@ -2347,8 +2218,7 @@ class TestTheListingNamesItsPids:
         assert gpu_assert.listed_pids("pid, used_gpu_memory\n\nnotapid, 5\n333, 10\n") == {333}
 
     def test_the_sample_is_taken_once(self):
-        """The compute-apps listing is sampled once: two nvidia-smi calls would describe two
-        moments, so the attributed mapping and listed pids could disagree."""
+        """Two nvidia-smi calls would sample two moments, so attributed and listed pids could disagree."""
         body = (PAYLOAD_DIR / "run_studio_gpu.py").read_text(encoding = "utf-8")
         assert body.count("nvidia_compute_apps_listing()") >= 3
         assert "apps_before = attributed_apps(_listing_before)" in body
@@ -2356,8 +2226,6 @@ class TestTheListingNamesItsPids:
 
 
 class TestASharedCardIsNotMeasuredByItsTotal:
-    """A shared card's device total cannot prove this run used the GPU, so the fallback is refused."""
-
     @staticmethod
     def _verdict(**kwargs):
         return run_studio_gpu.cli_run_gpu_failure(**kwargs)
@@ -2387,7 +2255,6 @@ class TestASharedCardIsNotMeasuredByItsTotal:
         assert detail["card_shared_before_launch"] is True
 
     def test_a_listed_but_unattributed_co_tenant_counts(self):
-        """A co-tenant reporting [N/A] is still a co-tenant."""
         failure, _ = self._verdict(
             apps_before = {},
             apps_after = None,
@@ -2399,7 +2266,6 @@ class TestASharedCardIsNotMeasuredByItsTotal:
         assert failure is not None and "unmeasured rather than proven" in failure
 
     def test_an_empty_card_keeps_the_fallback(self):
-        """The fallback exists for parts that report [N/A] for everything; it stays."""
         failure, _ = self._verdict(
             apps_before = {},
             apps_after = None,
@@ -2411,7 +2277,6 @@ class TestASharedCardIsNotMeasuredByItsTotal:
         assert failure is None
 
     def test_attribution_still_wins_over_the_rule(self):
-        """A co-tenant does not sink a run whose own process WAS attributed."""
         failure, detail = self._verdict(
             apps_before = {111: 500},
             apps_after = {111: 500, 222: 2600},
@@ -2424,7 +2289,6 @@ class TestASharedCardIsNotMeasuredByItsTotal:
         assert detail["process_vram_mib"] == 2600
 
     def test_unknown_co_tenancy_is_not_invented(self):
-        """No listing at all is no evidence either way, so behaviour is unchanged."""
         failure, _ = self._verdict(
             apps_before = None,
             apps_after = None,
@@ -2435,8 +2299,6 @@ class TestASharedCardIsNotMeasuredByItsTotal:
 
 
 class TestTheSamplesAreScopedToTheVisibleCard:
-    """nvidia-smi ignores CUDA_VISIBLE_DEVICES, so samples must be filtered to the visible card."""
-
     @staticmethod
     def _selector(value):
         env = dict(os.environ)
@@ -2457,7 +2319,6 @@ class TestTheSamplesAreScopedToTheVisibleCard:
         assert self._selector("0, 1") == "0,1"
 
     def test_a_uuid_needs_no_mapping(self):
-        """`nvidia-smi -i` takes the GPU-UUID form directly."""
         assert self._selector("GPU-84ccface-663f") == "GPU-84ccface-663f"
 
     def test_an_empty_value_is_no_cards_not_all_of_them(self):
@@ -2483,8 +2344,6 @@ class TestTheSamplesAreScopedToTheVisibleCard:
         assert self._scoped("") is None
 
     def test_both_samplers_are_scoped(self):
-        """The pair is the point: scoping one ruler and not the other still compares
-        a card-local reading against a box-wide one."""
         seen = []
 
         def fake_run(cmd, **kwargs):
@@ -2510,7 +2369,7 @@ class TestTheSamplesAreScopedToTheVisibleCard:
 
 
 class TestTheServerIsStoppedBeforeTheCliBaselineRegardlessOfSkipUi:
-    """Stop the server before the CLI baseline even with --skip-ui, or its pid reads as a co-tenant."""
+    """With --skip-ui the server must still stop, or its pid reads as a co-tenant."""
 
     def test_stop_server_precedes_the_cli_assertion_unconditionally(self):
         text = Path(run_studio_gpu.__file__).read_text(encoding = "utf-8")
@@ -2524,8 +2383,6 @@ class TestTheServerIsStoppedBeforeTheCliBaselineRegardlessOfSkipUi:
         ), "stop_server must not sit inside the skip_ui guard"
 
     def test_the_card_is_settled_between_the_stop_and_the_assertion(self):
-        """Stopping is not the same as having stopped. Source order, because the two calls
-        are orchestration in run() and there is no seam between them to observe."""
         text = Path(run_studio_gpu.__file__).read_text(encoding = "utf-8")
         cli = text.index("        self.assert_cli_run()")
         between = text[
@@ -2535,13 +2392,9 @@ class TestTheServerIsStoppedBeforeTheCliBaselineRegardlessOfSkipUi:
 
 
 class TestTheCardIsGivenTimeToSettleAfterAStop:
-    """A stopped llama-server stays listed briefly, so the card must be polled until it settles."""
-
     @staticmethod
     def _settle(samples):
-        """Drive wait_for_card_to_settle over `samples` of (used_mib, listed pids), the
-        last one repeating. (None, None) is an nvidia-smi that did not answer. Returns the
-        number of polls taken: two nvidia-smi calls each, the entry sample included."""
+        """Samples are (used_mib, pids), last repeating; (None, None) is no answer. Returns polls, two calls each."""
         taken = []
 
         def fake_run(cmd, **kwargs):
@@ -2550,7 +2403,6 @@ class TestTheCardIsGivenTimeToSettleAfterAStop:
             if pids is None:
                 return subprocess.CompletedProcess(cmd, 9, "", "no devices were found")
             if "--query-compute-apps=pid,used_gpu_memory" in cmd:
-                # The [N/A] shape: every pid listed, none attributed.
                 return subprocess.CompletedProcess(
                     cmd, 0, "".join(f"{p}, [N/A]\n" for p in pids), ""
                 )
@@ -2562,39 +2414,31 @@ class TestTheCardIsGivenTimeToSettleAfterAStop:
         return len(taken) // 2
 
     def test_it_waits_for_the_stopped_server_to_leave_the_listing(self):
-        """Two equal samples are not proof of a settled card when the driver has not begun
-        giving the memory back, which is why the pid is what is waited on."""
         assert self._settle([(3400.0, [4242]), (3400.0, [4242]), (200.0, []), (200.0, [])]) == 5
 
     def test_it_waits_for_the_memory_to_come_back(self):
-        """The pid can go while the driver is still returning the allocation."""
         assert self._settle([(3400.0, []), (1800.0, []), (200.0, []), (200.0, [])]) == 5
 
     def test_a_stalled_reclaim_with_no_pid_to_wait_on_is_not_settled(self):
-        """The pid can also be gone BEFORE the first sample, leaving nothing to wait on. One
-        flat interval is then a stall as easily as a finished reclaim, and taking it as
-        settled hands assert_cli_run a baseline with the old model still in it."""
+        """A pid gone before the first sample makes one flat interval possibly a stalled reclaim."""
         assert self._settle([(3400.0, []), (3400.0, []), (200.0, []), (200.0, [])]) == 5
 
     def test_a_settled_card_costs_only_the_quiet_window(self):
         assert self._settle([(200.0, [])]) == run_studio_gpu.VRAM_SETTLE_QUIET_POLLS + 1
 
     def test_a_co_tenant_arriving_afterwards_does_not_hold_the_run(self):
-        """Only the pids the card carried at entry are the stop's to wait for."""
         assert self._settle([(200.0, []), (2600.0, [777]), (2600.0, [777])]) == 3
 
     def test_an_unanswering_smi_is_not_waited_on(self):
         assert self._settle([(None, None)]) == 3
 
     def test_the_wait_is_bounded(self):
-        """A co-tenant never leaves, and a card somebody else is draining never settles."""
         assert (
             self._settle([(3400.0 - 100.0 * i, [4242]) for i in range(60)])
             == run_studio_gpu.VRAM_SETTLE_SAMPLES + 1
         )
 
     def test_the_settled_listing_no_longer_reads_as_a_co_tenant(self):
-        """The point of the wait, stated as the verdict it changes."""
         stale = run_studio_gpu.cli_run_gpu_failure(
             {},
             None,
@@ -2616,14 +2460,11 @@ class TestTheCardIsGivenTimeToSettleAfterAStop:
 
 
 class TestTheTwoRulersAreReadInTheRightOrder:
-    """Per-process readings outrank the device total, which must never overrule an attributed pid."""
-
     @staticmethod
     def _verdict(**kwargs):
         return run_studio_gpu.cli_run_gpu_failure(**kwargs)
 
     def test_a_flat_device_total_does_not_disprove_an_attributed_process(self):
-        """A flat device total cannot disprove an attributed pid, since the total is a shared counter."""
         failure, detail = self._verdict(
             apps_before = {},
             apps_after = {222: 2600},
@@ -2639,9 +2480,7 @@ class TestTheTwoRulersAreReadInTheRightOrder:
         assert detail["compute_apps_unattributed"] == [333]
 
     def test_a_co_tenant_that_becomes_readable_is_still_not_new(self):
-        """pid 77 was on the card at launch and merely unattributable then. Keying the
-        exclusion on the attributed map alone counted its 500 MiB as this launch's and
-        passed a server that never left the CPU."""
+        """pid 77 was listed but unattributed at launch, so it must not count as new."""
         failure, detail = self._verdict(
             apps_before = {},
             apps_after = {77: 500},
@@ -2666,7 +2505,6 @@ class TestTheTwoRulersAreReadInTheRightOrder:
         assert detail["card_shared_before_launch"] is True
 
     def test_an_attributed_launch_on_an_empty_card_still_passes(self):
-        """The ordinary verdict is untouched: the exclusion only ever grows."""
         failure, detail = self._verdict(
             apps_before = {},
             apps_after = {222: 2600},

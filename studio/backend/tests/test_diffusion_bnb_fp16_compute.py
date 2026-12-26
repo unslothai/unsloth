@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""bnb 4-bit image pipelines on Turing / Volta compute in float16: the published files store bfloat16 (CPU, tiny models)."""
+"""Turing / Volta run bnb 4-bit in float16 although published files store bfloat16."""
 
 from __future__ import annotations
 
@@ -52,7 +52,6 @@ class _Component:
 
 
 def _studio_load(monkeypatch, tmp_path, card_name, **kwargs):
-    """The real ``load_pipeline`` on a fake float16-only card, over a fake 4-bit pipeline; its 4-bit layers."""
     torch = sys.modules["torch"]
     torch.device = _Device
     torch.cuda.get_device_name = lambda device = None: card_name
@@ -92,9 +91,6 @@ def test_a_studio_load_keeps_the_stored_dtype(fake_runtime, monkeypatch, tmp_pat
     assert [layer.compute_dtype for layer in layers] == [torch.bfloat16] * 4
 
 
-# Real libraries from here on.
-
-
 @pytest.fixture
 def bnb():
     module = pytest.importorskip("bitsandbytes")
@@ -112,7 +108,6 @@ def turing(monkeypatch):
 
 @pytest.fixture
 def matmuls(bnb, monkeypatch):
-    """dtype of the input each 4-bit matmul receives."""
     seen = []
     stock = bnb.matmul_4bit
 
@@ -136,7 +131,7 @@ def _four_bit(
     dtype,
     skip = (),
 ):
-    """``module`` in ``dtype`` with its Linears as the published files hold them: NF4 with bfloat16 compute."""
+    """Replaces the Linears with NF4 layers that compute in bfloat16, as published."""
     import torch
 
     module = module.eval().requires_grad_(False).to(dtype)
@@ -207,7 +202,6 @@ def _run_z_image(model):
 def test_diffusers_keeps_the_stored_dtype_of_a_published_file(
     bnb, turing, matmuls, tmp_path, monkeypatch
 ):
-    """The premise, on the installed diffusers: a float16 load of a 4-bit file multiplies in bfloat16."""
     import torch
     from diffusers import ZImageTransformer2DModel
     from diffusers.quantizers.bitsandbytes import BnB4BitDiffusersQuantizer as Quantizer
@@ -246,9 +240,7 @@ def test_float16_pipeline_is_closer_to_float32_compute(bnb, turing):
 
     skip = ("all_x_embedder", "cap_embedder", "t_embedder", "all_final_layer")
     model = _four_bit(bnb, _z_image(), torch.float16, skip)
-    assert (
-        install_fp16_guard(model, "rescale_post_norm", torch.float16) == 4
-    )  # as a Turing load of Z-Image
+    assert install_fp16_guard(model, "rescale_post_norm", torch.float16) == 4
     brain = _run_z_image(model)
     _compute(bnb, model, torch.float32)
     exact = _run_z_image(model)
@@ -383,7 +375,7 @@ def test_a_lora_on_a_4_bit_layer_adds_its_delta(bnb, turing, matmuls):
 
 
 def test_group_offload_keeps_the_float16_matmuls(bnb, turing, matmuls):
-    """Hooks added after the install wrap the new forward and re-point ``weight.data`` around every call."""
+    """Hooks added after the install wrap forward and re-point weight.data on every call."""
     import torch
     from diffusers.hooks import HookRegistry, ModelHook
 
@@ -418,7 +410,7 @@ def test_group_offload_keeps_the_float16_matmuls(bnb, turing, matmuls):
 
 @pytest.mark.parametrize("bias", [False, True])
 def test_a_row_does_not_depend_on_the_rows_beside_it(bnb, turing, bias):
-    """One divisor per call would flush a small picture's values beside a large one's."""
+    """One divisor per call would flush a small image's values beside a large one's."""
     import torch
 
     torch.manual_seed(0)
@@ -436,7 +428,7 @@ def test_a_row_does_not_depend_on_the_rows_beside_it(bnb, turing, bias):
 
 
 def test_a_merged_lora_gets_a_new_bound(bnb, turing):
-    """Merging requantizes the weight: the bound of the old one would let the product overflow."""
+    """Merging requantizes the weight; the old bound would let the product overflow."""
     import torch
 
     torch.manual_seed(0)

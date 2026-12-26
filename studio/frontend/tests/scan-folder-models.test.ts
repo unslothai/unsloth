@@ -67,11 +67,11 @@ test("every folder surface shares one store and the hub API", async () => {
     readSrcAsync("features/chat/index.ts"),
   ]);
   for (const source of [pickers, dialog, chip]) {
-    assert.match(source, /useScanFolders\(/);
+    assert.match(source, /useScanFolder(?:s|List)\(/);
     assert.doesNotMatch(source, /\blistScanFolders\(/);
   }
-  // The /api/models copy never bumped the inventory version, so the rest of the app went stale.
+  // A chat-side copy would skip the inventory version bump.
   assert.doesNotMatch(chatIndex, /ScanFolder/);
-  // Re-adding from the dialog must not send an explicit flag that resets a folder's sub-folder setting.
+  // Re-adding must not send a flag that resets the sub-folder setting.
   assert.match(dialog, /addScanFolderToStore\(nextPath\)/);
 });

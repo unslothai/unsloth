@@ -28,7 +28,6 @@ export function activeDictationChatId(): string | undefined {
   return useChatRuntimeStore.getState().activeThreadId ?? undefined;
 }
 
-/** undefined falls back to the active chat; null (e.g. Compare) means none. */
 export function resolveDictationChatId(
   chatId: string | null | undefined,
 ): string | undefined {
@@ -39,10 +38,8 @@ export function resolveDictationChatId(
 // Reused id so repeated network failures replace, not stack, the same toast.
 const NETWORK_TOAST_ID = "dictation-network-offline";
 
-// If the browser does not finalize in time, promote the interim text instead of stalling.
 const STOP_FINALIZATION_GRACE_MS = 350;
 
-/** onEnd lets non-runtime callers reset when the session ends by itself. */
 export type StudioDictationSession = DictationAdapter.Session & {
   onEnd?: (callback: () => void) => () => void;
   progress?: DictationProgress;
@@ -51,7 +48,6 @@ export type StudioDictationSession = DictationAdapter.Session & {
   resume?: () => void;
 };
 
-/** Null when the microphone was granted after it stopped being wanted. */
 export async function openDictationMicrophone(
   wanted: () => boolean,
 ): Promise<MediaStream | null> {
@@ -67,7 +63,7 @@ export async function openDictationMicrophone(
   const stream = await navigator.mediaDevices
     .getUserMedia({ audio: saved ?? audio })
     .catch((error: unknown) => {
-      // Saved mic may be gone; Firefox/WebKit OverconstrainedError is not a DOMException, so match name.
+      // Firefox/WebKit OverconstrainedError is not a DOMException, so match by name.
       if (!saved || !isMissingDeviceError(error) || !wanted()) throw error;
       return navigator.mediaDevices.getUserMedia({ audio });
     });
@@ -108,7 +104,7 @@ export const isMissingDeviceError = (error: unknown): boolean => {
 export const describeMediaError = (error: unknown): string => {
   const name = mediaErrorName(error);
   if (name === "NotAllowedError" || name === "SecurityError") {
-    // The desktop WebView has no site-permission UI, so Settings is the only way back.
+    // The desktop WebView has no site-permission UI.
     return isTauri
       ? "Microphone access is blocked. Open Settings > Voice and click Allow microphone."
       : "Microphone access is blocked. Allow microphone access for this Unsloth page, then try again.";
@@ -338,7 +334,6 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
         if (result.isFinal) {
           interimParts.delete(i);
           const corrected = applyDictationDictionary(transcript);
-          // Join with a space since some browsers omit leading whitespace.
           const trimmed = corrected.trim();
           if (trimmed) {
             finalTranscript = finalTranscript
@@ -413,7 +408,7 @@ export class StudioWebSpeechDictationAdapter implements DictationAdapter {
       } else {
         toast.error(description);
       }
-      // Any finalized chunks stay in the composer, but must not send alone.
+      // Finalized chunks stay in the composer, but must not send alone.
       outcome.failed = true;
       finish("error");
     });

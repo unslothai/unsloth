@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Check xFormers torch requirements, version tags, and unreadable metadata (#11545)."""
-
 from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError

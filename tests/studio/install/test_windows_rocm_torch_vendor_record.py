@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Windows half of #12248: install.ps1 and setup.ps1 read the marker the dependency pass writes for
-UNSLOTH_FORCE_ROCM_TORCH=1, as install.sh does, so an update or re-run keeps that ROCm torch."""
 
 from __future__ import annotations
 
@@ -120,7 +118,7 @@ _CARRY = slice_between(
 @requires_pwsh
 @pytest.mark.parametrize("recorded", [True, False])
 def test_install_ps1_carries_the_marker_into_the_replacement_venv(tmp_path, recorded):
-    """Whatever index or pin this run picked: only UNSLOTH_FORCE_ROCM_TORCH=0, in the pass, clears it."""
+    """Only UNSLOTH_FORCE_ROCM_TORCH=0, in the dependency pass, clears the marker."""
     _ps_kv(
         _script(
             f"$VenvDir = '{tmp_path}'",

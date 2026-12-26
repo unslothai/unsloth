@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""expert_parallel_loading of per-expert ModuleList experts (the transformers 4.x MoE layout): each rank reads only
-its experts from the checkpoint, other ranks' experts stay meta until apply_expert_parallel drops them. gloo CPU,
-2 ranks, fp32: held bytes, a refused forward before apply, then LoRA + one step bitwise equal to the same step after
-a full load (and close to one process)."""
 
 import multiprocessing
 import os
@@ -238,9 +234,8 @@ def test_ep_list_load_reads_only_local_experts_and_matches_full_load(family, par
     for r in results:
         dense, experts = r["held"]
         full_dense, full_experts = r["full"]
-        # Every dense weight, half of the routed experts (the shared experts are dense here: not a ModuleList).
+        # Shared experts count as dense here: they are not a ModuleList.
         assert dense == full_dense and experts * 2 == full_experts, (r["held"], r["full"])
-        # Other ranks' expert tensors were never read: dropped before the load, none freed after it.
         assert r["models"] == 1 and r["stats"]["remote_expert_tensors"] > 0, r["stats"]
         assert r["stats"]["remote_loaded_then_freed"] == 0, r["stats"]
         assert r["remote"] > 0 and r["local_equal"], r
@@ -259,8 +254,6 @@ def test_ep_list_load_reads_only_local_experts_and_matches_full_load(family, par
 
 
 def test_ep_list_load_device_map_listing_remote_experts_collapses_to_one_device():
-    """accelerate's Trainer refuses a model whose hf_device_map has more than one entry (device_map="auto"); a map
-    that only adds other ranks' experts on meta is one device."""
     from unsloth.models import tp_native
 
     model = torch.nn.Module()
@@ -297,7 +290,6 @@ def test_ep_list_load_helpers_scope_devices_threads_and_quant_state():
             assert executor.submit(var.get).result() == "load"
     finally:
         var.reset(token)
-    # A Linear4bit's own quant_state reference follows the stand-in, so remote buffers are freed.
     bnb = pytest.importorskip("bitsandbytes")
     linear = bnb.nn.Linear4bit(64, 32, compute_dtype = torch.float16)
     state = object()
@@ -306,7 +298,6 @@ def test_ep_list_load_helpers_scope_devices_threads_and_quant_state():
     lists.replace_remote(linear, "weight", (4, 2, 1, (0, 1)))
     assert linear.weight.is_meta and lists.is_remote(linear.weight)
     assert linear.quant_state is linear.weight.quant_state and linear.quant_state is not state
-    # Stand-ins loaded for one ep layout refuse another before apply_expert_parallel changes anything.
     holder = torch.nn.Module()
     holder.linear = linear
     lists.check_remote_layout(holder, 2, 1, [0, 1])

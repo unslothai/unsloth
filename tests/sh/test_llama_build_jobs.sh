@@ -1,11 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# _llama_jobs_for() from studio/setup.sh: the cmake -j count is min(cores, what RAM holds);
-# see _LLAMA_BUILD_* in setup.sh for the per-job budget.
 set -e
 
-# A developer or CI shell may export the override; only the override assertions may see it.
+# Unset any override a developer or CI shell exports; only the override assertions may see it.
 unset UNSLOTH_LLAMA_BUILD_JOBS
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -28,7 +26,6 @@ run_jobs() {
 
 echo "=== test_llama_build_jobs ==="
 
-# (16384 - 2048) / 2048 = 7.
 assert_eq "20 cores / 16 GB caps at 7" "7" "$(run_jobs 20 16384 "")"
 
 assert_eq "cores win when RAM is ample" "4" "$(run_jobs 4 65536 "")"
@@ -47,8 +44,7 @@ assert_eq "override wins over cores" "64" "$(run_jobs 4 4096 64)"
 assert_eq "zero override ignored" "7" "$(run_jobs 20 16384 0)"
 assert_eq "junk override ignored" "7" "$(run_jobs 20 16384 "lots")"
 
-# /proc/meminfo is not namespaced. Under Slurm, systemd or --cgroupns=host the binding limit
-# is on the process's own path or an ancestor, so a root-only read sees "max".
+# /proc/meminfo is not namespaced; an ancestor cgroup may hold the limit.
 _CG_FILE=$(mktemp)
 for _fn in _cg_read _cg_limit _cg_dirs _cg_unesc_prog _cg_unesc _cg_mounts _cg_rel \
            _cg_find _cg_pick_mounts _cgroup_free_mb; do
@@ -60,8 +56,7 @@ if [ ! -s "$_CG_FILE" ]; then
 fi
 
 _TMPD=$(mktemp -d)
-# $1 fallback root, $2 /proc/self/cgroup stand-in, $3 mountinfo stand-in (default a missing
-# path so a runner's real mounts cannot leak in).
+# $1 fallback root, $2 proc cgroup, $3 mountinfo (default missing, so real mounts can't leak in)
 run_cgroup() {
     bash -c ". '$_CG_FILE'; _cgroup_free_mb \"\$1\" \"\$2\" \"\$3\"" \
         _ "$1" "$2" "${3:-$_TMPD/no-mountinfo}"
@@ -93,8 +88,6 @@ printf '2147483648\n' > "$_TMPD/anc/a/memory.high"
 assert_eq "memory.high counts, smallest wins" "2048" "$(run_cgroup "$_TMPD/anc" "$_TMPD/anc.proc")"
 rm -f "$_TMPD/anc/a/memory.high"
 
-# A zero memory.high is a limit (it throttles, not kills). memory.max of 0 OOM-kills, so
-# only memory.high is exercised.
 mkdir -p "$_TMPD/zh/leaf"
 printf 'max\n' > "$_TMPD/zh/memory.max"
 printf 'max\n' > "$_TMPD/zh/leaf/memory.max"
@@ -120,7 +113,6 @@ assert_eq "v1 sentinel is not a limit" "" "$(run_cgroup "$_TMPD/v1" "$_TMPD/v1.p
 
 assert_eq "absent hierarchy reports nothing" "" "$(run_cgroup "$_TMPD/missing" "$_TMPD/missing.proc")"
 
-# v1 mounted away from <root>/memory needs mountinfo, else host memory is used.
 mkdir -p "$_TMPD/odd/mem-controller/slice"
 printf '2147483648\n' > "$_TMPD/odd/mem-controller/slice/memory.limit_in_bytes"
 printf '2:memory:/slice\n' > "$_TMPD/odd.proc"
@@ -147,8 +139,7 @@ printf '%s\n' "43 30 0:38 / $_TMPD/hyb/unified rw - cgroup2 cgroup2 rw" > "$_TMP
 assert_eq "v2 found at a relocated unified mount" "1024" \
     "$(run_cgroup "$_TMPD/hyb" "$_TMPD/hyb.proc" "$_TMPD/hyb.mnt")"
 
-# Bind-mounted subtree: /proc/self/cgroup is host-absolute, so it must be mapped through the
-# mount root to find the job's limit, not the outer slice's.
+# The bind mount root must map the host path to the job's limit, not the outer slice's.
 mkdir -p "$_TMPD/bind/cg/job"
 printf '8589934592\n' > "$_TMPD/bind/cg/memory.max"
 printf '1073741824\n' > "$_TMPD/bind/cg/job/memory.max"
@@ -209,8 +200,7 @@ printf '3:memory:/docker/abc/task\n' > "$_TMPD/multiv1.proc"
 assert_eq "v1 picks the containing mount too" "2048" \
     "$(run_cgroup "$_TMPD/multi" "$_TMPD/multiv1.proc" "$_TMPD/multiv1.mnt")"
 
-# A limit above the narrower mount's root is only visible through the broader one, so every
-# containing mount is inspected and the smallest allowance wins.
+# A limit may be visible only through the broader mount.
 mkdir -p "$_TMPD/anc2/broad/slice/job/task" "$_TMPD/anc2/narrow/task"
 printf 'max\n'        > "$_TMPD/anc2/broad/memory.max"
 printf '1073741824\n' > "$_TMPD/anc2/broad/slice/memory.max"
@@ -236,7 +226,6 @@ assert_eq "the narrower mount still contributes its own limit" "512" \
     "$(run_cgroup "$_TMPD/anc2" "$_TMPD/anc2.proc" "$_TMPD/anc2.mnt")"
 printf 'max\n' > "$_TMPD/anc2/narrow/task/memory.max"
 
-# mountinfo escapes space, tab, newline and backslash as octal.
 mkdir -p "$_TMPD/esc/a b/job"
 printf '8589934592\n' > "$_TMPD/esc/a b/memory.max"
 printf '1073741824\n' > "$_TMPD/esc/a b/job/memory.max"
@@ -252,7 +241,6 @@ printf '%s\n' "71 30 0:61 /a\\040b $_TMPD/esc/plain rw - cgroup2 cgroup2 rw" > "
 assert_eq "an escaped mount root is decoded" "2048" \
     "$(run_cgroup "$_TMPD/esc" "$_TMPD/escroot.proc" "$_TMPD/escroot.mnt")"
 
-# A colon is legal in a systemd unit name.
 mkdir -p "$_TMPD/colon/cg/slice:tenant/job"
 printf '8589934592\n' > "$_TMPD/colon/cg/slice:tenant/memory.max"
 printf '1073741824\n' > "$_TMPD/colon/cg/slice:tenant/job/memory.max"
@@ -269,7 +257,7 @@ printf '4:cpu,memoryfoo:/slice:tenant/task\n' > "$_TMPD/colonv1.bad"
 assert_eq "a lookalike controller is not matched" "" \
     "$(run_cgroup "$_TMPD/colon/v1" "$_TMPD/colonv1.bad")"
 
-# \012 must travel escaped and be decoded once, or it splits the reader's line output.
+# \012 must be decoded only once, or it splits the reader's line output.
 _NL=$'\n'
 mkdir -p "$_TMPD/esc/two${_NL}lines/job"
 printf '8589934592\n' > "$_TMPD/esc/two${_NL}lines/memory.max"
@@ -313,8 +301,7 @@ rm "$_TMPD/host/x.slice/ours/cgroup.procs" "$_TMPD/host/x.slice/ours/job/cgroup.
 assert_eq "host's tree: not found is no limit" "" \
     "$(run_cgroup "$_TMPD/host" "$_TMPD/host.proc" "$_TMPD/host.mnt")"
 
-# setup.sh runs `set -euo pipefail` and NCPU=$(_llama_build_jobs) is on the critical path,
-# so a non-zero helper aborts the install. These use the real options.
+# setup.sh runs `set -euo pipefail`, so a non-zero helper aborts the install.
 _STRICT_FILE=$(mktemp)
 for _fn in _cg_read _cg_limit _cg_dirs _cg_unesc_prog _cg_unesc _cg_mounts \
            _cg_rel _cg_find _cg_pick_mounts _cgroup_free_mb _vm_stat_avail_mb _usable_ram_mb; do
@@ -323,8 +310,7 @@ done
 sed -n '/^_LLAMA_BUILD_RESERVE_MB=/,/^_LLAMA_BUILD_MB_PER_JOB=/p' "$SETUP_SH" >> "$_STRICT_FILE"
 sed -n '/^_llama_jobs_for()/,/^}/p' "$SETUP_SH" >> "$_STRICT_FILE"
 
-# _usable_ram_mb hardcodes /sys/fs/cgroup; stub it so a memory-limited container does not
-# leak its allowance into host-memory assertions.
+# Stub the cgroup read so a limited container cannot skew host-memory tests.
 _NO_CGROUP='_cgroup_free_mb() { :; }; '
 
 run_strict_rc() {
@@ -338,7 +324,7 @@ printf '4294967296\n' > "$_TMPD/strict/leaf/memory.max"
 printf '0::/leaf\n'   > "$_TMPD/strict.proc"
 printf '%s\n' "1 2 0:1 / $_TMPD/strict rw - cgroup2 cgroup2 rw" > "$_TMPD/strict.mnt"
 
-# A directory passes `[ -r ]`, the shape that took the install down.
+# A directory passes `[ -r ]`; reading one must not abort the install.
 assert_eq "strict: _cg_read on a directory does not abort" "0" \
     "$(run_strict_rc '_cg_read "'"$_TMPD"'/strict"')"
 assert_eq "strict: _cg_read on a missing file does not abort" "0" \
@@ -348,17 +334,14 @@ assert_eq "strict: _cg_mounts on an unreadable file does not abort" "0" \
 assert_eq "strict: _cg_unesc does not abort" "0" \
     "$(run_strict_rc '_cg_unesc /a/b')"
 
-# Reading a FIFO blocks forever; the -f guard rules that out for any path.
 if mkfifo "$_TMPD/fifo" 2>/dev/null && command -v timeout >/dev/null 2>&1; then
     _fifo_rc=$(timeout 5 bash -c 'set -euo pipefail; . "$1"; _cg_read "$2" >/dev/null' \
                    _ "$_STRICT_FILE" "$_TMPD/fifo" >/dev/null 2>&1; printf '%s' "$?")
     assert_eq "strict: _cg_read on a FIFO returns instead of blocking" "0" "$_fifo_rc"
 else
-    # Stock macOS has no GNU timeout, and an unbounded read would hang the suite.
     echo "  SKIP: mkfifo or timeout unavailable"
 fi
 
-# A padded value must still compare as a number.
 mkdir -p "$_TMPD/strict/pad"
 printf '  4294967296  \n' > "$_TMPD/strict/pad/memory.max"
 printf '0::/pad\n' > "$_TMPD/strictpad.proc"
@@ -385,7 +368,6 @@ assert_eq "strict: _cgroup_free_mb on nothing does not abort" "0" \
     "$(run_strict_rc '_cgroup_free_mb /nx /nx /nx')"
 assert_eq "strict: _usable_ram_mb does not abort" "0" \
     "$(run_strict_rc '_usable_ram_mb')"
-# The two AND-lists in _llama_jobs_for are a `set -e` footgun; cover each false branch.
 assert_eq "strict: _llama_jobs_for with the cap binding does not abort" "0" \
     "$(run_strict_rc '_llama_jobs_for 20 16384')"
 assert_eq "strict: _llama_jobs_for with cores binding does not abort" "0" \
@@ -396,7 +378,6 @@ assert_eq "strict: the job count still comes out" "7" \
     "$(bash -c 'set -euo pipefail; . "$1"; _llama_jobs_for 20 16384' _ "$_STRICT_FILE")"
 
 # POSIX mode applies errexit to a failing assignment, which pins the `|| true` on each read.
-# $1 PATH prefix, $2 expression to assign from, $3 prelude.
 run_posix_assign() {
     PATH="$1:$PATH" bash --posix -c \
         'set -euo pipefail; . "$1"; eval "${3:-}"; v=$(eval "$2"); printf "SURVIVED[%s]" "$v"' \
@@ -411,7 +392,6 @@ assert_eq "POSIX mode: a failing awk does not abort _cg_unesc" "SURVIVED[]" \
 assert_eq "POSIX mode: a failing awk does not abort _cg_mounts" "SURVIVED[]" \
     "$(run_posix_assign "$_TMPD/noawk" '_cg_mounts '"$_TMPD"'/strict.mnt cgroup2')"
 
-# vm_stat does not exist on Linux, and _vm_stat_avail_mb is a pipeline.
 assert_eq "POSIX mode: a missing vm_stat does not abort _vm_stat_avail_mb" "SURVIVED[]" \
     "$(run_posix_assign "$_TMPD/noawk" '_vm_stat_avail_mb </dev/null')"
 assert_eq "POSIX mode: a failing awk does not abort _vm_stat_avail_mb" "SURVIVED[]" \
@@ -422,7 +402,6 @@ assert_eq "POSIX mode: the macOS branch survives an unparseable vm_stat" "SURVIV
          sysctl() { printf "17179869184"; }
          v=$(_usable_ram_mb "$2"); printf "SURVIVED[%s]" "$v"' \
         _ "$_STRICT_FILE" "$_TMPD/nope" 2>/dev/null)"
-# (12288 - 2048) / 2048 = 5.
 assert_eq "POSIX mode: the normal path still produces the capped count" "5" \
     "$(bash --posix -c 'set -euo pipefail; . "$1"; eval "$3"; _llama_jobs_for 20 "$(_usable_ram_mb "$2")"' \
         _ "$_STRICT_FILE" "$_TMPD/meminfo-strict" "$_NO_CGROUP" 2>/dev/null)"
@@ -432,7 +411,7 @@ assert_eq "POSIX mode: an unreadable meminfo keeps the core count" "20" \
 
 rm -f "$_STRICT_FILE"
 
-# Pinned meminfo: MemAvailable moves between two live reads and would race.
+# Pinned meminfo: two live MemAvailable reads would race.
 _RAM_FILE=$(mktemp)
 sed -n '/^_vm_stat_avail_mb()/,/^}/p;/^_usable_ram_mb()/,/^}/p' "$SETUP_SH" > "$_RAM_FILE"
 printf 'MemTotal:       16777216 kB\nMemAvailable:   12582912 kB\n' > "$_TMPD/meminfo"
@@ -446,14 +425,12 @@ assert_eq "a lower cgroup allowance wins" "512" "$(run_usable_ram 512)"
 assert_eq "a higher allowance is ignored" "12288" "$(run_usable_ram 8796093022207)"
 assert_eq "no cgroup leaves host memory" "12288" "$(run_usable_ram "")"
 
-# MemTotal is the pre-3.14 fallback when MemAvailable is absent.
 printf 'MemTotal:       16777216 kB\n' > "$_TMPD/meminfo-old"
 assert_eq "pre-3.14 kernels fall back to MemTotal" "16384" \
     "$(bash -c '. "$1"; _cgroup_free_mb() { :; }; _usable_ram_mb "$2"' \
         _ "$_RAM_FILE" "$_TMPD/meminfo-old")"
 
-# free 1024 + inactive 1024 at the 16 KiB page size is 32 MiB. speculative and purgeable are
-# deliberately NOT summed, so adding either back shows as a wrong number.
+# speculative and purgeable are deliberately not summed.
 _VM_SAMPLE=$(printf '%s\n' \
     "Mach Virtual Memory Statistics: (page size of 16384 bytes)" \
     "Pages free:                                    1024." \
@@ -466,10 +443,9 @@ run_vm_stat() { bash -c ". '$_RAM_FILE'; _vm_stat_avail_mb" _; }
 assert_eq "vm_stat sums the disjoint reclaimable queues" "32" "$(printf '%s\n' "$_VM_SAMPLE" | run_vm_stat)"
 assert_eq "vm_stat ignores active and wired" "32" \
     "$(printf '%s\n' "$_VM_SAMPLE" | sed 's/999999/1/' | run_vm_stat)"
-# speculative is a subset of free per xnu vm_statistics.h; adding it double-counts.
+# speculative is a subset of free (xnu vm_statistics.h).
 assert_eq "a larger speculative count does not change the answer" "32" \
     "$(printf '%s\n' "$_VM_SAMPLE" | sed 's/^Pages speculative:.*/Pages speculative:  99999./' | run_vm_stat)"
-# purgeable is a page attribute, not a queue; those pages are already counted.
 assert_eq "a larger purgeable count does not change the answer" "32" \
     "$(printf '%s\n' "$_VM_SAMPLE" | sed 's/^Pages purgeable:.*/Pages purgeable:  99999./' | run_vm_stat)"
 assert_eq "free moves the answer" "48" \
@@ -481,7 +457,6 @@ assert_eq "vm_stat reports a genuine zero" "0" \
     "$(printf '%s\n' "Mach Virtual Memory Statistics: (page size of 16384 bytes)" \
         "Pages active: 999999." | run_vm_stat)"
 
-# Linux sysctl has no hw.memsize, so stubbing sysctl makes this branch run on Linux CI.
 assert_eq "_usable_ram_mb prefers vm_stat over hw.memsize" "777" \
     "$(bash -c '. "$1"
                 sysctl() { printf "17179869184"; }
@@ -489,7 +464,6 @@ assert_eq "_usable_ram_mb prefers vm_stat over hw.memsize" "777" \
                 _vm_stat_avail_mb() { printf "777"; }
                 _usable_ram_mb "$2"' \
         _ "$_RAM_FILE" "$_TMPD/no-meminfo")"
-# Zero is a reading and is kept, not replaced by installed RAM.
 assert_eq "_usable_ram_mb keeps a zero reading" "0" \
     "$(bash -c '. "$1"
                 sysctl() { printf "17179869184"; }
@@ -539,7 +513,6 @@ _check_ps1 "setup.ps1 caps the job count" '^[[:space:]]*\$NumCpu = Get-LlamaBuil
 _check_ps1 "setup.ps1 honours the override" 'UNSLOTH_LLAMA_BUILD_JOBS'
 _check_ps1 "setup.ps1 reserve matches setup.sh" '^\$LlamaBuildReserveMb = 2048$'
 _check_ps1 "setup.ps1 per-job budget matches setup.sh" '^\$LlamaBuildMbPerJob = 2048$'
-# AvailableMBytes counts the standby list; the Free counters do not.
 _check_ps1 "setup.ps1 budgets from available memory" 'AvailableMBytes'
 _check_ps1 "setup.ps1 feeds it to the job count" 'Get-LlamaJobsFor .*-TotalMb \(Get-UsableMemoryMb\)'
 _check_ps1 "setup.ps1 keeps installed RAM as the fallback" 'TotalPhysicalMemory'

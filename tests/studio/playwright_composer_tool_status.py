@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Exercise the built Studio composer with deterministic chat and tool events.
-
-Run npm run build in studio/frontend, then run this script with Python Playwright.
-PW_BROWSER selects chromium, firefox, or webkit. PW_CHANNEL can select Chrome.
-"""
+"""Needs npm run build; PW_BROWSER and PW_CHANNEL pick the browser."""
 
 from __future__ import annotations
 

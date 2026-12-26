@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU training fallback: `import unsloth` with no accelerator loads the CPU backend; a GPU host never does."""
 
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 _INIT = _ROOT / "unsloth" / "__init__.py"
 _GPU_INIT = _ROOT / "unsloth" / "_gpu_init.py"
 
-# Modules the CPU backend must never load: GPU kernels, compiled model patches, the GPU bootstrap.
+# The CPU backend must never load these: GPU kernels, model patches, GPU bootstrap.
 _GPU_ONLY = (
     "unsloth._gpu_init",
     "unsloth.models",
@@ -101,7 +100,6 @@ def test_no_accelerator_loads_the_cpu_backend():
     assert (
         probe["trainer_file"] is None
     ), "unsloth.trainer must be the CPU shim, not unsloth/trainer.py"
-    # The dataprep helpers the GPU backend exports, without loading synthetic.py.
     assert probe["dataprep"] == [
         "load_ebook_dataset",
         "RawTextDataLoader",
@@ -169,7 +167,6 @@ print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "conversations"
 
 @pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 def test_cpu_backend_exports_to_sharegpt():
-    """`from unsloth import to_sharegpt` works on the CPU backend as it does on GPU and MLX."""
     pytest.importorskip("torch")
     pytest.importorskip("datasets")
     env = {
@@ -214,7 +211,6 @@ def test_gpu_host_never_loads_the_cpu_backend():
 
 
 def test_cpu_handoff_sits_before_any_gpu_setup():
-    """_gpu_init raises the handoff right after `import unsloth_zoo` and before `import torch`."""
     tree = ast.parse(_GPU_INIT.read_text(encoding = "utf-8"))
     raises = [
         n
@@ -262,9 +258,7 @@ def test_cpu_init_only_reached_from_the_handoff():
 
 
 def test_cpu_backend_query_only_reads_an_already_imported_zoo(monkeypatch):
-    """unsloth.device_type asks zoo about the CPU backend without importing it: an import from there
-    reorders zoo's own initialisation under harnesses that preload device_type (CUDA spoof in the
-    test suite), which sent Qwen3.5's linear attention down the Triton path on CPU runners."""
+    """Never import zoo here: it reorders zoo's init under harnesses that preload device_type."""
     import builtins
     import types
 
@@ -297,9 +291,7 @@ def test_cpu_backend_query_only_reads_an_already_imported_zoo(monkeypatch):
 
 @pytest.mark.parametrize("entry", ["studio/backend/main.py", "studio/backend/run.py"])
 def test_studio_processes_opt_out_of_the_cpu_backend_by_default(entry):
-    """Both Studio entry points opt out of the CPU training backend at module level, before anything can
-    import unsloth, and spawned workers inherit it. Only a training worker on a host Studio itself trains on
-    CPU opts back in (studio/backend/core/training/worker.py sets UNSLOTH_FORCE_CPU=1)."""
+    """Only a CPU training worker opts back in (core/training/worker.py sets UNSLOTH_FORCE_CPU=1)."""
     tree = ast.parse((_ROOT / entry).read_text(encoding = "utf-8"))
     opt_out = first_unsloth_import = None
     for node in tree.body:
@@ -340,8 +332,7 @@ print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "error": error}
 
 @pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 def test_cpu_backend_imports_without_trl():
-    """trl is not a default dependency on Apple Silicon: `import unsloth` on the CPU backend still works,
-    and only building a trainer asks for it."""
+    """trl is not a default dependency on Apple Silicon."""
     pytest.importorskip("torch")
     env = {
         k: v
@@ -351,7 +342,7 @@ def test_cpu_backend_imports_without_trl():
     env.update(
         {
             "UNSLOTH_FORCE_CPU": "1",
-            # Keeps an Apple Silicon host off the MLX backend, as in the test above.
+            # Keeps an Apple Silicon host off the MLX backend.
             "UNSLOTH_FORCE_GPU_PATH": "1",
             "PYTHONPATH": os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
         }
@@ -434,7 +425,7 @@ print("PROBE " + json.dumps({"decoded": tokenizer.decode(ids)}))
 
 @pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 def test_cpu_load_keeps_spaces_of_a_byte_level_tokenizer(tmp_path):
-    """A byte-level BPE declaring LlamaTokenizerFast (DeepSeek-Coder): transformers v5 loses its spaces and newlines."""
+    """transformers v5 loses spaces and newlines of a byte-level BPE declaring LlamaTokenizerFast."""
     pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
@@ -469,7 +460,7 @@ def test_cpu_load_keeps_spaces_of_a_byte_level_tokenizer(tmp_path):
     env.update(
         {
             "UNSLOTH_FORCE_CPU": "1",
-            # Keeps an Apple Silicon host off the MLX backend, as in the test above.
+            # Keeps an Apple Silicon host off the MLX backend.
             "UNSLOTH_FORCE_GPU_PATH": "1",
             "PYTHONPATH": os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
         }
@@ -520,7 +511,6 @@ print("PROBE " + json.dumps({
 
 @pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 def test_cpu_backend_exports_add_new_tokens():
-    """`from unsloth import add_new_tokens` works on the CPU backend as it does on GPU."""
     pytest.importorskip("torch")
     pytest.importorskip("tokenizers")
     env = {

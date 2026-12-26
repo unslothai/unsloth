@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""System memory runs out while a quantised part of a video model loads: an error, never the bigger full-size download.
-Any other fault keeps the full-size fallback."""
-
 from __future__ import annotations
 
 import contextlib
@@ -89,8 +86,7 @@ def test_every_family_still_falls_back_for_a_missing_file(monkeypatch, fam, sche
 
 
 def _load_a14b(monkeypatch, exc):
-    """The whole load, up to the file read. Returns the ``from_pretrained`` calls, each of which reads the full-size
-    experts."""
+    """Each returned from_pretrained call reads the full-size experts."""
     import core.inference.video_denoiser_prequant as seeds
 
     _no_file(monkeypatch, exc)
@@ -139,7 +135,6 @@ PAGE_FILE = RuntimeError("Couldn't open shared file mapping: <torch_1>, error co
 
 
 def _native_file(monkeypatch, tmp_path, exc, metadata):
-    """A real safetensors file whose mapping fails with ``exc``, as ``safe_open`` meets it."""
     torch = pytest.importorskip("torch")
     pytest.importorskip("accelerate")
     from safetensors.torch import save_file
@@ -279,7 +274,7 @@ def test_the_text_encoder_stops_too(fake_runtime, monkeypatch, exc, stops):  # n
             load()
         assert opened == []
     else:
-        # The fake card has no fp8 cast, so the load refuses after the full-size encoder was opened.
+        # The fake card has no fp8 cast, so the load refuses after opening the full-size encoder.
         with contextlib.suppress(RuntimeError):
             load()
         assert len(opened) == 1 and "text_encoder" not in opened[0]

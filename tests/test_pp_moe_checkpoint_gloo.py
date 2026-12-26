@@ -26,7 +26,7 @@ import json, os, sys
 import torch
 torch.set_num_threads(1)
 import unsloth
-from unsloth import FastLanguageModel
+from unsloth import FastLanguageModel, FastModel
 from datasets import Dataset
 from transformers import TrainerCallback
 from trl import SFTConfig, SFTTrainer
@@ -34,6 +34,15 @@ path, out, four, aux = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[
 targets = sys.argv[5].split(",")
 gpu = torch.cuda.is_available()  # test_pp_moe_defaults_nccl.py: what a user gets without choosing anything
 gc = {} if gpu else {"use_gradient_checkpointing": os.environ.get("TEST_NO_GC") != "1"}
+wrapper = os.environ.get("TEST_WRAPPER") == "1"  # a multimodal checkpoint, trained on text
+if wrapper:
+    FastLanguageModel = FastModel
+if wrapper and not gpu:  # with the class a GPU loads: the CPU loader takes the text-only one
+    import transformers
+    from unsloth_zoo.cpu import loader
+    loader._causal_lm_from_pretrained = lambda name, load, kw: loader._image_text_from_pretrained(
+        name, transformers.AutoConfig.from_pretrained(name), load, kw
+    )
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
 if (four or os.environ.get("TEST_UNSLOTH_EXPERTS") == "1") and not gpu:
     # A one-process CPU load applies these after the load, so the experts would stay 16-bit there.
@@ -41,13 +50,17 @@ if (four or os.environ.get("TEST_UNSLOTH_EXPERTS") == "1") and not gpu:
     for patch in list(TEMPORARY_PATCHES):
         patch()
 model, tok = FastLanguageModel.from_pretrained(
-    path, max_seq_length = 1024 if gpu else 128, dtype = torch.float32, load_in_4bit = bool(four), **gc
+    path, max_seq_length = 1024 if gpu else 128, dtype = getattr(torch, os.environ.get("TEST_DTYPE", "float32")), load_in_4bit = bool(four), **gc
 )
 model = FastLanguageModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
     target_modules = targets,
+    **({"finetune_vision_layers": False} if wrapper else {}),
     **gc,
 )
+if wrapper:  # the processor's tokenizer
+    from transformers import AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(path)
 if os.environ.get("TEST_BLOCK_COMPILE") == "1" and not gpu:
     # Block compile on CPU ranks: aot_eager stands in for inductor behind an open CUDA gate.
     from unsloth.models import _block_compile as bc
@@ -83,13 +96,15 @@ class Record(TrainerCallback):
 def words(start, n):
     return " ".join(f"t{5 + (start * 37 + j * (start % 7 + 3)) % 100}" for j in range(n))
 first = os.environ.get("TEST_LONGEST_FIRST") == "1"  # the run starts with a micro-batch that has no padding, so no mask
-rows = [dict(prompt = words(i, 4 + i % 5) + " ", completion = words(i + 50, 5 + (i * 7 + 19 * first) % 20)) for i in range(14)]
+rows = [dict(prompt = words(i, 4 + i % 5) + " ", completion = words(i + 50, 5 + (i * 7 + 19 * first) % 20)) for i in range(int(os.environ.get("TEST_ROWS", "14")))]
+chosen = dict(per_device_train_batch_size = 4, max_length = 128)
+chosen.update(json.loads(os.environ.get("TEST_ARGS", "{}")))
 args = SFTConfig(
-    output_dir = out + "_run", per_device_train_batch_size = 4, gradient_accumulation_steps = 1, max_steps = 4,
+    output_dir = out + "_run", gradient_accumulation_steps = 1, max_steps = 4,
     num_train_epochs = 1, learning_rate = 2e-3, lr_scheduler_type = "constant", warmup_steps = 0, logging_steps = 1,
     gradient_checkpointing = bool(gc.get("use_gradient_checkpointing", True)),
-    optim = "adamw_torch", adam_epsilon = 1e-5, weight_decay = 0.0, seed = 3407, max_length = 128, report_to = "none",
-    save_strategy = "no", fp16 = False, bf16 = False,
+    optim = "adamw_torch", adam_epsilon = 1e-5, weight_decay = 0.0, seed = 3407, report_to = "none",
+    save_strategy = "no", fp16 = False, bf16 = False, **chosen,
     **({"router_aux_loss_coef": 0.5 if aux else 0.0} if "router_aux_loss_coef" in SFTConfig.__dataclass_fields__ else {}),
 )
 if "router_aux_loss_coef" not in SFTConfig.__dataclass_fields__ and hasattr(model.config, "output_router_logits"):
@@ -99,10 +114,19 @@ trainer = SFTTrainer(
 )
 if first:
     trainer._get_train_sampler = lambda *_: torch.utils.data.SequentialSampler(trainer.train_dataset)
+seen, collate = [], trainer.data_collator
+def record(examples):
+    batch = collate(examples)
+    seen.append(sorted(batch.keys()))
+    return batch
+if "TEST_ARGS" in os.environ:
+    trainer.data_collator = record
 if not gpu and os.environ.get("TEST_BLOCK_COMPILE") != "1":  # a hook would change what block compile traces
     for name, module in model.named_modules():
         if type(module).__name__.endswith("DecoderLayer"):
-            module.input_layernorm.register_forward_pre_hook(lambda *_: calls.append(1))
+            part = next((m for n, m in module.named_children() if "norm" in n or "attn" in n), None)
+            if part is not None:
+                part.register_forward_pre_hook(lambda *_: calls.append(1))
 from unsloth import parallel_capabilities as caps
 memory, compiled = caps._memory(model, trainer.args), caps._compile_mode(model)
 trainer.model.register_forward_pre_hook(lambda *_: cp_sizes.append(getattr(get_cp_manager(), "size", 1)))
@@ -118,7 +142,8 @@ log = [x for x in trainer.state.log_history if "loss" in x]
 torch.save(
     dict(
         cp_size = max(cp_sizes), gc_stats = gc_stats, loss = [x["loss"] for x in log], grads = grads, weights = {n: p.detach().cpu().clone() for n, p in named().items()},
-        calls = len(calls), packed = packed, memory = memory, compiled = compiled,
+        fold = dict(getattr(getattr(trainer, "_unsloth_pipeline_parallel", None), "__dict__", {}).get("_unsloth_fold_stats") or {}),
+        seen = seen, calls = len(calls), packed = packed, memory = memory, compiled = compiled,
         blocks = {k: dict(v) for k, v in get_block_compile_stats().items()}, used = compile_counters.since(before), stage = str(getattr(trainer, "_unsloth_pipeline_parallel", None)),
     ),
     out + "." + os.environ.get("RANK", "0"),
@@ -426,7 +451,8 @@ def test_the_default_run_is_supported(mode, memory, compile):
 
 def test_what_no_run_covers_stays_refused():
     for kw in (
-        {"pp": 4},
+        {"pp": 3},
+        {"pp": 4, "mode": "qlora"},
         {"compile": "block", "torch": (2, 12)},
         {"compile": "block", "packing": True},
         {"compile": "block", "pp": 4},
@@ -512,12 +538,13 @@ def test_block_compile_stays_on_where_it_is_proven(family, monkeypatch, capsys):
 
 
 def test_an_unproven_family_still_runs_eager_on_new_torch(monkeypatch):
-    """Qwen3.5-MoE ran over stages without checkpointing and without compiled blocks only: no refusal for its default run."""
+    """gpt-oss ran over stages without compiled blocks only: no refusal for its default run."""
     caps, _ = _query()
     monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
     monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
     monkeypatch.setattr(caps, "_torch_version", lambda: (2, 14))
-    model = _compiled_model("qwen3_5_moe")
+    model = _compiled_model("gpt_oss")
+    model.config._attn_implementation = "eager"
     assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is True
     assert caps._compile_mode(model) == "eager"
     caps.check(caps.query_from(_Layout(), object, model, None))

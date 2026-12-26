@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-#
-# PEFT trainable_token_indices trains token_adapter.trainable_tokens_delta. The embedding getters return the
-# wrapper, whose .weight is a merged tensor rebuilt on every read, so the identity match never found the rows:
-# embedding_learning_rate was ignored for them and they trained at the base learning rate (even at 0), on the GPU
-# optimizer and on the CPU backend alike. Older checkpoints (rows in the base group) still resume.
+# The embedding wrapper's .weight is rebuilt on every read, so identity matching misses token rows.
 
 import json
 import os
@@ -20,7 +16,6 @@ import unsloth  # noqa: F401  (must precede transformers/trl)
 LR, EMBEDDING_LR = 1e-2, 1e-3
 _ROOT = Path(__file__).resolve().parents[2]
 
-# Shared by the GPU optimizer test (in process) and the CPU backend probe (subprocess).
 _PROBE = r"""
 import torch
 
@@ -77,8 +72,7 @@ def resume(module, make_optimizer, kind):
 
 
 def _gpu_optimizer(model, pass_model = True):
-    # Trainer.train passes the model only when optimizer creation is delayed (FSDP); main then refused rows-only
-    # models, and silently gave the rows the base rate otherwise.
+    # Trainer.train passes the model only when optimizer creation is delayed (FSDP).
     from transformers import Trainer
     from trl import SFTConfig
 
@@ -205,8 +199,7 @@ def test_cpu_backend_gives_token_rows_embedding_learning_rate():
 
 
 def test_previous_layout_resumes_after_tensor_parallel_split_the_groups(tmp_path):
-    # Native TP / FSDP2 split each mixed DTensor / plain group before the checkpoint was saved, so the
-    # checkpoint's groups are the split previous layout; matching the unsplit one restored the wrong lr.
+    # Native TP / FSDP2 split mixed DTensor/plain groups before saving, so resume must match split groups.
     torch = pytest.importorskip("torch")
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An `.arrow` data file is validated before its rows are read: lengths and offsets that do not fit the file's
-buffers are a ValueError, never a read past them."""
-
 from __future__ import annotations
 
 import io

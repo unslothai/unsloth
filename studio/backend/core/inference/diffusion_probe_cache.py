@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import math
@@ -12,6 +13,7 @@ import os
 import re
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
@@ -101,6 +103,86 @@ def _source_digest() -> str:
                 h.update(b"<missing>")
         _SOURCE_DIGEST = h.hexdigest()
     return _SOURCE_DIGEST
+
+
+_LOOSE = ""  # the code of a file outside its definitions, such as kernels below ``if triton is not None:``
+
+
+def _without_docstrings(node: ast.AST) -> ast.AST:
+    for x in ast.walk(node):
+        if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            first = x.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                x.body = x.body[1:] or [ast.Pass()]
+    return node
+
+
+@lru_cache(maxsize = None)
+def _definitions(file: str) -> dict:
+    """name -> (digest, names it uses, names it may use of another file) for a file's top level, blind to
+    comments, docstrings and line numbers."""
+    found: dict = {}
+
+    def add(name: str, code: str, node: ast.AST) -> None:
+        digest, own, other = found.get(name) or ("", frozenset(), frozenset())
+        names, attributes = set(), set()
+        for x in ast.walk(node):
+            if isinstance(x, ast.Name):
+                names.add(x.id)
+            elif isinstance(x, ast.Attribute):
+                attributes.add(x.attr)
+            elif isinstance(x, ast.ImportFrom):
+                attributes.update(alias.name for alias in x.names)
+        digest = hashlib.sha256(f"{digest}{code}".encode()).hexdigest()
+        found[name] = (digest, own | names, other | attributes)
+
+    source = (Path(__file__).resolve().parent / file).read_text(encoding = "utf-8")
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            origin = f"{node.level} {node.module}" if isinstance(node, ast.ImportFrom) else ""
+            for a in node.names:  # one by one: a new name beside it changes nothing for the others
+                one = ast.ImportFrom(node.module, [a], node.level) if origin else ast.Import([a])
+                add((a.asname or a.name).split(".")[0], f"{origin} {a.name} {a.asname}", one)
+            continue
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            continue
+        node = _without_docstrings(node)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = {node.name}
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = {x.id for t in targets for x in ast.walk(t) if isinstance(x, ast.Name)}
+        else:
+            names = {_LOOSE}
+        code = ast.dump(node)
+        for name in names:
+            add(name, code, node)
+    return found
+
+
+def reached_code(files: tuple, roots: dict) -> dict:
+    """{(file, name): digest} of what ``roots`` ({file: names}) use inside ``files``, followed too far rather
+    than too little. Raises if a file cannot be read or a root is gone."""
+    tables = {file: _definitions(file) for file in files}
+    todo = [(file, name) for file, names in roots.items() for name in names]
+    for file, name in todo:
+        if name not in tables[file]:
+            raise KeyError(f"{file}: {name}")
+    seen: dict = {}
+    while todo:
+        file, name = at = todo.pop()
+        if at in seen or name not in tables[file]:
+            continue
+        seen[at], own, other = tables[file][name]
+        todo.append((file, _LOOSE))
+        todo.extend((file, n) for n in own)
+        todo.extend((f, n) for f in files if f != file for n in other)
+    return seen
+
+
+def code_digest(files: tuple, roots: dict) -> str:
+    found = sorted(reached_code(files, roots).items())
+    return hashlib.sha256(json.dumps(found).encode()).hexdigest()
 
 
 def _version(module: str) -> Optional[str]:
@@ -485,8 +567,9 @@ def store(card: str, table: dict[str, Any]) -> bool:
 
 
 class Namespace:
-    """Per-card decisions in ``diffusion_<name>.json``, keyed by the probe fingerprint plus a digest of ``sources``.
-    Unreadable files read as empty; writes never raise."""
+    """Per-card decisions in ``diffusion_<name>.json``, keyed by the probe fingerprint plus a digest of ``sources``,
+    or, with ``roots``, of the part of them that these names reach (``code_digest``). Unreadable files read as empty;
+    writes never raise."""
 
     def __init__(
         self,
@@ -495,8 +578,10 @@ class Namespace:
         max_cards: int = _MAX_ENTRIES,
         extra: Optional[Any] = None,
         quant_sources: bool = True,
+        roots: Optional[dict] = None,
     ) -> None:
         self.name = str(name)
+        self.roots = roots
         # False: the check runs none of _PROBE_SOURCES, so an update that edits only those keeps its result.
         self.quant_sources = bool(quant_sources)
         self.sources = tuple(sources)
@@ -505,7 +590,12 @@ class Namespace:
         self._digest: Optional[str] = None
         self._tables: dict = {}  # (file, card) -> (slot key, fingerprint, table)
 
-    def _source_digest(self) -> str:
+    def _source_digest(self) -> Optional[str]:
+        if self._digest is None and self.roots:
+            try:
+                self._digest = code_digest(self.sources, self.roots)
+            except Exception:  # noqa: BLE001 - whole files then, which only repeats a check more often
+                pass
         if self._digest is None:
             h = hashlib.sha256()
             here = Path(__file__).resolve().parent
@@ -514,6 +604,8 @@ class Namespace:
                     h.update(name.encode())
                     h.update((here / name).read_bytes())
                 except OSError:
+                    if self.roots:
+                        return None  # an update could not be seen: nothing is stored
                     h.update(b"<missing>")
             self._digest = h.hexdigest()
         return self._digest
@@ -534,7 +626,10 @@ class Namespace:
         fp = fingerprint(card)
         if fp is None:
             return None
-        fp = dict(fp, namespace = self.name, source = self._source_digest())
+        source = self._source_digest()
+        if source is None:
+            return None
+        fp = dict(fp, namespace = self.name, source = source)
         if not self.quant_sources:
             fp.pop("probe_source", None)
         if self.extra is not None:
@@ -699,15 +794,16 @@ class CardStore:
         name: str,
         sources: tuple,
         extra: Optional[Any] = None,
+        **options: Any,
     ) -> None:
-        self._args = (str(name), tuple(sources), extra)
+        self._args = (str(name), tuple(sources), dict(options, extra = extra))
         self._ns: list = []  # [Namespace or None]
 
     def _namespace(self) -> Optional[Namespace]:
         if not self._ns:
             try:
-                name, sources, extra = self._args
-                self._ns.append(Namespace(name, sources, extra = extra))
+                name, sources, options = self._args
+                self._ns.append(Namespace(name, sources, **options))
             except Exception:  # noqa: BLE001
                 self._ns.append(None)
         return self._ns[0]

@@ -196,7 +196,10 @@ export function GrpoSection(): ReactElement | null {
             })
           }
         >
-          <SelectTrigger className="w-40" data-testid="grpo-loss-type">
+          <SelectTrigger
+            className="w-fit min-w-40 max-w-full"
+            data-testid="grpo-loss-type"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -255,7 +258,7 @@ export function GrpoSection(): ReactElement | null {
                 })
               }
             >
-              <SelectTrigger className="w-40">
+              <SelectTrigger className="w-fit min-w-40 max-w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -289,7 +292,10 @@ export function GrpoSection(): ReactElement | null {
                 setReward(index, newReward(value as GrpoRewardType))
               }
             >
-              <SelectTrigger className="w-48" aria-label={t("studio.params.grpoRewards")}>
+              <SelectTrigger
+                className="w-fit min-w-48 max-w-full"
+                aria-label={t("studio.params.grpoRewards")}
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

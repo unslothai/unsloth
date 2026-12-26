@@ -59,6 +59,10 @@ CELLS = {
     "nc24_off": "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|pin_oi_lib_off",
     "g12_no_keep": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_no_keep",
     "g12_nomark": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_nomark",
+    "g_strix": "rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|gfx1151_torch_pin_oi",
+    "g_strix_chat": "rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|gfx1151_hip_pin_oi",
+    "ink_strix": "vulkan-linux|inkling2_mini_q4kxl_dspark|v100|g4|r64|gfx1151_vk_pin_oi",
+    "ink_strix_win": "vulkan-win|inkling2_mini_q4kxl_dspark|v100|g4|r64|gfx1151_vk_pin_oi",
 }
 FP4 = "GGML_CPU_FP4_ROWS4"
 NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
@@ -428,3 +432,18 @@ def test_rocm_16gb_gemma_keeps_sharing_compute_buffers(plans):
     assert opted == stock
     plain = {**plans["g16_rocm_hip"], "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["g16_rocm_hip_stock"], "env_added": {}})
+
+
+def test_strix_halo_prompt_switches_reach_the_launch(plans):
+    f16, situ = "GGML_HIP_MMQ_F16_WMMA", "GGML_VK_SITU"
+    got = {}
+    for name, row in plans.items():
+        assert row.get("argv"), row.get("error")
+        env = row.get("env_added") or {}
+        got[name] = {k for k in (f16, situ) if env.get(k) == "1"}
+    assert {k: v for k, v in got.items() if v} == {
+        "g_strix": {f16},
+        "g_strix_chat": {f16},
+        "ink_strix": {situ},
+        "ink_strix_win": {situ},
+    }

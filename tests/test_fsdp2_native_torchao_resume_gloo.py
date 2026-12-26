@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 resume of one GPU's torchao AdamW8bit optimizer.pt (gloo CPU world of 2):
-as_named_state hands native_load_optimizer the moments as float32, and they come back packed as
-torchao allocates them (else the resumed run steps full-precision Adam), close to the saved values,
-and they step."""
-
 import multiprocessing
 import os
 

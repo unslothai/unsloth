@@ -878,6 +878,8 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                 "trust_remote_code": trust_remote_code,
                 "gpu_ids": config.get("resolved_gpu_ids"),
             }
+            if config.get("lora_base_precision") and getattr(backend, "device", None) != "mlx":
+                load_kwargs["lora_base_precision"] = config["lora_base_precision"]
             if config.get("audio_codec_path") is not None:
                 load_kwargs["audio_codec_path"] = config["audio_codec_path"]
             if getattr(backend, "device", None) == "mlx":

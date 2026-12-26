@@ -5,7 +5,7 @@
 
 import { Select as SelectPrimitive } from "radix-ui";
 import type * as React from "react";
-import { createContext, useContext, useState } from "react";
+import { createContext, memo, useContext, useState } from "react";
 
 import { MenuTickIcon } from "@/lib/tick-icon";
 import {
@@ -138,7 +138,6 @@ function SelectContent({
         data-align-trigger={position === "item-aligned"}
         className={cn(
           "bg-popover text-popover-foreground font-heading data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 min-w-36 max-w-[calc(100vw-32px)] rounded-lg p-1 corner-squircle duration-100 relative z-50 max-h-(--radix-select-content-available-height) origin-(--radix-select-content-transform-origin) flex flex-col overflow-hidden",
-          // No popper translate offset: the menu sits flush against the trigger.
           className,
         )}
         position={position}
@@ -178,7 +177,8 @@ function SelectLabel({
   );
 }
 
-function SelectItem({
+// Radix keeps the items of a closed select mounted, and each render of one renders it twice.
+const SelectItem = memo(function SelectItem({
   className,
   children,
   ...props
@@ -204,7 +204,7 @@ function SelectItem({
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
     </SelectPrimitive.Item>
   );
-}
+});
 
 function SelectSeparator({
   className,

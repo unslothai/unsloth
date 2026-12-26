@@ -154,8 +154,7 @@ def test_direct_loaded_modules_go_back_to_the_host_only_when_the_plan_moved_on(m
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA device")
 def test_the_device_read_waits_for_work_queued_on_the_current_stream(tmp_path):
-    """The reader allocates its targets on the current stream; a reused block with a queued write must not be filled
-    by the side stream before that write runs."""
+    """A queued write on a reused block must run first."""
     want = torch.arange(1 << 20, dtype = torch.int32)
     path = tmp_path / "one.safetensors"
     safetensors_torch.save_file({"model.diffusion_model.w": want}, str(path))

@@ -9,7 +9,6 @@ import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 
-// See helpers/auth-stub.mjs.
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
 installLocalStorageFake();
 

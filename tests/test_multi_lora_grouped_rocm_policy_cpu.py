@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Unsloth - 2x faster, 60% less VRAM LLM finetuning
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-"""MultiLoraExperts picks its grouped mode only where Zoo's grouped GEMMs run as kernels. Zoo's Triton self-check passes
-on every ROCm arch, but its policy sends LoRA GEMMs there only on Linux gfx1151 (or when forced): elsewhere, with
-torch._grouped_mm failing its probe, the grouped mode looped per group over E * (U + 1) groups, slower than one adapter
-at a time. CPU only: device capability, ROCm detection and the probes are stubbed."""
+"""Zoo's grouped GEMMs are kernels on ROCm only on Linux gfx1151 or when forced; else grouped mode is slower."""
 
 import ast
 from pathlib import Path

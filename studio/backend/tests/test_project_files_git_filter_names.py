@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Project "changes" runs git in a folder a managed account's tools write: a filter driver from the
-repository's own config must not run on the server, unconfined."""
-
 import os
 import platform
 import shutil
@@ -51,9 +48,8 @@ def test_a_managed_accounts_git_runs_under_its_tool_confinement(tmp_path, monkey
     workdir = Path(run_as(BOB, tools._get_workdir, "chat"))
     repo = workdir / "repo"
     _init_repo(repo)
-    marker = tmp_path / "ran"  # outside every root the account may write
+    marker = tmp_path / "ran"
     _plant_filter(repo, "evil", marker)
-    # As if the account rewrote .git/config between the filter scan and `git status`.
     monkeypatch.setattr(project_files, "_disabled_filters", lambda *a, **k: [])
     out = run_as(BOB, project_files.git_changes, str(repo))
     assert not marker.exists()

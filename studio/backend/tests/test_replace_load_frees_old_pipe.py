@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A replacement load (a new model picked while one is loaded, with no unload first) must free the old pipeline when
-its teardown runs, before the new load reads a weight. Measured on a T4 before this: the load-selection decorator kept
-the old pipe in a local for the whole new load, so FLUX.2 klein base 4B stayed fully alive (7.8 GB of host copies)
-while FLUX.2 klein 4B loaded, and peak RSS reached 29.7 GB against 15.9 GB for unload then load."""
-
 from __future__ import annotations
 
 import gc
@@ -23,12 +18,10 @@ from .test_diffusion_backend import _FakePipe, _FakePipeline, _unmeasured_torcha
 
 
 class _Holder:
-    """A stand-in pipeline: one real tensor (its storage is what must die) and a prompt-cache style self cycle."""
-
     def __init__(self):
         self.weight = torch.zeros(1024)
         original = self.describe
-        # Mirrors diffusion_prompt_cache: a closure over the pipe's own bound method, stored on the pipe.
+        # Mirrors diffusion_prompt_cache: a closure over the pipe's bound method, stored on the pipe.
         self.encode_prompt = lambda *a, **k: original(*a, **k)
 
     def describe(self):
@@ -51,7 +44,6 @@ def test_load_selection_decorator_holds_no_strong_reference_to_the_replaced_pipe
         def _run_load(self, **kwargs):
             ref = _storage_ref(self._state.pipe)
             pipe_ref = weakref.ref(self._state.pipe)
-            # The replacement's teardown: drop the state, collect, as _unload_locked / clear_gpu_cache() do.
             self._state = None
             gc.collect()
             seen["storage_dead"] = ref.expired()
@@ -100,7 +92,7 @@ def _wait_loaded(
         loading = backend._loading
         if loading is not None and loading.error is not None:
             raise AssertionError(f"load failed: {loading.error}")
-        # No local for the state: this poll must not be what keeps a replaced pipe alive.
+        # No local for the state: it would keep a replaced pipe alive.
         if loading is None and getattr(backend._state, "repo_id", None) == repo:
             return
         time.sleep(0.01)
@@ -108,8 +100,6 @@ def _wait_loaded(
 
 
 def _teardown_spy(monkeypatch, cls, method, refs):
-    """Wrap the backend's teardown: right after it returns (inside the replacement load's worker thread), collect as
-    clear_gpu_cache() does and record whether the old pipe's storage is still alive."""
     original = getattr(cls, method)
     seen = []
 
@@ -142,14 +132,13 @@ def test_image_replacement_load_frees_the_old_pipe_before_the_new_load(
         pipe = _FakePipe()
         holder = _Holder()
         pipe.weight, pipe.encode_prompt = holder.weight, holder.encode_prompt
-        # The new pipe is built after the teardown: record what the old one looked like at that moment.
         built.append(None if not refs else (refs[0].expired(), refs[1]() is None))
         return pipe
 
     monkeypatch.setattr(_FakePipeline, "from_pretrained", classmethod(from_pretrained))
     refs: list = []
     seen = _teardown_spy(monkeypatch, DiffusionBackend, "_unload_locked", refs)
-    # The fake runtime has no Hub: the prefetch returns the local folder it was given.
+    # The fake runtime has no Hub.
     monkeypatch.setattr(DiffusionBackend, "_prefetch_files", lambda self, *a, **k: None)
 
     dirs = []
@@ -166,7 +155,7 @@ def test_image_replacement_load_frees_the_old_pipe_before_the_new_load(
     refs[:] = [_storage_ref(backend._state.pipe), weakref.ref(backend._state.pipe)]
     seen.clear()
 
-    backend.begin_load(dirs[1], local_files_only = True, **kw)  # no unload first
+    backend.begin_load(dirs[1], local_files_only = True, **kw)
     _wait_loaded(backend, dirs[1])
     assert seen, "the replacement load never ran the teardown"
     assert seen[0]["thread"] != threading.main_thread().name

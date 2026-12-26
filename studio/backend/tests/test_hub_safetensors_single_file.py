@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A single ``.safetensors`` checkpoint loads from ANY Hub repo (ComfyUI repacks, Kijai, community fp8
-files), while everything that could unpickle or execute repo content stays repo-gated: other weight
-suffixes, full pipelines, and ``base_repo``."""
+"""Single .safetensors loads from any Hub repo; content that could unpickle or execute stays repo-gated."""
 
 import json
 import pickle
@@ -52,9 +50,6 @@ def _write_safetensors(
     return path
 
 
-# -- filename rule ---------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "name",
     [IMAGE_FILE, VIDEO_FILE, "model.safetensors", "a/b/MODEL.safetensors"],
@@ -94,11 +89,7 @@ def test_trust_decision_only_widens_single_file_kind():
     assert not single_file_load_allowed(False, "pipeline", None)
     assert not single_file_load_allowed(False, "pipeline", IMAGE_FILE)
     assert not single_file_load_allowed(False, "single_file", "dit.pt")
-    # A trusted repo keeps every kind it had.
     assert single_file_load_allowed(True, "pipeline", None)
-
-
-# -- image validator ---------------------------------------------------------------------------------
 
 
 def test_image_untrusted_repo_safetensors_single_file_is_accepted():
@@ -129,8 +120,7 @@ def test_image_untrusted_repo_pipeline_load_is_still_refused():
 
 
 def test_image_untrusted_base_repo_is_still_refused():
-    """The base supplies configs and companions through from_pretrained, so it stays repo-gated even beside an admitted
-    single file (including the untrusted repo naming itself as base)."""
+    """The base supplies configs and companions via from_pretrained, so it stays repo-gated."""
     for base in ("evil/companions", UNTRUSTED_IMAGE_REPO):
         with pytest.raises(ValueError, match = "base_repo"):
             DiffusionBackend().validate_load_request(
@@ -139,7 +129,6 @@ def test_image_untrusted_base_repo_is_still_refused():
 
 
 def test_image_untrusted_card_tag_never_becomes_the_base(monkeypatch):
-    """No request passes the untrusted repo as config/base: its own base_model card tag is dropped for the family base."""
     monkeypatch.setattr(
         "core.inference.diffusion._hf_base_model", lambda repo_id, token: UNTRUSTED_IMAGE_REPO
     )
@@ -148,15 +137,11 @@ def test_image_untrusted_card_tag_never_becomes_the_base(monkeypatch):
     assert fam.base_repo.lower() != UNTRUSTED_IMAGE_REPO.lower()
 
 
-# -- video validator ---------------------------------------------------------------------------------
-
-
 def test_video_untrusted_repo_safetensors_single_file_is_accepted():
     fam = VideoBackend().validate_load_request(
         UNTRUSTED_VIDEO_REPO, gguf_filename = VIDEO_FILE, family_override = VIDEO_FAMILY
     )
     assert fam.name == VIDEO_FAMILY
-    # Base resolution for a single-file pick never yields the pick's own repo.
     assert resolve_video_base_repo(fam, None) == fam.base_repo
     assert fam.base_repo.lower() != UNTRUSTED_VIDEO_REPO.lower()
 
@@ -190,9 +175,6 @@ def test_video_untrusted_base_repo_is_still_refused():
             )
 
 
-# -- header check ------------------------------------------------------------------------------------
-
-
 def test_header_check_accepts_a_real_safetensors_file(tmp_path):
     safetensors_torch = pytest.importorskip("safetensors.torch")
     torch = pytest.importorskip("torch")
@@ -222,19 +204,13 @@ def test_header_check_refuses_a_torch_save_named_safetensors(tmp_path):
     [
         lambda p: p.write_bytes(b""),
         lambda p: p.write_bytes(b"\x01\x02"),
-        # Length prefix far past the end of the file.
         lambda p: p.write_bytes((1 << 40).to_bytes(8, "little") + b"{}"),
-        # Not JSON.
         lambda p: p.write_bytes((4).to_bytes(8, "little") + b"\xff\xfe\x00{"),
-        # JSON but not an object.
         lambda p: p.write_bytes((2).to_bytes(8, "little") + b"[]"),
-        # Tensor data past the end of the data section.
         lambda p: _write_safetensors(
             p, {"w": {"dtype": "F32", "shape": [4], "data_offsets": [0, 16]}}
         ),
-        # Missing dtype.
         lambda p: _write_safetensors(p, {"w": {"shape": [1], "data_offsets": [0, 4]}}),
-        # Only metadata, no tensors.
         lambda p: _write_safetensors(p, {"__metadata__": {"format": "pt"}}, data = b""),
     ],
 )
@@ -243,9 +219,6 @@ def test_header_check_refuses_malformed_files(tmp_path, writer):
     writer(path)
     with pytest.raises(ValueError, match = "safetensors checkpoint"):
         assert_safetensors_file(path)
-
-
-# -- catalog classification ---------------------------------------------------------------------------
 
 
 def _repo_info(repo_id, names):
@@ -265,14 +238,13 @@ def test_cached_untrusted_single_file_repo_is_listed_but_untrusted_pipeline_is_n
     assert not cc._untrusted_repo_single_files_loadable(pickles_only)
     assert cc._cached_repo_task(pickles_only) is None
 
-    # An untrusted PIPELINE repo still has no task: the loader refuses it.
     monkeypatch.setattr(cc, "_repo_has_pipeline_index", lambda info, selected = None: True)
     assert not cc._untrusted_repo_single_files_loadable(single)
     assert cc._cached_repo_task(single) is None
 
 
 def test_an_oversized_comfy_quant_declaration_is_refused_without_reading_it(tmp_path, monkeypatch):
-    """A comfy_quant entry is small JSON; a file claiming a huge span is refused, not read into memory."""
+    """comfy_quant is small JSON; a huge claimed span must not be read into memory."""
     import builtins
 
     import core.inference.diffusion_comfy_quant as cq

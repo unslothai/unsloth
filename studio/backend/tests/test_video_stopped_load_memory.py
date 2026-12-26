@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A stopped or failed video load lets go of the half-loaded pipeline at once, not at some later garbage collection."""
-
 import gc
 import sys
 import threading
@@ -15,7 +13,6 @@ import pytest
 import core.inference.video as video_mod
 from core.inference.video import VideoBackend
 
-# pytest inserts rootdir, not this package, on the path.
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -47,8 +44,7 @@ class _Encoder:
 
 
 def _swallowed_error():
-    """What a hosted file that does not exist leaves behind (huggingface_hub's 404): an error that refers to itself, whose
-    frames lead up to the load. Only a garbage collection frees it."""
+    """A self-referencing error that only gc can free."""
     try:
         raise OSError("404: no such file")
     except OSError as exc:
@@ -57,7 +53,6 @@ def _swallowed_error():
 
 @pytest.fixture
 def load(fake_runtime, monkeypatch):  # noqa: F811
-    """Start an LTX-2.5 load that stops or fails while it waits for the encoder. No automatic collection meanwhile."""
     _stub_apply_memory_plan(monkeypatch, video_mod, policy = "group")
     # The pin asks torch.compiler, which the stand-in torch lacks.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
@@ -71,7 +66,7 @@ def load(fake_runtime, monkeypatch):  # noqa: F811
         return placed(pipe, *args, **kwargs)
 
     def clear():
-        gc.collect()  # as the real one does first
+        gc.collect()
         cleared.append(weights[0]() is None)
 
     def run(on_wait):

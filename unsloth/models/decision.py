@@ -30,6 +30,7 @@ from ._utils import (
     apply_unsloth_gradient_checkpointing,
     is_bfloat16_supported,
 )
+from ._compute_device import compute_device
 from .loader_utils import is_distributed
 from ..device_type import xpu_keeps_explicit_bf16
 from ._decision_fast import compiled_encoder, pad_length
@@ -114,7 +115,7 @@ def _no_cudnn_attention():
 
 
 def _gradient_checkpointing(model, use_gradient_checkpointing) -> None:
-    device = next(model.parameters()).device
+    device = compute_device(model)
     # Unsloth's offloaded checkpointing needs an accelerator, and its re-entrant backward breaks DDP (#3713).
     if use_gradient_checkpointing == "unsloth" and (device.type == "cpu" or is_distributed()):
         use_gradient_checkpointing = True
@@ -410,7 +411,7 @@ def _clef_logits(
     # Per question logits plus one Laya-shaped item per question for the shared metrics.
     from .clef import QUESTION_TYPES as CLEF_TYPES
 
-    device = next(model.parameters()).device
+    device = compute_device(model)
     amp_dtype = _clef_amp_dtype(model, device)
     if not hasattr(processor, "tokenizer"):
         processor = getattr(model, "_saved_temp_tokenizer", None)
@@ -477,7 +478,7 @@ def _clef_decide(
         max_length = max_length,
         processor = processor,
     )
-    device = next(model.parameters()).device
+    device = compute_device(model)
     amp_dtype = _clef_amp_dtype(model, device)
     batch = collate_records([encoded], tokenizer.pad_token_id, device)
     was_training = model.training
@@ -737,7 +738,7 @@ def _load_clef(
     head_config = json.loads((folder / _CLEF_HEAD_FILES[1]).read_text(encoding = "utf-8"))
     head = JointSchemaHead(**head_config)
     head.load_state_dict(load_file(str(folder / _CLEF_HEAD_FILES[0])), strict = True)
-    device = next(backbone.parameters()).device
+    device = compute_device(backbone)
     # The head trains in fp32 over the 16-bit backbone, as the Laya head does.
     model = ClefDecisionModel(backbone, head.to(device = device, dtype = torch.float32))
     config["load_in_4bit"] = bool(load_in_4bit)
@@ -1092,7 +1093,7 @@ def _clef_loss_scaler(model, args):
     (#14439); not fp16 = True, which also means autocast, Apex and DeepSpeed / FSDP fp16 engines."""
     from .loader_utils import deepspeed_zero_stage, fsdp_version_requested
 
-    device = next(model.parameters()).device
+    device = compute_device(model)
     if (
         not _clef_forced_float32(model)
         or device.type not in ("cuda", "xpu")
@@ -1122,7 +1123,7 @@ def _clef_mixed_precision(model, args) -> None:
         args.fp16, args.bf16 = False, True
     elif not args.fp16 and not args.bf16:
         # float32 norms (UNSLOTH_HIGH_PRECISION_LAYERNORM) beside 16-bit projections only run under autocast.
-        amp = _clef_amp_dtype(model, next(model.parameters()).device)
+        amp = _clef_amp_dtype(model, compute_device(model))
         args.bf16 = amp == torch.bfloat16
         args.fp16 = amp == torch.float16
     precision = "bf16" if args.bf16 else "fp16" if args.fp16 else "no"
@@ -1426,7 +1427,7 @@ def _logits(
     pad_token_id: int,
     batch_size: int = 16,
 ) -> list:
-    device = next(model.parameters()).device
+    device = compute_device(model)
     amp_dtype = _amp_dtype(device)
     collate = DecisionDataCollator(pad_token_id)
     was_training = model.training

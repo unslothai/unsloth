@@ -286,25 +286,10 @@ def other_inference_request_count(
         return max(0, active) + (_pending if include_pending else 0)
 
 
-def other_preview_inflight_count(current_request_counted: bool = True) -> int:
-    """Preview (/p/) requests in flight other than the current route call."""
-    with _lock:
-        active = _preview_inflight
-        if current_request_counted and active > 0:
-            active -= 1
-        return max(0, active)
-
-
 def other_admitted_inference_count() -> int:
     """Admitted non-preview requests only, so a pre-auth request cannot block a preview swap."""
     with _lock:
         return _admitted_inference
-
-
-def other_non_preview_pending_count() -> int:
-    """Counts queued non-preview requests, which would otherwise start on a model a preview swapped in."""
-    with _lock:
-        return max(0, _pending - _preview_pending)
 
 
 def note_preview_swap() -> None:

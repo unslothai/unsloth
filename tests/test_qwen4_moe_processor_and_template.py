@@ -192,8 +192,7 @@ def test_loader_applies_the_compat_template_only_without_one():
 
 
 def _hub_like_repo(tmp_path):
-    """As a Hub id resolves it: the root has no tokenizer.json (its tiktoken file converts only from a local folder),
-    the conventional tokenizer lives in tokenizer-compat/."""
+    """As a Hub id resolves: tokenizer in tokenizer-compat/."""
     repo = _qwen4_like_repo(tmp_path)
     compat = tmp_path / "tokenizer-compat"
     os.replace(tmp_path / "tokenizer.json", compat / "tokenizer.json")

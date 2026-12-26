@@ -12,7 +12,7 @@ export interface ClearAllChatsSummary {
   description?: Message;
 }
 
-// A failed store reports no failed ids, so an empty failure list alone is not success.
+// A failed store reports no failed ids, so an empty list alone is not success.
 export function clearAllChatsSucceeded(result: ClearStoredChatsResult): boolean {
   return (
     result.backend !== "failed" &&
@@ -21,7 +21,6 @@ export function clearAllChatsSucceeded(result: ClearStoredChatsResult): boolean 
   );
 }
 
-/** `remaining` is read only when a store failed without naming the chats it kept. */
 export function summarizeClearAllChats(
   result: ClearStoredChatsResult,
   remaining: number,

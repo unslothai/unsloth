@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""--preempt-ram follows the bundled build's markers: the KV preemption change (common/) for every
-multi-slot plan, plus libllama's row pool preemption for DeepSeek-V4 / V4.1."""
-
 from __future__ import annotations
 
 import difflib
@@ -29,7 +26,7 @@ from test_llama_cpp_placement import (  # noqa: E402, F401 -- fixtures by name
 )
 
 GIB = 1024**3
-# Before any test wraps it (the Qwen4 helper patches placement._launch).
+# Captured before any test wraps placement._launch.
 _ORIG_LAUNCH = placement._launch
 
 
@@ -38,10 +35,7 @@ def _auto(monkeypatch):
     monkeypatch.delenv(preempt.PREEMPT_ENV, raising = False)
     monkeypatch.delenv(preempt.DSV4_POOL_ENV, raising = False)
     monkeypatch.delenv("LLAMA_ARG_PREEMPT_RECOMPUTE", raising = False)
-    # binary_scan keys every answer on the file's identity (path, inode, size, mtime): fresh files reprobe.
-
-
-# ------------------------------------------------------------------ marker probe
+    # binary_scan caches on file identity, so fresh files reprobe.
 
 
 def _build(
@@ -53,8 +47,6 @@ def _build(
     common_name: str = "libllama-common.so.0",
     core_name: str = "libllama.so.0",
 ):
-    """A fake bundled build: llama-server naming its libs (DT_NEEDED stand-in) and the libs beside it.
-    ``preempt_in``: "server", "common", "impl" or None; ``pool``: libllama (or the static server) has the row pool."""
     root.mkdir(parents = True, exist_ok = True)
     pre = b"\0.set_env LLAMA_ARG_PREEMPT_RAM\0"
     pool_bytes = b"\0LLAMA_DSV4_PREEMPT_POOL\0"
@@ -85,7 +77,7 @@ def _build(
         ("server", True, (True, True, False)),
         ("common", False, (True, False, False)),
         (None, False, (False, False, False)),
-        # The pool marker alone parks nothing: the server has no --preempt-ram.
+        # The pool marker alone parks nothing without --preempt-ram.
         (None, True, (False, False, False)),
     ],
 )
@@ -122,7 +114,6 @@ def test_missing_or_unreadable_build_fails_closed(tmp_path):
 
 
 def test_a_rebuilt_library_is_reprobed(tmp_path):
-    """The cache keys on (path, mtime, size): swapping the bundled build is seen without a restart."""
     binary = _build(tmp_path, preempt_in = "common", pool = False)
     assert lc._server_preempt_markers(binary) == (True, False, False)
     core = tmp_path / "libllama.so.0"
@@ -132,10 +123,7 @@ def test_a_rebuilt_library_is_reprobed(tmp_path):
     assert lc._server_preempt_markers(binary) == (True, True, False)
 
 
-# ------------------------------------------------------------------ launch plans
-
-# (preemption, DeepSeek-V4 row pool, resident pins, waits for a free row): "parking_no_resident" is r14.2: it
-# parks, but without --kv-resident-seqs every slot keeps its own sliding window, so Studio stays dormant.
+# Tuple: (preemption, DeepSeek-V4 row pool, resident pins, waits for a free row).
 MARKER_CASES = {
     "neither": (False, False, False, False),
     "parking_no_resident": (True, False, False, False),
@@ -185,7 +173,6 @@ def _dsv41_160k(
     kill = None,
     pool_kill = None,
 ):
-    """DeepSeek-V4.1-Flash UD-IQ1_S on one RTX 5090 (32 GB), 241 GiB host, 160K context, 2 slots."""
     (tmp_path).mkdir(parents = True, exist_ok = True)
     if kill is not None:
         monkeypatch.setenv(preempt.PREEMPT_ENV, kill)
@@ -193,7 +180,7 @@ def _dsv41_160k(
         monkeypatch.setenv(preempt.DSV4_POOL_ENV, pool_kill)
     _with_markers(monkeypatch, markers)
     backend, gguf, sidecar = placement._dsv41_spilled_backend(tmp_path, monkeypatch)
-    # The DSV4 KV pool at 160K: priced, not left to the host bound.
+    # The DSV4 KV pool is priced here, not left to the host bound.
     backend._estimate_kv_cache_bytes = lambda n, *a, n_parallel = 1, **k: int(n) * 48 * 1024
     result = _ORIG_LAUNCH(
         backend,
@@ -217,7 +204,6 @@ def _qwen4_hybrid(
     from_default = False,
     n_ctx = 65536,
 ):
-    """A spilled hybrid (Gated DeltaNet + attention) Qwen4 MoE on a 24 GB card, 128 GiB host."""
     tmp_path.mkdir(parents = True, exist_ok = True)
     if kill is not None:
         monkeypatch.setenv(preempt.PREEMPT_ENV, kill)
@@ -267,7 +253,6 @@ class TestDeepSeekV41:
             assert _without_preempt(cmd) == base
             assert backend._preempt_dsv4_pool is True
         else:
-            # Today's plan exactly.
             assert cmd == base
             assert backend._preempt_dsv4_pool is False
         assert "--preempt-recompute" not in cmd
@@ -293,8 +278,7 @@ class TestQwen4Hybrid:
         if case in ("neither", "parking_no_resident", "hybrid_unfixed"):
             assert cmd == base
         else:
-            # The pool marker is DeepSeek's alone: a Qwen4 plan is the same with or without it. No
-            # sliding window to reprice and two slots keep their two recurrent rows: no resident cap.
+            # The pool marker is DeepSeek's alone: a Qwen4 plan is the same with or without it.
             assert int(_flag(cmd, "--preempt-ram")) > 0, cmd
             assert "--kv-resident-seqs" not in cmd, cmd
             assert _without_preempt(cmd) == base
@@ -310,8 +294,7 @@ class TestQwen4Hybrid:
     def test_default_slots_keep_todays_slot_floor(
         self, tmp_path, monkeypatch, _moe_cache_host, _floor_case
     ):
-        """Parking never changes today's slot choice (single-user settings and context ride on it): the
-        reasoning C/N floor still cuts the default 4 slots to 2, and the 2 slots park."""
+        """Parking never changes today's slot choice; single-user settings and context ride on it."""
         _, base, _ = _qwen4_hybrid(
             tmp_path / "base",
             monkeypatch,
@@ -334,9 +317,6 @@ class TestQwen4Hybrid:
         assert _without_preempt(cmd) == base
 
 
-# ------------------------------------------------------------------ golden argv diff
-
-
 def _diff(name, base, cmd):
     lines = list(
         difflib.unified_diff(
@@ -347,11 +327,8 @@ def _diff(name, base, cmd):
 
 
 def test_golden_argv_diff(tmp_path, monkeypatch, _moe_cache_host, _floor_case, capsys):
-    """Markers absent: the argv equals the markerless (main) plan. Markers present: the only change is
-    --preempt-ram (single slot: none). The diff is printed (pytest -s) for review."""
     report = []
 
-    # Single slot: nothing to park, byte-identical either way.
     _, single_base, _ = _qwen4_hybrid(
         tmp_path / "s0", monkeypatch, MARKER_CASES["neither"], n_parallel = 1
     )

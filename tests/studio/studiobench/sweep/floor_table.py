@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Per-metric detection floor and three gates; the floor is the same build run against itself."""
 
 from __future__ import annotations
 
@@ -13,7 +12,6 @@ import sys
 from pathlib import Path
 
 if __package__ in (None, ""):  # pragma: no cover
-    # Allows running the file directly by path.
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from tests.studio.studiobench.runtime.ab import failed_invalidating_gates  # noqa: E402
@@ -37,7 +35,6 @@ DIFFERENCE_METRICS: frozenset[str] = frozenset({"stream_time_in_jank_pct", "stre
 
 
 def _action_timings(records: list[dict], cid: str) -> dict[str, float]:
-    """Skip actions that did not run or whose own assertion failed; their timings read falsely fast."""
     out: dict[str, float] = {}
     for name, row in _actions_for(records, cid).items():
         if not row.get("ran") or row.get("expect_ok") is False:
@@ -45,7 +42,7 @@ def _action_timings(records: list[dict], cid: str) -> dict[str, float]:
         for key, value in (row.get("timings") or {}).items():
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 out[f"{name}.{key}"] = float(value)
-        # Counts are correctness invariants: a falling count (e.g. truncated clipboard) is a regression.
+        # Counts are correctness invariants: a falling count is a regression.
         for key, value in (row.get("counts") or {}).items():
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 out[f"{name}.count.{key}"] = float(value)
@@ -53,7 +50,6 @@ def _action_timings(records: list[dict], cid: str) -> dict[str, float]:
 
 
 def sessions_in(records: list[dict]) -> set[str]:
-    """Every `session_id` that produced a completed cell in this payload."""
     return {
         r.get("session_id")
         for r in records
@@ -62,11 +58,11 @@ def sessions_in(records: list[dict]) -> set[str]:
 
 
 def refuse_collisions(records: list[dict]) -> None:
-    """Refuse cells completed in two sessions: pooling them averages contending runs."""
+    """Refuse cells completed in two sessions: pooling averages contending runs."""
     collided = collided_cells(records)
     if not collided:
         return
-    # Sequential re-runs are not collisions; refuse overlapping sessions and any with no timing evidence.
+    # Sequential re-runs pass; overlapping or untimed sessions are refused.
     guilty: set[str] = set()
     for sessions in collided.values():
         guilty |= sessions
@@ -102,7 +98,6 @@ def refuse_collisions(records: list[dict]) -> None:
 
 
 def collided_cells(records: list[dict]) -> dict[str, set[str]]:
-    """Refuse a cell id completed under two sessions; several sessions alone, as in a resume, are fine"""
     seen: dict[str, set[str]] = {}
     for r in records:
         if r.get("row_type") == "cell" and r.get("completed") and r.get("cell_id"):
@@ -111,7 +106,6 @@ def collided_cells(records: list[dict]) -> dict[str, set[str]]:
 
 
 def session_spans(records: list[dict]) -> dict[str, tuple[int, int]]:
-    """{session: (first row index, last row index)} over the file as written."""
     spans: dict[str, list[int]] = {}
     for i, row in enumerate(records):
         sid = row.get("session_id")
@@ -126,7 +120,6 @@ def session_spans(records: list[dict]) -> dict[str, tuple[int, int]]:
 
 
 def session_clocks(records: list[dict]) -> dict[str, tuple[float, float]]:
-    """Session wall-clock spans; a session missing started_at or ts_ms is omitted, never guessed."""
     import datetime
 
     starts: dict[str, float] = {}
@@ -150,7 +143,6 @@ def session_clocks(records: list[dict]) -> dict[str, tuple[float, float]]:
 def concurrent_sessions(
     records: list[dict], only: set[str] | None = None
 ) -> tuple[str, tuple[str, str] | None]:
-    """Overlap check from clock spans and file order; unknown is not sequential, so it is refused."""
     spans = {k: v for k, v in session_spans(records).items() if only is None or k in only}
     order = sorted(spans.items(), key = lambda kv: kv[1][0])
     for (first, a), (second, b) in zip(order, order[1:]):
@@ -167,12 +159,11 @@ def concurrent_sessions(
 
 
 def cell_metrics(records: list[dict], session: str | None = None) -> dict[str, dict[str, float]]:
-    """Refuses cells completed in two sessions unless a session is named (the escape hatch)."""
+    """Refuses cells completed in two sessions unless one is named."""
     if session is None:
         refuse_collisions(records)
-        # Last attempt that wrote anything wins; `session=` skips it for concurrent sessions.
         records = list(latest_attempt_rows(records))
-    # Gate-failed cells are not readings: upstream gates are advisory, so timings mislead.
+    # Gate-failed cells are not readings: their timings mislead.
     gate_failures = failed_invalidating_gates(records)
 
     out: dict[str, dict[str, float]] = {}
@@ -186,11 +177,11 @@ def cell_metrics(records: list[dict], session: str | None = None) -> dict[str, d
         if str(row.get("cell_id")) in gate_failures:
             continue
         cid = row["cell_id"]
-        # Scoped to this cell's own attempt: `--resume` re-runs a died cell into the same file.
+        # `--resume` re-runs a died cell into the same file: keep this attempt only.
         sid = row.get("session_id")
         own = [r for r in records if r.get("cell_id") == cid and r.get("session_id") == sid]
         vals: dict[str, float] = _action_timings(own, cid)
-        # Setup is dropped: Playwright's actionability script would set the `max_frame_ms` floor.
+        # Playwright's setup script would set the `max_frame_ms` floor.
         windows = [
             w
             for w in own
@@ -216,7 +207,6 @@ def rep_of(cell_id: str) -> str:
 
 
 def cell_sessions(records: list[dict]) -> dict[str, str]:
-    """Session id of each completed cell, resolved through latest_attempt_rows like cell_metrics."""
     out: dict[str, str] = {}
     for row in latest_attempt_rows(records):
         if row.get("row_type") == "cell" and row.get("completed"):
@@ -225,10 +215,9 @@ def cell_sessions(records: list[dict]) -> dict[str, str]:
 
 
 def paired(records: list[dict], shard: str = "") -> dict[str, list[tuple[float, float]]]:
-    """Pairs base with treatment per shard, rung, repetition and session, so resumed arms never pair."""
     # Session is part of the key: two sessions both produce `rep0`.
     refuse_collisions(records)
-    # Supersede once here, or a re-run ladder pairs once per session and pools a rep twice.
+    # Supersede once here, or a re-run ladder pools a rep twice.
     records = list(latest_attempt_rows(records))
     by_key: dict[tuple[str, str, str, str], dict[str, dict[str, float]]] = collections.defaultdict(
         dict
@@ -243,7 +232,6 @@ def paired(records: list[dict], shard: str = "") -> dict[str, list[tuple[float, 
             continue
         for metric in set(sides["base"]) & set(sides["treatment"]):
             b, t = sides["base"][metric], sides["treatment"][metric]
-            # Zero base is a real reading for jank metrics; those are compared by difference.
             if metric in DIFFERENCE_METRICS:
                 if math.isfinite(b) and math.isfinite(t):
                     out[metric].append((b, t))
@@ -253,7 +241,6 @@ def paired(records: list[dict], shard: str = "") -> dict[str, list[tuple[float, 
 
 
 def tiers_of(records: list[dict]) -> set[str]:
-    """Every tier named by any run_meta row, since the recorder appends a second header per run."""
     return {str(r.get("tier") or "?") for r in records if r.get("row_type") == "run_meta"} or {"?"}
 
 
@@ -265,13 +252,11 @@ def tier_of(records: list[dict]) -> str:
 
 
 def corpora_of(records: list[dict]) -> set[str]:
-    """Every corpus_hash across all run_meta rows, not the first, since the recorder appends headers."""
     found = {str(r.get("corpus_hash") or "?") for r in records if r.get("row_type") == "run_meta"}
     return found or {"?"}
 
 
 def corpus_of(records: list[dict]) -> str:
-    """The one corpus a payload was recorded on, or a refusal if it holds more than one."""
     corpora = corpora_of(records)
     if len(corpora) > 1:
         raise SystemExit(
@@ -290,13 +275,12 @@ def read_rows(path: Path) -> list[dict]:
 
 
 def load(paths: list[Path]) -> tuple[dict[str, list[tuple[float, float]]], set[str]]:
-    """Pools paired ratios across shards; tiers come back too, since mixed tiers are not one measurement."""
     pooled: dict[str, list[tuple[float, float]]] = collections.defaultdict(list)
     tiers: set[str] = set()
     corpora: set[str] = set()
     for path in paths:
         records = read_rows(path)
-        # Refused, not warned: a probed run measured the probe. No flag overrides it.
+        # A probed run measured the probe; deliberately no override flag.
         refuse_if_probed(records, str(path))
         tiers |= tiers_of(records)
         corpora.add(corpus_of(records))
@@ -308,7 +292,6 @@ def load(paths: list[Path]) -> tuple[dict[str, list[tuple[float, float]]], set[s
             f"fast-tier film and a standard-tier film are different measurements of "
             f"the same action, not repetitions of one."
         )
-    # Corpus hash covers generator params and unit bytes; pooling v1 with v2 is invalid.
     if len(corpora) > 1:
         raise SystemExit(
             f"refusing to pool payloads built on different corpora: "
@@ -320,11 +303,9 @@ def load(paths: list[Path]) -> tuple[dict[str, list[tuple[float, float]]], set[s
 
 
 def partial_censoring(paths: list[Path]) -> dict[str, str]:
-    """Metrics censored on some rungs only, judged over every shard together, since pooling biases them."""
     everything: list[dict] = []
     for path in paths:
-        # Drop superseded attempts as `paired` does, and suffix the shard because sharding restarts
-        # the rep counter; suffix keeps `cell_id.split(".", 1)[0]` as the rung.
+        # The shard suffix keeps reps distinct and `cid.split(".", 1)[0]` as the rung.
         shard = str(path.parent.name)
         for row in latest_attempt_rows(read_rows(path)):
             row = dict(row)
@@ -340,7 +321,6 @@ def partial_censoring(paths: list[Path]) -> dict[str, str]:
 
 
 def censorable_metrics(records: list[dict]) -> set[str]:
-    """Every metric this payload censored anywhere, which is the set worth asking about."""
     return set(payload_rules.censored_metrics(records))
 
 
@@ -350,7 +330,6 @@ def summarise(paths: list[Path]) -> dict[str, dict[str, float]]:
     censoring = partial_censoring(paths)
     for metric, rows in pooled.items():
         if metric in DIFFERENCE_METRICS:
-            # Same gates in the metric's own unit, so delta and spread are percentage points.
             diffs = [t - b for b, t in rows]
             # Zero difference is a tie: direction needs one moved pair and no reversed pair.
             nonzero = [d for d in diffs if d != 0.0]
@@ -371,13 +350,10 @@ def summarise(paths: list[Path]) -> dict[str, dict[str, float]]:
             "base": statistics.fmean(b for b, _ in rows),
             "treat": statistics.fmean(t for _, t in rows),
             "delta_pct": (statistics.fmean(ratios) - 1.0) * 100.0,
-            # Gate 2: do the pairs agree on the sign?
             "consistent": all(r > 1.0 for r in ratios) or all(r < 1.0 for r in ratios),
-            # Spread of paired ratios: the detection floor on a null control, gate 3 on a result.
             "spread_pct": (max(ratios) - min(ratios)) * 100.0,
             "difference": False,
         }
-        # Labelled, not dropped or raised: `open_ms` is censored above 100K on every standard run.
         if metric in censoring:
             out[metric]["poolable"] = False
             out[metric]["censoring"] = censoring[metric]
@@ -389,7 +365,7 @@ def verdict_for(
     floor: dict | None,
     is_count: bool = False,
 ) -> tuple[float | None, str]:
-    """Gate 1 floor is max(|null delta|, null spread), since null arms carry a systematic label offset."""
+    """The floor includes null spread because null arms carry a systematic label offset."""
     if floor is None:
         return None, "no floor measured"
     f = max(abs(floor["delta_pct"]), floor["spread_pct"])
@@ -400,18 +376,15 @@ def verdict_for(
     if stat["n"] > 1 and stat["spread_pct"] > abs(stat["delta_pct"]):
         return f, "VOID (effect under its own scatter)"
     if is_count:
-        # For a count invariant, falling is a loss, not an improvement.
         return f, ("LOST (invariant fell)" if stat["delta_pct"] < 0 else "gained")
     return f, ("faster" if stat["delta_pct"] < 0 else "SLOWER")
 
 
 def is_count_metric(metric: str) -> bool:
-    """`action.count.key` is an invariant; `action.key` and the frame metrics are timings."""
     return ".count." in metric
 
 
 def merged_meta(paths: list[Path]) -> tuple[dict | None, list[str]]:
-    """Merged run_meta over every shard and header, since a resumed run appends a second header."""
     rows: list[dict] = []
     for path in paths:
         rows += read_rows(path)
@@ -442,7 +415,6 @@ def render(
             f"built on {floor_corpus[:16]}: a floor is the scatter of THIS film, and a "
             f"different corpus is a different film. Re-run the null control."
         )
-    # Check the full comparability identity via `explain_incomparable`, not just tier and corpus.
     if floor_meta is not None:
         meta, conflicts = merged_meta(paths)
         if meta is None:
@@ -480,15 +452,13 @@ def render(
     marked = False
     for metric in sorted(stats, key = lambda m: (m in METRICS, m)):
         s = stats[metric]
-        # `(abs)` and `[*]` are independent caveats and both stay in the name column.
         partial = s.get("poolable") is False
         label = metric
         if s.get("difference"):
             label, marked = f"{metric} (abs)", True
-        # The floor is censored by the same rule: a survivor-only null spread can only narrow.
+        # The floor is censored too: a survivor-only null spread can only narrow.
         floor_stat = None if floors is None else floors.get(metric)
         floor_partial = floor_stat is not None and floor_stat.get("poolable") is False
-        # `[*]`: this row's number is not a ladder number; `[f]`: the null cannot judge it.
         shown = f"{label} [*]" if partial else (f"{label} [f]" if floor_partial else label)
         line = (
             f"  {shown:<28}{s['n']:>3}{s['base']:>11.1f}{s['treat']:>11.1f}"
@@ -528,7 +498,6 @@ def render(
 
 
 def shards_of(pattern: str) -> list[Path]:
-    """`outputs/sbench_mine*` to every shard's payload, in a stable order."""
     root = Path(pattern).parent if "/" in pattern else Path(".")
     stem = Path(pattern).name
     found = sorted(p / "payload.jsonl" for p in root.glob(stem) if (p / "payload.jsonl").exists())
@@ -563,7 +532,6 @@ def main(argv: list[str] | None = None) -> int:
         floor_rows = read_rows(floor_paths[0])
         floor_tier = tier_of(floor_rows)
         floor_corpus = corpus_of(floor_rows)
-        # A null whose shards disagree on identity is not one null control.
         floor_meta, floor_conflicts = merged_meta(floor_paths)
         if floor_conflicts:
             print(

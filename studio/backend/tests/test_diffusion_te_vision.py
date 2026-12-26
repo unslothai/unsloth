@@ -107,8 +107,7 @@ def test_drop_frees_the_tower_of_either_qwen3_vl_class(cls_name):
 
 
 def test_a_stub_torch_in_sys_modules_keeps_the_stand_in_a_module_and_the_drop_working(monkeypatch):
-    # Backend tests stub ``torch`` / ``torch.nn`` in sys.modules; a scope or a drop that runs then must still see the
-    # real nn.Module, or the stand-in is set as a plain attribute and the drop reports no tower.
+    # With torch.nn stubbed in sys.modules, scope and drop must still see the real nn.Module.
     import sys
 
     from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel

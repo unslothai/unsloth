@@ -121,7 +121,7 @@ export async function getRemoteCodeScan(
   };
 }
 
-/** Fire-and-forget purge of the metadata-only cache the scan created, never weights. */
+/** Purges only the metadata cache the scan created, never weights. */
 export async function discardRemoteCodeDownload(
   modelName: string,
 ): Promise<void> {

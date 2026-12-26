@@ -1681,8 +1681,6 @@ def test_a_late_finalizer_cannot_recreate_a_deleted_accounts_workspace(monkeypat
 
 
 def test_retirement_reaps_stt_downloads_and_fences_a_parked_start(tmp_path, monkeypatch):
-    """A dictation download of a deleted account is cancelled, its engine is freed for other
-    accounts, and a start parked on remote validation cannot spawn a worker afterwards."""
     import subprocess
     import sys
 
@@ -1808,8 +1806,7 @@ def test_retirement_reaps_stt_downloads_and_fences_a_parked_start(tmp_path, monk
 def test_a_creation_in_flight_cannot_outlive_the_rename_that_retires_the_roots(
     monkeypatch, tmp_path
 ):
-    """The tombstone is only consulted once the roots are gone, so the check and the mkdir must
-    share the retirement lock: otherwise a finalizer that passed the check recreates the account."""
+    """The tombstone check and mkdir must share the retirement lock, or the account is recreated."""
     from routes.accounts import retire_account_roots
     from state import active_generations
     from utils.paths import storage_roots
@@ -1880,8 +1877,7 @@ def test_a_creation_in_flight_cannot_outlive_the_rename_that_retires_the_roots(
 def test_deleting_an_account_cancels_its_image_generation_and_keeps_its_roots(
     monkeypatch, tmp_path, engine
 ):
-    """An image render holds the GPU and the account's uploads, and its gallery write would hit the
-    retired root as a 500; retirement must stop it and refuse until it has drained, like video."""
+    """Retirement must stop an image render and refuse until it has drained."""
     from core.inference import diffusion, sd_cpp_backend
     from hub.services.models import account_access as access
     from routes.accounts import retire_account_roots

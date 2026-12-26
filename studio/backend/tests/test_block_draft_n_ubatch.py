@@ -101,7 +101,7 @@ def test_a_24gb_card_launches_and_prices_the_runtime_draft_ubatch(tmp_path, monk
     cmd, priced = _launch(tmp_path, monkeypatch)
     assert h.last(cmd, "--spec-draft-n-ubatch") == "64"
     assert cmd.count("--spec-draft-n-ubatch") == 1
-    # The ubatch raise gates price the draft at 64, never at a target ubatch rung.
+    # The raise gates price the draft at 64, never at a target ubatch rung.
     assert 64 in priced and not LADDER & set(priced)
 
 

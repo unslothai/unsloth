@@ -24,7 +24,9 @@
   copies of the other stages plus their trained weights, broadcast from the stage that trained them), then runs
   the one-GPU path; the next training step splits it again. Exports run on rank 0 only; the other ranks wait
   on the rendezvous store (no collective timeout). An adapter save_pretrained gathers the LoRA weights only.
-- GRPO / DPO / other RL trainers, vLLM and full finetuning are refused (v1).
+- DPO, KTO, ORPO, GRPO and every trainer or argument with a loss of its own: the last stage runs the trainer's
+  unchanged step and the other stages serve its model calls, rollouts included (models/pp_driver.py). vLLM and
+  full finetuning are refused.
 """
 
 from __future__ import annotations
@@ -783,6 +785,74 @@ def _refuse_unmatched_lr_groups(args, model, layout):
         )
 
 
+def driver_reason(
+    trainer_cls,
+    args,
+    compute_loss_func = None,
+):
+    """Why this trainer's loss is not the causal LM loss the pipeline schedule computes on `labels`: its own step
+    then runs on the last stage's rank (models/pp_driver.py). None: the schedule runs it."""
+    builtin = ("transformers.", "trl.", "unsloth", "Unsloth")
+    classes = _trainer_classes(trainer_cls)
+    kind = next(
+        (
+            c
+            for c in classes
+            if (c.__module__.startswith(builtin) or c.__name__.startswith("Unsloth"))
+            # UnslothTrainer only adds optimizer groups: judge the SFTTrainer below it (overrides still checked).
+            and not _is_shipped_unsloth_trainer(c)
+        ),
+        None,
+    )
+    if kind is not None and kind.__name__ not in _ALLOWED_TRAINERS:
+        return f"{kind.__name__} computes its own loss"
+    for cls in classes:
+        if cls.__name__ in _ALLOWED_TRAINERS:
+            break
+        for method in ("compute_loss", "training_step"):
+            if method in cls.__dict__:
+                return f"{cls.__name__} overrides {method}"
+    if compute_loss_func is not None:
+        return "Trainer(compute_loss_func = ...) computes the loss"
+    if getattr(args, "label_smoothing_factor", 0) or 0:
+        return "label_smoothing_factor changes the loss"
+    loss_type = getattr(args, "loss_type", None)
+    loss_type = getattr(loss_type, "value", loss_type)
+    if (
+        isinstance(loss_type, str)
+        and loss_type.lower() != "nll"
+        and any("SFT" in cls.__name__ for cls in type(args).__mro__)
+    ):
+        # MRO: UnslothTrainingArguments lacks "SFT".
+        return f'SFTConfig(loss_type = "{loss_type}") changes the loss'
+    return None
+
+
+def _driver_blocker(layout, model):
+    """What a trainer step on the last stage (models/pp_driver.py) does not run with, or None."""
+    from .pp_schedules import schedule_spec
+
+    if getattr(layout, "fsdp2", False) and getattr(layout, "dp", 1) > 1:
+        return "native FSDP2 over the replicas (DDP replicas run)"
+    try:
+        spec = schedule_spec(layout.schedule)
+    except Exception:
+        return None  # the split names an unknown schedule
+    if spec.multi:
+        return f"the {spec.name} schedule (use gpipe or 1f1b)"
+    if isinstance(model, nn.Module):
+        from .pp_native import _find_parts
+        try:
+            parts = _find_parts(model)
+        except Exception:
+            return None  # the split says what it cannot find
+        if parts.adapter is not None or callable(
+            getattr(type(parts.decoder), "pipeline_stage_forward", None)
+        ):
+            return f"{type(parts.inner).__name__} (its stages run through a forward of their own)"
+    return None
+
+
 def pp_trainer_refusals(
     trainer_cls,
     args,
@@ -795,37 +865,12 @@ def pp_trainer_refusals(
 ):
     """Before Trainer.__init__ splits anything: the trainers / arguments the pipeline step cannot honour."""
     hint = _hint()
-    builtin = ("transformers.", "trl.", "unsloth", "Unsloth")
-    kind = next(
-        (
-            c
-            for c in _trainer_classes(trainer_cls)
-            if (c.__module__.startswith(builtin) or c.__name__.startswith("Unsloth"))
-            # UnslothTrainer only adds optimizer groups: judge the SFTTrainer below it (overrides still checked).
-            and not _is_shipped_unsloth_trainer(c)
-        ),
-        None,
-    )
-    if kind is not None and kind.__name__ not in _ALLOWED_TRAINERS:
+    needs = driver_reason(trainer_cls, args, compute_loss_func)
+    blocked = needs and _driver_blocker(layout, model)
+    if blocked:
         raise NotImplementedError(
-            f"Unsloth: {layout.env_vars} (pipeline parallel) trains with the Trainer / SFTTrainer only in v1; "
-            f"{kind.__name__} (GRPO / DPO / other RL trainers need the whole model per rank for their rollouts / "
-            f"reference logits) is not supported.{hint}"
-        )
-    for cls in _trainer_classes(trainer_cls):
-        if cls.__name__ in _ALLOWED_TRAINERS:
-            break
-        for method in ("compute_loss", "training_step"):
-            if method in cls.__dict__:
-                raise NotImplementedError(
-                    f"Unsloth: {layout.env_vars} (pipeline parallel): {cls.__name__} overrides {method}, but under "
-                    "pipeline parallel the loss is computed by the pipeline schedule (the causal LM loss on "
-                    f"`labels`), so the override would be skipped.{hint}"
-                )
-    if compute_loss_func is not None:
-        raise NotImplementedError(
-            f"Unsloth: {layout.env_vars} (pipeline parallel): Trainer(compute_loss_func = ...) would be skipped, "
-            f"the pipeline schedule computes the causal LM loss on `labels`.{hint}"
+            f"Unsloth: {layout.env_vars} (pipeline parallel): {needs}, so the last stage runs the trainer's own "
+            f"step and the other stages serve it, which does not support {blocked} yet.{hint}"
         )
     from ._qat_distill import qat_distill_config
 
@@ -849,18 +894,6 @@ def pp_trainer_refusals(
         problems.append(
             "UnslothTrainer with q_galore_config (Q-GaLore is not verified on pipeline stages)"
         )
-    if getattr(args, "label_smoothing_factor", 0) or 0:
-        problems.append("label_smoothing_factor (the pipeline computes the plain causal LM loss)")
-    loss_type = getattr(args, "loss_type", None)
-    if (
-        isinstance(loss_type, str)
-        and loss_type.lower() != "nll"
-        and any("SFT" in cls.__name__ for cls in type(args).__mro__)
-    ):
-        # MRO: UnslothTrainingArguments lacks "SFT"; SFTTrainer.compute_loss applies DFT, the schedule never calls it.
-        problems.append(
-            f'SFTConfig(loss_type = "{loss_type}") (the pipeline computes the plain causal LM loss; use "nll")'
-        )
     if getattr(args, "deepspeed", None):
         problems.append("DeepSpeed")
     if getattr(args, "fsdp", None) or getattr(args, "parallelism_config", None) is not None:
@@ -883,7 +916,10 @@ def pp_trainer_refusals(
             + "."
             + hint
         )
-    _refuse_split_router_aux_at_init(trainer_cls, args, layout, model, train_dataset, eval_dataset)
+    if needs is None:
+        _refuse_split_router_aux_at_init(
+            trainer_cls, args, layout, model, train_dataset, eval_dataset
+        )
     _refuse_uncarried_router_aux_at_init(trainer_cls, args, model)
     _refuse_unmatched_lr_groups(args, model, layout)
 
@@ -2092,6 +2128,11 @@ def _pp_training_step(
 ):
     stage = self.__dict__["_unsloth_pipeline_parallel"]
     _note_trained(stage)
+    driver = stage.__dict__.get("_unsloth_pp_driver")
+    if driver is not None and driver.keeper is not None:
+        driver.keeper.pp_pass = (
+            None  # an earlier DPO / GRPO trainer sized its own passes on this model
+        )
     model.train()
     if hasattr(self.optimizer, "train") and callable(self.optimizer.train):
         self.optimizer.train()
@@ -2551,9 +2592,14 @@ def pp_trainer_setup(trainer):
 
         trainer.__dict__["create_optimizer"] = create_optimizer_pp
         sync["_unsloth_pp_hooked"] = True
-    _print_rank0(
-        f"Unsloth: Trainer under {_env_vars(stage)}: {stage}; every step runs through the pipeline schedule."
-    )
+    needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
+    if needs is not None:
+        from .pp_driver import install
+        install(trainer, stage)
+        how = f"{needs}: the last stage runs the trainer's step over all stages"
+    else:
+        how = "every step runs through the pipeline schedule"
+    _print_rank0(f"Unsloth: Trainer under {_env_vars(stage)}: {stage}; {how}.")
     note = _one_card_note(stage, trainer.args)
     if note is not None:
         _print_rank0(note)

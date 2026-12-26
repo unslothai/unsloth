@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm gfx11 Triton conv3d for video VAEs (vendored from ROCm/aiter): gating, MIOpen fallback, memory check,
-uncovered shapes, license headers, and the vendored kernels' numerics under the Triton interpreter (no GPU)."""
-
 from __future__ import annotations
 
 import os
@@ -30,8 +27,6 @@ GiB = 1 << 30
 
 
 class _Kernels:
-    """Stand-in for the vendored module: the real route / size helpers when Triton imports, F.conv3d as the kernel."""
-
     def __init__(self, fail = None):
         self.calls = 0
         self.fail = fail
@@ -55,7 +50,6 @@ class _Kernels:
 
 @pytest.fixture
 def gpu(monkeypatch):
-    """A gfx1151 ROCm card with plenty of free memory; CPU tensors stand in for device tensors."""
     for k in (R.ENABLE_ENV, R.LEGACY_ENABLE_ENV, R.WINOGRAD_ENV):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setenv(R.SELFCHECK_ENV, "0")
@@ -137,8 +131,8 @@ def test_env_on_routes_any_vae_class(gpu, monkeypatch):
 def test_env_routes_and_matches_stock(gpu, monkeypatch, env):
     monkeypatch.setenv(env, "1")
     vae = _vae()
-    assert R.install(vae) == 2  # the two Conv3d; Conv2d untouched
-    assert R.install(vae) == 0  # idempotent
+    assert R.install(vae) == 2
+    assert R.install(vae) == 0
     x = _x()
     with torch.no_grad():
         y = vae.conv(x)
@@ -171,7 +165,7 @@ def test_stock_when_autograd_records_or_dtype_or_compiling(gpu, monkeypatch):
     R.install(vae)
     vae.conv(_x())  # grad enabled + weight requires grad: no Triton backward, so MIOpen
     with torch.no_grad():
-        vae.float().conv(_x().float())  # fp32
+        vae.float().conv(_x().float())
         vae.bfloat16()
         monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
         vae.conv(_x())
@@ -361,8 +355,7 @@ def test_direct_kernels_keep_spatial_sizes_out_of_the_compile_key():
     ],
 )
 def test_pack_cache_never_pins_the_source_weight(shape, getter, cache):
-    # A pack that is a view of the weight (contiguous, reduction already a multiple of the block) keeps the weight
-    # alive through _base; caching it would stop the weakref finalizer from ever dropping the entry.
+    # A pack viewing the weight keeps it alive through _base; caching it would block the finalizer.
     import gc
     import weakref
 
@@ -377,7 +370,7 @@ def test_pack_cache_never_pins_the_source_weight(shape, getter, cache):
         again = getattr(P, getter)(conv.weight)[0]
     torch.testing.assert_close(pack, again)
     if pack.untyped_storage().data_ptr() != conv.weight.untyped_storage().data_ptr():
-        assert len(cache) == 1  # an independent pack is still cached
+        assert len(cache) == 1
     ref = weakref.ref(conv.weight)
     del conv, pack, again
     gc.collect()
@@ -553,9 +546,7 @@ def test_vendored_kernels_match_conv3d_under_triton_interpreter():
     assert r.returncode == 0 and "INTERP_OK" in r.stdout, (r.stdout + r.stderr)[-3000:]
 
 
-# ---- cold Triton cache: MIOpen until a prebuild child has compiled the variant ----
-
-# (weight, input at _conv_forward) of every distinct Wan 2.2 TI2V-5B decoder conv at 480x832 and 704x1280 (gfx1151 run).
+# (weight, input at _conv_forward) of each distinct Wan 2.2 TI2V-5B decoder conv at 480p and 720p.
 WAN_480 = [
     ([48, 48, 1, 1, 1], [1, 48, 3, 30, 52]),
     ([1024, 48, 3, 3, 3], [1, 48, 3, 32, 54]),
@@ -608,7 +599,6 @@ _O3 = (1, 1, 1)
 
 @pytest.fixture
 def cold(gpu, monkeypatch, tmp_path):
-    """The default gate (prebuild on) over an empty Triton cache dir; children recorded, never spawned."""
     cfg = pytest.importorskip("core.inference.rocm_triton_conv3d._config")
     monkeypatch.setattr(cfg, "get_arch", lambda: "gfx1151")
     monkeypatch.delenv(R.PREBUILD_ENV, raising = False)
@@ -649,7 +639,6 @@ def _keys(shapes, dtype = torch.bfloat16):
 
 
 def _wan_decoder():
-    """One bias-carrying Conv3d per distinct Wan 2.2 decoder layer, already causally padded (padding 0)."""
     vae = torch.nn.Module()
     vae.decoder = torch.nn.ModuleList()
     for w in sorted({tuple(w) for w, _x in WAN_480}):
@@ -658,8 +647,7 @@ def _wan_decoder():
 
 
 def test_tiny_inputs_compile_what_a_real_480p_and_720p_decode_loads(cold, monkeypatch):
-    """Spatial sizes are runtime ints, so the prebuild's tiny inputs plus the tuned literal shapes cover every
-    variant of both resolutions; 720p's extra variants are exactly its literal-config layers."""
+    """Spatial sizes are runtime ints, so tiny inputs plus tuned literal shapes cover both resolutions."""
     monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
     vae = _wan_decoder()
     assert R.install(vae) == len(vae.decoder)
@@ -672,9 +660,7 @@ def test_tiny_inputs_compile_what_a_real_480p_and_720p_decode_loads(cold, monkey
     assert (
         len(tiny) >= len(vae.decoder) and len(job["specs"]) - len(tiny) <= 8
     )  # only literal shapes are big
-    assert _keys(WAN_720) - _keys(
-        WAN_480
-    )  # 720p hits tuned literal configs (5 more variants measured)
+    assert _keys(WAN_720) - _keys(WAN_480)  # 720p hits tuned literal configs
 
 
 def _triton_int_class(v: int):
@@ -688,7 +674,7 @@ def _triton_int_class(v: int):
 
 
 def test_a_shrunk_prebuild_input_keeps_the_pack_volume_specialisation(cold):
-    """Tiny input must specialise D*H*W as the real one does, or the manifest lists a binary never found."""
+    """A tiny input must specialise D*H*W as the real one does, or the manifest's binary is never found."""
     pytest.importorskip("triton")
     mod = R._kernels()
     w = (128, 128, 3, 3, 3)
@@ -720,9 +706,7 @@ def test_cold_call_runs_miopen_and_queues_the_variant(cold):
         y, y2
     )
     assert cold.calls == 0 and R.COUNTS["fallback_cold"] == 2 and R.COUNTS["routed"] == 0
-    assert any(
-        k.startswith("selfcheck|") for k in R._PENDING
-    )  # self-check compiles in the child too
+    assert any(k.startswith("selfcheck|") for k in R._PENDING)
     R._kick()
     assert len(cold.kicks) == 1 and cold.kicks[0]["selfcheck"] == ["bfloat16"]
     R._child_exit(0)  # the child died before writing anything: still MIOpen, no compile here
@@ -755,7 +739,7 @@ def test_manifest_listed_variant_routes_and_matches(cold, monkeypatch):
     R.install(vae)
     x = _x((1, 8, 3, 6, 6))
     with torch.no_grad():
-        vae.conv(x)  # cold: queues the self-check
+        vae.conv(x)
         vae.conv(x)  # self-check passes in this test (SELFCHECK_ENV=0): queues the variant
     R._kick()
     path = R._manifest_path()
@@ -949,6 +933,36 @@ def test_video_load_kicks_the_router_prebuild_and_unload_cancels(cold, monkeypat
     assert not R._PENDING and R._PB.get("timer") is None
 
 
+def test_no_child_runs_beside_a_clip_that_only_just_fits(cold, monkeypatch):
+    from core.inference import diffusion_vae_prebuild as VP
+
+    armed, emptied, stopped = [], [], []
+    monkeypatch.setattr(R, "_arm_timer", lambda: armed.append(1))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(1))
+    monkeypatch.setattr(VP, "cancel_all", lambda owner = None: stopped.append(owner) or 1)
+    spec = {"device": 0, "x": [1]}
+    R._PENDING["k"] = dict(spec)
+    with R.hold_builds(True):
+        assert R._kick() is False and not cold.kicks and "k" in R._PENDING
+    # Built after the clip, once its cache is given back.
+    assert (len(armed), len(emptied), stopped) == (1, 1, [])
+    assert R._kick() is True and len(cold.kicks) == 1
+    # The next clip ends the child that is still building.
+    with R.hold_builds(True):
+        assert stopped == ["video"]
+    assert len(armed) == 1
+    R._PB["live"] = False
+    R._PENDING["k2"] = dict(spec)
+    with R.hold_builds(False):
+        assert R._kick() is True
+
+
+def test_a_failed_clip_ends_the_hold(cold):
+    with pytest.raises(RuntimeError), R.hold_builds(True):
+        raise RuntimeError("stopped")
+    assert not R._PB.get("held")
+
+
 _LTX_CONV_IN = ((1024, 128, 3, 3, 3), (1, 1, 1), (0, 1, 1), (1, 1, 1))
 _WAN_PREPACK_LITERAL = (1, 128, 123, 136, 240)
 _HIP_700 = "Triton Error [HIP]:  Code: 700, Messsage: an illegal memory access was encountered"
@@ -980,7 +994,7 @@ def _vendored():
             (0, 0, 0),
             False,
         ),
-        ((1, 32, 2, 8, 8), (1024, 32, 7, 1, 1), (1, 1, 1), (3, 0, 0), True),  # general, small
+        ((1, 32, 2, 8, 8), (1024, 32, 7, 1, 1), (1, 1, 1), (3, 0, 0), True),
         (
             (2, 600, 1, 1300, 1400),
             (8, 600, 1, 3, 3),

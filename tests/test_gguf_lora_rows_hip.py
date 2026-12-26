@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A packed GGUF or FP8 weight (+ LoRA) in one launch on Radeon (unsloth/kernels/gguf_lora_rows_hip.py): which calls it takes
-(anywhere), its products against the reference decoder in float64 and whole layers and models (on a Radeon it supports)."""
-
 import types
 
 import pytest
@@ -74,8 +71,6 @@ def taken(monkeypatch):
 
 
 class _Card(torch.Tensor):
-    """Says it is on card 0."""
-
     device = property(lambda self: torch.device("cuda", 0))
 
 
@@ -133,7 +128,6 @@ def test_a_failure_turns_it_off(monkeypatch, taken, capsys):
 
 
 def test_the_decode_route_calls_it(monkeypatch):
-    """fast_linear_forward hands over a GGUF layer with and without LoRA, not under grad and not an int8 one."""
     from unsloth.kernels import utils as U
     from unsloth.models import gguf_packed as P
 
@@ -272,7 +266,7 @@ def test_graphs_are_the_default_without_packed_experts(monkeypatch):
 
 @pytest.mark.parametrize("rows", [1, 4, 16])
 def test_every_layer_of_a_chain_takes_it(monkeypatch, taken, rows):
-    """As in a decode step: each result lies in a wider buffer and is the next layer's input."""
+    """As in a decode step: each result lies in a wider buffer and is the next input."""
     from unsloth.kernels import utils as U
     from unsloth.models import gguf_packed as P
 
@@ -313,7 +307,6 @@ def _fp8(
     kind,
     dtype = torch.bfloat16,
 ):
-    """FP8 weights with every code but NaN in them, and their scales."""
     g = torch.Generator().manual_seed(N + K)
     codes = torch.randint(0, 254, (N, K), dtype = torch.uint8, generator = g)
     codes += (codes >= 127).to(torch.uint8)  # 0x7f and 0xff are NaN
@@ -394,7 +387,7 @@ def test_products_match_float64(monkeypatch, ggml_type, N, K, R, dtype):
     monkeypatch.setattr(L, "_ENV", "all")
     packed = _packed(ggml_type, N, K)
     W = dequantize_reference(packed, ggml_type, (N, K)).double().cuda()
-    # Random blocks have scales of any size: bring the products to about 1.
+    # Random block scales vary widely: bring the products to about 1.
     size = 1 / (W.norm(dim = 1).median() + 1e-30)
     packed, g = packed.cuda(), torch.Generator().manual_seed(N + K)
     for rows in (1, 4, 8, 9, 16, 37, 128):
@@ -451,8 +444,6 @@ def test_fp8_products_match_float64(monkeypatch, N, K, kind, R, scale_dtype, dty
 @pytest.mark.parametrize("rows", [1, 4])
 @pytest.mark.parametrize("ggml_type", [12, 14], ids = ["Q4_K", "Q6_K"])
 def test_a_small_lora_keeps_its_effect(monkeypatch, ggml_type, rows):
-    """A LoRA of 0.02% of the weight, half a rounding step or less: as much of it arrives as after rounding the exact
-    product once, which is about all of it."""
     from unsloth_zoo.gguf_kernels.reference import dequantize_reference
 
     monkeypatch.setattr(L, "_ENV", "all")

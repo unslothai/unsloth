@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Artifacts are removed only after the row is gone; a same-parent rename stages the directory first."""
-
 import shutil
 from pathlib import Path
 
@@ -40,7 +38,6 @@ def _run_dir(outputs, name = "run-1"):
 
 
 def test_a_failed_row_delete_leaves_the_artifacts_intact(outputs):
-    """The regression: artifacts must not be destroyed before the row is gone."""
     run_dir = _run_dir(outputs)
     before = sorted(p.name for p in run_dir.iterdir())
 
@@ -62,7 +59,6 @@ def test_a_failed_row_delete_leaves_the_artifacts_intact(outputs):
 
 
 def test_staging_hides_the_directory_before_the_row_is_committed(outputs):
-    """Staging is a rename, so the run is logically gone the moment it succeeds."""
     run_dir = _run_dir(outputs)
 
     outcome, original, staged = training_history._delete_run_output_dir_guarded(
@@ -154,7 +150,7 @@ def test_the_outputs_root_itself_is_never_staged(outputs):
 
 
 def test_an_already_absent_directory_is_a_clean_success(outputs):
-    """Nothing to move, nothing to purge -- and a retry after a crash lands here."""
+    """A retry after a crash lands here."""
     outcome, original, staged = training_history._delete_run_output_dir_guarded(
         "run-1", str(outputs / "gone")
     )

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from loggers import get_logger
+from utils import gpu_stop
 
 logger = get_logger(__name__)
 
@@ -1356,6 +1357,7 @@ class PromptUpsamplerSidecar:
         process = self._process
         try:
             _reap(process)
+            gpu_stop.wake_card_if_it_worked(f"port {self._port}")
         finally:
             self._process = None
             self._port = None
@@ -2022,6 +2024,7 @@ def _post_chat(
     from core.inference.stt_sidecar import _close_connection_on_cancel
 
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout = _REQUEST_TIMEOUT_SECONDS)
+    gpu_stop.begin_work(f"port {port}")
     done = threading.Event()
     if cancel_event is not None:
         threading.Thread(
@@ -2041,6 +2044,7 @@ def _post_chat(
         )
         with connection.getresponse() as response:
             raw = response.read()
+            gpu_stop.end_work(f"port {port}")
             if not 200 <= response.status < 300:
                 raise RuntimeError(f"The prompt upsampler returned HTTP {response.status}.")
         body = json.loads(raw.decode("utf-8"))

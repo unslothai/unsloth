@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""detect_install_source() memo: reused while the dist-info metadata is unchanged, recomputed after a
-reinstall, never covering answers that depend on a Git checkout, and env overrides still read per call."""
+"""Tests for the detect_install_source() memo."""
 
 from __future__ import annotations
 

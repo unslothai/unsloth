@@ -293,8 +293,9 @@ def quantize(
     ws: Any,
     strength: float,
     copies: Optional[int] = None,
+    keep: bool = False,
 ) -> Optional[tuple]:
-    """``(aq, beta, q, copies)`` of one adapter: ``a`` [r, K] in the codes' basis, ``b`` [N, r], ``ws`` [N]; ``copies`` columns share p per rank (None: fewest that hold it). None when ``MAX_COPIES`` cannot hold it."""
+    """``a`` is in the codes' basis. ``keep``: exactly ``copies``; a rank they cannot hold keeps its whole B and gives up room for p."""
     import torch
 
     a, bs = a.double(), b.double() / ws.double()[:, None]
@@ -303,14 +304,14 @@ def quantize(
     s = max(abs(float(strength)), 1e-6)
     norm = a.norm(dim = 1).clamp_min(1e-30) * s
     # alpha splits a product's 14 bits between p (room up to ``hi``) and q
-    # p = 127 for a row of codes at 60 degrees to a. FLUX.3 klein's closest was at 74 (p 27 where parallel gave 127).
+    # p = 127 for a row of codes at 60 degrees to a; the closest of 11 public FLUX.3 klein LoRAs gave p = 105.
     hi = 2 * 127.0 / (_CODES_RMS * math.sqrt(a.shape[1]) * norm)
     lo = bs.abs().amax(0) / 127.0
     need = float((lo / hi).max())
-    if not need <= MAX_COPIES:  # also NaN / inf in an adapter or a zero scale
-        return None
-    least = max(1, math.ceil(need - 1e-9))
-    copies = max(least, copies or 1)
+    if not keep:
+        if not need <= MAX_COPIES:  # also NaN / inf in an adapter or a zero scale
+            return None
+        copies = max(1, math.ceil(need - 1e-9), copies or 1)
     want = (bs.pow(2).mean(0).sqrt() / (_CODES_RMS * norm)).sqrt()
     alpha = torch.maximum(torch.minimum(want, hi * copies), lo).clamp_min(1e-30)
     q = (bs / alpha[None]).round().clamp(-127, 127)
@@ -359,8 +360,20 @@ def _plain(layer: Any) -> Optional[tuple]:
     return base, rec
 
 
-def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
-    """Columns for LoRA layers of one input (no adapter: zeros) and their widened weights; each ``qdata``, a fused Linear's too, becomes a view of them. None: nothing changed."""
+def _room(layer: Any, name: str, scale: float) -> float:
+    r = layer.r[name]
+    rslora = getattr(layer, "use_rslora", {}).get(name)
+    full = abs(layer.lora_alpha[name] / (math.sqrt(r) if rslora else r))
+    return (
+        abs(scale) if abs(scale) > full * (1 + 1e-6) else full
+    )  # float32 can round 1.0 above full
+
+
+def make_group(
+    layers: tuple,
+    fused: Any = None,
+    held: Optional[int] = None,
+) -> Optional[Group]:
     import torch
 
     from . import diffusion_int8_gemm as gemm
@@ -388,13 +401,9 @@ def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
             a, b, scale = layer.lora_A[name].weight, layer.lora_B[name].weight, layer.scaling[name]
             if a.device != wq.device or a.shape[1] != wq.shape[1] or b.shape[0] != wq.shape[0]:
                 return None
-            full = layer.lora_alpha[name] / (
-                math.sqrt(layer.r[name])
-                if getattr(layer, "use_rslora", {}).get(name)
-                else layer.r[name]
-            )
-            args = (_rotated(a.detach(), rec[1]), b.detach(), ws, max(abs(full), abs(float(scale))))
-            got = quantize(*args)
+            full = _room(layer, name, float(scale))
+            args = (_rotated(a.detach(), rec[1]), b.detach(), ws, full)
+            got = quantize(*args, held, keep = held is not None)
             if got is None:
                 return None
             parts.append((li, layer, name, args))
@@ -405,14 +414,15 @@ def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
     if width > k // 4:
         return None
     copies = min(MAX_COPIES, width // ranks)
-    parts = [(*p[:3], *quantize(*p[3], copies)) for p in parts]
+    parts = [(*p[:3], *quantize(*p[3], copies, keep = held is not None)) for p in parts]
     aq = torch.zeros((width, k), dtype = torch.int8, device = dev)
     beta, part = (torch.zeros(width, device = dev) for _ in range(2))
     index = torch.zeros(width, dtype = torch.int32, device = dev)
     scales = torch.stack([p[1].scaling[p[2]] for p in parts]).clone()
-    spans, at = [], 0
+    spans, at, fits = [], 0, []
     for i, p in enumerate(parts):
         r = p[3].shape[0]
+        fits.append([p[0], p[1], p[2], at, _room(p[1], p[2], float(scales[i]))])
         for c in range(copies):
             aq[at : at + r], beta[at : at + r] = p[3], p[4]
             part[at : at + r], index[at : at + r] = float(c), i
@@ -450,10 +460,44 @@ def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
         copies = copies,
         k = k,
         width = width,
+        fits = fits,
     )
     for f in found:
         f[0].__dict__[REC] = group
     return group
+
+
+def refit(transformer: Any) -> int:
+    """After an in-place strength write: remake the columns of each adapter whose ``_room`` changed, in the same memory, so they match a load at that strength. No shape, tensor or graph change."""
+    import torch
+
+    from . import diffusion_int8_gemm as gemm
+
+    if transformer is None or not hasattr(transformer, "modules"):
+        return 0
+    groups = list({id(g): g for m in transformer.modules() if (g := m.__dict__.get(REC))}.values())
+    if not groups:
+        return 0
+    with torch.inference_mode(False), torch.no_grad():
+        done = 0
+        for g in groups:
+            _aq, beta, _part, _index = g.args
+            for fit, scale in zip(g.fits, g.scales.tolist()):
+                li, layer, name, at, made = fit
+                room = _room(layer, name, scale)
+                if room == made:
+                    continue
+                rec = gemm._swapped_rec(gemm.lora_base(layer))
+                a = _rotated(layer.lora_A[name].weight.detach(), rec[1])
+                b, ws = layer.lora_B[name].weight.detach(), gemm._payload("v2", rec[3])[1]
+                _a, new, q, _c = quantize(a, b, ws, room, g.copies, keep = True)
+                for c in range(g.copies):
+                    i = at + c * a.shape[0]
+                    beta[i : i + a.shape[0]] = new
+                    g.wide[li][:, g.k + i : g.k + i + a.shape[0]] = q
+                fit[4] = room
+                done += 1
+    return done
 
 
 def _fused_linears(transformer: Any) -> dict:
@@ -609,8 +653,12 @@ def _families(transformer: Any) -> list:
     return out
 
 
-def install(transformer: Any, logger: Any = None) -> int:
-    """After the scales are pinned, before the first trace. Returns the number of LoRA layers now in their GEMM."""
+def install(
+    transformer: Any,
+    logger: Any = None,
+    like: Any = None,
+) -> int:
+    """After the scales are pinned, before the first trace; ``like``: the denoiser this one copies, which gets the same columns."""
     global _HANDLE, _QUANT_HANDLE
     import torch
 
@@ -633,11 +681,19 @@ def install(transformer: Any, logger: Any = None) -> int:
     real = {w.shape[1] for w in _weights(transformer)}
     fused = _fused_linears(transformer)
     with torch.inference_mode(False), torch.no_grad():
-        for parts in _families(transformer):
+        families = _families(transformer)
+        models = families if like is None else _families(like)
+        for parts, model in zip(families, models):
             if any(REC in p.__dict__ for p in parts):
                 continue
+            held = None
+            if like is not None:
+                source = model[0].__dict__.get(REC)
+                if source is None:
+                    continue
+                held = source.copies
             try:
-                g = make_group(parts, fused)
+                g = make_group(parts, fused, held)
             except Exception as exc:  # noqa: BLE001
                 if not _is_oom(exc):
                     raise
@@ -729,4 +785,4 @@ def before_replica_rebuild(source: Any, replica: Any) -> None:
 
 
 def rebuild_replica(source: Any, replica: Any) -> int:
-    return install(replica) if _installed(source) else 0
+    return install(replica, like = source) if _installed(source) else 0

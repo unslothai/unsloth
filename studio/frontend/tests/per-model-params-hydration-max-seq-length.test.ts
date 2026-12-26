@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Own file: per-model-params-hydration.test.ts shares store state across tests.
+// Own file: the hydration suite shares store state across tests.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -21,7 +21,6 @@ const { useChatRuntimeStore } = await import(
 const QWEN = "unsloth/Qwen3.5-9B-GGUF";
 
 test("hydration does not replay a maxSeqLength an entry happens to carry", async () => {
-  // maxSeqLength belongs to the load config and is never remembered.
   settingsHttp.settings = {
     inferenceParamsByModel: {
       [QWEN]: { temperature: 0.2, maxSeqLength: 131072 },

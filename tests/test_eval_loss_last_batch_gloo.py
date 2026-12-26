@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""eval_loss over several ranks when the last evaluation batch is not full: every rank held a part of the batch's token
-mean, evaluate() keeps only the rows inside the dataset, and so a part of the last batch's loss was lost."""
-
 import json
 import os
 import subprocess
@@ -100,7 +97,7 @@ def test_a_short_last_batch_counts_in_full(tmp_path, lengths, batch, metrics):
 
 
 def test_a_batch_split_between_the_ranks(tmp_path):
-    # One batch only: Trainer weights a full split batch by its size on every rank, a short one by its rows.
+    # One batch: Trainer weights a full split batch by size on every rank, a short one by rows.
     result = _evaluate(tmp_path, [5, 21, 17], world = 2, batch = 4, split = True)
     assert result["loss"] == pytest.approx(_token_mean(result, 4), rel = 1e-5)
 

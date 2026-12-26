@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Diffusers is pinned in one file, installed outside every skip, since base.txt runs too early."""
-
 from __future__ import annotations
 
 import ast
@@ -19,7 +17,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 REQ_ROOT = REPO_ROOT / "studio" / "backend" / "requirements"
 PIN_FILE = REQ_ROOT / "diffusers-pin.txt"
 MAIN_FILE = REQ_ROOT / "diffusers-main.txt"
-# Git-main tests run on a copy with the commit line uncommented (``_active_main``); the shipped state is below.
+# Git-main tests run on a copy with the commit line uncommented; the shipped file has it commented.
 _ACTIVE_REQ_ROOT: list = []
 
 # NamedTemporaryFile suffixes are [A-Za-z0-9_]{8}, so checked-in dotfiles are not matched.
@@ -37,7 +35,6 @@ def _active_req_root(tmp_path_factory):
     main = root / "diffusers-main.txt"
     text = main.read_text(encoding = "utf-8")
     main.write_text(text.replace("\n# diffusers @ git+", "\ndiffusers @ git+"), encoding = "utf-8")
-    # Release-mode tests run on a copy with the commit line commented out, whichever state ships.
     inactive = tmp_path_factory.mktemp("inactive_main") / "requirements"
     shutil.copytree(REQ_ROOT, inactive)
     off = inactive / "diffusers-main.txt"
@@ -54,7 +51,6 @@ def _active_main() -> pathlib.Path:
 
 
 def _requirements(path: pathlib.Path) -> list[str]:
-    """Requirement lines only: comments and flag lines dropped."""
     out = []
     for line in path.read_text(encoding = "utf-8").splitlines():
         text = line.split("#", 1)[0].strip()
@@ -64,7 +60,6 @@ def _requirements(path: pathlib.Path) -> list[str]:
 
 
 def _code_only(source: str) -> str:
-    """Blanks comment text but keeps offsets, so scans read code only; string literals are left intact."""
     lines = source.splitlines(keepends = True)
     starts, offset = [], 0
     for line in lines:
@@ -101,7 +96,7 @@ def test_the_pin_file_exists_and_names_the_first_supported_release():
         ("3.14", "0.42.1"),
         ("3.13", "0.42.1"),
         ("3.11", "0.42.1"),
-        # 0.42.0 declares requires-python >= 3.11 and 0.38 dropped 3.9, so each floor keeps a release.
+        # 0.42.0 requires Python >= 3.11 and 0.38 dropped 3.9, so each floor keeps a release.
         ("3.10", "0.41.0"),
         ("3.9", "0.36.0"),
     ],
@@ -120,8 +115,6 @@ def test_every_supported_python_gets_exactly_one_installable_release(python, rel
 
 
 def test_only_the_pin_file_names_diffusers():
-    """One source of truth. A second entry anywhere is how a release creeps back in:
-    whichever step runs last wins, and the step order is not obvious from any one file."""
     offenders = {}
     for path in sorted(REQ_ROOT.rglob("*.txt")):
         if path in (PIN_FILE, MAIN_FILE):
@@ -163,7 +156,6 @@ def test_the_main_build_pins_a_commit_and_runs_after_the_release():
 
 
 def test_the_shipped_main_build_is_commented_out_but_keeps_its_commit():
-    """0.42.1 carries FLUX.3 Klein: nothing installs from git, and re-enabling is one uncomment away."""
     assert _requirements(MAIN_FILE) == []
     text = MAIN_FILE.read_text(encoding = "utf-8")
     assert re.search(r"^# diffusers @ git\+https://\S+@[0-9a-f]{40}$", text, re.M), text
@@ -174,8 +166,7 @@ def test_the_shipped_main_build_is_commented_out_but_keeps_its_commit():
 
 
 def test_the_retired_flux3_pin_keeps_its_commit_and_digest():
-    """d42ebf9c (main on 2026-10-16, after huggingface/diffusers#15046 and #15058) is an ancestor of v0.42.1, so the
-    release replaces it; the line and its archive digest stay for the next unreleased model to re-pin."""
+    """d42ebf9c is an ancestor of v0.42.1; the line and digest stay for the next re-pin."""
     text = MAIN_FILE.read_text(encoding = "utf-8")
     assert re.search(
         r"^# diffusers @ git\+https://github\.com/huggingface/diffusers\.git"
@@ -191,7 +182,6 @@ def test_the_retired_flux3_pin_keeps_its_commit_and_digest():
 
 
 def test_the_release_mode_copy_is_commented_out_but_keeps_its_commit():
-    """Release mode (the state after a pin retires) is one comment away, and the probes read it as off."""
     off = _ACTIVE_REQ_ROOT[1] / "diffusers-main.txt"
     assert _requirements(off) == []
     assert re.search(
@@ -219,7 +209,6 @@ def _probe_module(
 
 
 def test_the_main_build_is_on_by_default_and_opts_out_on_zero(monkeypatch):
-    """Only an explicit falsy UNSLOTH_DIFFUSERS_MAIN turns the main build off; unset means on."""
     module = _probe_module("install_python_stack_probe")
 
     monkeypatch.delenv("UNSLOTH_DIFFUSERS_MAIN", raising = False)
@@ -243,7 +232,6 @@ def test_the_main_build_is_on_by_default_and_opts_out_on_zero(monkeypatch):
 
 
 def test_the_main_build_falls_back_to_the_zip_when_there_is_no_git(monkeypatch):
-    """With no working git, the main build comes from the commit's zip over https."""
     module = _probe_module("install_python_stack_probe2")
 
     monkeypatch.delenv("UNSLOTH_DIFFUSERS_MAIN", raising = False)
@@ -277,7 +265,6 @@ def test_the_main_build_falls_back_to_the_zip_when_there_is_no_git(monkeypatch):
 
 
 def test_the_zip_route_is_skipped_without_exactly_one_pinned_digest(tmp_path, monkeypatch):
-    """No single valid digest, no zip route: the host keeps the release."""
     module = _probe_module("install_python_stack_probe2e")
     spec = _requirements(_active_main())[0]
     digest = module._archive_sha256_in_requirements(_active_main())
@@ -307,7 +294,6 @@ def test_the_zip_route_is_skipped_without_exactly_one_pinned_digest(tmp_path, mo
 
 
 def test_the_main_build_keeps_the_release_when_there_is_no_git_and_no_zip(monkeypatch):
-    """Without git or a zip, the release stays: diffusers is mandatory, unlike triton_kernels."""
     module = _probe_module("install_python_stack_probe2b")
 
     monkeypatch.delenv("UNSLOTH_DIFFUSERS_MAIN", raising = False)
@@ -328,7 +314,7 @@ def test_the_main_build_keeps_the_release_when_there_is_no_git_and_no_zip(monkey
 
 
 def test_an_archive_install_reads_back_as_resident(monkeypatch):
-    """Residency must read archive_info as well as vcs_info, or the next pass reinstalls the release."""
+    """Residency must read archive_info and vcs_info, or the next pass reinstalls the release."""
     module = _probe_module("install_python_stack_probe2c")
 
     revision = _requirements(_active_main())[0].rpartition("@")[2].strip().lower()
@@ -352,7 +338,6 @@ def test_an_archive_install_reads_back_as_resident(monkeypatch):
 
 
 def test_the_zip_route_refuses_anything_it_cannot_pin():
-    """The derivation is narrow on purpose: a wrong URL installs the wrong tree silently."""
     module = _probe_module("install_python_stack_probe2d")
     commit = "0" * 40
 
@@ -371,7 +356,6 @@ def test_the_zip_route_refuses_anything_it_cannot_pin():
 
 
 def test_a_failed_main_build_degrades_instead_of_failing_the_install(monkeypatch):
-    """A failed main build must degrade rather than exit, since the release pin is already resident."""
     module = _probe_module("install_python_stack_probe3")
 
     monkeypatch.delenv("UNSLOTH_DIFFUSERS_MAIN", raising = False)
@@ -400,7 +384,6 @@ def test_a_failed_main_build_degrades_instead_of_failing_the_install(monkeypatch
 
 
 def test_the_main_build_is_satisfied_without_touching_the_network(monkeypatch):
-    """A full SHA is answerable from direct_url.json, and on by default this runs on every pass."""
     module = _probe_module("install_python_stack_probe4")
 
     monkeypatch.delenv("UNSLOTH_DIFFUSERS_MAIN", raising = False)
@@ -419,7 +402,6 @@ def test_the_main_build_is_satisfied_without_touching_the_network(monkeypatch):
 
 
 def test_the_pin_step_is_not_gated_by_skip_base_or_no_torch():
-    """The pin must sit at function top level so it reaches every install path."""
     tree = ast.parse(STACK.read_text(encoding = "utf-8"))
 
     def _installs_pin(node: ast.AST) -> bool:
@@ -448,8 +430,7 @@ def test_the_pin_step_is_not_gated_by_skip_base_or_no_torch():
 
 
 def test_the_pin_step_runs_after_every_other_requirements_install():
-    """Ordering matters: a later `uv pip install -r ...` can re-resolve diffusers back to a
-    release. Keeping the pin last means nothing is left that could walk it forward."""
+    """A later requirements install can re-resolve diffusers, so the pin goes last."""
     source = _code_only(STACK.read_text(encoding = "utf-8"))
     # The pass's own install is the last one; the startup repair's comes earlier.
     pin_at = source.rindex('req = REQ_ROOT / "diffusers-pin.txt"')
@@ -470,8 +451,6 @@ def test_the_pin_step_runs_after_every_other_requirements_install():
 
 
 def test_the_ordering_check_reads_installs_not_prose():
-    """The torchcodec comment names extras-no-deps.txt after the pin, so the check must read
-    that as prose while a real later install still trips it."""
     pin = 'pip_install("diffusers pin", "-r", "diffusers-pin.txt")\n'
 
     prose = _code_only(pin + "# cannot live in extras-no-deps.txt because markers\n")
@@ -494,13 +473,11 @@ def test_the_ordering_check_reads_installs_not_prose():
 
 
 def test_install_sh_still_delegates_the_core_package_skip():
-    """The handoff flag skips core packages while allowing other base entries through."""
     assert 'SKIP_STUDIO_BASE="$_SKIP_BASE"' in INSTALL_SH.read_text(encoding = "utf-8")
     assert "_SKIP_BASE=1" in INSTALL_SH.read_text(encoding = "utf-8")
 
 
 def test_no_generated_filter_snapshot_is_tracked():
-    """Filter snapshots are copies of pins and must not be committed, or a stale one diverges silently."""
     done = subprocess.run(
         ["git", "ls-files", "-z", "--", "studio/backend/requirements/"],
         cwd = REPO_ROOT,
@@ -515,7 +492,6 @@ def test_no_generated_filter_snapshot_is_tracked():
 
 
 def test_gitignore_covers_the_generated_snapshots():
-    """So the next `git add -A` cannot put one back."""
     probe = REQ_ROOT / ".studio-filtered-abcd1234.txt"
     assert _GENERATED_FILTER.fullmatch(probe.name), "the probe must match the generated shape"
     done = subprocess.run(
@@ -564,7 +540,6 @@ def test_the_win_arm64_floor_is_the_first_release_that_has_a_wheel(relpath, dist
 
 
 def test_the_release_pin_stands_down_once_the_main_build_is_resident(monkeypatch):
-    """The release pin stands down once the main build is resident, or each update installs twice."""
     module = _probe_module("install_python_stack_probe5")
 
     calls = []
@@ -597,8 +572,6 @@ def test_the_release_pin_stands_down_once_the_main_build_is_resident(monkeypatch
 
 
 def test_opting_out_or_a_missing_main_build_still_reinstates_the_release(monkeypatch):
-    """The supersession is narrow on purpose: it is the ONLY thing standing between an opt-out and
-    a Studio left on a main build it asked not to have."""
     module = _probe_module("install_python_stack_probe6")
     main_req = module.REQ_ROOT / "diffusers-main.txt"
 
@@ -623,7 +596,6 @@ def test_opting_out_or_a_missing_main_build_still_reinstates_the_release(monkeyp
 
 
 def test_a_damaged_main_build_is_repaired_rather_than_believed(monkeypatch):
-    """A damaged main build must be reinstalled, since direct_url.json can survive a truncated tree."""
     module = _probe_module("install_python_stack_probe7")
     monkeypatch.delenv("UNSLOTH_DIFFUSERS_MAIN", raising = False)
 
@@ -651,9 +623,7 @@ def test_a_damaged_main_build_is_repaired_rather_than_believed(monkeypatch):
 
 @pytest.mark.parametrize("old_python", [(3, 9, 21), (3, 10, 14)])
 def test_python_below_311_does_not_clone_a_build_it_can_never_install(monkeypatch, old_python):
-    """diffusers-pin.txt covers 3.9 (0.36.0) and 3.10 (0.41.0), and main declares requires-python
-    >= 3.11 (huggingface/diffusers#15030). Unmarked, pip clones the repository and only then rejects
-    it, and since the build can never become resident that clone repeats on every update."""
+    """main needs Python >= 3.11 (huggingface/diffusers#15030); unmarked, pip clones on every update."""
     module = _probe_module("install_python_stack_probe8")
     monkeypatch.delenv("UNSLOTH_DIFFUSERS_MAIN", raising = False)
     monkeypatch.setattr(
@@ -688,7 +658,6 @@ def test_python_below_311_does_not_clone_a_build_it_can_never_install(monkeypatc
 
 
 def test_the_full_deps_escape_hatch_reaches_both_diffusers_steps(monkeypatch):
-    """The full-deps hatch must reach both Diffusers steps, since size checks miss same-size corruption."""
     module = _probe_module("install_python_stack_probe_fulldeps")
 
     calls: list = []
@@ -746,7 +715,6 @@ def _fast_path_probe_module(
 
 
 def test_the_fast_path_is_forced_when_the_main_build_never_went_in(monkeypatch):
-    """An install updated by an installer that predates 11c is current and still on the release."""
     module = _fast_path_probe_module(monkeypatch, resident = False)
     assert module._diffusers_main_needs_dependency_pass() is True
 
@@ -757,8 +725,6 @@ def test_a_resident_main_build_keeps_the_fast_path(monkeypatch):
 
 
 def test_a_host_without_git_is_forced_only_when_the_zip_route_exists(monkeypatch):
-    """11c installs the pinned commit from a zip without git; with no such route it skips, and
-    forcing the pass there would repeat it on every update."""
     module = _fast_path_probe_module(monkeypatch, resident = False, git = False)
     assert module._diffusers_main_archive(module.REQ_ROOT / "diffusers-main.txt") is not None
     assert module._diffusers_main_needs_dependency_pass() is True
@@ -767,7 +733,6 @@ def test_a_host_without_git_is_forced_only_when_the_zip_route_exists(monkeypatch
 
 
 def test_a_recorded_failed_build_keeps_the_fast_path(monkeypatch):
-    """A host that cannot reach github.com would otherwise run the whole pass on every update."""
     module = _fast_path_probe_module(monkeypatch, resident = False, last = "failed")
     assert module._diffusers_main_needs_dependency_pass() is False
     module = _fast_path_probe_module(monkeypatch, resident = False, last = "skipped")
@@ -775,7 +740,6 @@ def test_a_recorded_failed_build_keeps_the_fast_path(monkeypatch):
 
 
 def test_opting_out_forces_the_pass_only_while_the_main_build_is_resident(monkeypatch):
-    """11b reinstates the release, but only if the pass runs."""
     module = _fast_path_probe_module(monkeypatch, resident = True, requested = False)
     assert module._diffusers_main_needs_dependency_pass() is True
     module = _fast_path_probe_module(monkeypatch, resident = False, requested = False)
@@ -809,7 +773,7 @@ def _repair_module(
     resident_after,
     uncontended = (True,),
 ):
-    """``uncontended`` is read once per poll of the pass lock, ``needed`` once the lock is free."""
+    """`uncontended` is read once per poll of the pass lock, `needed` once the lock is free."""
     import contextlib
 
     module = _probe_module("install_python_stack_repair_probe")
@@ -841,7 +805,6 @@ def _repair_module(
 
 
 def test_the_startup_repair_runs_only_the_main_step(monkeypatch):
-    """The backend's self-heal: 0 once the build is in, 2 when the step could not install it."""
     module, ran = _repair_module(monkeypatch, needed = [True], resident_after = True)
     assert module._repair_diffusers_main() == 0 and ran == [True]
     assert module.recorded == []
@@ -851,9 +814,6 @@ def test_the_startup_repair_runs_only_the_main_step(monkeypatch):
 
 
 def test_a_failed_startup_repair_stops_startup_retries_but_not_an_update(monkeypatch):
-    """Every start would otherwise refuse diffusion loads through another fetch this host cannot
-    make, while the update the backend's warning points at must still retry."""
-
     def failed_repair(module):
         monkeypatch.setattr(
             module.install_manifest,
@@ -875,8 +835,6 @@ def test_the_startup_repair_leaves_a_healthy_install_alone(monkeypatch):
 
 
 def test_the_startup_repair_waits_out_a_peer_holding_the_pass(monkeypatch):
-    """Returning at once would let the backend that started it import diffusers while a sibling
-    backend's repair, or an update, is still replacing it."""
     module, ran = _repair_module(
         monkeypatch, needed = [False], resident_after = True, uncontended = [False, False, True]
     )
@@ -889,7 +847,6 @@ def test_the_startup_repair_waits_out_a_peer_holding_the_pass(monkeypatch):
 
 
 def test_a_recorded_repair_failure_still_waits_for_a_peer(monkeypatch):
-    """An update retrying the failed build holds the pass while it rewrites diffusers."""
     module, ran = _repair_module(
         monkeypatch, needed = [True], resident_after = False, uncontended = [False, True]
     )
@@ -1026,8 +983,6 @@ _RETIRED_MAIN = {
 @_NEEDS_311
 @pytest.mark.parametrize("built", [_RETIRED_MAIN, {"url": "https://x/d.zip", "archive_info": {}}])
 def test_the_retired_main_build_is_replaced_by_the_release_on_update(monkeypatch, built):
-    """The d42ebf9c build (git, or the zip route) reports 0.41.0.dev0: behind 0.42.1, so an update runs the pass
-    and the release step installs the pin instead of standing down for a main build nothing asks for."""
     module = _release_module(monkeypatch, "install_python_stack_release_retired", "0.41.0.dev0")
     monkeypatch.setattr(module, "_recorded_direct_url", lambda dist: dict(built))
     monkeypatch.setattr(module, "_has_working_git", lambda: pytest.fail("probed git"))
@@ -1112,7 +1067,6 @@ def _release_repair(
 
 
 def test_the_startup_repair_installs_the_release_behind_the_pin(monkeypatch):
-    # An old git-main failure must not strand the PyPI release.
     old = {"diffusers_main_repair": "failed", "step_results": {"diffusers-main.txt": "failed"}}
     module, installs, recorded = _release_repair(monkeypatch, "rel_repair_ok", "0.40.0", old)
     assert module._repair_diffusers_main() == 0

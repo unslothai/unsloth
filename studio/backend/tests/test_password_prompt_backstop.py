@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pre-tunnel terminal password gate: never publish a public Cloudflare URL
-while the seeded default admin password is active. Imports run.py directly,
-so run under the Unsloth venv."""
-
 from __future__ import annotations
 
 import io
@@ -67,8 +63,6 @@ class _Stream(io.StringIO):
 
 
 class _BrokenStream(io.StringIO):
-    """Service-wrapper stand-in whose isatty() raises (closed stdin)."""
-
     def isatty(self) -> bool:
         raise ValueError("I/O operation on closed file")
 
@@ -81,7 +75,6 @@ def _patch_streams(monkeypatch, *, tty: bool) -> _Stream:
 
 
 def _patch_seeded_admin(monkeypatch, *, requires_change: bool) -> None:
-    # The gate seeds the admin row itself (it can run before lifespan).
     monkeypatch.setattr(auth_storage, "ensure_default_admin", lambda: False)
     monkeypatch.setattr(auth_storage, "requires_password_change", lambda u: requires_change)
 
@@ -224,7 +217,6 @@ def test_lifespan_honors_bootstrap_suppression_in_source():
 
 
 def test_clear_bootstrap_password_truncates_when_unlink_fails(monkeypatch, tmp_path):
-    # If unlink fails (Windows AV / read-only), truncate so the stale plaintext cannot be re-seeded.
     import pathlib
 
     pw_path = tmp_path / ".bootstrap_password"
@@ -251,7 +243,6 @@ def test_clear_bootstrap_password_truncates_when_unlink_fails(monkeypatch, tmp_p
 
 
 def test_clear_bootstrap_password_warns_truthfully_when_not_cleared(monkeypatch, tmp_path, capsys):
-    # Neither unlink nor truncate worked: the warning must not claim the file was cleared.
     import pathlib
 
     pw_path = tmp_path / ".bootstrap_password"
@@ -291,9 +282,6 @@ def _seed_stub_admin(
     requires_change,
     bootstrap_pw = "bootstrap-secret",
 ):
-    """Stub storage so _apply_supplied_password sees a seeded admin whose current
-    password is ``bootstrap_pw`` and whose must-change flag is ``requires_change``;
-    return the recorded update_password calls."""
     from auth import hashing
 
     salt, pwd_hash = hashing.hash_password(bootstrap_pw)
@@ -353,7 +341,7 @@ def test_apply_supplied_password_must_differ_fails_closed(monkeypatch):
 
 
 def test_apply_supplied_password_strips_env_from_subprocess_environment(monkeypatch):
-    # The plaintext must not linger in os.environ: spawned tools would inherit it.
+    # Spawned tools would inherit a plaintext password left in os.environ.
     _seed_stub_admin(monkeypatch, requires_change = True)
     monkeypatch.setenv(terminal_prompt.SUPPLIED_PASSWORD_ENV, "brand-new-password")
     run._apply_supplied_password(None)
@@ -376,14 +364,13 @@ _RAW_BIND_KWARGS = dict(
 
 
 def test_a_headless_raw_bind_is_byte_for_byte_unchanged(monkeypatch):
-    """A headless raw bind must stay unchanged: proceed, serve the bootstrap password, never strip it."""
     _patch_streams(monkeypatch, tty = False)
     _patch_seeded_admin(monkeypatch, requires_change = True)
     assert run._terminal_password_gate(tunnel_will_start = False, **_RAW_BIND_KWARGS) == (True, False)
 
 
 def test_a_headless_raw_bind_does_not_open_auth_storage(monkeypatch):
-    """Decide promptability before auth storage opens, so a locked STUDIO_HOME gets no new failure point."""
+    """A locked STUDIO_HOME must not gain a new failure point on a headless raw bind."""
     _patch_streams(monkeypatch, tty = False)
 
     def _boom(*_a, **_k):
@@ -401,7 +388,6 @@ def test_a_headless_raw_bind_does_not_open_auth_storage(monkeypatch):
 
 
 def test_refusing_the_prompt_on_a_raw_bind_aborts(monkeypatch):
-    """Ctrl+C / EOF is an explicit refusal, even for a raw bind."""
     _patch_streams(monkeypatch, tty = True)
     _patch_seeded_admin(monkeypatch, requires_change = True)
 
@@ -420,7 +406,7 @@ def test_refusing_the_prompt_on_a_raw_bind_aborts(monkeypatch):
 
 
 def test_a_false_from_any_prompt_version_fails_closed(monkeypatch):
-    """A False from any prompt version fails closed, since timeout and refusal return the same value."""
+    """Timeout and refusal both return False, so it must fail closed."""
     for tunnel, kwargs in ((False, _RAW_BIND_KWARGS), (True, _GATE_KWARGS)):
         _patch_streams(monkeypatch, tty = True)
         _patch_seeded_admin(monkeypatch, requires_change = True)
@@ -433,7 +419,7 @@ def test_a_false_from_any_prompt_version_fails_closed(monkeypatch):
 
 
 def test_the_banner_never_promises_an_abort_the_caller_will_not_perform(monkeypatch):
-    """The banner must not promise Ctrl+C abort when refusal_aborts is False, as an old run.py continues."""
+    """An old run.py continues after refusal, so the banner must not promise an abort then."""
 
     def _refuse(*_a, **_kw):
         raise KeyboardInterrupt
@@ -456,14 +442,13 @@ def test_the_banner_never_promises_an_abort_the_caller_will_not_perform(monkeypa
     assert "Ctrl+C to abort" in banners[True], banners[True]
     assert "Ctrl+C to skip" in banners[False], banners[False]
     assert "Ctrl+C to abort" not in banners[False], banners[False]
-    # The post-interrupt line must agree with the banner.
     assert "not exposing Unsloth" in banners[True], banners[True]
     assert "not exposing Unsloth" not in banners[False], banners[False]
     assert "leaving the auto-generated admin password in place" in banners[False], banners[False]
 
 
 def test_an_older_run_py_can_still_call_this_prompt(monkeypatch):
-    """An older run.py passes refusal_aborts, so the gate must accept that keyword or the launch dies."""
+    """An older run.py passes refusal_aborts, so the prompt must accept that keyword."""
 
     def _refuse(*_a, **_kw):
         raise KeyboardInterrupt
@@ -486,7 +471,6 @@ def test_an_older_run_py_can_still_call_this_prompt(monkeypatch):
 
 
 def test_refusing_the_prompt_on_a_tunnel_still_aborts(monkeypatch):
-    """The tunnel case is unchanged: refusing to secure a public URL fails closed."""
     _patch_streams(monkeypatch, tty = True)
     _patch_seeded_admin(monkeypatch, requires_change = True)
 
@@ -498,7 +482,6 @@ def test_refusing_the_prompt_on_a_tunnel_still_aborts(monkeypatch):
 
 
 def test_a_raw_bind_with_a_terminal_reaches_the_prompt(monkeypatch):
-    """The fix. Before this, `if not tunnel_will_start` returned first."""
     _patch_streams(monkeypatch, tty = True)
     _patch_seeded_admin(monkeypatch, requires_change = True)
 
@@ -518,8 +501,6 @@ def test_a_raw_bind_with_a_terminal_reaches_the_prompt(monkeypatch):
 
 
 def test_a_loopback_launch_still_short_circuits(monkeypatch):
-    """Plain `unsloth studio` must not consult storage at all."""
-
     def _boom(*_a, **_k):
         raise AssertionError("storage must not be consulted for a loopback launch")
 
@@ -538,8 +519,6 @@ def test_a_loopback_launch_still_short_circuits(monkeypatch):
 
 
 def test_api_only_and_colab_raw_binds_do_not_prompt(monkeypatch):
-    """Scoped like the bootstrap deadline: web UI only, never api-only or Colab."""
-
     def _boom(*_a, **_k):
         raise AssertionError("storage must not be consulted")
 
@@ -580,14 +559,7 @@ class _FdStream(_Stream):
     "which test_windows_has_no_terminal_ownership_to_lose pins.",
 )
 def test_a_backgrounded_raw_bind_does_not_prompt(monkeypatch):
-    """`unsloth studio -H 0.0.0.0 &` must still launch.
-
-    A background job inherits the terminal, so isatty() is True on both streams,
-    but the masked prompt calls termios.tcsetattr; POSIX SIGTTOUs a background
-    process group that does, and the default action STOPS the process. The launch
-    would freeze before the socket binds, so it takes the old headless path:
-    proceed on the bootstrap deadline, without consulting auth storage.
-    """
+    """A background job passes isatty(), but termios.tcsetattr would SIGTTOU and stop it."""
     monkeypatch.setattr(sys, "stdin", _FdStream())
     monkeypatch.setattr(sys, "stderr", _FdStream())
     monkeypatch.setattr(run.os, "tcgetpgrp", lambda _fd: 4242)
@@ -608,7 +580,6 @@ def test_a_backgrounded_raw_bind_does_not_prompt(monkeypatch):
     "which test_windows_has_no_terminal_ownership_to_lose pins.",
 )
 def test_a_backgrounded_tunnel_launch_still_fails_closed(monkeypatch):
-    """A tunnel publishes a public URL: it must not quietly proceed unprompted."""
     monkeypatch.setattr(sys, "stdin", _FdStream())
     monkeypatch.setattr(sys, "stderr", _FdStream())
     monkeypatch.setattr(run.os, "tcgetpgrp", lambda _fd: 4242)
@@ -616,8 +587,6 @@ def test_a_backgrounded_tunnel_launch_still_fails_closed(monkeypatch):
     _patch_seeded_admin(monkeypatch, requires_change = True)
     monkeypatch.setattr(terminal_prompt, "prompt_for_password_change", lambda **_kw: False)
 
-    # The process group check is scoped to the raw-bind branch, so a tunnel still
-    # reaches the prompt and still aborts when it is refused.
     assert run._prompt_owns_the_terminal() is False
     assert run._terminal_password_gate(tunnel_will_start = True, **_GATE_KWARGS) == (False, False)
 
@@ -629,7 +598,6 @@ def test_a_backgrounded_tunnel_launch_still_fails_closed(monkeypatch):
     "which test_windows_has_no_terminal_ownership_to_lose pins.",
 )
 def test_a_foreground_raw_bind_still_reaches_the_prompt(monkeypatch):
-    """The ordinary interactive case is untouched."""
     monkeypatch.setattr(sys, "stdin", _FdStream())
     monkeypatch.setattr(sys, "stderr", _FdStream())
     monkeypatch.setattr(run.os, "tcgetpgrp", lambda _fd: 4242)
@@ -641,7 +609,6 @@ def test_a_foreground_raw_bind_still_reaches_the_prompt(monkeypatch):
 
 
 def test_no_job_control_falls_back_to_the_isatty_answer(monkeypatch):
-    """Windows / no controlling terminal: nothing can stop us, so still prompt."""
     for exc in (OSError("ENOTTY"), AttributeError(), ValueError()):
 
         def _boom(_fd, _exc = exc):
@@ -653,8 +620,6 @@ def test_no_job_control_falls_back_to_the_isatty_answer(monkeypatch):
 
 
 class _PtyStdin:
-    """sys.stdin standing on a real pty slave, as tmux/screen/docker -t give it."""
-
     def __init__(self, fd):
         self._fd = fd
         self.encoding = "utf-8"
@@ -673,13 +638,7 @@ class _PtyStdin:
     "which test_windows_has_no_terminal_ownership_to_lose pins.",
 )
 def test_an_unattended_pty_does_not_block_a_raw_bind_forever(monkeypatch):
-    """`tmux new -d 'unsloth studio -H 0.0.0.0'` must still bind its socket.
-
-    A detached pty is a real, foreground terminal nobody will ever type into:
-    isatty() is True on both streams and the process owns the terminal, so every
-    interactivity test says "prompt". The read never returns, and the gate runs
-    BEFORE uvicorn binds, so the launch hangs forever instead of starting.
-    """
+    """A detached pty looks interactive but nobody types, and the gate runs before uvicorn binds."""
     import io
     import pty
 
@@ -710,7 +669,6 @@ def test_an_unattended_pty_does_not_block_a_raw_bind_forever(monkeypatch):
     "which test_windows_has_no_terminal_ownership_to_lose pins.",
 )
 def test_a_pty_someone_types_into_is_not_treated_as_unattended(monkeypatch):
-    """The deadline is on the FIRST keystroke only, and a real one clears it."""
     import io
     import pty
 
@@ -736,7 +694,6 @@ def test_a_pty_someone_types_into_is_not_treated_as_unattended(monkeypatch):
 
 
 def test_the_gate_deadlines_a_raw_bind_prompt_and_never_the_tunnel(monkeypatch):
-    """Only raw binds get a prompt deadline; a tunnel waits indefinitely and fails closed."""
     seen = {}
 
     def _fake_prompt(**kwargs):
@@ -758,7 +715,6 @@ def test_the_gate_deadlines_a_raw_bind_prompt_and_never_the_tunnel(monkeypatch):
 
 
 def test_an_unattended_fallback_does_not_promise_a_disabled_deadline(monkeypatch):
-    """With UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT=0 nothing arms a deadline, so do not promise one."""
     monkeypatch.setenv("UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT", "0")
     stderr = _patch_streams(monkeypatch, tty = True)
     _patch_seeded_admin(monkeypatch, requires_change = True)
@@ -789,7 +745,7 @@ def test_an_unattended_fallback_names_the_deadline_when_one_will_arm(monkeypatch
 
 
 def test_the_child_does_not_repeat_a_prompt_the_parent_already_gave_up_on(monkeypatch):
-    """A 30s fallback must not stack across re-exec; the child skips the prompt the parent gave up on."""
+    """A 30s fallback must not stack across re-exec."""
     monkeypatch.setenv("UNSLOTH_STUDIO_UNATTENDED_PROMPT_DONE", "1")
     _patch_streams(monkeypatch, tty = True)
 
@@ -808,7 +764,6 @@ def test_the_child_does_not_repeat_a_prompt_the_parent_already_gave_up_on(monkey
 
 
 def test_the_marker_never_silences_a_tunnel_launch(monkeypatch):
-    """A public URL fails closed regardless of what the parent did."""
     monkeypatch.setenv("UNSLOTH_STUDIO_UNATTENDED_PROMPT_DONE", "1")
     _patch_streams(monkeypatch, tty = True)
     _patch_seeded_admin(monkeypatch, requires_change = True)
@@ -821,6 +776,6 @@ def test_the_marker_never_silences_a_tunnel_launch(monkeypatch):
 
 
 def test_windows_has_no_terminal_ownership_to_lose(monkeypatch):
-    """Windows has no tcgetpgrp, so ownership is True and the isatty verdict stands; False drops prompts."""
+    """Windows has no tcgetpgrp; answering False there would drop prompts."""
     monkeypatch.delattr(run.os, "tcgetpgrp", raising = False)
     assert run._prompt_owns_the_terminal() is True

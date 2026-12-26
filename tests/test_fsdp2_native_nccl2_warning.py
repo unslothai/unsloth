@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 warns once when the process group runs torch 2.14's nccl2 on small GPUs, and not under
-torch 2.15, whose default "nccl" is nccl2 without the GPU 0 contexts (CPU only: the process group,
-the torch version and the CUDA device queries are faked)."""
-
 import os
 import sys
 import types
@@ -63,7 +59,7 @@ def test_warns_once_for_nccl2_on_a_small_gpu(gpus, capsys):
 
 
 def test_env_redirect_is_detected_from_the_backend_object(gpus, capsys):
-    # TORCH_DIST_USE_NCCL2=1: get_backend() still says "nccl"; the backend object is nccl2.
+    # TORCH_DIST_USE_NCCL2=1 leaves get_backend() reporting "nccl".
     native._warn_nccl2_memory(_dist(ProcessGroupNCCL2, name = "nccl"), DEV)
     assert "nccl2 backend" in capsys.readouterr().out
 
@@ -106,7 +102,6 @@ def test_name_fallback_when_backend_object_is_unavailable(gpus, capsys, monkeypa
 
 @pytest.mark.parametrize("version", ["2.15.0+cu132", "2.16.0.dev20261101+cu132", "3.0.0"])
 def test_no_warning_where_nccl2_is_the_default(gpus, capsys, monkeypatch, version):
-    # torch 2.15's nccl2 (the default "nccl") builds no context on GPU 0 from the other ranks.
     monkeypatch.setattr(torch, "__version__", version)
     native._warn_nccl2_memory(_dist(ProcessGroupNCCL2), DEV)
     assert capsys.readouterr().out == ""
@@ -121,13 +116,13 @@ def test_no_warning_where_nccl2_is_the_default(gpus, capsys, monkeypatch, versio
         ("2.15.0", None, True),
         ("2.15.0", "1", True),
         ("2.15.0", "0", False),
-        # torch 2.16 OSS builds no legacy ProcessGroupNCCL, so =0 cannot select it.
+        # torch 2.16 OSS has no legacy ProcessGroupNCCL, so =0 cannot select it.
         ("2.16.0.dev20261126+cu132", None, True),
         ("2.16.0", "0", True),
     ],
 )
 def test_name_fallback_follows_the_torch_default(monkeypatch, version, env, expected):
-    # torch 2.15 builds "nccl" as ProcessGroupNCCL2 unless TORCH_DIST_USE_NCCL2=0; 2.14 only with =1.
+    # torch 2.15 "nccl" is nccl2 unless TORCH_DIST_USE_NCCL2=0; 2.14 only with =1.
     def broken(device):
         raise RuntimeError("no backend for device")
 

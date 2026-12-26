@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-# CPU only: the decode GEMV's launch-error routing, with the Triton launch replaced by an injected error.
 import contextlib
 import os
 
@@ -97,8 +96,7 @@ def _fake_cuda_operands(rows):
 
 
 def test_fake_tensors_never_reach_the_raw_launch(N, monkeypatch):
-    # make_fx(..., tracing_mode = "fake") over the default sm_121 route: the dispatched dense route, not the raw
-    # launch, whose pointer rejection would otherwise disable the tile for the rest of the process.
+    # A raw launch on fake tensors would fail and disable the tile for the rest of the process.
     _spark_default(N, monkeypatch)
     try:
         operands = _fake_cuda_operands(2)
@@ -122,7 +120,7 @@ def test_fake_tensors_never_reach_the_raw_launch(N, monkeypatch):
 
 @pytest.mark.parametrize("rows, gemv", [(r, True) for r in range(1, 9)] + [(9, False)])
 def test_spark_default_route_takes_the_gemv_to_8_rows(N, monkeypatch, rows, gemv):
-    # Fixed expectation, not read from the routing tables: sm_121 defaults to the GEMV for 1 to 8 rows.
+    # Fixed expectation, not read from the routing tables.
     _spark_default(N, monkeypatch)
     try:
         operands = _fake_cuda_operands(rows)

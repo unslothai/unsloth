@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""CPU check of how many decode rows one NF4 GEMV program takes: up to 4 rows share a program everywhere; above 4,
-CUDA groups by the largest of 4, 3, 2 dividing M, ROCm runs one row per program (gfx1151 got 3-row groups wrong)."""
+"""On ROCm above 4 rows, one row per program: gfx1151 got 3-row groups wrong."""
 
 import pytest
 
@@ -24,7 +23,6 @@ def test_rows_per_program(rocm, monkeypatch):
 
 
 def test_cuda_rows_unchanged(monkeypatch):
-    # The expression _launch used before this route existed, for every row count a row cap can reach.
     monkeypatch.setattr(nf4_gemv, "_ROCM", False)
     for M in range(0, 129):
         old = max(M, 1) if M <= 4 else next(r for r in (4, 3, 2, 1) if M % r == 0)
@@ -32,8 +30,6 @@ def test_cuda_rows_unchanged(monkeypatch):
 
 
 def test_stand_in_rows_per_program(monkeypatch):
-    # The bitsandbytes stand-in passes max_rows: programs of up to max_rows rows (the kernels unroll at most 8),
-    # the last group masked; ROCm keeps its one-row rule above 4.
     monkeypatch.setattr(nf4_gemv, "_ROCM", False)
     for max_rows in (2, 4, 8, 16):
         for M in range(1, 17):
@@ -47,8 +43,6 @@ def test_stand_in_rows_per_program(monkeypatch):
 
 
 def test_wide_rows_tile_t4_only():
-    # Programs of 5 to 8 stand-in rows on T4 take 8 output rows and 2 warps with the widest K tile padding K by
-    # at most 1/8; other GPUs and K >= 8192 keep the batch 1 tile.
     tile = nf4_gemv._wide_rows_tile
     assert tile(1024, 1152, 64, (7, 5)) == ((128,), 8, 256, 2)
     assert tile(1152, 6912, 64, (7, 5)) == ((144,), 8, 1024, 2)
@@ -62,19 +56,17 @@ def test_wide_rows_tile_t4_only():
 
 
 def test_rows_mma_split_k():
-    # The tl.dot rows kernel (sm80+, stand-in only) splits K over divisors of its K steps (3 and 6 included) until
-    # 96 programs, keeping at least 3 steps per split; every split covers whole BLOCK_K steps.
     rows = pytest.importorskip("unsloth.kernels.nf4_gemm_rows")
     want = {
-        (1024, 1152): 3,  # Gemma-3-1B q
-        (256, 1152): 3,  # k, v
-        (1152, 1024): 2,  # o
-        (6912, 1152): 1,  # gate, up: 108 tiles
-        (1152, 6912): 6,  # down
-        (3072, 1024): 2,  # Qwen3-0.6B up
-        (1024, 3072): 6,  # down
-        (8192, 3072): 1,  # Llama-3.2-3B up
-        (3072, 8192): 2,  # down
+        (1024, 1152): 3,
+        (256, 1152): 3,
+        (1152, 1024): 2,
+        (6912, 1152): 1,
+        (1152, 6912): 6,
+        (3072, 1024): 2,
+        (1024, 3072): 6,
+        (8192, 3072): 1,
+        (3072, 8192): 2,
     }
     for (N, K), split in want.items():
         block_n, block_k, got, _, _ = rows._auto_config(N, K, 64)

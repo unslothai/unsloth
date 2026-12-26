@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sizes the rung axis from the measured chars-per-token ratio, not the provisional 4.0 fallback."""
-
 from __future__ import annotations
 
 import sys
@@ -27,7 +25,6 @@ def _corpus() -> Corpus:
 
 
 def _measured(corpus: Corpus) -> dict:
-    """The corpus's own ratio, measured the way the harness says it measures it."""
     text: list[str] = []
     size = 0
     for entry in corpus.manifest["units"]:
@@ -67,7 +64,6 @@ def test_a_caller_that_names_a_ratio_still_gets_that_ratio():
 
 
 def test_a_machine_with_no_tokeniser_keeps_the_provisional_ratio_and_says_so(monkeypatch):
-    """Whitespace estimate reads 6.675, past MANIFEST_CHARS_PER_TOKEN, so it must not size the ladder."""
     monkeypatch.setattr(
         session_mod,
         "measure_chars_per_token",

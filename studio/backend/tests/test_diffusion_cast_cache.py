@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Local float16 cast cache of fp32-shard components: candidates, bit-identical round trip, refusals, video wiring."""
-
 from __future__ import annotations
 
 import json
@@ -166,7 +164,7 @@ def test_skip_and_narrow_shards(pipe_dir):
 @pytest.mark.parametrize("component", ["transformer", "text_encoder"])
 def test_round_trip_is_bit_identical(pipe_dir, component):
     cand = _by_name(CC.candidates(pipe_dir, torch_dtype = FP16_DEFAULT))[component]
-    assert CC.read(cand) is None  # cold: a miss
+    assert CC.read(cand) is None
     dense = _dense(cand)
     path = _save(cand, dense)
     assert path is not None and C.path_in_cache(path)
@@ -244,7 +242,6 @@ def test_video_reader_injects_hits_and_returns_misses(pipe_dir):
     assert [c.component for c in missed] == ["transformer"]
     assert isinstance(pipe_kwargs["text_encoder"], transformers.UMT5EncoderModel)
     assert "transformer" not in pipe_kwargs
-    # an injected component is never a candidate
     again = V._read_cast_cache(dict(pipe_kwargs), source = str(pipe_dir), revision = None, base = None)
     assert [c.component for c in again] == ["transformer"]
 
@@ -294,8 +291,6 @@ def test_resident_device_module_is_read_back_bit_identical(pipe_dir):
 
 
 def test_source_cast_matches_the_live_module_cast_bit_for_bit(pipe_dir, tmp_path, monkeypatch):
-    """A component too big for host RAM is cast from its source shards one tensor at a time: the cached file is the
-    same file the live-module write produces (same key, same bytes), and reads back as the dense load."""
     cand = _by_name(CC.candidates(pipe_dir, torch_dtype = FP16_DEFAULT))["transformer"]
     path = CC.save_from_source(cand)
     assert path is not None and C.path_in_cache(path)
@@ -304,7 +299,6 @@ def test_source_cast_matches_the_live_module_cast_bit_for_bit(pipe_dir, tmp_path
     assert hit is not None
     dense = _dense(cand)
     _identical(dense, hit)
-    # The live-module write of the same component to a second cache root gives identical bytes.
     monkeypatch.setenv(C.ENV_DIR, str(tmp_path / "cache_live"))
     live = _by_name(CC.candidates(pipe_dir, torch_dtype = FP16_DEFAULT))["transformer"]
     live_path = _save(live, dense)
@@ -325,7 +319,7 @@ def test_source_cast_refuses_a_class_its_shards_do_not_match(pipe_dir):
 
 
 def test_source_cast_of_a_hunyuanvideo15_denoiser_reads_back_as_the_dense_load(tmp_path):
-    """The HunyuanVideo-1.5 case: its fp32 DiT (31 GB) does not fit a 31 GB host beside the converted encoder."""
+    """HunyuanVideo-1.5's fp32 DiT is too large for host RAM beside the converted encoder."""
     torch.manual_seed(0)
     model = diffusers.HunyuanVideo15Transformer3DModel(
         in_channels = 9,

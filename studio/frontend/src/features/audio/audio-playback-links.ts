@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Under the server's one-hour link lifetime; only a new selection renews, never a playing source.
+// Under the server's one-hour link lifetime.
 const LINK_REFRESH_MS = 50 * 60 * 1000;
 
 export class AudioPlaybackLinks {
@@ -21,7 +21,6 @@ export class AudioPlaybackLinks {
     return entry !== undefined && now - entry.mintedAt < LINK_REFRESH_MS;
   }
 
-  /** Ignore old-source errors and bound retries; a recovered link may itself expire later. */
   retry(id: string, failedUrl: string, now = Date.now()): boolean {
     if (
       this.get(id) !== failedUrl ||

@@ -1097,15 +1097,6 @@ def prune_checkpoints(
         shutil.rmtree(stale, ignore_errors = True)
 
 
-def clear_checkpoints(output_dir: str | os.PathLike[str]) -> None:
-    """Remove every ``checkpoint-<N>`` bundle in ``output_dir``. Used when a fresh (non-resumed) run
-    takes over an output directory that an earlier run of the same name left checkpoints in."""
-    root = Path(output_dir).expanduser()
-    for stale in list_checkpoints(root):
-        shutil.rmtree(stale, ignore_errors = True)
-    _retire_replaced_slots(root, restore = False)
-
-
 def resumed_into_this_dir(cfg: Any, output_dir: "str | os.PathLike[str]") -> bool:
     """True only if the resume source lives in output_dir; an API resume from A into a reused B gives False, so B's foreign bundles are cleared."""
     source = getattr(cfg, "resume_from_checkpoint", None)

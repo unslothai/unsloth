@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: a GGUF-only repo loaded without `gguf_file` names the argument and the files, as on GPU."""
 
 import importlib.util
 import json

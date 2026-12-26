@@ -29,7 +29,7 @@ export {
 
 export type AudioTask = "tts" | "stt";
 
-// Recommended GGUF speech and music load through the GGUF audio runtime: no remote code.
+// GGUF-runtime speech and music need no remote code.
 const AUDIO_CPP_GENERATION_IDS = AUDIO_CPP_MODELS.filter(
   (model) => model.task !== "asr",
 ).map((model) => model.id.toLowerCase());
@@ -105,7 +105,7 @@ export function isMusicGenerationModel(
   );
 }
 
-/** The MiniMax Music 3 pipeline needs a CUDA GPU; GGUF music runs wherever the audio runtime does. */
+/** GGUF music runs wherever the audio runtime does; the MiniMax pipeline needs CUDA. */
 export function musicGenerationRequiresCuda(
   repoId?: string | null,
   audioType?: string | null,
@@ -163,7 +163,7 @@ export function audioCapabilityLine(
   detail?: string | null,
 ): string {
   const base = CAPABILITY_LABEL[task];
-  // GGUF audio models report one runtime-wide type; the internal name means nothing to a user.
+  // GGUF audio types are runtime-wide internal names, meaningless to users.
   const shown = detail && AUDIO_CPP_AUDIO_TYPES.has(detail) ? "GGUF" : detail;
   return shown ? `${base} · ${shown}` : base;
 }

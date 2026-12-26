@@ -2869,6 +2869,8 @@ def write_prebuilt_metadata(ops: ModuleOps, install_dir: Path, selection: Instal
     }
     if selection.walk_back is not None:
         payload.update(selection.walk_back.marker_fields())
+    if selection.release_tag == (os.environ.get(getattr(ops, "RELEASE_TAG_ENV", "")) or "").strip():
+        payload["release_pinned"] = True
     if selection.platform_os and selection.platform_arch:
         payload["os"] = selection.platform_os
         payload["arch"] = selection.platform_arch

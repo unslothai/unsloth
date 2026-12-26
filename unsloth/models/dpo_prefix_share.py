@@ -417,6 +417,8 @@ def _length_dependent_rope(config):
 
 
 def _model_eligible(causal_lm, device):
+    if causal_lm.__dict__.get("_unsloth_pp_stage") is not None:
+        return False  # the shared rows' attention mask is not handed to the other pipeline stages
     cached = getattr(causal_lm, "_unsloth_dpo_prefix_share_eligible", None)
     if cached is None:
         cached = False

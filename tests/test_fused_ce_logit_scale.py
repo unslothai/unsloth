@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Each fused loss must apply its model's logit scale: Cohere multiplies, Granite divides."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -19,7 +17,7 @@ from transformers import (
 try:
     from transformers import FalconH1Config
 except ImportError:
-    # Absent before transformers 4.53 (floor is 4.51.3), so not imported at module scope.
+    # FalconH1Config is absent before transformers 4.53 (floor is 4.51.3).
     FalconH1Config = None
 from transformers.modeling_outputs import BaseModelOutputWithPast
 
@@ -43,7 +41,6 @@ LABELS = torch.tensor([[0, 1, 2, 3], [4, 5, 6, 7]])
 
 
 def _hidden_states():
-    """Deterministic without a seed, so the expected value survives a PRNG change."""
     values = torch.arange(BSZ * Q_LEN * HIDDEN_SIZE, dtype = torch.float32)
     return ((values % 7) - 3.0).reshape(BSZ, Q_LEN, HIDDEN_SIZE)
 
@@ -54,8 +51,6 @@ def _lm_head_weight():
 
 
 class _FakeModel:
-    """Stands in for the decoder stack: the branch under test only reads outputs[0]."""
-
     def __init__(self, hidden_states):
         self.hidden_states = hidden_states
 
@@ -69,7 +64,7 @@ class _FakeModel:
 
 
 class _FakeCausalLM:
-    # mistral.py reads self.training before either loss branch, so pin it.
+    # mistral.py reads self.training before either loss branch.
     training = False
 
     def __init__(self, config):
@@ -98,7 +93,6 @@ def _fused_loss(
 
 
 def _reference_loss(scale, softcapping = 0.0):
-    """Transformers' order: scale, soft cap, shift, cross entropy; computed in float64."""
     logits = F.linear(_hidden_states().double(), _lm_head_weight().double())
     logits = logits * scale
     if softcapping:
@@ -111,7 +105,7 @@ def _reference_loss(scale, softcapping = 0.0):
 
 
 def _config(cls, **kwargs):
-    """Deferred: transformers validates strictly per release; eager build breaks collection."""
+    """Build is deferred: strict transformers validation would otherwise break collection."""
 
     def build():
         if cls is None:
@@ -135,7 +129,6 @@ def _config(cls, **kwargs):
 @pytest.mark.parametrize(
     "config,scale",
     [
-        # Cohere / Command-R / Aya multiply, Granite 3 divides.
         (_config(CohereConfig, logit_scale = 0.0625), 0.0625),
         (_config(GraniteConfig, logits_scaling = 4.0), 1.0 / 4.0),
     ],
@@ -143,7 +136,7 @@ def _config(cls, **kwargs):
 )
 def test_fused_ce_applies_the_configured_logit_scale(config, scale, monkeypatch):
     config = config()
-    unscaled = _reference_loss(1.0)  # 7.898634, what the fused branch returns unfixed
+    unscaled = _reference_loss(1.0)
     expected = _reference_loss(scale)
     assert abs(expected - unscaled) > 1.0, "the fixture no longer separates the two losses"
 
@@ -154,13 +147,11 @@ def test_fused_ce_applies_the_configured_logit_scale(config, scale, monkeypatch)
 
 
 def test_fused_ce_applies_falcon_h1_multiplier_once(monkeypatch):
-    """The multiplier is folded into the hidden states, so it must not scale the logits too."""
     config = _config(FalconH1Config, lm_head_multiplier = 3.0)()
     assert _fused_loss(config, monkeypatch) == pytest.approx(_reference_loss(3.0), rel = 1e-6)
 
 
 def test_mistral_fused_ce_reads_the_transforms_the_same_way(monkeypatch):
-    """No shipped Mistral config has a scale, so one is injected: call site must forward it."""
     plain = _config(MistralConfig)()
     assert _fused_loss(plain, monkeypatch, MistralForCausalLM_fast_forward) == pytest.approx(
         _reference_loss(1.0),
@@ -180,7 +171,6 @@ def test_mistral_fused_ce_reads_the_transforms_the_same_way(monkeypatch):
     [
         (_config(CohereConfig, logit_scale = 0.0625), (0, 0.0625, 0)),
         (_config(GraniteConfig, logits_scaling = 4.0), (0, 0, 4.0)),
-        # The exact model_type test the fallback used to do missed the MoE spellings.
         (_config(GraniteConfig, logits_scaling = 4.0, model_type = "granitemoe"), (0, 0, 4.0)),
         (_config(FalconH1Config, lm_head_multiplier = 3.0), (0, 3.0, 0)),
     ],
@@ -190,7 +180,7 @@ def test_transforms_resolve_without_unsloth_zoo(config, expected, monkeypatch):
     config = config()
     """The fallback arm runs whenever unsloth_zoo predates detect_logit_transforms."""
     monkeypatch.setattr(llama_module, "detect_logit_transforms", None)
-    # Both arms agree on these configs, so prove the patch actually reached the code.
+    # Both arms agree on these configs, so prove the patch reached the code.
     assert llama_module.detect_logit_transforms is None
     assert resolve_logit_transforms(config) == pytest.approx(expected)
 
@@ -207,15 +197,12 @@ def test_transforms_resolve_without_unsloth_zoo(config, expected, monkeypatch):
         # logits_scaling scales the hidden states, so it is not a logit transform.
         ("minicpm3", {"logits_scaling": 4.0}),
         ("gemma2", {"final_logit_softcapping": 30.0}),
-        # The softcap spellings only the planner's table knows.
         ("recurrentgemma", {"logits_soft_cap": 30.0}),
         ("xlstm", {"output_logit_soft_cap": 30.0}),
         ("muse_glimmer", {"output_multiplier": 2.0, "final_logit_softcapping": 30.0}),
     ],
 )
 def test_both_resolver_arms_agree(model_type, fields, monkeypatch):
-    """Old unsloth_zoo versions take the fallback resolver, which must match the detected transforms."""
-
     def build():
         config = MistralConfig(
             hidden_size = HIDDEN_SIZE,
@@ -253,15 +240,12 @@ def test_both_resolver_arms_agree(model_type, fields, monkeypatch):
     ],
 )
 def test_a_none_valued_field_resolves_to_zero(model_type, field, monkeypatch):
-    """None must read as "off". A namespace, not a config: transformers 5 rejects None at
-    construction, but a checkpoint carrying one still loads into an older config."""
     monkeypatch.setattr(llama_module, "detect_logit_transforms", None)
     config = SimpleNamespace(model_type = model_type, **{field: None})
     assert resolve_logit_transforms(config) == (0, 0, 0)
 
 
 def test_a_none_model_type_does_not_raise(monkeypatch):
-    """Remote-code configs do set model_type to None, and `in`-style reads must survive it."""
     monkeypatch.setattr(llama_module, "detect_logit_transforms", None)
     config = _config(CohereConfig, logit_scale = 0.0625)()
     config.model_type = None
@@ -276,7 +260,6 @@ def _inference_logits(model, forward):
 
 _SCALE_CASES = [
     (_config(CohereConfig, logit_scale = 0.0625), 0.0625, 0.0),
-    # Granite exercises the divisor fold, which the fused branch never takes.
     (_config(GraniteConfig, logits_scaling = 4.0), 1.0 / 4.0, 0.0),
     (_config(Gemma2Config, final_logit_softcapping = 4.0), 1.0, 4.0),
 ]
@@ -295,7 +278,6 @@ def test_inference_logits_carry_the_same_transforms(config, scale, softcapping, 
         expected = softcapping * torch.tanh(expected / softcapping)
     model = _FakeCausalLM(config)
     assert torch.allclose(_inference_logits(model, forward), expected, atol = 1e-5)
-    # Applied in place, so a second call on the same model must not compound them.
     assert torch.allclose(_inference_logits(model, forward), expected, atol = 1e-5)
 
 
@@ -308,8 +290,7 @@ def test_inference_logits_carry_the_same_transforms(config, scale, softcapping, 
 def test_materialized_branch_is_handed_the_same_transforms(
     config, scale, softcapping, module, forward, monkeypatch
 ):
-    """The eager branch needs Triton, so assert on what it hands the kernel. Each module
-    has its own binding via `from .llama import *`, so the spy goes on the call site's."""
+    """Each module binds the kernel via `from .llama import *`, so spy per module."""
     config = config()
     calls = []
 
@@ -342,7 +323,6 @@ def test_materialized_branch_is_handed_the_same_transforms(
 def test_labeled_call_returns_the_transformed_logits(
     config, scale, softcapping, module, forward, grad, monkeypatch
 ):
-    """Returned logits are transformed separately, after the kernel has read the raw ones."""
     raw = F.linear(_hidden_states(), _lm_head_weight())
     expected = raw * scale
     if softcapping:
@@ -370,7 +350,6 @@ def test_labeled_call_returns_the_transformed_logits(
 
 
 def test_transforms_are_applied_scale_first_then_soft_cap():
-    """Order matters (tanh does not commute with scaling), but no shipped family uses both."""
     logits = F.linear(_hidden_states(), _lm_head_weight())
     scale, softcapping = 0.0625, 4.0
     scale_first = softcapping * torch.tanh((logits * scale) / softcapping)

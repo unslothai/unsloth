@@ -32,13 +32,12 @@ export function matchesFormat(
         ? "gguf"
         : "safetensors"
       : modelFormat;
-  // Recommended's FP8 / NVFP4 checkpoints need the repo id: see matchesRecommended.
   if (formatFilter === "gguf" || formatFilter === "recommended") {
     return normalized === "gguf";
   }
   if (formatFilter === "mlx") return normalized === "mlx";
   if (formatFilter === "npu") return false;
-  // Where a model came from, not its format: the On Device list checks the row's source.
+  // "unsloth" is a model source, not a format; the On Device list checks the row's source.
   if (formatFilter === "unsloth") return false;
   return normalized === "safetensors" || normalized === "checkpoint";
 }
@@ -46,10 +45,8 @@ export function matchesFormat(
 // Mirrors the backend's looks_like_mlx_repo.
 const MLX_NAME_RE = /(?:^|[-_.])mlx(?:$|[-_.])/i;
 const MLX_OWNER_PREFIX = "mlx-community/";
-// Callers pass a filesystem path, which may be Windows.
 const PATH_SEP_RE = /[\\/]/;
 
-/** The model card's own marking. The Hub never inspects weights, so many MLX uploads lack it. */
 export function hasMlxCardTag(model: {
   tags?: readonly string[] | null;
   libraryName?: string | null;
@@ -60,7 +57,6 @@ export function hasMlxCardTag(model: {
   );
 }
 
-/** MLX by name, or by `hintedIsMlx` (pass hasMlxCardTag); either alone misses real MLX repos. */
 export function isMlxId(id: string, hintedIsMlx?: boolean): boolean {
   if (hintedIsMlx) return true;
   const trimmed = id.trim();
@@ -117,13 +113,13 @@ export function detectResultFormat(result: {
   return "safetensors";
 }
 
-// Strictest first: a mixed "NVFP4-FP8" checkpoint still holds NVFP4 weights and needs Blackwell.
+// Strictest first: mixed NVFP4-FP8 needs Blackwell.
 const CHECKPOINT_QUANT_NAME: ReadonlyArray<readonly [string, RegExp]> = [
   ["nvfp4", /(?:^|[-_/.])nvfp4(?:[-_/.]|$)/i],
   ["fp8", /(?:^|[-_/.])fp8(?:[-_/.]|$)/i],
   ["exl3", /(?:^|[-_/.])exl3(?:[-_/.]|$)/i],
 ];
-// A second quant token (an FP8 base re-quantized to GPTQ / IQ4 / MXFP4) means the repo is not an FP8 checkpoint.
+// A second quant token means the repo is not FP8.
 const OTHER_QUANT_NAME =
   /(?:^|[-_/.])(?:gptq|awq|exl2|mxfp4|int4|int8|w4a16|w8a16|bnb|iq\d\w*|q\d_\w+)(?:[-_/.]|$)/i;
 const OTHER_QUANT_METHOD = new Set([
@@ -136,8 +132,6 @@ const OTHER_QUANT_METHOD = new Set([
   "bitsandbytes",
 ]);
 
-/** The prequantized checkpoint format ("fp8" / "nvfp4" / "exl3") a non-GGUF repo ships, from its name or
- *  quant config, or null. */
 export function checkpointQuantFormat(result: {
   id: string;
   isGguf: boolean;
@@ -153,9 +147,6 @@ export function checkpointQuantFormat(result: {
   return method === "fp8" || method === "exl3" ? method : null;
 }
 
-/** True for an FP8 checkpoint on a host whose torch build runs per-channel (row-wise scaled) FP8 only by
- *  dequantizing to 16-bit (`checkpoint_quant_dequant_only` from /api/system). It still loads; block-scaled FP8
- *  keeps its own GEMM, so the note is worded as conditional on the checkpoint's scaling. */
 export function fp8MayRunDequantized(
   result: { id: string; isGguf: boolean; quantMethod?: string },
   checkpointQuantDequantOnly: readonly string[] | undefined,
@@ -166,7 +157,6 @@ export function fp8MayRunDequantized(
   );
 }
 
-/** Recommended: every GGUF, plus FP8 / NVFP4 checkpoints only where every GPU runs them natively. */
 export function matchesRecommended(
   result: { id: string; isGguf: boolean; quantMethod?: string },
   checkpointQuantFormats: readonly string[],
@@ -176,7 +166,7 @@ export function matchesRecommended(
   return format !== null && checkpointQuantFormats.includes(format);
 }
 
-/** MLX weights named for their quant (UD-MLX-NVFP4) run only on an MLX host, never as an NVFP4 checkpoint. */
+/** MLX weights named for a quant (e.g. NVFP4) run only on an MLX host, never as that checkpoint quant. */
 export function runsRecommendedFormat(
   result: {
     id: string;
@@ -214,7 +204,6 @@ export function loadsOnTorchCpu(result: {
   );
 }
 
-/** Recommended for an image / video model: also full-precision checkpoints, since diffusers repos are the main way to run them. */
 export function matchesRecommendedDiffusion(
   result: { id: string; isGguf: boolean; quantMethod?: string },
   checkpointQuantFormats: readonly string[],
@@ -225,10 +214,8 @@ export function matchesRecommendedDiffusion(
   );
 }
 
-// Unsloth's own non-GGUF uploads only; other publishers' are already ranked by trending.
 export const MIN_UNSLOTH_CHECKPOINT_LIKES = 10;
 
-// The same repo has 14-93x fewer likes on ModelScope than on Hugging Face.
 const MODELSCOPE_LIKES_WEIGHT = 8;
 
 export function recommendedLikes(likes: number | undefined): number {
@@ -241,7 +228,7 @@ export function hasRecommendedCheckpointLikes(result: {
   likes?: number;
   tags?: readonly string[];
 }): boolean {
-  // A safetensors repo that also ships a stray .gguf is still tagged "gguf"; its weights are safetensors.
+  // A safetensors repo with a stray .gguf is still tagged "gguf".
   const isGgufRepo =
     isGgufLike(result.id) ||
     (result.isGguf &&
@@ -253,8 +240,7 @@ export function hasRecommendedCheckpointLikes(result: {
   );
 }
 
-// Inference-only quant formats Unsloth cannot fine-tune. Matched on the repo
-// name since the search listing often omits the quant config.
+// Inference-only quants; names matter because search often omits quant config.
 const NON_FINETUNABLE_NAME =
   /(?:^|[-_/.])(?:fp8|nvfp4|mxfp4|w4a16|w8a8|w8a16|int4|int8|gptq|awq|mobile|litert|tflite)(?:[-_/.]|$)/i;
 const FINETUNABLE_QUANT = new Set(["bitsandbytes", "bnb", "bnb_4bit"]);
@@ -268,7 +254,6 @@ export function isUnslothFinetunable(result: {
   return !quant || FINETUNABLE_QUANT.has(quant);
 }
 
-/** A shared ?npu= link opens on another filter; true while it still has to switch to NPU. */
 export function npuLinkNeedsFormat({
   npu,
   formatFilter,

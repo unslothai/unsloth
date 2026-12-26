@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The auto-switch resolver index is one account's answer: its roots (that account's scan folders
-and HF cache home) are private, so a process-global snapshot hands the next account the previous
-one's checkpoint path and the load then refuses it as foreign."""
+"""The resolver index is per account: its roots are private."""
 
 from __future__ import annotations
 

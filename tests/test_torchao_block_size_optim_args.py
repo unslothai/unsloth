@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""optim = "adamw_torch_4bit" with optim_args = "block_size=128": transformers hands torchao the parsed string, and
-torchao's `numel % block_size` raised TypeError on the first update of a weight of at least 4096 elements.
-Fresh CPU interpreter with `import unsloth`; the update must match an explicit integer block_size = 128."""
+"""torchao's `numel % block_size` raised TypeError on the string transformers parses from optim_args."""
 
 import json
 import os

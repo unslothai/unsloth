@@ -28,6 +28,7 @@ from .rms_layernorm import (
     _tag_compile_cache,
     _traced_kernel,
 )
+from .triton_launch import launch_eager
 
 
 @triton.jit
@@ -498,7 +499,8 @@ def _rope_launch(Q, Q_out, K, K_out, cos, sin, rope_ptr, has_indices, backward, 
         and (K_out is K or _fixed_layout(K_out))
         else _rope_embedding_QK_strided
     )
-    wrap(kernel)[(batch * seq_len, n_groups_Q + n_groups_K)](
+    grid = (batch * seq_len, n_groups_Q + n_groups_K)
+    args = (
         Q,
         Q_out,
         K,
@@ -528,6 +530,8 @@ def _rope_launch(Q, Q_out, K, K_out, cos, sin, rope_ptr, has_indices, backward, 
         n_heads_Q,
         n_heads_K,
         n_groups_Q,
+    )
+    constexprs = dict(
         half_head_dim = half_head_dim,
         BACKWARD_PASS = bool(backward),
         HAS_ROPE_INDICES = bool(has_indices),
@@ -538,9 +542,12 @@ def _rope_launch(Q, Q_out, K, K_out, cos, sin, rope_ptr, has_indices, backward, 
         BLOCK_SIZE = BLOCK_SIZE,
         EVICT_INDICES = _eviction_hints_ok(Q.device) if has_indices else False,
         BF16_FMA_FP32 = Q.device.type == "xpu",
-        num_warps = _rope_num_warps(Q.device),
-        enable_fp_fusion = True,
     )
+    options = dict(num_warps = _rope_num_warps(Q.device), enable_fp_fusion = True)
+    if wrap is _eager_kernel:
+        launch_eager(kernel, grid, args, 4, constexprs, Q.device, **options)
+    else:
+        wrap(kernel)[grid](*args, **constexprs, **options)
 
 
 def _rope_rows(Q, Q_out, cos, sin, backward, wrap):

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A thought the context window cut before any answer (no EOS) is not resumed: the reply ends with
-the thought closed, and the thread's next request compacts, archives the thought for
-search_conversation and starts with a note saying so."""
+"""A cut thought is closed, not resumed; the next request compacts it."""
 
 from __future__ import annotations
 
@@ -852,8 +850,7 @@ def test_a_request_with_thinking_off_gets_no_budget(monkeypatch):
 
 
 def test_the_route_reparses_and_archives_off_the_event_loop():
-    """The recovery rewrites messages an auto-switch may already have parsed, and its archive embeds a
-    window-sized thought: the route drops that parse and runs the recovery in a thread."""
+    """Archiving a window-sized thought must not block the event loop."""
     import ast
     import inspect
 

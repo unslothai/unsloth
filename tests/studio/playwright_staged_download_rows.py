@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cached image model: show both missing asset stages, then cancel/retry/complete.
-
-Runs the real picker, staging hook, and download panel with deterministic API
-responses. No model download or GPU. PW_EXPECT=before records the missing row;
-otherwise asserts parity. Use BASE_URL and PW_ART_DIR for isolated comparisons.
-"""
+"""PW_EXPECT=before records the missing row; otherwise asserts parity."""
 
 import json
 import os

@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""A `gguf_file` load on the CPU backend builds its tokenizer from the GGUF metadata, so it needs what the GPU loaders do
-for it: the extra pre-tokenizer splits (DeepSeek V4 `joyai-llm`), and no tokens the file does not have (Llama 3)."""
 
 import json
 import os
@@ -118,7 +105,7 @@ def test_dense_cpu_gguf_load_gets_the_extra_pre_tokenizer_splits(tmp_path):
         merges,
     )
     probe = _probe(_PROBE, tmp_path)
-    # DeepSeek V4.1's tokenizer.json splits, not GPT-2's byte-level fallback ["(", "x", "1234", ":", "\n", "B"].
+    # DeepSeek V4.1's tokenizer.json splits, not GPT-2's byte-level fallback.
     assert probe["pieces"] == ["(x", "123", "4", ":\n", "B"]
     assert probe["after"] == ["(", "x", "1234", ":", "\n", "B"]
 
@@ -153,8 +140,7 @@ print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth
 
 @pytest.mark.parametrize("own", [[], ["<|my_tool|>", "<|endoftext|>"]])
 def test_cpu_load_of_a_llama_3_gguf_keeps_the_size_of_its_vocabulary(tmp_path, own):
-    # transformers adds GPT-2's "<|endoftext|>" behind Llama 3's last token: the merged GGUF export then stopped.
-    # Tokens that are in the file stay, "<|endoftext|>" too.
+    # transformers adds GPT-2's "<|endoftext|>" after Llama 3's last token, which stopped merged GGUF export.
     pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
     pytest.importorskip("tokenizers")
     pytest.importorskip("gguf")
@@ -188,7 +174,6 @@ def test_an_adapter_folder_loses_only_the_token_transformers_added():
         return len(tokenizer)
 
     assert length(2, "<|endoftext|>") == 2
-    # Tokens the user added, with rows of their own or not.
     assert length(3, "<|endoftext|>") == 3
     assert length(2, "<|task|>") == 3
     assert length(2, "<|endoftext|>", "<|task|>") == 4

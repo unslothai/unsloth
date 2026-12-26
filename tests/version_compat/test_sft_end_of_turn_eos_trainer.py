@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""TRL 1.19 (#8565) adds the chat template's end-of-turn id to model.generation_config.eos_token_id in
-SFTTrainer.__init__. Through the real UnslothSFTTrainer: the id is added once on TRL >= 1.19 (and never on
-older TRL), the saved generation_config.json carries it, Unsloth's harmony stop-token widening still composes
-with the list, and zoo's GRPO pad == eos rows read the widened set the way TRL's completion_mask does.
-
-Base-model setup on purpose: tokenizer eos = pad = <|endoftext|>, ChatML template ending turns in <|im_end|>.
-"""
+"""TRL 1.19 (#8565) adds the chat template's end-of-turn id to generation_config.eos_token_id."""
 
 from __future__ import annotations
 
@@ -103,7 +97,7 @@ def _build(tmp_path):
     tok.eos_token = "<|endoftext|>"
     tok.pad_token = "<|endoftext|>"
     tok.chat_template = _TEMPLATE
-    # Base model: config and generation config agree with the tokenizer (else transformers' Trainer re-aligns them).
+    # Config eos ids must match the tokenizer, else transformers' Trainer re-aligns them.
     model.config.eos_token_id = end_of_text
     model.generation_config.eos_token_id = end_of_text
     model.max_seq_length = 128
@@ -145,7 +139,6 @@ def test_end_of_turn_joins_the_stop_tokens_on_trl_1_19(tmp_path, patched_sft):
         assert eos == [end_of_text, end_of_turn]
     else:
         assert eos == [end_of_text]
-    # Unsloth's harmony <|call|> widening takes the list as it is (no harmony tokens here: unchanged).
     from unsloth.models._utils import patch_harmony_tool_call_eos
 
     patch_harmony_tool_call_eos(trainer.model, tok)
@@ -161,8 +154,6 @@ def test_end_of_turn_joins_the_stop_tokens_on_trl_1_19(tmp_path, patched_sft):
 
 
 def test_grpo_pad_is_eos_reads_the_widened_set(tmp_path, patched_sft):
-    # A later GRPO run on this model: TRL >= 1.x builds eos_token_ids from the tokenizer eos plus
-    # generation_config.eos_token_id, and zoo's pad == eos rows must agree with TRL's completion_mask.
     import types
 
     from unsloth_zoo.rl_replacements import grpo_pad_is_eos_rows
@@ -178,10 +169,10 @@ def test_grpo_pad_is_eos_reads_the_widened_set(tmp_path, patched_sft):
     assert pad == end_of_text
     completions = torch.tensor(
         [
-            [5, 6, end_of_text, pad, pad],  # stopped on the pad-id EOS: TRL keeps it
-            # TRL >= 1.19 stops on <|im_end|> and pads after it; before, <|im_end|> is a plain token
+            [5, 6, end_of_text, pad, pad],
+            # Before TRL 1.19, <|im_end|> is a plain token.
             [5, 6, end_of_turn, pad, pad],
-            [5, 6, 7, 8, 9],  # ran to the length cap
+            [5, 6, 7, 8, 9],
         ]
     )
     rows = grpo_pad_is_eos_rows(grpo, completions)

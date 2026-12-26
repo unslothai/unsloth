@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins Node resolution for OXC: a version-adequate system Node, else the managed isolated one."""
-
 from __future__ import annotations
 
 import importlib
@@ -56,7 +54,6 @@ def test_managed_binary_layout_is_host_aware(monkeypatch, tmp_path):
 
 
 def test_managed_dir_uses_legacy_sibling_by_default(monkeypatch):
-    # No env override -> ~/.unsloth/node (sibling of ~/.unsloth/studio).
     monkeypatch.delenv("UNSLOTH_STUDIO_HOME", raising = False)
     monkeypatch.delenv("STUDIO_HOME", raising = False)
     assert nr.managed_node_dir() == Path.home() / ".unsloth" / "node"
@@ -67,7 +64,6 @@ def _raise_oserror():
 
 
 def test_managed_dir_fallback_honors_override(monkeypatch, tmp_path):
-    # If studio_root() fails, an explicit STUDIO_HOME must still be honoured.
     import utils.paths.storage_roots as sr
 
     monkeypatch.setattr(sr, "studio_root", _raise_oserror)
@@ -97,7 +93,7 @@ def test_managed_dir_unsloth_studio_home_wins_over_alias(monkeypatch, tmp_path):
 
 
 def test_managed_dir_legacy_valued_override_uses_sibling(monkeypatch):
-    # An override equal to the legacy default maps to ~/.unsloth/node, like setup.sh/setup.ps1.
+    # The legacy default override maps to ~/.unsloth/node, as in setup.sh/setup.ps1.
     legacy = Path.home() / ".unsloth" / "studio"
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(legacy))
     assert nr.managed_node_dir() == Path.home() / ".unsloth" / "node"
@@ -146,7 +142,7 @@ def test_resolve_returns_none_when_nothing_available(monkeypatch, tmp_path):
 
 
 def test_negative_result_is_not_cached(monkeypatch, tmp_path):
-    # None must not be memoized: a Node installed later is picked up without a restart.
+    # None must not be memoized: a later Node install is picked up without restart.
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(nr.shutil, "which", lambda name: None)
     monkeypatch.setattr(nr, "_node_version_ok", lambda exe: False)
@@ -164,7 +160,6 @@ def test_positive_result_is_cached(monkeypatch):
     monkeypatch.setattr(nr, "_node_version_ok", lambda exe: True)
     assert nr.resolve_node_executable() == "/usr/bin/node"
 
-    # A cached positive result must not re-probe (shutil.which would now raise).
     def _boom(name):
         raise AssertionError("resolver re-probed despite a cached positive result")
 

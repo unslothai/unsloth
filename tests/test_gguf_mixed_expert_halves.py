@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A GGUF may quantize a layer's gate and up experts differently (UD-IQ1_S of Qwen3.8-Flash-Next: IQ2_S and IQ2_XXS).
-Their joined stack was decoded to 16 bit, 3.4 GB for one layer; it stays packed now, with equal values."""
-
 import copy
 
 import pytest

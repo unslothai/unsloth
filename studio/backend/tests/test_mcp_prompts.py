@@ -47,7 +47,7 @@ def _row(
     fits_now,
     pages = None,
 ):
-    # Catalog fields come from list_models(source="catalog"); duck-typed so the test does not pin ModelEntry.
+    # Duck-typed so the test does not pin ModelEntry.
     return SimpleNamespace(
         id = id,
         kind = kind,
@@ -126,10 +126,8 @@ def test_film_prompt_shows_fitting_models_and_free_gpu(stubbed):
     assert "a fox at dawn" in text and "about 20 seconds" in text
     assert "GPU 0 21.5 GB free of 25.8 GB" in text
     assert "unsloth/Qwen3-0.6B" in text
-    # Fitting rows only, smallest first, at most five per kind.
     assert "unsloth/Wan-big" not in text
     assert text.index("unsloth/LTX-small (12.0 GB)") < text.index("unsloth/Wan-mid (18.5 GB)")
-    # Audio rows are only the ones a film can use: music for the bed, speak for the voice-over.
     assert "- audio (music): unsloth/ACE-Step (8.0 GB)" in text
     assert "unsloth/wake-word" not in text and "unsloth/voice-clone-only" not in text
     assert 'kind="audio", workflow="music")' in text and 'kind="tts", workflow="speak")' in text
@@ -202,8 +200,7 @@ def test_long_input_stays_under_the_cap(stubbed):
 
 
 def test_film_soundtrack_call_fits_models_without_instrumental_songs(stubbed):
-    # The music page also lists sound-effect-only models (Stable Audio SFX, ControlFoley) and ones that
-    # always sing (HeartMuLa, MiniMax Music 3); the recipe says how to call those instead of only song.
+    # Some music models only make sound effects or always sing; the recipe says how to call them.
     text = _render("make_short_film", {"idea": "x" * 10_000, "length_seconds": "20"})
     assert 'refuses mode="song"' in text and 'mode="sfx"' in text
     assert "always sings, set instrumental=false and pass lyrics" in text

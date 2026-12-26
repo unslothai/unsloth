@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GGUF conversion of LFM3-Audio reads the release config.json layout: llama.cpp's converter registers
-Lfm3AudioForConditionalGeneration through an hparams loader that matches only `lfm` / `encoder` /
-`depthformer`, while the remote config class saves `text_config` / `audio_encoder_config` /
-`depth_config`."""
+"""llama.cpp's LFM3-Audio loader matches the release config.json keys, not the remote config class's."""
 
 from __future__ import annotations
 
@@ -128,7 +125,7 @@ def test_a_hub_base_is_read_at_the_loaded_commit(tmp_path, monkeypatch):
 
 
 def test_a_reloaded_merged_checkpoint_still_exports(tmp_path):
-    # The merged folder carries the release layout: a later GGUF export of it has no PEFT base to read.
+    # A later GGUF export of the merged folder has no PEFT base to read.
     base = _write(tmp_path / "base", RELEASE)
     merged = _write(tmp_path / "merged", {**SAVED, "dtype": "float32"})
     assert save_mod._release_layout_for_merged_save(_peft_model(base), str(merged), "merged_16bit")

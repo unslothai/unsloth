@@ -61,10 +61,8 @@ test("the status parse tolerates missing and malformed fields", () => {
   assert.equal(s.download.download_id, "abc");
   assert.equal(segmenterDownloadFraction(s.download), 0.25);
   assert.equal(segmenterNeedsDownload(s), true);
-  // A download in flight is not ready even once the files report downloaded.
   assert.equal(segmenterReady({ ...s, downloaded: true }), false);
   assert.equal(segmenterReady({ ...s, downloaded: true, download: { ...s.download, downloading: false } }), true);
-  // Negative or non-numeric sizes read as unknown.
   assert.equal(parseSegmenterStatus({ size_bytes: -1 }).size_bytes, null);
   assert.equal(segmenterDownloadFraction({ ...s.download, bytes_total: null }), null);
   assert.equal(segmenterDownloadFraction({ ...s.download, bytes_total: 10, bytes_done: 50 }), 1);
@@ -117,11 +115,9 @@ test("the prompt parser matches ComfyUI's SAM 3 syntax", () => {
   assert.deepEqual(parseMaskPrompt("a : 4 "), [["a", 4]]);
   assert.deepEqual(parseMaskPrompt(" , sofa,, ,"), [["sofa", 1]]);
   assert.deepEqual(parseMaskPrompt(""), []);
-  // A colon not followed by a number stays part of the concept.
   assert.deepEqual(parseMaskPrompt("note: red"), [["note: red", 1]]);
   // Python's round() (half to even), as the backend parses it.
   assert.deepEqual(parseMaskPrompt("a:2.5, b:3.5, c:0.5"), [["a", 2], ["b", 4], ["c", 1]]);
-  // Not a number: the whole part is the concept.
   assert.deepEqual(parseMaskPrompt("v:2.5.1"), [["v:2.5.1", 1]]);
   assert.deepEqual(parseMaskPrompt("grain:5000"), [["grain", 200]]);
 });
@@ -168,7 +164,6 @@ test("both painters take a text mask and the page renders the panel for inpaint 
   assert.match(localized, /mode === "annotate"\) return;/);
   assert.match(page, /onMaskChange=\{setMaskImage\}\s*applyMask=\{textMask\}\s*\/>\s*<\/Field>\s*<MaskFromTextPanel image=\{initImage\}/);
   assert.match(page, /applyMask=\{textMask\}\s*\/>\s*\{localizedMode !== "annotate" && \(\s*<MaskFromTextPanel/);
-  // Replace clears to black first; additive unions with "lighten".
   assert.match(apply, /if \(!additive\) \{[\s\S]*?fillRect/);
   assert.match(apply, /globalCompositeOperation = "lighten"/);
   // Each painter replays only results that arrive after it mounted.
@@ -233,10 +228,9 @@ test("a text mask that went stale while it decoded never touches the reused canv
       overlay: "mask",
       isCurrent: () => live,
     });
-    live = false; // Clear, a new source or a newer mask before the decode finished
+    live = false;
     assert.equal(await stale, null);
-    // Not deepEqual(calls, []): strict assert narrows calls to never[] after it, so the later includes() checks
-    // stop typechecking.
+    // deepEqual(calls, []) would narrow calls to never[] and break the later typechecks.
     assert.equal(calls.length, 0);
     const fresh = await applyMaskToLayer({
       layer: canvas(),
@@ -252,7 +246,6 @@ test("a text mask that went stale while it decoded never touches the reused canv
     g.Image = saved.Image;
     g.ImageData = saved.ImageData;
   }
-  // Both painters pass their effect's liveness.
   assert.match(readSrc("features/images/images-page.tsx"), /overlay: "mask",\s*isCurrent: \(\) => live,/);
   assert.match(readSrc("features/images/localized-edit-canvas.tsx"), /isCurrent: \(\) => live,/);
 });
@@ -261,9 +254,8 @@ test("a Replace that found nothing leaves both painters holding no mask", () => 
   const panel = readSrc("features/images/mask-from-text-panel.tsx");
   const page = readSrc("features/images/images-page.tsx");
   const localized = readSrc("features/images/localized-edit-canvas.tsx");
-  // The canvas still clears (the black PNG is applied), but the result is flagged as selecting nothing...
   assert.match(panel, /onMask\(\{ dataUrl: result\.mask, additive, empty: result\.instances\.length === 0 \}\)/);
-  // ...so the logical value stays null and the page's !maskImage / !localizedLayer checks still refuse Generate.
+  // The logical value stays null, so the page still refuses Generate.
   assert.match(page, /onMaskChange\(applyMask\.empty \? null : url\)/);
   assert.match(localized, /dirty\.current = !applyMask\.empty;\s*onLayerChange\(applyMask\.empty \? null : url\)/);
 });
@@ -313,7 +305,6 @@ test("the download notice names the precision it would fetch", () => {
     segmenterDownloadNotice({ label: "SAM 3.1", gated: false, precision: "bf16" }, null).text,
     "Mask from text uses SAM 3.1 (BF16), which is not downloaded yet.",
   );
-  // An unknown or missing precision (an older backend) keeps the plain notice.
   assert.equal(
     segmenterDownloadNotice({ label: "SAM 3.1", gated: false, precision: "nf4" }, "1.7 GB").text,
     "Mask from text uses SAM 3.1 (1.7 GB), which is not downloaded yet.",

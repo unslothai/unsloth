@@ -10,12 +10,11 @@ import { type AgentStep, IDLE_AGENT, answerQuestion, stopBrowserAgent, useBrowse
 
 const NAMED_STEPS = new Set<AgentStep["kind"]>(["open", "find", "click", "type", "select", "press"]);
 
-/** Above the agent's tab while it works in the chat on screen: what it is doing, its questions, and Stop. */
 export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
   const t = useT();
   const chat = useBrowserStore((state) => state.chat);
   const { tabId, working, step, runKey, stoppedRun, question } = useBrowserAgentStore((state) => state.chats[chat] ?? IDLE_AGENT);
-  // The whole run, not just each action: Stop between calls stops the next one before it starts.
+  // Stop between calls must stop the next one before it starts.
   const running = working || (!!runKey && stoppedRun !== runKey);
   const [readId, setReadId] = useState<number | null>(null);
   const script = question?.ask === "script";
@@ -46,7 +45,6 @@ export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
         {question?.text ? <Preview key={question.id} text={question.text} onRead={() => setReadId(question.id)} /> : null}
       </div>
       <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-        {/* Stop ends the run, so it stands apart from the answers, which run least to most permissive. */}
         <Button type="button" size="xs" variant="outline" onClick={() => stopBrowserAgent(chat)}>
           {t("browser.agent.stop")}
         </Button>
@@ -82,15 +80,15 @@ export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
   );
 }
 
-/** `onRead` once the end has been on screen: a script or message past the fold can't be approved unseen. */
+/** A script or message past the fold can't be approved unseen. */
 function Preview({ text, code = false, onRead }: { text: string; code?: boolean; onRead: () => void }) {
   const box = useRef<HTMLPreElement>(null);
   const check = useCallback(() => {
     const el = box.current;
-    // Hidden, it has no height and nothing of it was read.
+    // A hidden box has no height: unread.
     if (el && el.clientHeight > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 2) onRead();
   }, [onRead]);
-  // Also when the panel opens or widens: text that fits then has nothing left to scroll.
+  // Rechecks on resize: text that then fits can't be scrolled.
   useEffect(() => {
     if (!box.current) return;
     const observer = new ResizeObserver(check);
@@ -103,7 +101,7 @@ function Preview({ text, code = false, onRead }: { text: string; code?: boolean;
       dir={code ? undefined : "auto"}
       tabIndex={0}
       onScroll={check}
-      // Ends mid-line, so a text that goes on looks cut off.
+      // The max height ends mid-line, so text that goes on looks cut off.
       className={`mt-1 max-h-[10.75lh] overflow-auto whitespace-pre-wrap rounded-lg bg-muted px-2 py-1 text-ui-11 text-foreground ${code ? "break-all font-mono" : "break-words font-sans"}`}
     >
       {text}

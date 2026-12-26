@@ -1,4 +1,4 @@
-# Runs in the pytest process and in every spawned rank that unpickles a function of a tests module.
+# SPDX-License-Identifier: AGPL-3.0-only
 from ._shared.mkl_first_call import install as _install
 
 _install()

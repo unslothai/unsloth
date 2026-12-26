@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Load-time LoRA bake for the video backend: adapters merge into the dense bf16 denoiser before any
-quantisation, compile or offload, so GGUF / single-file / hosted-quantized loads are refused."""
+quantisation, compile or offload. LTX-2.x and Wan GGUFs keep them beside the packed weights (``video_gguf_lora``);
+other GGUF, single-file and hosted-quantized loads are refused."""
 
 from __future__ import annotations
 
@@ -29,9 +30,9 @@ _DENOISER_COMPONENTS = frozenset({"transformer", "transformer_2", "transformer_r
 _WAN_NATIVE_MODULE = re.compile(
     r"^(blocks\.\d+\.)(self_attn|cross_attn|ffn)\.(q|k|v|o|k_img|v_img|0|2)$"
 )
-# musubi-tuner's default Wan format: lora_unet_blocks_N_self_attn_q.
+# musubi-tuner's default Wan format: lora_unet_blocks_N_self_attn_q; VideoX-Fun writes lora_unet__blocks_N_...
 _WAN_MUSUBI_MODULE = re.compile(
-    r"^lora_unet_blocks_(\d+)_(self_attn|cross_attn|ffn)_(q|k|v|o|k_img|v_img|0|2)$"
+    r"^lora_unet__?blocks_(\d+)_(self_attn|cross_attn|ffn)_(q|k|v|o|k_img|v_img|0|2)$"
 )
 _WAN_NATIVE_LEAF = {
     ("self_attn", "q"): "attn1.to_q",
@@ -46,6 +47,21 @@ _WAN_NATIVE_LEAF = {
     ("cross_attn", "v_img"): "attn2.add_v_proj",
     ("ffn", "0"): "ffn.net.0.proj",
     ("ffn", "2"): "ffn.net.2",
+}
+_WAN_NONBLOCK_RENAMES = {
+    "time_embedding.0": "condition_embedder.time_embedder.linear_1",
+    "time_embedding.2": "condition_embedder.time_embedder.linear_2",
+    "text_embedding.0": "condition_embedder.text_embedder.linear_1",
+    "text_embedding.2": "condition_embedder.text_embedder.linear_2",
+    "time_projection.1": "condition_embedder.time_proj",
+    "head.head": "proj_out",
+    "img_emb.proj.1": "condition_embedder.image_embedder.ff.net.0.proj",
+    "img_emb.proj.3": "condition_embedder.image_embedder.ff.net.2",
+}
+_WAN_NONBLOCK_RENAMES |= {
+    prefix + old.replace(".", "_"): new
+    for old, new in _WAN_NONBLOCK_RENAMES.items()
+    for prefix in ("lora_unet_", "lora_unet__")
 }
 
 
@@ -296,7 +312,10 @@ def _h3_community_targets(
 
 
 def _diffusers_module_name(module: str) -> str:
-    """Rename a Wan original (dotted or musubi-flattened) block projection to diffusers; else unchanged."""
+    """Rename a Wan original (dotted or musubi-flattened) projection to diffusers; else unchanged."""
+    nonblock = _WAN_NONBLOCK_RENAMES.get(module)
+    if nonblock is not None:
+        return nonblock
     hit = _WAN_NATIVE_MODULE.match(module)
     if hit is None:
         musubi = _WAN_MUSUBI_MODULE.match(module)
@@ -458,6 +477,7 @@ def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
 
 
 _LTX2_BLOCK = re.compile(rf"transformer_blocks\.\d+\.(?:{_LTX2_ATTN}|ff|audio_ff)\.")
+_WAN_BLOCK = re.compile(r"blocks\.\d+\.(?:attn[12]|ffn)\.")
 
 
 def _not_ltx2_module(keys: Iterable[str]) -> Optional[str]:
@@ -465,6 +485,17 @@ def _not_ltx2_module(keys: Iterable[str]) -> Optional[str]:
     for name in _adapted_modules(keys):
         module = ltx2_module_name(name)
         if module.startswith(LTX2_CONNECTORS) or _LTX2_BLOCK.match(module):
+            continue
+        if "blocks." in module or module.startswith("lora_"):
+            return name
+    return None
+
+
+def _not_wan_module(keys: Iterable[str]) -> Optional[str]:
+    """The first adapted layer that belongs to another model's blocks, else None."""
+    for name in _adapted_modules(keys):
+        module = _diffusers_module_name(name)
+        if _WAN_BLOCK.match(module):
             continue
         if "blocks." in module or module.startswith("lora_"):
             return name
@@ -522,13 +553,19 @@ def _hub_curve_replaced_target(
 
 
 def refuse_other_model(fam: Any, loras: Any, hf_token: Optional[str]) -> None:
-    """LTX-2.x: a LoRA whose header names another model's layers ends the load before anything is downloaded. A header
-    that cannot be read is left to the load, which checks every layer again."""
+    """LTX-2.x and Wan: a LoRA whose header names another model's layers ends the load before anything is downloaded.
+    A header that cannot be read is left to the load, which checks every layer again."""
+    from .video_gguf_lora import WAN_FAMILIES
+
     family = getattr(fam, "name", None)
-    if not ltx2_lora_keys_enabled(family):
+    if ltx2_lora_keys_enabled(family):
+        finder = _not_ltx2_module
+    elif family in WAN_FAMILIES:
+        finder = _not_wan_module
+    else:
         return
     try:
-        layer = _hub_curve_replaced_target(active_specs(loras), family, hf_token, _not_ltx2_module)
+        layer = _hub_curve_replaced_target(active_specs(loras), family, hf_token, finder)
     except Exception:  # noqa: BLE001
         return
     if layer is not None:

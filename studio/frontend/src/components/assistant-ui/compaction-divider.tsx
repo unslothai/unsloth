@@ -30,7 +30,7 @@ const DetailRow: FC<{ label: string; value: ReactNode }> = ({
   </div>
 );
 
-/** renders metadata once per compaction where it cut and survives reloads without entering model context, editable content, or exports. */
+/** Survives reloads but stays out of model context, editable content and exports. */
 export const CompactionDivider: FC<
   (
     | { truncation: ContextTruncation; pending?: false; onCancel?: undefined }

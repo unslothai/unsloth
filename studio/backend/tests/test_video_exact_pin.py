@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video whole-module offload pins each chunk page-granular, not a power of two (CPU fakes registration)."""
-
 from __future__ import annotations
 
 import types
@@ -16,8 +14,6 @@ from core.inference import diffusion_memory as dm  # noqa: E402
 
 
 class _FakeRegistered:
-    """``_RegisteredHostBuffer`` without CUDA: a numpy buffer, ``register`` records or refuses."""
-
     made: list = []
     refuse_at: int = -1
 
@@ -106,7 +102,7 @@ def test_exact_chunks_are_sized_to_their_bytes(fake):
 
 
 def test_same_slots_as_the_stock_pin(fake):
-    """Device uploads copy ``buf[:used]`` per chunk: the exact path keeps the stock slots, so they are unchanged."""
+    """Device uploads copy buf[:used] per chunk, so the exact path must keep the stock slots."""
     a, b = _module(), _module()
     la: list = []
     lb: list = []
@@ -230,7 +226,7 @@ def test_a_plain_tensor_still_takes_the_registered_copy(monkeypatch):
 
 @pytest.mark.parametrize("refuse_at", [-1, 2])
 def test_gemma_pin_releases_completed_buffer_chunks(fake, monkeypatch, refuse_at):
-    """Owned INT8 codes are buffers. No prior chunk should survive into the next allocation."""
+    """Owned INT8 codes are buffers; no prior chunk may survive into the next allocation."""
     import weakref
 
     from core.inference import video_ltx25_te_worker as worker

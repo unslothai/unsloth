@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hermetic: an sd.cpp video render on Apple Silicon whose text encoder hits a Metal unsupported-op abort is retried
-once with the encoder on the CPU: MiniMax-H3 on sd-server and on a real sd-cli subprocess (a fake binary), and the
-Cosmos3 restyle sd-server."""
-
 from __future__ import annotations
 
 import os
@@ -37,7 +33,7 @@ _FILES = SdCppModelFiles(
     llm = "/m/te.gguf",
 )
 
-# What ggml-metal prints when the encoder graph holds an op the device cannot run (sd.cpp exits on SIGABRT).
+# ggml-metal's output for an encoder op the device cannot run (sd.cpp exits on SIGABRT).
 _METAL_ABORT_LINES = (
     "[ERROR] ggml_extend.hpp:70   - ggml_metal_op_encode_impl: error: unsupported op 'RMS_NORM'",
     "1   sd-cli   0x00000001044f8df4 ggml_abort + 156",
@@ -61,7 +57,6 @@ def apple_silicon(monkeypatch):
 
 
 def _metal_servers(monkeypatch, *, denoiser_aborts = False):
-    """Fake sd-server processes that build the real argv; the encoder aborts unless it runs on the CPU."""
     started: list = []
 
     class _Srv:
@@ -142,7 +137,7 @@ def test_a_metal_encoder_abort_restarts_sd_server_with_the_encoder_on_the_cpu(
 
 
 def test_a_second_metal_abort_leaves_sd_server_for_sd_cli_once(apple_silicon, tmp_path):
-    # The abort is in the denoiser: the encoder rung runs once, then the existing one-shot fallback takes over.
+    # The denoiser aborts: the encoder retry runs once, then the one-shot fallback takes over.
     started = _metal_servers(apple_silicon, denoiser_aborts = True)
     slot, out = _server_render(tmp_path)
     assert out is None
@@ -166,7 +161,6 @@ def test_no_encoder_rung_where_the_encoder_is_not_on_metal(apple_silicon, tmp_pa
 
 
 def _fake_sd_cli(tmp_path: Path) -> Path:
-    """An executable sd-cli that GGML_ABORTs like ggml-metal unless --clip-on-cpu is on its argv."""
     log = tmp_path / "argv.log"
     script = tmp_path / "sd-cli"
     script.write_text(
@@ -180,7 +174,7 @@ def _fake_sd_cli(tmp_path: Path) -> Path:
         f"    print({_METAL_ABORT_LINES[0]!r}, flush=True)\n"
         f"    print({_METAL_ABORT_LINES[1]!r}, flush=True)\n"
         "    sys.stdout.flush()\n"
-        # Non-dumpable first: a piped core_pattern (apport) reads the whole core of every abort. Linux-only.
+        # Non-dumpable first (Linux-only): apport's piped core_pattern reads the whole core of each abort.
         "    try:\n"
         "        import ctypes; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE = 0\n"
         "    except Exception:\n"

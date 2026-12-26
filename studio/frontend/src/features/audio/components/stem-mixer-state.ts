@@ -84,7 +84,7 @@ export function stemMixerReducer(
   }
 }
 
-/** Solo beats mute: while any stem is soloed only soloed stems sound. */
+/** Solo beats mute. */
 export function effectiveGain(state: StemMixerState, role: string): number {
   const mix = stemMix(state, role);
   if (anySolo(state)) return mix.solo ? mix.volume : 0;

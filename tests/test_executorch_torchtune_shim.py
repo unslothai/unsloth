@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""fix_executorch must never hide an installed torchtune (fake packages, fresh interpreters)."""
-
 import json
 import os
 import subprocess
@@ -143,7 +141,6 @@ def test_torchtune_imported_first_is_kept(tmp_path):
 
 
 def test_torchtune_installed_after_patch(tmp_path):
-    # Patch written while torchtune was absent; user installs torchtune later.
     _make_executorch(tmp_path)
     _apply_fix(tmp_path)
     _make_real_torchtune(tmp_path)
@@ -194,7 +191,7 @@ def test_repairs_legacy_unguarded_block(tmp_path, legacy_import):
 
 @pytest.mark.parametrize("editable", [False, True])
 def test_legacy_stub_already_imported_is_dropped(tmp_path, editable):
-    # An old patched executorch imported before Unsloth in the same process: the stub is already in sys.modules.
+    # An old patched executorch imported before Unsloth leaves its stub in sys.modules.
     init = _make_executorch(tmp_path)
     site = tmp_path / "editable" if editable else tmp_path
     site.mkdir(exist_ok = True)

@@ -21,7 +21,6 @@ type Entry = [Element, Waiting];
 const inOrder = ([, a]: Entry, [, b]: Entry) => a.order - b.order;
 const waiting = new Map<Entry[0], Entry[1]>();
 const forIdleTime = () => [...waiting].filter(([, entry]) => entry.turn);
-/** One for each scroller: search can open over a Library that is still being built. */
 const observers = new Map<Element | null, IntersectionObserver>();
 let cancelTurn: (() => void) | undefined;
 
@@ -113,24 +112,20 @@ export function buildEnd(list: Element): void {
   buildNow(inList.slice(-FIRST).map(([element]) => element));
 }
 
-/** For an arrow key that steps to rows faster than they come near. */
 export function buildBeside(element: Element | null): void {
   const beside = [element?.previousElementSibling, element?.nextElementSibling];
   buildNow(beside.filter((each) => each != null && waiting.has(each)) as Element[]);
 }
 
-/** `first` entries are built at once, the rest once near; `turn` comes in idle time, for find in page and screen
- *  readers. Until built the caller renders `placeholder`, a box of the same size. */
 export function useBuilt(
   placeholder: RefObject<Element | null>,
   order: number,
   { first = FIRST, turn = "built" }: { first?: number; turn?: Turn } = {},
 ): Stage {
   const [stage, setStage] = useState<Stage>(order < first ? "built" : "empty");
-  // A search can bring a waiting entry to the top.
   if (stage !== "built" && order < first) setStage("built");
   useLayoutEffect(() => {
-    // Before the paint: an upload or delete moves cards to another column, where they start anew.
+    // Before paint: cards moved to another column start anew.
     if (stage !== "built" && placeholder.current) {
       return buildLater(placeholder.current, order, setStage, stage === "empty" ? turn : null);
     }

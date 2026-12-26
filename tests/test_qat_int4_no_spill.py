@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""kernels/qat_int4.py launches without register spills at every accepted group: the CUDA driver keeps the largest
-spilled stack frame reserved for every resident thread until exit. Launch recorded on CPU, cross-compiled with the
-Triton wheel's ptxas."""
+"""The CUDA driver keeps the largest spilled stack frame reserved per resident thread until exit."""
 
 import contextlib
 import os
@@ -28,8 +26,7 @@ GROUPS = [16, 32, 64, 128, 256, 512, 1024]
 ARCHES = [75, 80, 89, 90]
 TRITON_VERSION = tuple(int(x) for x in re.findall(r"\d+", triton.__version__)[:2])
 
-# Measured ceiling per exact (Triton, kernel, GROUP, arch); every other case must be 0. Triton 3.3+ is 0 here.
-# A real regression spills far more (BLOCK_ROWS 64 x GROUP 1024: over 1000 B), so the ceiling still catches it.
+# Known spill ceilings per exact (Triton, kernel, GROUP, arch); every other case must be 0.
 KNOWN_SPILL = {((3, 2), "symmetric", 256, 89): (8, (4, 4))}
 
 
@@ -95,8 +92,7 @@ def _launch(
 
 
 def _ptxas(cc):
-    """The ptxas Triton compiles this arch with (3.9: ptxas-blackwell from sm90). get_ptxas: absent to 3.2,
-    (arch) -> (path, version) in 3.3, () -> NvidiaTool in 3.4 - 3.5, (arch) -> NvidiaTool from 3.6."""
+    """get_ptxas: none to 3.2; (arch)->tuple 3.3; ()->NvidiaTool 3.4-3.5; (arch)->NvidiaTool 3.6+"""
     try:
         from triton.backends.nvidia.compiler import get_ptxas
     except ImportError:
@@ -150,7 +146,7 @@ def _ptxas_report(
         }
     if TRITON_VERSION >= (3, 3):
         signature.update({k: "constexpr" for k in constexprs})
-    # Positional: Triton 3.3+ names it constexprs, 3.0 - 3.2 constants (the declared floor is Triton 3.0).
+    # Positional: Triton 3.3+ names it constexprs, 3.0 - 3.2 constants.
     kernel = triton.compile(
         triton.compiler.ASTSource(fn, signature, constexprs),
         target = GPUTarget("cuda", cc, 32),
@@ -193,7 +189,6 @@ def test_no_register_spill_at_any_group(qat_int4, monkeypatch, group, cc):
 
 
 def test_small_groups_keep_32_rows(qat_int4, monkeypatch):
-    """Groups up to 128 (the defaults are 32 and 128) launch exactly as before."""
     for group in (16, 32, 64, 128):
         assert _launch(qat_int4, monkeypatch, rows = 130, group = group)["kwargs"]["BLOCK_ROWS"] == 32
 

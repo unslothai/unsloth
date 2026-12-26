@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""sd.cpp ``--threads``: ``UNSLOTH_CPU_THREADS`` reaches it, and a cgroup CPU quota caps the default."""
-
 from __future__ import annotations
 
 import pytest
@@ -15,7 +13,6 @@ def _cgroups(
     quotas,
     own = "/user.slice/app.scope",
 ):
-    """A cgroup v2 tree where ``quotas`` maps a cgroup path to its cpu.max line, plus /proc/self/cgroup."""
     root = tmp_path / "cg"
     for rel, line in quotas.items():
         d = root / rel.lstrip("/")
@@ -150,7 +147,6 @@ _TOPOLOGIES = {
         "hw.perflevel1.physicalcpu": 6,
         "hw.physicalcpu": 10,
     },
-    # a lower tier with a name this code does not know is left out, as an unnamed one is
     "unknown_tier": {
         "hw.nperflevels": 3,
         "hw.perflevel0.name": "Super",
@@ -204,7 +200,6 @@ def test_the_libc_handle_is_looked_up_once_and_typed(monkeypatch):
 
 
 def test_minimax_h3_video_cli_and_server_get_the_default_thread_count(monkeypatch, tmp_path):
-    """H3 runs its text encoder on the Mac CPU, so both native video paths pass Studio's count."""
     from core.inference import sd_cpp_engine as eng
     from core.inference import sd_cpp_server as srv
     from core.inference import video_minimax_h3 as h3
@@ -267,7 +262,7 @@ def test_minimax_h3_video_cli_and_server_get_the_default_thread_count(monkeypatc
 
 
 def test_h3_video_keeps_sd_cpps_default_threads_unless_studio_knows_better(monkeypatch):
-    # Linux / Windows with no override and no tighter quota: no --threads, as on main (sd.cpp counts physical cores)
+    # No override or tighter quota on Linux/Windows: no --threads, sd.cpp counts physical cores.
     monkeypatch.delenv("UNSLOTH_CPU_THREADS", raising = False)
     monkeypatch.setattr(bk, "_apple_performance_cores", lambda: None)
     monkeypatch.setattr(bk.os, "cpu_count", lambda: 32)
@@ -279,16 +274,12 @@ def test_h3_video_keeps_sd_cpps_default_threads_unless_studio_knows_better(monke
         bk, "_linux_physical_cores", lambda *a, **k: 16
     )  # 2-way SMT: what sd.cpp picks too
     assert bk._explicit_threads() is None
-    monkeypatch.setattr(
-        bk, "_cgroup_cpu_limit", lambda *a, **k: 16
-    )  # the quota sets the count: passed, since sd.cpp never reads cpu.max (the same 16 here)
+    monkeypatch.setattr(bk, "_cgroup_cpu_limit", lambda *a, **k: 16)  # sd.cpp never reads cpu.max
     assert bk._explicit_threads() == 16
-    monkeypatch.setattr(bk, "_cgroup_cpu_limit", lambda *a, **k: 6)  # a tighter container quota
+    monkeypatch.setattr(bk, "_cgroup_cpu_limit", lambda *a, **k: 6)
     assert bk._explicit_threads() == 6
     monkeypatch.setattr(bk.sys, "platform", "win32")
-    monkeypatch.setattr(
-        bk, "_windows_cores", lambda: None
-    )  # unreadable topology: sd.cpp's own default
+    monkeypatch.setattr(bk, "_windows_cores", lambda: None)
     assert bk._explicit_threads() is None
     monkeypatch.setenv("UNSLOTH_CPU_THREADS", "12")
     assert bk._explicit_threads() == 12
@@ -298,7 +289,6 @@ def test_h3_video_keeps_sd_cpps_default_threads_unless_studio_knows_better(monke
 
 
 def _sysfs(tmp_path, siblings):
-    """``/sys/devices/system/cpu`` with ``siblings[cpu]`` as each CPU's thread_siblings_list."""
     root = tmp_path / "cpu"
     for cpu, line in siblings.items():
         d = root / f"cpu{cpu}" / "topology"
@@ -307,9 +297,7 @@ def _sysfs(tmp_path, siblings):
     return str(root)
 
 
-_SMT8 = {
-    c: f"{c % 4},{c % 4 + 4}" for c in range(8)
-}  # 4 cores, 2 threads each (siblings c and c + 4)
+_SMT8 = {c: f"{c % 4},{c % 4 + 4}" for c in range(8)}  # siblings are c and c + 4
 _NO_SMT8 = {c: str(c) for c in range(8)}
 
 
@@ -317,8 +305,8 @@ _NO_SMT8 = {c: str(c) for c in range(8)}
     "siblings, allowed, expected",
     [
         (_SMT8, set(range(8)), 4),
-        (_SMT8, {0, 1, 2, 3}, 4),  # one thread of each core
-        (_SMT8, {0, 4}, 1),  # both threads of one core
+        (_SMT8, {0, 1, 2, 3}, 4),
+        (_SMT8, {0, 4}, 1),
         (_SMT8, {0, 4, 1}, 2),
         (_NO_SMT8, set(range(8)), 8),
         (_NO_SMT8, {2, 5, 7}, 3),
@@ -346,18 +334,15 @@ def test_physical_cores_is_none_without_topology_or_affinity(monkeypatch, tmp_pa
 
 
 def test_the_linux_default_counts_cores_then_smt_siblings(monkeypatch):
-    # No SMT: every core, not half of them
     _host(monkeypatch, cpus = 8, physical = 8)
     assert bk._default_threads() == 8
-    # A 4-CPU cpuset (2 cores x 2 SMT) on a 192-CPU host: its 4 CPUs, not 96
+    # A 4-CPU cpuset on a 192-CPU host gets its 4 CPUs, not 96.
     _host(monkeypatch, cpus = 192, allowed = 4, physical = 2)
     assert bk._default_threads() == 4
     _host(monkeypatch, cpus = 192, allowed = 2, physical = 2)
     assert bk._default_threads() == 2
-    # 2-way SMT with the whole machine: a many-core server keeps one thread per core
     _host(monkeypatch, cpus = 192, physical = 96)
     assert bk._default_threads() == 96
-    # The quota still caps it, and an unreadable topology keeps half the CPUs
     _host(monkeypatch, cpus = 8, physical = 8, limit = 3)
     assert bk._default_threads() == 3
     _host(monkeypatch, cpus = 12, physical = None)
@@ -373,24 +358,24 @@ def test_the_physical_count_is_never_read_off_linux(monkeypatch):
 @pytest.mark.parametrize(
     "cpus, physical, limit, allowed, expected",
     [
-        (32, 16, None, None, None),  # SMT: sd.cpp's own default is the same count
-        (8, 8, None, None, 8),  # no SMT: sd.cpp's fallback would run 4
-        (192, 2, None, 4, 2),  # cpuset: sd.cpp ignores the affinity mask
-        (4, 4, None, None, None),  # sd.cpp keeps every CPU at 4 or fewer
-        (32, 16, 6, None, 6),  # a tighter quota, as before
+        (32, 16, None, None, None),  # SMT: matches sd.cpp's default
+        (8, 8, None, None, 8),  # no SMT: sd.cpp would run 4
+        (192, 2, None, 4, 2),  # sd.cpp ignores affinity
+        (4, 4, None, None, None),  # sd.cpp uses all CPUs at <=4
+        (32, 16, 6, None, 6),
         (
             4,
             2,
             None,
             None,
             None,
-        ),  # 4 vCPU / 2 cores, nothing restricting: sd.cpp's 4 threads measured faster than 2
-        (2, 1, None, None, None),  # 2 vCPU / 1 core: sd.cpp's 2, not 1
-        (4, 2, 2, None, 2),  # the same host under a 2-CPU quota: the quota still wins
-        (4, 2, None, 3, 2),  # or under a 3-CPU taskset
-        # 8 cores without SMT (ARM64, SMT off) under a quota: sd.cpp counts all 8 and never reads cpu.max
+        ),  # sd.cpp's 4 threads beat 2 here
+        (2, 1, None, None, None),  # sd.cpp's 2, not 1
+        (4, 2, 2, None, 2),
+        (4, 2, None, 3, 2),
+        # No SMT under a quota: sd.cpp counts all 8 cores and never reads cpu.max.
         (8, 8, 3, None, 3),
-        (8, 8, 4, None, 4),  # the quota equals sd.cpp's half-CPU estimate: still passed
+        (8, 8, 4, None, 4),  # quota equals sd.cpp's estimate, still passed
         (8, 8, 5, None, 5),
         (8, 8, 8, None, 8),
     ],
@@ -404,7 +389,6 @@ def test_explicit_threads_passes_the_count_when_sd_cpp_would_pick_another(
 
 
 def test_the_real_host_topology_reads(monkeypatch):
-    """On this test host: a positive count, never more than the CPUs this process may use."""
     if not hasattr(bk.os, "sched_getaffinity"):
         pytest.skip("no affinity API")
     count = bk._linux_physical_cores()
@@ -414,14 +398,13 @@ def test_the_real_host_topology_reads(monkeypatch):
 
 
 def test_a_small_smt_host_runs_one_thread_per_logical_cpu(monkeypatch):
-    # 4 cores x 2 SMT (desktop / laptop / cloud VM): all 8 logical CPUs
     _host(monkeypatch, cpus = 8, physical = 4)
     assert bk._default_threads() == 8
     _host(monkeypatch, cpus = 32, physical = 16)
     assert bk._default_threads() == 16
     _host(monkeypatch, cpus = 64, physical = 32)
     assert bk._default_threads() == 32
-    # A cpuset holding 3 whole cores plus one lone sibling: the 7 CPUs it may use
+    # A cpuset of 3 whole cores plus a lone sibling may use 7 CPUs.
     _host(monkeypatch, cpus = 192, allowed = 7, physical = 4)
     assert bk._default_threads() == 7
     _host(monkeypatch, cpus = 8, physical = 4, limit = 6)
@@ -462,7 +445,7 @@ def _win_record(
 
 
 def test_parse_windows_cores_counts_cores_and_efficiency_classes():
-    cache = _win_record(2)  # RelationCache records are skipped
+    cache = _win_record(2)
     four = b"".join(_win_record(0) for _ in range(4)) + cache
     assert bk._parse_windows_cores(four) == (4, False)
     hybrid = b"".join(_win_record(0, 1) for _ in range(6)) + b"".join(
@@ -487,7 +470,6 @@ def test_windows_runs_the_logical_cpus_on_a_small_non_hybrid_smt_host(monkeypatc
     assert bk._default_threads() == 8
     _host(monkeypatch, cpus = 64, platform = "win32", windows = (32, False))
     assert bk._default_threads() == 32
-    # unreadable topology: half the logical CPUs, as before
     _host(monkeypatch, cpus = 16, platform = "win32", windows = None)
     assert bk._default_threads() == 8
     _host(monkeypatch, cpus = 4, platform = "win32", windows = (2, False))
@@ -515,18 +497,18 @@ def _win_topology(
             16,
             _win_topology(16, smt = False),
             16,
-        ),  # no SMT (e.g. a VM): sd.cpp's Windows fallback runs 8
-        (24, _win_topology(8, 16, smt = False), 24),  # Arrow Lake 8P + 16E, no SMT: sd.cpp runs 12
-        (8, _win_topology(4, 4, smt = False), 8),  # Lunar Lake 4P + 4E: sd.cpp runs 4
-        (32, _win_topology(8, 16), 24),  # Raptor Lake 8P (SMT) + 16E: one per core, as on Linux
-        (16, _win_topology(8), None),  # 8 cores / 16 threads: sd.cpp's half is the core count
+        ),  # sd.cpp's Windows fallback runs 8
+        (24, _win_topology(8, 16, smt = False), 24),  # sd.cpp runs 12
+        (8, _win_topology(4, 4, smt = False), 8),  # sd.cpp runs 4
+        (32, _win_topology(8, 16), 24),
+        (16, _win_topology(8), None),  # sd.cpp's half is the core count
         (
             4,
             _win_topology(2),
             None,
-        ),  # 2 cores / 4 threads: sd.cpp's all-CPU default measured faster
-        (4, _win_topology(4, smt = False), None),  # 4 CPUs: sd.cpp already runs all of them
-        (16, None, None),  # unreadable topology: sd.cpp's own default
+        ),  # sd.cpp's all-CPU default is faster
+        (4, _win_topology(4, smt = False), None),  # sd.cpp already uses all 4
+        (16, None, None),
     ],
     ids = ["16c", "8p16e", "4p4e", "8p_smt16e", "8c16t", "2c4t", "4c", "unreadable"],
 )

@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Merged QAT-LoRA (_qat_lora_merged.py): training computes Q(W + s B A) x with straight-through LoRA gradients,
-so the merged, quantized export is the trained model; base-only QAT (the default) shows the export gap."""
-
 import os
 
 import pytest
 import torch
 import torch.nn.functional as F
 import transformers
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 pytest.importorskip("torchao.quantization.qat")
 peft = pytest.importorskip("peft")
@@ -62,7 +59,7 @@ def _peft(
 def _scheme(scheme):
     if scheme != "int8-int4":
         return scheme
-    # The built-in recipe also unties embeddings, which this block has none of: same configs, base layers only.
+    # The built-in int8-int4 recipe also unties embeddings, which this block has none of.
     from torchao.quantization import Int8DynamicActivationIntxWeightConfig
     from torchao.quantization.granularity import PerGroup
     from unsloth.models._utils import TorchAOConfig
@@ -100,9 +97,6 @@ def _oracle_forward(
     ste = False,
     split = False,
 ):
-    """Q(W + s B A) on every LoRA Linear, by hand; ste = True makes it differentiable in A and B.
-    split = True is the activation quantized form: the base on fq(x) and Q(W + s B A), the adapter branch with
-    value 0 on a detached input, so dX comes from the base alone and dA / dB use the unquantized input."""
     up, down = _lora_layers(model)
 
     def layer(proj, h):
@@ -115,7 +109,6 @@ def _oracle_forward(
         q = quantizer(merged)
         act = base._modules.get("activation_fake_quantizer")
         if split and act is not None:
-            # The exact path: base on Q(W + s B A), adapter branch of value 0 on a detached input.
             lora = s * F.linear(h.detach(), B @ A)
             return F.linear(act(h), q.detach()) + (lora - lora.detach())
         if ste:
@@ -168,7 +161,6 @@ def test_fused_lora_kernels_see_the_merged_weight(scheme, monkeypatch):
 
 
 def _export_gap(model, x):
-    """max |trained output - output of the merged, really quantized export| (int8 weight only, CPU)."""
     from torchao.quantization import IntxWeightOnlyConfig, quantize_
     from torchao.quantization.granularity import PerAxis
     from unsloth.save import _merge_lora
@@ -189,7 +181,6 @@ def test_export_equals_trained_and_base_only_shows_the_gap(monkeypatch):
     merged_gap, scale = _export_gap(_model("int8", monkeypatch, merged = True), x)
     base_gap, _ = _export_gap(_model("int8", monkeypatch, merged = False), x)
     assert merged_gap <= 1e-5 * scale, merged_gap
-    # Flip: the default (base-only) QAT trains Q(W) x + s B A x, which the export does not reproduce.
     assert base_gap > 100 * max(merged_gap, 1e-7), (base_gap, merged_gap)
 
 
@@ -209,8 +200,7 @@ def test_merge_helper_is_bitwise_the_export_merge(monkeypatch):
 
 
 def test_torchao_export_merges_round_to_nearest(monkeypatch):
-    """unsloth_zoo's stochastic merge rounding moves merged weights across quantization steps: the torchao
-    export of a merged QAT-LoRA model stages its 16-bit merge rounded to nearest, as training merged it."""
+    """unsloth_zoo's stochastic merge rounding moves merged weights across quantization steps."""
     import inspect
     from unsloth import save as unsloth_save
 
@@ -232,7 +222,7 @@ def test_disabled_adapters_and_quantizers_fall_back(monkeypatch):
     x = _x()
     with torch.no_grad():
         with merged.disable_adapter(), base_only.disable_adapter():
-            # Not bitwise: base-only QAT rounds its frozen weights in place (_qat_round.py) where it can.
+            # Not bitwise: base-only QAT rounds its frozen weights in place where it can.
             torch.testing.assert_close(merged(x), base_only(x), rtol = 1e-6, atol = 1e-6)
         # A disabled quantizer (QAD teacher) runs the unquantized weight.
         for m in merged.modules():
@@ -248,8 +238,7 @@ def test_disabled_adapters_and_quantizers_fall_back(monkeypatch):
 
 
 def test_int4_quantizer_without_enabled_attribute(monkeypatch):
-    """torchao 0.17's Int4WeightFakeQuantizer has no `enabled` (0.18 sets it in __init__): the bf16 int4 export
-    numerics must treat it as enabled instead of raising AttributeError on the first forward."""
+    """torchao 0.17's Int4WeightFakeQuantizer has no `enabled` attribute."""
     from torchao.quantization.qat.fake_quantizer import Int4WeightFakeQuantizer
 
     x = _x(torch.bfloat16)
@@ -275,8 +264,7 @@ def test_int4_quantizer_without_enabled_attribute(monkeypatch):
 
 
 def test_activation_quantized_layers_are_bitwise_the_export(monkeypatch):
-    """With an activation quantizer the merged layer is exactly F.linear(fq(x), Q(W + s B A)): no 16-bit
-    residual rounding, which the activation quantizer of the next layer would amplify."""
+    """No 16-bit residual rounding here: the next layer's activation quantizer would amplify it."""
     model = _model("fp8-fp8", monkeypatch, dtype = torch.bfloat16)
     x = _x(torch.bfloat16)
     with torch.no_grad():
@@ -301,9 +289,6 @@ def test_activation_quantized_layers_are_bitwise_the_export(monkeypatch):
 def test_activation_quantized_adapter_branch_skips_the_full_width_projection(
     scheme, dtype, amp, monkeypatch
 ):
-    """The base already holds Q(W + s B A) x: the zero valued adapter branch needs only B's two derivatives, not a
-    [tokens, out] B projection. Values and every gradient stay bitwise those of the module call branch (which a
-    hooked lora_B still takes)."""
     model = _model(scheme, monkeypatch, dtype = dtype)
     layers = _lora_layers(model)
     calls = []
@@ -345,7 +330,6 @@ def test_activation_quantized_adapter_branch_skips_the_full_width_projection(
 
 
 def test_merged_adapter_grad_returns_the_zero_added_output():
-    """The old branch returned out + 0: a fresh tensor with -0.0 turned into +0.0."""
     out = torch.tensor([[-0.0, 1.5]], requires_grad = True)
     z = torch.randn(1, 4, requires_grad = True)
     weight = torch.randn(2, 4, requires_grad = True)
@@ -357,8 +341,6 @@ def test_merged_adapter_grad_returns_the_zero_added_output():
 
 
 def test_shared_recipe_keeps_quantizer_state_per_model(monkeypatch):
-    """Two merged models with one recipe: disabling the first one's quantizers (a QAD teacher pass) must not
-    switch off fake quantization in the second."""
     first = _model("int4", monkeypatch)
     second = _model("int4", monkeypatch)
     x = _x()
@@ -372,8 +354,7 @@ def test_shared_recipe_keeps_quantizer_state_per_model(monkeypatch):
 
 
 def test_registry_quantizer_keeps_no_tensors(monkeypatch):
-    """torchao's Intx quantizer stores its last scale / zero point; the shared registry copy must not keep them
-    (they would pin one layer's tensors, and break CUDA graph pools that expect every allocation returned)."""
+    """Cached tensors in the shared quantizer would break CUDA graph pools that expect allocations returned."""
     model = _model("int8", monkeypatch)
     with torch.no_grad():
         model(_x())
@@ -389,7 +370,7 @@ def test_disabled_quantizer_keeps_the_adapter_and_mixed_batches_are_refused(sche
     up = _lora_layers(model)[0]
     quantizer = up.get_base_layer().weight_fake_quantizer
     with torch.no_grad():
-        quantizer.enabled = False  # delayed QAT / a teacher pass with the adapter still on
+        quantizer.enabled = False
         A, B = up.lora_A["default"].weight, up.lora_B["default"].weight
         base = up.get_base_layer()
         act = base._modules.get("activation_fake_quantizer")
@@ -403,7 +384,6 @@ def test_disabled_quantizer_keeps_the_adapter_and_mixed_batches_are_refused(sche
 
 @pytest.mark.parametrize("scheme", ["int4", "fp8-fp8"])
 def test_stripped_model_runs_plain_lora(scheme, monkeypatch):
-    """save_pretrained_torchao strips fake quantization in place: the live model is plain LoRA afterwards."""
     from unsloth.models._utils import _strip_torchao_fake_quantization
 
     model = _model(scheme, monkeypatch)
@@ -428,8 +408,6 @@ def test_stripped_model_runs_plain_lora(scheme, monkeypatch):
 
 
 def test_modes_and_defaults(monkeypatch):
-    """get_peft_model defaults QAT + LoRA to merged ("auto"); qat_lora_mode = "base" keeps base-only QAT for a
-    quantized base served with an unmerged 16-bit adapter. Direct callers of _prepare_model_for_qat keep base."""
     import inspect
 
     import unsloth.models.llama as llama
@@ -453,7 +431,6 @@ def test_modes_and_defaults(monkeypatch):
 
 
 def test_earlier_opt_in_spelling_still_works(monkeypatch):
-    """qat_lora_merged = True / False and UNSLOTH_QAT_LORA_MERGED=1 / 0 (the opt-in API) map onto the modes."""
     monkeypatch.delenv("UNSLOTH_QAT_LORA_MODE", raising = False)
     monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
     wrapped = lambda m: sum(isinstance(q, qlm.MergedLoRAWeightFakeQuantizer) for q in m.modules())
@@ -472,7 +449,7 @@ def test_earlier_opt_in_spelling_still_works(monkeypatch):
     assert qlm.resolve_qat_lora_mode(None, default = "base") == "merged"
     monkeypatch.setenv("UNSLOTH_QAT_LORA_MERGED", "0")
     assert qlm.resolve_qat_lora_mode(None, default = "auto") == "base"
-    monkeypatch.setenv("UNSLOTH_QAT_LORA_MODE", "auto")  # the new variable wins
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_MODE", "auto")
     assert qlm.resolve_qat_lora_mode(None, default = "base") == "auto"
 
 
@@ -481,7 +458,6 @@ def test_unmergeable_adapters_refuse_or_fall_back(kwargs, monkeypatch):
     monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
     with pytest.raises(ValueError, match = "qat_lora_mode"):
         _prepare_model_for_qat(_peft(**kwargs), "int4", lora_mode = "merged")
-    # The default ("auto") keeps training: base-only QAT, with a warning.
     with pytest.warns(UserWarning, match = "base-only QAT"):
         model = _prepare_model_for_qat(_peft(**kwargs), "int4", lora_mode = "auto")
     assert not any(isinstance(q, qlm.MergedLoRAWeightFakeQuantizer) for q in model.modules())
@@ -506,22 +482,22 @@ def test_merged_weight_computed_once_per_optimizer_step(scheme, monkeypatch):
     x = _x()
     stats = qlm.merged_weight_cache_stats
     computes = stats()["computes"]
-    model(x).square().mean().backward()  # before the first optimizer step: nothing cached
+    model(x).square().mean().backward()
     assert stats()["computes"] - computes == 2 and stats()["entries"] == 0
     optimizer.step()
     optimizer.zero_grad()
     computes, hits = stats()["computes"], stats()["hits"]
-    for _ in range(3):  # gradient accumulation micro batches: one merge per layer, then served
+    for _ in range(3):
         model(x).square().mean().backward()
     assert stats()["computes"] - computes == 2
     assert stats()["hits"] - hits == 4
-    optimizer.step()  # in-place adapter update: new version, recomputed, never stale
+    optimizer.step()
     computes = stats()["computes"]
     with torch.no_grad():
         out = model(x)
         assert stats()["computes"] - computes == 2
         torch.testing.assert_close(out, _oracle_forward(model, x), rtol = 1e-5, atol = 1e-5)
-        with model.disable_adapter():  # the base-only output is not served for the merged one
+        with model.disable_adapter():
             assert not torch.allclose(model(x), out)
         up = _lora_layers(model)[0]
         up.merge()  # merge / unmerge rewrite W through .data: its cache is dropped
@@ -529,14 +505,13 @@ def test_merged_weight_computed_once_per_optimizer_step(scheme, monkeypatch):
         computes = stats()["computes"]
         model(x)
         assert stats()["computes"] - computes >= 1
-    # An optimizer that writes the adapter through .data (no version bump, same storage): the step still
-    # invalidates the cached merge.
+    # A .data write bumps no version; the optimizer step must still invalidate the cached merge.
     with torch.no_grad():
         model(x)
         lora_B = up.lora_B["default"].weight
         lora_B.data.add_(0.01)
         optimizer.zero_grad()
-        optimizer.step()  # no gradients: SGD changes nothing, but the step boundary is seen
+        optimizer.step()
         computes = stats()["computes"]
         torch.testing.assert_close(model(x), _oracle_forward(model, x), rtol = 1e-5, atol = 1e-5)
         assert stats()["computes"] - computes == 2
@@ -549,8 +524,7 @@ def test_compiles_without_graph_breaks(monkeypatch):
     x = _x()
     explanation = torch._dynamo.explain(model)(x)
     assert explanation.graph_break_count == 0, explanation.break_reasons
-    # inductor, not aot_eager: fused into the graph, the merged weight's 16-bit cast is skipped and weights move
-    # across quantization steps; the custom op keeps the export's eager numerics.
+    # Needs inductor, not aot_eager: fusing can skip the 16-bit cast and move weights across quantization steps.
     torch._dynamo.reset()
     model = _model("int4", monkeypatch, dtype = torch.bfloat16)
     from unsloth.kernels.utils import get_lora_parameters
@@ -575,8 +549,7 @@ def _division_rounding():
 )
 @pytest.mark.parametrize("scheme", ["int4", "int8", "cactus"])
 def test_opt_in_compiled_residual_is_bitwise_the_eager_one(scheme, monkeypatch):
-    """UNSLOTH_QAT_LORA_MERGED_COMPILE=1 fuses the quantize + residual step; with correctly rounded division it
-    is bit for bit the eager residual (and so the export); Triton's default division moved some int4 weights."""
+    """Triton's default division is not correctly rounded and moved some int4 weights."""
     monkeypatch.setenv(
         "UNSLOTH_QAT_LORA_FUSED", "0"
     )  # int4 otherwise takes the fused kernel, not the compiled tail
@@ -592,14 +565,14 @@ def test_opt_in_compiled_residual_is_bitwise_the_eager_one(scheme, monkeypatch):
     monkeypatch.setenv("UNSLOTH_QAT_LORA_MERGED_COMPILE", "1")
     qlm._COMPILED_TAILS.pop(key, None)
     compiled = qlm._residual_eager(W, A, B, 2.0, quantizer, key)
-    assert qlm._COMPILED_TAILS.get(key) not in (None, False)  # the compiled tail really ran
+    assert qlm._COMPILED_TAILS.get(key) not in (None, False)
     qlm._COMPILED_TAILS.pop(key, None)
     torch._dynamo.reset()
     assert torch.equal(eager, compiled), (eager != compiled).float().mean()
 
 
 def _sm100():
-    # ROCm reports the gfx arch as the capability (gfx1151 = 11.5): no NVFP4 / MXFP8 tensor cores there.
+    # ROCm reports the gfx arch as the capability; it has no NVFP4 / MXFP8 tensor cores there.
     return (
         torch.cuda.is_available()
         and not is_rocm_torch(torch)
@@ -621,13 +594,12 @@ def test_microscaling_forward_is_the_merged_low_precision_matmul(scheme, monkeyp
     out = up(x)
     merged = qlm.qat_lora_merged_weight(base.weight, A, B, s)
     ref = weight_forward(base, x, weight = merged)
-    assert torch.equal(out, ref)  # bit for bit the exported layer
+    assert torch.equal(out, ref)
     grad = torch.randn_like(out)
     gx, gA, gB = torch.autograd.grad(out, [x, A, B], grad)
     x2 = x.detach().clone().requires_grad_(True)
     (rx,) = torch.autograd.grad(weight_forward(base, x2, weight = merged), [x2], grad)
     torch.testing.assert_close(gx, rx, rtol = 2e-2, atol = 2e-2)
-    # Straight-through LoRA gradients on the (unquantized) LoRA input.
     xf, gf = x.detach().float(), grad.float()
     torch.testing.assert_close(gB.float(), s * gf.t() @ (xf @ A.float().t()), rtol = 3e-2, atol = 3e-2)
     torch.testing.assert_close(gA.float(), s * (gf @ B.float()).t() @ xf, rtol = 3e-2, atol = 3e-2)
@@ -703,8 +675,7 @@ def test_merged_weight_cache_marks_a_resharded_weight_whose_address_is_reused(mo
 
 
 def _dequantize(weight):
-    """A real torchao weight's dequantized values. Int4Tensor has no dequantize: unpack its stored int4 codes
-    (two per int8, low nibble first) and apply its stored group scale and zero point."""
+    """Int4Tensor has no dequantize; its int4 codes are packed two per int8, low nibble first."""
     if type(weight).__name__ != "Int4Tensor":
         return weight.dequantize()
     packed = weight.qdata
@@ -719,9 +690,6 @@ def _dequantize(weight):
 
 @pytest.mark.parametrize("scheme", ["int8", "cactus", "int4", "fp8-fp8", "fp8-int4"])
 def test_exported_weights_are_bitwise_the_trained_fake_quant(scheme, monkeypatch):
-    """The torchao export merges in 16 bits and really quantizes with the training recipe's config: dequantized,
-    its weights are bitwise the merged fake quantized weights training used (same scales and granularity). The
-    flip: base-only QAT trained Q(W) + s B A, which is not the exported weight."""
     from torchao.quantization import quantize_
     from unsloth.models._utils import _merged_torchao_config_for_peft_qat
     from unsloth.save import _merge_lora
@@ -737,7 +705,6 @@ def test_exported_weights_are_bitwise_the_trained_fake_quant(scheme, monkeypatch
         A, B = proj.lora_A["default"].weight, proj.lora_B["default"].weight
         s = proj.scaling["default"]
         inner = base.weight_fake_quantizer.inner
-        # The quantizer the merged forward runs (export-exact numerics, see _export_numerics).
         trained_quantizer = qlm._QUANTIZERS[base.weight_fake_quantizer._key]
         with torch.no_grad():
             trained = trained_quantizer(qlm.qat_lora_merged_weight(base.weight, A, B, s))
@@ -782,9 +749,7 @@ def test_microscaling_exported_weights_are_bitwise_the_trained_ones(scheme, monk
         merged = qlm.qat_lora_merged_weight(base.weight, A, B, proj.scaling["default"])
         wc = base.weight_config
 
-        def quantized(
-            w,
-        ):  # what the QAT forward quantizes the weight to (models/_utils.py, torchao QAT)
+        def quantized(w):
             if scheme == "nvfp4":
                 scale = per_tensor_amax_to_scale(w.abs().max()) if wc.use_per_tensor_scale else None
                 return NVFP4Tensor.to_nvfp4(w, per_tensor_scale = scale).dequantize(w.dtype)
@@ -803,8 +768,6 @@ def test_microscaling_exported_weights_are_bitwise_the_trained_ones(scheme, monk
 
 
 def test_cache_budget_queries_the_device_once_per_optimizer_step(monkeypatch):
-    """cudaMemGetInfo costs ~1 ms (20 ms on a busy GPU) and every layer stores once per step: query once per step
-    and count the step's stores against that reading (plus what the allocator holds unused)."""
     import types as _types
 
     calls = []
@@ -832,9 +795,6 @@ def test_cache_budget_queries_the_device_once_per_optimizer_step(monkeypatch):
 
 
 def test_out_of_memory_while_caching_returns_the_computed_weight(monkeypatch):
-    """A CUDA OOM while cloning a fresh result turns the cache off and returns that result, without computing it
-    again while the cache's buffers are still referenced."""
-
     class _NoClone(torch.Tensor):
         def clone(self, *args, **kwargs):
             raise torch.OutOfMemoryError("simulated")
@@ -917,8 +877,6 @@ def test_stripped_model_runs_two_active_adapters(scheme, monkeypatch):
 
 @pytest.mark.parametrize("scheme", ["int4", "int8-int4"])
 def test_unload_returns_the_base_only_qat_model(scheme, monkeypatch):
-    """model.unload() drops the adapter: the plain model computes Q(W), as stock PEFT does, not a merged form
-    of the removed adapter."""
     model = _model(scheme, monkeypatch)
     x = _x()
     with torch.no_grad():
@@ -940,7 +898,6 @@ def test_merge_and_unload_keeps_the_trained_model_and_frees_the_adapter(scheme, 
         merged = model.merge_and_unload()
         torch.testing.assert_close(merged(x), trained, rtol = 1e-5, atol = 1e-5)
         assert not any(isinstance(m, qlm.MergedLoRAWeightFakeQuantizer) for m in merged.modules())
-    # A new adapter on the merged model trains its own Q(W' + s B' A'), not the released one.
     model = _prepare_model_for_qat(
         peft.get_peft_model(
             merged,

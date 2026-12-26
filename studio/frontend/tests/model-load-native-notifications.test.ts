@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Chat loads no longer notify, so training must grant itself notification permission.
-
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { register } from "node:module";
@@ -40,7 +38,7 @@ type EnvOptions = {
   pluginGranted?: boolean;
   answer?: "granted" | "denied";
   stub?: StubMode;
-  /** What the plugin's desktop backend answers to is_permission_granted; unset = no backend. */
+  /** Desktop backend's is_permission_granted answer; unset = no backend. */
   backend?: boolean;
 };
 
@@ -157,7 +155,7 @@ test("the chat model-load path carries no native-notification dependency", async
 test("training keeps its own permission prime, which nothing else provides", async () => {
   for (const entry of TRAINING_ENTRY_POINTS) {
     const source = await readFile(entry, "utf8");
-    // The call, not the import: an unused import would pass a bare name match.
+    // Match the call, since an unused import would pass a bare name match.
     assert.match(
       source,
       PRIME_CALL,
@@ -226,7 +224,6 @@ test("training primes and notifies on a fresh install where chat never ran", asy
 test("a training notification arrives even if the prime is still in flight", async () => {
   const mod = await load({ tauri: true, webview: "default", answer: "granted" });
 
-  // The prime is fire-and-forget, so a quick run must wait for the grant.
   const priming = mod.primeNativeNotificationPermission().catch(() => undefined);
   const finishing = trainingFinished(mod);
   await Promise.all([priming, finishing]);
@@ -245,9 +242,7 @@ test("a denied grant sends nothing and does not reject", async () => {
   assert.deepEqual(mod.control.sent, [], "sent a notification after a denial");
 });
 
-// tauri_plugin_notification's shim reports granted with no prompt on Linux and macOS, but denied on
-// Windows because it short-circuits its own bootstrap (tauri-apps/plugins-workspace issue 3512);
-// the backend still grants, so its answer wins, and moving the chat prime must not change training.
+// The plugin shim reports denied on Windows (plugins-workspace issue 3512); the backend's grant wins.
 test("each desktop platform's shim state behaves the same with and without a chat prime", async () => {
   const platforms = [
     { name: "linux/macOS", webview: "granted" as const, expected: ["Training finished"] },
@@ -255,12 +250,10 @@ test("each desktop platform's shim state behaves the same with and without a cha
   ];
 
   for (const platform of platforms) {
-    // A chat-side prime first, as the app behaved before the split.
     const primedByChat = await load({ tauri: true, webview: platform.webview, backend: true });
     await primedByChat.primeNativeNotificationPermission();
     await trainingFinished(primedByChat);
 
-    // Training on its own, as it behaves now.
     const trainingOnly = await load({ tauri: true, webview: platform.webview, backend: true });
     await trainingOnly.primeNativeNotificationPermission();
     await trainingFinished(trainingOnly);

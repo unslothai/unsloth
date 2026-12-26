@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Documents ingesting at the same time embed in shared batches (#16715), each keeping its own
-embedding identity, progress and failures.
-
-The stub embedder returns instantly, so a document would normally finish before the next one is
-parsed. These tests hold the queue's "a document is on its way" count, which is what a real sync
-has while other files parse, and raise the linger so the wait is not a race.
-"""
+"""The stub embeds instantly, so tests hold the queue's expected count to make batches form."""
 
 import struct
 import threading
@@ -29,7 +23,6 @@ _real_gate = embeddings.batches_across_documents
 
 @pytest.fixture(autouse = True)
 def _embedder_on_an_accelerator(monkeypatch):
-    # The stub embedder resolves to sentence-transformers on CPU, which keeps per-document calls.
     monkeypatch.setattr(embeddings, "batches_across_documents", lambda model_name = None: True)
 
 
@@ -51,7 +44,6 @@ def _wait_finished(job_id, timeout = 60.0):
 
 @contextmanager
 def _documents_still_parsing(monkeypatch):
-    """Stands in for files a sync is still parsing, so batches wait for them."""
     monkeypatch.setattr(ingestion, "_EMBED_LINGER_SECONDS", 30.0)
     model = config.effective_embedding_model()
     ingestion._embed_queue.expect(model)
@@ -62,7 +54,6 @@ def _documents_still_parsing(monkeypatch):
 
 
 def _record_batches(monkeypatch):
-    """Returns the list of text batches the embedder is actually called with."""
     batches: list[list[str]] = []
     real = embeddings.encode_with_identity
     lock = threading.Lock()
@@ -77,7 +68,7 @@ def _record_batches(monkeypatch):
 
 
 def _record_stages(monkeypatch):
-    """Returns (job_id, stage, progress) as the job rows are written; SSE queues are reaped."""
+    """SSE queues are reaped, so record stages as the job rows are written."""
     stages: list[tuple[str, str, float]] = []
     real = ingestion._progress
     lock = threading.Lock()
@@ -111,10 +102,8 @@ def _start(
 
 
 def test_two_documents_embed_in_one_call(rag_home, stub_embeddings, tmp_path, monkeypatch):
-    """The batch-of-1 path: before this, a one-chunk file always paid a whole encode call."""
     batches = _record_batches(monkeypatch)
     scope = store.kb_scope("K1")
-    # One slot, like a linked-folder sync with a single parse worker.
     slots = threading.Semaphore(1)
     with _documents_still_parsing(monkeypatch):
         jobs = [
@@ -140,7 +129,6 @@ def test_two_documents_embed_in_one_call(rag_home, stub_embeddings, tmp_path, mo
 def test_a_shared_batch_keeps_each_document_s_own_vectors(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
-    """Vectors must come back on the chunk they were made from, not in the batch's order."""
     scope = store.kb_scope("K1")
     slots = threading.Semaphore(1)
     with _documents_still_parsing(monkeypatch):
@@ -174,7 +162,6 @@ def test_a_shared_batch_keeps_each_document_s_own_vectors(
 def test_one_failing_document_does_not_fail_the_others(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
-    """A failed shared batch retries per document, so a text the embedder rejects fails alone."""
     real = embeddings.encode_with_identity
 
     def refuse_bravo(texts, **kwargs):
@@ -204,7 +191,6 @@ def test_one_failing_document_does_not_fail_the_others(
 def test_documents_under_different_models_are_not_batched_together(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
-    """One batch is one encode call, so it can only hold texts for one model."""
     batches = _record_batches(monkeypatch)
     models = []
     real_encode = embeddings.encode
@@ -237,7 +223,6 @@ def test_documents_under_different_models_are_not_batched_together(
 def test_a_document_with_a_full_batch_of_chunks_embeds_without_waiting(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
-    """It gains nothing from waiting, and holding its chunks for others would cost memory."""
     from core.rag import config
 
     monkeypatch.setattr(ingestion, "_EMBED_BATCH", 4)
@@ -256,7 +241,6 @@ def test_a_document_with_a_full_batch_of_chunks_embeds_without_waiting(
             slots,
         )
         assert _wait_finished(job_id, timeout = 20.0)["status"] == "completed"
-    # It never waited out the 30 s linger for the documents still parsing.
     assert time.monotonic() - started < 20.0
 
     assert batches and all(len(batch) <= 4 for batch in batches)
@@ -270,7 +254,6 @@ def test_a_document_with_a_full_batch_of_chunks_embeds_without_waiting(
 def test_a_waiting_document_reports_its_embedding_progress(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
-    """Progress must move when its slice lands in another document's batch."""
     stages = _record_stages(monkeypatch)
     scope = store.kb_scope("K1")
     slots = threading.Semaphore(1)
@@ -326,7 +309,6 @@ def test_a_backend_swap_inside_a_shared_batch_re_embeds_that_document(
 
 
 def test_the_queue_keeps_nothing_after_a_failed_document(rag_home, stub_embeddings, tmp_path):
-    """A document that stops early must not leave a slice others would wait on."""
     scope = store.kb_scope("K1")
     empty = _start(scope, tmp_path, "empty.txt", "   ")
     assert _wait_finished(empty[1])["status"] == "failed"
@@ -359,7 +341,7 @@ def test_many_small_documents_need_far_fewer_encode_calls(
 def test_cpu_sentence_transformers_keeps_one_call_per_document(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
-    """CPU encode pads every text to the batch's longest, which costs more than the calls it saves."""
+    """CPU encode pads to the batch's longest text, which costs more than the saved calls."""
     monkeypatch.setattr(embeddings, "batches_across_documents", _real_gate)
     assert not embeddings.batches_across_documents(None)
     batches = _record_batches(monkeypatch)
@@ -378,8 +360,7 @@ def test_cpu_sentence_transformers_keeps_one_call_per_document(
 
 
 def test_two_accounts_never_share_a_batch(monkeypatch):
-    """The encode runs as whichever caller took the batch, so it may only hold that account's
-    texts: its token, model path and device choice are the account's."""
+    """The encode runs as the caller taking the batch, so it may hold only that account's texts."""
     from utils.account_context import AccountContext, run_as
 
     queue = ingestion._EmbedQueue()
@@ -411,7 +392,6 @@ def test_two_accounts_never_share_a_batch(monkeypatch):
     for thread in threads:
         thread.start()
     arrived.wait(30)
-    # Both are in the queue now; releasing the expected document lets each batch leave.
     queue.unexpect()
     for thread in threads:
         thread.join(30)
@@ -423,7 +403,6 @@ def test_two_accounts_never_share_a_batch(monkeypatch):
 
 
 def test_a_large_document_does_not_hold_back_a_small_one(monkeypatch):
-    """The small one's progress callback, and with it the unlink check, must run within a batch."""
     monkeypatch.setattr(ingestion, "_EMBED_BATCH", 4)
     queue = ingestion._EmbedQueue()
     big = ingestion._EmbedRequest([f"big {i}" for i in range(40)], None)

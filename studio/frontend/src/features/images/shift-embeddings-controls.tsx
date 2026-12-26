@@ -11,7 +11,7 @@ import { listDiffusionEmbeddings, type DiffusionEmbeddingInfo } from "./embeddin
 import { FAST_CFG_HINT } from "./lib/fast-cfg";
 import { shiftFieldInvalid, type ShiftControl, type ShiftValue } from "./lib/shift-choice";
 
-// The resolved defaults can be e.g. ln(e^0.69); show them the way a user would type them.
+// Resolved defaults can be e.g. ln(e^0.69), so they are rounded for display.
 function roundShift(value: number): number {
   return Number(value.toFixed(3));
 }
@@ -50,7 +50,7 @@ function NumberBox({
   );
 }
 
-/** The Shift override for flow-matching models; renders nothing when the loaded model offers none. */
+/** Renders nothing when the loaded model offers no shift override. */
 export function ShiftField({
   control,
   value,
@@ -122,7 +122,6 @@ export function FastCfgField({
   );
 }
 
-/** Textual-inversion embeddings in the Studio embeddings folder; clicking one adds its trigger word. */
 export function EmbeddingsField({
   family,
   enabled,

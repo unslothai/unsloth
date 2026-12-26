@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Packed rows of head dim 512 layers (Gemma-4 global) run the large head kernel, one causal interval
-per document, compiled and eager, instead of masked SDPA / the efficient kernel (CUDA sm80+)."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
-# ROCm reports gfx capabilities >= 8, but the large head kernel and the traceable varlen path are CUDA only.
+# ROCm reports capability >= 8, but these kernel paths are CUDA only.
 if (
     not torch.cuda.is_available()
     or torch.version.hip is not None
@@ -109,7 +106,7 @@ def test_eager_packed_rows_run_the_large_head_kernel(wrapper):
 
 
 class _PerLayerConfig:
-    """Gemma-4 unified: the global kv head count is per layer and refuses a global read."""
+    """Gemma-4 unified refuses a global num_key_value_heads read."""
 
     _attn_implementation = "sdpa"
     num_attention_heads = 8

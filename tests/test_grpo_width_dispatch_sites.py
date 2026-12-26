@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Each lm_head matmul in the no-grad GRPO path dispatches on the explicit signal, not width alone."""
-
 from __future__ import annotations
 
 import ast
@@ -28,7 +26,7 @@ def _logprob_function():
 
 
 def _matmul_calls(scope):
-    """Calls to the hidden-states helper; PrefixGrouper passes it as a bare Name, so it is not counted."""
+    """PrefixGrouper passes the helper as a bare Name, so it is not counted."""
     return [
         node
         for node in ast.walk(scope)
@@ -39,7 +37,6 @@ def _matmul_calls(scope):
 
 
 def _is_dispatch_test(test):
-    """Matches the dispatch helper call; the width test lives inside that helper, not at call sites."""
     if not (isinstance(test, ast.Call) and isinstance(test.func, ast.Name)):
         return False
     if test.func.id != DISPATCH_HELPER:
@@ -50,7 +47,6 @@ def _is_dispatch_test(test):
 
 
 def _guard_for(call):
-    """The nearest enclosing `if` that dispatches and holds `call` in its body."""
     best = None
     for node in ast.walk(TREE):
         if not isinstance(node, ast.If) or not _is_dispatch_test(node.test):
@@ -79,7 +75,6 @@ def test_the_logprob_function_is_present():
 
 
 def test_the_matmul_call_sites_are_all_accounted_for():
-    """Pins four call sites (packed, packed verifier, padded text, padded VLM) so a new one fails here."""
     calls = _matmul_calls(_logprob_function())
     assert len(calls) == 4, [call.lineno for call in calls]
 
@@ -95,7 +90,6 @@ def test_every_matmul_call_site_dispatches_on_the_shared_helper():
 
 
 def test_the_dispatch_helper_prefers_the_explicit_signal():
-    """The helper keeps the width fallback and must consult _unsloth_grpo_hidden_states_signal."""
     helpers = {
         node.name: node
         for node in TREE.body
@@ -131,7 +125,6 @@ def test_the_dispatch_helper_prefers_the_explicit_signal():
 
 
 def test_both_helpers_reach_the_generated_trainer():
-    """`RL_PRE_ITEMS` is how the call sites see them; without it, NameError."""
     shipped = {
         ast.unparse(node.value.args[0].args[0])
         for node in ast.walk(TREE)
@@ -180,7 +173,7 @@ def test_the_raw_logits_fallback_skips_scaling_and_softcapping():
 
 
 def test_the_padded_text_branch_is_guarded():
-    """The padded text branch has no enclosing try, so its width dispatch must be guarded."""
+    """The padded text branch has no enclosing try."""
     function = _logprob_function()
     branches = [
         node
@@ -202,7 +195,7 @@ def test_the_padded_text_branch_is_guarded():
 
 
 def test_the_packing_sites_are_guarded():
-    """Packing sites sit inside except Exception, so a failure disables packing instead of crashing."""
+    """Packing sites sit in except Exception: failure disables packing, no crash."""
     function = _logprob_function()
     packed = [
         call

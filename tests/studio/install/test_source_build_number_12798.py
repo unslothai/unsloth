@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#12798: setup.sh / setup.ps1 pass -DLLAMA_BUILD_NUMBER=<N> for a bNNNN tag source build, and only then."""
+"""#12798: -DLLAMA_BUILD_NUMBER is passed only for a bNNNN tag source build."""
 
 import re
 import shutil

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared "Hub did not connect" verdict. Requests use huggingface_hub's HTTP stack on a mocked transport."""
-
 from __future__ import annotations
 
 import types
@@ -40,7 +38,7 @@ def _fresh_verdict(monkeypatch):
 
 
 def _transport(handler):
-    """Route huggingface_hub's client through ``handler``; returns the list of (method, url, read timeout)."""
+    """Returns the list of (method, url, read timeout)."""
     seen: list = []
 
     def wrapped(request):
@@ -55,8 +53,6 @@ def _transport(handler):
 
 @pytest.fixture
 def blackholed():
-    """Accepts and never answers: every request times out."""
-
     def handler(request):
         raise httpx.ReadTimeout("timed out", request = request)
 
@@ -69,8 +65,6 @@ def blackholed():
 
 @pytest.fixture
 def answering():
-    """A healthy Hub: ``model_info`` answers a small open repo, a HEAD answers with a commit."""
-
     def handler(request):
         if request.method == "HEAD":
             return httpx.Response(
@@ -102,7 +96,6 @@ def answering():
 
 
 def _cache(tmp_path: Path, repo: str, files: dict[str, bytes]) -> Path:
-    """A minimal Hub cache entry (refs/main + snapshot files) for ``repo``; returns the cache root."""
     root = tmp_path / "hub"
     entry = root / ("models--" + repo.replace("/", "--"))
     commit = "c" * 40
@@ -115,28 +108,25 @@ def _cache(tmp_path: Path, repo: str, files: dict[str, bytes]) -> Path:
     return root
 
 
-# ------------------------------------------------------------------------------------------------------ model_info
 def test_metadata_calls_share_one_timeout_on_a_blackholed_hub(blackholed):
-    """Gated check, mirror SHA, size estimate: one request between them, not one wait each."""
     for _ in range(2):
-        assert D._assert_base_repo_accessible(REPO, None) is None  # fail open, as before
+        assert D._assert_base_repo_accessible(REPO, None) is None
         assert D.DiffusionBackend._current_sha(REPO, None) is None
     failures: list = []
     assert D.DiffusionBackend._estimate_download_bytes(
         REPO, None, REPO, None, kind = "pipeline", failures_out = failures
     ) == (0, [])
-    assert len(failures) == 1  # the estimate still reports itself partial
+    assert len(failures) == 1
     assert len(blackholed) == 1, blackholed
 
 
 def test_model_info_is_bounded(blackholed):
-    """huggingface_hub's default client has no timeout, so a dropped packet hung the call indefinitely."""
+    """huggingface_hub's default client has no timeout."""
     D.DiffusionBackend._current_sha(REPO, None)
     assert blackholed[0][2] == R.METADATA_TIMEOUT_SECONDS
 
 
 def test_lookups_that_pick_what_loads_are_bounded_but_never_skipped(blackholed):
-    """Lookups that decide WHICH weights load are still asked, only with a timeout."""
     R.note_hub_failure(httpx.ConnectError("refused"))
     assert D._hf_base_model(REPO, None) is None
     source = types.SimpleNamespace(kind = "repo", location = "org/prequant", filename = "x.safetensors")
@@ -148,7 +138,6 @@ def test_lookups_that_pick_what_loads_are_bounded_but_never_skipped(blackholed):
 
 
 def test_an_answering_hub_is_asked_every_time_with_unchanged_answers(answering):
-    """No verdict when the Hub answers: every call still goes out and returns what the Hub said."""
     for _ in range(2):
         assert D._hf_base_model(REPO, None) == "org/base"
         assert D.DiffusionBackend._current_sha(REPO, None) == "a" * 40
@@ -158,8 +147,6 @@ def test_an_answering_hub_is_asked_every_time_with_unchanged_answers(answering):
 
 
 def test_an_http_error_is_an_answer_not_an_unreachable_hub():
-    """404 / 401 / 5xx come from a reachable Hub: they never silence the next call."""
-
     def handler(request):
         return httpx.Response(503, request = request)
 
@@ -186,7 +173,6 @@ def test_the_verdict_expires_and_a_success_clears_it(blackholed, monkeypatch):
 
 
 def test_a_gated_uncached_base_keeps_todays_answers(monkeypatch):
-    """An answering Hub that says gated still refuses an uncached base."""
     monkeypatch.setattr("huggingface_hub.try_to_load_from_cache", lambda *a, **k: None)
     R.note_hub_failure(httpx.ConnectError("refused"))
     assert D._assert_base_repo_accessible("org/gated", None) is None
@@ -208,7 +194,6 @@ def test_a_gated_uncached_base_keeps_todays_answers(monkeypatch):
 
 
 def test_a_duck_typed_client_gets_its_call_unchanged():
-    """Test doubles and wrappers that do not take ``timeout`` keep working."""
     calls = []
 
     class _Api:
@@ -228,7 +213,6 @@ def test_a_duck_typed_client_gets_its_call_unchanged():
     assert len(calls) == 1
 
 
-# ------------------------------------------------------------------------------------------------- cache fallbacks
 def test_resolve_gguf_reads_a_cached_checkpoint_off_disk_while_the_hub_is_down(
     tmp_path, monkeypatch
 ):
@@ -249,7 +233,6 @@ def test_resolve_gguf_reads_a_cached_checkpoint_off_disk_while_the_hub_is_down(
 
 
 def test_resolve_gguf_still_downloads_an_uncached_checkpoint(tmp_path, monkeypatch):
-    """A first download is never refused off a verdict: the Hub may be back."""
     root = tmp_path / "hub"
     monkeypatch.setattr(D, "hub_cache_dir", lambda: str(root))
     calls = []
@@ -274,18 +257,14 @@ def test_a_cached_pick_loads_off_the_cache_only_while_the_hub_is_down(tmp_path, 
     monkeypatch.setattr(D, "hub_cache_dir", lambda: str(root))
     fam = types.SimpleNamespace(name = "flux.1")
     pick = (fam, "pipeline", REPO, None, REPO, REPO)
-    assert (
-        D._pick_cached_while_hub_unreachable(*pick) is False
-    )  # Hub fine: the online load is untouched
+    assert D._pick_cached_while_hub_unreachable(*pick) is False
     R.note_hub_failure(httpx.ConnectError("refused"))
     assert D._pick_cached_while_hub_unreachable(*pick) is True
     assert D._cached_while_hub_unreachable(REPO, "transformer/config.json") is True
-    # Nothing cached: a first download keeps asking the Hub.
     assert (
         D._pick_cached_while_hub_unreachable(fam, "pipeline", "org/new", None, "org/new", "org/new")
         is False
     )
-    # A GGUF pick needs its checkpoint cached too, not only the base.
     assert (
         D._pick_cached_while_hub_unreachable(fam, "gguf", "org/gguf", "m.gguf", REPO, REPO) is False
     )
@@ -293,7 +272,7 @@ def test_a_cached_pick_loads_off_the_cache_only_while_the_hub_is_down(tmp_path, 
 
 @pytest.mark.parametrize("flavour", ["httpx", "httpx2"])
 def test_every_hub_error_reader_knows_both_httpx_flavours(flavour):
-    """huggingface_hub 1.x raises httpx errors and 2.x httpx2 ones; the two class trees are unrelated."""
+    """huggingface_hub 1.x raises httpx errors and 2.x httpx2 ones; the class trees are unrelated."""
     lib = pytest.importorskip(flavour)
     from core.inference.tokenizer_hub_probe import hub_probe_error
     from hub.utils.hf_tokens import _is_probe_timeout

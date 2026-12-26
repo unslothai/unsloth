@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Chunked diffusion CE: parity with dense cross entropy, full-graph capture, no recompiles, sync-free objectives."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -145,7 +143,7 @@ def _compiled_kernels_or_skip():
         forward, _ = diffusion_loss._kernels(True)
         with torch.no_grad():  # as inside the autograd.Function, so the probe shares its guards
             forward(*_kernel_args(), None)
-    except Exception as error:  # no C++ toolchain for inductor on this host
+    except Exception as error:
         pytest.skip(f"torch.compile unavailable here: {type(error).__name__}")
     diffusion_loss._COMPILED.clear()
     torch._dynamo.reset()
@@ -235,8 +233,7 @@ def test_chunked_ce_empty_input_is_zero_with_grad():
 
 
 def test_chunked_ce_leaves_the_autocast_cache_alone():
-    # A later projection of the same weight in the same autocast region must still reach the weight (older
-    # torch reused the gradient-less cast made inside the custom forward).
+    # Older torch reuses a gradient-less autocast cast from the custom forward in later projections.
     device = "cuda" if torch.cuda.is_available() else "cpu"
     torch.manual_seed(0)
     weight = torch.randn(11, 8, device = device, requires_grad = True)

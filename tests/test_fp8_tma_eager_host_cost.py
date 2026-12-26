@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""TMA block FP8 GEMM host cost: descriptors are built per call from the live tensors without
-re-validation, and routing is unchanged in eager and under graph capture (no GPU needed)."""
-
 import pytest
 import torch
 
@@ -65,8 +62,7 @@ def _ok(
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("M", [128, 512, 1023, 2048])
 def test_eager_gemm_takes_tma_at_any_size(tma_device, M, dtype):
-    # On B200 the pointer kernel is 1.4-1.8x slower on the GPU at M * N * K below 2**34, so eager
-    # GEMMs keep TMA whenever it routes, as on main.
+    # On B200 the pointer kernel is slower on the GPU for small GEMMs, so eager keeps TMA.
     assert _ok(M, dtype = dtype) is True
     assert _ok(M, dtype = dtype, batch = 1) is True
 
@@ -125,7 +121,7 @@ def test_cached_fields_do_not_keep_the_first_tensor_alive():
 
 
 def test_sliced_rows_fall_back_to_from_tensor():
-    # A weight sliced out of a wider buffer has a row pitch above its width: keep its real strides.
+    # A sliced weight has a row pitch above its width: keep its real strides.
     wide = torch.zeros(256, 384, dtype = torch.float8_e4m3fn)
     t = wide[:, :256]
     desc = F8._fp8_tma_descriptor(t, 256, 256, (128, 128))
@@ -176,16 +172,16 @@ def test_replaced_or_edited_weight_is_never_stale(monkeypatch):
     _, b0, _ = _launch(monkeypatch, A, W, C, M, N, K)
     assert b0.base is W
 
-    W.data.copy_(torch.ones(N, K).to(torch.float8_e4m3fn))  # edited in place
+    W.data.copy_(torch.ones(N, K).to(torch.float8_e4m3fn))
     _, b1, _ = _launch(monkeypatch, A, W, C, M, N, K)
     assert b1.base is W and b1.base.data_ptr() == W.data_ptr()
     assert torch.equal(b1.base.float(), torch.ones(N, K))
 
-    W2 = torch.full((N, K), 2.0).to(torch.float8_e4m3fn)  # replaced by a new tensor
+    W2 = torch.full((N, K), 2.0).to(torch.float8_e4m3fn)
     _, b2, _ = _launch(monkeypatch, A, W2, C, M, N, K)
     assert b2.base is W2 and b2.base.data_ptr() == W2.data_ptr() != W.data_ptr()
 
-    N2 = 384  # .data swapped for a different shape
+    N2 = 384
     W.data = torch.zeros(N2, K, dtype = torch.float8_e4m3fn)
     C2 = torch.empty(M, N2, dtype = torch.bfloat16)
     _, b3, c3 = _launch(monkeypatch, A, W, C2, M, N2, K)

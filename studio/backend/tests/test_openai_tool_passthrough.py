@@ -225,9 +225,6 @@ class TestFriendlyUpstreamError:
             assert _classify_llama_generation_error(Exception(raw)) is None
 
     def test_in_band_sse_recovers_counts_from_the_chunk_the_message_came_from(self):
-        """`_monitor_openai_error_message` returns only the message string. When that
-        string carries no numbers but the chunk around it does, the totals -- and the
-        window `oversize_advice` needs -- have to come from the payload."""
         import json as _json
 
         from core.inference import context_refusal
@@ -274,9 +271,6 @@ class TestFriendlyUpstreamError:
         assert body("disk full", source)["message"] == "llama-server error: disk full"
 
     def test_counts_come_from_the_structured_fields_when_the_message_has_none(self):
-        """An exceed_context_size_error body carries n_prompt_tokens/n_ctx even when its
-        message spells out no numbers. These paths are handed the whole body, so the
-        totals are right there; dropping them sends the client a count-less refusal."""
         from routes.inference import _anthropic_upstream_error
 
         from routes.inference import _anthropic_upstream_error, _oversize_counts
@@ -290,8 +284,6 @@ class TestFriendlyUpstreamError:
         assert "Prompt is too long: 70494 tokens > 67584 maximum" in _anthropic_upstream_error(body)
 
     def test_the_remedy_comes_from_the_fit_not_a_flat_shorten_the_conversation(self):
-        """When the latest turn or the irreducible floor is what does not fit, compacting
-        the history cannot make it fit, and a client told to compact just retries."""
         from routes.inference import _anthropic_upstream_error
 
         from core.inference import context_refusal
@@ -329,10 +321,6 @@ class TestFriendlyUpstreamError:
         assert "Try increasing the Context Length" in _anthropic_upstream_error(body)
 
     def test_in_band_sse_error_gets_the_same_wording_as_the_non_200_branch(self):
-        """A 200 stream that later emits data: {"error": ...} used to be wrapped in a
-        plain RuntimeError, and _friendly_error flattens the count-less oversize
-        refusal to "An internal error occurred" -- a 400/invalid_request_error with
-        nothing the client can read or compact on."""
         import json as _json
 
         from routes.inference import _anthropic_upstream_stream_error_event
@@ -822,9 +810,6 @@ class TestChatCompletionRequestToolFields:
         assert monitor.active_count() == 0
 
     def test_a_no_op_response_format_keeps_a_gguf_request_off_the_passthrough(self):
-        """The passthrough exists to reach llama-server's grammar engine, and
-        ``{"type": "text"}`` names the default rather than a grammar: routing it
-        there would withdraw what the ordinary path serves, n > 1 among them."""
         from routes.inference import _takes_tool_passthrough
 
         class _GGUFBackend:
@@ -900,8 +885,6 @@ class TestChatCompletionRequestToolFields:
         assert monitor.active_count() == 0
 
     def test_a_multi_image_message_closes_the_monitor_row(self, monkeypatch):
-        """The single-image refusal lands after the monitor row opens, so it must close the row or
-        Studio shows the backend as generating."""
         import routes.inference as inference_route
 
         class _VisionBackend:
@@ -1024,9 +1007,7 @@ class TestChatCompletionRequestToolFields:
         ids = ["distinct_legacy_image_is_a_second_image", "echoed_legacy_image_is_the_same_one"],
     )
     def test_a_distinct_legacy_image_beside_a_message_image(self, legacy, expected, monkeypatch):
-        """`extracted_image_b64 or image_base64` always picks the message image, so a
-        DIFFERENT top-level image is a second one the caller never hears about.
-        Studio's echo byte-matches the part, so it must not be counted twice."""
+        """Studio's echo of a message image byte-matches the part, so it must not count twice."""
         monitor = ApiMonitor(max_entries = 3)
         client, backend = self._standard_vision_client(monkeypatch, monitor)
         resp = client.post(
@@ -1067,8 +1048,6 @@ class TestChatCompletionRequestToolFields:
     def test_an_unreadable_part_plus_a_distinct_legacy_image_is_two_images(
         self, bad_part, monkeypatch
     ):
-        """The count is structural, so an unreadable part still counts; beside a distinct top-level
-        image it makes two, and that part would otherwise be dropped."""
         monitor = ApiMonitor(max_entries = 3)
         client, backend = self._standard_vision_client(monkeypatch, monitor)
         resp = client.post(
@@ -1114,8 +1093,7 @@ class TestChatCompletionRequestToolFields:
     def test_a_tts_model_refuses_an_image_instead_of_speaking_over_it(
         self, n_images, expected, monkeypatch
     ):
-        """The TTS auto-route returns before the image path and speaks the newest user text, so an
-        attached image must be refused, not dropped; the text-only check never sees it."""
+        """The TTS auto-route returns before the image path, so it must refuse images itself."""
         import numpy as np
         import routes.inference as inference_route
 
@@ -1175,8 +1153,7 @@ class TestChatCompletionRequestToolFields:
     def test_only_the_newest_user_image_counts_as_the_echo(
         self, legacy_is_newest, expected, monkeypatch
     ):
-        """findLatestUserImageBase64 returns the first image of the newest user turn, the field's
-        only value; matching any turn let an older resent image mask the newest one."""
+        """Studio's field holds only the newest user turn's first image; an older match must not mask it."""
         monitor = ApiMonitor(max_entries = 3)
         client, backend = self._standard_vision_client(monkeypatch, monitor)
         older = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_RED_PNG_B64}"}}
@@ -1206,8 +1183,7 @@ class TestChatCompletionRequestToolFields:
             assert len(backend.generated) == 1
 
     def test_a_comma_in_a_remote_url_is_not_an_echo(self, monkeypatch):
-        """Only data: URLs carry an inline payload (as _extract_content_parts reads them); a remote
-        URL with a comma must not pass as an echo and hide an image."""
+        """Only data: URLs carry an inline payload, so a comma in a remote URL is no echo."""
         monitor = ApiMonitor(max_entries = 3)
         client, backend = self._standard_vision_client(monkeypatch, monitor)
         resp = client.post(
@@ -1235,8 +1211,7 @@ class TestChatCompletionRequestToolFields:
         assert monitor.active_count() == 0
 
     def test_a_payloadless_newest_image_does_not_end_the_echo_scan(self, monkeypatch):
-        """findLatestUserImageBase64 walks past a falsy read, so an empty newest part is not the
-        echo; stopping refused Studio's echo of an earlier valid image as a second attachment."""
+        """findLatestUserImageBase64 walks past a falsy read, so an empty newest part is not the echo."""
         monitor = ApiMonitor(max_entries = 3)
         client, backend = self._standard_vision_client(monkeypatch, monitor)
         older = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_RED_PNG_B64}"}}
@@ -1264,8 +1239,6 @@ class TestChatCompletionRequestToolFields:
         ids = ["image_on_a_gguf_speech_model_is_refused", "no_image_still_speaks"],
     )
     def test_a_gguf_speech_model_refuses_an_image(self, n_images, expected, monkeypatch):
-        """The GGUF audio branch returns before any image check, like the safetensors one, and
-        speaks the newest user text; an attached image must be refused."""
         import numpy as np
         import routes.inference as inference_route
 
@@ -1376,8 +1349,6 @@ class TestChatCompletionRequestToolFields:
     def test_an_image_with_audio_input_is_refused_not_dropped(
         self, n_images, expected, monkeypatch
     ):
-        """The audio-input branch returns before the image path and forwards only flattened messages
-        and audio, so any image is silently dropped and must be refused."""
         import numpy as np
         import routes.inference as inference_route
 
@@ -1445,8 +1416,6 @@ class TestChatCompletionRequestToolFields:
             assert len(calls) == 1
 
     def test_a_legacy_image_field_with_audio_is_refused(self, monkeypatch):
-        """A top-level image_base64 with no image parts anywhere is this request's image; the audio
-        branch cannot forward it, so it must refuse rather than drop it."""
         import numpy as np
         import routes.inference as inference_route
 
@@ -1517,8 +1486,7 @@ class TestChatCompletionRequestToolFields:
         assert [(m["role"], m.get("name")) for m in calls[0]["messages"]] == [("user", "alice")]
 
     def test_a_derived_legacy_image_field_does_not_block_a_voice_follow_up(self, monkeypatch):
-        """Studio fills image_base64 from the whole thread, so it is no per-turn signal; the parts
-        decide, and a voice follow-up is still answered."""
+        """Studio fills image_base64 from the whole thread, so it is no per-turn signal."""
         import numpy as np
         import routes.inference as inference_route
 
@@ -1562,8 +1530,6 @@ class TestChatCompletionRequestToolFields:
         assert monitor.active_count() == 0
 
     def test_a_new_legacy_image_is_refused_even_with_image_bearing_history(self, monkeypatch):
-        """A direct client can attach a new image via the legacy field on a text-only newest turn;
-        Studio's copy byte-matches a part, so an unmatched one is refused."""
         import numpy as np
         import routes.inference as inference_route
 
@@ -1605,8 +1571,7 @@ class TestChatCompletionRequestToolFields:
         assert monitor.active_count() == 0
 
     def test_an_assistant_image_cannot_hide_a_top_level_attachment(self, monkeypatch):
-        """findLatestUserImageBase64 reads only user turns, so an assistant image cannot hide an
-        attached one; matching any role discards it."""
+        """findLatestUserImageBase64 reads only user turns."""
         import numpy as np
         import routes.inference as inference_route
 
@@ -1765,8 +1730,6 @@ class TestChatCompletionRequestToolFields:
         assert monitor.active_count() == 0
 
     def test_permission_mode_does_not_reject_client_tool_passthrough(self, monkeypatch):
-        # Client-tool passthrough with permission_mode ask/auto must reach the passthrough, not the
-        # confirm-without-stream guard; only confirm_tool_calls=True forces the rejection.
         # The pre-switch guard only runs when an automatic load may run, so that is forced on.
 
         import routes.inference as inference_route
@@ -2015,8 +1978,6 @@ class TestChatCompletionRequestToolFields:
         ]
 
     def test_studio_tool_history_still_answers_without_a_tool_template(self, monkeypatch):
-        """Replayed Studio tool calls on a toolless GGUF must fold into user text, not read as a
-        client tool contract that 400s."""
         import routes.inference as inference_route
 
         captured = {}
@@ -2056,8 +2017,6 @@ class TestChatCompletionRequestToolFields:
         assert monitor.active_count() == 0
 
     def test_studio_tool_history_with_a_client_catalog_is_still_rejected(self, monkeypatch):
-        """The catalog is a live client contract whatever produced the history, and a
-        template with no tool markup would drop it and answer in prose instead."""
         import routes.inference as inference_route
 
         class _GGUFBackend:
@@ -2126,8 +2085,6 @@ class TestChatCompletionRequestToolFields:
         assert monitor.active_count() == 0
 
     def test_studio_tool_history_streams_without_a_tool_template(self, monkeypatch):
-        """The composer sends stream=true and the fold rewrites payload.messages first; the
-        non-streaming pass cannot show the stream uses the folded list."""
         import routes.inference as inference_route
 
         captured = {}
@@ -2168,8 +2125,6 @@ class TestChatCompletionRequestToolFields:
         assert not any(m.get("role") == "tool" for m in captured["messages"])
 
     def test_studio_tool_history_answers_with_studio_tools_left_on(self, monkeypatch):
-        """Switching to a toolless GGUF leaves Studio's tool toggle on, so enable_tools still
-        arrives; the backend must answer in prose, not reject the turn."""
         import routes.inference as inference_route
 
         captured = {}
@@ -2325,9 +2280,7 @@ class TestChatCompletionRequestToolFields:
         assert monitor.active_count() == 0
 
     def test_studio_fold_drops_a_provider_synthetic_card_rather_than_folding_it(self):
-        """Downstream a Gemini tool card is dropped by matching its role="tool" reply to the
-        synthetic call, and folding destroys that handle, so a thread switched from Gemini to a
-        local GGUF would carry code_execution on as user prose. Strip before folding."""
+        """Gemini cards are dropped by role="tool" reply matching, which folding destroys: strip before folding."""
         from routes.inference import _folded_studio_tool_messages
 
         folded = _folded_studio_tool_messages(
@@ -2367,9 +2320,7 @@ class TestChatCompletionRequestToolFields:
         assert not any(a == "user" and b == "user" for a, b in zip(roles, roles[1:])), roles
 
     def test_studio_fold_keeps_an_audio_only_follow_up_validatable(self):
-        """The audio lift leaves ``content = []`` for ``_inject_audio_part`` to refill, and
-        ChatMessage rejects that placeholder, so speaking the next turn of a folded thread raised
-        out of the route instead of answering."""
+        """The audio lift leaves content = [] for _inject_audio_part, which ChatMessage rejects."""
         from routes.inference import _folded_studio_tool_messages
 
         messages = [
@@ -2447,8 +2398,6 @@ class TestChatCompletionRequestToolFields:
     def test_the_non_gguf_paths_refuse_what_they_cannot_serve(
         self, monkeypatch, param, model_entry, extra_body, unreachable_pre_switch
     ):
-        """Non-GGUF backends refuse n and response_format where they cannot serve them; plain text
-        serves n."""
         import routes.inference as inference_route
 
         class _NoGGUFBackend:
@@ -2993,9 +2942,6 @@ def _reasoning_backend(
     reasoning_always_on = False,
     supports_preserve_thinking = False,
 ):
-    """Bare LlamaCppBackend with just the reasoning capability flags set,
-    so _build_openai_passthrough_body exercises the real
-    _request_reasoning_kwargs gating."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -3605,8 +3551,6 @@ class TestOpenAICompatibilityHelpers:
         assert _images_in_last_user_message(payload.messages) == 0
 
     def test_undecodable_image_urls_still_count(self):
-        """Structural count, not a decoded one: remote and empty data URLs are
-        image parts the caller attached, whether or not extraction can read them."""
         payload = ChatCompletionRequest(
             messages = [
                 {
@@ -3999,8 +3943,7 @@ async def fake_send(*_args, **_kwargs):
     return httpx.Response(200, content = b"")
 
 
-# Upper bounds only: 0.2 s and 0.5 s timed out on loaded xdist workers, where a cold first
-# embeddings call does extra setup; a real hang or missed disconnect still fails, just later.
+# Upper bounds only: 0.2 s and 0.5 s timed out on loaded xdist workers.
 _HANGING_CLIENT_START_TIMEOUT_S = 10.0
 _DISCONNECT_TO_499_TIMEOUT_S = 5.0
 
@@ -4529,8 +4472,7 @@ class TestGgufVisionMessages:
         }
 
     def test_a_replayed_envelope_alone_does_not_demand_a_vision_model(self):
-        """Preflight runs before promote_history strips the envelope for text-only targets, so
-        counting history would refuse a picture never shown."""
+        """Preflight runs before promote_history strips the envelope for text-only targets."""
         from routes.inference import _request_has_attached_image, _request_has_image
 
         req = ChatCompletionRequest(model = "default", messages = self._mcp_tool_history())
@@ -4557,8 +4499,6 @@ class TestGgufVisionMessages:
         assert _request_has_attached_image(req)
 
     def test_admission_charges_a_replayed_envelope_as_images_not_text(self):
-        """Admission prices the envelope before promotion: as text it reserves megabytes never sent,
-        and ignored it charges no KV for projector images that really are."""
         from routes.inference import _openai_llama_admission_messages_for_estimate
 
         estimate, image_parts = _openai_llama_admission_messages_for_estimate(
@@ -4593,8 +4533,7 @@ class TestGgufVisionMessages:
         assert image_parts == mcp_images.MAX_TOTAL_MODEL_IMAGES
 
     def test_the_envelope_cap_never_discounts_really_attached_images(self):
-        """9842 charges per-image KV so parallel vision chats are admitted honestly; the envelope
-        cap bounds only promoted images, never really attached ones."""
+        """#9842 charges per-image KV; the envelope cap must bound only promoted images, not attached ones."""
         from core.inference import mcp_images
         from routes.inference import _openai_llama_admission_messages_for_estimate
 
@@ -4615,8 +4554,6 @@ class TestGgufVisionMessages:
         assert image_parts == mcp_images.MAX_TOTAL_MODEL_IMAGES + 4
 
     def test_a_replayed_envelope_is_priced_without_its_base64(self):
-        """The count endpoint renders the messages verbatim, so an envelope left in
-        would be priced as thousands of tokens of base64 the completion never sends."""
         from routes.inference import promote_mcp_history_images
 
         raw = [
@@ -4955,8 +4892,6 @@ class TestGgufVisionToolRouting:
         assert captured["kwargs"]["disable_parallel_tool_use"] is True
 
     def test_enabled_tools_web_search_only_enters_gguf_tool_loop(self, monkeypatch):
-        """#9730: enable_tools + enabled_tools: ["web_search"] on a local GGUF
-        must enter Studio's loop with that catalog, not answer from memory."""
         import routes.inference as inf_mod
 
         reset_tool_policy()
@@ -5090,8 +5025,7 @@ class TestGgufVisionToolRouting:
         assert exc.value.status_code == 400
         assert exc.value.detail["error"]["param"] == "tool_choice"
 
-    # _should_validate_before_switch() reads process-wide state; pin it so xdist order cannot
-    # pick the rejection site.
+    # _should_validate_before_switch() reads process-wide state; pin it against xdist order.
     @pytest.mark.parametrize("validate_before_switch", [False, True])
     def test_confirm_tool_calls_requires_streaming_for_gguf_tools(
         self, monkeypatch, validate_before_switch
@@ -5604,8 +5538,7 @@ class TestGgufVisionToolRouting:
     def test_gguf_decision_reaches_other_tabs_while_another_chat_holds_the_slot(
         self, monkeypatch, outcome
     ):
-        """Other tabs clear their prompt on the first frame after a decision, so it must not wait for the
-        model slot. The run itself does no more work until the slot is back."""
+        """Other tabs clear their prompt on the first post-decision frame, so it must not wait for the model slot."""
         import routes.inference as inf_mod
         from state.tool_approvals import TOOL_APPROVAL_EXPIRED_MESSAGE, TOOL_REJECTED_MESSAGE
 
@@ -5625,8 +5558,6 @@ class TestGgufVisionToolRouting:
             resumed = threading.Event()
             end = {"type": "tool_end", "tool_name": "python", "tool_call_id": "call_0"}
 
-            # The GGUF loop's own frames after each outcome: an Allow sends the approval and then the
-            # running status; a refusal or an expiry ends the card at once.
             def _generate(**kwargs):
                 cancel_event = kwargs["cancel_event"]
                 yield {"type": "status", "text": "Waiting for approval: Python"}
@@ -11724,9 +11655,6 @@ class TestPassthroughImageNormalization:
 
 
 class TestMcpImagesOnTheClientToolPassthrough:
-    """The client-tool passthrough flattens content parts to text from payload.messages, while MCP
-    payloads survive in gen_kwargs; markers must be restored or the two disagree."""
-
     def test_one_marker_is_restored_per_retained_payload(self):
         from core.inference.mcp_images import append_placeholder_turn
 
@@ -11772,8 +11700,7 @@ class TestMcpImagesOnTheClientToolPassthrough:
 
 class TestCodexVisionCapability:
     def test_an_mcp_run_resolves_the_catalog_before_pinning_the_vision_flag(self):
-        """The vision flag is pinned once per run, so the catalog must resolve first: a text-only
-        opening turn on a cold worker would pin False and discard a later MCP picture."""
+        """A text-only opening turn on a cold worker would pin the once-per-run vision flag to False."""
         import inspect
 
         import routes.inference as inference_route
@@ -11783,8 +11710,6 @@ class TestCodexVisionCapability:
         assert "if _may_receive_image and listed_model is None" in body
 
     def test_a_replay_only_turn_also_resolves_the_catalog(self):
-        """MCP can be switched off while earlier image turns remain; the capability must still be
-        resolved, or the replay is stripped from a model that could read it."""
         import inspect
 
         import routes.inference as inference_route
@@ -11821,9 +11746,6 @@ class TestMcpImageAdmissionAndCaps:
         }
 
     def test_a_text_only_backend_is_charged_no_kv_for_replayed_images(self):
-        """Generation calls promote_history(vision=False) and sends no projector
-        images, so charging them here reserves the cache for pixels llama-server
-        never sees and serialises small text-only chats."""
         from routes.inference import _openai_llama_admission_messages_for_estimate
 
         turns = [self._envelope_turn(4), self._envelope_turn(4)]
@@ -11901,8 +11823,6 @@ class TestMcpImageProvenanceAndCounting:
         return msg
 
     def test_admission_strips_a_non_mcp_envelope_but_charges_it_nothing(self):
-        """Generation strips the suffix for everyone, so pricing it as text over-reserves; it is
-        never promoted, so charging image KV reserves cache for pixels never seen."""
         from routes.inference import _openai_llama_admission_messages_for_estimate
 
         estimate, parts = _openai_llama_admission_messages_for_estimate(
@@ -11956,8 +11876,7 @@ class TestMcpReplayDetectorProvenance:
         return ChatCompletionRequest(model = "default", messages = [msg])
 
     def test_only_a_promotable_envelope_counts_as_a_replayed_image(self):
-        """Promotion keeps a named non-MCP result as plain text, so reading its suffix as images
-        would refuse a countable prompt and fetch a catalog nothing needs."""
+        """Promotion keeps a named non-MCP result as plain text."""
         from routes.inference import _request_has_promotable_mcp_images
 
         assert _request_has_promotable_mcp_images(self._req("mcp__fs__read_media_file"))
@@ -11987,9 +11906,7 @@ class TestMcpReplayDetectorProvenance:
 
 
 def test_a_text_only_qwen_model_is_never_sent_an_mcp_picture():
-    """qwen reports supports_vision for the family and names no model, and every one
-    of the four below is a text model -- the DashScope vision line is
-    qwen-vl-*. Appending an image there fails the run upstream rather than degrading."""
+    """qwen's supports_vision is family-wide; the DashScope vision line is only qwen-vl-*."""
     from core.inference.providers import get_provider_info
     from routes.inference import _external_takes_mcp_images
 
@@ -12251,8 +12168,7 @@ def test_mlx_completion_refusals_are_client_errors_as_in_chat(monkeypatch, stop,
     assert [line["error"]["code"] for line in lines if "error" in line] == [code]
 
 
-# llama-server's /v1/completions fields at b11160 (tools/server/server-schema.cpp) that MLX
-# serves, or ignores because they change neither the text nor the response shape.
+# llama-server /v1/completions fields at b11160 (tools/server/server-schema.cpp) MLX serves or ignores.
 _LLAMA_SERVED = (
     "stream stream_options n_predict max_tokens max_completion_tokens top_k top_p min_p "
     "temperature repeat_last_n repeat_penalty frequency_penalty presence_penalty seed "

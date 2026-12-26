@@ -17,7 +17,6 @@ const { parseSampler } = await import(
 
 type SamplerConfig = Parameters<typeof buildSamplerColumn>[0];
 
-// Reopen re-imports the stored payload, so the round trip is what the user sees.
 function roundTrip(config: SamplerConfig): SamplerConfig {
   const buildErrors: string[] = [];
   const column = buildSamplerColumn(config, buildErrors);

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed torchao moments crash the save unless _uneven_dtensor sees the _StridedShard dp split."""
-
 import multiprocessing
 import os
 
@@ -19,7 +17,7 @@ import torch  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 _WORLD = 4
-# 6 rows: tp=2 leaves 3 per rank, dp=2 splits them 2/1 (uneven); 4096 cols keep local moments packed.
+# tp=2 leaves 3 rows per rank, dp=2 splits them 2/1; 4096 cols keep local moments packed.
 _ROWS, _COLS = 6, 4096
 
 

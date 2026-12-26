@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""A qat_scheme that fake-quantizes no layer (a tiny model whose every in_features is below the group size)
-used to train without QAT silently unless UNSLOTH_STRICT_ENGAGE=1; it now warns."""
-
 import ast
 import os
 import sys
@@ -17,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _record_fn():
-    # Import unsloth.precision without the GPU-only unsloth/__init__.py, then exec the one function under test.
+    # Avoid the GPU-only unsloth/__init__.py: exec just the function under test.
     for name, parts in (("unsloth", ("unsloth",)), ("unsloth.models", ("unsloth", "models"))):
         module = sys.modules.get(name)
         if module is None or not hasattr(module, "__path__"):

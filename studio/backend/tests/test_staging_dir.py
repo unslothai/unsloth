@@ -23,7 +23,7 @@ def test_a_windows_staging_folder_inherits_and_is_removed(tmp_path, monkeypatch)
         (staged / "file").write_text("x")
         assert staged.parent == tmp_path and staged.name.startswith(".x-")
         raise RuntimeError
-    # Passing a mode (mkdtemp uses 0o700) makes a Windows folder admin-only.
+    # A mode like 0o700 makes a Windows folder admin-only.
     assert modes == [()] and not staged.exists()
 
 

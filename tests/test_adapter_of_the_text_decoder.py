@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A LoRA of the text decoder alone (a CPU run, text_only = True) loaded into the full vision model by FastModel."""
+"""A text-decoder-only LoRA loaded into the full vision model by FastModel."""
 
 import ast
 import contextlib
@@ -20,7 +20,6 @@ IDS = torch.arange(5, 25)[None]
 
 
 def _run_loader_block(**names):
-    """The statements of FastModel.from_pretrained that prepare the names of a saved LoRA, on their own."""
     source = LOADER.read_text(encoding = "utf-8")
     block = [
         node
@@ -28,7 +27,7 @@ def _run_loader_block(**names):
         if isinstance(node, ast.Try) and "adapter_layout_kwargs" in ast.unparse(node.body)
     ]
     assert len(block) == 1, "FastModel.from_pretrained does not map the names of a saved LoRA"
-    names = dict(names, token = None, revision = None, local_files_only = True)
+    names = dict(names, token = None, adapter_commit = None, local_files_only = True)
     exec(compile(ast.Module(body = block, type_ignores = []), str(LOADER), "exec"), names)
     return names
 

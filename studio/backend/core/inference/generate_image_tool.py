@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from .diffusion_conditioning import MAX_REQUEST_SIDE, omitted_txt2img_size
+from .diffusion_conditioning import MAX_REQUEST_SIDE, default_txt2img_size
 
 logger = logging.getLogger(__name__)
 
@@ -295,7 +295,7 @@ def _unknown_lora(lora_id: str, offers: dict, status: dict) -> str:
 
 
 def _default_size(status: dict) -> tuple[int, int]:
-    return omitted_txt2img_size(status.get("family")) or (1024, 1024)
+    return default_txt2img_size(status) or (1024, 1024)
 
 
 def generate_image_schema(status: dict) -> dict:

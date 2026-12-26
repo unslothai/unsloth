@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""int8 LoRA GEMMs on sm_8x compile without Triton's prefetch pass (CPU only: offline sm_80 compile)."""
-
 import re
 
 import pytest
@@ -80,12 +78,11 @@ def _compile_sm80(kernel, constexprs, warps, stages):
             target = GPUTarget("cuda", 80, 32),
             options = {"num_warps": warps, "num_stages": stages},
         )
-    except Exception as exc:  # no ptxas for this target in this install
+    except Exception as exc:  # No ptxas for sm_80 in this install.
         pytest.skip(f"cannot compile for sm_80 here: {type(exc).__name__}: {str(exc)[:200]}")
 
 
 def _loop_loads(ttgir):
-    """ttg.local_load ops in the K loop body (the first scf.for up to its scf.yield)."""
     body = ttgir.split("scf.for", 1)[1].split("scf.yield", 1)[0]
     return body.count("ttg.local_load")
 
@@ -116,7 +113,6 @@ def _cases(arch):
 @pytest.mark.parametrize("cap", [(8, 0), (8, 9)], ids = ["sm80", "sm89"])
 @pytest.mark.parametrize("case", [0, 1], ids = ["fwd", "dgrad"])
 def test_sm8x_int8_dots_are_not_split_by_prefetch(monkeypatch, case, cap):
-    """With prefetch skipped on sm_8x: one shared-memory load per operand per K step."""
     monkeypatch.setenv("TRITON_ALWAYS_COMPILE", "1")  # judge fresh compiles, never a cached cubin
     monkeypatch.setattr(IL, "_SKIP_PREFETCH", True)
     arch = IL._arch_for(cap)
@@ -128,9 +124,8 @@ def test_sm8x_int8_dots_are_not_split_by_prefetch(monkeypatch, case, cap):
     head_loads = _loop_loads(head.asm["ttgir"])
     stock_loads = _loop_loads(stock.asm["ttgir"])
     assert head_loads == 2, head_loads
-    # control: without the skip the pass splits them, so this test can fail
+    # Control: without the skip the pass splits the loads.
     assert stock_loads > head_loads, (stock_loads, head_loads)
-    # the skip is scoped: nothing outside _no_prefetch loses the pass
     assert not getattr(IL._PREFETCH, "skip", False)
 
 
@@ -143,11 +138,10 @@ def test_arch_configuration(monkeypatch):
     assert l4.dgrad_tile == a10.dgrad_tile == IL._DGRAD_TILE
     assert a100.rowq_one_pass and l4.rowq_one_pass and a10.rowq_one_pass
     assert l4.rotq_one_pass and not a100.rotq_one_pass and not a10.rotq_one_pass
-    # sm_90 / sm_120 keep the configuration #19965 measured
     for other in (g4, h100):
         assert other == (False, IL._DGRAD_TILE, False, False, False)
     assert not any(a.cublas for a in (a100, l4, a10, g4, h100))
-    # kill switch: the prefetch pass stays, and with it the default input-gradient tile
+    # With the kill switch, the default input-gradient tile returns too.
     monkeypatch.setattr(IL, "_SKIP_PREFETCH", False)
     off = IL._arch_for((8, 0))
     assert not off.prefetch_off and off.dgrad_tile == IL._DGRAD_TILE

@@ -39,11 +39,10 @@ import { attachmentsSample } from "./pasted-text";
 /** Matches the rename input's maxLength: UTF-16 units, ellipsis included. */
 export const FALLBACK_TITLE_MAX = 120;
 
-/** Legacy pre-cut length, kept to find and rewrite those rows. */
 export const LEGACY_FALLBACK_TITLE_MAX = 48;
 const LEGACY_FALLBACK_SUFFIX = "...";
 
-/** Lone surrogates fail the backend SQLite bind and 500 the title write. */
+/** Lone surrogates fail SQLite bind and 500 the title write. */
 function dropLoneSurrogates(text: string): string {
   let out = "";
   for (const character of text) {
@@ -149,7 +148,6 @@ export function threadsMissingMessages(
   return ids.filter((id) => (messagesByThreadId.get(id) ?? []).length === 0);
 }
 
-/** Skip threads the ledger knows are empty, or they re-read on every refresh. */
 export function threadsAwaitingImport(
   ids: readonly string[],
   messagesByThreadId: ReadonlyMap<string, MessageRecord[]>,
@@ -160,7 +158,7 @@ export function threadsAwaitingImport(
   );
 }
 
-/** Titles must be the exact old cut, so a user rename ending in "..." is left alone. */
+/** Repair only titles that are the exact old cut, so a user rename ending in "..." is left alone. */
 export function planLegacyTitleRepairs(
   threads: ThreadRecord[],
   messagesByThreadId: Map<string, MessageRecord[]>,
@@ -193,8 +191,6 @@ export function planLegacyTitleRepairs(
   return repairs;
 }
 
-// Lives here, not in the adapter, so node --test can load it (the provider is JSX).
-
 export interface ExternalRoutingFields {
   provider_id: string;
   provider_type: string;
@@ -223,7 +219,7 @@ export type ExternalRoutingTarget =
   | { kind: "unavailable"; reason: ExternalRoutingUnavailableReason }
   | ({ kind: "external" } & ResolvedExternalConnection);
 
-/** A request answering only some of these is served by the local model instead (#9045). */
+/** A request answering only some of these is served by the local model (#9045). */
 export function resolveExternalRouting(
   checkpoint: string | null | undefined,
 ): ExternalRoutingTarget {
@@ -256,7 +252,6 @@ export function resolveExternalRouting(
   return { kind: "external", provider, modelId: selection.modelId, apiKey };
 }
 
-/** Encrypted per attempt so a rotated-key retry can rebuild with forceRefreshPublicKey. */
 export async function buildExternalRoutingFields(
   connection: ResolvedExternalConnection,
   options: { forceRefreshPublicKey?: boolean } = {},
@@ -323,7 +318,7 @@ export function titleCheckpoint(
   activeCheckpoint: string,
 ): string {
   if (parseExternalModelId(answeredWith) !== null) return answeredWith;
-  // A title request takes one of FastFlowLM's few conversation caches and can evict the chat's.
+  // A title request can evict the chat's FastFlowLM conversation cache.
   if (isNpuModelId(activeCheckpoint)) return "";
   return parseExternalModelId(activeCheckpoint) === null
     ? activeCheckpoint
@@ -369,7 +364,7 @@ function titleReasoningCaps(connection: ResolvedExternalConnection) {
   });
 }
 
-/** Responses route: either field becomes reasoning.effort (400 on non-reasoning models); omit/clamp. */
+/** The Responses route turns either field into reasoning.effort, which gets a 400 on non-reasoning models. */
 function titleReasoningFields(
   connection: ResolvedExternalConnection,
 ): TitleReasoningFields {
@@ -388,8 +383,7 @@ function titleReasoningFields(
   };
 }
 
-/** Forced reasoning counts toward the cap (Gemini 2.5 Pro forces 128), so add headroom; a Custom
- *  connection without a reasoning dialect cannot turn thinking off (#17332). */
+/** Add headroom for forced reasoning; a Custom connection without a reasoning dialect can't disable it (#17332). */
 function titleMaxTokens(connection: ResolvedExternalConnection): number {
   const { provider } = connection;
   const floor = getExternalMinOutputTokens(provider.providerType);
@@ -407,7 +401,6 @@ const TITLE_SYSTEM_PROMPT =
 const TITLE_REFRESH_SYSTEM_PROMPT =
   "Write 1 concise chat title for what this conversation is about now. The excerpt holds its latest messages, oldest first; weight the newest most. Rules: 2-6 words, no quotes, no punctuation, do not echo input. Write the title in the same language as the conversation. Output title only.";
 
-// About 250 tokens however long the chat: the last 2-3 turns, Open WebUI's {{MESSAGES:END:2}} window.
 const REFRESH_MESSAGE_CHARS = 300;
 const REFRESH_EXCERPT_CHARS = 900;
 const REFRESH_MIN_CHARS = 40;
@@ -421,12 +414,10 @@ function textPartsOf(message: MessageRecord): string {
         ? content.map((part) => (part?.type === "text" ? part.text : "")).join("")
         : "";
   if (message.role !== "user") return text;
-  // A long paste is stored as an attachment, so a paste-only turn has no inline text.
   const pasted = attachmentsSample(message.attachments);
   return pasted ? `${text}\n\n${pasted}` : text;
 }
 
-/** The newest user and assistant turns that fit the budget, oldest first; text parts only. */
 export function titleRefreshExcerpt(messages: readonly MessageRecord[]): string {
   const lines: string[] = [];
   let used = 0;
@@ -439,7 +430,6 @@ export function titleRefreshExcerpt(messages: readonly MessageRecord[]): string 
     if (!text) continue;
     const label = message.role === "user" ? "User: " : "Assistant: ";
     const room = Math.min(REFRESH_MESSAGE_CHARS, REFRESH_EXCERPT_CHARS - used - label.length);
-    // A stub of a few words says less than leaving the turn out.
     if (room < REFRESH_MIN_CHARS) break;
     const line = label + cutToUnits(text, room).trimEnd();
     lines.push(line);
@@ -448,7 +438,6 @@ export function titleRefreshExcerpt(messages: readonly MessageRecord[]): string 
   return lines.reverse().join("\n");
 }
 
-// A title phrase never starts or ends on one of these (English plus common es/fr/de/pt).
 const TITLE_STOPWORDS = new Set(
   (
     "a an the and or but if then so of in on at to for from by with about into over after before under between through during without within " +
@@ -461,7 +450,7 @@ const TITLE_STOPWORDS = new Set(
     "es son hay sobre del al lo se te nos est pour avec sur dans comment wie was ich kann ein eine für auf posso não mais os em na"
   ).split(" "),
 );
-// \p{M} inside a word: Devanagari vowel signs and Arabic harakat are marks, not word breaks.
+// \p{M}: Devanagari vowel signs and Arabic harakat are not word breaks.
 const TITLE_WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}'’_-]*/gu;
 const TITLE_MAX_WORDS = 6;
 
@@ -477,8 +466,6 @@ function isOnlyThanks(text: string): boolean {
   return words.some((w) => THANKS_WORDS.has(w)) && words.every((w) => THANKS_WORDS.has(w) || THANKS_INTENSIFIERS.has(w));
 }
 
-/** Title without a model: the newest real user message's phrase the latest turns keep repeating. Open WebUI
- *  uses the first message instead, the topic a drifted chat has left. */
 export function heuristicChatTitle(messages: readonly MessageRecord[]): string | null {
   const turns = messages
     .filter((m) => m.role === "user" || m.role === "assistant")
@@ -516,7 +503,6 @@ export function heuristicChatTitle(messages: readonly MessageRecord[]): string |
         if (!isTitleWord(words[j])) continue;
         const span = words.slice(i, j + 1);
         const sum = span.reduce((total, w) => total + (weight.get(w.toLowerCase()) ?? 0), 0);
-        // Longer phrases read better but must earn it; one word is a last resort.
         const score = (sum / span.length ** 0.35) * (span.length === 1 ? 0.6 : 1);
         if (!best || score > best.score) best = { score, words: span };
       }
@@ -540,7 +526,7 @@ export async function buildTitleRequest(
   systemPrompt: string = TITLE_SYSTEM_PROMPT,
 ): Promise<OpenAIChatCompletionsRequest | null> {
   const routing = resolveExternalRouting(checkpoint);
-  // Each request starts a whole Claude Code process, so its chats take the local title.
+  // Each request starts a Claude Code process, so use the local title.
   if (
     routing.kind === "external" &&
     routing.provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE
@@ -552,7 +538,6 @@ export async function buildTitleRequest(
   return request;
 }
 
-/** A short, tool-free completion request; Translate uses it for every connection. */
 export async function buildShortRequest(
   checkpoint: string,
   prompt: string,
@@ -561,7 +546,7 @@ export async function buildShortRequest(
   const routing = resolveExternalRouting(checkpoint);
   if (routing.kind === "unavailable") return null;
 
-  // The backend forwards sampling fields verbatim, so gate them as the chat request does.
+  // The backend forwards sampling fields verbatim, so gate them.
   const caps =
     routing.kind === "external"
       ? getProviderCapabilities(
@@ -575,7 +560,7 @@ export async function buildShortRequest(
 
   return {
     model: checkpoint,
-    // Required: the proxy answers SSE, so stream:false has no readable body.
+    // The proxy answers SSE, so stream:false has no readable body.
     stream: true,
     ...(local || caps?.temperature !== false ? { temperature: 0.2 } : {}),
     ...(local || caps?.topP !== false ? { top_p: 0.9 } : {}),
@@ -585,7 +570,7 @@ export async function buildShortRequest(
     ...(routing.kind === "external"
       ? titleReasoningFields(routing)
       : { enable_thinking: false, reasoning_effort: "none" as const }),
-    // Else the server's tools-on default adds tool schemas.
+    // Else the server defaults tools on.
     enable_tools: false,
     messages: [
       { role: "system", content: systemPrompt },
@@ -606,11 +591,10 @@ async function readTitle(
     for await (const chunk of chunks) {
       const choice = chunk.choices?.[0];
       content += extractDeltaText(choice?.delta?.content).text;
-      // A later usage chunk has no finish reason; it must not erase this one.
       finishReason = choice?.finish_reason ?? finishReason;
     }
   } catch (error) {
-    // A reasoning-only length stop throws after its last chunk.
+    // A reasoning-only length stop throws.
     if (finishReason !== "length") throw error;
   }
 
@@ -647,7 +631,6 @@ export function normalizeTitle(raw: string): string | null {
   title = title.replace(/[^\x20-\x7E\p{L}\p{M}\p{N}‌]+/gu, " ");
   title = title.replace(/["'`]+/g, "");
 
-  // Echo fail-safe: reject leading role labels before punctuation strips the ":".
   if (/^\s*(user|assistant|base|lora)\s*:/i.test(title)) {
     return null;
   }

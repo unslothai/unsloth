@@ -13,6 +13,7 @@ else:
 
 
 _ENV = "CUDA_BINARY_LOADER_THREAD_COUNT"
+_REBUILD_ENV = "CUDA_SELECTIVE_DEVICE_CODE_RECOMPILE"
 _MAX_THREADS = 8
 
 
@@ -91,3 +92,17 @@ def build_gpu_code_on_several_threads(environ = None):
         return None
     environ[_ENV] = str(threads)
     return threads
+
+
+def patch_gpu_code_instead_of_rebuilding(environ = None):
+    """Lets NVIDIA's driver patch GPU code built by an older CUDA instead of building it again; True if it set that.
+
+    From driver 615 on, RTX 50 cards rebuild PyTorch's GPU code for up to 15 s per process until the driver's cache
+    holds all of it. Patching is the driver's own way for whatever is left after that time, and training steps took
+    the same time either way. NVIDIA documents the variable for Blackwell cards only. Any value already set wins:
+    CUDA_SELECTIVE_DEVICE_CODE_RECOMPILE=DEFAULT brings the rebuild back."""
+    environ = os.environ if environ is None else environ
+    if sys.platform == "darwin" or environ.get(_REBUILD_ENV, "").strip():
+        return False
+    environ[_REBUILD_ENV] = "DISABLED"
+    return True

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm ``aiter`` without diffusers' local AITER backend (0.41+) runs the auto pick, not native SDPA; all else unchanged."""
-
 from __future__ import annotations
 
 import enum
@@ -75,7 +73,7 @@ def test_dead_aiter_on_rocm_is_the_auto_pick(
     auto = select_attention_backend(_target(), "auto", **kw)
     assert select_attention_backend(_target(), "aiter", **kw) == auto
     if flash_verified and (speed_active or speed_unset):
-        # gfx1151 FLUX.3 klein: the default flash pick, not native (1.40 vs 1.70 s/step, AMD run 45035677532).
+        # On gfx1151, flash is the default pick, not native (measured faster).
         assert auto == att.ROCM_FLASH_CANDIDATE
 
 

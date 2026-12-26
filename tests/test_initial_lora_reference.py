@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A residual LoRA init (PiSSA, OLoRA) rewrites W into W - s * B0 @ A0. The RL / preference trainers score their
-reference through disable_adapter() (Unsloth drops TRL's frozen "ref" adapter copy), so that context must give the
-initial model, not the residual base (unsloth/models/_initial_lora_reference.py). A zero init keeps the plain
-adapters-off base. The trainer test runs GRPO and RLOO at learning rate 0: a correct reference gives KL ~ 0."""
+"""disable_adapter() must give the initial model after a residual LoRA init (PiSSA, OLoRA)."""
 
 import json
 import os
@@ -43,7 +40,7 @@ def _tiny(init, **lora_kwargs):
     base = LlamaForCausalLM(config).float()
     with torch.no_grad():
         for p in base.parameters():
-            p.mul_(8.0)  # spread logits, so the residual base is clearly a different model
+            p.mul_(8.0)
     with torch.no_grad():
         original = base(input_ids = IDS).logits.float()
     kwargs = dict(r = 4, lora_alpha = 8, lora_dropout = 0.0, target_modules = TARGETS)
@@ -89,7 +86,7 @@ def test_trained_residual_init_restores_exactly(init, disable_path):
     with torch.no_grad():
         for n, p in model.named_parameters():
             if "lora_" in n:
-                p.add_(torch.randn_like(p) * 0.05)  # trained adapter
+                p.add_(torch.randn_like(p) * 0.05)
     trained = _logits(model)
     assert _gap(trained, initial) > 1e-2
     params = {n: (p, p.requires_grad) for n, p in model.named_parameters()}
@@ -269,7 +266,7 @@ dist.destroy_process_group()
 
 
 def test_fsdp2_keeps_residual_reference_not_policy(tmp_path):
-    # FSDP2 re-sets its parameters on every forward, so a swap would score the trained policy as its own reference.
+    # FSDP2 re-sets parameters every forward, so a swap would score the trained policy as reference.
     from torch.distributed import fsdp
 
     if not hasattr(fsdp, "fully_shard") or not torch.distributed.is_gloo_available():

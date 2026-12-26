@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The shared estimate must still project two different weights_bytes meanings, one per legacy route."""
-
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,7 +24,7 @@ from core.inference.memory_contract import (  # noqa: E402
     project_kv_cache_estimate,
 )
 
-# Distinct values per term so reading the wrong field cannot pass by coincidence.
+# Distinct values so reading the wrong field cannot pass.
 _BREAKDOWN = SimpleNamespace(
     weights_bytes = 5_000_000_000,
     kv_bytes = 3_000_000_000,
@@ -83,7 +81,6 @@ class TestTheCanonicalModel:
         assert estimate.quant_file_bytes != _BREAKDOWN.weights_bytes
 
     def test_the_two_figures_are_reported_as_given(self):
-        """Quant and resident figures have separate sources, so neither is clamped to match."""
         out = build_memory_estimate(_BREAKDOWN, quant_file_bytes = 9_999_999_999)
         assert out.quant_file_bytes == 9_999_999_999
         assert out.resident_files_bytes == _BREAKDOWN.weights_bytes
@@ -96,8 +93,6 @@ class TestTheCanonicalModel:
 
 
 class TestTheRouteOverrides:
-    """The figures /kv-cache-estimate computes itself, passed in not assigned on."""
-
     def test_gpu_bytes_carries_three_distinct_states(self):
         assert build_memory_estimate(_BREAKDOWN, quant_file_bytes = 1, gpu_bytes = 0).gpu_bytes == 0
         assert (
@@ -126,7 +121,7 @@ class TestTheRouteOverrides:
         assert (none_out.compute_bytes, none_out.total_bytes, none_out.n_ctx) == (0, 0, 0)
 
     def test_the_route_does_not_mutate_the_model_after_building_it(self):
-        """Assignment skips validation, so the route must build a model rather than mutate it."""
+        """Assignment skips validation."""
         from pathlib import Path
 
         source = (Path(__file__).resolve().parent.parent / "routes" / "models.py").read_text(
@@ -170,7 +165,6 @@ class TestTheLegacyProjections:
         )
 
     def test_the_two_projections_disagree_about_weights_bytes(self, estimate):
-        """The two routes must keep differing on weights_bytes, since their meanings were never shared."""
         panel = project_estimate_memory_response(estimate)
         bar = project_kv_cache_estimate(estimate)
         assert panel["weights_bytes"] != bar["weights_bytes"], (
@@ -188,7 +182,7 @@ class TestTheLegacyProjections:
         assert out["weights_bytes"] is None
 
     def test_a_zero_gpu_share_survives_as_zero(self):
-        """A zero GPU share must stay 0, not become None, or CPU-only loads get priced as VRAM pressure."""
+        """None would get CPU-only loads priced as VRAM pressure."""
         cpu_only = SimpleNamespace(**{**_BREAKDOWN.__dict__, "gpu_bytes": 0})
         out = project_kv_cache_estimate(
             build_memory_estimate(cpu_only, quant_file_bytes = _QUANT_FILE_BYTES),

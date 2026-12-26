@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Overlength preference rows must not crash the log-prob gather, which mixes two truncation lengths."""
 
 from __future__ import annotations
 
 import ast
 import importlib.util
 import inspect
-import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,18 +15,26 @@ import pytest
 RL_PY = Path(importlib.util.find_spec("unsloth").origin).parent / "models" / "rl.py"
 
 
+PREFERENCE_TRAINERS = ("dpo_trainer", "kto_trainer", "orpo_trainer", "cpo_trainer")
+
+
 def _clamp_snippet():
-    src = RL_PY.read_text(encoding = "utf-8")
-    m = re.search(
-        r'elif trainer_file in \("dpo_trainer", "kto_trainer", "orpo_trainer", "cpo_trainer"\):\n(.*?)\n        \)\n',
-        src,
-        re.S,
-    )
-    assert m, "no preference-trainer max_length clamp in rl.py"
-    body = m.group(1).split("extra_args += (", 1)[1]
-    return "".join(
-        ast.literal_eval(line.strip()) for line in body.splitlines() if line.strip().startswith('"')
-    )
+    # Clamp only: the branch also adds an unsloth import, which needs torch.
+    found = [
+        node.value.value
+        for branch in ast.walk(ast.parse(RL_PY.read_text(encoding = "utf-8")))
+        if isinstance(branch, ast.If)
+        and ast.unparse(branch.test) == f"trainer_file in {PREFERENCE_TRAINERS}"
+        for node in branch.body
+        if isinstance(node, ast.AugAssign)
+        and ast.unparse(node.target) == "extra_args"
+        and isinstance(node.value, ast.Constant)
+        and "args.max_length = " in node.value.value
+    ]
+    assert (
+        len(found) == 1
+    ), f"expected one preference-trainer max_length clamp in rl.py, found {len(found)}"
+    return found[0]
 
 
 def _run(
@@ -74,7 +80,7 @@ def test_model_without_a_limit_is_untouched():
 
 @pytest.mark.parametrize("trainer", ["DPOTrainer", "KTOTrainer"])
 def test_patched_trainer_carries_the_clamp(trainer):
-    # daily-fresh-fetch has only pytest; the tests above read rl.py as text and still run there.
+    # daily-fresh-fetch has only pytest, no torch.
     if importlib.util.find_spec("torch") is None:
         pytest.skip("torch not installed")
     import unsloth  # noqa: F401

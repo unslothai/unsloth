@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""site_cookie_state reads the jar once and answers exactly as page_cookies + has_site_cookies."""
-
 import http.cookiejar
 import random
 import time
@@ -40,7 +38,6 @@ def _fill(rng: random.Random, subject: str, hosts: list[str], total: int, big: b
             value = f"c{i}={'v' * size}; Path={rng.choice(_PATHS)}"
             labels = host.split(".")
             if not host[0].isdigit() and len(labels) > 2 and rng.random() < 0.4:
-                # Domain= the host itself (kept with a leading dot) or a parent (made host-only).
                 value += "; Domain=" + rng.choice([host, "." + host, ".".join(labels[1:])])
             if rng.random() < 0.3:
                 value += "; HttpOnly"
@@ -80,7 +77,7 @@ def _fill(rng: random.Random, subject: str, hosts: list[str], total: int, big: b
 
 
 def _old_state(subject: str, url: str):
-    """The pre-change implementation: two full passes, a Request per cookie."""
+    """The two-pass reference that site_cookie_state must match."""
 
     def site():
         page = cookies._request(url)

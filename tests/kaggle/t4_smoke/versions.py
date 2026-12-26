@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Reads distribution metadata, not the module, since vllm can report a version yet raise on import."""
+"""Reads metadata, not the module: vllm can report a version yet raise on import."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ GOAL_PACKAGES = (
     "triton",
     "xformers",
     "datasets",
-    # Transitive packages the canary and frontier legs let pip move (e.g. tokenizers, safetensors).
     "tokenizers",
     "safetensors",
     "huggingface_hub",
@@ -24,14 +23,11 @@ GOAL_PACKAGES = (
     "unsloth_zoo",
 )
 
-# Only unsloth_zoo has a distribution name differing from its import name.
 _DISTRIBUTION = {"unsloth_zoo": "unsloth-zoo"}
 
 
 def distribution_version(module: str):
-    """The installed distribution's version, or None if it is not installed."""
     import importlib.metadata as md
-
     for name in (_DISTRIBUTION.get(module, module), module):
         try:
             return md.version(name)
@@ -41,7 +37,6 @@ def distribution_version(module: str):
 
 
 def import_version(module: str):
-    """Imports rather than reads metadata, since a package can install cleanly yet raise on import."""
     import importlib
     try:
         return getattr(importlib.import_module(module), "__version__", "unknown")
@@ -50,7 +45,6 @@ def import_version(module: str):
 
 
 def resolved_versions(packages = GOAL_PACKAGES, *, import_check = ()) -> dict:
-    """Only packages named in import_check are imported, since importing vllm everywhere adds a minute."""
     out: dict = {}
     for name in packages:
         installed = distribution_version(name)
@@ -62,7 +56,6 @@ def resolved_versions(packages = GOAL_PACKAGES, *, import_check = ()) -> dict:
 
 
 def flatten_versions(resolved: dict) -> dict:
-    """Installed version leads, since a bisect acts on it; an import failure is shown beside it."""
     flat = {}
     for name, entry in resolved.items():
         imported = entry.get("imported")
@@ -74,7 +67,6 @@ def flatten_versions(resolved: dict) -> dict:
 
 
 def load_pins(path) -> dict:
-    """A ``package==version`` pin file, parsed. Blank and ``#`` lines ignored."""
     from pathlib import Path
 
     pins: dict = {}
@@ -91,7 +83,6 @@ def load_pins(path) -> dict:
 
 
 def pin_failures(pins: dict, resolved: dict) -> list[str]:
-    """A pin outside the probe list means not probed, which is not the same as not installed."""
     failures = []
     for name, wanted in sorted(pins.items()):
         if name not in resolved:
@@ -114,6 +105,5 @@ def versions_for_pins(
     *,
     import_check = (),
 ) -> dict:
-    """Probes the pinned packages too, so a pin outside the goal list is not reported as not installed."""
     ordered = list(packages) + [name for name in pins if name not in packages]
     return resolved_versions(tuple(ordered), import_check = import_check)

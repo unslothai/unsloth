@@ -27,7 +27,6 @@ test("a preparation step routes to the resource row it belongs to", () => {
 });
 
 test("every status the worker sends reaches a row", () => {
-  // Swept from the `_send_status`/`status_message` literals in studio/backend/core/training.
   const resources = {
     modelName: "Qwen/Qwen3.5-0.8B-Base",
     datasetName: "ryanmarten/OpenThoughts-1k-sample",
@@ -83,7 +82,6 @@ test("every status the worker sends reaches a row", () => {
 });
 
 test("a step naming only a repo id routes by that name", () => {
-  // `Loading <repo_id>...` carries no word the patterns match.
   const resources = {
     modelName: "Qwen/Qwen3.5-0.8B-Base",
     datasetName: "ryanmarten/OpenThoughts-1k-sample",
@@ -104,7 +102,7 @@ test("a step naming only a repo id routes by that name", () => {
 });
 
 test("every tqdm description the dataset work emits reaches the dataset row", () => {
-  // Swept from the `desc =` literals under studio/backend, forwarded verbatim by `_monitor_tqdm`.
+  // Swept from the `desc =` literals under studio/backend.
   const resources = {
     modelName: "Qwen/Qwen3-0.6B",
     datasetName: "ryanmarten/OpenThoughts-1k-sample",
@@ -124,7 +122,7 @@ test("every tqdm description the dataset work emits reaches the dataset row", ()
 });
 
 test("an id shared by both repos routes by wording, not by the tie-break", () => {
-  // The Hub allows one owner/name as both repo types, so the id decides nothing.
+  // The Hub allows one owner/name as both a model and a dataset.
   const resources = { modelName: "org/foo", datasetName: "org/foo" };
   assert.equal(classifyPreparation("Loading org/foo", resources), "model");
   assert.equal(classifyPreparation("Tokenizing org/foo", resources), "dataset");
@@ -140,14 +138,13 @@ test("the preparation row covers the gap up to the first step", () => {
   assert.equal(shouldShowPreparationStatus("configuring", 0, false), true);
   assert.equal(shouldShowPreparationStatus("loading_dataset", 0, false), true);
   assert.equal(shouldShowPreparationStatus("idle", 0, true), true);
-  // `training` is reported once the trainer is built, with dataset mapping still ahead.
+  // `training` is reported with dataset mapping still ahead.
   assert.equal(shouldShowPreparationStatus("training", 0, false), true);
   assert.equal(shouldShowPreparationStatus("training", 1, false), false);
 });
 
 test("the fallback covers only the window before the worker reports", () => {
   assert.equal(resolvePreparationMessage("   ", "Preparing"), "Preparing");
-  // "Downloading dataset: ..." is a real setup step, not a stale line.
   assert.equal(
     resolvePreparationMessage("Downloading dataset from S3...", "Preparing"),
     "Downloading dataset from S3...",
@@ -170,7 +167,7 @@ test("a counted message draws a determinate bar from the worker's own percent", 
       percent: 15,
     },
   );
-  // The worker truncates; reuse its number so the bar matches the log line.
+  // The worker truncates the percent; match it.
   assert.equal(
     parsePreparationProgress("Filter (num_proc=4) 7% (16,000/207,865)", "Preparing")
       .percent,
@@ -179,7 +176,6 @@ test("a counted message draws a determinate bar from the worker's own percent", 
 });
 
 test("the audio loops report bare counts and still draw a bar", () => {
-  // These carry no percent, so the tqdm shape misses them.
   assert.deepEqual(
     parsePreparationProgress("Encoding audio... 100/1000", "Preparing"),
     { title: "Encoding audio", detail: "100 / 1000", percent: 10 },
@@ -221,7 +217,6 @@ test("counts that cannot describe a bar do not draw one", () => {
 });
 
 test("a trainer's own start line stays on the model row whatever it trains", () => {
-  // These name a codec only because it names the run, so they must not go to the dataset row.
   for (const message of [
     "Starting SNAC training...",
     "Starting Whisper training...",
@@ -245,7 +240,7 @@ test("reloading the eval split is dataset work", () => {
 });
 
 test("one resource id being a prefix of the other does not steal the row", () => {
-  // `Loading org/foo-base` contains `org/foo`, so a bare `includes` misroutes it.
+  // A bare `includes` misroutes ids where one prefixes the other.
   const resources = { modelName: "org/foo-base", datasetName: "org/foo" };
   assert.equal(classifyPreparation("Loading org/foo-base", resources), "model");
   assert.equal(classifyPreparation("Loading org/foo", resources), "dataset");

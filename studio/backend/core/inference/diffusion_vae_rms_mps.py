@@ -7,8 +7,8 @@ Stock ``F.normalize(x.float())`` makes two activation-sized fp32 tensors per cal
 norm covers CUDA / ROCm only. Here the norm reduces in fp32 from the 16-bit input and the fp32 divide writes 16 bits
 once, so the values are stock bit for bit.
 
-Stock forward kept for fp32 inputs (Studio's Wan video VAEs), autograd inputs, and a class whose stock forward
-normalizes in 16 bits (diffusers < 0.41, probed per class). ``UNSLOTH_VAE_RMS_MPS=0`` keeps stock everywhere."""
+Stock forward kept for fp32 inputs (the attention of Studio's Wan video VAEs), autograd inputs, and a class whose stock
+forward normalizes in 16 bits (diffusers < 0.41, probed per class). ``UNSLOTH_VAE_RMS_MPS=0`` keeps stock everywhere."""
 
 from __future__ import annotations
 

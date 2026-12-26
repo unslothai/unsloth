@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A layer-streamed LTX-2.5 batched encode (``encode_rows``: K prompts, one worker request) uploads each Gemma 4
-decoder layer once for all K prompts, not once per prompt. Every prompt still runs its own batch-1 forward, so each
-row equals its solo encode bit for bit. One prompt, the non-streamed path and the kill switch keep the per-prompt
-loop."""
-
 from __future__ import annotations
 
 import gc
@@ -35,8 +30,7 @@ def _model(
     layers = 3,
     hf_outputs = True,
 ):
-    """Gemma 4 layout in miniature. Tokens mix across the sequence, so a row's batch shape could matter.
-    ``hf_outputs``: hidden states only when asked, plus ``last_hidden_state`` (the transformers contract)."""
+    """Tokens mix across the sequence, so a row's batch shape could matter."""
 
     class Layer(torch.nn.Module):
         def __init__(self, scaled):
@@ -90,8 +84,6 @@ def _model(
 
 
 class _Count:
-    """Counts decoder-layer onloads (``_Onload.add`` on one streamed layer)."""
-
     def __init__(self, monkeypatch, layers):
         self.layer_ids = {id(layer) for layer in layers}
         self.layer_onloads = 0
@@ -144,21 +136,20 @@ def test_streamed_batch_uploads_each_layer_once_and_every_row_equals_its_solo_en
     count = _Count(monkeypatch, worker._stream_parts(model)[2])
     embeds, masks = _batch(model, config, PROMPTS)
 
-    assert count.layer_onloads == 3  # one per layer for all 4 prompts, not 3 * 4
+    assert count.layer_onloads == 3  # One per layer for all 4 prompts.
     assert config["_stream_stats"]["stream_rows"] == 4
     assert config["_stream_stats"]["layer_onloads"] == 3
     for (embed, mask), (solo_embed, solo_mask) in zip(zip(embeds, masks), solos):
         assert embed.device.type == "cpu" and embed.dtype == solo_embed.dtype
         assert embed.shape == solo_embed.shape and torch.equal(embed, solo_embed)
         assert torch.equal(mask, solo_mask)
-    # every weight is back on its host storage, and no hook is left behind
     assert _host_ptrs(model) == host
     for layer in model.model.language_model.layers:
         assert not layer._forward_pre_hooks and not layer._forward_hooks
 
 
 def test_lookahead_still_uploads_each_layer_once_and_waits_for_it(monkeypatch):
-    """With the copy-stream lookahead the shared layers stay correct (a missed readiness wait reads NaN)."""
+    """A missed readiness wait under lookahead reads NaN."""
     import importlib.util
     from pathlib import Path
 
@@ -261,7 +252,7 @@ def test_a_failing_row_raises_its_own_error_without_hanging_and_restores_the_wei
 
 
 def test_a_failed_batch_frees_every_row_state_without_the_cycle_collector():
-    """The OOM retry runs right after the failure: no row's live state may wait on a ``gc`` pass."""
+    """The OOM retry runs right after the failure, so no row state may wait for gc."""
     model = _model()
     layer = model.model.language_model.layers[1]
     refs = []
@@ -288,7 +279,6 @@ def test_a_failed_batch_frees_every_row_state_without_the_cycle_collector():
 
 
 def test_real_gemma4_unified_rows_equal_solo_encodes(monkeypatch):
-    """The real transformers Gemma 4 forward (sliding + full attention, KV sharing): rows match solo encodes."""
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "Gemma4UnifiedForConditionalGeneration"):
         pytest.skip("transformers without Gemma 4 Unified")

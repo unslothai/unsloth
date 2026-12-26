@@ -121,14 +121,41 @@ def test_not_on_a_mac(monkeypatch):
     assert _set(monkeypatch, 12, {}, platform = "darwin") is None
 
 
-def test_unsloth_sets_it_before_torch_can_start_cuda():
+_REBUILD = "CUDA_SELECTIVE_DEVICE_CODE_RECOMPILE"
+
+
+@pytest.mark.parametrize("env", [{}, {_REBUILD: ""}])
+def test_the_driver_patches_older_gpu_code(monkeypatch, env):
+    module = _module()
+    monkeypatch.setattr(module.sys, "platform", "linux")
+    assert module.patch_gpu_code_instead_of_rebuilding(env) is True
+    assert env[_REBUILD] == "DISABLED"
+
+
+@pytest.mark.parametrize("value", ["DEFAULT", "FORCED", "DISABLED"])
+def test_a_users_choice_between_patching_and_rebuilding_wins(value):
+    env = {_REBUILD: value}
+    assert _module().patch_gpu_code_instead_of_rebuilding(env) is False
+    assert env == {_REBUILD: value}
+
+
+def test_a_mac_has_no_nvidia_driver_to_tell(monkeypatch):
+    module, env = _module(), {}
+    monkeypatch.setattr(module.sys, "platform", "darwin")
+    assert module.patch_gpu_code_instead_of_rebuilding(env) is False and env == {}
+
+
+@pytest.mark.parametrize(
+    "name", ["_build_gpu_code_on_several_threads", "_patch_gpu_code_instead_of_rebuilding"]
+)
+def test_unsloth_sets_it_before_torch_can_start_cuda(name):
     body = ast.parse((_PACKAGE / "__init__.py").read_text(encoding = "utf-8")).body
     calls = [
         n.lineno
         for n in body
         if isinstance(n, ast.Expr)
         and isinstance(n.value, ast.Call)
-        and getattr(n.value.func, "id", "") == "_build_gpu_code_on_several_threads"
+        and getattr(n.value.func, "id", "") == name
     ]
     binds = [
         n.lineno

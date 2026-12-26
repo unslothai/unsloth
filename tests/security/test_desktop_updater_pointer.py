@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The Latest release must hold a complete Desktop asset set; clients poll latest.json there."""
 
 import json
 import os
@@ -20,8 +19,7 @@ GATE_NAME = "Check for desktop bundles"
 SUFFIXES = ("MacOS.dmg", "Linux.AppImage", "Ubuntu.deb", "Windows.exe")
 STABLE_ASSETS = tuple(f"Unsloth-Desktop-{suffix}" for suffix in SUFFIXES)
 
-# A stateful fake `gh`: PATCHes are observable and unmodelled calls fail loudly.
-# Reached via a /bin/sh shim because a python3 shebang does not resolve on Windows.
+# The fake `gh` runs via a /bin/sh shim: a python3 shebang does not resolve on Windows.
 FAKE_GH_BODY = r"""
 import json, os, pathlib, sys
 
@@ -115,7 +113,6 @@ def _step(name):
 
 def _step_run():
     step = _step(STEP_NAME)
-    # Only for a release that arrived without a complete publication of its own.
     assert "steps.gate.outputs.proceed == 'false'" in step["if"]
     # Nothing fires this workflow automatically, so the repair must be asked for.
     assert "inputs.repair_pointer" in step["if"]
@@ -253,7 +250,6 @@ def _run(
     latest = None,
     race_latest = None,
 ):
-    """Run the repair step. `latest` defaults to the release being repaired."""
     if manifests is None:
         manifests = {}
         if manifest is not None:
@@ -297,7 +293,6 @@ LEGACY_ASSETS = tuple(f"Unsloth-Desktop-0_1_53_beta-{suffix}" for suffix in SUFF
 
 
 def test_the_gate_classifies_every_shape_of_release(tmp_path):
-    """The four-way classification, executed rather than grepped."""
     cases = (
         ((), "false", "false"),
         ((), "true", "false"),
@@ -307,7 +302,6 @@ def test_the_gate_classifies_every_shape_of_release(tmp_path):
         # Everything published before the rename is still a whole publication.
         (("latest.json", *LEGACY_ASSETS), "false", "true"),
         (("latest.json", *LEGACY_ASSETS), "true", "true"),
-        # Partial publications are never validated...
         (("latest.json", *STABLE_ASSETS[:3]), "false", None),
         ((*STABLE_ASSETS,), "false", None),
         (("latest.json",), "false", None),
@@ -373,7 +367,6 @@ def test_the_newest_complete_desktop_release_is_restored_without_copying_assets(
         and "-f make_latest=true" in line
         for line in commands
     ), commands
-    # The binaries are never duplicated; only the label moves.
     assert not [line for line in commands if line.startswith("gh release upload")]
     assert _latest_of(tmp_path) == "v0.1.52-beta"
 
@@ -403,7 +396,6 @@ def test_legacy_downloads_are_restored_during_migration(tmp_path):
 
 
 def test_a_release_holding_only_a_manifest_is_not_a_restore_candidate(tmp_path):
-    """`latest.json` alone is the state the old carry-forward repair left behind."""
     result, commands = _run(
         tmp_path,
         release_tag = "v0.1.53-beta",
@@ -430,7 +422,6 @@ def test_incomplete_draft_and_prerelease_releases_are_never_restored(tmp_path):
         ],
         manifests = {"v0.1.52-beta": _manifest("v0.1.52-beta")},
     )
-    # An unhonourable explicit repair request must go red, not finish green doing nothing.
     assert result.returncode == 1
     assert "nothing to restore" in result.stderr
     assert not [line for line in commands if "--method PATCH" in line]
@@ -439,7 +430,7 @@ def test_incomplete_draft_and_prerelease_releases_are_never_restored(tmp_path):
 
 
 def test_a_prebuilt_release_holding_the_pointer_is_repaired(tmp_path):
-    """A prebuilt llama.cpp release can hold the repo-wide pointer too, so it must be repairable."""
+    """A prebuilt llama.cpp release can hold the repo-wide pointer too."""
     result, commands = _run(
         tmp_path,
         release_tag = "b8475",
@@ -460,7 +451,6 @@ def test_a_prebuilt_release_holding_the_pointer_is_repaired(tmp_path):
 
 
 def test_the_highest_version_wins_over_a_later_publish_time(tmp_path):
-    """A republished older release must not drag the pointer onto an older build."""
     result, commands = _run(
         tmp_path,
         release_tag = "v0.1.54-beta",
@@ -481,7 +471,6 @@ def test_the_highest_version_wins_over_a_later_publish_time(tmp_path):
 
 
 def test_an_unsound_candidate_is_skipped_for_the_next_one(tmp_path):
-    """One bad manifest must not end a repair that a good candidate could finish."""
     broken = _manifest("v0.1.53-beta")
     broken["platforms"]["linux-x86_64"]["url"] = (
         f"https://github.com/{REPOSITORY}/releases/latest/download/Unsloth-Desktop-Linux.AppImage"
@@ -505,7 +494,6 @@ def test_an_unsound_candidate_is_skipped_for_the_next_one(tmp_path):
 
 
 def test_a_manifest_naming_a_missing_bundle_is_refused(tmp_path):
-    """Prefix-matching a URL says nothing about the asset still being there."""
     result, commands = _run(
         tmp_path,
         release_tag = "v0.1.53-beta",
@@ -587,8 +575,7 @@ def test_a_manifest_without_a_usable_version_is_refused(tmp_path):
 
 
 def test_a_draft_or_prerelease_target_is_refused(tmp_path):
-    # /releases/latest never resolves to a draft or prerelease, so a repair aimed at one cannot affect the endpoint. The
-    # source filter already refuses them; the target is held to the same rule.
+    # /releases/latest never resolves to a draft or prerelease, so repairing one cannot help.
     for state in ("draft", "prerelease"):
         target = _release("v0.1.53-beta", release_id = 53, complete = False)
         target[state] = True
@@ -605,8 +592,7 @@ def test_a_draft_or_prerelease_target_is_refused(tmp_path):
 
 
 def test_a_target_missing_from_the_release_listing_is_refused(tmp_path):
-    # /releases/tags/{tag} 404s for drafts, so the listing is the only view of draft state.
-    # A target missing from it is unverifiable: fail closed.
+    # /releases/tags/{tag} 404s for drafts, so only the listing shows draft state; fail closed.
     result, commands = _run(
         tmp_path,
         release_tag = "v0.1.53-beta",
@@ -620,7 +606,6 @@ def test_a_target_missing_from_the_release_listing_is_refused(tmp_path):
 
 
 def test_a_pointer_that_moved_on_is_left_alone(tmp_path):
-    """Between the dispatch and the PATCH someone else fixed or replaced Latest."""
     result, commands = _run(
         tmp_path,
         release_tag = "v0.1.53-beta",

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""diffusion_vae_fused: bit-exact helpers (CPU), gating, and fused-vs-stock decode/encode on tiny random VAEs (CUDA)."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -46,7 +44,7 @@ def test_disabled_by_env(monkeypatch):
 
 
 def test_rocm_and_old_triton_keep_stock(monkeypatch):
-    # the fused kernels are gated off on ROCm (missing add_rn / rint, wrong fp16 GroupNorm on gfx1151)
+    # The fused kernels are off on ROCm: missing add_rn / rint, wrong fp16 GroupNorm on gfx1151.
     monkeypatch.delenv(F.VAE_FUSED_ENV, raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", "6.4.0", raising = False)
@@ -170,7 +168,7 @@ def _check(
         assert not any(
             getattr(m.__dict__.get("forward"), "_unsloth_vae_fused", False) for m in vae.modules()
         )
-        # channels-last weights stay, and cuDNN may pick another algorithm for them (torch 2.7: 71 dB)
+        # Channels-last weights stay, and cuDNN may pick another algorithm for them.
         assert torch.equal(_decode(vae, z), ref) or _psnr(_decode(vae, z), ref) > 60
 
 
@@ -393,7 +391,7 @@ def test_guard_falls_back_to_stock_for_good(monkeypatch):
 
 @needs_cuda
 def test_guard_restores_causal_cache_state_on_fallback(monkeypatch):
-    # a fast residual block dying AFTER writing its first cache slot must not desync the stock retry
+    # A fast block dying after writing its first cache slot must not desync the stock retry.
     from diffusers import AutoencoderKLWan
 
     torch.manual_seed(0)
@@ -417,9 +415,7 @@ def test_guard_restores_causal_cache_state_on_fallback(monkeypatch):
             **kw,
         ):
             calls["n"] += 1
-            if (
-                calls["n"] == 2
-            ):  # conv2 of the first block: conv1 already advanced feat_idx and wrote a slot
+            if calls["n"] == 2:  # By this call, conv1 has advanced feat_idx and written a slot.
                 raise RuntimeError("boom")
             return real(conv, x, cache, **kw)
 
@@ -477,7 +473,7 @@ def test_attention_oom_falls_back_for_that_call_only(monkeypatch, oom):
 
 @needs_cuda
 def test_qwenimage_tiled_decode_is_not_clamped_like_stock(monkeypatch):
-    # diffusers' AutoencoderKLQwenImage.tiled_decode returns raw decoder output (Wan's and Qwen-Image-2.1's clamp)
+    # diffusers' Qwen-Image tiled_decode returns unclamped output, unlike Wan's and Qwen-Image-2.1's.
     from diffusers import AutoencoderKLQwenImage
 
     torch.manual_seed(0)
@@ -504,7 +500,6 @@ def test_qwenimage_tiled_decode_is_not_clamped_like_stock(monkeypatch):
 
 
 def test_hv_causal_mask_allocates_nothing_quadratic_besides_the_output():
-    # the stock row loop allocates only the seq_len x seq_len mask (6.4 GB extra at 80k tokens otherwise)
     from torch.utils._python_dispatch import TorchDispatchMode
     from torch.utils._pytree import tree_leaves
 
@@ -545,7 +540,6 @@ def test_hv_causal_mask_allocates_nothing_quadratic_besides_the_output():
 @needs_cuda
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 def test_blend_seam_on_cuda_is_bit_identical_and_host_free(dtype):
-    # a seam blend must not pull host tensors onto the device (a synchronous copy per seam)
     from diffusers import AutoencoderKLWan
     from torch.utils._python_dispatch import TorchDispatchMode
     from torch.utils._pytree import tree_leaves
@@ -580,7 +574,7 @@ def test_blend_seam_on_cuda_is_bit_identical_and_host_free(dtype):
 
 
 def test_wan_attention_oom_retries_stock_for_that_call_only(monkeypatch):
-    # fused attention: fp32 score chunks stock SDPA never allocates; its OOM must not abort the decode
+    # Fused attention's fp32 score chunks, which stock SDPA never allocates, must not abort on OOM.
     diffusers = pytest.importorskip("diffusers")
     monkeypatch.setattr(F, "runtime_ok", lambda: True)
     torch.manual_seed(0)
@@ -636,7 +630,6 @@ def test_fused_install_can_leave_an_encoder_stock(monkeypatch):
 
 
 def test_fused_install_leaves_the_qwen_image_encoder_stock(monkeypatch):
-    """Only the Qwen-Image decoder is fused, whatever the caller asks."""
     diffusers = pytest.importorskip("diffusers")
     monkeypatch.setattr(F, "runtime_ok", lambda: True)
     torch.manual_seed(0)
@@ -647,7 +640,6 @@ def test_fused_install_leaves_the_qwen_image_encoder_stock(monkeypatch):
 
 
 def test_fused_install_leaves_the_wan_encoder_stock(monkeypatch):
-    """Only the Wan decoder is fused, whatever the caller asks."""
     diffusers = pytest.importorskip("diffusers")
     monkeypatch.setattr(F, "runtime_ok", lambda: True)
     torch.manual_seed(0)
@@ -716,7 +708,7 @@ def _variants(kernel) -> int:
 
 @needs_cuda
 def test_shape_args_do_not_multiply_jit_variants():
-    # sizes must reuse the compiled kernel (else ~90 JIT variants on a tiled Wan decode); strides stay specialized
+    # Sizes must reuse the compiled kernel; strides stay specialized.
     k = F._kernels()
     for name, args in F._SHAPE_ARGS.items():
         params = {p.name: p for p in getattr(k, name.lstrip("_")).params}
@@ -748,9 +740,6 @@ def test_shape_args_do_not_multiply_jit_variants():
         assert _variants(k.rms_act) == seen, (t, h, w, front)
 
 
-# ---- causal-conv levers ----
-
-
 def test_causal_levers_default_and_kill_switches(monkeypatch):
     for env in (F.CAUSAL_TAIL_ENV, F.LTX2_REFLECT_ENV, F.BIAS_FOLD_ENV):
         monkeypatch.delenv(env, raising = False)
@@ -763,9 +752,7 @@ def test_causal_levers_default_and_kill_switches(monkeypatch):
         monkeypatch.setenv(env, "1")
         assert F.lever_on(env) is True
     monkeypatch.delenv(F.PREPAD_ENV, raising = False)
-    assert (
-        F.lever_on(F.PREPAD_ENV) is False
-    )  # same decode time either way (A100 / RTX PRO 6000): opt-in
+    assert F.lever_on(F.PREPAD_ENV) is False  # Opt-in because decode time is the same either way.
     monkeypatch.setenv(F.PREPAD_ENV, "1")
     assert F.lever_on(F.PREPAD_ENV) is True
 
@@ -830,7 +817,7 @@ def _t1_args():
 
 def test_conv_frames_is_a_frame_batched_conv2d(monkeypatch):
     monkeypatch.delenv(F.T1_CONV2D_ENV, raising = False)
-    assert F.conv_frames(*_t1_args()) is None  # opt-in
+    assert F.conv_frames(*_t1_args()) is None
     monkeypatch.setenv(F.T1_CONV2D_ENV, "1")
     torch.manual_seed(0)
     cl = torch.channels_last_3d

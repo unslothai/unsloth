@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Tests for TORCH_CONSTRAINT in install.sh and tokenizers in no-torch-runtime.txt.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -61,7 +60,7 @@ assert_eq "torchvision ceiling variable defined once" "1" "$_count"
 _count=$(grep -c '_TORCHAUDIO_CEILING="2.12.0"' "$INSTALL_SH" || true)
 assert_eq "torchaudio ceiling variable defined once" "1" "$_count"
 
-# Branch triples are indented; the column-0 composed default is the one anchored.
+# Branch assignments are indented; only the composed default is at column 0.
 _count=$(grep -c '^TORCH_CONSTRAINT="torch>=2.4,<${_TORCH_CEILING}"$' "$INSTALL_SH" || true)
 assert_eq "default TORCH_CONSTRAINT assignment exists at top level" "1" "$_count"
 
@@ -73,7 +72,6 @@ _count=$(grep -c '"\$TORCH_CONSTRAINT"' "$INSTALL_SH" || true)
 _has_var=$([ "$_count" -ge 1 ] && echo "yes" || echo "no")
 assert_eq "\$TORCH_CONSTRAINT used in pip install" "yes" "$_has_var"
 
-# An install line spelling the pin out would ignore the branch's choice.
 _literal=$(grep -cE 'uv pip install .*"torch>=' "$INSTALL_SH" || true)
 assert_eq "no pip install hardcodes a torch pin" "0" "$_literal"
 
@@ -82,14 +80,11 @@ _hardcoded=$(grep -E '"torch>=2\.4,<2\.11\.0"|"torch>=2\.4,<2\.12\.0"' "$INSTALL
     | grep -c -v '^[[:space:]]*TORCH_CONSTRAINT=' || true)
 assert_eq "no hardcoded default torch range off a TORCH_CONSTRAINT= assignment" "0" "$_hardcoded"
 
-# The gfx906 / MI50 reroute keeps its own sub-2.11 cap. Existence, not a count: more may appear.
 _count=$(grep -cE '^[[:space:]]+TORCH_CONSTRAINT="torch>=2\.4,<2\.11\.0"$' "$INSTALL_SH" || true)
 _has_sub211_cap=$([ "$_count" -ge 1 ] && echo "yes" || echo "no")
 assert_eq "gfx906 reroute caps torch below 2.11 for the rocm6.3 index" "yes" "$_has_sub211_cap"
 
-# Companions must always be bounded: torchaudio 2.11 dropped its exact torch pin, so a bare
-# companion beside a <2.11 torch resolves a mismatched build.
-# TORCHVISION_CONSTRAINT="$_VAR" counts as bounded only if _VAR is assigned and every assignment is bounded.
+# Companions must be bounded: torchaudio 2.11 dropped its exact torch pin.
 _count_bounded_companion() {  # $1 = TORCHVISION / TORCHAUDIO, $2 = torchvision / torchaudio
     local _bound="$2>=[0-9][0-9.]*,<([0-9][0-9.]*|[\$][{]_${1}_CEILING[}])"
     local _n _var _all _ok
@@ -118,7 +113,7 @@ assert_eq "no bare torchvision companion remains" "0" "$_count"
 _count=$(grep -c 'TORCHAUDIO_CONSTRAINT="torchaudio"$' "$INSTALL_SH" || true)
 assert_eq "no bare torchaudio companion remains" "0" "$_count"
 
-# Widening keys off the final leaf, so a mirror base path with cu*/rocm7.2 is not mis-widened.
+# Widening keys off the final leaf so a mirror base path is not mis-widened.
 _cuda_case=$(grep -c 'cu\[0-9\]\*)' "$INSTALL_SH" || true)
 _has_cuda_case=$([ "$_cuda_case" -ge 1 ] && echo "yes" || echo "no")
 assert_eq "cu* index case adjusts TORCH_CONSTRAINT" "yes" "$_has_cuda_case"
@@ -129,20 +124,18 @@ assert_eq "constraint case anchors on _torch_index_leaf" "yes" "$_has_leaf_const
 echo ""
 echo "=== Structural: tokenizers in no-torch-runtime.txt ==="
 
-# PEP 508 name boundary: matches `tokenizers<=...`, `tokenizers[x]`, not `tokenizers-foo`.
+# PEP 508 name boundary, so tokenizers-foo does not match.
 _TOK_RE='^tokenizers([^a-zA-Z0-9._-]|$)'
 
 _has_tokenizers=$(grep -cE "$_TOK_RE" "$NO_TORCH_RT" || true)
 assert_eq "tokenizers package listed" "1" "$_has_tokenizers"
 
-# The tokenizers line must exclude 0.23.1+: transformers 4.56..5.3 rejects it at import.
-# Accept both `<=0.23.0` and `<0.23.1`.
+# transformers 4.56..5.3 rejects tokenizers 0.23.1+ at import.
 _has_safe_pin=$(grep -E "$_TOK_RE" "$NO_TORCH_RT" \
     | grep -cE '(<=[[:space:]]*0\.23\.0|<[[:space:]]*0\.23\.1)' \
     || true)
 assert_eq "tokenizers pinned with upper bound excluding 0.23.1+" "1" "$_has_safe_pin"
 
-# tokenizers before transformers
 _tok_line=$(grep -nE "$_TOK_RE" "$NO_TORCH_RT" | head -1 | cut -d: -f1)
 _tf_line=$(grep -n '^transformers' "$NO_TORCH_RT" | head -1 | cut -d: -f1)
 _tok_first=$([ "$_tok_line" -lt "$_tf_line" ] && echo "yes" || echo "no")
@@ -264,7 +257,7 @@ assert_contains "mock uv arm64+py312 receives torch>=2.4" "$_uv_got2" "torch>=2.
 echo ""
 echo "=== ROCm 2.11 floor case (leaf normalization) ==="
 
-# install.sh lowercases the leaf so canonical gfx120X-all matches gfx120x-all.
+# gfx120X-all must match gfx120x-all, so install.sh lowercases the leaf.
 _has_lc=$(grep -c '_torch_index_leaf=$(printf .* | tr .\[:upper:\]. .\[:lower:\].)' "$INSTALL_SH" || true)
 _has_lc_ok=$([ "$_has_lc" -ge 1 ] && echo "yes" || echo "no")
 assert_eq "install.sh lowercases _torch_index_leaf" "yes" "$_has_lc_ok"

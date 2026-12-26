@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fake torch.xpu must be a bare namespace; MagicMock invents attributes and hides missing APIs."""
+"""MagicMock would invent torch.xpu attributes and hide missing APIs."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def test_cuda_still_wins_on_a_box_that_has_both(host):
 
 
 def test_an_xpu_box_resolves_to_xpu_not_cpu(host):
-    """#9524: the bnb quantizer already placed the transformer on xpu:0, so "cpu" here split them."""
+    """#9524: bnb put the transformer on xpu:0, so resolving "cpu" split devices."""
     host(cuda = False, xpu = _fake_xpu(is_available = lambda: True))
     assert resolve_train_device() == "xpu"
 
@@ -65,8 +65,6 @@ def test_a_host_without_a_usable_xpu_stays_on_cpu(host, xpu):
 
 
 def test_an_uninitialised_xpu_driver_falls_through_instead_of_killing_the_run(host):
-    """A raising probe must degrade to CPU like dit_accelerator_missing_reason, not crash."""
-
     def _boom():
         raise RuntimeError("driver not initialised")
 
@@ -75,8 +73,7 @@ def test_an_uninitialised_xpu_driver_falls_through_instead_of_killing_the_run(ho
 
 
 def test_an_emulation_only_xpu_is_refused(host):
-    """is_bf16_supported() defaults including_emulation=True and short-circuits, so the bare call
-    answers True for every available XPU: not a capability check."""
+    """A bare is_bf16_supported() counts emulation, so it is no capability check."""
     host(
         cuda = False,
         xpu = _fake_xpu(
@@ -100,7 +97,6 @@ def test_a_native_bf16_xpu_is_accepted(host):
 
 
 def test_a_torch_predating_the_emulation_flag_still_answers(host):
-    """On a torch predating including_emulation the no-argument answer is the only one there is."""
     host(cuda = False, xpu = _fake_xpu(is_available = lambda: True, is_bf16_supported = lambda: True))
     assert native_bf16_supported_xpu() is True
 
@@ -119,7 +115,7 @@ def test_an_xpu_without_a_usable_bf16_probe_is_refused(host, probe):
 
 
 def _xpu_without_ocloc(**props):
-    """has_bfloat16_conversions is False on every device when libocloc is missing (real driver)."""
+    """Without libocloc, real drivers report no has_bfloat16_conversions."""
     return _fake_xpu(
         is_available = lambda: True,
         is_bf16_supported = lambda including_emulation = True: bool(including_emulation),
@@ -204,13 +200,11 @@ class _Cut(Exception):
 
 
 def _decide(monkeypatch, module, entry, cfg):
-    """Reads (device, weight_dtype) from the live frame, cut before any download or training runs."""
-
     def _cut(*_a, **_k):
         raise _Cut()
 
     monkeypatch.setattr(module, "_assert_trusted_base_model", _cut)
-    # manual_seed fans out to torch.xpu.manual_seed_all, which the fake lacks
+    # manual_seed calls torch.xpu.manual_seed_all, which the fake lacks
     monkeypatch.setattr(torch, "manual_seed", lambda *_a, **_k: None)
 
     try:
@@ -263,8 +257,6 @@ def test_both_flow_trainers_refuse_an_emulation_only_xpu(monkeypatch, host, modu
 
 @pytest.mark.parametrize("module", [dit, h3], ids = ["dit", "h3"])
 def test_every_phase_boundary_frees_the_selected_accelerator(module):
-    """Both boundaries free the text encoders and VAE right before the multi-GB transformer load,
-    so a CUDA-only clear leaves that memory resident for it on an XPU box."""
     import inspect
 
     src = inspect.getsource(module)
@@ -275,8 +267,6 @@ def test_every_phase_boundary_frees_the_selected_accelerator(module):
 
 
 def test_an_emulation_only_xpu_is_refused_before_the_route_evicts_anything(host):
-    """The route calls this BEFORE teardown; dit_accelerator_missing_reason accepts any available
-    XPU, so a child-only guard evicted the user's models and then failed."""
     from core.training.diffusion_train_common import bf16_unsupported_reason
 
     host(
@@ -299,8 +289,7 @@ def test_an_emulation_only_xpu_is_refused_before_the_route_evicts_anything(host)
 
 
 def test_an_unprobeable_xpu_is_left_to_the_child_not_refused_up_front(host):
-    """An undeterminable XPU capability must fail open: collapsing it to unsupported refused nf4 on
-    every such host."""
+    """An undeterminable XPU capability must fail open."""
     from core.training.diffusion_train_common import (
         bf16_unsupported_reason,
         native_bf16_supported_xpu,
@@ -317,8 +306,7 @@ def test_an_unprobeable_xpu_is_left_to_the_child_not_refused_up_front(host):
 
 
 def test_an_xpu_run_captures_and_restores_its_own_noise_generator(host, monkeypatch):
-    """The loops draw randn_like on the training device, so an XPU run's per-step noise lives in the
-    XPU generator; capturing only torch_cpu resumed it from a fresh seed."""
+    """XPU step noise uses the XPU generator; torch_cpu alone reseeds on resume."""
     from core.training.diffusion_checkpoint import capture_rng_state, restore_rng_state
 
     seen = {"set": []}
@@ -339,7 +327,6 @@ def test_an_xpu_run_captures_and_restores_its_own_noise_generator(host, monkeypa
 
 
 def test_a_checkpoint_cannot_silently_resume_across_accelerator_backends(host, tmp_path):
-    """Refuse a CUDA checkpoint on XPU at preflight: resume would silently reseed the generator."""
     from pathlib import Path
 
     from core.training.diffusion_checkpoint import (
@@ -366,14 +353,12 @@ def test_a_checkpoint_cannot_silently_resume_across_accelerator_backends(host, t
             Path("ckpt"), {**complete, "rng": {**written_here, "accelerator": other}}
         )
 
-    # a bundle predating the field must still resume: unknown is not a mismatch
+    # A bundle predating the field must still resume.
     legacy = {k: v for k, v in written_here.items() if k != "accelerator"}
     _assert_required_state(Path("ckpt"), {**complete, "rng": legacy})
 
 
 def test_an_xpu_flow_run_records_the_bf16_it_actually_trains_in(host):
-    """identity_for_config stores this and a resume is refused when it disagrees, so a CUDA-only
-    rule would record "no" for a run the loop trained in bf16."""
     cfg = _dit_cfg().normalized()
     host(cuda = False, xpu = _fake_xpu(is_available = lambda: True))
     assert effective_mixed_precision(cfg) == "bf16"

@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 media agreement is per input, not per modality: each input is encoded by its own
-call, so a rank with two inputs of one modality runs the encoder twice while a rank with one runs it
-once.
-
-* Moshi (transformers/models/moshi/modeling_moshi.py MoshiForConditionalGeneration.forward) takes
-  `user_input_values` and `moshi_input_values` and runs `audio_encoder.encode` once per given input:
-  both names are recognised as audio, and a rank with both next to a rank with one raises on every
-  rank (gloo world of 2) instead of desynchronising the encoder's collectives;
-* Qwen-VL runs `visual` once for pixel_values and again for pixel_values_videos
-  (transformers/models/qwen2_vl/modeling_qwen2_vl.py Qwen2VLModel.forward): mixed videos raise (no
-  video dummy), mixed images still run the image dummy."""
-
 import multiprocessing
 import os
 
@@ -44,8 +32,6 @@ class _Codec(torch.nn.Module):
 
 
 class _MoshiLike(torch.nn.Module):
-    """MoshiForConditionalGeneration-like: `audio_encoder.encode` once per given audio input."""
-
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
@@ -182,7 +168,6 @@ class _QwenVLHost(torch.nn.Module):
 
 
 def _simulated(vision, monkeypatch, other):
-    """One process: the other rank's flags are added to this rank's (world of 2)."""
     monkeypatch.setattr(
         vision,
         "_agree_counts",
@@ -202,8 +187,7 @@ def test_qwen_vl_videos_are_agreed_apart_from_images(monkeypatch):
     with pytest.raises(
         RuntimeError, match = r"images on 1 of 2 ranks \(input `pixel_values_videos`\)"
     ):
-        host(pixel_values = x)  # this rank: images only, so `visual` runs once here, twice there
-    # The other rank has images only: this rank, with a video only, runs the image dummy.
+        host(pixel_values = x)
     _simulated(vision, monkeypatch, [1, 0, 0])
     with pytest.raises(RuntimeError, match = "pixel_values_videos"):
         host(pixel_values_videos = x)

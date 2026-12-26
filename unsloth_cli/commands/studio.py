@@ -3465,6 +3465,10 @@ def stop():
     stopped = len(signalled) - len(pending)
     if stopped:
         typer.echo(f"Unsloth server{'s' if stopped > 1 else ''} stopped ({stopped}).")
+        if sys.platform == "win32":
+            # taskkill /F ended the model servers too.
+            from studio.backend.utils.gpu_stop import wake_card
+            wake_card()
     for pid, _paths in pending:
         typer.echo(f"Unsloth server (PID {pid}) is shutting down (may take a few seconds).")
     if unreadable:

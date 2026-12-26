@@ -42,8 +42,7 @@ def test_qwen_modulate_matches_stock_global_and_indexed():
 
 
 class _AttnStub(torch.nn.Module):
-    """Deterministic stand-in for ZImageAttention so the block forward runs without RoPE /
-    freqs_cis (the patch only changes the residual adds, which is what we validate)."""
+    """Attention stub without RoPE; tests the residual adds."""
 
     def __init__(self, dim):
         super().__init__()

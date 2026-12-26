@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""A sharded optimizer checkpoint (UNSLOTH_FSDP2_DCP_OPTIM=1) written by torch 2.15 stores tensor
-strides in its .metadata (TensorProperties pickles 6 fields), which torch <= 2.14 cannot unpickle.
-Resuming it there names the cause instead of "too many values to unpack (expected 5)"."""
-
 import os
 import sys
 
@@ -23,7 +19,7 @@ def _reader_has_strides():
 
 
 def _save_as_torch_2_15(directory, monkeypatch):
-    """dcp.save in the torch 2.15 metadata format: native there, else the 6-field pickle 2.15 writes."""
+    """torch 2.15 pickles 6 TensorProperties fields; faked here on older torch."""
     if not _reader_has_strides():
         old = TensorProperties.__getstate__
         monkeypatch.setattr(TensorProperties, "__getstate__", lambda self: (*old(self), (4, 1)))
@@ -36,7 +32,6 @@ def test_newer_dcp_metadata_names_the_torch_version(tmp_path, monkeypatch):
     native = _load_native()
     _save_as_torch_2_15(tmp_path, monkeypatch)
     if _reader_has_strides():
-        # 2.15+ reads its own format (and the older 5-field one).
         assert native._drop_unsaved_group_keys({"param_groups": []}, tmp_path) == []
         assert "state.w.exp_avg" in native._read_dcp_metadata(tmp_path)
         return

@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Unified-memory load refusal: sent as a code (`incompatible_code` / `error_code`) or the
-// X-Unsloth-Refusal header on a 400; lifted by `allow_oversized_load`.
-
 import { REFUSAL_HEADER, refusalHeadersOf } from "@/lib/multi-model-refusal";
 
-/** Backend: diffusion_memory.UNIFIED_OVERSIZE_REFUSAL_CODE. */
+/** Mirrors diffusion_memory.UNIFIED_OVERSIZE_REFUSAL_CODE. */
 export const UNIFIED_MEMORY_LOAD_REFUSAL = "unified-memory-load";
 export const ALLOW_OVERSIZED_LOAD_STORAGE_KEY = "unsloth_allow_oversized_load";
-/** Quoted by the backend refusal text; keep identical. */
+/** The backend refusal text quotes this label; keep them identical. */
 export const ALLOW_OVERSIZED_LOAD_LABEL = "Allow oversized model loads";
 export const UNIFIED_MEMORY_LOAD_TITLE = "Not enough memory to load this model";
 export const LOAD_ANYWAY_LABEL = "Load anyway";
@@ -60,7 +57,6 @@ export function isUnifiedMemoryLoadRefusal(input: {
   return (value ?? "").trim().toLowerCase() === UNIFIED_MEMORY_LOAD_REFUSAL;
 }
 
-/** Not when the load already sent the override: then the refusal means something else changed. */
 export function shouldOfferLoadAnyway(input: {
   code?: string | null;
   failure?: unknown;
@@ -69,7 +65,7 @@ export function shouldOfferLoadAnyway(input: {
   return !input.overrideSent && isUnifiedMemoryLoadRefusal(input);
 }
 
-/** Runs only while its pick is still current: the toast outlives the refusal and must not supersede a newer pick. */
+/** A stale toast must not undo a new pick. */
 export function retryWhileCurrent(
   isCurrent: () => boolean,
   retry: () => void,

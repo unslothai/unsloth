@@ -24,7 +24,7 @@ R = pytest.importorskip("unsloth_zoo.tiling_registry")
 if not hasattr(R, "_tp_region"):
     pytest.skip("unsloth_zoo without tiling on tensor parallel regions", allow_module_level = True)
 
-# tp = 4 needs head counts and intermediate size divisible by 4 (tiny Qwen3 has 4 query / 2 kv heads).
+# tp = 4 needs head counts and intermediate size divisible by 4.
 _QWEN3_TP4 = {"num_attention_heads": 8, "num_key_value_heads": 4, "intermediate_size": 64}
 _TILES = "rows:3"
 
@@ -80,7 +80,7 @@ def _case_parity(
     tiled = build(QWEN3, overrides, **kw)
     ids = _batch(ref)
     if mlp_dropout:
-        # Unused extra_dropout still wraps the region in a dropout mode, which must cover every tile and recompute.
+        # Unused extra_dropout still adds a dropout mode, which must cover every tile and recompute.
         for m in (ref, plain, tiled):
             for mlp in _mlps(m):
                 mlp.extra_dropout = torch.nn.Dropout(0.1)
@@ -106,7 +106,7 @@ def _case_parity(
     mlp0 = _mlps(tiled)[0]
     inner = mlp0.__dict__["_unsloth_forward"]
     bound = R._bind(mlp0, inner)
-    # A partial, not a plain function: the registry calls it with the tile only, like `inner`.
+    # A partial, not a plain function: the registry calls it with the tile only.
     mlp0.__dict__["_unsloth_forward"] = functools.partial(
         lambda *a, **k: tile_calls.append(1) or bound(*a, **k)
     )
@@ -232,7 +232,7 @@ def test_tiled_mlp_on_tp_regions_matches_untiled_and_one_process(world, order, d
     for res in results:
         if mlp_dropout:
             assert res["mlp0_modes"] == res["tiles"], (res["mlp0_modes"], res["tiles"])
-        # 5 tiles, run again in the backward recompute: >= 10 means the tile loop really ran.
+        # 10 = 5 tiles, run again in the backward recompute.
         assert res["tiles"] >= 10, res["tiles"]
         assert res["tiled_calls"] == res["plain_calls"], (res["tiled_calls"], res["plain_calls"])
         plain_loss, plain_grads = res["plain"]
@@ -256,7 +256,6 @@ def test_kill_switch_keeps_tp_regions_untiled():
 
 
 def test_source_check_reads_the_tiled_mlps_own_forward():
-    """Source check reads the per-tile forward, not zoo's wrapper: its math.prod(lead) reads as a reduction."""
     model = build(QWEN3, {})
     assert R.install(model, _TILES, verbose = False).tiled
     mlps = _mlps(model)

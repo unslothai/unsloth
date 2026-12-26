@@ -1814,7 +1814,8 @@ def _detect_hardware_locked() -> DeviceType:
             if xpu_ok:
                 # Forced XPU on a hybrid host: unsloth's device_type picks CUDA before XPU and ignores this Unsloth-only env var, so hide CUDA or spawned workers would silently train on CUDA.
                 if force_xpu and not cuda_hidden and not cuda_unavailable:
-                    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+                    from utils.hidden_cuda import hidden_cuda
+                    os.environ["CUDA_VISIBLE_DEVICES"] = hidden_cuda()
                 DEVICE = DeviceType.XPU
                 CHAT_ONLY = False
                 CHAT_ONLY_REASON = None
@@ -4205,6 +4206,54 @@ def rocm_windows_apu_card_bytes(
     except Exception as e:  # noqa: BLE001 - the driver's figure stands
         logger.debug("Windows shared-memory GPU limit unreadable: %s", e)
         return None
+
+
+def _rocm_windows_apu_own_bytes(
+    device: Any = None, more_than: int = 0
+) -> Optional[tuple[int, int]]:
+    """(free, size) of the memory that the firmware set aside for a shared-memory AMD GPU under Windows (96 of 128 GB on
+    many Ryzen AI Max PCs), apart from the RAM that Windows shows. What spilled into RAM counts as used, so free is
+    never too high. None on every other machine, when it is not larger than ``more_than`` (the counters are not asked
+    then) and when a reading is missing."""
+    if platform.system() != "Windows" or not IS_ROCM:
+        return None
+    try:
+        import torch
+
+        ordinal = None if device is None else torch.device(device).index
+        if ordinal is None:
+            ordinal = torch.cuda.current_device()
+        props = torch.cuda.get_device_properties(ordinal)
+        if not _rocm_props_are_positively_unified(props):
+            return None
+        identities = _rocm_windows_hip_adapter_ids([ordinal], [str(props.name)])
+        if not identities:
+            return None
+        luid = identities[0][0]
+        record = (_windows_amd_adapter_records_by_luid(distinguish_failure = True) or {}).get(luid)
+        size = int((record or {}).get("dedicated_memory_bytes") or 0)
+        used = _rocm_windows_adapter_memory_bytes(luid) if size > more_than else None
+        return None if used is None else (max(0, size - used), size)
+    except Exception as e:  # noqa: BLE001 - the RAM rule stands
+        logger.debug("Windows GPU memory set aside by the firmware unreadable: %s", e)
+        return None
+
+
+def rocm_windows_apu_own_free_bytes(device: Any = None) -> Optional[int]:
+    own = _rocm_windows_apu_own_bytes(device)
+    return None if own is None else own[0]
+
+
+def rocm_windows_apu_own_memory(device: Any = None) -> Optional[tuple[int, int]]:
+    """(free, size) in bytes to plan image and video models with, where that own memory is larger than the RAM: they
+    stay inside it. HIP's total adds a part of the RAM, which such a PC has little of, and past what Windows really
+    lends the GPU no allocation fails, the process loses the GPU. None elsewhere."""
+    if platform.system() != "Windows" or not IS_ROCM:
+        return None
+    from utils import host_memory
+
+    ram_mib = host_memory.system_total_mib()
+    return None if ram_mib is None else _rocm_windows_apu_own_bytes(device, int(ram_mib) * 1024**2)
 
 
 def _rocm_windows_pdh_prune(live: set[int]) -> None:
@@ -7534,6 +7583,7 @@ def estimate_required_model_memory_gb(
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
     fp8_experts_keep_sm80: bool = False,
+    lora_base_precision: Optional[str] = None,
 ) -> tuple[Optional[float], Dict[str, Any]]:
     from .vram_estimation import (
         TrainingVramConfig,
@@ -7562,7 +7612,7 @@ def estimate_required_model_memory_gb(
     min_buffer_gb = 2.0
 
     if training_type is None:
-        stored_bytes = bnb_bytes = None
+        config = stored_bytes = bnb_bytes = None
         try:
             estimate_model = _resolve_model_identifier_for_gpu_estimate(
                 model_name, hf_token = hf_token
@@ -7591,6 +7641,12 @@ def estimate_required_model_memory_gb(
                 gpu_bytes = int(bnb_bytes) - table if int(bnb_bytes) > table else int(bnb_bytes)
                 base_4bit_gb = max(base_4bit_gb, gpu_bytes / (1024**3))
             required_gb = base_4bit_gb + max(base_4bit_gb * 0.3, min_buffer_gb)
+        elif lora_base_precision:
+            from core.training.low_precision import base_precision_weight_share
+
+            base_gb = model_size_gb * base_precision_weight_share(lora_base_precision, config)
+            metadata["lora_base_precision"] = lora_base_precision
+            required_gb = base_gb + max(base_gb * 0.3, min_buffer_gb)
         else:
             required_gb = model_size_gb * 1.3
         metadata["required_gb"] = round(required_gb, 3)
@@ -7961,6 +8017,7 @@ def auto_select_gpu_ids(
     required_override_source: str = "override",
     max_gpus: Optional[int] = None,
     fp8_experts_keep_sm80: bool = False,
+    lora_base_precision: Optional[str] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """``max_gpus`` caps how many cards may be pooled; past it the result is ``fallback_all``."""
     metadata: Dict[str, Any] = {"selection_mode": "auto"}
@@ -7983,6 +8040,7 @@ def auto_select_gpu_ids(
             gradient_checkpointing = gradient_checkpointing,
             optimizer = optimizer,
             fp8_experts_keep_sm80 = fp8_experts_keep_sm80,
+            lora_base_precision = lora_base_precision,
         )
     else:
         required_gb = float(required_override_gb)
@@ -8177,6 +8235,7 @@ def prepare_gpu_selection(
     required_override_source: str = "override",
     max_gpus: Optional[int] = None,
     fp8_experts_keep_sm80: bool = False,
+    lora_base_precision: Optional[str] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """Resolve which physical GPUs to use for a model load. Explicit (gpu_ids=[5, 6, 7]) uses exactly those, sharded via device_map="balanced" even if fewer would do, validated against the parent-visible set; auto (None or []) lets auto_select_gpu_ids estimate VRAM and pick the minimum, preferring the most free memory. The result is passed to get_device_map() and to apply_gpu_ids() in the worker, which narrows CUDA_VISIBLE_DEVICES before torch init."""
     if gpu_ids and get_device() not in (DeviceType.CUDA, DeviceType.XPU):
@@ -8209,6 +8268,7 @@ def prepare_gpu_selection(
         required_override_source = required_override_source,
         max_gpus = max_gpus,
         fp8_experts_keep_sm80 = fp8_experts_keep_sm80,
+        lora_base_precision = lora_base_precision,
     )
     return selected_gpu_ids, metadata
 

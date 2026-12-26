@@ -12,6 +12,7 @@
 import triton
 import triton.language as tl
 import torch
+from .triton_launch import launch_eager
 from .utils import calculate_settings, torch_gpu_device
 
 # signed int32 max is 2**31-1, so num_elements cannot exceed 2**31.
@@ -57,15 +58,17 @@ def swiglu_fg_kernel(e, g):
     g = g.contiguous()
     n_elements = e.numel()
     h = torch.empty(e.shape, dtype = e.dtype, device = e.device)
-    grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK_SIZE"]),)
     with torch_gpu_device(e.device):
-        _fg_kernel[grid](
-            e,
-            g,
-            h,
-            n_elements,
-            BLOCK_SIZE = BLOCK_SIZE,
-            LONG_INDEXING = 0 if n_elements <= INT32_SAFETY_BUFFER else 1,
+        launch_eager(
+            _fg_kernel,
+            (triton.cdiv(n_elements, BLOCK_SIZE),),
+            (e, g, h, n_elements),
+            3,
+            dict(
+                BLOCK_SIZE = BLOCK_SIZE,
+                LONG_INDEXING = 0 if n_elements <= INT32_SAFETY_BUFFER else 1,
+            ),
+            e.device,
             enable_fp_fusion = True,
         )
     return h
@@ -145,15 +148,17 @@ def swiglu_DWf_DW_dfg_kernel(DW, e, g):
     e_c = e if e.is_contiguous() else e.contiguous()
     g_c = g if g.is_contiguous() else g.contiguous()
     n_elements = e_c.numel()
-    grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK_SIZE"]),)
     with torch_gpu_device(e_c.device):
-        _DWf_DW_dfg_kernel[grid](
-            DW_c,
-            e_c,
-            g_c,
-            n_elements,
-            BLOCK_SIZE = BLOCK_SIZE,
-            LONG_INDEXING = 0 if n_elements <= INT32_SAFETY_BUFFER else 1,
+        launch_eager(
+            _DWf_DW_dfg_kernel,
+            (triton.cdiv(n_elements, BLOCK_SIZE),),
+            (DW_c, e_c, g_c, n_elements),
+            3,
+            dict(
+                BLOCK_SIZE = BLOCK_SIZE,
+                LONG_INDEXING = 0 if n_elements <= INT32_SAFETY_BUFFER else 1,
+            ),
+            e_c.device,
             enable_fp_fusion = True,
         )
     if DW_c is not DW:

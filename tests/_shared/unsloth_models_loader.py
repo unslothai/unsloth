@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Load one `unsloth/models/<name>.py` file by path, without running `unsloth/__init__.py`.
-
-The gloo tests drive the parallel modules (tp_native, ep_native, ...) directly in spawned CPU ranks,
-where importing the package would pull in the GPU checks. The loader has no dependency on any
-particular model family, so a test for one family can share it without inheriting another family's
-skip (a file that importorskips Inkling 2 at module level must not be where this lives)."""
+"""Path loading skips unsloth/__init__.py GPU checks."""
 
 from __future__ import annotations
 

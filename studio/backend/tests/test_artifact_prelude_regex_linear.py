@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The artifact page prelude regex runs on the event loop for any signed-in account, so a short
-run of empty comments must not backtrack exponentially and stall every other account."""
+"""Prelude regex runs on the event loop: no exponential backtracking."""
 
 import os
 import subprocess
@@ -12,7 +11,6 @@ _BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def test_empty_comment_run_without_doctype_is_fast():
-    # Time only the match: importing routes.inference is slow, so measure inside the child.
     probe = (
         "import time, routes.inference as inf\n"
         "t = time.monotonic()\n"

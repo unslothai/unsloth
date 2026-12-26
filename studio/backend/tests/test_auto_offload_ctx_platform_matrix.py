@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Raising the Auto offload context may change only the emitted context, not device placement."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -46,7 +44,7 @@ GIB = 1024**3
 MIB = 1024**2
 
 
-# Line tracer shows which arm ran; anchors are asserted unique so renames fail loudly.
+# Each anchor must match one line, so a renamed line fails loudly.
 
 _LOAD_MODEL = inspect.unwrap(LlamaCppBackend.load_model)
 _SOURCE_LINES, _SOURCE_FIRST = inspect.getsourcelines(_LOAD_MODEL)
@@ -80,7 +78,6 @@ SITE_B = _one_anchor("if use_fit and not explicit_ctx:")
 
 
 def _walk_codes(code) -> set:
-    """load_model's Auto walk runs in a nested function (the KV step probes it); trace it too."""
     found = set()
     for const in code.co_consts:
         if isinstance(const, type(code)):
@@ -94,7 +91,6 @@ _TRACED_CODES = frozenset({_LOAD_MODEL.__code__, *_walk_codes(_LOAD_MODEL.__code
 
 
 def _traced(call):
-    """Run ``call`` and return ``(result, executed_line_numbers)`` for load_model."""
     hits: set[int] = set()
 
     def _local(frame, event, _arg):
@@ -113,7 +109,7 @@ def _traced(call):
         sys.settrace(previous)
 
 
-# APU HIP free is unusable (free == total), so system RAM caps it first.
+# APU HIP free equals total, so system RAM caps it first.
 HOST_AVAILABLE_MIB = 24_000
 APU_RAW_FREE_MIB = 32_768
 APU_FREE_MIB = _apply_igpu_host_reserve_mib(min(APU_RAW_FREE_MIB, HOST_AVAILABLE_MIB), True)
@@ -123,7 +119,7 @@ IGPU_FREE_MIB = _apply_igpu_host_reserve_mib(IGPU_RAW_FREE_MIB, True)
 
 @dataclasses.dataclass(frozen = True)
 class Accelerator:
-    """total_mib of 0 marks a shared pool (iGPU or APU); placement reads it as no known headroom."""
+    """total_mib 0 marks a shared iGPU or APU pool with no known headroom."""
 
     label: str
     vulkan: bool
@@ -164,7 +160,6 @@ class Outcome:
     awarded: bool
 
     def placement(self) -> tuple:
-        """Everything the constant is forbidden to move."""
         return (self.arm, self.site, self.fit, self.gpu_indices, self.awarded)
 
 
@@ -176,7 +171,7 @@ def _flag(cmd, *names) -> Optional[str]:
 
 
 def _selected_devices(cmd, env) -> Optional[tuple]:
-    """Devices as the child sees them: a visibility mask, or --device VulkanN; mask -1 is the CPU pin."""
+    """Devices as the child sees them; mask -1 is the CPU pin."""
     device = _flag(cmd, "--device", "-dev")
     if device:
         return tuple(
@@ -197,7 +192,7 @@ def _subdir(tmp_path, name):
     return path
 
 
-# Generous host RAM, so no cell's outcome depends on how much memory the machine running it has free.
+# Generous, so no cell's outcome depends on the runner's free memory.
 HOST_RAM_MIB = 256 * 1024
 
 
@@ -211,7 +206,6 @@ def cell_backend(
     estimate_kv: bool = True,
     native_ctx: int = NATIVE_CTX,
 ):
-    """A backend wearing one cell's platform and accelerator."""
     _apply_platform(monkeypatch, platform)
     # No inherited mask, so a pin in the child env is one this launch wrote.
     for name in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
@@ -222,8 +216,7 @@ def cell_backend(
         "_apple_metal_memory_budget_bytes",
         staticmethod(lambda: accelerator.apple_budget_bytes),
     )
-    # The cells are about placement, so host RAM is stated rather than read: the Windows commit pre-check
-    # (ref 19784) refuses a CPU-layer load when the runner itself has little free RAM.
+    # The Windows commit pre-check (ref 19784) refuses CPU-layer loads when RAM is low.
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: HOST_RAM_MIB)
     )
@@ -241,7 +234,6 @@ def cell_backend(
 
 
 def run_cell(tmp_path, monkeypatch, platform, accelerator: Accelerator, **kwargs) -> Outcome:
-    """Drive one cell through the real ``load_model`` and report what it did."""
     load_kwargs = kwargs.pop("load_kwargs", {})
     backend, gguf = cell_backend(tmp_path, monkeypatch, platform, accelerator, **kwargs)
     result, hits = _traced(lambda: _launch(backend, gguf, n_ctx = 0, **load_kwargs))
@@ -263,13 +255,11 @@ def run_cell(tmp_path, monkeypatch, platform, accelerator: Accelerator, **kwargs
 def test_an_overflowing_model_reaches_the_expected_arm_and_pins_nothing(
     tmp_path, monkeypatch, platform, accelerator
 ):
-    """An overflowing model reaches Site A and must pin no device, leaving placement to --fit."""
     outcome = run_cell(tmp_path, monkeypatch, platform, accelerator)
 
     if accelerator.memory:
         assert outcome.arm == "measured-kv"
         assert outcome.site == "A"
-        # The change buys context, never residency.
         assert outcome.awarded is False
         assert outcome.fit == "on"
         assert outcome.ctx == _AUTO_OFFLOAD_CTX
@@ -283,7 +273,6 @@ def test_an_overflowing_model_reaches_the_expected_arm_and_pins_nothing(
 
 @pytest.mark.parametrize("platform,accelerator", MATRIX)
 def test_a_model_that_fits_never_reaches_either_site(tmp_path, monkeypatch, platform, accelerator):
-    """Common case: subset loop awards, so the constant is never read; --fit off shows it won."""
     outcome = run_cell(tmp_path, monkeypatch, platform, accelerator, model_fraction = FITS)
 
     assert outcome.site is None
@@ -296,7 +285,6 @@ def test_a_model_that_fits_never_reaches_either_site(tmp_path, monkeypatch, plat
 
 @pytest.mark.parametrize("accelerator", ACCELERATORS, ids = [a.label for a in ACCELERATORS])
 def test_wsl_is_indistinguishable_from_native_linux(tmp_path, monkeypatch, accelerator):
-    """WSL is only a loader-path decision, so context math must treat WSL2 like native Linux."""
     linux = next(p for p in PLATFORMS if p[0] == "linux")
     wsl2 = next(p for p in PLATFORMS if p[0] == "wsl2")
 
@@ -322,8 +310,7 @@ def test_wsl_is_indistinguishable_from_native_linux(tmp_path, monkeypatch, accel
 def test_the_file_size_only_arm_relabels_the_context_without_moving_a_device(
     tmp_path, monkeypatch, platform
 ):
-    """Site B is reached only without KV metadata and cannot move placement: _select_gpus already
-    returned above it; only the number the UI is told changes."""
+    """Site B runs only without KV metadata, after _select_gpus has fixed placement."""
     accelerator = next(a for a in ACCELERATORS if a.label == "nvidia-single")
     outcome = run_cell(tmp_path, monkeypatch, platform, accelerator, estimate_kv = False)
 
@@ -336,7 +323,6 @@ def test_the_file_size_only_arm_relabels_the_context_without_moving_a_device(
 
 @pytest.mark.parametrize("platform", PLATFORMS, ids = [p[0] for p in PLATFORMS])
 def test_metal_auto_still_floors_at_the_fit_minimum(tmp_path, monkeypatch, platform):
-    """Metal Auto must floor at _FIT_MIN_CTX, like discrete GPUs; no separate Metal literal."""
     metal = next(a for a in ACCELERATORS if a.label == "apple-metal")
     on_metal = run_cell(_subdir(tmp_path, "metal"), monkeypatch, platform, metal)
 
@@ -354,7 +340,6 @@ def test_metal_auto_still_floors_at_the_fit_minimum(tmp_path, monkeypatch, platf
 def test_manual_memory_mode_bypasses_both_sites_on_a_gpu_box(
     tmp_path, monkeypatch, platform, gpu_layers
 ):
-    """Both sites clear gpus first, so a manual load takes no arm even with GPUs enumerated."""
     accelerator = next(a for a in ACCELERATORS if a.label == "nvidia-multi")
     outcome = run_cell(
         tmp_path,
@@ -371,8 +356,7 @@ def test_manual_memory_mode_bypasses_both_sites_on_a_gpu_box(
 
 @pytest.mark.parametrize("platform", PLATFORMS, ids = [p[0] for p in PLATFORMS])
 def test_the_rocm_arch_gate_drops_an_amd_host_onto_the_cpu_path(tmp_path, monkeypatch, platform):
-    """Every present device gated out (ref 7624) empties _gpu_mem, so an AMD box takes the same
-    no-arm path as a CPU-only box."""
+    """Every device gated out (ref 7624) leaves _gpu_mem empty, like a CPU-only box."""
     accelerator = next(a for a in ACCELERATORS if a.label == "amd-rocm")
     _apply_platform(monkeypatch, platform)
     monkeypatch.setattr(_hw, "IS_ROCM", True, raising = False)
@@ -408,9 +392,6 @@ def test_the_rocm_arch_gate_drops_an_amd_host_onto_the_cpu_path(tmp_path, monkey
 
 
 def test_the_shared_memory_cells_carry_a_zero_total_and_a_reduced_free():
-    """G9. Documents the numbers the two shared-pool cells above were built from,
-    so a change to the reserve or to the APU cap shows up here rather than as a
-    silently different matrix. Both reach the sites with ``total_mib == 0``."""
     apu = next(a for a in ACCELERATORS if a.label == "amd-apu")
     igpu = next(a for a in ACCELERATORS if a.label == "vulkan-igpu")
 
@@ -421,7 +402,6 @@ def test_the_shared_memory_cells_carry_a_zero_total_and_a_reduced_free():
 
 
 def _rocm_torch(free_mib: int, total_mib: int, reserved_mib: int):
-    """The two readings ``trusted_mem_get_info`` consults, and nothing else."""
     import types
 
     torch = types.ModuleType("torch")
@@ -440,7 +420,6 @@ def _rocm_torch(free_mib: int, total_mib: int, reserved_mib: int):
 def test_windows_rocm_feeds_a_smaller_free_reading_into_the_planner(
     monkeypatch, os_key, expected_free_mib
 ):
-    """Windows ROCm caps free VRAM at total minus reserved, as WDDM reports the process budget."""
     monkeypatch.setitem(sys.modules, "torch", _rocm_torch(16_000, 16_384, 6_000))
     monkeypatch.setattr(_hw.sys, "platform", os_key)
     monkeypatch.setattr(_hw, "IS_ROCM", True, raising = False)
@@ -452,7 +431,6 @@ def test_windows_rocm_feeds_a_smaller_free_reading_into_the_planner(
 
 
 def test_the_windows_rocm_cap_is_what_pushes_a_load_into_the_fallback(tmp_path, monkeypatch):
-    """Windows' smaller free reading pushes identical AMD hardware into the offload fallback."""
     windows = next(p for p in PLATFORMS if p[0] == "windows")
     linux = next(p for p in PLATFORMS if p[0] == "linux")
     model_mib = 10 * 1024

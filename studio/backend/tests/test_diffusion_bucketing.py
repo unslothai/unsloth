@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Aspect-ratio bucketing for the image LoRA trainers: the bucket set, assignment, the
-one-bucket-per-batch sampler and its resume state, the per-bucket crop geometry and SDXL time
-ids, every DiT family's packing on a non-square latent, the config default, and resume identity.
-
-CPU-only."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -274,8 +268,7 @@ def test_square_canvas_tuple_is_byte_identical_to_the_legacy_int(tmp_path):
 
 
 class _EchoTransformer(torch.nn.Module):
-    """Returns its packed input as the prediction, so forward(noisy) round-trips to noisy exactly
-    when the family's pack / position ids / unpack agree on a non-square grid."""
+    """Echoes its packed input; a round-trip on a non-square grid needs pack, ids and unpack to agree."""
 
     def __init__(self, config = None):
         super().__init__()

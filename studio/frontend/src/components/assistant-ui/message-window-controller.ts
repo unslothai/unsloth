@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Detach the stable portal target so React retains message state, refs and handlers.
+// Detaching the portal target keeps React state.
 export const REACH = 2000;
 const FIND_FLAG = "data-find-bar-open";
 const MEDIA = "iframe, video, audio, canvas, textarea, [contenteditable=true]";
-// Node.DOCUMENT_POSITION_FOLLOWING, spelled out for non-DOM test hosts.
+// Node.DOCUMENT_POSITION_FOLLOWING
 const FOLLOWING = 4;
 const controllers = new WeakMap<HTMLElement, MessageWindowController>();
 
@@ -16,18 +16,15 @@ type Row = {
   text: HTMLElement;
   saved: Array<[string, string, string]> | null;
   frozen: Array<[string, string, string]> | null;
-  // Cached park probe: embedded media or a wide reply keeps the body connected. Set when the row
-  // first leaves the reach connected; cleared when it comes back, its body changes or the column resizes.
+  // Cached: media or a wide reply keeps the body connected; reset on row return, body change or column resize.
   kept: boolean;
   watch: MutationObserver | null;
 };
 
 class MessageWindowController {
   private rows = new Map<Element, Row>();
-  // Document order, so the rows around the viewport are a binary search away (rows never overlap).
   private order: Row[] = [];
   private sorted = true;
-  // Connected bodies not known to stay connected: the only rows a frame may park.
   private live = new Set<Row>();
   private kept = new Set<Row>();
   private observer: IntersectionObserver;
@@ -48,13 +45,12 @@ class MessageWindowController {
   constructor(viewport: HTMLElement) {
     this.viewport = viewport;
     viewport.setAttribute("data-windowed-messages", "");
-    // IO records may predate a scroll or prepend: they only schedule a frame that reads current geometry.
+    // IO records may be stale: they only schedule a frame that reads current geometry.
     this.observer = new IntersectionObserver(this.onIntersect,
       { root: viewport, rootMargin: `${REACH}px 0px` });
     this.flags = new MutationObserver(this.refresh);
     this.flags.observe(document.documentElement, { attributes: true, attributeFilter: [FIND_FLAG] });
     if (typeof ResizeObserver !== "undefined") {
-      // A narrower column can make a kept reply fit again, a wider one can make it wide.
       this.resize = new ResizeObserver(this.onResize);
       this.resize.observe(viewport);
     }
@@ -78,7 +74,6 @@ class MessageWindowController {
     text.className = "sr-only";
     const row: Row = { root, holder, content, text, saved: null, frozen: null, kept: false, watch: null };
     this.rows.set(root, row);
-    // A new reply streams in after the last row; anything else (history, an edit) sorts on demand.
     const last = this.order[this.order.length - 1];
     if (last && !(last.root.compareDocumentPosition(root) & FOLLOWING)) this.sorted = false;
     this.order.push(row);
@@ -119,12 +114,10 @@ class MessageWindowController {
     if (!row.saved) return false;
     row.text.remove();
     row.holder.append(row.content);
-    // Hold the scroll range steady until the native thumb is released. The reconnected body may
-    // be taller than its frozen height after a reflow, so clip it until then instead of painting
-    // over the next messages; release restores the original overflow with the height.
+    // Clip while height is frozen; release restores the original overflow.
     if (freeze) {
       const style = row.root.style;
-      // A row parked again mid drag carries its first frozen snapshot, original overflow included.
+      // A row re-parked mid-drag already carries its original overflow in the snapshot.
       row.frozen = row.saved.some(([name]) => name === "overflow")
         ? row.saved
         : [...row.saved, ["overflow", style.getPropertyValue("overflow"), style.getPropertyPriority("overflow")]];
@@ -137,8 +130,6 @@ class MessageWindowController {
     return true;
   }
 
-  // Probed once per stay outside the reach instead of on every scroll: querySelector and
-  // scrollWidth both force style and layout of the body.
   private keeps(row: Row): boolean {
     if (row.content.querySelector(MEDIA) || row.root.scrollWidth > row.root.clientWidth + 1) {
       row.kept = true;
@@ -171,8 +162,6 @@ class MessageWindowController {
     return this.order;
   }
 
-  /** Index of the first row whose bottom is past `edge`, or at it when `touching` (rows are
-   *  stacked in document order). */
   private firstBelow(edge: number, touching = false): number {
     const rows = this.ordered();
     let lo = 0;
@@ -192,7 +181,6 @@ class MessageWindowController {
     return row ? { anchor: row.root, before: row.root.getBoundingClientRect().top } : { anchor: null, before: 0 };
   }
 
-  /** The registered row holding focus, found by walking up from it instead of asking every row. */
   private focused(target: Node | null = document.activeElement): Row | undefined {
     for (let node = target as Element | null; node; node = node.parentElement) {
       const row = this.rows.get(node);
@@ -201,16 +189,12 @@ class MessageWindowController {
     return undefined;
   }
 
-  // Restored rows reflow at the current width; keep the first visible row where the reader left it.
   private keepAnchor(change: () => boolean, known?: { anchor: HTMLElement | null; before: number }) {
     const { anchor, before } = known ?? this.firstVisible();
-    // Nothing reconnected or released: skip the layout read on this scroll.
     if (!change() || anchor === null || !anchor.isConnected) return;
-    // Zero when the engine anchored natively, so this never corrects twice.
     const delta = anchor.getBoundingClientRect().top - before;
     if (Math.abs(delta) < 0.5) return;
-    // The autoscroll owner applies it instantly and resyncs its follow intent; a direct write would
-    // animate under scroll-smooth and read as a downward reader scroll.
+    // adjust resyncs follow intent; a direct write reads as a reader scroll.
     if (this.adjust) this.adjust(delta);
     else this.viewport.scrollTo({ top: this.viewport.scrollTop + delta, behavior: "instant" });
   }
@@ -233,8 +217,6 @@ class MessageWindowController {
         && selection.getRangeAt(0).intersectsNode(this.viewport));
   }
 
-  // Visits the rows around the viewport plus the connected ones, not the whole thread: a scroll
-  // costs O(visible), whatever the length of the chat.
   private update = () => {
     if (this.tick) {
       cancelAnimationFrame(this.tick);
@@ -249,7 +231,6 @@ class MessageWindowController {
     const reach = this.scrollbarHeld ? Math.min(REACH, bounds.height) : REACH;
     const focus = this.focused();
     if (focus) wanted.add(focus);
-    // Batch layout reads before reconnecting or detaching any subtree.
     const first: { anchor: HTMLElement | null; before: number } = { anchor: null, before: 0 };
     const seen = new Set<Row>();
     const rows = this.ordered();
@@ -263,7 +244,6 @@ class MessageWindowController {
         first.before = rect.top;
       }
       const margin = row.saved ? reach : REACH;
-      // Hysteresis avoids repeated swaps on small drag reversals.
       if (rect.bottom >= bounds.top - margin && rect.top <= bounds.bottom + margin) wanted.add(row);
     }
     const candidates: Array<[Row, number]> = [];
@@ -271,7 +251,7 @@ class MessageWindowController {
       for (const row of this.live) {
         if (seen.has(row) || wanted.has(row) || row.saved) continue;
         const height = row.root.getBoundingClientRect().height;
-        // Embedded media must stay connected, and wide replies own horizontal scroll range.
+        // Embedded media must stay connected; wide replies own horizontal scroll range.
         if (height > 0 && !this.keeps(row)) candidates.push([row, height]);
       }
     }
@@ -285,7 +265,6 @@ class MessageWindowController {
       row.saved = row.frozen ?? ["height"].map((name) =>
         [name, row.root.style.getPropertyValue(name), row.root.style.getPropertyPriority(name)]);
       row.frozen = null;
-      // Preserve accessible text; focus restores the rich body.
       row.text.textContent = row.content.textContent;
       row.root.style.height = `${height}px`;
       row.content.remove();
@@ -296,8 +275,7 @@ class MessageWindowController {
     return changed;
   }
 
-  // One update per frame for scroll and IO alike. A frame requested from a scroll event runs
-  // before that frame paints, so a jump that outruns IO is still restored before it is seen.
+  // A frame requested on scroll runs before paint, so a jump that outruns IO is restored before it is seen.
   private schedule = () => {
     if (!this.tick) this.tick = requestAnimationFrame(this.update);
   };
@@ -305,7 +283,6 @@ class MessageWindowController {
   private onIntersect = (entries: IntersectionObserverEntry[]) => {
     for (const entry of entries) {
       const row = this.rows.get(entry.target);
-      // Back inside the reach: probe again when it next leaves, its body may have changed.
       if (row && entry.isIntersecting) this.unkeep(row);
     }
     this.schedule();
@@ -324,7 +301,6 @@ class MessageWindowController {
   private refresh = () => {
     if (this.held()) this.restoreAll();
     if (this.frame) return;
-    // Let find/print code-fence layout changes settle before parking bodies.
     this.settling = true;
     this.frame = requestAnimationFrame(() => {
       this.frame = requestAnimationFrame(() => {
@@ -336,7 +312,6 @@ class MessageWindowController {
   };
 
   private onScroll = () => {
-    // Restore before paint, including jumps that outrun IO.
     this.schedule();
   };
 
@@ -372,7 +347,7 @@ class MessageWindowController {
     if ((this.pointerHeld || this.scrollbarHeld) && event.buttons === 0) this.onPointerUp();
   };
   private onKeyDown = (event: KeyboardEvent) => {
-    // Reconnect before the browser's select-all default action chooses its range.
+    // Restore before the browser's select-all chooses its range.
     const target = event.target as Element | null;
     if (target?.closest?.("input, textarea, [contenteditable=true]")) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") this.restoreAll();
@@ -406,7 +381,6 @@ class MessageWindowController {
   }
 }
 
-/** A file jump needs the actual code block or tool output inside a parked row. */
 export function restoreWindowedMessage(viewport: HTMLElement, root: HTMLElement): void {
   controllers.get(viewport)?.restoreForJump(root);
 }

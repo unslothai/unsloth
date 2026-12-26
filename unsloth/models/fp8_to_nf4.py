@@ -421,7 +421,9 @@ class _LoadState:
         self.scale_keys = {
             k for k in headers if k.endswith(".weight_scale_inv")
         } | self.dot_scale_keys
-        self.native_keys = self.fp8_keys | self.scale_keys
+        # `<experts>.gate_up_proj_scale_inv` of a fused stack too: a cast to 16 bit would round it.
+        self.native_keys = self.fp8_keys | {k for k in headers if k.endswith("_scale_inv")}
+        self.native_keys |= self.scale_keys
         # Refined once renaming is known: dropped MTP layers never reach a converter.
         self.expected_fp8 = set(self.fp8_keys)
         self.expected_scales = set(self.scale_keys)
@@ -954,6 +956,10 @@ def _restore_plain_linears(model, names, dtype) -> int:
 _installed_class = None
 
 
+def _count_one(state):
+    state.dequantized += 1
+
+
 def install_fp8_to_nf4_quantizer() -> bool:
     """Register a Bnb4BitHfQuantizer subclass for `bitsandbytes_4bit` that only differs from its
     parent on a load whose config carries the parked fp8 block. Composes with another subclass."""
@@ -972,12 +978,29 @@ def install_fp8_to_nf4_quantizer() -> bool:
         return _install_spawn_materialize_tag()
     if not _install_spawn_materialize_tag():
         return False
+    from ._fp8_turned_experts import decode_and_turn_op, turned_expert_sources
+
     DequantOp, SourceConverter = _build_classes()
     stack_ok = _merge_accepts_stacked_tensor()
 
     def _rebuild(conv):
         from transformers.core_model_loading import Concatenate, MergeModulelist
 
+        turned = turned_expert_sources(conv)
+        if turned is not None:
+            rebuilt = SourceConverter(
+                source_patterns = [turned + "$", turned + "_scale_inv$"],
+                target_patterns = [turned],
+                operations = [
+                    decode_and_turn_op(
+                        _STATE.block, _STATE.dtype, functools.partial(_count_one, _STATE)
+                    )
+                ],
+                force_cpu = getattr(conv, "force_cpu", False),
+            )
+            rebuilt.scope_prefix = conv.scope_prefix
+            rebuilt.base_model_prefix = conv.base_model_prefix
+            return rebuilt
         weight_sources = [p for p in conv.source_patterns if p.endswith(".weight")]
         if not weight_sources:
             return None

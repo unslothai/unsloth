@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A bad event must not kill the progress pump; a dead pump must restart to finalize the run."""
-
 from __future__ import annotations
 
 import contextlib
@@ -96,8 +94,6 @@ if not _TRAINING_PRE_IMPORTED:
 
 
 class _FakeProc:
-    """A subprocess handle whose liveness the test drives directly."""
-
     def __init__(self, alive: bool = True):
         self._alive = alive
         self.pid = 4321
@@ -110,8 +106,6 @@ class _FakeProc:
 
 
 class _IdleQueue:
-    """get()/get_nowait() always signal "no event" so the pump idles."""
-
     def put(self, *a, **k):
         pass
 
@@ -123,8 +117,6 @@ class _IdleQueue:
 
 
 class _ScriptedQueue:
-    """Yields queued events once, then signals empty forever."""
-
     def __init__(self, events):
         self._events = list(events)
 
@@ -150,7 +142,6 @@ def _dead_thread() -> threading.Thread:
 
 
 def _silence_db(monkeypatch, b):
-    """Neutralize DB finalization so a started pump exits cleanly off-box."""
     monkeypatch.setattr(b, "_ensure_db_run_created", lambda: None)
     monkeypatch.setattr(b, "_finalize_run_in_db", lambda **k: None)
 
@@ -209,7 +200,7 @@ def test_read_queue_narrow_contract():
     for exc in (queue.Empty(), EOFError(), OSError(), ValueError()):
         assert TrainingBackend._read_queue(_Q(exc), 0.01) is None
 
-    # Anything unexpected propagates on purpose to _pump_loop's guarded block, which backs off.
+    # Unexpected errors propagate on purpose to _pump_loop's guarded block, which backs off.
     with pytest.raises(RuntimeError):
         TrainingBackend._read_queue(_Q(RuntimeError("boom")), 0.01)
 
@@ -361,7 +352,7 @@ def test_start_training_clears_stale_pump_running_flag():
     b._pump_thread = None
     b._proc = None
 
-    # No model_name -> start_training bails with KeyError, but only AFTER the reset block.
+    # No model_name: start_training raises KeyError, but only after the reset block.
     with pytest.raises(KeyError):
         b.start_training("job_stale_flag_test")
 
@@ -451,7 +442,6 @@ def test_is_training_active_revives_dead_pump(monkeypatch):
 
 
 def _stub_spawn(monkeypatch):
-    """Stub start_training's spawn surface (GPU pick, mp context, worker)."""
     g = TrainingBackend.start_training.__globals__
 
     class _SpawnProc:
@@ -484,7 +474,6 @@ def _stub_spawn(monkeypatch):
     pl.forget_pid = lambda pid: None
     pl.terminate_pid = lambda *args, **kwargs: None
     pl.child_popen_kwargs = lambda *args, **kwargs: {}
-    # The spawn reads the shutdown latch; answer "not shutting down".
     pl.is_process_shutting_down = lambda: False
     monkeypatch.setitem(sys.modules, "utils.process_lifetime", pl)
 
@@ -519,7 +508,7 @@ def test_db_run_created_before_pump_consumes_events(monkeypatch):
 
 
 def test_startup_flag_reports_training_active_before_proc():
-    # Between freeing VRAM and _proc going live, a concurrent STT load must see training as active.
+    # Between freeing VRAM and _proc going live, a concurrent STT load must see training active.
     b = TrainingBackend()
     b._spawn_in_progress = True
     assert b.is_training_active() is True

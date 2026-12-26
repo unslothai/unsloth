@@ -223,18 +223,6 @@ def fake_quantize_nvfp4_weight(
     return dequantize_nvfp4_weight(quantize_nvfp4_weight(w, method, err_weight = err_weight), w.dtype)
 
 
-def fake_quantize_nvfp4_activation(x: Any) -> Any:
-    """Dynamic NVFP4 activation quantisation round trip."""
-    import torch
-
-    sh = x.shape
-    x2 = x.reshape(-1, sh[-1]).float()
-    pts = per_tensor_scale_for(x2, METHOD_MAX6).clamp_min(1e-30)
-    codes, sf8, _ = quantize_blocks(_blocks(x2, x2.shape[0], sh[-1]), pts, METHOD_MAX6)
-    out = codes * (sf8.to(torch.float32) * pts).unsqueeze(-1)
-    return out.reshape(sh).to(x.dtype)
-
-
 def to_torchao_tensor(
     q: NVFP4Weight,
     orig_dtype: Any,

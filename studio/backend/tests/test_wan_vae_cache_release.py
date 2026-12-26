@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Wan decode that raises part way (any error, not only an OOM) must not leave ``vae._feat_map`` filled."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -14,7 +12,7 @@ from core.inference import diffusion_vae_fused as F
 from core.inference import diffusion_vae_oom as O
 from core.inference import video_vae_multigpu as vm
 
-# Not an allocator failure: neither OOM classifier may take it as one.
+# Neither OOM classifier may take this as an allocator failure.
 _ERROR = "cuDNN error: CUDNN_STATUS_EXECUTION_FAILED"
 
 
@@ -45,7 +43,6 @@ def _tiny_wan(kind: str = "wan2.1", tiles: bool = False) -> AutoencoderKLWan:
 
 
 def _fail_on_call(module: AutoencoderKLWan, n: int) -> list:
-    """Make ``module.decoder`` raise a non-OOM error on its n-th call (1-based), after earlier calls filled the cache."""
     calls = [0]
     seen = []
     forward = module.decoder.forward
@@ -79,7 +76,7 @@ def test_paired_decode_releases_the_cache_on_error(kind):
     seen = _fail_on_call(vae, 2)
     with torch.no_grad(), pytest.raises(RuntimeError, match = "CUDNN_STATUS"):
         F.wan_paired_decode(vae, z)
-    assert seen == [True]  # the cache was filled when the error hit
+    assert seen == [True]
     assert not _cache_live(vae)
 
 
@@ -95,7 +92,6 @@ def test_batched_tiled_decode_releases_the_cache_on_error():
 
 @pytest.mark.parametrize("tiled", [False, True])
 def test_the_installed_decode_releases_the_cache_on_a_non_oom_error(tiled):
-    # Stock AutoencoderKLWan._decode / tiled_decode under Studio's OOM scope: the error propagates, the cache does not.
     vae = _tiny_wan(tiles = tiled)
     assert O.install(vae)
     z = torch.randn(1, 4, 3, 5, 6)
@@ -105,7 +101,7 @@ def test_the_installed_decode_releases_the_cache_on_a_non_oom_error(tiled):
     assert seen == [True]
     assert not _cache_live(vae)
     stats = vae._unsloth_vae_oom_stats
-    assert stats["oom"] == 0 and stats["failed"] == 0  # not treated as an OOM: no retry ran
+    assert stats["oom"] == 0 and stats["failed"] == 0
 
 
 def test_the_oom_retry_still_recovers_and_ends_clean():
@@ -145,7 +141,7 @@ def test_a_successful_decode_is_unchanged_and_ends_clean():
 
 @pytest.mark.parametrize("failing", ["source", "partner"])
 def test_split_tiles_release_both_caches_on_error(failing):
-    # The partner copy can be a kept replica: its cache must not outlive a failed split decode either.
+    # The partner may be a kept replica, so its cache must not outlive a failure.
     vae = _tiny_wan(tiles = True)
     replica = _tiny_wan(tiles = True)
     z = torch.randn(1, 4, 3, 9, 11)

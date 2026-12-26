@@ -1,19 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Opt-in UNSLOTH_FP16_INIT_SCALE: unset keeps torch's 2**16. Loaded via ast so it runs on CPU without unsloth."""
+"""Loaded via ast so it runs on CPU without unsloth."""
 
 import ast
 import math
@@ -51,7 +38,7 @@ def _load():
 
 
 def _scaler(**kw):
-    # A CPU GradScaler is the same exact type accelerate builds for CUDA (torch.amp.GradScaler).
+    # A CPU GradScaler is the same type accelerate builds for CUDA.
     return torch.amp.GradScaler("cpu", **kw)
 
 
@@ -82,7 +69,7 @@ def _no_env(monkeypatch):
 
 
 def _cases():
-    """(trainer, scaler, guarded) for every guard: guarded=False must stay at 2**16 even with the env set."""
+    """guarded=False must stay at 2**16 even with the env set."""
     sc = _scaler()
     yield _trainer(sc), sc, True
     sc = _scaler()

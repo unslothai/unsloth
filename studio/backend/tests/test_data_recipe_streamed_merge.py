@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The batch merge streams shards into the merged file instead of loading the dataset as one dataframe.
-Its output must stay the file the dataframe path wrote: same rows, order, Arrow schema and pandas metadata."""
+"""Output must match the dataframe merge: rows, order, Arrow schema, pandas metadata."""
 
 import datetime
 import shutil
@@ -69,7 +68,6 @@ def _write_dataset(base: Path, shards: int, rows: int, drift: bool) -> Path:
 
 
 def _reference(parquet_dir: Path, scratch: Path) -> Path:
-    """What the merge wrote before streaming: the whole folder as a pyarrow-backed dataframe, written back."""
     copy = scratch / "reference-input"
     shutil.copytree(parquet_dir, copy)
     out = scratch / "reference.parquet"
@@ -154,7 +152,6 @@ def test_streamed_merge_cuts_row_groups_like_write_table(
 
 
 def test_shards_whose_types_differ_take_the_dataframe_merge(tmp_path: Path, worker) -> None:
-    # Unify could not settle the types (it logs and keeps them): the dataframe path still decides the merge.
     base = tmp_path / "dataset"
     parquet_dir = base / "parquet-files"
     parquet_dir.mkdir(parents = True)
@@ -198,7 +195,7 @@ def test_a_stray_file_the_folder_read_would_pick_up_takes_the_dataframe_merge(
 def test_a_shard_name_the_folder_read_skips_stays_out_of_the_merge(
     tmp_path: Path, worker, name
 ) -> None:
-    # The glob lists "_" and "." names, the folder read skips them: the merge must not take their rows.
+    # The folder read skips "_" and "." names, so the merge must skip them too.
     base = tmp_path / "dataset"
     parquet_dir = _write_dataset(base, 2, 4, drift = False)
     pq.write_table(pq.read_table(parquet_dir / "batch_00001.parquet"), parquet_dir / name)

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# A plain "flash_attention_2" reaches every sub-config; LFM2-VL's SigLIP2 tower raises at init on it
-# where SigLIP2 declares no flash support (5.18; 4.57 and 5.27 declare it), so the tests pin the flag.
+# LFM2-VL's SigLIP2 tower raises on flash_attention_2 where SigLIP2 lacks support, so pin the flag.
 import pytest
 import unsloth  # noqa: F401
 import transformers
@@ -18,7 +17,6 @@ def _flash_available(monkeypatch):
 
 
 def _siglip2_flash(monkeypatch, supported):
-    # Pin SigLIP2's flash flag, which differs across transformers releases, to cover both shapes.
     from transformers.models.siglip2 import modeling_siglip2
     for name in dir(modeling_siglip2):
         klass = getattr(modeling_siglip2, name)
@@ -128,7 +126,7 @@ def test_without_the_mapping_form_the_global_fallback_suits_every_tower(
 
 
 def test_encoder_decoder_towers_are_scoped_by_their_declared_names(monkeypatch):
-    # Donut: flash-capable VisionEncoderDecoderModel over a DonutSwin encoder with neither flash nor SDPA.
+    # Donut: flash-capable outer model over a DonutSwin encoder with neither flash nor SDPA.
     _flash_available(monkeypatch)
     from transformers import DonutSwinConfig, GPT2Config, VisionEncoderDecoderConfig
     from transformers import VisionEncoderDecoderModel

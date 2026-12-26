@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A linked-folder sync while the embedding model's Settings transfer is still pending."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,7 @@ requires_sqlite_vec = pytest.mark.skipif(
 
 @pytest.fixture(autouse = True)
 def _forget_pending_marker():
-    # The resolution memo is process-wide: a pending marker left here would make later llama-server tests cache-only.
+    # The resolution memo is process-wide: a leftover pending marker makes later llama tests cache-only.
     from utils import embedding_model_settings as ems
 
     ems._resolved_gguf_memo.clear()
@@ -38,7 +36,7 @@ def _run(folder_id: str, *, rebuild: bool = False) -> dict:
 
 
 def _run_periodic(folder_id: str) -> dict:
-    """The background schedule's pass, which, unlike Sync changes, keeps recently failed files out."""
+    """Unlike Sync changes, the periodic pass keeps recently failed files out."""
     folder_sync._enqueue_periodic()
     with closing(rag_db.get_connection()) as conn:
         job_id = conn.execute(
@@ -82,8 +80,6 @@ def _mapped(folder_id: str) -> set[str]:
 
 @pytest.fixture
 def pending_download(rag_home, monkeypatch):
-    """Mark the active embedding model as activated before its transfer finished. ``state["landed"]``
-    flips the transfer to complete; until then the loader raises as the real cache-only one does."""
     from utils.embedding_model_settings import (
         clear_stored_download_pending,
         set_rag_embedding_model,
@@ -118,7 +114,6 @@ def test_download_required_follows_the_pending_transfer(pending_download):
     assert embeddings.download_required() is True
     pending_download["landed"] = True
     assert embeddings.download_required() is False
-    # The loader retired the marker, so later checks no longer load anything.
     warms = pending_download["warms"]
     assert embeddings.download_required() is False
     assert pending_download["warms"] == warms
@@ -176,7 +171,6 @@ def test_sync_waits_for_a_pending_download_instead_of_failing_every_file(
     assert row["failed_files"] is None
     assert _mapped(folder["id"]) == set()
 
-    # The periodic sync, not a Rebuild, indexes everything once the transfer lands.
     pending_download["landed"] = True
     synced = _run_periodic(folder["id"])
 
@@ -233,7 +227,6 @@ def test_a_download_required_failure_mid_sync_is_retried_by_the_next_sync(
     assert first["status"] == "failed"
     assert first["failed"] == 3
     held_back = json.loads(_folder_row(folder["id"])["failed_files"] or "{}")
-    # Only the genuinely bad file is held back from the next periodic sync.
     assert set(held_back) == {"a.md"}
 
     calls["pending"] = False

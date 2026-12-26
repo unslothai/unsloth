@@ -22,24 +22,20 @@ import { type ChatAvatarStyle, useCharacterPreferences } from "../preferences-st
 import { useCharactersStore } from "../store";
 import { useCharacterChat } from "./character-chat-context";
 
-/** The speaking character's name, so a reply's leading "Name:" can be hidden. */
 const CharacterSpeakerNameContext = createContext<string | null>(null);
 
 function isTextPart(aui: ReturnType<typeof useAui>): boolean {
   try {
     return aui.part().getState().type === "text";
   } catch {
-    // A part that went stale mid-render: show it unchanged.
     return false;
   }
 }
 
-/** Inside a framed character reply, which shows the response model in its name line. */
 export function useInCharacterReply(): boolean {
   return useContext(CharacterSpeakerNameContext) !== null;
 }
 
-/** A character reply's text part without the leading "Name:" the chat already shows; reasoning keeps its own lines. */
 export function useCharacterReplyText(text: string): string {
   const aui = useAui();
   const speakerName = useContext(CharacterSpeakerNameContext);
@@ -50,11 +46,10 @@ export function useCharacterReplyText(text: string): string {
   if (!speakerName || !isTextPart(aui)) return text;
   if (thread?.soloAssistant) return stripSpeakerPrefix(text, speakerName);
   const shown = tidyCharacterDisplay(stripSpeakerPrefix(text, speakerName));
-  // A reply still streaming is never trimmed: its last sentence is not done yet.
+  // A streaming reply is never trimmed: its last sentence isn't done.
   return cleanReplyText(shown, { collapseBlankLines, trimIncomplete: trimIncomplete && finished });
 }
 
-/** When this message was written (a reply: when it finished), with the full date on hover. */
 function MessageTime({ className }: { className?: string }) {
   const t = useT();
   const locale = useLocale();
@@ -80,16 +75,15 @@ function MessageTime({ className }: { className?: string }) {
   );
 }
 
-/** Who said this reply: its stamped speaker, else the chat's only character. */
 function useReplySpeaker() {
   const thread = useCharacterChat();
   const isGroup = Boolean(thread?.isGroup);
-  // Strings, not the record: a selector must return a stable value or the store re-renders forever.
+  // Selectors must return stable values, or the store re-renders forever.
   const speakerId = useAuiState(({ message, thread: state }) => {
     const meta = roleplayMetaOf(message);
     if (meta?.kind === "reply") return meta.speakerId;
     if (!isGroup || message.index < 1) return null;
-    // A reply saved without its speaker (an older run) answers the turn marker before it.
+    // An older reply without a speaker answers the turn marker before it.
     const previous = roleplayMetaOf(state.messages[message.index - 1]);
     return previous?.kind === "turn" ? previous.speakerId : null;
   });
@@ -189,7 +183,6 @@ function useHasSpeakerModel(): boolean {
   });
 }
 
-/** Wraps a reply in a character chat: portrait and name above the text, prefix stripping below. */
 export function CharacterReplyFrame({ children }: { children: ReactNode }) {
   const t = useT();
   const portraitClass = useFramePortraitClass();
@@ -240,7 +233,7 @@ export function CharacterReplyFrame({ children }: { children: ReactNode }) {
               {character ? speaker.name : `${speaker.name} · ${t("characters.chat.deleted")}`}
             </span>
             {timestamps ? <MessageTime /> : null}
-            {/* With "Response model" on, the model shows after the time; the floating badge would sit on the name. */}
+            {/* The floating model badge would sit on the name. */}
             {hasSpeakerModel ? <SpeakerModelBadge /> : <MessageResponseModelBadge className="min-w-0" />}
           </>
         }
@@ -255,7 +248,6 @@ export function PersonaMessageFrame({ children }: { children: ReactNode }) {
   const thread = useCharacterChat();
   const portraitClass = useFramePortraitClass();
   const timestamps = useCharacterPreferences((s) => s.timestamps);
-  // Speaking as the account itself shows the account's own avatar.
   const profileAvatar = useUserProfileStore((s) => s.avatarDataUrl);
   if (!thread) return <>{children}</>;
   const { persona } = thread;
@@ -285,7 +277,6 @@ export function PersonaMessageFrame({ children }: { children: ReactNode }) {
   );
 }
 
-/** The hidden bookkeeping turn this message is (the opening or a group turn marker), else null. */
 export function useHiddenRoleplayTurn(): "opening" | "turn" | null {
   return useAuiState(({ message }) => hiddenRoleplayTurnKind(message));
 }
@@ -297,7 +288,6 @@ function CharacterUserText() {
 
 const CHARACTER_USER_PARTS = { Text: CharacterUserText };
 
-/** In a character chat, *actions* in the user's own messages read as italics too. */
 export function useCharacterUserParts(): typeof CHARACTER_USER_PARTS | undefined {
   return useCharacterChat() ? CHARACTER_USER_PARTS : undefined;
 }

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Offline HIP cross-compile: skip only when a known-good smoke kernel fails to build; kernel errors fail the test."""
-
 from __future__ import annotations
 
 from functools import lru_cache
@@ -17,7 +15,7 @@ def _smoke_kernel() -> Any:
 
     import triton
 
-    # Older Triton resolves kernel names through __globals__ only, not closures.
+    # Old Triton resolves kernel names via __globals__.
     globals()["tl"] = importlib.import_module("triton.language")
 
     @triton.jit

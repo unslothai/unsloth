@@ -27,9 +27,9 @@ const FileMenuContent = lazy(() =>
   import("./link-menu-content").then((module) => ({ default: module.FileMenuContent })),
 );
 
-// Passed through so a menu can sit inside another asChild trigger (a dialog's).
+// Props pass through for an outer asChild trigger.
 type TriggerProps = Omit<ComponentProps<typeof ContextMenuTrigger>, "asChild" | "children">;
-/** Mounted on first right-click (then replayed), so streamed links don't re-render a Radix menu per token. */
+/** Mounted on first right-click, so streamed tokens don't re-render a Radix menu. */
 function LazyContextMenu({
   triggerProps,
   content,
@@ -37,7 +37,6 @@ function LazyContextMenu({
 }: { triggerProps: TriggerProps; content: ReactNode; children: ReactElement }) {
   const [live, setLive] = useState(false);
   const triggerRef = useRef<HTMLElement | null>(null);
-  // An outer asChild trigger passes its own ref; keep both.
   const { ref: outerRef, ...restTriggerProps } = triggerProps;
   const setTrigger = useCallback(
     (node: HTMLSpanElement | null) => {
@@ -107,7 +106,7 @@ export type ContextFile = {
   name: string;
   contentType?: string;
   load: () => Promise<Blob>;
-  /** What to save or send again, where `load` gives only the text read out of it. */
+  /** The file to save or resend when `load` gives only its extracted text. */
   asFile?: () => Promise<File>;
   open?: () => void;
   openInBrowser?: () => void;

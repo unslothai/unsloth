@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A spilled MoE load kept memory-mapped for want of free RAM tells the user how much it needed (#24637)."""
-
 import re
 
 import pytest
@@ -30,7 +28,7 @@ def backend(monkeypatch):
         announce = True,
     ):
         self.seen.append((fit_kwargs.get("avail_mib"), growth_bytes, announce))
-        # The check under test may flag a past-share pin; the notice's search must not leave it.
+        # The notice's search must not leave this flag set.
         self._rocm_pin_past_share = True
         return fit_kwargs["avail_mib"] >= self.needed_mib
 
@@ -90,13 +88,12 @@ def test_any_refused_check_that_would_keep_names_the_lower_need(backend, monkeyp
 
 
 def test_no_notice_when_more_free_ram_would_not_pin(backend):
-    # The share-of-total rule: closing programs does not change total RAM.
     backend.needed_mib = 10**9
     assert backend._pinned_moe_ram_notice([({"model_size": 1}, 0)]) is None
 
 
 def test_no_notice_when_the_need_is_past_what_closing_programs_frees(backend):
-    # 15% of RAM stays in use on any desktop: a 47 GB need on a 48 GB host is not advice.
+    # 15% of RAM stays in use on any desktop.
     backend.needed_mib = 47 * 1024
     assert backend._pinned_moe_ram_notice([({"model_size": 1}, 0)]) is None
 

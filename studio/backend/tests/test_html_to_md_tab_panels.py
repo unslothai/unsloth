@@ -90,7 +90,7 @@ _LINK_TABS = "".join(
     f'<a role="tab" id="t{i}"><svg><title>icon</title></svg> {label}</a>'
     for i, label in enumerate(_COMMANDS)
 )
-# end tags omitted, the last one too; self-closing void tags; nested same-tag spans; text that is not shown
+# Omitted end tags, self-closing voids, nested spans and unshown text are deliberate.
 _LIST_TABS = (
     '<ul role="tablist"><li role="tab" id="t0"><img src="npm.svg" alt=""/><span aria-hidden="true">box</span>npm'
     '<li role="tab" id="t1"><span><span>Yarn</span></span><span hidden>(current)</span><br/>'
@@ -114,15 +114,14 @@ _BUTTON_TABS = "".join(
         _BUTTON_TABS,
         _LIST_TABS,
         _LIST_TABS.replace("</ul>", "<li>Help</ul>"),
-        f"<ul><li hidden>Old tabs<li>{_LINK_TABS}</ul>",  # the next <li> ends the hidden one
-        # the next <li> ends the open <p> and the <li> holding it
+        f"<ul><li hidden>Old tabs<li>{_LINK_TABS}</ul>",
         "<ul>"
         + "".join(f'<li role="tab" id="t{i}"><p>{label}' for i, label in enumerate(_COMMANDS))
         + "</ul>",
     ],
 )
 def test_each_panel_is_named_by_its_labelling_tab(tabs):
-    # panels in reverse tab order, so only aria-labelledby can pair them
+    # Reverse tab order, so only aria-labelledby can pair the panels.
     panels = "".join(
         _labelled_panels(i, cmd) for i, cmd in reversed(list(enumerate(_COMMANDS.values())))
     )
@@ -137,7 +136,6 @@ def test_each_panel_is_named_by_its_labelling_tab(tabs):
 
 
 def _headless_ui_tabs(prefix: str, panels: dict[str, str]) -> str:
-    # Headless UI's server render: button tabs, panels with ids but no aria-labelledby, the inactive ones hidden
     tabs = "".join(
         f'<button role="tab" id="{prefix}t{i}">{label}</button>' for i, label in enumerate(panels)
     )
@@ -158,7 +156,7 @@ def test_headless_ui_panels_are_named_by_their_tab_in_order():
     }
     page = (
         f"<main><h1>Install</h1><p>{_INTRO}</p>{_headless_ui_tabs('f-', frameworks)}"
-        # a closed group's leftover tab must not name a later panel at the same depth
+        # A closed group's leftover tab must not name a later panel.
         "<div><div role='tablist'><button role='tab' id='g'>Ghost</button></div></div>"
         "<div><div role='tabpanel' id='stray'>Stray panel.</div></div></main>"
     )
@@ -175,14 +173,12 @@ def test_headless_ui_panels_are_named_by_their_tab_in_order():
 @pytest.mark.parametrize(
     "body, labels",
     [
-        # aria-controls outranks order, so a missing first panel shifts nothing
         (
             '<div><div role="tablist"><button role="tab" id="a" aria-controls="p0">npm</button>'
             '<button role="tab" id="b" aria-controls="p1">pnpm</button></div>'
             '<div><div role="tabpanel" id="p1">pnpm add x</div></div></div>',
             ["**pnpm**"],
         ),
-        # an aria-controls later in the page still outranks order
         (
             '<div><div role="tablist"><button role="tab" id="a">npm</button>'
             '<button role="tab" id="b">yarn</button></div>'
@@ -190,20 +186,17 @@ def test_headless_ui_panels_are_named_by_their_tab_in_order():
             '</div></div><div role="tablist"><button role="tab" id="c" aria-controls="p1">pnpm</button></div>',
             ["**npm**", "**pnpm**"],
         ),
-        # only the element right after the tablist holds its panels, a void one included
         (
             '<div role="tablist"><button role="tab" id="a">npm</button></div><hr>'
             '<div><div role="tabpanel" id="q">pip i</div></div>',
             [],
         ),
-        # order pairs only when every tab has its panel, so a missing one names nothing
         (
             '<div><div role="tablist"><button role="tab" id="a">npm</button>'
             '<button role="tab" id="b">pnpm</button></div>'
             '<div><div role="tabpanel" id="p1">pnpm add x</div></div></div>',
             [],
         ),
-        # order needs no ids, as in Docusaurus, whose tabs and panels have none
         (
             '<div><div role="tablist"><button role="tab" id="a">npm</button>'
             '<button role="tab" id="b">pnpm</button></div>'
@@ -215,7 +208,6 @@ def test_headless_ui_panels_are_named_by_their_tab_in_order():
             '<div><div role="tabpanel">npm i x</div><div role="tabpanel" hidden>yarn add x</div></div></div>',
             ["**npm**", "**Yarn**"],
         ),
-        # one panel several tabs control takes the selected tab's name, and none without one
         (
             '<div role="tablist"><button role="tab" id="a" aria-controls="p">npm</button>'
             '<button role="tab" id="b" aria-controls="p" aria-selected="true">pnpm</button>'
@@ -235,7 +227,6 @@ def test_headless_ui_panels_are_named_by_their_tab_in_order():
             '<div role="tabpanel" id="p">pnpm add x</div>',
             [],
         ),
-        # a tablist with any aria-controls is never paired by order, which could contradict it
         (
             '<div><div role="tablist"><button role="tab" id="a" aria-controls="p1">npm</button>'
             '<button role="tab" id="b">pnpm</button></div>'
@@ -243,14 +234,12 @@ def test_headless_ui_panels_are_named_by_their_tab_in_order():
             "</div></div>",
             ["**npm**"],
         ),
-        # an id-less tab still takes its slot, so the one panel of two tabs is not guessed
         (
             '<div><div role="tablist"><button role="tab">npm</button>'
             '<button role="tab" id="b">pnpm</button></div>'
             '<div><div role="tabpanel" id="p0">npm i x</div></div></div>',
             [],
         ),
-        # a panel naming its tab by aria-labelledby never takes an order guess, even when that tab is unread
         (
             '<div><div role="tablist"><button role="tab" id="a">npm</button>'
             '<button role="tab" id="b" hidden>pnpm</button></div>'
@@ -258,7 +247,6 @@ def test_headless_ui_panels_are_named_by_their_tab_in_order():
             '<div role="tabpanel" id="p1" aria-labelledby="a">npm i x</div></div></div>',
             ["**npm**"],
         ),
-        # nor does an unlinked panel whose sibling's aria-labelledby contradicts order
         (
             '<div><div role="tablist"><button role="tab" id="a">npm</button>'
             '<button role="tab" id="b">pnpm</button></div>'
@@ -266,14 +254,12 @@ def test_headless_ui_panels_are_named_by_their_tab_in_order():
             '<div role="tabpanel" id="p1">npm i x</div></div></div>',
             ["**pnpm**"],
         ),
-        # a void tab still takes its slot and keeps its aria-controls
         (
             '<div><div role="tablist"><input type="button" role="tab" id="a" value="npm" aria-controls="p0">'
             '<button role="tab" id="b">pnpm</button></div>'
             '<div><div role="tabpanel" id="p0">npm i x</div></div></div>',
             [],
         ),
-        # a panel id reused by a later tab leaves that tab's own label intact
         (
             '<div><div role="tablist"><button role="tab" id="t0">npm</button></div>'
             '<div><div role="tabpanel" id="same">npm i</div></div></div>'

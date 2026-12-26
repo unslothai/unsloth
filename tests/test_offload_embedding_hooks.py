@@ -1,6 +1,4 @@
-"""Tests _install_offload_embedding_hooks in vision.py: the offloaded lookup must work and
-its output must land on the decoder device, read live from the output embeddings (lm_head)
-so it tracks model.to() moves. CUDA cases skip without a GPU."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast, os
 import torch
@@ -87,7 +85,7 @@ def test_live_decoder_over_stale_fallback():
 
 
 def test_meta_lm_head_falls_back():
-    # Moving hidden states to meta is unrecoverable, so a meta lm_head is not the return device.
+    # A meta lm_head must not be the return device: a move to meta is unrecoverable.
     emb = _emb().to("cpu")
     lm = _lm_head(CPU)
     lm.weight = nn.Parameter(lm.weight.to("meta"))

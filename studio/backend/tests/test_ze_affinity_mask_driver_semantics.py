@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ZE_AFFINITY_MASK read the way Level Zero reads it. Expected values come from the real
-intel/compute-runtime 26.35 driver with three spoofed COMPOSITE root devices."""
-
 from __future__ import annotations
 
 import types
@@ -93,7 +90,7 @@ def test_an_empty_or_default_mask_is_unset(xpu_host, mask):
 
 @pytest.mark.parametrize("mask", ["-1", " ", "Default"])
 def test_masks_the_driver_does_not_read_as_unset_keep_their_meaning(xpu_host, mask):
-    """ "-1" is out of range and selects nothing; whitespace and "Default" make stoul abort."""
+    """ "-1" selects nothing; whitespace and "Default" make stoul abort."""
     xpu_host(mask)
     assert hw._ze_affinity_mask() == mask
     assert hw._mask_is_emptied("ZE_AFFINITY_MASK") is (mask.strip() in ("", "-1"))
@@ -105,7 +102,7 @@ def test_a_cuda_mask_still_reads_empty_as_none(monkeypatch):
 
 
 def test_a_high_root_is_kept_when_it_is_the_only_one_visible(xpu_host):
-    """torch.xpu.device_count() is filtered by the mask, so it cannot bound root ids."""
+    """device_count() is filtered by the mask, so it cannot bound root ids."""
     xpu_host("2", torch_count = 1)
     assert hw._get_parent_visible_gpu_spec()["numeric_ids"] == [2]
     assert hw.get_visible_gpu_count() == 1
@@ -117,7 +114,6 @@ def test_without_a_sysfs_bound_out_of_range_ids_are_kept(xpu_host):
 
 
 def test_flat_tile_ids_are_not_bounded_by_cards(xpu_host, monkeypatch):
-    """One two-tile card exposes ids 0 and 1 under FLAT."""
     xpu_host("0,1", roots = 1)
     monkeypatch.setenv("ZE_FLAT_DEVICE_HIERARCHY", "FLAT")
     assert hw.get_visible_gpu_count() == 2
@@ -152,7 +148,7 @@ def test_parse_ze_mask_roots(monkeypatch, mask, roots):
         ("win32", "-1", []),
         ("linux", "-4294967295", []),
         ("win32", "-18446744073709551615", []),  # out_of_range on Windows
-        ("linux", "1" + "0" * 5000, []),  # past Python's int-digit limit
+        ("linux", "1" + "0" * 5000, []),
         ("linux", "\u20031", []),  # not C whitespace
         ("linux", "\t1", [1]),
         ("linux", "0" * 40 + "1", [1]),

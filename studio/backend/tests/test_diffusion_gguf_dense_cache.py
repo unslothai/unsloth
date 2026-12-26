@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF dense cache tests. Runs on CPU."""
-
 from __future__ import annotations
 
 import pytest
@@ -64,7 +62,6 @@ class _Net(torch.nn.Module):
 
 @pytest.fixture
 def counted(monkeypatch):
-    """Counts the class forward (the per-step dequant + matmul) each GGUFLinear call reaches."""
     calls = {"n": 0}
     inner = gguf_utils.GGUFLinear.forward_native
 
@@ -139,7 +136,7 @@ def test_reserve_stops_the_fill_and_the_rest_stay_per_step(monkeypatch, counted)
     one = 48 * 512 * 2
     net = _Net(*layers)
 
-    def free():  # unified memory: what the kept weights take is gone
+    def free():
         return 2 * one - dc.kept_bytes(net)
 
     assert dc.install(net, device = "cpu", free = free, reserve = one) == 3
@@ -149,7 +146,7 @@ def test_reserve_stops_the_fill_and_the_rest_stay_per_step(monkeypatch, counted)
     for x, w in zip(xs, want):
         got = net(x)
         assert all(torch.equal(a, b) for a, b in zip(got, w))
-    # layer 0 kept; layer 1 would leave less than the reserve, so the fill stops for every layer
+    # Layer 1 would break the reserve, so the fill stops for every layer.
     assert dc.kept_bytes(net) == dc.kept_bytes(layers[0]) > 0
     assert counted["n"] == 3 + 2 * 2
 
@@ -231,7 +228,7 @@ def test_autograd_inputs_take_the_per_step_path(monkeypatch, counted):
 
 
 def test_a_dequant_path_installed_later_is_recaptured(monkeypatch):
-    # The kept tensor came from the stock forward; once the exact forward is installed, its bits must be served.
+    # The kept tensor came from the stock forward; after the exact install, its bits must be served.
     monkeypatch.setenv(dc.ENV, "1")
     monkeypatch.delenv(ex.EXACT_ENV, raising = False)
     ex.uninstall_exact_dequant()
@@ -247,8 +244,6 @@ def test_a_dequant_path_installed_later_is_recaptured(monkeypatch):
     finally:
         ex.uninstall_exact_dequant()
 
-
-# ---- footprint pricing: on MPS the fill pooled about one more kept-size of dequant scratch (task 0042)
 
 GB = 10**9
 GIB = 1024**3
@@ -298,13 +293,11 @@ def test_auto_fills_when_the_priced_fill_fits(monkeypatch):
     dense = dc.dense_bytes(layers)
     assert dc.install(net, device = "mps", free = lambda: 3 * dense, reserve = 0) == 3
     net(_inputs(torch.bfloat16, (1,))[0])
-    assert (
-        dc.kept_bytes(net) == dense - 3 * 48 * 2 and dc.STATUS["state"] == "on"
-    )  # weights; biases tiny
+    assert dc.kept_bytes(net) == dense - 3 * 48 * 2 and dc.STATUS["state"] == "on"
 
 
 def test_each_layer_admit_prices_the_multiplier(monkeypatch):
-    # forced on, constant free = reserve + 1.5 layers: at 2x none fit
+    # Free is the reserve plus 1.5 layers: at 2x none fit.
     _no_footprint_env(monkeypatch)
     monkeypatch.setenv(dc.ENV, "1")
     monkeypatch.setenv(dc.FOOTPRINT_ENV, "2")
@@ -355,7 +348,7 @@ def test_mps_budget_honours_a_watermark_below_one():
 
 
 def test_plan_prices_available_memory_and_keeps_the_total_ram_reserve():
-    # reserve from total RAM (small-host logic), headroom from available memory
+    # The reserve comes from total RAM, the headroom from available memory.
     p = dc.plan_fill(10 * GIB, available = 40 * GIB, total = 64 * GIB, multiplier = 2.0)
     assert p["reserve_bytes"] == 16 * GIB and p["left_bytes"] == 20 * GIB and p["on"]
     p = dc.plan_fill(10 * GIB, available = 30 * GIB, total = 64 * GIB, multiplier = 2.0)
@@ -368,14 +361,14 @@ def test_plan_prices_available_memory_and_keeps_the_total_ram_reserve():
     ]
 
 
-# M5 Max task 0042: kept bytes and the base arm's peak footprint per model and torch version.
+# M5 Max, task 0042: (kept bytes, base arm's peak footprint).
 _MEASURED = {
     ("klein", "2.10.0"): (7.361 * GB, 21.4 * GB),
     ("klein", "2.14.1"): (7.361 * GB, 16.6 * GB),
     ("zimage", "2.10.0"): (12.304 * GB, 24.6 * GB),
     ("zimage", "2.14.1"): (12.304 * GB, 19.7 * GB),
 }
-# Emulated Mac: available at the fill = RAM - the base arm's peak - 4 GiB for macOS and other apps.
+# Emulated Mac: available at the fill = RAM - base peak - 4 GiB for macOS and other apps.
 _EXPECTED_ON = {
     ("klein", "2.10.0"): {
         16: False,
@@ -419,11 +412,8 @@ def test_emulated_smaller_macs(monkeypatch, key):
             int(kept), available = int(total - base_peak - 4 * GIB), total = total, multiplier = mult
         )
         assert plan["on"] is want, (key, ram_gib, plan)
-        if plan["on"]:  # the priced fill never eats into the reserve
+        if plan["on"]:
             assert total - base_peak - kept * mult >= dc.reserve_bytes(total)
-
-
-# ---- device gate, kill switch, offload, counters / status, trim, stale-entry accounting
 
 
 def _snapshot(net):
@@ -432,7 +422,6 @@ def _snapshot(net):
 
 @pytest.mark.parametrize("device", ["cpu", "cuda", "cuda:1", torch.device("cpu"), None])
 def test_auto_leaves_non_mps_devices_untouched(monkeypatch, device):
-    # CUDA / ROCm (reported as cuda) / CPU: no layer is patched and outputs are the stock ones
     _no_footprint_env(monkeypatch)
     monkeypatch.delenv(dc.ENV, raising = False)
     net = _Net(_layer("Q4_K", torch.bfloat16), _layer("Q8_0", torch.bfloat16, seed = 1))
@@ -463,7 +452,7 @@ def test_offloaded_transformer_declines_in_auto(monkeypatch):
     assert dc.install(net, device = "mps", offloaded = True, free = lambda: _HUGE, reserve = 0) == 0
     assert "forward_native" not in net.layers[0].__dict__
     assert dc.STATUS["state"] == "off" and "offloaded" in dc.STATUS["reason"]
-    monkeypatch.setenv(dc.ENV, "1")  # forcing on still installs
+    monkeypatch.setenv(dc.ENV, "1")
     assert dc.install(net, device = "mps", offloaded = True, free = lambda: _HUGE, reserve = 0) == 1
 
 
@@ -479,7 +468,6 @@ def test_load_passes_the_offload_plan():
 
 
 def test_auto_counters_and_status_on_mps(monkeypatch):
-    # N = 1 and N = 4: the first forward (the fill) is already bit-identical, later ones are hits
     _no_footprint_env(monkeypatch)
     monkeypatch.delenv(dc.ENV, raising = False)
     monkeypatch.setattr(dc, "footprint_multiplier", lambda device, torch_version = None: 2.5)
@@ -536,7 +524,6 @@ def test_trim_counts_and_switch(monkeypatch):
 
 
 def test_a_dropped_stale_weight_frees_its_cap_bytes(monkeypatch):
-    # cap = one layer: after a weight swap the stale weight is dropped, so the new one still fits under the cap
     _no_footprint_env(monkeypatch)
     monkeypatch.setenv(dc.ENV, "1")
     layer = _layer("Q4_K", torch.bfloat16, seed = 1)
@@ -553,7 +540,7 @@ def test_a_dropped_stale_weight_frees_its_cap_bytes(monkeypatch):
 
 
 def test_rebound_storage_is_recaptured(monkeypatch):
-    # recheck #20170: ``weight.data = ...`` keeps the object and version, so the key must also read the storage
+    # recheck #20170: weight.data = ... keeps object and version, so the key must read the storage.
     monkeypatch.setenv(dc.ENV, "1")
     layer = _layer("Q8_0", torch.bfloat16, seed = 1)
     assert dc.install(layer, device = "cpu", free = lambda: _HUGE, reserve = 0) == 1
@@ -569,7 +556,7 @@ def test_rebound_storage_is_recaptured(monkeypatch):
 
 
 def test_untracked_in_place_rewrite_is_dropped_by_invalidate(monkeypatch, counted):
-    # ``.data.copy_`` moves neither version nor storage: an in-place rewrite path must call invalidate()
+    # .data.copy_ moves neither version nor storage, so such rewrites must call invalidate().
     monkeypatch.setenv(dc.ENV, "1")
     net = _Net(*[_layer("Q8_0", torch.bfloat16, seed = s) for s in range(3)])
     assert dc.install(net, device = "cpu", free = lambda: _HUGE, reserve = 0) == 3
@@ -606,7 +593,7 @@ def test_invalidate_reopens_a_fill_stopped_at_its_cap(monkeypatch, counted):
 
 
 def test_inference_created_weight_first_cached_forward(monkeypatch):
-    # recheck #20170: an inference tensor has no version counter; reading it raised on cache admission
+    # recheck #20170: inference tensors have no version counter, and reading it raised.
     monkeypatch.setenv(dc.ENV, "1")
     with torch.inference_mode():
         layer, ref = _layer("Q8_0", torch.bfloat16, seed = 5), _layer("Q8_0", torch.bfloat16, seed = 5)
@@ -654,7 +641,6 @@ def test_force_on_discrete_device_admits_against_its_own_free_memory(monkeypatch
 
 
 def test_partial_auto_keeps_layers_until_the_reserve(monkeypatch):
-    # The whole priced fill does not fit (auto keeps nothing), but a partial fill keeps what the reserve allows
     _no_footprint_env(monkeypatch)
     monkeypatch.delenv(dc.ENV, raising = False)
     monkeypatch.setattr(dc, "footprint_multiplier", lambda device, torch_version = None: 2.5)
@@ -695,7 +681,6 @@ def test_video_load_keeps_gguf_dense_weights_on_mps(monkeypatch, counted):
     refs = [_layer("Q4_K", torch.bfloat16, seed = s) for s in range(2)]
     expert = _Net(_layer("Q8_0", torch.bfloat16, seed = 7))
     net, ref = _Net(*layers), _Net(*refs)
-    # Two views of one pipeline (LTX two-stage) share the DiT; a second expert (Wan 2.2 A14B) is covered too.
     views = [
         _types.SimpleNamespace(transformer = net, transformer_2 = expert),
         _types.SimpleNamespace(transformer = net),
@@ -710,7 +695,6 @@ def test_video_load_keeps_gguf_dense_weights_on_mps(monkeypatch, counted):
         assert all(torch.equal(a, b) for a, b in zip(g, w))
     assert dc.kept_bytes(net) >= 2 * 48 * 512 * 2
 
-    # Off MPS (auto), offloaded, or either kill switch: nothing is marked.
     fresh = _Net(_layer("Q4_K", torch.bfloat16, seed = 9))
     one = [_types.SimpleNamespace(transformer = fresh)]
     assert video._install_video_gguf_dense_cache(one, "cuda", offloaded = False) == 0
@@ -727,7 +711,6 @@ def test_video_load_keeps_gguf_dense_weights_on_mps(monkeypatch, counted):
     assert video._install_video_gguf_dense_cache(one, "mps", offloaded = False) == 0
     assert "forward_native" not in fresh.layers[0].__dict__
 
-    # The video load calls it for unquantised GGUF DiTs, with the load's offload plan.
     src = inspect.getsource(video.VideoBackend)
     at = src.index("_install_video_gguf_dense_cache(")
     assert src.rfind('if kind == "gguf" and transformer_quant_engaged is None:', 0, at) > 0
@@ -736,7 +719,7 @@ def test_video_load_keeps_gguf_dense_weights_on_mps(monkeypatch, counted):
 
 
 class _Mac:
-    """Unified memory of a Mac: ``base`` GiB in use, kept weights at 1.4x, plus whatever a test adds to ``other``."""
+    """Fake Mac memory in GiB: base in use, kept weights at 1.4x, plus other."""
 
     def __init__(
         self,
@@ -823,7 +806,7 @@ def test_video_fill_leaves_every_mac_its_reserve(monkeypatch, total, base, layer
 
 @pytest.mark.parametrize("partial", [True, False], ids = ["video", "image"])
 def test_a_fill_beside_chat_models_does_not_start_subprocesses_per_layer(monkeypatch, partial):
-    # Models kept loaded together: the reading beside chat runs sysctl and ioreg, about 50 ms, before each layer.
+    # The reading beside chat runs sysctl and ioreg, too slow to repeat before each layer.
     from core.inference import gpu_residency
 
     mac = _Mac(monkeypatch, 128, base = 40, layers = 30)
@@ -846,7 +829,6 @@ def test_a_fill_beside_chat_models_does_not_start_subprocesses_per_layer(monkeyp
 
 
 def test_a_fill_beside_chat_models_still_stops_at_their_headroom(monkeypatch):
-    # Metal has less room beside the chat model than RAM: 50 GiB against 88, with 32 kept free.
     from core.inference import gpu_residency
 
     mac = _Mac(monkeypatch, 128, base = 40, layers = 30)
@@ -859,7 +841,6 @@ def test_a_fill_beside_chat_models_still_stops_at_their_headroom(monkeypatch):
 
 
 def test_video_kept_weights_go_when_free_memory_falls_mid_clip(monkeypatch):
-    # A two-stage clip fills at the small first stage; the second stage, or another app, then needs the memory.
     mac = _Mac(monkeypatch, 64, base = 30, layers = 16)
     _due(monkeypatch)
     mac.load()
@@ -878,7 +859,7 @@ def test_video_kept_weights_go_when_free_memory_falls_mid_clip(monkeypatch):
 
 
 def test_a_release_frees_the_kept_weights_without_a_garbage_collection(monkeypatch):
-    # Metal memory comes back when the last reference goes; the first forward's capture may not hold one in a cycle.
+    # gc is disabled because the first forward's capture must not hold a weight in a cycle.
     import gc
     import weakref
 
@@ -1047,7 +1028,6 @@ def test_video_unload_drops_the_kept_weights(monkeypatch):
     monkeypatch.setattr(video, "restore_backend_flags", lambda flags: None)
     with backend._generate_lock, backend._lock:
         backend._teardown_state_locked()
-    # still referenced here, as by a caller that outlives the unload
     assert at_clear == [0]
     assert "forward_native" not in mac.net.layers[0].__dict__
 

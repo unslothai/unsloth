@@ -193,10 +193,7 @@ test("the composer always shows attachments as cards", () => {
   assert.doesNotMatch(ATTACHMENT, /customization\.composerAttachments/);
 });
 
-// assistant-ui keys composer attachments by index, so removing the first remounted every card after
-// it (each card is keyed by its attachment id), and each remount blanked its preview and decoded the
-// image again. The list is keyed and scoped by id instead; an index scope would also throw for a
-// moved card, whose new index applies a step after the list re-renders.
+// assistant-ui keys composer attachments by index, which remounts cards on removal; use ids.
 test("composer attachment cards are keyed and scoped by attachment id", async () => {
   const list = ATTACHMENT.slice(
     ATTACHMENT.indexOf("const ComposerAttachmentCardList: FC"),

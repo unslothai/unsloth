@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit tests for the llama-server pass-through args validator, pinning denylist behaviour."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -43,7 +41,7 @@ validate_extra_args = _lsa.validate_extra_args
     [
         ["--top-k", "20"],
         ["--top-p", "0.9", "--min-p", "0.05"],
-        ["--seed", "-1"],  # negative value, not a flag
+        ["--seed", "-1"],
         ["--temp", "0.0"],
         ["--repeat-penalty", "1.05"],
         ["--mirostat", "2", "--mirostat-lr", "0.1"],
@@ -103,7 +101,7 @@ def test_empty_list_returns_empty_list():
 
 
 def test_the_attached_value_form_is_refused():
-    # llama.cpp does not accept --flag=value (only underscore folding).
+    # llama.cpp does not accept --flag=value.
     with pytest.raises(ValueError, match = "two separate arguments"):
         validate_extra_args(["--top-k=20"])
     assert validate_extra_args(["--top-k", "20"]) == ["--top-k", "20"]
@@ -119,7 +117,6 @@ def test_managed_long_flag_underscore_alias_is_rejected():
 
 
 def test_a_bare_positional_is_rejected():
-    # A positional could be read as the model path, which denying -m prevents.
     with pytest.raises(ValueError, match = "bare value"):
         validate_extra_args(["foo"])
     assert validate_extra_args(["--numa", "distribute"]) == ["--numa", "distribute"]
@@ -599,7 +596,6 @@ def test_parse_tensor_split_override_rejects_a_share_that_underflows_stof(value)
 
 @pytest.mark.parametrize("value", ["0,1", "1.2e-38,1", "1e-30,1"])
 def test_parse_tensor_split_override_keeps_what_stof_accepts(value):
-    # Exact zero and anything from FLT_MIN up survive the emit round trip.
     assert parse_tensor_split_override(["-ts", value]) is not None
 
 
@@ -627,7 +623,6 @@ def test_parse_tensor_split_override_judges_the_share_it_will_emit():
 
 
 def test_parse_tensor_split_override_totals_the_emitted_shares():
-    # Total is accumulated over the emitted values, as llama.cpp does.
     assert (
         parse_tensor_split_override(
             ["-ts", "2.0829609943909916e38,7.170581961838338e37,6.028042758104631e37"],
@@ -692,7 +687,6 @@ def test_reasoning_budget_defaults_inherit_env_but_passthrough_still_wins():
     )
 
 
-# A NUL trips the list-wide control-character check first.
 @pytest.mark.parametrize(
     "unsafe, message",
     [("😀" * 2_049, "reasoning-budget-message"), ("bad\0message", "control characters")],
@@ -797,7 +791,6 @@ def test_parse_cache_override_rejects_malformed_values(args):
     ],
 )
 def test_parse_cache_override_per_axis(args, expected):
-    # Keeps K and V apart, unlike parse_cache_override.
     assert parse_cache_override_per_axis(args) == expected
 
 
@@ -842,9 +835,6 @@ def test_strip_shadowing_flags_defaults_strip_everything():
         ["-c", "4096", "--cache-type-k", "q8_0", "--spec-default", "--jinja"]
     )
     assert out == []
-
-
-# --split-mode: soft-shadowed like --cache-type-*, stripped on inherit.
 
 
 @pytest.mark.parametrize(
@@ -895,7 +885,7 @@ def test_parse_split_mode_override(args, expected):
     [
         ["--split-mode"],
         ["-sm"],
-        ["--split-mode", "-c", "4096"],  # next token is a flag, not a value
+        ["--split-mode", "-c", "4096"],
     ],
 )
 def test_parse_split_mode_override_rejects_malformed_values(args):
@@ -1136,7 +1126,6 @@ def test_strip_split_mode_only_drops_tensor_split_too():
 
 
 def test_strip_tensor_split_alone_preserves_split_mode():
-    # strip_tensor_split drops only the ratio; the user's split mode survives.
     out = strip_shadowing_flags(
         ["--split-mode", "row", "--tensor-split", "1,1", "--top-k", "20"],
         strip_context = False,
@@ -1177,13 +1166,11 @@ def test_total_size_is_capped():
 
 
 def test_a_long_single_token_is_allowed_under_the_total():
-    # Grammars can be one long token, so the cap is on the list.
     schema = "x" * (_lsa.MAX_EXTRA_ARGS_BYTES // 2)
     assert validate_extra_args(["--grammar", schema]) == ["--grammar", schema]
 
 
 def test_the_size_cap_counts_bytes_not_characters():
-    # Astral chars are 4 bytes; a char-counted cap would undercount.
     big = "\U0001f600" * (_lsa.MAX_EXTRA_ARGS_BYTES // 4)
     with pytest.raises(ValueError, match = "too large"):
         validate_extra_args(["--grammar", big])
@@ -1258,7 +1245,6 @@ def test_every_denied_flag_with_a_twin_in_the_help_is_scrubbed():
 
 
 def test_the_projector_env_twins_survive_the_scrub():
-    # Env twin is an input for _launch_has_mmproj; scrubbing made loads text-only.
     env = {
         "LLAMA_ARG_MMPROJ": "/models/mmproj-F16.gguf",
         "LLAMA_ARG_MMPROJ_URL": "https://example.invalid/mmproj-F16.gguf",
@@ -1297,9 +1283,6 @@ def test_memory_env_selects_load_mode(env, expected):
     assert _lsa.memory_env_selects_load_mode(env) is expected
 
 
-# Both strip paths share this test so a value survives either reload.
-
-
 def test_matching_ctx_override_confirms_only_an_exact_positive_int():
     assert _lsa.matches_explicit_ctx_override(["--ctx-size", "100352"], 100352)
     assert _lsa.matches_explicit_ctx_override(["-c", "100352"], 100352)
@@ -1326,7 +1309,6 @@ def test_matching_ctx_override_is_total_over_stored_junk():
 
 
 def _rewritten_state(argv, env = None):
-    """``((mlock, reserves_ram), argv, env)`` after the pageable rewrite."""
     env = dict(env or {})
     out, overridden = _lsa.force_pageable_load(list(argv), env)
     return _lsa.resolve_effective_memory_state(out, env), out, env, overridden
@@ -1375,7 +1357,6 @@ def test_a_shadowed_lock_is_not_resurrected_by_the_pageable_rewrite(argv):
     ids = ["no-mmap-then-mlock", "load-mode-mlock", "load-mode-mlock-equals"],
 )
 def test_an_effective_lock_survives_the_pageable_rewrite(argv, expect_tokens):
-    """Control: a keep-in-RAM request is mmap+mlock unless a flag shadows it, not discarded."""
     assert _lsa.resolve_effective_memory_state(argv) == (True, True)
 
     (mlock, reserves), out, _env, overridden = _rewritten_state(argv)
@@ -1386,7 +1367,6 @@ def test_an_effective_lock_survives_the_pageable_rewrite(argv, expect_tokens):
 
 
 def test_the_env_twin_of_a_shadowed_lock_goes_too():
-    """An env LLAMA_ARG_MLOCK beside LLAMA_ARG_NO_MMAP is shadowed like its argv pair, so strip it too."""
     env = {"LLAMA_ARG_MLOCK": "1", "LLAMA_ARG_NO_MMAP": "1"}
     assert _lsa.resolve_effective_memory_state([], env) == (False, True)
 
@@ -1399,7 +1379,6 @@ def test_the_env_twin_of_a_shadowed_lock_goes_too():
 
 
 def test_the_env_mapped_lock_mode_shadowed_by_an_argv_selector_goes_too():
-    """An env LLAMA_ARG_LOAD_MODE shadowed by an argv --no-mmap still locks the child; strip it too."""
     env = {"LLAMA_ARG_LOAD_MODE": "mmap+mlock"}
     assert _lsa.resolve_effective_memory_state(["--no-mmap"], env) == (False, True)
 
@@ -1414,7 +1393,6 @@ def test_the_env_mapped_lock_mode_shadowed_by_an_argv_selector_goes_too():
 
 
 def test_an_unshadowed_mapped_lock_is_left_entirely_alone():
-    """An unshadowed mmap+mlock already maps, so it must be left untouched and reported as no override."""
     argv = ["--load-mode", "mmap+mlock"]
     assert _lsa.resolve_effective_memory_state(argv) == (True, False)
 
@@ -1426,8 +1404,6 @@ def test_an_unshadowed_mapped_lock_is_left_entirely_alone():
 
 
 def test_the_env_mlock_mode_that_is_not_shadowed_keeps_its_lock():
-    """The control for the env half: LLAMA_ARG_LOAD_MODE=mlock with nothing after it
-    really is locked, so it becomes the mapped twin instead of being dropped."""
     env = {"LLAMA_ARG_LOAD_MODE": "mlock"}
     assert _lsa.resolve_effective_memory_state([], env) == (True, True)
 
@@ -1438,9 +1414,7 @@ def test_the_env_mlock_mode_that_is_not_shadowed_keeps_its_lock():
 
 
 def test_an_argv_lock_that_overrides_an_inherited_selector_survives():
-    """The cross case, and the reason the rewrite cannot read either side alone: argv
-    is resolved after the environment, so --mlock beats an inherited LLAMA_ARG_NO_MMAP
-    and the lock is the user's live request."""
+    """argv is resolved after the environment, so --mlock beats an inherited LLAMA_ARG_NO_MMAP."""
     env = {"LLAMA_ARG_NO_MMAP": "1"}
     argv = ["--mlock"]
     assert _lsa.resolve_effective_memory_state(argv, env) == (True, True)
@@ -1453,8 +1427,6 @@ def test_an_argv_lock_that_overrides_an_inherited_selector_survives():
 
 
 def test_a_pageable_launch_keeps_every_token_including_its_lock():
-    """Nothing here reserves RAM, so the override does not apply and the launch comes
-    back byte for byte -- the mlock strip is scoped to a rewrite, not to any --mlock."""
     argv = ["--mlock", "--load-mode", "dio"]
     assert _lsa.resolve_effective_memory_state(argv) == (False, False)
 
@@ -1499,14 +1471,12 @@ def test_ngram_mod_extras_are_respelled_for_a_legacy_build():
         "--top-k",
         "20",
     ]
-    # A trailing flag with no value is left for llama-server to reject.
     assert translate_ngram_mod_args(["--spec-ngram-mod-n-max"], "legacy") == [
         "--spec-ngram-mod-n-max"
     ]
 
 
 def test_the_launch_respells_user_ngram_mod_extras_last():
-    """Source check: reaching the emit point needs a real binary."""
     import inspect
 
     from core.inference.llama_cpp import LlamaCppBackend
@@ -1688,7 +1658,6 @@ def test_owner_only_path_flags_names_each_file_option_once():
 
 @pytest.mark.parametrize("chain_with_mtp", [False, True])
 def test_translate_ngram_mod_does_not_consume_a_following_flag(chain_with_mtp):
-    # Under MTP the swallowed pair is dropped, leaving the next flag's value as a bare positional.
     from core.inference.llama_server_args import translate_ngram_mod_args, validate_extra_args
 
     args = validate_extra_args(
@@ -1746,7 +1715,6 @@ def test_the_pageable_rewrite_maps_an_unselected_mode_on_an_igpu():
     out, overridden = _lsa.force_pageable_load(["--fit", "on"], {}, auto_unmapped = True)
     assert out == ["--fit", "on", "--load-mode", "mmap"] and overridden
     assert _lsa.resolve_effective_memory_state(out, {}, auto_unmapped = True) == (False, False)
-    # An inherited LLAMA_ARG_LOAD_MODE=auto loses to the appended argv.
     env = {"LLAMA_ARG_LOAD_MODE": "auto"}
     out, _ = _lsa.force_pageable_load([], env, auto_unmapped = True)
     assert _lsa.resolve_effective_memory_state(out, env, auto_unmapped = True) == (False, False)

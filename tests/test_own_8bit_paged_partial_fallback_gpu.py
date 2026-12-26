@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A paged optimizer whose second multi-tensor launch fails steps the rest per tensor and still fences the launch
-device before step() returns (the host may read managed state right after it). The weights are large enough for
-bitsandbytes to page their state (100,000 elements or more), and the test checks that it did."""
+"""Weights need 100,000+ elements for bitsandbytes to page their state."""
 
 import json
 import os
@@ -82,14 +80,7 @@ def test_partial_launch_fallback_still_fences():
     print(out)
     if not out["concurrent_managed"]:
         pytest.skip("no concurrent managed access: paged optimizers keep bitsandbytes' own step")
-    assert (
-        out["launches"] == 2 and out["routed"] == 1
-    ), out  # first launch ran, second failed, step routed
-    assert (
-        out["paged"] == [True] * 4
-    ), out  # both moments of both weights are managed (paged) memory
-    assert out["moved"] == [True, True] and out["steps"] == [
-        1,
-        1,
-    ], out  # the failed partition stepped once per tensor
-    assert out["device"] in out["synced"], out  # the weights' device was fenced after the failure
+    assert out["launches"] == 2 and out["routed"] == 1, out
+    assert out["paged"] == [True] * 4, out
+    assert out["moved"] == [True, True] and out["steps"] == [1, 1], out
+    assert out["device"] in out["synced"], out

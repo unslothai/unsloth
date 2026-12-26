@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hermetic CPU tests for First-Block-Cache step caching, with diffusers stubbed in sys.modules."""
-
 from __future__ import annotations
 
 import sys
@@ -46,8 +44,6 @@ _Config = FirstBlockCacheConfig
 
 
 class _MixinTransformer:
-    """A CacheMixin-style transformer: exposes ``enable_cache``."""
-
     def __init__(self, *, fail = False):
         self.fail = fail
         self.enabled_with = None
@@ -59,13 +55,10 @@ class _MixinTransformer:
 
 
 class _NonCacheMixinTransformer:
-    """Without enable_cache (not a CacheMixin) the load runs uncached; FBCache would crash at generation."""
+    """Without enable_cache the load runs uncached, since FBCache would crash at generation."""
 
 
 class _CtxPipe:
-    """A pipeline whose denoise loop opens ``transformer.cache_context(...)`` (like FluxPipeline)
-    -- the First-Block-Cache hook needs it, so FBCache may engage here."""
-
     def __init__(self, transformer):
         self.transformer = transformer
 
@@ -75,9 +68,7 @@ class _CtxPipe:
 
 
 class _NoCtxPipe:
-    """A pipeline that never enters a caching context (like FluxKontextPipeline / img2img /
-    inpaint / controlnet, which reuse the CacheMixin FluxTransformer2DModel): FBCache must NOT
-    engage or the hook raises "No context is set" on the first forward."""
+    """Never opens a cache context, as FluxKontext does; FBCache must stay off or its hook raises."""
 
     def __init__(self, transformer):
         self.transformer = transformer
@@ -87,9 +78,6 @@ class _NoCtxPipe:
 
 
 class _PrefixKVTransformer(_MixinTransformer):
-    """A CacheMixin transformer caching the prompt/condition prefix K and V (Qwen-Image-2.1, FLUX.2
-    klein KV, Wan-Animate-2); blocks see the joint sequence once, then target tokens."""
-
     def forward(
         self,
         hidden_states,
@@ -101,9 +89,6 @@ class _PrefixKVTransformer(_MixinTransformer):
 
 
 class _PrefixKVPipe(_CtxPipe):
-    """A denoise loop that drives the prefix cache: prefill once, then decode. FBCache must not
-    engage, or step 2 dies subtracting a 4096-row residual from a 4297-row one."""
-
     def __call__(self, *args, **kwargs):
         with self.transformer.cache_context("cond"):
             self.transformer(None, kv_cache = object(), kv_cache_mode = "extract")
@@ -129,7 +114,6 @@ def _stub_diffusers(monkeypatch, *, hook_recorder = None):
 
     hooks.apply_first_block_cache = _apply_first_block_cache
 
-    # diffusers removes FBCache by name via HookRegistry, not via _cache_config.
     class _Registry:
         instances: dict = {}
         removed: list = []
@@ -300,7 +284,7 @@ def test_missing_transformer_is_none(monkeypatch):
 
 
 def test_diffusers_unavailable_runs_uncached(monkeypatch):
-    # Block diffusers.hooks too: the config import falls back to it and may be in sys.modules.
+    # Config import falls back to diffusers.hooks, so block it too.
     monkeypatch.setitem(sys.modules, "diffusers", None)
     monkeypatch.setitem(sys.modules, "diffusers.hooks", None)
     t = _MixinTransformer()
@@ -322,7 +306,6 @@ def test_effective_steps_txt2img_is_full_count():
 
 
 def test_effective_steps_low_strength_shrinks_below_the_bar():
-    # 28 steps at strength 0.35 denoise int(9.8) = 9 steps, below FBCACHE_MIN_STEPS.
     eff = effective_denoise_steps(28, 0.35)
     assert eff == 9
     assert eff < FBCACHE_MIN_STEPS
@@ -342,7 +325,7 @@ def test_effective_request_strength_uses_pipe_default_when_omitted():
 
 
 def test_effective_steps_matches_diffusers_get_timesteps():
-    # Mirror diffusers exactly: it denoises min(int(steps * strength), steps) steps (floored).
+    # Must match diffusers' get_timesteps, which floors steps times strength.
     for steps, strength in [(28, 0.35), (28, 0.8), (50, 0.5), (20, 0.99), (30, 0.1)]:
         expected = max(1, min(int(steps * strength), steps))
         assert effective_denoise_steps(steps, strength) == expected
@@ -356,8 +339,6 @@ def test_toggle_stays_off_for_low_strength_workflow(monkeypatch):
 
 
 class _ToggleTransformer(_MixinTransformer):
-    """CacheMixin-style fake with the disable side too, counting transitions."""
-
     def __init__(self):
         super().__init__()
         self.enables = 0
@@ -419,7 +400,7 @@ def test_toggle_disengages_below_the_bar(monkeypatch):
 
 
 class _DiffusersLikeTransformer(_ToggleTransformer):
-    """Fake records _cache_config as diffusers does; the cache layer trusts that, not its own marker."""
+    """Records _cache_config as diffusers does; the cache layer trusts it over its own marker."""
 
     def enable_cache(self, config):
         super().enable_cache(config)
@@ -433,12 +414,10 @@ class _DiffusersLikeTransformer(_ToggleTransformer):
 
 
 def _hide_private_hook_names(monkeypatch):
-    """Make ``diffusers.hooks.first_block_cache`` unimportable, as a shifted diffusers would."""
     monkeypatch.setitem(sys.modules, "diffusers.hooks.first_block_cache", None)
 
 
 def test_toggle_disengages_even_when_the_private_hook_names_are_gone(monkeypatch):
-    """Our own FBCache must disengage via diffusers' disable_cache, not depend on private hook names."""
     _stub_diffusers(monkeypatch)
     t = _DiffusersLikeTransformer()
     maybe_toggle_step_cache(_pipe(t), steps = 28)
@@ -452,7 +431,6 @@ def test_toggle_disengages_even_when_the_private_hook_names_are_gone(monkeypatch
 
 
 def test_toggle_keeps_an_adopted_cache_it_cannot_verify_removed(monkeypatch):
-    """No live config means disable_cache removed nothing; an unverifiable adopted cache stays engaged."""
     _stub_diffusers(monkeypatch)
     t = _ToggleTransformer()
     maybe_toggle_step_cache(_pipe(t), steps = 28)
@@ -492,8 +470,6 @@ from core.inference.diffusion_cache import (  # noqa: E402
 
 
 class _BoundInner:
-    """Provides a plain bound method for fn_ref.original_forward (__self__ present)."""
-
     def forward(self, *args, **kwargs):
         return "eager"
 
@@ -561,7 +537,7 @@ def test_arming_skips_uncompiled_blocks(monkeypatch):
 
 
 def test_arming_skips_partial_captured_inner(monkeypatch):
-    # A stacked hook chain (e.g. group offload) captures a functools.partial, not the bound method; arming would compile the wrong layer.
+    # A stacked hook chain captures a functools.partial; arming would compile the wrong layer.
     _stub_torch_compile(monkeypatch)
     block, hook, orig = _hooked_block(bound = False)
     assert _compile_hooked_block_inners(_fake_dit([block])) == 0
@@ -670,11 +646,8 @@ def test_invalidate_child_registry_cache_tolerates_absence():
 
 
 class _RealisticCacheMixin:
-    """CacheMixin as diffusers implements it: enable_cache raises if a cache is already enabled."""
-
     def __init__(self):
         self.enabled_with = None
-        # diffusers' is_cache_enabled is `_cache_config is not None`, assigned last in enable_cache.
         self._cache_config = None
         self.disable_calls = 0
         self.enable_calls = 0
@@ -712,7 +685,7 @@ def test_a_redundant_engage_keeps_the_running_cache(monkeypatch):
 
 
 def test_re_engaging_at_a_new_threshold_reconfigures(monkeypatch):
-    # Disable then enable is the only order diffusers accepts; the marker must show the new threshold.
+    # diffusers accepts only disable-then-enable; the marker must show the new threshold.
     _stub_diffusers(monkeypatch)
     t = _RealisticCacheMixin()
     apply_step_cache(_pipe(t), mode = "fbcache")
@@ -750,10 +723,6 @@ def test_a_stale_marker_without_hooks_re_engages(monkeypatch):
 
 
 class _CleanupAlsoFailsTransformer:
-    """``enable_cache`` hooks some blocks and THEN raises, so the cache reads as enabled only after the
-    attempt; the cleanup ``disable_cache`` raises too, leaving those hooks live. ``is_cache_enabled``
-    reports that honestly, and it is the only signal the recovery branch has to go on."""
-
     def __init__(self, *, enabled_after_failure = True):
         self.enabled_after_failure = enabled_after_failure
         self.attempted = False
@@ -776,8 +745,7 @@ class _CleanupAlsoFailsTransformer:
 
 
 def test_a_failed_cleanup_removes_the_hooks_itself_then_clears_the_marker(monkeypatch):
-    """disable_cache raising does not end it: the hooks come off by NAME through the registry, which is
-    the layer under diffusers' own teardown, so the marker can be cleared on evidence rather than hope."""
+    """If disable_cache raises, remove the hooks by name through the registry first."""
     registry = _stub_diffusers(monkeypatch)
     t = _CleanupAlsoFailsTransformer(enabled_after_failure = True)
     t._unsloth_step_cache = "fbcache@0.1"
@@ -789,7 +757,6 @@ def test_a_failed_cleanup_removes_the_hooks_itself_then_clears_the_marker(monkey
 
 
 def test_a_silently_partial_engage_still_has_its_hooks_taken_off(monkeypatch):
-    """A partial engage leaves hooks live with is_cache_enabled False; removal must go by name."""
     registry = _stub_diffusers(monkeypatch)
 
     class _PartlyHooked:
@@ -816,8 +783,7 @@ def test_a_silently_partial_engage_still_has_its_hooks_taken_off(monkeypatch):
 
 
 def test_an_unverifiable_teardown_keeps_the_marker(monkeypatch):
-    """Without a registry to remove hooks through, their removal can't be verified, so the marker
-    stays: clearing it would let a graph capture a partly-hooked forward."""
+    """Without a registry, removal can't be verified; clearing the marker lets graphs capture hooks."""
     _stub_diffusers(monkeypatch)
     monkeypatch.delitem(sys.modules, "diffusers.hooks.first_block_cache", raising = False)
     monkeypatch.setitem(sys.modules, "diffusers.hooks", types.ModuleType("diffusers.hooks"))
@@ -831,8 +797,6 @@ def test_an_unverifiable_teardown_keeps_the_marker(monkeypatch):
 
 
 def test_a_failed_cleanup_that_did_unhook_still_clears_the_marker(monkeypatch):
-    """disable_cache raising but the model reporting the cache OFF means the hooks went anyway, so the
-    marker must come off; leaving it would force eager on a transformer that does not cache."""
     _stub_diffusers(monkeypatch)
     t = _CleanupAlsoFailsTransformer(enabled_after_failure = False)
     t._unsloth_step_cache = "fbcache@0.1"
@@ -842,9 +806,6 @@ def test_a_failed_cleanup_that_did_unhook_still_clears_the_marker(monkeypatch):
 
 
 class _ReconfigureCleanupPartlyFails:
-    """Already caching. The re-configure ``disable_cache`` takes the hooks off and THEN raises, so the
-    cache reads as off afterwards even though the call failed."""
-
     def __init__(self, *, enabled_after_disable):
         self.enabled = True
         self.enabled_after_disable = enabled_after_disable
@@ -867,8 +828,7 @@ class _ReconfigureCleanupPartlyFails:
 
 
 def test_a_reconfigure_whose_cleanup_unhooked_anyway_re_engages(monkeypatch):
-    """disable_cache raised, but the cache reads as OFF, so it did the thing this call wanted. Keeping
-    the old marker there would pin the transformer to the eager path and block every later re-engage."""
+    """Keeping the old marker would block every later re-engage."""
     _stub_diffusers(monkeypatch)
     t = _ReconfigureCleanupPartlyFails(enabled_after_disable = False)
     t._unsloth_step_cache = "fbcache@0.1"
@@ -879,8 +839,6 @@ def test_a_reconfigure_whose_cleanup_unhooked_anyway_re_engages(monkeypatch):
 
 
 def test_a_reconfigure_that_cannot_be_verified_keeps_reporting_the_prior_mode(monkeypatch):
-    """With no registry to remove through, teardown cannot be shown complete; re-engaging over
-    possibly live hooks is the dangerous move, so the last known mode is reported."""
     _stub_diffusers(monkeypatch)
     monkeypatch.delitem(sys.modules, "diffusers.hooks.first_block_cache", raising = False)
     monkeypatch.setitem(sys.modules, "diffusers.hooks", types.ModuleType("diffusers.hooks"))
@@ -896,7 +854,6 @@ def test_a_reconfigure_that_cannot_be_verified_keeps_reporting_the_prior_mode(mo
 
 
 def test_a_reconfigure_that_dies_between_the_two_hook_removals_finishes_the_job(monkeypatch):
-    """A raise between the two hook removals must be finished; leftover block hooks are worse than none."""
     registry = _stub_diffusers(monkeypatch)
 
     class FirstBlockCacheConfig:  # noqa: N801 - matched by NAME, so the name is the fixture
@@ -929,8 +886,7 @@ def test_a_reconfigure_that_dies_between_the_two_hook_removals_finishes_the_job(
 
 
 def test_another_cache_type_is_left_alone(monkeypatch):
-    """MagCache, FasterCache and PAB share the generic _cache_config, so they look like broken FBC
-    configs; FBC hook names miss them, and clearing state would forget a live cache."""
+    """MagCache and others share _cache_config and look like broken FBC configs; leave them alone."""
     registry = _stub_diffusers(monkeypatch)
 
     class _MagCacheConfig:
@@ -964,7 +920,6 @@ def test_another_cache_type_is_left_alone(monkeypatch):
 
 
 def test_a_lost_marker_does_not_cost_a_healthy_cache(monkeypatch):
-    """A lost own marker must not tear down a healthy cache; the live diffusers config decides."""
     registry = _stub_diffusers(monkeypatch)
 
     class FirstBlockCacheConfig:  # noqa: N801 - matched by NAME
@@ -1000,8 +955,6 @@ def test_a_lost_marker_does_not_cost_a_healthy_cache(monkeypatch):
 
 
 def test_a_stale_marker_cannot_authorize_the_no_op(monkeypatch):
-    """Only the live config decides: a transformer reconfigured elsewhere keeps the old marker, and
-    trusting it would report success for settings it is not running."""
     _stub_diffusers(monkeypatch)
 
     class FirstBlockCacheConfig:  # noqa: N801 - matched by NAME
@@ -1036,7 +989,7 @@ def test_a_stale_marker_cannot_authorize_the_no_op(monkeypatch):
 
 
 def test_an_adopted_cache_gets_the_post_enable_integration(monkeypatch):
-    """An adopted live cache still gets post-enable integration, or cache_context reaches no block."""
+    """Without integration, cache_context reaches no block."""
     _stub_diffusers(monkeypatch)
     import core.inference.diffusion_cache as dc
 
@@ -1072,7 +1025,6 @@ def test_an_adopted_cache_gets_the_post_enable_integration(monkeypatch):
 
 
 def test_a_cache_installed_through_the_low_level_api_is_not_torn_down(monkeypatch):
-    """Hooks from low-level apply_first_block_cache lack _cache_config; recovery must leave them alone."""
     registry = _stub_diffusers(monkeypatch)
     import core.inference.diffusion_cache as dc
 
@@ -1096,8 +1048,7 @@ def test_a_cache_installed_through_the_low_level_api_is_not_torn_down(monkeypatc
 
 
 def test_a_low_level_cache_is_integrated_and_marked_before_being_reported(monkeypatch):
-    """Adopting low-level hooks must integrate and set the marker first, as for a live config: a
-    clear marker over live hooks lets GraphedForward capture a data-dependent cached forward."""
+    """Clearing the marker over live low-level hooks lets GraphedForward capture a cached forward."""
     registry = _stub_diffusers(monkeypatch)
     import core.inference.diffusion_cache as dc
 
@@ -1123,14 +1074,12 @@ def test_a_low_level_cache_is_integrated_and_marked_before_being_reported(monkey
     t = _HookedTheOtherWay()
     assert apply_step_cache(_pipe(t), mode = "fbcache") == TC_FBCACHE
     assert ran == ["invalidate", "compile"]
-    # Truthy keeps the CUDA graph wrapper eager over live hooks; mode-only since threshold is unknown.
+    # Truthy keeps the graph wrapper eager; the mode alone is stored since the threshold is unknown.
     assert t._unsloth_step_cache == TC_FBCACHE
     assert registry.removed == []
 
 
 def test_auto_disengage_unhooks_an_adopted_cache_instead_of_trusting_disable_cache(monkeypatch):
-    """An adopted cache has no ``_cache_config``, so ``disable_cache`` removes nothing; clearing
-    the marker on that call alone would leave it clear over live hooks."""
     registry = _stub_diffusers(monkeypatch)
 
     class _AdoptedLowLevel:
@@ -1151,7 +1100,6 @@ def test_auto_disengage_unhooks_an_adopted_cache_instead_of_trusting_disable_cac
 
 
 def test_auto_disengage_keeps_the_marker_when_the_hooks_cannot_be_verified_gone(monkeypatch):
-    """Unverifiable teardown keeps the marker: slow eager beats a graph captured over a cache."""
     _stub_diffusers(monkeypatch)
     import core.inference.diffusion_cache as dc
 
@@ -1170,8 +1118,7 @@ def test_auto_disengage_keeps_the_marker_when_the_hooks_cannot_be_verified_gone(
 
 
 def test_the_hook_probe_sees_the_names_the_low_level_api_installs(monkeypatch):
-    """The probe is the whole basis for the teardown decision, so it is pinned to the real hook
-    names: an upstream rename must fail here, not tear down other caches."""
+    """Pinned to the real hook names: an upstream rename must fail here."""
     _stub_diffusers(monkeypatch)
     import types as _types
 

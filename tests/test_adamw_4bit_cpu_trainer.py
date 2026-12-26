@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""optim = "adamw_4bit_unsloth" on the CPU backend: the CPU argument normalization swaps the adamw_torch placeholder
-for adamw_torch_fused, which used to drop the 4-bit marker so the Trainer silently built torch AdamW; the CPU
-UnslothTrainingArguments also refused the name outright. Fresh CPU interpreter (no GPU visible) with `import unsloth`."""
+"""The CPU adamw_torch_fused swap must not drop the 4-bit marker, or Trainer builds torch AdamW."""
 
 import json
 import os

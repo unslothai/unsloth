@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3: a fully resident initial fit defers the up-front block pin (UNSLOTH_H3_DEFER_RESIDENT_PIN)."""
-
 from __future__ import annotations
 
 import logging
@@ -21,8 +19,7 @@ class _Stream:
 
 
 class _LazyGroup:
-    """A lazily streamed diffusers block group: ``cpu_param_dict`` maps each weight to its pageable host copy (the
-    weight itself, as diffusers' lazy ``_to_cpu`` gives a torchao weight)."""
+    """The host copy of a lazily streamed torchao weight is the weight itself."""
 
     def __init__(
         self,
@@ -107,9 +104,6 @@ def _env(monkeypatch):
         monkeypatch.delenv(name, raising = False)
 
 
-# -- prediction before placement -------------------------------------------------------------------------------------
-
-
 def _fam():
     return types.SimpleNamespace(
         resolution_presets = ((640, 384), (1344, 768)), default_num_frames = 121
@@ -136,7 +130,7 @@ def _predict(monkeypatch, budget):
 def test_prediction_defers_when_the_initial_fit_holds_the_whole_denoiser(monkeypatch):
     got, total, seen = _predict(monkeypatch, budget = 10**9)
     assert got == total
-    # the fit's own sizing: largest preset, default length, nothing resident yet, streamed conditioner
+    # The fit's sizing: largest preset, default length, nothing resident, streamed conditioner.
     assert (seen["width"], seen["height"], seen["frames"]) == (1344, 768, 121)
     assert seen["resident"] == 0 and seen["te_streamed"] is True and seen["te_scheme"] == "int8"
 
@@ -177,9 +171,6 @@ def test_prediction_needs_a_cuda_device(monkeypatch):
         video._h3_resident_pin_deferral(_fam(), None, "cuda", te_streamed = True, te_scheme = None)
         is None
     )
-
-
-# -- streaming without the up-front pin ------------------------------------------------------------------------------
 
 
 def _patch_stream(monkeypatch, plan):
@@ -231,7 +222,7 @@ def test_deferred_stream_skips_the_up_front_arena_pin(monkeypatch):
     mode = dp.stream_prequantized_module(object(), net, "cuda", defer_pin = True)
     assert mode == "stream_lazy"
     assert applied["low_cpu_mem_usage"] is True
-    assert plans == []  # no pin plan, no arena
+    assert plans == []
     assert getattr(net, "_unsloth_pin_arena_bytes", None) is None
 
 
@@ -240,9 +231,6 @@ def test_undeferred_stream_still_pins_up_front(monkeypatch):
     net = torch.nn.Sequential(torch.nn.Linear(64, 64))
     mode = dp.stream_prequantized_module(object(), net, "cuda")
     assert mode == "stream" and applied["low_cpu_mem_usage"] is False and len(plans) == 1
-
-
-# -- the residency fit -----------------------------------------------------------------------------------------------
 
 
 def test_deferral_engages_when_the_fit_holds_every_block(caplog):
@@ -309,14 +297,14 @@ def test_a_demoted_deferred_block_streams_from_a_rebuilt_host_copy():
     r = _residency(3)
     assert res.defer_resident_block_pins(r, sum(r.block_bytes))
     r.fit(sum(r.block_bytes), initial = True)
-    r.fit(r.block_bytes[0])  # a bigger request
+    r.fit(r.block_bytes[0])
     assert r.resident_blocks() == 1
     for g in r.blocks[1:]:
         assert res.released_host_bytes(g) == 0 and len(g.cpu_param_dict) == 2
         for p in g.modules[0].parameters():
             assert p.data_ptr() == g.cpu_param_dict[p].data_ptr()
             assert torch.equal(p, g.original[p])
-        g.onload_()  # streams again through the normal onload
+        g.onload_()
         assert g.onloads == 1
 
 
@@ -325,7 +313,7 @@ def test_a_smaller_fit_than_predicted_pins_the_leftover_blocks(monkeypatch):
 
     r = _residency(4)
     assert res.defer_resident_block_pins(r, sum(r.block_bytes))
-    r.fit(sum(r.block_bytes[:2]), initial = True)  # the prediction was wrong
+    r.fit(sum(r.block_bytes[:2]), initial = True)
     assert r.resident_blocks() == 2
     seen = {}
 
@@ -373,7 +361,7 @@ def test_a_torchao_host_alias_survives_the_onload_swap():
     assert alias is not w and type(alias) is type(w)
     moved = _host_alias(w)
     for n in names:
-        setattr(moved, n, getattr(w, n).clone())  # the "device" copy
+        setattr(moved, n, getattr(w, n).clone())
     torch.utils.swap_tensors(w, moved)
     assert {n: getattr(alias, n).data_ptr() for n in names} == before
     assert all(getattr(w, n).data_ptr() != before[n] for n in names)
@@ -381,8 +369,7 @@ def test_a_torchao_host_alias_survives_the_onload_swap():
 
 
 def test_the_direct_promote_drives_diffusers_own_tensor_transfer():
-    """Guards diffusers' private ``_process_tensors_from_modules(pinned_memory, default_stream)``: the promote reads the
-    group's host-copy dict as its sources."""
+    """Guards diffusers' private _process_tensors_from_modules; the promote feeds it the host-copy dict."""
     go = pytest.importorskip("diffusers.hooks.group_offloading")
     from core.inference import video_minimax_h3_residency as res
 

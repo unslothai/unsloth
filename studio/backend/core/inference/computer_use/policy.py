@@ -467,10 +467,6 @@ def windows_used(
 UNIDENTIFIED = "the app that would get this input can't be identified"
 
 
-def apps_used(actions: list[dict], session: Any, backend: Backend, front: FrontWindow) -> list[str]:
-    return [window.app for window in windows_used(actions, session, backend, front)]
-
-
 def new_apps(actions: list[dict], session: Any, backend: Backend, front: FrontWindow) -> list[str]:
     """Apps this call would act in that the user has not allowed, here or always."""
     current = settings()

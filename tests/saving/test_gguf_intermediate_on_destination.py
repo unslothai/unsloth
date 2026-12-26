@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The intermediate GGUF is written on the destination filesystem, so placing it is a rename."""
-
 from __future__ import annotations
 
 import contextlib
@@ -156,7 +154,6 @@ def test_an_existing_output_of_the_same_name_is_replaced(monkeypatch, tmp_path):
 
 
 def test_without_a_staging_folder_the_cwd_placement_is_kept(monkeypatch, tmp_path):
-    """An output folder that cannot hold the staging folder falls back to the old CWD write and move."""
     cwd, model_directory, gguf_directory = _layout(tmp_path, monkeypatch)
     converter = _Converter()
     _wire(monkeypatch, converter, [])
@@ -190,7 +187,6 @@ def test_place_gguf_output_falls_back_to_move_across_filesystems(monkeypatch, tm
 
 
 def _deep_layout(tmp_path, monkeypatch, total):
-    """Like `_layout`, with the model folder name padded so its `_gguf` path is `total` characters."""
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
@@ -206,8 +202,8 @@ def _deep_layout(tmp_path, monkeypatch, total):
 
 @pytest.mark.parametrize("staged", [True, False])
 def test_windows_path_limit_keeps_the_cwd_placement_near_max_path(monkeypatch, tmp_path, staged):
-    """The staging folder lengthens the intermediate's path; on Windows without long paths a destination near MAX_PATH must keep the old CWD write rather than fail inside the converter."""
-    # 150 leaves room for the staged name; 215 does not (215 + 31 + "/MyModel" + 40 > 259) though the final name still fits.
+    """On Windows without long paths, staging near MAX_PATH would fail inside the converter."""
+    # 150 leaves room for the staged name; at 215 only the final name fits within 259.
     cwd, model_directory, gguf_directory = _deep_layout(
         tmp_path, monkeypatch, 150 if staged else 215
     )
@@ -229,7 +225,6 @@ def test_windows_path_limit_keeps_the_cwd_placement_near_max_path(monkeypatch, t
 
 
 def test_projector_and_shards_are_all_placed_and_staging_removed(monkeypatch, tmp_path):
-    """A VLM conversion returns a sharded text model plus an mmproj file; every one lands in the output folder and the staging folder goes."""
     cwd, model_directory, gguf_directory = _layout(tmp_path, monkeypatch)
     written = []
 

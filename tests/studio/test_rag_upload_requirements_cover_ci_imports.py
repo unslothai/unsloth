@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""rag_upload_ci.py runs every studio/backend/tests/test_rag_*.py in a venv built only from
-rag_upload_requirements.txt. A RAG test that imports a module unconditionally under CI (treating a
-missing wheel as a packaging failure) needs that module pinned there, at studio.txt's version."""
-
 import ast
 import re
 import sys
@@ -26,7 +22,6 @@ def _pins(path):
 
 
 def _hnsw_catalog_pins():
-    # The pair is not a pip requirement: the installer's hash-pinned file is its one pin.
     return _pins(HNSW_REQS)
 
 
@@ -72,7 +67,6 @@ def test_the_hnsw_catalog_pins_are_read():
     assert _hnsw_catalog_pins() == {"usearch": "2.26.6", "numkong": "7.8.6"}
 
 
-# Import names whose wheel is published under another name.
 _DISTRIBUTIONS = {
     "PIL": "pillow",
     "bs4": "beautifulsoup4",
@@ -84,7 +78,6 @@ _LOCAL_ROOTS = (ROOT / "studio/backend", ROOT / "studio/backend/tests", ROOT / "
 
 
 def _harness_tests():
-    # What rag_upload_ci.py hands its pytest run.
     tests = sorted((ROOT / "studio/backend/tests").glob("test_rag_*.py"))
     return [*tests, ROOT / "studio/backend/tests/test_conversation_archive.py"]
 
@@ -94,7 +87,6 @@ def _is_local(module):
 
 
 def _optional_import_nodes(tree):
-    """Imports inside `try: ... except ImportError` (or ModuleNotFoundError) are allowed to be absent."""
     optional = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Try) and any(
@@ -127,12 +119,10 @@ def _third_party_imports(path):
 
 
 def test_the_import_scan_reads_function_local_imports():
-    # Control: test_rag_extract_text.py builds its upload fixtures with PIL inside a helper.
     assert "PIL" in _third_party_imports(ROOT / "studio/backend/tests/test_rag_extract_text.py")
 
 
 def test_every_rag_harness_import_is_installed_by_the_upload_requirements():
-    """Each harness import needs its wheel in the venv; #18293 built PIL images at collection."""
     upload = _pins(UPLOAD_REQS)
     missing = sorted(
         f"{test.name}: {module}"
@@ -144,7 +134,7 @@ def test_every_rag_harness_import_is_installed_by_the_upload_requirements():
 
 
 def _harness_backend_modules():
-    """Backend code those tests run whose missing wheel reads as "no result" rather than an import error."""
+    """Backend code whose missing wheel reads as "no result", not an import error."""
     backend = ROOT / "studio/backend"
     return [
         *sorted((backend / "core/rag").rglob("*.py")),
@@ -157,7 +147,7 @@ _EMBEDDING_STACK = {"sentence_transformers", "torch", "transformers"}
 
 
 def test_every_backend_import_the_harness_runs_is_installed():
-    # #24768 classified a chat template from the captioner, which needs jinja2: the caption came back empty.
+    # #24768: without jinja2, the captioner's chat template check made the caption come back empty.
     upload = _pins(UPLOAD_REQS)
     missing = sorted(
         f"{path.relative_to(ROOT).as_posix()}: {module}"

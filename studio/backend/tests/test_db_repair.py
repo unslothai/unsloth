@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import importlib.util
 import os
 import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -114,6 +117,43 @@ def test_a_damaged_index_is_repaired_without_losing_a_message(chats):
 
     assert kept.is_file()
     assert _counts() == [TURNS] * THREADS
+
+
+def test_python_3_10_tells_damage_by_the_error_class(chats, tmp_path, monkeypatch):
+    for name in ("SQLITE_CORRUPT", "SQLITE_NOTADB"):
+        monkeypatch.delattr(sqlite3, name, raising = False)
+    spec = importlib.util.spec_from_file_location("db_repair_on_3_10", db_repair.__file__)
+    on_3_10 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(on_3_10)  # Studio did not start: these names came with Python 3.11
+    monkeypatch.setattr(on_3_10, "sys", SimpleNamespace(version_info = (3, 10)))
+
+    def error(path, query):
+        with closing(sqlite3.connect(path)) as conn:
+            with pytest.raises(sqlite3.Error) as raised:
+                conn.execute(query).fetchall()
+        return raised.value
+
+    pages, size = _leaves(chats, INDEX)
+    _zero(chats, pages[:1], size)
+    with pytest.raises(sqlite3.DatabaseError) as damaged:
+        _counts()
+    assert on_3_10.is_corruption_error(damaged.value)
+
+    text, search = tmp_path / "text.db", tmp_path / "search.db"
+    text.write_bytes(b"no database " * 100)
+    assert on_3_10.is_corruption_error(error(text, "SELECT * FROM sqlite_master"))
+    with closing(sqlite3.connect(search)) as conn:
+        conn.execute("CREATE VIRTUAL TABLE docs USING fts5(body)")
+    page, size = _root(search, "docs_config")
+    _zero(search, [page], size)
+    assert on_3_10.is_corruption_error(error(search, "SELECT * FROM docs"))
+
+    for query in (
+        "SELECT json('{')",
+        "SELECT * FROM missing",
+        "INSERT INTO sqlite_master VALUES (1)",
+    ):
+        assert not on_3_10.is_corruption_error(error(":memory:", query))
 
 
 @pytest.mark.parametrize("where", ["first", "middle", "last", "several"])

@@ -19,7 +19,7 @@ import {
 } from "./constants";
 export type { TransportMode } from "./constants";
 
-/** Outranks the install-wide setting, so "Reset all local preferences" must clear it. */
+/** "Reset all local preferences" must clear this key. */
 export const TRANSPORT_MODE_STORAGE_KEY = "unsloth.studio.transportMode";
 const STORAGE_KEY = TRANSPORT_MODE_STORAGE_KEY;
 const CHANGE_EVENT = "unsloth:transport-preference-change";
@@ -29,7 +29,6 @@ type TransportCapabilitiesState = {
   isLoading: boolean;
 };
 
-// Cached because the download path reads it synchronously.
 let installMode: TransportMode | null = null;
 let installModeInFlight: Promise<TransportMode | null> | null = null;
 let installModeInFlightIsRefresh = false;
@@ -54,14 +53,13 @@ function loadInstallMode(refresh: boolean): Promise<TransportMode | null> {
 }
 
 function hydrateInstallMode(refresh = false): Promise<TransportMode | null> {
-  // A refresh must not share an ordinary in-flight hydration that returns the stale value.
+  // A refresh must not reuse an ordinary hydration's stale value.
   if (installModeInFlight && (!refresh || installModeInFlightIsRefresh)) {
     return installModeInFlight;
   }
-  // Keep the superseded request as a fallback if the refresh fails.
   const superseded = refresh ? installModeInFlight : null;
   const pending = loadInstallMode(refresh)
-    // Keep what we loaded: discarding it on a transient failure sent the next download to Auto.
+    // Transient failures must keep the loaded mode.
     .catch(() => (installMode === null && superseded ? superseded : installMode))
     .finally(() => {
       if (installModeInFlight === pending) {
@@ -78,7 +76,6 @@ export function getTransportMode(): TransportMode {
   return pickTransportMode(readStored(), installMode);
 }
 
-/** Re-read rather than cached, since another browser can change it mid-session. */
 export async function resolveTransportMode(): Promise<TransportMode> {
   const stored = readStored();
   if (stored !== null) {
@@ -112,7 +109,6 @@ export function useTransportMode(): [
         : installMode;
       setMode(getTransportMode());
     });
-    // Refresh rather than read the cache, or the toggle shows a stale mode.
     void hydrateInstallMode(true).then(() => setMode(getTransportMode()));
     return () => {
       window.removeEventListener(CHANGE_EVENT, handleLocal);
@@ -125,12 +121,12 @@ export function useTransportMode(): [
     next: TransportMode,
     opts: { persist?: boolean } = {},
   ) => {
-    // A forced fallback, not a choice: do not persist, or it outranks the install setting.
+    // Persisting a forced fallback would outrank the install setting.
     if (opts.persist === false) {
       setMode(next);
       return;
     }
-    // Persist first, reflect after: downloads re-read localStorage.
+    // Persist first: downloads re-read localStorage.
     let savedLocally = true;
     try {
       window.localStorage.setItem(STORAGE_KEY, next);
@@ -157,7 +153,6 @@ export function useTransportMode(): [
   return [mode, set];
 }
 
-/** False until capabilities land, so no card flashes a resume promise. */
 export function useHttpPartialsResumable(): boolean {
   const { capabilities } = useDownloadTransportCapabilities();
   return capabilities?.partials_resumable === true;
@@ -173,7 +168,6 @@ export function useDownloadTransportCapabilities(): TransportCapabilitiesState {
     let cancelled = false;
     let latest = 0;
     const load = () => {
-      // A slower answer from before a source switch must not overwrite the newer one.
       const request = ++latest;
       const stale = () => cancelled || request !== latest;
       getDownloadTransportCapabilities()
@@ -191,7 +185,6 @@ export function useDownloadTransportCapabilities(): TransportCapabilitiesState {
         });
     };
     load();
-    // A model source switch announces itself here, and Xet availability depends on the source.
     const unsubscribe = subscribeDownloadTransportSettings(load);
     return () => {
       cancelled = true;

@@ -472,8 +472,7 @@ async def test_a_create_retried_across_a_dst_change_returns_the_committed_run():
 
 @pytest.mark.asyncio
 async def test_a_prefill_reporting_only_progress_renews_the_lease(durable_run, monkeypatch):
-    """A 250K prefill outruns the 1200s lease before its first token and only progress writes renew
-    it, so dropping content-less chunks would reap a healthy prefill."""
+    """Only progress writes renew a long prefill's lease before its first token."""
     released = asyncio.Event()
     sampled: dict = {}
 
@@ -661,8 +660,7 @@ async def test_native_gguf_prefill_progress_holds_the_lease(
                     comments += 1
                     sampled["comments"].add(text.strip())
                     if comments == 2:
-                        # Commits run beside the stream now, so let the chunks read so far land before the clock
-                        # jumps; a slow runner would otherwise stamp them as progress made after it.
+                        # Let read chunks land before the clock jumps, or they look like later progress.
                         await _await_chunk_payloads("run-1", chunks, 10.0)
                         now["ms"] += 21 * 60_000
                     elif comments == 5 and "reaped" not in sampled:
@@ -1162,9 +1160,6 @@ async def test_uncancelled_partial_eof_is_interrupted(durable_run, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_caught_up_reconnect_to_a_settled_run_does_not_block(durable_run, monkeypatch):
-    """Nothing left to replay must return at once, not after the 15s event wait; otherwise a
-    finished answer reads as still generating and holds an event-wait worker for the timeout."""
-
     async def body():
         yield 'data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\n'
         yield "data: [DONE]\n\n"
@@ -1187,13 +1182,7 @@ async def test_a_caught_up_reconnect_to_a_settled_run_does_not_block(durable_run
 
 @pytest.mark.asyncio
 async def test_streamed_error_outranks_cleanup_cancellation(durable_run, monkeypatch):
-    """A backend failure must not be recorded as if the user pressed Stop.
-
-    ``gguf_stream_chunks`` emits the error in band, follows it with ``[DONE]`` and then
-    sets this same ``cancel_event`` from its ``finally`` because the stream did not
-    complete. Nobody asked to cancel, so the run has to settle as ``failed`` carrying
-    the diagnostic the user needs to act on.
-    """
+    """An in-band error then sets cancel_event itself; the run must settle failed, not cancelled."""
 
     async def body(cancel_event):
         try:
@@ -1276,9 +1265,7 @@ def test_startup_reconcile_marks_stored_assistant_interrupted(durable_run):
 
 @pytest.mark.asyncio
 async def test_shutdown_returns_even_when_a_producer_will_not_unwind(durable_run, monkeypatch):
-    """A generator whose teardown blocks must not block uvicorn's shutdown; the gather after
-    task.cancel() must be bounded too, since an engine draining a subprocess in aclose never
-    finishes cancelling and stop() would wait forever."""
+    """The gather after task.cancel() must be bounded too: aclose may never finish."""
     import core.inference.chat_generation_runs as chat_generation_runs
 
     monkeypatch.setattr(chat_generation_runs, "_SHUTDOWN_GRACE_SECONDS", 0.2)

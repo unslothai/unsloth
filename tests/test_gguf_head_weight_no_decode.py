@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Deciding where the input embeddings go never decodes a packed GGUF lm_head or packed Linear.
-
-Reading `.weight` on an UnslothGGUFLinear decodes the whole matrix; for Qwen3.8-27B's 248k x 5120 head that is a
-2.37 GiB allocation, which ran out of memory on a 22 GB L4 while the load checked whether the head shares the
-input embedding."""
+"""Reading `.weight` on an UnslothGGUFLinear decodes the whole matrix, which can run out of memory."""
 
 import numpy as np
 import pytest

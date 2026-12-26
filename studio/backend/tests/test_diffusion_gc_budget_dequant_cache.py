@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the nf4 dequant cache and budgeted gradient checkpointing planning together at step 1."""
-
 from __future__ import annotations
 
 import pytest
@@ -38,7 +36,7 @@ def _step_one(
     blocks,
     pin_gb = None,
 ):
-    """Step 1 through the real hooks on simulated CUDA memory. Returns (gc budget, cache, cache plan events)."""
+    """Returns (gc budget, cache, cache plan events)."""
     if pin_gb is None:
         monkeypatch.delenv("UNSLOTH_DIFFUSION_DEQUANT_CACHE_GB", raising = False)
     else:
@@ -78,7 +76,6 @@ def _one_budget(total, free, reserved, peak, pre, post):
     return fl.dequant_budget_bytes(free, reserved, peak + (post - pre), total)
 
 
-# Observed T4 fp16 klein (cache 7.44 GiB + 25 kept blocks 7.1 GiB), L4 klein 1024 px, A100-40 Wan.
 CASES = {
     "t4_klein_512": dict(
         total = 15 * GIB,
@@ -143,7 +140,7 @@ def test_gc_plan_is_unchanged_and_cache_keeps_the_rest(monkeypatch, case):
 
 
 def test_cache_keeps_its_share_of_the_room_kept_activations_leave():
-    # Colab L4 klein 512 px: subtracting kept bytes whole (6.405 GiB) instead of 85% of them ran 1.4-2% slower.
+    # Subtract only 85% of kept bytes from the cache; subtracting them whole ran slower.
     cache = fl.Nf4DequantCache()
     cache.plan(int(13.539 * GIB))
     cache.reserve(int(7.134 * GIB), from_plan = True)
@@ -185,7 +182,7 @@ def test_reserve_cuts_the_plan_evicts_and_hands_back_on_fallback():
         cache.entries[i] = torch.empty(0)
         cache.sizes[i] = 100 * MIB
     cache.used = 600 * MIB
-    # 1000 MiB plan less 0.85 x 700 MiB = 405 MiB: the two newest 100 MiB entries go.
+    # 1000 MiB plan - 0.85 x 700 MiB = 405 MiB: the two newest 100 MiB entries go.
     assert cache.reserve(700 * MIB, from_plan = True) == 200 * MIB
     assert cache.budget == cache.cap == 1000 * MIB - int(700 * MIB * 0.85)
     assert cache.used == 400 * MIB and not cache.full
@@ -209,7 +206,6 @@ def test_reserve_never_shrinks_a_pinned_budget():
 
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_without_a_cache_the_gc_plan_is_mains(monkeypatch, case):
-    # No cache (compiled, ROCm, bf16, cache off): exactly main's gc plan.
     c = CASES[case]
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a: (c["free"], c["total"]))
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a: c["reserved"])

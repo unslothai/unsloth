@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The files panels' X hides the panel; retrieval and the composer's RAG tag stay.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -27,7 +25,7 @@ test("a project chat with RAG off can hide its project sources panel (#13876)", 
 test("turning RAG on, picking a source or switching chats shows the panel again", () => {
   assert.match(store, /ragEnabled,\n\s*ragPanelHidden: false,/);
   assert.match(store, /ragSource,\n\s*ragPanelHidden: false,/);
-  // Only a real chat switch: a remount in the same chat (the first send moves the composer) keeps it hidden.
+  // Only a real chat switch unhides; the first send remounts in the same chat.
   assert.match(
     bar,
     /if \(panelThreadItemId !== null && panelThreadItemId !== threadItemId\) \{\n\s*useChatRuntimeStore\.getState\(\)\.setRagPanelHidden\(false\);\n\s*\}\n\s*panelThreadItemId = threadItemId;/,

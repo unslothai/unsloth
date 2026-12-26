@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CUDA vLLM locks from 0.28 (no built-in BitsAndBytes) must carry vllm-bnb-plugin for int4."""
+"""CUDA vLLM locks from 0.28 need vllm-bnb-plugin for int4."""
 
 import re
 

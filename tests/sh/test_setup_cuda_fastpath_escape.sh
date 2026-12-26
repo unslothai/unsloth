@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SETUP_SH="$SCRIPT_DIR/../../studio/setup.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-# Several blocks share this guard, so keep the one holding the flag.
+# Several blocks share this guard; keep the one holding the flag.
 awk '/^if \[ "\$_SKIP_PYTHON_DEPS" = true \] && \[ -x "\$VENV_DIR\/bin\/python" \]; then/ {
          block = $0; on = 1; next
      }
@@ -58,13 +58,12 @@ assert_eq "exit 0 forces the dependency pass" "false" "$(run_escape 0)"
 assert_eq "exit 1 keeps the fast path" "true" "$(run_escape 1)"
 
 echo "=== every probe failure keeps the fast path ==="
-# Probe errors keep the fast path, including the deadline: 124 on GNU, 143 on BusyBox.
 for rc in 2 124 125 126 127 137 143; do
     assert_eq "exit $rc keeps the fast path" "true" "$(run_escape "$rc")"
 done
 
 echo "=== the fallback branch, on hosts without timeout ==="
-# PATH holds only the stub bin, so `command -v timeout` fails and the elif runs.
+# PATH holds only the stub bin, so the no-timeout elif runs.
 run_no_timeout() { (PATH="$VENV_DIR/bin"; run_escape "$1"); }
 assert_eq "exit 0 forces the pass without timeout" "false" "$(run_no_timeout 0)"
 assert_eq "exit 1 keeps the fast path without timeout" "true" "$(run_no_timeout 1)"

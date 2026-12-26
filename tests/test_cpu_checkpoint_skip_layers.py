@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""get_peft_model(checkpoint_skip_layers = K) on a CPU-only host. The GPU route keeps K evenly spaced decoder layers
-out of gradient checkpointing; the CPU route used to hand the option to LoraConfig, which raised TypeError."""
 
 from __future__ import annotations
 

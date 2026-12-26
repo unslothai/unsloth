@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bfloat16 stochastic rounding on CUDA: the one-pass AdamW kernel and the one-pass round (bitsandbytes)."""
-
 import importlib.util
 from pathlib import Path
 
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 pytestmark = [
     pytest.mark.gpu,
@@ -89,7 +87,7 @@ def _op_by_op(
     beta2 = 0.999,
     eps = 1e-8,
 ):
-    """torch.optim.AdamW's foreach float32 formula, one rounded op at a time (no contraction)."""
+    """torch's foreach AdamW float32 formula, one rounded op at a time (no FMA contraction)."""
     p, g, m, v = p.float(), g.float(), m.float(), v.float()
     p = p * (1 - lr * wd)
     w = torch.tensor(
@@ -98,8 +96,7 @@ def _op_by_op(
     m = m + (g - m) * (1 - beta1) if w < 0.5 else g - (g - m) * (1 - w)
     v = v * beta2
     v = v + (g * (1 - beta2)) * g
-    # A tensor divisor: CUDA computes `tensor / python_float` as tensor * (1 / float), one rounding more than the
-    # true division of torch's _foreach_div_ (and of the kernel). That reciprocal was the rare ulp seen before.
+    # Tensor divisor: CUDA turns tensor / python_float into a reciprocal multiply, one extra rounding.
     denom = torch.sqrt(v) / torch.full_like(v, (1 - beta2**step) ** 0.5) + eps
     p = p + (m / denom) * ((lr / (1 - beta1**step)) * -1)
     return p, m, v
@@ -108,11 +105,7 @@ def _op_by_op(
 @pytest.mark.parametrize("fused", [False, True])
 @pytest.mark.parametrize("weight_decay", [0.0, 0.1])
 def test_one_pass_step_is_adamw_float32_then_rounded(sr, fused, weight_decay):
-    """Bitwise on CUDA: AdamW's float32 arithmetic op by op, rounded with the same Philox draws.
-    Against torch.optim.AdamW itself (whose kernels may contract into FMAs): all but a few elements bitwise."""
-    # Bitwise where the compiler keeps enable_fp_fusion=False's separate roundings. Triton 3.6 still emits FFMAs on
-    # sm_100: on B200 about 45 of 300k exp_avg values per step keep a ~1e-12 FMA residual where the separately
-    # rounded reference cancels to exactly 0. ROCm Triton may contract too.
+    # Not bitwise on Triton 3.6 (still emits FFMAs on sm_100) or possibly ROCm, which may contract.
     bitwise = torch.version.hip is None and not triton.__version__.startswith("3.6.")
     torch.manual_seed(0)
     n = 300_001
@@ -138,7 +131,7 @@ def test_one_pass_step_is_adamw_float32_then_rounded(sr, fused, weight_decay):
             ).abs()
             if bitwise:
                 assert diff.max().item() == 0, diff.sum().item()
-            else:  # contracted FMAs: a few outputs round elsewhere, never further than one bfloat16 step
+            else:  # Contracted FMAs may round a few outputs elsewhere, at most one bfloat16 step.
                 off = diff > 0
                 assert off.sum().item() <= n >> 12, off.sum().item()
                 assert torch.allclose(a.float()[off], x[off], rtol = 2**-7, atol = 1e-11)
@@ -241,7 +234,7 @@ def test_one_pass_resume_and_replicas_are_bitwise(sr, optimizer):
         return params, opt
 
     whole, opt = run(4)
-    replica, _ = run(4)  # a second DDP rank: same seed, same index, same step
+    replica, _ = run(4)  # A second DDP rank: same seed, index and step.
     other, _ = run(4, seed = 1)
     half, half_opt = run(2)
     state = {
@@ -298,11 +291,10 @@ def test_adam_l2_decay_keeps_the_float32_route(sr):
     sr.enable_bf16_stochastic_rounding(opt, verbose = False)
     p.grad, q.grad = torch.ones_like(p), torch.ones_like(q)
     opt.step()
-    assert opt.__dict__.get("_unsloth_sr_fused_steps", 0) == 1  # q only
+    assert opt.__dict__.get("_unsloth_sr_fused_steps", 0) == 1
 
 
 def test_bitsandbytes_rounds_in_one_pass(sr, monkeypatch):
-    """The float32-copy route (bitsandbytes optimizers other than 8-bit blockwise Adam take it)."""
     bnb = pytest.importorskip("bitsandbytes")
     monkeypatch.setenv("UNSLOTH_BF16_SR_FUSED_BNB", "0")
 
@@ -330,7 +322,7 @@ def test_bitsandbytes_rounds_in_one_pass(sr, monkeypatch):
     one, opt, params = train("sr")
     assert opt.__dict__.get("_unsloth_sr_triton_rounds") == 60
     again, _, params2 = train("sr")
-    assert all(torch.equal(a, b) for a, b in zip(params, params2))  # seeded per (index, step)
+    assert all(torch.equal(a, b) for a, b in zip(params, params2))
     monkeypatch.setenv("UNSLOTH_BF16_SR_FUSED", "0")
     two, opt, _ = train("sr")
     assert opt.__dict__.get("_unsloth_sr_triton_rounds", 0) == 0
@@ -339,9 +331,6 @@ def test_bitsandbytes_rounds_in_one_pass(sr, monkeypatch):
 
 
 def test_launch_failure_after_the_probe_falls_back(sr, capsys, monkeypatch):
-    """A launch that fails after the device probe passed (a specialisation the probe never compiled) must not end
-    training: the weights it did not reach take the float32 route with a correct step count, and so does every
-    later step on that device."""
     monkeypatch.setenv("UNSLOTH_BF16_SR_MULTI_TENSOR", "0")  # counts one launch per weight
     g = torch.Generator().manual_seed(0)
     params = [
@@ -368,7 +357,7 @@ def test_launch_failure_after_the_probe_falls_back(sr, capsys, monkeypatch):
         for p in params:
             p.grad = (torch.randn(p.shape, generator = g) * 1e-3).to(torch.bfloat16).cuda()
         opt.step()
-    assert len(calls) == 5  # step 1: 3 launches; step 2: one launch, the failing one; step 3: none
+    assert len(calls) == 5  # Launches: 3 in step 1, one failing in step 2, none in step 3.
     assert opt.__dict__["_unsloth_sr_fused_steps"] == 4
     assert sr._TRITON_OK[str(params[0].device)] is False
     assert "failed on" in capsys.readouterr().out
@@ -402,7 +391,6 @@ def test_bitsandbytes_round_failure_after_the_probe_falls_back(sr, monkeypatch):
 
 
 def test_step_hooks_fire_on_the_one_pass_route(sr):
-    """State offload, idle-expert gradient dropping and DP sync are step hooks: the one-pass route must run them."""
     params = [
         torch.nn.Parameter((torch.randn(64, 48, device = "cuda") * 0.05).to(torch.bfloat16))
         for _ in range(2)
@@ -411,7 +399,7 @@ def test_step_hooks_fire_on_the_one_pass_route(sr):
     sr.enable_bf16_stochastic_rounding(opt, verbose = False)
     calls, seen = [], []
 
-    def drop_second(optimizer, args, kwargs):  # like context_parallel's idle-expert pre hook
+    def drop_second(optimizer, args, kwargs):
         calls.append("pre")
         for group in optimizer.param_groups:
             for p in group["params"]:
@@ -465,8 +453,7 @@ def test_state_offload_keeps_offloading_on_the_one_pass_route(sr):
 
 @pytest.mark.parametrize("fused", [False, True])
 def test_grad_scaler_is_honoured(sr, fused):
-    """A fused optimizer gets GradScaler's scale and overflow flag, not unscaled gradients. GradScaler refuses
-    bfloat16 gradients, so this needs float32 gradients on the bfloat16 weight (torch >= 2.14's grad_dtype)."""
+    """GradScaler refuses bfloat16 gradients, so this needs torch >= 2.14's grad_dtype = float32."""
     torch.manual_seed(0)
     p = torch.nn.Parameter(torch.full((4096,), 0.5, device = "cuda", dtype = torch.bfloat16))
     if not hasattr(p, "grad_dtype"):
@@ -487,13 +474,12 @@ def test_grad_scaler_is_honoured(sr, fused):
     p.grad = None
     scaler.scale((p.float() * g.float()).sum()).backward()
     p.grad[0] = float("inf")
-    scaler.step(opt)  # overflow: skipped
+    scaler.step(opt)
     scaler.update()
     assert torch.equal(p.detach(), weights) and float(opt.state[p]["step"]) == step
 
 
 def test_beta1_at_or_below_half_matches_torch_lerp(sr):
-    """torch.lerp computes weight >= 0.5 from the far end: beta1 = 0 must keep a tiny gradient whole."""
     p = torch.nn.Parameter(torch.zeros(1024, device = "cuda", dtype = torch.bfloat16))
     opt = torch.optim.AdamW([p], lr = 1e-3, betas = (0.0, 0.999))
     sr.enable_bf16_stochastic_rounding(opt, verbose = False)
@@ -525,7 +511,7 @@ def test_beta1_at_or_below_half_matches_torch_lerp(sr):
 
 
 def test_one_pass_step_bumps_the_parameters_version(sr):
-    """The kernel writes the weight's storage: a graph saved before the step must refuse to backpropagate."""
+    """The kernel writes the weight's storage directly, so it must bump the version for autograd."""
     p = torch.nn.Parameter(torch.randn(4096, device = "cuda").to(torch.bfloat16))
     opt = torch.optim.AdamW([p], lr = 1e-3)
     sr.enable_bf16_stochastic_rounding(opt, verbose = False)
@@ -541,15 +527,12 @@ def test_one_pass_step_bumps_the_parameters_version(sr):
 
 
 def _bnb_ordered(t):
-    """bfloat16 bit patterns on a monotonic integer line: adjacent bfloat16 values differ by 1."""
     v = t.detach().view(torch.int16).int()
     return torch.where(v < 0, -(v & 0x7FFF), v)
 
 
 def _multi_tensor_rounds(multi):
-    """Whether Unsloth's multi-tensor launch takes an installed bitsandbytes optimizer's step: it has no bfloat16
-    Triton route below sm80, and on ROCm it runs on the archs own_8bit routes (elsewhere the installed optimizer
-    keeps its own step), so there each weight takes the one-kernel route."""
+    """No multi-tensor launch below sm80, or on ROCm archs outside own_8bit's routes."""
     if not multi:
         return False
     if torch.version.hip is not None:
@@ -570,7 +553,7 @@ def _bnb_train(
 ):
     bnb = pytest.importorskip("bitsandbytes")
     monkeypatch.setenv("UNSLOTH_BF16_SR_FUSED_BNB", "1" if fused else "0")
-    # one launch per weight: the one-kernel route under test, not the multi-tensor launch that rounds them all
+    # One launch per weight, so the one-kernel route is what is tested.
     monkeypatch.setenv("UNSLOTH_BNB_SHIM_MULTI_TENSOR", "0")
     g = torch.Generator(device = "cuda").manual_seed(0)
     # 8-bit blockwise state for all but the first; sizes off the 256-element block too
@@ -602,9 +585,6 @@ def _bnb_train(
 def test_bitsandbytes_8bit_adam_one_kernel_matches_the_float32_copy_route(
     sr, monkeypatch, steps, weight_decay, nan_step
 ):
-    """One-kernel 8-bit AdamW matches the float32-copy route: states bitwise, weights within a few bfloat16
-    steps (same draws; only last-bit float32 differences can flip a rounding). The multi-tensor launch that
-    rounds every weight at once is covered by tests/test_own_8bit_sr_gpu.py."""
     fused, opt, start, first = _bnb_train(sr, monkeypatch, True, steps, weight_decay, nan_step)
     assert opt.__dict__.get("_unsloth_sr_bnb_fused_steps") == 5 * steps
     assert opt.__dict__.get("_unsloth_sr_triton_rounds", 0) == 0
@@ -616,7 +596,7 @@ def test_bitsandbytes_8bit_adam_one_kernel_matches_the_float32_copy_route(
         for key in ("state1", "state2", "absmax1", "absmax2"):
             if key in state_b and state_b[key] is not None:
                 x, y = state_a[key], state_b[key]
-                if x.dtype == torch.uint8 or key.startswith("absmax"):  # 8-bit state: bitwise
+                if x.dtype == torch.uint8 or key.startswith("absmax"):
                     same = (x == y) | (x.isnan() & y.isnan())
                     assert same.all(), (tuple(a.shape), key, int((~same).sum()))
                 else:  # 32-bit moments: up to contraction order
@@ -628,7 +608,7 @@ def test_bitsandbytes_8bit_adam_one_kernel_matches_the_float32_copy_route(
         if eight_bit:
             assert torch.isfinite(
                 a
-            ).all()  # the 8-bit kernel leaves a weight with a NaN / Inf gradient alone
+            ).all()  # The 8-bit kernel skips a weight with a NaN / Inf gradient.
         assert torch.equal(a.isnan(), b.isnan())  # the 32-bit kernel does not, in either route
         if eight_bit and steps == 1:
             skipped = ~torch.isfinite(g0)
@@ -637,7 +617,7 @@ def test_bitsandbytes_8bit_adam_one_kernel_matches_the_float32_copy_route(
         a, b, w0, g0 = (t.detach()[finite].float() for t in (a, b, w0, g0))
         assert (a != b).float().mean() < 5e-3
         if steps == 1:
-            # first step in float64: the weight is one of its two bfloat16 neighbours (bnb's __powf is ~1e-5 off)
+            # bitsandbytes' __powf is ~1e-5 off, so allow either bfloat16 neighbour.
             g = g0.double()
             exact = w0.double() - 1e-4 * (0.1 * g / 0.1) / (
                 (0.001 * g * g).sqrt() / 0.001**0.5 + 1e-8
@@ -646,7 +626,6 @@ def test_bitsandbytes_8bit_adam_one_kernel_matches_the_float32_copy_route(
             ulp = exact.abs().clamp_min(1e-30) * 2**-7
             assert ((a.double() - exact).abs() <= ulp * 1.01 + 1e-12).all(), tuple(a.shape)
         else:
-            # later steps: a few bfloat16 steps apart at most (random walk near zero), small against steps * lr
             tol = 2 * torch.maximum(a.abs(), b.abs()) * 2**-7 + 0.05 * steps * 1e-4
             assert ((a - b).abs() <= tol).all(), (
                 tuple(a.shape),
@@ -656,7 +635,6 @@ def test_bitsandbytes_8bit_adam_one_kernel_matches_the_float32_copy_route(
 
 
 def test_bitsandbytes_8bit_adam_one_kernel_takes_a_transposed_gradient(sr, monkeypatch):
-    """A non-contiguous gradient (grouped experts) is made contiguous, not sent to the float32-copy route."""
     bnb = pytest.importorskip("bitsandbytes")
     p = torch.nn.Parameter((torch.randn(8, 512, 384, device = "cuda") * 0.02).to(torch.bfloat16))
     opt = bnb.optim.AdamW8bit([p], lr = 1e-4)
@@ -685,14 +663,12 @@ def test_bitsandbytes_8bit_adam_one_kernel_keeps_no_float32_copy(sr, monkeypatch
         opt.step()
         torch.cuda.synchronize()
         peaks[fused] = torch.cuda.max_memory_allocated() - base
-    # the float32-copy route would hold weight + grad in float32 (8 bytes per element)
     assert peaks[False] >= 8 * p.numel()
     assert peaks[True] < p.numel()
 
 
 @pytest.mark.parametrize("multi", [False, True], ids = ["per_weight", "multi_tensor"])
 def test_bitsandbytes_32bit_state_override_takes_one_kernel(sr, monkeypatch, multi):
-    """Trainer's 32-bit-state embeddings (GlobalOptimManager override) take the one-kernel route too."""
     bnb = pytest.importorskip("bitsandbytes")
     monkeypatch.setenv("UNSLOTH_BNB_SHIM_MULTI_TENSOR", "1" if multi else "0")
     emb = torch.nn.Embedding(4096, 1024, device = "cuda", dtype = torch.bfloat16)
@@ -746,7 +722,7 @@ def test_bitsandbytes_8bit_adam_launch_failure_falls_back(sr, monkeypatch, capsy
     for _ in range(2):
         p.grad = (torch.randn(p.shape, device = "cuda") * 1e-3).to(torch.bfloat16)
         opt.step()
-    assert opt.state[p]["step"] == 2  # the failed launch did not count a step
+    assert opt.state[p]["step"] == 2
     assert opt.__dict__.get("_unsloth_sr_bnb_fused_steps", 0) == 0
     assert opt.__dict__.get("_unsloth_sr_triton_rounds") == 2
     assert sr._BNB_OK[str(p.device)] is False and "failed on" in capsys.readouterr().out

@@ -37,7 +37,6 @@ const budget = (gpuGb: number, more = {}) => ({
   extraOffloadFitTiers: EXTRA,
   ...more,
 });
-/** One verdict for the clip models and the image model, which share their rows. */
 const status = (b: ReturnType<typeof budget>) => {
   const video = curatedPickerFit(H3, VIDEO_CATALOG, b)?.status;
   assert.equal(curatedPickerFit(H3_IMAGE, IMAGE_CATALOG, b)?.status, video);
@@ -47,7 +46,7 @@ const status = (b: ReturnType<typeof budget>) => {
 
 test("a Ryzen AI Max with 128 GB is offered the rows it was run on", () => {
   assert.equal(status(budget(76.8)), null); // Windows
-  assert.equal(status(budget(76.1)), null); // Windows, 1.1 GB more kept by the firmware
+  assert.equal(status(budget(76.1)), null); // Windows
   assert.equal(status(budget(108)), null); // Linux
 });
 
@@ -67,7 +66,7 @@ test("the full MiniMax rows are Fast and lead, their GGUF rows are Slow and trai
 });
 
 test("less shared memory, a card of its own or an unmeasured chip still says no", () => {
-  assert.equal(status(budget(71.7)), "exceeds"); // the most Windows gives on a 96 GB PC
+  assert.equal(status(budget(71.7)), "exceeds"); // most Windows gives on a 96 GB PC
   assert.equal(status(budget(62)), "exceeds");
   assert.equal(status(budget(31)), "exceeds");
   assert.equal(status(budget(80, { hostPooledMemory: false })), "exceeds");

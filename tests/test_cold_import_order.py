@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A cold import of unsloth.save must work; vision's module-scope import landed in half-built save.py."""
+"""vision's module-scope import of unsloth.save can land in a half-built save.py."""
 
 import ast
 import os
@@ -28,7 +28,7 @@ def _model_sources():
 
 
 def _is_save_module(node, package_depth):
-    """Absolute or relative: `from ..save` is level 2 one directory below the root."""
+    """`from ..save` is level 2 one directory below the root."""
     if node.module == "unsloth.save":
         return True
     return node.level == package_depth and node.module == "save"
@@ -107,7 +107,6 @@ def test_every_module_that_calls_a_deferred_name_defines_the_shim_for_it():
 
 
 def test_the_deferred_names_are_still_exported_by_unsloth_save():
-    """The gate above also passes on a tree where the names simply went away."""
     source = (_ROOT / "unsloth" / "save.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     defined = {
@@ -139,8 +138,7 @@ def _run(code):
 
 
 def _models_importable():
-    """Not `find_spec("torch")`: a GitHub macOS runner has torch and still cannot import
-    this, because `unsloth_zoo.device_type` raises NotImplementedError with no accelerator."""
+    """Not find_spec("torch"): with no accelerator, torch exists but unsloth.models fails to import."""
     result = _run(
         """
         import unsloth.models  # noqa: F401
@@ -232,7 +230,6 @@ def test_either_import_order_works_through_the_real_package_init(first, second):
 
 @_needs_torch
 def test_the_star_export_from_gpu_init_still_carries_the_names():
-    """`from unsloth import patch_saving_functions` has to keep working for old scripts."""
     result = _run(
         """
         import unsloth

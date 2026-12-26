@@ -324,8 +324,7 @@ print("PROBE " + json.dumps([[os.path.basename(p) for p in paths], len(source) -
 
 
 def test_cpu_export_merges_into_a_copy_of_the_gguf(tmp_path):
-    """The CPU backend takes the direct merge too, and its old route for another type. In a subprocess, as importing
-    unsloth._cpu_init installs the CPU backend for the whole process."""
+    """Subprocess: unsloth._cpu_init swaps the backend process-wide."""
     pytest.importorskip("gguf")
     from unsloth.models.gguf_packed import gguf_packed_supported
 

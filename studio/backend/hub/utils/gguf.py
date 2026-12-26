@@ -659,21 +659,29 @@ def suppress_grouped_gguf_file_rows(rows: Sequence[object]) -> list:
             families_by_file.setdefault(file_identity, set()).add(gguf_checkpoint_family(filename))
         families_by_group[id(row)] = families_by_file
 
+    # Rows by path and by physical identity: looking up a folder's parents finds what contains it.
+    identities_by_group = {
+        id(row): local_path_physical_identity(getattr(row, "path", "")) for row, _ in grouped_rows
+    }
+    rows_by_location: dict[object, list] = {}
+    for row, directory in grouped_rows:
+        for location in (directory, identities_by_group[id(row)]):
+            rows_by_location.setdefault(location, []).append(row)
+
     nested_groups_to_drop = set()
     for row, directory in grouped_rows:
         families_by_file = families_by_group[id(row)]
         if not families_by_file:
             continue
-        physical_ancestors = physical_ancestors_by_group[id(row)]
-        for parent_row, parent_directory in grouped_rows:
+        containing_rows = [
+            parent_row
+            for location in (*directory.parents, *physical_ancestors_by_group[id(row)])
+            for parent_row in rows_by_location.get(location, ())
+        ]
+        for parent_row in containing_rows:
             if row is parent_row:
                 continue
             parent_families_by_file = families_by_group[id(parent_row)]
-            parent_identity = local_path_physical_identity(getattr(parent_row, "path", ""))
-            try:
-                lexically_nested = bool(directory.relative_to(parent_directory).parts)
-            except ValueError:
-                lexically_nested = False
             matching_families = [
                 families & parent_families_by_file.get(file_identity, set())
                 for file_identity, families in families_by_file.items()
@@ -685,13 +693,9 @@ def suppress_grouped_gguf_file_rows(rows: Sequence[object]) -> list:
                     if file_identity not in families_by_file
                 )
             )
-            if (
-                (lexically_nested or parent_identity in physical_ancestors)
-                and all(matching_families)
-                and (
-                    not outside_families
-                    or all(families & outside_families for families in matching_families)
-                )
+            if all(matching_families) and (
+                not outside_families
+                or all(families & outside_families for families in matching_families)
             ):
                 nested_groups_to_drop.add(id(row))
                 break
@@ -718,9 +722,9 @@ def suppress_grouped_gguf_file_rows(rows: Sequence[object]) -> list:
                     lexically_nested = bool(loose_path.relative_to(directory).parts)
                 except ValueError:
                     lexically_nested = False
-                grouped_identity = local_path_physical_identity(getattr(grouped_row, "path", ""))
                 if (
-                    not lexically_nested and grouped_identity not in physical_parent_ancestry
+                    not lexically_nested
+                    and identities_by_group[id(grouped_row)] not in physical_parent_ancestry
                 ) or family in grouped_families:
                     break
             else:
@@ -823,22 +827,20 @@ def dedupe_custom_gguf_rows(rows: Sequence[object]) -> list:
     if not grouped_decisions:
         return deduped
 
+    # One lookup per folder: a second one gives another identity once the folder is deleted.
     grouped_paths = {
-        local_path_physical_identity(str(path)): path
+        identity: path
         for path in gguf_dirs
-        if local_path_physical_identity(str(path)) in grouped_decisions
+        if (identity := local_path_physical_identity(str(path))) in grouped_decisions
     }
+    paths_below: dict[Path, list[Path]] = {path: [] for path in grouped_paths.values()}
+    for candidate in gguf_dirs:
+        for ancestor in candidate.parents:
+            if ancestor in paths_below:
+                paths_below[ancestor].append(candidate)
     nested_groups_to_drop: set[str] = set()
     for parent_identity, parent_path in grouped_paths.items():
-        nested_paths = []
-        for candidate in gguf_dirs:
-            if candidate == parent_path:
-                continue
-            try:
-                candidate.relative_to(parent_path)
-            except ValueError:
-                continue
-            nested_paths.append(candidate)
+        nested_paths = paths_below[parent_path]
         if not nested_paths:
             continue
 

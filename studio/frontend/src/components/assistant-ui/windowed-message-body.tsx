@@ -22,7 +22,7 @@ function MessageBody({ children, enabled }: { children: ReactNode; enabled: bool
   const messageId = useAuiState(({ message }) => message.id);
   const longThread = useAuiState(({ thread }) => thread.messages.length >= 100);
   const holder = useRef<HTMLDivElement>(null);
-  // Restoration corrections go through the autoscroll owner, which keeps its intent in sync.
+  // Corrections via the autoscroll owner keep its intent in sync.
   const adjustAbove = useAdjustForContentInsertedAbove();
   const adjustRef = useRef(adjustAbove);
   adjustRef.current = adjustAbove;
@@ -37,7 +37,7 @@ function MessageBody({ children, enabled }: { children: ReactNode; enabled: bool
   const attach = useCallback((node: HTMLDivElement | null) => {
     holder.current = node;
     if (!node) return;
-    // Attach before child layout effects and the progressive-mount anchor correction.
+    // Attach before child layout effects and anchoring.
     const root = node.closest<HTMLElement>("[data-role][data-message-id]");
     root?.setAttribute("data-message-windowed", "");
     node.append(content);

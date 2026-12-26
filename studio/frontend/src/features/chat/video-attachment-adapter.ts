@@ -27,7 +27,6 @@ function newAttachmentId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/** llama-server samples frames with ffmpeg, so the container is forwarded untouched. */
 export class VideoAttachmentAdapter implements AttachmentAdapter {
   accept = VIDEO_ACCEPT;
   private readonly attachmentIds = new Set<string>();
@@ -51,7 +50,6 @@ export class VideoAttachmentAdapter implements AttachmentAdapter {
       unavailableReason = `${label} cannot accept video. Video needs a GGUF model whose mmproj supports video, with a llama.cpp build with video enabled and ffmpeg installed on this machine, or an MLX vision model that reads video.`;
     }
     if (unavailableReason) {
-      // The message is the id, so a refusal that covers the whole drop toasts once.
       toast.error(unavailableReason, { id: unavailableReason });
       throw new Error(unavailableReason);
     }
@@ -60,7 +58,6 @@ export class VideoAttachmentAdapter implements AttachmentAdapter {
       toast.error(sizeReason, { id: sizeReason });
       throw new Error(sizeReason);
     }
-    // One clip per message: a second would blow the context in frames alone.
     if (this.attachmentIds.size > 0) {
       const duplicateReason = "Only one video can be attached per message.";
       toast.error(duplicateReason, { id: duplicateReason });
@@ -92,7 +89,7 @@ export class VideoAttachmentAdapter implements AttachmentAdapter {
             type: "file",
             filename: attachment.name,
             data,
-            // Browsers may report "" or octet-stream for mkv, and the extractor keys off this.
+            // Browsers may report "" or octet-stream for mkv, and the extractor keys off mimeType.
             mimeType: attachment.contentType || "video/mp4",
           },
         ],

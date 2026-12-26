@@ -3,7 +3,6 @@
 
 import { withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
 import { authFetch } from "@/features/auth";
-// Both /download-plan routes share a response model.
 import type { DiffusionDownloadPlan, LoraSpecInput } from "@/features/images/api";
 import type { CosmosGuardrailStatus } from "./cosmos-guardrail";
 import { apiUrl } from "@/lib/api-base";
@@ -12,18 +11,14 @@ import { parseLoadJson } from "@/lib/multi-model-refusal";
 import { withAllowOversizedLoad } from "@/lib/unified-memory-load-refusal";
 import type { RestyleStatusLike } from "./restyle-setup";
 
-// `requested` null = left to the backend; `source` is "auto" or "explicit"; `reason` is the tooltip.
+// A null requested means it was left to the backend.
 export interface VideoResolvedControl {
   value: string | boolean | null;
-  // Absent on backends predating the requested/actual split.
   requested?: string | boolean | null;
   source: "auto" | "explicit";
-  // "applied" also covers nothing asked. Absent on older backends.
   status?: "applied" | "fell_back" | "unsupported";
   reason: string;
-  // "prequant:<repo>/<file>" when a hosted checkpoint was seeded; absent on a runtime quantise.
   artifact?: string | null;
-  // int8_attention only (absent on older backends, sd.cpp, MLX): "on" when the kernel engaged.
   engaged?: boolean;
   impl?: string | null;
   modules?: number;
@@ -36,7 +31,6 @@ export interface VideoGenerationDefaults {
   fps: number;
   fps_range?: [number, number] | null;
   fps_choices?: number[];
-  // Absent on older backends.
   min_num_frames?: number | null;
   max_num_frames?: number | null;
   // Valid frame counts are k * frame_step + frame_offset.
@@ -44,23 +38,15 @@ export interface VideoGenerationDefaults {
   frame_offset: number;
   duration_presets: number[];
   resolution_multiple: number;
-  // (width, height) presets the UI offers; the default comes first.
   resolution_presets: Array<[number, number]>;
-  // Bounds a size off the presets must fit; absent on backends that accept only the presets.
   custom_size_min_pixels?: number | null;
   custom_size_max_pixels?: number | null;
   custom_size_max_aspect?: number | null;
-  // Backend-owned keyframe canvas rule, or null when unsupported.
   canvas_short_edge?: number | null;
   canvas_max_pixels?: number | null;
-  // Image-to-video families without that rule take the preset nearest the first frame's aspect.
   canvas_from_presets?: boolean;
-  // True when a keyframe keeps the chosen canvas (MiniMax-H3, as the reference workflow does); "Match source" is
-  // then only an explicit choice, sent as a size. Absent on older backends.
   keyframe_keeps_canvas?: boolean;
-  // The page's Default preset size when it is one of resolution_presets; absent means the first preset.
   default_resolution?: [number, number] | null;
-  // Released schedule shifts, or null when unsupported.
   flow_shift?: number | null;
   audio_flow_shift?: number | null;
   supports_audio_flow_shift?: boolean;
@@ -71,9 +57,7 @@ import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
 export interface VideoStatus {
   resident_load_id?: string | null;
   loaded: boolean;
-  /** Per transformer scheme, why the loaded family or card refuses it (null = nothing known); absent on older backends. */
   precision_options?: Record<string, string | null> | null;
-  /** The GPU index precision_options was judged on (probe verdicts are per card); null when unknown. */
   precision_options_card?: number | null;
   repo_id: string | null;
   display_repo_id?: string | null;
@@ -86,7 +70,6 @@ export interface VideoStatus {
   dtype: string | null;
   model_kind?: string | null;
   engine?: "diffusers" | "sd_cpp" | null;
-  // Selected GGUF quant; newer backends report it separately from the compute dtype.
   gguf_variant?: string | null;
   offload_policy?: string | null;
   vae_tiling: boolean;
@@ -101,55 +84,42 @@ export interface VideoStatus {
     planned_skips?: number;
     stats?: { calls?: number; computed?: number; skipped?: number };
   } | null;
-  // null for bf16.
   transformer_quant?: string | null;
   transformer_quant_backend?: string | null;
   transformer_quant_backend_reason?: string | null;
-  // null for dense bf16.
   text_encoder_quant?: string | null;
   has_audio: boolean;
   supports_cfg: boolean;
   supports_keyframes?: boolean;
-  // First frame: all i2v families; last: MiniMax-H3 only; older backends: supports_keyframes.
+  // First frame: all i2v families; last: MiniMax-H3 only; older backends send supports_keyframes.
   supports_first_frame?: boolean;
   supports_last_frame?: boolean;
   supports_references?: boolean;
   supports_video_continuation?: boolean;
   h3_task?: string | null;
   defaults?: VideoGenerationDefaults | null;
-  // One or two sentences on how the loaded model reads prompts; null when it has no tip.
   prompt_hint?: string | null;
-  // Per-control provenance keyed by control name, read by the "Auto: X" badges. Null when
-  // nothing is loaded or the backend does not record it.
-  // The names are memory_mode, speed_mode, attention_backend, int8_attention and transformer_cache.
   resolved?: Record<string, VideoResolvedControl> | null;
-  // A damaged model file the load refused, for a warning toast; absent on older backends.
   load_notice?: string | null;
-  // Adapters merged into the denoiser at load (VideoLoadRequest.loras); absent on an older backend.
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
   lora_refusal?: string | null;
   lora_fuse?: string | null;
   lora_strength_in_place?: boolean;
-  // LoRAs the loaded model can drop and take back without a reload.
   switchable_loras?: string[];
-  // Multi-card placement and why; null for a one-card load.
   multi_gpu?: MultiGpuStatus | null;
 }
 
 export interface VideoGenerateProgress {
   active: boolean;
-  // Terminal phases carry the background job's outcome.
   phase?: string | null;
   step: number;
   total: number;
   eta_seconds?: number | null;
-  // Small JPEG data URL of the first frame, plus a counter that moves with each one.
   preview?: string | null;
   preview_seq?: number;
   video?: GalleryVideo | null;
   error?: string | null;
-  // The job this progress belongs to; absent on older backends.
   video_id?: string | null;
 }
 
@@ -165,22 +135,17 @@ export interface VideoLoadProgress {
   downloaded_bytes: number;
   expected_bytes?: number | null;
   error?: string | null;
-  /** Absent on an older backend. */
   error_code?: string | null;
 }
 
 export interface VideoLoadRequest {
   model_path: string;
   display_repo_id?: string;
-  // Required for gguf / single_file; omitted for a from_pretrained pipeline.
   gguf_filename?: string;
-  // Omit to auto-detect from gguf_filename: gguf, single_file (safetensors transformer, any repo)
-  // or pipeline (restricted to unsloth/ repos or family bases).
   model_kind?: "gguf" | "single_file" | "pipeline";
   base_repo?: string;
   family_override?: string;
   hf_token?: string;
-  // Advanced load-time tuning; omit for the backend's auto defaults.
   memory_mode?: "auto" | "fast" | "balanced" | "low_vram";
   speed_mode?: "off" | "eager" | "default" | "max";
   attention_backend?:
@@ -202,21 +167,17 @@ export interface VideoLoadRequest {
   // Omit for the hardware ladder; "none" pins bf16. GGUF / single-file carry their own.
   transformer_quant?: "none" | "fp8" | "int8" | "nvfp4" | "mxfp8";
   h3_task?: "fl2va" | "ref2va";
-  // Omit for automatic. Neither engine shards, so several cards resolve to the one with most free VRAM.
   gpu_ids?: number[];
-  // Text-encoder precision. Omit for the family default (the hosted quantized encoder ComfyUI's template matches);
-  // "none" keeps the dense bf16 encoder. An explicit scheme is refused with a 409 when the host cannot run it.
+  // Omit for the family default; "none" keeps dense bf16; a scheme the host can't run gets a 409.
   text_encoder_quant?: "none" | "fp8" | "fp8_dynamic" | "int8" | "nvfp4";
-  // Omitted = refuse as usual; withAllowOversizedLoad fills it from the persisted setting.
   allow_oversized_load?: boolean;
-  // Catalog ids merged into the bf16 denoiser at load, so a new set or weight needs a reload. Pipeline loads only.
   loras?: LoraSpecInput[];
 }
 
 export interface VideoReferenceVideo {
   // Base64/data-URL video file, 2 to 15 seconds.
   video: string;
-  // Omitted takes the soundtrack embedded in the file.
+  // Omitted takes the file's embedded soundtrack.
   audio?: string;
   // Both endpoints are required together; duration must be 2 to 15s.
   trim_start_seconds?: number;
@@ -225,11 +186,10 @@ export interface VideoReferenceVideo {
 
 export interface VideoGenerateRequest {
   prompt: string;
-  // Omitted = the server default (on).
+  // Omitted means on.
   live_preview?: boolean;
   negative_prompt?: string;
-  // Width, height, num_frames and fps default per family; if sent, num_frames is k times frame_step
-  // plus 1, width/height a preset or resolution_multiple in custom_size bounds, else 422.
+  // If sent, num_frames is k*frame_step+1; size is a preset or fits custom_size and resolution_multiple, else 422.
   width?: number;
   height?: number;
   num_frames?: number;
@@ -243,9 +203,7 @@ export interface VideoGenerateRequest {
   reference_images?: string[];
   reference_videos?: VideoReferenceVideo[];
   reference_audios?: string[];
-  // "max" uses Diffusers' 2048px short-edge policy; "match" uses the clip area.
   reference_image_size?: "match" | "max";
-  // Video schedule shift, and the audio one (Diffusers engine only).
   flow_shift?: number;
   audio_flow_shift?: number;
   continuation_video?: string;
@@ -268,43 +226,34 @@ export interface GalleryVideo {
   guidance: number;
   seed: number;
   has_audio: boolean;
-  // Absent on older clips.
   conditioning?: string | null;
   flow_shift?: number | null;
   audio_flow_shift?: number | null;
   model?: string | null;
-  // ENGAGED load-time values, so the recipe names its precision after unload. Absent on older sidecars.
+  // Values that engaged at load, not the requested ones; absent on older sidecars.
   model_kind?: string | null;
   gguf_filename?: string | null;
   transformer_quant?: string | null;
   text_encoder_quant?: string | null;
   memory_mode?: string | null;
   offload_policy?: string | null;
-  // Adapters the load baked in; absent on older sidecars.
   baked_loras?: string[];
   created_at: string;
-  // Library state, not recipe; absent on older sidecars.
   pinned?: boolean;
   archived?: boolean;
-  /** The server's unpinned sort key: the drag key, else the file mtime. */
   order_at?: number | null;
 }
 
-// The saved record arrives via getVideoGenerateProgress at phase "completed".
-// "queued": a busy engine holds it in the server FIFO; poll getVideoQueue until it starts.
 export interface VideoGenerateResponse {
   status: "started" | "queued";
-  // Always null (kept for response-shape compatibility).
   video?: GalleryVideo | null;
-  // Absent on older backends, which answered a busy engine with a 409.
   video_id?: string;
   // 1-based, 1 = next to start.
   queue_position?: number | null;
-  // Seconds until it STARTS; null when unknown.
+  // Seconds until it STARTS.
   eta_seconds?: number | null;
 }
 
-// The caller's own waiting jobs; one leaves the list (or reads "starting") once it renders.
 export interface VideoQueueJob {
   video_id: string;
   status: "queued" | "starting" | "failed" | "cancelled";
@@ -337,15 +286,13 @@ export async function getVideoLoadProgress(
   );
 }
 
-/** Adds `preview=1` only from a visible page: the server skips all live-preview work for a render
- *  no visible page polls, and resumes at the next poll that asks. */
+/** Adds preview=1 only from a visible page, so the server skips unwatched preview work. */
 function withPreviewWatch(url: string): string {
   if (globalThis.document?.visibilityState !== "visible") return url;
   return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
 }
 
-/** With `videoId`, a clip that already ended answers with its own outcome even after a
- *  successor took the progress record. */
+/** With videoId, an ended clip still reports its outcome after a successor starts. */
 export async function getVideoGenerateProgress(
   videoId?: string,
   signal?: AbortSignal,
@@ -357,7 +304,6 @@ export async function getVideoGenerateProgress(
 }
 
 export async function loadVideoModel(body: VideoLoadRequest): Promise<VideoStatus> {
-  // This POST only starts the load; load-progress settles the notice. See images.
   return withBackgroundLoadNotice(
     "video",
     body.model_path,
@@ -385,7 +331,6 @@ export async function getVideoDownloadPlan(
   );
 }
 
-/** Returns once accepted: a clip takes minutes and the secure tunnel caps responses near 100s. */
 export async function generateVideo(
   body: VideoGenerateRequest,
 ): Promise<VideoGenerateResponse> {
@@ -405,8 +350,6 @@ export async function getVideoQueue(signal?: AbortSignal): Promise<VideoQueueJob
   return body.jobs ?? [];
 }
 
-/** Best-effort: stops at the next step boundary; the caller maps the sentinel to a 409.
- *  With `videoId`, drops that queued job instead. */
 export async function cancelVideoGeneration(videoId?: string): Promise<{ cancelled: boolean }> {
   return parseJson(
     await authFetch(
@@ -431,7 +374,6 @@ export interface VideoGalleryPage {
   has_more: boolean;
 }
 
-/** `archived`: false is the strip, true is the archive. */
 export async function getVideoGallery(
   offset = 0,
   limit = 50,
@@ -444,8 +386,6 @@ export async function getVideoGallery(
   );
 }
 
-/** Pin/unpin or archive/restore one clip; omitted flags are left alone. Returns the new record. */
-/** `afterId` null = front. The server also decides the pin. */
 export async function moveGalleryVideo(id: string, afterId: string | null): Promise<GalleryVideo> {
   return parseJson(
     await authFetch(`/api/inference/video/gallery/${id}/move`, {
@@ -492,8 +432,6 @@ export async function clearVideoGallery(): Promise<void> {
   if (!res.ok) throw new Error(await readFastApiError(res));
 }
 
-/** res.blob() would download a whole MP4 before playback and pin it; the file route streams
- * ranges but is bearer-gated, so mint a short-lived signed link. */
 export async function fetchGalleryVideoSignedUrl(id: string): Promise<string> {
   const res = await authFetch(
     `/api/inference/video/gallery/${encodeURIComponent(id)}/signed-url`,
@@ -501,11 +439,10 @@ export async function fetchGalleryVideoSignedUrl(id: string): Promise<string> {
   if (!res.ok) throw new Error(await readFastApiError(res));
   const body = (await res.json()) as { url?: string };
   if (!body.url) throw new Error("The server returned no video link.");
-  // Absolute because consumers bypass authFetch and Tauri resolves relative paths to the webview.
+  // Absolute URL: Tauri resolves relative paths to the webview.
   return apiUrl(body.url);
 }
 
-/** Bearer-gated, so hold the bytes in a revocable object URL. */
 export async function fetchGalleryVideoThumbnail(
   id: string,
 ): Promise<{ url: string; bytes: number }> {
@@ -519,8 +456,7 @@ export async function fetchGalleryVideoThumbnail(
   return { url: URL.createObjectURL(blob), bytes: blob.size };
 }
 
-/** Server-side transcode for the Download menu (WebM / GIF). The backend 501s with a readable
- *  message when the codec is unavailable. */
+/** Server-side transcode for Download; 501 if the codec is unavailable. */
 export async function fetchGalleryVideoExport(
   id: string,
   format: "webm" | "gif",
@@ -537,7 +473,7 @@ export interface VideoRestyleProgress {
   pending?: boolean;
   id?: string;
   phase: string | null;
-  // Latent frames done out of total; Cosmos3 makes one per 4 output frames.
+  // step and total count latent frames.
   step?: number;
   total?: number;
   num_frames?: number;
@@ -571,7 +507,6 @@ export async function fetchVideoRestyleStatus(): Promise<VideoRestyleStatus> {
   return parseJson(await authFetch("/api/inference/video/restyle/status"));
 }
 
-/** Install whatever Restyle is missing (server, weights); progress arrives through the status. */
 export async function startVideoRestyleSetup(hfToken?: string): Promise<VideoRestyleStatus> {
   return parseJson(
     await authFetch("/api/inference/video/restyle/setup", {
@@ -595,7 +530,6 @@ function restyleForm(video?: File | null, frames?: File[]): FormData {
   return form;
 }
 
-/** The frames a restyle would use and one of them with its edge control. Runs no model. */
 export async function previewVideoRestyle(input: {
   video?: File | null;
   frames?: File[];

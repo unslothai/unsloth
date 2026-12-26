@@ -39,15 +39,13 @@ export function DocumentStatusChip({
   stage?: string | null;
   error?: string | null;
   onRemove?: () => void;
-  /** Makes the name a button that opens the source. */
   onOpen?: () => void;
-  /** Hands that button to a viewer that owns its own open state (e.g. a dialog trigger). */
+  /** For a viewer that owns its open state, e.g. a dialog trigger. */
   openTrigger?: (trigger: ReactElement) => ReactNode;
   onRetry?: () => void;
   /** Hover text; an error still wins. */
   title?: string;
-  /** Indexed for the whole project rather than this one chat: swap the file
-   * glyph for a folder so the two scopes are told apart at a glance. */
+  /** Indexed for the whole project, not just this chat. */
   shared?: boolean;
 }) {
   const processing = status === "pending" || status === "running";
@@ -104,7 +102,6 @@ export function DocumentStatusChip({
           Retry
         </button>
       ) : null}
-      {/* spinner while indexing, else close button */}
       {processing ? (
         <span className="flex shrink-0 items-center gap-1 text-ui-10 text-muted-foreground">
           {progress != null

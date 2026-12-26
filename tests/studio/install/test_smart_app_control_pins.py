@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins Windows to native builds Smart App Control was seen to accept."""
+"""Windows pins to native builds Smart App Control accepted."""
 
 import re
 from pathlib import Path
@@ -82,7 +82,7 @@ def _exact(specifier):
     "env", WINDOWS, ids = lambda env: env["platform_machine"] + env["python_version"]
 )
 def test_no_requirement_file_fights_the_windows_versions(env):
-    """Studio's steps read their file together with constraints.txt: two different versions fail the install."""
+    """Studio reads each file with constraints.txt: two different versions fail the install."""
     fixed = dict(_live(_file_rows(REQUIREMENTS / "single-env" / "constraints.txt"), env))
     clashes = []
     for path in sorted(REQUIREMENTS.rglob("*.txt")):
@@ -116,3 +116,14 @@ def test_pip_limits_are_the_versions_of_studio(env):
         (top,) = [part.version for part in limit if part.operator == "<="]
         studio = [part.version for part in fixed[name] if part.operator in ("==", "<=")]
         assert studio == [top], f"{name}: pip up to {top}, Studio {studio}"
+
+
+@pytest.mark.parametrize(
+    "env", WINDOWS, ids = lambda env: env["platform_machine"] + env["python_version"]
+)
+@pytest.mark.parametrize("file", ["single-env/constraints.txt", "no-torch-runtime.txt"])
+def test_an_update_leaves_the_pyyaml_of_an_older_installation(file, env):
+    """`unsloth.exe` up to 2026.8.22 loads PyYAML during its update; on D: with temp on C:, uv and pip cannot move it away."""
+    allowed = dict(_live(_file_rows(REQUIREMENTS / file), env))["pyyaml"]
+    assert allowed.contains("6.0.3")
+    assert allowed.contains("6.0.5")

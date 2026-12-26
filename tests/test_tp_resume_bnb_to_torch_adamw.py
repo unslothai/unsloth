@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A tensor parallel checkpoint written with bitsandbytes AdamW resumes into torch AdamW (Studio steps sharded
-full finetunes with torch AdamW): the moments carry over and the next step runs."""
-
 import os
 import sys
 

@@ -19,7 +19,7 @@ interface Entry {
   order: number;
 }
 
-/** One immutable key per intent prevents tabs from overwriting each other's queues. */
+/** One immutable key per intent, so tabs cannot overwrite each other. */
 export function createPinnedChatsJournal(storage: Storage, scope: string) {
   const prefix = `${PIN_JOURNAL_PREFIX}${encodeURIComponent(scope)}:`;
   const seedKey = `${prefix}fallback:seed:${createNavigationNonce()}`;
@@ -87,9 +87,9 @@ export function createPinnedChatsJournal(storage: Storage, scope: string) {
       const key = keyOf(operation);
       let order = storedOrder(key);
       if (order === undefined) {
-        // Seen here and gone now: another tab acknowledged or cancelled it. Never recreate it.
+        // Seen but gone: another tab acked or cancelled it; never recreate.
         if (observed[kind].has(key)) return;
-        // A trimmed pin keeps its slot: it must replay before the unpin fencing its server ID.
+        // A trimmed pin keeps its slot, to replay before the unpin fencing it.
         let next: number | undefined;
         for (const later of operations.slice(index + 1)) {
           next = storedOrder(keyOf(later));
@@ -107,7 +107,6 @@ export function createPinnedChatsJournal(storage: Storage, scope: string) {
       previous = order;
       keep.add(key);
     });
-    // A fallback seed is needed even before the first offline mutation.
     if (
       kind === "fallback" &&
       baseIds !== undefined &&
@@ -118,7 +117,7 @@ export function createPinnedChatsJournal(storage: Storage, scope: string) {
       lastOrder = Math.max(Date.now(), lastOrder + 1);
       storage.setItem(key, JSON.stringify({ baseIds, order: lastOrder }));
     }
-    // Only acknowledge entries seen here: another tab may have appended one mid-request.
+    // Only drop entries seen here: another tab may append.
     for (const key of observed[kind]) {
       if (!keep.has(key)) {
         storage.removeItem(key);

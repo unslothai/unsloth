@@ -74,16 +74,19 @@ def test_both_torch214_locks_share_one_torch_build():
 
 
 @_LINUX
-def test_torch214_vllm_lock_overrides_only_torch(monkeypatch):
+def test_torch214_locks_override_only_the_named_package(monkeypatch):
     _studio_torch(monkeypatch, "2.14.1+cu130")
-    assert install.profile("vllm")["overrides"] == ("torch",)
-    assert "overrides" not in install.profile("sglang")
-    lock = install.requirements("vllm")
-    overrides = lock.with_suffix(".overrides").read_text(encoding = "utf-8")
-    assert [line for line in overrides.splitlines() if line and not line.startswith("#")] == [
-        "torch==2.14.1"
-    ]
-    assert f"--overrides {lock.stem}.overrides" in lock.read_text(encoding = "utf-8")[:600]
+    for engine, name, pin in (
+        ("vllm", "torch", "torch==2.14.1"),
+        ("sglang", "pillow", "pillow>=13.0.0"),
+    ):
+        assert install.profile(engine)["overrides"] == (name,)
+        lock = install.requirements(engine)
+        overrides = lock.with_suffix(".overrides").read_text(encoding = "utf-8")
+        assert [line for line in overrides.splitlines() if line and not line.startswith("#")] == [
+            pin
+        ]
+        assert f"--overrides {lock.stem}.overrides" in lock.read_text(encoding = "utf-8")[:600]
 
 
 @_LINUX
@@ -158,7 +161,8 @@ def test_install_passes_the_release_overrides_to_the_check(monkeypatch, tmp_path
     monkeypatch.setattr(install, "_run", run)
     for torch, engine, expected in (
         ("2.14.1+cu130", "vllm", "torch"),
-        ("2.14.1+cu130", "sglang", ""),
+        ("2.14.1+cu130", "sglang", "pillow"),
+        ("2.13.0+cu130", "sglang", ""),
         ("2.13.0+cu130", "vllm", ""),
     ):
         calls.clear()

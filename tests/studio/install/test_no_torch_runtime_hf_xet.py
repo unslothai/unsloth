@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF-only installs apply no-torch-runtime.txt with --no-deps, so Hub extras must be declared."""
-
 from __future__ import annotations
 
 import pathlib
@@ -16,11 +14,11 @@ STUDIO_TXT = REPO_ROOT / "studio" / "backend" / "requirements" / "studio.txt"
 CONSTRAINTS = REPO_ROOT / "studio" / "backend" / "requirements" / "single-env" / "constraints.txt"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 
-# Machines hf-xet ships a wheel for, as of 1.6.0; off-list resolves the maturin sdist instead.
+# Machines with hf-xet wheels as of 1.6.0; others resolve the maturin sdist.
 WHEELED_MACHINES = ("x86_64", "amd64", "AMD64", "arm64", "aarch64", "ARM64")
 UNWHEELED_MACHINES = ("ppc64le", "s390x", "i686", "armv7l", "riscv64")
 
-# huggingface-hub 1.32's own floor, which --no-deps leaves nothing else to enforce.
+# huggingface-hub 1.32's floor, which --no-deps leaves nothing else to enforce.
 HUB_HF_XET_FLOOR = "1.5.2"
 
 ALL_FILES = (NO_TORCH_RUNTIME, STUDIO_TXT, CONSTRAINTS)
@@ -49,7 +47,6 @@ def _hf_xet_rows(path: pathlib.Path) -> list[Requirement]:
 
 
 def _is_windows_row(row: Requirement) -> bool:
-    """The version for Smart App Control, beside the row for every system."""
     return 'sys_platform == "win32"' in str(row.marker)
 
 
@@ -58,7 +55,7 @@ def _hf_xet_requirements(path: pathlib.Path) -> list[Requirement]:
 
 
 def _env(python_version: str, machine: str) -> dict[str, str]:
-    """Full environment: an absent platform_machine makes the arch assertions read as the runner."""
+    """An absent platform_machine would make arch assertions read as the runner."""
     return {
         "python_version": python_version,
         "python_full_version": python_version + ".0",
@@ -92,7 +89,6 @@ def test_every_hf_xet_pin_is_declared_once_and_marked(path: pathlib.Path):
 
 @pytest.mark.parametrize("path", ALL_FILES + (PYPROJECT,), ids = lambda p: p.name)
 def test_hf_xet_pins_are_python_310_plus_only(path: pathlib.Path):
-    """hf-xet is gated to 3.10+ though 3.9 has wheels; no install path picks 3.9, so the old pin stays."""
     marker = _hf_xet_requirements(path)[0].marker
     assert marker.evaluate(_env("3.9", "x86_64")) is False
     assert marker.evaluate(_env("3.10", "x86_64")) is True
@@ -101,7 +97,6 @@ def test_hf_xet_pins_are_python_310_plus_only(path: pathlib.Path):
 
 @pytest.mark.parametrize("path", ALL_FILES + (PYPROJECT,), ids = lambda p: p.name)
 def test_hf_xet_pins_only_ask_for_machines_with_wheels(path: pathlib.Path):
-    """A machine with no hf-xet wheel must not be asked for it: the fallback is a maturin build."""
     marker = _hf_xet_requirements(path)[0].marker
     for machine in WHEELED_MACHINES:
         assert marker.evaluate(_env("3.12", machine)) is True, machine
@@ -128,7 +123,7 @@ def test_hf_xet_floor_is_not_below_the_hub_requirement(path: pathlib.Path):
 
 
 def test_the_four_declarations_agree():
-    # constraints.txt leaves Windows to its own row there: two rows must not overlap.
+    # constraints.txt leaves Windows to its own row: two rows must not overlap.
     windows = ' and (sys_platform != "win32" or python_version < "3.12")'
     pins = {
         p.name: str(_hf_xet_requirements(p)[0]).replace(windows, "")
@@ -147,5 +142,5 @@ def test_windows_rows_only_narrow_the_version_there(path: pathlib.Path):
     assert not row.marker.evaluate({**_env("3.9", "AMD64"), **windows})
     assert not row.marker.evaluate(_env("3.13", "x86_64"))
     assert "1.5.1" not in row.specifier and "2.0" not in row.specifier
-    if path == PYPROJECT:  # constraints.txt asks for nothing
+    if path == PYPROJECT:
         assert not row.marker.evaluate({**_env("3.13", "x86"), **windows}), "no wheel, a Rust build"
