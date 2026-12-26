@@ -122,6 +122,18 @@ def test_report_low_precision_quiet_when_fp8_applied(monkeypatch):
     assert recorded == []
 
 
+def test_fp8_base_on_int8_kernels_does_not_warn(monkeypatch):
+    trainer, recorded, module = _trainer("fp8", _model({"quant_method": "fp8"}))
+    trainer._applied_base_precision = module.applied_base_precision(
+        "fp8", {"Linear[Float8Tensor]": 196}
+    )
+    monkeypatch.setattr(
+        module, "low_precision_module_counts", lambda model: {"Linear[fp8_lora]": 195}
+    )
+    trainer._report_low_precision()
+    assert recorded == []
+
+
 def test_report_low_precision_default_precision_untouched(monkeypatch):
     trainer, recorded, module = _trainer("default", _model({"quant_method": "bitsandbytes"}))
     calls = []

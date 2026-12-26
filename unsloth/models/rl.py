@@ -6448,8 +6448,8 @@ def _text_prepended_position_ids(position_ids):
 class _CompiledBlockCheck:
     """Hooks run each block inside the model's forward, where hybrid mixers still know the document borders."""
 
-    def __init__(self, blocks, first, compiled):
-        self.first, self.compiled, self.honored = first, compiled, True
+    def __init__(self, blocks, length, compiled):
+        self.length, self.compiled, self.honored = length, compiled, True
         self.row, self.packed, self.moved = None, {}, {}
         self.hooks = [
             block.register_forward_hook(self, with_kwargs = True, prepend = True) for block in blocks
@@ -6457,7 +6457,7 @@ class _CompiledBlockCheck:
 
     def second(self, out):
         out = out[0] if isinstance(out, (tuple, list)) else out
-        return out[..., self.first :, :].float()
+        return out[..., -self.length :, :].float()
 
     def run(self, block, hidden_states, args, kwargs):
         shared = kwargs.get("shared_kv_states")
@@ -6483,6 +6483,38 @@ class _CompiledBlockCheck:
                 leak = self.run(block, hidden_states, args, kwargs) - self.second(out)
             control = self.moved.pop(block).abs().mean()
             self.honored &= bool(leak.abs().mean() <= 0.2 * control)
+
+
+class _LayerCheck(_CompiledBlockCheck):
+    """The same question for every decoder layer by itself, on the input it had in the packed row."""
+
+    def __init__(self, backbone, length):
+        lists = [getattr(module, "layers", None) for module in backbone.modules()]
+        layers = [x for layers in lists if isinstance(layers, torch.nn.ModuleList) for x in layers]
+        super().__init__(dict.fromkeys(layers), length, None)
+        self.leaks, self.same_inputs = {}, True
+
+    def __call__(self, block, args, kwargs, out):
+        if self.row != "alone":
+            return super().__call__(block, args, kwargs, out)
+        hidden_states, packed = self.packed[block]
+        hidden_states = hidden_states[..., -self.length :, :]
+        start = (args[0] if args else kwargs["hidden_states"]).float()
+        gap = (hidden_states.float() - start).abs().mean()
+        self.same_inputs &= bool(gap <= 1e-3 * start.abs().mean())
+        self.leaks[block] = self.run(block, hidden_states, args, kwargs) - packed
+        # Go on from the packed row's values: a mix outside the layers then shows in the next input or the output.
+        if isinstance(out, (tuple, list)):
+            return type(out)([packed.to(out[0].dtype, copy = True), *out[1:]])
+        return packed.to(out.dtype, copy = True)
+
+    def apart(self):
+        return bool(
+            self.same_inputs and self.leaks and self.leaks.keys() == self.moved.keys()
+        ) and all(
+            bool(leak.abs().mean() <= 0.2 * self.moved[block].abs().mean())
+            for block, leak in self.leaks.items()
+        )
 
 
 @torch.no_grad()
@@ -6522,6 +6554,9 @@ def _packing_honored(
     for module in backbone.modules():
         if isinstance(module, torch.nn.modules.dropout._DropoutNd):
             module.training = False
+            # GPT-2's attention takes only the rate from its Dropout module.
+            rates.append((module, "p", module.p))
+            module.p = 0.0
         # Functional dropout (`p = self.attention_dropout if self.training`, Seed-OSS's residual_dropout).
         for attr, value in list(vars(module).items()):
             if "dropout" in attr and type(value) is float and value > 0:
@@ -6555,7 +6590,7 @@ def _packing_honored(
     # Compiling every block for these short rows took minutes: the model runs uncompiled, one block per kind compiles.
     blocks = getattr(block_compile, "compiled_block_kinds", lambda model: [])(backbone)
     stock = functools.partial(quiet, stock = True) if blocks else quiet
-    check = _CompiledBlockCheck(blocks, first, quiet) if blocks and compiled_blocks else None
+    check = _CompiledBlockCheck(blocks, second, quiet) if blocks and compiled_blocks else None
     try:
         arange = lambda n: torch.arange(n, device = device)[None]
         positions = torch.cat([arange(first), arange(second)], dim = 1)
@@ -6566,12 +6601,51 @@ def _packing_honored(
             with stock():
                 return hidden(*inputs)[0]
 
-        packed = run("packed", ids, positions, [first, second])[first:]
-        alone = run(None, ids[:, first:], arange(second), [second])
-        crossed = run("crossed", ids, arange(first + second), [first + second])[first:]
+        def three_rows():
+            packed = run("packed", ids, positions, [first, second])[first:]
+            alone = run("alone", ids[:, first:], arange(second), [second])
+            return (
+                packed,
+                alone,
+                run("crossed", ids, arange(first + second), [first + second])[first:],
+            )
+
+        def first_text_stays_out():
+            # Another first text, all else unchanged. `control` below also moves the second text to later positions:
+            # learned positions make that so large that a full leak was 0.01 of it (BigBird, GPT-1, RemBERT, XLM).
+            other = ids.clone()
+            other[:, :first] = 10 + (ids[:, :first] - 10 + 7) % (min(vocab, 32000) - 10)
+            moved = run(None, other, positions, [first, second])[first:] - packed
+            if not bool(moved.any()):
+                return True
+            free = run(None, other, arange(first + second), [first + second])[first:] - crossed
+            return bool(moved.abs().mean() <= 0.2 * free.abs().mean())
+
+        packed, alone, crossed = three_rows()
         leak = (packed - alone).abs().mean()
         control = (crossed - alone).abs().mean()
-        honored = bool(torch.isfinite(leak)) and bool(control > 0) and bool(leak <= 0.2 * control)
+        measured = bool(torch.isfinite(leak)) and bool(control > 0)
+        honored = measured and bool(leak <= 0.2 * control) and first_text_stays_out()
+        if measured and not honored:
+            # Rounding depends on the row's shape and can send tokens to other experts, more with every layer
+            # (Gemma 4 26B copies in bf16: 0.2 to 0.6 of the control). Layer by layer it cannot add up.
+            compiled_check = check
+            if check is not None:
+                check.row = None  # its hooks stay on the layers for the compiled row below
+            try:
+                check = _LayerCheck(backbone, second)
+                packed, alone, _ = three_rows()
+                gap = (packed - alone).abs().mean()
+                honored = check.apart() and bool(gap <= 0.01 * packed.abs().mean())
+            except Exception as error:
+                honored = False
+                logger.info(
+                    f"Unsloth: packed-row check of single layers failed ({type(error).__name__}: {error})."
+                )
+            finally:
+                for hook in check.hooks if check is not compiled_check else ():
+                    hook.remove()
+                check = compiled_check
         if honored and check is not None:
             run("compiled", ids, positions, [first, second])
             honored = check.honored
