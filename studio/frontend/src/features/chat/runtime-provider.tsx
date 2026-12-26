@@ -442,6 +442,10 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
     return this.delegate.remove(attachment);
   }
 
+  read(attachment: PendingAttachment): Promise<CompleteAttachment> {
+    return this.delegate.send(attachment);
+  }
+
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const threadIds = this.getThreadIds();
     const reservationToken = findPreStreamRunReservation(threadIds);
@@ -472,8 +476,7 @@ const MCP_TOOL_IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp"];
 const MCP_LOOKUP_FAILED =
   "Could not read your MCP servers, so the image was not attached. Try again.";
 
-async function mcpToolOnlyEnabled(): Promise<boolean | null> {
-  const state = useChatRuntimeStore.getState();
+export async function mcpToolOnlyEnabled(state = useChatRuntimeStore.getState()): Promise<boolean | null> {
   const checkpoint = state.params.checkpoint;
   const toolsSupported = parseExternalModelId(checkpoint)
     ? externalModelSupportsStudioTools(checkpoint)
@@ -1450,6 +1453,9 @@ function scheduleGenerationRecovery(
     let quoteCut =
       (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
       "quote_cut";
+    let repeating =
+      (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
+      "repeating";
     let currentMetadata = { ...metadata };
     let stopped = false;
     const serverCancel = () => {
@@ -1566,6 +1572,7 @@ function scheduleGenerationRecovery(
         lastEventSeq: run.lastEventSeq,
         lengthLimited,
         quoteCut,
+        repeating,
         firstChunkAt,
         totalChunks,
         usage: recoveryUsage,
@@ -1708,6 +1715,7 @@ function scheduleGenerationRecovery(
                 choices?: Array<{ delta?: unknown }>;
                 context_truncated?: OpenAIChatChunk["context_truncated"];
                 quote_cut?: boolean;
+                repeating?: boolean;
               };
               if (
                 caughtUp(update.run) &&
@@ -1818,6 +1826,7 @@ function scheduleGenerationRecovery(
                 };
               }
               if (chunk.quote_cut === true) quoteCut = true;
+              if (chunk.repeating === true) repeating = true;
               if (chunk.usage) recoveryUsage = chunk.usage;
               if (chunk.timings) recoveryTimings = chunk.timings;
               if (typeof chunk.usage?.completion_tokens === "number") {

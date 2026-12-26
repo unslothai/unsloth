@@ -49,6 +49,7 @@ _STOP_LABELS = {
     "context_window": "Response filled the model's context window",
     "empty": "The model returned an empty response",
     "quote_cut": "This response may have ended early",
+    "repeating": "Stopped because the model kept repeating the same text",
 }
 
 # Mirrors fromThreadMessageLike; JS "." stops at line breaks, so a data URL with one is dropped.
