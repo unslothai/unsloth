@@ -5,20 +5,16 @@ import type { WallExample } from "@/features/create";
 
 import afterglow from "./afterglow.webp";
 import cake from "./cake.webp";
-import cakeCaramel from "./cake-caramel.webp";
 import cakeChocolate from "./cake-chocolate.webp";
 import cakeLemon from "./cake-lemon.webp";
 import cat from "./cat.webp";
 import cloud from "./cloud.webp";
 import crispy from "./crispy.webp";
-import fisherman from "./fisherman.webp";
 import fox from "./fox.webp";
-import foxAutumn from "./fox-autumn.webp";
-import foxScarf from "./fox-scarf.webp";
-import foxWinter from "./fox-winter.webp";
+import foxHat from "./fox-hat.webp";
+import foxWatercolor from "./fox-watercolor.webp";
 import hello from "./hello.webp";
 import house from "./house.webp";
-import hummingbird from "./hummingbird.webp";
 import leap from "./leap.webp";
 import perfume from "./perfume.webp";
 import poppy from "./poppy.webp";
@@ -29,7 +25,6 @@ import valley from "./valley.webp";
 import waterfall from "./waterfall.webp";
 import yacht from "./yacht.webp";
 import yachtRed from "./yacht-red.webp";
-import yachtStorm from "./yacht-storm.webp";
 import yachtSunset from "./yacht-sunset.webp";
 
 /** What an empty gallery shows: pictures made with Gemini, mostly photographs, and the words that ask for them. */
@@ -38,29 +33,23 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     id: "fox",
     name: "Fox in the forest",
     src: fox,
-    size: [1152, 864],
+    size: [1024, 1024],
     prompt:
-      "Realistic wildlife photograph of a red fox sitting on a mossy log in a green summer forest, looking at the camera, soft morning light, telephoto lens, blurred background",
+      "Realistic wildlife photograph of a red fox sitting on a forest path, bushy tail curled around its feet, looking at the camera, soft green light through tall trees, telephoto lens, blurred background",
     style:
-      "realistic wildlife photograph, soft morning light, telephoto lens, blurred background, natural colors",
+      "realistic wildlife photograph, soft green light through tall trees, telephoto lens, blurred background, natural colors",
     versions: [
       {
-        src: foxWinter,
-        change: "Make it winter, with fresh snow",
+        src: foxHat,
+        change: "Give it a red knitted hat",
         prompt:
-          "Realistic wildlife photograph of a red fox sitting on a snow-covered log in a winter forest, looking at the camera, light snow falling, telephoto lens, blurred background",
+          "Realistic wildlife photograph of a red fox sitting on a forest path, wearing a small red knitted beanie between its ears, bushy tail curled around its feet, looking at the camera, soft green light through tall trees, telephoto lens, blurred background",
       },
       {
-        src: foxAutumn,
-        change: "Make it autumn, with fallen leaves",
+        src: foxWatercolor,
+        change: "Paint it in watercolor",
         prompt:
-          "Realistic wildlife photograph of a red fox sitting on a mossy log in an autumn forest of orange and gold, fallen leaves, looking at the camera, telephoto lens, blurred background",
-      },
-      {
-        src: foxScarf,
-        change: "Give the fox a red scarf",
-        prompt:
-          "Realistic wildlife photograph of a red fox wearing a small knitted red scarf, sitting on a mossy log in a green summer forest, looking at the camera, telephoto lens, blurred background",
+          "Loose watercolor painting of a red fox sitting on a forest path, bushy tail curled around its feet, looking at the viewer, soft green washes for the trees, textured white paper with visible grain",
       },
     ],
   },
@@ -78,21 +67,21 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     id: "poppy",
     name: "Poppy against the sky",
     src: poppy,
-    size: [864, 1152],
+    size: [832, 1248],
     prompt:
-      "Realistic photograph of a single wild red poppy against a deep blue sky, seen from low in the grass, sunlight glowing through the thin petals",
+      "Realistic photograph of a single wild orange poppy in tall grass against a deep blue sky, seen from low on the ground, sunlight on the crinkled petals",
     style:
-      "realistic nature photograph from a low angle, sunlight shining through, deep blue sky, crisp detail",
+      "realistic nature photograph from a low angle, late sunlight, deep blue sky, crisp detail",
   },
   {
     id: "cat",
-    name: "Black cat",
+    name: "Cat on a rainy day",
     src: cat,
     size: [864, 1152],
     prompt:
-      "Portrait photograph of a sleek black cat with bright amber eyes in front of a deep emerald velvet curtain, soft window light, shallow depth of field",
+      "Realistic photograph of a black cat resting on a stack of old books beside a rainy window, eyes half open, soft gray daylight, raindrops on the glass",
     style:
-      "portrait photograph, deep emerald velvet backdrop, soft window light, shallow depth of field",
+      "realistic photograph, soft gray window light, muted colors, quiet rainy mood, shallow depth of field",
   },
   {
     id: "cake",
@@ -100,27 +89,21 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     src: cake,
     size: [1152, 864],
     prompt:
-      "Realistic food photograph of a tall fluffy vanilla chiffon cake with whipped cream and fresh strawberries, one slice cut to show the airy crumb, pale linen table, soft window light",
+      "Minimalist realistic food photograph of a whole vanilla chiffon cake with one slice cut out, a thin layer of whipped cream and a few strawberries on top, on a plain white plate, off-white table and background, lots of empty space, soft diffused daylight",
     style:
-      "realistic food photograph, pale linen table, soft window light, mouthwatering detail",
+      "minimalist realistic photograph, plain white plate, off-white background, lots of empty space, soft diffused daylight",
     versions: [
       {
         src: cakeChocolate,
-        change: "Make it chocolate, with ganache and cherries",
+        change: "Make it chocolate, with cherries",
         prompt:
-          "Realistic food photograph of a tall chocolate chiffon cake with glossy ganache dripping down the sides and fresh cherries on top, one slice cut, pale linen table, soft window light",
+          "Minimalist realistic food photograph of a whole dark chocolate chiffon cake with one slice cut out, glossy ganache and a few cherries on top, on a plain white plate, off-white table and background, lots of empty space, soft diffused daylight",
       },
       {
         src: cakeLemon,
         change: "Make it lemon, with blueberries",
         prompt:
-          "Realistic food photograph of a tall lemon chiffon cake with shiny lemon glaze, blueberries and candied lemon slices on top, one slice cut, pale linen table, soft window light",
-      },
-      {
-        src: cakeCaramel,
-        change: "Make it coffee, with caramel and almonds",
-        prompt:
-          "Realistic food photograph of a tall coffee chiffon cake with whipped cream, salted caramel sauce and toasted almond flakes on top, one slice cut, pale linen table, soft window light",
+          "Minimalist realistic food photograph of a whole lemon chiffon cake with one slice cut out, a thin lemon glaze, blueberries and two lemon slices on top, on a plain white plate, off-white table and background, lots of empty space, soft diffused daylight",
       },
     ],
   },
@@ -155,16 +138,6 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "street fashion photo from a very low angle, wide lens, bold colors, crisp midday sun, clear blue sky",
   },
   {
-    id: "hummingbird",
-    name: "Hummingbird",
-    src: hummingbird,
-    size: [1024, 1024],
-    prompt:
-      "Realistic macro photograph of a hummingbird hovering at a red hibiscus flower, wings frozen mid-beat, iridescent green feathers, creamy blurred garden background",
-    style:
-      "realistic macro photograph, frozen motion, creamy blurred garden background",
-  },
-  {
     id: "yacht",
     name: "Sailing yacht",
     src: yacht,
@@ -186,23 +159,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
         prompt:
           "Realistic photograph of a classic sailing yacht with white sails on a calm bay at golden hour, warm orange sunset sky, forested cliffs behind, shot from the water",
       },
-      {
-        src: yachtStorm,
-        change: "Make it a stormy sea",
-        prompt:
-          "Realistic photograph of a classic sailing yacht with white sails leaning in the wind on a stormy sea, dark clouds, big waves and spray, forested cliffs behind",
-      },
     ],
-  },
-  {
-    id: "fisherman",
-    name: "Fisherman on the pier",
-    src: fisherman,
-    size: [864, 1152],
-    prompt:
-      "Realistic portrait of an elderly fisherman with a white beard and a navy wool sweater on a foggy harbor pier, soft natural light, 85mm lens, honest skin texture",
-    style:
-      "realistic environmental portrait, soft natural light, fog, 85mm lens, honest skin texture",
   },
   {
     id: "house",

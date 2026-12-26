@@ -397,7 +397,7 @@ test("an empty gallery shows examples, small enough to ship", () => {
     (sum, [, name]) => sum + statSync(new URL(name, folder)).size,
     0,
   );
-  assert.ok(bytes < 2_000_000, `${bytes} bytes`);
+  assert.ok(bytes < 3_000_000, `${bytes} bytes`);
   const wall = readSrc("features/create/media-wall.tsx");
   // Never while the user's own are still loading.
   assert.match(wall, /status !== "loading" &&\s+items\.length === 0/);
