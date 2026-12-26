@@ -129,7 +129,6 @@ export function DraftCard({ draft, only, suggested, pick, app, onAdded, onSignIn
   }
 
   const started = useRef(false);
-  // Closing the dialog cancels, like the button.
   useEffect(() => () => {
     run.current += 1;
     started.current = false;
@@ -276,7 +275,6 @@ function ServerReady({ server, checked, pick, onTry, onSettings }: {
     void checked.then(async (ok) => {
       const found = ok === false ? null : await listMcpServerTools(server.id).catch(() => []);
       if (stopped) return;
-      // Settings shows what went wrong and a way to retry.
       if (found) setTools(found);
       else openSettings.current();
     });
