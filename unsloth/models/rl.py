@@ -2614,7 +2614,8 @@ def _grpo_hidden_states_reproduce_logits(model, hidden_states, logits):
     """Whether the head on our hidden states gives the forward's last-position logits; None if it cannot be checked."""
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     head = get_output_embeddings() if callable(get_output_embeddings) else None
-    weight = getattr(head, "weight", None)
+    # Only its shape, dtype and device are read; `.weight` would decode a packed GGUF head.
+    weight = getattr(head, "unsloth_scoring_weight", lambda: getattr(head, "weight", None))()
     if isinstance(weight, torch.Tensor) and weight.dim() == 2:
         config = _unsloth_get_model_config(model)
         for holder in (config, getattr(config, "text_config", None)):
@@ -2650,7 +2651,8 @@ def _grpo_head_input_match_is_decisive(model, hidden_states):
     """Whether .logits == last hidden state proves a returned head input; a square head can map it to itself."""
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     head = get_output_embeddings() if callable(get_output_embeddings) else None
-    weight = getattr(head, "weight", None)
+    # Only its shape, dtype and device are read; `.weight` would decode a packed GGUF head.
+    weight = getattr(head, "unsloth_scoring_weight", lambda: getattr(head, "weight", None))()
     if not isinstance(weight, torch.Tensor) or weight.is_meta or weight.ndim != 2:
         return False
     if weight.shape[0] != hidden_states.shape[-1]:

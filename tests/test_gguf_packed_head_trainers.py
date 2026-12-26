@@ -172,6 +172,13 @@ def test_grpo_reads_the_head_where_it_scores_without_decoding_it(packed, kernels
         gp.UnslothGGUFLinear, "dequantize_weight", lambda *args, **kwargs: pytest.fail("decoded")
     )
     assert not rr._unsloth_grpo_head_hooked(packed)
+    # The check of a model's hidden states multiplies the blocks too.
+    with torch.no_grad():
+        out = packed(input_ids = torch.tensor([[1, 2, 3]]), output_hidden_states = True)
+    states = out.hidden_states[-1]
+    assert rl._grpo_hidden_states_reproduce_logits(packed, states, out.logits) is True
+    assert rl._grpo_hidden_states_reproduce_logits(packed, states, -out.logits) is False
+    assert rl._grpo_head_input_match_is_decisive(packed, states)
     # Each scorer binds its head once through the stand-in, never through the weight itself.
     for source in (
         inspect.getsource(rr.grpo_trainer__get_per_token_logps_and_entropies),
