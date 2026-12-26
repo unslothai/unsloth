@@ -83,8 +83,6 @@ import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 // Off the startup bundle: the settings chunk loads eagerly, this section only when the Chat tab opens.
 
-// Adjustable "+" menu items shown in settings; the list shows them in the user's order. Icons mirror
-// the ones used in the composer + menu itself.
 const PLUS_MENU_ICON_CLASS = "size-[calc(18px*var(--ui-space-scale,1))]";
 const PLUS_MENU_SETTINGS: {
   id: PlusMenuItemId;
@@ -382,6 +380,12 @@ export function ChatTab() {
     });
     return () => window.cancelAnimationFrame(frame);
   }, [consumeScrollTarget, scrollTarget]);
+  const temporaryChatByDefault = useChatPreferencesStore(
+    (state) => state.temporaryChatByDefault,
+  );
+  const setTemporaryChatByDefault = useChatPreferencesStore(
+    (state) => state.setTemporaryChatByDefault,
+  );
   const autoTitle = useChatRuntimeStore((state) => state.autoTitle);
   const setAutoTitle = useChatRuntimeStore((state) => state.setAutoTitle);
   const projectAttachmentTarget = useChatRuntimeStore(
@@ -745,6 +749,17 @@ export function ChatTab() {
             onCheckedChange={(checked) =>
               setProjectAttachmentTarget(checked ? "project" : "thread")
             }
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.temporaryByDefault")}
+          description={t("settings.chat.temporaryByDefaultDescription")}
+          hint={t("settings.chat.temporaryByDefaultHint")}
+        >
+          <Switch
+            aria-label={t("settings.chat.temporaryByDefault")}
+            checked={temporaryChatByDefault}
+            onCheckedChange={setTemporaryChatByDefault}
           />
         </SettingsRow>
         <SettingsRow

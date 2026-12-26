@@ -11,25 +11,21 @@ from models.inference import ChatCompletionRequest, ThinkingConfig
 
 
 def test_thinking_config_defaults_to_disabled():
-    """ThinkingConfig should default to type='disabled'."""
     config = ThinkingConfig()
     assert config.type == "disabled"
 
 
 def test_thinking_config_explicit_disabled():
-    """ThinkingConfig should accept type='disabled'."""
     config = ThinkingConfig(type = "disabled")
     assert config.type == "disabled"
 
 
 def test_thinking_config_explicit_enabled():
-    """ThinkingConfig should accept type='enabled'."""
     config = ThinkingConfig(type = "enabled")
     assert config.type == "enabled"
 
 
 def test_chat_completion_request_with_thinking_disabled():
-    """thinking.type='disabled' should map to enable_thinking=False."""
     req = ChatCompletionRequest.model_validate(
         {
             "model": "test-model",
@@ -43,7 +39,6 @@ def test_chat_completion_request_with_thinking_disabled():
 
 
 def test_chat_completion_request_with_thinking_enabled():
-    """thinking.type='enabled' should map to enable_thinking=True."""
     req = ChatCompletionRequest.model_validate(
         {
             "model": "test-model",
@@ -58,7 +53,6 @@ def test_chat_completion_request_with_thinking_enabled():
 
 
 def test_chat_completion_request_without_thinking():
-    """ChatCompletionRequest should work without thinking parameter."""
     req = ChatCompletionRequest.model_validate(
         {
             "model": "test-model",
@@ -70,7 +64,6 @@ def test_chat_completion_request_without_thinking():
 
 
 def test_chat_completion_request_backward_compatible_enable_thinking():
-    """ChatCompletionRequest should still support enable_thinking."""
     req = ChatCompletionRequest.model_validate(
         {
             "model": "test-model",
@@ -83,8 +76,7 @@ def test_chat_completion_request_backward_compatible_enable_thinking():
 
 
 def test_thinking_overrides_enable_thinking_when_both_provided():
-    """When both thinking and enable_thinking are provided,
-    enable_thinking takes precedence (no override)."""
+    """An explicit enable_thinking takes precedence over thinking."""
     req = ChatCompletionRequest.model_validate(
         {
             "model": "test-model",
@@ -99,7 +91,7 @@ def test_thinking_overrides_enable_thinking_when_both_provided():
 
 
 def test_thinking_mapping_ignores_an_explicitly_null_enable_thinking():
-    """pydantic counts an explicit null as set, so the derived value would outrank the nested controls."""
+    """pydantic counts an explicit null enable_thinking as set."""
     req = ChatCompletionRequest.model_validate(
         {
             "model": "test-model",

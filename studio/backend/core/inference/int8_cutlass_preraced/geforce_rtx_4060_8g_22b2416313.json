@@ -1,0 +1,45 @@
+{
+ "card": {
+  "capability": "8.9",
+  "driver": "cuda13020,nvrm595.112.07",
+  "mem_gib": 8,
+  "name": "NVIDIA GeForce RTX 4060",
+  "power_w": "115"
+ },
+ "format": 1,
+ "key": "NVIDIA GeForce RTX 4060|8.9|mem_gib=8|2.14.1+cu130|13.0|3.8.0|||sustained=large|paired=True|cutlass=auto|quick=True|fill_ties=True|today=(256, 128, 128, 8, 8, 3)+()+fix=True|9c9621df2de3f0f72149",
+ "key_code": "ec4c944e598dcdb84b6e",
+ "library": "1.0.2",
+ "race": {
+  "(28672, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 5,
+   "4096": 12,
+   "512": 1
+  },
+  "(5376, 14336, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 12,
+   "4096": 8,
+   "512": 2
+  },
+  "(5376, 5120, 'torch.float32', 'torch.bfloat16', True)": {
+   "16384": 5,
+   "4096": 10,
+   "512": 2
+  },
+  "(5376, 7168, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 12,
+   "4096": 8,
+   "512": 2
+  },
+  "(7168, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 12,
+   "4096": 1,
+   "512": 10
+  }
+ },
+ "race_code": "9b5ac5a50c6ba015be40",
+ "rows": {},
+ "source": {
+  "note": "Vast RTX 4060 (115 W, driver 595.112.07), 2026-12-25: MiniMax-H3 video layer sizes raced with random weights, scripts/r18v_kit/kern.py"
+ }
+}

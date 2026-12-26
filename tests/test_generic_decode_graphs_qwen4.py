@@ -97,7 +97,7 @@ def _ids(
 
 
 def _compressed(layer):
-    # Independent of GG._compressed_states, so the replay tests catch a helper that drops streams.
+    # Independent of GG._compressed_states, so replay tests catch a helper that drops streams.
     out = []
     for name in ("compressed_states", "compression_tails"):
         streams = layer.__dict__.get(name) or {}
@@ -188,7 +188,6 @@ def test_qwen4_cache_reason(host, model):
 
 @host_only
 def test_qwen4_snapshot_restores_compression_tail(host, model, monkeypatch):
-    # Not vacuous: without the compressed streams in the snapshot, an undone replay advances the tail twice.
     real = GG._snapshot
 
     def without_compressed(cache, rows = True):
@@ -209,8 +208,7 @@ def test_qwen4_snapshot_restores_compression_tail(host, model, monkeypatch):
 
 @host_only
 def test_qwen4_cache_with_compressed_streams_is_not_kept(host, model):
-    # A kept cache makes the next call's prefill take the allocated-stream branch of the indexer update, a
-    # Dynamo recompile of the compiled attention; the call ends without keeping graphs or cache.
+    # A kept cache would make the next call's prefill recompile the compiled attention.
     from transformers import StaticCache
 
     cache = StaticCache(config = model.config, max_cache_len = 32)
@@ -228,8 +226,7 @@ def test_qwen4_cache_with_compressed_streams_is_not_kept(host, model):
 
 
 def _host_table(model, host, monkeypatch):
-    """Stands the PLE n-gram table in for one kept in host RAM: its lookup cannot be recorded (as a real
-    capture refuses the host copy), and only it counts as a host parameter."""
+    """Stands in for a host-RAM PLE table: unrecordable lookup, counted as the only host parameter."""
     tables = [m.ngram_embedding for m in model.modules() if hasattr(m, "ngram_embedding")]
     assert len(tables) == 1
     table = tables[0]
@@ -250,8 +247,7 @@ def _host_table(model, host, monkeypatch):
 @host_only
 @pytest.mark.parametrize("bsz,pads", [(1, ()), (3, (3, 0, 5))])
 def test_qwen4_host_ngram_table_replays(host, model, monkeypatch, bsz, pads):
-    # transformers keeps Qwen4's PLE n-gram table off the GPU (_no_placement_params): every decode step looks
-    # its rows up on the host. The rows are looked up before the replay, so the step still records.
+    # transformers keeps the PLE n-gram table off the GPU, so rows are looked up before the replay.
     model.__dict__.pop(GG._ATTR, None)
     _host_table(model, host, monkeypatch)
     ids, mask = _ids(bsz, pads = pads)
@@ -270,8 +266,61 @@ def test_qwen4_host_ngram_table_replays(host, model, monkeypatch, bsz, pads):
 
 
 @host_only
+@pytest.mark.parametrize("on_card", [False, True])
+@pytest.mark.parametrize("bsz,pads", [(1, ()), (3, (3, 0, 5))])
+def test_qwen4_frozen_ngram_table_replays(host, model, bsz, pads, on_card):
+    # unsloth_zoo's parameter-free table class does a host read that cannot be recorded.
+    frozen = pytest.importorskip("unsloth_zoo.frozen_table_store")
+    (module,) = [m for m in model.modules() if hasattr(m, "ngram_embedding")]
+    real = module.ngram_embedding
+
+    class Store:
+        num_rows = real.num_embeddings
+
+        def resident_on(self, device):
+            return on_card
+
+        def gather(
+            self,
+            ids,
+            dtype = None,
+            host_ids = None,
+        ):
+            if host.recording and not on_card:
+                raise RuntimeError("a host read cannot be recorded")
+            return torch.nn.functional.embedding(ids, real.weight).to(dtype)
+
+    table = frozen.UnslothFrozenTableEmbedding(
+        real.num_embeddings, real.embedding_dim, dtype = real.weight.dtype
+    )
+    table.frozen_table_store = Store()
+    ids, mask = _ids(bsz, pads = pads)
+    new = 24
+    eager = _generate(model, ids, mask, False, new, [])
+    for name in (GG._ATTR, GG._NGRAM_MODULES):
+        model.__dict__.pop(name, None)
+    module.ngram_embedding = table
+    try:
+        graphed = _generate(model, ids, mask, True, new, [])
+        s = GG.stats(model)
+        outside = GG._host_ngram_modules(model)
+        first = GG._fingerprint(model)
+        table.frozen_table_store = Store()
+        other = GG._fingerprint(model)
+    finally:
+        module.ngram_embedding = real
+        for name in (GG._ATTR, GG._NGRAM_MODULES):
+            model.__dict__.pop(name, None)
+    assert torch.equal(eager, graphed), s
+    assert s["captures"] == 1 and s["validations"] == 1 and s["replays"] == new - 2, s
+    assert s["refusals"] == {} and s["check"]["mismatches"] == 0, s
+    assert outside == ([] if on_card else [module])
+    assert first is not None and other != first  # another table re-captures
+
+
+@host_only
 def test_qwen4_host_ngram_rows_are_validated(host, model, monkeypatch):
-    # Rows that differ from the forward's own lookup fail validation: the key stays eager, tokens unchanged.
+    # Rows that differ from the forward's own lookup fail validation: the key stays eager.
     model.__dict__.pop(GG._ATTR, None)
     _host_table(model, host, monkeypatch)
     real = getattr(GG, "_host_ngram_rows", None)
@@ -340,8 +389,6 @@ def test_real_capture_matches_eager_qwen4(monkeypatch):
 
 
 class _HostEmbedding(torch.nn.Module):
-    """Offloaded input embedding: meta weight, rows on the decoder's device; lookups raise while recording."""
-
     def __init__(self, real, host):
         super().__init__()
         self.weight = torch.nn.Parameter(

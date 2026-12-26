@@ -12,7 +12,6 @@ import {
 } from "../src/features/rag/components/source-folder-copy.ts";
 
 test("a source folder's sync line counts files an earlier sync already indexed", () => {
-  // 592 files were indexed before; this pass has gone through 750 of the rest.
   const progress = folderSyncProgress({ discoveredFiles: 7692, syncedFiles: 1342 });
   assert.deepEqual(progress, { synced: 1342, discovered: 7692 });
   assert.equal(folderSyncLabel(1342, 7692), "1342 of 7692 files synced");
@@ -49,13 +48,13 @@ test("a chip that is still indexing never reads 100%", () => {
   assert.equal(runningPercent(0), 0);
 });
 
-test("the Sources tab rows and the folder card use the shared wording", () => {
+test("the Sources tab rows use the shared wording", () => {
   const manager = readFileSync(
     new URL("../src/features/rag/components/linked-folders-manager.tsx", import.meta.url),
     "utf8",
   );
   assert.match(manager, /folderSyncLabel\(/);
-  assert.match(manager, /title=\{running && !failed \? FOLDER_SYNC_HELP : detail\}/);
+  assert.match(manager, /title=\{running \? FOLDER_SYNC_HELP : undefined\}/);
   assert.match(manager, /indexed this sync`/);
   const card = readFileSync(
     new URL("../src/features/rag/components/thread-documents-bar.tsx", import.meta.url),

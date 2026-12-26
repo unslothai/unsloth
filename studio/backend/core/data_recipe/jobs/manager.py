@@ -15,6 +15,7 @@ from core.training.account_jobs import (
     worker_alive,
 )
 from utils.account_context import account_thread
+from utils.paths.path_utils import STAT_SETTLE_NS, settled_stat_key as _stat_key
 import asyncio
 import json
 import os
@@ -130,15 +131,7 @@ class Subscription:
 _SHARD_ROWS_CACHE: dict[str, tuple[tuple, tuple[tuple[str, int], ...]]] = {}
 _SHARD_ROWS_CACHE_MAX = 8
 _SHARD_ROWS_CACHE_LOCK = threading.Lock()
-# A stamp this close to the read may hide a same-tick write, so it is never trusted.
-_SHARD_ROWS_SETTLE_NS = 2_000_000_000
-
-
-def _stat_key(path: str, settled_before_ns: int) -> tuple | None:
-    st = os.stat(path)
-    if st.st_mtime_ns >= settled_before_ns or st.st_ctime_ns >= settled_before_ns:
-        return None
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+_SHARD_ROWS_SETTLE_NS = STAT_SETTLE_NS
 
 
 def _shard_rows_signature(
@@ -230,12 +223,7 @@ class JobManager:
         run: dict,
         internal_api_key_id: int | None = None,
     ) -> str:
-        """Spawn the job subprocess (one at a time, no cap).
-
-        ``internal_api_key_id`` is a workflow-scoped sk-unsloth-* key row id
-        minted by the route layer; revoked on terminal state so the key's
-        live window is no longer than the run.
-        """
+        """internal_api_key_id is revoked when the job reaches a terminal state."""
         validate_recipe_access(recipe)
         model_columns = recipe.get("columns") or []
         model_column_count = 0
@@ -609,13 +597,8 @@ class JobManager:
 
     @job_pump
     def _pump_loop(self) -> None:
-        """Background thread: consume worker events and update the job snapshot.
-
-        Guarded so no single event can end the loop; it is the sole writer of the
-        snapshot the UI polls, so its death would freeze status/SSE.
-        """
-        # Bound once: a later start() swaps in the next run, which has its own pump. Re-reading the
-        # snapshot here let this pump finalize that run as "process exited" and revoke its key.
+        """No event may end this loop: it is the sole writer of the snapshot."""
+        # Bound once: re-reading could finalize a later run and revoke its key.
         snap = self._snapshot()
         if snap is None:
             return

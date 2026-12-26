@@ -564,7 +564,7 @@ export function defaultTaskToolForm(): TaskToolForm {
     skills: "*",
     access: "sandboxed",
     sandboxLevel: "high",
-    maxToolCalls: 50,
+    maxToolCalls: 200,
     maxRunMinutes: 30,
   };
 }

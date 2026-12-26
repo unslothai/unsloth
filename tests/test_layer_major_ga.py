@@ -1,19 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""offload_layers layer-major gradient accumulation through transformers.Trainer (CPU, tiny Llama + LoRA, a stand-in
-block swap): the trained LoRA weights and logged losses are bitwise those of standard accumulation, windows run only
-with an active swap and an eligible trainer, UNSLOTH_OFFLOAD_LAYER_MAJOR = 0 runs none, and auto turns on only after
-measured copy stalls."""
-
 import importlib.util
+import inspect
 import os
 import sys
 import types
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")
@@ -39,7 +35,7 @@ def ga(monkeypatch):
     spec = importlib.util.spec_from_file_location("unsloth_zoo.block_swap_layer_major", path)
     engine = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(engine)
-    # The engine is a leaf module: registering it skips unsloth_zoo's package import (GPU set-up) on this CPU test.
+    # Registering the leaf engine module skips unsloth_zoo's package import and its GPU set-up.
     monkeypatch.setitem(sys.modules, "unsloth_zoo.block_swap_layer_major", engine)
     spec = importlib.util.spec_from_file_location(
         "layer_major_ga_under_test", os.path.join(_ROOT, "unsloth", "models", "_layer_major_ga.py")
@@ -47,15 +43,15 @@ def ga(monkeypatch):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod.run_layer_major is engine.run_layer_major
-    # The module is loaded by path (no package), so its relative import of unsloth.models._utils fails; these
-    # CPU-model tests must not size windows against a GPU the host happens to have.
+    # Loading by path breaks a relative import; windows must not be sized against the host's GPU.
     monkeypatch.setattr(mod, "_usable_cuda_bytes", lambda device: 1 << 40)
-    # Patch transformers.Trainer itself, as Unsloth does (monkeypatch puts the originals back after the test).
-    monkeypatch.setattr(transformers.Trainer, "training_step", transformers.Trainer.training_step)
-    monkeypatch.setattr(
-        transformers.Trainer, "get_batch_samples", transformers.Trainer.get_batch_samples
-    )
-    monkeypatch.setattr(transformers.Trainer, "train", transformers.Trainer.train)
+    # Patch transformers.Trainer itself, as Unsloth does; monkeypatch restores what was there. From the plain
+    # methods: on a Trainer that an earlier test patched, the patch takes its work as done and `mod` never runs.
+    for name in ("__init__", "training_step", "get_batch_samples", "train"):
+        plain = inspect.unwrap(getattr(transformers.Trainer, name))
+        if plain.__name__ == "_unsloth_get_batch_samples":
+            plain = inspect.getclosurevars(plain).nonlocals["original"]
+        monkeypatch.setattr(transformers.Trainer, name, plain)
     mod.patch_layer_major_gradient_accumulation(transformers.Trainer)
     assert getattr(transformers.Trainer.training_step, "_unsloth_layer_major", False)
     torch.set_num_threads(min(4, torch.get_num_threads()))
@@ -63,7 +59,6 @@ def ga(monkeypatch):
 
 
 def _needs_rng_plans(mod):
-    """Tests that expect windows with random draws need an unsloth_zoo engine that keeps them in standard order."""
     if not mod._engine_rng():
         pytest.skip("unsloth_zoo without random-draw plans")
 
@@ -74,8 +69,6 @@ def _needs_router_losses(engine):
 
 
 class _Swap:
-    """Stand-in for unsloth_zoo's BlockSwap: two of four layers swapped, holds recorded, optional stall totals."""
-
     def __init__(self, stall = None):
         self.indices, self.total, self.log = [1, 2], 4, []
         self._tot = {"stall_ms": 0.0, "compute_ms": 0.0}
@@ -93,7 +86,6 @@ class _Swap:
             self._tot["compute_ms"] += 100.0
 
 
-# Mixture-of-experts families: the router load-balancing loss on (TRL's SFTTrainer default), the router trained.
 _MOE = {
     "Qwen3Moe": dict(
         moe_intermediate_size = 32,
@@ -224,7 +216,7 @@ def _train(
         learning_rate = 1e-2,
         logging_steps = 1,
         report_to = [],
-        save_strategy = "no",
+        save_strategy = extra_args.pop("save_strategy", "no"),
         use_cpu = extra_args.pop("use_cpu", True),
         seed = 0,
         dataloader_num_workers = 0,
@@ -265,7 +257,6 @@ def test_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, monkeypatch
     assert w0.keys() == w1.keys()
     for k in w0:
         assert torch.equal(w0[k], w1[k]), k
-    # Each window holds every swapped layer once on the way down and once on the way up.
     assert sw.log.count(("hold", 1)) == 2 * 2 and sw.log.count(("hold", 2)) == 2 * 2
 
 
@@ -284,8 +275,6 @@ def test_trainer_matches_standard_accumulation_bitwise_on_cuda(ga, tmp_path, mon
 
 
 def test_instance_level_training_step_wrappers_see_each_micro_batch_once(ga, tmp_path, monkeypatch):
-    """A diagnostic wrapper on trainer.training_step (UNSLOTH_BATCH_REPORT installs one) counts the trainer
-    loop's calls: each micro-batch once, in order, with the window on."""
     mod, engine = ga
     seen = []
     real_init = transformers.Trainer.__init__
@@ -302,7 +291,7 @@ def test_instance_level_training_step_wrappers_see_each_micro_batch_once(ga, tmp
         self.training_step = counting
 
     monkeypatch.setattr(transformers.Trainer, "__init__", init)
-    # Graphs first: a window refuses a step that still compiles, so a cold run (this test alone) opens none.
+    # Warm up graphs first: a window refuses a step that still compiles.
     _train(mod, tmp_path / "warm", monkeypatch, "0")
     seen.clear()
     engine.layer_major_stats(reset = True)
@@ -315,13 +304,12 @@ def test_instance_level_training_step_wrappers_see_each_micro_batch_once(ga, tmp
 
 
 def test_token_budget_is_ineligible(ga, tmp_path, monkeypatch, capsys):
-    """UNSLOTH_TOKEN_BUDGET splits micro-batches in an instance-level training_step: never under a window."""
     mod, engine = ga
     real_init = transformers.Trainer.__init__
 
     def init(self, *args, **kwargs):
         real_init(self, *args, **kwargs)
-        # As install_token_budget leaves a budget (its splitting training_step aside).
+        # Mimics install_token_budget's state, without its splitting training_step.
         self._unsloth_token_budget_installed = True
         self._unsloth_token_budget_splits = 0
 
@@ -333,8 +321,6 @@ def test_token_budget_is_ineligible(ga, tmp_path, monkeypatch, capsys):
 
 
 def test_token_balance_keeps_windows(ga, tmp_path, monkeypatch):
-    """UNSLOTH_TOKEN_BALANCE (on by default under DDP) only regroups rows in an instance-level get_train_dataloader:
-    windows still run, bitwise equal to standard accumulation over the same balanced batches."""
     mod, engine = ga
     spec = importlib.util.spec_from_file_location(
         "_lmga_token_budget", os.path.join(_ROOT, "unsloth", "utils", "token_budget.py")
@@ -361,8 +347,6 @@ def test_token_balance_keeps_windows(ga, tmp_path, monkeypatch):
 
 
 def test_rewritten_inputs_after_a_window_raise_instead_of_counting_twice(ga, tmp_path, monkeypatch):
-    """An instance-level wrapper that hands training_step new dicts for later micro-batches (after the window
-    accumulated them) is an error, not a second backward."""
     mod, engine = ga
     real_init = transformers.Trainer.__init__
 
@@ -394,7 +378,7 @@ def test_no_block_swap_means_no_window(ga, tmp_path, monkeypatch):
 
 
 def _fixed_collate(rows, length = 20):
-    """Every micro-batch padded to one length: one micro-batch signature, so its random draws are learned once."""
+    """One padded length gives one micro-batch signature, so random draws are learned once."""
     out = _collate(rows)
     pad = length - out["input_ids"].shape[1]
     return {
@@ -424,9 +408,7 @@ def _attention_dropout(p):
 def _head_dropout(kind, p = 0.3):
     def hook(model):
         base = model.get_base_model().model
-        base.norm = torch.nn.Sequential(
-            base.norm, getattr(torch.nn, kind)(p)
-        )  # after the layers: the loss part
+        base.norm = torch.nn.Sequential(base.norm, getattr(torch.nn, kind)(p))
 
     return hook
 
@@ -443,9 +425,6 @@ def _head_dropout(kind, p = 0.3):
     ],
 )
 def test_random_draws_match_standard_accumulation_bitwise(ga, tmp_path, monkeypatch, capsys, case):
-    """lora_dropout, config attention dropout, NEFTune noise and every dropout kind (here in the head, the loss
-    part): the first step is standard and teaches the window each micro-batch's draws, the later steps run windows,
-    and losses and LoRA weights are bitwise those of UNSLOTH_OFFLOAD_LAYER_MAJOR = 0."""
     mod, engine = ga
     _needs_rng_plans(mod)
     kw = {"collate": _fixed_collate, "steps": 3}
@@ -481,8 +460,6 @@ def test_trl_sft_trainer_with_lora_dropout_matches_standard_bitwise(ga, tmp_path
 
 
 def test_new_micro_batch_shapes_with_dropout_are_learned_first(ga, tmp_path, monkeypatch):
-    """Dynamic padding: a step with a micro-batch shape whose draws were not seen runs the standard way (and is
-    learned); every step stays bitwise."""
     mod, engine = ga
     _needs_rng_plans(mod)
     engine.layer_major_stats(reset = True)
@@ -494,8 +471,6 @@ def test_new_micro_batch_shapes_with_dropout_are_learned_first(ga, tmp_path, mon
 
 
 def test_a_wrong_learned_count_rolls_back_and_is_relearned(ga, tmp_path, monkeypatch):
-    """A ledger entry off by one draw: that step's window rolls back (rng_mismatches 1), the step runs the standard
-    way and relearns, the next step's window is exact."""
     mod, engine = ga
     _needs_rng_plans(mod)
     kw = {"collate": _fixed_collate, "steps": 4, "dropout": 0.1}
@@ -544,7 +519,6 @@ def test_trainer_overriding_compute_loss_is_ineligible(ga, tmp_path, monkeypatch
 
 @pytest.mark.parametrize("stall, want", [(None, 0), (1.0, 0), (50.0, 2)])
 def test_auto_turns_on_only_after_measured_stalls(ga, tmp_path, monkeypatch, stall, want):
-    """auto: steps 1-2 standard (probe), from step 3 on only if step 2's copies stalled > 5%."""
     mod, engine = ga
     engine.layer_major_stats(reset = True)
     _train(mod, tmp_path, monkeypatch, "auto", steps = 4, stall = stall)
@@ -578,9 +552,7 @@ def _sft(
     trl = pytest.importorskip("trl")
     monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", mode)
     monkeypatch.setenv("UNSLOTH_RETURN_LOGITS", "1")  # TRL's entropy metric reads the logits
-    T = (
-        trainer_cls or trl.SFTTrainer
-    )  # the real SFTTrainer chain over the patched transformers.Trainer
+    T = trainer_cls or trl.SFTTrainer
     model = _model(dropout, arch = arch, reentrant = reentrant)
     model.get_base_model().model.layers._unsloth_block_swap = _Swap()
     data = _Data()
@@ -616,9 +588,7 @@ def _sft(
         processing_class = _tokenizer(),
     )
     if abort_once:
-        # One out-of-memory error in the window's decoder backward (after the loss parts ran): the step is
-        # retried the standard way.
-        # Injected inside the layer body (module forward hooks from outside the trusted packages are refused).
+        # One OOM in decoder backward, injected inside the layer: outside-package forward hooks are refused.
         armed = [True]
         mlp = model.get_base_model().model.layers[1].mlp
         real = mlp.forward
@@ -661,8 +631,6 @@ def test_trl_sft_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, mon
 
 
 def test_sft_abort_restores_metrics_and_token_counts(ga, tmp_path, monkeypatch):
-    """A window aborted in its decoder backward (TRL already counted tokens and metrics in the loss parts):
-    the retry logs what standard accumulation logs."""
     mod, engine = ga
     w0, l0 = _sft(mod, tmp_path, monkeypatch, "0")
     engine.layer_major_stats(reset = True)
@@ -687,8 +655,6 @@ def test_custom_sft_subclass_override_is_ineligible(ga, tmp_path, monkeypatch):
 
 
 def test_unmarked_instance_wrappers_are_ineligible(ga, tmp_path, monkeypatch):
-    """An instance-level training_step wrapper that edits a micro-batch in place before the trainer step: the
-    window would have trained later micro-batches before it ran, so it falls back (and matches standard)."""
     mod, engine = ga
     real_init = transformers.Trainer.__init__
 
@@ -799,7 +765,6 @@ def test_prefetched_batches_are_not_kept(ga, tmp_path, monkeypatch):
     _LAST.clear()
 
 
-# ---------------------------------------------------------------- round 2 review fixes (each fails without its fix)
 def _with_init(monkeypatch, after):
     real_init = transformers.Trainer.__init__
 
@@ -834,7 +799,7 @@ def test_compiled_models_are_ineligible(ga):
         else:
             base.model.forward = torch.compile(base.model.forward, backend = "eager")
         assert "torch.compile" in mod._window_blocker(stub, model, layers), how
-    # Compiled decoder layers or modules inside them: refused too (only Unsloth's block compile is proven).
+    # Only Unsloth's block compile is proven, so other compiled layers or submodules are refused.
     for how in ("layer", "submodule"):
         model = _model()
         layers = model.get_base_model().model.layers
@@ -861,8 +826,6 @@ def test_compiled_model_trains_the_standard_way(ga, tmp_path, monkeypatch):
 
 
 def test_custom_compute_loss_func_keeps_standard_accumulation(ga, tmp_path, monkeypatch):
-    """compute_loss_func runs in each micro-batch's loss part; one that reads the accelerator's sync state (a
-    regulariser once per step) would see the first micro-batch's state for all of them under a window."""
     mod, engine = ga
     seen = []
 
@@ -887,7 +850,7 @@ def test_custom_compute_loss_func_keeps_standard_accumulation(ga, tmp_path, monk
             sync = trainer_ref[0].accelerator.sync_gradients
             seen.append(sync)
             if sync:
-                loss = loss * 1.5  # weighs the step's last micro-batch more
+                loss = loss * 1.5
             return loss
 
         return trainer_ref, loss_func
@@ -908,8 +871,6 @@ def test_custom_compute_loss_func_keeps_standard_accumulation(ga, tmp_path, monk
 
 
 def test_backward_hooks_installed_after_the_auto_probe_are_ineligible(ga, tmp_path, monkeypatch):
-    """A post-accumulate-grad hook (an optimizer step inside backward) installed from a callback at step 3, after
-    auto's two probe steps: no window from then on."""
     mod, engine = ga
 
     class Install(transformers.TrainerCallback):
@@ -989,8 +950,6 @@ def test_tokenizer_batch_encodings_are_accepted(ga, tmp_path, monkeypatch):
 
 
 def test_standalone_training_steps_keep_no_prefetched_batch(ga, tmp_path, monkeypatch):
-    """A trainer whose training_step never reaches the patched one (TRL's OnlineDPOTrainer): nothing consumes
-    the stashed micro-batches, so none are stashed."""
     import gc
     import weakref
 
@@ -1028,8 +987,6 @@ def test_standalone_training_steps_keep_no_prefetched_batch(ga, tmp_path, monkey
 def test_decoders_outside_the_old_auto_list_engage_by_structure(
     ga, tmp_path, monkeypatch, capsys, mode
 ):
-    """No class allowlist: Olmo (never on the old auto list) runs windows under auto after its measured steps, as
-    under 1, bitwise, with no opt-in line."""
     mod, engine = ga
     if not hasattr(transformers, "OlmoForCausalLM"):
         pytest.skip("no Olmo in this transformers")
@@ -1055,9 +1012,8 @@ def test_dense_families_pass_the_structural_checks(ga):
         assert mod._structural_blocker(model, model.get_base_model().model.layers) is None, arch
 
 
-# ---------------------------------------------------------------- round 3 review fixes (each fails without its fix)
 def test_wrapped_training_step_overrides_are_ineligible(ga, tmp_path, monkeypatch):
-    """functools.wraps copies the patched method's marker onto a user's override: identity decides."""
+    """functools.wraps copies the patched method's marker onto overrides, so identity must decide."""
     import functools
 
     mod, engine = ga
@@ -1134,10 +1090,7 @@ def test_an_abort_does_not_outlive_its_train_call(ga, tmp_path, monkeypatch):
     _LAST.clear()
 
 
-# ---------------------------------------------------------------- round 4: positive eligibility (each fails before)
 def test_prepare_inputs_overrides_are_ineligible(ga, tmp_path, monkeypatch):
-    """_prepare_inputs runs inside training_step under the current micro-batch's sync state; any Trainer method a
-    non-audited class overrides keeps the step standard."""
     mod, engine = ga
     seen = []
 
@@ -1175,7 +1128,7 @@ def test_trainer_classes_are_matched_by_identity_not_name(ga, tmp_path, monkeypa
 
 @pytest.mark.parametrize("kind", ["function_mode", "dispatch_mode", "autocast"])
 def test_caller_side_modes_are_ineligible(ga, tmp_path, monkeypatch, kind):
-    """Entered around training_step (here from callbacks): thread-local, so the workers would run without them."""
+    """These modes are thread-local, so the window's workers would run without them."""
     from torch.utils._python_dispatch import TorchDispatchMode
 
     mod, engine = ga
@@ -1219,13 +1172,13 @@ def test_caller_side_modes_are_ineligible(ga, tmp_path, monkeypatch, kind):
     cb = Enter()
     _with_init(monkeypatch, lambda self: self.add_callback(cb))
     if kind == "function_mode":
-        # Dynamo tracing the compiled mask builders under a user mode is not under test here.
+        # Dynamo tracing mask builders under a user mode is not under test here.
         monkeypatch.setattr(torch._dynamo.config, "disable", True)
     engine.layer_major_stats(reset = True)
     try:
         _train(mod, tmp_path, monkeypatch, "1", steps = 1)
     finally:
-        # A step that raised never reached on_step_end: a mode left on the stack would decline every later test.
+        # A step that raised skips on_step_end, and a leftover mode would decline later tests.
         if cb.ctx is not None:
             cb.ctx.__exit__(None, None, None)
     assert _windows(engine) == 0
@@ -1233,8 +1186,6 @@ def test_caller_side_modes_are_ineligible(ga, tmp_path, monkeypatch, kind):
 
 @pytest.mark.parametrize("stall, want", [(None, 0), (1.0, 0), (50.0, 2)])
 def test_default_is_auto_and_zero_stays_off(ga, tmp_path, monkeypatch, stall, want):
-    """UNSLOTH_OFFLOAD_LAYER_MAJOR unset (or empty) = auto: windows only after measured copy stalls; "0" is a hard
-    off whatever the stalls; every run bitwise equal to standard accumulation."""
     mod, engine = ga
     assert mod._DEFAULT_MODE == "auto"
     for value, mode in (("", "auto"), ("0", "off"), ("off", "off"), ("1", "on"), ("auto", "auto")):
@@ -1252,8 +1203,6 @@ def test_default_is_auto_and_zero_stays_off(ga, tmp_path, monkeypatch, stall, wa
 
 
 def test_auto_measures_the_standard_step_peak_in_its_probe_step(ga, tmp_path, monkeypatch):
-    """auto's second (measured) step also records each card's peak above the step's start; the decision step passes
-    it to _fits, which keeps the held layer inputs beside it."""
     mod, engine = ga
     calls, seen = [], []
     monkeypatch.setattr(
@@ -1273,8 +1222,6 @@ def test_auto_measures_the_standard_step_peak_in_its_probe_step(ga, tmp_path, mo
 
 
 def test_auto_without_stall_stats_runs_after_the_measured_probe(ga, tmp_path, monkeypatch):
-    """UNSLOTH_OFFLOAD_STATS = 0 removes the stall measurement: auto still runs its two standard steps (the second
-    measures the step's peak for _fits), then windows."""
     mod, engine = ga
     monkeypatch.setattr(sys.modules[_Swap.__module__], "_TIMING", False, raising = False)
     engine.layer_major_stats(reset = True)
@@ -1286,8 +1233,6 @@ def test_auto_without_stall_stats_runs_after_the_measured_probe(ga, tmp_path, mo
 
 
 def test_peak_probe_leaves_the_process_peak_counters_alone(ga, monkeypatch):
-    """The probe bounds the step's peak by the process-wide peak since its start; it never resets the counters that
-    other code (training summaries, notebooks) reports."""
     mod, engine = ga
     card = torch.device("cuda", 0)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -1305,8 +1250,6 @@ def test_peak_probe_leaves_the_process_peak_counters_alone(ga, monkeypatch):
 
 
 def test_auto_declines_when_the_inputs_do_not_fit_beside_the_step_peak(ga, monkeypatch):
-    """Free VRAM just above the standard step's peak: the held layer inputs pass the 60% rule but not the room left
-    beside that peak, so the window is declined instead of running out of memory."""
     mod, engine = ga
     model = _model()
     layers = model.get_base_model().model.layers
@@ -1337,16 +1280,43 @@ def test_only_known_setup_wrappers_may_shadow_trainer_methods(ga):
     stub._prepare_inputs = types.MethodType(transformers.Trainer._prepare_inputs, stub)
     assert mod._instance_overrides(stub) == "_prepare_inputs"
     del stub._prepare_inputs
-    # offload_layers' evaluate / predict demotion wrappers (marked) keep the trainer eligible; an unmarked one does not.
+    stub.get_eval_dataloader = stub.get_test_dataloader = lambda *a, **k: None
+    assert mod._instance_overrides(stub) is None
     stub.evaluate = lambda *a, **k: None
     assert mod._instance_overrides(stub) == "evaluate"
     stub.evaluate._unsloth_layer_major_safe = True
     assert mod._instance_overrides(stub) is None
 
 
-# ---------------------------------------------------------------- round 5 review fixes (each fails without its fix)
+@pytest.mark.parametrize("feature", ["optimizer_state", "async_checkpoint", "cpu_step"])
+def test_offloaded_optimizer_and_async_checkpoints_keep_the_windows(
+    ga, tmp_path, monkeypatch, feature
+):
+    from unsloth.models._async_checkpoint import install_async_checkpoint
+    from unsloth.optimizers.cpu_offload_step import install_cpu_optimizer_step
+    from unsloth.optimizers.state_offload import install_optimizer_state_offload
+
+    mod, engine = ga
+    install, env, extra = {
+        "optimizer_state": (install_optimizer_state_offload, "UNSLOTH_OFFLOAD_OPTIMIZER_STATE", {}),
+        "async_checkpoint": (
+            install_async_checkpoint, "UNSLOTH_ASYNC_CHECKPOINT", dict(save_strategy = "steps", save_steps = 1),
+        ),
+        # Float32 LoRA weights: this step declines and leaves its wrapper behind.
+        "cpu_step": (install_cpu_optimizer_step, "UNSLOTH_CPU_OPTIMIZER_STEP", {}),
+    }[feature]  # fmt: skip
+    monkeypatch.setenv(env, "1")
+    installed = []
+    _with_init(monkeypatch, lambda self: installed.append(install(self)))
+    engine.layer_major_stats(reset = True)
+    standard = _train(mod, tmp_path, monkeypatch, "0", **extra)
+    assert _windows(engine) == 0
+    windows = _train(mod, tmp_path, monkeypatch, "1", **extra)
+    assert installed == [True, True] and _windows(engine) == 2
+    _same(standard, windows)
+
+
 def test_a_stop_request_keeps_the_step_standard(ga, tmp_path, monkeypatch):
-    """A callback asking the epoch to stop at a step's start: Transformers runs that one micro-batch, then leaves."""
     mod, engine = ga
 
     class Stop(transformers.TrainerCallback):
@@ -1363,7 +1333,7 @@ def test_a_stop_request_keeps_the_step_standard(ga, tmp_path, monkeypatch):
     a = _train(mod, tmp_path, monkeypatch, "0", steps = 6)
     engine.layer_major_stats(reset = True)
     b = _train(mod, tmp_path, monkeypatch, "1", steps = 6)
-    assert _windows(engine) >= 1  # the steps before the stop
+    assert _windows(engine) >= 1
     _same(a, b)
 
 
@@ -1406,7 +1376,6 @@ def test_untrusted_forward_hooks_are_ineligible(ga, tmp_path, monkeypatch, capsy
     _train(mod, tmp_path, monkeypatch, "1", model_hook = hook)
     assert _windows(engine) == 0
     assert "forward hook on" in capsys.readouterr().out
-    # The hooks transformers / PEFT install (input-grad hook) are trusted: windows still run.
     engine.layer_major_stats(reset = True)
     _train(mod, tmp_path, monkeypatch, "1")
     assert _windows(engine) == 2
@@ -1453,16 +1422,13 @@ def test_instance_training_step_overrides_keep_no_prefetched_batch(ga, tmp_path,
     _with_init(monkeypatch, install)
     _train(mod, tmp_path, monkeypatch, "0")
     _train(mod, tmp_path, monkeypatch, "1")
-    # Still inside train() (on_train_end): no more micro-batches alive than standard accumulation keeps (its own
-    # loop locals on some transformers versions).
+    # Compare with standard accumulation: some transformers versions keep micro-batches in loop locals.
     assert refs and len(alive) == 2 and alive[1] == alive[0], alive
     assert "_unsloth_layer_major_batch" not in _LAST[0].__dict__
     _LAST.clear()
 
 
 def test_windows_wait_until_torch_compile_has_settled(ga, tmp_path, monkeypatch, capsys):
-    """Compiled decoder code: Dynamo picks graphs by the order of first calls, so windows start only after a step
-    that compiled nothing (here: step 1 has no history, step 2 compiled), and the run stays bitwise."""
     mod, engine = ga
     if getattr(mod, "compile_epoch", None) is None:
         pytest.skip("unsloth_zoo without compile watching")
@@ -1471,7 +1437,7 @@ def test_windows_wait_until_torch_compile_has_settled(ga, tmp_path, monkeypatch,
     def epoch():
         trainer = _LAST[0] if _LAST else None
         step = trainer.state.global_step if trainer is not None else 0
-        return (min(step, 1),)  # graphs built during step 1, nothing after
+        return (min(step, 1),)
 
     monkeypatch.setattr(mod, "compile_epoch", epoch)
     monkeypatch.setattr(mod, "_compiled_code", lambda layers: True)
@@ -1486,9 +1452,6 @@ def test_windows_wait_until_torch_compile_has_settled(ga, tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_a_forward_calling_a_compiled_function_is_compiled_code(ga, wrapped):
-    """The generated unsloth_compiled_cache modules: a plain class forward calling a torch.compile'd function by
-    global name (Qwen3.5's RMSNorm). Before the first step it counts as compiled decoder code, so the first step
-    runs standard accumulation (a window compiling its graphs rolls back to a retry that is not bitwise)."""
     import functools
 
     mod, _ = ga
@@ -1519,16 +1482,12 @@ def test_a_forward_calling_a_compiled_function_is_compiled_code(ga, wrapped):
 def test_moe_trainer_matches_standard_accumulation_bitwise(
     ga, tmp_path, monkeypatch, arch, reentrant
 ):
-    """Mixture-of-experts decoders with the router load-balancing loss: windows run, the logged losses and the LoRA
-    and router weights are bitwise those of standard accumulation (non-reentrant checkpointing differentiates the
-    recorded router logits, reentrant does not, in both)."""
     mod, engine = ga
     _needs_router_losses(engine)
     engine.layer_major_stats(reset = True)
     w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", arch = arch, reentrant = reentrant)
     assert _windows(engine) == 0
-    # The standard run above built the compiled code's graphs (transformers 5.x experts, the vision tower), so
-    # the first-step compile hold (test_windows_wait_until_torch_compile_has_settled) does not apply here.
+    # The standard run already built compiled graphs, so the first-step compile hold is bypassed.
     monkeypatch.setattr(mod, "_compiled_code", lambda layers: False)
     w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", arch = arch, reentrant = reentrant)
     assert _windows(engine) == 2 and engine.layer_major_stats()["aborts"] == 0
@@ -1542,14 +1501,12 @@ def test_moe_trainer_matches_standard_accumulation_bitwise(
 
 @pytest.mark.parametrize("arch", ["Qwen3Moe", "Mixtral"])
 def test_moe_trl_sft_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, monkeypatch, arch):
-    """TRL's SFTTrainer on a mixture-of-experts decoder (its aux_loss metric included), non-reentrant checkpointing."""
     mod, engine = ga
     _needs_router_losses(engine)
     engine.layer_major_stats(reset = True)
     w0, l0 = _sft(mod, tmp_path, monkeypatch, "0", arch = arch, reentrant = False)
     assert _windows(engine) == 0
-    # The standard run above built the compiled code's graphs (transformers 5.x experts, the vision tower), so
-    # the first-step compile hold (test_windows_wait_until_torch_compile_has_settled) does not apply here.
+    # The standard run already built compiled graphs, so the first-step compile hold is bypassed.
     monkeypatch.setattr(mod, "_compiled_code", lambda layers: False)
     w1, l1 = _sft(mod, tmp_path, monkeypatch, "1", arch = arch, reentrant = False)
     assert _windows(engine) == 2
@@ -1560,8 +1517,6 @@ def test_moe_trl_sft_trainer_matches_standard_accumulation_bitwise(ga, tmp_path,
 
 @pytest.mark.parametrize("source", ["trainer", "batch"])
 def test_router_logits_requested_per_call_are_counted_in_the_memory_check(ga, source):
-    """TRL turns router logits on per call (aux_loss_enabled) and a micro-batch can ask for them while the config
-    says no: the window keeps them all the same, so the memory check counts them."""
     from types import SimpleNamespace
 
     mod, _ = ga
@@ -1581,8 +1536,6 @@ def test_router_logits_requested_per_call_are_counted_in_the_memory_check(ga, so
 def test_a_private_generator_in_the_model_keeps_the_step_standard(
     ga, tmp_path, monkeypatch, capsys
 ):
-    """Dropout drawn from a module's own torch.Generator: the window's cursors follow torch's default generators
-    only, so the step runs the standard way (bitwise) and says why."""
     mod, engine = ga
 
     class PrivateNoise(torch.nn.Module):
@@ -1615,8 +1568,6 @@ def test_a_private_generator_in_the_model_keeps_the_step_standard(
 def test_an_engine_without_draw_plans_keeps_auto_to_the_proven_decoders(
     ga, tmp_path, monkeypatch, capsys
 ):
-    """With an unsloth_zoo that cannot keep random draws in standard order, an undeclared random op in a decoder
-    would be reordered: auto keeps windows to the decoders proven before (Olmo is not one) and says so."""
     mod, engine = ga
     monkeypatch.setattr(mod, "_engine_rng", lambda: False)
     engine.layer_major_stats(reset = True)
@@ -1628,7 +1579,6 @@ def test_an_engine_without_draw_plans_keeps_auto_to_the_proven_decoders(
 
 
 def test_cached_visual_features_count_as_images_for_deepstack(ga):
-    """Qwen3-VL's deepstack also runs for already encoded image / video features (mm_encoder_outputs)."""
     mod, _ = ga
 
     class Deepstack(torch.nn.Module):
@@ -1657,7 +1607,7 @@ def test_windows_that_always_need_a_new_graph_stop_after_a_pause(ga, tmp_path, m
     monkeypatch.setattr(mod, "_compile_settled", lambda trainer, layers: True)
     monkeypatch.setattr(mod, "_COMPILE_RETRY_STEPS", 2)
     w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", steps = 8)
-    # Steps 1 and 2 roll back, 3 and 4 wait, step 5 retries and rolls back, then no more windows.
+    # Steps 1-2 roll back, 3-4 wait, step 5 retries and rolls back, then no windows.
     assert len(calls) == 3, calls
     out = capsys.readouterr().out
     assert "windows get one more try" in out and "again after a pause" in out
@@ -1706,7 +1656,6 @@ def test_collective_device_follows_the_backend(ga, monkeypatch, backend, cuda, a
 def test_auto_keeps_windows_only_when_they_are_not_slower(
     ga, tmp_path, monkeypatch, capsys, window_s, windows, first_s, eval_s
 ):
-    """auto keeps windows unless clearly slower than standard steps (warm-up and between-step work are not timed)."""
     import types
 
     mod, engine = ga
@@ -1716,7 +1665,7 @@ def test_auto_keeps_windows_only_when_they_are_not_slower(
     steps = [0]
 
     def perf_counter():
-        # A step's time is added at its first training_step return; work between steps at the next step's start.
+        # A step's time is added at its first training_step return; between-step work at the next start.
         state = _LAST[0].__dict__.get("_unsloth_layer_major_timing") if _LAST else None
         if sys._getframe(1).f_code.co_name == "_timing_step_begin":
             steps[0] += 1
@@ -1760,7 +1709,7 @@ def test_auto_timing_keeps_the_first_compile_free_standard_step(
     def epoch():
         trainer = _LAST[0] if _LAST else None
         step = trainer.state.global_step if trainer is not None else 0
-        return (min(step, 2),)  # graphs built during steps 1 and 2, nothing after
+        return (min(step, 2),)
 
     monkeypatch.setattr(mod, "compile_epoch", epoch)
     monkeypatch.setattr(mod, "_compiled_code", lambda layers: True)
@@ -1788,8 +1737,7 @@ def test_auto_timing_keeps_the_first_compile_free_standard_step(
 
 
 def test_auto_timing_skips_short_remainder_steps(ga, tmp_path, monkeypatch, capsys):
-    """An epoch's last step with one micro-batch (14 rows: 3, 3, then 1 micro-batch) runs standard and fast; timing
-    it beside full steps would make clearly faster windows look slower and turn them off."""
+    """14 rows give a one-micro-batch last step, fast enough to skew the timing if counted."""
     import types
 
     mod, engine = ga
@@ -1825,8 +1773,6 @@ def test_auto_timing_skips_short_remainder_steps(ga, tmp_path, monkeypatch, caps
 def test_timing_syncs_only_while_auto_can_decide(
     ga, tmp_path, monkeypatch, mode, swap, stall, most
 ):
-    """No block swap, layer-major off, or auto already off after its probe (copies hide behind compute): the timing
-    boundaries add no device syncs beyond the probe steps (one at each end of steps 1-2, one at step 3's start)."""
     mod, _ = ga
     synced = []
     monkeypatch.setattr(mod, "_timing_sync", lambda trainer, state: synced.append(1))
@@ -1835,8 +1781,6 @@ def test_timing_syncs_only_while_auto_can_decide(
 
 
 def test_timing_sync_targets_only_the_model_devices(ga, monkeypatch):
-    """The sync waits on the model's own accelerator devices, never every visible card (a context on an unused card
-    costs memory on each DDP rank): a CPU model syncs nothing, a model on cuda:1 syncs only cuda:1."""
     import types
 
     mod, _ = ga

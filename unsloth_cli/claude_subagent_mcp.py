@@ -28,6 +28,8 @@ from unsloth_cli.commands.start import (
     _SUBAGENT_INSTRUCTIONS,
     _SUBAGENT_PLAN_DESCRIPTION,
     _SUBAGENT_PLAN_INSTRUCTIONS,
+    _SUBAGENT_READ_ONLY_NOTE,
+    _SUBAGENT_REFUSED_NOTE,
     _agent_config_path,
     _claude_flags,
     _claude_local_env,
@@ -38,6 +40,8 @@ from unsloth_cli.commands.start import (
 )
 
 _MAX_RESULT_CHARACTERS = 100_000
+# Claude Code measures the JSON, where escapes lengthen a full answer, and swaps anything longer for a file path. 500,000 is its ceiling.
+_MAX_CLAUDE_JSON_CHARACTERS = 500_000
 _CANCEL_POLL_SECONDS = 0.1
 _CANCEL_GRACE_SECONDS = 2.0
 # A server that accepts and never answers would block the child and the parent forever; 0 restores the unbounded wait.
@@ -95,7 +99,8 @@ class _WorkerResult(str):
         **evidence,
     ):
         value = super().__new__(cls, text)
-        value.evidence = {"status": "completed", "answer": text[:4000], **evidence}
+        # Claude Code and Codex show structuredContent instead of the text, so it needs the whole answer.
+        value.evidence = {"status": "completed", **evidence, "answer": _bounded(text)}
         if isinstance(usage, dict):
             value.evidence["usage"] = {
                 k: usage[k]
@@ -190,9 +195,12 @@ def _result_text(stdout: str) -> str:
         listed = "\n".join(
             f"- {tool}: {detail}" if detail else f"- {tool}" for tool, detail in denied[:8]
         )
+        note = (
+            "\n\nThe local agent was not allowed to run these tool calls, so they did "
+            f"not happen:\n{listed}\nRun them yourself."
+        )
         text = _WorkerResult(
-            f"{text[:4000]}\n\nThe local agent was not allowed to run these tool calls, so they did "
-            f"not happen:\n{listed}\nRun them yourself.",
+            text[: _MAX_RESULT_CHARACTERS - len(note)] + note,
             status = "denied",
             denied = denied[:8],
             **evidence,
@@ -324,21 +332,19 @@ def run_local_agent(
     read_only = read_only or (
         not bypass and os.environ.get("UNSLOTH_CLAUDE_SUBAGENT_SANDBOX") != "workspace-write"
     )
-    tools = (
-        "Read,Grep,Glob,ExitPlanMode"
-        if read_only
-        else "Bash,Read,Edit,Write,Grep,Glob,NotebookEdit"
-    )
+    tools = "Read,Grep,Glob" if read_only else "Bash,Read,Edit,Write,Grep,Glob,NotebookEdit"
     allowed = os.environ.get("UNSLOTH_CLAUDE_SUBAGENT_TOOLS", "default").split(",")
     if "default" not in allowed:
         tools = ",".join(t for t in tools.split(",") if t in allowed)
+    note = _SUBAGENT_READ_ONLY_NOTE if read_only else "" if bypass else _SUBAGENT_REFUSED_NOTE
     command = [
         "claude",
         "--model",
         model,
         *_claude_flags(model, settings),
         "--permission-mode",
-        "plan" if read_only else "bypassPermissions" if bypass else "acceptEdits",
+        # Not plan: it asks for a plan file these tools cannot write, and small models retry it for minutes.
+        "default" if read_only else "bypassPermissions" if bypass else "acceptEdits",
         "--print",
         "--verbose",
         "--output-format",
@@ -347,6 +353,8 @@ def run_local_agent(
         "--strict-mcp-config",
         "--tools",
         tools,
+        # As in plan mode, reads outside the project need no approval; the user's deny rules still win.
+        *([f"--allowedTools={tools}"] if read_only and tools else []),
         "--append-system-prompt",
         _SUBAGENT_PLAN_INSTRUCTIONS if read_only else _SUBAGENT_INSTRUCTIONS,
     ]
@@ -355,7 +363,7 @@ def run_local_agent(
         command,
         local_env,
         _CLAUDE_ENV_UNSET,
-        f"Task: {task}",
+        f"Task: {task}\n\n{note}" if note else f"Task: {task}",
         cancel_event,
         os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(),
     )
@@ -418,7 +426,7 @@ def _response(
                     "idempotentHint": read_only,
                     "openWorldHint": True,
                 },
-                "_meta": {"anthropic/maxResultSizeChars": _MAX_RESULT_CHARACTERS},
+                "_meta": {"anthropic/maxResultSizeChars": _MAX_CLAUDE_JSON_CHARACTERS},
             }
 
         description = tool_description or _SUBAGENT_DESCRIPTION
@@ -458,7 +466,11 @@ def _response(
                 failed = getattr(exc, "evidence", getattr(exc.__cause__, "evidence", {}))
                 result = {
                     "content": [{"type": "text", "text": _bounded(str(exc))}],
-                    "structuredContent": {**failed, "status": "failed", "error": str(exc)[:4000]},
+                    "structuredContent": {
+                        **failed,
+                        "status": "failed",
+                        "error": _bounded(str(exc)),
+                    },
                     "isError": True,
                 }
     else:

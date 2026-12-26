@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An exported image LoRA dropped into a custom models folder shows up in the Images LoRA picker, and
-never as a model in the model pickers."""
-
 from __future__ import annotations
 
 import asyncio
@@ -34,8 +31,7 @@ def _safetensors(
     return path
 
 
-# The registered-folder table itself (normalisation, denylist) is covered elsewhere; macOS tmp_path
-# lives under /private/var, which registration refuses, so the rows are faked here.
+# Rows are faked: registration refuses macOS tmp_path, which lives under /private/var.
 _FOLDERS: list = []
 
 
@@ -129,9 +125,9 @@ def test_loras_under_a_comfyui_folder_are_listed(catalog, tmp_path, registered):
 
 
 def test_loras_listed_in_extra_model_paths_yaml_are_listed(catalog, tmp_path, monkeypatch):
-    from hub.storage import scan_folders
+    from storage import studio_db
 
-    monkeypatch.setattr(scan_folders, "_denied_path_prefixes", lambda: [])
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
     root = tmp_path / "ComfyUI"
     (root / "models" / "checkpoints").mkdir(parents = True)
     lora = _safetensors(tmp_path / "shared" / "Lora" / "style.safetensors")

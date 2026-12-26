@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Settings > Security file size limit: env first, then the owner's saved value, then 4 GB; a call that runs
-into it is told so, because ulimit cannot raise the hard limit from inside the sandbox."""
-
 from pathlib import Path
 import signal
 import sys
@@ -94,7 +91,7 @@ def _proc(returncode):
 @pytest.mark.parametrize(
     "returncode, output",
     [
-        # bash on macOS (the report), then Linux, then a Python writer (it ignores SIGXFSZ, so it sees EFBIG).
+        # First three: bash on macOS, bash on Linux, Python (ignores SIGXFSZ, so sees EFBIG).
         (1, "error: Filesize limit exceeded: 25\n"),
         (153, "bash: line 1:  42 File size limit exceeded (core dumped) dd if=/dev/zero of=big\n"),
         (1, "OSError: [Errno 27] File too large\n"),
@@ -142,7 +139,7 @@ def workdir(monkeypatch, tmp_path):
 
 
 def _sandboxed_terminal(command):
-    # Software mode: the rlimits are what is under test, on any POSIX host with or without an OS sandbox.
+    # Software mode: the rlimits are under test, with or without an OS sandbox.
     return tools._bash_exec(command, timeout = 60, tool_execution_mode = "software")
 
 

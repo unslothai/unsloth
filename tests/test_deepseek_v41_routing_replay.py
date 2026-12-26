@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""DeepSeek-V4.1's router returns (logits, weights, indices) like transformers' TopKRouter modules, so GRPO routing
-replay (unsloth_zoo.routing_replay) can recompute its weights over forced experts. A (weights, indices) pair left
-every DeepSeek-V4.1 layer on natural routing with a warning."""
+"""The router must return (logits, weights, indices) or GRPO routing replay cannot recompute weights."""
 
 import types
 
@@ -32,7 +30,7 @@ def _router(
     torch.manual_seed(0)
     with torch.no_grad():
         router.weight.normal_()
-        # Large enough to change which experts win: the weights still come from the unbiased scores.
+        # The bias changes which experts win; weights still come from unbiased scores.
         router.e_score_correction_bias.copy_(torch.linspace(-1.0, 1.0, NUM_EXPERTS))
     return router
 
@@ -105,7 +103,7 @@ def test_routing_replay_forces_the_rollout_experts(monkeypatch):
 
 
 def test_any_zoo_primes_the_router_or_leaves_natural_routing(monkeypatch):
-    # Zoo main (no sqrt-softplus formula) must drop the hook, not replay with a wrong formula.
+    # An unsloth_zoo without the sqrt-softplus formula must drop the hook.
     import warnings
 
     rr = pytest.importorskip("unsloth_zoo.routing_replay")

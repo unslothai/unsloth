@@ -20,7 +20,7 @@ for f in "$SETUP_PS1" "$INSTALL_PS1"; do
 done
 
 echo "=== the shipped scripts ==="
-# setup.ps1 exits in exactly one place; the emitted probe's `exit 1` is not its own.
+# The emitted probe's `exit 1` isn't setup.ps1's.
 assert_eq "setup.ps1 has one exit in its own code" \
     1 "$(ps1_code "$SETUP_PS1" | grep -Ec '^[[:space:]]*exit[[:space:]]+' || true)"
 assert_eq "the surviving exit is Exit-SetupFailure's" \
@@ -29,7 +29,7 @@ assert_eq "install.ps1's own '} finally {' blocks are counted, not the launcher'
     3 "$(ps1_code "$INSTALL_PS1" | grep -c '^    } finally {$' || true)"
 
 echo "=== a redaction pattern is not a here-string opener ==="
-# Both scripts have a `-replace ... '$1<redacted>@'` line whose raw text ends in @'.
+# Both scripts' redaction lines end in @' as raw text.
 for f in "$SETUP_PS1" "$INSTALL_PS1"; do
     _redact_line=$(grep -n "redacted" "$f" | head -1 | cut -d: -f1)
     assert_eq "$(basename "$f") keeps its redaction line as code" \
@@ -76,7 +76,6 @@ assert_eq "@\" ... \"@ bodies are blanked" \
     1 "$(ps1_code "$WORK/expandable.ps1" | grep -Ec '^[[:space:]]*exit[[:space:]]+' || true)"
 
 echo "=== the terminator must sit in column 0 ==="
-# install.ps1 has an indented `"@echo off",` entry; a stripped comparison would close there.
 cat > "$WORK/indented-terminator.ps1" <<'PS1'
 $body = @'
 line one

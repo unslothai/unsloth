@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A compiled video load warms the compile workers and keys on a side thread, once per process. CPU only."""
-
 from __future__ import annotations
 
 import ast

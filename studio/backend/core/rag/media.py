@@ -7,6 +7,8 @@ import io
 import os
 from dataclasses import dataclass
 
+from core.inference.video_frames import decoded_frames, frame_threads_first
+
 from . import config
 
 _MAX_PIXELS = 40_000_000
@@ -110,6 +112,7 @@ def _open_video(av, path: str):
                 raise ValueError("The file is not an MP4, MOV, WebM or MKV video.") from None
 
 
+@frame_threads_first
 def _video_items(path: str, label: str) -> list[MediaItem]:
     try:
         import av
@@ -119,6 +122,7 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
     from PIL import Image
 
     from core.inference.video_color import sdr_image, tagged_rgb_kwargs
+    from core.inference.video_frames import square_pixels
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     items: list[MediaItem] = []
@@ -148,7 +152,7 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
             if stream.time_base:
                 container.seek(int((start + t) / stream.time_base), stream = stream, backward = True)
             frame = None
-            for decoded in container.decode(stream):
+            for decoded in decoded_frames(container, stream):
                 frame = decoded
                 if decoded.time is None or decoded.time >= start + t:
                     break
@@ -156,7 +160,7 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
                 break
             # Phone clips store portrait as a display matrix that to_image() ignores.
             image = apply_display_rotation(
-                frame.to_image(**tagged_rgb_kwargs(frame)),
+                square_pixels(frame.to_image(**tagged_rgb_kwargs(frame)), stream),
                 display_rotation_degrees(frame, stream),
                 Image,
             )

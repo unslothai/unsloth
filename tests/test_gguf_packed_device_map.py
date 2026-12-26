@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""`device_map = "unsloth"` / `"unsloth_balanced"` on a packed GGUF load sizes its layers at their GGUF bytes.
-
-Rebuilt from the config, the planner sized every layer dense (a 7.76 GB UD-IQ1_S file as 48.6 GiB) and raised
-DeviceMapInfeasible on two cards the packed model fits."""
-
 import ast
 import pathlib
 
@@ -23,7 +18,7 @@ from tests.test_gguf_packed_offload_auto import (
 )
 
 _MiB = 1024**2
-# Each tiny layer is ~1.3 MiB packed and ~4.5 MiB dense: the dense model is ~37 MiB, the packed one ~12 MiB.
+# Per-card budget: the packed model (~12 MiB) fits two cards, dense (~37 MiB) not.
 _PER_CARD = 12 * _MiB
 _PLANNER_KWARGS = {"safety_bytes": 0, "rows_per_chunk": 1}
 
@@ -49,7 +44,6 @@ def _gguf_folder(tmp_path):
 
 
 def test_dense_sizing_of_the_same_gguf_does_not_fit(tmp_path, two_cards):
-    """The defect: planned from the config, the packed layers are charged dense."""
     _needs_packed_loading()
     from unsloth_zoo.device_map_planner import DeviceMapInfeasible
 
@@ -84,7 +78,6 @@ def test_packed_gguf_plans_at_its_gguf_bytes(tmp_path, two_cards):
     assert calls == [1]
     assert isinstance(device_map, dict)
     assert set(device_map.values()) == {0, 1}
-    # Every decoder layer is placed, at its GGUF bytes.
     model, sizes, dropped = inputs()
     assert dropped == []
     assert sizes.sized_layers == _LAYERS
@@ -94,7 +87,7 @@ def test_packed_gguf_plans_at_its_gguf_bytes(tmp_path, two_cards):
     plan = plan_device_map(
         model, max_memory = {0: _PER_CARD, 1: _PER_CARD}, hf_quantizer = sizes, **_PLANNER_KWARGS
     )
-    # Layers at their GGUF bytes; only the dequantized embedding and head (and norms) on top.
+    # Only the dequantized embedding, head and norms add to the packed layer bytes.
     packed_layers = _LAYERS * _layer_bytes_by_hand()
     assert (
         packed_layers
@@ -104,7 +97,6 @@ def test_packed_gguf_plans_at_its_gguf_bytes(tmp_path, two_cards):
 
 
 def test_packed_output_head_sizes_at_its_gguf_bytes(tmp_path, monkeypatch):
-    """The fixture's untied Q8_0 head stays packed, so the planner charges its blocks, not the load dtype."""
     _needs_packed_loading()
     from tests.test_gguf_packed_offload_auto import ref
 
@@ -121,7 +113,6 @@ def test_packed_output_head_sizes_at_its_gguf_bytes(tmp_path, monkeypatch):
 
 
 def test_no_split_override_keeps_decoder_layers_whole(tmp_path, two_cards):
-    """An empty no_split override would let the planner cut a layer the sizes only know as a whole."""
     _needs_packed_loading()
     folder, config = _gguf_folder(tmp_path)
     device_map = loader_utils.resolve_unsloth_device_map(
@@ -157,7 +148,6 @@ def test_unreadable_gguf_falls_back_instead_of_planning_dense(tmp_path, two_card
 
 @pytest.mark.parametrize("module", ["vision.py", "llama.py"])
 def test_loaders_hand_the_planner_the_packed_sizes(module):
-    """Both loaders that call the planner pass the packed GGUF view; a load without it plans dense."""
     source = (pathlib.Path(gp.__file__).parent / module).read_text(encoding = "utf-8")
     calls = [
         node
@@ -173,7 +163,7 @@ def test_loaders_hand_the_planner_the_packed_sizes(module):
 
 
 def test_quantized_input_embedding_reserves_its_packed_source(tmp_path):
-    """The load decodes the Q8_0 `token_embd` on its card while the packed source is still resident: charge both."""
+    """The Q8_0 `token_embd` is decoded while its packed source is resident: charge both."""
     _needs_packed_loading()
     from tests.test_gguf_packed_offload_auto import ref
 
@@ -198,7 +188,6 @@ def _meta_llama(folder, config):
 
 
 def test_layer_bytes_follow_the_module_that_receives_each_tensor(tmp_path):
-    """Packed only where the load keeps blocks: a Linear subclass is decoded, a non-kept F32 tensor is cast."""
     _needs_packed_loading()
     from tests.test_gguf_packed_offload_auto import _SHAPES, _TYPES, ref
 
@@ -253,7 +242,6 @@ def test_same_sized_input_tables_keep_their_own_packed_source():
 
 
 def test_scale_folds_per_chunk_bit_identically():
-    """The scale is folded into each float32 decode chunk: same values as the whole float32 table times the scale."""
     _needs_packed_loading()
     from tests.test_gguf_packed_offload_auto import _blocks, ref
 
@@ -293,7 +281,6 @@ def test_reader_types_restore_after_the_last_overlapping_reader():
     outer.__enter__()
     with gp._gguf_reader_types():
         pass
-    # The inner exit left the registry patched for the outer reader.
     assert set(gp._ref.GGML_BLOCK) - gp._UNPACKED_TYPES <= set(dequant_module.GGML_BLOCK)
     outer.__exit__(None, None, None)
     assert dict(dequant_module.GGML_BLOCK) == before
@@ -312,7 +299,6 @@ def test_per_layer_projection_norm_follows_its_embedding_table():
     assert {k: v for k, v in out.items() if "norm" not in k} == {
         k: v for k, v in split.items() if "norm" not in k
     }
-    # A model without per-layer inputs, and a string map, pass through.
     assert loader_utils._colocate_per_layer_inputs({"model.layers.0": 0, "lm_head": 1}) == {
         "model.layers.0": 0,
         "lm_head": 1,
@@ -321,8 +307,6 @@ def test_per_layer_projection_norm_follows_its_embedding_table():
 
 
 def test_tensors_the_load_discards_cost_nothing(tmp_path):
-    """Gemma 4's KV-shared layers have no k/v projections; the GGUF still carries them and the load drops them.
-    Charged anyway, they refused a split the model fits."""
     _needs_packed_loading()
     from tests.test_gguf_packed_offload_auto import _SHAPES, _TYPES, ref
     from unsloth_zoo.device_map_planner import DeviceMapInfeasible, plan_device_map
