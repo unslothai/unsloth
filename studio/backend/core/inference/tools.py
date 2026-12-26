@@ -2405,12 +2405,10 @@ _GIT_EXEC_CONFIG_RE = re.compile(
     r"|remote\.[^=]+\.(?:uploadpack|receivepack))=)(?P<command>.+)",
     re.IGNORECASE | re.DOTALL,
 )
-# Naming ssh as the ssh command is ordinary use, so only what follows it is screened.
 _LEADING_SSH_RE = re.compile(r"\s*(?:[\w./-]*/)?ssh(?=\s|$)")
 
 
 def _git_exec_payloads(tokens: "list[str]") -> "list[str]":
-    """The shell commands that git options, `-c` settings and ext:: URLs in ``tokens`` run."""
     payloads: "list[str]" = []
     in_git = False
     subcommand = pending = ""
