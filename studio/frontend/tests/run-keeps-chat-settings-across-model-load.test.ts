@@ -526,7 +526,8 @@ test("a speaker's own model gets the Thinking of the chat that sent the turn, wh
 
 test("the model that replaces Kimi in a chat starts with the chat's own Thinking", async () => {
   const { useExternalProvidersStore } = await import("../src/features/chat/stores/external-providers-store.ts");
-  const { threadScopedOverride } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const { externalModelCapabilities } = await import("../src/features/chat/lib/external-model-capabilities.ts");
+  const { getExternalReasoningCapabilities } = await import("../src/features/chat/provider-capabilities.ts");
   const store = useChatRuntimeStore;
   const call = (name: string, ...args: unknown[]) => (store.getState()[name] as (...args: unknown[]) => void)(...args);
   const connection = (id: string, model: string) => ({
@@ -547,16 +548,16 @@ test("the model that replaces Kimi in a chat starts with the chat's own Thinking
     call("applyThreadScopedSettings", "reader", { toolsEnabled: true, ...stored });
     assert.equal(store.getState().reasoningEnabled, false);
   };
-  // chat-page's own lines, run around the model change as it does.
-  const page = readSrc("features/chat/chat-page.tsx");
-  const end = page.indexOf("const searchOnByDefault =", page.indexOf("store.setCheckpoint(value, null);"));
-  const live = page.lastIndexOf("const { reasoningEnabled: liveThinking }", end);
-  const start = live >= 0 ? live : page.lastIndexOf("const adoptedThinking = meta?.adoptOnly", end);
-  assert.ok(start >= 0 && end > start, "adoptedThinking moved");
-  const adopt = new Function(
-    "store", "value", "meta", "threadScopedOverride", "useChatRuntimeStore",
-    `store.setCheckpoint(value, null);\n${page.slice(start, end)}\nreturn adoptedThinking;`,
-  ) as (...args: unknown[]) => boolean;
+  const adopt = (keepsChoices: boolean) => {
+    call("setCheckpoint", OLLAMA, null);
+    return externalModelCapabilities({
+      checkpoint: OLLAMA,
+      provider: connection("ollama", "qwen3"),
+      modelId: "qwen3",
+      reasoning: getExternalReasoningCapabilities("ollama", "qwen3"),
+      keepsChoices,
+    }).reasoningEnabled;
+  };
   const cases: [boolean, object, boolean][] = [
     [true, {}, true],
     [false, { reasoningEnabled: true }, true],
@@ -567,7 +568,7 @@ test("the model that replaces Kimi in a chat starts with the chat's own Thinking
     const label = JSON.stringify([thinkingDefault, stored]);
     for (const adoptOnly of [true, false]) {
       open(thinkingDefault, stored);
-      assert.equal(adopt(store.getState(), OLLAMA, { adoptOnly }, threadScopedOverride, store), own, `${label} ${adoptOnly}`);
+      assert.equal(adopt(adoptOnly), own, `${label} ${adoptOnly}`);
       assert.equal(store.getState().reasoningEnabled, own, label);
     }
     // A local model already loaded: the status read that follows keeps the live value.

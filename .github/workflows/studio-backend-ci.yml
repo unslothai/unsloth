@@ -88,6 +88,7 @@ on:
       - 'unsloth/chat_templates.py'
       - 'unsloth/context_parallel.py'
       - 'unsloth/dataset_num_proc.py'
+      - 'unsloth/disk_utils.py'
       - 'unsloth/fsdp2_launch.py'
       - 'unsloth/import_fixes.py'
       - 'unsloth/model_capabilities.py'

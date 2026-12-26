@@ -191,6 +191,8 @@ class TestUnchanged:
         host(metal_build = False)
         _assert_agrees(tmp_path, True)
 
+    # Reads the prices of one plan; Auto's are for another K/V type.
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_a_quantized_v_cache_keeps_it_on(self, tmp_path, host):
         host(files = {"libggml-metal.dylib": WITHOUT_STRING})
         _assert_agrees(tmp_path, True, planned_cache_types = ("q8_0", "q8_0"), cache_type_kv = "q8_0")
