@@ -2185,6 +2185,9 @@ def _harmony_messages_as_fields(turns):
     """Harmony transcripts have a message per channel and a system plus a developer message. The gpt-oss template writes
     the analysis message as one more final answer, and leaves the second instruction message out."""
 
+    def set_fields(turn):
+        return {key for key, value in turn.items() if value is not None and value != []}
+
     def is_text(
         turn,
         role,
@@ -2192,8 +2195,21 @@ def _harmony_messages_as_fields(turns):
     ):
         if not isinstance(turn, dict) or turn.get("role") != role or turn.get("channel") != channel:
             return False
-        fields = {key for key, value in turn.items() if value is not None and value != []}
-        return isinstance(turn.get("content"), str) and fields <= {"role", "channel", "content"}
+        return isinstance(turn.get("content"), str) and set_fields(turn) <= {
+            "role",
+            "channel",
+            "content",
+        }
+
+    def is_call(turn):
+        # The template refuses a call that has both content and thinking.
+        return (
+            isinstance(turn, dict)
+            and turn.get("role") == "assistant"
+            and bool(turn.get("tool_calls"))
+            and not turn.get("content")
+            and set_fields(turn) <= {"role", "channel", "content", "tool_calls"}
+        )
 
     if not isinstance(turns, (list, tuple)):
         return turns
@@ -2201,8 +2217,11 @@ def _harmony_messages_as_fields(turns):
     for turn in turns:
         last = result[-1] if result else None
         if len(result) == 1 and is_text(last, "system") and is_text(turn, "developer"):
-            result[0] = {**last, "content": last["content"] + "\n\n" + turn["content"]}
-        elif is_text(last, "assistant", "analysis") and is_text(turn, "assistant", "final"):
+            texts = filter(None, (last["content"], turn["content"]))
+            result[0] = {**last, "content": "\n\n".join(texts)}
+        elif is_text(last, "assistant", "analysis") and (
+            is_text(turn, "assistant", "final") or is_call(turn)
+        ):
             result[-1] = {**turn, "thinking": last["content"]}
         else:
             result.append(turn)

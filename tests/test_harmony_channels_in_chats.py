@@ -61,6 +61,29 @@ def test_a_transcript_of_text_blocks_gives_the_same_text():
     assert _render(blocks) == _render(ROW)
 
 
+def test_the_analysis_before_a_tool_call_is_not_an_answer():
+    call = {"type": "function", "function": {"name": "find", "arguments": {"city": "Rome"}}}
+    calling = {"role": "assistant", "channel": "commentary", "tool_calls": [call]}
+    row = [ROW[2], {"role": "assistant", "channel": "analysis", "content": "PLAN"}, calling]
+    text = _render(row)
+    assert "<|channel|>analysis<|message|>PLAN<|end|><|start|>assistant to=functions.find" in text
+    assert "<|channel|>final<|message|>" not in text
+    assert _render([*row[:2], {**calling, "content": ""}]) == text
+    # The template leaves out the reasoning of a call once an answer follows.
+    done = _render([*row, {"role": "tool", "content": "RESULT"}, *ROW[3:]])
+    assert "PLAN" not in done and done.count("<|channel|>final<|message|>") == 1
+    # It refuses a call with content and thinking.
+    spoken = [*row[:2], {**calling, "content": "Let me look."}]
+    from unsloth.import_fixes import _harmony_messages_as_fields
+
+    assert _harmony_messages_as_fields(spoken) == spoken
+
+
+def test_an_empty_system_message_adds_no_blank_lines():
+    empty = [{"role": "system", "content": ""}, *ROW[1:]]
+    assert _render(empty) == _render(ROW[1:])
+
+
 def test_the_prompt_holds_both_instructions():
     prompt = _render(ROW[:3], add_generation_prompt = True)
     assert "SYSTEM\n\nRULES" in prompt and _render(ROW).startswith(prompt)
