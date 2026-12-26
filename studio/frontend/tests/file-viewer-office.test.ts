@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { DOMParser } from "@xmldom/xmldom";
-import { strToU8, zipSync } from "fflate";
+import { strToU8, unzipSync, zipSync } from "fflate";
 
 import { cellsText, formatNumber, readDelimited, readPptx, readXlsx, withDelimiter } from "../src/components/file-viewer/office.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
@@ -49,17 +49,22 @@ function workbook(sheet: string, extra: Record<string, Uint8Array> = {}): Uint8A
   });
 }
 
-function declareHuge(zip: Uint8Array, name: string): Uint8Array {
+const PACKED_SIZE = 20;
+const UNPACKED_SIZE = 24;
+
+function declareSize(zip: Uint8Array, name: string, size: (size: number) => number, field = UNPACKED_SIZE): Uint8Array {
   const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
   for (let i = 0; i < zip.length - 46; i++) {
     if (view.getUint32(i, true) !== 0x02014b50) continue;
     if (new TextDecoder().decode(zip.subarray(i + 46, i + 46 + view.getUint16(i + 28, true))) === name) {
-      view.setUint32(i + 24, 0xfffffff0, true);
+      view.setUint32(i + field, size(view.getUint32(i + field, true)), true);
       return zip;
     }
   }
   throw new Error(`no entry ${name}`);
 }
+
+const declareHuge = (zip: Uint8Array, name: string) => declareSize(zip, name, () => 0xfffffff0);
 
 test("number formats", () => {
   const cases: [number, string, string][] = [
@@ -223,6 +228,44 @@ test("xlsx: a workbook over the unpacked limit stays refused, though little of i
     ...Object.fromEntries(Array.from({ length: count }, (_, n) => [`xl/s${n}.xml`, sheet])),
   }, { level: 1 });
   await assert.rejects(async () => readXlsx(zip), /too large to preview/);
+});
+
+test("xlsx: a sheet that lost its last rows is never shown as complete", async () => {
+  const part = "xl/worksheets/sheet1.xml";
+  const half = (size: number) => size >> 1;
+  for (const [count, pad] of [[300, 1], [4000, 400]] as const) {
+    const sheet = rowsOf(count, (r) => `${r} ${"x".repeat(pad)}`);
+    const stored = () => zipSync(unzipSync(workbook(sheet)), { level: 0 });
+    const cases: [string, Uint8Array, boolean][] = [
+      ["whole", workbook(sheet), false],
+      ["whole, stored", stored(), false],
+      ["whole, spaced close", workbook(sheet.replace("</sheetData>", "</sheetData >")), false],
+      ["declared too small", declareSize(workbook(sheet), part, half), true],
+      ["declared empty", declareSize(workbook(sheet), part, () => 0), true],
+      ["stored, packed size too small", declareSize(stored(), part, half, PACKED_SIZE), true],
+      ["XML ends early", workbook(sheet.slice(0, sheet.length >> 1)), true],
+    ];
+    for (const [name, zip, truncated] of cases) {
+      const [read] = await readXlsx(zip);
+      assert.equal(read?.truncated, truncated, `${name}, ${count} rows`);
+      assert.equal(read!.rows.length < count, truncated, `${name}, ${count} rows`);
+    }
+  }
+  for (const sheet of [`<worksheet xmlns="${MAIN}"><sheetData/></worksheet>`, `<chartsheet xmlns="${MAIN}"/>`]) {
+    assert.equal((await readXlsx(workbook(sheet)))[0]?.truncated, false);
+  }
+});
+
+test("xlsx: a stored sheet counts at its real size, whatever it declares", async () => {
+  const list = (item: (n: number) => string) => Array.from({ length: 5 }, (_, n) => item(n)).join("");
+  const zip = zipSync({
+    "xl/workbook.xml": strToU8(
+      `<workbook xmlns="${MAIN}" xmlns:r="${REL}"><sheets>${list((n) => `<sheet name="S${n}" r:id="r${n}"/>`)}</sheets></workbook>`,
+    ),
+    "xl/_rels/workbook.xml.rels": rels(list((n) => `<Relationship Id="r${n}" Type="${REL}/worksheet" Target="s.xml"/>`)),
+    "xl/s.xml": strToU8(rowsOf(1, () => "x", `<!--${" ".repeat(50 * 1024 * 1024)}--></sheetData>`)),
+  }, { level: 0 });
+  await assert.rejects(async () => readXlsx(declareSize(zip, "xl/s.xml", () => 1)), /too large to preview/);
 });
 
 // Each look at the clock is 10 ms later, so a read pauses after every few rows on any machine.

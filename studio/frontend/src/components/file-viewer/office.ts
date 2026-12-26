@@ -163,13 +163,13 @@ function archive(bytes: Uint8Array): Reader {
     }
     return files;
   };
-  // `whole` counts all of a part against the limit, however little of it is unpacked in the end.
+  // `whole` counts all of a part against the limit, however little is unpacked. A stored part's declared size may be false.
   const open = (name: string, max: number, whole = false) => {
     const entry = index.get(name);
     if (!entry || !whole) return entry && growing(bytes, view, entry, max, charge);
-    const size = Math.min(entry.originalSize, max);
+    const size = Math.min(entry.method ? entry.originalSize : entry.size, max);
     charge(size);
-    return growing(bytes, view, entry, entry.method ? size : max, () => {});
+    return growing(bytes, view, entry, size, () => {});
   };
   return Object.assign(read, { size: (name: string) => index.get(name)?.originalSize, open });
 }
@@ -189,7 +189,7 @@ function growing(bytes: Uint8Array, view: DataView, entry: ZipEntry, max: number
   if (entry.method === 0) {
     const whole = data.slice(0, max);
     charge(whole.length);
-    return { data: whole, done: true, cut: data.length > max, grow() {} };
+    return { data: whole, done: true, cut: data.length > max || data.length < entry.originalSize, grow() {} };
   }
   if (entry.method !== 8) throw new Error(`Unsupported ZIP compression method ${entry.method}.`);
   let buffer = new Uint8Array(Math.min(max, entry.originalSize));
@@ -912,6 +912,7 @@ const FORMULA = /<(?:[\w.-]+:)?f(?=[\s/>])([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:[\w.-]
 const PHONETIC = /<(?:[\w.-]+:)?rPh(?=[\s/>])[^>]*?(?:\/>|>[\s\S]*?<\/(?:[\w.-]+:)?rPh\s*>)/g;
 const TEXT_RUN = /<(?:[\w.-]+:)?t(?:\s[^>]*)?>([\s\S]*?)(?:<\/(?:[\w.-]+:)?t\s*>|$)/g;
 const SHEET_DATA = /<(?:[\w.-]+:)?sheetData[\s/>]/;
+const SHEET_DATA_END = /<\/(?:[\w.-]+:)?sheetData\s*>|<(?:[\w.-]+:)?sheetData\s*\/>/;
 
 const MARKUP = /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->/g;
 
@@ -1062,7 +1063,7 @@ async function readSheet(
 const SHEET_CUT_BYTES = 1024 * 1024;
 const MAX_SHEET_XML_BYTES = 64 * 1024 * 1024;
 
-const SHEET_DATA_CLOSE = Array.from("sheetData>", (char) => char.charCodeAt(0));
+const SHEET_DATA_NAME = Array.from("sheetData", (char) => char.charCodeAt(0));
 
 /** Where the last of `rows` rows ends, or where the sheet's data closes before it. Unpacks no more than that takes. */
 async function rowsEnd(part: Growing, from: number, rows: number, unpack: () => Promise<void>): Promise<{ end: number; closed?: number }> {
@@ -1099,8 +1100,8 @@ async function rowsEnd(part: Growing, from: number, rows: number, unpack: () => 
     }
     if (bytes[name] === 0x72 && bytes[name + 1] === 0x6f && bytes[name + 2] === 0x77 && bytes[name + 3] === 0x3e) {
       if (++count === rows) return { end: name + 4 };
-    } else if (SHEET_DATA_CLOSE.every((byte, n) => bytes[name + n] === byte)) {
-      return { end: -1, closed: name + SHEET_DATA_CLOSE.length };
+    } else if (SHEET_DATA_NAME.every((byte, n) => bytes[name + n] === byte)) {
+      return { end: -1, closed: name + SHEET_DATA_NAME.length };
     }
   }
   return { end: -1 };
@@ -1112,14 +1113,19 @@ async function sheetText(part: Growing, rows: number, slice: () => Promise<void>
     return slice();
   };
   while (!part.done && part.data.length <= SHEET_CUT_BYTES) await unpack();
-  if (part.data.length <= SHEET_CUT_BYTES) return { text: strFromU8(part.data), cut: false };
   const text = (end: number) => strFromU8(part.data.subarray(0, end));
+  // A sheet whose data never closes lost its end to a wrong size or a broken writer.
+  const all = () => {
+    const kept = text(MAX_SHEET_XML_BYTES);
+    const cut = part.data.length > MAX_SHEET_XML_BYTES || (!SHEET_DATA_END.test(kept) && (part.cut || SHEET_DATA.test(kept)));
+    return { text: kept, cut };
+  };
+  if (part.data.length <= SHEET_CUT_BYTES) return all();
   const { end, closed } = await rowsEnd(part, 0, rows, unpack);
   if (closed !== undefined) return { text: text(closed), cut: false };
-  if (end === -1) return { text: text(MAX_SHEET_XML_BYTES), cut: part.data.length > MAX_SHEET_XML_BYTES };
+  if (end === -1) return all();
   const next = await rowsEnd(part, end, 1, unpack);
-  const cut = next.end !== -1 || (next.closed === undefined && part.data.length > MAX_SHEET_XML_BYTES);
-  return { text: text(end), cut };
+  return { text: text(end), cut: next.closed === undefined };
 }
 
 const CDATA_END = [0x5d, 0x5d, 0x3e]; // ]]>
