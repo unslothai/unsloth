@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -19,7 +20,7 @@ diffusers = pytest.importorskip("diffusers")
 pytest.importorskip("safetensors")
 from diffusers import AutoencoderKLFlux2  # noqa: E402
 from PIL import Image  # noqa: E402
-from safetensors.torch import save_file  # noqa: E402
+from safetensors.torch import load_file, save_file  # noqa: E402
 
 from core.inference import sd_cpp_backend as bk  # noqa: E402
 from core.inference import sd_cpp_torch_vae as tv  # noqa: E402
@@ -44,7 +45,9 @@ def _clean(monkeypatch):
     monkeypatch.delenv(tv.ENV, raising = False)
     monkeypatch.delenv(_FOLD_ENV, raising = False)
     monkeypatch.setattr(tv.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(tv.platform, "system", lambda: "Linux")
     tv._CACHE.clear()
+    getattr(tv, "_FAILED", set()).clear()
     tv.STATS.update(decoded = 0, fallback = 0)
     yield
     tv._CACHE.clear()
@@ -246,6 +249,31 @@ def test_other_cpu_architectures_need_the_switch(tmp_path, monkeypatch):
     assert not tv.applies(_state(tmp_path))
     monkeypatch.setenv(tv.ENV, "1")
     assert tv.applies(_state(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "system, machine, native, on",
+    [
+        ("Linux", "x86_64", None, True),
+        ("Windows", "AMD64", "x86_64", True),
+        ("Windows", "AMD64", "arm64", False),
+        ("Windows", "ARM64", "arm64", False),
+        ("Linux", "aarch64", None, False),
+        ("Darwin", "x86_64", None, False),
+        ("Darwin", "arm64", None, False),
+    ],
+)
+def test_the_default_is_x86_64_linux_and_windows(monkeypatch, system, machine, native, on):
+    from core.inference import wsl_host
+
+    monkeypatch.setattr(tv.platform, "system", lambda: system)
+    monkeypatch.setattr(tv.platform, "machine", lambda: machine)
+    monkeypatch.setattr(wsl_host, "native_machine", lambda: native)
+    assert tv.enabled() is on
+    monkeypatch.setenv(tv.ENV, "1")
+    assert tv.enabled()
+    monkeypatch.setenv(tv.ENV, "0")
+    assert not tv.enabled()
 
 
 def test_server_client_parses_and_checks_latents():
@@ -452,10 +480,99 @@ def test_an_unloadable_decoder_skips_the_latent_request(tmp_path):
     assert tv.STATS == {"decoded": 0, "fallback": 1}
 
 
+def _original_layout(state):
+    return {k.replace("mid_block.resnets.0", "mid.block_1"): v for k, v in state.items()}
+
+
+def _decoder_only(state):
+    return {k: v for k, v in state.items() if not k.startswith("encoder.")}
+
+
+def _smaller_decoder(state):
+    small = AutoencoderKLFlux2(**{**_TINY, "block_out_channels": (16, 16)}).state_dict()
+    return {k: small[k] if k.startswith("decoder.") else v for k, v in state.items()}
+
+
+@pytest.mark.parametrize("change", [_original_layout, _decoder_only, _smaller_decoder])
+def test_a_vae_in_another_layout_costs_no_second_render(tmp_path, change):
+    server = _Server([_as_wire(torch.zeros(1, 32, 2, 2))])
+    b, state = _backend(tmp_path, server)
+    tv.check(state.files.vae)
+    weights = change(load_file(state.files.vae))
+    save_file({k: v.contiguous() for k, v in weights.items()}, state.files.vae)
+    with pytest.raises(RuntimeError):
+        tv._load_decoder(state.files.vae)
+    b._generate_server(state, **_kwargs())
+    assert server.calls == ["png"] and tv.STATS == {"decoded": 0, "fallback": 1}
+
+
+def test_the_header_check_takes_the_released_vae_layout(tmp_path):
+    with torch.device("meta"):
+        full = AutoencoderKLFlux2().state_dict()
+    path = tmp_path / "vae.safetensors"
+    save_file({k: torch.zeros(v.shape, dtype = torch.uint8) for k, v in full.items()}, str(path))
+    tv.check(str(path))
+
+
+def test_the_decoder_loads_while_the_server_renders(tmp_path, monkeypatch):
+    # The first picture must not wait for the decoder before its first step.
+    rendering, real = threading.Event(), tv._load_decoder
+
+    def _load(*args):
+        assert rendering.wait(10), "the decoder was loaded before the render was submitted"
+        return real(*args)
+
+    class _Rendering(_Server):
+        def img_gen_latents(self, payload, **_kw):
+            rendering.set()
+            deadline = time.monotonic() + 30
+            while not tv._CACHE and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.loaded_while_rendering = bool(tv._CACHE)
+            return super().img_gen_latents(payload, **_kw)
+
+    monkeypatch.setattr(tv, "_load_decoder", _load)
+    server = _Rendering([_as_wire(torch.zeros(1, 32, 2, 2))])
+    b, state = _backend(tmp_path, server)
+    images, _seeds = b._generate_server(state, **_kwargs())
+    assert server.calls == ["latent"] and server.loaded_while_rendering
+    assert len(images) == 1 and tv.STATS == {"decoded": 1, "fallback": 0}
+
+
+def test_a_decoder_that_fails_after_the_render_costs_one_render_per_load(tmp_path, monkeypatch):
+    def _broken(*_args):
+        raise RuntimeError("size mismatch")
+
+    server = _Server([_as_wire(torch.zeros(1, 32, 2, 2))])
+    b, state = _backend(tmp_path, server)
+    monkeypatch.setattr(tv, "_load_decoder", _broken)
+    for _ in range(3):
+        images, _seeds = b._generate_server(state, **_kwargs())
+        assert images[0].getpixel((0, 0)) == (255, 0, 0)
+    assert server.calls == ["latent", "png", "png", "png"]
+    tv.release()
+    b._generate_server(state, **_kwargs())
+    assert server.calls[4:] == ["latent", "png"]
+
+
+def test_a_preload_that_starts_after_an_unload_keeps_nothing(tmp_path):
+    _vae, path = _tiny_vae_file(tmp_path)
+    epoch = tv._EPOCH[0]
+    tv.release()
+    assert tv._load_decoder(path, epoch) is None and not tv._CACHE
+    tv.preload(path)
+    deadline = time.monotonic() + 30
+    while not tv._CACHE and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert tv._CACHE
+
+
 def test_a_host_without_room_for_the_decode_keeps_the_server_decode(tmp_path, monkeypatch):
     from core.inference import diffusion_memory
 
     need = tv.decode_bytes(16, 16) + tv._DECODE_RESERVE_BYTES
+    # Windows also reads its own commit headroom, which would answer for the unknown case below.
+    monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: None)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: (need >> 20) - 1)
     server = _Server([_as_wire(torch.zeros(1, 32, 2, 2))])
     b, state = _backend(tmp_path, server)
@@ -465,6 +582,22 @@ def test_a_host_without_room_for_the_decode_keeps_the_server_decode(tmp_path, mo
     assert tv.fits_host_ram(16, 16)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: None)
     assert tv.fits_host_ram(1 << 20, 1 << 20), "unknown host RAM is not a refusal"
+
+
+def test_a_render_without_room_gives_the_decoder_back(tmp_path, monkeypatch):
+    from core.inference import diffusion_memory
+
+    trims = []
+    monkeypatch.setattr(diffusion_memory, "reclaim_host_memory", lambda **_kw: trims.append(1))
+    server = _Server([_as_wire(torch.zeros(1, 32, 2, 2))])
+    b, state = _backend(tmp_path, server)
+    b._generate_server(state, **_kwargs())
+    assert server.calls == ["latent"] and tv._CACHE and not trims
+    monkeypatch.setattr(tv, "fits_host_ram", lambda *_a: False)
+    b._generate_server(state, **_kwargs())
+    assert server.calls == ["latent", "png"] and not tv._CACHE and trims == [1]
+    b._generate_server(state, **_kwargs())
+    assert trims == [1], "nothing held, nothing to give back"
 
 
 def test_a_batched_latent_decodes_one_image_at_a_time(tmp_path, monkeypatch):

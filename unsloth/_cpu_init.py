@@ -1647,6 +1647,16 @@ for _kind in ("GRPO", "RLOO"):
 del _kind, _module
 
 
+# The GPU route checks in the __init__ it generates (models/rl.py).
+from .import_fixes import name_empty_train_dataset
+
+for _kind in ("DPO", "KTO", "GRPO", "RLOO"):
+    _module = sys.modules.get(f"trl.trainer.{_kind.lower()}_trainer")
+    name_empty_train_dataset(getattr(_module, f"{_kind}Trainer", None))
+name_empty_train_dataset(None if _SFTTrainer is _SFTConfig else _SFTTrainer)
+del _kind, _module, name_empty_train_dataset
+
+
 @contextlib.contextmanager
 def _plain_cpu_device(args):
     """transformers 4.x loads the optimizer of a multi-process run to args.device, here "cpu:0", which torch cannot."""

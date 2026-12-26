@@ -3369,6 +3369,10 @@ def _offline_quantize_to_fp8(
             is_vlm = False
 
     temp_dir = _private_fp8_cache_dir()
+    if text_config is not None:
+        # Own folder: earlier copies kept the whole model's weight names and do not load. The copy's name is read elsewhere.
+        temp_dir = os.path.join(temp_dir, "text")
+        os.makedirs(temp_dir, mode = 0o700, exist_ok = True)
     # Cache text-only and full-VLM artifacts separately so neither reuses the other (#5816).
     cache_name = model_name.split("/")[-1] + "-fp8-" + fp8_mode
     # The basename alone would let org-a/model and org-b/model share one artifact.
@@ -3434,7 +3438,13 @@ def _offline_quantize_to_fp8(
         # Atomic publish: the isdir check above must never see another rank's half-written artifact.
         partial = tempfile.mkdtemp(prefix = cache_name + ".partial-", dir = temp_dir)
         try:
-            model.save_pretrained(partial, safe_serialization = False)
+            names = {}
+            if text_config is not None and (
+                "save_original_format" in inspect.signature(model.save_pretrained).parameters
+            ):
+                # Else Transformers puts the whole model's weight names back, which the text-only class does not know.
+                names["save_original_format"] = False
+            model.save_pretrained(partial, safe_serialization = False, **names)
             del model
             for _ in range(2):
                 clean_gpu_cache()

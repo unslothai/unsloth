@@ -108,6 +108,7 @@ from core.inference.context_window import (
     tool_result_budget,
     turn_is_servable,
     turn_overflow_tokens,
+    ends_of_own_text,
     without_own_text,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
@@ -70782,23 +70783,28 @@ class LlamaCppBackend:
                 # The rest of a long thought would fill the room the next reply needs.
                 if thought.strip():
                     message["reasoning_content"] = thought_tail(thought, window // 4)
-                return [message, *turn.results]
+                grown = list(conversation)
+                append_assistant_turn(grown, message, continue_final_message = continue_final_message)
+                if in_short:
+                    grown[-1] = ends_of_own_text(grown[-1])
+                return grown[:-1], [grown[-1], *turn.results]
 
             opening = [m for m in conversation if m.get("role") in ("system", "developer")]
             opening += [m for m in conversation if m.get("role") == "user"][-1:]
-            try:
-                least = _fit_count_tokens(
-                    [*opening, *_turn(_reply_room.tokens)], safe_tools, _round_reasoning_kw()
-                )
-            except Exception:
-                logger.debug("cut call: prompt count failed", exc_info = True)
-                return None
-            if least + _reply_floor(window) > window:
-                return None
-            message, *results = _turn(min(_reply_room.tokens, window - least))
-            grown = list(conversation)
-            append_assistant_turn(grown, message, continue_final_message = continue_final_message)
-            return [*grown, *results]
+            for in_short in (False, True):
+                try:
+                    least = _fit_count_tokens(
+                        [*opening, *_turn(_reply_room.tokens)[1]],
+                        safe_tools,
+                        _round_reasoning_kw(),
+                    )
+                except Exception:
+                    logger.debug("cut call: prompt count failed", exc_info = True)
+                    return None
+                if least + _reply_floor(window) <= window:
+                    before, turn = _turn(min(_reply_room.tokens, window - least))
+                    return [*before, *turn]
+            return None
 
         def _end_cut_cards(cards, results = ()):
             said = {result.get("tool_call_id"): result["content"] for result in results}
