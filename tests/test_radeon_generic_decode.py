@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One-token steps of PEFT's LoRA layers on Radeon (FastModel): which layers get a one-launch kernel (anywhere), and
-whole layers against float32 (on a Radeon it supports)."""
-
 import pytest
 import torch
 from peft import LoraConfig, get_peft_model

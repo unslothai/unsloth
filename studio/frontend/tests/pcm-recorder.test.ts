@@ -22,8 +22,6 @@ const supports =
   (type: string) =>
     types.includes(type);
 
-// PcmRecorder only touches these five factory methods, so a stub suffices.
-
 class FakeNode {
   connections: unknown[] = [];
   disconnected = false;
@@ -158,27 +156,26 @@ test("WebKitGTK offers audio/mp4 alone off an Apple platform, so it takes PCM", 
 test("encodeWav writes a header the backend's container sniff accepts", () => {
   const wav = encodeWav(new Float32Array(8), 16_000);
   const view = new DataView(wav.buffer);
-  // _sniff_audio_container() in studio/backend/routes/inference.py forwards a
-  // body to llama-server untranscoded on exactly these two fields.
+  // _sniff_audio_container() in studio/backend/routes/inference.py passes WAV through on these two fields.
   assert.equal(ascii(view, 0, 4), "RIFF");
   assert.equal(ascii(view, 8, 4), "WAVE");
   assert.equal(ascii(view, 12, 4), "fmt ");
   assert.equal(ascii(view, 36, 4), "data");
-  assert.equal(view.getUint32(16, true), 16); // PCM header length
-  assert.equal(view.getUint16(20, true), 1); // uncompressed
-  assert.equal(view.getUint16(22, true), 1); // mono
+  assert.equal(view.getUint32(16, true), 16);
+  assert.equal(view.getUint16(20, true), 1);
+  assert.equal(view.getUint16(22, true), 1);
   assert.equal(view.getUint32(24, true), 16_000);
-  assert.equal(view.getUint32(28, true), 32_000); // byte rate
-  assert.equal(view.getUint16(32, true), 2); // block align
-  assert.equal(view.getUint16(34, true), 16); // bits per sample
+  assert.equal(view.getUint32(28, true), 32_000);
+  assert.equal(view.getUint16(32, true), 2);
+  assert.equal(view.getUint16(34, true), 16);
 });
 
 test("encodeWav sizes both length fields for the samples it was given", () => {
   const wav = encodeWav(new Float32Array(100), 16_000);
   const view = new DataView(wav.buffer);
   assert.equal(wav.length, 44 + 200);
-  assert.equal(view.getUint32(4, true), 36 + 200); // RIFF chunk
-  assert.equal(view.getUint32(40, true), 200); // data chunk
+  assert.equal(view.getUint32(4, true), 36 + 200);
+  assert.equal(view.getUint32(40, true), 200);
 });
 
 test("encodeWav clamps rather than wrapping an out-of-range sample", () => {
@@ -188,8 +185,7 @@ test("encodeWav clamps rather than wrapping an out-of-range sample", () => {
   assert.equal(sample(0), 0);
   assert.equal(sample(1), 32_767);
   assert.equal(sample(2), -32_768);
-  // Without the clamp these overflow int16 and come back as a loud opposite
-  // sign click.
+  // Without the clamp, int16 overflow gives a loud opposite-sign click.
   assert.equal(sample(3), 32_767);
   assert.equal(sample(4), -32_768);
   assert.equal(sample(5), 16_383);
@@ -212,7 +208,6 @@ test("a recording is reported as one WAV dataavailable, then stop", async () => 
   FakeAudioContext.last?.processor.emit(new Float32Array([0, 0.5]));
   recorder.stop();
 
-  // The stop handler reads chunks pushed by dataavailable, so order matters.
   assert.deepEqual(events, ["dataavailable", "stop"]);
   assert.equal(recorder.state, "inactive");
   assert.ok(recorded);
@@ -251,8 +246,7 @@ test("stopping releases the audio graph and the context", () => {
   assert.equal(context?.closed, true);
   assert.equal(context?.processor.disconnected, true);
   assert.equal(context?.gain.disconnected, true);
-  // Routed through a muted gain: a ScriptProcessorNode has to reach the
-  // destination to run, and the microphone must not be played back.
+  // A ScriptProcessorNode must reach the destination to run; muted so the mic is not played back.
   assert.equal(context?.gain.gain.value, 0);
 });
 
@@ -264,7 +258,7 @@ test("a recording that collected nothing reports no bytes", () => {
   });
   recorder.start();
   recorder.stop();
-  // Zero bytes is the callers' silence branch; a bare header could be refused by the decoder.
+  // Callers treat zero bytes as silence; the decoder could refuse a bare header.
   assert.equal((recorded as unknown as { data: Blob }).data.size, 0);
 });
 
@@ -286,7 +280,7 @@ test("a once stop listener is dropped before the handlers run", () => {
   let persistentCalls = 0;
   recorder.addEventListener("stop", () => {
     persistentCalls += 1;
-    // The dictation adapter adds listeners from a stop handler, so a one-shot must already be removed.
+    // The dictation adapter adds listeners from a stop handler, so one-shots must already be removed.
     recorder.addEventListener("stop", () => {
       persistentCalls += 10;
     });
@@ -323,13 +317,10 @@ test("secondsWithin keeps a WAV inside the upload cap", () => {
   const recorder = newRecorder();
   const cap = 25 * 1024 * 1024;
   const seconds = recorder.secondsWithin(cap);
-  // 16-bit mono at 16 kHz is 32000 B/s, so the cap is ~13.6 minutes.
   assert.equal(seconds, 818);
   const inFlightBytes = 4096 * 2;
   assert.ok(44 + seconds * 32_000 + inFlightBytes < cap);
 });
-
-// --- MediaRecorder that advertises Opus but refuses to start (#11939) --------
 
 test("a MediaRecorder that refuses to start falls back to PCM", () => {
   let startError = new Error("device lost");
@@ -351,7 +342,6 @@ test("a MediaRecorder that refuses to start falls back to PCM", () => {
   Object.assign(globalThis, { MediaRecorder: RefusingMediaRecorder });
   const stream = { active: true } as unknown as MediaStream;
 
-  // Anything but the engine's refusal is still the caller's error.
   assert.throws(() => createAudioRecorder(stream).start(250), /device lost/);
 
   startError = Object.assign(new Error("unsupported"), {
@@ -375,19 +365,15 @@ test("a MediaRecorder that refuses to start falls back to PCM", () => {
   recorder.stop();
   assert.deepEqual(events, ["dataavailable", "stop"]);
   assert.equal((recorded as unknown as { data: Blob }).data.type, "audio/wav");
-  // The listener options survive the swap: a once listener does not fire again.
   recorder.start();
   recorder.stop();
   assert.deepEqual(events, ["dataavailable", "stop", "dataavailable"]);
 
-  // Later segments skip the recorder that is known not to start.
   assert.equal(constructed, 3);
   assert.ok(createAudioRecorder(stream) instanceof PcmRecorder);
   assert.equal(constructed, 3);
   delete (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
 });
-
-// --- Neither call site may construct a MediaRecorder directly again ----------
 
 test("the recording call sites go through createAudioRecorder", () => {
   for (const path of [

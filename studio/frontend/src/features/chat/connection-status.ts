@@ -20,7 +20,7 @@ export interface ConnectionStatus {
   tone: ConnectionStatusTone;
   label: string;
   detail?: string;
-  /** The provider's own wording, for a tooltip; `detail` is the short form a row has room for. */
+  /** The provider's own wording, for a tooltip; `detail` is the short row form. */
   full?: string;
 }
 
@@ -134,7 +134,6 @@ export function connectionStatus(
   };
 }
 
-/** Suggestions the provider still lists; else every model of a short self-hosted list. */
 export function suggestedModelIds(
   seeds: readonly string[],
   listed: readonly string[],

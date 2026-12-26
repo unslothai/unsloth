@@ -111,6 +111,12 @@ def mamba_raw_weight_adapters(mixer):
 _DENSE_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 
 
+def _is_torchao(weight):
+    """torchao tensors report the 16-bit dtype they stand for, but most operations on them do not exist."""
+    data = getattr(weight, "data", weight)
+    return type(data).__module__.partition(".")[0] == "torchao"
+
+
 def _has_packed_leaf(mixer):
     """Whether a fused kernel would read packed codes (NVFP4, FP8, bitsandbytes) as a projection matrix."""
     for leaf in _RAW_WEIGHT_LEAVES:
@@ -118,9 +124,28 @@ def _has_packed_leaf(mixer):
         if module is None:
             continue
         weight = getattr(getattr(module, "base_layer", module), "weight", None)
-        if weight is None or weight.dtype not in _DENSE_DTYPES:
+        if weight is None or weight.dtype not in _DENSE_DTYPES or _is_torchao(weight):
             return True
     return False
+
+
+def decode_raw_read_leaves(model):
+    """Mamba, Falcon-Mamba and Jamba compute `self.dt_proj.weight @ x`, which torchao FP8 tensors cannot: these small
+    layers go back to 16 bit. Returns how many."""
+    decoded = 0
+    for mixer in model.modules():
+        if not _is_mamba_mixer(mixer):
+            continue
+        multiplied = _leaves_multiplied(type(mixer))
+        for leaf in _RAW_WEIGHT_LEAVES:
+            module = mixer._modules.get(leaf)
+            weight = getattr(module, "weight", None)
+            if leaf not in multiplied or weight is None or not _is_torchao(weight):
+                continue
+            dense = getattr(weight, "data", weight).dequantize()
+            module.weight = torch.nn.Parameter(dense, requires_grad = weight.requires_grad)
+            decoded += 1
+    return decoded
 
 
 def _merged_weight(
@@ -163,7 +188,7 @@ def _merged_weight(
     if type(base) is not torch.nn.Linear:
         return None
     weight = base.weight
-    if not weight.is_floating_point() or weight.is_meta:
+    if not weight.is_floating_point() or weight.is_meta or _is_torchao(weight):
         return None
     # Same order as PEFT's merge (base += delta per adapter), so merged and unmerged match bitwise.
     for name in active:
@@ -422,6 +447,22 @@ def _leaves_called(fn):
     except (OSError, TypeError):
         return frozenset(_RAW_WEIGHT_LEAVES)
     return frozenset(leaf for leaf in _RAW_WEIGHT_LEAVES if f"self.{leaf}(" in source)
+
+
+def _leaves_multiplied(cls):
+    """Leaves whose matrix one of the mixer's forwards multiplies itself (transformers 4: with mamba_ssm, to answer).
+    Unknown source: dt_proj, as in every release so far."""
+    found = set()
+    for name in ("forward", "slow_forward", "torch_forward", "cuda_kernels_forward"):
+        fn = getattr(cls, name, None)
+        if fn is None:
+            continue
+        try:
+            source = inspect.getsource(inspect.unwrap(fn))
+        except (OSError, TypeError):
+            return {"dt_proj"}
+        found.update(leaf for leaf in _RAW_WEIGHT_LEAVES if f"self.{leaf}.weight @" in source)
+    return found
 
 
 def _mark_applied(applied, leaf, module, args):

@@ -61,7 +61,6 @@ function parseCategoryConditionalParams(
 
 const UUID_RESERVED_FORMATS = new Set(["uuid4", "short", "short_form", "upper", "uppercase"]);
 
-// A reserved-word prefix comes back in escaped `prefix:` form so re-saving keeps it a prefix.
 function readUuidFormat(params: Record<string, unknown>): string {
   const prefix = readString(params.prefix)?.trim();
   if (prefix) {

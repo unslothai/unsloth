@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""device_config's bit-exact probe verdict persists per card (diffusion_probe_cache): a returning process skips the
-probe launches and their prewarm compiles; any key change, an out-of-memory probe or a failed probe re-probes.
-CPU only (card, kernels and probe faked)."""
-
 from __future__ import annotations
 
 import pytest
@@ -51,7 +47,6 @@ def card(monkeypatch, tmp_path):
     monkeypatch.setattr(gemm, "_cfg_extra", lambda index = None: dict(extra))
     monkeypatch.setattr(gemm, "_PROBE_OOMS", [0])
     monkeypatch.setattr(gemm, "_PROBE_ERRORS", [0], raising = False)
-    # raise: {cfg: how many of its next probes raise (a compile / launch error, not a mismatch)}
     state = {"probes": [], "fail": set(), "oom": False, "raise": {}}
 
     def probe(
@@ -61,11 +56,11 @@ def card(monkeypatch, tmp_path):
     ):
         state["probes"].append(cfg)
         if state["oom"]:
-            gemm._PROBE_OOMS[0] += 1  # what _probe's except counts on an out-of-memory failure
+            gemm._PROBE_OOMS[0] += 1
             return False
         if state["raise"].get(cfg, 0) > 0:
             state["raise"][cfg] -= 1
-            gemm._PROBE_ERRORS[0] += 1  # what _probe's except counts on any other exception
+            gemm._PROBE_ERRORS[0] += 1
             return False
         return cfg not in state["fail"]
 
@@ -92,7 +87,7 @@ def test_returning_process_reads_the_verdict_back(monkeypatch, card):
     first = list(card["probes"])
     _new_process(monkeypatch)
     card["probes"].clear()
-    assert gemm._gemm_probe_jobs(0) == []  # nothing for the prewarm to compile
+    assert gemm._gemm_probe_jobs(0) == []
     assert gemm.device_config(0) == cfg
     assert gemm._DEVICE_TILES[0] == tiles
     assert card["probes"] == []
@@ -137,10 +132,7 @@ def test_out_of_memory_and_failure_are_not_persisted(monkeypatch, card):
     card["oom"] = False
     _new_process(monkeypatch)
     card["probes"].clear()
-    assert (
-        gemm.device_config(0) == card["want"] and card["probes"]
-    )  # probed again, not read back as failed
-    # a plain failure of both candidates: the stock path, re-probed next time
+    assert gemm.device_config(0) == card["want"] and card["probes"]
     tmp = gemm._cfg_store(0)._path()
     tmp.unlink()
     card["fail"].update({card["want"], gemm._FALLBACK_CONFIG})
@@ -163,7 +155,6 @@ def test_kill_switch_probes_every_process(monkeypatch, card):
 
 
 def test_one_probe_error_never_pins_the_fallback(monkeypatch, card):
-    """A one-off compile / launch error of the preferred tile is retried: it neither picks nor persists the fallback."""
     if card["want"] == gemm._FALLBACK_CONFIG:
         pytest.skip("sm89 prefers the fallback tile")
     card["raise"][card["want"]] = 1
@@ -176,7 +167,6 @@ def test_one_probe_error_never_pins_the_fallback(monkeypatch, card):
 
 
 def test_the_same_error_twice_is_a_stable_rejection(monkeypatch, card):
-    """A tile that raises on every launch (past the card's shared memory) is rejected and that verdict persists."""
     if card["want"] == gemm._FALLBACK_CONFIG:
         pytest.skip("sm89 prefers the fallback tile")
     card["raise"][card["want"]] = 2
@@ -241,9 +231,7 @@ def test_ptxas_of_a_triton_that_takes_no_arch(monkeypatch, toolchain):
 
 
 def test_a_triton_without_knobs_still_keys_libdevice(monkeypatch, toolchain, tmp_path):
-    """Triton 3.2 / 3.3 (torch 2.6 / 2.7) have no ``triton.knobs``: libdevice comes from TRITON_LIBDEVICE_PATH, else
-    the bundled file, as their CUDAOptions read it, so the verdict still persists there (real 3.2.0 / 3.3.1 wheels:
-    scripts/r19308_old_triton_check.py)."""
+    """Triton 3.2/3.3 lack triton.knobs."""
     import sys
 
     import triton
@@ -274,7 +262,7 @@ def test_fingerprint_reads_the_triton_windows_distribution(monkeypatch):
     monkeypatch.setattr(pc, "_driver_identity", lambda hip: "drv")
     versions = {"triton-windows": "3.2.0.post11", "torchao": None}
     monkeypatch.setattr(pc, "_version", lambda name: versions.get(name))
-    # the distribution name rides along, as diffusion_probe_cache._triton_version spells it (#19319)
+    # The distribution name rides along, as in diffusion_probe_cache._triton_version (#19319).
     assert pc.fingerprint("cuda:0")["triton"] == "triton-windows==3.2.0.post11"
     versions["triton"] = "3.3.0"
     assert pc.fingerprint("cuda:0")["triton"] == "3.3.0"

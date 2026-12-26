@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The viewer must not read back its own access-log lines: each poll would log another line."""
-
 from __future__ import annotations
 
 import os
@@ -26,7 +24,7 @@ POLL_PATHS = ("/api/settings/debug/logs", "/api/settings/debug/logs/sources")
 
 @pytest.fixture
 def session_log(tmp_path, monkeypatch):
-    """run.py tees stdout into the server log, so the middleware's records land in the file being read."""
+    """run.py tees stdout into the server log, so middleware records land in the read file."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     directory = tmp_path / "logs" / "server"
     directory.mkdir(parents = True)
@@ -82,8 +80,7 @@ def test_the_viewer_only_ever_returns_content_it_did_not_write(session_log, clie
 
 @pytest.mark.parametrize("path", POLL_PATHS)
 def test_verbose_does_not_lift_the_suppression_for_these_two(path, monkeypatch):
-    """The --verbose flag must not lift the suppression for these two paths: their lines come back
-    at the reader, unlike file-only logs."""
+    """Verbose must not lift suppression here: these lines come back to the reader."""
     monkeypatch.setattr("loggers.handlers._VERBOSE_ACCESS_LOG", True)
     assert _is_quiet_success("GET", path, 200, False) is True
 
@@ -101,7 +98,6 @@ def test_a_failure_on_the_viewer_endpoints_still_logs(path):
 
 
 def test_the_suppression_is_an_exact_path_match(session_log, client):
-    """Neither a prefix nor a suffix of these paths may be silenced by them."""
     for path in ("/api/settings", "/api/settings/debug", "/api/settings/debug/logs/x"):
         assert _is_quiet_success("GET", path, 200, False) is False
 

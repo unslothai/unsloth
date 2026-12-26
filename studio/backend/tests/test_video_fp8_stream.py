@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Explicit fp8 on a conventional video pipeline whose plan moves the DiT: the hosted torchao fp8 denoiser is seeded
-and streamed through group offload (``_video_torchao_seed_placement``), as the image path does, instead of the load
-being refused. CPU only: the placement rule and both planner call sites, with the plan and the fp8 probe spoofed."""
-
 import types
 
 import pytest
@@ -35,7 +31,6 @@ def fam():
 
 @pytest.fixture
 def fp8_gemm(monkeypatch):
-    """A card whose fp8 probe passes (sm_89+) unless a test flips ``state["ok"]``."""
     state = {"ok": True}
     monkeypatch.setattr(
         vid,
@@ -51,7 +46,7 @@ def fp8_gemm(monkeypatch):
 @pytest.mark.parametrize(
     "policy, placed_policy, want",
     [
-        ("group", "group", "group"),  # the L4 whole-card plan: denoiser and text encoders streamed
+        ("group", "group", "group"),
         ("streaming", "streaming", "streaming"),
         (
             "model",
@@ -102,8 +97,6 @@ def test_whole_module_plan_without_a_pin_budget_is_not_streamed(monkeypatch, fam
     ["int8", "resident", "no_plan", "kill_switch", "no_fp8_gemm", "fp16", "cpu", "modular"],
 )
 def test_placement_declines(monkeypatch, fam, fp8_gemm, case):
-    """int8 keeps its torchao-free twin; a resident plan needs nothing; no fp8 GEMM (A100), a non-bf16 or non-CUDA
-    target, the kill switch and the modular workflow (MiniMax-H3 places its own denoiser) keep today's decline."""
     calls = []
     monkeypatch.setattr(dm, "torchao_offload_plan", lambda p, s, **_k: calls.append(s) or p)
     scheme, target, plan = "fp8", CUDA_BF16, _plan("group")
@@ -163,7 +156,7 @@ def _planner(monkeypatch, fam, *, resident, placement):
 def test_planner_seeds_the_hosted_fp8_when_it_streams(monkeypatch, fam):
     got, seen, judged = _planner(monkeypatch, fam, resident = False, placement = _plan("group"))
     assert got == "fp8"
-    assert seen == [("fp8", judged)]  # judged on the same artifact-sized plan, no second settle
+    assert seen == [("fp8", judged)]
 
 
 def test_planner_still_declines_when_it_cannot_stream(monkeypatch, fam):
@@ -196,7 +189,7 @@ def test_stays_resident_hands_back_the_plan_it_judged(monkeypatch, fam):
         is False
     )
     assert out == [planned]
-    # no sizes: unchanged answer (a scheme counts as resident), nothing handed back
+    # No sizes: a scheme counts as resident, and nothing is handed back.
     monkeypatch.setattr(vid, "_video_seed_plan", lambda fam, **kw: None)
     out.clear()
     assert vid._video_seed_stays_resident(

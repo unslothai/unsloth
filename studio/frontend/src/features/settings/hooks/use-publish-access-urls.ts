@@ -7,16 +7,13 @@ import { loadLanAccess, publishLanUrls } from "../api/lan-access";
 import { loadRemoteAccess } from "../api/remote-access";
 import { remoteAccessPollDelay } from "../api/remote-access-state";
 
-/**
- * Publishes the tunnel and LAN URLs the API examples build on, without the Remote & LAN panels.
- */
 export function usePublishAccessUrls(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
     let timer: number | undefined;
     let settling = false;
-    // Settling re-reads catch another tab's Start; a failed read retries or the state sticks.
+    // Settle re-reads catch another tab's Start; failed reads must retry.
     const readRemote = () => {
       loadRemoteAccess()
         .then((next) => {

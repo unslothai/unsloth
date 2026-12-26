@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Classic scrollbars take layout space, so their gutter stays unset. */
-
 export const OVERLAY_SCROLLBAR_GUTTER_VAR = "--overlay-scrollbar-gutter";
-/** For a padding-reserved gutter; unset for overlay scrollbars. */
 export const CLASSIC_SCROLLBAR_WIDTH_VAR = "--classic-scrollbar-width";
 
 const MAX_GUTTER_PX = 48;
 
-/** Re-measuring forces layout, so resize bursts are coalesced. */
 const RESIZE_SETTLE_MS = 200;
 
 type Measurement = { gutter: number; classic: number; reliable: boolean };
@@ -21,7 +17,7 @@ function measure(doc: Document): Measurement {
   }
 
   const probe = doc.createElement("div");
-  // Above dialogs; pointer-events:auto beats a Radix modal's body "none".
+  // pointer-events:auto beats a Radix modal's body "none".
   probe.style.cssText =
     "position:fixed;top:0;left:0;width:60px;height:60px;margin:0;border:0;padding:0;opacity:0;overflow-y:scroll;pointer-events:auto;z-index:2147483647";
   const content = doc.createElement("div");
@@ -35,7 +31,7 @@ function measure(doc: Document): Measurement {
       return { gutter: 0, classic, reliable: true };
     }
 
-    // Reveal scrollbars configured to appear only while scrolling.
+    // Reveals scrollbars shown only while scrolling.
     probe.scrollTop = 1;
 
     const rect = probe.getBoundingClientRect();
@@ -63,7 +59,7 @@ export function applyOverlayScrollbarGutter(doc: Document): number {
   const { gutter, classic, reliable } = measure(doc);
   const root = doc.documentElement;
   if (!reliable) {
-    // Keep the last good gutter: one unreadable sweep must not shift rows.
+    // One unreadable sweep must not shift rows.
     return (
       Number.parseFloat(
         root.style.getPropertyValue(OVERLAY_SCROLLBAR_GUTTER_VAR),
@@ -87,7 +83,6 @@ export function watchOverlayScrollbarGutter(win: Window): () => void {
   const doc = win.document;
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
 
-  // Hit testing a hidden page reads nothing, so skip the forced layout.
   const remeasure = () =>
     doc.visibilityState === "hidden" ? 0 : applyOverlayScrollbarGutter(doc);
   const onResize = () => {

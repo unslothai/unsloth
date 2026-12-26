@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Multi-GPU diffusion layer (core/inference/diffusion_multigpu.py), CPU only.
-
-Cross-card behaviour is exercised with fake devices: the planner reads budgets through injected callables, placement
-and the boundary through a patched card predicate, and CFG-parallel with a replica on the same (CPU) device, which
-checks the routing, the prefetch / constant caches and every fallback without a second card."""
-
 from __future__ import annotations
 
 import contextlib
@@ -22,8 +16,7 @@ from core.inference import diffusion_multigpu as mg
 
 
 def _from_diffusers(module: str, name: str):
-    # Not importorskip: importing diffusers can raise RuntimeError (bitsandbytes without CUDA), an environment fact.
-    # Only the import is skippable; a symbol missing from an importable diffusers is a failure.
+    # Not importorskip: importing diffusers can raise RuntimeError, but a missing symbol must fail.
     import importlib
     try:
         loaded = importlib.import_module(module)
@@ -48,7 +41,7 @@ def _env(monkeypatch):
 
 @pytest.fixture
 def real_cuda(monkeypatch):
-    # The fake count makes a CUDA wheel with no GPU report CUDA available; Dynamo and the diffusers import then touch it.
+    # The fake device count makes a GPU-less CUDA wheel report CUDA, which Dynamo and diffusers then touch.
     monkeypatch.setattr(torch.cuda, "device_count", _REAL_DEVICE_COUNT)
 
 
@@ -127,7 +120,6 @@ def test_no_split_keeps_single_card_behaviour(overrides):
 
 
 def test_text_encoders_alone_when_the_decode_needs_the_runtime_room():
-    # Secondary can't hold decode headroom: encoders alone fit, denoiser+VAE go on primary.
     kwargs = dict(
         companion_dense_mib = 11500,
         text_encoder_dense_mib = 11000,
@@ -140,7 +132,6 @@ def test_text_encoders_alone_when_the_decode_needs_the_runtime_room():
     assert split is not None and split.components == mg.TEXT_ENCODERS_ONLY
     assert split.secondary_required_mib == 11000 + mg.TEXT_ENCODER_HEADROOM_MIB + 1000
     assert split.primary_required_mib == 5000 + 4000 + 1000
-    # without the encoder share the planner cannot price it and keeps one card
     assert _split(**{**kwargs, "text_encoder_dense_mib": None}) is None
 
 
@@ -491,7 +482,7 @@ def test_execution_device_reports_the_primary_of_a_split_pipeline(monkeypatch, r
 
 
 def test_execution_device_reports_the_primary_of_a_split_modular_pipeline(monkeypatch, real_cuda):
-    """ModularPipeline reports its first component's card (the text encoder, on the secondary): step 0 device mismatch."""
+    """ModularPipeline reports its first component's card, a step 0 device mismatch in a split."""
     monkeypatch.setattr(mg, "_SPLIT_EVER_PLACED", True)
     import importlib
 
@@ -515,7 +506,7 @@ def test_execution_device_reports_the_primary_of_a_split_modular_pipeline(monkey
             self.transformer = transformer
 
     text_encoder = Mod(1, 1).to("meta")  # the secondary card of the split
-    transformer = Mod(1, 1)  # the primary
+    transformer = Mod(1, 1)
     pipe = Pipe(text_encoder, transformer)
     assert pipe.device == torch.device("meta")  # stock: the first component's card
     mg.install_execution_device_patch()
@@ -523,7 +514,7 @@ def test_execution_device_reports_the_primary_of_a_split_modular_pipeline(monkey
     assert pipe._execution_device == torch.device("cpu")
     assert pipe.device == torch.device("cpu")
     del transformer._unsloth_split_home
-    assert pipe.device == torch.device("meta")  # no split: diffusers' own answer again
+    assert pipe.device == torch.device("meta")
 
 
 def test_place_split_and_fallback(monkeypatch):
@@ -743,7 +734,7 @@ def test_portable_hooks_and_root_hooks_are_accepted():
     out = _cfg_loop(dit, latents.clone(), steps = 4)
     assert torch.equal(out, reference)
     assert router.stats["replica_calls"] == 3
-    # the root hook ran exactly once per denoiser call, routed or not (stripped from the copy)
+    # The root hook runs once per denoiser call because it is stripped from the copy.
     assert len(calls) == 2 * n_ref
     assert not replicas[0]._forward_pre_hooks
 
@@ -820,8 +811,7 @@ def test_branch_tensors_are_prefetched_fresh_every_step():
     router._prefetch = spy
     out = _cfg_loop(dit, latents.clone(), steps = 4)
     assert torch.equal(out, reference)
-    # Prefetch runs before every primary branch from step 1. Step 1 has no carry yet (step 0 built the replica on its
-    # odd branch); from step 2 the previous step's odd-branch tensors except its latent (timestep, uncond embeds).
+    # Step 1 has no carry; later steps prefetch the previous odd branch's tensors except its latent.
     assert copies == [0, 2, 2]
 
 
@@ -1001,8 +991,7 @@ def test_offload_torch_hooks_are_stripped_from_the_replica():
 
 
 def test_the_conditioning_block_cache_stays_with_the_source():
-    """FLUX.3's conditioning-block cache lives in the source's __dict__ and holds source-card tensors; the replica gets
-    the states through the forwarded call, so a copy would stay on the source card and never be cleared."""
+    """The source's conditioning-block cache holds source-card tensors that a replica copy would never clear."""
     dit = _Dit()
     states = {"temb": torch.ones(2, 4)}
     dit.__dict__["_unsloth_cond_cache"] = {("key",): states}
@@ -1039,8 +1028,7 @@ def test_predicted_branch_hits_and_stays_exact():
 
 @pytest.mark.parametrize("batch", [0, 1, 2])
 def test_a_new_prompt_length_overlaps_its_branches_from_the_third_step(batch):
-    """Pipelines pass each step's timestep as a view into the schedule (``timesteps[i]``, ``.expand(batch)``), so only
-    its storage offset changes from step to step: that is not a new call shape."""
+    """Pipelines pass timesteps as views, so a changed storage offset alone is not a new call shape."""
     torch.manual_seed(0)
     dit = _Dit()
     latents = torch.randn(max(1, batch), 4)
@@ -1193,7 +1181,7 @@ def test_hook_with_a_mutable_closure_counter_is_declined():
 
 
 def test_replica_is_dropped_when_the_source_gains_a_cache_hook():
-    # transformer_cache=auto installs a stateful step cache on the SOURCE at generate time, after the replica exists
+    # transformer_cache=auto hooks the source at generate time, after the replica exists.
     torch.manual_seed(0)
     dit = _Dit()
     router, replicas = _router(dit)
@@ -1287,7 +1275,7 @@ def test_in_place_edit_after_launch_rejects_the_prediction():
 
 
 def test_deferred_speed_profile_invalidates_the_replica(monkeypatch):
-    # The 3rd generation compiles / patches the source denoiser; a replica built during the eager images must go.
+    # The 3rd generation compiles or patches the source, so an eager-built replica must go.
     import types as _types
 
     from core.inference.diffusion import DiffusionBackend
@@ -1354,7 +1342,7 @@ _flag_post_hook.__module__ = mg.__name__
 
 
 def _plain_state_pre_hook(module, args, kwargs):
-    # a foreign root hook keeping per-call state in an ordinary attribute, which the replica would never see
+    # The replica would never see per-call state a foreign root hook keeps in a plain attribute.
     module.proj.flag = bool(kwargs["encoder_hidden_states"].sum() < 0)
 
 
@@ -1393,8 +1381,7 @@ def test_root_hook_state_on_submodules_reaches_the_replica():
 
 
 def test_runtime_controlnet_streams_beside_a_split_pipeline(monkeypatch):
-    # A split reports policy "none", but its fit priced only the base pipeline: a ControlNet added at generate time
-    # must stream as the single-card offload plan would have, not land whole on the primary.
+    # A split's fit priced only the base pipeline, so a ControlNet added later must stream.
     import types as _types
 
     from core.inference.diffusion import _controlnet_streams
@@ -1404,14 +1391,13 @@ def test_runtime_controlnet_streams_beside_a_split_pipeline(monkeypatch):
 
     pipe = Pipe()
     state = _types.SimpleNamespace(pipe = pipe, offload_policy = "none", calibrated_placement = False)
-    assert _controlnet_streams(state) is False  # one card, resident: unchanged
+    assert _controlnet_streams(state) is False
     mg._PLACEMENTS[pipe] = {"moved": ["text_encoder", "vae"]}
     assert _controlnet_streams(state) is True
     assert _controlnet_streams(_types.SimpleNamespace(pipe = Pipe(), offload_policy = "group")) is True
 
 
 def test_generate_guard_checks_the_vae_card(monkeypatch):
-    # The guard reads the primary's free memory; with the VAE on the secondary, the decode must be checked there.
     import types as _types
 
     from core.inference import diffusion as D
@@ -1456,7 +1442,7 @@ def test_generate_guard_checks_the_vae_card(monkeypatch):
 
 
 def test_secondary_of_lower_compute_capability_takes_no_component(monkeypatch):
-    # a lower card stays in the selection; what it may hold is decided per component (placement_refusal)
+    # A lower card stays selected; placement_refusal decides per component what it may hold.
     caps = {0: (8, 9), 1: (7, 5), 2: (8, 9), 3: (9, 0)}
     monkeypatch.setattr(mg, "_capability", lambda o: caps.get(int(o)))
     monkeypatch.setattr(mg, "_torch_arch_floor", lambda: (7, 5))
@@ -1470,14 +1456,11 @@ def test_secondary_of_lower_compute_capability_takes_no_component(monkeypatch):
     pipe = type("Pipe", (), {"text_encoder": text_encoder})()
     assert "bf16 compute needs sm 8.0" in mg.placement_refusal(pipe, ("text_encoder",), 0, 1)
     assert mg.placement_refusal(pipe, ("text_encoder",), 0, 2) is None
-    # a card the torch build has no kernels for is the only one left out
     monkeypatch.setattr(mg, "_torch_arch_floor", lambda: (8, 0))
     assert mg.make_selection(0, [0, 1]) is None
 
 
 class _Cache:
-    """A prefix-KV style cache: a value holder whose layer tensors the denoiser reads and writes."""
-
     def __init__(self):
         self.keys = [torch.ones(4)]
         self.writers: list = []
@@ -1519,7 +1502,6 @@ def test_branch_with_a_cache_object_stays_on_the_primary():
     router, replicas = _router(dit)
     out, cache = loop(latents.clone())
     assert torch.equal(out, reference)
-    # the mutable cache is never handed to the replica thread, and no replica is paid for
     assert set(cache.writers) == {threading.current_thread()}
     assert replicas == [] and router.stats["replica_calls"] == 0
     assert router.stats["opaque_primary_calls"] == 4
@@ -1529,22 +1511,18 @@ def test_branch_with_a_cache_object_stays_on_the_primary():
 
 
 class _KVLayer:
-    """Qwen-Image-2.1's ``QwenImage21KVLayerCache``: one layer's prefix K, filled by the prefill."""
-
     def __init__(self):
         self.k = None
 
 
 class _KVCache:
-    """Qwen-Image-2.1's ``QwenImage21KVCache``: the per-layer holders sit in a list inside the cache object."""
+    """The per-layer holders sit in a list inside the cache object."""
 
     def __init__(self, layers):
         self.layer_caches = [_KVLayer() for _ in range(layers)]
 
 
 class _PrefixKVDit(_Dit):
-    """Step 0 stores the prefix K (``extract``); later steps concatenate it with the step's own (``cached``)."""
-
     # (thread, mode, cache) per layer read; on the class, so the replica's copy logs here too
     seen: list = []
 
@@ -1608,7 +1586,6 @@ def test_prefix_kv_cache_branch_runs_on_the_replica_against_its_own_copy():
         assert torch.equal(out, references[render])
         assert all(th is main for th, mode, _c in _PrefixKVDit.seen if mode == "extract")
         assert neg_cache.layer_caches[0].k is not None
-        # the replica reads its own copy, never the pipeline's (mutable) object
         replica_caches = [c for th, mode, c in _PrefixKVDit.seen if th is not main]
         assert replica_caches and all(
             c is not neg_cache and c is not cond_cache for c in replica_caches
@@ -1618,7 +1595,7 @@ def test_prefix_kv_cache_branch_runs_on_the_replica_against_its_own_copy():
     assert router.stats["steps_parallel"] >= 6
     assert router.stats["kv_cache_copies"] == 2
     assert router.stats["kv_prefill_primary_calls"] == 2
-    assert router.kv_mirrors == {}  # dropped at end_render
+    assert router.kv_mirrors == {}
 
 
 def test_prefix_kv_cache_too_large_for_the_replica_card_stays_on_the_primary(monkeypatch):
@@ -1626,7 +1603,7 @@ def test_prefix_kv_cache_too_large_for_the_replica_card_stays_on_the_primary(mon
     dit = _PrefixKVDit()
     latents = torch.randn(2, 4)
     reference = _kv_render(dit, latents.clone())[0]
-    # the replica (no weights to speak of) passes admission with exactly 1 GiB free; the cache on top of it does not
+    # Exactly 1 GiB free admits the replica, but not the cache on top of it.
     monkeypatch.setattr(mg, "_free_total_mib", lambda ordinal: (1024, 2048))
     router, replicas = _router(dit)
     copies = []
@@ -1648,9 +1625,8 @@ def test_prefix_kv_cache_too_large_for_the_replica_card_stays_on_the_primary(mon
     out, _caches = _kv_render(dit, latents.clone())
     assert torch.equal(out, reference)
     assert copies == [] and router.stats["kv_cache_copies"] == 0
-    assert router.stats["kv_cache_declined"] == 1  # probed once per cache, not per step
+    assert router.stats["kv_cache_declined"] == 1
     assert all(th is main for th, _mode, _c in _PrefixKVDit.seen)
-    # declined for this render only: the replica stays built and armed
     assert replicas and router.replica is not None
     assert router.describe()["disabled_reason"] is None
     router.end_render()
@@ -1659,16 +1635,15 @@ def test_prefix_kv_cache_too_large_for_the_replica_card_stays_on_the_primary(mon
 
 def test_opaque_detection_sees_tensors_in_a_list_of_value_holders():
     cache = _KVCache(2)
-    assert not mg._holds_opaque_tensors({"kv_cache": cache})  # empty before the prefill
+    assert not mg._holds_opaque_tensors({"kv_cache": cache})
     cache.layer_caches[1].k = torch.ones(2)
     assert mg._holds_opaque_tensors({"kv_cache": cache})
-    # a filled cache in cached mode is copied for the replica, the rest of the call is checked as before
     kwargs = {"kv_cache": cache, "kv_cache_mode": "cached", "x": torch.ones(1)}
     assert mg._prefix_kv_mode(kwargs) == "cached"
     assert not mg._holds_opaque_tensors(mg._without_prefix_kv((), kwargs))
     assert mg._prefix_kv_mode({**kwargs, "kv_cache_mode": "extract"}) == "extract"
     assert mg._prefix_kv_mode({**kwargs, "kv_cache_mode": None}) is None
-    # a prefill stays on the primary even when its cache could not be copied, or is returned (FLUX.2)
+    # A prefill stays on the primary even if its cache can't be copied or is returned (FLUX.2).
     assert mg._is_prefill({"kv_cache": object(), "kv_cache_mode": "extract"})
     assert mg._is_prefill({"kv_cache_mode": "extract"}) and not mg._is_prefill(kwargs)
     longer = _KVCache(2)
@@ -1742,7 +1717,6 @@ def test_primary_tile_verdict_does_not_tile_a_vae_decoding_elsewhere(monkeypatch
     engaged = []
     monkeypatch.setattr(D, "diffusion_device_scope", lambda o: contextlib.nullcontext())
     monkeypatch.setattr(D, "reclaimable_snapshot_device_memory", lambda target: "card1-free")
-    # the VAE's card decodes untiled; only the smaller primary asks for tiling
     monkeypatch.setattr(
         D,
         "raise_on_image_activation_shortfall",
@@ -1849,7 +1823,6 @@ def test_ltx25_sidecar_encoder_keeps_one_card_without_the_lever(monkeypatch):
         lambda pipe, plan, logger = None, **kw: refined.append(kw) or split,
     )
     monkeypatch.setattr(mg, "secondary_resident_limit_mib", lambda o, mode: 13600)
-    # no selection: one card, whatever the lever says
     assert vid._video_single_card_for_sidecar(ltx25, split) is single
     assert vid._video_single_card_for_sidecar(wan, split) is split
     assert vid._video_single_card_for_sidecar(ltx25, single) is single
@@ -1915,7 +1888,7 @@ def test_ltx25_worker_reserve_prices_its_card():
         "cuda:1", {"resident": False, "weights_mib": 13000, "stream_need_mib": 6000}
     ) == {1: 6000 + 1024}
     assert reserve("cuda:0", {"resident": False, "weights_mib": 13000}) == {0: 13000 + 4096 + 1024}
-    # on the primary a non-resident encode reuses the denoise headroom; resident weights and the partner never do
+    # A non-resident primary encode reuses denoise headroom; resident weights and the partner never do.
     plan = _types_ns(estimates = {"runtime_headroom_mib": 5000})
     streamed = {"resident": False, "weights_mib": 13000, "stream_need_mib": 6000}
     with mg.selection_scope(mg.make_selection(0, [0, 1])):
@@ -1941,7 +1914,6 @@ def _types_ns(**kw):
 
 
 def test_ltx25_refinement_is_charged_for_the_worker(monkeypatch):
-    """A companion split that fits without the worker's charge must not fit with it."""
     from core.inference import diffusion_layer_split_plan as lsp
     from core.inference import video as vid
 
@@ -2048,7 +2020,6 @@ def test_automatic_selection_uses_every_visible_card(monkeypatch):
 
 
 def test_automatic_selection_is_inert_on_ordinary_hosts(monkeypatch):
-    # one GPU, ROCm, XPU, MPS and CPU all fail the ranking gate; a gated host never touches torch.cuda
     _fake_cuda_host(monkeypatch, count = 2, ranking_possible = False)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: pytest.fail("probed a gated host"))
     assert mg.automatic_selection(None) is None
@@ -2095,7 +2066,6 @@ def test_automatic_placement_arms_cfg_parallel_only_with_the_auto_lever(monkeypa
         transformer = _Dit()
 
     automatic = mg.MultiGpuSelection(primary = 0, secondaries = (1,), automatic = True)
-    # default: past the automatic gate (install_cfg_parallel then keeps only idle cards of the same model)
     assert "CUDA" in mg.cfg_parallel_decline(Pipe(), offload_policy = "none", selection = automatic)
     monkeypatch.setenv(mg.AUTO_CFG_PARALLEL_ENV, "0")
     assert "automatic" in mg.cfg_parallel_decline(
@@ -2245,8 +2215,6 @@ def test_secondary_vae_guard_refuses_a_batch_slicing_did_not_engage(monkeypatch)
 
 @pytest.mark.parametrize("vae_card", [0, 1])
 def test_a_broken_recheck_keeps_the_tiling_it_engaged(monkeypatch, vae_card):
-    """A re-check that raises something other than the refusal fails open, as generate() always did: the decode
-    stays tiled (the guard said only a tiled decode fits) and the handle comes back for the caller to restore."""
     import types as _types
 
     from core.inference import diffusion as D
@@ -2289,7 +2257,6 @@ def test_no_split_ever_placed_skips_the_component_walk(monkeypatch):
 
 
 def test_a_card_torch_cannot_address_is_not_a_secondary(monkeypatch):
-    """nvidia-smi can list two cards while this process's torch addresses one: no second card, no selection."""
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     monkeypatch.setattr(mg, "_capability", lambda o: (9, 0))
@@ -2299,7 +2266,6 @@ def test_a_card_torch_cannot_address_is_not_a_secondary(monkeypatch):
 
 
 def test_two_discrete_rocm_cards_split_like_cuda(monkeypatch):
-    """2x 7900 XTX / MI300: a HIP torch with two addressable discrete cards plans the same split CUDA does."""
     monkeypatch.setattr(torch.version, "hip", "7.13.0", raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
@@ -2503,7 +2469,7 @@ def test_video_split_fallback_recomputes_the_floor(module_file):
 
 
 def test_a_split_refuses_a_controlnet_it_cannot_stream():
-    # The resident fallback would put the whole ControlNet beside a denoiser one card could not hold with it.
+    # The resident fallback would put the whole ControlNet beside the denoiser on one card.
     import ast
     from pathlib import Path
 
@@ -2574,7 +2540,6 @@ def test_a_two_expert_video_split_prices_the_denoise_phase_on_both_cards():
             vid.video_split_shortfall_message(cards, family = "f", available_mib = roomy.get, **shape)
             is None
         )
-        # the expert card has room for its weights but not the denoise activations
         expert_short = {0: 1 << 20, 1: 4 + dm.DEFAULT_BASE_OVERHEAD_MIB + 100}
         message = vid.video_split_shortfall_message(
             cards, family = "f", available_mib = expert_short.get, **shape
@@ -2602,7 +2567,7 @@ def test_untiled_decode_probes_the_card_the_vae_lives_on(monkeypatch):
         lambda self, recurse = True: iter([_types.SimpleNamespace(device = torch.device("cuda", 1))]),
     )
     assert vu._decode_device(vae, latent) == torch.device("cuda", 1)
-    # same card, or an offloaded VAE whose weights sit on the host: the latent's card, as before
+    # An offloaded VAE's weights sit on the host, so the latent's card is used.
     monkeypatch.setattr(
         torch.nn.Linear,
         "parameters",
@@ -2694,10 +2659,8 @@ def test_begin_load_hands_the_picked_cards_to_the_load_thread(monkeypatch, modul
 
     backend_cls().begin_load("org/model", gpu_ids = [0, 1])
     assert seen["selection"] == mg.MultiGpuSelection(primary = 0, secondaries = (1,))
-    # and only for that load
     assert mg.current_selection() is None
 
-    # the kill switch: the extra cards are never even resolved (the single pick is, as before the multi-GPU layer)
     def never(ids):
         raise AssertionError("resolved several cards under UNSLOTH_DIFFUSION_MULTIGPU=0")
 
@@ -2813,7 +2776,7 @@ def test_router_stays_on_the_source_for_a_forced_eager_render_and_the_compile_th
 
 
 def test_router_keeps_the_forward_signature_callers_filter_on():
-    """FLUX.3's modular denoise step filters kwargs by forward's signature; a bare router dropped img_ids/txt_ids."""
+    """FLUX.3 filters kwargs by forward's signature; a bare router dropped img_ids/txt_ids."""
     import inspect
 
     class Dit(torch.nn.Module):
@@ -2868,7 +2831,7 @@ def test_replica_blocks_get_their_own_compile_guard():
 
 
 def test_replica_builds_inside_inference_mode_from_torchao_int8_weights():
-    # Regression: building inside inference_mode raised "Cannot set version_counter" on torchao int8 weights.
+    # Building inside inference_mode must not raise "Cannot set version_counter" on torchao int8 weights.
     pytest.importorskip("torchao")
     from torchao.quantization import quantize_
 
@@ -2924,7 +2887,7 @@ def test_probe_stays_inside_inference_weights_past_two_to_the_24_bytes():
     assert probe is not None and len(probe) == mg._PROBE_SAMPLES
     with torch.inference_mode():
         dit.weight.view(-1)[-1] = -2.0  # flips the high (last) byte of the last element
-    assert mg.weights_probe(dit) != probe  # the last byte is sampled
+    assert mg.weights_probe(dit) != probe
 
 
 def test_an_in_place_edit_of_inference_weights_rebuilds_the_replica_on_the_next_render():
@@ -2937,7 +2900,7 @@ def test_an_in_place_edit_of_inference_weights_rebuilds_the_replica_on_the_next_
         assert len(replicas) == 1 and router.stats["replica_rebuilds"] == 0
         _cfg_loop(dit, latents.clone(), steps = 3)
         router.end_render()
-        assert len(replicas) == 1  # unchanged weights: the probe matches, no rebuild
+        assert len(replicas) == 1
         dit.scale.mul_(3.0)
         _cfg_loop(dit, latents.clone(), steps = 3)
     assert router.stats["replica_rebuilds"] == 1 and len(replicas) == 2
@@ -2967,8 +2930,7 @@ def test_invalidate_cfg_replica_drops_a_built_replica():
 
 @pytest.mark.parametrize("dynamic", [None, False])
 def test_a_warm_signature_never_compiles_on_a_changed_number(dynamic, monkeypatch, real_cuda):
-    # A warm call runs beside the other side, so it must never compile (FX tracing is process-wide up to 2.13).
-    # dynamic=False recompiles per number: past the limit Dynamo runs eager and "no compile" proves nothing.
+    # A warm call must never compile; dynamic=False past the recompile limit runs eager, proving nothing.
     cfg = torch._dynamo.config
     for limit, fail in (
         ("recompile_limit", "fail_on_recompile_limit_hit"),
@@ -3068,9 +3030,6 @@ def test_warm_signature_keys_on_storage_offset_and_autocast():
 
 
 def test_automatic_partner_skips_a_card_holding_the_splits_components(monkeypatch):
-    """Three cards, Automatic: the idlest card holds a small text encoder of the split, so it cannot take the replica;
-    the next idle card does (the occupied card is excluded before the partner is chosen, not after)."""
-
     class Pipe:
         transformer = _Dit()
 
@@ -3106,7 +3065,6 @@ def _interval_cfg_loop(
     stop,
     scale = 4.0,
 ):
-    """Fast CFG: both branches for the first ``stop`` fraction of the steps, the conditional one alone after."""
     cond = torch.randn(3, 4, generator = torch.Generator().manual_seed(1))
     uncond = torch.randn(3, 4, generator = torch.Generator().manual_seed(2))
     for i in range(steps):
