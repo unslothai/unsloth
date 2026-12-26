@@ -264,6 +264,13 @@ def test_tiny_muse_glimmer_block_compile_engages_gqa_flash_and_keeps_graphs(monk
             enable_gqa = enable_gqa,
         )
 
+    # Another test file may have hooked the shared router from its own copy of this module.
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    router = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    if getattr(router, "_unsloth_block_band", False) and B._BAND_CHECK[0] is None:
+        monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", router.__wrapped__)
+
     counter, real_compile = CompileCounter(), torch.compile
     with monkeypatch.context() as patch:
         patch.setattr(B, "_CUDAGRAPH_MODE", "off")
