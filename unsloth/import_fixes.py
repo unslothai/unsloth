@@ -2216,7 +2216,8 @@ def _inline_reasoning_as_field(conversations, turns):
                     for i, m in enumerate(conversation)
                     if isinstance(m, dict) and m.get("role") == "user"
                 ]
-                start = users[-1] + 1 if users else 0
+                # Without a user turn the template writes every reply as it is and drops the field.
+                start = users[-1] + 1 if users else len(conversation)
             conversation = [*conversation[:start], *map(separate, conversation[start:])]
         result.append(conversation)
     return result
