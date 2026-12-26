@@ -104,7 +104,7 @@ def _write_local_pipeline(root) -> None:
 
 
 def _prepare_backend_load(monkeypatch, tmp_path, denoiser):
-    import diffusers
+    diffusers = pytest.importorskip("diffusers")  # studio-vae-seam-guard.yml runs this file with it
     from core.inference import diffusion as dmod
     from core.inference.diffusion import DiffusionBackend
     from core.inference.diffusion_memory import DeviceMemory, MemoryPlan
@@ -461,7 +461,10 @@ class _StopAfter:
 
 def _fp8_text_encoder(monkeypatch, tmp_path, cancel):
     from core.inference import diffusion_precision as prec
-    from diffusers.hooks.layerwise_casting import LayerwiseCastingHook
+
+    LayerwiseCastingHook = pytest.importorskip(
+        "diffusers.hooks.layerwise_casting"
+    ).LayerwiseCastingHook
 
     real = LayerwiseCastingHook.initialize_hook
     monkeypatch.setattr(
