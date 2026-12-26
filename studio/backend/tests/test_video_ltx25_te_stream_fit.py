@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 encoder worker on a short card (8 GB): the streamed encode is priced at what it holds before the CPU
-fallback, while a card that met the conservative streamed need keeps exactly its old plan."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -18,8 +15,6 @@ def _model(
     layers = 4,
     vocab = 4096,
 ):
-    """Gemma 4 layout: an input table larger than the layers (the real one is 1920 MiB against ~200 MiB a layer)."""
-
     class StackModel(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -63,7 +58,6 @@ def _patch_card(monkeypatch, worker, free_mib):
 
 @pytest.fixture
 def short_card(monkeypatch):
-    """A discrete card whose input table the encode keeps on the host (as ``keep_on_host`` does for a file view)."""
     from core.inference import diffusion_te_embed_host as embed_host
     from core.inference import video_ltx25_te_worker as worker
 
@@ -117,7 +111,6 @@ def test_a_short_card_streams_at_the_measured_need_instead_of_the_cpu(monkeypatc
         "stream_fit": True,
     }
     assert config["_embed_host_bytes"] == 8 << 20 and len(short_card) == 1
-    # Exactly the fit need streams; one MiB less still encodes on the CPU.
     _patch_card(monkeypatch, worker, fit)
     assert worker._encode_plan(config, model)[0] == "cuda:0"
     _patch_card(monkeypatch, worker, fit - 1)
@@ -139,7 +132,6 @@ def test_the_fit_tier_has_a_kill_switch(monkeypatch, short_card):
 
 
 def test_a_card_that_met_the_conservative_need_keeps_its_old_plan(monkeypatch, short_card):
-    """12 GB and larger: the same device, the same stream decision, no early host-kept table, no plan record."""
     from core.inference import video_ltx25_te_worker as worker
 
     model = _model()
@@ -153,7 +145,6 @@ def test_a_card_that_met_the_conservative_need_keeps_its_old_plan(monkeypatch, s
         assert (device, stream is not None) == want
         assert "_plan" not in config and "_embed_host_bytes" not in config
     assert short_card == []
-    # Resident and non-card devices are untouched.
     _patch_card(monkeypatch, worker, 0)
     assert worker._encode_plan({"device": "cuda:0", "resident": True}, model) == ("cuda:0", None)
     assert worker._encode_plan({"device": "mps", "resident": False}, model) == ("mps", None)
@@ -216,7 +207,7 @@ def test_the_server_warns_when_a_card_encoder_ran_on_the_cpu(monkeypatch):
 
 @pytest.mark.parametrize("fit", [True, False])
 def test_the_fit_tier_keeps_the_host_weights_a_file_view(monkeypatch, short_card, fit):
-    """No pinned or owned host copy on the fit tier (it took a 30 GB host to its OOM killer); other tiers as before."""
+    """A pinned or owned host copy on the fit tier can OOM-kill the host."""
     from core.inference import video_ltx25_te_worker as worker
 
     model = _model()

@@ -97,18 +97,15 @@ async function activeSiblingTransport(
   return null;
 }
 
-// "started": a live job exists for this key; "conflict": resolve from the Hub card;
-// "busy": a sibling occupies the repo; "error": failed or refused.
+// "conflict" resolves on the Hub card; "busy": a sibling holds the repo.
 export type DownloadStartOutcome = "started" | "conflict" | "busy" | "error";
 
-// A start can no-op without throwing, so derive the outcome from this exact key's job state.
 function isJobActiveFor(req: DownloadRequest): boolean {
   const job = getState().jobs[jobKeyOf(req.kind, req.repoId, req.variant)];
   if (!job || !ACTIVE_STATES.has(job.state)) return false;
   return !scopedFileSetDiffers(job, req) && !engramTableDiffers(job, req);
 }
 
-// One quant fetched with another Engram table is a different set of files, so not this start.
 function engramTableDiffers(job: ManagedDownload, req: DownloadRequest): boolean {
   return (
     (job.engramPrecision ?? "").toUpperCase() !==
@@ -116,8 +113,7 @@ function engramTableDiffers(job: ManagedDownload, req: DownloadRequest): boolean
   );
 }
 
-// A shared scope slot counts as this transfer only if it fetches the same files; a job with
-// no file list is adoptable only for an unscoped request.
+// Jobs without a file list are adoptable only by unscoped requests.
 function scopedFileSetDiffers(
   job: ManagedDownload,
   req: DownloadRequest,
@@ -131,7 +127,6 @@ function scopedFileSetDiffers(
   );
 }
 
-/** The guard below refuses this start as "busy" without a toast: another job owns the repo. */
 export function startRefusedAsBusy(req: DownloadRequest): boolean {
   return hasActiveOrPendingStart(req) && !isJobActiveFor(req);
 }
@@ -143,7 +138,6 @@ async function runWithPendingStartGuard(
   const startKey = pendingStartKey(req);
   if (hasActiveOrPendingStart(req)) {
     if (startRefusedAsBusy(req)) return "busy";
-    // Returns "started" without running the action, so this is the only feedback.
     showCallerToast(
       jobKeyOf(req.kind, req.repoId, req.variant),
       req.callerToast,
@@ -163,7 +157,6 @@ async function runWithPendingStartGuard(
   }
 }
 
-/** Pin the destination before the preflight awaits, and resume a stopped job where it started. */
 export function withDownloadDir(req: DownloadRequest): DownloadRequest {
   if (req.kind !== DOWNLOAD_KIND.MODEL) return req;
   if (req.downloadDir !== undefined || req.updateCachePath) return req;
@@ -174,7 +167,7 @@ export function withDownloadDir(req: DownloadRequest): DownloadRequest {
     (stopped ? previous.updateCachePath : undefined) ??
     runtimeRegistry.updateTargets.get(key);
   if (updateCachePath) return { ...req, updateCachePath };
-  // Only a cancel leaves a partial worth resuming; a failed start may have been the folder itself.
+  // Only a cancel pins the folder; a failed start's folder may be the cause.
   return {
     ...req,
     downloadDir:
@@ -188,11 +181,9 @@ export async function requestStart(
   request: DownloadRequest,
 ): Promise<DownloadStartOutcome> {
   const req = withDownloadDir(request);
-  // Before the preflight below, which is two round trips the user can navigate
-  // during; read after them it would name the page they moved to.
+  // Capture before preflight; the user can navigate.
   const originRoute = currentRoute();
   const originSelectionEpoch = currentStartToastSelectionEpoch();
-  // Fire-and-forget, never a gate; the check throttles itself.
   void checkDiskSpace();
   return runWithPendingStartGuard(req, async () => {
     const preferred: TransportMode = await resolveTransportMode();
@@ -205,8 +196,7 @@ export async function requestStart(
         err,
       );
     }
-    // A limit moves the backend onto HTTP unless a file passes the HTTPS ceiling, which only it can see:
-    // preflight assumes HTTP (or a live sibling's transport), and the start still sends the preference.
+    // Preflight assumes HTTP under a speed limit; the start sends the preference.
     const speedLimited = await getDownloadTransportCapabilities()
       .then((caps) => caps.speed_limited === true)
       .catch(() => false);
@@ -253,7 +243,7 @@ export async function requestStart(
               next: resolved,
               resumable: status.resumable,
             },
-            // Drop the caller's line: resolved later from the Hub, chat's auto-load promise no longer holds.
+            // Drop callerToast: chat's auto-load promise fails once resolved from the Hub.
             pending: { ...req, callerToast: undefined },
           });
           return "conflict";
@@ -264,7 +254,7 @@ export async function requestStart(
         status.has_partial &&
         (status.resumable === false || !status.last_transport)
       ) {
-        // Do not raise during preflight: the backend may still reject or attach this start.
+        // The backend may still reject or attach; raise nothing yet.
         restartDisclosure = true;
       }
     } catch (err) {
@@ -272,8 +262,7 @@ export async function requestStart(
         "Transport status check failed; starting without partial-conflict preflight.",
         err,
       );
-      // Xet purges partials unconditionally, so an unverifiable partial downgrades this start to HTTP,
-      // but only once no sibling variant is live (it may be on Xet).
+      // Xet purges partials: use HTTP for an unverifiable one, only if no sibling is live.
       if (mode === TRANSPORT.XET && siblingProbed && !siblingTransport) {
         toast.warning("Couldn't verify existing partial download", {
           description:

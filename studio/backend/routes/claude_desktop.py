@@ -6,6 +6,7 @@ import contextlib
 import os
 import threading
 from typing import Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -42,6 +43,7 @@ class ClaudeDesktopStatus(BaseModel):
     running: bool
     model: Optional[str] = None
     local: bool
+    notice: Optional[str] = None
 
 
 class Switch(BaseModel):
@@ -86,12 +88,34 @@ def _running() -> bool:
         return False
 
 
+def _window(model: dict) -> int:
+    return int(model.get("context_length") or model.get("max_context_length") or 0)
+
+
+def _switched_notice(model: Optional[dict]) -> Optional[str]:
+    """Claude Desktop reads its model name and context only at launch."""
+    record = desktop.state()
+    opened, window = record.get("model"), record.get("window")
+    if not model or not opened or not window:
+        return None
+    same = opened == model["id"] or opened.startswith(f"{model['id']}:")
+    if same and window == _window(model):
+        return None
+    return (
+        f"Claude Desktop is still set up for {opened} ({window:,} tokens). Disconnect, then connect "
+        f"again to use {model['id']} ({_window(model):,} tokens)."
+    )
+
+
 def _status(request: Request) -> ClaudeDesktopStatus:
     model = _model()
+    connected = desktop.connected() and desktop.state().get("base") == _base(request)
+    running = _running()
     return ClaudeDesktopStatus(
         installed = desktop.installed(),
-        connected = desktop.connected() and desktop.state().get("base") == _base(request),
-        running = _running(),
+        connected = connected,
+        notice = _switched_notice(model) if connected and running else None,
+        running = running,
         model = model and model["id"],
         local = client_ip.is_direct_local_request(request),
     )
@@ -117,9 +141,12 @@ def _quit(allowed: bool) -> None:
 def _revoke(record: dict) -> bool:
     if record.get("key_id") is None:
         return True
+    key_id = int(record["key_id"])
     key = desktop.profile_key(record)
     return bool(
-        key and storage.revoke_matching_api_key(int(record["key_id"]), key, record.get("key_proof"))
+        key and storage.revoke_matching_api_key(key_id, key, record.get("key_proof"))
+    ) or storage.revoke_desktop_key(
+        key_id, record.get("key_created_at"), record.get("key_row_proof")
     )
 
 
@@ -139,11 +166,30 @@ def _alive(holder: object) -> bool:
         return False
 
 
-def recover() -> None:
+def _still_serves(record: dict, port: Optional[int]) -> bool:
+    key_id = record.get("key_id")
+    if not record.get("studio") or key_id is None or record.get("pending_key"):
+        return False
+    base = urlsplit(record.get("base", ""))
+    return (
+        port == (base.port or (443 if base.scheme == "https" else 80))
+        and desktop.connected()
+        # By row: Claude Desktop may have sealed the key in its profile.
+        and storage.desktop_key_active(int(key_id), record.get("key_created_at"))
+        and _running()
+    )
+
+
+def recover(port: Optional[int] = None) -> None:
     with _lock:
         record = desktop.state()
         holder = record.get("studio") or record.get("owner")
-        if not holder or _alive(holder) or not _revoke(record):
+        if not holder or _alive(holder):
+            return
+        # An open app reads its key only at launch, so it keeps this one across a Studio restart.
+        if _still_serves(record, port) and desktop.adopt(record, _this_studio()):
+            return
+        if not _revoke(record):
             return
         if desktop.restore_when_closed(record):
             logger.info("Switched Claude Desktop back from an Unsloth session that did not exit.")
@@ -155,24 +201,47 @@ def shutdown() -> None:
         holder = record.get("studio")
         if not isinstance(holder, dict) or holder.get("pid") != os.getpid():
             return
-        if _revoke(record):
+        if _running():
+            desktop.restore_when_closed(record, keep_key = True)
+        elif _revoke(record):
             desktop.restore_when_closed(record)
 
 
-def _connect(base: str, username: str, generation: Optional[str], quit: bool) -> None:
+def _require_installed() -> None:
     if not desktop.installed():
         _fail(
             "Claude Desktop wasn't found on this computer. Install it from https://claude.ai/download."
         )
-    error = desktop.policy_error()
-    if error:
-        _fail(error)
+
+
+def _loaded_model() -> tuple[dict, int]:
     model = _model()
     if model is None:
         _fail("Load a model in Studio first.")
-    window = int(model.get("context_length") or model.get("max_context_length") or 0)
+    window = _window(model)
     if window <= 0:
         _fail("Load a model with a known context length in Studio first.")
+    if desktop.compacts_at(window) < desktop.PROMPT_TOKENS:
+        native = int(model.get("native_context_length") or 0)
+        advice = "Load a model with a longer context."
+        if not native or desktop.compacts_at(native) >= desktop.PROMPT_TOKENS:
+            advice = (
+                "Raise the context length in Run settings to at least 40,960, or load a model "
+                "with a longer context."
+            )
+        _fail(
+            f"{model['id']} is loaded with {window:,} tokens of context, too few for Claude Desktop: "
+            f"its own instructions and tools take about {desktop.PROMPT_TOKENS:,}. {advice}"
+        )
+    return model, window
+
+
+def _connect(base: str, username: str, generation: Optional[str], quit: bool) -> None:
+    _require_installed()
+    error = desktop.policy_error()
+    if error:
+        _fail(error)
+    model, window = _loaded_model()
     _quit(quit)
     previous = desktop.state()
     if not _revoke(previous):
@@ -184,6 +253,7 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             username = username,
             name = desktop.KEY_NAME,
             access = "inference",
+            purpose = storage.CLAUDE_DESKTOP_API_KEY_PURPOSE,
             expect_gen = generation,
         )
     except storage.CredentialRotated:
@@ -199,8 +269,11 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             key_id = int(row["id"]),
             key_created_at = row.get("created_at"),
             key_proof = proof,
+            key_row_proof = storage.desktop_key_proof(int(row["id"]), row.get("created_at")),
             username = username,
             studio = _this_studio(),
+            model = model["id"],
+            window = window,
         )
         desktop.open_app(window)
     except OSError as exc:
@@ -210,6 +283,29 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             if proof and record.get("key_proof") == proof:
                 desktop.disconnect(desktop._session_digest(record))
         _fail(f"Couldn't switch Claude Desktop: {exc}")
+
+
+def _open(base: str) -> None:
+    _require_installed()
+    record = desktop.state()
+    if not desktop.connected() or record.get("base") != base:
+        _fail("Claude Desktop isn't connected to Unsloth. Connect it first.")
+    key_id = record.get("key_id")
+    if key_id is not None and not storage.desktop_key_active(
+        int(key_id), record.get("key_created_at")
+    ):
+        _fail("The Claude Desktop key was revoked. Disconnect, then connect again.")
+    model, window = _loaded_model()
+    try:
+        closed = not desktop.pids()
+    except OSError:
+        closed = False
+    try:
+        if closed:
+            desktop.set_model(record, model["id"], window)
+        desktop.open_app(window)
+    except OSError as exc:
+        _fail(f"Couldn't open Claude Desktop: {exc}")
 
 
 def _disconnect(quit: bool) -> None:
@@ -252,6 +348,13 @@ async def connect_claude_desktop(
     _require_local(request)
     quit = bool(switch and switch.quit)
     await asyncio.to_thread(_locked, _connect, _base(request), *credential, quit)
+    return await asyncio.to_thread(_status, request)
+
+
+@router.post("/open", response_model = ClaudeDesktopStatus)
+async def open_claude_desktop(request: Request) -> ClaudeDesktopStatus:
+    _require_local(request)
+    await asyncio.to_thread(_locked, _open, _base(request))
     return await asyncio.to_thread(_status, request)
 
 

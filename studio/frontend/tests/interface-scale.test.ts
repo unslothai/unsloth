@@ -152,8 +152,7 @@ test("the latest scale wins while an older native update is pending", async () =
 
 test("first paint is not held hostage by a wedged native bridge", async () => {
   const { mod, control } = await load(true);
-  // Park the abandoned call inside setZoom: the stub reads `__TAURI_WEBVIEW_STUB__` at call time,
-  // so a call still on its import would leak a zoom into the next test.
+  // Park inside setZoom, or a zoom leaks into the next test.
   let markWedged: () => void = () => undefined;
   const wedgedEntered = new Promise<void>((resolve) => {
     markWedged = resolve;
@@ -328,6 +327,19 @@ test("startup, live changes, and both resets use the local scale", async () => {
   );
   assert.match(tab, /settings\.appearance\.custom\.interfaceScale\.label/);
   assert.doesNotMatch(tab, /isTauri && \(/);
-  assert.match(controls, /resetAll\(\);\s*resetInterfaceScale\(\);/);
+  const reset = controls.slice(
+    controls.indexOf("export function ResetCustomizationButton"),
+  );
+  assert.match(reset, /background === null &&/);
+  assert.match(reset, /interfaceScale === INTERFACE_SCALE_RANGE\.default;/);
+  assert.match(
+    reset,
+    /const clearing = resetChatBackground\(\);\s*resetLook\(\);[\s\S]*forcePending\("scale", \["scale"\], resetInterfaceScale\);/,
+  );
+  // A wallpaper that could not be cleared is reported, not called a success.
+  assert.match(
+    reset,
+    /await clearing;\s*const imageKept =\s*before\.background !== null &&\s*useBackgroundStore\.getState\(\)\.value\?\.blob === before\.background\.blob;[\s\S]*if \(imageKept\) toast\.error\(t\("chatBackground\.storageError"\)/,
+  );
   assert.match(general, /INTERFACE_SCALE_STORAGE_KEY/);
 });

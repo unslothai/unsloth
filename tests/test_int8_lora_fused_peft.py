@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The PEFT-side fused path for a frozen int8 base (kernels/fast_lora.frozen_base_lora_forward): what
-unsloth_zoo's compiled PEFT forward calls on FastModel instead of base_layer(x) + LoRA. CUDA only."""
-
 import pytest
 import torch
 
@@ -94,7 +91,7 @@ def test_fused_matches_unfused_and_uses_the_epilogue(monkeypatch, bias):
             )
         )
         assert FL.FROZEN_BASE_FUSED_STATS["fused"] == int(fused)
-    assert len(calls) == 1  # the fused arm ran the int8 GEMM with the LoRA term in its epilogue
+    assert len(calls) == 1
     for a, b in zip(*grads):
         assert float((a - b).norm() / b.norm()) < 2e-2
 

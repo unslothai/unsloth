@@ -15,7 +15,6 @@ const { computeModelMemory, extraArgsShapeKvCache } = await import(
 const GB = 1024 ** 3;
 
 test("a drafter's fixed weights cannot be auto-fitted away", () => {
-  // Drafter weights are resident at any context length, so no shorter context helps.
   const segments = computeModelMemory({
     weightsBytes: 14 * GB,
     specBytes: 9 * GB,
@@ -44,7 +43,7 @@ test("auto-fit still softens a purely context-driven overage", () => {
 });
 
 test("context checkpoints are not charged against the card", () => {
-  // llama.cpp keeps SWA checkpoints in host heap, so they are not VRAM.
+  // llama.cpp keeps SWA checkpoints in host heap, not VRAM.
   const kvBytes = 18 * GB;
   const kvCheckpointBytes = 12 * GB;
   const onCard = computeModelMemory({
@@ -79,7 +78,7 @@ test("KV-shaping pass-through args are recognised", () => {
 });
 
 test("a mixed shared-memory host is judged on dedicated VRAM only", () => {
-  // sharedMemory is every(), so false here: 26 GiB fits the 36 GiB combined figure, not the card.
+  // sharedMemory is every(), so false on this mixed host.
   const combined = computeModelMemory({
     weightsBytes: 26 * GB,
     gpuGb: 36,
@@ -99,7 +98,7 @@ test("a mixed shared-memory host is judged on dedicated VRAM only", () => {
 });
 
 test("a CPU-resident launch draws no VRAM bar", () => {
-  // Zero planner GPU bytes is an answer; a `||` fallback would replace it.
+  // Zero planner GPU bytes is an answer; `||` would replace it.
   const segments = computeModelMemory({
     weightsBytes: 8 * GB,
     kvBytes: 2 * GB,
@@ -111,7 +110,6 @@ test("a CPU-resident launch draws no VRAM bar", () => {
 });
 
 test("the planner's total wins over the segment sum", () => {
-  // The planner total counts terms the segments cannot, so a lower total must still win.
   const segments = computeModelMemory({
     weightsBytes: 10 * GB,
     kvBytes: 4 * GB,
@@ -160,7 +158,7 @@ test("a pinned row still reports the pressure it really has", () => {
 });
 
 test("a pinned context still warns even when nothing was pinned in the UI", () => {
-  // An inherited LLAMA_ARG_CTX_SIZE is kept by the loader, so it is reported as pinned.
+  // The loader keeps an inherited LLAMA_ARG_CTX_SIZE, so it is pinned.
   const inherited = computeModelMemory({
     weightsBytes: 8 * GB,
     kvBytes: 40 * GB,

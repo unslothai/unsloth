@@ -78,6 +78,7 @@ permissions:
 
 env:
   UNSLOTH_STUDIO_DISABLE_PUBLIC_CHECK: '1'
+  UNSLOTH_DATA_RECIPES_PREFETCH: '1'
 
 jobs:
   select:

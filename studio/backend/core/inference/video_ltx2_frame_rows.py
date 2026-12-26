@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import contextlib
+import os
+from typing import Any, Iterator
+
+FRAME_ROWS_ENV = "UNSLOTH_LTX2_FRAME_ROWS"
+
+# The last two take a timestep per token only in LTX-2.0.
+_EMBEDDERS = ("time_embed", "av_cross_attn_video_scale_shift", "av_cross_attn_video_a2v_gate")
+
+
+def frame_rows_enabled() -> bool:
+    return (os.environ.get(FRAME_ROWS_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
+class FrameRows:
+    """[batch, frames, width] values used as if [batch, tokens, width]."""
+
+    __slots__ = ("rows",)
+
+    def __init__(self, rows: Any) -> None:
+        self.rows = rows
+
+    def _onto(self, x: Any, op: str) -> Any:
+        grid = x.unflatten(1, (self.rows.shape[1], -1))
+        return getattr(grid, op)(self.rows.unsqueeze(2)).flatten(1, 2)
+
+    def __radd__(self, other: Any) -> Any:
+        if isinstance(other, (int, float)):
+            return FrameRows(other + self.rows)
+        return self._onto(other, "add")
+
+    def __mul__(self, other: Any) -> Any:
+        return self._onto(other, "mul")
+
+    __rmul__ = __mul__
+
+    def squeeze(self, dim: int) -> "FrameRows":
+        return self
+
+
+def frame_rows_apply(transformer: Any) -> bool:
+    """Not for compiled blocks, which would recompile, nor beside a second card's replica."""
+    if type(transformer).__name__ != "LTX2VideoTransformer3DModel":
+        return False
+    from .diffusion_cfg_batch import compiled_denoiser
+
+    return (
+        not hasattr(transformer.__dict__.get("forward"), "_unsloth_cfg_router_layer")
+        and compiled_denoiser(transformer) is None
+    )
+
+
+@contextlib.contextmanager
+def frame_rows(transformer: Any) -> Iterator[None]:
+    if not frame_rows_apply(transformer):
+        yield
+        return
+    now = {"frames": 0, "tokens": 0, "per_frame": 0}
+    shared: dict = {}
+
+    def before_model(_module: Any, _args: tuple, kwargs: dict) -> None:
+        now["frames"] = 0
+        timestep, frames = kwargs.get("timestep"), int(kwargs.get("num_frames") or 0)
+        if getattr(timestep, "ndim", 0) != 2 or frames < 2 or timestep.shape[1] % frames:
+            return
+        key = (*timestep.shape, frames)
+        if key not in shared:
+            # Once per size: reading the answer waits for the card.
+            grid = timestep.unflatten(1, (frames, -1))
+            shared[key] = bool((grid == grid[:, :, :1]).all())
+        if shared[key]:
+            now.update(
+                frames = frames, tokens = timestep.numel(), per_frame = timestep.shape[1] // frames
+            )
+
+    def after_embed(_module: Any, _args: tuple, output: Any) -> Any:
+        table, embedded = output
+        if not now["frames"] or table.shape[0] != now["tokens"]:
+            return None
+        # Embedded per token, then cut: fewer rows through the layer would round differently.
+        return table[:: now["per_frame"]].clone(), embedded
+
+    blocks = list(transformer.transformer_blocks)
+    stock = blocks[0].get_mod_params
+
+    def get_mod_params(table: Any, temb: Any, batch_size: int) -> tuple:
+        values = stock(table, temb, batch_size)
+        if not now["frames"] or temb.shape[1] != now["frames"]:
+            return values
+        return tuple(FrameRows(v) for v in values)
+
+    handles: list = []
+    try:
+        handles.append(transformer.register_forward_pre_hook(before_model, with_kwargs = True))
+        for name in _EMBEDDERS:
+            handles.append(getattr(transformer, name).register_forward_hook(after_embed))
+        for block in blocks:
+            block.__dict__["get_mod_params"] = get_mod_params
+        yield
+    finally:
+        for block in blocks:
+            block.__dict__.pop("get_mod_params", None)
+        for handle in handles:
+            handle.remove()

@@ -7,7 +7,12 @@ import {
   TrainingDownloadDiscovery,
   trainingDownloads,
 } from "../src/features/hub/download-manager/training-downloads.ts";
-import { registerBundlerResolver } from "./helpers/kit.ts";
+import {
+  AUTH_SESSION_CLEARED_EVENT,
+  AUTH_SESSION_STORED_EVENT,
+} from "../src/features/auth/session-events.ts";
+import { installLocalStorageFake, registerBundlerResolver } from "./helpers/kit.ts";
+import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 import type { ActiveModelDownload } from "../src/features/hub/download-manager/api.ts";
 import type { ManagedDownload } from "../src/features/hub/download-manager/download-manager-types.ts";
 
@@ -104,4 +109,83 @@ test("current file batches reset truthfully instead of reusing an earlier total 
   assert.equal(gap.expected, 0);
   assert.equal(gap.downloadedBytes, 0);
   assert.equal(gap.fraction, 0);
+});
+
+test("a signed-out desktop asks once, then waits for the next sign in", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { fireWindowEvent } = installLocalStorageFake();
+  Object.assign(window, { setTimeout, clearTimeout });
+  const flush = async () => {
+    for (let turn = 0; turn < 5; turn += 1)
+      await new Promise((resolve) => setImmediate(resolve));
+  };
+  let signedIn = false;
+  let epoch = 0;
+  let requests = 0;
+  const endSession = () => {
+    epoch += 1;
+    fireWindowEvent(AUTH_SESSION_CLEARED_EVENT, {});
+  };
+  let unmount = () => {};
+  const { useTrainingDownloads } = loadWithStubs<{
+    useTrainingDownloads: (enabled: boolean) => void;
+  }>(
+    new URL(
+      "../src/features/hub/download-manager/use-training-downloads.tsx",
+      import.meta.url,
+    ),
+    {
+      react: {
+        useEffect: (effect: () => () => void) => {
+          unmount = effect();
+        },
+      },
+      "react/jsx-runtime": stubJsxRuntime(),
+      "@/features/auth/session": {
+        AUTH_SESSION_CLEARED_EVENT,
+        AUTH_SESSION_STORED_EVENT,
+        AUTH_SESSION_MARK_KEY: "mark",
+        getAuthSessionEpoch: () => epoch,
+      },
+      "@/features/chat/components/model-load-status": {},
+      "@/lib/toast": {},
+      "../lib/format": {},
+      "./poll-loop": {},
+      "./download-manager-state": {
+        getState: () => ({ jobs: {} }),
+        useDownloadManagerStore: { subscribe: () => () => {} },
+      },
+      "./api": {
+        getAllActiveModelDownloads: async () => {
+          requests += 1;
+          await new Promise((resolve) => setImmediate(resolve));
+          // On desktop a 401 clears the session before trying to sign in again.
+          if (!signedIn) endSession();
+          return [];
+        },
+      },
+    },
+    { relativePassthrough: true },
+  );
+  const settleAt = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await flush();
+    return requests;
+  };
+
+  useTrainingDownloads(true);
+  t.after(() => unmount());
+  assert.equal(await settleAt(0), 1);
+  assert.equal(await settleAt(60_000), 1);
+
+  signedIn = true;
+  epoch += 1;
+  fireWindowEvent(AUTH_SESSION_STORED_EVENT, {});
+  assert.equal(await settleAt(0), 2, "signing in polls at once");
+  assert.equal(await settleAt(1_500), 3, "and keeps polling");
+
+  signedIn = false;
+  endSession();
+  assert.equal(await settleAt(1_500), 4);
+  assert.equal(await settleAt(60_000), 4);
 });

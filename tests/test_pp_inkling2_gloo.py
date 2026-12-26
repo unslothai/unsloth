@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inkling 2 under pipeline parallelism (models/pp_native.py + the Inkling2PipelineAdapter in models/inkling2.py),
-2-rank gloo CPU world vs one process, fp32, LoRA on the attention Linears plus the routed experts (PEFT
-target_parameters): losses and every LoRA gradient at every step match, for gpipe and 1f1b and for stage boundaries
-before, at and after Inkling-2-Mini's looped layers (the block attention residual stack crosses the boundary with 1,
-2 or 3 entries); a boundary inside the loop is refused before anything is cut."""
 
 import multiprocessing
 import os
@@ -13,9 +8,7 @@ if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
-    # A spawned rank runs without the conftest's CUDA spoof but inherits its UNSLOTH_DISABLE_CPU_FALLBACK=1, and
-    # the UNSLOTH_ZOO_DISABLE_GPU_INIT=1 earlier tests in the worker leave set (zoo then answers "cpu" without
-    # its CPU fallback): the Inkling 2 residual kernels import unsloth.kernels, whose device check refuses both.
+    # Ranks lack conftest's CUDA spoof; unsloth.kernels' device check refuses inherited env settings.
     os.environ["UNSLOTH_DISABLE_CPU_FALLBACK"] = "0"
     os.environ.pop("UNSLOTH_ZOO_DISABLE_GPU_INIT", None)
 
@@ -127,9 +120,7 @@ def batch(rows = 4, seq = 12):
     labels = ids.clone()
     labels[
         0, :3
-    ] = (
-        -100
-    )  # unequal token counts per micro-batch: the loss must be normalised over the whole batch
+    ] = -100  # Unequal token counts per micro-batch: normalise the loss over the whole batch.
     return ids, labels
 
 
@@ -147,8 +138,6 @@ def reference(
     labels,
     n_microbatches = 2,
 ):
-    """One process, gradient accumulation over the pipeline's micro-batches, each loss summed over its tokens and
-    divided by the token count of the whole batch (what PipelineParallel.step computes)."""
     opt = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = LR)
     items = (labels[:, 1:] != -100).sum()
     losses, grads = [], []
@@ -168,7 +157,6 @@ def reference(
 
 
 def full_batch(model, ids, labels):
-    """One forward over the whole batch: the micro-batch split changes only fp32 reduction order (the noise floor)."""
     out = model(input_ids = ids, labels = labels, use_cache = False)
     out.loss.backward()
     return float(out.loss.detach()), _grads(model)
@@ -205,9 +193,7 @@ def _case(
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"]
     out = {"ref": ref, "full": full, "cells": {}}
     stage_calls = [0]
-    layers_fn = getattr(
-        ink, "inkling2_stage_layers", None
-    )  # None before the adapter: every cell is refused
+    layers_fn = getattr(ink, "inkling2_stage_layers", None)
 
     def counted(*args, **kwargs):
         stage_calls[0] += 1
@@ -325,14 +311,9 @@ def _check(results, key):
             cell["losses"],
             ref_losses,
         )
-        assert cell["stage_calls"] == STEPS * 2, (
-            key,
-            cell["stage_calls"],
-        )  # the adapter ran every micro-batch
+        assert cell["stage_calls"] == STEPS * 2, (key, cell["stage_calls"])
         assert not cell["trainable_extra"]
-    assert len(set(ref_losses)) == len(ref_losses)  # the steps train
-    # The reference itself is the model: one forward over the whole batch gives the same loss and gradients up to
-    # fp32 reduction order.
+    assert len(set(ref_losses)) == len(ref_losses)
     full_loss, full_grads = results[0]["full"]
     assert full_loss == pytest.approx(ref_losses[0], rel = 1e-5)
     noise = max(
@@ -397,7 +378,6 @@ def test_pp2_inkling2_small_matches_one_process():
 
 
 def test_pp2_inkling2_mini_gradient_checkpointing_matches_one_process():
-    # Non-reentrant checkpointing (transformers 5.x default) with Unsloth's checkpointed loop message residual.
     results = _spawn(
         loop = True, layers = 12, loop_range = (6, 12), layouts = [(None, "1f1b")], reentrant = False
     )
@@ -430,8 +410,7 @@ def test_adapter_cut_points_and_carry():
 
 
 def test_dequant_plan_pinned_where_zoo_decides_by_free_memory(monkeypatch):
-    """Real Inkling-2-Mini expert stacks (128 x 2304 x 2304 gate_up, 16-bit scratch 1.27 GiB): on a T4 zoo's chunking
-    depends on free memory, so the stage pins zoo's own chunk; on a 40 GB card zoo never chunks and nothing is set."""
+    """On T4 zoo's dequant chunking depends on free memory, so the stage pins it."""
     import types as _types
 
     ink = _load("inkling2")

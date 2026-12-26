@@ -1,20 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default on (UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX=0 turns it off): reprices resident Gemma-4 shared-KV MTP plans at
-_gemma_shared_mtp_n_ubatch = max(1, slots) across resident Q8_0/F16 KV, text-only, and multi-slot plans."""
-
 from __future__ import annotations
 
-import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness"),
+    pytest.mark.xdist_group("gemma_resident_shared_mtp_ctx"),
+]
 
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent
@@ -28,17 +25,7 @@ SWITCH = "UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX"
 MODEL = "gemma4_26b_a4b_q4kxl"
 
 
-def _capture(root: Path, retry: bool = False) -> None:
-    from core.inference.llama_cpp import LlamaCppBackend
-
-    if retry:
-        os.environ["LAUNCH_PLAN_TEXTONLY_RETRY"] = "1"
-    LlamaCppBackend._find_free_port = staticmethod(lambda: 18441)
-    models = root / "models"
-    h.materialize(str(models))
-
-    # Profiles spanning resident Q8_0 KV (display-attached 24 GB / 23 GB L4), 2-slot resident,
-    # text-only resident, clean 24 GB F16 vision, spilled 16 GB (must NOT grow -c), and ROCm 24 GB.
+def _capture(root: Path) -> tuple[dict, dict]:
     # "_stock" sets the kill switch; "_opt" is the default.
     off = {SWITCH: "0"}
     x4 = h.PROFILES["x4_used512"]
@@ -80,51 +67,47 @@ def _capture(root: Path, retry: bool = False) -> None:
         "rocm24_q8_stock": ("rocm-linux", MODEL, 24, 64, {"vram_used_mib": 1024, "env": off}),
         "rocm24_q8_opt": ("rocm-linux", MODEL, 24, 64, {"vram_used_mib": 1024}),
     }
-    if retry:
-        cases = {k: v for k, v in cases.items() if k in ("q8_opt", "v24_np2_opt")}
-
-    by_group: dict[str, list[dict]] = {}
-    for cid, (group, model, vram, ram, prof) in cases.items():
-        h.PROFILES[cid] = prof
-        by_group.setdefault(group, []).append(
-            dict(
-                id = cid,
-                group = group,
-                model = model,
-                vram_gb = vram,
-                ram_gb = ram,
-                gen = 4,
-                profile = cid,
-            )
+    cells = {
+        cid: dict(
+            id = cid,
+            group = group,
+            model = model,
+            vram_gb = vram,
+            ram_gb = ram,
+            gen = 4,
+            profile = cid,
         )
-    rows = {}
-    for group, cells in by_group.items():
-        work = root / ("retry_" + group if retry else group)
-        work.mkdir(parents = True, exist_ok = True)
-        rows.update(h.run_group(group, cells, str(models), str(work), jobs = 2))
-    (root / ("retry_plans.json" if retry else "plans.json")).write_text(
-        json.dumps(rows), encoding = "utf-8"
+        for cid, (group, model, vram, ram, _prof) in cases.items()
+    }
+    normal, retry = h.plan_variants(
+        root,
+        [
+            (list(cells.values()), {}),
+            ([cells["q8_opt"], cells["v24_np2_opt"]], {}, {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}),
+        ],
+        profiles = {cid: case[-1] for cid, case in cases.items()},
+    )
+    return (
+        {cid: planned[0] for cid, planned in normal.items()},
+        {cid: planned[0] for cid, planned in retry.items()},
     )
 
 
-if __name__ == "__main__":
-    _capture(Path(sys.argv[1]), retry = len(sys.argv) > 2 and sys.argv[2] == "--retry")
+@pytest.fixture(scope = "module")
+def every_plan(tmp_path_factory):
+    return _capture(tmp_path_factory.mktemp("gemma_res_shared_ctx"))
 
 
 @pytest.fixture(scope = "module")
-def plans(tmp_path_factory):
-    root = tmp_path_factory.mktemp("gemma_res_shared_ctx")
-    subprocess.run([sys.executable, __file__, str(root)], check = True, timeout = 300)
-    rows = json.loads((root / "plans.json").read_text(encoding = "utf-8"))
+def plans(every_plan):
+    rows = every_plan[0]
     assert all(not r["error"] and r.get("argv") for r in rows.values()), rows
     return rows
 
 
 @pytest.fixture(scope = "module")
-def retry_plans(tmp_path_factory):
-    root = tmp_path_factory.mktemp("gemma_res_shared_ctx_retry")
-    subprocess.run([sys.executable, __file__, str(root), "--retry"], check = True, timeout = 300)
-    rows = json.loads((root / "retry_plans.json").read_text(encoding = "utf-8"))
+def retry_plans(every_plan):
+    rows = every_plan[1]
     assert all(not r["error"] and r.get("retry_argv") for r in rows.values()), rows
     return rows
 
@@ -185,7 +168,6 @@ def test_spilled_moe_cache_and_overrides_stand_down(plans):
     assert _info(plans["spill16_stock"]) == _info(plans["spill16_opt"])
     assert _info(plans["spill16_opt"])["moe"] == "auto"
 
-    # Disabling UNSLOTH_GEMMA_SHARED_MTP_UBATCH or passing explicit --spec-draft-n-ubatch stands down.
     assert _info(plans["q8_shared_ub_off"]) == _info(plans["q8_shared_ub_off_stock"])
     user_argv = plans["v24_user_ub"]["argv"]
     assert h.flag(user_argv, "--spec-draft-n-ubatch") == "256"

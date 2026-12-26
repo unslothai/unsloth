@@ -4,6 +4,7 @@ export {
   WindowMaterialMount,
   nativeMaterialAvailable,
   useMaterialStore,
+  useThreadGlassCover,
 } from "./material";
 export { MATERIAL_LABELS } from "./material-labels";
 export { MATERIALS, sanitizeAdjustments, type WindowMaterial } from "./model";

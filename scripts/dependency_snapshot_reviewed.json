@@ -1,0 +1,641 @@
+{
+  "_comment": [
+    "Installs scripts/dependency_snapshot.py cannot read, each checked by a person. `packages` are",
+    "what the line installs; none means nothing PyPI has a version for. A version must still be in",
+    "the file (or in `versions_from`), else tests/security/test_dependency_snapshot.py fails."
+  ],
+  "unpinned_packages": [
+    "addict",
+    "apache-tvm-ffi",
+    "claude-agent-sdk",
+    "cosmos-guardrail",
+    "diffusers",
+    "einops",
+    "flash-attn",
+    "hf-transfer",
+    "kernels",
+    "librosa",
+    "mlx-vlm",
+    "ninja",
+    "numba",
+    "nvidia-cublas",
+    "nvidia-cublas-cu12",
+    "nvidia-cuda-runtime",
+    "nvidia-cuda-runtime-cu12",
+    "nvidia-cufft",
+    "nvidia-cufft-cu12",
+    "nvidia-npp-cu12",
+    "packaging",
+    "pip",
+    "psutil",
+    "pydantic",
+    "scikit-learn",
+    "scipy",
+    "setuptools",
+    "sqlite-vec",
+    "structlog",
+    "tiktoken",
+    "torch",
+    "torchaudio",
+    "torchvision",
+    "transformers",
+    "triton",
+    "triton-windows",
+    "unsloth",
+    "unsloth-zoo",
+    "uv",
+    "wheel",
+    "xformers"
+  ],
+  "installs": [
+    {
+      "file": "docker/Dockerfile",
+      "code": "flashinfer-jit-cache==${FI_VER}",
+      "reason": "Kernel cache from flashinfer.ai, same version as the flashinfer-python vLLM pulls in."
+    },
+    {
+      "file": "docker/Dockerfile",
+      "code": "huggingface_hub==${HFV}",
+      "reason": "The versions the transformers install just above resolved to; that install is read."
+    },
+    {
+      "file": "docker/Dockerfile",
+      "code": "tokenizers==${TKV}",
+      "reason": "The versions the transformers install just above resolved to; that install is read."
+    },
+    {
+      "file": "docker/Dockerfile",
+      "code": "safetensors==${SFV}",
+      "reason": "The versions the transformers install just above resolved to; that install is read."
+    },
+    {
+      "file": "docker/Dockerfile",
+      "code": "kernels==${KNV}",
+      "reason": "The versions the transformers install just above resolved to; that install is read."
+    },
+    {
+      "file": "docker/Dockerfile",
+      "code": "${pkg}",
+      "reason": "cuBLAS of the CUDA major the llama.cpp build needs.",
+      "packages": [
+        "nvidia-cublas==13.*",
+        "nvidia-cublas-cu12"
+      ]
+    },
+    {
+      "file": "docker/Dockerfile.rocm",
+      "code": "${PIN}",
+      "reason": "The triton build the ROCm torch pins, from AMD's or PyTorch's index."
+    },
+    {
+      "file": "docker/unsloth_studio_update.sh",
+      "code": "${DEP_ARGS[@]+\"${DEP_ARGS[@]}\"}",
+      "reason": "Options only."
+    },
+    {
+      "file": "docker/unsloth_studio_update.sh",
+      "code": "$_pkgs",
+      "reason": "unsloth and unsloth-zoo."
+    },
+    {
+      "file": "install.ps1",
+      "code": "embedded Python install",
+      "reason": "Picks matching unsloth and unsloth-zoo versions, with --no-deps."
+    },
+    {
+      "file": "install.sh",
+      "code": "embedded Python install",
+      "reason": "Picks matching unsloth and unsloth-zoo versions, with --no-deps."
+    },
+    {
+      "file": "install.ps1",
+      "code": "$_keptTorch",
+      "reason": "Reinstalls the torch release the user already has."
+    },
+    {
+      "file": "install.ps1",
+      "code": "$_keptVision",
+      "reason": "Reinstalls the torch release the user already has."
+    },
+    {
+      "file": "install.ps1",
+      "code": "$_keptAudio",
+      "reason": "Reinstalls the torch release the user already has."
+    },
+    {
+      "file": "install.ps1",
+      "code": "@_keptXpuSpecs",
+      "reason": "Reinstalls the torch release the user already has."
+    },
+    {
+      "file": "install.ps1",
+      "code": "@_keptSpecs",
+      "reason": "Reinstalls the torch release the user already has."
+    },
+    {
+      "file": "install.ps1",
+      "code": "@_xpuSpecs",
+      "reason": "Get-XpuTorchSpecs.",
+      "packages": [
+        "torch>=2.6,<2.11.0",
+        "torchvision>=0.21,<0.26.0",
+        "torchaudio>=2.6,<2.11.0"
+      ]
+    },
+    {
+      "file": "install.ps1",
+      "code": "$_xfWheelUrl",
+      "reason": "$script:XformersWheelVersions, one per torch release.",
+      "packages": [
+        "xformers==0.0.31.post1",
+        "xformers==0.0.32.post2",
+        "xformers==0.0.33.post2",
+        "xformers==0.0.34",
+        "xformers==0.0.35"
+      ]
+    },
+    {
+      "file": "install.ps1",
+      "code": "xformers==$_xfVersion",
+      "reason": "$script:XformersWheelVersions, one per torch release.",
+      "packages": [
+        "xformers==0.0.31.post1",
+        "xformers==0.0.32.post2",
+        "xformers==0.0.33.post2",
+        "xformers==0.0.34",
+        "xformers==0.0.35"
+      ]
+    },
+    {
+      "file": "install.sh",
+      "code": "$_tri_whl",
+      "reason": "Wheels listed by repo.radeon.com at run time, inside the torch ranges read elsewhere in this file."
+    },
+    {
+      "file": "install.sh",
+      "code": "$_torch_whl",
+      "reason": "Wheels listed by repo.radeon.com at run time, inside the torch ranges read elsewhere in this file."
+    },
+    {
+      "file": "install.sh",
+      "code": "$_tv_whl",
+      "reason": "Wheels listed by repo.radeon.com at run time, inside the torch ranges read elsewhere in this file."
+    },
+    {
+      "file": "install.sh",
+      "code": "$_ta_whl",
+      "reason": "Wheels listed by repo.radeon.com at run time, inside the torch ranges read elsewhere in this file."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_nvfp4_install.py",
+      "code": "f'{name}=={old}'",
+      "reason": "Puts back the version that was installed before."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_nvfp4_install.py",
+      "code": "f'{p}=={_jit_cache_version(tag, version)}'",
+      "reason": "Kernel cache from flashinfer.ai, not on PyPI."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_nvfp4_install.py",
+      "code": "f'{FLASHINFER_JIT_CACHE_PACKAGE}=={_jit_cache_version(tag, version)}'",
+      "reason": "Kernel cache from flashinfer.ai, not on PyPI."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_nvfp4_install.py",
+      "code": "f'{FLASHINFER_PACKAGE}=={version}'",
+      "reason": "FLASHINFER_RELEASES.",
+      "packages": [
+        "flashinfer-python==0.7.3",
+        "flashinfer-python==0.6.6"
+      ]
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_nvfp4_install.py",
+      "code": "buf.value",
+      "reason": "The path of a constraints file."
+    },
+    {
+      "file": "studio/backend/core/inference/science_packages.py",
+      "code": "buf.value",
+      "reason": "The path of a constraints file."
+    },
+    {
+      "file": "studio/backend/core/inference/science_packages.py",
+      "code": "{name: asked[package] for name, package in _REFUSED.items()}",
+      "reason": "The rows of studio/backend/requirements/on-demand.txt."
+    },
+    {
+      "file": "studio/backend/core/inference/science_packages.py",
+      "code": "()",
+      "reason": "The default of `again`: nothing to repair."
+    },
+    {
+      "file": "studio/backend/core/inference/science_packages.py",
+      "code": "_unfinished() & _begun()",
+      "reason": "Packages of _CLOSURE that an earlier install was cut off at, in the version that is there."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "buf.value",
+      "reason": "The path of a constraints file."
+    },
+    {
+      "file": "studio/backend/core/inference/engine_tabbyapi.py",
+      "code": "f\"{env_path / 'src'}[{self._cuda_extra()}]\"",
+      "reason": "TabbyAPI at a pinned commit; its main package stands in for its own list.",
+      "packages": [
+        "exllamav3==1.7.2"
+      ]
+    },
+    {
+      "file": "studio/backend/core/inference/sd_cpp_cudnn.py",
+      "code": "runtime.requirements()",
+      "reason": "CUDNN_RUNTIMES.",
+      "packages": [
+        "nvidia-cudnn-cu12==9.27.0.42",
+        "nvidia-cuda-nvrtc-cu12==12.8.93"
+      ]
+    },
+    {
+      "file": "studio/backend/core/training/worker.py",
+      "code": "f'{pypi_name}=={pypi_version}'",
+      "reason": "The attention and Mamba kernels, pinned in wheel_utils.py.",
+      "packages": [
+        "causal-conv1d==1.6.1",
+        "mamba-ssm==2.3.1",
+        "flash-attn"
+      ],
+      "versions_from": "studio/backend/utils/wheel_utils.py"
+    },
+    {
+      "file": "studio/backend/utils/ssm_runtime.py",
+      "code": "f'{pypi_name}=={package_version}'",
+      "reason": "The Mamba kernels, pinned in wheel_utils.py.",
+      "packages": [
+        "causal-conv1d==1.6.1",
+        "mamba-ssm==2.3.1"
+      ],
+      "versions_from": "studio/backend/utils/wheel_utils.py"
+    },
+    {
+      "file": "studio/backend/utils/mlx_repair.py",
+      "code": "f'{name}{(declared if _follows_zoo_mlx_pin(declared) else _mlx_spec())}'",
+      "reason": "_MLX_INSTALL_SPECS.",
+      "packages": [
+        "mlx==0.33.0",
+        "mlx==0.32.5",
+        "mlx-lm>=0.31.3,<=0.32.2",
+        "mlx-vlm>=0.6.4,<=0.8.6"
+      ]
+    },
+    {
+      "file": "studio/backend/utils/mlx_repair.py",
+      "code": "f'{name}{spec},{declared}'",
+      "reason": "_MLX_INSTALL_SPECS.",
+      "packages": [
+        "mlx==0.33.0",
+        "mlx==0.32.5",
+        "mlx-lm>=0.31.3,<=0.32.2",
+        "mlx-vlm>=0.6.4,<=0.8.6"
+      ]
+    },
+    {
+      "file": "studio/backend/utils/mlx_repair.py",
+      "code": "f'{name}{spec}'",
+      "reason": "_MLX_INSTALL_SPECS.",
+      "packages": [
+        "mlx==0.33.0",
+        "mlx==0.32.5",
+        "mlx-lm>=0.31.3,<=0.32.2",
+        "mlx-vlm>=0.6.4,<=0.8.6"
+      ]
+    },
+    {
+      "file": "studio/backend/utils/transformers_latest.py",
+      "code": "dependency metadata for this release (could not be fetched from PyPI; retry)",
+      "reason": "An error text."
+    },
+    {
+      "file": "studio/backend/utils/transformers_latest.py",
+      "code": "f'{name}=={pin}'",
+      "reason": "Dependencies of the newest transformers, which is read in transformers_version.py.",
+      "packages": [
+        "transformers"
+      ]
+    },
+    {
+      "file": "studio/backend/utils/transformers_version.py",
+      "code": "_TRANSFORMERS_MAIN_ARCHIVE.format(ref=_main_archive_commit or 'refs/heads/main')",
+      "reason": "transformers main from GitHub, when the user asks for it."
+    },
+    {
+      "file": "studio/backend/utils/transformers_version.py",
+      "code": "enumerate(packages, start=1)",
+      "reason": "Passes on its callers' package lists, which are read."
+    },
+    {
+      "file": "studio/backend/utils/transformers_version.py",
+      "code": "json.loads(raw)",
+      "reason": "The version recorded by an earlier install of the same function."
+    },
+    {
+      "file": "studio/backend/utils/transformers_version.py",
+      "code": "marker.read_text(encoding='utf-8')",
+      "reason": "The version recorded by an earlier install of the same function."
+    },
+    {
+      "file": "studio/backend/utils/transformers_version.py",
+      "code": "f'transformers=={version}'",
+      "reason": "The newest transformers on PyPI, when the user asks for it.",
+      "packages": [
+        "transformers"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "_arch_index_pkgs",
+      "reason": "Set from the same torch ranges as the lines around it."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "f'{name}=={version}'",
+      "reason": "WINDOWS_ARM64_WHEELHOUSE_OPTIONALS from our own wheel release.",
+      "packages": [
+        "hf-transfer",
+        "xformers",
+        "sqlite-vec"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "'@' + ref",
+      "reason": "The git branch of unsloth-zoo."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "tmp",
+      "reason": "`uv python install`, not a package."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "f'cpython-{version}'",
+      "reason": "`uv python install`, not a package."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "f'diffusers @ {archive}'",
+      "reason": "diffusers main from GitHub; off while the line in diffusers-main.txt is a comment."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "mlx==",
+      "reason": "The start of a pin that is read next to it."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "mlx-metal==",
+      "reason": "The start of a pin that is read next to it."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "f'torchcodec=={_codec_hosted}'",
+      "reason": "torchcodec from our own Windows on ARM wheels, inside the ranges read below it."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "enumerate(_codec_args)",
+      "reason": "Options only."
+    },
+    {
+      "file": "unsloth/save.py",
+      "code": "parameter packages of a function nothing here calls",
+      "reason": "A helper only callers outside this repo use."
+    },
+    {
+      "file": "unsloth/save.py",
+      "code": "f'pillow=={before}'",
+      "reason": "Puts back the version that was installed before."
+    },
+    {
+      "file": "studio/install_hnsw_prebuilt.py",
+      "code": "usearch",
+      "reason": "studio/hnsw_prebuilt.txt, installed with --require-hashes.",
+      "packages": [
+        "usearch==2.26.6",
+        "numkong==7.8.6"
+      ],
+      "versions_from": "studio/hnsw_prebuilt.txt"
+    },
+    {
+      "file": "studio/install_hnsw_prebuilt.py",
+      "code": "numkong",
+      "reason": "studio/hnsw_prebuilt.txt, installed with --require-hashes.",
+      "packages": [
+        "usearch==2.26.6",
+        "numkong==7.8.6"
+      ],
+      "versions_from": "studio/hnsw_prebuilt.txt"
+    },
+    {
+      "file": "studio/setup.ps1",
+      "code": "@WinArm64IndexArgs",
+      "reason": "Index options only."
+    },
+    {
+      "file": "studio/setup.ps1",
+      "code": "$_tritonSpec",
+      "reason": "Get-TritonWindowsSpec, one range per torch release.",
+      "packages": [
+        "triton-windows<3.7",
+        "triton-windows>=3.7,<3.8",
+        "triton-windows>=3.8,<3.9",
+        "triton-windows>=3.9,<3.10"
+      ]
+    },
+    {
+      "file": "studio/setup.ps1",
+      "code": "@_rocmArgs",
+      "reason": "Get-TritonWindowsRocmSpec.",
+      "packages": [
+        "triton-windows>=3.8,<3.9"
+      ]
+    },
+    {
+      "file": "studio/setup.ps1",
+      "code": "$_tritonWheel",
+      "reason": "The pytorch-triton-xpu wheel the Intel torch pins, from PyTorch's index."
+    },
+    {
+      "file": "studio/setup.sh",
+      "code": "transformers==$_is_ver",
+      "reason": "The versions _install_sidecar is called with.",
+      "packages": [
+        "transformers==5.3.0",
+        "transformers==5.5.4",
+        "transformers==5.15.1"
+      ]
+    },
+    {
+      "file": "studio/backend/core/inference/cosmos_guardrail_install.py",
+      "code": "shutil.which('uv')",
+      "reason": "Where uv is; the packages are read in install_command."
+    },
+    {
+      "file": "studio/backend/core/inference/cosmos_guardrail_install.py",
+      "code": "Path.home() / '.local' / 'bin' / _UV_NAME",
+      "reason": "Where uv is; the packages are read in install_command."
+    },
+    {
+      "file": "studio/backend/core/inference/cosmos_guardrail_install.py",
+      "code": "Path.home() / '.cargo' / 'bin' / _UV_NAME",
+      "reason": "Where uv is; the packages are read in install_command."
+    },
+    {
+      "file": "studio/backend/core/inference/cosmos_guardrail_install.py",
+      "code": "Path('/opt/homebrew/bin/uv')",
+      "reason": "Where uv is; the packages are read in install_command."
+    },
+    {
+      "file": "studio/backend/core/inference/cosmos_guardrail_install.py",
+      "code": "Path('/usr/local/bin/uv')",
+      "reason": "Where uv is; the packages are read in install_command."
+    },
+    {
+      "file": "studio/backend/core/inference/sd_cpp_cudnn.py",
+      "code": "shutil.which('uv')",
+      "reason": "Where uv is; the packages are read in install_command."
+    },
+    {
+      "file": "studio/backend/core/inference/sd_cpp_cudnn.py",
+      "code": "Path.home() / '.local' / 'bin' / _UV_NAME",
+      "reason": "Where uv is; the packages are read in install_command."
+    },
+    {
+      "file": "studio/backend/core/inference/sd_cpp_cudnn.py",
+      "code": "Path.home() / '.cargo' / 'bin' / _UV_NAME",
+      "reason": "Where uv is; the packages are read in install_command."
+    },
+    {
+      "file": "studio/backend/core/inference/sd_cpp_cudnn.py",
+      "code": "Path('/opt/homebrew/bin/uv')",
+      "reason": "Where uv is; the packages are read in install_command."
+    },
+    {
+      "file": "studio/backend/core/inference/sd_cpp_cudnn.py",
+      "code": "Path('/usr/local/bin/uv')",
+      "reason": "Where uv is; the packages are read in install_command."
+    },
+    {
+      "file": "studio/backend/utils/kernel_install.py",
+      "code": "f\"{base.rstrip('/')}/{path}\"",
+      "reason": "The mslk wheel from PyTorch's index for the torch in use."
+    },
+    {
+      "file": "studio/backend/utils/kernel_install.py",
+      "code": "f\"{base[:cut].rstrip('/')}/{path}{base[cut:]}\"",
+      "reason": "The mslk wheel from PyTorch's index for the torch in use."
+    },
+    {
+      "file": "studio/backend/utils/transformers_version.py",
+      "code": "parent / f'llm-compressor-{_LLMC_MAIN_SHA}'",
+      "reason": "llm-compressor at a pinned commit; its packages are read in _install_llmcompressor_shadow."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "_cuda_repair_torch_specs(index_url, _CUDA_TORCH_PKG_SPEC)",
+      "reason": "_CUDA_TORCH_PKG_SPEC and _NEWER_CUDA_INDEXES.",
+      "packages": [
+        "torch>=2.4,<2.12.0",
+        "torchvision>=0.19,<0.27.0",
+        "torchaudio>=2.4,<2.12.0",
+        "torch>=2.14.1,<2.15.0",
+        "torchvision>=0.29.0,<0.30.0",
+        "torch>=2.15.0,<2.17.0",
+        "torchvision>=0.29.2,<0.30.0"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "_XPU_TORCH_PKG_SPEC if expected == 'xpu' else _cuda_repair_torch_specs(index_url, _TORCH_FLAVOR_REPAIR_PKG_SPEC)",
+      "reason": "_XPU_TORCH_PKG_SPEC, _TORCH_FLAVOR_REPAIR_PKG_SPEC and _NEWER_CUDA_INDEXES.",
+      "packages": [
+        "torch>=2.4,<2.12.0",
+        "torchvision>=0.19,<0.27.0",
+        "torchaudio>=2.4,<2.12.0",
+        "torch>=2.14.1,<2.15.0",
+        "torchvision>=0.29.0,<0.30.0",
+        "torch>=2.15.0,<2.17.0",
+        "torchvision>=0.29.2,<0.30.0",
+        "torch>=2.6,<2.11.0",
+        "torchvision>=0.21,<0.26.0",
+        "torchaudio>=2.6,<2.11.0"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "glob.glob(os.path.join(tmp, '*.whl'))",
+      "reason": "The pytorch-triton-xpu wheel the Intel torch pins, from PyTorch's index."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "_windows_rocm_torch_pkg_specs_for(index_url, gfx_arch)",
+      "reason": "AMD's Windows trio (_WINDOWS_ROCM_TORCH_PKG_SPECS and the multi-arch one).",
+      "packages": [
+        "torch>=2.11.0,<2.12.0",
+        "torchvision>=0.26.0,<0.27.0",
+        "torchaudio>=2.11.0,<2.12.0"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "os.environ.get('STUDIO_PACKAGE_NAME', 'unsloth')",
+      "reason": "unsloth itself."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "SCRIPT_DIR / 'backend' / 'plugins' / 'data-designer-unstructured-seed'",
+      "reason": "Plugins from this repo."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "SCRIPT_DIR / 'backend' / 'plugins' / 'data-designer-github-repo-seed'",
+      "reason": "Plugins from this repo."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "*_sdist_only_build_args(*_extras_sdist_only_packages())",
+      "reason": "Options only; the packages are in the requirement file of the same call."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "*(_sdist_only_build_args('openai-whisper') if IS_WINDOWS else ())",
+      "reason": "Options only; the packages are in the requirement file of the same call."
+    }
+  ],
+  "downloads": [
+    {
+      "file": "install.sh",
+      "reason": "The uv binary from its GitHub release (UV_PINNED_VERSION).",
+      "packages": [
+        "uv==0.13.5"
+      ]
+    }
+  ],
+  "minimum": {
+    "manifests": 26,
+    "total": 2000,
+    "packages": {
+      "docker/Dockerfile (packages this file installs)": 210,
+      "install.ps1 (packages this file installs)": 20,
+      "studio/setup.ps1 (packages this file installs)": 15,
+      "install.sh (packages this file installs)": 50,
+      "studio/setup.sh (packages this file installs)": 3,
+      "studio/install_python_stack.py (packages this file installs)": 110,
+      "pip branch (PyPI releases): pyproject.toml": 130,
+      "pip branch: Studio requirements": 170,
+      "pip branch: Studio engine locks": 415,
+      "pip branch: packages the code installs": 305
+    }
+  }
+}
