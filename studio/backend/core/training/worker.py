@@ -4815,8 +4815,9 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         from core._msvc_env import gate_torch_compile_on_windows
         gate_torch_compile_on_windows(logger)
     elif sys.platform.startswith("linux"):
-        from core._linux_cc import ensure_linux_c_compiler
+        from core._linux_cc import ensure_linux_c_compiler, tell_when_downloading
         ensure_linux_c_compiler(logger)
+        tell_when_downloading(lambda text: _send_status(event_queue, text))
 
     # Stub torchao on Windows ROCm; see core/_torchao_stub.py (no RCCL there). Run before transformers/unsloth_zoo.
     from core._torchao_stub import install_torchao_windows_rocm_stub

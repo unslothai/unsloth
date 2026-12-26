@@ -3809,6 +3809,7 @@ export const ko = {
             matplotlib: "Matplotlib 폰트 캐시",
             vllm: "vLLM 캐시",
             unslothCompiled: "Unsloth 컴파일된 모듈",
+            mlxDiffusion: "Mac용으로 변환된 이미지 모델",
             hfXet: "Hugging Face 전송 캐시",
             hfAssets: "Hugging Face 에셋 캐시",
             hfDatasets: "Hugging Face 데이터셋 캐시",
@@ -8111,6 +8112,10 @@ export const ko = {
         "일치하는 DFlash 사이드카 파일을 찾지 못했습니다. dflash-*.gguf를 모델 옆에 넣은 다음 모델을 다시 로드하세요.",
       dflashNotFoundRemote:
         "DFlash 사이드카 파일을 다운로드하지 못해 이 모델은 추측 디코딩 없이 실행 중입니다. 네트워크 또는 Hugging Face 접근 권한을 확인한 다음 다시 로드하세요.",
+      drafterNotPublished:
+        "이 모델의 저장소에는 {drafter} 드래프터가 없어 추측 디코딩 없이 실행 중입니다. 추측 디코딩에서 자동 또는 다른 방식을 선택하세요.",
+      mtpNotInModel:
+        "이 모델에는 MTP 헤드도 MTP 드래프터도 없어 MTP를 사용하지 않습니다. 추측 디코딩에서 자동 또는 다른 방식을 선택하세요.",
       mtpNotFoundLocal:
         "이 로컬 모델은 MTP를 지원하지만 일치하는 드래프터 파일을 찾지 못했습니다. mtp-*.gguf를 모델 옆이나 MTP 폴더에 넣은 다음 모델을 다시 로드하세요.",
       mtpNotFoundRemote:
@@ -8648,6 +8653,7 @@ export const ko = {
       fastVerifyHint: "드래프터 토큰을 더 빠르게 확인해 추측 디코딩 속도를 높입니다. 답변이 일반 디코딩과 약간 달라질 수 있으며, 실행할 때마다 같은 방식으로 달라집니다. 드래프터가 로드될 때만 적용되며, 변경하면 다시 로드합니다.",
       ggufHint: "생성이 빨라집니다. 자동은 모델과 플랫폼에 가장 적합한 전략을 고르며, 강제로 사용하려면 하나를 선택하세요. DSpark와 DFlash는 드래프터 사이드카(약 11 GB와 1.5 GB)를 다운로드하며 VRAM을 써서 속도를 높입니다. MTP와 ngram은 출력을 바꾸지 않습니다.",
       ggufDraftTokensHint: "단계당 최대 드래프트 토큰 수입니다. 비워 두면 기본값(전략과 기기에 따라 2 또는 3)을 사용합니다.",
+      noDrafter: "이 모델에는 {drafter} 드래프터가 없습니다.",
     },
     npu: {
       powerSaver: "절전",
