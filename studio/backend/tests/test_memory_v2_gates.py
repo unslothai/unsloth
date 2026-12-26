@@ -1237,3 +1237,42 @@ def test_an_inference_only_caller_never_starts_capture(tmp_path, monkeypatch, sc
         rows = conn.execute("SELECT ready FROM memory_pending WHERE message_id='u'").fetchall()
     assert [row["ready"] for row in rows] == [admitted]
     studio_db.close_settings_readers()
+
+
+def test_a_repaired_database_keeps_memories_and_their_search(tmp_path, monkeypatch):
+    from core import chat_memory
+    from storage import db_repair, studio_db
+
+    path = tmp_path / "studio.db"
+    monkeypatch.setattr(studio_db, "studio_db_path", lambda: path)
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+    studio_db.upsert_app_settings({"learned_memory_enabled": True})
+    studio_db.upsert_chat_project(dict(id = "p", name = "P", createdAt = 1, updatedAt = 1))
+    studio_db.upsert_chat_thread(
+        dict(id = "t", title = "t", modelType = "base", modelId = "m", createdAt = 1)
+    )
+    chat_memory.update(None, "editor", "Uses Emacs daily.", 0, user_edit = True)
+    chat_memory.update("p", "stack", "Uses FastAPI here.", 0, user_edit = True)
+    studio_db.close_settings_readers()
+    with studio_db.connection() as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        size = conn.execute("PRAGMA page_size").fetchone()[0]
+        page = conn.execute(
+            "SELECT rootpage FROM sqlite_master WHERE name='chat_projects'"
+        ).fetchone()[0]
+    with open(path, "r+b") as handle:
+        handle.seek((page - 1) * size)
+        handle.write(b"\0" * size)
+
+    db_repair.request_check(path)
+    assert db_repair.repair_if_damaged(path)
+    studio_db._schema_ready.clear()
+
+    assert "Emacs" in chat_memory.context("t", 65536, query = "Which emacs do I use?")["text"]
+    # The project is lost, and its facts must not become personal.
+    assert list(chat_memory.read()["entries"]) == ["editor"]
+    assert "FastAPI" not in chat_memory.context("t", 65536, query = "fastapi here")["text"]
+    revision = chat_memory.read()["revision"]
+    chat_memory.update(None, "shell", "Prefers the fish shell.", revision, user_edit = True)
+    assert "fish" in chat_memory.context("t", 65536, query = "fish shell")["text"]
+    studio_db.close_settings_readers()

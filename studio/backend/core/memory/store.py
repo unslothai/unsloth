@@ -428,8 +428,19 @@ def prepare_database(conn: sqlite3.Connection) -> None:
     """studio_db's setup hook: capture triggers must exist before the first chat message."""
     try:
         ensure_schema(conn)
+        if fts_available(conn) and not _table_exists(conn, "memory_fts"):
+            # A database repair left the index out, and the triggers write to it.
+            conn.execute("DELETE FROM memory_meta WHERE key='fts_checked'")
+            ensure_schema(conn)
     except UnsupportedSchemaVersion:
         pass  # Newer memory tables turn memory off; chats must still open.
+
+
+def without_search_index(schema: list[tuple]) -> list[tuple]:
+    """db_repair's hook: the index's helper tables cannot be copied, so prepare_database refills it."""
+    return [
+        row for row in schema if row[1] != "memory_fts" and not row[1].startswith("memory_fts_")
+    ]
 
 
 def mark_copied_history(conn: sqlite3.Connection, thread_id: str) -> None:
@@ -455,8 +466,11 @@ def _upgrade(conn: sqlite3.Connection, stored: str | None) -> None:
             _table_exists(conn, name) for name in ("chat_threads", "chat_projects", "app_settings")
         ):
             _run_script(conn, _ADMISSION)
+    new_index = not _table_exists(conn, "memory_fts")
     try:
         _run_script(conn, _FTS)
+        if new_index:
+            conn.execute("INSERT INTO memory_fts(memory_fts) VALUES('rebuild')")
         _meta_set(conn, "fts_available", "1")
     except sqlite3.OperationalError:
         _meta_set(conn, "fts_available", "0")

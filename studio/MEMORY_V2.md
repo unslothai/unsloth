@@ -538,6 +538,7 @@ Memory code lives in its own files. Upstream files hold only these hooks:
 |---|---|
 | `backend/routes/settings.py` | includes `routes/memory.py`; profile fields on the learned-memory routes |
 | `backend/storage/studio_db.py` | three calls: `prepare_database`, and `mark_copied_history` after an import and a fork |
+| `backend/storage/db_repair.py` | leaves the search index out of a repair; `prepare_database` builds it again |
 | `backend/core/chat_memory.py` | the real overlap: profiles, ranked context and the structured mirror |
 | `backend/core/rag/embeddings.py` | `encode_resident_local`, which needs that module's private locks |
 | `backend/routes/accounts.py`, `core/training/account_jobs.py` | start or stop the account's worker |
@@ -579,7 +580,9 @@ change behaviour that memory relies on. Then:
    upstream has no such path, so keeping both sides (#26991) would have left it open.
 3. Confirm that the hooks above are the only differences:
    `git diff --stat origin/main -- studio/backend studio/frontend/src`.
-4. Run the tests in [Verification](#verification) and push without force.
+4. Run the tests in [Verification](#verification) and push without force. Include
+   `tests/test_db_repair.py`: every `studio.db` now holds the memory tables, so code
+   that walks the whole database meets them too.
 
 ## Known limitations
 

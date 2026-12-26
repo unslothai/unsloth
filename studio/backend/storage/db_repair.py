@@ -209,6 +209,9 @@ def _rebuild(damaged: sqlite3.Connection, db_path: Path, file: BinaryIO) -> None
                 "SELECT type, name, sql FROM sqlite_master "
                 "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid"
             ).fetchall()
+            from core.memory.store import without_search_index
+
+            schema = without_search_index(schema)
             tables = [name for kind, name, _ in schema if kind == "table"]
             fresh.execute("BEGIN")
             for kind, _, sql in schema:
