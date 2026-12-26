@@ -5980,7 +5980,7 @@ body[data-edit-bar-open] [data-overlay-rail] {
 }
 
 /* The viewer's edit bar reaches the corner where these cards sit; they would cover Send and Stop. */
-body:has([data-edit-bar]) [data-overlay-rail] {
+body[data-edit-bar-open] [data-overlay-rail] {
 	visibility: hidden;
 }
 

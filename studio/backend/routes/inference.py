@@ -58669,6 +58669,8 @@ _stopped_external_image_runs: set = set()
 # X-Unsloth-Run-Sequence of the order, so one tab's Stop spares another tab's run.
 _external_image_run_sequences: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _remote_image_runs: dict[asyncio.Task, remote_unsloth_images.RemoteImageRun] = {}
+# X-Unsloth-Run-Sequence of the order, so one tab's Stop spares another tab's run.
+_external_image_run_sequences: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 # The loop holds only weak refs to tasks.
 _external_image_saves: set = set()
 
