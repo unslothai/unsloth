@@ -878,6 +878,10 @@ def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
     return fitted
 
 
+# "<think></think>" and its line breaks: 4 where they are tokens of their own, 12 with the tokenizer of Llama 2.
+_EMPTY_TAGS_TOKENS = 12
+
+
 def _thought_can_go(message: dict) -> bool:
     return bool(
         message.get("role") == "assistant"
@@ -894,7 +898,8 @@ def fit_old_thoughts_first(
     cut_ones_too: bool = False,
     **kwargs,
 ):
-    """Fit as if earlier thoughts were absent; the oldest thoughts that still do not fit are left out."""
+    """Fit as if earlier thoughts were absent; the oldest thoughts that still do not fit are left out.
+    ``thoughts_off`` in the truncation: the prompt fits only when it is sent without the switch."""
     count_tokens = kwargs["count_tokens"]
     window = kwargs["context_length"]
     target = prompt_budget(window, kwargs.get("max_tokens"))
@@ -956,7 +961,7 @@ def fit_old_thoughts_first(
             for message in fitted
         ]
 
-    best = None
+    best, thoughts_off = None, {}
     if kwargs.get("can_reset") and not (truncation and truncation.get("checkpoint_started", True)):
         kept = leaving_out(sticky_thoughts)
         if any(message is not given for message, given in zip(kept, fitted)):
@@ -983,22 +988,47 @@ def fit_old_thoughts_first(
             message.get("reasoning_content") and not isinstance(bare[index], WithoutThought)
             for index, message in enumerate(messages[:asked])
         )
-        if truncation and not held and window - target >= window // 4:
-            return fitted, truncation
+        line = target + (window - target) // 4
+        if truncation and not held:
+            tags = _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in fitted)
+            # Nor are thoughts inside the text, or a running turn's before a notice or a continued answer:
+            # templates hide thoughts up to the last user message or the last answer without a call.
+            border = max(
+                (
+                    i
+                    for i, m in enumerate(fitted, 1)
+                    if m.get("role") == "user"
+                    or (m.get("role") == "assistant" and not m.get("tool_calls"))
+                ),
+                default = 0,
+            )
+            hidden = any(
+                m.get("reasoning_content") or "</think>" in _text_of(m) for m in fitted[:border]
+            )
+            if not hidden and (
+                window - target >= window // 4
+                or (not thoughts and truncation["prompt_tokens_after"] + tags <= line)
+            ):
+                return fitted, truncation
         best = fitted, count_tokens(fitted)
-        if best[1] > target + (window - target) // 4:
+        if best[1] > line:
             if held and not cut_ones_too:
                 return fit_old_thoughts_first(
                     fit, messages, sticky_thoughts = sticky_thoughts, cut_ones_too = True, **kwargs
                 )
-            shown, truncation = fit(bare, **kwargs) or (bare, None)
-            best = shown, count_tokens(shown)
+            if held:
+                shown, truncation = fit(bare, **kwargs) or (bare, None)
+                best = shown, count_tokens(shown)
+            else:
+                # Empty tags or thoughts of the running turn: they go with the switch, not a message for them.
+                best, thoughts_off = (fitted, count_bare(fitted)), {"thoughts_off": True}
     shown, tokens = best
     if truncation:
-        return shown, {**truncation, "prompt_tokens_after": tokens}
-    if all(message is given for message, given in zip(shown, messages)):
+        return shown, {**truncation, "prompt_tokens_after": tokens, **thoughts_off}
+    if not thoughts_off and all(message is given for message, given in zip(shown, messages)):
         return messages, None
     return shown, {
+        **thoughts_off,
         "dropped_messages": 0,
         "prompt_tokens_before": tokens if before is None else before,
         "prompt_tokens_after": tokens,

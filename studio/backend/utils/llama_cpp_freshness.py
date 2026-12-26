@@ -26,6 +26,7 @@ _INSTALL_MARKER_NAME = "UNSLOTH_PREBUILT_INFO.json"
 _marker_cache: dict[str, tuple] = {}
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
 _release_failed_at: dict[str, tuple[float, float]] = {}
+PIN_VARS = ("UNSLOTH_LLAMA_RELEASE_TAG", "UNSLOTH_LLAMA_TAG", "LLAMA_SERVER_PATH")
 _OWNER = "llama.cpp"
 # Newest-release asset sizes (name -> bytes), memoized like the tag (24h TTL).
 _assets_memo: dict[str, tuple[float, dict[str, int]]] = {}
@@ -69,10 +70,16 @@ def _fetch_latest_release_tag(repo: str, timeout: float = 5.0) -> Optional[str]:
     return newest["tag_name"]
 
 
-def latest_published_release(repo: str, *, force_refresh: bool = False) -> Optional[str]:
+def latest_published_release(
+    repo: str,
+    *,
+    force_refresh: bool = False,
+    not_before: float = 0.0,
+) -> Optional[str]:
     return _flow.latest_published_release(
         repo,
         force_refresh = force_refresh,
+        not_before = not_before,
         memo = _release_memo,
         failed_at = _release_failed_at,
         cache_dir = lambda: _cache_dir(),
@@ -178,16 +185,29 @@ def check_prebuilt_freshness(
         threshold_days = threshold_days,
         now = now,
         read_marker = lambda p: read_install_marker(p),
-        latest_release = lambda repo: latest_published_release(repo),
+        latest_release = lambda repo, since: latest_published_release(repo, not_before = since),
         behind = lambda installed, latest: is_behind(installed, latest),
         display_tag = lambda marker: marker.get("tag") or marker.get("release_tag"),
         compare_tag = lambda marker: marker.get("release_tag") or marker.get("tag"),
+        pin_vars = PIN_VARS,
     )
 
 
 def format_stale_warning(info: dict) -> str:
     """Human-readable one-liner for stale prebuilt info."""
     return _flow.format_stale_warning(info, component = "Unsloth optimized llama.cpp")
+
+
+def format_withdrawn_warning(info: dict) -> str:
+    return _flow.format_withdrawn_warning(info, component = "Unsloth optimized llama.cpp")
+
+
+def latest_is_confirmed(repo: str) -> bool:
+    return repo not in _release_failed_at
+
+
+def sizes_known(repo: str) -> bool:
+    return repo in _assets_memo
 
 
 def reset_caches(*, drop_disk: bool = False) -> None:

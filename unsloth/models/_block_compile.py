@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import types
+import warnings
 import weakref
 from collections import UserDict
 from collections.abc import Mapping
@@ -73,6 +74,23 @@ if (
     and _emulate_precision_casts_supported()
 ):
     _COMPILE_OPTIONS["emulate_precision_casts"] = True
+
+
+def _fixed_sum_blocks_supported():
+    try:
+        import torch._inductor.config as inductor_config
+    except Exception:
+        return False
+    return hasattr(inductor_config, "dynamic_scale_rblock")
+
+
+# One block size for the sum in a norm (_norm_sums_in_fixed_blocks). Inductor times two about equally fast ones per graph,
+# so a DPO policy and its reference could round apart. UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves the size to Inductor.
+if (
+    os.environ.get("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", "1").strip() != "0"
+    and _fixed_sum_blocks_supported()
+):
+    _COMPILE_OPTIONS["dynamic_scale_rblock"] = False
 
 
 _BLOCK_STATS = {}
@@ -755,6 +773,19 @@ def _install_cpp_wrapper_param_fix():
     run_triton_kernel_with_autotune._unsloth_saves_params = True
     lazy.run_triton_kernel_with_autotune = run_triton_kernel_with_autotune
     return True
+
+
+def _as_checkpoint_replay():
+    """In the first pass of unsloth_zoo's checkpoint: the state the checkpoint sets while it replays the layer. MoE and
+    packed GGUF layers read it and torch.compile guards on it, so a trial without it builds a graph the replay cannot
+    use, and the backward compiles the layer again. Any other call without gradients (a reference model, an evaluation)
+    keeps the state as it is: training may run that layer without a replay."""
+    zoo = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    frame = getattr(getattr(zoo, "_GC_ROUTING_TLS", None), "frame", None)
+    marker = getattr(zoo, "_gradient_checkpoint_recompute_marker", None)
+    if frame is None or frame.replaying or marker is None:
+        return contextlib.nullcontext()
+    return marker()
 
 
 def _cpp_wrapper_probe_fn(x, w):
@@ -5880,6 +5911,7 @@ _DENSE_CAUSAL_KWARG = "unsloth_qsa_dense_causal"
 # Qwen4's n-gram layers read the token ids: the batch's own tensor without padding, a new one with it.
 _NGRAM_IDS_KWARG = "ple_input_ids"
 _MASK_FLAGS = "_unsloth_block_mask_flags"
+_MASK_FLAGS_SEEN = "_unsloth_block_mask_flags_seen"
 _MATERIALISED_ATTR = "_unsloth_block_materialised"
 _MASK_FLAG_ATTRS = ("_unsloth_block_band", _PLAIN_CAUSAL_ATTR, _LONG_BAND_ATTR)
 # Shared rebuilt masks (4D, 2D: one layer may take both); held strongly only up to this size.
@@ -6080,7 +6112,18 @@ def _settle_mask_flags(layer, kwargs, hidden_states):
     if not isinstance(mask, torch.Tensor):
         return
     if not getattr(mask, _MATERIALISED_ATTR, False):
-        layer.__dict__[_MASK_FLAGS] = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
+        flags = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
+        # A layer with a graph without flags keeps it: the first unpadded batch would compile every layer kind again.
+        # A recompute decides as its forward did: nothing is added once the plain set is there.
+        seen = layer.__dict__.setdefault(_MASK_FLAGS_SEEN, set())
+        plain = tuple(None if flag is None else False for flag in flags)
+        if flags not in seen and plain in seen:
+            for name, flag in zip(_MASK_FLAG_ATTRS, flags):
+                if flag:
+                    setattr(mask, name, False)
+            flags = plain
+        seen.add(flags)
+        layer.__dict__[_MASK_FLAGS] = flags
         return
     replay = _mask_replay(layer, hidden_states)
     if replay is not None and replay[1] is not None:
@@ -6220,6 +6263,39 @@ def _sdpa_alignment_without_guard():
         table[op] = sdpa_constraint
     lowering.sdpa_constraint = sdpa_constraint
     return bool(replaced)
+
+
+def _norm_sums_in_fixed_blocks():
+    """Inductor reads the block size off loads + sums: up to 8 it times a second, larger block, from 10 on it halves the
+    block, and fused norms can reach 10 with gradients only. So kernels of our regions always report 9 (one sum) or 10.
+    `dynamic_scale_rblock` marks our regions and is part of the compile cache key."""
+    if _COMPILE_OPTIONS.get("dynamic_scale_rblock", True):
+        return False
+    try:
+        import torch._inductor.config as inductor_config
+        from torch._inductor.codegen.triton import TritonKernel
+    except Exception:
+        return False
+    original = getattr(TritonKernel, "codegen_kernel", None)
+    if original is None:
+        return False
+    if getattr(original, "_unsloth_fixed_sum_blocks", False):
+        return True
+
+    @functools.wraps(original)
+    def codegen_kernel(self, *args, **kwargs):
+        loads, sums = getattr(self, "num_load", 0), getattr(self, "num_reduction", 0)
+        if not loads or not sums or inductor_config.dynamic_scale_rblock:
+            return original(self, *args, **kwargs)
+        self.num_load = max((10 if sums > 1 else 9) - sums, 0)
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            self.num_load = loads
+
+    codegen_kernel._unsloth_fixed_sum_blocks = True
+    TritonKernel.codegen_kernel = codegen_kernel
+    return True
 
 
 def _flex_split_hook():
@@ -6616,6 +6692,48 @@ def _rocm_math_stays_eager(layer, hidden_states):
     return refused(hidden_states.device.index, batch * heads * length * length)
 
 
+def _without_deprecated_names(fn):
+    """(forward, {old keyword: new keyword}) with transformers' deprecate_kwarg decorators taken off. They all share one
+    code object: after a graph break in one layer Dynamo skips it for good, and the other layers' graphs behind it are
+    lost and built again."""
+    renamed = {}
+    while True:
+        code = getattr(fn, "__code__", None)
+        inner = getattr(fn, "__wrapped__", None)
+        if (
+            code is None
+            or code.co_name != "wrapped_func"
+            or not {"old_name", "new_name"} <= set(code.co_freevars)
+            or not callable(inner)
+        ):
+            return fn, renamed
+        cells = dict(zip(code.co_freevars, fn.__closure__ or ()))
+        try:
+            renamed.setdefault(cells["old_name"].cell_contents, cells["new_name"].cell_contents)
+        except (KeyError, ValueError):
+            return fn, renamed
+        fn = inner
+
+
+def _with_new_names(
+    kwargs,
+    renamed,
+    name = "forward",
+):
+    """What deprecate_kwarg does to a call that uses an old keyword: warn, and pass the value on under the new one."""
+    kwargs = dict(kwargs)
+    for old, new in renamed.items():
+        if old not in kwargs:
+            continue
+        if not torch.compiler.is_compiling():
+            hint = "" if new is None else f" Use `{new}` instead."
+            warnings.warn(f"`{old}` is deprecated for `{name}`.{hint}", FutureWarning, stacklevel = 3)
+        if new is not None:
+            value = kwargs.pop(old)
+            kwargs.setdefault(new, value)
+    return kwargs
+
+
 def _wrap(
     cls,
     compile_options,
@@ -6630,6 +6748,8 @@ def _wrap(
     if _is_hf_checkpoint_wrapper(original):
         contract = _checkpoint_contract(original)
         original, checkpoint_outside = original.__wrapped__, True
+    decorated = original
+    original, renamed = _without_deprecated_names(original)
     # Host-read packed lengths / PrefixGrouper segments stay stock.
     unsloth_forward = getattr(original, "__module__", "").startswith("unsloth.models.")
     try:
@@ -7084,8 +7204,10 @@ def _wrap(
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
 
-    @functools.wraps(original)
+    @functools.wraps(decorated)
     def forward(self, hidden_states, *args, **kwargs):
+        if renamed and any([old in kwargs for old in renamed]):
+            kwargs = _with_new_names(kwargs, renamed, f"{cls.__name__}.forward")
         if _QUIET_STOCK[0]:
             return original(self, hidden_states, *args, **kwargs)
         # Set only on the grad-mode trial call below: it compiles the skip graph the replay will use.
@@ -7250,6 +7372,7 @@ def _wrap(
                 torch.enable_grad(),
                 hooks,
                 _no_output_capture(self),
+                _as_checkpoint_replay() if bit == 1 else contextlib.nullcontext(),
             ):
                 _IN_TRIAL[0] = "nonreentrant" if nonreentrant else True
                 try:
@@ -7331,7 +7454,7 @@ def _wrap(
                     )
                 return original(self, hidden_states, *args, **kwargs)
 
-    forward._unsloth_block_original = original
+    forward._unsloth_block_original = decorated
     forward._unsloth_block_state = state
     forward._unsloth_block_checkpoint_outside = checkpoint_outside
     forward._unsloth_block_checkpoint_contract = contract
@@ -8070,6 +8193,7 @@ def patch_block_compile(model):
     _flex_split_hook()
     _close_abandoned_contexts()
     _sdpa_alignment_without_guard()
+    _norm_sums_in_fixed_blocks()
     _gemma4_router_hook()
     _stable_parametrized_classes()
     if any(type(m).__name__ == "Linear4bit" for m in model.modules()):
