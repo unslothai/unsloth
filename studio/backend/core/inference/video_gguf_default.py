@@ -45,6 +45,87 @@ _COMPANION_TOKENS = (
 )
 
 
+_H3_DEFAULT_FILE = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
+_H3_LARGER_FILE = "minimax_h3_fl2va_pruned-Q4_K.gguf"
+H3_LARGER_DEFAULT_ENV = "UNSLOTH_VIDEO_H3_GGUF_Q4K"
+# RAM of the whole PC. All files with Q4_K are 33 GiB; 3 GiB stay free for the render, 6 for the system.
+_H3_LARGER_RAM_GIB = 42.0
+# A Radeon that shares the RAM keeps a copy of the text encoder there too.
+_H3_LARGER_SHARED_RAM_GIB = 59.0
+# Files that stay on the disk: only the denoiser has to stay in RAM from step to step.
+_H3_LARGER_MAPPED_RAM_GIB = 28.0
+_H3_LARGER_CARD_GIB = 11.0
+
+
+def _h3_larger_file_allowed() -> bool:
+    """AMD only: an NVIDIA card or a Mac was not measured."""
+    if (os.environ.get(H3_LARGER_DEFAULT_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    try:
+        from .diffusion_device import resolve_diffusion_device_target
+        return resolve_diffusion_device_target().backend == "rocm"
+    except Exception as exc:  # noqa: BLE001 -- unreadable hardware keeps the smaller file
+        logger.debug("video.gguf_default: device not read (%s)", type(exc).__name__)
+        return False
+
+
+def _h3_larger_file_fits() -> bool:
+    try:
+        from utils.host_memory import host_ram_capacity_mib
+
+        from .host_pinning import device_integrated_status
+
+        ram = (host_ram_capacity_mib() or 0) / 1024
+        shares_ram = device_integrated_status()
+        if shares_ram is not False:
+            return shares_ram is True and ram >= _H3_LARGER_SHARED_RAM_GIB
+
+        import torch
+
+        if torch.cuda.get_device_properties(0).total_memory < _H3_LARGER_CARD_GIB * 1024**3:
+            return False
+        if ram >= _H3_LARGER_RAM_GIB:
+            return True
+        from .sd_cpp_args import vulkan_pageable_offload
+        from .sd_cpp_backend import _pin_moved
+        from .sd_cpp_engine import find_sd_cpp_binary
+        from .video_minimax_h3 import _h3_gguf_maps_from_disk
+
+        if ram < _H3_LARGER_MAPPED_RAM_GIB or not _h3_gguf_maps_from_disk(int(ram * 1024**3)):
+            return False
+        # The loader maps files only with a build that has pageable offload; it replaces its own older one.
+        binary = find_sd_cpp_binary()
+        return not binary or vulkan_pageable_offload(binary) or _pin_moved(binary, "vulkan")
+    except Exception as exc:  # noqa: BLE001 -- unreadable hardware keeps the smaller file
+        logger.debug("video.gguf_default: hardware not read (%s)", type(exc).__name__)
+        return False
+
+
+def _h3_file(names: Iterable[str], wanted: str) -> Optional[str]:
+    return next(
+        (n for n in names if n.replace("\\", "/").rsplit("/", 1)[-1].lower() == wanted.lower()),
+        None,
+    )
+
+
+def default_for_this_pc(
+    pick: Optional[str],
+    names: Iterable[str],
+    repo_id: Optional[str] = None,
+) -> Optional[str]:
+    """MiniMax-H3 on a Radeon with room: Q4_K for UD-Q3_K_XL, unless only one of them is on the disk."""
+    if not pick or not _h3_file((pick,), _H3_DEFAULT_FILE):
+        return pick
+    larger = _h3_file(names, _H3_LARGER_FILE)
+    if not larger or not _h3_larger_file_allowed():
+        return pick
+    held = _cached_names(repo_id) if repo_id else []
+    holds_larger = _h3_file(held, _H3_LARGER_FILE) is not None
+    if holds_larger != (_h3_file(held, _H3_DEFAULT_FILE) is not None):
+        return larger if holds_larger else pick
+    return larger if _h3_larger_file_fits() else pick
+
+
 def bare_gguf_repo(repo_id: Optional[str]) -> bool:
     text = str(repo_id or "").strip().rstrip("/\\")
     return bool(text) and text.lower().endswith("-gguf")
@@ -96,7 +177,8 @@ def pick_default_denoiser(
     if not names:
         return None
     scope = default_gguf_scope(names, repo_id)
-    return pick_best_gguf(list(scope)) or pick_best_gguf(names)
+    pick = pick_best_gguf(list(scope)) or pick_best_gguf(names)
+    return default_for_this_pc(pick, names, repo_id)
 
 
 def _local_names(root: Path) -> list[str]:

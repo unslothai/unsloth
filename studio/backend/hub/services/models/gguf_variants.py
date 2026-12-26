@@ -1180,7 +1180,10 @@ def _default_variant_candidates(variants, repo_id: Optional[str] = None) -> list
 
 def _default_variant_key(variants, repo_id: Optional[str] = None) -> Optional[str]:
     """Returns the listed key because custom-folder builds can share a derived quant key."""
+    from core.inference.video_gguf_default import default_for_this_pc
+
     best = pick_best_gguf(_default_variant_candidates(variants, repo_id))
+    best = default_for_this_pc(best, [v.filename for v in variants], repo_id)
     if not best:
         return None
     listed = next((v.quant for v in variants if v.filename == best and v.quant), None)
