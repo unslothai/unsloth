@@ -4160,3 +4160,12 @@ def test_a_chat_named_like_its_project_session_is_listed_once(
     ids = [item["id"] for item in body]
     assert ids.count("sandbox:project-p-lib:a.txt") == 1
     assert body[ids.index("sandbox:project-p-lib:a.txt")]["threadId"] == "project-p-lib"
+
+
+def test_a_name_cut_from_a_long_prompt_does_not_end_in_a_comma():
+    from core import library
+
+    prompt = "A small harbour town at dusk, warm windows, calm water, photograph"
+    assert library._prompt_name(prompt, "Image", "png") == (
+        "A small harbour town at dusk, warm windows, calm water.png"
+    )
