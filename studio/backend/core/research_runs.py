@@ -8,6 +8,7 @@ from core.training.account_jobs import account_is_retired, account_key, job_acco
 from utils.account_context import arun_as, current_account, run_as
 import asyncio
 import json
+import math
 import os
 import re
 import sqlite3
@@ -153,6 +154,9 @@ _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
 _SPARSE_CHARS = string.ascii_letters + " "
 # So do the letters of embedded base64.
 _ENCODED_RUN = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
+_RESEARCH_STATE = re.compile(
+    r"(<untrusted_research_state_json>\n).*?(\n</untrusted_research_state_json>)", re.DOTALL
+)
 _MAX_WHOLE_INSTRUCTIONS_CHARS = 32_000
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
@@ -505,6 +509,87 @@ def _research_attachments(thread_id: str, user_message_id: str, question: str) -
     return dict(reversed(texts))
 
 
+def _research_pictures(run: dict) -> list[dict]:
+    from core.scheduled_tasks.scheduler import _HISTORY_PICTURES, _message_pictures
+
+    if _external_provider_run(_run_inference_request(run)):
+        return []
+    by_id = {message["id"]: message for message in list_chat_messages(run["threadId"])}
+    urls: list[str] = []
+    message = by_id.get(run["userMessageId"])
+    for _ in range(3):
+        if urls or message is None:
+            break
+        urls = _message_pictures(message)
+        message = by_id.get(message.get("parentId"))
+    return [{"type": "image_url", "image_url": {"url": url}} for url in urls[-_HISTORY_PICTURES:]]
+
+
+def _kept_slot(run: dict) -> Any:
+    # As chat routes the run's requests; None is the primary.
+    from core.inference import model_slots
+    from routes.inference import _loaded_satisfies
+
+    model = _run_inference_request(run).get("model") or run["config"].get("model")
+    kept = model_slots.visible()
+    return model_slots.serving_slot(model, kept, _loaded_satisfies) if model and kept else None
+
+
+def _run_reads_pictures(run: dict) -> bool:
+    from core.inference import model_slots
+    from core.scheduled_tasks.scheduler import serving_model_reads_pictures
+    return model_slots.in_slot(_kept_slot(run), serving_model_reads_pictures)
+
+
+def _sent_size(backend: Any, picture: dict) -> tuple[int, int] | None:
+    # Chat's resize_image shrinks a photo before the worker reads it.
+    from core.inference.context_window import image_dimensions
+
+    size = image_dimensions(picture)
+    if size is None:
+        return None
+    ratio = min(1, backend.image_max_side() / max(size))
+    return max(1, int(size[0] * ratio)), max(1, int(size[1] * ratio))
+
+
+def _count_pictures(pictures: list[dict], cancel: threading.Event) -> None:
+    from core.inference.context_window import image_dimensions
+    from routes.inference import get_llama_cpp_backend
+
+    llama = get_llama_cpp_backend()
+    if llama.is_loaded:
+        for size in filter(None, map(image_dimensions, pictures)):
+            if cancel.is_set():
+                break
+            llama.image_tokens(*size)
+    elif backend := _peek_inference_backend():
+        for size in filter(None, (_sent_size(backend, picture) for picture in pictures)):
+            if cancel.is_set():
+                break
+            try:
+                backend.image_tokens(*size, screenshot = False, cancel_event = cancel)
+            except Exception:
+                logger.debug("research.picture_count_failed", exc_info = True)
+
+
+def _picture_tokens(picture: dict) -> int:
+    from core.inference.llama_cpp import _image_token_price
+    from routes.inference import get_llama_cpp_backend
+
+    llama = get_llama_cpp_backend()
+    if llama.is_loaded:
+        return _image_token_price(llama, picture)
+    if backend := _peek_inference_backend():
+        # Only what _count_pictures cached: asking the worker here would block the event loop.
+        generation, counts = backend._image_token_counts
+        if counts and generation == backend.load_generation:
+            tokens = counts.get((_sent_size(backend, picture), False))
+            if tokens is not None:
+                # Llama 3.2 Vision leaves its date line out beside a picture, so it counts below zero.
+                return max(1, tokens)
+    return _image_token_price(None, picture)
+
+
 def _positive_int_or_none(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
@@ -623,7 +708,7 @@ def _loaded_context_length(inference: dict[str, Any] | None = None) -> int | Non
 
 
 def _estimate_prompt_tokens(messages: list[dict]) -> int:
-    chars = 0
+    chars = pictures = 0
     for message in messages:
         content = message.get("content")
         if isinstance(content, str):
@@ -635,7 +720,10 @@ def _estimate_prompt_tokens(messages: list[dict]) -> int:
                     text = part.get("text")
                     if isinstance(text, str):
                         chars += len(text)
-    return max(1, int(chars / _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN) + len(messages) * 4)
+                    elif part.get("type") == "image_url":
+                        pictures += _picture_tokens(part)
+    tokens = int(chars / _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN) + pictures
+    return max(1, tokens + len(messages) * 4)
 
 
 def _clamp_max_tokens_for_context(
@@ -1198,6 +1286,37 @@ def _fit_synthesis_context(
     evidence_budget = max(0, total_budget - sum(map(len, serialized_payloads)))
     room -= sum(map(_prompt_cost, serialized_payloads))
     return _fit_attachments(notes, room, evidence_budget), serialized_payloads
+
+
+def _with_pictures(
+    messages: list[dict],
+    pictures: list[dict],
+    notes: list[str | tuple[str, ...]],
+    evidence: str,
+    window: int | None,
+) -> list[dict]:
+    system, prompt = messages
+    fixed = len(system["content"])
+    # The steps saw no picture, and a small model believes their notes that it is missing.
+    words = _RESEARCH_STATE.sub(r"\1{}\2", prompt["content"], count = 1)
+    room = math.inf
+    if window is not None:
+        room = max(window, fixed + len(prompt["content"])) - fixed - len(words) + len(evidence)
+    shown: list[dict] = []
+    used = 0
+    for picture in reversed(pictures):
+        cost = used + int(_picture_tokens(picture) * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
+        if cost > (room / 2 if shown else room - min(len(evidence), _MIN_SYNTHESIS_EVIDENCE_CHARS)):
+            break
+        shown.insert(0, picture)
+        used = cost
+    if not shown:
+        return messages
+    if room - used < len(evidence):
+        shorter = _bounded_synthesis_evidence(notes, room - used)
+        words = words.replace(_shield_untrusted(evidence), _shield_untrusted(shorter), 1)
+    # Gemma 4 can miss a picture that comes after the text.
+    return [system, {**prompt, "content": [*shown, {"type": "text", "text": words}]}]
 
 
 def _page_part(
@@ -1863,6 +1982,8 @@ class ResearchSupervisor:
         run: dict,
         max_seconds: float | None = None,
     ) -> bool:
+        from core.inference import model_slots
+
         loop = asyncio.get_running_loop()
         # Split the model budget across waits, or the outer wall clock fires first and buries the refusal.
         budget = _model_wait_budget(run)
@@ -1873,7 +1994,8 @@ class ResearchSupervisor:
         while loop.time() < deadline:
             await self._check_active(run["id"])
             await asyncio.sleep(_MODEL_WAIT_POLL_SECONDS)
-            if _local_model_ready():
+            # Any loaded model ends the wait, even when routed to a kept-alongside one.
+            if model_slots.in_slot(None, _local_model_ready):
                 return True
         return False
 
@@ -3386,16 +3508,21 @@ class ResearchSupervisor:
             )
             await self._check_worker_write(run["id"], seq is not None)
         await self._check_active(run["id"])
-        attachments_are_only_evidence = False
+        no_evidence = f"No research step gathered any evidence. {step_error}".rstrip()
+        pictures = await asyncio.to_thread(_research_pictures, run)
+        attachments_are_only_evidence = pictures_are_only_evidence = False
         if not completed_steps and not sources and not document_sources:
             # Not deduplicated: a paste already inlined in the question is still user material.
             attached = await asyncio.to_thread(
                 _research_attachments, run["threadId"], run["userMessageId"], ""
             )
             readable = [t for t in attached if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
-            if not readable:
-                raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
-            attachments_are_only_evidence = all(text in attachments for text in readable)
+            if readable:
+                attachments_are_only_evidence = all(text in attachments for text in readable)
+            elif pictures and await asyncio.to_thread(_run_reads_pictures, run):
+                pictures_are_only_evidence = True
+            else:
+                raise ValueError(no_evidence)
         web_entries = [
             f"{index}. Title: {_citation_title(source, source['url'])}\n   URL: {source['url']}"
             for index, source in enumerate(sources, 1)
@@ -3487,7 +3614,9 @@ class ResearchSupervisor:
             attachments_are_only_evidence
             and not _ATTACHMENT_WRAPPER_LINE.sub("", attachment_text).strip()
         ):
-            raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
+            if not (pictures and await asyncio.to_thread(_run_reads_pictures, run)):
+                raise ValueError(no_evidence)
+            pictures_are_only_evidence = True
 
         def _attachments_block() -> str:
             if not attachment_text:
@@ -3514,6 +3643,52 @@ class ResearchSupervisor:
             attachments_block = _attachments_block()
             messages[1]["content"] = messages[1]["content"].replace(whole, attachments_block, 1)
             return True
+
+        async def _stream_with_pictures(messages: list[dict], evidence: str, **kwargs: Any):
+            from core.inference.orchestrator import routed_slot
+            from core.scheduled_tasks.scheduler import serving_model_reads_pictures
+
+            while pictures:
+                routed = routed_slot.set(await asyncio.to_thread(_kept_slot, run))
+                try:
+                    if not serving_model_reads_pictures():
+                        break
+                    cancel = self._cancel_event(run["id"])
+                    count = asyncio.create_task(
+                        asyncio.to_thread(_count_pictures, pictures, cancel)
+                    )
+                    try:
+                        while not count.done():
+                            await asyncio.wait({count}, timeout = 0.2)
+                            if cancel.is_set():
+                                raise RunCancelled()
+                            if not count.done():
+                                await self._check_active(run["id"])
+                        count.result()
+                    finally:
+                        if not count.done():
+                            count.cancel()
+                    # Re-read: the model can be loaded or changed between audit and report.
+                    loaded = _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run))
+                    shown = _with_pictures(messages, pictures, notes, evidence, loaded)
+                    if shown is messages:
+                        break
+                    return await self._stream_completion(run, shown, **kwargs)
+                except (RunCancelled, LeaseLost, ModelOutputIdleTimeout):
+                    raise
+                except Exception as exc:
+                    logger.warning("research.pictures_refused run_id=%s", run["id"], exc_info = True)
+                    # Some engines take one picture per message.
+                    one_left = len(pictures) > 1 and not isinstance(exc, httpx.ReadTimeout)
+                    if pictures_are_only_evidence and not one_left:
+                        raise
+                    pictures[:] = pictures[-1:] if one_left else []
+                finally:
+                    routed_slot.reset(routed)
+                await self._check_active(run["id"])
+            if pictures_are_only_evidence and kwargs["phase"] != "synthesis_audit":
+                raise ValueError(no_evidence)
+            return await self._stream_completion(run, messages, **kwargs)
 
         audit_scaffold_chars = (
             len(audit_system)
@@ -3575,9 +3750,9 @@ class ResearchSupervisor:
                     audit_reasoning,
                     _audit_finish_reason,
                     _audit_usage,
-                ) = await self._stream_completion(
-                    run,
+                ) = await _stream_with_pictures(
                     audit_messages,
+                    audit_evidence_text,
                     json_mode = True,
                     report_progress = False,
                     phase = "synthesis_audit",
@@ -3768,9 +3943,9 @@ class ResearchSupervisor:
                     synthesis_reasoning,
                     synthesis_finish_reason,
                     synthesis_usage,
-                ) = await self._stream_completion(
-                    run,
+                ) = await _stream_with_pictures(
                     synthesis_messages,
+                    evidence_text,
                     phase = "synthesis",
                     max_tokens = synthesis_max_tokens,
                     on_partial = _keep_partial,
@@ -3839,9 +4014,9 @@ class ResearchSupervisor:
                     recovery_reasoning,
                     recovery_finish_reason,
                     recovery_usage,
-                ) = await self._stream_completion(
-                    run,
+                ) = await _stream_with_pictures(
                     recovery_messages,
+                    evidence_text,
                     phase = "synthesis_recovery",
                     max_tokens = synthesis_max_tokens,
                     enable_thinking = False,

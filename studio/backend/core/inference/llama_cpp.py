@@ -705,7 +705,7 @@ from core.inference.tool_call_parser import (
     unfinished_thought_progress as _unfinished_thought_progress,
 )
 from core.inference.passthrough_healing import nudge_enabled as _nudge_enabled
-from core.inference.repetition_guard import is_repetition_dominated
+from core.inference.repetition_guard import ReplyLoopGuard, is_repetition_dominated
 from core.inference.mcp_images import (
     DETACHED_IMAGE_TURN_TEXT as MCP_DETACHED_IMAGE_TURN_TEXT,
     IMAGE_TURN_TEXT as MCP_IMAGE_TURN_TEXT,
@@ -829,6 +829,31 @@ class GpuMemoryShortError(RuntimeError):
         self.host = host
 
 
+# After 3 idle minutes a server stops asking for its memory to stay resident; macOS then reports none of
+# it as in use and most of it as available RAM, until its next reply takes it back.
+_METAL_COUNTS_IDLE_ENV = "UNSLOTH_METAL_COUNTS_IDLE_MODELS"
+# Below this it is the drift between two readings, not a model.
+_METAL_IDLE_MIN_BYTES = 1024**3
+
+
+def _apple_idle_models_bytes(stats: Optional[dict] = None) -> int:
+    """What our loaded servers allocated on Metal beyond everything macOS reports as in use. A lower
+    bound: other programs' use hides part of it, but never adds to it."""
+    if _env_switch_off(_METAL_COUNTS_IDLE_ENV):
+        return 0
+    held = sum(b.metal_footprint_bytes() for b in _serving_backends_snapshot())
+    if held < _METAL_IDLE_MIN_BYTES:
+        return 0
+    if stats is None:
+        from utils.hardware.hardware import _read_apple_gpu_stats
+        stats = _read_apple_gpu_stats()
+    in_use = stats.get("vram_used_bytes")
+    if in_use is None:
+        return 0
+    gone = min(held, stats.get("vram_alloc_bytes", held)) - in_use
+    return gone if gone >= _METAL_IDLE_MIN_BYTES else 0
+
+
 def _apple_wired_headroom_bytes() -> Optional[int]:
     from utils.hardware import is_apple_silicon
 
@@ -854,9 +879,11 @@ def _apple_wired_headroom_bytes() -> Optional[int]:
         return None
     from utils.hardware.hardware import _read_apple_gpu_stats
 
-    in_use = _read_apple_gpu_stats().get("vram_used_bytes")
+    stats = _read_apple_gpu_stats()
+    in_use = stats.get("vram_used_bytes")
     if in_use is None:
         return None
+    in_use += _apple_idle_models_bytes(stats)
     return max(0, int((cap_bytes - in_use) * _APPLE_WIRED_CEILING_FRACTION))
 
 
@@ -869,7 +896,7 @@ def _apple_budget_beside_media_mib(held_mib: int, unallocated_mib: int) -> int:
     available = int(psutil.virtual_memory().available)
     left = working_set // mib - held_mib
     if available > 0:
-        left = min(left, available // mib - unallocated_mib)
+        left = min(left, (available - _apple_idle_models_bytes()) // mib - unallocated_mib)
     return max(0, int(left * _APPLE_UNIFIED_MEMORY_FRACTION))
 
 
@@ -1428,6 +1455,10 @@ _GPU_BUFFER_RE = re.compile(
 # Vulkan<i> is the ordinal --device Vulkan<i> selects, kept under a pin; Vulkan_Host is host RAM.
 _VULKAN_BUFFER_RE = re.compile(
     r"\bVulkan(\d+)\s+([A-Za-z0-9_ ]+?)\s+buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
+)
+# ggml-metal's MTL0, and its MTL0_Mapped / MTL0_Private weight buffers.
+_METAL_BUFFER_RE = re.compile(
+    r"\bMTL\d+(?:_[A-Za-z]+)?\s+([A-Za-z0-9_ ]+?)\s+buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
 )
 _DEVICE_ROW_RE = re.compile(
     # MTL: ggml-metal names its devices MTL0, MTL1 (GGML_METAL_NAME), never "Metal".
@@ -2405,14 +2436,14 @@ _RESUME_HOPS = 8
 _RESUME_SIBLINGS = 16
 
 
-def _max_tokens_cut(message: dict) -> bool:
+def _continuable_cut(message: dict) -> bool:
     metadata = message.get("metadata")
     metadata = metadata if isinstance(metadata, dict) else {}
     custom = metadata.get("custom")
     custom = custom if isinstance(custom, dict) else {}
     incomplete = metadata.get("incomplete") or custom.get("incomplete")
     reason = incomplete.get("reason") if isinstance(incomplete, dict) else incomplete
-    return reason == "length"
+    return reason in ("length", "repeating")
 
 
 def _row_key(row: dict):
@@ -2422,7 +2453,7 @@ def _row_key(row: dict):
 def _resumable_cuts(stored: list[dict]) -> dict:
     cuts: dict = {}
     for position, row in enumerate(stored):
-        if row.get("role") == "assistant" and _max_tokens_cut(row):
+        if row.get("role") == "assistant" and _continuable_cut(row):
             at, rows = cuts.setdefault(row.get("parentId", row.get("parent_id")), ([], []))
             at.append(position)
             rows.append(row)
@@ -3660,6 +3691,10 @@ def _ends_inside_quote(text: str) -> bool:
         )
     )
     return marks % 2 == 1
+
+
+# The model wrote the same text over and over; the reply ends as a "length" cut and is never continued by itself.
+_REPEATING_EVENT = {"type": "repeating"}
 
 
 def _quote_cut_event(
@@ -5687,6 +5722,37 @@ def _retry_failed_auto_tensor_split(load: Callable):
     return wrapped
 
 
+class _AssumedLimitPlan(Exception):
+    """Plan again within the assumed share of the RAM after an abort that logged no cause."""
+
+
+_ASSUMED_LIMIT_PLAN = threading.local()
+
+
+def _plan_again_within_assumed_limit(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            try:
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            except _AssumedLimitPlan:
+                if self._cancel_event.is_set() or (
+                    load_cancel_event is not None and load_cancel_event.is_set()
+                ):
+                    logger.info("Load cancelled while Auto planned within the RAM share")
+                    return False
+                _ASSUMED_LIMIT_PLAN.active = True
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            finally:
+                _ASSUMED_LIMIT_PLAN.active = False
+
+    return wrapped
+
+
 class _OneCardPlan(Exception):
     """Plan again on ``card`` alone (None: today's plan); a plan keeping less than ``today`` is dropped."""
 
@@ -6885,6 +6951,11 @@ _QWEN4_SMALL_CACHE_MIN_LINK_GBPS = 15.0
 _QWEN4_SMALL_CACHE_FIT_TARGET_MIB = 1280
 _QWEN4_SMALL_CACHE_UBATCH = 1024
 _QWEN4_SMALL_CACHE_DRAFT_UBATCH = 256
+# The same drafts for UD-Q4_K_XL from a 0.2 share on, behind PCIe 4 x16 / 5 x8: 1.14x writing, 1.31x reading or better.
+_QWEN4_MTP_LINK_FLOOR_ENV = "UNSLOTH_QWEN4_MTP_LINK_FLOOR"
+_QWEN4_MTP_LINK_FLOOR_SHARE = 0.2
+_QWEN4_MTP_LINK_FLOOR_GBPS = 30.0
+_QWEN4_MTP_LINK_FLOOR_UBATCH = 1536
 # Auto context stops where KV and MTP would leave the cache under this share of routed expert bytes.
 _QWEN4_SPILL_MIN_CACHE_SHARE = 0.4
 # Measured on CUDA (Auto DFlash and MTP cells); ROCm keeps 0.4 (unmeasured).
@@ -15361,7 +15432,10 @@ def _gemma_lend_fit_target_argv(
 
 # Each new kind of request takes VRAM for CUDA graphs that fit cannot count.
 def _cache_fit_target_argv(
-    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    user_args: Optional[Sequence[str]] = None,
 ) -> Optional[list[str]]:
     flags = frozenset({"--fit-target", "-fitt"})
     try:
@@ -15383,9 +15457,14 @@ def _cache_fit_target_argv(
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if "LLAMA_KV_LEND" in env and model.startswith(_QWEN4_LONG_CTX_QUANTS[1]):
         want += _QWEN4_LONG_CTX_IQ3_RESERVE_MIB
-    elif model.startswith(_QWEN4_LONG_CTX_QUANTS[1]) and _last_flag_value(
-        cmd, frozenset({"--spec-draft-n-ubatch"})
-    ) == str(_QWEN4_SMALL_CACHE_DRAFT_UBATCH):
+    elif model.startswith(
+        _QWEN4_LONG_CTX_QUANTS
+        if _moe_switch(_QWEN4_MTP_LINK_FLOOR_ENV) != "off"
+        and not _extra_args_set_any_flag(user_args, {"--spec-draft-n-ubatch"})
+        else _QWEN4_LONG_CTX_QUANTS[1]
+    ) and _last_flag_value(cmd, frozenset({"--spec-draft-n-ubatch"})) == str(
+        _QWEN4_SMALL_CACHE_DRAFT_UBATCH
+    ):
         want = _QWEN4_SMALL_CACHE_FIT_TARGET_MIB
     out[at] = str(want)
     return out
@@ -16370,7 +16449,7 @@ class _MeasuredReserve(NamedTuple):
     quant: str
     ctx: tuple
     ubatch: str
-    mtp: bool
+    mtp: bool  # False: no draft model at all
     lends: bool
     fit_target: int
     grow_floor: Optional[int] = None
@@ -16378,6 +16457,19 @@ class _MeasuredReserve(NamedTuple):
 
 
 _MEASURED_RESERVES = (
+    # On 11 GB, 512 left 126 MiB free and this 266, for 1.1% slower writing.
+    _MeasuredReserve(
+        (10752, 12288),
+        _QWEN4_ARCHS,
+        "35b-a3b-ud-q4_k_xl",
+        (65536, 131072),
+        "1024",
+        False,
+        True,
+        768,
+        344,
+        "q8_0",
+    ),
     # On an RTX 5060 Ti the grow floor alone, without the 576 MiB reserve, slowed 8K prompts by 5%.
     _MeasuredReserve(
         (15872, 16384),
@@ -16426,6 +16518,7 @@ def _measured_reserve(
         return None
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    drafts = any(t == "mtp" or t.startswith("draft-") for t in _accumulated_spec_types(cmd, env))
     for row in _MEASURED_RESERVES:
         if (
             arch in row.archs
@@ -16436,6 +16529,7 @@ def _measured_reserve(
             and lends == row.lends
             and (row.kv is None or _effective_main_cache_types(cmd, env) == (row.kv, row.kv))
             and _extra_args_requests_mtp(cmd, env) == row.mtp
+            and drafts == row.mtp
             and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) == "512"
             and _argv_loads_pinned(cmd, env)
             and _moe_cache_on(cmd, env)
@@ -16582,6 +16676,16 @@ _PROMPT_FREE_FLOORS = (
         launch = (65536, 1024, "f16", "draft-mtp"),
         pinned = True,
         fit_target = 608,
+    ),
+    # A floor of 296 read prompts 2.5% slower.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _KV_LEND_FREE_MIB_16,
+        256,
+        384,
+        launch = (65536, 1024, "f16", "draft-dflash"),
+        pinned = True,
     ),
     # 256 was 6% slower on 24 GB with a 2nd user.
     _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),
@@ -17969,6 +18073,25 @@ def _qwen4_small_cache_drafts(
     return link is not None and link >= _QWEN4_SMALL_CACHE_MIN_LINK_GBPS
 
 
+def _qwen4_link_floor_drafts(
+    model_path: Optional[str],
+    caps: Mapping[str, object],
+    share: Optional[float],
+    link_gbps: Callable[[], Optional[float]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    if (
+        _moe_switch(_QWEN4_MTP_LINK_FLOOR_ENV, env) == "off"
+        or not sys.platform.startswith("linux")
+        or not os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        or not caps.get("mtp_token")
+        or not caps.get("supports_spec_draft_n_ubatch")
+        or (share or 0.0) < _QWEN4_MTP_LINK_FLOOR_SHARE
+    ):
+        return False
+    return (link_gbps() or 0.0) >= _QWEN4_MTP_LINK_FLOOR_GBPS
+
+
 # With no expert cache, CPU experts that outgrow RAM page from disk, and each drafted token reads more of them.
 _SPILL_MTP_PAGING_OFF_ENV = "UNSLOTH_SPILL_MTP_PAGING_OFF"
 
@@ -19194,6 +19317,58 @@ _WINDOWS_AMD_IDLE_MIN_BYTES = 1024**3
 # Past this share of the shared RAM, all processes together, a starting Vulkan server aborts
 # (gfx1151 with 104671 MiB in all: 85063 ran, 88000 failed).
 _WINDOWS_AMD_SHARED_SHARE = 0.81
+# Measured only on 128 GB PCs with little set aside (86227 MiB ran, 86800 aborted).
+_WINDOWS_AMD_SHARED_OF_RAM = 0.66
+_WINDOWS_AMD_MEASURED_RAM_MIB = range(120_000, 136_000)
+_WINDOWS_AMD_LIMIT_ABORT = 0xC0000409
+_LOGGED_CAUSE_RE = re.compile(
+    r"^\d+\.\d+\.\d+\.\d+ E |GGML_ASSERT|GGML_ABORT|terminate called|what\(\)", re.MULTILINE
+)
+_WINDOWS_AMD_LIMITS_FILE = "windows_gpu_limits.json"
+_WINDOWS_AMD_LIMITS_LOCK = threading.Lock()
+
+
+def _windows_amd_limits() -> dict:
+    try:
+        found = json.loads(
+            (studio_root() / _WINDOWS_AMD_LIMITS_FILE).read_text(encoding = "utf-8-sig")
+        )
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _windows_amd_limit_held_for(model_path: str, binary: Optional[str]) -> str:
+    """A new model file, llama.cpp build, AMD driver or Windows gets today's first start again."""
+    from utils.hardware.hardware import _windows_amd_adapter_records_or_none
+
+    drivers = {
+        str(r.get("driver_version"))
+        for r in (_windows_amd_adapter_records_or_none() or {}).values()
+    }
+    parts = (
+        LlamaCppBackend._binary_stamp(Path(model_path)),
+        LlamaCppBackend._binary_revision(binary),
+        sorted(drivers),
+        platform.version(),
+    )
+    return hashlib.sha256(repr(parts).encode("utf-8", "replace")).hexdigest()
+
+
+def _remember_windows_amd_limit(key: str, limit: list) -> None:
+    with _WINDOWS_AMD_LIMITS_LOCK:
+        found = _windows_amd_limits()
+        if found.get(key) == limit:
+            return
+        found[key] = limit
+        path = studio_root() / _WINDOWS_AMD_LIMITS_FILE
+        try:
+            path.parent.mkdir(parents = True, exist_ok = True)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(found, indent = 2, sort_keys = True), encoding = "utf-8")
+            tmp.replace(path)
+        except OSError as e:
+            logger.debug("GPU limit of this model not remembered: %s", e)
 
 
 def _windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
@@ -20269,6 +20444,25 @@ class LlamaCppBackend:
         if healthy:
             self._vulkan_footprint_cache = (process, dict(total or {}))
         return dict(total) if total else None
+
+    def metal_footprint_bytes(self) -> int:
+        """Metal memory a loaded llama-server logged; 0 without one. Compute buffers are logged again on
+        each reserve, so only the largest counts: never more than it holds."""
+        process = self._process
+        if process is None or not self._healthy or process.poll() is not None:
+            return 0
+        cached = getattr(self, "_metal_footprint_cache", None)
+        if cached is None or cached[0] is not process:
+            total = compute = 0.0
+            for match in filter(None, map(_METAL_BUFFER_RE.search, list(self._stdout_lines))):
+                mib = float(match.group(2))
+                if match.group(1) == "compute":
+                    compute = max(compute, mib)
+                else:
+                    total += mib
+            cached = (process, int((total + compute) * 1024**2))
+            self._metal_footprint_cache = cached
+        return cached[1]
 
     def _scan_gpu_buffers(
         self,
@@ -27373,7 +27567,8 @@ class LlamaCppBackend:
         except Exception:
             available = 0
         if available > 0 and not ignore_available:
-            rec_bytes = min(rec_bytes, available)
+            # Never 0, which would mean "not Apple Silicon".
+            rec_bytes = min(rec_bytes, max(64 * 1024**2, available - _apple_idle_models_bytes()))
         return int(rec_bytes * _APPLE_UNIFIED_MEMORY_FRACTION)
 
     def _apple_spilled_moe_ctx(
@@ -30602,10 +30797,19 @@ class LlamaCppBackend:
         return int(sum(used)) if used else None
 
     def _net_of_windows_amd_others(
-        self, gpu_mem: list[tuple[int, int, int]], binary: Optional[str], is_vulkan_backend: bool
+        self,
+        gpu_mem: list[tuple[int, int, int]],
+        binary: Optional[str],
+        is_vulkan_backend: bool,
+        model: Optional[tuple[str, int]] = None,
     ) -> tuple[list[tuple[int, int, int]], int]:
-        """(rows, MiB taken off): free memory less other processes' share, which llama.cpp's fitter cannot see."""
-        if sys.platform != "win32" or len(gpu_mem) != 1:
+        """Free memory less other programs' share, which llama.cpp's fitter cannot see; an assumed RAM share counts only after an abort."""
+        self._windows_amd_assumed = None
+        if (
+            sys.platform != "win32"
+            or len(gpu_mem) != 1
+            or _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV)
+        ):
             return gpu_mem, 0
         idx, free_mib, total_mib = gpu_mem[0]
         reserve_mib = 0
@@ -30626,16 +30830,51 @@ class LlamaCppBackend:
             if total_mib > 0
             else None
         )
-        if held is None:
-            return gpu_mem, 0
-        held_mib = held // (1024 * 1024)
-        if held_mib < _WINDOWS_AMD_OTHERS_MIN_MIB and not self._other_servers_running():
-            return gpu_mem, 0
+        held_mib = (held or 0) // (1024 * 1024)
+        beside = held is not None and (
+            held_mib >= _WINDOWS_AMD_OTHERS_MIN_MIB or self._other_servers_running()
+        )
         own_mib, pool_mib = 0, total_mib
+        own, ram_binds = None, False
         if reserve_mib:
-            own_mib = (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) // (1024 * 1024)
-            pool_mib = own_mib + int(max(0, total_mib - own_mib) * _WINDOWS_AMD_SHARED_SHARE)
+            own = self._igpu_dedicated_memory_bytes(rocm_fallback = False)
+            own_mib = (own or 0) // (1024 * 1024)
+            ram_mib = self._total_system_memory_mib()
+            shared_mib = max(0, total_mib - own_mib)
+            share_binds = ram_mib is not None and ram_mib * _WINDOWS_AMD_SHARED_OF_RAM < shared_mib
+            ram_binds = (
+                share_binds
+                and ram_mib in _WINDOWS_AMD_MEASURED_RAM_MIB
+                and own_mib + ram_mib < _WINDOWS_AMD_MEASURED_RAM_MIB.stop
+            )
+            if share_binds and not ram_binds and own and not beside and model:
+                assumed_mib = own_mib + int(ram_mib * _WINDOWS_AMD_SHARED_OF_RAM)
+                key = f"{Path(model[0]).name}|{model[1]}|{int(ram_mib)}|{total_mib}|{own_mib}"
+                limit = [assumed_mib, _windows_amd_limit_held_for(model[0], binary)]
+                active = getattr(_ASSUMED_LIMIT_PLAN, "active", False)
+                ram_binds = active or _windows_amd_limits().get(key) == limit
+                left_mib = max(0, assumed_mib - reserve_mib - held_mib)
+                if left_mib < free_mib:
+                    self._windows_amd_assumed = (key, limit, left_mib, ram_binds)
+            pool_mib = own_mib + int(
+                ram_mib * _WINDOWS_AMD_SHARED_OF_RAM
+                if ram_binds
+                else shared_mib * _WINDOWS_AMD_SHARED_SHARE
+            )
         left_mib = max(0, pool_mib - reserve_mib - held_mib)
+        if not beside:
+            if not own or not ram_binds or left_mib >= free_mib:
+                return gpu_mem, 0
+            logger.info(
+                "Windows keeps at most %d MiB of this GPU's %d MiB resident; planning with %d MiB "
+                "(%d MiB free reported, %s=0 restores the old reading).",
+                pool_mib,
+                total_mib,
+                left_mib,
+                free_mib,
+                _WINDOWS_AMD_COUNTS_OTHERS_ENV,
+            )
+            return [(idx, left_mib, gpu_mem[0][2])], free_mib - left_mib
         if own_mib * 2 > total_mib:
             # Two models share the carve-out; past it they need RAM that Windows fills with the idle one.
             own_left_mib = max(0, own_mib - held_mib)
@@ -30655,6 +30894,19 @@ class LlamaCppBackend:
             _WINDOWS_AMD_COUNTS_OTHERS_ENV,
         )
         return [(idx, left_mib, gpu_mem[0][2])], free_mib - left_mib
+
+    def _aborted_past_assumed_limit(
+        self, returncode: Optional[int], output: str, need_mib: float
+    ) -> bool:
+        assumed = getattr(self, "_windows_amd_assumed", None)
+        return (
+            assumed is not None
+            and not assumed[3]
+            and returncode is not None
+            and returncode & 0xFFFFFFFF == _WINDOWS_AMD_LIMIT_ABORT
+            and need_mib > 0.9 * assumed[2]
+            and not _LOGGED_CAUSE_RE.search(output)
+        )
 
     @staticmethod
     def _margins_with_paged_headroom(
@@ -41932,7 +42184,7 @@ class LlamaCppBackend:
             raised = (
                 _measured_reserve_argv(cmd, env, arch, total_mib)
                 or _card24_fit_target_argv(cmd, env, arch, free_mib)
-                or _cache_fit_target_argv(cmd, env, arch)
+                or _cache_fit_target_argv(cmd, env, arch, user_args)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
                 or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )
@@ -42081,6 +42333,7 @@ class LlamaCppBackend:
     @_with_gguf_load_marker
     @holds_inference
     @_retry_failed_auto_tensor_split
+    @_plan_again_within_assumed_limit
     @_plan_again_with_inkling_mask
     @_plan_again_with_table_in_ram
     @_plan_again_without_unused_head
@@ -42357,6 +42610,7 @@ class LlamaCppBackend:
                 and _unused_head_plan is None
                 and _shared_table_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
+                and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
             ):
                 self._cancel_event.clear()
             # Per attempt: a guard before the first health wait would see the old cancellation.
@@ -43908,7 +44162,10 @@ class LlamaCppBackend:
                     # Snapshot before subtracting unallocated budgets from device-wide free.
                     _single_gpu_row = _gpu_mem[0] if len(_gpu_mem) == 1 else None
                     _gpu_mem, _amd_others_mib = self._net_of_windows_amd_others(
-                        _gpu_mem, binary, is_vulkan_backend
+                        _gpu_mem,
+                        binary,
+                        is_vulkan_backend,
+                        (model_path, gguf_size) if gpu_memory_mode != "manual" else None,
                     )
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
@@ -55300,29 +55557,41 @@ class LlamaCppBackend:
                     and _moe_cache_switch == "auto"
                     and effective_ctx == _REASONING_SLOT_CTX_FLOOR
                     and n_parallel == 1
-                    and n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
                     and not extra_args
                     and not _user_named_batch
                     and not gguf_lora_path
                     and not (launch_mmproj_path and not _mmproj_cpu_pinned)
-                    and _scratch_cache_type_kv in ("f16", "q8_0")
                     and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
                     # A target the user set is not raised, and at 512 a draft overruns the card.
                     and fit_target_margin_in((), os.environ) is None
                     and len(_detected_gpus or ()) == 1
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
-                    and _qwen4_small_cache_drafts(
-                        model_path,
-                        server_caps,
-                        _detected_gpus[0][1],
-                        lambda: self._planned_gpus_host_link(_detected_gpus),
+                    and (
+                        n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
+                        and _scratch_cache_type_kv in ("f16", "q8_0")
+                        and _qwen4_small_cache_drafts(
+                            model_path,
+                            server_caps,
+                            _detected_gpus[0][1],
+                            lambda: self._planned_gpus_host_link(_detected_gpus),
+                        )
+                        or n_ubatch == _QWEN4_MTP_LINK_FLOOR_UBATCH
+                        and _scratch_cache_type_kv == "q8_0"
+                        and _qwen4_link_floor_drafts(
+                            model_path,
+                            server_caps,
+                            _spill_mtp_share,
+                            lambda: self._planned_gpus_host_link(_detected_gpus),
+                        )
                     )
                 )
                 if _small_cache_mtp:
                     _spill_mtp_stands_down = False
                     logger.info(
                         "Auto: drafting after all, this card and link gain from it beside a small expert cache (%s=0 turns it off).",
-                        _QWEN4_MTP_SMALL_CACHE_ENV,
+                        _QWEN4_MTP_SMALL_CACHE_ENV
+                        if n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
+                        else _QWEN4_MTP_LINK_FLOOR_ENV,
                     )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
@@ -58076,7 +58345,8 @@ class LlamaCppBackend:
                     # Every rung that keeps a rollback drafter keeps its micro-batch floor too.
                     run_cmd = self._rs_keep_tail_floor_argv(run_cmd, env)
                     _fit_retry_allowed = self._fit_off_retry_eligible(run_cmd, use_fit)
-                    _did_fit_retry = False
+                    # A start within the assumed limit takes the place of the --fit on retry.
+                    _did_fit_retry = not label and getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                     _did_fit_load_mode_retry = False
                     _did_moe_cache_retry = False
                     _did_ubatch_retry = False
@@ -59269,6 +59539,13 @@ class LlamaCppBackend:
                         ):
                             # A later failure (an MTP probe respawn) must not undo a proven runtime.
                             _rocm_signal_undo = None
+                            if (
+                                not label
+                                and not _spawn_attempt
+                                and getattr(_ASSUMED_LIMIT_PLAN, "active", False)
+                                and self._windows_amd_assumed
+                            ):
+                                _remember_windows_amd_limit(*self._windows_amd_assumed[:2])
                             if _did_rocm_retry and not _rocm_retry_undone:
                                 self._remember_bundle_only_rocm(binary)
                             if _grow_plain:
@@ -59467,6 +59744,27 @@ class LlamaCppBackend:
                                 run_cmd = _floored
                                 _did_keep_tail_retry = True
                                 continue
+                        if (
+                            not label
+                            and not _spawn_attempt
+                            and _startup_crashed
+                            and not _capability_crash
+                            and self._aborted_past_assumed_limit(
+                                _crashed_proc.returncode,
+                                "\n".join(self._stdout_lines),
+                                (gguf_size + (kv_cache_bytes or 0)) / (1024 * 1024),
+                            )
+                        ):
+                            logger.warning(
+                                "llama-server aborted during startup (exit code %s) without naming a "
+                                "cause. Windows may keep less memory for this GPU than its driver "
+                                "reports: planning again with %d MiB. Crash log: %s",
+                                _crashed_proc.returncode,
+                                self._windows_amd_assumed[2],
+                                self._llama_log_path,
+                            )
+                            self._kill_process()
+                            raise _AssumedLimitPlan
                         if (
                             not _did_ubatch_retry
                             and _startup_crashed
@@ -67004,6 +67302,7 @@ class LlamaCppBackend:
             ):
                 buffer = ""
                 _degenerate = DegenerateRunDetector()
+                _loops = ReplyLoopGuard()
                 has_content_tokens = False
                 # Track content separately: a literal `</think>` can appear in the answer.
                 answer_text = ""
@@ -67110,6 +67409,36 @@ class LlamaCppBackend:
                                 if _fr:
                                     _metadata_finish_reason = _fr
 
+                                if _loops.trips(
+                                    delta.get("reasoning_content"), delta.get("content")
+                                ):
+                                    if in_thinking and has_content_tokens:
+                                        yield cumulative + "</think>"
+                                    elif in_thinking:
+                                        yield _finalize_reasoning_only_cumulative(
+                                            cumulative,
+                                            reasoning_text,
+                                            "length",
+                                            False,
+                                            resumed_reasoning,
+                                        )
+                                    yield _REPEATING_EVENT
+                                    _metadata_usage = _backfill_usage_from_timings(
+                                        _metadata_usage, _metadata_timings
+                                    )
+                                    _spent = (_metadata_usage or {}).get("completion_tokens") or 0
+                                    yield {
+                                        "type": "metadata",
+                                        "usage": _with_reasoning_tokens(
+                                            _metadata_usage,
+                                            self.reasoning_tokens(reasoning_text, _spent),
+                                        )
+                                        or {},
+                                        "timings": _metadata_timings,
+                                        "finish_reason": "length",
+                                        "stop_sequence": None,
+                                    }
+                                    return
                                 reasoning = delta.get("reasoning_content", "")
                                 if reasoning and _degenerate.feed(reasoning):
                                     self._abort_degenerate_stream(live[0])
@@ -69358,6 +69687,7 @@ class LlamaCppBackend:
                         yield {"type": "context_truncated", **truncation}
                     raw_buf = ""
                     _degenerate = DegenerateRunDetector()
+                    _loops = ReplyLoopGuard()
                     _active_response = [response]
                     # A thoughts-only Marco round must not turn promotion off for later turns.
                     if not payload.get("continue_final_message"):
@@ -69674,6 +70004,20 @@ class LlamaCppBackend:
                                                     }
                                     continue
 
+                                if _loops.trips(
+                                    delta.get("reasoning_content"), delta.get("content")
+                                ):
+                                    if in_thinking and not _suppress_visible_output:
+                                        yield {
+                                            "type": "content",
+                                            "text": cumulative_display + "</think>",
+                                        }
+                                    yield {"type": "status", "text": ""}
+                                    yield _REPEATING_EVENT
+                                    yield _build_metadata_event(
+                                        _iter_usage, _iter_timings, "length"
+                                    )
+                                    return
                                 # Reasoning streams live except while DRAINING; the route resets prev_text on tool_start, keeping think a prefix.
                                 reasoning = delta.get("reasoning_content", "")
                                 if reasoning and _degenerate.feed(reasoning):
@@ -72645,6 +72989,7 @@ class LlamaCppBackend:
                         yield {"type": "context_truncated", **truncation}
                     buffer = ""
                     _degenerate = DegenerateRunDetector()
+                    _loops = ReplyLoopGuard()
                     if not stream_payload.get("continue_final_message"):
                         promote_reasoning_only = _caller_promote_reasoning_only
                     chunks = self._iter_text_cancellable(
@@ -72748,6 +73093,20 @@ class LlamaCppBackend:
                                     if _fr:
                                         _metadata_finish_reason = _fr
 
+                                    if _loops.trips(
+                                        delta.get("reasoning_content"), delta.get("content")
+                                    ):
+                                        if in_thinking:
+                                            yield {
+                                                "type": "content",
+                                                "text": cumulative + "</think>",
+                                            }
+                                        yield {"type": "status", "text": ""}
+                                        yield _REPEATING_EVENT
+                                        yield _build_metadata_event(
+                                            _metadata_usage, _metadata_timings, "length"
+                                        )
+                                        return
                                     reasoning = delta.get("reasoning_content", "")
                                     if reasoning and _degenerate.feed(reasoning):
                                         self._abort_degenerate_stream(live[0])

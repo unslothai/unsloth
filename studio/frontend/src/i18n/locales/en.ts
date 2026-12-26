@@ -106,6 +106,7 @@ export const en = {
     revealFolder: "Show in folder",
     pathCopied: "Path copied",
     contentsCopied: "Contents copied",
+    versionNotKept: "This answer's version of {name} was not kept. This is the one now in the project's folder.",
     openFailed: "Couldn't open {name}.",
     revealFailed: "Couldn't show {name} in its folder.",
   },
@@ -3879,6 +3880,7 @@ export const en = {
             vllm: "vLLM cache",
             unslothCompiled: "Unsloth compiled modules",
             mlxDiffusion: "Image models converted for Mac",
+            unslothFp8: "Models converted to FP8",
             hfXet: "Hugging Face transfer cache",
             hfAssets: "Hugging Face asset cache",
             hfDatasets: "Hugging Face dataset cache",
@@ -4253,6 +4255,8 @@ export const en = {
         size: "{used} / {max} KB",
         save: "Save",
         saved: "Custom instructions saved",
+        changedElsewhere: "This text was changed somewhere else, so yours wasn't saved. The saved text is below. Save again to replace it with yours, or cancel to keep it.",
+        savedText: "Saved text",
         loadError: "Failed to load custom instructions.",
         saveError: "Failed to save custom instructions.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md",
@@ -4955,6 +4959,10 @@ export const en = {
         dockerCopyDataCommand: "Docker copy command",
         dockerPullThenAddVolume:
           "Then pull the newest image, remove the container and start it again with the same docker run command, adding the volume option below:",
+        dockerModelsNotKept:
+          "Downloaded models are not on a named volume or a host folder, so they are lost when this container is removed. The volume option below keeps the models you download from then on. It starts empty and does not bring back the ones you have now.",
+        dockerPullAndAddVolume:
+          "To move to the newest image, pull it, then remove the container and start it again with the same docker run command and volumes, adding the volume option below:",
         dockerVolumeOption: "docker run volume option",
         desktopReady: "Desktop app updates",
         desktopReadyDescription:
@@ -6265,7 +6273,7 @@ export const en = {
       presencePenalty: "Presence penalty",
       modelDefaultHint: "Off keeps the model's setting.",
       webFetch: "Read web pages",
-      webFetchHint: "Let new chats open and read links.",
+      webFetchHint: "Let new chats open and read links. Turns on Search if the model needs it.",
       deepResearch: "Deep research",
       deepResearchHint: "Turn on Deep research in new chats.",
       settings: "Settings",
@@ -9323,11 +9331,13 @@ export const en = {
         contextWindow: "Response filled the model's context window.",
         empty: "The model returned an empty response.",
         quoteCut: "This response may have ended early.",
+        repeating: "Stopped because the model kept repeating the same text.",
       },
       remedy: {
         contextWindow: "Start a new chat, or shorten this one, to keep going.",
         empty: "Try again, or pick a different model.",
         quoteCut: "The model may have emitted a special token while quoting it. Write special tokens with a space inside, like < |im_end|> or < end_of_turn>, ask the model to do the same, and try again.",
+        repeating: "The reply so far is kept. Try again, or lower the reasoning effort.",
       },
     },
     infoHint: {
@@ -9809,6 +9819,13 @@ export const en = {
     failed: "The installation did not finish. The server log has the details.",
     retry: "Try again",
     notInstalled: "The Data Recipes packages are not installed yet.",
+  },
+  recipeCommand: {
+    title: "Run this recipe's command?",
+    body: "This recipe was imported and starts a local MCP server: the command below runs on the computer that runs Unsloth, outside the sandbox. Run it only if you trust where the recipe came from.",
+    env: "Environment variables: {names}",
+    run: "Run",
+    refused: "The command from the imported recipe was not approved.",
   },
   projectDialog: {
     removeItem: "Remove {name}",
