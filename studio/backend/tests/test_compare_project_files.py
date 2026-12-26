@@ -291,6 +291,17 @@ def test_generated_replacements_warn_before_and_after_trimming(project, monkeypa
     assert history._db.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0] == 2
 
 
+def test_recorded_folder_respects_api_host_access(project, tmp_path, monkeypatch):
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    project.add("p1", folder)
+    session = "project-p1@1"
+    assert tools.recorded_workdir(session) == os.path.realpath(folder)
+    monkeypatch.setattr(policy, "api_full_access_refused", lambda: True)
+    assert tools.recorded_workdir(session) is None
+    assert tools.recorded_workdir("project-p1@0") == studio_db.get_chat_project("p1")["sandboxPath"]
+
+
 @pytest.mark.parametrize("gone", ["renamed", "deleted", "replaced"])
 def test_a_side_keeps_its_file_after_an_earlier_folder_is_gone(project, tmp_path, gone):
     folders = [tmp_path / name for name in ("shop", "shop-2")]

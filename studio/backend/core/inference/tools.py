@@ -11929,6 +11929,8 @@ def recorded_workdir(session_id: str) -> "str | None":
     session, named = split_folder_session(session_id)
     project = _project_of_session(session) if named not in (None, "managed") else None
     for folder in project["folders"][int(named) :][:1] if project else ():
+        if folder["workingFolder"] and _api_host_access_refused():
+            return None
         if not folder.get("unsure"):
             return folder["workingFolder"] or project["sandboxPath"]
     return None
