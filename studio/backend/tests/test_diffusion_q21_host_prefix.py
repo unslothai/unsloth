@@ -236,17 +236,33 @@ def test_guidance_keeps_the_pictures_twice(on_card, pictures, stored):
 
 
 @pytest.mark.parametrize(
-    "free, spills, fits",
-    [(23_600, False, True), (23_300, False, False), (23_300, True, True)],
+    "free, own, spills, allowed, fits",
+    [
+        (23_600, 0, False, False, True),
+        (23_300, 0, False, False, False),
+        (23_300, 0, True, False, True),
+        (23_300, 0, False, True, True),
+        # a text encoder or recorded graphs that leave the card before it is full
+        (23_000, 500, False, False, True),
+        (23_000, 300, False, False, False),
+        (23_300, None, False, False, True),
+    ],
 )
 def test_a_guided_edit_without_ram_is_refused_only_when_the_card_cannot_hold_it(
-    on_card, monkeypatch, free, spills, fits
+    on_card, monkeypatch, free, own, spills, allowed, fits
 ):
     """2,479 MiB for the picture, 5 x 560 for the input pictures, 5 x 2 x 2,048 for what is kept of them"""
     from core.inference import diffusion_q21_host_prefix as hp
 
     monkeypatch.setattr(hp, "_driver_spills", lambda: spills)
+    monkeypatch.setattr(hp, "_own_card_mib", lambda: own)
     backend = on_card(free + 1_000, ram = 2_000)
+    if own:
+        card = lambda target, **kw: DeviceMemory("cuda", "cuda", "discrete_vram", free, 32_000)  # noqa: E731
+        monkeypatch.setattr(diff, "settled_snapshot_device_memory", card)
+        monkeypatch.setattr(diff, "reclaimable_snapshot_device_memory", card)
+    if allowed:
+        monkeypatch.setenv(dm.OVERSIZED_GENERATE_ENV, "1")
     pipe = backend._state.pipe
     if fits:
         _edit(backend, 5, guidance = 4.0, negative_prompt = "blurry")
@@ -760,6 +776,22 @@ def test_what_stays_on_the_card_lies_in_one_buffer_per_guidance_branch(
             assert t.untyped_storage().nbytes() == t.numel() * t.element_size()
         store.end_render()
         assert store.card is None
+
+
+def test_a_store_that_stays_whole_never_moves_an_entry_to_system_memory():
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    store = hp.Store(1 << 62, 2)
+    store.whole = True
+    assert all([store.keeps(_ONE) for _ in range(5)]) and store.kept
+
+
+def test_what_studio_holds_on_the_card_counts_the_recorded_graphs(monkeypatch):
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda: 300 << 20)
+    monkeypatch.setattr(dm, "_graph_held_cache_bytes", lambda: 200 << 20)
+    assert hp._own_card_mib() == 500
 
 
 def test_no_room_for_the_buffer_leaves_the_entries_as_they_are(fast_forward, monkeypatch):

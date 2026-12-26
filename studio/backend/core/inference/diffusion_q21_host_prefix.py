@@ -67,6 +67,9 @@ class Store:
 
     def keeps(self, entry: Any) -> bool:
         index, self.stored = self.stored, self.stored + 1
+        if self.whole:
+            self.kept = True
+            return True
         if self.keep_bytes <= 0 or index >= self.entries:
             return False
         size = _entry_bytes(entry)
@@ -576,6 +579,30 @@ def _driver_spills() -> bool:
     return not _platform_ok()
 
 
+def _own_card_mib() -> Optional[int]:
+    """What Studio holds on the card beyond what the size check counts as free: a text encoder that leaves after the
+    prompt, recorded CUDA graphs that are dropped when the card is full, and weights. None: unreadable."""
+    try:
+        import torch
+        from .diffusion_memory import _graph_held_cache_bytes
+        return (int(torch.cuda.memory_allocated()) + _graph_held_cache_bytes()) >> 20
+    except Exception:  # noqa: BLE001 - unknown: nothing is refused for it
+        return None
+
+
+def _card_cannot_hold(on_card_mib: int, guard_kwargs: dict) -> bool:
+    """Only when no estimate lets the edit finish on the card: the price is up to a tenth above the real peak."""
+    from . import diffusion_memory as dm
+
+    if guard_kwargs.get("allow_oversized") or dm._oversized_generate_override() or _driver_spills():
+        return False
+    memory, own = guard_kwargs["device_memory"], _own_card_mib()
+    if own is None:
+        return False
+    most = min(memory.free_mib + own, memory.total_mib or math.inf)
+    return on_card_mib > 1.1 * most
+
+
 def _keep_whole(pipe: Any, entries: int, tensor_bytes: int, branches: int) -> Optional[Callable]:
     """The store stays on the card, in one buffer per guidance branch; when the card is full after all, the next
     attempt keeps it in system memory. Returns the undo."""
@@ -676,8 +703,7 @@ def admit(
         if not refused:
             if stack is not None:
                 return None, None
-            # The price is up to a tenth above the real peak, and a driver that spills into system memory may finish.
-            if _driver_spills() or need.on_card <= 1.1 * int(memory.free_mib):
+            if not _card_cannot_hold(need.on_card, guard_kwargs):
                 return None, _keep_whole(pipe, entries, need.tensor_bytes, branches)
             message = (
                 f"This edit needs about {need.on_card / 1024:.1f} GB of memory on the graphics card, "
