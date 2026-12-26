@@ -13841,6 +13841,9 @@ class _AutoCheckpointSkip:
             set()
         )  # layers with checkpointing on when the first training forward starts
         self.before = None
+        self.replay_state = (
+            None  # the checkpoint's recompute state while a layer is measured as a kept one
+        )
         self.measured = set()
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
@@ -14172,6 +14175,33 @@ class _AutoCheckpointSkip:
                 hidden.device,
                 self._recompute_kept_bytes(hidden.device),
             )
+            self.replay_state = None
+            if torch._C._current_graph_task_id() != -1:
+                self._measure_as_kept()
+
+    @staticmethod
+    def _recompute_state():
+        import sys
+        return getattr(
+            sys.modules.get("unsloth_zoo.gradient_checkpointing"), "_GC_RECOMPUTE_TLS", None
+        )
+
+    def _measure_as_kept(self):
+        """A recompute holds decoded MoE experts until its backward, a kept layer decodes them again: measure that."""
+        state = self._recompute_state()
+        if state is not None and getattr(state, "active", False):
+            self.replay_state = (state, getattr(state, "as_kept", None))
+            state.active = False
+            if self.replay_state[1] is not None:
+                state.as_kept = True
+
+    def _end_measure_as_kept(self):
+        # The checkpoint restores its own state, so a forward that raised leaves nothing behind.
+        if self.replay_state is not None:
+            (state, as_kept), self.replay_state = self.replay_state, None
+            state.active = True
+            if as_kept is not None:
+                state.as_kept = as_kept
 
     @staticmethod
     def _recompute_kept_bytes(device):
@@ -14213,6 +14243,7 @@ class _AutoCheckpointSkip:
             return
         if self.before is None or self.before[0] != index or index in self.measured:
             return
+        self._end_measure_as_kept()
         device = self.before[2]
         cost = torch.cuda.memory_allocated(device) - self.before[1]
         kept = self._recompute_kept_bytes(device)
