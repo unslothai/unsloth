@@ -220,7 +220,11 @@ def _qwen_card_thinking(name: str) -> Optional[tuple]:
 @lru_cache(maxsize = 128)
 def qwen3_mode_sampling(model_id: str, thinking: bool) -> Dict[str, Any]:
     base = _QWEN3_THINKING_SAMPLING[thinking]
-    card = _qwen_card_thinking(_bare_model_id(model_id)) if thinking else None
+    name = _bare_model_id(model_id)
+    family = get_inference_family(name)
+    if thinking and family and family.endswith("-thinking"):
+        return {**base, "temperature": _FAMILY_DEFAULTS[family]["temperature"]}
+    card = _qwen_card_thinking(name) if thinking else None
     return {**base, "temperature": card[0], "presence_penalty": card[1]} if card else base
 
 
@@ -335,6 +339,8 @@ def resolve_effective_sampling(
             **_QWEN3_THINKING_SAMPLING[False],
             "presence_penalty": 1.5,
         }
+    elif thinking is False and family in ("kimi-k2.5", "kimi-k2.6"):
+        recommended = {**recommended, "temperature": 0.6}  # instant mode, as in the Chat UI
     if thinking is not None:
         recommended = {**recommended, **low_bit_sampling_overrides(model_id, variant)}
     recommended = {**recommended, **(extra_sampling or {})}
