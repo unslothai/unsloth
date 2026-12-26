@@ -702,6 +702,8 @@ class ChatPreset(BaseModel):
     name: str
     params: ChatInferenceSettings
     loadConfig: Optional[ChatPresetLoadConfig] = None
+    avatarDataUrl: Optional[str] = Field(default = None, max_length = 262_144)
+    displayName: Optional[str] = Field(default = None, max_length = 120)
 
 
 class ChatResearchWebsitePolicy(BaseModel):

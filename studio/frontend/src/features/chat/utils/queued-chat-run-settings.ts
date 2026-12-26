@@ -59,6 +59,8 @@ const QUEUED_SETTING_KEYS = [
   "keepRunningWhenTabClosed",
   "activePresetSource",
   "presetEditedKeys",
+  "activePersonaAvatarDataUrl",
+  "activePersonaDisplayName",
 ] as const;
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;

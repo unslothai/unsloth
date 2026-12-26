@@ -53,6 +53,7 @@ import {
   presetLoadSettingNames,
   snapSliderToStep,
 } from "@/features/model-picker";
+import { resizeImageFileToDataUrl } from "@/features/profile/utils/resize-image-file";
 import { RetrievalSettingsSection } from "@/features/rag";
 import { useLlamaUpdateCheck } from "@/hooks/use-llama-update-check";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
@@ -72,6 +73,11 @@ import { cornerInsets, watchChatSettingsInset } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 import { Edit03Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import {
+  Bot as PersonaBotIcon,
+  Pencil as PersonaPencilIcon,
+  X as PersonaResetIcon,
+} from "lucide-react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { type CSSProperties, Fragment, type ReactNode } from "react";
 import {
@@ -806,6 +812,15 @@ export function ChatSettingsPanel({
   const setCustomPresets = useChatRuntimeStore((s) => s.setCustomPresets);
   const activePreset = useChatRuntimeStore((s) => s.activePreset);
   const setActivePreset = useChatRuntimeStore((s) => s.setActivePreset);
+  const activePersonaAvatarDataUrl = useChatRuntimeStore(
+    (s) => s.activePersonaAvatarDataUrl,
+  );
+  const activePersonaDisplayName = useChatRuntimeStore(
+    (s) => s.activePersonaDisplayName,
+  );
+  const setActivePersona = useChatRuntimeStore((s) => s.setActivePersona);
+  const personaFileInputRef = useRef<HTMLInputElement>(null);
+  const personaUploadGenRef = useRef(0);
   const settingsHydrated = useChatRuntimeStore((s) => s.settingsHydrated);
   const threadScopedSettingsPending = useChatRuntimeStore(
     (s) => s.threadScopedSettingsPending,
@@ -956,6 +971,14 @@ export function ChatSettingsPanel({
       }),
     [activePreset, hasUnsavedPresetChanges, presetNameInput, presets],
   );
+  const savedPresetForPersona = presets.find(
+    (item) => item.name === activePreset,
+  );
+  const personaChanged =
+    (savedPresetForPersona?.avatarDataUrl ?? null) !==
+      (activePersonaAvatarDataUrl ?? null) ||
+    (savedPresetForPersona?.displayName ?? "").trim().slice(0, 120) !==
+      activePersonaDisplayName.trim().slice(0, 120);
   const currentSystemPrompt = params.systemPrompt ?? "";
   const currentSystemVariables = params.systemVariables ?? "";
   const externalSelection = currentCheckpoint
@@ -1108,6 +1131,8 @@ export function ChatSettingsPanel({
       if (p.loadConfig) {
         applyPresetLoadConfig(p.loadConfig);
       }
+      personaUploadGenRef.current += 1;
+      setActivePersona(p.avatarDataUrl ?? null, p.displayName ?? "");
       setActivePreset(name);
       setActivePresetSource(getPresetSource(name));
       if (p.loadConfig && params.checkpoint) {
@@ -1137,12 +1162,17 @@ export function ChatSettingsPanel({
     // Live, as set() does: a number box this click blurred is not in this render's `params` yet.
     const live = useChatRuntimeStore.getState().params;
     const saved = seedDraft === null ? live : { ...live, seed: committedSeed };
+    const trimmedDisplayName = activePersonaDisplayName.trim().slice(0, 120);
     const merged = [
       ...next,
       {
         name: saveName,
         params: toPresetParams(saved),
         ...(loadConfig ? { loadConfig } : {}),
+        ...(activePersonaAvatarDataUrl
+          ? { avatarDataUrl: activePersonaAvatarDataUrl }
+          : {}),
+        ...(trimmedDisplayName ? { displayName: trimmedDisplayName } : {}),
       },
     ];
     setCustomPresets(merged);
@@ -1260,6 +1290,14 @@ export function ChatSettingsPanel({
   useEffect(() => {
     setPresetNameInput(activePreset);
   }, [activePreset]);
+
+  useEffect(() => {
+    const matched = presets.find((preset) => preset.name === activePreset);
+    setActivePersona(
+      matched?.avatarDataUrl ?? null,
+      matched?.displayName ?? "",
+    );
+  }, [activePreset, presets, setActivePersona]);
 
   useEffect(() => {
     if (!open) {
@@ -1437,7 +1475,7 @@ export function ChatSettingsPanel({
                         if (
                           e.key === "Enter" &&
                           settingsHydrated &&
-                          presetSaveState.canSubmit
+                          (presetSaveState.canSubmit || personaChanged)
                         ) {
                           e.preventDefault();
                           savePresetWithName(presetNameInput);
@@ -1504,13 +1542,24 @@ export function ChatSettingsPanel({
               <Button
                 type="button"
                 onClick={() => savePresetWithName(presetNameInput)}
-                disabled={!(settingsHydrated && presetSaveState.canSubmit)}
-                variant={presetSaveState.isSaveReady ? "default" : "outline"}
+                disabled={
+                  !(
+                    settingsHydrated &&
+                    (presetSaveState.canSubmit || personaChanged)
+                  )
+                }
+                variant={
+                  presetSaveState.isSaveReady || personaChanged
+                    ? "default"
+                    : "outline"
+                }
                 size="sm"
                 title={t(presetSaveState.titleKey, { name: presetSaveState.titleName ?? "" })}
                 aria-label={t(presetSaveState.titleKey, { name: presetSaveState.titleName ?? "" })}
               >
-                {presetSaveState.buttonLabel === "Saved" ? t("runSettings.preset.saved") : t("common.save")}
+                {presetSaveState.buttonLabel === "Saved" && !personaChanged
+                  ? t("runSettings.preset.saved")
+                  : t("common.save")}
               </Button>
               <Button
                 type="button"
@@ -1529,6 +1578,118 @@ export function ChatSettingsPanel({
               >
                 {t("common.delete")}
               </Button>
+            </div>
+          </div>
+        </CollapsibleSection>
+
+        <CollapsibleSection
+          label="Persona"
+          stateKey="Persona"
+          defaultOpen={false}
+        >
+          <div className="flex items-center gap-3">
+            <input
+              ref={personaFileInputRef}
+              type="file"
+              accept="image/*"
+              disabled={!settingsHydrated}
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (!file || !settingsHydrated) return;
+                const gen = ++personaUploadGenRef.current;
+                const initiatingPreset = activePreset;
+                try {
+                  const dataUrl = await resizeImageFileToDataUrl(file, {
+                    maxEdge: 192,
+                    minEdge: 64,
+                    maxBytes: 185_000,
+                  });
+                  if (
+                    personaUploadGenRef.current !== gen ||
+                    useChatRuntimeStore.getState().activePreset !==
+                      initiatingPreset ||
+                    dataUrl.length > 262_144
+                  ) {
+                    return;
+                  }
+                  const latestDisplayName =
+                    useChatRuntimeStore.getState().activePersonaDisplayName;
+                  setActivePersona(dataUrl, latestDisplayName);
+                } catch {
+                  // ignore invalid image
+                }
+              }}
+            />
+            <button
+              type="button"
+              disabled={!settingsHydrated}
+              onClick={() => personaFileInputRef.current?.click()}
+              title="Upload persona avatar"
+              aria-label="Upload persona avatar"
+              className="group relative flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full border border-panel-edge bg-[var(--panel-input-surface)] transition-colors hover:border-panel-edge focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              {activePersonaAvatarDataUrl ? (
+                <img
+                  src={activePersonaAvatarDataUrl}
+                  alt="Persona avatar"
+                  className="size-full rounded-full object-cover"
+                />
+              ) : (
+                <PersonaBotIcon className="size-5 text-muted-foreground" />
+              )}
+              <span className="absolute -bottom-0.5 -right-0.5 flex size-4 items-center justify-center rounded-full border border-border bg-panel-surface text-nav-fg shadow-xs transition-transform group-hover:scale-105">
+                <PersonaPencilIcon className="size-2.5" />
+              </span>
+            </button>
+
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="persona-display-name"
+                  className="text-ui-12 font-medium leading-none text-nav-fg-muted"
+                >
+                  Display name
+                </label>
+                {(activePersonaAvatarDataUrl ||
+                  activePersonaDisplayName) && (
+                  <button
+                    type="button"
+                    disabled={!settingsHydrated}
+                    onClick={() => {
+                      personaUploadGenRef.current += 1;
+                      setActivePersona(null, "");
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-0.5 text-ui-11 text-muted-foreground transition-colors hover:text-nav-fg"
+                    title="Reset persona"
+                  >
+                    <PersonaResetIcon className="size-3" />
+                    Reset
+                  </button>
+                )}
+              </div>
+              <input
+                id="persona-display-name"
+                type="text"
+                disabled={!settingsHydrated}
+                maxLength={120}
+                value={activePersonaDisplayName}
+                onChange={(e) => {
+                  setActivePersona(
+                    activePersonaAvatarDataUrl,
+                    e.target.value,
+                  );
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
+                placeholder="e.g. Gemma 4 Coder"
+                className="panel-field h-8 w-full px-3 text-ui-13 font-medium text-nav-fg"
+              />
             </div>
           </div>
         </CollapsibleSection>

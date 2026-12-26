@@ -35,6 +35,8 @@ type ResponseDetailsMetadata = {
   modelId?: string;
   modelLabel?: string;
   responseModelId?: string;
+  personaAvatarDataUrl?: string;
+  personaDisplayName?: string;
   providerId?: string;
   providerName?: string;
   providerType?: string;
@@ -346,23 +348,49 @@ export const MessageResponseModelBadge: FC<{ className?: string }> = ({
   const showResponseModel = useChatPreferencesStore(
     (state) => state.showResponseModel,
   );
-  const { modelLabel, providerLabel } = useResponseModelDisplay();
+  const activePersonaAvatarDataUrl = useChatRuntimeStore(
+    (s) => s.activePersonaAvatarDataUrl,
+  );
+  const activePersonaDisplayName = useChatRuntimeStore(
+    (s) => s.activePersonaDisplayName,
+  );
+  const { responseDetails, modelLabel, providerLabel } = useResponseModelDisplay();
 
   if (!showResponseModel || modelLabel === "Not recorded") {
     return null;
   }
+
+  const hasRecordedDetails = responseDetails !== undefined;
+  const personaAvatarDataUrl = hasRecordedDetails
+    ? (responseDetails.personaAvatarDataUrl ?? "")
+    : activePersonaAvatarDataUrl;
+  const personaDisplayName = hasRecordedDetails
+    ? (responseDetails.personaDisplayName ?? "")
+    : activePersonaDisplayName;
+  const shownLabel = personaDisplayName.trim() || modelLabel;
 
   return (
     <span
       // Hidden from find-in-page: this hover affordance is invisible until the message is hovered.
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
       className={cn(
-        "aui-response-model-badge pointer-events-none relative inline-flex min-h-5 max-w-full cursor-text select-text items-center text-muted-foreground/80 text-xs font-medium leading-5 opacity-0 transition-opacity duration-150 after:absolute after:inset-x-0 after:top-full after:h-1 after:content-[''] hover:opacity-100 group-hover/assistant-message:pointer-events-auto group-hover/assistant-message:opacity-100 group-focus-within/assistant-message:pointer-events-auto group-focus-within/assistant-message:opacity-100",
+        "aui-response-model-badge pointer-events-none relative inline-flex min-h-5 max-w-full cursor-text select-text items-center gap-1.5 text-muted-foreground/80 text-xs font-medium leading-5 opacity-0 transition-opacity duration-150 after:absolute after:inset-x-0 after:top-full after:h-1 after:content-[''] hover:opacity-100 group-hover/assistant-message:pointer-events-auto group-hover/assistant-message:opacity-100 group-focus-within/assistant-message:pointer-events-auto group-focus-within/assistant-message:opacity-100",
         className,
       )}
-      title={providerLabel ? `${modelLabel} - ${providerLabel}` : modelLabel}
+      title={
+        providerLabel
+          ? `${shownLabel} (${modelLabel}) - ${providerLabel}`
+          : shownLabel
+      }
     >
-      <span className="min-w-0 truncate align-middle">{modelLabel}</span>
+      {personaAvatarDataUrl ? (
+        <img
+          src={personaAvatarDataUrl}
+          alt={shownLabel}
+          className="size-3.5 shrink-0 rounded-full object-cover"
+        />
+      ) : null}
+      <span className="min-w-0 truncate align-middle">{shownLabel}</span>
     </span>
   );
 };

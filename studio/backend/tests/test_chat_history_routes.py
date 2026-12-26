@@ -1767,6 +1767,20 @@ def test_an_older_database_is_not_rewritten_while_work_is_live(tmp_path, monkeyp
     assert path.stat().st_size < before // 3
 
 
+def test_chat_preset_accepts_persona_avatar_and_display_name():
+    from studio.backend.routes.chat_history import ChatPreset
+
+    avatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
+    preset = ChatPreset(
+        name = "Gemma 4 Coach",
+        params = {},
+        avatarDataUrl = avatar,
+        displayName = "Gemma 4",
+    )
+    assert preset.avatarDataUrl == avatar
+    assert preset.displayName == "Gemma 4"
+
+
 def test_project_memory_mode_is_set_at_create_and_changed_only_by_patch():
     from storage import studio_db
 

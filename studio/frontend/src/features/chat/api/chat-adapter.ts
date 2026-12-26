@@ -746,6 +746,8 @@ interface ResponseDetailsMetadata {
   modelId: string;
   modelLabel: string;
   responseModelId: string;
+  personaAvatarDataUrl?: string;
+  personaDisplayName?: string;
   providerId?: string;
   providerName: string;
   providerType: string;
@@ -6731,7 +6733,15 @@ export function createOpenAIStreamAdapter(
       let quoteCut = false;
       let repeating = false;
       let reasoningCheckpoint: boolean | undefined;
-      // Provisional reason on every yield, since aborts skip terminal yields; a reported window outranks it.
+      // Provisional reason per yield since aborts skip terminal yields; a reported window outranks it.
+      const turnPersonaAvatar = runtime.activePersonaAvatarDataUrl;
+      const turnPersonaName = runtime.activePersonaDisplayName;
+      const turnPersonaCustom = () => ({
+        ...(turnPersonaAvatar ? { personaAvatarDataUrl: turnPersonaAvatar } : {}),
+        ...(turnPersonaName.trim()
+          ? { personaDisplayName: turnPersonaName.trim() }
+          : {}),
+      });
       const liveCustom = () => ({
         modelStamp,
         ...reasoningDurationTracker.metadata(),
@@ -6763,6 +6773,7 @@ export function createOpenAIStreamAdapter(
         generationInterrupted: generationDecision !== "durable",
         ...generationCustom(),
         ...roleplayCustom,
+        ...turnPersonaCustom(),
       });
       let incompleteReason: IncompleteReason | null = null;
       let requestedMaxTokens: number | undefined;
@@ -7418,10 +7429,13 @@ export function createOpenAIStreamAdapter(
           runSignal.addEventListener("abort", onAbortCancel, { once: true });
         }
 
+        const { supportsPreserveThinking, preserveThinking } = runtime;
+        const personaState = useChatRuntimeStore.getState();
         const buildResponseDetails = (
           finishedAt: number,
         ): ResponseDetailsMetadata => ({
           modelId: params.checkpoint,
+          ...turnPersonaCustom(),
           modelLabel:
             (isExternalRequest || responseModelId !== params.checkpoint
               ? connectionModelLabel(externalProvider?.providerType, responseModelId)

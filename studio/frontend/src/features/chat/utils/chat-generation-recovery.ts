@@ -298,8 +298,18 @@ export function recoveredGenerationFinalMetadata(options: {
     };
   }
   if (next.responseDetails === undefined) {
+    const recoveredPersonaAvatar =
+      typeof current.personaAvatarDataUrl === "string" && current.personaAvatarDataUrl
+        ? current.personaAvatarDataUrl
+        : undefined;
+    const recoveredPersonaName =
+      typeof current.personaDisplayName === "string" && current.personaDisplayName.trim()
+        ? current.personaDisplayName.trim()
+        : undefined;
     next.responseDetails = {
       modelId,
+      ...(recoveredPersonaAvatar ? { personaAvatarDataUrl: recoveredPersonaAvatar } : {}),
+      ...(recoveredPersonaName ? { personaDisplayName: recoveredPersonaName } : {}),
       ...recoveredProviderDetails(modelId, run.requestPayload),
       startedAt,
       finishedAt,
