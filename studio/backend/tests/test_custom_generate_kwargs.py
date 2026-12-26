@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import ast
+import contextlib
 import inspect
 import types
 from pathlib import Path
@@ -17,11 +18,21 @@ _WANTED = {
     "_processor_takes_text_first",
     "_GenerationHalted",
     "_HaltingStreamer",
+    "_stop_events",
+    "_prompt_layers",
+    "_wait_for_earlier_layer",
+    "_drop_static_cache",
+    "_stoppable_prompt",
     "_generate_supported",
     "_refuse_without_generate",
     "_think_tag_ids",
 }
-_NS = {"inspect": inspect, "torch": torch}
+_NS = {
+    "contextlib": contextlib,
+    "inspect": inspect,
+    "torch": torch,
+    "_release_decode_graphs": lambda model, lock: None,
+}
 exec(
     compile(
         ast.Module(
