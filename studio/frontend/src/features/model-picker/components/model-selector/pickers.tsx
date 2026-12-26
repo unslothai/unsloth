@@ -2958,7 +2958,9 @@ function GgufVariantExpander({
 
   const budgetFraction = useVramBudgetFraction() ?? undefined;
   const anyBudgetGb = (gpuGb ?? 0) > 0 || (systemRamGb ?? 0) > 0;
-  const largestMediaGb = useGpuInfo().mediaGgufMaxGb?.[repoId.toLowerCase()];
+  const mediaGgufMaxGb = useGpuInfo().mediaGgufMaxGb;
+  // The server sizes the shared GPU only, not a card picked beside it.
+  const largestMediaGb = hostPooledMemory ? mediaGgufMaxGb?.[repoId.toLowerCase()] : undefined;
 
   const getGgufFit = useCallback(
     (sizeBytes: number): GgufFitClass => {
@@ -5031,7 +5033,7 @@ export function HubModelPicker({
               budget.systemRamAvailableGb,
               gpu.loadDeviceSharesHostMemory,
             ),
-            gpu.mediaGgufMaxGb?.[repoId.toLowerCase()],
+            gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb?.[repoId.toLowerCase()] : undefined,
           )
         : classifyGgufFit(sizeBytes, {
             gpuGb: budget.memoryTotalGb,
