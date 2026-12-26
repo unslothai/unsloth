@@ -200,6 +200,8 @@ function chatThreads() {
   const sent = new Set(["older"]);
   let main = "unsent-1";
   let made = 1;
+  let slow = false;
+  let arrive = () => {};
   const store = {
     params: {},
     activeThreadId: null,
@@ -211,9 +213,16 @@ function chatThreads() {
   };
   const threads = {
     getState: () => ({ mainThreadId: main, isLoading: false }),
-    switchToThread: async (id: string) => void (main = id),
+    switchToThread: async (id: string) => {
+      if (slow) await new Promise<void>((resolve) => (arrive = resolve));
+      main = id;
+    },
     // assistant-ui keeps the thread when it is still unsent.
-    switchToNewThread: async () => void (sent.has(main) && (main = `unsent-${++made}`)),
+    switchToNewThread: async () => {
+      if (sent.has(main)) main = `unsent-${++made}`;
+      slow = false;
+      arrive();
+    },
     __internal_getAssistantRuntime: () => ({
       threads: {
         getItemById: (id: string) => ({ getState: () => ({ remoteId: sent.has(id) ? id : undefined }) }),
@@ -272,6 +281,7 @@ function chatThreads() {
   return {
     go,
     stops: () => stops,
+    slowly: () => void (slow = true),
     late: (id: string) => adapter.initialize(id),
     async send() {
       await adapter.initialize(main);
@@ -314,6 +324,19 @@ test("a first message that arrives late does not take the address of the chat op
       assert.equal(await chats.go({ new: addresses.at(-1) }), open);
     }
   }
+});
+
+test("a saved chat that arrives after New chat was pressed does not take its place", async () => {
+  const chats = chatThreads();
+  await chats.go({ new: "a" });
+  await chats.send();
+  chats.slowly();
+  await chats.go({ thread: "older" });
+  const open = await chats.go({ new: "b" });
+  assert.notEqual(open, "older");
+  await chats.send();
+  await chats.go({ thread: "older" });
+  assert.equal(await chats.go({ new: "b" }), open);
 });
 
 test("a page that loads after Chat was left does not go back to it", () => {

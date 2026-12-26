@@ -3666,7 +3666,9 @@ function ThreadNewChatSwitch({
             switchStateNow.landedAttempt = attempt;
             // An unsent chat keeps its thread under a new address, so no change of thread records it below.
             const { mainThreadId: landed } = aui.threads().getState();
-            if (landed) switchStateNow.nonceThread = { nonce, threadId: landed };
+            // A saved chat opened just before can arrive late; the effect below moves off it again.
+            const isLate = switchStateNow.pendingSavedThreadIds.some(({ id }) => id === landed);
+            if (landed && !isLate) switchStateNow.nonceThread = { nonce, threadId: landed };
             const store = useChatRuntimeStore.getState();
             if (returningToOwnChat && store.activeThreadId === null) {
               store.setActiveThreadId(recorded);
