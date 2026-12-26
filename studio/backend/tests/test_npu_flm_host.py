@@ -172,6 +172,7 @@ def test_a_load_never_adopts_another_process_on_flms_port(host, monkeypatch):
 def test_a_load_refuses_a_port_flm_shares_with_another_process(host, monkeypatch):
     """Windows shares it through SO_REUSEADDR, which flm serve sets; SO_REUSEPORT does the same here."""
     client, _, serving = host
+    monkeypatch.setattr(fh, "_PORTS_CAN_BE_SHARED", True)
 
     class Squatter(BaseHTTPRequestHandler):
         def do_GET(self):
