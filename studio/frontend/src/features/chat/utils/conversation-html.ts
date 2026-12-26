@@ -121,12 +121,14 @@ function firstLetter(tokens: readonly Token[]): string | undefined {
   return undefined;
 }
 
+// dir="auto" skips children that have their own, so a list or quote needs an explicit side.
 function withSide(html: string, tokens: readonly Token[]): string {
   const letter = firstLetter(tokens);
   if (!letter) return html;
   return html.replace(/^<\w+/, `$& dir="${RTL_LETTER.test(letter) ? "rtl" : "ltr"}"`);
 }
 
+// As rehype-auto-direction.ts does on the chat page, for replies with right-to-left text.
 const RTL_OPTIONS: MarkedExtension = {
   renderer: {
     list(token) {
