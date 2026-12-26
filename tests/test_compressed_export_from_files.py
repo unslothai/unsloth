@@ -557,3 +557,29 @@ def test_only_code_of_the_folder_itself_is_copied(tmp_path, monkeypatch):
     _link(tmp_path / "m" / "linked.py", tmp_path / "secret.txt")
     _run(monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC", "--trust-remote-code")
     assert {p.name for p in (tmp_path / "o").glob("*.py")} == {"modeling_x.py"}
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_export_bounds_reads_of_unquantized_tables(tmp_path, monkeypatch, capsys, dtype):
+    _llm_compressor()
+    folder = tmp_path / "m"
+    _tiny(folder, "qwen3", dtype, vocab_size = 71)
+    source = load_file(folder / "model.safetensors")
+    monkeypatch.setattr(child, "_shards", lambda: shards)
+    monkeypatch.setattr(shards, "_COPY_BYTES", 1024, raising = False)
+    monkeypatch.setattr(shards, "SHARD_BYTES", 8192)
+    reads = []
+    original = shards._Files.read
+
+    def read(files, key):
+        reads.append(key)
+        return original(files, key)
+
+    monkeypatch.setattr(shards._Files, "read", read)
+    got, _ = _run(monkeypatch, folder, tmp_path / "out", "FP8_DYNAMIC")
+    assert "one at a time from the files" in capsys.readouterr().out
+    assert reads
+    for key in ("model.embed_tokens.weight", "lm_head.weight"):
+        assert torch.equal(got[key], source[key].bfloat16())
+        assert got[key].dtype == torch.bfloat16
+        assert key not in reads, f"{key} was materialized in full"
