@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -449,6 +450,15 @@ def _phases(server):
     return "".join(k for i, k in enumerate(kinds) if kinds[i - 1 : i] != k)
 
 
+@pytest.fixture
+def _hub_bars_on(monkeypatch):
+    """`import unsloth` or HF_HUB_DISABLE_PROGRESS_BARS = 1 switches the Hub's bars off, and a bar that is off counts nothing."""
+    # By name: `huggingface_hub.utils.tqdm` as an attribute is the class, not the module.
+    bars = importlib.import_module("huggingface_hub.utils.tqdm")
+    monkeypatch.setattr(bars, "are_progress_bars_disabled", lambda *args, **kwargs: False)
+
+
+@pytest.mark.usefixtures("_hub_bars_on")
 @pytest.mark.parametrize("cpu", [99.0, 0.0])
 def test_parallel_ranges_come_back_when_the_pressure_clears(patched, monkeypatch, cpu):
     fake = _fake_psutil(monkeypatch, available = 64 << 30, cpu = 0.0)

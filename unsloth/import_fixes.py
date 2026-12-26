@@ -2157,6 +2157,74 @@ def _has_inline_reasoning(content):
     )
 
 
+@functools.lru_cache(maxsize = 64)
+def _turns_with_a_second_think_block(chat_template, render):
+    """Qwen3.8, Qwen3-VL Thinking and DeepSeek V4.1 write <think></think> from reasoning_content before a reply, so
+    reasoning inside the content comes out as <think></think><think>...</think>; Qwen3 and 3.5 take it from the content.
+    None, "last" (only replies after the last user turn) or "all"."""
+    if "reasoning_content" not in chat_template or "<think>" not in chat_template:
+        return None
+
+    def shown(first, *more):
+        row = [{"role": "user", "content": "Q"}, {"role": "assistant", **first}, *more]
+        text = render([row], chat_template = chat_template, bos_token = "", eos_token = "")[0][0]
+        return "".join(text.split())
+
+    inline = {"content": "<think>R</think>A"}
+    later = ({"role": "user", "content": "Q"}, {"role": "assistant", "content": "B"})
+    try:
+        if "<think></think><think>R</think>A" not in shown(inline):
+            return None
+        if "<think>R</think>A" not in shown({"content": "A", "reasoning_content": "R"}):
+            return None
+        return "all" if "</think><think>R</think>A" in shown(inline, *later) else "last"
+    except Exception:
+        return None
+
+
+def _split_inline_reasoning(content):
+    """(reasoning, answer) of a content that opens with its reasoning, else None. The opening tag may be missing, as in
+    replies whose prompt already held it."""
+    if isinstance(content, (list, tuple)):
+        part = content[0] if content else None
+        split = _split_inline_reasoning(part.get("text")) if isinstance(part, dict) else None
+        return split and (split[0], [{**part, "text": split[1]}, *content[1:]])
+    if not isinstance(content, str) or "</think>" not in content:
+        return None
+    reasoning, answer = content.split("</think>", 1)
+    reasoning = reasoning.strip().removeprefix("<think>")
+    if "<think>" in reasoning:
+        return None
+    # Only blank lines or one space go: other leading whitespace can be the indentation of code.
+    return reasoning.strip(), re.sub(r"\A(?:\s*(?:\n|\Z)| (?=\S))", "", answer)
+
+
+def _inline_reasoning_as_field(conversations, turns):
+    def separate(message):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            return message
+        if any(message.get(name) for name in _REASONING_FIELDS):
+            return message
+        split = _split_inline_reasoning(message.get("content"))
+        return {**message, "reasoning_content": split[0], "content": split[1]} if split else message
+
+    result = []
+    for conversation in conversations:
+        if isinstance(conversation, (list, tuple)):
+            start = 0
+            if turns == "last":
+                users = [
+                    i
+                    for i, m in enumerate(conversation)
+                    if isinstance(m, dict) and m.get("role") == "user"
+                ]
+                # Without a user turn the template writes every reply as it is and drops the field.
+                start = users[-1] + 1 if users else len(conversation)
+            conversation = [*conversation[:start], *map(separate, conversation[start:])]
+        result.append(conversation)
+    return result
+
+
 def _reasoning_under_template_names(conversations, fields):
     changed = False
     result = []
@@ -2369,6 +2437,44 @@ def _has_several_calls(conversations):
     )
 
 
+def _with_empty_call_content(conversations):
+    """The conversations with "" as the content of tool calls that have none, or None when there is no such call."""
+
+    def empty(turn):
+        return isinstance(turn, dict) and turn.get("tool_calls") and turn.get("content") is None
+
+    if not isinstance(conversations, (list, tuple)):
+        return None
+    if not any(empty(t) for c in conversations if isinstance(c, (list, tuple)) for t in c):
+        return None
+    return [
+        [{**t, "content": ""} if empty(t) else t for t in c] if isinstance(c, (list, tuple)) else c
+        for c in conversations
+    ]
+
+
+@functools.lru_cache(maxsize = 64)
+def _template_writes_calls(chat_template, render):
+    # DeepSeek and Apertus join the arguments as a string, Qwen and Mistral also read a dict.
+    for arguments in ({}, "{}"):
+        call = {"name": "unsloth_probe", "arguments": arguments}
+        row = [
+            {"role": "user", "content": "Q"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "abcdefghi", "type": "function", "function": call}],
+            },
+        ]
+        try:
+            text = render([row], chat_template = chat_template, bos_token = "", eos_token = "")
+        except Exception:
+            continue
+        if "unsloth_probe" in text[0][0]:
+            return True
+    return False
+
+
 def _wrapped_tool(tool):
     """A flat {"name", "parameters"} definition inside {"type": "function", "function": ...}, which
     chat templates read. None when it is no function definition."""
@@ -2495,6 +2601,14 @@ def fix_gemma4_string_tool_arguments():
                     args = (decoded,) + args[1:]
                 else:
                     kwargs["conversations"] = decoded
+        turns = isinstance(chat_template, str) and _turns_with_a_second_think_block(
+            chat_template, original
+        )
+        if turns:
+            if args:
+                args = (_inline_reasoning_as_field(args[0], turns),) + args[1:]
+            elif "conversations" in kwargs:
+                kwargs["conversations"] = _inline_reasoning_as_field(kwargs["conversations"], turns)
         fields = _reasoning_fields_read_by(chat_template) if isinstance(chat_template, str) else ()
         if fields:
             if args:
@@ -2503,6 +2617,20 @@ def fix_gemma4_string_tool_arguments():
                 kwargs["conversations"] = _reasoning_under_template_names(
                     kwargs["conversations"], fields
                 )
+        filled = _with_empty_call_content(args[0] if args else kwargs.get("conversations"))
+        if filled is not None:
+            # OpenAI writes a tool call with "content": null; Qwen3, QwQ and Devstral stop on it but accept "".
+            try:
+                return original(*args, **kwargs)
+            except Exception:
+                # A template without tool calls would drop the call in silence: there the error is right.
+                if isinstance(chat_template, str) and _template_writes_calls(
+                    chat_template, original
+                ):
+                    if args:
+                        args = (filled, *args[1:])
+                    else:
+                        kwargs["conversations"] = filled
         try:
             return original(*args, **kwargs)
         except UndefinedError:
