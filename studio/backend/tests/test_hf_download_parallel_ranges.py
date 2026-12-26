@@ -449,6 +449,23 @@ def _phases(server):
     return "".join(k for i, k in enumerate(kinds) if kinds[i - 1 : i] != k)
 
 
+@pytest.fixture
+def _hub_bars_on():
+    """Importing unsloth switches the Hub's progress bars off for the process, and a bar that is off counts nothing."""
+    from huggingface_hub.utils import (
+        are_progress_bars_disabled,
+        disable_progress_bars,
+        enable_progress_bars,
+    )
+
+    were_off = are_progress_bars_disabled()
+    enable_progress_bars()
+    yield
+    if were_off:
+        disable_progress_bars()
+
+
+@pytest.mark.usefixtures("_hub_bars_on")
 @pytest.mark.parametrize("cpu", [99.0, 0.0])
 def test_parallel_ranges_come_back_when_the_pressure_clears(patched, monkeypatch, cpu):
     fake = _fake_psutil(monkeypatch, available = 64 << 30, cpu = 0.0)
