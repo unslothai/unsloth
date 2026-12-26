@@ -11,11 +11,13 @@ import os
 import platform
 import re
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import uvicorn
 
@@ -32,10 +34,9 @@ _DRAIN_TIMEOUT = 300.0
 
 _WSL_MODE_CACHE_TTL = 60.0
 
-# the macOS firewall holds a connection while it asks the user, and closes it once denied
+# The macOS firewall holds a connection while it asks the user, and closes it once denied.
 _REACH_TIMEOUT = 3.0
 _REACH_TTL = 60.0
-# short, so the warning clears soon after the user allows Unsloth
 _REACH_SILENT_TTL = 3.0
 
 _LISTEN_BACKLOG = 2048
@@ -52,8 +53,8 @@ _pending_drains = 0
 # Rebound whole, never mutated: request_on_lan_listener reads it without _lock.
 _bound_addresses: tuple[str, ...] = ()
 _reach_checking = False
-# (listener, checked at, silent addresses); keyed on the listener so a restart starts clean
-_reach_result: Optional[tuple[Any, float, tuple[str, ...]]] = None
+# ((listener, urls), checked at, silent urls)
+_reach_result: Optional[tuple[tuple, float, tuple[str, ...]]] = None
 
 
 def detect_lan_addresses(ip_version: int = 4) -> list[str]:
@@ -472,17 +473,29 @@ def lan_listener_status() -> dict:
         }
 
 
-def _address_is_silent(address: str, port: int) -> bool:
-    """True when ``address`` takes a connection but returns no byte of a reply."""
-    request = f"GET /api/liveness HTTP/1.1\r\nHost: {address}:{port}\r\nConnection: close\r\n\r\n"
+def _url_is_silent(url: str) -> bool:
+    """True when ``url`` takes a connection but returns no byte of a reply."""
+    parts = urlsplit(url)
     try:
-        probe = socket.create_connection((address, port), timeout = _REACH_TIMEOUT)
+        probe = socket.create_connection((parts.hostname, parts.port), timeout = _REACH_TIMEOUT)
     except OSError:
-        return False  # nothing accepted it: a stale address or a stopped listener, not a firewall
+        return False  # refused or a stale address, not a firewall
     with probe:
         try:
-            probe.sendall(request.encode("ascii"))
+            if parts.scheme == "https":
+                context = ssl.create_default_context()
+                context.check_hostname = False
+                context.verify_mode = ssl.CERT_NONE
+                context.wrap_socket(probe).close()
+                return False
+            probe.sendall(
+                f"GET /api/liveness HTTP/1.1\r\nHost: {parts.netloc}\r\nConnection: close\r\n\r\n".encode()
+            )
             return not probe.recv(1)
+        except ssl.SSLEOFError:
+            return True
+        except ssl.SSLError:
+            return False  # a failed handshake is still a reply
         except OSError:
             return True
 
@@ -497,40 +510,42 @@ def _loop_is_responsive(loop) -> bool:
     return turned.wait(0.5)
 
 
-def _check_reach(server, loop, addresses: tuple[str, ...], port: int) -> None:
+def _check_reach(server, loop, urls: tuple[str, ...]) -> None:
     global _reach_checking, _reach_result
 
     silent = None
-    if _loop_is_responsive(loop):
-        found = tuple(a for a in addresses if _address_is_silent(a, port))
-        if not found or _loop_is_responsive(loop):
-            silent = found
+    try:
+        if _loop_is_responsive(loop):
+            found = tuple(url for url in urls if _url_is_silent(url))
+            if not found or _loop_is_responsive(loop):
+                silent = found
+    finally:
+        with _lock:
+            _reach_checking = False
     with _lock:
-        _reach_checking = False
-        # no verdict, or the listener was stopped or replaced while this ran
-        if silent is None or _server is not server or not _bound_addresses:
+        # A listener stopped or replaced mid-check leaves no verdict.
+        if silent is None or _server is not server or (server and not _bound_addresses):
             return
         changed = silent != (_reach_result[2] if _reach_result else ())
-        _reach_result = (server, time.monotonic(), silent)
+        _reach_result = ((server, urls), time.monotonic(), silent)
     if silent and changed:
         logger.warning(
             "LAN access gets no reply from its own address %s; the macOS firewall may be blocking %s",
-            ", ".join(f"{a}:{port}" for a in silent),
+            ", ".join(silent),
             os.path.realpath(sys.executable),
         )
 
 
-def silent_lan_addresses() -> list[str]:
-    """Bound addresses that accept connections but never reply, which is how the macOS firewall treats
-    a program it was not told to allow. Checked off-thread, so this returns the last finding."""
+def silent_lan_urls(urls: list[str], loop) -> list[str]:
+    """Served URLs that accept connections but never reply, as when the macOS firewall blocks this
+    program. Checked off-thread, so this returns the last finding."""
     global _reach_checking, _reach_result
 
-    if sys.platform != "darwin":
+    if sys.platform != "darwin" or not urls or loop is None:
         return []
     with _lock:
-        if _server is None or not _bound_addresses:
-            return []
-        if _reach_result is not None and _reach_result[0] is not _server:
+        key = (_server, tuple(urls))
+        if _reach_result is not None and _reach_result[0] != key:
             _reach_result = None
         silent = _reach_result[2] if _reach_result else ()
         ttl = _REACH_SILENT_TTL if silent else _REACH_TTL
@@ -539,7 +554,7 @@ def silent_lan_addresses() -> list[str]:
             _reach_checking = True
             threading.Thread(
                 target = _check_reach,
-                args = (_server, _serve_loop, _bound_addresses, _port),
+                args = (_server, loop, key[1]),
                 name = "lan-access-reach",
                 daemon = True,
             ).start()
