@@ -1,17 +1,50 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import importlib
 import json
 import os
+import sys
+import types
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
-from core.inference import diffusion_families, inference, media_locality, stt_sidecar
-from core.systemone import laya_runtime
-from utils.datasets import remote_images
-from utils.hardware import hardware
-from utils.models import model_config
+_STUBBED: list[str] = []
+
+
+def _stub_if_missing(name, attrs):
+    if name in sys.modules:
+        return
+    try:
+        importlib.import_module(name)
+        return
+    except Exception:  # noqa: BLE001 - any import failure means "not usable here", so stub it
+        pass
+    _STUBBED.append(name)
+    mod = types.ModuleType(name)
+    mod.__spec__ = None
+    for attr in attrs:
+        setattr(mod, attr, MagicMock())
+    sys.modules[name] = mod
+    parent, _, child = name.rpartition(".")
+    if parent and parent in sys.modules:
+        setattr(sys.modules[parent], child, mod)
+
+
+_stub_if_missing("unsloth", ("FastLanguageModel", "FastVisionModel"))
+_stub_if_missing("unsloth.chat_templates", ("get_chat_template",))
+
+from core.inference import diffusion_families, inference, media_locality, stt_sidecar  # noqa: E402
+from core.systemone import laya_runtime  # noqa: E402
+from utils.datasets import remote_images  # noqa: E402
+from utils.hardware import hardware  # noqa: E402
+from utils.models import model_config  # noqa: E402
+
+# A leftover stub skips tests.
+for _name in reversed(_STUBBED):
+    sys.modules.pop(_name, None)
 
 HOST = "evil.example"
 SHARES = [
