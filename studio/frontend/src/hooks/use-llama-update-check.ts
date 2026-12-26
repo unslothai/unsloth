@@ -45,6 +45,7 @@ export interface ComponentOffer {
   installed_tag: string | null;
   latest_tag: string | null;
   update_size_bytes: number | null;
+  withdrawn?: boolean;
 }
 
 export interface LlamaUpdateStatus {
@@ -141,6 +142,7 @@ function parseOffer(offer: Record<string, unknown>): ComponentOffer {
       typeof offer.update_size_bytes === "number"
         ? offer.update_size_bytes
         : null,
+    withdrawn: offer.withdrawn === true,
   };
 }
 
@@ -193,6 +195,7 @@ function parseStatus(value: unknown): LlamaUpdateStatus | null {
       latest_tag: typeof s.latest_tag === "string" ? s.latest_tag : null,
       update_size_bytes:
         typeof s.update_size_bytes === "number" ? s.update_size_bytes : null,
+      withdrawn: s.withdrawn === true,
     },
     whisper: whisper ? parseOffer(whisper) : null,
     audio: audio ? parseOffer(audio) : null,
@@ -246,6 +249,14 @@ export function offerKey(status: LlamaUpdateStatus): string {
     // Only when offered, so keys stored before audio.cpp joined the card still match.
     ...(status.audio?.update_available
       ? { audio: [status.audio.installed_tag, status.audio.latest_tag] }
+      : {}),
+    ...(status.whisper?.withdrawn
+      ? {
+          whisperWithdrawn: [
+            status.whisper.installed_tag,
+            status.whisper.latest_tag,
+          ],
+        }
       : {}),
   });
 }

@@ -76,6 +76,8 @@ def get_mtp_head(
     weights with random_init; dtype defaults to float32."""
     import torch
 
+    from ._compute_device import compute_device
+
     if source is None and not random_init:
         from ..save import _attached_mtp_head
         attached = _attached_mtp_head(model)
@@ -116,7 +118,7 @@ def get_mtp_head(
         # `files` are local cache paths; never write them into a folder that may be pushed.
         info = {k: v for k, v in info.items() if k != "files"}
         info.update(source = source, revision = revision)
-    device = parts["embed_tokens"].weight.device
+    device = compute_device(parts["embed_tokens"], model)
     extra = {}
     if family != "qwen3_5":
         extra = dict(

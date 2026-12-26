@@ -8028,6 +8028,7 @@ export const fa = {
     skippedUpdates: "به‌روزرسانی‌های {components} فعلاً رد شدند",
     vulkanFaster: "بیش از ۱۰٪ سریع‌تر",
     noRestart: "نیازی به راه‌اندازی دوباره نیست",
+    takenBack: "{component} {version} ایراد دارد و پس گرفته شده است. به‌روزرسانی شما را به {target} برمی‌گرداند.",
     downloadSize: "دانلود {size}",
     backendChange: "بک‌اند {change}",
     updating: "در حال به‌روزرسانی {component}...",

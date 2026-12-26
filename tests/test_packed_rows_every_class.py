@@ -209,6 +209,36 @@ def test_a_model_given_by_name_is_checked_once_it_is_loaded(monkeypatch):
         _trainer("name", loaded = _use_flash(_llama()), packing = True)
 
 
+@pytest.mark.parametrize(
+    "asked", [{"packing": True}, {"padding_free": True}, {"padding_free": None}]
+)
+def test_a_check_that_cannot_run_keeps_padded_rows_and_says_why(monkeypatch, capsys, asked):
+    def broken(module, *args, **kwargs):
+        raise RuntimeError("the shards are not there yet")
+
+    told = []
+    monkeypatch.setattr(trainer_module.logger, "warning", told.append)
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", broken)
+    args = _trainer(_use_flash(_llama()), **asked).args
+    assert not args.packing and not args.padding_free
+    text = capsys.readouterr().out + "".join(told)
+    assert "could not run: RuntimeError: the shards are not there yet" in text
+    assert "mixes tokens" not in text
+
+
+def test_dpo_says_why_the_check_could_not_run(monkeypatch):
+    from unsloth import _packed_rows
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the shards are not there yet")
+
+    told = []
+    monkeypatch.setattr(_packed_rows.logger, "warning", told.append)
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", broken)
+    assert not trainer_module._dpo_padding_free_allowed(_use_flash(_llama()))
+    assert "could not run: RuntimeError: the shards" in told[0] and "mixes tokens" not in told[0]
+
+
 def test_the_verdict_follows_the_attention_implementation(monkeypatch):
     monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", _blind_flash)
     model = _llama()
