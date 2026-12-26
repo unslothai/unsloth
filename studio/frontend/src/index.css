@@ -6593,6 +6593,15 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	font-size: calc(0.75rem * var(--ui-font-scale, 1));
 }
 
+/* What Radix Select put in a <style> per open menu (vite-plugin-select-style.ts). */
+[data-radix-select-viewport] {
+	scrollbar-width: none;
+	-ms-overflow-style: none;
+	-webkit-overflow-scrolling: touch;
+}
+[data-radix-select-viewport]::-webkit-scrollbar {
+	display: none;
+}
 [data-slot="select-content"] [data-radix-select-viewport]::-webkit-scrollbar {
 	display: block !important;
 	width: 8px;
@@ -9158,7 +9167,7 @@ html.tauri.client-windows[data-glass-clear] #root .browser-chrome {
   --accent: var(--clear-highlight);
 }
 
-html.tauri.client-windows[data-glass-clear] .chat-artifact-pop-surface:not(.chat-browser-floating):has(> [data-slot="browser-panel"]) {
+html.tauri.client-windows[data-glass-clear]:not([data-browser-overlay-open]) .chat-artifact-pop-surface:not(.chat-browser-floating):has(> [data-slot="browser-panel"]) {
   border-image: linear-gradient(to bottom, transparent var(--studio-custom-titlebar-height), var(--border) var(--studio-custom-titlebar-height)) 1;
 }
 html.tauri.client-windows[data-glass-clear] .chat-browser-floating,
