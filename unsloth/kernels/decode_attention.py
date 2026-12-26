@@ -42,7 +42,7 @@ if triton is not None:
         D: tl.constexpr,  # head dimension
         BLOCK: tl.constexpr,  # cache rows per step
         PARTS: tl.constexpr,  # programs that share the rows of one K / V head
-        PRECISION: tl.constexpr,
+        PRECISION: tl.constexpr,  # of the float32 products
     ):
         """Every PARTS-th block of one K / V head's rows: sum of exp(score - top) V, sum of exp(score - top), top."""
         part, head = tl.program_id(0) % PARTS, tl.program_id(0) // PARTS
