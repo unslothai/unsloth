@@ -13,8 +13,10 @@ from collections import deque
 
 import torch
 
+# The thread competes with the main thread, which launches the step from Python: 17 to 28 ms per small batch, measured.
 MIN_WAIT_SHARE = 0.01
-MIN_WAIT_SECONDS = 0.005
+MIN_WAIT_SECONDS = 0.025  # per batch
+WAITING_STEPS = 3  # in a row: one slow read is no reason to start
 MAX_RAM_SHARE = 0.1
 IDLE_SECONDS = 30.0
 _WATCHED_BATCHES = 64
@@ -99,7 +101,8 @@ class _Run:
         self.refused = None
         self.last_step = False
         self.waited = 0.0
-        self.batches = 0
+        self.waiting_steps = 0
+        self.batches = self.batches_before = 0
         self.largest = 0
         self.step_began = None
         self.iterator = None
@@ -144,10 +147,14 @@ class _Run:
             self.iterator.wait_idle()
         if self.step_began is not None and not self.engaged and self.mode == "auto":
             step = now - self.step_began
-            if self.waited >= max(MIN_WAIT_SECONDS, MIN_WAIT_SHARE * step):
+            taken = self.batches - self.batches_before
+            waits = self.waited >= max(MIN_WAIT_SECONDS * taken, MIN_WAIT_SHARE * step)
+            self.waiting_steps = self.waiting_steps + 1 if waits and taken else 0
+            if self.waiting_steps >= WAITING_STEPS:
                 self.engage()
         STATS["verdict"] = self.refused or ("ahead" if self.engaged else "inline")
         self.waited = 0.0
+        self.batches_before = self.batches
         self.step_began = now
 
     def close(self):

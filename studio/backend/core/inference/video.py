@@ -1731,8 +1731,8 @@ def _h3_refuse_unreleased_load(
     from .diffusion_memory import cuda_reusable_cache_bytes
     from .video_minimax_h3 import (
         H3_RELEASED_CARD_OTHER_GB,
-        h3_diffusers_min_host_ram_gb,
         h3_predicted_released_gb,
+        h3_released_host_ram_gb,
     )
 
     free_gb = (free + cuda_reusable_cache_bytes(target.device)) / 1e9
@@ -1746,7 +1746,7 @@ def _h3_refuse_unreleased_load(
     if _h3_preload_host_shortfall(target, released_gb = released_gb) is None:
         return
     message = (
-        f"MiniMax-H3 needs about {h3_diffusers_min_host_ram_gb() - released_gb:.0f} GB of free system RAM with the "
+        f"MiniMax-H3 needs about {h3_released_host_ram_gb(released_gb):.0f} GB of free system RAM with the "
         f"{free_gb:.0f} GB free on this GPU, more than this machine has. Close other programs that use the GPU or "
         "system RAM and load it again."
     )
@@ -5428,6 +5428,18 @@ def _h3_residency_budget_bytes(
         return 0
 
 
+def _h3_initial_fit_canvas(fam: Any) -> tuple[int, int]:
+    """The clip size the load keeps blocks on the card for; every request fits them again. The largest preset, except
+    where the load was admitted for the RAM copies the default clip gives back: more blocks on the card, fewer in RAM."""
+    try:
+        from .video_minimax_h3 import h3_small_host
+        if _h3_released_floor_applies() and h3_small_host():
+            return fam.ui_default_resolution
+    except Exception:  # noqa: BLE001 -- unreadable RAM keeps the largest preset
+        pass
+    return max(fam.resolution_presets, key = lambda wh: wh[0] * wh[1])
+
+
 def _h3_resident_pin_deferral(
     fam: Any,
     denoiser: Any,
@@ -5465,7 +5477,7 @@ def _h3_resident_pin_deferral(
             )
 
         total = payload(denoiser)
-        big_w, big_h = max(fam.resolution_presets, key = lambda wh: wh[0] * wh[1])
+        big_w, big_h = _h3_initial_fit_canvas(fam)
         budget = _h3_residency_budget_bytes(
             types.SimpleNamespace(resident_bytes = lambda: 0),
             device,
@@ -18407,7 +18419,7 @@ class VideoBackend:
                             sum(pinned_sizes) / 1e9,
                             transformer_quant_engaged,
                         )
-                        # Residency sized for the largest preset at the default length; re-fitted per request.
+                        # Residency sized for _h3_initial_fit_canvas at the default length; re-fitted per request.
                         from .video_minimax_h3_residency import (
                             H3Residency,
                             h3_dit_resident_enabled,
@@ -18433,9 +18445,7 @@ class VideoBackend:
                                 from .video_minimax_h3_residency import defer_resident_block_pins
                                 try:
                                     residency = H3Residency(denoiser, device, logger = logger)
-                                    big_w, big_h = max(
-                                        fam.resolution_presets, key = lambda wh: wh[0] * wh[1]
-                                    )
+                                    big_w, big_h = _h3_initial_fit_canvas(fam)
                                     pin_deferred_budget = _h3_residency_budget_bytes(
                                         residency,
                                         device,
@@ -18534,9 +18544,7 @@ class VideoBackend:
                                     residency.te_share = h3_te_device_share(
                                         _te_for_yield, device, te_streamed, logger = logger
                                     )
-                                    big_w, big_h = max(
-                                        fam.resolution_presets, key = lambda wh: wh[0] * wh[1]
-                                    )
+                                    big_w, big_h = _h3_initial_fit_canvas(fam)
                                     residency.fit(
                                         h3_initial_fit_budget(
                                             pin_deferred_budget if pin_deferred else None,
@@ -20991,7 +20999,10 @@ class VideoBackend:
                         )
 
                         def check_host_ram(released_bytes: int) -> None:
-                            from .video_minimax_h3 import h3_host_ram_shortfall
+                            from .video_minimax_h3 import (
+                                h3_clip_beyond_default_gb,
+                                h3_host_ram_shortfall,
+                            )
 
                             # A conditioner read from its file has no host copy, and the floor above priced the one pool.
                             if state.te_from_file:
@@ -21018,6 +21029,9 @@ class VideoBackend:
                                 released_gb = released_bytes / 1e9
                                 if _h3_released_floor_applies()
                                 else 0.0,
+                                clip_gb = h3_clip_beyond_default_gb(
+                                    width, height, frames * batch_rows
+                                ),
                             )
                             if shortfall is not None:
                                 raise RuntimeError(shortfall)

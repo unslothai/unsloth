@@ -2535,6 +2535,12 @@ else:
     except Exception:
         pass
     try:
+        from .import_fixes import patch_trainer_zero_steps as _patch_zero_steps
+        _patch_zero_steps()
+        del _patch_zero_steps
+    except Exception:
+        pass
+    try:
         from .import_fixes import patch_align_special_tokens_baked_eos as _patch_baked_eos
         _patch_baked_eos()
         del _patch_baked_eos
