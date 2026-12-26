@@ -451,20 +451,26 @@ def _out_of_memory(error):
     return False
 
 
-def _beside(*path):
+def _lora_rounding():
     # By file: importing the unsloth package would patch the transformers this process quantizes with.
     import importlib.util
 
-    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), *path)
-    name = "_unsloth_" + path[-1].removesuffix(".py").lstrip("_")
-    spec = importlib.util.spec_from_file_location(name, source)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "lora_rounding.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_lora_rounding", source)
+    rounding = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rounding)
+    return rounding
 
 
-def _lora_rounding():
-    return _beside("models", "lora_rounding.py")
+def _shards():
+    # By file, for the same reason.
+    import importlib.util
+
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_compressed_shards.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_compressed_shards", source)
+    shards = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shards)
+    return shards
 
 
 def _grid(module, rounding):
@@ -557,7 +563,7 @@ def _export_from_files(args, auto_model):
         return False
     import contextlib
 
-    shards = _beside("_compressed_shards.py")
+    shards = _shards()
     names, factors, rounding, opened = set(), None, None, contextlib.nullcontext()
     if args.lora:
         from safetensors import safe_open

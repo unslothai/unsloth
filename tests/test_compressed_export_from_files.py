@@ -421,10 +421,7 @@ def test_a_lora_is_kept_and_a_full_card_does_not_stop_it(tmp_path, monkeypatch, 
             return quantize(names, todo, files, device, keep_lora)
 
         real._quantize = fails
-        beside = child._beside
-        monkeypatch.setattr(
-            child, "_beside", lambda *p: real if p == ("_compressed_shards.py",) else beside(*p)
-        )
+        monkeypatch.setattr(child, "_shards", lambda: real)
         monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
         monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     got, _ = _run(monkeypatch, tmp_path / "m", tmp_path / "new", "FP8_DYNAMIC", *lora)
@@ -456,10 +453,7 @@ def test_a_failed_export_leaves_no_files_and_loads_the_model(tmp_path, monkeypat
         return quantize(*args)
 
     monkeypatch.setattr(real, "_quantize", fails)
-    beside = child._beside
-    monkeypatch.setattr(
-        child, "_beside", lambda *p: real if p == ("_compressed_shards.py",) else beside(*p)
-    )
+    monkeypatch.setattr(child, "_shards", lambda: real)
     got, config = _run(monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC")
     said = capsys.readouterr().out
     assert "loading the whole model for this export" in said and "no such luck" in said
