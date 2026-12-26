@@ -107,7 +107,6 @@ def test_forward_gets_full_width_mm_token_type_ids(max_length, tmp_path):
         max_length = max_length,
         truncation_mode = "keep_end",
         max_prompt_length = None,
-        remove_unused_columns = False,
         dataset_num_proc = None,
     )
     cfg.dataset_num_proc = None

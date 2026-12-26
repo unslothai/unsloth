@@ -11,7 +11,7 @@ use crate::native_path_policy::{
     office_template_mime_type, reveal_target, ClassifiedPath, NativeArtifactKind,
 };
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -105,7 +105,6 @@ pub struct NativeDocumentFolderSelection {
 #[derive(Default)]
 struct NativeIntakeInner {
     tokens: HashMap<String, NativePathEntry>,
-    queued_intents: VecDeque<NativeIntent>,
     // Paths Rust saw land on the window, so the renderer can only register what the user dropped.
     recent_drops: HashMap<PathBuf, u64>,
 }
@@ -127,18 +126,6 @@ pub fn new_native_intake_state() -> NativeIntakeState {
 impl NativeIntakeState {
     pub fn lease_secret_env(&self) -> String {
         encode_secret_env(&self.lease_secret)
-    }
-
-    #[allow(dead_code)]
-    pub fn enqueue_model_path(
-        &self,
-        path: impl AsRef<Path>,
-        source_kind: NativePathSourceKind,
-    ) -> Result<NativeIntent, String> {
-        let intent = self.register_model_path(path, source_kind)?;
-        let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
-        inner.queued_intents.push_back(intent.clone());
-        Ok(intent)
     }
 
     fn register_model_path(
@@ -288,12 +275,6 @@ impl NativeIntakeState {
         Ok(entry)
     }
 
-    fn drain_intents(&self) -> Result<Vec<NativeIntent>, String> {
-        let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
-        prune_expired(&mut inner);
-        Ok(inner.queued_intents.drain(..).collect())
-    }
-
     fn entry_for_operation(
         &self,
         token: &str,
@@ -396,9 +377,6 @@ impl NativePathEntry {
 fn prune_expired(inner: &mut NativeIntakeInner) {
     let now = now_ms();
     inner.tokens.retain(|_, entry| entry.expires_at_ms > now);
-    inner
-        .queued_intents
-        .retain(|intent| intent.path.expires_at_ms > now);
 }
 
 pub(crate) fn ensure_main_window(webview: &tauri::Webview) -> Result<(), String> {
@@ -407,15 +385,6 @@ pub(crate) fn ensure_main_window(webview: &tauri::Webview) -> Result<(), String>
     } else {
         Err("Native path commands are only available to the main window.".to_string())
     }
-}
-
-#[tauri::command]
-pub fn drain_native_intents(
-    webview: tauri::Webview,
-    state: tauri::State<'_, NativeIntakeState>,
-) -> Result<Vec<NativeIntent>, String> {
-    ensure_main_window(&webview)?;
-    state.drain_intents()
 }
 
 #[tauri::command]

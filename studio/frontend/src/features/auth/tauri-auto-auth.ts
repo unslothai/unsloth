@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { isTauri } from "@/lib/api-base";
+import { getApiPort, isTauri } from "@/lib/api-base";
 import {
   clearAuthTokens,
   hasAuthToken,
@@ -93,7 +93,9 @@ async function doTauriAutoAuth(options: TauriAutoAuthOptions): Promise<boolean> 
 
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    const tokens = await invoke<DesktopAuthResponse>("desktop_auth");
+    const tokens = await invoke<DesktopAuthResponse>("desktop_auth", {
+      port: getApiPort(),
+    });
     if ("signed_out" in tokens) {
       tauriLoginRequired = true;
       clearAuthTokens();

@@ -1326,6 +1326,43 @@ def test_standard_gradient_checkpointing_gives_exact_gradients_in_a_fresh_proces
     assert out["diff"] <= 1e-6, out
 
 
+@needs_zoo_native
+def test_kept_layers_give_the_same_gradients_as_checkpointed_ones():
+    """The first, a middle or every layer keeps its activations; the others recompute and share its keys."""
+    from unsloth._gc_kwargs import _skip_aware_flag
+
+    def mark(kept):
+        for i, layer in enumerate(layers):
+            _skip_aware_flag(type(layer))
+            layer.__dict__["_unsloth_skip_checkpoint"] = i in kept
+
+    model = _tiny_model().train()
+    ids = torch.randint(0, 512, (2, 24), generator = torch.Generator().manual_seed(0))
+    model.gradient_checkpointing_enable()
+    layers = model.model.layers
+    runs = []
+    for layer in layers:
+        layer.register_forward_pre_hook(lambda *_: runs.append(1))
+
+    def grads(kept):
+        mark(kept)
+        assert [bool(l.gradient_checkpointing) for l in layers] == [
+            i not in kept for i in range(len(layers))
+        ]
+        runs.clear()
+        model.zero_grad(set_to_none = True)
+        model(input_ids = ids, labels = ids).loss.backward()
+        assert len(runs) == 2 * len(layers) - len(kept)  # a kept layer runs once
+        return {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
+
+    want = grads(set())
+    for kept in ({0}, {len(layers) // 2}, set(range(len(layers)))):
+        got = grads(kept)
+        assert got.keys() == want.keys()
+        for name in want:
+            torch.testing.assert_close(got[name], want[name], rtol = 0, atol = 1e-6, msg = name)
+
+
 def test_labels_with_logits_to_keep_score_the_kept_positions_against_their_own_targets():
     model = _tiny_model().eval()
     ids = torch.randint(0, 512, (2, 10))
