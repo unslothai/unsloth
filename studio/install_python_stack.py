@@ -8641,6 +8641,17 @@ def _ensure_security_floors() -> None:
             _note(f"warning: could not install {spec}; retrying on the next update")
 
 
+def _retry_security_floors() -> None:
+    """For an update that skips the dependency pass: tries again what the last one could not install."""
+    global USE_UV
+    if _uv_is_offline() or not _security_floor_specs():
+        return
+    with install_manifest.pass_lock() as uncontended:
+        if uncontended:
+            USE_UV = _bootstrap_uv()
+            _ensure_security_floors()
+
+
 def _venv_pip_is_usable() -> bool:
     """Checks pip metadata, not a spawn: floor is 23.0, or the trust-floor pip on Python 3.10 and up."""
     try:
@@ -13296,6 +13307,9 @@ if __name__ == "__main__":
         sys.exit(0 if _diffusers_main_needs_dependency_pass() else 1)
     if sys.argv[1:] == ["--add-missing-triton-helper"]:
         _add_missing_triton_helper()
+        sys.exit(0)
+    if sys.argv[1:] == ["--retry-security-floors"]:
+        _retry_security_floors()
         sys.exit(0)
     if any(_arg.startswith("-") for _arg in sys.argv[1:]):
         # Never let a malformed probe call fall through into a multi-gigabyte install.

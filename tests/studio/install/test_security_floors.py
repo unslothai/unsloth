@@ -94,6 +94,32 @@ def test_a_failed_install_warns_and_the_update_goes_on(venv, monkeypatch) -> Non
     assert len(notes) == len(ips._SECURITY_FLOORS)
 
 
+def test_an_update_that_skips_the_pass_tries_again(venv, monkeypatch, tmp_path) -> None:
+    installed, calls = venv
+    installed.update(OLD)
+    started: list[bool] = []
+    monkeypatch.setattr(ips, "_bootstrap_uv", lambda: bool(started.append(True)))
+    monkeypatch.setattr(ips.install_manifest, "venv_root", lambda: tmp_path)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    ips._retry_security_floors()
+    assert calls == started == []
+    monkeypatch.delenv("UV_OFFLINE")
+    ips._retry_security_floors()
+    ips._retry_security_floors()
+    assert calls == list(ips._SECURITY_FLOORS)
+    assert started == [True]
+
+
+@pytest.mark.parametrize("script", ["setup.sh", "setup.ps1"])
+def test_both_scripts_try_again_when_they_skip_the_pass(script) -> None:
+    text = (REPO_ROOT / "studio" / script).read_text(encoding = "utf-8")
+    skipped = text[text.index('step "python" "dependencies up to date"') :]
+    assert (
+        "--retry-security-floors"
+        in skipped[: skipped.index("\nfi\n" if script == "setup.sh" else "\n}\n")]
+    )
+
+
 def test_the_limits_agree_with_the_versions_windows_gets() -> None:
     """Windows installs only versions that Smart App Control accepted: a higher limit could never be met."""
     text = (ips.SINGLE_ENV / "constraints.txt").read_text(encoding = "utf-8")
