@@ -281,6 +281,52 @@ def test_a_decode_beside_a_desktop_is_whole_only_with_its_full_allowance(
         assert vae.decode(torch.zeros(1, 128, 16, 22, 40)) == (way,)
 
 
+@pytest.mark.parametrize("restart", [False, True])
+def test_one_decode_short_of_memory_does_not_keep_the_clip_size_tiled(
+    monkeypatch, tmp_path, restart
+):
+    import test_video_vae_untiled as whole
+    from core.inference import video_vae_untiled as U
+
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    monkeypatch.setattr(U, "_plan_budget", lambda *_a: 18000 << 20)
+    monkeypatch.setattr(U, "_plan_key", lambda *_a: "a card")
+    free_mib = [12828]
+    monkeypatch.setattr(U, "_free_bytes", lambda _device: free_mib[0] << 20)
+
+    def load():
+        vae = whole.FakeVAE()
+        setattr(vae, U.TIGHT_POOL_ATTR, True)
+        assert U.install_untiled_decode(whole._pipe(vae), "ltx-2.5")
+        return vae
+
+    vae, z = load(), torch.zeros(1, 128, 16, 22, 40)
+    assert vae.decode(z) == ("tiled",)
+    free_mib[0] = 17500  # the other program was closed
+    assert (load() if restart else vae).decode(z) == ("untiled",)
+
+
+def test_nvidia_with_its_encoder_in_the_file_decodes_as_before(
+    fake_runtime,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    pipe,
+):
+    from core.inference.video_vae_untiled import TIGHT_POOL_ATTR, TIGHT_TILES_ATTR
+
+    unified._unified_linux_host(
+        monkeypatch,
+        backend = "cuda",
+        vendor = "nvidia",
+        pool_total_gib = 48.0,
+        pool_free_gib = 44.0,
+        avail_ram_gib = 44.0,
+    )
+    _, status, started = unified._load_gguf(monkeypatch, tmp_path)
+    assert status["loaded"] is True and [k["resident"] for k in started] == [False]
+    assert not hasattr(pipe.vae, TIGHT_POOL_ATTR) and not hasattr(pipe.vae, TIGHT_TILES_ATTR)
+
+
 def test_which_loads_may_leave_them_in_the_file(monkeypatch):
     from core.inference import diffusion_memory as dm
 
@@ -440,7 +486,7 @@ def test_a_load_short_of_ram_still_maps_them(monkeypatch, tmp_path, stay):
     folder = tmp_path / "connectors"
     with reader.pread_safetensors(integrated_rocm = True) as installed:
         if not installed:
-            pytest.skip("this safetensors has no pread reader")
+            pytest.skip("safetensors before 0.8 has no pread reader")
         with reader.folders_stay_mapped(("connectors",) if stay else ()):
             connectors = _connectors(folder)
             other = _connectors(tmp_path / "vocoder")

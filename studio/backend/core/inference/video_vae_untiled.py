@@ -51,11 +51,10 @@ _WINDOWS_FREE: ContextVar[Optional[int]] = ContextVar(
 )
 
 
-# On the VAE of a load that shares the RAM and fits only with parts of it left in their files: other programs hold part of
-# the pool, and ROCm's allocator took 1.3 to 1.6 times what the decode itself needs. The decode asks for what is really free,
-# with the generic allowance.
+# On the VAE of a Ryzen AI load that fits only with parts left in their files: ROCm's allocator took 1.3 to 1.6 times what
+# the decode needs, so each decode runs whole only if the generic allowance is really free then. The kept plan stays whole.
 TIGHT_POOL_ATTR = "_unsloth_tight_pool"
-# On the VAE of such a load that leaves the text connectors in their file as well: its tiles get a wider allowance too.
+# On the VAE of such a load whose text connectors stay in their file too: its tiles get a wider allowance.
 TIGHT_TILES_ATTR = "_unsloth_tight_tiles"
 
 
@@ -1047,8 +1046,6 @@ def install_untiled_decode(
                 if budget is None:
                     budget = torch_free + _graph_room(pipe, device)
                     source = "free memory + graph pools"
-                elif getattr(vae, TIGHT_POOL_ATTR, False):
-                    budget = min(budget, free)
                 latch_new, extra = _natural(shape, itemsize, device, need, budget)
                 if logger is not None:
                     logger.info(

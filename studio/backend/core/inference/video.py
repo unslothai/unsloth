@@ -16995,7 +16995,7 @@ class VideoBackend:
                     vae_tiling = True
                 except Exception as exc:  # noqa: BLE001 -- tiling is an optimisation only
                     logger.warning("video.vae_tiling_failed: %s", exc)
-            if ltx25_staged_on_linux:
+            if ltx25_staged_on_linux and target.backend == "rocm":
                 from .video_vae_untiled import TIGHT_POOL_ATTR, TIGHT_TILES_ATTR
                 setattr(pipe.vae, TIGHT_POOL_ATTR, True)
                 setattr(pipe.vae, TIGHT_TILES_ATTR, ltx25_connectors_staged)
