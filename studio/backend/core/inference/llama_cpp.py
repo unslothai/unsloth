@@ -16206,9 +16206,7 @@ _KV_LEND_FREE_MIB_10 = (8704, 10 * 1024)
 _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
-# A 16 GB card that also shows a desktop, down to the 15,000 MiB free that were measured.
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
-# A 12 GB card that also shows a desktop: measured at 11,200 MiB free, planned from about 11,180 to 11,430.
 _FREE_MIB_12_DESKTOP = (11136, 11520)
 # Builds not logging this can abort or fail all later requests if KV grows on a full card or with an MTP draft.
 _KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
@@ -16919,7 +16917,7 @@ def _qwen4_step_kernels(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# On 12 and 16 GB, by micro-batch: the pool (MiB) the launch must have. UD-Q4_K_XL at 1024 gains on 12 GB (384), not on 16 GB (288).
+# Pool (MiB) per micro-batch. UD-Q4_K_XL at 1024 gains only on 12 GB, not on 16 GB.
 _QWEN4_STEP_SMALL_CARDS = {
     "qwen4-35b-a3b-ud-q4_k_xl": {"1024": 384, "1536": 0},
     "qwen4-35b-a3b-ud-iq3_xxs": {"1024": 0, "1536": 0},
