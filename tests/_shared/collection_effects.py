@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Test files that switch PyTorch's compiler off and pretend a GPU while they are loaded (tests/version_compat,
-tests/vllm_compat): what they changed is put back after loading and applied again only while their own tests run, so
-files of other folders in the same pytest run are not affected. The conftest.py of such a folder imports the hook and
-the fixture."""
+"""What a test file changes while it is loaded (compiler off, pretended GPU) applies only while its own tests run.
+The conftest.py of such a folder imports the hook and the fixture."""
 
 import os
 import sys
@@ -16,8 +14,7 @@ _CHANGES = {}  # path of a test file: [(index into _places(), name, value inside
 
 
 def _places():
-    """(name, dict to read, function(key, value or _GONE)) of everything _zoo_aggressive_cuda_spoof.apply() and the
-    files themselves touch."""
+    """(values, function(key, value or _GONE)) of what _zoo_aggressive_cuda_spoof.apply() and the files touch."""
 
     def attributes(owner):
         def put(key, value):
@@ -58,16 +55,14 @@ def _places():
 
 
 def _compiler_as_outside(known):
-    """torch._dynamo.config reads TORCH_COMPILE_DISABLE when it is first imported: imported by one of these files, it would
-    stay off for the rest of the run."""
+    """torch._dynamo.config reads TORCH_COMPILE_DISABLE only when it is first imported."""
     config = sys.modules.get("torch._dynamo.config")
     if config is not None and not known:
         config.disable = os.environ.get("TORCH_COMPILE_DISABLE", "0") == "1"
 
 
 def _ask_again():
-    """Transformers keeps the first answer of its device checks, for example whether the GPU has bf16: it has to ask again
-    once the pretended GPU came or went."""
+    """Transformers keeps the first answer of its device checks, for example whether the GPU has bf16."""
     checks = sys.modules.get("transformers.utils.import_utils")
     for name, check in list(vars(checks).items()) if checks is not None else ():
         if name.startswith("is_torch_") and hasattr(check, "cache_clear"):
