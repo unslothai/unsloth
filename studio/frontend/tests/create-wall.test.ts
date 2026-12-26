@@ -9,9 +9,9 @@ import type { LibraryItem } from "../src/features/library/api.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 register("./bundler-resolver.mjs", import.meta.url);
-const { columnCount, columnSpots, gridSpots, nearView, spotBeside, spotInColumn, wallHeight } =
+const { columnCount, columnSpots, gridSpots, nearView, spotBeside, spotInColumn, tabStop, wallHeight } =
   await import("../src/features/create/wall-layout.ts");
-const { clockText, finishedItem, originOn, pastPromptItems, starredGroups, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
+const { clockText, finishedItem, making, originOn, pastPromptItems, ready, starredGroups, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
   await import("../src/features/create/wall-items.ts");
 
 const item = (id: string, extra: Partial<LibraryItem> = {}) =>
@@ -56,6 +56,22 @@ test("arrow keys go along the column and to the tile most level beside it", () =
   const spots = columnSpots([1, 2, 0.5, 1, 1, 1], 824, 4, 8);
   assert.deepEqual([spotInColumn(spots, 0, 1), spotInColumn(spots, 4, -1), spotInColumn(spots, 2, 1)], [5, 1, null]);
   assert.deepEqual([spotBeside(spots, 0, 1), spotBeside(spots, 5, 1), spotBeside(spots, 4, 1), spotBeside(spots, 3, 1)], [1, 4, 2, null]);
+});
+
+test("Tab stops at one tile: the last used while it is drawn, else the first in view", () => {
+  const spots = columnSpots(Array(400).fill(1), 800, 4, 0);
+  assert.equal(tabStop(spots, 10_000, 600, 203), 203);
+  assert.equal(tabStop(spots, 10_000, 600, 0), 200, "scrolled far away");
+  assert.equal(tabStop(spots, 10_000, 600, -1), 200, "nothing used yet");
+  assert.equal(tabStop([], 0, 600, -1), -1);
+});
+
+test("a run says that it started and what it made, and nothing when it made nothing", () => {
+  assert.equal(making("image", 1), "Making 1 picture");
+  assert.equal(making("video", 2), "Making 2 videos");
+  assert.equal(ready("image", ["a red boat"]), "Ready: a red boat");
+  assert.equal(ready("audio", ["one", "two"]), "2 clips ready");
+  assert.equal(ready("image", []), "");
 });
 
 test("sounds sit in even cells", () => {

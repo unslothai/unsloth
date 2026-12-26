@@ -41,6 +41,7 @@ export function GalleryItemMenu({
   active = true,
   open: openProp,
   onOpenChange,
+  tabIndex,
   className,
 }: {
   archived?: boolean;
@@ -58,6 +59,7 @@ export function GalleryItemMenu({
   active?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  tabIndex?: number;
   className?: string;
 }) {
   // Controlled: the menu portals to body, so the inert page wrapper cannot contain it.
@@ -86,6 +88,7 @@ export function GalleryItemMenu({
         <Button
           size={overlay || row ? "icon-xs" : "icon-sm"}
           variant="ghost"
+          tabIndex={tabIndex}
           title="More"
           aria-label={`More actions for this ${noun}`}
           onKeyDown={() => {

@@ -33,6 +33,7 @@ export function WallTileMenu({
   open,
   onOpenChange,
   leadingItems,
+  tabIndex,
   className,
 }: {
   item: LibraryItem;
@@ -41,6 +42,7 @@ export function WallTileMenu({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   leadingItems?: ReactNode;
+  tabIndex?: number;
   className?: string;
 }) {
   const navigate = useNavigate();
@@ -49,6 +51,7 @@ export function WallTileMenu({
   return (
     <GalleryItemMenu
       variant="overlay"
+      tabIndex={tabIndex}
       className={className}
       noun={media === "audio" ? "clip" : (media ?? "file")}
       active={active}
