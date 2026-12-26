@@ -662,6 +662,41 @@ class FileHistory:
                 (workdir, chat_id, rel, digest),
             ).fetchone()
 
+    def last_wrote(self, chat_id, workdir, rel, digest) -> bool:
+        workdir = os.path.realpath(workdir)
+        with self._lock:
+            if rel not in _probe(workdir, [rel]) or not self.no_other_chat_wrote(
+                chat_id, workdir, rel, digest
+            ):
+                return False
+            own = {
+                left
+                for (left,) in self._db.execute(
+                    "SELECT digest FROM chat_files WHERE chat_id=? AND rel_path=?", (chat_id, rel)
+                )
+            }
+            own |= self.last_written(chat_id, workdir).get(rel, set())
+            own.discard(None)
+            if digest in own:
+                return True
+            now = self._load_state(workdir).get(rel)
+            known = (now.kind, now.blob) if now else ("absent", None)
+            # Back through the user's changes. A gap is a write whose record is gone, with its chat or by age.
+            for chat, unsure, *before, kind, blob in self._db.execute(
+                "SELECT c.chat_id, c.ambiguous, fv.before_kind, fv.before_blob, fv.after_kind, fv.after_blob"
+                " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+                " WHERE c.workdir=? AND fv.rel_path=? ORDER BY c.id DESC",
+                (workdir, rel),
+            ):
+                if (kind, blob) != known or kind == "absent":
+                    return False
+                if blob in own:
+                    return True
+                if chat is not None:
+                    return chat == chat_id and not unsure
+                known = tuple(before)
+            return known[1] in own
+
     def latest(self) -> int:
         with self._lock:
             return self._db.execute(

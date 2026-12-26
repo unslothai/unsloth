@@ -131,7 +131,7 @@ _OPENAI_RESPONSES_FIXED_SAMPLING_MODEL = re.compile(
     r"o\d+(?:[-.]|$)|codex-mini(?:[-.]|$))"
 )
 _OPENAI_NON_REASONING_CHAT_ALIAS = re.compile(r"-chat(?:-latest)?$")
-_EDIT_RECEIPT = re.compile(r"Edited (?:\./)?([^\r\n]+) \([1-9]\d* replacements?\)(?:\n|$)")
+_EDIT_RECEIPT = re.compile(r"Edited \./([^\r\n]+) \([1-9]\d* replacements?\)(?:\n|$)")
 # RFC 3986 bars unencoded []{}|\^; typographic quotes and CJK punctuation end a URL in prose.
 _QUESTION_URL = re.compile(
     r"https?://[^\s<>\"`\x00\[\]{}|\\^\u00ab\u00bb\u2018-\u201f\u3000-\u303f\uff00-\uffef]+",
@@ -470,14 +470,17 @@ def _chat_file(
     from routes.inference import _contained_sandbox_path
 
     try:
-        folder, path = _contained_sandbox_path(session, name)
+        folder, _ = _contained_sandbox_path(session, name)
+        path = os.path.join(folder, *name.split("/"))
         # Read once: code the chat left running can put a link in the file's place.
         with _open_regular(path) as source:
             data = source.read(MAX_BYTES + 1)
         digest = hashlib.sha256(data).hexdigest()
-        # A project's chats share a folder, so another one can have saved over the name.
-        own = file_history.store().no_other_chat_wrote(thread_id, folder, name, digest)
-        if len(data) > MAX_BYTES or digest == original or not own:
+        history = file_history.store()
+        # The chats of a project share its folder. The history has no attachments.
+        shared = session != thread_id and not original
+        own = history.last_wrote if shared else history.no_other_chat_wrote
+        if len(data) > MAX_BYTES or digest == original or not own(thread_id, folder, name, digest):
             return ""
         with tempfile.TemporaryDirectory() as spare:
             copy = os.path.join(spare, os.path.basename(path))

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -65,6 +66,10 @@ def _files_in(prompts: dict) -> str:
         r"<user_attachments>\n(.*?)\n</user_attachments>", _text(prompts, "synthesis"), re.DOTALL
     )
     return "\n".join(blocks)
+
+
+def _block(name, text) -> str:
+    return f"{TITLE}<attachment name={name}>\n{text.strip()}\n</attachment>"
 
 
 def _forget_run():
@@ -403,6 +408,141 @@ def test_a_project_file_another_chat_saved_over_stays_out(chats, monkeypatch):
     prompts, _ = _research(monkeypatch, _made("report.md", session = "project-p1"))
 
     assert _files_in(prompts) == ""
+
+
+@pytest.mark.parametrize("theirs", [False, True])
+def test_a_moved_copy_is_not_looked_for_in_the_projects_next_folder(
+    chats, monkeypatch, tmp_path, theirs
+):
+    chats.project("p1")
+    chats.edit("thread-1", "report.md", ARTICLE)
+    chats.move("thread-1", "p1")
+    (tmp_path / "next").mkdir()
+    chats.project("p1", tmp_path / "next")
+    _write(chats, "report.md", "LOTUS-184 is another report." if theirs else ARTICLE, "project-p1")
+    prompts, _ = _research(monkeypatch, _made("report.md"))
+
+    assert _files_in(prompts) == ("" if theirs else _block("report.md", ARTICLE))
+
+
+@pytest.mark.parametrize("project", [None, "p1"])
+@pytest.mark.parametrize("tool", ["python", "edit_file"])
+def test_a_link_to_another_file_of_the_folder_is_not_followed(chats, monkeypatch, project, tool):
+    session = "thread-1"
+    if project:
+        chats.project(project)
+        chats.chat("thread-2", project)
+        chats.move("thread-1", project)
+        session = f"project-{project}"
+    chats.edit("thread-2" if project else "thread-1", "other/theirs.md", "LOTUS-184 is theirs.")
+    chats.edit("thread-1", "report.md", ARTICLE)
+    text = chats.edit("thread-1", "report.md", "1791", old = "1788")
+    path = chats.folder(session) / "report.md"
+    path.unlink()
+    path.symlink_to(path.parent / "other" / "theirs.md")
+    names = ["report.md"] if tool == "python" else []
+    prompts, _ = _research(monkeypatch, _made(*names, session = session, tool = tool, text = text))
+
+    assert _files_in(prompts) == ""
+
+
+@pytest.mark.parametrize("project", [None, "p1"])
+def test_an_edit_outside_the_folder_reads_no_file_of_the_same_name(
+    chats, monkeypatch, tmp_path, project
+):
+    from core.inference import tools
+
+    session = "thread-1"
+    if project:
+        chats.project(project)
+        chats.move("thread-1", project)
+        session = f"project-{project}"
+    chats.edit("thread-1", "report.md", ARTICLE)
+    outside = tmp_path / "report.md"
+    outside.write_text("Three arches.")
+    text = tools.execute_tool(
+        "edit_file",
+        {"path": str(outside), "edits": [{"old_string": "Three", "new_string": "Four"}]},
+        session_id = session,
+        thread_id = "thread-1",
+        disable_sandbox = True,
+    )
+    assert outside.read_text() == "Four arches." and text.startswith("Edited report.md (")
+    prompts, _ = _research(monkeypatch, _made(session = session, tool = "edit_file", text = text))
+
+    assert _files_in(prompts) == ""
+
+
+@pytest.mark.parametrize("then", ["deleted", "too large to keep", "too old", "moved on"])
+def test_another_chats_text_stays_out_when_its_record_is_gone(chats, monkeypatch, then):
+    from core.inference import file_history
+
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.move("thread-1", "p1")
+    chats.edit("thread-1", "report.md", ARTICLE)
+    if then == "too large to keep":
+        monkeypatch.setattr(file_history, "MAX_FILE_BYTES", len(ARTICLE))
+    if then == "too old":
+        monkeypatch.setattr(file_history, "CHAT_CAP_CHECKPOINTS", 1)
+    chats.edit("thread-2", "report.md", "LOTUS-184, now by the other chat.", old = "BIRCH-114")
+    if then == "too old":
+        chats.edit("thread-2", "notes.md", "Later.")
+    if then == "deleted":
+        file_history.store().delete_chat("thread-2")
+    if then == "moved on":
+        chats.project("p2")
+        chats.move("thread-1", "p2")
+        assert "LOTUS-184" in (chats.folder("project-p2") / "report.md").read_text()
+    prompts, _ = _research(monkeypatch, _made("report.md", session = "project-p1"))
+
+    assert _files_in(prompts) == ""
+
+
+@pytest.mark.parametrize("noticed", [False, True])
+@pytest.mark.parametrize("moved", [False, True])
+def test_the_users_own_changes_to_a_project_file_are_read(chats, monkeypatch, noticed, moved):
+    chats.project("p1")
+    if not moved:
+        chats.move("thread-1", "p1")
+    chats.edit("thread-1", "report.md", ARTICLE)
+    if moved:
+        chats.move("thread-1", "p1")
+        chats.edit("thread-1", "report.md", "Paul", old = "Peter")
+    path = chats.folder("project-p1") / "report.md"
+    path.write_text(path.read_text().replace("1788", "1791"))
+    if noticed:
+        chats.edit("thread-1", "report.md", "bridge, 1791,", old = "bridge")
+        path.write_text(path.read_text() + "By hand.")
+    prompts, _ = _research(monkeypatch, _made("report.md", session = "project-p1"))
+
+    assert "1791" in _files_in(prompts) and ("By hand." in _files_in(prompts)) is noticed
+
+
+def test_a_project_file_made_anew_or_by_nobody_known_is_not_the_chats(chats):
+    from core.inference import file_history
+
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.move("thread-1", "p1")
+    folder = chats.folder("project-p1")
+    store = file_history.store()
+
+    def own(name):
+        digest = hashlib.sha256((folder / name).read_bytes()).hexdigest()
+        return store.last_wrote("thread-1", str(folder), name, digest)
+
+    (folder / "user.md").write_text("By hand.")
+    for name in ("anew.md", "Case.md", "mine.md"):
+        chats.edit("thread-1", name, ARTICLE)
+    assert (own("mine.md"), own("anew.md"), own("user.md")) == (True, True, False)
+    (folder / "anew.md").unlink()
+    chats.edit("thread-1", "anew.md", "x", old = "y")
+    (folder / "anew.md").write_text("By hand.")
+    assert not own("anew.md")
+    os.rename(folder / "Case.md", folder / "case.md")
+    digest = hashlib.sha256(ARTICLE.encode()).hexdigest()
+    assert not store.last_wrote("thread-1", str(folder), "Case.md", digest)
 
 
 def test_a_shared_project_copy_changed_by_another_chat_stays_out(chats, monkeypatch):
