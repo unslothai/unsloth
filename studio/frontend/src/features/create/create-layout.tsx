@@ -373,7 +373,7 @@ export function CreateHeader({
         )}
       >
         {!isMobile && (
-          <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 justify-self-start">
+          <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 max-w-full items-center gap-1.5 justify-self-start">
             {backButton}
             {model}
           </div>
