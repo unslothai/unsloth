@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persisted opt-in for reranking document search results (Settings > Documents & RAG)."""
-
 from __future__ import annotations
 
 import threading
@@ -11,9 +9,9 @@ import time
 RERANKER_SETTING_KEY = "rag_reranker_enabled"
 
 _CACHE_TTL_S = 2.0
-# One reranker per process, so the switch is installation-wide: read from the owner's store whoever is asking.
-_cached: list = []  # [(monotonic time, value)]
-# A read that overlapped a write must not cache the pre-write value.
+# One reranker per process.
+_cached: list = []
+# A read overlapping a write must not cache the old value.
 _generation = 0
 _lock = threading.Lock()
 

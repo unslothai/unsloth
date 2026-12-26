@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Probe-gated torch 2.14 gcd proof backport, only False to True; UNSLOTH_DIFFUSION_INDUCTOR_BACKPORTS=0 off."""
+"""Probe-gated torch 2.14 gcd proof backport: only turns False to True."""
 
 from __future__ import annotations
 

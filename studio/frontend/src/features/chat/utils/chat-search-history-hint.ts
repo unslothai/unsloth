@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Tells "no chats" from "not indexed" on first open; never store counts or text.
+// Never store counts or text.
 const CHAT_SEARCH_HAS_ROWS_KEY = "unsloth_chat_search_has_rows";
 
 const EMPTY_HINT_TTL_MS = 12 * 60 * 60 * 1000;
@@ -21,7 +21,7 @@ export function rememberChatSearchHasRows(hasRows: boolean): void {
   try {
     store.setItem(CHAT_SEARCH_HAS_ROWS_KEY, hasRows ? "1" : `0.${Date.now()}`);
   } catch {
-    // Only a hint: a full quota costs one open a resize, not correctness.
+    // A hint.
   }
 }
 
@@ -34,7 +34,7 @@ export function forgetChatSearchHasRows(): void {
   }
 }
 
-/** null means unknown, not empty. */
+/** null: unknown. */
 export function chatSearchHadRows(): boolean | null {
   const store = storage();
   if (!store) return null;

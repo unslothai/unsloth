@@ -10,6 +10,7 @@ import contextvars
 import dataclasses
 import functools
 import hashlib
+import heapq
 import itertools
 import logging
 import json
@@ -2843,6 +2844,8 @@ LATER_RECALL_PREFIX = "conv_recall_later_"
 _LATER_SHARE = 0.6
 _LATER_WORDS = 2
 _LATER_CHANCE = 3.33
+_SEVERAL_SHARE = 0.5
+_SEVERAL_CHANCE = 3.0
 
 
 def _singular(word: str) -> str:
@@ -2921,6 +2924,87 @@ def _good_parts(conn, scope: str, words: list[str]) -> tuple[dict, set]:
         return (dict(filter(None, parts)), {parts[at][0] for at in good}) if good else ({}, good)
 
 
+def _several_answer(conn, scope: str, words: list[str], on_branch) -> bool:
+    """Whether a few parts together answer a question about several facts.
+
+    Each adds a stretch of neighbouring words of the question that is rarer than one part by chance;
+    together they beat a chance match at any place of the question and hold a good share of it."""
+    if len(words) < 2 * _LATER_WORDS:
+        return False
+    with _word_parts_lock:
+        parts, places = _parts_by_word(conn, scope)
+        # Copies: another request appends to the places, though never to this list of parts.
+        copies = [
+            [
+                places[form][:]
+                for form in ((word, word + "s") if len(word) > 2 else (word,))
+                if form in places
+            ]
+            for word in words
+        ]
+    total = len(parts) - parts.count(None)
+    if total < 2:
+        return False
+    found = [{at for some in forms for at in some if parts[at]} for forms in copies]
+    rare = [math.log((total + 1) / (len(at) + 0.5)) for at in found]
+    needed = _SEVERAL_SHARE * sum(rare)
+    share: dict[int, float] = {}
+    for n, at in enumerate(found):
+        for part in at:
+            share[part] = share.get(part, 0.0) + rare[n]
+    if sum(heapq.nlargest(config.CONVERSATION_ARCHIVE_TOP_K, share.values())) < needed:
+        return False
+    held: dict[int, set] = {}
+    for n in range(1, len(words)):
+        for at in found[n - 1] & found[n]:
+            held.setdefault(at, set()).update((n - 1, n))
+
+    def added(at: int, left: set) -> float:
+        weight = stretch = 0.0
+        size, last = 0, -1
+        for n in [*sorted(held[at] & left), None]:
+            if n != last + 1:
+                if size >= _LATER_WORDS and stretch >= math.log(total):
+                    weight += stretch
+                size, stretch = 0, 0.0
+            if n is not None:
+                size, stretch, last = size + 1, stretch + rare[n], n
+        return weight
+
+    everything = set(range(len(words)))
+    first = {at: added(at, everything) for at in held}
+
+    def together() -> list[int]:
+        left, weight, chosen, covered = set(everything), 0.0, [], set()
+        queue = [(-more, at) for at, more in first.items() if more]
+        heapq.heapify(queue)
+        while queue and len(chosen) < config.CONVERSATION_ARCHIVE_TOP_K:
+            _, at = heapq.heappop(queue)
+            more = added(at, left)
+            # Taken words only lower what a part adds.
+            if queue and more < -queue[0][0]:
+                heapq.heappush(queue, (-more, at))
+                continue
+            if not more:
+                break
+            chosen.append(at)
+            left -= held[at]
+            weight += more
+            covered.update(n for n in everything if at in found[n])
+            chance = len(chosen) * math.log(total * len(words)) + _SEVERAL_CHANCE
+            if len(chosen) > 1 and weight >= chance and sum(rare[n] for n in covered) >= needed:
+                return chosen
+        return []
+
+    while chosen := together():
+        gone = [at for at in chosen if not on_branch(parts[at][1])]
+        if not gone:
+            return True
+        for at in gone:
+            del first[at]
+    return False
+
+
 def holds_an_answer(
     thread_id: str,
     query: str,
@@ -2935,19 +3019,23 @@ def holds_an_answer(
         conn = rag_db.get_connection()
         scope = store.conversation_archive_scope(thread_id)
         document, good = _good_parts(conn, scope, words)
+        branch: list = []
+
+        def on_branch(document_id: str) -> bool:
+            if not branch:
+                branch.extend(_recall_transcript(branch_messages, thread_id))
+            transcript, index, live = branch
+            return not transcript or _document_on_live_branch(
+                conn, document_id, transcript, live, index
+            )
+
         if not good:
-            return False
-        transcript, index, live = _recall_transcript(branch_messages, thread_id)
+            return _several_answer(conn, scope, words, on_branch)
         shown = 0
         for hit in _focused_lexical(
             conn, scope, query, config.effective_embedding_model(), _BRANCH_FILTER_MAX_CANDIDATES
         ):
-            if hit.chunk_id not in document or (
-                transcript
-                and not _document_on_live_branch(
-                    conn, document[hit.chunk_id], transcript, live, index
-                )
-            ):
+            if hit.chunk_id not in document or not on_branch(document[hit.chunk_id]):
                 continue
             if hit.chunk_id in good:
                 return True

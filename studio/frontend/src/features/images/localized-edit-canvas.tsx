@@ -31,7 +31,7 @@ export function LocalizedEditCanvas({
   resetKey: number;
   onLayerChange: (dataUrl: string | null) => void;
   onColorsChange: (names: string[]) => void;
-  /** "Mask from text" result for paint and mask modes; each new key draws on the layer once. */
+  /** "Mask from text" result; each new key draws on the layer once. */
   applyMask?: AppliedMask | null;
 }) {
   const dispRef = useRef<HTMLCanvasElement | null>(null);
@@ -182,7 +182,7 @@ export function LocalizedEditCanvas({
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // setPointerCapture can throw on synthetic events; ignore.
+      // Can throw on synthetic events.
     }
     const p = toNatural(e);
     last.current = p;

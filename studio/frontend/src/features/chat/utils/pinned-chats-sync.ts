@@ -27,7 +27,7 @@ export interface PinnedChatsSyncOptions {
   writePending?: (operations: PinOperation[]) => void;
   isRetryable?: (error: unknown) => boolean;
   publish: (ids: string[]) => void;
-  /** editLost: change dropped, else stays queued and retries. */
+  /** editLost: change dropped, else it retries. */
   onError?: (error: unknown, editLost: boolean) => void;
 }
 
@@ -195,7 +195,7 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
     if (options.migrateLegacy) {
       result = await options.migrateLegacy(legacy);
     } else if (ids === undefined) {
-      // Never claim an empty setting before importing legacy pins.
+      // Never claim an empty setting before legacy pins import.
       result = (await options.compareAndSet(undefined, legacy)).pinnedIds;
     } else {
       return ids;
@@ -245,7 +245,7 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
         // Rebases must not resend intents another tab cancelled.
         restore();
       } catch {
-        // Unreadable journal: keep the in-memory queue.
+        // Unreadable: keep the in-memory queue.
       }
       if (!pending.some((entry) => entry.operationId === operation.operationId)) {
         return;
@@ -302,7 +302,7 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
       confirmed = ids;
       loaded = ids !== undefined;
     } catch {
-      // Keep last confirmed state and durable optimistic intents.
+      // Keep confirmed state and queue.
     }
     if (epoch === generation) {
       publish();
@@ -316,7 +316,7 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
     try {
       restore();
     } catch {
-      // Unreadable journal: keep the in-memory queue.
+      // Unreadable: keep the in-memory queue.
     }
     if (!pending.some((entry) => entry.operationId === operation.operationId)) {
       return;
@@ -380,7 +380,7 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
         const serverId = entry.serverId ?? entry.operationId;
         // The unpin fences it: another tab may have sent it.
         superseded.push(serverId);
-        // New journal ID, same server ID, queued before the fencing unpin.
+        // New journal ID, same server ID, before the unpin.
         return ids.length === 0
           ? []
           : [{ ...entry, ids, operationId: createNavigationNonce(), serverId }];
@@ -392,7 +392,7 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
       if (next.length > 10_000) {
         throw new PinnedChatsValidationError("Too many pending pin changes");
       }
-      // Persist before the UI shows success: navigation may follow at once.
+      // Persist before the UI shows success: navigation may follow.
       persist(next);
       pending = next;
       publish();

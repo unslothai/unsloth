@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Per-second time voids llama-server's prompt cache.
+// Per-second time voids the prompt cache.
 
 export const SYSTEM_PROMPT_CLOCK_REFRESH_MINUTES = 60;
 
-// "0" resolves on every send.
+// "0" resolves per send.
 export const SYSTEM_PROMPT_CLOCK_MINUTES_KEY = "unsloth_system_prompt_clock_minutes";
 
 const MAX_PINNED_THREADS = 256;
@@ -22,7 +22,7 @@ function refreshMinutes(): number {
       }
     }
   } catch {
-    // storage unavailable: keep default
+    // ignore
   }
   return SYSTEM_PROMPT_CLOCK_REFRESH_MINUTES;
 }

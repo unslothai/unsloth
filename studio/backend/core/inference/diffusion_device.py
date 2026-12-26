@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Device/dtype policy: Apple Silicon maps to MPS and ROCm to cuda; torch imported lazily."""
+"""Device/dtype policy: ROCm maps to cuda; torch imported lazily."""
 
 from __future__ import annotations
 
@@ -230,7 +230,7 @@ def install_vae_sync(
     *,
     logger: Any = None,
 ) -> bool:
-    """Sync per VAE call: queued work pins Metal buffers, and empty_cache can't free them."""
+    """Queued work pins Metal buffers, and empty_cache can't free them."""
     if target.device != "mps":
         return False
     vae = getattr(pipe, "vae", None)
@@ -256,7 +256,7 @@ def install_vae_sync(
 
 
 VAE_BF16_DECODE_ENV = "UNSLOTH_VIDEO_VAE_BF16_DECODE"
-# RDNA3 and RDNA4 have bf16 WMMA; RDNA2 and older have no bf16 matrix path.
+# RDNA3 and RDNA4 have bf16 WMMA; RDNA2 and older do not.
 _ROCM_BF16_DECODE_ARCH_PREFIXES = ("gfx11", "gfx12")
 
 
@@ -350,7 +350,7 @@ def install_rocm_vae_bf16_decode(
     if mode == "weights":
         for part in parts:
             part.to(torch.bfloat16)
-            # Covers paths that reach the decoder without vae.decode, such as custom tiled decode.
+            # Covers paths that reach the decoder without vae.decode.
             part.register_forward_pre_hook(_cast_float_args(torch, torch.bfloat16))
 
         def _bf16_decode(z: Any, *args: Any, **kwargs: Any) -> Any:
@@ -670,7 +670,7 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
 
 
 def physical_gpu_id_for_ordinal(ordinal: Optional[int]) -> Optional[int]:
-    """Physical ids are the UI's index space; under CUDA_VISIBLE_DEVICES=1,0 ordinal 0 is physical 1."""
+    """Physical ids are the UI's index space."""
     if ordinal is None:
         return None
     try:
@@ -723,7 +723,7 @@ def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
     # CUDA stops a mask at an entry naming no card, so later ids are not ordinals.
     if not {d.get("index") for d in devices} >= set(visible):
         return None
-    # Only cards at least as capable as ordinal 0; older ones may lack torch kernels/precision.
+    # Cards older than ordinal 0 may lack torch kernels/precision.
     floor = caps.get(visible[0])
     if floor is None:
         return None
@@ -811,7 +811,7 @@ def _smi_rows(hw: Any) -> Optional[dict]:
 def smi_free_total_mib(
     ordinal: int, *, unreserved: bool = False
 ) -> tuple[Optional[int], Optional[int]]:
-    """unreserved reads memory.free, since total minus used counts driver-reserved memory as free."""
+    """unreserved reads memory.free: total minus used counts driver-reserved memory as free."""
     try:
         from utils.hardware import hardware as hw
 
@@ -1154,7 +1154,7 @@ def _cuda_or_rocm_target(
             bf16_ok = False
         dtype = torch.bfloat16 if bf16_ok else torch.float16
     else:
-        # bf16 needs Ampere+ capability: pre-Ampere claims support but emulates slowly.
+        # Pre-Ampere claims bf16 support but emulates slowly.
         try:
             major = (
                 torch.cuda.get_device_capability()
@@ -1267,7 +1267,7 @@ def _total_ram_bytes() -> Optional[int]:
 def _mps_cap_disabled() -> bool:
     if MPS_HIGH_WATERMARK_ENV in os.environ and os.environ.get(MPS_HIGH_WATERMARK_ENV) != "0.0":
         return True
-    # The oversized-load opt-in skips the unified-memory guard, so leave the allocator unbounded.
+    # The oversized-load opt-in leaves the allocator unbounded.
     return os.environ.get("UNSLOTH_DIFFUSION_ALLOW_OVERSIZED_LOAD", "").strip().lower() in (
         "1",
         "true",
@@ -1309,7 +1309,7 @@ def _mps_or_cpu_target(torch: Any) -> DiffusionDeviceTarget:
 
     if mps_available:
         user_ratio = MPS_HIGH_WATERMARK_ENV in os.environ
-        # Read once, when torch builds the allocator; apply_mps_memory_cap() sets the finite cap.
+        # Read once, when torch builds the allocator.
         os.environ.setdefault(MPS_HIGH_WATERMARK_ENV, "0.0")
         # Never silent float16: DiT activations overflow to inf, then NaN.
         dtype = torch.bfloat16 if _mps_supports_bfloat16(torch) else torch.float32
@@ -1329,7 +1329,7 @@ def _mps_or_cpu_target(torch: Any) -> DiffusionDeviceTarget:
 
 
 def apply_cpu_render_threads(device: Any) -> Optional[int]:
-    """Torch threads are per thread: call from the render thread."""
+    """Per-thread: call from the render thread."""
     if str(device).split(":")[0] != "cpu":
         return None
     if any(os.environ.get(name, "").strip() for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS")):
