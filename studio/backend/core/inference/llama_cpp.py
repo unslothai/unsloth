@@ -18568,14 +18568,14 @@ def _spill_mtp_paging_stands_down(
     env: Optional[Mapping[str, str]] = None,
     backend: Optional[str] = None,
 ) -> bool:
-    """Unreadable RAM keeps MTP; ROCm keeps it unless the switch is on, as it measured faster there (#24781)."""
+    """Unreadable RAM keeps MTP; ROCm (faster there, #24781) and Vulkan (unmeasured) keep it unless switched on."""
     if host_need_bytes is None or host_avail_mib is None or host_need_bytes <= 0:
         return False
     env = os.environ if env is None else env
     _switch = str(env.get(_SPILL_MTP_PAGING_OFF_ENV, "")).strip().lower()
     if _switch in ("0", "false", "no", "off"):
         return False
-    if backend == "rocm" and _switch not in ("1", "true", "yes", "on"):
+    if backend in ("rocm", "vulkan") and _switch not in ("1", "true", "yes", "on"):
         return False
     if str(env.get(_SPEC_ON_DISK_SPILL_ENV, "")).strip().lower() in ("1", "true", "yes", "on"):
         return False
@@ -54186,6 +54186,27 @@ class LlamaCppBackend:
                         elif _rocm_try_mapped:
                             _fit_load_mode, _pin_refused = self._FIT_LOAD_MODE, False
                             _moe_cache_ram_ok, _moe_cache_lazy_table = _rocm_pin_plan
+                    if (
+                        is_vulkan_backend
+                        and _moe_spill_discrete_gpu
+                        and _mtp_will_engage
+                        and _engaged_is_mtp
+                        and self.n_moe_layers > 0
+                        and _fit_load_mode != self._FIT_LOAD_MODE
+                    ):
+                        # Vulkan is never a cache candidate, so nothing above prices its paging.
+                        try:
+                            _vk_expert_bytes = (
+                                self._gguf_tensor_scan(model_path) or (None, {}, 0)
+                            )[2]
+                            _vk_short = _fitter_vram_shortfall()
+                        except Exception as e:  # noqa: BLE001 -- unpriced keeps MTP
+                            logger.debug(f"MTP paging check: shortfall unpriced ({e})")
+                            _vk_expert_bytes, _vk_short = 0, None
+                        if _vk_expert_bytes and _vk_short:
+                            _moe_cache_refused_need = _moe_cache_host_expert_bytes(
+                                _vk_expert_bytes, _vk_short
+                            ) + int(_fit_load_mode_kwargs.get("host_only_bytes") or 0)
                     if _rocm_pin_for_cache_only and _moe_cache_candidate and _moe_cache_ram_ok:
                         if not _rocm_cached_pin_keeps(_moe_cache_lazy_table):
                             if (

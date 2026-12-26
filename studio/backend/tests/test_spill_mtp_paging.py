@@ -134,6 +134,31 @@ def test_paging_spill_stands_mtp_down_and_switch_restores(tmp_path):
         assert _env(row) == _env(off[c["id"]][0]), summ
 
 
+# Vulkan never gets the expert cache, so no refusal prices these: RX 6700 and RX 7700 XT.
+VULKAN_PAGING = [("vulkan-linux", IQ3, 10, 11), ("vulkan-linux", Q4, 12, 16)]
+VULKAN_FITS = [("vulkan-linux", IQ3, 10, 27)]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_vulkan_paging_spill_drops_mtp_only_when_the_switch_is_on(tmp_path):
+    cells = [_cell(*c) for c in VULKAN_PAGING + VULKAN_FITS]
+    default = _run(tmp_path, cells, {})
+    off = _run(tmp_path, cells, {SWITCH: "0"})
+    on = _run(tmp_path, cells, {SWITCH: "1"})
+    for c in cells:
+        _row, summ, argv = default[c["id"]]
+        assert H.flag(argv, "--spec-type") == "draft-mtp", summ
+        assert argv == off[c["id"]][2], (summ, off[c["id"]][1])
+    for c in cells[: len(VULKAN_PAGING)]:
+        row, summ, argv = on[c["id"]]
+        assert H.flag(argv, "--spec-type") == "none", summ
+        assert row.get("spec_fallback_reason") == "mtp_partial_offload", summ
+        for f in ("-c", "--cache-type-k", "--parallel"):
+            assert H.flag(argv, f) == H.flag(default[c["id"]][2], f), (f, summ)
+    for c in cells[len(VULKAN_PAGING) :]:
+        assert on[c["id"]][2] == default[c["id"]][2], on[c["id"]][1]
+
+
 GIB = 1 << 30
 
 
@@ -167,11 +192,12 @@ def test_unpriced_keeps_mtp(need, avail):
     assert not lc._spill_mtp_paging_stands_down(need, avail, env = {})
 
 
-def test_rocm_keeps_mtp_unless_forced():
-    assert not lc._spill_mtp_paging_stands_down(16 * GIB, 14 * 1024, env = {}, backend = "rocm")
-    assert lc._spill_mtp_paging_stands_down(16 * GIB, 14 * 1024, env = {SWITCH: "1"}, backend = "rocm")
+@pytest.mark.parametrize("backend", ["rocm", "vulkan"])
+def test_rocm_and_vulkan_keep_mtp_unless_forced(backend):
+    assert not lc._spill_mtp_paging_stands_down(16 * GIB, 14 * 1024, env = {}, backend = backend)
+    assert lc._spill_mtp_paging_stands_down(16 * GIB, 14 * 1024, env = {SWITCH: "1"}, backend = backend)
     assert not lc._spill_mtp_paging_stands_down(
-        16 * GIB, 14 * 1024, env = {SWITCH: "0"}, backend = "rocm"
+        16 * GIB, 14 * 1024, env = {SWITCH: "0"}, backend = backend
     )
 
 
