@@ -158,6 +158,30 @@ def test_compressed_export_preserves_existing_16bit_weights(
         assert (Path(output) / "tokenizer.json").is_file()
 
 
+@pytest.mark.parametrize("model_type", ["gpt_oss", "llama"])
+def test_gpt_oss_mxfp4_is_written_in_one_step(tmp_path, monkeypatch, model_type):
+    backend, _, _ = _compressed_backend(tmp_path, monkeypatch)
+    save = sys.modules["unsloth.save"]
+    monkeypatch.setattr(save, "_normalize_compressed_method", lambda _: (None, None, "mxfp4"))
+
+    def save_merged(directory, tokenizer, save_method):
+        Path(directory).mkdir(parents = True)
+        (Path(directory) / "model.safetensors").write_bytes(b"packed experts")
+
+    config = type("Config", (), {"model_type": model_type})()
+    monkeypatch.setattr(backend.current_model, "config", config, raising = False)
+    monkeypatch.setattr(backend.current_model, "save_pretrained_merged", save_merged)
+    ok, message, output = backend.export_merged_model(
+        str(tmp_path / "saved"), compressed_method = "mxfp4"
+    )
+    if model_type == "llama":
+        assert not ok and "output folder" in message
+        return
+    assert ok, message
+    assert output == str(tmp_path / "saved-mxfp4")
+    assert (Path(output) / "model.safetensors").read_bytes() == b"packed experts"
+
+
 @pytest.mark.parametrize("sibling_on_other_device", [False, True])
 def test_compressed_export_drops_stale_shards_from_reused_sibling(
     tmp_path, monkeypatch, sibling_on_other_device

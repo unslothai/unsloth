@@ -2444,6 +2444,14 @@ class ExportBackend:
                             **merged_token_kw,
                         )
                         compressed = staged.with_name(f"{staged.name}-{compressed_suffix}")
+                        config = getattr(self.current_model, "config", None)
+                        if (
+                            compressed_suffix == "mxfp4"
+                            and getattr(config, "model_type", None) == "gpt_oss"
+                            and not compressed.is_dir()
+                        ):
+                            # GPT-OSS's own MXFP4 is merged in one step, into the folder itself.
+                            compressed = staged
                         if not compressed.is_dir():
                             raise RuntimeError(
                                 "Compressed export did not produce its output folder"
