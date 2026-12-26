@@ -109,6 +109,7 @@ export const he = {
     revealFolder: "הצג בתיקייה",
     pathCopied: "הנתיב הועתק",
     contentsCopied: "התוכן הועתק",
+    versionNotKept: "הגרסה של {name} מהתשובה הזו לא נשמרה. זו הגרסה שנמצאת כעת בתיקיית הפרויקט.",
     openFailed: "פתיחת {name} נכשלה.",
     revealFailed: "לא ניתן להציג את {name} בתיקייה שלו.",
   },
@@ -3917,6 +3918,8 @@ export const he = {
             matplotlib: "מטמון הגופנים של Matplotlib",
             vllm: "מטמון vLLM",
             unslothCompiled: "מודולים מהודרים של Unsloth",
+            mlxDiffusion: "מודלי תמונה שהומרו עבור Mac",
+            unslothFp8: "מודלים שהומרו ל-FP8",
             hfXet: "מטמון ההעברות של Hugging Face",
             hfAssets: "מטמון הנכסים של Hugging Face",
             hfDatasets: "מטמון מערכי הנתונים של Hugging Face",
@@ -4302,6 +4305,8 @@ export const he = {
         size: "{used} / {max} KB",
         save: "שמירה",
         saved: "הזיכרון נשמר",
+        changedElsewhere: "הטקסט הזה השתנה במקום אחר, ולכן הטקסט שלך לא נשמר. הטקסט השמור מופיע למטה. אפשר לשמור שוב כדי להחליף אותו בטקסט שלך, או לבטל כדי להשאיר אותו.",
+        savedText: "הטקסט השמור",
         loadError: "טעינת הזיכרון נכשלה.",
         saveError: "שמירת הזיכרון נכשלה.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md זיכרון לזכור התאמה אישית פרופיל הערות",
@@ -5003,6 +5008,8 @@ export const he = {
         dockerCopyData: "כדי לשמור אותם, העתיקו אותם ל-volume חדש לפני המעבר לאימג' החדש ביותר. הפקודה עוצרת תחילה את Unsloth. קבצים שנשמרו בתיקיות אחרות בקונטיינר אינם מועתקים. ב-Windows הריצו אותה בשורת הפקודה (cmd), כי PowerShell עלול לפגום בעותק:",
         dockerCopyDataCommand: "פקודת ההעתקה של Docker",
         dockerPullThenAddVolume: "לאחר מכן משכו את האימג' החדש ביותר, מחקו את הקונטיינר והפעילו אותו שוב עם אותה פקודת docker run, בתוספת אפשרות ה-volume שלמטה:",
+        dockerModelsNotKept: "המודלים שהורדתם אינם נמצאים ב-volume בעל שם או בתיקייה במארח, ולכן הם יאבדו כשהקונטיינר הזה יימחק. אפשרות ה-volume שלמטה שומרת את המודלים שתורידו מכאן והלאה. ה-volume מתחיל ריק ואינו מחזיר את המודלים שיש לכם עכשיו.",
+        dockerPullAndAddVolume: "כדי לעבור לאימג' החדש ביותר, משכו אותו, ואז מחקו את הקונטיינר והפעילו אותו שוב עם אותה פקודת docker run ואותם volumes, בתוספת אפשרות ה-volume שלמטה:",
         dockerVolumeOption: "אפשרות ה-volume של docker run",
         desktopReady: "עדכוני אפליקציית שולחן עבודה",
         desktopReadyDescription:
@@ -6303,7 +6310,7 @@ export const he = {
       presencePenalty: "קנס נוכחות",
       modelDefaultHint: "כשכבוי, נעשה שימוש בהגדרה של הצ'אט עצמו.",
       webFetch: "קריאת דפי אינטרנט",
-      webFetchHint: "מאפשר לצ'אטים חדשים לפתוח ולקרוא קישורים.",
+      webFetchHint: "מאפשר לצ'אטים חדשים לפתוח ולקרוא קישורים. מפעיל את “חיפוש” אם המודל זקוק לזה.",
       deepResearch: "מחקר מעמיק",
       deepResearchHint: "מפעיל מחקר מעמיק בצ'אטים חדשים.",
       settings: "הגדרות",
@@ -8237,6 +8244,10 @@ export const he = {
         "לא נמצא קובץ נלווה מתאים של DFlash. הנח את קובץ ה-dflash-*.gguf שלו לצד המודל ואז טען מחדש את המודל.",
       dflashNotFoundRemote:
         "לא ניתן היה להוריד את הקובץ הנלווה של DFlash, ולכן המודל הזה רץ ללא פענוח ספקולטיבי. בדוק את הרשת או את הגישה ל-Hugging Face ואז טען אותו מחדש.",
+      drafterNotPublished:
+        "במאגר של המודל הזה אין מודל טיוטה {drafter}, ולכן הוא פועל ללא פענוח ספקולטיבי. בחרו אוטומטי או שיטה אחרת בפענוח ספקולטיבי.",
+      mtpNotInModel:
+        "למודל הזה אין ראש MTP וגם לא מודל טיוטה MTP, ולכן לא נעשה שימוש ב-MTP. בחרו אוטומטי או שיטה אחרת בפענוח ספקולטיבי.",
       mtpNotFoundLocal:
         "המודל המקומי הזה תומך ב-MTP, אבל לא נמצא קובץ מנסח מתאים. הנח את קובץ ה-mtp-*.gguf שלו לצד המודל או בתיקיית MTP שלו, ואז טען מחדש את המודל.",
       mtpNotFoundRemote:
@@ -8785,6 +8796,7 @@ export const he = {
       fastVerifyHint: "מאיץ את הפענוח הספקולטיבי באמצעות בדיקות מהירות יותר של טוקני המנסח. התשובות עשויות להשתנות מעט לעומת פענוח רגיל, באותו אופן בכל הרצה. חל רק כשמנסח נטען; שינוי שלו טוען מחדש.",
       ggufHint: "יצירה מהירה יותר. אוטומטי בוחר את האסטרטגיה הטובה ביותר למודל ולפלטפורמה, או בחר אחת כדי לכפות אותה. DSpark ו-DFlash מורידים מנסח נלווה (כ-11 GB ו-1.5 GB) ומחליפים VRAM במהירות; MTP ו-ngram אינם משנים את הפלט.",
       ggufDraftTokensHint: "מספר טוקני הטיוטה המרבי לכל צעד. השאר ריק לברירת המחדל (2 או 3, בהתאם לאסטרטגיה ולהתקן).",
+      noDrafter: "למודל הזה אין מודל טיוטה {drafter}.",
     },
     npu: {
       powerSaver: "חיסכון בחשמל",
@@ -9735,11 +9747,13 @@ export const he = {
         contextWindow: "התגובה מילאה את חלון ההקשר של המודל.",
         empty: "המודל החזיר תגובה ריקה.",
         quoteCut: "ייתכן שהתגובה הזו הסתיימה מוקדם מדי.",
+        repeating: "הופסק כי המודל חזר שוב ושוב על אותו טקסט.",
       },
       remedy: {
         contextWindow: "התחל צ'אט חדש, או קצר את הנוכחי, כדי להמשיך.",
         empty: "נסה שוב, או בחר מודל אחר.",
         quoteCut: "ייתכן שהמודל פלט טוקן מיוחד בזמן שציטט אותו. כתוב טוקנים מיוחדים עם רווח בתוכם, כמו < |im_end|> או < end_of_turn>, בקש מהמודל לעשות אותו דבר, ונסה שוב.",
+        repeating: "התשובה עד כה נשמרה. נסו שוב או הפחיתו את רמת החשיבה.",
       },
     },
     infoHint: {
@@ -9802,6 +9816,27 @@ export const he = {
     newFolder: "תיקייה חדשה",
     folderName: "שם התיקייה",
     confirm: "שימוש בתיקייה הזו",
+  },
+  recipePackages: {
+    title: "מכין את Data Recipes",
+    body: "Data Recipes צריך עוד כמה חבילות. זה קורה פעם אחת בלבד ונמשך כחצי דקה, ואז המתכון שלך ממשיך.",
+    preparing: "מתבצעת הכנה...",
+    waiting: "ממתין לסיום התקנה אחרת...",
+    downloading: "מוריד את {packages}...",
+    installing: "מתבצעת התקנה...",
+    failedTitle: "לא ניתן היה להכין את Data Recipes",
+    offline: "Unsloth לא הצליח להגיע לשרת החבילות. בדוק את החיבור לאינטרנט.",
+    diskFull: "אין מספיק מקום פנוי בדיסק.",
+    failed: "ההתקנה לא הושלמה. הפרטים נמצאים ביומן השרת.",
+    retry: "נסה שוב",
+    notInstalled: "החבילות של Data Recipes עדיין לא מותקנות.",
+  },
+  recipeCommand: {
+    title: "להריץ את הפקודה של המתכון הזה?",
+    body: "המתכון הזה יובא והוא מפעיל שרת MCP מקומי: הפקודה שלמטה רצה על המחשב שמריץ את Unsloth, מחוץ לארגז החול. הריצו אותה רק אם אתם סומכים על מקור המתכון.",
+    env: "משתני סביבה: {names}",
+    run: "הרצה",
+    refused: "הפקודה מהמתכון המיובא לא אושרה.",
   },
   projectDialog: {
     removeItem: "הסרת {name}",

@@ -299,10 +299,10 @@ _FOLDER_MARKER = "the current working directory is the folder the user chose for
 @pytest.mark.parametrize("full_access", [False, True], ids = ["sandboxed", "full_access"])
 def test_a_chosen_project_folder_is_named_in_every_mode(full_access):
     plain = _build_tool_action_nudge(
-        tools = _CODE_TOOLS, model_name = "test-8B", full_access = full_access
+        tools = _CODE_TOOLS, model_name = "test-70B", full_access = full_access
     )
     nudge = _build_tool_action_nudge(
-        tools = _CODE_TOOLS, model_name = "test-8B", full_access = full_access, user_folder = True
+        tools = _CODE_TOOLS, model_name = "test-70B", full_access = full_access, user_folder = True
     )
     assert _FOLDER_MARKER not in plain
     assert _FOLDER_MARKER in nudge
