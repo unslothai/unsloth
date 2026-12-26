@@ -558,7 +558,6 @@ def test_a_question_about_several_facts_is_looked_up(several):
     scope = archive.store.conversation_archive_scope(THREAD)
     assert not archive._good_parts(conn, scope, words)[1], "no turn answers it alone"
     assert archive.holds_an_answer(THREAD, asked, turns) is True
-    # A turn of a branch that was left does not count.
     left = [m for m in turns if "ticket" not in m["content"]]
     assert archive.holds_an_answer(THREAD, asked, left) is False
 
@@ -566,10 +565,8 @@ def test_a_question_about_several_facts_is_looked_up(several):
 @pytest.mark.parametrize(
     "asked",
     [
-        # One known stretch is not enough.
         "Compare the budget for the garden party with what a wedding in a castle costs these days, "
         "and explain how taxes on wine and beer work in Portugal.",
-        # Words that stand in many turns, or apart from each other.
         "Tell me which is long and cold, a glacier or the moon, and what a guest should number "
         "before he wants a film, a soup, some tea and a new list of things to do.",
         "Write a poem about a sailor, a storm at night and the smell of tar in the harbour.",

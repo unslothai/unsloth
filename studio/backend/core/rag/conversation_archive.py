@@ -2844,7 +2844,6 @@ LATER_RECALL_PREFIX = "conv_recall_later_"
 _LATER_SHARE = 0.6
 _LATER_WORDS = 2
 _LATER_CHANCE = 3.33
-# Parts that answer a question about several facts together: they hold this share of it and beat chance by this.
 _SEVERAL_SHARE = 0.5
 _SEVERAL_CHANCE = 3.0
 
@@ -2926,10 +2925,7 @@ def _good_parts(conn, scope: str, words: list[str]) -> tuple[dict, set]:
 
 
 def _several_answer(conn, scope: str, words: list[str], on_branch) -> bool:
-    """Whether a few parts together answer a question about several facts.
-
-    Each adds a stretch of neighbouring words of the question that is rarer than one part by chance;
-    together they beat a chance match at any place of the question and hold a good share of it."""
+    """Whether a few parts, each with a stretch of the question too rare for chance, together hold enough of it."""
     if len(words) < 2 * _LATER_WORDS:
         return False
     with _word_parts_lock:
@@ -2953,7 +2949,6 @@ def _several_answer(conn, scope: str, words: list[str], on_branch) -> bool:
     for n, at in enumerate(found):
         for part in at:
             share[part] = share.get(part, 0.0) + rare[n]
-    # Nothing to look for in a long paste: no few parts hold enough of it.
     if sum(heapq.nlargest(config.CONVERSATION_ARCHIVE_TOP_K, share.values())) < needed:
         return False
     held: dict[int, set] = {}
