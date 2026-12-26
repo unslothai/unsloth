@@ -219,7 +219,6 @@ def test_the_report_leaves_out_layers_that_are_kept(on_grid):
 
 
 def _int4_layer(weight, size = 128):
-    """A model with `weight` and the scales the quantizer gives it, and a function for the weights it then writes."""
     quantization = pytest.importorskip("compressed_tensors.quantization")
     from compressed_tensors.quantization.lifecycle.forward import fake_quantize
     from compressed_tensors.quantization.utils import calculate_qparams
@@ -279,7 +278,7 @@ def test_int4_scales_that_do_not_fit_stay_new():
     kept = rounding.keep_int4_scales(merged, lambda i, j: delta[i:j], new)
     assert kept[3, 0] == new[3, 0] != scale[3, 0]
     assert (kept == scale).sum() == scale.numel() - 1
-    # Weights that were never INT4, and an update without its factors (DoRA, full finetuning), which must not be rounded away.
+    # Weights not in INT4, and updates without their factors (DoRA, full finetuning), must not be rounded away.
     assert rounding.keep_int4_scales(_weight().to(torch.bfloat16), None, new) is None
     trained = (base + _factors(base, 0.003, "proj")[1]).to(torch.bfloat16)
     assert rounding.keep_int4_scales(trained, None, new) is None
