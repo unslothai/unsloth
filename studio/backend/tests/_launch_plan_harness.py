@@ -2232,11 +2232,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 (PROFILES[cell["profile"]].get("cuda_card") or CUDA_CARDS[cell["vram_gb"]])[0],
             )
         ]
-        # Windows shows a CUDA process the card without what other processes hold.
         _cuda_free = PROFILES[cell["profile"]].get("cuda_free_mib", free)
         NV.get_cuda_free_mib = lambda *x, **k: [_cuda_free]
         if "cuda_free_mib" in PROFILES[cell["profile"]]:
-            # A desktop card answers the MIG question with "none", the fake nvidia-smi not at all.
             NV.get_mig_gpu_indices_or_none = lambda *x, **k: set()
         if PROFILES[cell["profile"]].get("second_gpu"):
             _h2 = PROFILES[cell["profile"]]["second_gpu"].split("|")

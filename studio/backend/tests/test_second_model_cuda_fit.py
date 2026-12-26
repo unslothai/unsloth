@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A model that starts beside another one under Windows: CUDA hides from llama.cpp's --fit what other
-processes hold, so --fit-target counts it, on small cards too."""
-
 from __future__ import annotations
 
 import sys
@@ -19,7 +16,6 @@ from test_auto_fit_target_trim import GIB, B, _fit_target, _launch, windows_cuda
 
 from core.inference import llama_cpp as lc  # noqa: E402
 
-# RTX 3060 under Windows: a new CUDA process reads 11246 MiB free whatever the others hold.
 TOTAL, CUDA_FREE = 12282, 11246
 ALONE = 11705
 
@@ -33,7 +29,6 @@ def small_card(monkeypatch, windows_cuda):  # noqa: F811
 
 
 def _left(cmd, free):
-    """MiB that really stay free once the fitter has filled the card to its margin."""
     return float(_fit_target(cmd) or 1024) - max(0, CUDA_FREE - free)
 
 
@@ -70,7 +65,6 @@ OWN = lc._CUDA_FIT_OWN_CONTEXT_MIB
 
 def test_an_expert_cache_leaves_room_for_its_own_cuda_context():
     assert _fit_target(lc._cuda_own_context_argv(CACHE, OWN)) == str(6024 + OWN)
-    # The last of two pairs is the one llama.cpp takes.
     twice = [*CACHE[:3], "--fit-target", "1", *CACHE[3:]]
     assert lc._cuda_own_context_argv(twice, OWN) == lc._cuda_own_context_argv(CACHE, OWN)
 

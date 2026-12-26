@@ -6669,13 +6669,11 @@ def _windows_sysmem_fit_margin_mib(total_mib: Optional[float], moe: bool = True)
     return _WINDOWS_SYSMEM_FIT_MARGIN_MIB
 
 
-# CUDA under WDDM hides what other processes hold from a new one (RTX 5090: 30991 MiB free, alone and
-# beside 17 GB). 0 restores the old margin of cards under 15 GiB and of the expert cache below.
+# WDDM hides other processes' GPU memory from a new CUDA process, so --fit-target has to count it.
 _CUDA_FIT_COUNTS_OTHERS_ENV = "UNSLOTH_CUDA_FIT_COUNTS_OTHERS"
 # Half of llama.cpp's 1024 MiB: a desktop alone must not change the launch.
 _CUDA_FIT_OTHERS_MIN_GAP_MIB = 512
-# An expert cache fills the card to the margin, and nvidia-smi was read before the new process' own
-# CUDA context existed (431 MiB on an RTX 5090): without this the model loaded first runs at half speed.
+# Reserve a new CUDA context (431 MiB) that nvidia-smi misses, or the model loaded first runs at half speed.
 _CUDA_FIT_OWN_CONTEXT_MIB = 512
 
 
@@ -6684,7 +6682,6 @@ def _cuda_fit_counts_others() -> bool:
 
 
 def _cuda_own_context_room_mib(device_free_mib: int, pending_mib: float) -> int:
-    """The part of the own-context reserve that still leaves the floor for placement."""
     room = device_free_mib - _LLAMA_FIT_TARGET_DEFAULT_MIB - pending_mib
     return int(min(_CUDA_FIT_OWN_CONTEXT_MIB, max(0, room - _VRAM_FLOOR_RESERVE_MIB)))
 
@@ -11279,7 +11276,6 @@ def _draft_file_may_infer_mtp(extra_args: Optional[Iterable[str]]) -> bool:
 
 
 def _cuda_own_context_argv(cmd: Sequence[str], own_mib: int) -> list[str]:
-    """``cmd`` with ``own_mib`` more --fit-target when an expert cache fills the card, else as it is."""
     target = _single_device_fit_margin(cmd, None)
     if not own_mib or target is None or not _argv_moe_cache_enabled(cmd):
         return list(cmd)
@@ -26966,9 +26962,7 @@ class LlamaCppBackend:
     def _lone_cuda_fit_probe(
         row: Optional[tuple[int, int, int]], delta_mib: float
     ) -> Optional[tuple[int, int, float]]:
-        """(total, device-wide free, margin delta) for _windows_cuda_fit_extra_mib, or None. CUDA
-        ordinal 0 and the SMI row must describe the same single card; a commit-capped row already
-        has its own correction."""
+        """(total, device-wide free, margin delta) for the fit; None unless lone and not commit-capped."""
         if (
             row is not None
             and row[0] == 0
@@ -43798,7 +43792,6 @@ class LlamaCppBackend:
             # Resolved once under the lock so ranking, fitting and the duplicate check agree.
             _vram_frac = _active_vram_fraction()
             _windows_fit_probe: Optional[tuple[int, int, float]] = None
-            # Set when the margin counts other processes.
             _cuda_own_context_mib = 0
             _fit_target_delta_mib = 0.0
             # Context the spilled-MoE search started from (None: it did not raise the context).
