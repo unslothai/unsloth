@@ -24,10 +24,6 @@ TRAINERS = ["DPOTrainer", "KTOTrainer"]
 @pytest.fixture
 def run_on(monkeypatch):
     import peft
-    from unsloth.models import lora_init
-
-    lora_init.guard_copied_adapter_init()
-
     def run(
         trainer_name,
         output_dir,
