@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
-# Studio's Auto plan for Qwen4-35B-A3B UD-Q4_K_XL on an RTX 4060 Ti 16 GB (2 slots, MTP drafter, spilled MoE).
+# Studio's Auto plan for Qwen4-35B-A3B on a 16 GB RTX 4060 Ti.
 _QWEN4_16 = (
     "--parallel 2 --flash-attn on -c 65536 --batch-size 2048 --ubatch-size 1024 --fit on --fit-target 512 "
     "--spec-type draft-mtp --spec-draft-n-max 2 --load-mode none --moe-cache-mib auto"
@@ -55,7 +55,7 @@ def test_measured_plan_gets_pairs(lib):
     env = {"A": "1"}
     assert _env(lib, env = env) == {"A": "1", "LLAMA_MOE_LAYER_MAJOR_BATCH": "2048"}
     assert env == {"A": "1"}
-    # 16 GB class: 4060 Ti / 4080 (16380), 5060 Ti (16311); without -b llama.cpp's default 2048 holds.
+    # Without -b, llama.cpp's default batch of 2048 holds.
     assert _env(lib, total_mib = 16311) is not None
     no_b = [a for a in _QWEN4_16 if a not in ("--batch-size", "2048")]
     assert _env(lib, no_b)["LLAMA_MOE_LAYER_MAJOR_BATCH"] == "2048"
@@ -115,15 +115,15 @@ def test_user_batch_flags_win(lib, extra):
 @pytest.mark.parametrize(
     "kw",
     [
-        dict(total_mib = 12282),  # 12 GB
-        dict(total_mib = 15360),  # 15 GB T4
-        dict(total_mib = 24564),  # 24 GB
+        dict(total_mib = 12282),
+        dict(total_mib = 15360),
+        dict(total_mib = 24564),
         dict(total_mib = None),
-        dict(gpu_backend = "rocm"),  # AMD, same VRAM
+        dict(gpu_backend = "rocm"),
         dict(gpu_backend = "vulkan"),
         dict(gpu_backend = "metal"),
-        dict(single_gpu = False),  # multi-GPU
-        dict(qwen4 = False),  # Gemma-4 and every other model
+        dict(single_gpu = False),
+        dict(qwen4 = False),
         dict(studio_moe_cache = False),  # resident plan, or a user's own --moe-cache-mib
         dict(platform = "win32"),
         dict(lib_dir = None),
@@ -167,7 +167,6 @@ def test_build_without_the_layer_major_pin_unchanged(lib):
 
 
 def test_gemma_rule_keeps_its_value(lib):
-    # The Gemma-4 group rule is unchanged, and its value wins when it already set the batch.
     gemma = lc._moe_layer_major_batch_env(
         {"A": "1"},
         _GEMMA_16,
@@ -182,15 +181,13 @@ def test_gemma_rule_keeps_its_value(lib):
     )
     assert gemma == {"A": "1", "LLAMA_MOE_LAYER_MAJOR_BATCH": "8192"}
     assert _env(lib, _GEMMA_16, qwen4 = False) is None
-    # Studio's Gemma launch env on a 16 GB 4060 Ti (#23786: -ub 2048, no -b) stays exactly as it was,
-    # even if the model check were to pass.
+    # Studio's Gemma launch env (#23786) stays unchanged even if the model check passes.
     studio_gemma = {"LLAMA_MOE_LAYER_MAJOR_BATCH": "8192", "LLAMA_MOE_CACHE_GEMMA_DMA": "1"}
     for qwen4 in (False, True):
         assert _env(lib, _GEMMA_16, env = studio_gemma, qwen4 = qwen4) is None
         assert _env(lib, env = studio_gemma, qwen4 = qwen4) is None
     assert studio_gemma["LLAMA_MOE_LAYER_MAJOR_BATCH"] == "8192"
     assert _env(lib, env = gemma) is None
-    # The Qwen4 rule never makes the Gemma rule fire on a Qwen4 launch either.
     assert (
         lc._moe_layer_major_batch_env(
             {"A": "1"},

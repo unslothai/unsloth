@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The auto-switch PUT without ``enabled`` (a row saved from Model memory) and the origin-aware
-KV purge that save runs."""
-
 from __future__ import annotations
 
 import pytest
@@ -54,8 +51,8 @@ def test_the_setter_treats_a_missing_enabled_as_untouched(store):
 @pytest.mark.parametrize(
     "origin, keep_kv, configured, kept",
     [
-        ("swap", True, False, True),  # a media TTL save keeps the swap stash
-        ("swap", False, False, False),  # keep-KV off purges every stash
+        ("swap", True, False, True),
+        ("swap", False, False, False),
         ("idle", True, False, False),
         (None, True, False, False),  # an untagged (older) stash counts as idle
         ("idle", True, True, True),

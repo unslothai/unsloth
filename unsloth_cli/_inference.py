@@ -184,8 +184,7 @@ _cache_env_seeded = False
 
 
 def _seed_cache_env() -> None:
-    """Pin cache paths as the backend does: unsloth_zoo's relative UNSLOTH_COMPILE_LOCATION resolves
-    against cwd, leaving unsloth_compiled_cache that cache_cleanup misses (issue 8865)."""
+    """Without this, unsloth_zoo's relative UNSLOTH_COMPILE_LOCATION resolves against cwd (issue 8865)."""
     global _cache_env_seeded
     if _cache_env_seeded:
         return
@@ -451,8 +450,7 @@ class _LatestMarkdown:
         self._forget_printed()
 
     def _forget_printed(self):
-        # text[:_mark] is on the screen for good. Its last block, from _start on, is parsed again with
-        # the rest for the space between blocks (not between list items: _start is _mark there).
+        # text[:_mark] is final on screen; _start opens its last block.
         self._printed = ""
         self._start = self._mark = 0
         self._in_fence = False
@@ -1217,13 +1215,7 @@ def load_chat_backend(
 
 
 def _loopback_candidate_bases(base: str) -> list:
-    """For a bare ``localhost`` base, the concrete IP bases to try, IPv4
-    127.0.0.1 first (where ``unsloth studio`` binds by default). Pinning to one
-    address up front means discovery, the identity check, and the credential we
-    then send all target the same endpoint instead of racing IPv4/IPv6
-    resolution -- which would otherwise let the health probe land on one address
-    and the identity check on another. A literal IP or remote name is unchanged.
-    """
+    """IP bases to try for localhost, 127.0.0.1 first (``unsloth studio``'s default bind); other hosts unchanged."""
     from urllib.parse import urlparse
 
     parsed = urlparse(base)
@@ -1460,11 +1452,7 @@ def chat_resident_key(status: dict) -> Optional[tuple[str, Optional[str]]]:
 
 
 class HttpChatBackend:
-    """Chat against a running Unsloth server over its OpenAI-compatible API.
-
-    close() leaves the model loaded on purpose — the next session (or the
-    UI) starts instantly.
-    """
+    """close() leaves the model loaded on purpose, so the next session starts instantly."""
 
     def __init__(self, base_url: str, token: str) -> None:
         self.image_generator: Optional[str] = None

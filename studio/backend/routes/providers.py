@@ -541,8 +541,7 @@ async def create_provider_config(
 
     base_url = payload.base_url or info["base_url"]
     _validate_share_request(payload.shared, payload.provider_type, base_url)
-    # An empty base URL stays allowed (custom/vLLM entries carry none until the
-    # user fills one in); anything present is checked before a key is decrypted.
+    # An empty base URL is allowed; any other is validated before a key is decrypted.
     if base_url:
         try:
             base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
@@ -1002,9 +1001,7 @@ def _bind_saved_provider_target(payload):
         and "api_type" in payload.model_fields_set
     ):
         update["api_type"] = payload.api_type
-    # Pinning the saved endpoint keeps a saved credential off other hosts; a keyless row has none to protect, so an
-    # edited base URL is used as sent.
-    # Another account's row is always pinned: whether its key is saved is itself a read that can fail.
+    # Pin the saved endpoint so a saved or another account's key never reaches another host.
     if (
         not payload.base_url
         or own is None
@@ -1033,9 +1030,7 @@ async def _test_custom_provider_connectivity(
     api_type: str = "chat_completions",
     base_url: str = "",
 ) -> ProviderTestResult:
-    """Probe a custom OpenAI-compatible endpoint without assuming /chat/completions. TTS-only gateways such as
-    Kokoro expose ``/models`` and ``/audio/speech`` but not ``/chat/completions``. Try those first, then fall
-    back to a chat probe."""
+    """Try /models first: TTS-only gateways such as Kokoro lack /chat/completions."""
     model_id = (model_id or "").strip()
     models_error: Exception | None = None
     models = None
@@ -1693,7 +1688,7 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
         timeout = 15.0,
     )
     try:
-        if payload.provider_type == "llama_cpp":
+        if payload.provider_type in ("llama_cpp", "vllm", "unsloth_studio"):
             return await client.served_model_capabilities()
         models = await client.list_models()
     except Exception as exc:

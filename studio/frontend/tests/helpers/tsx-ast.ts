@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Kept out of kit.ts so only JSX-wiring tests pay for loading the TypeScript compiler.
-
 import { readSrc } from "./kit.ts";
 import ts from "./typescript.mjs";
 

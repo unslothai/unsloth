@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Every trainer trains on the CPU backend with a checkpoint at each step, a GPU-side module of Unsloth is imported on the
-way, and each run is saved again and resumed. Checkpoints pickle the config, which needs one class per name. The import
-of Unsloth takes most of the time, so one process does this for all trainers and names each one that fails."""
+"""Checkpoints pickle the config, which needs one class per name."""
 
 import os
 import subprocess

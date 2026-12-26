@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MultiLoRA_W backward: fp32 dH cannot overflow, and the scale reaches dA, dB and dX exactly once."""
+"""fp32 dH cannot overflow, and the scale reaches dA, dB and dX exactly once."""
 
 from __future__ import annotations
 
@@ -117,7 +117,6 @@ def test_backward_applies_the_scale_once_after_the_low_precision_store(tmp_path,
     argv = [sys.executable, str(script), str(REPO), mode]
     proc = subprocess.run(argv, env = env, capture_output = True, text = True, timeout = 600)
     if "INTERPRETER UNSUPPORTED" in proc.stdout:
-        # Some triton CPU interpreter builds cannot run a runtime-bounded loop with the installed NumPy, so
-        # the kernels cannot execute on this host at all; the probe output names the failure.
+        # Some Triton CPU interpreter builds cannot run a runtime-bounded loop with the installed NumPy.
         pytest.skip(reason = "TRITON_INTERPRET cannot run the kernels here: " + proc.stdout.strip())
     assert proc.returncode == 0 and "BACKWARD OK" in proc.stdout, proc.stdout + proc.stderr

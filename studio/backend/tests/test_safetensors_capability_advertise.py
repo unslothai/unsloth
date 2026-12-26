@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Capability advertisement contract: classifier honesty, worker->orchestrator
-IPC hop, route-layer end-to-end. Pure helpers + fakes; no torch/transformers."""
-
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -120,8 +118,7 @@ def test_detect_reasoning_flags_none_template_returns_all_false():
     assert flags["reasoning_style"] == "enable_thinking"
 
 
-# Tool guards shipped templates actually write, each read as "no tools" by the older
-# exact-substring scan. A false greys out the Search and Tools pills, so the user cannot correct it.
+# Real shipped tool guards; a false "no tools" greys out pills the user cannot re-enable.
 @pytest.mark.parametrize(
     "label, guard",
     [
@@ -177,9 +174,6 @@ def test_detect_reasoning_flags_does_not_invent_tool_support(label, template):
 
 
 def test_detect_reasoning_flags_deepseek_v4_exposes_none_high_max():
-    """DeepSeek-V4-Flash: enable_thinking gate + reasoning_effort 'max' preamble.
-    Classified as the hybrid style with the full none/high/max ladder even
-    though the template only branches on 'max'."""
     from core.inference.llama_cpp import detect_reasoning_flags
 
     flags = detect_reasoning_flags(DEEPSEEK_V4_TEMPLATE, "unsloth/DeepSeek-V4-Flash-GGUF")
@@ -190,8 +184,6 @@ def test_detect_reasoning_flags_deepseek_v4_exposes_none_high_max():
 
 
 def test_detect_reasoning_flags_non_deepseek_v4_effort_only_max_not_injected():
-    """The 'high' injection is scoped to deepseek-v4: a different model whose
-    template only branches on 'max' keeps ['max'] (no phantom 'high')."""
     from core.inference.llama_cpp import detect_reasoning_flags
 
     flags = detect_reasoning_flags(DEEPSEEK_V4_TEMPLATE, "vendor/OtherHybrid-GGUF")
@@ -200,7 +192,6 @@ def test_detect_reasoning_flags_non_deepseek_v4_effort_only_max_not_injected():
 
 
 def test_detect_safetensors_features_passes_template_through_to_classifier():
-    """Route wrapper forwards a real template to the inner classifier."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/Qwen3-0.6B")
@@ -227,7 +218,6 @@ def test_detect_safetensors_features_none_template_returns_all_false():
 
 
 def test_detect_safetensors_features_gptoss_disables_tools():
-    """gpt-oss Harmony: tools off even if template marks it."""
     from routes.inference import _detect_safetensors_features
 
     backend = MagicMock()
@@ -282,7 +272,6 @@ GEMMA4_TEMPLATE = """
 
 
 def test_detect_safetensors_features_llama3_template_keeps_tools_on():
-    """Llama-3 emits <|python_tag|>; parser now supports it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/Llama-3.2-3B-Instruct")
@@ -291,8 +280,6 @@ def test_detect_safetensors_features_llama3_template_keeps_tools_on():
 
 
 def test_detect_safetensors_features_mistral_template_keeps_tools_on():
-    """Mistral emits [TOOL_CALLS]name{json}, which the shared bracket-tag parser now reads, so the
-    capability gate must not suppress tools for it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/mistral-7b-instruct-v0.3")
@@ -301,7 +288,6 @@ def test_detect_safetensors_features_mistral_template_keeps_tools_on():
 
 
 def test_detect_safetensors_features_gemma4_template_keeps_tools_on():
-    """Gemma 4 emits <|tool_call>; parser now supports it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/gemma-4-E2B-it-UD-MLX-4bit")
@@ -328,7 +314,6 @@ DEEPSEEK_TEMPLATE = """
 
 
 def test_detect_safetensors_features_deepseek_template_keeps_tools_on():
-    """DeepSeek emits ``<｜tool▁calls▁begin｜>...``; parser now supports it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/DeepSeek-V3.1")
@@ -352,7 +337,6 @@ GLM_TEMPLATE = """
 
 
 def test_detect_safetensors_features_glm_template_keeps_tools_on():
-    """GLM 4.x emits ``<tool_call>NAME\\n<arg_key>...``; parser handles it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/GLM-4.6")
@@ -377,7 +361,6 @@ KIMI_TEMPLATE = """
 
 
 def test_detect_safetensors_features_kimi_template_keeps_tools_on():
-    """Kimi K2 emits ``<|tool_calls_section_begin|>...``; parser handles it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/Kimi-K2-Instruct")
@@ -403,7 +386,6 @@ LLAMA3_2_BARE_JSON_TEMPLATE = """
 
 
 def test_detect_safetensors_features_llama3_2_bare_json_keeps_tools_on():
-    """Llama-3.2 bare JSON is supported, so the pill stays enabled."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/Llama-3.2-3B-Instruct")
@@ -423,7 +405,6 @@ MINICPM5_ATTRIBUTE_TEMPLATE = """
 
 
 def test_detect_safetensors_features_attribute_function_form_keeps_tools_on():
-    """The attribute form ``<function name="...">`` must be whitelisted or the pill is wrongly suppressed."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "openbmb/MiniCPM-5")
@@ -432,7 +413,6 @@ def test_detect_safetensors_features_attribute_function_form_keeps_tools_on():
 
 
 def test_detect_safetensors_features_unknown_format_suppresses_tools():
-    """Tools advertised with no known marker must be suppressed."""
     from routes.inference import _detect_safetensors_features
 
     tpl = (
@@ -446,7 +426,6 @@ def test_detect_safetensors_features_unknown_format_suppresses_tools():
 
 
 def test_detect_safetensors_features_qwen_tool_call_keeps_tools_on():
-    """Sanity check: Qwen <tool_call> marker still flips supports_tools."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/Qwen3-0.6B")
@@ -455,7 +434,6 @@ def test_detect_safetensors_features_qwen_tool_call_keeps_tools_on():
 
 
 def test_detect_safetensors_features_function_xml_format_keeps_tools_on():
-    """Templates emitting <function=name> XML are parser-compatible."""
     from routes.inference import _detect_safetensors_features
 
     tpl_with_function_xml = (
@@ -469,7 +447,6 @@ def test_detect_safetensors_features_function_xml_format_keeps_tools_on():
 
 
 def test_detect_safetensors_features_gemma_native_tool_call_keeps_tools_on():
-    """Gemma 4 native tool-call markers are read by the shared parser, so tools must stay on."""
     from routes.inference import _detect_safetensors_features
 
     tpl_with_gemma_native = (
@@ -482,7 +459,6 @@ def test_detect_safetensors_features_gemma_native_tool_call_keeps_tools_on():
 
 
 def test_detect_safetensors_features_gemma_native_reasoning_is_parseable_not_prefilled():
-    """Native Gemma channels are normalized to <think>, then split by the route."""
     from routes.inference import _detect_safetensors_features, _sf_reasoning_prefill_mode
 
     tpl_with_gemma_native = "{% if add_generation_prompt %}<|channel>thought\n<channel|>{% endif %}"
@@ -505,7 +481,6 @@ def test_detect_safetensors_features_gemma_native_reasoning_is_parseable_not_pre
 
 
 def test_detect_safetensors_features_selects_native_reasoning_from_tool_template():
-    """Request tools select a marker-bearing named template without affecting default chat."""
     from routes.inference import _detect_safetensors_features
 
     named_template = {
@@ -556,7 +531,6 @@ QWEN35_TOOL_INSTRUCTION = (
 
 
 def test_detect_safetensors_features_qwen35_keeps_tools_on():
-    """unsloth/Qwen3.5-0.8B family must surface tools+reasoning on."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/Qwen3.5-0.8B")
@@ -608,7 +582,6 @@ def test_rendered_features_classify_the_template_generation_renders(
 
 
 def test_orchestrator_mirrors_chat_template_info_into_models_dict():
-    """Worker → orchestrator copies chat_template_info verbatim."""
     from core.inference.orchestrator import InferenceOrchestrator
 
     orch = InferenceOrchestrator.__new__(InferenceOrchestrator)
@@ -662,7 +635,6 @@ def test_orchestrator_mirrors_chat_template_info_into_models_dict():
 
 
 def test_orchestrator_missing_chat_template_info_falls_back_to_all_false():
-    """Old / malformed worker reply: no crash, all flags False."""
     from core.inference.orchestrator import InferenceOrchestrator
     from routes.inference import _detect_safetensors_features
 
@@ -695,8 +667,6 @@ def test_orchestrator_missing_chat_template_info_falls_back_to_all_false():
 
 
 def test_worker_load_reply_payload_includes_chat_template_info():
-    """Worker IPC reply carries chat_template_info dict."""
-
     class _StubBackend:
         def __init__(self, identifier, template):
             self.active_model_name = identifier
@@ -745,8 +715,6 @@ def test_worker_load_reply_payload_includes_chat_template_info():
 
 
 def test_worker_load_reply_payload_survives_missing_template():
-    """Tokenizer with no chat_template still yields a valid reply."""
-
     class _StubBackend:
         def __init__(self):
             self.active_model_name = "legacy/no-template"
@@ -777,7 +745,6 @@ def test_worker_load_reply_payload_survives_missing_template():
 
 
 def test_route_layer_emits_supports_tools_true_for_qwen3_safetensors():
-    """E2E: Qwen3 safetensors flips supports_tools=True."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(
@@ -1023,7 +990,7 @@ class _SwallowingRenderer:
 
 
 class _ForwardingWrapper:
-    """mlx-lm's TokenizerWrapper shape: ``**kwargs`` hides the renderer's signature."""
+    """mlx-lm's TokenizerWrapper shape: **kwargs hides the renderer's signature."""
 
     def __init__(self, inner):
         self._inner = inner
@@ -1317,5 +1284,6 @@ def test_a_request_without_the_field_takes_the_reported_default(sent, default, r
     from routes.inference import _fill_preserve_thinking
 
     payload = SimpleNamespace(preserve_thinking = sent)
-    _fill_preserve_thinking(payload, {"preserve_thinking_default": default})
+    flags = {"preserve_thinking_default": default}
+    asyncio.run(_fill_preserve_thinking(None, payload, {}, flags, [], "", counts = False))
     assert payload.preserve_thinking is renders_with

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NVIDIA Jetson (Tegra) detection, cheap enough for loader-path builders."""
-
 import functools
 import os
 import re
@@ -14,7 +12,6 @@ TEGRA_LIB_DIR = "/usr/lib/aarch64-linux-gnu/tegra"
 
 @functools.lru_cache(maxsize = 1)
 def is_tegra() -> bool:
-    """True on a Jetson: JetPack's release file, or a Tegra SoC in the device tree. Never raises."""
     try:
         if os.path.exists(_TEGRA_RELEASE):
             return True
@@ -26,8 +23,7 @@ def is_tegra() -> bool:
 
 @functools.lru_cache(maxsize = 1)
 def tegra_before_cuda13() -> bool:
-    """A Jetson on the installers' CPU route (JetPack 5/6, before CUDA 13). JetPack 7 is L4T R38 and Thor is
-    tegra264; an unreadable release counts as before, as the installers' unknown-CUDA rule does. Never raises."""
+    """JetPack 7 is L4T R38 or Thor (tegra264); unreadable releases count as older."""
     if not is_tegra():
         return False
     try:

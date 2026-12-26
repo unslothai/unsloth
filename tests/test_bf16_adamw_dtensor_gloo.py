@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""AdamWBF16 on dim-0 sharded DTensors (gloo, world 2): bitwise equal to the unsharded run."""
-
 import multiprocessing
 import os
 
@@ -105,7 +103,6 @@ def _case_parity(rank):
     _same(sharded, opt, ref, ref_opt)
     # The (1, 4) parameter leaves rank 1 an empty shard; the update must still run on rank 0.
     assert sharded[3].to_local().numel() == (4 if rank == 0 else 0)
-    # Resume: a whole saved state (one GPU's checkpoint) continues bitwise on the shards.
     params, part_opt = _reference_partial(api)
     state = {"params": [p.detach() for p in params], "optimizer": part_opt.state_dict()}
     resumed, resumed_opt = _sharded(api, mesh, 1e-3, range(1, STEPS), state = state)
@@ -128,7 +125,7 @@ def _reference_partial(api):
 
 
 def _case_native(rank):
-    """At lr 1e-5 stochastic rounding keeps the fp32-master move that plain bf16 AdamW rounds away."""
+    """At lr 1e-5 plain bf16 AdamW rounds the move away; stochastic rounding keeps it."""
     from test_fsdp2_native_units import _load_native
 
     native = _load_native()

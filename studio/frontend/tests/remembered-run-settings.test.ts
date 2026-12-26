@@ -84,7 +84,6 @@ test("saving without loading is what the row reads back", () => {
   store.clear();
   assert.ok(savePerModelConfig(REPO, QUANT, tuned()));
   assert.equal(rememberedRunSettings(ggufTarget())?.kvCacheDtype, "q8_0");
-  // Another quant of the same repo keeps its own answer.
   const other = modelConfigTarget(REPO, {
     source: "hub",
     isLora: false,
@@ -128,7 +127,6 @@ test("forget drops the saved settings and undo restores the same values", async 
     assert.equal(restored.config.kvCacheDtype, "q8_0");
     assert.equal(restored.config.nParallel, 4);
 
-    // GGUF is API-loadable, so both the forget and the undo reach the server mirror.
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(puts.length, 2);
   } finally {
@@ -234,7 +232,6 @@ test("forget marks a mounted editor's draft unsaved, and undo marks it saved aga
     assert.ok(undo);
     assert.equal(readModelConfigDraft(key)?.savedRemember, false);
     assert.equal(readModelConfigDraft(key)?.remember, false);
-    // The editor keeps showing what is loaded; only the saved flags change.
     assert.equal(readModelConfigDraft(key)?.config.kvCacheDtype, "q8_0");
     assert.equal(undo(), true);
     assert.equal(readModelConfigDraft(key)?.savedRemember, true);
@@ -263,7 +260,6 @@ test("undo restores an editor opened after the reset, so its next load keeps the
     savePerModelConfig(REPO, QUANT, tuned());
     const undo = forgetRunSettings(ggufTarget());
     assert.ok(undo);
-    // The panel opens inside the toast's window and seeds from what is stored now: defaults.
     release = retainModelConfigDraft(key);
     primeModelConfigDraft(key, resolveInitialConfig(REPO, QUANT), "none");
     assert.equal(readModelConfigDraft(key)?.remember, false);
@@ -321,7 +317,7 @@ test("a save under another alias before the forget's response keeps that record"
   const { syncModelOverride } = await import(
     "../src/features/model-picker/api/model-overrides.ts"
   );
-  // The loaded sidebar keys a cached GGUF by its snapshot path; the forget clears both spellings.
+  // The sidebar keys a cached GGUF by snapshot path; the forget clears both spellings.
   const SNAPSHOT = "C:/hf/models--unsloth--gemma-4-12B-it-qat-GGUF/snapshots/abc123";
   const pending: { release?: () => void } = {};
   setAuthFetchHandler((_input, init) => {
@@ -382,10 +378,9 @@ test("a save from another tab before the forget's response keeps that record", a
   });
   try {
     savePerModelConfig(REPO, QUANT, tuned());
-    // An older copy under the alias, as the forget will find and clear it.
     savePerModelConfig(SNAPSHOT, QUANT, { ...tuned(), nParallel: 2 });
     assert.ok(forgetRunSettings(ggufTarget()));
-    // The other tab writes the shared localStorage directly; this tab's module never sees it.
+    // The other tab writes localStorage directly; this tab's module never sees it.
     assert.ok(savePerModelConfig(SNAPSHOT, QUANT, tuned()));
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.ok(pending.release, "the forget is still in flight");
@@ -450,7 +445,7 @@ test("an identical re-save from another tab before the forget's response keeps t
     savePerModelConfig(REPO, QUANT, tuned());
     savePerModelConfig(SNAPSHOT, QUANT, tuned());
     assert.ok(forgetRunSettings(ggufTarget()));
-    // Same settings, saved again by the other tab: only the write itself is new.
+    // Same settings saved again by the other tab: only the write itself is new.
     assert.ok(savePerModelConfig(SNAPSHOT, QUANT, tuned()));
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.ok(pending.release, "the forget is still in flight");
@@ -485,7 +480,7 @@ test("a forget's cleanup between another tab's two writes keeps an identical re-
   assert.equal(resolveInitialConfig(REPO, QUANT).remembered, true);
 });
 
-/** Run `save` once, right after the `nth` storage read (of `onlyKey`, if given) inside `read`. */
+/** Run `save` once, right after the `nth` storage read inside `read`. */
 function saveBetweenReads<T>(
   read: () => T,
   save: () => void,

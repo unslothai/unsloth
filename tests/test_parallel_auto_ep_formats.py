@@ -117,7 +117,7 @@ def _setup(
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: header)
     mp.setattr(auto, "_config", lambda name, call, revision: config, raising = False)
     mp.setattr(auto, "_fp8_kept_on_load", lambda: fp8_kept, raising = False)
-    # Host independent: an explicit load_in_4bit arms fp8 -> NF4 where bitsandbytes allows it (refused below).
+    # Host independent: don't let fp8 -> NF4 arm from the host's setup.
     mp.setattr(auto, "_fp8_to_nf4_armed", lambda explicit_4bit, config: False, raising = False)
     mp.delenv("UNSLOTH_PACKED_EXPERTS", raising = False)
     if hasattr(auto, "_packed_expert_loading_missing"):
@@ -139,7 +139,7 @@ def _probe(
     auto._ep_probe(probe, {}, QWEN, None, header, ["qwen3_moe"], None, sizing, weights, trainable)
     routed = [t for t in header if auto._is_routed_expert(t[0])]
     expert_weights, expert_lora = auto.checkpoint_estimate(routed, **sizing)
-    # A rank's weights minus everything outside the routed experts (and the LoRA it drops) = its expert bytes.
+    # Rank weights minus all non-expert bytes (and the dropped LoRA) give its expert bytes.
     rest = weights - expert_weights - 4 * (expert_lora - expert_lora // 2)
     return probe, (probe["ep"]["weights"] - rest if "ep" in probe else None)
 
@@ -177,7 +177,6 @@ def test_block_fp8_checkpoint_is_admitted_and_priced_as_stored(clean):
     probe, local = _probe(auto, header, fp8 = "kept")
     assert "ep" in probe, probe.get("ep_why")
     assert local == L * (E // 2) * _KEPT["fp8"] + _WORKSPACE, local
-    # Dequantized on load (no FP8 compute): bf16 codes, no fallback workspace.
     probe, local = _probe(auto, header, fp8 = "dequantized")
     assert "ep" in probe and local >= L * (E // 2) * sum(2 * n * k for _, n, k in PROJS), local
 
@@ -192,8 +191,6 @@ def test_packed_experts_kill_switch_prices_the_16_bit_stacks(clean):
 
 @pytest.mark.parametrize("kind", ["fp8", "nvfp4", "mxfp8"])
 def test_auto_picks_expert_parallel_for_quantized_qwen3_moe(clean, kind):
-    """DDP does not fit 36 GiB (39 to 53 GiB with the expert LoRA), half the experts do (25 to 33 GiB): auto now
-    takes ep=2 where it refused these checkpoints before."""
     mp, _, auto = clean
     _setup(mp, auto, kind, budget_gib = 36)
     got, reason = _ep_load(auto, QWEN)
@@ -246,8 +243,6 @@ def test_fp8_to_nf4_and_non_block_fp8_stay_refused(clean):
 
 
 def test_gpt_oss_mxfp4_stays_refused(clean):
-    """_ep_packed_load cuts gpt-oss stacks only when zoo keeps them packed or they are dequantized; transformers'
-    own MXFP4 kernels keep them whole, and which one a load takes is not known from the headers."""
     mp, _, auto = clean
     _setup(mp, auto, "nvfp4")
     header = [("model.layers.0.mlp.experts.gate_up_proj_blocks", "U8", (32, 5760, 90, 16)),
@@ -261,7 +256,6 @@ def test_gpt_oss_mxfp4_stays_refused(clean):
 
 
 def test_unquantized_and_bitsandbytes_pricing_is_unchanged(clean):
-    """16-bit / bitsandbytes: a rank's experts are the whole estimate's routed bytes over ep, as before."""
     mp, _, auto = clean
     _ep_env(mp, auto, QWEN, budget_gib = 24)
     header = auto._checkpoint_tensors(QWEN)

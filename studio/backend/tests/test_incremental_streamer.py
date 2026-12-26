@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""IncrementalTextIteratorStreamer emits exactly transformers 5.24's TextIteratorStreamer chunks on
-every installed version while decoding only the ids since the last split. In-memory tokenizers, plus
-real tokenizer files (no weights) for the indent check, which skips offline."""
-
 import random
 import sys
 import unicodedata
@@ -62,7 +58,7 @@ class _Upstream(_Recording, TextIteratorStreamer):
 
 
 class _Reference(_Recording, TextIteratorStreamer):
-    """transformers 5.24's ``TextStreamer.put``, whole-line decode per token, for older installs."""
+    """transformers 5.24's `TextStreamer.put`, for older installs."""
 
     def put(self, value):
         if len(value.shape) > 1:
@@ -168,7 +164,7 @@ def test_work_per_token_stays_bounded():
     streamer = _Incremental(tokenizer, skip_prompt = False, skip_special_tokens = True)
     for token_id in ids:
         streamer.put(torch.tensor([token_id]))
-    # Upstream re-decodes the whole line every token: about len(ids) ** 2 / 2 ids.
+    # Upstream re-decodes the whole line every token, which is quadratic.
     assert counter.decoded <= len(ids) * 32
 
 
@@ -200,7 +196,7 @@ def test_decoder_resolved_once_and_only_for_long_lines(monkeypatch):
     assert streamer.chunks == upstream.chunks
 
 
-# Llama / Mistral decode with Strip(" ", 1, 0), Gemma with a bare Replace, Qwen and Llama 3 ByteLevel.
+# Llama 2/Mistral use Strip(" ",1,0), Gemma a bare Replace, Qwen/Llama 3 ByteLevel.
 _REAL_TOKENIZERS = [
     "unsloth/llama-2-7b-chat",
     "unsloth/mistral-7b-instruct-v0.3",
@@ -216,9 +212,7 @@ _INDENTED = (
 
 
 def _tokenizer_is_whole(tokenizer):
-    """A cache caught mid-download (config.json and tokenizer_config.json, no tokenizer.json /
-    tokenizer.model yet) still loads with local_files_only, as a vocabulary of only the added
-    tokens: every word becomes <unk>, so Gemma decodes to bare newlines and Llama 2 to ''."""
+    """A half-downloaded cache still loads, with only added tokens, so text decodes wrongly."""
     probe = "def f(x):\n    if x:"
     ids = tokenizer.encode(probe, add_special_tokens = False)
     return tokenizer.decode(ids, skip_special_tokens = True).strip() == probe.strip()
@@ -230,8 +224,7 @@ def real_tokenizer(request, allow_outbound_network, tmp_path_factory):
     from transformers import AutoTokenizer
 
     repo = request.param
-    # One lock per repo for every xdist worker (they share the Hub cache): a worker reading the
-    # cache while another is still downloading into it gets the partial vocabulary above.
+    # Per-repo lock: xdist workers share the Hub cache and could read a partial download.
     lock = tmp_path_factory.getbasetemp().parent / f"tokenizer-{repo.replace('/', '--')}.lock"
     with FileLock(str(lock)):
         try:
@@ -244,7 +237,6 @@ def real_tokenizer(request, allow_outbound_network, tmp_path_factory):
             with allow_outbound_network():
                 tokenizer = AutoTokenizer.from_pretrained(repo)
         except Exception as e:  # noqa: BLE001 -- offline or hub unavailable
-            # Skips when this machine has no Hub access: the tokenizer files come from the Hub.
             pytest.skip(reason = f"tokenizer {repo} not downloadable (no Hub access): {e}")
     assert _tokenizer_is_whole(
         tokenizer
@@ -253,8 +245,6 @@ def real_tokenizer(request, allow_outbound_network, tmp_path_factory):
 
 
 def test_partial_tokenizer_cache_is_not_taken_for_a_tokenizer():
-    """The vocabulary a half-downloaded cache yields: only special tokens, so text decodes to ''."""
-
     class _AddedTokensOnly:
         def encode(
             self,
@@ -291,8 +281,7 @@ def test_partial_tokenizer_cache_is_not_taken_for_a_tokenizer():
 
 @pytest.mark.parametrize("mode", ["plain", "native-tool"])
 def test_streamed_text_keeps_indentation(real_tokenizer, mode):
-    """Every chunk boundary: printed text is a prefix of decoding all ids so far, and at the
-    end equals it, so no line loses the indent space SentencePiece strips at decode start."""
+    """SentencePiece strips the indent space at decode start; no chunk boundary may lose it."""
     source = real_tokenizer if mode == "plain" else NativeToolTokenDecoder(real_tokenizer)
     ids = real_tokenizer.encode(_INDENTED, add_special_tokens = False)
     full = source.decode(ids, skip_special_tokens = True)

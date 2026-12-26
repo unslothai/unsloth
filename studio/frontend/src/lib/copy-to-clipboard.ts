@@ -3,7 +3,6 @@
 
 import { isTauri } from "@/lib/api-base";
 
-// Native IPC, so it works outside a user gesture (e.g. after an await).
 async function copyWithTauriClipboard(text: string): Promise<boolean> {
   try {
     const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
@@ -15,11 +14,9 @@ async function copyWithTauriClipboard(text: string): Promise<boolean> {
   }
 }
 
-/** Synchronous so it runs inside the click gesture, as Safari requires. */
 function copyWithExecCommand(text: string): boolean {
   if (typeof document === "undefined" || !document.body) return false;
 
-  // A modal focus trap empties the selection; the copy event writes the text anyway.
   let written = false;
   const onCopy = (event: ClipboardEvent) => {
     if (!event.clipboardData) return;
@@ -44,7 +41,7 @@ function copyWithExecCommand(text: string): boolean {
 
   document.addEventListener("copy", onCopy, true);
   try {
-    // Its result is ignored: WebKit returns false for an empty selection even when onCopy wrote.
+    // WebKit may write yet return false.
     document.execCommand("copy");
     return written;
   } catch {
@@ -60,8 +57,7 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     return false;
   }
 
-  // Exactly one writer per call: a pre-armed second write could lose a race and leave a stale
-  // clipboard. Gated synchronously so browsers still write inside the gesture.
+  // Use one writer per call: a second could race and leave a stale clipboard.
   if (isTauri && (await copyWithTauriClipboard(text))) {
     return true;
   }
@@ -75,17 +71,14 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     }
   }
 
-  // execCommand works in Safari during a user gesture.
   return copyWithExecCommand(text);
 }
 
-/** Safari drops activation across an await, so the write starts synchronously with a promised
- * payload. A rejecting payload leaves the clipboard untouched. */
+/** Write before awaiting, or Safari drops activation. */
 export async function copyToClipboardFrom(
   load: () => Promise<string>,
 ): Promise<boolean> {
   const payload = load();
-  // Keep the rejection from being reported as unhandled meanwhile.
   payload.catch(() => undefined);
 
   if (

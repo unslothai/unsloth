@@ -413,8 +413,7 @@ def browser_tools(grid: bool = False) -> list[dict]:
 BROWSER_TOOL_NAMES = frozenset(tool["function"]["name"] for tool in BROWSER_TOOLS)
 BROWSER_SCREENSHOT = "browser_screenshot"
 
-# Upper bound on one action, prompts included: a navigation is a fetch of up to 25 s plus settling,
-# and a risky click waits on the user.
+# Upper bound on one action, including the wait for the user to approve a risky click.
 _ACTION_TIMEOUT_S = 600.0
 _MIN_ACTION_TIMEOUT_S = 30.0
 _MAX_URL_CHARS = 4096
@@ -493,8 +492,7 @@ def _target(arguments: dict, prefix: str = "") -> dict:
 
 
 def _host_problem(hostname: str) -> Optional[str]:
-    """Why the browser must not open this host, or None. Literal and naming checks only; the
-    resolver check runs after (``_validate_and_resolve_host``)."""
+    """Literal and naming checks only; _validate_and_resolve_host must run after."""
     host = hostname.strip("[]").rstrip(".").lower()
     if not host:
         return "the address has no host"
@@ -553,8 +551,7 @@ def _studio_port_problem(url: str) -> Optional[str]:
 
 
 def _whatwg_path(path: str) -> str:
-    """The path as the tab's URL parser leaves it: `\\` is `/`, and `.` / `..` (also as %2e)
-    segments are resolved, with no network-path meaning for a leading `//`."""
+    """Must resolve paths as the tab's URL parser does."""
     segments: list[str] = []
     parts = path.replace("\\", "/").split("/")[1:]
     for index, part in enumerate(parts):
@@ -628,8 +625,6 @@ _WINDOWS = os.name == "nt"
 
 
 def workspace_path_of(raw: Any) -> Optional[str]:
-    """The file path in a navigate target that names a file rather than a site, or None.
-    Syntax only: `page.html`, `./a/b.html`, `/abs/x.svg`, `file:///abs/x.html`."""
     target = str(raw or "").strip()
     if re.match(r"^file:", target, re.IGNORECASE):
         try:
@@ -657,8 +652,7 @@ def workspace_path_of(raw: Any) -> Optional[str]:
 
 
 def _workspace_file_named(target: str, session_id: Optional[str]) -> Optional[str]:
-    """A bare name such as `run.py`, `notes.md` or `main.go` that is a file in the workspace, else
-    None (a site). Many suffixes are also top-level domains, so the file has to exist."""
+    """Many suffixes are also top-level domains, so the file has to exist."""
     # Read-only: probing every bare host must not create a sandbox for a chat that only browses.
     from .tools import resolve_sandbox_workdir
 
@@ -674,8 +668,7 @@ def _workspace_file_named(target: str, session_id: Optional[str]) -> Optional[st
 
 
 def _read_inside(full: str, workdir: str) -> Optional[bytes]:
-    """`full`'s bytes, None if too large. Walks from a held root without following links, as
-    view_image does: a writer racing the checks can swap the file or a parent for a link."""
+    """Follows no links: a racing writer can swap the file or a parent for a link."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
     if os.open in os.supports_dir_fd:
@@ -710,19 +703,22 @@ def _read_inside(full: str, workdir: str) -> Optional[bytes]:
 
 
 def _workspace_file_request(path: str, session_id: Optional[str]) -> dict:
-    """The panel's open_file action for a file in this chat's tool workspace, or ValueError
-    telling the model what to do instead."""
+    from utils.paths.path_utils import is_share_outside
+
     from .tools import resolve_sandbox_workdir
 
-    workdir = os.path.realpath(resolve_sandbox_workdir(session_id))
+    named = resolve_sandbox_workdir(session_id)
+    workdir = os.path.realpath(named)
     expanded = os.path.expanduser(path)
-    full = os.path.realpath(
-        expanded if os.path.isabs(expanded) else os.path.join(workdir, expanded)
-    )
-    try:
-        inside = os.path.commonpath([workdir, full]) == workdir
-    except ValueError:
-        inside = False
+    inside = not is_share_outside(expanded, named, workdir, pathmod = os.path)
+    if inside:
+        full = os.path.realpath(
+            expanded if os.path.isabs(expanded) else os.path.join(workdir, expanded)
+        )
+        try:
+            inside = os.path.commonpath([workdir, full]) == workdir
+        except ValueError:
+            inside = False
     if not inside:
         raise ValueError(
             f"{path} is outside the workspace, and the browser opens only files in it "
@@ -846,8 +842,7 @@ def _validated_request(
             raise ValueError("script must be the JavaScript to run.")
         if len(script) > _MAX_SCRIPT_CHARS:
             raise ValueError(f"script is longer than {_MAX_SCRIPT_CHARS} characters.")
-        # Approved as shown: no bidi overrides, invisible marks, blank runs hiding a tail,
-        # or line ends the prompt does not show (code after a `//` comment would run).
+        # The user approves the script as shown, so nothing in it may be hidden.
         if any(unicodedata.category(char) == "Cf" for char in script):
             raise ValueError(
                 "script has invisible or direction-changing characters; write them as \\u escapes."
@@ -1003,8 +998,6 @@ def format_result(
     website_policy: Optional[dict],
     grid: bool = False,
 ) -> str:
-    """The model's view of a result the tab posted. The tab is ours but echoes page content, so
-    every field is bounded and the page's words stay inside the fence."""
     from .web_access_policy import check_url_access
 
     if result.get("ok") is not True:
@@ -1048,8 +1041,7 @@ def format_result(
             else "browser_find, browser_scroll or a snapshot ref"
         )
         text = text[:_MAX_MODEL_CHARS] + f"\n... (cut here: use {more} to see more)"
-    # The title and note come from the page too (a selected option's words), so everything but
-    # this tool's own framing goes inside the fence.
+    # The title and note come from the page too, so they go inside the fence.
     page = []
     if url:
         page.append(f"Page: {title + ' ' if title else ''}<{url}>")

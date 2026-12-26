@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Norm layers in modules_to_save train on the FastLanguageModel path (#3235, needs #13594 dW)."""
-
 import pytest
 from real_accelerator import (
     has_real_cuda,
@@ -30,7 +28,7 @@ def _tiny_llama():
         ("input_layernorm", True),
         ("post_attention_layernorm", True),
         ("model.norm", True),
-        # PEFT matches on a plain suffix, so "norm" also wraps every per-layer norm: all are norms.
+        # PEFT matches a plain suffix, so "norm" also wraps every per-layer norm.
         ("norm", True),
         ("layernorm", True),
         ("mlp", False),
@@ -51,7 +49,7 @@ def test_norm_modules_to_save_matches_peft_suffix_rule(name, allowed):
 def test_fast_path_trains_norm_in_modules_to_save(tmp_path):
     from unsloth import FastLanguageModel
 
-    # head_dim 64: the fast attention kernels reject the hub tiny Llama's head_dim of 2.
+    # The fast attention kernels reject the hub tiny Llama's head_dim of 2.
     tokenizer = transformers.AutoTokenizer.from_pretrained(
         "trl-internal-testing/tiny-LlamaForCausalLM-3.2"
     )

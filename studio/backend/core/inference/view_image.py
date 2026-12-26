@@ -45,7 +45,7 @@ def _strip_habit_prefix(path: str, root: str) -> str:
         pass
     for prefix in _MISSING_PATH_PREFIXES:
         if path == prefix or path.startswith(prefix + "/"):
-            inner = path[len(prefix) :].lstrip("/") or "."
+            inner = path[len(prefix) :].lstrip("/\\") or "."
             # Isolated python has a private /tmp, so its shim can remap a prefix that exists out here.
             only_in_workdir = not os.path.lexists(path) and os.path.lexists(
                 os.path.join(root, inner)
@@ -63,7 +63,11 @@ def view_image(
         return "Error: 'path' must be a non-empty string."
     if cancel_event is not None and cancel_event.is_set():
         return "Error: image viewing was cancelled."
+    from utils.paths.path_utils import is_share_outside
+
     root = os.path.realpath(workdir)
+    if is_share_outside(path, workdir, root, pathmod = os.path):
+        return "Error: image is outside this conversation's working directory." + _ATTACHED_HINT
     try:
         path = _strip_habit_prefix(path, root)
         target = os.path.realpath(os.path.join(root, path))

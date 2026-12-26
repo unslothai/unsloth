@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Fused Inkling 2 block / message attention residual (unsloth/kernels/inkling2_residual.py).
-
-The Triton kernels run on CPU under TRITON_INTERPRET=1 (set before triton imports, so in a subprocess): forward and
-input gradients against an fp64 oracle, then the routing patch_inkling2_model installs on modules shaped like
-transformers' residuals (the real Inkling 2 Loop classes too when the installed transformers has them): engaged
-only where the stock math is what runs, and the stock forward otherwise."""
+"""Triton kernels run on CPU under TRITON_INTERPRET=1, set before triton imports, hence subprocesses."""
 
 import os
 import pathlib
@@ -252,7 +247,6 @@ def test_routing_engages_on_stock_modules_and_matches_the_stock_forward():
 
 
 def test_real_inkling2_loop_residuals_route_through_the_kernel():
-    """The installed transformers' Inkling 2 Loop residuals (5.24+), when present: patched forward == stock."""
     out = _run(
         """
         try:
@@ -291,7 +285,6 @@ def test_real_inkling2_loop_residuals_route_through_the_kernel():
 
 
 def test_patched_forward_traces_under_torch_compile():
-    """Under torch.compile the patched forwards trace the stock body: fullgraph holds, values match, no kernel call."""
     out = _run(
         _FAKE_MODULES
         + textwrap.dedent(

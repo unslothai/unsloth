@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """ModelOpt FP8 checkpoints load via transformers' fp8 quantizer; scale names remapped by key_mapping."""
 
 import fnmatch
@@ -60,8 +50,7 @@ def _modelopt_pattern(name) -> str:
 
 
 def _checkpoint_renames(config, parts = False) -> list:
-    """Checkpoint renames (VLM `visual.*` -> `model.visual.*`); ignore lists use checkpoint names. With `parts`, those of
-    the models inside this one too (Nemotron-3.5-Super-VL's text model renames `backbone.` to `model.`)."""
+    """`parts` adds the renames of the models inside this one."""
     try:
         from transformers.conversion_mapping import get_checkpoint_conversion_mapping
     except Exception:
@@ -375,9 +364,7 @@ def enable_modelopt_merged_save(config) -> bool:
 
 
 def _dequantize_modelopt_on_merged_save() -> None:
-    """unsloth_zoo's merged_16bit save reads the on-disk config and only dequantizes methods it
-    knows as fp8; a ModelOpt block was skipped, writing raw fp8 bytes beside a config without
-    quantization_config. Its per-tensor dequant already handles ModelOpt scales."""
+    """unsloth_zoo's merged_16bit save would otherwise write ModelOpt's raw fp8 bytes."""
     try:
         import unsloth_zoo.saving_utils as zoo_saving
     except Exception:

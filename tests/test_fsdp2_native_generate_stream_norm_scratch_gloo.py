@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 (gloo CPU world of 2): the Gemma / Gemma2 / Cohere decode scratch under block streaming.
-
-The scratch is built from layers[0].input_layernorm.weight before enter(0), when it is still a
-sharded DTensor; empty_like made a DTensor scratch that broke the RMS norm. The real scratch
-statements must yield a plain hidden-size tensor and greedy tokens must equal one process."""
+"""The norm scratch is built while the weight is still a DTensor; it must be a plain tensor."""
 
 import multiprocessing
 import os
@@ -46,7 +42,6 @@ def _function(path, name):
 
 
 def _scratch_code(filename, name):
-    """The `norm_weight = ...` and `out_weights = ...` statements of the decode function."""
     path = os.path.join(REPO, "unsloth", "models", filename)
     func = _function(path, name)
     body = [
@@ -70,8 +65,6 @@ def _gemma_rms_norm():
 
 
 class _Scratch(list):
-    """_LazyDeviceScratch on the host: index 0 is the CPU."""
-
     def __init__(self, device_count, make, layers):
         super().__init__([None] * device_count)
         self._make = make

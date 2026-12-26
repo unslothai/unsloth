@@ -299,8 +299,7 @@ def test_positional_operand_narrows_by_its_own_device(monkeypatch):
 
 @pytest.mark.parametrize("archs", [("gfx942", "gfx1151"), ("gfx1151", "gfx942")])
 def test_mixed_host_arch_tuners_restore_their_own_buffers(monkeypatch, archs):
-    # restore_value=['cache'] (fla's conv decode update): each architecture copy must save and restore
-    # through its own state, or interleaved cold tunes write one launch's buffer into the other's.
+    # Each arch copy saves and restores through its own state.
     cache, triton = _vendored_fla_cache(monkeypatch)
     _hip_host(monkeypatch, archs)
     U.patch_fla_rocm_autotune()

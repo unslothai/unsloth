@@ -493,14 +493,15 @@ def test_the_step_kernels_run_on_the_widened_weights(monkeypatch, kind, could_me
         assert block.attn.to_q.__dict__[cols.REC].merged is not None
         assert block.__dict__[step.REC] == step.LEVERS
         assert block.__dict__[step.REC_QKV][1].numel() == 3 * step.DIM
-        seen = {}
+        seen, joined = {}, []
 
         def pre(c, x, *_a):
             rows = x.shape[0] + (0 if c is None else c.shape[0])
             return torch.zeros(rows, step.DIM, dtype = torch.int8), torch.ones(rows)
 
-        def qkv(codes, _xs, w, *_a):
+        def qkv(codes, _xs, w, ws, *_a):
             seen["qkv"] = (tuple(codes.shape), tuple(w.shape), w.is_contiguous())
+            joined[:] = w, ws
             return torch.zeros(codes.shape[0], 3 * step.DIM, dtype = BF)
 
         def gate(codes, _xs, w, *_a):
@@ -527,6 +528,10 @@ def test_the_step_kernels_run_on_the_widened_weights(monkeypatch, kind, could_me
                 "gate": ((rows, wide), (512, wide), True),
             }
             seen.clear()
+
+        want = block.__dict__.pop(step.REC_QKV)
+        assert step.run(block, *args, mod, (None, None)) is not None
+        assert joined[0] is not want[0] and all(torch.equal(a, b) for a, b in zip(joined, want))
 
 
 def test_a_strength_that_is_no_longer_a_tensor_leaves_the_columns():

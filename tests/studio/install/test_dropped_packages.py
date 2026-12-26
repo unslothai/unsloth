@@ -537,3 +537,38 @@ def test_npp_linked_to_the_notebooks_stays_in_our_docker_image(venv, tmp_path, w
     folder.unlink()
     folder.mkdir()
     assert venv.ask()[0] == ["nvidia-npp"], "an installation without the link"
+
+
+def _real_requirements(venv):
+    real = Path(im.__file__).parent / "backend" / "requirements"
+    for name in im.TRACKED_REQUIREMENT_FILES:
+        (venv.requirements / name).write_text((real / name).read_text("utf-8"), encoding = "utf-8")
+
+
+def test_an_update_takes_the_science_packages_away_unless_something_else_needs_them(venv):
+    _real_requirements(venv)
+    venv.add("sentence-transformers", "scikit-learn", "scipy")
+    venv.add("openai-whisper", "numba")
+    venv.add("scikit-learn", "scipy", "joblib")
+    venv.add("librosa", "numba", "scikit-learn", "msgpack")
+    venv.add("numba", "llvmlite")
+    for name in ("scipy", "joblib", "llvmlite", "msgpack"):
+        venv.add(name)
+    gone = ["joblib", "librosa", "llvmlite", "numba", "scikit-learn", "scipy"]
+    if sys.platform == "win32":
+        gone.insert(4, "msgpack")
+    assert venv.ask()[0] == gone
+    venv.add("mlx-audio", "scipy>=1.10")
+    assert "scipy" not in venv.ask()[0]
+    venv.add("my-model", "scikit-learn", installer = "pip")
+    assert venv.ask()[0] == [
+        name for name in gone if name in ("librosa", "llvmlite", "msgpack", "numba")
+    ]
+
+
+def test_an_update_keeps_what_was_installed_on_demand(venv):
+    _real_requirements(venv)
+    for name in ("scipy", "scikit-learn", "joblib", "threadpoolctl"):
+        venv.add(name, when = AFTER)
+    remove, settled = venv.ask()
+    assert remove == [] and {"scipy", "scikit-learn", "joblib", "threadpoolctl"} <= settled

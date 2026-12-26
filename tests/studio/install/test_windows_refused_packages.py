@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Smart App Control refuses grpcio, rapidfuzz and torch-c-dlpack-ext. Studio does not need them, so Windows does not
-install them."""
+"""Smart App Control refuses grpcio, rapidfuzz and torch-c-dlpack-ext on Windows."""
 
 import subprocess
 import sys
@@ -40,7 +39,6 @@ def test_windows_gets_tensorboard_without_grpcio():
 
 
 def test_an_old_protobuf_is_replaced():
-    """The log writer refuses to load with a protobuf outside the range tensorboard asks for."""
     line = next(
         line.split(" #", 1)[0]
         for line in (REQUIREMENTS / "extras.txt").read_text(encoding = "utf-8").splitlines()
@@ -73,8 +71,6 @@ def test_packages_nothing_uses_are_not_installed(platform):
 
 
 def test_what_a_removed_package_used_to_bring_is_named():
-    assert "more-itertools" in _names("extras.txt", "win32")
-    assert "openai-whisper" in _names("extras.txt", "linux"), "it brings more-itertools itself"
     for platform in ("linux", "darwin"):
         assert "torchaudio" in _names("extras.txt", platform)
 
@@ -140,19 +136,32 @@ def test_the_log_writer_works_without_grpcio(tmp_path):
     assert list(tmp_path.glob("events.out.tfevents.*"))
 
 
-def test_windows_gets_no_scipy_scikit_learn_or_numba():
-    with_dependencies = _names("extras.txt", "win32") | _names(
-        "single-env/data-designer-deps.txt", "win32"
+@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+def test_no_system_gets_scipy_scikit_learn_or_numba(platform):
+    with_dependencies = _names("extras.txt", platform) | _names(
+        "single-env/data-designer-deps.txt", platform
     )
     # Each would pull in scipy, scikit-learn, numba or librosa, so these install without dependencies.
     alone = {"pyloudnorm", "openai-whisper"}
     assert not with_dependencies & (alone | {"scipy", "scikit-learn", "numba", "librosa"})
-    assert alone <= _names("extras-no-deps.txt", "win32")
-    assert {"soxr", "tiktoken"} <= _names("extras.txt", "win32")
+    assert alone <= _names("extras-no-deps.txt", platform)
+    assert {"soxr", "tiktoken", "more-itertools"} <= _names("extras.txt", platform)
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
-def test_other_systems_keep_scipy_and_the_rest(platform):
-    names = _names("extras.txt", platform)
-    assert {"scikit-learn", "librosa", "openai-whisper", "pyloudnorm"} <= names
-    assert "scipy" in _names("single-env/data-designer-deps.txt", platform)
+def test_the_versions_studio_adds_on_demand_are_scanned(platform):
+    names = _names("on-demand.txt", platform)
+    assert names == {"scipy", "scikit-learn", "numba", "librosa"}
+    assert "msgpack" in _names("extras.txt", platform), "datasets needs it, librosa brought it"
+    audit = REQUIREMENTS.parents[2] / ".github" / "workflows" / "security-audit.yml"
+    assert audit.read_text(encoding = "utf-8").count("on-demand") >= 4
+
+
+def test_the_numpy_that_is_installed_leaves_room_for_numba():
+    env = {"sys_platform": "linux", "python_version": "3.13", "platform_machine": "x86_64"}
+    text = (REQUIREMENTS / "single-env" / "constraints.txt").read_text(encoding = "utf-8")
+    rows = [
+        Requirement(line.split(" #")[0]) for line in text.splitlines() if line.startswith("numpy")
+    ]
+    limits = [row.specifier for row in rows if row.marker.evaluate(env)]
+    assert limits and not any("2.6.0" in limit for limit in limits)

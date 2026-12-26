@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { strFromU8, strToU8 } from "fflate";
+import { readChatImageDataURL } from "../image-normalize.ts";
 import { dropSavedPromptQueueMarks } from "../stores/prompt-queue-ui-store.ts";
 import {
   cachedTextAttachment,
@@ -15,7 +16,7 @@ import {
   savedDraftFiles,
 } from "./draft-files.ts";
 import { type ProjectPlace, projectPlaceOf, withProjectPlace } from "./project-files.ts";
-import type { QueuedPrompt } from "./queued-text-attachments.ts";
+import { type QueuedPrompt, queuedPromptUnread } from "./queued-text-attachments.ts";
 
 type QueueItem = QueuedPrompt & { id: string };
 type StoredFile = { name: string; type: string; text: string; base64?: string; projectPlace?: ProjectPlace };
@@ -26,16 +27,16 @@ type ChannelMessage =
 
 type Claim = {
   refused: boolean;
-  /** Reads and removes at once, so what an owner sent since the claim is not sent again. */
+  /** Reads and removes at once, so prompts sent since the claim aren't resent. */
   result: Promise<(() => QueuedPrompt[]) | null>;
 };
 
-// account-transition.ts clears "unsloth" keys on an account switch.
+// account-transition.ts clears "unsloth" keys on account switch.
 const KEY_PREFIX = "unsloth_prompt_queue:";
 const CLAIM_WAIT_MS = 200;
-// localStorage holds about 5 MB for the whole app, so larger files go to the drafts' file store.
+// localStorage holds about 5 MB app-wide; larger files use the file store.
 const MAX_INLINE_FILE_BYTES = 100_000;
-// Another tab's newest reference may not be visible in this one yet.
+// Another tab's newest reference may not be visible here yet.
 const UNUSED_FILES_AGE_MS = 60_000;
 
 const tabId = `${Date.now()}-${Math.random()}`;
@@ -96,7 +97,6 @@ function writeStorage(key: string, value: string | null): boolean {
   }
 }
 
-/** Another tab took this tab's copy while it could not answer, or deleted the chat. */
 export function isPromptQueueTakenOver(threadId: string): boolean {
   if (!savedQueues.get(threadId)?.written) return false;
   try {
@@ -144,7 +144,8 @@ function serializeItem(threadId: string, item: QueueItem, inline: boolean) {
   }
   if (attachmentFiles?.length) {
     itemsInFileStore.add(id);
-    const content = new File([JSON.stringify(attachments)], "attachments.json", { lastModified: 0 });
+    const withoutImages = JSON.stringify(attachments, (key, value) => (key === "image" ? undefined : value));
+    const content = new File([withoutImages], "attachments.json", { lastModified: 0 });
     void keepDraftFiles(fileKey(id), [...attachmentFiles, content]).then(() => {
       // Another tab deleted the chat before this write landed.
       if (isPromptQueueTakenOver(threadId)) dropStoredFiles([id]);
@@ -187,6 +188,11 @@ async function loadStoredFiles(keys: readonly string[]) {
     try {
       const attachments = JSON.parse((await files.pop()?.text()) ?? "");
       if (attachments.length === files.length) {
+        for (const [index, { content }] of attachments.entries()) {
+          for (const part of content ?? []) {
+            if (part.type === "image") part.image = await readChatImageDataURL(files[index]);
+          }
+        }
         loaded.set(id, { prompt: "", attachments, attachmentFiles: files });
       }
     } catch {
@@ -218,7 +224,7 @@ export function savePromptQueues(
   queues: ReadonlyMap<string, readonly QueueItem[]>,
 ): void {
   for (const [threadId, items] of queues) {
-    const signature = JSON.stringify(items.map(({ id, prompt }) => [id, prompt]));
+    const signature = JSON.stringify(items.map((item) => [item.id, item.prompt, queuedPromptUnread(item)]));
     if (savedQueues.get(threadId)?.signature === signature) continue;
     if (isPromptQueueTakenOver(threadId)) continue;
     openChannel();
@@ -264,7 +270,6 @@ async function abandonedKeys(threadId?: string) {
   );
 }
 
-/** Asks without claiming, so a tab opening the chat still wins. */
 export async function findSavedPromptQueues(): Promise<string[]> {
   void dropUnusedQueuedFiles(
     Date.now() - UNUSED_FILES_AGE_MS,
@@ -289,7 +294,7 @@ export function claimPromptQueue(threadId: string): Claim["result"] {
         const prompts = keys.flatMap((key) => parseStoredQueue(key, loaded));
         const fileIds = storedFileIds(keys);
         for (const key of keys) writeStorage(key, null);
-        // After the caller queued the prompts again, which stores the files under their new ids.
+        // Deferred until the caller requeues, which stores the files under new ids.
         queueMicrotask(() => dropStoredFiles(fileIds));
         return prompts;
       };

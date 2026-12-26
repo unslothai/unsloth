@@ -7,7 +7,6 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 test("submenu chevrons sit as far from the right edge as leading icons from the left", () => {
-  // The arrow is inset like a leading icon, so a flush box aligns at any icon size.
   const chevrons = readSrc("lib/chevron-icons.ts");
   assert.match(chevrons, /MenuChevronRightIcon[\s\S]*?d: "M16 6L22 12L16 18"/);
   for (const file of ["dropdown-menu", "context-menu"]) {
@@ -92,7 +91,7 @@ test("menu surfaces keep whole-pixel padding, margin and width, so the hover pil
   assert.match(helper, /targetLeft = even \? Math\.ceil\(Math\.max\(left, right\)\) : Math\.ceil\(left\);/);
   assert.match(helper, /new MutationObserver/);
   assert.match(helper, /window\.setTimeout\(\(\) => observer\.disconnect\(\), ROW_WAIT_MS\)/);
-  // The model picker panel pads 16px left, 8px right so its scroller runs near the edge.
+  // The model picker pads 16px left, 8px right so its scroller runs near the edge.
   assert.match(
     readSrc("features/model-picker/components/model-selector/pickers.tsx"),
     /"model-list-scroll [^"]*pl-0\.5",/,

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Runs the bwrap suites as an unprivileged user, as Studio does under WSL.
 set -euo pipefail
 src="$1"
 out="$2"
@@ -19,7 +18,7 @@ if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null |
 fi
 
 id tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester
-# Off /mnt: drvfs is not a Linux filesystem, and Studio's sandbox root lives on the distro's ext4.
+# Off /mnt: drvfs is not a Linux filesystem; Studio's sandbox root is on the distro's ext4.
 work=/home/tester/repo
 rm -rf "${work:?}"
 mkdir -p "$work/studio" "$work/tests"

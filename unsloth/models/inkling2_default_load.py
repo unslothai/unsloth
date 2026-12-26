@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Default precision for released Inkling 2 checkpoints when no precision flag is passed: bf16 if the weights plus
-headroom fit free device memory, else packed NVFP4 experts where supported, else the NF4 copy. Measured on RTX PRO
-6000 with LoRA: held-out loss 0.775 bf16, 0.774 packed, 0.779 NF4; step time 4.14 s bf16, 4.60 s packed, 4.23 s NF4."""
+"""With no precision flag: bf16 if it fits free memory, else packed NVFP4 where supported, else the NF4 copy."""
 
 import contextvars
 import functools
@@ -135,8 +133,7 @@ _UNKNOWN_DEVICE = -1
 
 
 def _target_device(device_map) -> Optional[int]:
-    """CUDA index a caller-chosen single-card map names; None for an automatic map (the current card);
-    _UNKNOWN_DEVICE for anything else (CPU, several devices), which keeps NF4."""
+    """None means the current card; _UNKNOWN_DEVICE (CPU, several devices) keeps NF4."""
     if device_map is None:
         return None
     if isinstance(device_map, str):
@@ -169,8 +166,7 @@ def _current_index() -> int:
 
 
 def _device_free_bytes(index: Optional[int] = None) -> Optional[int]:
-    """Free bytes on the card (None: no CUDA/ROCm, sm<80, unknown card, or no process group when distributed).
-    Distributed: the minimum over ranks; every rank reaches the reduce, even after a failed local probe."""
+    """Minimum over ranks when distributed; every rank must reach the reduce, even after a failed probe."""
     free = -1
     try:
         import torch
@@ -206,8 +202,6 @@ def _released_weights_reachable(
     cache_dir = None,
     revision = None,
 ) -> bool:
-    """Offline, the repo the 16bit / packed load will open must be fully cached at the revision it will open; else
-    NF4 as before."""
     from .loader_utils import (
         FLOAT_TO_INT_MAPPER,
         INT_TO_FLOAT_MAPPER,
@@ -351,9 +345,7 @@ def inkling2_resolver_target(
     cache_dir = None,
     local_files_only = False,
 ):
-    """(name, revision) the Inkling 2 picks key on. Under UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1 a LoRA adapter keys on the
-    base its adapter_config.json names, so resuming loads that base as loading it directly would; the loader only
-    reads the adapter's base after these picks."""
+    """In forced experts-only mode a LoRA adapter keys on its base, so resuming loads that base alike."""
     from .nf4_hybrid import nf4_hybrid_experts_only_mode
 
     if (

@@ -279,7 +279,6 @@ test("buffers dash and underscore runs, not only asterisks", () => {
 });
 
 test("keeps runs that do not currently render a rule", () => {
-  // Two characters never make a break, and mixed runs are not breaks.
   for (const markdown of ["- **", "+ **", "* --", "- *-*", "* -_-", "+ ++"]) {
     assert.ok(!render(markdown).includes(HORIZONTAL_RULE));
     assert.equal(stabilizeStreamingMarkdown(markdown, true), markdown);

@@ -304,8 +304,7 @@ test("a section's scope cannot be mistaken for a built-in list", () => {
   }
 });
 
-// Section S holds folder "lab" and chat s1; chat p1 is pinned; r1 and r2 are Recents rows;
-// folder "home" is under Projects with chat c3.
+// Section S holds folder "lab" and chat s1, p1 is pinned, and "home" holds c3.
 const S = "s";
 const SCOPE = customSectionScope(S);
 
@@ -993,9 +992,6 @@ test("a row's section menu offers Remove from section only when it is in one", a
     assert.doesNotMatch(source, /noSection:/, locale);
   }
 });
-
-// ---------------------------------------------------------------------------------------------
-// Pinned pages drag like chats
 
 const page = (id: string, section: SidebarDragItem["section"], scope: string): SidebarDragItem => ({
   kind: "page",

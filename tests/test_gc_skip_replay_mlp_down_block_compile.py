@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Under block compile (torch >= 2.11, the default) a gradient checkpoint replay of a Llama-style decoder
-layer still skips the fused LoRA MLP's down projection.
-
-The compiled layer cannot read the eager thread-local token, so the block's wrapper passes a call-scoped
-argument into the replay call and the traced LoRA_MLP drops the down GEMM in that graph. The checkpointed forward's
-no-grad call trials the same skip graph, so a step still compiles two graphs per layer kind (no grad, grad)
-and later steps compile nothing. The skipped output is NaN-filled: the replay output is NaN, while every
-LoRA gradient and the input gradient are bitwise equal to the same compiled run with the skip off.
-"""
-
 from __future__ import annotations
 
 import types
@@ -42,7 +32,7 @@ def _swiglu_fg_reference(e, g):
 
 
 def _aot_eager_compile(fn = None, **kwargs):
-    # Inductor on CPU would take most of the test; aot_eager keeps dynamo's guards and AOTAutograd's split.
+    # aot_eager keeps dynamo's guards and AOTAutograd's split; Inductor on CPU is slow.
     kwargs.pop("options", None)
     kwargs.pop("backend", None)
     return _real_compile(fn, backend = "aot_eager", **kwargs)
@@ -52,8 +42,6 @@ _real_compile = torch.compile
 
 
 class _Attention(torch.nn.Module):
-    """transformers' attention, returning the 3-tuple the fast decoder layer unpacks."""
-
     def __init__(self, attn):
         super().__init__()
         self.attn = attn
@@ -83,7 +71,6 @@ def block(monkeypatch):
     monkeypatch.setattr(llama, "fast_rms_layernorm", lambda norm, X, **kwargs: norm(X))
     monkeypatch.setattr(Qwen3DecoderLayer, "forward", LlamaDecoderLayer_fast_forward)
     monkeypatch.setattr(torch, "compile", _aot_eager_compile)
-    # Block compile's per-layer wrapper, as patch_block_compile installs it on CUDA.
     _block_compile._wrap(Qwen3DecoderLayer, dict(_block_compile._COMPILE_OPTIONS))
     monkeypatch.setattr(torch, "compile", _real_compile)
     torch._dynamo.reset()
@@ -141,7 +128,6 @@ def _step(
     replay_outputs = None,
     seed = 0,
 ):
-    """One step through Unsloth's reentrant checkpoint, each layer its own checkpoint (LlamaModel_fast_forward)."""
     fast_lora._SKIP_DOWN_ENABLED = skip
     model.zero_grad(set_to_none = True)
     torch.manual_seed(seed)
@@ -170,8 +156,7 @@ def _graphs():
 
 
 def _assert_grads_match(a, b):
-    # Two differently compiled graphs: Inductor's CPU codegen may round a few ulps apart on some CPUs
-    # (seen on AMD runners with torch 2.11). The NaN-filled replay outputs already prove nothing reads them.
+    # Differently compiled graphs may round a few ulps apart on some CPUs.
     assert a.keys() == b.keys()
     for name in a:
         assert torch.isfinite(a[name]).all(), name
@@ -182,12 +167,10 @@ def test_compiled_replay_skips_down_projection(block):
     model, inner = _model()
     replays = []
     head = _step(model, inner, skip = True, replay_outputs = replays)
-    # Engaged: counted once per layer, and every replayed layer output is the unfilled (NaN) down output.
     assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == N_LAYERS
     assert len(replays) == N_LAYERS and all(torch.isnan(r).all() for r in replays)
     graphs = _graphs()
-    assert graphs >= 2  # the layer ran compiled: a no-grad and a grad-mode (replay) graph
-    # Steady state: more steps add no graph and no recompile.
+    assert graphs >= 2
     for seed in (1, 2):
         _step(model, inner, skip = True, seed = seed)
     assert _graphs() == graphs
@@ -204,11 +187,9 @@ def test_compiled_replay_skips_down_projection(block):
     base = _step(model, inner, skip = False, replay_outputs = replays)
     assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == 0
     assert all(torch.isfinite(r).all() for r in replays)
-    # The skip trades the replay graph for its skip variant: the same number of graphs.
     assert _graphs() == graphs
     _assert_grads_match(base, head)
 
-    # Same gradients as the uncompiled, unskipped layer without checkpointing.
     import unsloth.models.llama as llama
 
     model.zero_grad(set_to_none = True)

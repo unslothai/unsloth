@@ -137,7 +137,12 @@ def test_a_card_other_programs_fill_keeps_its_plan():
 def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
     profiles = {
         "lend_auto": {"pin_oi_lib": True},
-        "lend_picked": {"pin_oi_lib": True, "ctx": 131072},
+        # Its own plan alone: a failed start of Auto's launch goes back to it, not to a retry.
+        "lend_picked": {
+            "pin_oi_lib": True,
+            "ctx": 131072,
+            "env": {"UNSLOTH_OWN_VALUES_AS_AUTO": "0"},
+        },
         "lend_full_card": {"pin_oi_lib": True, "free_mib": 4000},
     }
     cell = f"cuda-linux|qwen4_35b_a3b_{quant}|v12|g4|r64|"
@@ -248,6 +253,7 @@ def test_q4_leaves_room_beside_its_prompt_groups(tmp_path, monkeypatch):
         return lc._qwen4_prompt_room_env(cmd, env, tmp_path)
 
     assert room() == {pool: "384", graphs: "384"}
+    assert room(ubatch = "2048") == room()  # no desktop on the card: 140 -> 376 MiB free
     assert not room(ctx = 98304) and not room(quant = "UD-IQ3_XXS") and not room(ubatch = "1024")
     assert not room(kv = ()) and not room(spec = ("--spec-type", "none"))
     assert not room(llama = "") and not room(cuda = "")

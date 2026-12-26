@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A wheelhouse wheel counts only for its own cp tag, and blocker keys must be canonical names."""
-
 from __future__ import annotations
 
 import ast
@@ -22,6 +20,9 @@ STACK_PY = REPO_ROOT / "studio" / "install_python_stack.py"
 INSTALL_SRC = INSTALL_PS1.read_text(encoding = "utf-8")
 STACK_SRC = STACK_PY.read_text(encoding = "utf-8")
 EXTRAS_SRC = (REPO_ROOT / "studio" / "backend" / "requirements" / "extras.txt").read_text(
+    encoding = "utf-8"
+)
+ON_DEMAND_SRC = (REPO_ROOT / "studio" / "backend" / "requirements" / "on-demand.txt").read_text(
     encoding = "utf-8"
 )
 
@@ -47,8 +48,7 @@ def ips():
 
 @pytest.fixture(autouse = True)
 def _fresh_find_links(ips):
-    """Clears the memoised find-links cache around each test, since the module-scoped `ips` would
-    leak it."""
+    """The module-scoped `ips` would otherwise leak the memoised find-links cache."""
     ips._find_links_wheel_versions.cache_clear()
     yield
     ips._find_links_wheel_versions.cache_clear()
@@ -64,7 +64,7 @@ PIP_FILES_SILENT = {
 
 @pytest.fixture(autouse = True)
 def _pip_files_silent(ips, monkeypatch):
-    """Stubs the pip.conf index policy so the host's own pip configuration cannot change expected rows."""
+    """The host's own pip configuration must not change expected rows."""
     real = ips._pip_config_index_policy
     monkeypatch.setattr(ips, "_pip_config_index_policy", lambda: dict(PIP_FILES_SILENT))
     yield real
@@ -91,13 +91,11 @@ def _stage(
     py: str | None = None,
     **kw,
 ) -> None:
-    """Put one wheel in `directory`, tagged for this interpreter unless told otherwise."""
     py = py or TAG
     (directory / _wheel(dist, py, kw.pop("abi", py), version = version, **kw)).write_bytes(b"")
 
 
 def _req(directory: Path, text: str) -> Path:
-    """A requirements file the skip list can read its pins from."""
     path = directory / "extras.txt"
     path.write_text(text, encoding = "utf-8")
     return path
@@ -105,7 +103,6 @@ def _req(directory: Path, text: str) -> Path:
 
 @pytest.fixture
 def wheelhouse(tmp_path, monkeypatch):
-    """An empty wheelhouse that is the only find-links location the uv resolver reads."""
     d = tmp_path / "wheels"
     d.mkdir()
     monkeypatch.setenv("UV_FIND_LINKS", str(d))
@@ -115,16 +112,14 @@ def wheelhouse(tmp_path, monkeypatch):
 
 @pytest.fixture
 def native_cp314(ips, monkeypatch):
-    """A native win_arm64 interpreter that installs exactly the cp314 wheels: the only tag
-    llvmlite and numba publish a win_arm64 wheel for, so the index can unblock librosa."""
+    """llvmlite and numba publish win_arm64 wheels only for cp314."""
     monkeypatch.setattr(ips, "_is_win_arm64_interpreter", lambda: True)
     monkeypatch.setattr(ips, "_wheel_matches_interpreter", lambda name: "cp314" in name)
 
 
 @pytest.fixture
 def soxr_published(ips, monkeypatch):
-    """Answers the index for soxr, which publishes no win_arm64 wheel in any release, so it would
-    otherwise decide unrelated tests; test_librosa_still_needs_soxr covers soxr itself."""
+    """soxr has no win_arm64 wheel, so it would otherwise decide unrelated tests."""
     real = ips._public_index_win_arm64_versions
     monkeypatch.setattr(
         ips,
@@ -134,7 +129,6 @@ def soxr_published(ips, monkeypatch):
 
 
 def _woa_wheel_names_block() -> str:
-    """install.ps1's own availability scan, from $WoaWheelNames to $WoaDropCandidates."""
     block = INSTALL_SRC[INSTALL_SRC.index("$WoaWheelNames = @{}") :]
     return block[: block.index("$WoaDropCandidates")]
 
@@ -159,8 +153,7 @@ class TestWheelMatchesInterpreter:
 
     @pytest.mark.parametrize("gil_disabled", [0, 1])
     def test_an_exact_minor_abi3_wheel_follows_the_build(self, ips, monkeypatch, gil_disabled):
-        """Free-threaded 3.13t has no stable ABI, so exact-minor cp313-abi3 wheels must be rejected
-        there."""
+        """Free-threaded 3.13t has no stable ABI, so it must reject cp313-abi3 wheels."""
         real = ips.sysconfig.get_config_var
         monkeypatch.setattr(
             ips.sysconfig,
@@ -217,8 +210,6 @@ class TestBlockerMap:
 
 
 class TestInstallPs1Mirror:
-    """install.ps1 builds the same availability set for its requirement overrides."""
-
     def test_wheel_names_are_filtered_by_interpreter_tag(self):
         block = _woa_wheel_names_block()
         assert "$WoaWheelTag" in block, "the distribution name alone is not proof of availability"
@@ -245,12 +236,8 @@ HERE = (TAG, TAG, _this_platform())
 
 
 class TestBlockersDecideEvenWhenThePackageItselfIsHosted:
-    """A package skipped for its DEPENDENCIES is not re-enabled by its own wheel."""
-
     @pytest.fixture
     def skips(self, ips, wheelhouse):
-        """The skip list, given a wheelhouse holding exactly the wheels named."""
-
         def build(*specs):
             for name, version, py, abi, plat in specs:
                 (wheelhouse / f"{name}-{version}-{py}-{abi}-{plat}.whl").write_bytes(b"")
@@ -324,13 +311,10 @@ class TestFreeThreadedWheelsAreNotOfferedToTheRegularInterpreter:
 
 
 class TestAHostedOptionalIsActuallyInstalled:
-    """Omitting the removal override only helps when something still requires the package."""
-
     OTHER_TORCH = "2.9.0+cu128"
     THIS_TORCH = "2.15.0.dev20260101+cu134"
 
     def test_the_optionals_are_the_ones_metadata_excludes(self, ips):
-        """Named here only because pyproject.toml puts them out of reach on ARM64."""
         pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding = "utf-8")
         for name in ips.WINDOWS_ARM64_WHEELHOUSE_OPTIONALS:
             stem = name.replace("-", "[-_]")
@@ -349,7 +333,6 @@ class TestAHostedOptionalIsActuallyInstalled:
         install_ok = True,
         **stubs,
     ):
-        """Run the step with `hosted` standing in for the wheelhouse listing."""
         monkeypatch.setattr(ips, "_is_win_arm64_interpreter", lambda: True)
         monkeypatch.setattr(ips, "_wheelhouse_best_version", lambda name, floor: hosted.get(name))
         monkeypatch.setattr(ips, "_wheelhouse_hosts", lambda name: name in hosted)
@@ -373,7 +356,6 @@ class TestAHostedOptionalIsActuallyInstalled:
         assert self._calls(ips, monkeypatch, {}) == []
 
     def test_no_other_platform_is_touched(self, ips, monkeypatch):
-        """Every non-win_arm64 host must install exactly what it installed before."""
         monkeypatch.setattr(ips, "_is_win_arm64_interpreter", lambda: False)
         monkeypatch.setattr(ips, "_wheelhouse_best_version", lambda name, floor: "9.9.9")
         monkeypatch.setattr(
@@ -382,11 +364,9 @@ class TestAHostedOptionalIsActuallyInstalled:
         ips._install_wheelhouse_optionals()
 
     def test_a_failed_optional_does_not_fail_the_install(self, ips, monkeypatch):
-        """It is an optional feature: off is where it already was."""
         self._calls(ips, monkeypatch, {"sqlite-vec": "0.1.9"}, install_ok = False)
 
     def test_a_wheel_below_the_declared_floor_is_not_installed(self, ips, wheelhouse):
-        """xformers>=0.0.22.post7 is what pyproject.toml asks for; 0.0.20 satisfies nobody."""
         _stage(wheelhouse, "xformers", "0.0.20")
         assert ips._wheelhouse_best_version("xformers", ">=0.0.22.post7") is None
         _stage(wheelhouse, "xformers", "0.0.31")
@@ -425,8 +405,7 @@ class TestAHostedOptionalIsActuallyInstalled:
     def test_an_xformers_built_for_another_torch_is_removed(
         self, ips, monkeypatch, hosted, install_ok, built_for, evicted, why
     ):
-        """Its extension links against one exact torch pair; beside any other the ops vanish
-        behind a log line, which would otherwise be reported here as installed."""
+        """xformers links against one exact torch; beside another its ops vanish behind only a log line."""
         removed = []
         calls = self._calls(
             ips,
@@ -455,21 +434,17 @@ class TestAHostedOptionalIsActuallyInstalled:
         assert not any("installed xformers" in n for n in notes), notes
 
     def test_the_step_runs_after_the_final_torch_repair(self, ips):
-        """A helper nothing calls re-enables nothing, and one that runs before the flavor
-        invariant validates xformers against a torch the invariant may then replace."""
+        """The step must run after the torch flavor repair, which may replace torch."""
         call = STACK_SRC.index("    _install_wheelhouse_optionals()")
         invariant = STACK_SRC.index("_ensure_expected_torch_flavor(torch_flavor_tag)")
         assert invariant < call < STACK_SRC.index("# 13b. torchcodec")
 
     def test_a_hosted_torchcodec_keeps_its_requirement(self, ips):
-        """The one line that asks for torchcodec was filtered out before the resolver."""
         guard = STACK_SRC.index("if PLATFORM_LACKS_TORCHCODEC_WHEEL")
         block = STACK_SRC[guard : STACK_SRC.index("_filter_requirements", guard)]
         assert 'not _wheelhouse_hosts("torchcodec")' in block
 
     def test_the_hosted_check_reads_the_resolvers_own_wheels(self, ips, wheelhouse):
-        """And only wheels THIS interpreter could install: the staging copies cp311
-        through cp314, and a wheel tagged for another MINOR is invisible to the resolver."""
         assert not ips._wheelhouse_hosts("torchcodec")
         _stage(wheelhouse, "torchcodec", py = f"cp{MAJOR}{MINOR + 1}")
         # The listing is memoized for the process, so each state needs its own read.
@@ -481,8 +456,6 @@ class TestAHostedOptionalIsActuallyInstalled:
 
 
 class TestAHostedWheelMustAlsoSatisfyThePin:
-    """Name-only was not enough."""
-
     @pytest.mark.parametrize(
         "have, pin, still_skipped, why",
         [
@@ -519,7 +492,6 @@ class TestAHostedWheelMustAlsoSatisfyThePin:
     def test_a_blocker_with_no_line_of_its_own_is_checked_against_its_floor(
         self, ips, wheelhouse, soxr, still_skipped
     ):
-        """A transitive blocker like soxr is checked against the floor in its parent's metadata."""
         for dist, version in (("llvmlite", "1.0.0"), ("numba", "0.62.0"), ("soxr", soxr)):
             _stage(wheelhouse, dist, version)
         req = _req(wheelhouse.parent, "librosa==0.11.0\n")
@@ -528,19 +500,17 @@ class TestAHostedWheelMustAlsoSatisfyThePin:
         ) is still_skipped, f"soxr {soxr} against librosa's soxr>=0.3.2"
 
     def test_a_blocker_with_no_floor_keeps_the_name_only_answer(self, ips, wheelhouse):
-        """llvmlite has no entry: nothing states a floor for it, so a guess is not made."""
         for dist, version in (("llvmlite", "0.1.0"), ("numba", "0.62.0"), ("soxr", "1.0.0")):
             _stage(wheelhouse, dist, version)
         req = _req(wheelhouse.parent, "librosa==0.11.0\n")
         assert "librosa" not in ips._windows_arm64_skip_packages(req)
 
     def test_the_floors_name_the_pins_they_were_read_from(self, ips):
-        """Floors record the pin they came from, so a bump to extras.txt fails until the metadata is
-        re-read."""
         for blocker, (specifier, package, version) in ips.WINDOWS_ARM64_BLOCKER_FLOORS.items():
-            assert re.search(rf"(?m)^{re.escape(package)}=={re.escape(version)}\b", EXTRAS_SRC), (
-                f"{blocker}'s floor {specifier} was read from {package}=={version}, which "
-                f"extras.txt no longer pins -- re-read that release's metadata"
+            pin = rf"(?m)^{re.escape(package)}=={re.escape(version)}\b"
+            assert re.search(pin, EXTRAS_SRC + "\n" + ON_DEMAND_SRC), (
+                f"{blocker}'s floor {specifier} was read from {package}=={version}, which neither "
+                f"extras.txt nor on-demand.txt pins now -- re-read that release's metadata"
             )
             assert ips._canonical_dist_name(blocker) == blocker, "keys are canonical"
 
@@ -592,8 +562,6 @@ class TestAHostedWheelMustAlsoSatisfyThePin:
 
 
 class TestDuplicateRequirementRowsAreSplitByMarker:
-    """extras.txt states MeCab several times, once per marker."""
-
     ACTIVE = 'python_version >= "3"'
     INACTIVE = 'sys_platform == "nonesuch"'
 
@@ -630,7 +598,6 @@ class TestDuplicateRequirementRowsAreSplitByMarker:
         assert ips._marker_is_active("this is not a marker") is None
 
     def test_without_packaging_every_clause_is_kept(self, ips, tmp_path, monkeypatch):
-        """The fallback is no stricter than the name-only check that came before."""
         monkeypatch.setattr(ips, "_marker_is_active", lambda marker: None)
         req = _req(tmp_path, self._rows())
         assert ips._requirement_pins(req)["mecab"] == [
@@ -640,8 +607,7 @@ class TestDuplicateRequirementRowsAreSplitByMarker:
 
 
 class TestAPrereleaseWheelDoesNotSatisfyAFinalPin:
-    """A 0.13.0rc1 wheel must not unskip a package pinned to ==0.13.0: numeric comparison reduced
-    both to (0, 13, 0), so uv (which applies PEP 440) fell to the ARM64 sdist."""
+    """Numeric comparison read 0.13.0rc1 as 0.13.0, so uv fell to the ARM64 sdist."""
 
     @pytest.mark.parametrize(
         "version, specifier, expected, why",
@@ -658,8 +624,6 @@ class TestAPrereleaseWheelDoesNotSatisfyAFinalPin:
         assert ips._version_satisfies(version, specifier) is expected, why
 
     def test_the_fallback_refuses_what_it_cannot_model(self, ips, monkeypatch):
-        """With packaging unavailable the numeric path runs, and answering "satisfied" for a
-        version it cannot parse is the failure this fixes, so it answers False instead."""
         import importlib
 
         real = importlib.import_module
@@ -674,7 +638,6 @@ class TestAPrereleaseWheelDoesNotSatisfyAFinalPin:
         assert ips._version_satisfies("0.13.0", "==0.13.0") is True
 
     def test_a_prerelease_wheel_leaves_the_package_skipped(self, ips, wheelhouse, monkeypatch):
-        """End to end: the wheel is in the wheelhouse, and the skip survives anyway."""
         if "win_arm64" not in _this_platform():
             monkeypatch.setattr(ips, "_wheel_matches_interpreter", lambda name: "tiktoken" in name)
         _stage(wheelhouse, "tiktoken", "0.13.0rc1", plat = "win_arm64")
@@ -686,9 +649,7 @@ class TestAPrereleaseWheelDoesNotSatisfyAFinalPin:
 
 
 class TestOnlyTheResolversOwnLocationsCount:
-    """uv does not read PIP_FIND_LINKS, so a wheel hosted only there is not available, and
-    counting it sent the resolve at the sdist the skip exists to avoid. pip cannot be the
-    resolver here either: pip_install refuses the fallback under the win_arm64 overrides."""
+    """uv ignores PIP_FIND_LINKS, and pip_install refuses a pip fallback under the win_arm64 overrides."""
 
     @pytest.mark.parametrize(
         "uv, pip, still_skipped, why",
@@ -717,14 +678,11 @@ class TestOnlyTheResolversOwnLocationsCount:
         assert ("tiktoken" in ips._windows_arm64_skip_packages(req = req)) is still_skipped, why
 
     def test_install_ps1_sets_both_so_the_managed_wheelhouse_is_unaffected(self):
-        """The narrowing must not cost the path it was written for."""
         assert "UV_FIND_LINKS" in INSTALL_SRC and "PIP_FIND_LINKS" in INSTALL_SRC
         assert '"UV_FIND_LINKS" = ","' in INSTALL_SRC, "and each keeps its own separator"
 
 
 class TestAnExplicitPinIsNotOverriddenByThePreservationShortcut:
-    """An explicit pin by URL or family is never overridden by the ARM64 CUDA-preservation shortcut."""
-
     class _Reached(Exception):
         """Raised where the shortcut used to return, so "got past it" is observable."""
 
@@ -772,11 +730,7 @@ class TestAnExplicitPinIsNotOverriddenByThePreservationShortcut:
 
 
 class TestThePublicIndexUnblocksWhatItAlreadyPublishes:
-    """The skip list used only the local wheelhouse, so a native CPython 3.14 ARM64 host dropped
-    librosa with its chain resolvable, as llvmlite and numba publish cp314 win_arm64 wheels."""
-
     def test_the_recorded_versions_clear_the_blocker_floors(self, ips):
-        """A recorded version below the floor would unblock nothing but this table."""
         for name, tags in ips.WINDOWS_ARM64_PUBLIC_INDEX_WHEELS.items():
             floor = ips.WINDOWS_ARM64_BLOCKER_FLOORS.get(name)
             if floor is None:
@@ -787,7 +741,6 @@ class TestThePublicIndexUnblocksWhatItAlreadyPublishes:
                 ), f"{name} {version} does not satisfy {floor[0]}"
 
     def test_nothing_is_claimed_off_win_arm64(self, ips, monkeypatch):
-        """Every other platform must see exactly the availability it saw before."""
         monkeypatch.setattr(ips, "_is_win_arm64_interpreter", lambda: False)
         for name in ips.WINDOWS_ARM64_PUBLIC_INDEX_WHEELS:
             assert ips._public_index_win_arm64_versions(name) == set()
@@ -806,28 +759,20 @@ class TestThePublicIndexUnblocksWhatItAlreadyPublishes:
         assert "librosa" in ips._windows_arm64_skip_packages()
 
     def test_librosa_still_needs_soxr(self, ips, wheelhouse, native_cp314):
-        """librosa stays blocked: soxr has no win_arm64 wheel, so llvmlite and numba alone are not
-        enough."""
         assert "librosa" in ips._windows_arm64_skip_packages()
 
     def test_openai_whisper_still_needs_tiktoken(self, ips, wheelhouse, native_cp314):
-        """Its third blocker publishes no win_arm64 wheel, so unblocking two is not enough."""
         assert "openai-whisper" in ips._windows_arm64_skip_packages()
 
     def test_an_empty_wheelhouse_no_longer_short_circuits(
         self, ips, monkeypatch, native_cp314, soxr_published
     ):
-        """The early return read "nothing hosted" as "skip everything", which threw the
-        public-index answer away before it was asked for."""
         monkeypatch.delenv("UV_FIND_LINKS", raising = False)
         assert "librosa" not in ips._windows_arm64_skip_packages()
         assert "mecab" in ips._windows_arm64_skip_packages(), "the rest still drop"
 
 
 class TestThePublicIndexClaimNeedsTheIndex:
-    """What PyPI publishes counts only if the resolve reaches PyPI; offline or on an exclusive
-    index, unblocking librosa fails on a numba chain nothing serves."""
-
     @pytest.fixture(autouse = True)
     def _native(self, ips, monkeypatch, native_cp314):
         monkeypatch.setattr(ips, "USE_UV", True)
@@ -877,13 +822,12 @@ class TestThePublicIndexClaimNeedsTheIndex:
     def test_the_other_resolvers_variables_do_not_move_it(
         self, ips, monkeypatch, use_uv, var, value
     ):
-        """uv never reads PIP_*, pip never reads UV_*: the pass is judged for the one that runs."""
+        """uv never reads PIP_* and pip never reads UV_*."""
         monkeypatch.setattr(ips, "USE_UV", use_uv)
         monkeypatch.setenv(var, value)
         assert ips._public_index_win_arm64_versions("numba") == {"0.67.0"}
 
     def test_a_pip_extra_does_not_put_pypi_back_for_uv(self, ips, monkeypatch):
-        """The cross-resolver case: an exclusive uv index with PyPI named only for pip."""
         monkeypatch.setenv("UV_INDEX_URL", CORP)
         monkeypatch.setenv("PIP_EXTRA_INDEX_URL", PYPI)
         assert ips._public_index_win_arm64_versions("numba") == set()
@@ -902,8 +846,6 @@ class TestThePublicIndexClaimNeedsTheIndex:
 
 
 class TestUvConfigurationFilesDecideWherePyPIIs:
-    """Config files (uv.toml, pyproject) also decide where PyPI is, not only environment variables."""
-
     @pytest.fixture(autouse = True)
     def _clean(self, ips, monkeypatch, tmp_path):
         monkeypatch.setattr(ips, "USE_UV", True)
@@ -1090,10 +1032,6 @@ class TestUvConfigurationFilesDecideWherePyPIIs:
 
 
 class TestPipConfigurationFilesDecideWherePyPIIs:
-    """The pip path read PIP_* only. pip also reads its site, user and global files, where
-    `[global] index-url` or `no-index` replaces PyPI exactly as the variables do; a host with
-    such a file had librosa unblocked and the extras pass then failed on numba."""
-
     @pytest.fixture(autouse = True)
     def _pip_runs(self, ips, monkeypatch, _pip_files_silent):
         monkeypatch.setattr(ips, "USE_UV", False)
@@ -1108,8 +1046,6 @@ class TestPipConfigurationFilesDecideWherePyPIIs:
         text,
         returncode = 0,
     ):
-        """Stand in for `pip config list` with this output."""
-
         class Done:
             stdout = text
             stderr = ""
@@ -1204,7 +1140,7 @@ class TestPipConfigurationFilesDecideWherePyPIIs:
         ],
     )
     def test_the_real_pip_reads_a_real_file(self, tmp_path, body, reachable):
-        """End to end through this interpreter's pip: PIP_CONFIG_FILE names the one file read."""
+        """PIP_CONFIG_FILE names the one config file pip reads."""
         pytest.importorskip("pip")
         conf = tmp_path / "pip.conf"
         conf.write_text(body, encoding = "utf-8")
@@ -1218,15 +1154,12 @@ class TestPipConfigurationFilesDecideWherePyPIIs:
 
 
 class TestSqliteVecIsAnExplicitOptionalToo:
-    """Marker-excluded on ARM64 in pyproject.toml and studio.txt alike, and the one
-    unconditional line lives in no-torch-runtime.txt, which the torch install never applies:
-    a staged wheel was ignored and RAG stayed unavailable."""
+    """On ARM64 the torch install path never requires sqlite-vec, so it is installed explicitly."""
 
     def test_it_is_in_the_explicit_install_map(self, ips):
         assert "sqlite-vec" in ips.WINDOWS_ARM64_WHEELHOUSE_OPTIONALS
 
     def test_no_torch_requirement_reaches_it_on_the_torch_path(self):
-        """The premise: without an explicit install nothing asks for it."""
         for name in ("pyproject.toml", "studio/backend/requirements/studio.txt"):
             text = (REPO_ROOT / name).read_text(encoding = "utf-8")
             rows = [
@@ -1236,7 +1169,7 @@ class TestSqliteVecIsAnExplicitOptionalToo:
 
 
 class TestInstallPs1HandsOverWhatPyPIProvides:
-    """Once PyPI serves the version, install.ps1 drops the wheelhouse copy, which the scan then misses."""
+    """install.ps1 drops the wheelhouse copy once PyPI serves that version, so the scan misses it."""
 
     @pytest.fixture
     def native_on_pypi(self, ips, monkeypatch, wheelhouse):
@@ -1253,7 +1186,6 @@ class TestInstallPs1HandsOverWhatPyPIProvides:
         assert ips._public_index_win_arm64_versions("numba") == set()
 
     def test_a_handed_over_wheel_leaves_the_skip_list(self, ips, monkeypatch, native_on_pypi):
-        """The managed copy is gone, so nothing but the handover says tiktoken resolves."""
         assert "tiktoken" in ips._windows_arm64_skip_packages()
         monkeypatch.setenv("UNSLOTH_WOA_PYPI_PROVIDED", "tiktoken==0.12.0")
         assert "tiktoken" not in ips._windows_arm64_skip_packages()
@@ -1267,8 +1199,6 @@ class TestInstallPs1HandsOverWhatPyPIProvides:
         assert "openai-whisper" not in ips._windows_arm64_skip_packages()
 
     def test_the_handover_still_needs_pypi(self, ips, monkeypatch, native_on_pypi):
-        """install.ps1 probed PyPI for the resolver it configured; a run whose resolve cannot
-        reach it gets the skip back, as the index table does."""
         monkeypatch.setenv("UNSLOTH_WOA_PYPI_PROVIDED", "tiktoken==0.12.0")
         monkeypatch.setattr(ips, "_public_pypi_is_reachable", lambda: False)
         assert ips._public_index_win_arm64_versions("tiktoken") == set()
@@ -1285,16 +1215,12 @@ class TestInstallPs1HandsOverWhatPyPIProvides:
         assert ips._woa_pypi_provided_versions() == {}
 
     def test_install_ps1_exports_it_beside_the_other_handovers(self):
-        """Always assigned, like UNSLOTH_WOA_HAS_TORCHAUDIO, so a previous run in the same
-        session cannot leak its answer; and put back with the rest when the installer returns."""
+        """Always assigned so a previous run in the same session cannot leak its answer."""
         assert '$env:UNSLOTH_WOA_PYPI_PROVIDED = ($_woaProvidedPairs -join " ")' in INSTALL_SRC
         assert '@("UNSLOTH_WOA_PYPI_PROVIDED", $hadPreviousWoaPyPIProvided,' in INSTALL_SRC
 
 
 class TestAHostedTorchcodecIsInstalledByItsStep:
-    """Hosting torchcodec re-enabled nothing, against install.ps1's drop list: no requirements file
-    has its row, and the dedicated step skips platforms without a published wheel."""
-
     @pytest.fixture
     def native(self, ips, monkeypatch, wheelhouse):
         monkeypatch.setattr(ips, "_is_win_arm64_interpreter", lambda: True)
@@ -1305,7 +1231,7 @@ class TestAHostedTorchcodecIsInstalledByItsStep:
         assert ips._wheelhouse_torchcodec_version("2.10.0+cu134") == "0.10.1"
 
     def test_a_wheel_outside_the_window_is_not_offered(self, ips, native):
-        """torch 2.11 selects 0.11.x; a 0.10 build is another torch's codec."""
+        """torch 2.11 selects torchcodec 0.11.x."""
         _stage(native, "torchcodec", "0.10.1")
         assert ips._wheelhouse_torchcodec_version("2.11.0+cu134") is None
 
@@ -1368,8 +1294,6 @@ class TestAHostedTorchcodecIsInstalledByItsStep:
 
 
 class TestTheSkipGateAuditsTheArm64FilteredFile:
-    """Filter ARM64 skips in shared `_effective_requirements`, or skip-gate audits read the raw file."""
-
     def test_the_filter_lives_in_the_shared_helper(self, ips):
         helper = STACK_SRC[STACK_SRC.index("def _effective_requirements(") :]
         helper = helper[: helper.index("\ndef ", 1)]
@@ -1379,14 +1303,12 @@ class TestTheSkipGateAuditsTheArm64FilteredFile:
         assert '_wheelhouse_hosts("torchcodec")' in helper
 
     def test_the_skip_list_is_judged_against_the_unfiltered_file(self, ips):
-        """`req`, not the partly filtered copy: the pins decide whether a hosted wheel is
-        usable, and the Windows filter above has already dropped rows they sit on."""
+        """Judge `req`, not the filtered copy: the Windows filter has already dropped pinned rows."""
         helper = STACK_SRC[STACK_SRC.index("def _effective_requirements(") :]
         helper = helper[: helper.index("\ndef ", 1)]
         assert "_windows_arm64_skip_packages(actual)" not in helper
 
     def test_pip_install_and_the_audits_share_it(self, ips):
-        """Every caller that installs or audits the requirements file must apply the same ARM64 filter."""
         callers = {}
         for node in ast.walk(ast.parse(STACK_SRC)):
             if not isinstance(node, ast.FunctionDef):

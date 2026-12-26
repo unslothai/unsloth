@@ -13,8 +13,6 @@ function reportNotAdded(count: number): void {
   );
 }
 
-/** Queues items added during an upload and runs them when it ends; items queued for one `key`
- *  (destination) are dropped with a toast if the surface moves to another. */
 export function useUploadQueue<T>(
   run: (items: T[]) => void,
   busy: boolean,
@@ -30,7 +28,7 @@ export function useUploadQueue<T>(
   const enqueue = useCallback(
     (items: T[]) => {
       if (items.length === 0) return;
-      // A folder walk resolves late: latestRun may point at another destination by now.
+      // A folder walk resolves late: latestRun may point at another destination.
       if (key !== latestKey.current) {
         toast.info(
           items.length === 1

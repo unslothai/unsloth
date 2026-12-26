@@ -59,12 +59,19 @@ CELLS = {
     "nc24_off": "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|pin_oi_lib_off",
     "g12_no_keep": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_no_keep",
     "g12_nomark": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_nomark",
+    "g_strix": "rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|gfx1151_torch_pin_oi",
+    "g_strix_chat": "rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|gfx1151_hip_pin_oi",
+    "ink_strix": "vulkan-linux|inkling2_mini_q4kxl_dspark|v100|g4|r64|gfx1151_vk_pin_oi",
+    "ink_strix_win": "vulkan-win|inkling2_mini_q4kxl_dspark|v100|g4|r64|gfx1151_vk_pin_oi",
 }
 FP4 = "GGML_CPU_FP4_ROWS4"
 NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
 ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
 TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 ALLOC_PLANS = "GGML_ALLOC_PLANS"
+CHAIN = "LLAMA_MOE_PROMPT_CHAIN"
+EXPERTS_AT = "LLAMA_MOE_EXPERTS_AT"
+GRAPH_RESERVE = "GGML_CUDA_GRAPH_RESERVE_MIB"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
 LOGITS_PRESERVE = "LLAMA_SHARED_LOGITS_PRESERVE"
@@ -242,6 +249,17 @@ def test_route4_reaches_gemma_q4k_experts_on_the_cpu_only(plans):
         assert _env(plans[key], ROUTE4) == "1", key
     for key in ("g12", "g24", "g16_rocm", "q4", "ink_cpu", "ink12_ot", "g12_stock"):
         assert _env(plans[key], ROUTE4) is None, key
+
+
+def test_prompt_switches_reach_measured_launches_that_keep_256_mib_free(plans):
+    assert H.flag(plans["q4"]["argv"], "--ubatch-size") == "2048"
+    assert H.flag(plans["q4"]["argv"], "--load-mode") == "none"
+    for key in CELLS:
+        floor, graphs = (int(_env(plans[key], name) or 0) for name in (FREE_FLOOR, GRAPH_RESERVE))
+        roomy = floor >= 288 and graphs >= 224
+        measured = key == "q4" or (key in ("q4_16", "q4_16_nomark") and roomy)
+        want = "1" if measured else None
+        assert _env(plans[key], CHAIN) == _env(plans[key], EXPERTS_AT) == want, key
 
 
 def test_nemochonk_spilled_launch_gets_pair_pack_and_mix(plans):
@@ -428,3 +446,51 @@ def test_rocm_16gb_gemma_keeps_sharing_compute_buffers(plans):
     assert opted == stock
     plain = {**plans["g16_rocm_hip"], "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["g16_rocm_hip_stock"], "env_added": {}})
+
+
+def test_strix_halo_prompt_switches_reach_the_launch(plans):
+    f16, situ = "GGML_HIP_MMQ_F16_WMMA", "GGML_VK_SITU"
+    got = {}
+    for name, row in plans.items():
+        assert row.get("argv"), row.get("error")
+        env = row.get("env_added") or {}
+        got[name] = {k for k in (f16, situ) if env.get(k) == "1"}
+    assert {k: v for k, v in got.items() if v} == {
+        "g_strix": {f16},
+        "g_strix_chat": {f16},
+        "ink_strix": {situ},
+        "ink_strix_win": {situ},
+    }
+
+
+@pytest.fixture(scope = "module")
+def rtx50_plans(tmp_path_factory):
+    H.needs_fork()
+    card = {"pin_oi_lib": True, "total_mib": 32607, "wsl": True}
+    profiles = {
+        "at_limit": {**card, "free_mib": 31904},
+        "empty": {**card, "free_mib": 32128},
+        "empty_linux": {**card, "free_mib": 32128, "wsl": False},
+        "user_ctx": {**card, "free_mib": 32128, "ctx": 218368},
+        "text": {**card, "free_mib": 32128, "disable_vision": True},
+        "text_linux": {**card, "free_mib": 32128, "disable_vision": True, "wsl": False},
+        "cpu_encoder": {**card, "free_mib": 32128, "env": {"LLAMA_ARG_MMPROJ_OFFLOAD": "0"}},
+    }
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|"
+    (got,) = H.plan_variants(
+        tmp_path_factory.mktemp("rtx50"), [([cell + n for n in profiles], {})], profiles
+    )
+    return {n: got[cell + n] for n in profiles}
+
+
+def test_qwen4_whole_on_rtx50_in_wsl2_shares_the_picture_buffer(rtx50_plans):
+    name = "LLAMA_SHARE_ENCODER_BUFFERS"
+    on = {n for n, (row, *_) in rtx50_plans.items() if _env(row, name) == "1"}
+    assert on == {"at_limit", "empty"}
+
+
+def test_qwen4_whole_on_rtx50_in_wsl2_limits_only_an_automatic_context(rtx50_plans):
+    ctx = {n: int(H.flag(argv, "-c")) for n, (_row, _text, argv) in rtx50_plans.items()}
+    assert ctx["empty"] == ctx["at_limit"] < ctx["empty_linux"]
+    assert ctx["user_ctx"] == 218368
+    assert ctx["text"] == ctx["text_linux"]

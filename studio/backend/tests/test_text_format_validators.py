@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import pytest
+
 from core.data_recipe.text_format_validators import (
     JSON_VALIDATION_FN_MARKER,
     _build_text_format_validation_function,
@@ -133,6 +135,61 @@ def test_json_validator_rejects_nan_inside_numpy_array_without_raising():
     assert result["error_message"].iloc[0]
 
 
+def test_json_validator_accepts_nested_parquet_values(tmp_path):
+    import pandas as pd
+
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+
+    path = tmp_path / "nested.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "matrix": pa.array(
+                    [[[1.0, 2.0], [3.0, 4.0]], [[float("nan")]], [[]], []],
+                    type = pa.list_(pa.list_(pa.float64())),
+                ),
+                "record": pa.array(
+                    [
+                        {"scores": [1.0]},
+                        {"scores": [2.0]},
+                        {"scores": [float("inf")]},
+                        {"scores": []},
+                    ],
+                    type = pa.struct([pa.field("scores", pa.list_(pa.float64()))]),
+                ),
+            }
+        ),
+        path,
+    )
+    frame = pd.read_parquet(path)
+    result = _build_text_format_validation_function("json")(frame)
+
+    assert result["is_valid"].tolist() == [True, False, False, True]
+    assert result["error_message"].iloc[1].startswith("matrix:")
+    assert result["error_message"].iloc[2].startswith("record:")
+    for index in (1, 2):
+        assert "Out of range float" in result["error_message"].iloc[index]
+
+
+def test_json_validator_accepts_nested_numpy_scalars_but_rejects_non_json_values():
+    import numpy as np
+    import pandas as pd
+
+    frame = pd.DataFrame(
+        {
+            "value": [
+                {"items": [np.int64(7), np.bool_(True), np.float32(0.5), None]},
+                {"items": [np.float32("nan")]},
+                {"items": [np.array([1 + 2j])]},
+            ]
+        }
+    )
+    result = _build_text_format_validation_function("json")(frame)
+
+    assert result["is_valid"].tolist() == [True, False, False]
+
+
 def test_json_validator_checks_every_target_column():
     import pandas as pd
 
@@ -143,3 +200,23 @@ def test_json_validator_checks_every_target_column():
 
     assert result["is_valid"].tolist() == [True, False]
     assert "b" in result["error_message"].iloc[1]
+
+
+def test_validate_markdown_text_reads_fences_inside_lists_and_quotes():
+    for text in (
+        "- ```python\n  x = 1\n  ```",
+        "1. ```bash\n   ls\n   ```\n2. Done",
+        "10. ```bash\n    ls\n    ```",
+        "- a\n  - ```\n    x\n    ```",
+        "> - ```\n>   x\n>   ```",
+        "> ~~~\r\n> x\r\n> ~~~~",
+        "1. Run:\n\n   ```bash\n   ls\n   ```",
+    ):
+        assert _validate_markdown_text(text)["is_valid"] is True, text
+    for text in (
+        "- ```python\n  x = 1",
+        "> ```\n> x",
+        "> ~~~\n> x\n\nDone",
+        "- ```\n  x\n  ```\n\n```\ny",
+    ):
+        assert _validate_markdown_text(text)["is_valid"] is False, text

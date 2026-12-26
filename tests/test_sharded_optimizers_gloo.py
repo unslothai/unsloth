@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon and transformers' Adafactor on weights cut over ranks make the update one process makes: rows, columns, both at
-once (data x tensor parallel) and expert slices with padding, with a rank whose experts got no gradient. CPU, gloo."""
-
 import functools
 import importlib.util
 import os
@@ -57,7 +54,7 @@ def _package():
 
 
 def _weights(case):
-    """[(whole weight, gradients per step)], float64 so that only a wrong formula shows."""
+    """float64 so that only a wrong formula shows."""
     gen = torch.Generator().manual_seed(3)
     experts = case.startswith("experts")
     shapes = [(15, 8), (6, 15)] if case == "experts_padded" else [(12, 8), (8, 24), (24, 4)]
@@ -142,7 +139,7 @@ def _worker(case, path):
             return p
 
         def grad(p, g, s):
-            return None if s == 1 and me == 1 else cut(g)[0]  # no expert of this rank was routed
+            return None if s == 1 and me == 1 else cut(g)[0]
 
         def whole(p):
             tag = p._unsloth_ep
@@ -231,7 +228,7 @@ def _check(which, kind, case):
     for got, ref in zip(out["got"], want):
         assert got.shape == ref.shape
         torch.testing.assert_close(got, ref, rtol = 1e-7, atol = 1e-9)
-    assert out["hooks"] == STEPS  # the step hooks tensor parallel averages gradients in still run
+    assert out["hooks"] == STEPS
     return out
 
 
@@ -239,7 +236,7 @@ def _check(which, kind, case):
 @pytest.mark.parametrize("case", list(WORLDS))
 def test_adafactor_on_cut_weights_is_the_one_process_update(case, kind):
     out = _check("adafactor", kind, case)
-    # Checkpoints gather DTensor states by themselves; expert slices keep plain ones, saved per rank.
+    # Checkpoints gather DTensor states themselves; expert slices keep plain ones, saved per rank.
     assert (out["dtensor_states"] == 0) == case.startswith("experts")
 
 
@@ -248,7 +245,7 @@ def test_muon_on_cut_weights_is_the_one_process_update(case):
     out = _check("muon", "-", case)
     cut = sum(w.ndim == 2 for w, _ in _weights(case))
     replicas = 2 if case == "experts_replicas" else 1
-    # Each matrix is orthogonalized once, on its owner; one cut both ways steps through DTensor operators instead.
+    # Each matrix is orthogonalized once, on its owner; one cut both ways uses DTensor operators.
     assert out["owned"] == (0 if case == "both" else cut * STEPS * replicas)
 
 

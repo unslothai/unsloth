@@ -17,7 +17,7 @@ function sources(dir: string): string[] {
   });
 }
 
-// @streamdown/code memoises tokenisations in a never-evicting Map; import its types only.
+// @streamdown/code's tokenisation Map never evicts; import types only.
 test("no source module loads @streamdown/code at runtime", () => {
   const offenders = sources(SRC).filter((path) => {
     const text = readFileSync(path, "utf8");

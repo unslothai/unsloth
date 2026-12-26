@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prebuilt sd-cli asset resolver tests: host to release-asset mapping against a fixed asset list."""
-
 from __future__ import annotations
 
 import sys
@@ -191,7 +189,6 @@ def test_macos_arm64_picks_darwin_arm64():
 
 
 def test_macos_intel_has_no_prebuilt():
-    # only an arm64 Darwin asset exists -> Intel Macs must build from source
     assert _resolve("Darwin", "x86_64") is None
 
 
@@ -305,8 +302,7 @@ def test_windows_vulkan_picks_vulkan():
 
 
 def test_windows_arm64_takes_no_x64_build():
-    """An x64 zip cannot run natively on a Windows arm64 host. Reporting no match lets the caller
-    fall back instead of downloading and installing a binary that fails on first launch."""
+    """An x64 zip cannot run natively on Windows arm64, so report no match."""
     for accel in ("auto", "cuda", "vulkan", "rocm"):
         assert _resolve("Windows", "ARM64", accel) is None
         assert _resolve("Windows", "aarch64", accel) is None
@@ -442,7 +438,7 @@ def test_install_downloads_verifies_extracts(tmp_path, monkeypatch):
     sd_cli = install(install_dir = tmp_path)
     assert sd_cli.name == _CLI and sd_cli.is_file()
     assert not (tmp_path / name).exists()
-    # The ownership marker lets the uninstaller delete an Unsloth-installed sd.cpp while keeping a user's own checkout.
+    # The marker lets the uninstaller delete our sd.cpp but keep a user's own checkout.
     assert (tmp_path / ".unsloth-studio-owned").is_file()
 
 
@@ -532,7 +528,6 @@ def test_safe_extractall_rejects_path_traversal(tmp_path):
 def test_safe_extractall_restores_symlink_members(tmp_path):
     target = _shared_setup_2(tmp_path)
     archive = tmp_path / "libs.zip"
-    # Unix symlink mode in external_attr, target as data: how zipfile and sd.cpp releases ship lib*.so.
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("libwebpmux.so.3.1.2", b"\x7fELFpayload")
         info = zipfile.ZipInfo("libwebpmux.so.3")
@@ -547,7 +542,7 @@ def test_safe_extractall_restores_symlink_members(tmp_path):
     real = target / "libwebpmux.so.3.1.2"
     assert link.is_symlink()
     assert link.readlink().name == "libwebpmux.so.3.1.2"
-    # Compare bytes: stat() follows the link, so a size check cannot fail.
+    # stat() follows the link, so a size check cannot fail.
     assert link.resolve(strict = True) == real.resolve()
     assert link.read_bytes() == b"\x7fELFpayload"
     assert not real.is_symlink()
@@ -573,7 +568,6 @@ def _link_member(
     link_target: str,
     create_system: int = 3,
 ) -> None:
-    """The symlink member CPython's zipfile produces: Unix link mode, target as the data."""
     info = zipfile.ZipInfo(name)
     info.create_system = create_system
     info.external_attr = (0o120777 << 16) | 0o777
@@ -581,7 +575,6 @@ def _link_member(
 
 
 def test_safe_extractall_rejects_escaping_symlink(tmp_path):
-    # Validation precedes every write, so this holds even where symlinks need privilege.
     target = tmp_path / "install"
     target.mkdir()
     (target / _CLI).write_bytes(b"working binary from the previous install")
@@ -601,10 +594,10 @@ def test_safe_extractall_rejects_escaping_symlink(tmp_path):
     "link_target",
     [
         "/etc/passwd",
-        "C:outside.dll",  # Windows drive-relative: Win32 resolves it off that drive's cwd
+        "C:outside.dll",  # Windows drive-relative path
         "",
         "real\x00.so",
-        "libself.so",  # self-referential, the shape the old resolve() bug produced
+        "libself.so",  # self-referential link
     ],
 )
 def test_safe_extractall_rejects_malformed_symlink_targets(tmp_path, link_target):
@@ -622,7 +615,7 @@ def test_safe_extractall_rejects_malformed_symlink_targets(tmp_path, link_target
 def test_safe_extractall_rejects_a_symlink_redirected_parent(tmp_path):
     if not _can_create_symlinks(tmp_path):
         pytest.skip("symlink creation needs privilege on this host (Windows non-dev-mode)")
-    # An earlier member can turn a later member's parent into a link; preflight refuses it.
+    # An earlier member can turn a later member's parent into a link.
     target = tmp_path / "install"
     target.mkdir()
     (target / _CLI).write_bytes(b"working binary from the previous install")
@@ -667,7 +660,7 @@ def test_the_sweep_keeps_a_binary_supplied_under_a_symlinked_directory(tmp_path)
 def test_the_sweep_keeps_a_binary_whose_parent_link_the_archive_replaces(tmp_path):
     if not _can_create_symlinks(tmp_path):
         pytest.skip("symlink creation needs privilege on this host (Windows non-dev-mode)")
-    # A directory member replaces the previous bundle's dir symlink, invalidating pre-resolved keys.
+    # A directory member replaces the old dir symlink, invalidating pre-resolved keys.
     target = tmp_path / "install"
     target.mkdir()
     (target / "real").mkdir()
@@ -686,7 +679,7 @@ def test_the_sweep_keeps_a_binary_whose_parent_link_the_archive_replaces(tmp_pat
 def test_safe_extractall_rejects_an_existing_cycle_before_writing_anything(tmp_path):
     if not _can_create_symlinks(tmp_path):
         pytest.skip("symlink creation needs privilege on this host (Windows non-dev-mode)")
-    # The cycle closes through a link the previous bundle left, so it is only visible on disk.
+    # The cycle closes through a link from the previous bundle, visible only on disk.
     target = tmp_path / "install"
     target.mkdir()
     (target / "b").symlink_to("a")
@@ -705,7 +698,7 @@ def test_safe_extractall_rejects_an_existing_cycle_before_writing_anything(tmp_p
 def test_the_sweep_keeps_a_binary_the_bundle_ships_as_a_symlink(tmp_path):
     if not _can_create_symlinks(tmp_path):
         pytest.skip("symlink creation needs privilege on this host (Windows non-dev-mode)")
-    # Resolving the final component would spell the binary sd-cli-1.2, which the sweep would take.
+    # Resolving the final component would spell the binary sd-cli-1.2, which the sweep takes.
     target = tmp_path / "install"
     target.mkdir()
     archive = tmp_path / "bundle.zip"
@@ -722,7 +715,7 @@ def test_the_sweep_keeps_a_binary_the_bundle_ships_as_a_symlink(tmp_path):
 def test_safe_extractall_allows_a_parent_symlinked_inside_the_tree(tmp_path):
     if not _can_create_symlinks(tmp_path):
         pytest.skip("symlink creation needs privilege on this host (Windows non-dev-mode)")
-    # The re-check asks whether the parent resolves inside the install dir, not whether it is link-free.
+    # The re-check requires the parent to resolve inside the install dir, not be link-free.
     target = tmp_path / "install"
     target.mkdir()
     (target / "real_bin").mkdir()
@@ -744,7 +737,7 @@ def test_safe_extractall_allows_a_parent_symlinked_inside_the_tree(tmp_path):
 def test_safe_extractall_drops_a_stale_link_at_a_regular_members_path(tmp_path):
     if not _can_create_symlinks(tmp_path):
         pytest.skip("symlink creation needs privilege on this host (Windows non-dev-mode)")
-    # Upstream ships links, the mirror copies; extractall opens "wb", writing through a stale link.
+    # extractall opens "wb", so it would write through a stale link.
     target = tmp_path / "install"
     target.mkdir()
     (target / "real").write_bytes(b"old real lib")
@@ -765,7 +758,6 @@ def test_safe_extractall_drops_a_stale_link_at_a_regular_members_path(tmp_path):
 def test_safe_extractall_rejects_a_cycle_closed_by_an_existing_link(tmp_path):
     if not _can_create_symlinks(tmp_path):
         pytest.skip("symlink creation needs privilege on this host (Windows non-dev-mode)")
-    # Cycles can include links a previous bundle left; the half this archive made must be removed.
     target = tmp_path / "install"
     target.mkdir()
     (target / "b").symlink_to("a")
@@ -793,7 +785,7 @@ def test_safe_extractall_rejects_a_symlink_at_a_reserved_installer_path(tmp_path
 
 
 def test_safe_extractall_rejects_a_symlink_onto_a_reserved_installer_path(tmp_path):
-    # The marker exists before extraction, so a link to it would resolve to an empty "executable".
+    # The marker pre-exists, so a link to it would resolve to an empty "executable".
     target = tmp_path / "install"
     target.mkdir()
     (target / sdmod.OWNERSHIP_MARKER).write_text("")
@@ -807,7 +799,7 @@ def test_safe_extractall_rejects_a_symlink_onto_a_reserved_installer_path(tmp_pa
 
 
 def test_safe_extractall_rejects_a_reserved_path_reached_through_a_directory_alias(tmp_path):
-    # A previous dir link can make alias/<record> the record itself; a lexical compare misses it.
+    # A previous dir link can alias the record, which a lexical compare misses.
     target = _shared_setup_2(tmp_path)
     (target / _CLI).write_bytes(b"\x7fELF real binary")
     (target / "alias").symlink_to(".")
@@ -862,7 +854,7 @@ def _chain_archive(path, hops):
 
 
 def test_safe_extractall_installs_a_chain_the_loader_can_still_walk(tmp_path):
-    # The kernel follows _MAX_LINK_DEPTH links (40 on Linux, 32 on macOS): that chain is readable.
+    # The kernel follows _MAX_LINK_DEPTH links: 40 on Linux, 32 on macOS.
     depth = sdmod._MAX_LINK_DEPTH
     target = _shared_setup_2(tmp_path)
     archive = tmp_path / f"chain{depth}.zip"
@@ -873,8 +865,6 @@ def test_safe_extractall_installs_a_chain_the_loader_can_still_walk(tmp_path):
 
 
 def test_link_depth_limit_is_this_kernels(tmp_path):
-    """_MAX_LINK_DEPTH must be exactly where this OS starts refusing (ELOOP), or the installer
-    either refuses a readable chain or installs a library the loader cannot open."""
     import errno
 
     if sys.platform == "win32":
@@ -891,7 +881,6 @@ def test_link_depth_limit_is_this_kernels(tmp_path):
 
 
 def test_safe_extractall_rejects_a_chain_deeper_than_the_loader_allows(tmp_path):
-    # One more and the loader ELOOPs, so the library would be unreadable.
     depth = sdmod._MAX_LINK_DEPTH + 1
     target = tmp_path / "install"
     target.mkdir()
@@ -941,7 +930,7 @@ def test_safe_extractall_rejects_oversized_symlink_target(tmp_path):
 
 
 def test_safe_extractall_ignores_symlink_mode_from_non_unix_hosts(tmp_path):
-    # Those high bits are a Unix mode only when a Unix host wrote the entry.
+    # The high bits are a Unix mode only when a Unix host wrote the entry.
     target = tmp_path / "install"
     target.mkdir()
     archive = tmp_path / "dos.zip"
@@ -955,7 +944,7 @@ def test_safe_extractall_ignores_symlink_mode_from_non_unix_hosts(tmp_path):
 
 
 def test_safe_extractall_restores_links_from_a_macos_creator(tmp_path):
-    # Apple ditto / Archive Utility stamp creator 19 with a Unix-style external_attr.
+    # Creator 19 is Apple ditto / Archive Utility, with Unix-style external_attr.
     target = _shared_setup_2(tmp_path)
     archive = tmp_path / "ditto.zip"
     with zipfile.ZipFile(archive, "w") as zf:
@@ -969,7 +958,6 @@ def test_safe_extractall_restores_links_from_a_macos_creator(tmp_path):
 
 
 def test_safe_extractall_creates_the_install_root_before_probing_for_symlinks(tmp_path):
-    # extractall creates the root, so a missing root must not fail the symlink probe.
     if not _can_create_symlinks(tmp_path):
         pytest.skip("symlink creation needs privilege on this host (Windows non-dev-mode)")
     target = tmp_path / "not-created-yet"
@@ -984,8 +972,7 @@ def test_safe_extractall_creates_the_install_root_before_probing_for_symlinks(tm
 
 
 def test_safe_extractall_survives_a_probe_left_by_a_killed_install(tmp_path):
-    # A killed install's probe can survive and a restarted container reuses the pid: EEXIST is not
-    # "no symlink support".
+    # A restarted container can reuse a killed install's pid; EEXIST is not "no symlink support".
     target = _shared_setup_2(tmp_path)
     (target / f".unsloth-symlink-probe-{os.getpid()}").symlink_to(".")
     archive = _shared_setup_7(tmp_path)
@@ -999,7 +986,6 @@ def test_safe_extractall_survives_a_probe_left_by_a_killed_install(tmp_path):
 def test_safe_extractall_is_idempotent_across_reinstalls(tmp_path):
     target = _shared_setup_2(tmp_path)
     archive = tmp_path / "libs.zip"
-    # The chained shape upstream ships: libwebp.so -> libwebp.so.7 -> libwebp.so.7.2.0.
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("libwebp.so.7.2.0", b"ELFpayload")
         _link_member(zf, "libwebp.so.7", "libwebp.so.7.2.0")
@@ -1047,7 +1033,6 @@ def test_safe_extractall_survives_a_hand_repaired_install(tmp_path):
 
 
 def test_safe_extractall_falls_back_when_symlinks_are_unavailable(tmp_path, monkeypatch):
-    # Windows outside developer mode cannot create symlinks; the install must still finish flattened.
     target = tmp_path / "install"
     target.mkdir()
     archive = _shared_setup_7(tmp_path)
@@ -1069,7 +1054,7 @@ def test_safe_extractall_falls_back_when_symlinks_are_unavailable(tmp_path, monk
 def test_safe_extractall_refuses_to_flatten_when_a_unix_host_rejects_symlinks(
     tmp_path, monkeypatch
 ):
-    # Off Windows, refuse before extractall: a flattened link is the "file too short" install of #9268.
+    # Off Windows, refuse before extractall: flattened links broke installs (#9268).
     target = tmp_path / "install"
     target.mkdir()
     (target / _CLI).write_bytes(b"\x7fELF old working")
@@ -1093,7 +1078,7 @@ def test_safe_extractall_refuses_to_flatten_when_a_unix_host_rejects_symlinks(
 
 
 def test_safe_extractall_rejects_a_member_with_a_parent_component(tmp_path):
-    # extractall drops ".." instead of cancelling the prior component, so "a/../victim" is "a/victim".
+    # extractall drops ".." without cancelling the prior component: "a/../victim" is "a/victim".
     target = _shared_setup_2(tmp_path)
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -1109,7 +1094,6 @@ def test_safe_extractall_rejects_a_member_with_a_parent_component(tmp_path):
 
 
 def test_safe_extractall_rejects_a_cycle_closed_through_link_parents(tmp_path):
-    # a -> b/x and b -> a/y form a cycle only once b's prefix is followed through the archive.
     target = tmp_path / "install"
     target.mkdir()
     archive = tmp_path / "cycle.zip"
@@ -1120,7 +1104,6 @@ def test_safe_extractall_rejects_a_cycle_closed_through_link_parents(tmp_path):
 
 
 def test_safe_extractall_rejects_a_link_that_descends_through_itself(tmp_path):
-    # a -> a/x never reaches a second node, but resolving it loops (ELOOP).
     target = tmp_path / "install"
     target.mkdir()
     archive = tmp_path / "loop.zip"
@@ -1154,21 +1137,19 @@ def test_find_sd_cpp_binary_honors_studio_home(tmp_path, monkeypatch):
 
 
 def test_managed_root_is_under_the_studio_home_like_every_other_component(tmp_path, monkeypatch):
-    """sd.cpp installs under the Unsloth home like other components, not in the home's parent."""
     from core.inference import sd_cpp_engine as eng
 
     studio_home = tmp_path / "sxs" / "studio_a"
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(studio_home))
     monkeypatch.delenv("STUDIO_HOME", raising = False)
     assert default_install_dir() == studio_home / "stable-diffusion.cpp"
-    # The installer and the engine must agree, or one installs where the other never looks.
+    # The installer and engine must agree, or one installs where the other never looks.
     assert eng.managed_install_root() == default_install_dir()
 
 
 def test_a_relative_studio_home_does_not_put_the_install_in_the_working_directory(
     tmp_path, monkeypatch
 ):
-    """A relative UNSLOTH_STUDIO_HOME must not collapse the managed root to `./stable-diffusion.cpp`."""
     from core.inference import sd_cpp_engine as eng
 
     monkeypatch.chdir(tmp_path)
@@ -1184,7 +1165,7 @@ def test_a_relative_studio_home_does_not_put_the_install_in_the_working_director
 
 
 def test_the_legacy_sibling_tree_is_adopted_only_when_it_carries_the_marker(tmp_path, monkeypatch):
-    """A legacy sibling tree is adopted only with the ownership marker; an unmarked match may be a clone."""
+    """An unmarked legacy sibling tree may be the user's own clone."""
     from core.inference import sd_cpp_engine as eng
 
     monkeypatch.delenv("SD_CLI_PATH", raising = False)
@@ -1206,9 +1187,7 @@ def test_the_legacy_sibling_tree_is_adopted_only_when_it_carries_the_marker(tmp_
 
 
 def test_the_legacy_default_studio_home_keeps_its_install_dir(tmp_path, monkeypatch):
-    """``UNSLOTH_STUDIO_HOME=~/.unsloth/studio`` is the documented default, not a custom home:
-    it must keep resolving to ``~/.unsloth/stable-diffusion.cpp`` rather than moving the tree to
-    ``~/.unsloth/studio/stable-diffusion.cpp`` and orphaning every existing install."""
+    """~/.unsloth/studio is the default home; moving the tree would orphan existing installs."""
     from core.inference import sd_cpp_engine as eng
 
     fake_home = tmp_path / "home"
@@ -1221,13 +1200,12 @@ def test_the_legacy_default_studio_home_keeps_its_install_dir(tmp_path, monkeypa
     assert eng.managed_install_root() == expected
 
 
-# Read the shipped DEFAULT_TAG; a hardcoded copy goes stale the moment it moves.
 _TAG = DEFAULT_TAG
-# Exactly what the mirror's CI publishes; the CUDA leg is best effort and may be absent.
+# The mirror's CUDA leg is best effort and may be absent.
 _MIRROR_ASSETS = [
     f"sd-{_TAG}-bin-Darwin-macOS-arm64.zip",
     f"sd-{_TAG}-bin-Darwin-macOS-x86_64.zip",
-    # Listed before the plain build, as a real release sorts them; exposes position-based picking.
+    # CUDA is listed before the plain build, as releases sort; exposes position-based picking.
     f"sd-{_TAG}-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip",
     f"sd-{_TAG}-bin-Linux-Ubuntu-22.04-x86_64.zip",
     f"sd-{_TAG}-bin-Linux-Ubuntu-24.04-aarch64.zip",
@@ -1253,7 +1231,6 @@ def test_default_repo_is_the_unsloth_mirror():
 def test_mirror_matrix_resolves_every_cpu_apple_host():
     assert _mresolve("Darwin", "arm64") == f"sd-{_TAG}-bin-Darwin-macOS-arm64.zip"
     assert _mresolve("Darwin", "x86_64") == f"sd-{_TAG}-bin-Darwin-macOS-x86_64.zip"
-    # WSL reports as Linux x86_64, so this also covers WSL.
     assert _mresolve("Linux", "x86_64") == f"sd-{_TAG}-bin-Linux-Ubuntu-22.04-x86_64.zip"
     assert _mresolve("Linux", "aarch64") == f"sd-{_TAG}-bin-Linux-Ubuntu-24.04-aarch64.zip"
     assert _mresolve("Windows", "AMD64") == f"sd-{_TAG}-bin-win-cpu-x64.zip"
@@ -1261,8 +1238,6 @@ def test_mirror_matrix_resolves_every_cpu_apple_host():
 
 
 def test_mirror_linux_cuda_resolves_the_cuda_bundle():
-    """Linux CUDA hosts get the CUDA bundle: without it MiniMax-H3 GGUF ran on the CPU, because
-    video.py falls back to the CPU prebuilt whenever the accelerated one cannot be resolved."""
     assert (
         _mresolve("Linux", "x86_64", "cuda")
         == f"sd-{_TAG}-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip"
@@ -1270,15 +1245,12 @@ def test_mirror_linux_cuda_resolves_the_cuda_bundle():
 
 
 def test_mirror_linux_auto_still_takes_the_plain_cpu_build():
-    """The CUDA bundle ships the CUDA runtime and is roughly 25x the size of the CPU one. A host
-    that did not ask for a GPU build must not be handed it by accident."""
     assert _mresolve("Linux", "x86_64") == f"sd-{_TAG}-bin-Linux-Ubuntu-22.04-x86_64.zip"
     assert _mresolve("Linux", "x86_64", "cpu") == f"sd-{_TAG}-bin-Linux-Ubuntu-22.04-x86_64.zip"
 
 
 def test_mirror_linux_cuda_refuses_a_release_without_one():
-    """CUDA leg is best effort, so a release may lack it; return None so the caller falls back,
-    since a CPU build would keep the GPU device and run sd-cli on the CPU."""
+    """A CPU build here would keep the GPU device and run sd-cli on the CPU."""
     without = [a for a in _MIRROR_ASSETS if "cuda" not in a]
     assert (
         resolve_release_asset(without, system = "Linux", machine = "x86_64", accelerator = "cuda") is None
@@ -1286,8 +1258,7 @@ def test_mirror_linux_cuda_refuses_a_release_without_one():
 
 
 def test_upstream_tag_drops_the_mirror_fork_suffix():
-    """A mirror release built on an upstream one is that tag plus "-u<fork sha>", and only the
-    base half exists upstream. The suffix has to come off before the fallback asks for it."""
+    """A mirror tag is the upstream tag plus "-u<fork sha>", which upstream lacks."""
     assert upstream_tag_for("master-813-bfbef5b-u13b9d92") == "master-813-bfbef5b"
     assert upstream_tag_for("master-813-bfbef5b-u0665242") == "master-813-bfbef5b"
     assert upstream_tag_for("master-809-eb7f35c") == "master-809-eb7f35c"
@@ -1296,13 +1267,10 @@ def test_upstream_tag_drops_the_mirror_fork_suffix():
 
 
 def test_shipped_pin_translates_to_a_plain_upstream_tag():
-    """Guards the pin itself: whatever DEFAULT_TAG becomes, the string handed upstream must not
-    still carry a fork suffix, or the fallback is asking for a release that cannot exist."""
     assert re.search(r"-u[0-9a-f]{7,}$", upstream_tag_for(DEFAULT_TAG)) is None
 
 
 def test_upstream_fallback_asks_for_the_translated_pin_not_latest(monkeypatch):
-    """Upstream fallback must ask for the translated pin's tag, not an unpinned latest release."""
     monkeypatch.delenv("UNSLOTH_SD_CPP_REPO", raising = False)
     monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", "master-813-bfbef5b-u13b9d92")
     monkeypatch.setattr(sdmod.platform, "system", lambda: "Linux")
@@ -1340,7 +1308,7 @@ def test_upstream_fallback_asks_for_the_translated_pin_not_latest(monkeypatch):
 
 
 def test_the_shipped_pin_falls_back_to_an_upstream_release_that_runs_qwen_image_2_1(monkeypatch):
-    """#12470: the previous pin's upstream base (master-813) predated Qwen-Image-2.1, so hosts the mirror skips got a build the router refuses."""
+    """#12470: hosts the mirror skips must not get a build too old for Qwen-Image-2.1."""
     monkeypatch.delenv("UNSLOTH_SD_CPP_REPO", raising = False)
     monkeypatch.delenv("UNSLOTH_SD_CPP_TAG", raising = False)
     monkeypatch.setattr(sdmod.platform, "system", lambda: "Windows")
@@ -1371,16 +1339,11 @@ def test_the_shipped_pin_falls_back_to_an_upstream_release_that_runs_qwen_image_
     assert repo == sdmod.UPSTREAM_FALLBACK_REPO
     assert chosen.endswith("-win-cuda12-x64.zip")
     assert release["tag_name"] == upstream_tag_for(DEFAULT_TAG)
-    # The pin must reach master-975: MOSS-Image landed there, after FLUX.3 at master-968.
+    # MOSS-Image landed in master-975, after FLUX.3 in master-968.
     assert int(release["tag_name"].split("-")[1]) >= 975
 
 
-# ── mirror -> upstream fallback in install() ─────────────────────────────────
-
-
 def _stub_two_repos(monkeypatch, *, mirror_serves, upstream_serves, zip_bytes, digest):
-    """Stub _fetch_release to serve (or 404) per repo, so install()'s mirror->upstream
-    fallback can be exercised without network. Host pinned to Linux x86_64."""
     monkeypatch.delenv("UNSLOTH_SD_CPP_REPO", raising = False)
     monkeypatch.delenv("UNSLOTH_SD_CPP_TAG", raising = False)
     mirror_name = f"sd-{_TAG}-bin-Linux-Ubuntu-22.04-x86_64.zip"
@@ -1441,13 +1404,13 @@ def test_install_falls_back_to_upstream_when_mirror_missing(tmp_path, monkeypatc
     sd_cli = install(install_dir = tmp_path)
     assert sd_cli.name == _CLI and sd_cli.is_file()
     captured = capsys.readouterr()
-    # The repo-fallback diagnostic goes to stderr so --print-asset's stdout stays one asset line; the install note stays on stdout.
+    # The fallback diagnostic uses stderr so --print-asset's stdout stays one asset line.
     assert "falling back to leejet/stable-diffusion.cpp" in captured.err
     assert "source leejet/stable-diffusion.cpp" in captured.out
 
 
 def test_the_shipped_pin_is_mirror_only(tmp_path, monkeypatch):
-    """The shipped pin is mirror-only (H3 patch set); fail loudly if it becomes a plain upstream tag."""
+    """The shipped pin is mirror-only because of the H3 patch set."""
     assert sdmod.is_mirror_only_tag(DEFAULT_TAG)
     assert not sdmod.is_mirror_only_tag("master-813-bfbef5b")
     assert not sdmod.is_mirror_only_tag("")
@@ -1455,7 +1418,6 @@ def test_the_shipped_pin_is_mirror_only(tmp_path, monkeypatch):
 
 
 def test_a_mirror_only_pin_is_never_requested_upstream(tmp_path, monkeypatch):
-    """A mirror-only pin is never requested upstream as -u<id>, a guaranteed 404; it maps to the release."""
     _shared_setup_5(monkeypatch)
     asked = []
     real = sdmod._fetch_release
@@ -1473,7 +1435,6 @@ def test_a_mirror_only_pin_is_never_requested_upstream(tmp_path, monkeypatch):
 
 
 def test_falling_back_off_a_mirror_only_pin_warns_about_h3(tmp_path, monkeypatch, capsys):
-    """Falling back off a mirror-only pin must warn about H3 specifically."""
     _shared_setup_5(monkeypatch)
     install(install_dir = tmp_path)
     err = capsys.readouterr().err
@@ -1490,7 +1451,7 @@ def test_install_errors_when_neither_source_serves(tmp_path, monkeypatch):
 
 
 def test_mirror_windows_gpu_accel_is_no_match_not_cpu():
-    # The mirror ships only a CPU win zip; an explicit GPU accelerator returns None (upstream fallback).
+    # The mirror ships only a CPU Windows zip, so GPU requests return None for upstream fallback.
     for accel in ("cuda", "vulkan", "rocm"):
         assert _mresolve("Windows", "AMD64", accel) is None
     assert _mresolve("Windows", "AMD64", "cpu") == f"sd-{_TAG}-bin-win-cpu-x64.zip"
@@ -1518,7 +1479,6 @@ def test_explicit_repo_override_equal_to_default_suppresses_fallback(tmp_path, m
 
 
 def test_pinned_tag_prefers_upstream_pin_over_mirror_latest(tmp_path, monkeypatch, capsys):
-    # The mirror lacks the pinned tag but has a newer latest; the pinned upstream build must win (reproducibility).
     monkeypatch.delenv("UNSLOTH_SD_CPP_REPO", raising = False)
     monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", "master-999-pinned")
     zb = _zip_with_sd_cli()
@@ -1601,7 +1561,7 @@ def test_unrunnable_managed_binary_is_removed_so_it_reinstalls(monkeypatch, tmp_
 
     root = tmp_path / "sd-home" / "stable-diffusion.cpp"
     root.mkdir(parents = True)
-    # install() writes the ownership marker BEFORE extracting, so a real interrupted extraction always leaves one.
+    # install() writes the ownership marker before extracting.
     (root / ".unsloth-studio-owned").touch()
     managed = root / _CLI
     managed.write_bytes(b"truncated")
@@ -1632,7 +1592,7 @@ def test_unrunnable_managed_binary_is_removed_so_it_reinstalls(monkeypatch, tmp_
 
 
 def test_an_unrunnable_user_supplied_binary_is_never_deleted(monkeypatch, tmp_path):
-    # SD_CLI_PATH / PATH / an in-tree build belong to the user: report them and let the router's probe refuse, never remove them.
+    # User-supplied binaries are never removed.
     import core.inference.sd_cpp_backend as bk
 
     outside = tmp_path / "mine" / _CLI
@@ -1649,7 +1609,7 @@ def test_an_unrunnable_user_supplied_binary_is_never_deleted(monkeypatch, tmp_pa
 def test_unrunnable_binary_in_an_unmarked_root_is_kept_because_install_would_refuse(
     monkeypatch, tmp_path
 ):
-    # install() refuses an unmarked non-empty target, so a binary there must be left in place.
+    # install() refuses an unmarked non-empty target, so its binary must stay.
     import types
 
     import core.inference.sd_cpp_backend as bk
@@ -1724,7 +1684,6 @@ def test_a_reinstall_over_an_owned_root_keeps_the_repair_loop_closed(tmp_path, m
 
 
 def test_install_records_the_accelerator_it_installed(tmp_path, monkeypatch):
-    """The record is what lets a later ensure_* tell a CPU bundle from a GPU one."""
     zb = _zip_with_sd_cli()
     _stub_release(monkeypatch, zip_bytes = zb, digest = "sha256:" + hashlib.sha256(zb).hexdigest())
     target = tmp_path / "sd-home" / "stable-diffusion.cpp"
@@ -1742,7 +1701,6 @@ def _managed_tree(
     monkeypatch,
     accelerator = None,
 ):
-    """An Unsloth-owned install tree, optionally carrying an install record."""
     root = tmp_path / "sd-home" / "stable-diffusion.cpp"
     (root / "sd-bin").mkdir(parents = True)
     (root / ".unsloth-studio-owned").touch()
@@ -1753,7 +1711,6 @@ def _managed_tree(
 
 
 def test_a_cpu_install_is_reinstalled_when_cuda_is_requested(tmp_path, monkeypatch):
-    """A CUDA host holding a CPU bundle must reinstall: ensure_* accepted any runnable binary."""
     bk, root, server = _shared_setup_1(monkeypatch, tmp_path)
     installs: list = []
 
@@ -1773,7 +1730,6 @@ def test_a_cpu_install_is_reinstalled_when_cuda_is_requested(tmp_path, monkeypat
 
 
 def test_a_legacy_sibling_install_is_read_from_its_own_root(tmp_path, monkeypatch):
-    """The accelerator record is read from the tree the binary sits in."""
     import core.inference.sd_cpp_backend as bk
 
     home = tmp_path / "sd-home" / "studio"
@@ -1800,8 +1756,7 @@ def test_a_legacy_sibling_install_is_read_from_its_own_root(tmp_path, monkeypatc
 
 
 def test_asking_for_the_cpu_build_never_reinstalls(tmp_path, monkeypatch):
-    """Only an upgrade reinstalls. A CPU/auto request must reuse whatever is there, including an
-    install predating the record, or every CPU host would re-download on its next load."""
+    """Installs without a record must be reused for CPU/auto requests."""
     import core.inference.sd_cpp_backend as bk
 
     root = _managed_tree(tmp_path, monkeypatch, accelerator = None)
@@ -1825,8 +1780,6 @@ def test_asking_for_the_cpu_build_never_reinstalls(tmp_path, monkeypatch):
 def test_a_user_supplied_binary_is_never_reinstalled_over_on_an_accelerator_change(
     tmp_path, monkeypatch
 ):
-    """An unmarked root is the user's own build. install() would refuse it anyway, so attempting
-    the upgrade would only cost a download and end with no binary at all."""
     import core.inference.sd_cpp_backend as bk
 
     root = tmp_path / "sd-home" / "stable-diffusion.cpp"
@@ -1846,8 +1799,7 @@ def test_a_user_supplied_binary_is_never_reinstalled_over_on_an_accelerator_chan
 
 
 def test_a_failed_upgrade_keeps_the_working_binary_and_stops_retrying(tmp_path, monkeypatch):
-    """A host with no asset for the requested accelerator must keep the binary it has (returning
-    None would drop native inference entirely) and must not re-resolve on every later load."""
+    """Returning None after a failed upgrade would drop native inference."""
     bk, root, server = _shared_setup_1(monkeypatch, tmp_path)
     attempts: list = []
 
@@ -1864,7 +1816,7 @@ def test_a_failed_upgrade_keeps_the_working_binary_and_stops_retrying(tmp_path, 
 
 
 def test_the_upgrade_waits_for_the_resident_server_to_stop(tmp_path, monkeypatch):
-    """The install must wait for the resident sd-server to stop (ETXTBSY, Windows lock)."""
+    """A resident sd-server blocks overwrite (ETXTBSY, Windows lock)."""
     bk, root, server = _shared_setup_1(monkeypatch, tmp_path)
     _shared_setup_4(bk, monkeypatch)
     installs: list = []
@@ -1893,7 +1845,6 @@ def test_the_upgrade_waits_for_the_resident_server_to_stop(tmp_path, monkeypatch
 
 
 def test_a_failed_post_teardown_upgrade_keeps_the_existing_server(tmp_path, monkeypatch):
-    """An upgrade may never cost the load the binary it already had."""
     bk, root, server = _shared_setup_1(monkeypatch, tmp_path)
     _shared_setup_4(bk, monkeypatch)
 
@@ -1909,7 +1860,6 @@ def test_a_failed_post_teardown_upgrade_keeps_the_existing_server(tmp_path, monk
 
 
 def test_a_recorded_gpu_install_is_replaced_when_the_cpu_build_is_wanted(tmp_path, monkeypatch):
-    """Only a recorded accelerator mismatch reinstalls; a GPU install is replaced when CPU is wanted."""
     bk, root, server = _shared_setup_9(monkeypatch, tmp_path)
     monkeypatch.setattr(bk, "find_sd_server_binary", lambda: str(server))
     monkeypatch.setattr(bk, "_server_binary_runnable", lambda *_a, **_k: True)
@@ -1932,7 +1882,6 @@ def test_a_recorded_gpu_install_is_replaced_when_the_cpu_build_is_wanted(tmp_pat
 
 
 def test_the_upgrade_waits_for_an_active_one_shot_generation(tmp_path, monkeypatch):
-    """A one-shot load holds the managed tree, so the upgrade defers until teardown."""
     bk, root, server = _shared_setup_1(monkeypatch, tmp_path)
     _shared_setup_4(bk, monkeypatch)
     installs: list = []
@@ -1962,7 +1911,6 @@ def test_the_upgrade_waits_for_an_active_one_shot_generation(tmp_path, monkeypat
 
 
 def test_an_idle_backend_installs_the_matching_build_immediately(tmp_path, monkeypatch):
-    """The deferral is only for a tree in use: with nothing running, resolving installs at once."""
     bk, root, server = _shared_setup_1(monkeypatch, tmp_path)
     _shared_setup_4(bk, monkeypatch)
     installs: list = []
@@ -1983,7 +1931,7 @@ def test_an_idle_backend_installs_the_matching_build_immediately(tmp_path, monke
 
 
 def test_the_router_entry_point_cannot_replace_a_running_server(tmp_path, monkeypatch):
-    """The refusal lives in _accelerator_changed, which the router entry point skips."""
+    """The router entry point skips _accelerator_changed, which holds one refusal."""
     bk, root, server = _shared_setup_1(monkeypatch, tmp_path)
     installs: list = []
 
@@ -2009,7 +1957,6 @@ def test_the_router_entry_point_cannot_replace_a_running_server(tmp_path, monkey
 
 
 def test_the_one_shot_fallback_keeps_the_requested_accelerator(tmp_path, monkeypatch):
-    """`_resolve_engine` fallback must keep the requested accelerator, not default to cpu."""
     import core.inference.sd_cpp_backend as bk
 
     root = _managed_tree(tmp_path, monkeypatch, accelerator = "cuda")
@@ -2038,7 +1985,7 @@ def test_the_one_shot_fallback_keeps_the_requested_accelerator(tmp_path, monkeyp
 
 
 def test_a_serverless_deferred_install_still_lands_after_teardown(tmp_path, monkeypatch):
-    """Gating the retry on mode == "server" skipped the sd-cli install a serverless load needs."""
+    """A serverless load still needs its deferred sd-cli install after teardown."""
     bk, cli, root = _shared_setup_8(monkeypatch, tmp_path)
     cli.write_bytes(b"cpu-build")
     monkeypatch.setattr(bk, "find_sd_server_binary", lambda: None)
@@ -2074,7 +2021,6 @@ def test_a_serverless_deferred_install_still_lands_after_teardown(tmp_path, monk
 
 
 def test_a_server_still_starting_also_holds_the_tree(tmp_path, monkeypatch):
-    """A server still starting holds the tree via `_pending_server`."""
     bk, root, server = _shared_setup_1(monkeypatch, tmp_path)
     installs: list = []
 
@@ -2101,10 +2047,7 @@ def test_a_server_still_starting_also_holds_the_tree(tmp_path, monkeypatch):
 
 
 def test_a_serverless_install_is_not_replaced_under_a_running_cli(tmp_path, monkeypatch):
-    """The gap a mismatch-only guard leaves: on a legacy install with no sd-server,
-    find_sd_server_binary returns None, so _accelerator_changed is never consulted and the install
-    runs unconditionally. The router calls this directly with installs enabled, so a one-shot
-    sd-cli mid-generation would have the tree extracted over it."""
+    """Without sd-server, _accelerator_changed is skipped, so the install path needs its own guard."""
     bk, cli, root = _shared_setup_8(monkeypatch, tmp_path)
     cli.write_bytes(b"cpu-build")
     monkeypatch.setattr(bk, "find_sd_server_binary", lambda: None)
@@ -2136,7 +2079,6 @@ def test_a_serverless_install_is_not_replaced_under_a_running_cli(tmp_path, monk
 
 
 def test_the_tree_stays_in_use_until_a_stopping_server_is_gone(tmp_path, monkeypatch):
-    """The tree stays in use while a stopping server is still running."""
     import core.inference.sd_cpp_backend as bk
 
     backend = bk.SdCppDiffusionBackend()
@@ -2160,7 +2102,6 @@ def test_the_tree_stays_in_use_until_a_stopping_server_is_gone(tmp_path, monkeyp
 
 
 def test_a_failed_server_upgrade_is_not_retried_by_the_cli_probe(tmp_path, monkeypatch):
-    """A failed server upgrade left no record, so the CLI probe re-downloaded the same bundle."""
     bk, cli, root = _shared_setup_8(monkeypatch, tmp_path)
     cli.write_bytes(b"cpu-build")
     monkeypatch.setattr(bk, "find_sd_server_binary", lambda: None)
@@ -2182,7 +2123,6 @@ def test_a_failed_server_upgrade_is_not_retried_by_the_cli_probe(tmp_path, monke
 
 
 def test_a_bundle_drops_the_binaries_it_did_not_supply(tmp_path, monkeypatch):
-    """Extraction merges, so drop binaries the bundle did not supply, or stale build/bin copies win."""
     target = tmp_path / "sd"
     suffix = ".exe" if sys.platform == "win32" else ""
     old_dir = target / "build" / "bin"
@@ -2207,7 +2147,7 @@ def test_a_bundle_drops_the_binaries_it_did_not_supply(tmp_path, monkeypatch):
 
 
 def test_a_bundle_keeps_every_binary_it_wrote(tmp_path):
-    """Sweep keys on the archive's member list; deleting a just-extracted copy breaks installs."""
+    """The sweep must key on the archive's member list."""
     target = tmp_path / "sd"
     suffix = ".exe" if sys.platform == "win32" else ""
     d = target / "bin"
@@ -2228,8 +2168,7 @@ def test_a_bundle_keeps_every_binary_it_wrote(tmp_path):
 
 
 def test_a_superseded_binary_that_cannot_be_removed_fails_the_install(tmp_path, monkeypatch):
-    """A leftover binary is still RUNNABLE, so no downstream probe repairs it, and a record naming
-    the new accelerator would make _accelerator_changed trust it forever. Withhold both."""
+    """A leftover binary still runs, so a new record would make it trusted forever."""
     target = tmp_path / "sd"
     target.mkdir()
     suffix = ".exe" if sys.platform == "win32" else ""
@@ -2245,7 +2184,6 @@ def test_a_superseded_binary_that_cannot_be_removed_fails_the_install(tmp_path, 
 
 
 def test_a_bundle_with_no_cli_is_refused_before_anything_is_swept(tmp_path, monkeypatch, capsys):
-    """A bundle with no CLI is refused before the sweep, so the working binary survives."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr(f"build/bin/{_SERVER}", b"#!/bin/sh\necho sd-server\n")
@@ -2266,7 +2204,6 @@ def test_a_bundle_with_no_cli_is_refused_before_anything_is_swept(tmp_path, monk
 
 
 def test_an_unreadable_record_does_not_retire_the_memo(tmp_path, monkeypatch):
-    """An unreadable record does not retire the memo."""
     root = _shared_setup_10(tmp_path)
 
     real_open = builtins.open
@@ -2304,7 +2241,7 @@ def test_an_unreadable_record_does_not_retire_the_memo(tmp_path, monkeypatch):
 
 
 def test_an_external_record_update_retires_the_memo(tmp_path, monkeypatch):
-    """The memo covers only a record it could not replace; once rewritten by anyone, the file wins."""
+    """The memo covers only a record it could not replace; a rewritten file wins."""
     root = _shared_setup_10(tmp_path)
 
     real_open = builtins.open
@@ -2331,7 +2268,6 @@ def test_an_external_record_update_retires_the_memo(tmp_path, monkeypatch):
 
 
 def test_a_successful_record_write_retires_an_earlier_memo(tmp_path, monkeypatch):
-    """A memo from a failed write must not outlive the write that succeeds after it."""
     root = tmp_path / "sd"
     root.mkdir()
     sdmod._INSTALLED_ACCELERATOR_MEMO[str(root)] = ("cuda", "")
@@ -2341,7 +2277,7 @@ def test_a_successful_record_write_retires_an_earlier_memo(tmp_path, monkeypatch
 
 
 def test_the_stop_is_reserved_before_the_server_is_unpublished(tmp_path, monkeypatch):
-    """Claim the count in the same lock that clears _state/_pending_server, or the tree looks idle."""
+    """The stop count must be claimed under the lock that clears _state/_pending_server."""
     import core.inference.sd_cpp_backend as bk
 
     backend = bk.SdCppDiffusionBackend()
@@ -2366,7 +2302,6 @@ def test_the_stop_is_reserved_before_the_server_is_unpublished(tmp_path, monkeyp
 
 
 def test_a_failed_start_does_not_block_its_own_cli_fallback(tmp_path, monkeypatch):
-    """A stopped server left in _pending_server makes the tree look busy and disables the CLI fallback."""
     import core.inference.sd_cpp_backend as bk
 
     backend = bk.SdCppDiffusionBackend()
@@ -2380,7 +2315,6 @@ def test_a_failed_start_does_not_block_its_own_cli_fallback(tmp_path, monkeypatc
 
 
 def test_an_unwritable_record_does_not_cost_the_install_or_repeat_it(tmp_path, monkeypatch):
-    """An unwritable record does not fail the install; the accelerator is remembered for this process."""
     root = tmp_path / "sd"
     root.mkdir()
     (root / sdmod.INSTALL_RECORD).mkdir()
@@ -2393,7 +2327,6 @@ def test_an_unwritable_record_does_not_cost_the_install_or_repeat_it(tmp_path, m
 
 
 def test_a_stale_unwritable_record_does_not_outrank_what_was_just_installed(tmp_path, monkeypatch):
-    """A readable but unreplaceable old record keeps answering cpu; the newer install must win."""
     root = _shared_setup_10(tmp_path)
     sdmod._INSTALLED_SHIPS_SERVER_MEMO.clear()
 
@@ -2418,7 +2351,7 @@ def test_a_stale_unwritable_record_does_not_outrank_what_was_just_installed(tmp_
 
 
 def test_a_generation_cannot_start_inside_the_install_window(tmp_path, monkeypatch):
-    """Admission and install are one decision, held across the install window."""
+    """Admission and install are one decision."""
     bk, root, server = _shared_setup_1(monkeypatch, tmp_path)
     monkeypatch.setattr(bk, "_sd_cpp_backend", None)
 
@@ -2462,7 +2395,6 @@ def test_a_generation_cannot_start_inside_the_install_window(tmp_path, monkeypat
 
 
 def test_an_install_stands_down_while_a_generation_is_running(tmp_path, monkeypatch):
-    """The other direction of the same handshake, so the two can never interleave."""
     bk, root, server = _shared_setup_1(monkeypatch, tmp_path)
     monkeypatch.setattr(bk, "_sd_cpp_backend", None)
     monkeypatch.setattr(
@@ -2475,9 +2407,6 @@ def test_an_install_stands_down_while_a_generation_is_running(tmp_path, monkeypa
 
 
 def test_an_unmanaged_binary_never_waits_for_a_managed_install(tmp_path, monkeypatch):
-    """An sd-cli from SD_CLI_PATH / UNSLOTH_SD_CPP_PATH / an in-tree build / PATH is one the
-    installer cannot replace, so an install in flight is nothing to it. Claiming for it would stall
-    the generation behind an unrelated multi-GB download for the whole timeout."""
     import core.inference.sd_cpp_backend as bk
 
     _managed_tree(tmp_path, monkeypatch)
@@ -2493,8 +2422,7 @@ def test_an_unmanaged_binary_never_waits_for_a_managed_install(tmp_path, monkeyp
 
 
 def test_a_reader_is_never_admitted_when_the_install_wait_times_out(tmp_path, monkeypatch):
-    """wait_for returns False on a timeout while _tree_installing is still true. Ignoring that and
-    admitting anyway recreates the overwrite/ETXTBSY race this admission control exists for."""
+    """wait_for returns False on timeout while _tree_installing is still true."""
     import core.inference.sd_cpp_backend as bk
 
     root = _managed_tree(tmp_path, monkeypatch)
@@ -2511,9 +2439,7 @@ def test_a_reader_is_never_admitted_when_the_install_wait_times_out(tmp_path, mo
 
 
 def test_an_incomplete_tree_replacement_is_retried_not_memoised(tmp_path, monkeypatch):
-    """_discard_superseded_binaries withholds the record so the NEXT load retries the sweep.
-    Recording the accelerator as a failed upgrade defeats exactly that: _accelerator_changed then
-    suppresses the mismatch for the rest of the process and the mixed tree is served forever."""
+    """Memoising an incomplete sweep as a failed upgrade would block the retry."""
     bk, cli, root = _shared_setup_8(monkeypatch, tmp_path)
     cli.write_bytes(b"old-cpu-cli")
     monkeypatch.setattr(bk, "find_sd_cpp_binary", lambda: str(cli))
@@ -2535,7 +2461,6 @@ def test_an_incomplete_tree_replacement_is_retried_not_memoised(tmp_path, monkey
 
 
 def test_a_generation_re_resolves_the_cli_the_install_moved(tmp_path, monkeypatch):
-    """An install landing during the wait can sweep the resolved sd-cli, so resolve it again."""
     import core.inference.sd_cpp_backend as bk
     from core.inference.sd_cpp_engine import SdCppEngine
 
@@ -2557,9 +2482,7 @@ def test_a_generation_re_resolves_the_cli_the_install_moved(tmp_path, monkeypatc
 
 
 def test_a_partial_sweep_never_returns_the_file_it_deleted(tmp_path, monkeypatch):
-    """_discard_superseded_binaries takes sd-cli before sd-server, so it can remove the old CLI and
-    then raise on the old server. The fallback resolved before the install then names a file that
-    is gone, and native routing fails on a path nothing can execute."""
+    """The sweep removes sd-cli before sd-server, so it can fail after deleting the CLI."""
     import core.inference.sd_cpp_backend as bk
 
     root = _managed_tree(tmp_path, monkeypatch, accelerator = "cpu")
@@ -2585,9 +2508,7 @@ def test_a_partial_sweep_never_returns_the_file_it_deleted(tmp_path, monkeypatch
 
 
 def test_a_re_found_cli_goes_through_the_usability_gate(tmp_path, monkeypatch):
-    """The partial-sweep raise happens BEFORE install()'s _make_executable, so on POSIX a freshly
-    extracted copy has no execute bit, and find_sd_cpp_binary only checks that the path is a file.
-    Handing that back gives the next load a binary that cannot launch."""
+    """A partial sweep raises before chmod, and the finder only checks is_file()."""
     import core.inference.sd_cpp_backend as bk
 
     root = _managed_tree(tmp_path, monkeypatch, accelerator = "cpu")
@@ -2612,7 +2533,7 @@ def test_a_re_found_cli_goes_through_the_usability_gate(tmp_path, monkeypatch):
 
 
 def test_a_cancelled_request_leaves_the_install_wait(tmp_path, monkeypatch):
-    """Nothing notifies the condition on cancel, so the wait re-checks instead of blocking once."""
+    """Nothing notifies the condition on cancel, so the wait must re-check."""
     import core.inference.sd_cpp_backend as bk
 
     root = _managed_tree(tmp_path, monkeypatch)
@@ -2634,7 +2555,6 @@ def test_a_cancelled_request_leaves_the_install_wait(tmp_path, monkeypatch):
 
 
 def test_the_cuda_runtime_is_fetched_before_anything_is_swept(tmp_path, monkeypatch, capsys):
-    """Fetching cudart first avoids a post-sweep failure that is memoised with paths already gone."""
     order: list[str] = []
     zb = _zip_with_sd_cli()
     _stub_release(monkeypatch, zip_bytes = zb, digest = "sha256:" + hashlib.sha256(zb).hexdigest())
@@ -2655,8 +2575,7 @@ def test_the_cuda_runtime_is_fetched_before_anything_is_swept(tmp_path, monkeypa
 
 
 def test_a_failure_after_the_sweep_is_an_incomplete_replacement(tmp_path, monkeypatch):
-    """Everything from the sweep onwards leaves a tree that is a mixture of two bundles. Reported
-    as anything else, ensure_* memoises the accelerator and suppresses the retry that repairs it."""
+    """From the sweep onwards, failures must not memoise the accelerator."""
     zb = _zip_with_sd_cli()
     _stub_release(monkeypatch, zip_bytes = zb, digest = "sha256:" + hashlib.sha256(zb).hexdigest())
 
@@ -2673,8 +2592,6 @@ def test_a_failure_after_the_sweep_is_an_incomplete_replacement(tmp_path, monkey
 def test_a_failure_finalising_the_new_tree_is_an_incomplete_replacement(
     tmp_path, monkeypatch, step
 ):
-    """A chmod or locate failure after the sweep leaves a mixed tree; as an ordinary error it
-    memoises the accelerator and returns a path the sweep may have removed."""
     if step == "_make_executable" and sys.platform == "win32":
         pytest.skip("install never chmods on Windows")
     zb = _zip_with_sd_cli()
@@ -2693,8 +2610,6 @@ def test_a_failure_finalising_the_new_tree_is_an_incomplete_replacement(
 
 
 def test_a_failure_before_the_sweep_is_an_ordinary_install_failure(tmp_path, monkeypatch):
-    """The other side of the boundary: nothing has been removed yet, so this really is "this
-    accelerator is unavailable" and memoising it is right."""
     zb = _zip_with_sd_cli()
     _stub_release(monkeypatch, zip_bytes = zb, digest = "sha256:" + hashlib.sha256(zb).hexdigest())
     _shared_setup_6(monkeypatch)
@@ -2705,7 +2620,6 @@ def test_a_failure_before_the_sweep_is_an_ordinary_install_failure(tmp_path, mon
 
 
 def _owned_tree_holding(tmp_path, rel: str) -> Path:
-    """An Unsloth-owned install dir already carrying a previous bundle's sd-cli at ``rel``."""
     (tmp_path / ".unsloth-studio-owned").touch()
     old = tmp_path / rel
     old.parent.mkdir(parents = True, exist_ok = True)
@@ -2714,7 +2628,6 @@ def _owned_tree_holding(tmp_path, rel: str) -> Path:
 
 
 def test_an_upgrade_is_a_replacement_from_the_extract_on(tmp_path, monkeypatch):
-    """An upgrade is a replacement from the extract on, not an ordinary failure to memoise."""
     zb = _zip_with_sd_cli()
     _stub_release(monkeypatch, zip_bytes = zb, digest = "sha256:" + hashlib.sha256(zb).hexdigest())
     _owned_tree_holding(tmp_path, f"build/bin/{_CLI}")
@@ -2726,7 +2639,6 @@ def test_an_upgrade_is_a_replacement_from_the_extract_on(tmp_path, monkeypatch):
 
 
 def test_a_different_layout_upgrade_is_a_replacement_too(tmp_path, monkeypatch):
-    """A different-layout upgrade is a replacement too; build/bin outranks the versioned directory."""
     zb = _zip_with_sd_cli()
     _stub_release(monkeypatch, zip_bytes = zb, digest = "sha256:" + hashlib.sha256(zb).hexdigest())
     old = _owned_tree_holding(tmp_path, f"sd-master-old/bin/{_CLI}")
@@ -2739,9 +2651,6 @@ def test_a_different_layout_upgrade_is_a_replacement_too(tmp_path, monkeypatch):
 
 
 def test_a_first_install_failing_before_the_sweep_is_an_ordinary_failure(tmp_path, monkeypatch):
-    """The other side of it: an empty target has nothing for the new copy to compete with, so no
-    lookup can resolve a half-finished binary and "this accelerator is unavailable" is the true
-    answer. Memoising it is what stops every later load re-downloading the same failing bundle."""
     zb = _zip_with_sd_cli()
     _stub_release(monkeypatch, zip_bytes = zb, digest = "sha256:" + hashlib.sha256(zb).hexdigest())
     (tmp_path / ".unsloth-studio-owned").touch()
@@ -2753,7 +2662,6 @@ def test_a_first_install_failing_before_the_sweep_is_an_ordinary_failure(tmp_pat
 
 
 def _server_load_backend(tmp_path, monkeypatch, root, server, on_fetch):
-    """Drives the _server_load_backend helper with the download stubbed."""
     import core.inference.sd_cpp_backend as bk
     from core.inference.diffusion_families import detect_family
 
@@ -2809,7 +2717,6 @@ def _server_load_backend(tmp_path, monkeypatch, root, server, on_fetch):
 
 
 def test_a_same_path_accelerator_swap_is_refused_before_the_server_starts(tmp_path, monkeypatch):
-    """A same-path accelerator swap is refused before the server starts; existence is not identity."""
     root = _managed_tree(tmp_path, monkeypatch, accelerator = "cuda")
     server = root / "sd-bin" / _SERVER
     server.write_bytes(b"cuda-build")
@@ -2831,8 +2738,6 @@ def test_a_same_path_accelerator_swap_is_refused_before_the_server_starts(tmp_pa
 
 
 def test_an_untouched_tree_still_starts_the_server_after_the_download(tmp_path, monkeypatch):
-    """The other side of it: nothing replaced the binary, so the re-validation must be invisible.
-    A load refused because the tree merely stayed the same would take the server away entirely."""
     root = _managed_tree(tmp_path, monkeypatch, accelerator = "cuda")
     server = root / "sd-bin" / _SERVER
     server.write_bytes(b"cuda-build")
@@ -2846,11 +2751,10 @@ def test_an_untouched_tree_still_starts_the_server_after_the_download(tmp_path, 
 
 
 def test_a_started_server_holds_the_tree_until_state_is_published(tmp_path, monkeypatch):
-    """A started server holds the tree until `_state` is published, under one lock."""
     bk, root, server = _shared_setup_9(monkeypatch, tmp_path)
 
     backend, started, run = _server_load_backend(tmp_path, monkeypatch, root, server, lambda: None)
-    # _default_threads() is sampled at server.start() and at the _SdState commit, bracketing the window.
+    # _default_threads() is sampled at server.start() and at the _SdState commit.
     seen: list[bool] = []
     real_threads = bk._default_threads
     monkeypatch.setattr(
@@ -2867,9 +2771,7 @@ def test_a_started_server_holds_the_tree_until_state_is_published(tmp_path, monk
 
 
 def test_a_superseded_load_unpublishes_the_server_it_stops(tmp_path, monkeypatch):
-    """The other end of holding it longer: a load that finds itself superseded must still take the
-    started server back out. Left published it reads as "the managed tree is busy" for the rest of
-    the process and no install can ever run again."""
+    """A superseded load left published keeps the tree busy and blocks all installs."""
     bk, root, server = _shared_setup_9(monkeypatch, tmp_path)
 
     backend, started, run = _server_load_backend(tmp_path, monkeypatch, root, server, lambda: None)
@@ -2890,7 +2792,7 @@ def test_a_superseded_load_unpublishes_the_server_it_stops(tmp_path, monkeypatch
 
 
 def test_the_legacy_lookup_uses_the_lexical_parent_of_a_symlinked_home(tmp_path, monkeypatch):
-    """An older build's tree sits beside the link, so the lexical parent of a symlinked home is used."""
+    """An older build's tree sits beside the link, so use the lexical parent."""
     import core.inference.sd_cpp_engine as eng
 
     target = tmp_path / "elsewhere" / "studio"
@@ -2907,7 +2809,6 @@ def test_the_legacy_lookup_uses_the_lexical_parent_of_a_symlinked_home(tmp_path,
 
 
 def test_a_serverless_install_does_not_fall_back_to_the_legacy_server(tmp_path, monkeypatch):
-    """A serverless install must not reuse the legacy sd-server, built for another accelerator."""
     bk, home, legacy = _shared_setup_3(monkeypatch, tmp_path)
     sdmod._INSTALLED_ACCELERATOR_MEMO.clear()
     sdmod._INSTALLED_SHIPS_SERVER_MEMO.clear()
@@ -2923,7 +2824,6 @@ def test_a_serverless_install_does_not_fall_back_to_the_legacy_server(tmp_path, 
 
 
 def test_a_serverless_install_is_not_downloaded_again_on_every_later_load(tmp_path, monkeypatch):
-    """A serverless install is not downloaded again on every load."""
     bk, home, legacy = _shared_setup_3(monkeypatch, tmp_path)
     old_server = legacy / "sd-bin" / _SERVER
     old_server.write_bytes(b"cpu-build")
@@ -2952,8 +2852,6 @@ def test_a_serverless_install_is_not_downloaded_again_on_every_later_load(tmp_pa
 def test_an_old_pin_legacy_server_is_not_reinstalled_over_a_serverless_current_pin(
     tmp_path, monkeypatch
 ):
-    """A legacy server for the RIGHT accelerator but an older pin is superseded once the current root holds the
-    current pin's serverless bundle: not handed back after the upgrade, and not reinstalled on every later load."""
     bk, home, legacy = _shared_setup_3(monkeypatch, tmp_path)
     monkeypatch.delenv("UNSLOTH_SD_CPP_TAG", raising = False)
     monkeypatch.delenv("UNSLOTH_SD_CPP_AUTO_UPGRADE", raising = False)
@@ -2989,7 +2887,7 @@ def test_an_old_pin_legacy_server_is_not_reinstalled_over_a_serverless_current_p
 
 
 def test_a_matching_legacy_server_is_still_preferred_over_the_one_shot_cli(tmp_path, monkeypatch):
-    """A matching legacy server must win: the one-shot CLI reloads the model on every generation."""
+    """The one-shot CLI reloads the model on every generation."""
     bk, home, legacy = _shared_setup_3(monkeypatch, tmp_path)
     server = legacy / "sd-bin" / _SERVER
     server.write_bytes(b"cpu-build")
@@ -3008,7 +2906,7 @@ def test_a_matching_legacy_server_is_still_preferred_over_the_one_shot_cli(tmp_p
 
 
 def test_a_deleted_server_still_reinstalls_rather_than_reading_as_serverless(tmp_path, monkeypatch):
-    """Missing sd-server proves nothing; only a record saying none shipped blocks reinstall."""
+    """A missing sd-server alone must not block reinstall."""
     bk, home, legacy = _shared_setup_3(monkeypatch, tmp_path)
     old_server = legacy / "sd-bin" / _SERVER
     old_server.write_bytes(b"cpu-build")
@@ -3031,9 +2929,6 @@ def test_a_deleted_server_still_reinstalls_rather_than_reading_as_serverless(tmp
 
 
 def test_install_records_that_the_bundle_shipped_no_server(tmp_path, monkeypatch):
-    """The capability comes off the archive member list during install(), so a later load reads it
-    as fact. Without it, "no sd-server in the tree" is indistinguishable from one that was deleted
-    and the reinstall that would repair it gets suppressed."""
     zb = _zip_with_sd_cli()
     _stub_release(monkeypatch, zip_bytes = zb, digest = "sha256:" + hashlib.sha256(zb).hexdigest())
     install(install_dir = tmp_path)
@@ -3052,7 +2947,6 @@ def test_install_records_that_the_bundle_shipped_a_server(tmp_path, monkeypatch)
 
 
 def test_an_unwritable_record_still_remembers_the_server_capability(tmp_path):
-    """Server capability must be memoised with the accelerator, or serverless installs look capable."""
     root = tmp_path / "sd"
     root.mkdir()
     (root / sdmod.INSTALL_RECORD).mkdir()
@@ -3066,7 +2960,6 @@ def test_an_unwritable_record_still_remembers_the_server_capability(tmp_path):
 
 
 def test_a_stale_record_does_not_outrank_the_server_capability_just_installed(tmp_path):
-    """An older record claiming a server must not outrank a just-installed bundle without one."""
     root = tmp_path / "sd"
     root.mkdir()
     with open(root / sdmod.INSTALL_RECORD, "w", encoding = "utf-8") as f:
@@ -3077,7 +2970,6 @@ def test_a_stale_record_does_not_outrank_the_server_capability_just_installed(tm
 
 
 def test_the_install_record_remembers_whether_the_bundle_shipped_a_server(tmp_path):
-    """Read off the archive member list at install time, so no later load has to guess."""
     root = tmp_path / "sd"
     root.mkdir()
     sdmod._write_install_record(root, accelerator = "cpu", repo = "r", tag = "t")
@@ -3090,7 +2982,6 @@ def test_the_install_record_remembers_whether_the_bundle_shipped_a_server(tmp_pa
 
 
 def _reinstall_twice(tmp_path):
-    """The same archive extracted twice into one root, which is what install() does."""
     target = tmp_path / "install"
     target.mkdir()
     archive = tmp_path / "symlink.zip"
@@ -3104,7 +2995,7 @@ def _reinstall_twice(tmp_path):
 
 
 def test_safe_extractall_restores_symlink_members_on_reinstall(tmp_path):
-    # install() merges rather than wipes, so the same archive lands on the links it already wrote.
+    # install() merges rather than wipes, so links already exist on reinstall.
     if not _can_create_symlinks(tmp_path):
         pytest.skip("symlink creation needs privilege on this host (Windows non-dev-mode)")
     target = _reinstall_twice(tmp_path)
@@ -3115,7 +3006,6 @@ def test_safe_extractall_restores_symlink_members_on_reinstall(tmp_path):
 
 
 def test_safe_extractall_reinstall_is_idempotent_without_symlink_privilege(tmp_path):
-    # The only half a Windows non-dev-mode host can run: reinstalling over a flattened copy.
     if _can_create_symlinks(tmp_path):
         pytest.skip("this host can create symlinks, so the flattening fallback is not in play")
     target = _reinstall_twice(tmp_path)
@@ -3126,7 +3016,7 @@ def test_safe_extractall_reinstall_is_idempotent_without_symlink_privilege(tmp_p
 
 
 def test_safe_extractall_replaces_stale_symlink_with_regular_member(tmp_path):
-    # The mirror ships copies where upstream ships links; extractall would write through a stale link.
+    # extractall would write through a stale link.
     target = tmp_path / "install"
     target.mkdir()
     old_archive = tmp_path / "old.zip"
@@ -3193,7 +3083,7 @@ def test_a_rate_limit_stops_the_fallback_ladder(
 
     monkeypatch.delenv("GH_TOKEN", raising = False)
     monkeypatch.delenv("GITHUB_TOKEN", raising = False)
-    # A tag with no shipped asset list: the shipped pin installs without the API (test_sd_cpp_install_ratelimit).
+    # A tag with no shipped asset list, so the API must be used.
     monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", "master-1-deadbee-u1234567")
     monkeypatch.setattr(sdmod, "_fetch_release", fake_fetch)
     if not throttled:

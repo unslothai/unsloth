@@ -3,8 +3,7 @@
 
 import { useCallback, useState } from "react";
 
-/** For a GPU pick that status cannot reseed. The stored value is only a hint: callers must check it
- * against the live inventory, since a vanished card would 400. Storage failures are tolerated. */
+/** Saved GPU pick: callers must check it against live GPUs; a vanished card would 400. */
 export function usePersistedChoice(
   key: string,
   fallback: string,
@@ -26,7 +25,7 @@ export function usePersistedChoice(
           localStorage.setItem(key, next);
         }
       } catch {
-        // storage unavailable
+        // no storage
       }
     },
     [key, fallback],

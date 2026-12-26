@@ -97,7 +97,7 @@ interface DesktopPreflightResult {
 }
 
 const MANAGED_ENVIRONMENT_POLL_MS = 5_000;
-// Five minutes; bounds only a gate held outside this app, e.g. a terminal update at a prompt.
+// Bounds only the wait on a gate held outside this app.
 const MANAGED_ENVIRONMENT_WAIT_POLLS = 60;
 
 type TauriInvoke = typeof import("@tauri-apps/api/core").invoke;
@@ -112,9 +112,6 @@ function externalConflictMessage(preflight: DesktopPreflightResult) {
   if (preflight.reason === "desktop_owned_backend_starting") {
     return "The desktop-owned Unsloth backend is still starting. Wait a moment, then try again.";
   }
-
-  // Unattributable backends are stepped over at launch; only a mutation refuses, with
-  // external_conflict_message from commands.rs.
 
   if (preflight.reason?.startsWith("desktop_owned_backend_unmanageable:")) {
     return preflight.port
@@ -133,7 +130,6 @@ export function useTauriBackend(shellReady = false) {
   const [logs, setLogLines] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [installDiskFull, setInstallDiskFull] = useState(false);
-  // Guard against double startServer calls
   const startingRef = useRef(false);
   const stoppingRef = useRef(false);
   const updateAfterTakeoverRef = useRef(false);
@@ -141,8 +137,6 @@ export function useTauriBackend(shellReady = false) {
   const mountedRef = useRef(false);
   const portRef = useRef<number | null>(null);
   const portWakeRef = useRef(createPortWakeSignal());
-  // commands.rs's watchdog kills a timed-out backend ~30 s later with a payload-free server-crashed;
-  // this keeps the timeout's log tail on screen.
   const startTimedOutRef = useRef(false);
   const [currentStepIndex, setCurrentStepIndex] = useState(-1);
   const [elevationPackages, setElevationPackages] = useState<string[]>([]);
@@ -177,7 +171,6 @@ export function useTauriBackend(shellReady = false) {
     if (showApp) cancelLogFlush();
     else flushLogLines();
   }, [showApp, cancelLogFlush, flushLogLines]);
-  // Lines already received land before a reset, as they did when each line set state itself.
   const setLogs = useCallback(
     (next: SetStateAction<string[]>) => {
       flushLogLines();
@@ -206,9 +199,7 @@ export function useTauriBackend(shellReady = false) {
     },
     [flushLogLines, logBuffer],
   );
-  // Dedupe step names (Strict Mode, event replay).
   const seenStepsRef = useRef(new Set<string>());
-  // Port of the attached server we did not spawn.
   const [externalServerPort, setExternalServerPort] = useState<number | null>(null);
   const isExternalServer = externalServerPort !== null;
   const externalPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -218,22 +209,16 @@ export function useTauriBackend(shellReady = false) {
   const authFailureRef = useRef<string | null>(getTauriAuthFailure());
   const elevationResumeRef = useRef<"install" | "repair" | null>(null);
   const chatOnlyRef = useRef(false);
-  // Whether the repair in flight was asked to skip straight to the installer. Read back by
-  // approveElevation, which restarts the repair after the system packages land.
   const forcedRepairRef = useRef(false);
   const repairReasonRef = useRef<string | null>(null);
-  // Retry may repair a recently repaired runtime; only the automatic launch-time repair is held.
   const allowHeldRuntimeRepairRef = useRef(false);
-  // One preflight and one repair at a time; rapid Retry clicks raced the installer.
   const preflightInFlightRef = useRef(false);
   const repairInFlightRef = useRef(false);
   const [tauriEventsReady, setTauriEventsReady] = useState(!isTauri);
-  // Read through: the listener lives in an effect that cannot reach this render's setState.
   const closing = useSyncExternalStore(subscribeAppClosing, isAppClosing);
 
   function setBackendStatus(nextStatus: BackendStatus) {
     if (authFailureRef.current) return;
-    // A native install or repair outlives a reload; do not let the next poll overwrite its state.
     stopManagedEnvironmentWait();
     statusRef.current = nextStatus;
     setStatus(nextStatus);
@@ -345,7 +330,7 @@ export function useTauriBackend(shellReady = false) {
   }
 
   async function checkInstallAndStart() {
-    // Honor a persisted stop before preflight; the native command can adopt a reaping backend.
+    // Check a persisted stop before preflight, which can adopt a reaping backend.
     if (hasServerStopIntent()) {
       setBackendStatus("stopped");
       return;
@@ -354,7 +339,7 @@ export function useTauriBackend(shellReady = false) {
     preflightInFlightRef.current = true;
     const allowHeldRuntimeRepair = allowHeldRuntimeRepairRef.current;
     allowHeldRuntimeRepairRef.current = false;
-    // A later call may hold the flag by the finally; clearing it unowned lets a third preflight in.
+    // Release only once: a later preflight may hold the flag by the finally.
     let ownsPreflight = true;
     const releasePreflight = () => {
       if (!ownsPreflight) return;
@@ -452,10 +437,8 @@ export function useTauriBackend(shellReady = false) {
 
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      // backend/run.py keeps the 8888-8908 fallback via server-port/TAURI_PORT.
       await invoke("start_managed_server", { port: 8888 });
 
-      // Rust emits server-port only after validating the process; no second health poll needed.
       const startupResult = await waitForManagedServerPort(
         () => portRef.current,
         () => startingRef.current,
@@ -487,8 +470,7 @@ export function useTauriBackend(shellReady = false) {
     startingRef.current = false;
   }
 
-  // `forceInstaller` skips `studio update`, which would keep a CPU-only PyTorch; only manual repair
-  // sets it.
+  // forceInstaller (manual repair only) skips `studio update`, which would keep a CPU-only PyTorch.
   async function startRepair(options?: { forceInstaller?: boolean; preflightReason?: string | null }) {
     if (repairInFlightRef.current) return;
     repairInFlightRef.current = true;
@@ -510,7 +492,6 @@ export function useTauriBackend(shellReady = false) {
     releaseRepair: () => void = () => {},
   ) {
     const forceInstaller = options?.forceInstaller ?? false;
-    // Survives the elevation round trip.
     forcedRepairRef.current = forceInstaller;
     repairReasonRef.current = options?.preflightReason ?? null;
     elevationResumeRef.current = null;
@@ -529,11 +510,9 @@ export function useTauriBackend(shellReady = false) {
     try {
       await invoke("start_managed_repair", { forceInstaller });
       recordRuntimeRepair(repairReasonRef.current);
-      // The old backend's export verdict would otherwise outlive the repair: the shell remounts
-      // from the module cache, so Export stays disabled after Repair added PyTorch.
+      // Otherwise Export stays disabled after Repair adds PyTorch.
       invalidateHardwareInfo();
-      // The repair ends here; what follows is an ordinary start, and holding the flag across it
-      // swallows the Retry that server-start-timeout offers.
+      // Release before the start, or the held flag swallows the start-timeout Retry.
       releaseRepair();
     } catch (e) {
       const msg = String(e);
@@ -554,10 +533,8 @@ export function useTauriBackend(shellReady = false) {
     await startManagedServer();
   }
 
-  // Stop the attached server, start ours, and leave a one-shot intent for the remounted update layer.
   async function stopAttachedServerAndUpdate() {
     const port = externalServerPort;
-    // Claimed before the first await, so a second click cannot run beside this one.
     if (takeoverRef.current || stoppingRef.current || port === null) {
       return;
     }
@@ -574,7 +551,7 @@ export function useTauriBackend(shellReady = false) {
         toast.error("Could not stop the server", { description: String(e) });
         return;
       }
-      // Only our own stop counts: stopServer returns at once if another (the tray's) is in flight.
+      // stopServer returns at once if another stop is in flight, so check it stopped.
       const stopped = statusRef.current === "stopped";
       if (stopped) {
         await startServer();
@@ -585,7 +562,7 @@ export function useTauriBackend(shellReady = false) {
     }
   }
 
-  // The blocker re-checks the port's identity last: the stop sends it the desktop secret.
+  // Re-check the port's identity last: the stop sends it the desktop secret.
   async function attachedUpdateAllowed(port: number) {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -622,7 +599,6 @@ export function useTauriBackend(shellReady = false) {
 
   async function runStopServer() {
     const { invoke } = await import("@tauri-apps/api/core");
-    // Record intent before the await (reaping can block ~15s); roll back if the stop fails.
     markServerStopIntent();
     try {
       await invoke("stop_server", { port: portRef.current });
@@ -636,10 +612,9 @@ export function useTauriBackend(shellReady = false) {
     setBackendStatus("stopped");
   }
 
-  // Strict check: onClick passes a click event here.
   async function startInstall(options?: { skipLongPaths?: boolean; chatOnly?: boolean }) {
     const skipLongPaths = options?.skipLongPaths === true;
-    // Kept for the Linux elevation resume, which restarts the install without options.
+    // The Linux elevation resume passes no options, so keep the earlier chatOnly.
     if (options) {
       chatOnlyRef.current = options.chatOnly === true;
     }
@@ -654,9 +629,7 @@ export function useTauriBackend(shellReady = false) {
     const { invoke } = await import("@tauri-apps/api/core");
     try {
       await invoke("start_install", { skipLongPaths, chatOnly });
-      // Install done: start the managed backend we just installed. Don't run the general preflight
-      // here, it can attach to an unrelated running CLI/backend before launching ours. The
-      // install-complete listener does NOT call startServer() to avoid a double-start race.
+      // No preflight here: it can attach to an unrelated backend before ours starts.
       setBackendStatus("starting");
       elevationResumeRef.current = null;
       await startServer();
@@ -664,16 +637,14 @@ export function useTauriBackend(shellReady = false) {
       const msg = String(e);
       // Rust also emits install-needs-elevation; do not race it with install-error.
       if (msg.includes("NEEDS_ELEVATION")) return;
-      // install-failed is emitted before the command returns and already set this error
-      // with its disk-full flag; setting it again here would clear that flag.
+      // Setting install-failed's error again would clear its disk-full flag.
       if (statusRef.current === "install-error") return;
       setBackendError(msg, "install-error");
     }
   }
 
   const retry = useCallback(() => {
-    // Retry on a FORCED repair re-runs it: the transactional installer restores the old environment, so
-    // a preflight would restart the same CPU-only backend.
+    // Re-run a forced repair: a preflight would restart the same CPU-only backend.
     const resumeForcedRepair =
       statusRef.current === "repair-error" && forcedRepairRef.current;
     forcedRepairRef.current = false;
@@ -762,13 +733,12 @@ export function useTauriBackend(shellReady = false) {
       currentStepIndex,
       progressDetail,
       elevationPackages,
-      // Not `logs`: that state lags a flush until React commits, and the queue holds newer lines.
+      // Not the `logs` state: it lags, and the buffer holds newer lines.
       lastUiLogLines: logBuffer.snapshot(),
       flow,
     });
   }, [currentStepIndex, elevationPackages, error, logBuffer, progressDetail]);
 
-  // After the Tauri listeners are registered.
   useEffect(() => {
     if (!tauriEventsReady || mountedRef.current) return;
     mountedRef.current = true;
@@ -806,7 +776,6 @@ export function useTauriBackend(shellReady = false) {
         queueLogLine(e.payload, false);
       });
 
-      // Informational only; start_install's success path starts the server, to avoid races.
       register<void>("install-complete", () => {
         setCurrentStepIndex(999);
       });
@@ -860,7 +829,6 @@ export function useTauriBackend(shellReady = false) {
 
       register<number>("server-port", (e) => {
         portRef.current = e.payload;
-        // A validated port means startup finished, so later crashes get the generic message.
         startTimedOutRef.current = false;
         setApiBase(e.payload);
         portWakeRef.current.notify();
@@ -868,12 +836,10 @@ export function useTauriBackend(shellReady = false) {
 
       register<void>("server-crashed", () => {
         startingRef.current = false;
-        // The timeout message with the backend's output is more actionable than this one.
         if (startTimedOutRef.current) return;
         setBackendError("Server stopped unexpectedly");
       });
 
-      // A hung backend never closes stdout, so server-crashed never fires; payload carries its tail.
       register<string>("server-start-timeout", (e) => {
         startingRef.current = false;
         startTimedOutRef.current = true;
@@ -884,7 +850,6 @@ export function useTauriBackend(shellReady = false) {
         queueLogLine(e.payload, true);
       });
 
-      // Reaping blocks Rust's quit thread up to ~15s; cover it or it looks frozen.
       register<void>(APP_CLOSING_EVENT, () => {
         markAppClosing();
       });
@@ -946,7 +911,6 @@ export function useTauriBackend(shellReady = false) {
     currentStepIndex, progressDetail, startupMessage, elevationPackages,
     startServer, stopServer, startInstall, stopAttachedServerAndUpdate, takeUpdateIntent,
     retry, retryInstall, approveElevation, copyDiagnostics,
-    // Same function as startup, so manual repair shows the same screen and restarts the backend.
     startRepair,
   };
 }

@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prefill/decode timing; stamps wait on the device; leaf module, torch and transformers only."""
-
 import time
 
 import torch
 
 
 def _wait_for_device(device):
-    """Drain queued work so a wall-clock stamp reflects finished compute, not dispatch."""
     if device is None or device.type == "cpu":
         return
     synchronize = getattr(getattr(torch, device.type, None), "synchronize", None)
@@ -21,13 +18,11 @@ def _wait_for_device(device):
         except TypeError:  # torch.mps.synchronize takes no device argument
             synchronize()
     except Exception:
-        # An async device fault belongs to generate()'s caller; a timing stamp must not pre-empt it.
+        # An async device fault belongs to generate()'s caller, not to a timing stamp.
         pass
 
 
 class GenerationTimer:
-    """Monotonic prefill/decode split around one ``model.generate()`` call."""
-
     def __init__(self):
         self.started_at = None
         self.prefill_ended_at = None
@@ -38,11 +33,9 @@ class GenerationTimer:
         self.started_at = time.monotonic()
 
     def mark_prefill_end(self, device = None):
-        """Stamp the end of prefill; later decode steps must not move the boundary."""
         if self.started_at is None or self.prefill_ended_at is not None:
             return
         _wait_for_device(device)
-        # latched for finish(), which has no tensor of its own to read a device off
         self._device = device
         self.prefill_ended_at = time.monotonic()
 
@@ -71,7 +64,6 @@ def with_prefill_boundary_processor(logits_processor, timer):
 
     class _PrefillBoundaryLogitsProcessor(LogitsProcessor):
         def __call__(self, input_ids, scores):
-            # scores is the prefill output, so its device is the one to wait on
             timer.mark_prefill_end(scores.device)
             return scores
 
@@ -89,8 +81,7 @@ def build_generation_timings(
     predicted_ms,
     cached_n = 0,
 ):
-    """A rate is omitted, not zero, when its window or token count is empty, so no speed is invented.
-    As in llama-server, the first token is not rated: it comes from the prefill logits."""
+    """As in llama-server, the first token is not rated: it comes from the prefill logits."""
     if prompt_ms is None or predicted_ms is None:
         return None
     prompt_n = int(prompt_n or 0)

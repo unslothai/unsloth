@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video whole-set-resident placement on Linux ROCm uploads from read-only shared views of the checkpoint.
-
-``_load_h3_modular_pipeline`` places a whole-set-resident pipeline with ``pipe.to(device)`` and never reaches
-``apply_memory_plan``, the one place that re-points clean MAP_PRIVATE safetensors views at shared views. A ROCm host to
-device copy from a private page breaks copy-on-write (anonymous memory, a fault and a page copy each). CPU only: the
-ROCm gate is forced with ``UNSLOTH_ROCM_SHARED_MAPPING=1`` and the upload is recorded, not run on a card."""
-
 from __future__ import annotations
 
 import ast
@@ -43,8 +36,6 @@ def _perms(tensor) -> str:
 
 
 class _Pipe:
-    """A ModularPipeline stand-in: ``components`` plus a ``to`` that records each source's mapping at upload time."""
-
     def __init__(self, **components):
         self.components = components
         self.seen: list = []
@@ -115,7 +106,6 @@ def test_kill_switches_upload_private_views(monkeypatch, tmp_path, envs):
 
 @linux_only
 def test_cuda_host_never_engages(monkeypatch, tmp_path):
-    """Off a ROCm torch build nothing is re-pointed: the gate is ``shared_mapping_wanted``."""
     import core.inference.rocm_bf16 as rbf
 
     monkeypatch.delenv("UNSLOTH_ROCM_SHARED_MAPPING", raising = False)
@@ -140,7 +130,7 @@ def test_share_failure_still_places(monkeypatch):
 
 
 def test_modular_loader_places_through_the_helper():
-    """The whole-set-resident branch must not call ``pipe.to(device)`` directly (that skips the shared views)."""
+    """Calling pipe.to(device) directly would skip the shared views."""
     src = textwrap.dedent(inspect.getsource(V.VideoBackend._load_h3_modular_pipeline))
     tree = ast.parse(src)
     direct = [

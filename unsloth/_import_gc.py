@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Raise the gen 0 GC threshold while `import unsloth` runs: torch / transformers / trl allocate
-~700k long-lived objects, so the default triggers full collections that find almost nothing.
-A failed import leaves sys.modules; a meta path hook then restores it on the next import."""
+"""Raise the gen 0 GC threshold while `import unsloth` runs."""
 
 import gc
 import sys
@@ -13,7 +11,7 @@ _saved = None
 
 
 class _RestoreAfterFailedImport:
-    """Never finds anything; once `import unsloth` is no longer in flight, gives the threshold back."""
+    """Finds nothing; restores the threshold once `import unsloth` is no longer in flight."""
 
     __slots__ = ("module", "name")
 
@@ -45,8 +43,8 @@ def raise_gc_threshold(module = None):
     global _saved, _hook
     current = gc.get_threshold()
     if _saved is not None and current[0] == IMPORT_THRESHOLD:
-        pass  # Still raised by an earlier attempt that failed.
-    # 0 means automatic collection is off; a higher threshold was chosen on purpose.
+        pass
+    # 0 means automatic collection is off.
     elif current[0] == 0 or current[0] >= IMPORT_THRESHOLD:
         _saved = None
         return
@@ -71,7 +69,6 @@ def restore_gc_threshold(remove_hook = True):
             except ValueError:
                 pass
     saved, _saved = _saved, None
-    # Leave it alone if something changed it during the import; generations 1 and 2 are the caller's.
     current = gc.get_threshold()
     if saved is not None and current[0] == IMPORT_THRESHOLD:
         gc.set_threshold(saved, *current[1:])

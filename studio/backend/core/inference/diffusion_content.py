@@ -150,8 +150,7 @@ COMFY_GGUF_QUANT_PREFIX = "comfy.gguf.quant."
 
 
 def gguf_comfy_quant_declared(path: Optional[str]) -> bool:
-    """True when a GGUF declares ComfyUI per-layer quant formats (int8 ConvRot: rotated weights + scales).
-    stable-diffusion.cpp's GGUF reader ignores them and aborts on the scale shapes. Fail-open on unreadable files."""
+    """stable-diffusion.cpp ignores ComfyUI per-layer quant formats in a GGUF and aborts on the scale shapes."""
     try:
         with open(str(path), "rb") as f:
             head = f.read(24)
@@ -242,8 +241,7 @@ _DIT_PREFIXES = (
     "",
 )
 
-# Not cond_stage_model: older stable-diffusion.cpp converts keep SDXL's second encoder there in HF CLIP
-# names, which diffusers reads as the first encoder, so the load would fail after eviction.
+# Not cond_stage_model: older sd.cpp converts keep SDXL's second encoder there, which diffusers misreads.
 _BUNDLED_TEXT_ENCODER_TOPS = frozenset({"conditioner", "text_encoders"})
 _BUNDLED_VAE_TOPS = frozenset({"first_stage_model", "vae"})
 
@@ -667,8 +665,6 @@ def offer_as_dit(path: str) -> bool:
 
 
 def whole_pipeline_gguf_family(path: Optional[str]) -> Optional[str]:
-    """Family of a GGUF carrying the whole pipeline (denoiser, text encoders, VAE) of a single-file-pipeline family
-    (SDXL), as stable-diffusion.cpp ``convert`` writes it. None otherwise."""
     if not path or not str(path).lower().endswith(".gguf"):
         return None
     info = inspect_checkpoint(str(path))
@@ -735,11 +731,7 @@ def resolve_family_with_content(
     name_vetoed: bool = False,
     file_family: Optional[str] = None,
 ) -> tuple[Optional[str], bool]:
-    """(family, decided_by_content). Non-DiT / other page -> None; a same-architecture name variant
-    keeps the name, else the header wins; no supported header family -> the name. A name the variant
-    guard refused (``...-inpaint``) stays refused. ``file_family``, the family the checkpoint's own file
-    name implies, outranks ``name_family`` (which may come from a repo or folder) among same-architecture
-    variants."""
+    """Same-architecture variants keep the name (file_family outranks name_family); else a supported header wins."""
     if not path:
         return name_family, False
     info = inspect_checkpoint(path)
@@ -773,8 +765,6 @@ def assert_local_pick_is_dit(repo_id: Optional[str], filename: Optional[str], pa
 
 
 def content_variant_hint(repo_id: Optional[str], filename: Optional[str]) -> Optional[str]:
-    """Defaults / flow-shift key a local pick's header implies (``flux.1-dev`` / ``-schnell``), or None.
-    Callers put it AFTER the file name and BEFORE the folder path and base repo (FLUX.1's base is
-    schnell, which would hand a renamed dev file 4 steps)."""
+    """Use after the file name but before the folder path and base repo: FLUX.1's base is schnell."""
     path = local_pick_file(repo_id, filename)
     return inspect_checkpoint(path).variant if path else None

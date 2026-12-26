@@ -21,7 +21,7 @@ let account = "";
 let revision = 0;
 let patchRevision = 0;
 let committed: ChatBackgroundValue | null = null;
-// Kept with the image it describes: another tab can replace the stored one while this one still shows its own.
+// Kept with its image: another tab can replace the stored one.
 let committedSha: string | null = null;
 let writes: Promise<unknown> = Promise.resolve();
 let hydration: Promise<void> | undefined;
@@ -93,7 +93,7 @@ function currentDatabase() {
 	}
 	return database;
 }
-/** WebKit drops a stored picture's bytes when its row is written again, so there the app holds its own copy. */
+/** WebKit drops a stored Blob's bytes when its row is rewritten, so hold a copy. */
 async function ownCopy(stored: unknown): Promise<Blob | null> {
 	if (!(stored instanceof Blob)) return null;
 	const agent = typeof navigator === "undefined" ? "" : (navigator.userAgent ?? "");

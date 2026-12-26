@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""LoRA weights that native FSDP2 keeps in float32 are Replicate DTensors. Unsloth's compiled LoRA forward reads
-lora_A.weight without calling lora_A: it must see the plain local tensor, and the gradient must reach the DTensor."""
+"""Unsloth's compiled LoRA forward reads lora_A.weight without calling lora_A."""
 
 import pytest
 
@@ -59,7 +58,7 @@ def test_kept_float32_lora_weights_are_plain_in_the_forward(mesh, direct):
     with pytest.raises(RuntimeError, match = "stopped inside"):
         model(x)
     model.fail = False
-    for _ in range(2):  # the second forward builds its own views
+    for _ in range(2):
         out, want = model(x), reference(x)
         assert type(out) is torch.Tensor and torch.equal(out, want)
         out.square().sum().backward()

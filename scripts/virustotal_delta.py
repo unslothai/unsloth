@@ -59,7 +59,6 @@ from virustotal_scan import (  # noqa: E402
 )
 
 
-# `git show 1ad44677d:install.ps1 | sha256sum`; a test recomputes it.
 BASELINE_SHA256 = "ec29980bffff30740f876f4955d890e0f1a1c9fd681521be6fbfccd24ffae296"
 
 BASELINE_NOTE = (
@@ -72,15 +71,12 @@ SEVERITIES = ("critical", "high", "medium", "low")
 
 @dataclass
 class Snapshot:
-    """What VirusTotal holds about one file."""
-
     label: str
     sha256: str = ""
     found: bool = False
     size: int = 0
     first_seen: str = ""
     engines: list[str] = field(default_factory = list)
-    # An engine absent from the candidate's results has not cleared it.
     responders: set[str] = field(default_factory = set)
     malicious: int = 0
     suspicious: int = 0
@@ -102,12 +98,10 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-# timeout, failure and type-unsupported are not verdicts.
 CONCLUSIVE_CLEAN = ("undetected", "harmless")
 
 
 def responding_engines(raw: object) -> set[str]:
-    """Names of every engine that reached a conclusive verdict, flagging or clean."""
     if not isinstance(raw, dict):
         return set()
     conclusive = set(CONCLUSIVE_CLEAN) | {"malicious", "suspicious"}
@@ -118,21 +112,12 @@ def responding_engines(raw: object) -> set[str]:
     }
 
 
+# ScanStats has no field for some verdicts, so its total is too low.
 def count_all_verdicts(raw: object, stats) -> int:
-    """How many engines answered, counting buckets `ScanStats` has no field for.
-
-    `parse_stats` names `type-unsupported` and `failure` as categories VirusTotal has added, but
-    `ScanStats` carries fields only for malicious, suspicious, undetected, harmless and timeout, so
-    its `total` undercounts the denominator this report prints, and a response made up entirely of
-    the omitted buckets looks like a file nothing has scanned. Summing every numeric bucket in the
-    raw dict keeps the shared dataclass untouched, which matters because the release scanner uses
-    it too, while still counting what actually came back.
-    """
     if not isinstance(raw, dict):
         return stats.total
     total = 0
     for value in raw.values():
-        # bool is an int in Python; VirusTotal sends counts.
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             continue
         total += int(value)
@@ -140,16 +125,9 @@ def count_all_verdicts(raw: object, stats) -> int:
 
 
 def parse_sigma(raw: object) -> dict[str, int]:
-    """Sigma counts by severity.
-
-    VirusTotal has renamed and added buckets over time, so every key is read defensively rather than
-    indexed. A KeyError here would turn a measurement into a crash on a day VirusTotal shipped a
-    schema change, which is exactly when the measurement matters.
-    """
     if not isinstance(raw, dict):
         return {}
     out: dict[str, int] = {}
-    # Every bucket, including unknown ones, so a renamed bucket cannot hide a regression.
     for key, value in raw.items():
         if not isinstance(key, str):
             continue
@@ -167,7 +145,6 @@ def parse_yara(raw: object) -> list[str]:
     for entry in raw:
         if not isinstance(entry, dict):
             continue
-        # Keyed on ruleset AND rule: rule ids collide across rulesets.
         rule = entry.get("rule_name")
         ruleset = entry.get("ruleset_name")
         parts = [p for p in (ruleset, rule) if isinstance(p, str) and p]
@@ -177,7 +154,6 @@ def parse_yara(raw: object) -> list[str]:
 
 
 def snapshot_from_payload(label: str, sha256: str, payload: object) -> Snapshot:
-    """Build a snapshot from a `GET /files/{sha256}` body."""
     snap = Snapshot(label = label, sha256 = sha256)
     attributes = {}
     if isinstance(payload, dict):
@@ -203,12 +179,10 @@ def snapshot_from_payload(label: str, sha256: str, payload: object) -> Snapshot:
     snap.first_seen = str(first) if first else ""
 
     if snap.total_engines == 0:
-        # Zero verdicts means not analysed, not clean.
         snap.note = "no engine verdicts at all: the file is known but has not been analysed"
     return snap
 
 
-# Under the job's 20 minutes; retries and backoffs could otherwise eat the whole budget.
 LOOKUP_BUDGET_SECONDS = 420.0
 
 
@@ -226,7 +200,6 @@ def fetch(
             deadline = deadline,
         )
     except (RuntimeError, TimeoutError) as exc:
-        # VOID, not clean. A spent deadline raises TimeoutError (an OSError), not RuntimeError.
         snap = Snapshot(label = label, sha256 = sha256)
         snap.note = f"the lookup did not complete within its budget: {exc}"
         return snap
@@ -241,8 +214,6 @@ def fetch(
     return snapshot_from_payload(label, sha256, payload)
 
 
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
 @dataclass
 class Delta:
     void: list[str] = field(default_factory = list)
@@ -251,7 +222,6 @@ class Delta:
     same: list[str] = field(default_factory = list)
 
     def exit_code(self) -> int:
-        # 3 = could not measure, 2 = worse, 0 = same or better; kept distinct on purpose.
         if self.void:
             return 3
         if self.worse:
@@ -279,16 +249,13 @@ def compare(baseline: Snapshot, candidate: Snapshot) -> Delta:
     if candidate.found and candidate.total_engines == 0:
         delta.void.append(f"the candidate has no engine verdicts: {candidate.note}")
     if baseline.found and baseline.total_engines == 0:
-        # An unanalysed baseline would make every candidate finding look new.
         delta.void.append(f"the baseline has no engine verdicts: {baseline.note}")
     if delta.void:
         return delta
 
-    # By name: same count from a different engine matters.
     base_engines = {e.split(" (")[0] for e in baseline.engines}
     cand_engines = {e.split(" (")[0] for e in candidate.engines}
     new_engines = sorted(cand_engines - base_engines)
-    # Only an engine that answered on the candidate without flagging has cleared it.
     cleared = base_engines & candidate.responders - cand_engines
     silent = base_engines - candidate.responders
     gone_engines = sorted(cleared)
@@ -313,7 +280,6 @@ def compare(baseline: Snapshot, candidate: Snapshot) -> Delta:
             f"{': ' + ', '.join(sorted(cand_engines)) if cand_engines else ''})"
         )
 
-    # Sigma by severity order: the most severe bucket that moved decides the verdict.
     movements = [
         (severity, baseline.sigma.get(severity, 0), candidate.sigma.get(severity, 0))
         for severity in SEVERITIES
@@ -333,7 +299,6 @@ def compare(baseline: Snapshot, candidate: Snapshot) -> Delta:
                 f"{detail}"
             )
 
-    # Unrankable buckets: a rise is reported as worse since they could rank above critical.
     unknown = sorted(
         (key, baseline.sigma.get(key, 0), candidate.sigma.get(key, 0))
         for key in set(baseline.sigma) | set(candidate.sigma)
@@ -369,7 +334,6 @@ def render(baseline: Snapshot, candidate: Snapshot, delta: Delta) -> str:
     lines = [
         "### VirusTotal delta against the reported baseline",
         "",
-        # Only when the baseline is the recorded one; an overridden hash must not borrow its scores.
         (
             f"Baseline recorded as: {BASELINE_NOTE}"
             if baseline.sha256.lower() == BASELINE_SHA256.lower()
@@ -399,7 +363,6 @@ def render(baseline: Snapshot, candidate: Snapshot, delta: Delta) -> str:
         if rows:
             lines.append(f"**{heading}**")
             lines.append("")
-            # Third-party text into $GITHUB_STEP_SUMMARY: escape newlines, | and <.
             lines.extend(f"- {_md_text(row)}" for row in rows)
             lines.append("")
     if not delta.void and not delta.worse and not delta.better:
@@ -408,9 +371,6 @@ def render(baseline: Snapshot, candidate: Snapshot, delta: Delta) -> str:
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# Recorded shapes, not live answers, so the comparison logic is testable offline.
 _BASELINE_FIXTURE = {
     "data": {
         "attributes": {
@@ -513,9 +473,6 @@ def self_test() -> list[str]:
     return failures
 
 
-# ---------------------------------------------------------------------------
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description = __doc__)
     parser.add_argument("--candidate", type = Path, help = "a file to hash and look up")
@@ -571,13 +528,11 @@ def main(argv: list[str] | None = None) -> int:
 
     api_key = os.environ.get(API_KEY_ENV, "").strip()
     if not api_key:
-        # Missing key is VOID (exit 3), not "nothing got worse".
         print(f"::warning::{API_KEY_ENV} is not set, so nothing was compared.")
         print("::warning::COULD NOT MEASURE. This is a missing key, not a clean result.")
         return 3
 
     client = VirusTotalClient(api_key, request_interval = args.request_interval)
-    # One budget for both lookups so a slow baseline cannot overrun the job timeout.
     deadline = time.monotonic() + LOOKUP_BUDGET_SECONDS
     baseline = fetch(client, args.baseline_sha256, "baseline", deadline = deadline)
     candidate = fetch(client, candidate_sha, "candidate", deadline = deadline)

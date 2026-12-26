@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic multi-GPU placement on fake ROCm hosts: the selection, the one-card note and the replica child's card mask."""
-
 from __future__ import annotations
 
 import importlib
@@ -41,7 +39,6 @@ def _host(
     integrated = None,
     current = 0,
 ):
-    """A fake host: ROCm (or NVIDIA) with ``physical`` cards, ``visible`` parent-visible ids and torch counting them."""
     from core.inference import gpu_residency, host_pinning
     from utils.hardware import hardware as hw
 
@@ -65,7 +62,7 @@ def _host(
 
 
 def test_rocm_ranking_gate_itself_stays_closed(monkeypatch):
-    # Card ranking reads nvidia-smi rows (and an APU's free figure is the host pool): it stays off on ROCm.
+    # Card ranking reads nvidia-smi rows, so it stays off on ROCm.
     _host(monkeypatch)
     assert dd.auto_cuda_ranking_possible() is False
     assert dd.resolve_auto_cuda_ordinal() is None
@@ -93,7 +90,6 @@ def test_rocm_multigpu_kill_switch(monkeypatch):
 
 
 def test_rocm_integrated_card_is_left_out_of_automatic(monkeypatch):
-    # An APU's memory is the host pool: Automatic spreads over discrete cards only.
     _host(monkeypatch, physical = 3, visible = (0, 1, 2), integrated = {2: True})
     selection, note = mg.automatic_selection_and_reason(None)
     assert note is None and selection is not None and selection.secondaries == (1,)
@@ -126,7 +122,6 @@ def test_one_card_rocm_host_is_unchanged(monkeypatch):
     "var", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"]
 )
 def test_masked_rocm_host_says_why_automatic_uses_one_card(monkeypatch, var):
-    # Before: HIP_VISIBLE_DEVICES=0 on a two-card host left status multi_gpu null with no note.
     monkeypatch.setattr(mg.sys, "platform", "linux")  # Windows does not read ROCR_VISIBLE_DEVICES
     monkeypatch.setenv(var, "0")
     _host(monkeypatch, physical = 2, visible = (0,))
@@ -146,7 +141,6 @@ def test_windows_rocm_note_never_names_the_linux_only_mask(monkeypatch):
 
 
 def test_masked_rocm_note_names_the_mask_hip_reads(monkeypatch):
-    # HIP_VISIBLE_DEVICES wins over CUDA_VISIBLE_DEVICES on ROCm, so the note names it.
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1")
     _host(monkeypatch, physical = 2, visible = (1,))
@@ -155,16 +149,12 @@ def test_masked_rocm_note_names_the_mask_hip_reads(monkeypatch):
 
 
 def test_nvidia_gate_still_decides_on_nvidia(monkeypatch):
-    # NVIDIA hosts keep the ranking gate: closed means no selection and no torch probe.
     _host(monkeypatch, rocm = False)
     monkeypatch.setattr(dd, "auto_cuda_ranking_possible", lambda: False)
     monkeypatch.setattr(
         torch.cuda, "device_count", lambda: pytest.fail("probed a gated NVIDIA host")
     )
     assert mg.automatic_selection_and_reason(None) == (None, None)
-
-
-# The replica child's card mask.
 
 
 def _child_env(
@@ -183,16 +173,13 @@ def _child_env(
         ({"HIP_VISIBLE_DEVICES": "0,1"}, 1, "1"),
         ({"HIP_VISIBLE_DEVICES": "2,3"}, 1, "3"),
         ({"HIP_VISIBLE_DEVICES": "3,1"}, 0, "3"),
-        # HIP_VISIBLE_DEVICES is what HIP reads when both are set.
         ({"HIP_VISIBLE_DEVICES": "2,3", "CUDA_VISIBLE_DEVICES": "0,1"}, 1, "3"),
-        # Without HIP_VISIBLE_DEVICES, HIP reads CUDA_VISIBLE_DEVICES.
         ({"CUDA_VISIBLE_DEVICES": "1,0"}, 0, "1"),
-        # ROCR stays inherited: HIP indexes the agents ROCr left, so the child names the parent's ordinal.
+        # HIP indexes the agents ROCr left, so the child names the parent's ordinal.
         ({"ROCR_VISIBLE_DEVICES": "2,3"}, 1, "1"),
         ({"ROCR_VISIBLE_DEVICES": "1,2,3", "HIP_VISIBLE_DEVICES": "0,2"}, 1, "2"),
-        # clr drops a repeated HIP entry, so torch ordinal 1 is the second distinct card.
+        # clr drops a repeated HIP entry.
         ({"HIP_VISIBLE_DEVICES": "0,0,1"}, 1, "1"),
-        # An empty HIP mask does not shadow CUDA_VISIBLE_DEVICES.
         ({"HIP_VISIBLE_DEVICES": "", "CUDA_VISIBLE_DEVICES": "2,3"}, 1, "3"),
         ({}, 1, "1"),
     ],
@@ -219,7 +206,7 @@ def test_nvidia_replica_child_env_is_unchanged(monkeypatch, parent, ordinal, exp
 
 
 def test_rocm_device_ordinal_renumbering_refuses_replicas(monkeypatch):
-    # GPU_DEVICE_ORDINAL renumbers HIP devices after the masks: no single entry names the card, so no replica.
+    # GPU_DEVICE_ORDINAL renumbers HIP devices after the masks, so no replica.
     monkeypatch.setenv("GPU_DEVICE_ORDINAL", "1,0")
     monkeypatch.setattr(mg, "_rocm_torch", lambda: True)
     plan, key, note = cr.plan_for_load(
@@ -234,7 +221,6 @@ def test_rocm_device_ordinal_renumbering_refuses_replicas(monkeypatch):
 
 
 def test_rocm_replica_card_room_comes_from_sysfs(monkeypatch):
-    # nvidia-smi has no ROCm rows: before, every ROCm replica was refused as "free memory of cuda:1 is unknown".
     from core.inference import sd_cpp_multigpu
     from utils.hardware import hardware as hw
 

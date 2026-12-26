@@ -50,7 +50,6 @@ import { stopLibraryAudio, stopLibraryAudioUnlessShown } from "@/features/librar
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import "./library-attachment-picker.css";
 
-// Formatted apart: the combined format reads "Dec 12 at 3:32 PM".
 function fileTime(ts: number, locale: string): string {
   if (!Number.isFinite(ts)) return "";
   const date = new Date(ts);
@@ -175,7 +174,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   }, [items, query]);
 
 
-  // Only grid cards carry a pause control, as on the Library page: a clip stops with its card.
+  // Only grid cards have a pause control, so audio must stop when its card is gone.
   useEffect(() => stopLibraryAudio, []);
   useEffect(() => {
     if (view !== "grid") stopLibraryAudio();
@@ -184,7 +183,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
 
   const [chosen, setChosen] = useState<string[]>([]);
   const chosenSet = useMemo(() => new Set(chosen), [chosen]);
-  // Frozen while a batch attaches: it works from the selection it started with.
+  // Frozen while attaching: the batch uses the selection it started with.
   const toggle = (id: string) => {
     if (pending) return;
     setChosen((current) =>
@@ -209,7 +208,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
       for (const item of picked) {
         current = item;
         if (!(await attach.current?.(item)) || !valid()) return;
-        // Off the selection once attached, so a retry after a later failure cannot add it twice.
+        // Deselect once attached, so a retry cannot add it twice.
         setChosen((ids) => ids.filter((id) => id !== item.id));
       }
       onClose();
@@ -297,7 +296,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
                 label={pending ? "Attaching file" : "Loading Library"}
               />
             ) : null}
-            {/* On results, not cmdk's empty state: grid cards are not cmdk items. */}
+            {/* Not cmdk's empty state: grid cards are not cmdk items. */}
             {!loading && !pending && results.length === 0 ? (
               <CommandEmpty className="py-10 text-center text-ui-14 text-muted-foreground">
                 {query.trim() ? `No results for "${query.trim()}"` : "Files you save or generate show up here."}
@@ -306,7 +305,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
             {view === "grid" ? (
               <LibraryActionsProvider value={pickActions}>
                 <CardSelectionProvider value={cardSelection}>
-                {/* cmdk cancels Enter at its root; cards are plain buttons, so keep Enter theirs (as the view toggle does). */}
+                {/* cmdk cancels Enter at its root; stop propagation so plain card buttons keep it. */}
                 <div
                   className="grid grid-cols-2 gap-[calc(15px*var(--ui-space-scale,1))] p-px sm:grid-cols-3"
                   onKeyDown={(e) => {
@@ -357,7 +356,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
           {/* After the list, so they paint over its positioned cards. */}
           <div className="library-pick-fade" data-edge="top" aria-hidden="true" />
           <div className="library-pick-fade" data-edge="bottom" aria-hidden="true" />
-          {/* Drawn: a macOS overlay bar ignores ::-webkit-scrollbar, as in Settings. */}
+          {/* Custom-drawn because a macOS overlay bar ignores ::-webkit-scrollbar. */}
           <ListScrollbar target={list} thumbClassName="library-pick-thumb" />
           </div>
         </Command>

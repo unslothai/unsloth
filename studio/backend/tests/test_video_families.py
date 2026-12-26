@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video family registry: detection, shape snapping, generation defaults.
-Pure-module tests: no torch, no network."""
-
 import pytest
 
 from core.inference.video_families import (
@@ -32,8 +29,7 @@ def test_h3_measured_diffusers_memory_estimates():
 
 
 def test_the_host_floor_tracks_the_components_the_load_holds():
-    """Host floor must track engaged components like the VRAM floor; else an 80 GB card running int8
-    parts passes VRAM at 55 GB, then needs 150 GB RAM for 47.5 GB of weights."""
+    """Host floor must track engaged components, like the VRAM floor."""
     from core.inference.video_minimax_h3 import (
         H3_TEXT_ENCODER_BF16_GB,
         H3_TRANSFORMER_BF16_GB,

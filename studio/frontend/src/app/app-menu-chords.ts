@@ -16,7 +16,7 @@ import type { SettingsTab } from "@/features/settings";
 
 export type SettingsMenuAction = `settings-${SettingsTab}`;
 
-/** Actions the desktop menus send (src-tauri/src/app_menu.rs). */
+/** Keep in step with src-tauri/src/app_menu.rs. */
 export type AppMenuAction =
   | HelpAction
   | SettingsMenuAction
@@ -43,9 +43,7 @@ export type AppMenuAction =
   | "go-audio"
   | "go-export";
 
-/** The chord each item shows (as in src-tauri/src/app_menu.rs). An item for a web shortcut follows
- *  that shortcut's binding; the others keep theirs unless a web shortcut has taken it. An item
- *  left out, as the Settings pages are, has none. */
+/** Keep in step with src-tauri/src/app_menu.rs. */
 export const MENU_CHORDS: Partial<
   Record<AppMenuAction, { shortcut?: ShortcutId; chord?: string }>
 > = {
@@ -79,7 +77,7 @@ export const MENU_CHORDS: Partial<
   "help-send-feedback": {},
 };
 
-/** Chords the native macOS menu keeps; two items on one key equivalent means one silently loses. */
+/** Native menu chords; a duplicate silently loses one item. */
 export const NATIVE_MENU_CHORDS: ReadonlySet<string> = new Set([
   "Mod+KeyQ",
   "Mod+KeyW",
@@ -95,7 +93,7 @@ export const NATIVE_MENU_CHORDS: ReadonlySet<string> = new Set([
   "Mod+Ctrl+KeyF",
 ]);
 
-/** Only Cmd/Ctrl chords: a bare key would steal typing from text fields. */
+/** A bare key would steal text typing. */
 function toAccelerator(value: string | null): string | null {
   const binding = parseBinding(value);
   if (!binding || !(binding.mod || binding.ctrl)) return null;

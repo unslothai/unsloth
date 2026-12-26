@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Rewrite an inherited UNSLOTH_FORCE_CUSTOM_DTYPE at import; unsloth_zoo still evals its dtype."""
-
 from __future__ import annotations
 
 import os
@@ -16,10 +14,9 @@ _HOSTILE = 'all;__import__("os").system("touch {marker}");None;;'
 
 
 def _import_with(value, marker = None):
-    """Imports the module in a fresh process with `value` inherited, returns the env."""
     environment = dict(os.environ)
     environment[_ENV_KEY] = value.format(marker = marker) if marker else value
-    # Pin it: the child imports unsloth, and get_device_type() raises on a host with no accelerator.
+    # get_device_type() raises on a host with no accelerator.
     environment.setdefault("UNSLOTH_ALLOW_CPU", "1")
     program = (
         "import unsloth.models._custom_dtype as module, os;"
@@ -37,7 +34,6 @@ def _import_with(value, marker = None):
 
 
 def test_a_hostile_dtype_field_cannot_reach_an_eval(tmp_path):
-    """The field the older zoo reader evaluates is a dtype NAME afterwards, or None."""
     from unsloth.models._custom_dtype import DTYPE_ALIASES
 
     marker = tmp_path / "pwned"
@@ -58,7 +54,6 @@ def test_the_code_fields_of_an_inherited_value_are_emptied(monkeypatch):
     sanitized = neutralize_inherited_custom_dtype()
     checker, dtype, bnb, custom, execute = sanitized.split(";", 4)
     assert (custom, execute) == ("", "")
-    # The dtype fields of a well formed value still apply; the five fields stay for the count assert.
     assert (checker, dtype, bnb) == ("all", "torch.float16", "torch.float16")
     assert sanitized.count(";") == 4
 
@@ -72,7 +67,6 @@ def test_an_unknown_dtype_name_becomes_none(monkeypatch):
 
 
 def test_a_malformed_inherited_value_is_removed(monkeypatch):
-    """Both readers assert on the separator count, so it can only crash a run."""
     from unsloth.models._custom_dtype import neutralize_inherited_custom_dtype
 
     monkeypatch.setenv(_ENV_KEY, "not-even-close")
@@ -112,8 +106,6 @@ def test_neutralizing_is_idempotent(value, monkeypatch):
 
 
 def test_the_module_neutralizes_on_import():
-    """A caller that never touches the function is still protected."""
-
     import ast
     import pathlib
 
@@ -131,9 +123,6 @@ def test_the_module_neutralizes_on_import():
 
 
 def test_the_compiler_entry_point_neutralizes_again():
-    """A value set AFTER import must not reach the older `unsloth_zoo` reader, so it
-    is sanitized again at `unsloth_compile_transformers`."""
-
     import ast
     import pathlib
 
@@ -157,8 +146,6 @@ def test_the_compiler_entry_point_neutralizes_again():
 
 
 def test_a_value_set_after_import_is_still_neutralized(monkeypatch):
-    """End to end through the entry point, with the compilation itself disabled."""
-
     from unsloth.models._utils import unsloth_compile_transformers
 
     hostile = 'all;__import__("os").environ["UNSLOTH_TEST_MARKER"] = "1";None;;print(1)'
@@ -182,7 +169,6 @@ def test_a_value_set_after_import_is_still_neutralized(monkeypatch):
 
 
 def test_a_shorthand_alias_is_written_back_canonically(monkeypatch):
-    """Older zoo reader: eval("fp16") is a NameError, so write shorthand back canonically."""
     import torch
     from unsloth.models._custom_dtype import (
         neutralize_inherited_custom_dtype,
@@ -197,8 +183,6 @@ def test_a_shorthand_alias_is_written_back_canonically(monkeypatch):
 
 
 def test_an_empty_dtype_field_stays_empty(monkeypatch):
-    """An unset field already reads as None to both readers; it is not rewritten."""
     from unsloth.models._custom_dtype import neutralize_inherited_custom_dtype
-
     monkeypatch.setenv(_ENV_KEY, "all;;;;")
     assert neutralize_inherited_custom_dtype() == "all;;;;"
