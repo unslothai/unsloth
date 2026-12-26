@@ -381,6 +381,7 @@ def test_numeric_match_tells_tiny_scientific_answers_apart():
         (r"864 \mbox{ inches}^2", "864", "2"),
         (r"\boxed{36 \text{ cm}^2}", "36", "2"),
         (r"36\,\mathrm{m}^{3}", "36", "3"),
+        (r"36\,\mathrm{m^{2}}", "36", "2"),
         (r"36 \text{ sq. units}^{ 2 }", "36", "2"),
         (r"9.8 \text{ m/s}^2", "9.8", "2"),
         (r"9.8 \frac{\text{m}}{\text{s}^2}", "9.8", "2"),
@@ -409,6 +410,8 @@ def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
     spec = {"type": "numeric_match"}
     area = r"\boxed{9\pi \text{ cm}^2}"
     assert _score(spec, [r"9\pi", r"16\pi \text{ cm}^2"], [area, area]) == [1, 0]
+    assert _score(spec, ["9", "28.27433388"], [area, area]) == [0, 1]
+    assert _score(spec, [r"\sqrt{9} cm^2"], ["3"]) == [1]
     tiny = r"1.6 \times 10^{-19} \text{ m}^2"
     assert _score(spec, ["1.6e-19", "0"], [tiny, tiny]) == [1, 0]
     exact = {"type": "exact_match", "extract": "last_number"}
@@ -426,6 +429,7 @@ def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
         ("2^{10}", 10),
         ("5 + 3^2", 2),
         (r"3\mathrm{e}^2", 2),
+        (r"3\mathrm{sin}^2", 2),
         ("cm^2: 36", 36),
         ("36 cm^2 or 0.0036 m^2", 0.0036),
         (r"2 \times 10^3", 2000),

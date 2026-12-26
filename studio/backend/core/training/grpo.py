@@ -159,21 +159,22 @@ def _last_line(text: str) -> Optional[str]:
 _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
-# In "3m^2" the m is a variable.
+_UNIT = (
+    r"(?:[cdkmnµμ]m|in|inch(?:es)?|ft|foot|feet|yd|yards?|mi|miles?|units?"
+    r"|(?:centi|milli|micro|nano|kilo|deci)?met(?:er|re)s?|sec(?:onds?)?)"
+)
+_EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
 _UNIT_EXPONENT = _re.compile(
-    r"(\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)\s*"
-    r"\{[^{}^$]{0,40}(?:[A-Za-z]{2}|(?<![A-Za-z])[ms])\.?\s*\}"
-    r"|(?<![A-Za-z\\])(?:[cdkmn\u00b5\u03bc]m|in|inch(?:es)?|ft|foot|feet|yd|yards?|mi|miles?|units?"
-    r"|(?:[a-z]{4,5})?met(?:er|re)s?|sec(?:onds?)?)"
-    r"|(?:(?<=[\s/~*\u00b7])|(?<=\\[,:;!]))[ms])"
-    r"(\}?\$?)\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
+    rf"\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)\s*\{{\s*(?:sq\.\s*|[a-z]+/)?(?:{_UNIT}|[ms])\.?"
+    rf"(?:\s*\}}\$?{_EXPONENT}|{_EXPONENT}\s*\}})"
+    rf"|(?:(?<![A-Za-z\\]){_UNIT}|(?:(?<=[\s/~*·])|(?<=\\[,:;!]))[ms])\$?{_EXPONENT}"
 )
 
 
 def _without_unit_exponents(text: str) -> str:
     if "^" not in text and "**" not in text:
         return text
-    plain = _UNIT_EXPONENT.sub(r"\1\2", text)
+    plain = _UNIT_EXPONENT.sub(" ", text)
     return plain if _NUMBER.search(plain) else text
 
 
@@ -310,7 +311,7 @@ def _root_or_pi_number(text: str):
     if not any(mark in text for mark in markers):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
-    lines = reversed(text.replace("\N{MINUS SIGN}", "-").splitlines())
+    lines = reversed(_without_unit_exponents(text.replace("\N{MINUS SIGN}", "-")).splitlines())
     answer = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
     answer = answer.strip().rstrip(".,").strip()
     if answer.endswith("</answer>"):
