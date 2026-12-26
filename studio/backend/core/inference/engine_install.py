@@ -708,9 +708,7 @@ _LIBCUDA_DIRS = (
 def _driver_libcuda() -> Path | None:
     """The NVIDIA driver's libcuda.so.1: LD_LIBRARY_PATH driver entries, the loader cache, then the
     usual driver directories."""
-    folders = [
-        entry for entry in (driver_library_path(dict(os.environ)) or "").split(os.pathsep) if entry
-    ]
+    folders = driver_library_path(dict(os.environ))
     ldconfig = shutil.which("ldconfig") or "/sbin/ldconfig"
     try:
         listing = subprocess.run(
@@ -1369,16 +1367,75 @@ def _update(engine: str, **values) -> None:
         _atomic_json(root / f"{engine}.job.json", _jobs[engine])
 
 
-def driver_library_path(env: dict[str, str]) -> str | None:
-    """The LD_LIBRARY_PATH entries that hold the NVIDIA driver. Hosts such as Colab keep libcuda
-    outside the loader cache and reach it only this way; every other entry is dropped, so a CUDA
-    runtime Studio's environment points at never shadows the engine's own."""
-    entries = [
+def _inherited_library_dirs(env: dict[str, str]) -> list[str]:
+    """Absolute LD_LIBRARY_PATH entries, in the order they were inherited."""
+    return [
         entry
         for entry in env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
-        if entry and os.path.isabs(entry) and (Path(entry) / "libcuda.so.1").exists()
+        if entry and os.path.isabs(entry)
     ]
-    return os.pathsep.join(entries) or None
+
+
+def driver_library_path(env: dict[str, str]) -> list[str]:
+    """The LD_LIBRARY_PATH entries that hold the NVIDIA driver, in inherited order. Hosts such as
+    Colab keep libcuda outside the loader cache and reach it only this way; every other entry is
+    dropped, so a CUDA runtime Studio's environment points at never shadows the engine's own."""
+    return [
+        entry for entry in _inherited_library_dirs(env) if (Path(entry) / "libcuda.so.1").exists()
+    ]
+
+
+def _wsl_dxg() -> bool:
+    if not os.path.exists("/dev/dxg"):
+        return False
+    try:
+        with open("/proc/version", encoding = "utf-8", errors = "replace") as fh:
+            return "microsoft" in fh.read().lower()
+    except OSError:
+        return False
+
+
+def rocm_library_path(env: dict[str, str]) -> list[str]:
+    """WSL2 DXG only: the HSA runtime finds AMD GPUs there only through the librocdxg bridge, so
+    ROCm and the bridge go to the loader together. Inherited directories holding either keep their
+    order, then the ROCm wheels on sys.path (core first) so their HSA runtime shadows an older one
+    an engine bundle carries. Native Linux gets nothing: an engine's own ROCm must not be shadowed."""
+    if not _wsl_dxg():
+        return []
+    kept = [
+        entry
+        for entry in _inherited_library_dirs(env)
+        if any(
+            (Path(entry) / name).exists()
+            for name in ("libhsa-runtime64.so.1", "librocdxg.so.1", "librocdxg.so")
+        )
+    ]
+    seen = {os.path.realpath(entry) for entry in kept}
+    for entry in sys.path:
+        if not entry:
+            continue
+        for package in ("_rocm_sdk_core", "_rocm_sdk_devel"):
+            candidate = os.path.join(entry, package, "lib")
+            if os.path.isdir(candidate) and os.path.realpath(candidate) not in seen:
+                seen.add(os.path.realpath(candidate))
+                kept.append(candidate)
+    return kept
+
+
+def loader_library_path(env: dict[str, str]) -> str | None:
+    """The engine's LD_LIBRARY_PATH: the driver directories first, then ROCm's. Both read the same
+    inherited variable, so a host that puts them side by side lists a directory twice; the first
+    listing wins, which keeps the loader's own precedence. Duplicates compare by real path, since a
+    venv's lib64 is often a symlink to lib and both sit on sys.path."""
+    merged, seen = [], set()
+    for entry in (*driver_library_path(env), *rocm_library_path(env)):
+        if not entry:
+            continue
+        key = os.path.realpath(entry)
+        if key not in seen:
+            seen.add(key)
+            merged.append(entry)
+    return os.pathsep.join(merged) or None
 
 
 def install_environment() -> dict[str, str]:
@@ -1437,7 +1494,7 @@ def install_environment() -> dict[str, str]:
         os.environ.get("UV_CACHE_DIR") or recorded_cache or str(cache_root() / "uv")
     )
     # The install checks import the engine, whose device detection needs the driver.
-    if driver := driver_library_path(dict(os.environ)):
+    if driver := loader_library_path(dict(os.environ)):
         env["LD_LIBRARY_PATH"] = driver
     env["PYTHONNOUSERSITE"] = "1"
     env["UV_NO_CONFIG"] = "1"

@@ -30,9 +30,9 @@ from utils.rocm_blas_env import strip_torch_blas_env
 from .engine_install import (
     ENGINE_NAMES,
     built_for_this_gpu,
-    driver_library_path,
     engine_lease,
     installed,
+    loader_library_path,
     profile,
     profile_digest,
     rocm_loads_quantization,
@@ -1151,8 +1151,8 @@ class ManagedEngine:
                     child_env.pop("VIRTUAL_ENV", None)
                     child_env.pop("LD_PRELOAD", None)
                     child_env.pop("LD_LIBRARY_PATH", None)
-                    if driver := driver_library_path(env):
-                        child_env["LD_LIBRARY_PATH"] = driver
+                    if loader := loader_library_path(env):
+                        child_env["LD_LIBRARY_PATH"] = loader
                     child_env["PATH"] = os.pathsep.join(
                         [
                             info["path"] + "/bin",
@@ -1350,8 +1350,8 @@ class ManagedEngine:
         child_env = child_env_without_native_path_secret(child_env)
         for name in ("VIRTUAL_ENV", "LD_PRELOAD", "LD_LIBRARY_PATH"):
             child_env.pop(name, None)
-        if driver := driver_library_path(env):
-            child_env["LD_LIBRARY_PATH"] = driver
+        if loader := loader_library_path(env):
+            child_env["LD_LIBRARY_PATH"] = loader
         child_env["PATH"] = os.pathsep.join(
             [info["path"] + "/bin", child_env.get("PATH", os.defpath)]
         )
@@ -1372,8 +1372,10 @@ class ManagedEngine:
 
             paths = get_hf_cache_paths()
             hub_cache = Path(env.get("HF_HUB_CACHE") or paths.hub_cache)
-            # An engine repair rotates env-* directories. Weights must outlive that rotation.
-            model_data_dir = hub_cache / STRATA_CACHE_DIR
+            # An explicit UNSLOTH_STRATA_HOME keeps the weights outside the hub cache, so engine
+            # repair rotations (which rotate env-* directories) cannot delete them.
+            override = os.environ.get("UNSLOTH_STRATA_HOME", "").strip()
+            model_data_dir = Path(override) if override else hub_cache / STRATA_CACHE_DIR
             gguf_file = (options or {}).get("gguf_file")
             build = qwen4_catalog_build(model, gguf_file)
             if not local and not build:

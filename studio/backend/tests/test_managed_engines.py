@@ -628,15 +628,38 @@ def test_installer_keeps_the_windows_system_variables_installers_need(monkeypatc
     )
 
 
-def test_only_driver_directories_survive_the_library_path(tmp_path):
+def test_only_driver_directories_survive_the_library_path(monkeypatch, tmp_path):
+    monkeypatch.setattr(install, "_wsl_dxg", lambda: False)
     driver, runtime = tmp_path / "lib64-nvidia", tmp_path / "cuda" / "lib64"
     for folder, library in ((driver, "libcuda.so.1"), (runtime, "libcudart.so.13")):
         folder.mkdir(parents = True)
         (folder / library).write_bytes(b"")
     joined = os.pathsep.join([str(runtime), "", "lib64-nvidia", str(driver)])
-    assert install.driver_library_path({"LD_LIBRARY_PATH": joined}) == str(driver)
-    assert install.driver_library_path({"LD_LIBRARY_PATH": str(runtime)}) is None
-    assert install.driver_library_path({}) is None
+    assert install.driver_library_path({"LD_LIBRARY_PATH": joined}) == [str(driver)]
+    assert install.driver_library_path({"LD_LIBRARY_PATH": str(runtime)}) == []
+    assert install.driver_library_path({}) == []
+    assert install.loader_library_path({"LD_LIBRARY_PATH": joined}) == str(driver)
+    assert install.loader_library_path({"LD_LIBRARY_PATH": str(runtime)}) is None
+    assert install.loader_library_path({}) is None
+
+
+def test_rocm_directories_reach_the_loader_only_under_wsl_dxg(monkeypatch, tmp_path):
+    site, bridge = tmp_path / "site", tmp_path / "dxg"
+    for folder in (site / "_rocm_sdk_core" / "lib", site / "_rocm_sdk_devel" / "lib", bridge):
+        folder.mkdir(parents = True)
+    (bridge / "librocdxg.so").write_bytes(b"")
+    # A venv's lib64 is often a symlink to lib, so the same wheel sits on sys.path twice.
+    (tmp_path / "site64").symlink_to(site)
+    monkeypatch.setattr(install.sys, "path", ["", str(site), str(tmp_path / "site64")])
+    env = {"LD_LIBRARY_PATH": str(bridge)}
+    core, devel = str(site / "_rocm_sdk_core" / "lib"), str(site / "_rocm_sdk_devel" / "lib")
+    monkeypatch.setattr(install, "_wsl_dxg", lambda: True)
+    assert install.rocm_library_path(env) == [str(bridge), core, devel]
+    assert install.loader_library_path({}) == os.pathsep.join([core, devel])
+    # Native Linux: an engine's own ROCm is never shadowed by Studio's wheels or an inherited one.
+    monkeypatch.setattr(install, "_wsl_dxg", lambda: False)
+    assert install.rocm_library_path(env) == []
+    assert install.loader_library_path(env) is None
 
 
 def test_installer_keeps_the_driver_its_checks_import(monkeypatch, tmp_path):

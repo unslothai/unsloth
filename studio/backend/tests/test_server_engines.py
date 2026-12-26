@@ -1981,6 +1981,62 @@ def test_only_engines_that_mask_themselves_get_card_numbers(
         assert env["CUDA_VISIBLE_DEVICES"] == "1"
 
 
+def test_a_launch_carries_the_driver_and_amd_runtime_directories_in_loader_order(
+    tmp_path, monkeypatch
+):
+    from core.inference import engine_strata, managed_engine
+    from core.inference.managed_engine import ManagedEngine
+    from utils import hf_cache_settings
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(managed_engine, "_mig_cards", lambda: set())
+    monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
+    monkeypatch.setattr(hardware, "resolve_requested_gpu_ids", lambda ids: list(ids))
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path / "engines")
+    monkeypatch.setattr(
+        hf_cache_settings,
+        "get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = tmp_path / "hub", source = "default"),
+    )
+    # Hold the host's own ROCm wheels and WSL state out of the expected path.
+    monkeypatch.setattr(engine_install, "_wsl_dxg", lambda: True)
+    monkeypatch.setattr(
+        engine_install.sys,
+        "path",
+        [entry for entry in sys.path if not os.path.isdir(os.path.join(entry, "_rocm_sdk_core"))],
+    )
+    driver = tmp_path / "driver"
+    bridge = tmp_path / "dxg"
+    runtime = tmp_path / "rocm"
+    driver.mkdir()
+    bridge.mkdir()
+    runtime.mkdir()
+    (driver / "libcuda.so.1").write_bytes(b"")
+    (bridge / "librocdxg.so.1").write_bytes(b"")
+    (runtime / "libhsa-runtime64.so.1").write_bytes(b"")
+    manager = ManagedEngine("strata")
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"gguf")
+    # The same directory listed twice keeps one entry; the empty entry never reaches the loader.
+    inherited = os.pathsep.join([str(driver), str(bridge), "", str(runtime), str(bridge)])
+    launch = lambda env: manager._server_command(
+        {"path": str(tmp_path / "engines" / "strata"), "platform": "rocm"},
+        {"HF_HUB_CACHE": str(tmp_path / "hub"), "LD_LIBRARY_PATH": inherited, **env},
+        [0],
+        {},
+        "org/m-GGUF",
+        str(model),
+        8000,
+        None,
+    )
+    _, env, _ = launch({})
+    assert env["LD_LIBRARY_PATH"].split(os.pathsep) == [str(driver), str(bridge), str(runtime)]
+    # A plain launch (no inherited directories) gets no loader entry at all.
+    _, env, _ = launch({"LD_LIBRARY_PATH": ""})
+    assert "LD_LIBRARY_PATH" not in env
+
+
 def test_strata_refuses_a_pick_it_cannot_name_before_unloading(monkeypatch):
     from core.inference import managed_engine
     from utils.hardware import hardware
