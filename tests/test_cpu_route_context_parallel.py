@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: a trainer asking for CP gets it or an error before __init__, never plain DDP.
-Fresh interpreters since the backend is chosen at import; 2-rank cells are gloo on a tiny Qwen3."""
+"""Fresh interpreters because the backend is chosen at import."""
 
 from __future__ import annotations
 
@@ -87,7 +86,6 @@ def test_cpu_route_imports_cp_and_attention_modules(statement):
 
 
 def test_cpu_route_plain_trainer_skips_gpu_stack():
-    # No CP asked for: the gate must not load the GPU model stack.
     code = _ROUTE + (
         "import sys, json, trl\n"
         "from unsloth import FastLanguageModel\n"
@@ -106,7 +104,7 @@ def test_cpu_route_plain_trainer_skips_gpu_stack():
 
 @pytest.mark.parametrize("forwarded", [1, None])
 def test_cpu_route_forwarded_cp_size_of_one_opts_out(forwarded):
-    # SFTTrainer(args = config with cp 2, context_parallel_size = 1 / None): the keyword wins, so no CP and no error.
+    # The context_parallel_size keyword wins over the config, so no CP and no error.
     code = _ROUTE + (
         "import sys, json, trl\n"
         "from unsloth import FastLanguageModel\n"
@@ -126,7 +124,6 @@ def test_cpu_route_forwarded_cp_size_of_one_opts_out(forwarded):
 
 
 def test_cpu_route_cp_refused_before_init_when_unavailable():
-    # The CP machinery cannot load (simulated): the trainer must raise before the TRL __init__ runs.
     code = _ROUTE + (
         "import sys, json, types, trl\n"
         "sys.modules['unsloth.context_parallel'] = None\n"
@@ -197,6 +194,8 @@ def _free_port():
 
 @pytest.mark.parametrize("mode", ["config", "env", "training_arguments"])
 def test_cpu_route_two_rank_cp_engages(mode, tmp_path):
+    from spawned_exit import rank_command
+
     pytest.importorskip("trl")
     port = _free_port()
     code = f"REPO = {_REPO!r}\nOUT = {str(tmp_path / 'out')!r}\nMODE = {mode!r}\n" + _WORKER
@@ -206,7 +205,7 @@ def test_cpu_route_two_rank_cp_engages(mode, tmp_path):
         extra["UNSLOTH_CP_BACKEND"] = "ulysses"
     procs = [
         subprocess.Popen(
-            [sys.executable, "-c", code],
+            rank_command("-c", code),
             stdout = subprocess.PIPE,
             stderr = subprocess.PIPE,
             text = True,
@@ -231,13 +230,14 @@ def test_cpu_route_two_rank_cp_engages(mode, tmp_path):
         assert res["manager"] is not None, f"CP silently fell back to DDP: {res}"
         assert res["manager"]["size"] == 2, res
         assert "ulysses" in res["manager"]["backend"], res
-    # CP ranks train one sequence split across them: the same loss on both.
     assert results[0]["losses"] and results[0]["losses"] == pytest.approx(
         results[1]["losses"], rel = 1e-5
     )
 
 
 def test_cpu_route_two_rank_cp_trains_a_layerdrop_model(tmp_path):
+    from spawned_exit import rank_command
+
     pytest.importorskip("trl")
     port = _free_port()
     worker = _WORKER.replace(", ddp_find_unused_parameters = False,", ",").replace(
@@ -257,7 +257,7 @@ def test_cpu_route_two_rank_cp_trains_a_layerdrop_model(tmp_path):
     extra = {"MASTER_ADDR": "127.0.0.1", "MASTER_PORT": str(port), "WORLD_SIZE": "2"}
     procs = [
         subprocess.Popen(
-            [sys.executable, "-c", code],
+            rank_command("-c", code),
             stdout = subprocess.PIPE,
             stderr = subprocess.PIPE,
             text = True,
@@ -349,15 +349,16 @@ print("RESULT " + json.dumps({
 
 @pytest.mark.parametrize("mode", ["bfd", "padding_free", "prepacked"])
 def test_cpu_route_two_rank_ulysses_trains_packed_documents(mode, tmp_path):
-    # TRL flattens BFD packs and padding-free batches into one row with restarting position_ids;
-    # Ulysses needs the document lengths, else it refuses the batch before the first update.
+    # Ulysses needs document lengths for flattened packed rows, else it refuses the batch.
+    from spawned_exit import rank_command
+
     pytest.importorskip("trl")
     port = _free_port()
     code = f"REPO = {_REPO!r}\nOUT = {str(tmp_path / 'out')!r}\nMODE = {mode!r}\n" + _PACKED_WORKER
     extra = {"MASTER_ADDR": "127.0.0.1", "MASTER_PORT": str(port), "WORLD_SIZE": "2"}
     procs = [
         subprocess.Popen(
-            [sys.executable, "-c", code],
+            rank_command("-c", code),
             stdout = subprocess.PIPE,
             stderr = subprocess.PIPE,
             text = True,
@@ -389,8 +390,7 @@ def test_cpu_route_two_rank_ulysses_trains_packed_documents(mode, tmp_path):
 
 
 def test_cpu_ulysses_collate_skips_stale_prepacked_lengths():
-    # truncate_dataset slices input_ids to max_length but not seq_lengths; flattening with the old
-    # lengths would misplace every boundary, so such a batch must behave exactly like TRL's own collate.
+    # truncate_dataset slices input_ids but not seq_lengths, so stale batches must collate as in TRL.
     pytest.importorskip("trl")
     code = (
         _ROUTE

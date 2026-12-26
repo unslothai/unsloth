@@ -13,8 +13,7 @@ import type { TranscriptRecord } from "./transcript-stream.ts";
 
 export type TranscriptExportFormat = "txt" | "srt" | "vtt" | "json";
 
-// A listed record carries timing counts only, a just-saved one the timings; plain text without
-// speakers needs none of it.
+// Listed records carry timing counts only.
 export function needsSavedTimings(
   format: TranscriptExportFormat,
   record: Pick<

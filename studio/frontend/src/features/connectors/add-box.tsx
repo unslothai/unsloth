@@ -23,7 +23,7 @@ import { Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { filledHeaders, githubLink, looksLikeSkill, suggestedConfig, tokenHeader } from "./add-box-model";
+import { addsItself, filledHeaders, githubLink, looksLikeSkill, suggestedConfig, tokenHeader } from "./add-box-model";
 import { SecretInput } from "./connector-connect";
 import { ConnectorError, FieldRow } from "./connector-layout";
 
@@ -104,7 +104,7 @@ export function DraftCard({ draft, only, suggested, onAdded, onSignIn, onDismiss
 
   const started = useRef(false);
   useEffect(() => {
-    if (started.current || suggested || !only || draft.local || draft.turned_off || draft.use_oauth || draft.missing.length || draft.exists) return;
+    if (started.current || suggested || !only || !addsItself(draft)) return;
     started.current = true;
     void add();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the card appears

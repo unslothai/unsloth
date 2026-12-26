@@ -192,6 +192,8 @@ _DPO_VISION_KEYS = (
     # Qwen2-VL / Qwen2.5-VL / Qwen3-VL: one (t, h, w) row per image; TRL < 0.29 DPO drops it.
     "image_grid_thw",
 )
+# TRL < 0.29 names neither of the first two, so `remove_unused_columns` (on by default) dropped the pictures.
+_DPO_PICTURE_COLUMNS = ("pixel_values", "pixel_attention_mask", *_DPO_VISION_KEYS)
 
 torch_compile_options = {
     "epilogue_fusion": True,
@@ -718,6 +720,8 @@ def dpo_trainer_vision_process_row(
 ):
     text = features.get("prompt", "")
     images = features.get("images")
+    if images is None and features.get("image") is not None:
+        images = [features["image"]]
     processor, tokenizer = processing_class, processing_class.tokenizer
     processed_features = processor(
         images = images,
@@ -738,7 +742,25 @@ def dpo_trainer_vision_process_row(
         chosen_input_ids = chosen_input_ids + [tokenizer.eos_token_id]
         rejected_input_ids = rejected_input_ids + [tokenizer.eos_token_id]
 
+    # `images` can be an array, which has no truth value.
+    pictured = images is not None and (not hasattr(images, "__len__") or len(images) > 0)
+    picture = getattr(processor, "image_token_id", None) if pictured else None
+    if pictured and picture is None and getattr(processor, "image_token", None):
+        token_id = getattr(tokenizer, "convert_tokens_to_ids", None)
+        picture = token_id(processor.image_token) if token_id is not None else None
+    if picture is not None and picture not in list(prompt_input_ids):
+        if str(getattr(processor, "image_token", None)) not in str(text):
+            raise ValueError(
+                "Unsloth: a row has pictures, but its prompt does not say where they belong, so the model "
+                'would not see them. Put {"type": "image"} into the content of the user message, once per picture.'
+            )
     if max_prompt_length is not None:
+        if picture is not None and picture in list(prompt_input_ids[:-max_prompt_length]):
+            raise ValueError(
+                f"Unsloth: `max_prompt_length = {max_prompt_length}` cuts into the picture of a row whose prompt "
+                f"has {len(prompt_input_ids)} tokens. Set `max_prompt_length = None` in DPOConfig, and "
+                "`max_length` to at least the longest prompt plus its answer."
+            )
         prompt_input_ids = prompt_input_ids[-max_prompt_length:]
     if max_completion_length is not None:
         chosen_input_ids = chosen_input_ids[:max_completion_length]
@@ -782,10 +804,10 @@ def dpo_trainer_vision_signature_columns(function_name, function):
     if function_name != "_set_signature_columns_if_needed":
         return function
 
-    if all(_k in function for _k in _DPO_VISION_KEYS):
+    if all(_k in function for _k in _DPO_PICTURE_COLUMNS):
         return function
 
-    _extra_columns = "".join(f'                "{_k}",\n' for _k in _DPO_VISION_KEYS)
+    _extra_columns = "".join(f'                "{_k}",\n' for _k in _DPO_PICTURE_COLUMNS)
     new_function = function.replace(
         '                "image_sizes",\n                "token_type_ids",\n',
         f'                "image_sizes",\n{_extra_columns}                "token_type_ids",\n',
@@ -2607,7 +2629,8 @@ def _unsloth_seq_packing_trusted_bound(model, value):
 def _unsloth_grpo_packing_leaks(self, unwrapped):
     """True when a packed document's output depends on an earlier document in its row (e.g. OPT's plain causal mask).
 
-    The 0.7 nat self-verify misses such leaks (tiny OPT: 0.004 nats, grads 15-55% off). None = could not run."""
+    The 0.7 nat self-verify misses such leaks (tiny OPT: 0.004 nats, grads 15-55% off), so a check that stops with an
+    error counts as True. None = not checked on purpose."""
     if os.environ.get("UNSLOTH_GRPO_PACKING_LEAK_PROBE", "1").lower() in (
         "0",
         "false",
@@ -2627,9 +2650,14 @@ def _unsloth_grpo_packing_leaks(self, unwrapped):
     try:
         embed = unwrapped.get_input_embeddings()
         vocab = int(embed.weight.shape[0])
-        device = embed.weight.device
-        if vocab < 8 or device.type == "meta":
+        if vocab < 8:
             return None
+        from unsloth.models._compute_device import compute_device
+
+        # An embedding offloaded to RAM is not where the model runs: with inputs on the CPU this check failed.
+        device = compute_device(embed, unwrapped)
+        if device.type == "meta":
+            raise RuntimeError("its weights are not in this process's memory")
         n1, n2 = 8, 8
         gen = torch.Generator(device = "cpu").manual_seed(3407)
         lo = min(100, vocab // 2)
@@ -2668,9 +2696,12 @@ def _unsloth_grpo_packing_leaks(self, unwrapped):
             )
         return leaks
     except Exception as e:
-        if UNSLOTH_ENABLE_LOGGING:
-            print(f"Unsloth: GRPO sequence packing leak probe could not run: {e!r}", flush = True)
-        return None
+        print(
+            f"Unsloth: GRPO does not pack rows for {type(unwrapped).__name__}: the check that packed rows do not see "
+            f"each other could not run ({type(e).__name__}: {e}).",
+            flush = True,
+        )
+        return True
     finally:
         # Restore via each module's train(), not its flag, since modules may sync state there
         # (Int4PackedLinear); parent-first recursion is undone by children's own restores.
@@ -2687,11 +2718,16 @@ def _unsloth_grpo_enable_packed_varlen(self, unwrapped):
     if os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1").lower() in ("0", "false", "no", "off"):
         return
     try:
-        from unsloth.utils.packing import _enable_hf_packed_attention, set_relayout_min_rows
+        from unsloth.utils.packing import (
+            _enable_hf_packed_attention,
+            pack_rows_past_window,
+            set_relayout_min_rows,
+        )
 
         # Packed scorer bins honour a token cap: a per-document relayout must not widen past it.
         set_relayout_min_rows(unwrapped, True)
         _enable_hf_packed_attention(unwrapped, self)
+        pack_rows_past_window(unwrapped, self)
     except Exception as e:
         if UNSLOTH_ENABLE_LOGGING:
             print(f"Unsloth: GRPO packed varlen attention not enabled: {e!r}", flush = True)
@@ -2703,11 +2739,14 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
         unwrapped = self.accelerator.unwrap_model(model, keep_fp32_wrapper = False)
         if getattr(unwrapped, "_unsloth_packing_boundary_checked", False):
             return
+        import contextlib
+
         from unsloth.utils.packing import (
             _hybrid_varlen_dispatched,
             _iter_stateful_mixers,
             packing_boundary_blocker,
             patch_hybrid_linear_attention_varlen,
+            uncompiled,
         )
 
         config = getattr(unwrapped, "config", None)
@@ -2742,7 +2781,9 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
                 _install_packed_mask_position_ids(unwrapped)
             except Exception:
                 pass
-        leaks = _unsloth_grpo_packing_leaks(self, unwrapped)
+        # Compiling these 16 tokens took up to 35 s; a hybrid mixer must show that its compiled code keeps documents apart.
+        with contextlib.nullcontext() if mixers else uncompiled():
+            leaks = _unsloth_grpo_packing_leaks(self, unwrapped)
         if (not mixers and leaks is not True) or (
             leaks is False and all(_hybrid_varlen_dispatched(m) for m, _ in mixers)
         ):
@@ -3710,6 +3751,48 @@ def grpo_trainer__tokenize_prompts(function_name, function):
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tokenize_prompts)
 RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
+
+
+def rl_trainer_row_tools_prompts(function_name, function):
+    if function_name == "_generate_and_score_completions":
+        batch = 'prompts = [x["prompt"] for x in inputs]'
+        return function.replace(
+            batch,
+            f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
+        )
+    if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
+        return function
+    return re.sub(
+        r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
+        r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=prompts,",
+        function,
+    )
+
+
+for _row_tools_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
+    RL_FUNCTIONS[_row_tools_trainer].append(rl_trainer_row_tools_prompts)
+    RL_PRE_ITEMS[_row_tools_trainer].append(
+        "from unsloth._row_tools import (\n"
+        "    grpo_batch_tools as _unsloth_grpo_batch_tools,\n"
+        "    grpo_chat_template as _unsloth_grpo_chat_template,\n"
+        "    row_tools as _unsloth_row_tools,\n"
+        ")\n"
+    )
+
+
+def rloo_trainer_row_tools_text_prompts(function_name, function):
+    if function_name != "_generate_single_turn":
+        return function
+    return function.replace(
+        'maybe_apply_chat_template({"prompt": prompt}, self.processing_class)["prompt"] for prompt in prompts',
+        'maybe_apply_chat_template(row, self.processing_class)["prompt"] for row in _unsloth_prompts_with_tools(self, prompts)',
+    )
+
+
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_row_tools_text_prompts)
+RL_PRE_ITEMS["rloo_trainer"].append(
+    "from unsloth._row_tools import prompts_with_tools as _unsloth_prompts_with_tools\n"
+)
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_FUNCTIONS["distillation_trainer"].append(grpo_trainer__tokenize_prompts)
@@ -4257,8 +4340,10 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         "            _kw_ = {}\n"
         "            if isinstance(_inp_, dict):\n"
         "                for _k_ in _inp_.keys() - _sk_:\n"
-        "                    if _k_ in _ct_ and isinstance(_inp_[_k_], str):\n"
+        "                    if _k_ in _ct_ and _k_ != 'tools' and isinstance(_inp_[_k_], str):\n"
         "                        _kw_[_k_] = _inp_[_k_]\n"
+        "                if 'tools' in _ct_ and _unsloth_row_tools(_inp_.get('tools')):\n"
+        "                    _kw_['tools'] = _unsloth_row_tools(_inp_['tools'])\n"
         "            self._unsloth_batch_chat_kwargs.append(_kw_)\n"
     )
     _target_line = 'prompts = [x["prompt"] for x in inputs]'
@@ -4742,8 +4827,8 @@ def grpo_trainer_fix_maybe_apply_chat_template(function_name, function):
             _left_keys_ = _example_.keys() - _supported_keys_
             for k in _left_keys_:
                 if k in _chat_template_:
-                    v = _example_[k]
-                    if type(v) is str:
+                    v = _unsloth_row_tools(_example_[k]) if k == "tools" else _example_[k]
+                    if type(v) is str or (k == "tools" and v):
                         _tokenizer_kwargs_[k] = v
             if _batch_chat_kwargs_ is not None and _idx_ < len(_batch_chat_kwargs_):
                 for _bk_, _bv_ in _batch_chat_kwargs_[_idx_].items():
@@ -7310,15 +7395,18 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     _pk_L = input_ids.shape[1]
                     _pk_W = logits_to_keep + max_left_pad
                     _pk_maxseg = max(_pk_nz_cpu) if _pk_nz_cpu else 0
-                    # Sliding-window models lose the per-sequence local window in a packed stream, unless the model
-                    # splits packed rows into one row per document itself (DeepSeek-V4.1).
+                    # Rows longer than a sliding window pack only where the packed row keeps it (checked once) or the
+                    # model splits packed rows into one row per document itself (DeepSeek-V4.1).
                     _pk_sw = getattr(
                         getattr(unwrapped_model, "config", None), "sliding_window", None
                     )
-                    _pk_sw_ok = getattr(
-                        unwrapped_model, "_unsloth_packed_rows_per_document", False
-                    ) is True or not (
-                        isinstance(_pk_sw, int) and _pk_sw > 0 and _pk_maxseg > _pk_sw
+                    _pk_sw_ok = (
+                        getattr(unwrapped_model, "_unsloth_packed_rows_per_document", False) is True
+                        or getattr(unwrapped_model, "_unsloth_packed_rows_keep_window", False)
+                        == getattr(
+                            getattr(unwrapped_model, "config", None), "_attn_implementation", None
+                        )
+                        or not (isinstance(_pk_sw, int) and _pk_sw > 0 and _pk_maxseg > _pk_sw)
                     )
                     # Skip the packed forward entirely at known-unsafe lengths, avoiding a wasted pass or OOM.
                     _pk_unsafe = getattr(
@@ -7513,6 +7601,10 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                 model = unwrapped_model,
                             )
                             _pk_ref = torch.zeros_like(_pk_result)
+                            from unsloth.utils.packing import (
+                                packing_reference_forward as _pk_reference,
+                            )
+
                             with torch.no_grad():
                                 with torch.amp.autocast(
                                     device_type = DEVICE_TYPE_TORCH,
@@ -7528,7 +7620,8 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                         _pk_rpos = torch.arange(
                                             _pk_ni, device = input_ids.device
                                         ).unsqueeze(0)
-                                        _pk_rh = unwrapped_model(
+                                        _pk_rh = _pk_reference(
+                                            unwrapped_model,
                                             input_ids = _pk_real,
                                             position_ids = _pk_rpos,
                                             use_cache = False,
@@ -8036,6 +8129,9 @@ def _unsloth_grpo_head_hooked(model):
     if not isinstance(head, torch.nn.Module):
         return False
     weight = getattr(head, "weight", None)
+    # accelerate keeps it in RAM or on disk and loads it for the head's own call only.
+    if isinstance(weight, torch.Tensor) and weight.device.type == "meta":
+        return True
     if (
         isinstance(weight, torch.Tensor)
         and weight.dim() == 2
@@ -11779,13 +11875,16 @@ def _unsloth_stock_logps_hook(
     body would call the override (or it reads the full logits the chunked path replaces with stand-ins)."""
 
     def own(klass, name):
-        # The shared-prefix wrapper (dpo_prefix_share.py) only scopes the call; read through it.
+        # Unsloth's own wrappers only scope the call. Tell them by module: functools.wraps copies a marker attribute
+        # onto a user's override.
         function = vars(klass).get(name)
-        if getattr(function, "_unsloth_dpo_prefix_share", False):
-            function = getattr(function, "__wrapped__", function)
+        while hasattr(function, "__wrapped__") and str(
+            getattr(function, "__globals__", {}).get("__name__")
+        ).startswith("unsloth."):
+            function = function.__wrapped__
         return function
 
-    owner = None
+    owner = None  # the deepest one: a wrapper of the rewritten body may sit on the class a user monkeypatches
     for klass in type(self).__mro__:
         # The rewritten body calls a chunked or fused-pass helper; a subclass method wrapping it via super() does not.
         names = getattr(getattr(own(klass, method), "__code__", None), "co_names", ())
@@ -11794,20 +11893,12 @@ def _unsloth_stock_logps_hook(
             for name in names
         ):
             owner = klass
-            break
     if owner is None:
         return True
     for name in hooks:
-        hook = next(
-            (
-                klass
-                for klass in type(self).__mro__
-                if name in vars(klass)
-                and not getattr(vars(klass)[name], "_unsloth_dpo_prefix_share", False)
-            ),
-            None,
-        )
-        if hook is not None and hook not in owner.__mro__:
+        hook = next((own(k, name) for k in type(self).__mro__ if name in vars(k)), None)
+        stock = next((own(k, name) for k in owner.__mro__ if name in vars(k)), None)
+        if hook is not stock:
             return False
     return True
 
@@ -12506,6 +12597,30 @@ def dpo_trainer_chunked_logprobs(function_name, function):
 
 
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_chunked_logprobs)
+
+
+_ALL_HIDDEN_STATES = re.compile(
+    r"""(\["output_hidden_states"\] = |\boutput_hidden_states=)True\b"""
+)
+_READS_ALL_HIDDEN_STATES = re.compile(
+    r"""\.(?!output_)\w*hidden_states\b|["'](?!output_)\w*hidden_states["']"""
+)
+_RETURNED_HIDDEN_STATES = re.compile(r"(student_outputs = \w+\([^()]*output_hidden_states=)False\b")
+
+
+def rl_trainer_last_hidden_state_only(function_name, function):
+    """TRL < 0.29 DPO (and the Liger DPO / GKD losses) asks for every layer's hidden states but reads only the last
+    output. A body that reads them keeps the request; GKD keeps it when the caller gets the student outputs."""
+    if "output_hidden_states" not in function or _READS_ALL_HIDDEN_STATES.search(function):
+        return function
+    function = _ALL_HIDDEN_STATES.sub(r"\1False", function)
+    if "(loss, student_outputs) if return_outputs" in function:
+        function = _RETURNED_HIDDEN_STATES.sub(r"\1return_outputs", function)
+    return function
+
+
+RL_FUNCTIONS["dpo_trainer"].append(rl_trainer_last_hidden_state_only)
+RL_FUNCTIONS["gkd_trainer"].append(rl_trainer_last_hidden_state_only)
 
 
 # DPO (TRL 0.29 - 1.14, _compute_loss): log-probs, entropy, logits/* means and token accuracy from hidden states.

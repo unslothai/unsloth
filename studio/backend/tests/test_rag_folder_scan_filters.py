@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a linked-folder scan leaves out (.gitignore, build output, oversized text, the file cap),
-and what each pass reports back."""
-
 from __future__ import annotations
 
 import json
@@ -169,10 +166,11 @@ def test_scan_skips_oversized_plain_text_but_not_documents(source, monkeypatch):
     _write(source, "dump.csv", "x" * 50)
     _write(source, "small.csv", "a,b")
     _write(source, "big.md", "x" * 50)
+    _write(source, "big.eml", "x" * 50)
     report: dict[str, int] = {}
     found, _ = folder_sync._scan(str(source), report = report)
-    # .md is a document type, not a SOURCE_TEXT_EXTS data dump.
-    assert set(found) == {"small.csv", "big.md"}
+    # .md and .eml are document types, not SOURCE_TEXT_EXTS data dumps.
+    assert set(found) == {"small.csv", "big.md", "big.eml"}
     assert report["too_large"] == 1
 
 

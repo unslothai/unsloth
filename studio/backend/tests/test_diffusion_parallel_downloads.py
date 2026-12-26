@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An image load's files download a few at a time: results keep their order, a cancel or an error stops the rest
-and surfaces as itself, ``UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS=1`` is the old serial loop, the Xet RAM check bounds
-the count, and the sd.cpp progress bar counts the files still downloading."""
-
 from __future__ import annotations
 
 import threading
@@ -27,14 +23,9 @@ def _cancelled():
 
 @pytest.fixture(autouse = True)
 def _no_ram_cap(monkeypatch):
-    """The RAM check has its own tests; everywhere else the asked count stands."""
     import utils.hf_xet_fallback as xet
-
     monkeypatch.delenv(WORKERS_ENV, raising = False)
     monkeypatch.setattr(xet, "xet_parallel_workers", lambda wanted, cache_dir = None: wanted)
-
-
-# ---------------------------------------------------------------------------- the pool
 
 
 def test_results_keep_task_order_when_later_tasks_finish_first():
@@ -92,7 +83,7 @@ def test_cancel_mid_batch_stops_running_downloads_and_never_starts_queued_ones()
             both_running.wait(5)
             if i == 0:
                 cancel.set()  # the user unloads while the first files download
-            # A download returns RuntimeError("Cancelled") once its event is set, as the Xet fallback does.
+            # A download raises RuntimeError("Cancelled") once its event is set, like the Xet fallback.
             assert event.wait(5), "the running download was never told to stop"
             with lock:
                 stopped.append(i)
@@ -152,7 +143,7 @@ def test_an_error_surfaces_as_itself_and_stops_the_siblings_without_cancelling_t
 
 
 def test_tasks_keep_the_callers_context(monkeypatch):
-    """The account a load acts for is a ContextVar; a pool thread must still see it."""
+    """The load's account is a ContextVar; a pool thread must still see it."""
     from utils.account_context import current_account_id
 
     seen = run_downloads(
@@ -165,8 +156,6 @@ def test_tasks_keep_the_callers_context(monkeypatch):
 
 
 def test_one_worker_is_the_serial_loop():
-    """workers=1: tasks in order on the calling thread, each handed the load's own event, cancel checked before
-    each, so an unset env behaves exactly as before."""
     cancel = threading.Event()
     calls: list[tuple] = []
 
@@ -184,9 +173,6 @@ def test_one_worker_is_the_serial_loop():
     with pytest.raises(RuntimeError, match = "Cancelled"):
         run_downloads([task(i) for i in range(4)], cancel = cancel, cancelled = _cancelled, workers = 1)
     assert calls == [(0, True, True), (1, True, True)]
-
-
-# ---------------------------------------------------------------------------- worker count
 
 
 @pytest.mark.parametrize(
@@ -219,7 +205,6 @@ def test_the_default_count_is_bounded_by_the_xet_ram_check(monkeypatch):
     )
     assert download_workers(10) == 1
     assert asked == [pool.DEFAULT_WORKERS]
-    # An explicit count is the user's call.
     monkeypatch.setenv(WORKERS_ENV, "4")
     assert download_workers(10) == 4
 
@@ -251,10 +236,10 @@ def _tuning(total_gb, available_gb, limit_gb):
 @pytest.mark.parametrize(
     "available_gb, limit_gb, expected",
     [
-        (50, 7, 3),  # a 55 GB host: three 7 GB buffers plus the 4 GB floor fit
-        (14, 2, 3),  # 16 GB host with most of it free
+        (50, 7, 3),  # 55 GB host: three 7 GB buffers plus the 4 GB floor fit.
+        (14, 2, 3),
         (9, 2, 2),
-        (6, 2, 1),  # small host: serial, as before
+        (6, 2, 1),
         (3, 1, 1),  # below the floor
     ],
 )
@@ -302,9 +287,6 @@ def test_xet_parallel_workers_does_not_cap_http_or_guess_without_the_zoo(monkeyp
     assert real(3) == 1, "unknown Xet sizing: stay serial"
     monkeypatch.setenv("HF_HUB_DISABLE_XET", "1")
     assert real(3) == 3, "HTTP keeps no Xet buffers"
-
-
-# ---------------------------------------------------------------------------- sd.cpp _fetch_assets
 
 
 _SD_ASSETS = [
@@ -380,9 +362,6 @@ def test_sd_cpp_fetch_cancelled_before_start_raises_sdcpp_cancelled(monkeypatch,
     assert calls == []
 
 
-# ---------------------------------------------------------------------------- diffusers _prefetch_files
-
-
 def test_diffusers_prefetch_parallel_keeps_the_snapshot_root(monkeypatch, tmp_path):
     import utils.hf_xet_fallback as xet
     from core.inference.diffusion import DiffusionBackend
@@ -442,9 +421,6 @@ def test_diffusers_prefetch_split_roots_still_return_none(monkeypatch, tmp_path)
     )
 
 
-# ---------------------------------------------------------------------------- sd.cpp progress
-
-
 def _partial(root, repo, name, nbytes):
     blob = root / f"models--{repo.replace('/', '--')}" / "blobs" / name
     blob.parent.mkdir(parents = True, exist_ok = True)
@@ -462,7 +438,7 @@ def test_sd_cpp_progress_sums_files_downloading_together(monkeypatch, tmp_path):
     key_a, key_b, key_c = "a" * 64, "b" * 64, "c" * 40
     backend = sd.SdCppDiffusionBackend(engine = None)
     loading = sd._SdLoading(repo_id = "r/gguf", base_repo = "", expected_bytes = 1000)
-    # Stale partial of the encoder from an earlier killed process: not this load's bytes.
+    # A stale partial from an earlier killed process is not this load's bytes.
     stale = _partial(tmp_path, "r/te", f"{key_b}.0badf00d.incomplete", 50)
     loading.inflight_baseline = {str(stale): 50}
     loading.inflight_files = {
@@ -473,7 +449,7 @@ def test_sd_cpp_progress_sums_files_downloading_together(monkeypatch, tmp_path):
     backend._loading = loading
     assert backend.load_progress()["bytes_downloaded"] == 0
 
-    # Two files land bytes at once; an unrelated partial in the same repo is not counted.
+    # An unrelated partial in the same repo must not be counted.
     _partial(tmp_path, "r/gguf", f"{key_a}.incomplete", 120)
     live = _partial(tmp_path, "r/te", f"{key_b}.12345678.incomplete", 200)
     _partial(tmp_path, "r/te", f"{'d' * 64}.incomplete", 999)
@@ -481,7 +457,7 @@ def test_sd_cpp_progress_sums_files_downloading_together(monkeypatch, tmp_path):
     assert progress["phase"] == "downloading"
     assert progress["bytes_downloaded"] == 120 + 200
 
-    # The encoder lands: its partial goes before its size is added, and the bar must not step back.
+    # The partial goes before its size is added; the bar must not step back.
     live.unlink()
     assert backend.load_progress()["bytes_downloaded"] == 320
     with backend._lock:
@@ -489,7 +465,7 @@ def test_sd_cpp_progress_sums_files_downloading_together(monkeypatch, tmp_path):
         loading.downloaded_bytes += 600
     assert backend.load_progress()["bytes_downloaded"] == 600 + 120
 
-    # The VAE lands (its blob is whole on disk) before its download call returns: it counts already.
+    # A whole blob counts before its download call returns.
     landed = _partial(tmp_path, "r/vae", key_c, 100)
     assert backend.load_progress()["bytes_downloaded"] == 600 + 120 + 100
     landed.unlink()
@@ -500,8 +476,6 @@ def test_sd_cpp_progress_sums_files_downloading_together(monkeypatch, tmp_path):
 
 
 def test_sd_cpp_progress_moves_during_a_parallel_fetch(monkeypatch, tmp_path):
-    """End to end through _fetch_assets: the bar reads in-flight bytes while two downloads are still running, and
-    finishes at the expected total."""
     import utils.hf_xet_fallback as xet
     from core.inference import diffusion as dmod
     from core.inference import sd_cpp_backend as sd

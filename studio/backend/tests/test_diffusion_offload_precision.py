@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A torchao int8 / fp8 denoiser stays quantised when the image plan offloads it."""
-
 from __future__ import annotations
 
 import types
@@ -82,7 +80,7 @@ SURVIVAL = {
         s: {v: (True, OFFLOAD_GROUP) for v in (T016, T017, T018)} for s in ("int8", "fp8", "nvfp4")
     },
     "group_dit_streamed": {
-        # 0.17 streams int8 through its pinnable Int8Tensor (UNSLOTH_DIFFUSION_INT8_STREAM_TORCHAO17)
+        # 0.17 streams int8 via its pinnable Int8Tensor (UNSLOTH_DIFFUSION_INT8_STREAM_TORCHAO17).
         "int8": {T016: (False, None), T017: (True, OFFLOAD_GROUP), T018: (True, OFFLOAD_GROUP)},
         "fp8": {T016: (False, None), T017: (True, OFFLOAD_GROUP), T018: (True, OFFLOAD_GROUP)},
         "nvfp4": {T016: (False, None), T017: (False, None), T018: (False, None)},
@@ -258,7 +256,7 @@ NO_STREAM = {"onload_device": "cuda", "use_stream": False}
         (("Int8Tensor",), True, 10**7, "pinned"),
         (("Float8Tensor",), True, 10**7, "pinned"),
         (("Int8Tensor",), True, None, "no stream"),
-        # torchao 0.17 default int8 has no aten.is_pinned; streams once Studio registers the pin ops.
+        # torchao 0.17 default int8 lacks aten.is_pinned; it streams once Studio registers pin ops.
         (("LinearActivationQuantizedTensor",), False, 10**7, "as is"),
         (("LinearActivationQuantizedTensor",), False, 10**7, "no stream, no pin ops"),
     ],
@@ -314,8 +312,7 @@ def test_render_grad_mode(policy, transformer_quant, text_encoder_quant, no_grad
     [(OFFLOAD_NONE, False), (OFFLOAD_MODEL, True), (OFFLOAD_GROUP, True)],
 )
 def test_offloaded_stored_fp8_renders_under_no_grad(policy, no_grad):
-    """Stored fp8 codes are plain buffers: moved under inference_mode they are inference tensors the keep-host
-    offload cannot version, so each offload would copy 12 GB back to fresh host memory (Krea 2)."""
+    """Inference tensors cannot be versioned by keep-host offload, so each offload would copy back."""
     transformer = types.SimpleNamespace(_unsloth_fp8_stored = 256)
     state = types.SimpleNamespace(
         offload_policy = policy,
@@ -339,7 +336,7 @@ def test_offloaded_stored_fp8_renders_under_no_grad(policy, no_grad):
     ],
 )
 def test_streamed_single_file_torchao_renders_under_no_grad(policy, info, no_grad):
-    """A single file's torchao layers carry no transformer_quant; a bf16 text encoder must not drop no_grad."""
+    """A single file has no transformer_quant; a bf16 text encoder must not drop no_grad."""
     transformer = types.SimpleNamespace(_unsloth_comfy_quant = info)
     state = types.SimpleNamespace(
         offload_policy = policy,
@@ -388,7 +385,6 @@ def test_inplace_quant_placement(
 
 @pytest.mark.parametrize("estimate_mib, largest_te_mib", [(60_000, 4_000), (6_000, 60_000)])
 def test_inplace_quant_declines_streaming_it_cannot_pin(monkeypatch, estimate_mib, largest_te_mib):
-    """Unpinnable (Windows, capped host RAM) streaming runs without a copy stream, ~35x slower: decline it."""
     monkeypatch.setattr(mem, "_installed_torchao_version", lambda: T018)
     monkeypatch.setattr(mem, "_pin_budget_mib", lambda: 0)
     plan, why = dmod._inplace_torchao_placement(
@@ -653,8 +649,7 @@ def test_quantised_blocks_survive_group_offload_under_no_grad(
         with pytest.raises(Exception), torch.inference_mode():
             offloaded(x)
         return
-    # huggingface/diffusers#15383 moves the inner tensors and swaps in a fresh wrapper: inference_mode works,
-    # and the weights it streamed still give the same output under no_grad afterwards
+    # huggingface/diffusers#15383 swaps in a fresh wrapper, so inference_mode works.
     with torch.inference_mode():
         for _ in range(2):
             assert torch.equal(offloaded(x), want)
@@ -670,8 +665,6 @@ def test_quantised_blocks_survive_group_offload_under_no_grad(
 def test_graph_gate_follows_the_denoiser(
     monkeypatch, offload_active, denoiser_offloaded, expected, offload_graphs
 ):
-    """With offload graphs on, a moved denoiser is judged on everything else and armed after placement; with the
-    kill switch, a moved denoiser is refused as before."""
     from core.inference import diffusion_cuda_graph as dcg
     from core.inference import diffusion_speed
 
@@ -741,7 +734,7 @@ def _int8_linear(rows = 1024, cols = 1024):
 
 def test_host_size_counts_packed_torchao_storage_not_the_logical_bf16_size():
     linear = _int8_linear(2048, 2048)
-    # 2048 x 2048 int8 = 4 MiB qdata plus per-row scales; logical bf16 would be 8 MiB.
+    # 4 MiB int8 qdata plus per-row scales; logical bf16 would be 8 MiB.
     assert mem._module_host_mib(linear) < 8
     assert mem._module_host_mib(linear) >= 4
 
@@ -813,7 +806,6 @@ def test_runtime_pinning_honours_the_same_override_as_the_planner(
 
 
 def test_several_torchao_denoisers_share_one_pin_budget(monkeypatch):
-    """Ideogram 4 streams two torchao transformers: each fits the budget alone, together they do not."""
     first, second = _int8_linear(2048, 2048), _int8_linear(2048, 2048)
     monkeypatch.delenv(mem.GROUP_OFFLOAD_PIN_ENV, raising = False)
     monkeypatch.setattr(mem, "_pinned_memory_capped", lambda: False)
@@ -841,7 +833,6 @@ def test_every_group_offload_site_shares_the_pin_total():
 def test_failed_group_setup_never_onloads_an_oversized_quantised_transformer(
     monkeypatch, fits_whole, raises
 ):
-    """Streaming was the only placement the quantised transformer fits; model offload would OOM on first onload."""
     calls = []
     pipe = types.SimpleNamespace(
         enable_model_cpu_offload = lambda device = None: calls.append("model_offload")
@@ -873,7 +864,7 @@ def test_pipeline_host_mib_counts_only_host_resident_weights():
 
 
 def test_reclaimable_host_ram_widens_the_pin_budget(monkeypatch):
-    monkeypatch.setattr(mem, "_pin_budget_mib", lambda: 4_000)
+    monkeypatch.setattr(mem, "_pin_budget_mib", lambda reclaimable_mib = 0: 4_000 + reclaimable_mib)
     plan = types.SimpleNamespace(
         estimates = {"model_dense_mib": 20_000, "companion_dense_mib": 8_000}
     )

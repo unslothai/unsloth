@@ -109,6 +109,83 @@ def test_long_chats_span_pages():
     assert "line 399" in _text(response.content)
 
 
+def _message(role: str, content: str) -> str:
+    return (
+        f'<section class="message {role}"><h3 class="role">{role}</h3>'
+        f'<div class="content">{content}</div></section>'
+    )
+
+
+def test_every_question_and_answer_is_exported():
+    from core.chat_pdf import render_chat_pdf
+    for length in range(50, 80, 6):
+        body = "".join(
+            _message("user", f"question{index}?")
+            + _message("assistant", f"<p>answer{index}: {'word ' * length}end{index}.</p>")
+            for index in range(6)
+        )
+        text = _text(render_chat_pdf("Six questions", body))
+        for index in range(6):
+            assert {f"question{index}?", f"answer{index}:", f"end{index}."} <= set(text.split())
+
+
+@pytest.mark.parametrize(
+    "block, gap",
+    [
+        ("<p>one</p>", 525),
+        ("<p>one</p>\n&lt;div&gt;two&lt;/div&gt;\n", 525),
+        ("<p>one</p><details><summary>two</summary><p>three</p></details>", 525),
+        ("<ul><li>one<pre><code>two\n</code></pre>three</li><li>four</li></ul>", 495),
+        ("<ul><li>one<ul><li>two</li></ul>three</li></ul>", 500),
+        ("<ul><li>one<table><tr><td>two</td></tr></table>three</li></ul>", 497),
+        ("<ul><li>one</li><li></li></ul>", 515),
+    ],
+    ids = ["text", "raw-html", "details", "code", "nested-list", "table", "empty-item"],
+)
+def test_nothing_after_a_block_at_the_end_of_a_page_is_lost(block, gap):
+    from core.chat_pdf import render_chat_pdf
+    for margin in (gap - 6, gap, gap + 6):
+        body = (
+            _message("assistant", f'<p style="margin-bottom: {margin}pt">start</p>{block}')
+            + _message("user", "question")
+            + _message("assistant", "<p>last answer</p>")
+        )
+        text = _text(render_chat_pdf("x", body))
+        for word in ("one", "two", "three", "four", "question", "last answer"):
+            assert (word in text) == (word in body), (margin, word)
+
+
+def test_a_line_that_ends_exactly_with_the_page_does_not_hide_the_rest():
+    from core.chat_pdf import render_chat_pdf
+    body = _message(
+        "assistant", '<p style="margin-bottom: 488.98pt">start</p><p>one</p>'
+    ) + _message("user", "question")
+    assert "question" in _text(render_chat_pdf("x", body))
+
+
+def test_a_table_that_fills_a_page_is_exported_once(monkeypatch):
+    import core.chat_pdf as chat_pdf
+    monkeypatch.setattr(chat_pdf, "MAX_EXPORT_PAGES", 5)
+    for lead in range(18, 24):
+        cells = ["one line"] * lead + ["two<br>lines"] * 6 + ["one line"] * 16
+        rows = "".join(f"<tr><td>{cell}</td></tr>" for cell in cells)
+        body = _message("assistant", f"<table>{rows}</table><p>after</p>")
+        assert _text(chat_pdf.render_chat_pdf("x", body)).count("one line") == lead + 16
+
+
+def test_a_table_row_longer_than_a_page_keeps_its_end():
+    from core.chat_pdf import render_chat_pdf
+
+    cell = " ".join(f"word{index}" for index in range(500))
+    body = (
+        _message("assistant", f"<table><tr><td>{cell}</td><td>b</td><td>c</td></tr></table>")
+        + _message("user", "question")
+        + _message("assistant", "<p>last answer</p>")
+    )
+    words = _text(render_chat_pdf("x", body)).split()
+    assert {f"word{index}" for index in range(500)} | {"question", "last"} <= set(words)
+
+
 @pytest.mark.parametrize(
     "run",
     ["ภาษาไทยไม่เว้นวรรคระหว่างคำ" * 6, "a" * 200],
@@ -215,6 +292,83 @@ def test_links_keep_their_addresses():
         ("https://example.com/t", "cell"),
         ("mailto:a@example.com", "mail"),
     ]
+
+
+_CODE = "<pre><code>x = 1\n</code></pre>"
+
+
+def _lines(body: str) -> list[tuple[str, float]]:
+    response = _client().post("/api/chat-export/pdf", json = {"title": "x", "html": body})
+    assert response.status_code == 200
+    with pymupdf.open("pdf", response.content) as document:
+        return [
+            ("".join(span["text"] for span in line["spans"]), line["bbox"][0])
+            for page in document
+            for block in page.get_text("dict")["blocks"]
+            for line in block.get("lines", [])
+        ]
+
+
+def test_steps_split_by_code_keep_their_numbers():
+    body = (
+        f"<ol><li>Make</li></ol>{_CODE}"
+        f'<ol start="2"><li>Install <strong>it</strong></li></ol>{_CODE}'
+        '<ol start="3">\n<li><p>Run</p>\n<p>Second paragraph</p>\n</li>\n<li><p>Stop</p>\n</li>\n</ol>'
+    )
+    lines = dict(_lines(body))
+    steps = ["1. Make", "2. Install it", "3. Run", "4. Stop"]
+    assert set(steps) <= set(lines)
+    assert max(lines[step] for step in steps) - min(lines[step] for step in steps) < 0.2
+    assert lines["Second paragraph"] > lines["3. Run"] + 10
+
+
+@pytest.mark.parametrize(
+    "start, items, expected",
+    [
+        ("0", 2, ["0. item", "1. item"]),
+        ("9", 2, ["9. item", "10. item"]),
+        ("1999", 1, ["1999. item"]),
+        ("999999999", 1, ["999999999. item"]),
+        ("1", 1001, ["1. item", "100. item", "1001. item"]),
+    ],
+)
+def test_list_numbers_are_whole(start, items, expected):
+    body = f'<ol start="{start}">' + "<li>item</li>" * items + "</ol>"
+    lines = dict(_lines(body))
+    assert set(expected) <= set(lines)
+    assert min(lines[number] for number in expected) >= 59.9
+
+
+def test_nested_lists_keep_their_own_numbers():
+    body = (
+        f'<ol start="3"><li>outer<ol><li>one</li></ol></li><li>next<ol start="7"><li>seven{_CODE}'
+        f"after</li></ol></li><li>{_CODE}</li><li></li><li><h3>Title</h3></li></ol>"
+    )
+    text = [line.strip() for line, _ in _lines(body)]
+    order = ["3. outer", "1. one", "4. next", "7. seven", "after", "5.", "6.", "7. Title"]
+    assert [line for line in text if line in order] == order
+
+
+def test_done_and_open_tasks_differ():
+    body = (
+        '<ul><li><input checked="" disabled="" type="checkbox"> Read</li>'
+        '<li><input disabled="" type="checkbox"> Write</li></ul>'
+        '<ol start="2"><li><input checked="" disabled="" type="checkbox"> Ship</li></ol>'
+    )
+    text = "\n".join(line for line, _ in _lines(body))
+    for needle in ("\u2611 Read", "\u2610 Write", "2. \u2611 Ship"):
+        assert needle in text
+
+
+def test_formulas_copy_as_written():
+    tex = "$$\n\\begin{aligned}\na &= b \\\\\n&\\iff \\text{difference}\n\\end{aligned}\n$$"
+    body = (
+        '<p>So <span class="formula">$\\{1, n\\}$</span>:</p>'
+        f'<p><span class="formula formula-display">{html.escape(tex)}</span></p>'
+    )
+    text = "\n".join(line for line, _ in _lines(body))
+    assert "So $\\{1, n\\}$:" in text
+    assert tex in text
 
 
 def test_only_data_images_embed(tmp_path):

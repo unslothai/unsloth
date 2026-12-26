@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Warm-window edge cases: stale epochs, torn hardware verdicts, and shutdown/detection races."""
-
 from __future__ import annotations
 
 import ast
@@ -20,7 +18,6 @@ import contextlib
 
 
 def _health_check_ast():
-    """main.py's ``health_check`` coroutine, parsed rather than imported."""
     tree = ast.parse((_BACKEND / "main.py").read_text(encoding = "utf-8"))
     return next(
         node
@@ -31,7 +28,6 @@ def _health_check_ast():
 
 @contextlib.contextmanager
 def _restores_hardware_verdict():
-    """Hand the hardware module back the verdict it had, whatever the test publishes over it."""
     from utils.hardware import hardware as hw
 
     saved = (hw.DEVICE, hw.CHAT_ONLY, hw.CHAT_ONLY_REASON, hw.IS_ROCM)
@@ -52,24 +48,24 @@ import utils.hardware.hardware as hw  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _torch_import_state(monkeypatch):
-    """_has_torch() caches a failed import per detection epoch (TORCH_IMPORT_ERROR + _TORCH_IMPORT_FAILED_EPOCH).
-    Restore both after every test and start each from "no failure cached", so a broken-torch test cannot leave
-    the epoch behind for the next one to short-circuit on (the tests below only ever restored the error)."""
+    """_has_torch() caches a failed import per detection epoch; reset both so no test inherits it."""
     monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", None)
     monkeypatch.setattr(hw, "_TORCH_IMPORT_FAILED_EPOCH", None)
 
 
 class _NeverStarts:
-    """Stand-in for threading.Thread that records the call and runs nothing."""
-
     def start(self) -> None:
         return None
 
 
+def _replace_thread(monkeypatch, module, thread) -> None:
+    # Only what `module` sees: background work of an earlier test may start threads meanwhile.
+    seen = types.SimpleNamespace(**{**vars(threading), "Thread": thread})
+    monkeypatch.setattr(module, "threading", seen)
+
+
 def test_the_cached_path_does_not_look_like_a_redetect(monkeypatch):
-    """get_device() on a warm process must not advance the generation counter:
-    _refresh_static_models_if_stale() reads a change as a re-detection, so counting cache
-    hits made any GPU or export helper rebuild the curated defaults and log falsely."""
+    """A changed DETECTION_GENERATION reads as a re-detection, so cache hits must not bump it."""
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CPU, raising = False)
     before = hw.DETECTION_GENERATION
     for _ in range(5):
@@ -81,7 +77,6 @@ def test_the_cached_path_does_not_look_like_a_redetect(monkeypatch):
 
 
 def test_a_real_detection_still_advances_the_generation(monkeypatch):
-    """Negative control: the counter must still move when detection runs."""
     monkeypatch.setattr(hw, "DEVICE", None, raising = False)
     calls: list[int] = []
 
@@ -98,7 +93,6 @@ def test_a_real_detection_still_advances_the_generation(monkeypatch):
 
 
 def test_the_completion_event_is_published_on_the_cached_path_too(monkeypatch):
-    """The event is not the counter: a late waiter must still find it set."""
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CPU, raising = False)
     hw.DETECTION_COMPLETE.clear()
     try:
@@ -109,7 +103,6 @@ def test_the_completion_event_is_published_on_the_cached_path_too(monkeypatch):
 
 
 def test_a_failed_redetect_restores_the_whole_published_verdict(monkeypatch):
-    """A failed re-detect must restore the whole verdict, or health serves a torn chat_only_reason."""
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CPU, raising = False)
     monkeypatch.setattr(hw, "CHAT_ONLY", True, raising = False)
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", "mlx_unavailable", raising = False)
@@ -139,7 +132,6 @@ def test_a_failed_redetect_restores_the_whole_published_verdict(monkeypatch):
 
 
 def test_a_successful_redetect_publishes_the_new_verdict(monkeypatch):
-    """Negative control: the restore must not undo a pass that worked."""
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CPU, raising = False)
     monkeypatch.setattr(hw, "CHAT_ONLY", True, raising = False)
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", "mlx_unavailable", raising = False)
@@ -159,7 +151,6 @@ def test_a_successful_redetect_publishes_the_new_verdict(monkeypatch):
 
 
 def test_building_the_orchestrator_makes_no_outbound_request():
-    """Orchestrator __init__ must not start the ranking fetch; it hit huggingface.co on every boot."""
     tree = ast.parse(
         (_BACKEND / "core" / "inference" / "orchestrator.py").read_text(encoding = "utf-8")
     )
@@ -171,7 +162,7 @@ def test_building_the_orchestrator_makes_no_outbound_request():
     init = next(
         node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "__init__"
     )
-    # Scan both names: the fetch now starts through the public wrapper.
+    # Scan both names: either one in __init__ would start the fetch.
     _BOOT_FETCH_NAMES = ("_fetch_top_models", "_start_top_models_fetch")
     offenders = [
         sub.attr
@@ -186,7 +177,6 @@ def test_building_the_orchestrator_makes_no_outbound_request():
 
 
 def test_the_ranking_fetch_is_started_by_the_first_reader():
-    """...but it must still be reachable, or the extra choices never load."""
     tree = ast.parse(
         (_BACKEND / "core" / "inference" / "orchestrator.py").read_text(encoding = "utf-8")
     )
@@ -213,7 +203,7 @@ def test_the_ranking_fetch_is_started_by_the_first_reader():
     ],
 )
 def test_the_ranking_fetch_starts_no_thread_when_offline(monkeypatch, env):
-    """A raw httpx.get ignores offline env vars, so each accepted offline spelling must skip it."""
+    """A raw httpx.get ignores offline env vars, so each offline spelling must skip it."""
     from core.inference import orchestrator as orch
 
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
@@ -222,11 +212,8 @@ def test_the_ranking_fetch_starts_no_thread_when_offline(monkeypatch, env):
         monkeypatch.setenv(key, value)
 
     started = []
-    monkeypatch.setattr(
-        orch.threading,
-        "Thread",
-        lambda *a, **kw: started.append(kw.get("name")) or _NeverStarts(),
-        raising = True,
+    _replace_thread(
+        monkeypatch, orch, lambda *a, **kw: started.append(kw.get("name")) or _NeverStarts()
     )
 
     instance = object.__new__(orch.InferenceOrchestrator)
@@ -237,18 +224,14 @@ def test_the_ranking_fetch_starts_no_thread_when_offline(monkeypatch, env):
 
 
 def test_the_ranking_fetch_still_runs_when_online(monkeypatch):
-    """Negative control: nothing above may have disabled the fetch outright."""
     from core.inference import orchestrator as orch
 
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
 
     started = []
-    monkeypatch.setattr(
-        orch.threading,
-        "Thread",
-        lambda *a, **kw: started.append(kw.get("name")) or _NeverStarts(),
-        raising = True,
+    _replace_thread(
+        monkeypatch, orch, lambda *a, **kw: started.append(kw.get("name")) or _NeverStarts()
     )
 
     instance = object.__new__(orch.InferenceOrchestrator)
@@ -259,7 +242,6 @@ def test_the_ranking_fetch_still_runs_when_online(monkeypatch):
 
 
 def _async_offloaded_names(path: Path, function: str) -> set[str]:
-    """Names this async function hands to asyncio.to_thread."""
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     fn = next(
         node
@@ -281,9 +263,6 @@ def _async_offloaded_names(path: Path, function: str) -> set[str]:
 
 @pytest.mark.parametrize("function", ["_openai_catalog_objects", "openai_retrieve_model"])
 def test_the_openai_model_listing_reaches_the_singleton_off_loop(function):
-    """_openai_model_objects() is sync and calls get_inference_backend(). Left inline, an
-    early GET /v1/models held the loop for the rest of the torch import, and the offload
-    further down could not help: the call had already happened."""
     path = _BACKEND / "routes" / "inference.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     names = {node.name for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)}
@@ -293,9 +272,7 @@ def test_the_openai_model_listing_reaches_the_singleton_off_loop(function):
 
 
 def test_the_model_config_capability_block_runs_off_loop():
-    """is_vision_model() reaches _detection_sets(), so it cannot run inline. Pins the
-    property, not a helper name: the handler body must not call the probes, and whatever
-    the worker runs must."""
+    """Pins the property, not a helper name: the handler must not call the probes inline."""
     path = _BACKEND / "routes" / "models.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     fn = next(
@@ -342,7 +319,6 @@ def test_the_model_config_capability_block_runs_off_loop():
 
 
 def test_post_warm_order_keeps_mlx_selfheal_and_linked_folder_startup():
-    """Removing the RAG warm must not drop either remaining lifecycle action."""
     tree = ast.parse((_BACKEND / "main.py").read_text(encoding = "utf-8"))
     fn = next(
         node
@@ -386,7 +362,6 @@ def test_the_torch_kill_switch_leaves_linked_folder_sync_running(monkeypatch):
 
 
 def test_the_purge_rechecks_before_touching_sys_modules():
-    """A racing retry republishes the parent; do not strip modules under it."""
     src = (_BACKEND / "utils" / "torch_warmup.py").read_text(encoding = "utf-8")
     tree = ast.parse(src)
     fn = next(
@@ -414,7 +389,6 @@ def test_the_purge_rechecks_before_touching_sys_modules():
 
 
 def test_the_purge_stops_when_the_parent_reappears(monkeypatch):
-    """Behavioural half of the guard above, not just its shape."""
     import utils.torch_warmup as warmup
 
     popped: list[str] = []
@@ -440,7 +414,6 @@ def test_the_purge_stops_when_the_parent_reappears(monkeypatch):
 
 
 def test_the_purge_still_cleans_an_uncontested_failure(monkeypatch):
-    """Negative control: the guards must not disable the purge outright."""
     import utils.torch_warmup as warmup
 
     fake = {"pkg.a": object(), "pkg.b": object()}
@@ -453,15 +426,18 @@ def test_the_purge_still_cleans_an_uncontested_failure(monkeypatch):
 
 
 def test_threading_import_is_present_for_the_lazy_fetch():
-    """The lazy start puts up its own thread; keep the import it needs."""
     src = (_BACKEND / "core" / "inference" / "orchestrator.py").read_text(encoding = "utf-8")
     assert "import threading" in src
     assert isinstance(threading.Lock(), type(threading.Lock()))
 
 
-def test_shutdown_stands_the_post_warm_thread_down(monkeypatch):
-    """Work must not start for an application that has already stopped. The worker is parked
-    in join_background_warm(), so a shutdown before the warm finishes reaches it no other way."""
+@pytest.fixture
+def _hardware_warm(monkeypatch):
+    import main as main_mod
+    monkeypatch.setattr(main_mod, "_startup_ml_warmup_features", frozenset({"hardware"}))
+
+
+def test_shutdown_stands_the_post_warm_thread_down(monkeypatch, _hardware_warm):
     import main as main_mod
 
     ran: list[str] = []
@@ -486,8 +462,7 @@ def test_shutdown_stands_the_post_warm_thread_down(monkeypatch):
     assert ran == [], f"post-warm work ran after shutdown: {ran}"
 
 
-def test_the_post_warm_thread_still_works_without_a_shutdown(monkeypatch):
-    """Negative control: standing down must not become never running."""
+def test_the_post_warm_thread_still_works_without_a_shutdown(monkeypatch, _hardware_warm):
     import main as main_mod
     import utils.mlx_repair as mlx_mod
 
@@ -503,9 +478,7 @@ def test_the_post_warm_thread_still_works_without_a_shutdown(monkeypatch):
     assert ran == ["mlx", "folders"]
 
 
-def test_a_restart_gets_its_own_worker_while_the_old_one_is_parked(monkeypatch):
-    """The replacement must do the work, not inherit a refusal: refusing while the old worker sat
-    parked in the join left the restart with nothing."""
+def test_a_restart_gets_its_own_worker_while_the_old_one_is_parked(monkeypatch, _hardware_warm):
     import main as main_mod
     import utils.mlx_repair as mlx_mod
 
@@ -542,8 +515,7 @@ def test_a_restart_gets_its_own_worker_while_the_old_one_is_parked(monkeypatch):
     assert ran == ["mlx", "folders"], f"the restarted lifespan did not get its deferred work: {ran}"
 
 
-def test_only_the_current_generation_does_the_work(monkeypatch):
-    """Two parked workers, one retired: exactly one must proceed."""
+def test_only_the_current_generation_does_the_work(monkeypatch, _hardware_warm):
     import main as main_mod
     import utils.mlx_repair as mlx_mod
 
@@ -568,7 +540,6 @@ def test_only_the_current_generation_does_the_work(monkeypatch):
 
 
 def test_shutdown_does_not_wait_for_the_post_warm_thread():
-    """Retiring must not join: a join would hold shutdown for the rest of the ML stack import."""
     tree = ast.parse((_BACKEND / "main.py").read_text(encoding = "utf-8"))
     fn = next(
         node
@@ -584,7 +555,6 @@ def test_shutdown_does_not_wait_for_the_post_warm_thread():
 
 
 def test_the_lifespan_stops_the_post_warm_thread_on_shutdown():
-    """Guard the wiring: the signal has to actually be sent."""
     tree = ast.parse((_BACKEND / "main.py").read_text(encoding = "utf-8"))
     fn = next(
         node
@@ -601,7 +571,6 @@ def test_the_lifespan_stops_the_post_warm_thread_on_shutdown():
 
 
 def test_health_will_not_publish_a_verdict_mid_redetect(monkeypatch):
-    """Health must not publish mid-redetect: the SPA caches the first device_type reply as final."""
     import main as main_mod
 
     hw_mod = main_mod._hw_module
@@ -618,7 +587,6 @@ def test_health_will_not_publish_a_verdict_mid_redetect(monkeypatch):
 
 
 def test_health_snapshot_rejects_a_torn_read(monkeypatch):
-    """Event set but DEVICE gone is the shutdown/detector race, not an answer."""
     import main as main_mod
 
     hw_mod = main_mod._hw_module
@@ -628,14 +596,12 @@ def test_health_snapshot_rejects_a_torn_read(monkeypatch):
 
 
 def test_health_snapshot_returns_a_settled_verdict(monkeypatch):
-    """Negative control: a settled verdict must still be publishable."""
     import main as main_mod
 
     hw_mod = main_mod._hw_module
     monkeypatch.setattr(hw_mod, "DEVICE", hw_mod.DeviceType.CPU, raising = False)
     monkeypatch.setattr(hw_mod, "CHAT_ONLY", True, raising = False)
     monkeypatch.setattr(hw_mod, "CHAT_ONLY_REASON", "mlx_unavailable", raising = False)
-    # Pin the detail too: _hardware_snapshot reads four fields.
     monkeypatch.setattr(hw_mod, "CHAT_ONLY_DETAIL", None, raising = False)
     hw_mod.DETECTION_COMPLETE.set()
     assert main_mod._hardware_snapshot() == (True, "mlx_unavailable", None, False)
@@ -655,7 +621,6 @@ def test_health_snapshot_returns_a_settled_verdict(monkeypatch):
 
 
 def test_health_rereads_the_verdict_after_authentication():
-    """The bearer check is an await, so the pre-auth answer must be revalidated."""
     fn = _health_check_ast()
     snapshots = [
         sub.lineno
@@ -673,14 +638,13 @@ def test_health_rereads_the_verdict_after_authentication():
 
 
 def test_detection_wait_requires_a_device_not_just_the_event():
-    """Event-set-with-DEVICE-None must send the caller to a fresh detection."""
     tree = ast.parse((_BACKEND / "main.py").read_text(encoding = "utf-8"))
     fn = next(
         node
         for node in ast.walk(tree)
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "_await_hardware_detection"
     )
-    # Match the executable form: the docstring names DEVICE too, so text search passes on prose.
+    # Match the AST: the docstring names DEVICE too, so a text search passes on prose.
     device_tests = [
         sub
         for sub in ast.walk(fn)
@@ -713,9 +677,6 @@ def test_detection_wait_requires_a_device_not_just_the_event():
 
 
 def test_the_delete_guard_runs_off_the_event_loop():
-    """Both load-state guards must go to a worker, in one hop.
-    _inference_backend_blocks_delete() is sync and reaches get_inference_backend(), whose
-    cold build waits on detection: inline, an authed DELETE held the loop for the import."""
     path = _BACKEND / "hub" / "services" / "models" / "deletion.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     fn = next(
@@ -742,8 +703,6 @@ def test_the_delete_guard_runs_off_the_event_loop():
 
 
 def test_the_delete_guard_keeps_its_short_circuit_and_fail_closed():
-    """The offload must not change the guard: the `or` short-circuits on a GGUF model, and an
-    unreadable load state must raise, not unlink weights under a live process."""
     path = _BACKEND / "hub" / "services" / "models" / "deletion.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     helper = next(
@@ -819,7 +778,6 @@ def test_health_does_not_kick_detection_when_the_warm_is_off(monkeypatch):
 
 
 def test_health_still_kicks_detection_when_the_warm_is_on(monkeypatch):
-    """Negative control: the switch is what stops the kick, not the fix itself."""
     import asyncio as _asyncio
 
     import main as main_mod
@@ -850,8 +808,6 @@ def test_health_still_kicks_detection_when_the_warm_is_on(monkeypatch):
 
 
 def test_the_switch_still_reports_a_verdict_it_already_has(monkeypatch):
-    """Not kicking is not the same as not answering: once something else has detected
-    (the first training or export call), health must stop answering provisionally."""
     import asyncio as _asyncio
 
     import main as main_mod
@@ -869,9 +825,6 @@ def test_the_switch_still_reports_a_verdict_it_already_has(monkeypatch):
 
 
 def test_the_standalone_vision_probe_runs_off_the_event_loop():
-    """GET /api/models/check-vision must not build the registry sets inline. The sets behind
-    is_vision_model() are lazy now, so the first call either imports transformers or waits
-    on _DETECTION_SETS_LOCK while the warm holds it. Both park uvicorn."""
     path = _BACKEND / "routes" / "models.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     fn = next(
@@ -921,9 +874,6 @@ def test_the_standalone_vision_probe_runs_off_the_event_loop():
 
 
 def test_the_ranking_fetch_uses_the_shared_offline_check():
-    """HF_HUB_OFFLINE=true and TRANSFORMERS_OFFLINE are offline here too. Every other offline
-    read goes through hf_env_offline(); a literal "1" comparison leaves a boot that set any
-    other accepted spelling making a raw outbound httpx.get to Hugging Face."""
     path = _BACKEND / "core" / "inference" / "orchestrator.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     fn = next(
@@ -953,7 +903,6 @@ def test_the_ranking_fetch_uses_the_shared_offline_check():
 
 
 def test_the_shared_offline_check_accepts_the_other_spellings(monkeypatch):
-    """The helper the guard now uses has to be the broader one, not a rename."""
     from utils.utils import hf_env_offline
 
     for var, value in (
@@ -973,7 +922,6 @@ def test_the_shared_offline_check_accepts_the_other_spellings(monkeypatch):
 
 
 def test_shutdown_resets_chat_only_with_the_detection_event():
-    """Shutdown must reset CHAT_ONLY with DEVICE, or a second lifespan reports a stale capability."""
     import asyncio as _asyncio
 
     from utils import lifespan_shutdown as shutdown_mod
@@ -998,8 +946,6 @@ def test_shutdown_resets_chat_only_with_the_detection_event():
 
 
 class _FakeHardwareModule:
-    """The minimal hardware surface run_lifespan_shutdown touches."""
-
     def __init__(self) -> None:
         self.DEVICE = None
         self.CHAT_ONLY = True
@@ -1009,7 +955,6 @@ class _FakeHardwareModule:
 
 
 async def _run_shutdown(shutdown_mod, hw_mod) -> None:
-    """Drive run_lifespan_shutdown with everything but the hardware reset stubbed."""
     await shutdown_mod.run_lifespan_shutdown(
         terminate_downloads = lambda: None,
         clear_compiled_cache = lambda: None,
@@ -1018,8 +963,6 @@ async def _run_shutdown(shutdown_mod, hw_mod) -> None:
 
 
 def test_the_post_warm_worker_rechecks_before_each_action():
-    """One check after the join leaves a shutdown window around each remaining action.
-    A generation read before MLX repair and linked-folder startup keeps a stopped lifespan cold."""
     tree = ast.parse((_BACKEND / "main.py").read_text(encoding = "utf-8"))
     fn = next(
         node
@@ -1041,7 +984,6 @@ def test_the_post_warm_worker_rechecks_before_each_action():
 
 
 def test_the_retirement_check_reads_the_live_generation(monkeypatch):
-    """It has to compare against the current counter, not a captured one."""
     import main as main_mod
 
     monkeypatch.setattr(main_mod, "_post_warm_current_generation", lambda: 7, raising = True)
@@ -1053,9 +995,6 @@ def test_the_retirement_check_reads_the_live_generation(monkeypatch):
 
 
 def test_the_saved_gpu_override_check_runs_off_the_event_loop():
-    """The auto-switch path reaches this before any explicit-gpu_ids offload, and
-    resolve_requested_gpu_ids() calls get_device() itself, so both wait on the
-    detection lock while the warm imports torch."""
     path = _BACKEND / "routes" / "inference.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     fn = next(
@@ -1096,7 +1035,6 @@ def test_the_saved_gpu_override_check_runs_off_the_event_loop():
 
 
 def test_a_detection_retired_by_shutdown_does_not_publish(monkeypatch):
-    """Shutdown retires the epoch instead of locking, so a late detector cannot republish DEVICE."""
     monkeypatch.setattr(hw, "DEVICE", None, raising = False)
     monkeypatch.setattr(hw, "CHAT_ONLY", True, raising = False)
 
@@ -1119,7 +1057,6 @@ def test_a_detection_retired_by_shutdown_does_not_publish(monkeypatch):
 
 
 def test_a_detection_that_is_not_retired_still_publishes(monkeypatch):
-    """Negative control: the epoch gate must not block ordinary detection."""
     monkeypatch.setattr(hw, "DEVICE", None, raising = False)
     monkeypatch.setattr(hw, "CHAT_ONLY", True, raising = False)
 
@@ -1139,7 +1076,6 @@ def test_a_detection_that_is_not_retired_still_publishes(monkeypatch):
 
 
 def test_shutdown_retires_the_detection_epoch():
-    """run_lifespan_shutdown must move the epoch, not just clear the globals."""
     src = (_BACKEND / "utils" / "lifespan_shutdown.py").read_text(encoding = "utf-8")
     tree = ast.parse(src)
     fn = next(
@@ -1159,16 +1095,12 @@ def test_shutdown_retires_the_detection_epoch():
 
 
 def test_the_mcp_status_tool_reads_hardware_off_the_event_loop():
-    """get_gpu_utilization() reaches detection, which blocks on the warm import. The MCP tools
-    must not call it at all: studio_status reads /api/train/hardware, whose route runs it in a
-    worker thread."""
     sources = [_BACKEND / "mcp_server.py", *sorted((_BACKEND / "studio_mcp").rglob("*.py"))]
     for path in sources:
         tree = ast.parse(path.read_text(encoding = "utf-8"))
         named = [
             node
             for node in ast.walk(tree)
-            # A name, an attribute, or a name imported from a module.
             if "get_gpu_utilization" in (getattr(node, "id", None), getattr(node, "attr", None))
             or isinstance(node, ast.ImportFrom)
             and "get_gpu_utilization" in [alias.name for alias in node.names]
@@ -1187,7 +1119,6 @@ def test_the_mcp_status_tool_reads_hardware_off_the_event_loop():
 
 
 def test_an_authed_reply_drops_the_provisional_marker():
-    """base is built before the bearer await, so its marker can be out of date."""
     fn = _health_check_ast()
     pops = [
         sub
@@ -1204,7 +1135,6 @@ def test_an_authed_reply_drops_the_provisional_marker():
 
 
 def test_health_marks_a_deferred_detection_as_deferred(monkeypatch):
-    """With the warm off nothing settles, so a poller must be told to stop."""
     fn = _health_check_ast()
     keys = {
         sub.slice.value
@@ -1221,8 +1151,6 @@ def test_health_marks_a_deferred_detection_as_deferred(monkeypatch):
 
 
 def test_the_warm_stops_after_a_stage_its_lifespan_no_longer_owns():
-    """Discarding the hardware verdict is not enough: inference_backend reaches get_device() and
-    would republish DEVICE after teardown."""
     tree = ast.parse((_BACKEND / "utils" / "torch_warmup.py").read_text(encoding = "utf-8"))
     fn = next(
         node
@@ -1245,7 +1173,6 @@ def test_the_warm_stops_after_a_stage_its_lifespan_no_longer_owns():
 
 
 def test_the_monitor_context_read_does_not_construct_the_backend():
-    """It is called inline from the OpenAI, Responses and Anthropic paths."""
     tree = ast.parse((_BACKEND / "routes" / "inference.py").read_text(encoding = "utf-8"))
     fn = next(
         node
@@ -1274,7 +1201,6 @@ def test_the_monitor_context_read_does_not_construct_the_backend():
 
 
 def test_the_peek_never_constructs():
-    """Behavioural: the peek must return None rather than build one."""
     from core.inference.orchestrator import peek_inference_backend
     import core.inference.orchestrator as orch
 
@@ -1288,7 +1214,6 @@ def test_the_peek_never_constructs():
 
 
 def test_the_metadata_cleanup_does_not_construct_the_backend():
-    """A metadata-only cleanup has no reason to import torch."""
     tree = ast.parse((_BACKEND / "routes" / "models.py").read_text(encoding = "utf-8"))
     fn = next(
         node
@@ -1314,9 +1239,6 @@ def test_the_metadata_cleanup_does_not_construct_the_backend():
 
 
 def test_the_research_probes_do_not_construct_the_backend():
-    """A durable research run resumes on the loop as soon as the port is recorded, and
-    calls these two sync probes inline, so a cold get_inference_backend() there parks
-    uvicorn on the torch import for the rest of the warm."""
     tree = ast.parse((_BACKEND / "core" / "research_runs.py").read_text(encoding = "utf-8"))
     for name in ("_loaded_context_length", "_local_model_ready"):
         fn = next(
@@ -1340,7 +1262,6 @@ def test_the_research_probes_do_not_construct_the_backend():
 
 
 def test_the_research_peek_answers_cold_without_constructing():
-    """Behavioural: with no orchestrator built, both probes answer and build nothing."""
     import core.inference.orchestrator as orch
     from core import research_runs
 
@@ -1358,8 +1279,7 @@ def test_the_research_peek_answers_cold_without_constructing():
 
 
 class _DeferredThread:
-    """A Thread whose start() only schedules; the test calls run() later. That gap is the
-    race: the spawner has returned and shutdown has retired the epoch before the body runs."""
+    """start() only schedules; calling run_now() later reproduces shutdown beating the thread body."""
 
     instances: list = []
 
@@ -1384,7 +1304,6 @@ class _DeferredThread:
 
 
 def test_a_warm_delayed_past_shutdown_is_already_retired(monkeypatch):
-    """Bind the epoch at spawn, not in the thread, so a warm started before shutdown stays retired."""
     import utils.torch_warmup as warm
     from utils.hardware import hardware as hw
 
@@ -1406,7 +1325,6 @@ def test_a_warm_delayed_past_shutdown_is_already_retired(monkeypatch):
 
 
 def test_a_warm_that_owns_its_epoch_still_runs(monkeypatch):
-    """Negative control: the guard must not stop an ordinary warm."""
     import utils.torch_warmup as warm
 
     ran: list = []
@@ -1425,7 +1343,6 @@ def test_a_warm_that_owns_its_epoch_still_runs(monkeypatch):
 
 
 def test_a_detection_delayed_past_shutdown_does_not_publish(monkeypatch):
-    """Same race on the other spawner: start_background_detection()'s worker."""
     from utils.hardware import hardware as hw
 
     monkeypatch.setattr(hw, "DEVICE", None)
@@ -1445,8 +1362,7 @@ def test_a_detection_delayed_past_shutdown_does_not_publish(monkeypatch):
 
 
 def test_both_spawners_read_the_epoch_before_start():
-    """The epoch is read by the spawner and handed to the thread, never read inside it; the Thread
-    target may be indirect, so match the call by its spawner."""
+    """The Thread target may be indirect, so match the epoch read by its spawner."""
     readers = {"_detection_epoch", "current_detection_epoch"}
     for rel, spawner in (
         (("utils", "torch_warmup.py"), "start_background_warm"),
@@ -1505,8 +1421,6 @@ def test_both_spawners_read_the_epoch_before_start():
 
 
 def test_a_new_lifespan_warms_even_when_the_retired_one_is_still_running():
-    """Declining for a stale live warm leaves the new lifespan cold: a shutdown cannot reset the
-    latch and nothing retries, so a hand-off is needed."""
     import utils.torch_warmup as warm
     from utils.hardware import hardware as hw
 
@@ -1550,7 +1464,6 @@ def test_a_new_lifespan_warms_even_when_the_retired_one_is_still_running():
 
 
 def test_a_failed_forced_redetect_does_not_restore_a_retired_verdict():
-    """detect_hardware's failure path must check the epoch, or it restores a verdict shutdown cleared."""
     with _restores_hardware_verdict() as hw:
         hw.DEVICE = hw.DeviceType.MLX
         hw.CHAT_ONLY = True
@@ -1571,7 +1484,6 @@ def test_a_failed_forced_redetect_does_not_restore_a_retired_verdict():
 
 
 def test_a_failed_redetect_inside_its_own_lifespan_still_restores():
-    """Negative control: without a shutdown, the rollback must still happen."""
     with _restores_hardware_verdict() as hw:
         hw.DEVICE = hw.DeviceType.MLX
         hw.CHAT_ONLY = True
@@ -1593,7 +1505,6 @@ def test_a_failed_redetect_inside_its_own_lifespan_still_restores():
 
 
 def test_a_broken_torch_install_is_not_reported_as_a_host_without_a_gpu():
-    """A torch import that raises is a detection failure, not no_gpu; that misreports installed GPUs."""
     from utils.hardware import hardware as hw
 
     saved_error = hw.TORCH_IMPORT_ERROR
@@ -1614,8 +1525,6 @@ def test_a_broken_torch_install_is_not_reported_as_a_host_without_a_gpu():
 
 
 def test_an_absent_torch_is_still_just_absent():
-    """Negative control: a missing torch is not a broken install; only a ModuleNotFoundError naming
-    torch is narrow enough to trust; a plain ImportError is what a broken wheel raises."""
     from utils.hardware import hardware as hw
 
     saved_error = hw.TORCH_IMPORT_ERROR
@@ -1647,9 +1556,7 @@ def test_an_absent_torch_is_still_just_absent():
     ids = ["import_error_native_lib", "os_error_windows", "missing_submodule"],
 )
 def test_a_broken_torch_is_never_mistaken_for_an_absent_one(exc):
-    """ImportError is not a synonym for "not installed". Keying on the class reports a wheel
-    with unresolved CUDA libraries as a host with no GPU, sends export_capability() down
-    "install PyTorch" for one already installed, and re-runs the failing import every check."""
+    """A broken wheel raises ImportError too, so the class alone does not mean torch is absent."""
     from utils.hardware import hardware as hw
 
     saved_error = hw.TORCH_IMPORT_ERROR
@@ -1672,9 +1579,6 @@ def test_a_broken_torch_is_never_mistaken_for_an_absent_one(exc):
 
 
 def test_the_default_model_list_is_stamped_before_it_is_built():
-    """AST: read the generation first, or a stale list is tagged current forever.
-    get_default_models() settles detection and reads CHAT_ONLY, so a re-detection between
-    that and the stamp marks the pre-repair list as post-repair, permanently."""
     tree = ast.parse(
         (_BACKEND / "core" / "inference" / "orchestrator.py").read_text(encoding = "utf-8")
     )
@@ -1760,9 +1664,6 @@ def test_the_default_model_list_is_stamped_before_it_is_built():
 
 
 def test_a_redetect_during_the_bearer_await_leaves_the_reply_provisional():
-    """AST: the authed branch must mark the reply when the second snapshot is None. base
-    carries no chat_only_reason, so an unmarked reply is read as measured and stores
-    chat_only with reason null, stopping the sidebar's mlx_unavailable poll."""
     fn = _health_check_ast()
     branch = next(
         node
@@ -1788,7 +1689,6 @@ def test_a_redetect_during_the_bearer_await_leaves_the_reply_provisional():
 
 
 def test_the_unload_eviction_checks_are_offloaded():
-    """AST: both _unload_may_evict() calls reach the singleton, so neither runs inline."""
     tree = ast.parse((_BACKEND / "routes" / "inference.py").read_text(encoding = "utf-8"))
     inline = [
         sub.lineno
@@ -1813,7 +1713,6 @@ def test_the_unload_eviction_checks_are_offloaded():
 
 
 def test_a_stale_waiter_does_not_discard_the_new_lifespan_verdict():
-    """A stale detection waiter must discard only the verdict it produced, never the new lifespan's."""
     with _restores_hardware_verdict() as hw:
         stale_epoch = hw.current_detection_epoch()
         hw.invalidate_detection()
@@ -1836,7 +1735,6 @@ def test_a_stale_waiter_does_not_discard_the_new_lifespan_verdict():
 
 
 def test_a_retired_pass_that_did_detect_still_discards():
-    """Negative control: the discard must still fire for a verdict this call produced."""
     with _restores_hardware_verdict() as hw:
         hw.DEVICE = None
         hw.DETECTION_COMPLETE.clear()
@@ -1855,8 +1753,6 @@ def test_a_retired_pass_that_did_detect_still_discards():
 
 
 def test_the_warm_hands_its_epoch_to_detection():
-    """The pre-stage check is not enough: shutdown can land between the check and _DETECT_LOCK, so
-    detection reading the epoch itself would bind to the retirement it should lose to."""
     import utils.torch_warmup as warm
     from utils.hardware import hardware as hw_mod
 
@@ -1868,8 +1764,6 @@ def test_the_warm_hands_its_epoch_to_detection():
 
 
 def test_every_public_hardware_wrapper_accepts_what_it_delegates_to():
-    """utils.hardware wraps rather than re-exports, so signatures drift; a narrower wrapper raises
-    TypeError, which _run_stage catches and logs, skipping hardware detection."""
     import inspect
     import utils.hardware as pkg
     from utils.hardware import hardware as hw_mod
@@ -1894,8 +1788,6 @@ def test_every_public_hardware_wrapper_accepts_what_it_delegates_to():
 
 
 def test_the_warm_loop_passes_the_epoch_to_the_real_stage_only():
-    """_warm() binds the epoch onto the real hardware stage only; a patched _STAGES entry keeps the
-    zero-argument contract that other stages and test stubs rely on."""
     import utils.torch_warmup as warm
     from utils.hardware import hardware as hw
 
@@ -1927,9 +1819,6 @@ def test_the_warm_loop_passes_the_epoch_to_the_real_stage_only():
 
 
 def test_deleting_a_cached_model_does_not_construct_the_backend():
-    """A metadata-only delete has no reason to import torch. Off-loop already, so this is not
-    a stall; it is the kill switch defeated, and the warm window paying a torch import to
-    answer "nothing loaded"."""
     tree = ast.parse(
         (_BACKEND / "hub" / "services" / "models" / "deletion.py").read_text(encoding = "utf-8")
     )
@@ -1954,7 +1843,6 @@ def test_deleting_a_cached_model_does_not_construct_the_backend():
 
 
 def test_the_delete_guard_lets_a_delete_through_when_nothing_is_loaded():
-    """Behavioural: no orchestrator means no standard model, so nothing blocks."""
     import core.inference.orchestrator as orch
     from hub.services.models import deletion
 
@@ -1968,9 +1856,6 @@ def test_the_delete_guard_lets_a_delete_through_when_nothing_is_loaded():
 
 
 def test_the_warm_epoch_is_retired_before_any_shutdown_await():
-    """The coordinated warm has to be stopped at shutdown entry too. run_lifespan_shutdown()
-    invalidates, but only after several awaits, and a warm running through those keeps
-    building the inference backend and importing for a lifespan that has stopped."""
     tree = ast.parse((_BACKEND / "main.py").read_text(encoding = "utf-8"))
     fn = next(
         node
@@ -2006,8 +1891,6 @@ def test_the_warm_epoch_is_retired_before_any_shutdown_await():
 
 
 def test_the_post_warm_worker_is_retired_before_any_shutdown_await():
-    """The post-warm worker must be retired first, not merely early: a warm finishing during a later
-    shutdown await would still read the lifespan as current."""
     tree = ast.parse((_BACKEND / "main.py").read_text(encoding = "utf-8"))
     fn = next(
         node
@@ -2039,7 +1922,6 @@ def test_the_post_warm_worker_is_retired_before_any_shutdown_await():
 
 
 def test_a_finished_warm_still_holds_the_latch_inside_its_own_lifespan():
-    """A finished warm still latches repeat calls within its lifespan; only a retired epoch is stale."""
     import utils.torch_warmup as warm
 
     saved_thread, saved_epoch = warm._thread, warm._thread_epoch
@@ -2070,8 +1952,6 @@ def test_a_finished_warm_still_holds_the_latch_inside_its_own_lifespan():
 
 
 def test_an_offline_first_read_does_not_retire_the_ranking_fetch():
-    """Claiming the latch before the offline check disables the fetch for the process: an
-    offline boot or a force_hf_offline() scope then never picks the ranking up again."""
     tree = ast.parse(
         (_BACKEND / "core" / "inference" / "orchestrator.py").read_text(encoding = "utf-8")
     )
@@ -2104,7 +1984,6 @@ def test_an_offline_first_read_does_not_retire_the_ranking_fetch():
 
 
 def test_an_offline_read_leaves_the_fetch_available():
-    """Behavioural: offline must not consume the one-shot start."""
     import core.inference.orchestrator as orch
 
     started = []
@@ -2126,8 +2005,6 @@ def test_an_offline_read_leaves_the_fetch_available():
 
 
 def test_a_slow_refresh_cannot_overwrite_a_newer_default_list():
-    """Readers refreshing different generations must not commit out of order: a slow earlier reader
-    could finish later and leave its stale list looking current."""
     import core.inference.orchestrator as orch
     import utils.hardware.hardware as hw_mod
 
@@ -2158,7 +2035,6 @@ def test_a_slow_refresh_cannot_overwrite_a_newer_default_list():
 
 
 def test_a_refresh_whose_generation_moved_mid_build_does_not_commit():
-    """A list built against a generation that has since advanced is already stale."""
     import core.inference.orchestrator as orch
     import utils.hardware.hardware as hw_mod
 
@@ -2187,7 +2063,6 @@ def test_a_refresh_whose_generation_moved_mid_build_does_not_commit():
 
 
 def test_an_ordinary_refresh_still_happens():
-    """Negative control: a single reader on a newer generation must still refresh."""
     import core.inference.orchestrator as orch
     import utils.hardware.hardware as hw_mod
 
@@ -2209,8 +2084,6 @@ def test_an_ordinary_refresh_still_happens():
 
 
 def test_a_retired_worker_does_not_probe_before_being_discarded():
-    """A retired worker must discard before probing: a health-triggered thread reaching _DETECT_LOCK
-    after shutdown would import the ML stack for a stopped lifespan."""
     with _restores_hardware_verdict() as hw:
         hw.DEVICE = None
         hw.DETECTION_COMPLETE.clear()
@@ -2227,7 +2100,6 @@ def test_a_retired_worker_does_not_probe_before_being_discarded():
 
 
 def test_a_live_worker_still_probes():
-    """Negative control: an owner of the current epoch must detect as before."""
     with _restores_hardware_verdict() as hw:
         hw.DEVICE = None
         hw.DETECTION_COMPLETE.clear()
@@ -2245,7 +2117,6 @@ def test_a_live_worker_still_probes():
 
 
 def test_a_measured_authed_reply_drops_both_provisional_markers():
-    """A measured health reply must clear both provisional markers, or clients read a stale one."""
     fn = _health_check_ast()
     branch = next(
         node
@@ -2277,7 +2148,6 @@ def test_a_measured_authed_reply_drops_both_provisional_markers():
 
 
 def test_a_shutdown_inside_a_stage_cannot_republish_the_torn_down_verdict():
-    """Stage checks miss a mid-stage shutdown: get_device() takes no epoch, so it can republish."""
     with _restores_hardware_verdict() as hw:
         hw.DEVICE = None
         hw.DETECTION_COMPLETE.clear()
@@ -2300,7 +2170,6 @@ def test_a_shutdown_inside_a_stage_cannot_republish_the_torn_down_verdict():
 
 
 def test_a_nested_read_in_a_live_stage_still_publishes():
-    """Negative control: without a shutdown the scope changes nothing."""
     with _restores_hardware_verdict() as hw:
         hw.DEVICE = None
         hw.DETECTION_COMPLETE.clear()
@@ -2317,7 +2186,6 @@ def test_a_nested_read_in_a_live_stage_still_publishes():
 
 
 def test_the_scope_is_per_thread_and_restores_what_it_replaced():
-    """Nested, and invisible to other threads: an unrelated caller must not inherit it."""
     from utils.hardware import hardware as hw
 
     seen: dict = {}
@@ -2338,8 +2206,6 @@ def test_the_scope_is_per_thread_and_restores_what_it_replaced():
 
 
 def test_the_warm_runs_its_stages_inside_an_owning_scope():
-    """AST: the guard is the scope around the loop, not any one stage. A future stage that
-    reaches hardware some other way is covered only while the loop body stays inside it."""
     tree = ast.parse((_BACKEND / "utils" / "torch_warmup.py").read_text(encoding = "utf-8"))
     warm = next(
         node
@@ -2363,7 +2229,6 @@ def test_the_warm_runs_its_stages_inside_an_owning_scope():
 
 
 def test_the_mlx_self_heal_cannot_republish_into_a_stopped_lifespan():
-    """A late repair must not adopt the new epoch and publish into a stopped lifespan."""
     with _restores_hardware_verdict() as hw:
         hw.DEVICE = None
         hw.DETECTION_COMPLETE.clear()
@@ -2387,7 +2252,6 @@ def test_the_mlx_self_heal_cannot_republish_into_a_stopped_lifespan():
 
 
 def test_a_forced_redetect_with_no_shutdown_still_publishes():
-    """Negative control: detect_hardware keeps working outside a retired scope."""
     with _restores_hardware_verdict() as hw:
         hw.DEVICE = None
         hw.DETECTION_COMPLETE.clear()
@@ -2405,7 +2269,6 @@ def test_a_forced_redetect_with_no_shutdown_still_publishes():
 
 
 def test_the_mlx_worker_reads_its_epoch_before_start():
-    """Same spawn-time rule as the other workers: start() may not run for a while."""
     import utils.mlx_repair as repair
 
     captured: dict = {}
@@ -2437,16 +2300,12 @@ def test_the_mlx_worker_reads_its_epoch_before_start():
 
 
 def test_an_interrupted_purge_reports_only_what_it_removed():
-    """Returning the whole plan claims a clean slate the warm did not deliver: when another importer
-    republishes the parent, the loop bails and reports only what it removed."""
     from utils import torch_warmup
 
     package = "unsloth_purge_probe"
     names = [f"{package}.{leaf}" for leaf in ("a", "b", "c")]
 
     class _RacingModules(dict):
-        """sys.modules where another importer republishes the parent after one pop."""
-
         def pop(
             self,
             key,
@@ -2471,7 +2330,6 @@ def test_an_interrupted_purge_reports_only_what_it_removed():
 
 
 def test_a_late_repair_cannot_erase_the_restarted_lifespans_verdict():
-    """A stale forced pass must bail before touching state, or it wipes the restarted lifespan's verdict."""
     with _restores_hardware_verdict() as hw:
         stale_epoch = hw.current_detection_epoch()
         hw.invalidate_detection()
@@ -2496,7 +2354,6 @@ def test_a_late_repair_cannot_erase_the_restarted_lifespans_verdict():
 
 
 def test_a_repair_that_outlived_its_lifespan_still_reopens_train():
-    """Declining the stale pass must not strand a repaired Mac chat-only; _attempted is never revisited."""
     import utils.mlx_repair as repair
     with _restores_hardware_verdict() as hw:
         spawn_epoch = hw.current_detection_epoch()
@@ -2526,7 +2383,6 @@ def test_a_repair_that_outlived_its_lifespan_still_reopens_train():
 
 
 def test_a_cached_path_pass_does_not_publish_its_own_intermediate_state():
-    """Clear the event before mutating globals, or a cached waiter's set publishes intermediate state."""
     with _restores_hardware_verdict() as hw:
         hw.DEVICE = None
         hw.CHAT_ONLY = True

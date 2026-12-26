@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FrozenFp8Linear hands _scaled_mm a row-major first operand for any input layout: CUDA's _scaled_mm refuses a
-column-major mat1 ("self must be row_major"), so a transposed activation or grad_y must be made contiguous before
-it is quantised. CPU emulation of that contract, since the fp8 GEMM itself is CUDA-only."""
-
 from __future__ import annotations
 
 import pytest
@@ -15,7 +11,7 @@ import core.training.diffusion_frozen_fp8 as f8
 
 
 def _strict_scaled_mm(a, b):
-    # The CUDA _scaled_mm layout contract: mat1 row-major, mat2 column-major.
+    # CUDA _scaled_mm requires a row-major mat1 and column-major mat2.
     if not a.is_contiguous():
         raise RuntimeError("self must be row_major")
     if not b.t().is_contiguous():
@@ -56,7 +52,7 @@ def test_column_major_input_and_grad_match_contiguous():
 
 
 def test_batch_one_transposed_activation():
-    # (1, K, T).transpose(1, 2) reshapes to a column-major (T, K) view: the batch-1 case the audit names.
+    # This transpose reshapes column-major.
     layer = _layer()
     torch.manual_seed(2)
     x = torch.randn(1, 64, 40, dtype = torch.bfloat16).transpose(1, 2)

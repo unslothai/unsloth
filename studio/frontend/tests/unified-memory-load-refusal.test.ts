@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Unified-memory load refusal (#14267).
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test, { afterEach } from "node:test";
@@ -24,7 +22,7 @@ const {
 const images = await import("../src/features/images/api.ts");
 const video = await import("../src/features/video/api.ts");
 
-// Settles the load notice's background load-progress poll once a test's own stub is gone.
+// Answers the load notice's background progress poll after a test's stub is gone.
 const settledFetch = (async () =>
   new Response(JSON.stringify({ phase: "ready" }), {
     status: 200,
@@ -96,7 +94,6 @@ test("allow_oversized_load is sent only when the setting or a one-shot retry ask
     model_path: "m",
     allow_oversized_load: true,
   });
-  // An explicit value from the caller wins over the setting.
   assert.deepEqual(withAllowOversizedLoad({ model_path: "m", allow_oversized_load: false }), {
     model_path: "m",
     allow_oversized_load: false,
@@ -164,7 +161,6 @@ test("both pages offer Load anyway behind a confirmation, and the setting lives 
     assert.match(src, /p\.error_code/, page);
   }
   const dialog = readSrc("components/load-anyway-dialog.tsx");
-  // The toast action only opens the confirmation; Confirm is the one place that retries.
   assert.match(dialog, /onClick: \(\) => setPending\(\{ message, retry \}\)/);
   assert.match(dialog, /LOAD_ANYWAY_WARNING/);
   const section = readSrc("features/settings/components/model-memory-section.tsx");
@@ -177,7 +173,7 @@ test("a Load anyway retry from an older pick never starts once a newer pick or l
   const started: string[] = [];
   const pick = pickSeq.current;
   const stale = retryWhileCurrent(() => pick === pickSeq.current, () => started.push("old"));
-  pickSeq.current += 1; // the user picks another model before confirming
+  pickSeq.current += 1;
   stale();
   assert.equal(started.length, 0, "a stale confirm started the superseded model");
   const newer = pickSeq.current;
@@ -191,7 +187,6 @@ test("both pages gate every Load anyway retry on the pick and retire old prompts
   assert.match(dialog, /return \{ offer, dismiss, dialog \}/);
   for (const page of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
     const src = readSrc(page);
-    // The plan refusal's retry and the load refusal's retry both re-check the pick.
     assert.match(src, /offerLoadAnyway\(incompatible, retryWhileCurrent\(\(\) => pick === pickSeq\.current,/, page);
     assert.match(src, /retryWhileCurrent\(\s*\(\) => retryPick === pickSeq\.current && startLoad === loadSeq\.current,/, page);
     const beginPick = src.slice(src.indexOf("const beginPick = useCallback"));

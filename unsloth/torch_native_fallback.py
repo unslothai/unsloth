@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""torch 2.13 and 2.14: fall back when Triton cannot build its C helper (pytorch#196977, fixed in torch 2.15).
+"""Studio loads this file by path in processes that never import unsloth: standard library only at import."""
 
-They send an outer-product ``torch.bmm`` on a GPU (every rotary embedding) to a Triton kernel with no fallback.
-Standard library only at import: Studio loads this file by path in processes that never import unsloth."""
-
+import glob
 import inspect
 import logging
 import os
@@ -20,6 +18,8 @@ logger = logging.getLogger(__name__)
 _LOCK = threading.Lock()
 _DRIVER = {"ready": None, "log": logger}
 _MARK = "_unsloth_driver_checked"
+_BLOCKED = "Windows Smart App Control blocked"  # must match _windows_refused_libraries.py
+REFUSED_ENV = "UNSLOTH_TRITON_REFUSED"
 
 
 def _is_out_of_memory(exc):
@@ -29,20 +29,49 @@ def _is_out_of_memory(exc):
 
 
 def _what_is_missing(exc):
+    if _BLOCKED in str(exc):
+        return str(exc).rstrip(".")
     if sys.platform.startswith("linux"):
         cc = os.environ.get("CC")
         if cc is not None and shutil.which(cc) is None:
             return f"CC={cc!r} is not a program that can run; unset CC or set it to gcc"
         cc = cc or shutil.which("gcc") or shutil.which("clang")
-        if cc is None:
-            return "no C compiler was found; install gcc"
-        include = sysconfig.get_paths().get("include") or ""
-        if not os.path.isfile(os.path.join(include, "Python.h")):
-            version = f"{sys.version_info[0]}.{sys.version_info[1]}"
-            return f"Python.h is missing; install python{version}-dev (Fedora: python3-devel)"
         if isinstance(exc, subprocess.CalledProcessError):
             return f"the C compiler {cc} failed; reinstall it"
     return f"{type(exc).__name__}: {str(exc)[:200]}"
+
+
+def _what_to_install():
+    cc = os.environ.get("CC")
+    if not sys.platform.startswith("linux") or (cc is not None and shutil.which(cc) is None):
+        return None
+    include = sysconfig.get_paths().get("include") or ""
+    header = os.path.isfile(os.path.join(include, "Python.h"))
+    compiler = cc or shutil.which("gcc") or shutil.which("clang")
+    if compiler and header:
+        return None
+    major, minor = sys.version_info[:2]
+    python = f"python{major}.{minor}-dev"
+    # A new Arch (WSL, Docker) has no package lists, and Arch supports no -Sy without u.
+    lists = glob.glob("/var/lib/pacman/sync/*.db")
+    commands = {
+        "apt-get": ("sudo apt update && sudo apt install", python),
+        # python3-devel is Python 3.9 on RHEL 9 and 3.6 on openSUSE Leap.
+        "dnf": ("sudo dnf install", f"python{major}.{minor}-devel"),
+        "zypper": ("sudo zypper install", f"python{major}{minor}-devel"),
+        "pacman": ("sudo pacman -S" if lists else "sudo pacman -Syu", "python"),
+    }
+    install, python = commands.get(next(filter(shutil.which, commands), None), ("install", python))
+    if os.geteuid() == 0:
+        install = install.replace("sudo ", "")
+    names = ([] if compiler else ["gcc"]) + ([] if header else [python])
+    missing = (
+        "Python.h is missing. Install it" if compiler else "no C compiler was found. Install one"
+    )
+    command = " ".join([install, *names])
+    if header and os.geteuid() != 0:
+        command += " (without administrator rights: pip install ziglang)"
+    return missing, command
 
 
 def _driver_ready():
@@ -50,6 +79,12 @@ def _driver_ready():
     if ready is not None:
         return ready
     with _LOCK:
+        if _DRIVER["ready"] is None and os.environ.get(REFUSED_ENV) == "1":
+            _DRIVER["ready"] = False
+            _DRIVER["log"].info(
+                "Unsloth: Windows refused Triton earlier in this session, so PyTorch's standard kernels are used "
+                "(same maths, slower)."
+            )
         if _DRIVER["ready"] is None:
             try:
                 from triton.runtime import driver
@@ -59,11 +94,21 @@ def _driver_ready():
                 if _is_out_of_memory(exc):
                     raise
                 _DRIVER["ready"] = False
-                _DRIVER["log"].warning(
-                    "Unsloth: Triton cannot build its C helper, so torch.bmm uses PyTorch's standard kernel "
-                    "(same results): %s.",
-                    _what_is_missing(exc),
-                )
+                if _BLOCKED in str(exc):
+                    os.environ[REFUSED_ENV] = "1"
+                to_install = None if _BLOCKED in str(exc) else _what_to_install()
+                if to_install:
+                    _DRIVER["log"].warning(
+                        "Unsloth: Training is up to 5 times slower: %s: %s, then start again.",
+                        *to_install,
+                    )
+                else:
+                    _DRIVER["log"].warning(
+                        "Unsloth: Triton cannot %s its C helper, so PyTorch's standard kernels are used "
+                        "instead (same maths, slower): %s.",
+                        "load" if _BLOCKED in str(exc) else "build",
+                        _what_is_missing(exc),
+                    )
         return _DRIVER["ready"]
 
 

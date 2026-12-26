@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: the training regional compile pins inductor's per-process reduction picks (R0_BLOCK and the
-near-tied reduction configs), so same-seed runs in fresh processes run the same compiled forward."""
-
 from __future__ import annotations
 
 import pytest

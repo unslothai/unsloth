@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Ollama appends text after the last {{- end }} to every prompt, so templates must end there."""
-
 import ast
 import os
 import re
@@ -18,7 +16,6 @@ OLLAMA_TEMPLATES = runpy.run_path(os.path.join(UNSLOTH_DIR, "ollama_template_map
 
 
 def _hf_template(name):
-    # Read the literal from chat_templates.py without importing unsloth.
     with open(os.path.join(UNSLOTH_DIR, "chat_templates.py"), encoding = "utf-8") as f:
         tree = ast.parse(f.read())
     for node in tree.body:
@@ -67,7 +64,6 @@ def test_generation_prompt_matches_fine_tuning_template(name, hf_template, role_
     )
     assert hf_prompt.endswith(role_marker + "\n")
 
-    # Ollama ends the prompt with the role marker line plus the text after the last action.
     body = _template_body(OLLAMA_TEMPLATES[name])
     assert role_marker + "\n{{ end }}" in body
     ollama_suffix = body[body.rindex("}}") + 2 :]
@@ -75,7 +71,6 @@ def test_generation_prompt_matches_fine_tuning_template(name, hf_template, role_
 
 
 def test_qwen3_instruct_system_prompt_has_no_leading_newline():
-    # HF: "<|im_start|>system\n{system}", plus "\n\n" before "# Tools" only after a system prompt.
     body = _template_body(OLLAMA_TEMPLATES["qwen3-instruct"])
     assert "<|im_start|>system\n{{ if .System }}{{ .System }}\n{{- end }}" in body
     assert "{{- if .Tools }}{{ if .System }}\n\n{{ end }}# Tools" in body

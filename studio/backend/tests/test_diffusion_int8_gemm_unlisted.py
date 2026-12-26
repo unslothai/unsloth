@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unlisted-arch dispatch of the fused-dequant int8 GEMM (``diffusion_int8_gemm.unlisted_config``): an sm80+ arch with
-no ``_ARCH_CONFIG`` tile runs ``_FALLBACK_CONFIG`` only when it passes the bit-exact probe and is not slower than
-cuBLAS ``_int_mm``. Capability, probe and timer are faked, so these run on CPU."""
-
 from __future__ import annotations
 
 import pytest
@@ -12,6 +8,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from core.inference import diffusion_convrot_quant as cq
+from core.inference import diffusion_int8_cutlass as cut
 from core.inference import diffusion_int8_gemm as g8
 from core.inference import diffusion_qwenimage21_fused as qf
 
@@ -44,9 +41,11 @@ def _reset():
 def _clean(monkeypatch, tmp_path):
     for name in _ENVS:
         monkeypatch.delenv(name, raising = False)
-    # these tests count re-probes across simulated processes; the per-card store would answer them on a real GPU
+    # an installed INT8 library would serve the faked RTX 30
+    monkeypatch.setenv(cut.CUTLASS_ENV, "0")
+    # The per-card probe store would answer simulated re-probes on a real GPU.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
-    # pre-Triton-3.8 gate; 3.8+ is in test_diffusion_int8_gemm.py
+    # Forces the pre-Triton-3.8 gate.
     monkeypatch.setattr(g8, "_triton_at_least", lambda major, minor: False)
     monkeypatch.setattr(g8, "_race_cache_file", lambda: tmp_path / g8._RACE_CACHE_NAME)
     monkeypatch.setattr(g8, "_race_key", lambda index: f"card{index}")
@@ -109,7 +108,7 @@ class _Fake:
         ((8, 7), True),
         ((8, 9), False),
         ((9, 0), True),  # H100
-        ((10, 0), False),  # measured slower than cuBLAS
+        ((10, 0), False),  # Slower than cuBLAS.
         ((10, 3), False),
         ((12, 0), False),
         ((12, 1), True),
@@ -139,7 +138,7 @@ def test_kill_switches(monkeypatch, env):
     "timing, ok",
     [
         ({"fused": 10.0, "stock": 20.0}, True),
-        ({"fused": 20.0, "stock": 20.0}, True),  # a tie is not slower
+        ({"fused": 20.0, "stock": 20.0}, True),
         ({"fused": 30.0, "stock": 20.0}, False),
         (RuntimeError("capture failed"), False),
     ],
@@ -177,7 +176,7 @@ def test_decision_is_cached_per_device_and_the_switch_acts_between_loads(monkeyp
     monkeypatch.delenv(g8.INT8_GEMM_UNLISTED_ENV)
     assert g8.device_config(0) == g8._FALLBACK_CONFIG
     assert len(fake.probes) == n and len(fake.timed) == 1
-    assert g8.device_config(1) == g8._FALLBACK_CONFIG  # another card: its own probe and check
+    assert g8.device_config(1) == g8._FALLBACK_CONFIG
     assert len(fake.probes) == 2 * n and len(fake.timed) == 2
 
 
@@ -217,7 +216,6 @@ def test_rotated_linears_swap_only_with_both_kernels(monkeypatch, gemm, rot, swa
     monkeypatch.setattr(cq, "is_rocm_torch", lambda t: False)
     monkeypatch.setattr(qf, "is_rocm_torch", lambda t: False)
     assert g8.rotated_swapped(0) is swapped
-    # Qwen-Image-2.1 stock fusions (fused QKV, rotq_h16 via arm_rotated) stand down only when the swap takes them
     assert qf.arch_ok(torch.device("cuda", 0)) is not swapped
     assert qf._swap_covers(0) is swapped
     assert len(fake.timed) <= 1
@@ -225,8 +223,7 @@ def test_rotated_linears_swap_only_with_both_kernels(monkeypatch, gemm, rot, swa
 
 @pytest.mark.parametrize("timing", [{"fused": 10.0, "stock": 20.0}, {"fused": 30.0, "stock": 20.0}])
 def test_gate_takes_no_int8_fused_lock(monkeypatch, timing):
-    """``diffusion_int8_fused._finalize`` asks ``rotated_ff`` (so this gate) while holding its lock: a gate that
-    took it (``arm_rotated``) hung every load whose fused GEMM stayed off."""
+    """diffusion_int8_fused._finalize runs this gate holding its lock; taking it here hangs loads."""
     import threading
 
     from core.inference import diffusion_int8_fused as f8
@@ -300,12 +297,8 @@ def _swap(
 def test_swap_unlisted_with_rotq_h16_takes_every_linear(monkeypatch):
     count, recs = _swap(monkeypatch, gemm = True, rot = True)
     assert count == 3
-    assert [r[2] for r in recs] == [
-        False,
-        True,
-        True,
-    ]  # rotation fused into the act quant on the rotated ones
-    assert all(r[4] for r in recs)  # fused GEMM on all
+    assert [r[2] for r in recs] == [False, True, True]
+    assert all(r[4] for r in recs)
 
 
 def test_swap_unlisted_without_rotq_h16_leaves_rotated_linears_to_main(monkeypatch):
@@ -320,7 +313,6 @@ def test_swap_unlisted_slower_gemm_swaps_nothing(monkeypatch):
 
 
 def test_slower_gemm_keeps_the_fused_rotation_where_the_family_opts_in(monkeypatch):
-    """A lost GEMM latency check must not turn off the rotation kernel for an opted-in family."""
     monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
     count, recs = _swap(monkeypatch, gemm = False, rot = True, opt_in = True)
     assert count == 2
@@ -343,7 +335,6 @@ def test_rotation_without_gemm_kill_switch(monkeypatch, raw):
 
 @pytest.mark.parametrize("cap", [(10, 0), (10, 3)])
 def test_rotation_without_gemm_never_reaches_an_arch_the_gemm_skips(monkeypatch, cap):
-    """B200-class cards skip the Triton GEMM on purpose (``_UNLISTED_SKIP``), so no lost check can arm it."""
     monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
     lins, groups = _model()
     lins.__dict__[g8.ROTQ_WITHOUT_GEMM_ATTR] = True
@@ -366,7 +357,6 @@ def test_rotation_without_gemm_never_reaches_an_arch_the_gemm_skips(monkeypatch,
 
 
 def test_eager_exact_install_adds_no_rotation_only_swap(monkeypatch):
-    """``install_eager`` keeps the bit-identical routes only: a lost check swaps no rotation-only Linear there."""
     monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
     count, recs = _swap(monkeypatch, gemm = False, rot = True, opt_in = True, exact = True)
     assert count == 0 and recs == [None, None, None]
@@ -374,7 +364,6 @@ def test_eager_exact_install_adds_no_rotation_only_swap(monkeypatch):
 
 @pytest.mark.parametrize("exact", [True, False])
 def test_layer_split_rehome_keeps_the_install_exact_flag(monkeypatch, exact):
-    """The per-card re-swap after a layer split used to drop ``exact``, so an eager install could reach ``rotq_h16``."""
     lins, _ = _model()
     for m in lins:
         m.__dict__[g8._MARK] = g8._NO_PREV
@@ -432,12 +421,16 @@ def test_force_mode_after_a_loss_clears_the_verdict(monkeypatch):
     assert g8.gemm_lost_latency(0) is False
 
 
-_MEASURED = ("Flux3Transformer2DModel", "Flux2Transformer2DModel", "QwenImage21Transformer2DModel")
+_MEASURED = (
+    "Flux3Transformer2DModel",
+    "Flux2Transformer2DModel",
+    "QwenImage21Transformer2DModel",
+    "Krea2Transformer2DModel",
+)
 
 
 @pytest.mark.parametrize("cls", _MEASURED)
 def test_measured_families_keep_the_fused_rotation_after_a_lost_gemm_check(monkeypatch, cls):
-    """Lost sm86 check: generic speed layer families keep rotq_h16 by class (no family attribute)."""
     monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
     count, recs = _swap(monkeypatch, gemm = False, rot = True, cls = cls)
     assert count == 2 and recs[0] is None
@@ -465,7 +458,6 @@ def test_family_opt_in_keeps_eager_installs_exact(monkeypatch):
     [
         "FluxTransformer2DModel",
         "ZImageTransformer2DModel",
-        "Krea2Transformer2DModel",
         "QwenImageTransformer2DModel",
         "SomeOtherTransformer",
     ],
@@ -562,8 +554,6 @@ def test_stored_loss_counts_as_a_lost_verdict(monkeypatch):
 
 
 def test_a_raised_timer_never_reuses_an_earlier_tiles_loss(monkeypatch):
-    """A first decision lost the check on one tile; a later one on another tile whose timer raised leaves no verdict,
-    even though the card's timing dict still holds the first tile's numbers."""
     monkeypatch.setattr(g8, "_stored_latency", lambda index, slot: None)
     fake = _Fake(monkeypatch, (8, 6), timing = {"fused": 110.0, "stock": 100.0})
     tiles = iter([_L4_TILE, _A100_TILE])
@@ -624,7 +614,7 @@ _A100_TILE, _L4_TILE = g8._UNLISTED_RACE_TILES
 
 
 def test_race_tiles_fit_a_99kb_part_and_are_the_listed_tiles():
-    # sm86 / sm87 parts have 99 KB of shared memory per block; a tile over it would only drop out at the probe
+    # sm86/sm87 have 99 KB of shared memory per block.
     for bm, bn, bk, _gm, _warps, stages in g8._UNLISTED_RACE_TILES:
         assert (bm * bk + bk * bn) * (stages - 1) <= 99 * 1024
     assert set(g8._UNLISTED_RACE_TILES) <= set(g8._ARCH_CONFIG.values())
@@ -674,7 +664,7 @@ def test_the_race_winner_still_needs_the_latency_check(monkeypatch):
 
 def test_a_faster_tile_can_pass_the_check_the_fallback_fails(monkeypatch):
     fake = _Fake(monkeypatch, (8, 6), race = {_A100_TILE: 8.0})
-    # cuBLAS 20 us: the fallback (25 us) would keep it, the race winner (15 us) beats it
+    # cuBLAS 20 us: the fallback (25 us) loses to it, the race winner (15 us) beats it.
     monkeypatch.setattr(
         g8,
         "_unlisted_latency",
@@ -707,8 +697,8 @@ def test_race_winner_is_reused_by_the_next_process(monkeypatch):
     _reset()  # a new process: in-memory verdicts gone, the file stays
     fake.probes.clear()
     assert g8.device_config(0) == _L4_TILE
-    assert len(fake.raced) == 1  # no second race
-    assert fake.probes == [g8._FALLBACK_CONFIG, _L4_TILE]  # only the kept tile is probed again
+    assert len(fake.raced) == 1
+    assert fake.probes == [g8._FALLBACK_CONFIG, _L4_TILE]
 
 
 def test_a_kept_fallback_is_reused_without_probing_the_race_tiles(monkeypatch):
@@ -760,7 +750,7 @@ def test_race_switch_acts_between_loads_after_a_winner_is_kept(monkeypatch):
     assert fake.timed[-1] == g8._FALLBACK_CONFIG
     monkeypatch.delenv(g8.INT8_GEMM_RACE_ENV)
     assert g8.device_config(0) == _L4_TILE
-    assert len(fake.raced) == 1  # the kept winner, not a second race
+    assert len(fake.raced) == 1
 
 
 def test_cache_keeps_a_bounded_number_of_cards(monkeypatch, tmp_path):
@@ -808,7 +798,7 @@ class _Ev:
 
 
 def test_held_timing_skips_the_settle_window(monkeypatch):
-    # a part that runs 1 us per replay for the first 50 ms, then 2 us (clocked down): the held time is the slow one
+    # Runs 1 us per replay for 50 ms, then 2 us; the held time is the slow one.
     import time
 
     clock = [0.0]

@@ -11,7 +11,7 @@ from unsloth.trainer import UnslothTrainer
 
 def _model(nn):
     model = nn.Module()
-    model.proj = nn.Linear(128, 128)  # above bnb's 4096-element floor, so it stays 8-bit
+    model.proj = nn.Linear(128, 128)  # above bnb's 4096-element floor: stays 8-bit
     embed = nn.Module()
     embed.modules_to_save = nn.ModuleDict({"default": nn.Embedding(8000, 64)})
     inner = nn.Module()
@@ -36,7 +36,7 @@ def _optimizer(model, embedding_learning_rate):
     trainer.get_decay_parameter_names = MethodType(Trainer.get_decay_parameter_names, trainer)
     trainer.get_optimizer_cls_and_kwargs = Trainer.get_optimizer_cls_and_kwargs
     trainer.optimizer_cls_and_kwargs = None
-    # No model argument: Transformers 4.x's create_optimizer takes none; both use trainer.model.
+    # Transformers 4.x create_optimizer takes no model.
     if embedding_learning_rate is None:
         return Trainer.create_optimizer(trainer)
     return UnslothTrainer.create_optimizer(trainer)
@@ -56,3 +56,11 @@ def test_embedding_state_stays_32_bit_under_adamw_8bit(embedding_learning_rate):
     embedding = model.model.embed_tokens.modules_to_save["default"].weight
     assert optimizer.state[embedding]["state1"].dtype == torch.float32
     assert optimizer.state[model.proj.weight]["state1"].dtype == torch.uint8
+
+
+def test_embedding_overrides_do_not_reach_the_next_test():
+    bnb = pytest.importorskip("bitsandbytes")
+    manager = bnb.optim.GlobalOptimManager.get_instance()
+    assert not manager.pid2config
+    assert not manager.index2config
+    assert not manager.module_weight_config_triple

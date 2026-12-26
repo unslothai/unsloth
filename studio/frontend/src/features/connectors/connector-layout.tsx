@@ -123,7 +123,7 @@ export function ConnectorError({ children }: { children: ReactNode }) {
 export function SubpageHeader({ onBack, parent }: { onBack: () => void; parent?: string }) {
   const t = useT();
   return (
-    <header className="flex pe-8">
+    <header className="flex pe-8 group-data-stacked/settings:pe-0">
       <Button
         type="button"
         variant="ghost"

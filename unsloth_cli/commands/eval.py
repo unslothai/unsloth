@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 from importlib.metadata import PackageNotFoundError, version
-from importlib.util import find_spec
+from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path, PureWindowsPath
 from typing import Dict, List, Optional, Tuple
 
@@ -87,8 +87,7 @@ _LOCAL_SHARE_HOSTS = ("", ".", "?", "localhost", "127.0.0.1", "wsl$", "wsl.local
 
 
 def _is_network_share(path: str) -> bool:
-    """Same rule as unsloth_zoo.vision_utils._is_network_share, kept import-free: the hf and vllm
-    backends never import unsloth. On Windows a UNC path opens an SMB connection (NTLM leak)."""
+    """Same rule as unsloth_zoo.vision_utils._is_network_share, kept import-free."""
     if not _WINDOWS or not isinstance(path, str):
         return False
     p = path.replace("\\", "/")
@@ -102,8 +101,7 @@ def _is_network_share(path: str) -> bool:
 
 
 def _refuse_network_share_adapter_base(model: str, base: Optional[str]) -> None:
-    """A Hub adapter's base_model_name_or_path is chosen by the repo; never let it reach a share.
-    Local adapter folders and an explicit --base-model are the user's own and are left alone."""
+    """A Hub repo chooses this base model; never let it reach a network share."""
     if base and not Path(model).is_dir() and _is_network_share(base):
         _fail(
             f"The adapter {model} names a base model on a network share ({base!r}). Refusing to "
@@ -111,9 +109,19 @@ def _refuse_network_share_adapter_base(model: str, base: Optional[str]) -> None:
         )
 
 
+def _keep_onednn_off_broken_amx() -> None:
+    """Load by path: importing unsloth here would change the hf-backend evaluation."""
+    path = Path(__file__).resolve().parents[2] / "unsloth" / "_onednn_amx_env.py"
+    if sys.platform != "win32" or not path.is_file():
+        return
+    spec = spec_from_file_location("_unsloth_onednn_amx_env", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.install()
+
+
 def _guard_peft_bin_on_old_torch() -> None:
-    """The hf backend never imports unsloth, so its PEFT guard is absent: PEFT reads adapter_model.bin
-    with torch.load(weights_only=True), which runs code on torch < 2.6. Idempotent."""
+    """PEFT loads adapter_model.bin with weights_only=True, which can still run code on torch < 2.6."""
     try:
         import torch
         from packaging.version import Version
@@ -180,6 +188,21 @@ def _trained_in_4bit(model: str) -> bool:
     if isinstance(recorded, bool):
         return recorded
     return config.get("unsloth_training_method") != "lora"
+
+
+def _trained_base_kwargs(model: str) -> dict:
+    """from_pretrained kwargs of the low-bit base a Studio LoRA was trained on, else {}; on Mac/CPU Core reads "nvfp4" as plain 4-bit."""
+    if not (Path(model) / "adapter_config.json").is_file():
+        return {}
+    from unsloth_cli._inference import ensure_studio_backend_path
+
+    ensure_studio_backend_path(seed_cache_env = False)
+    from types import SimpleNamespace
+    from core.training.low_precision import base_precision_for_chat, base_precision_load_kwargs
+
+    adapter = SimpleNamespace(is_lora = True, path = Path(model).absolute())
+    precision = base_precision_for_chat(adapter, load_in_4bit = True)
+    return (base_precision_load_kwargs(precision) if precision else None) or {}
 
 
 def _has_tokenizer_files(model: str) -> bool:
@@ -320,13 +343,10 @@ def _adapter_rank(adapter_dir: str) -> int:
         patterns = {}
     names = _adapter_module_names(adapter_dir)
     if names:
-        # each saved module's rank as PEFT resolves it (first matching rank_pattern key, else r):
-        # unmatched or shadowed patterns do not count, and fused-expert A stacks (E * r rows) are not read as rank
+        # Fused-expert A stacks have E * r rows, so shapes are not read as rank.
         ranks = [_pattern_value(patterns, name, r) for name in names]
     else:
-        # no readable safetensors header (e.g. adapter_model.bin): keep every pattern that may match an adapted
-        # module (it matches a target as PEFT would, or it is a regex); only a literal name that matches no target
-        # module is known to match nothing
+        # Without a readable header, keep every pattern that may match an adapted module.
         targets = config.get("target_modules")
         targets = [t for t in targets if isinstance(t, str)] if isinstance(targets, list) else None
         ranks = [
@@ -373,12 +393,7 @@ def _vllm_scales_lora_per_module() -> bool:
 
 
 def _mixed_lora_scale(adapter_dir: str) -> bool:
-    """True when rank_pattern / alpha_pattern give a module a scale other than lora_alpha / r.
-
-    vLLM before 0.32 applies that one scale to every module, so such an adapter scores wrong.
-    Patterns are resolved per module like PEFT does, against the module names stored in the
-    adapter weights; without readable weights the pattern keys stand in for module names.
-    """
+    """vLLM before 0.32 applies one lora_alpha / r scale to every module."""
     config = _read_config(Path(adapter_dir) / "adapter_config.json") or {}
     ranks, alphas = config.get("rank_pattern") or {}, config.get("alpha_pattern") or {}
     if not isinstance(ranks, dict) or not isinstance(alphas, dict):
@@ -994,6 +1009,8 @@ def evaluate(
             f"--backend {backend}. Use --backend hf for multi-GPU evaluation."
         )
 
+    _keep_onednn_off_broken_amx()
+
     import inspect
 
     import lm_eval
@@ -1015,9 +1032,17 @@ def evaluate(
         if load_in_4bit:
             typer.echo("Note: --backend vllm loads 16-bit weights; --load-in-4bit has no effect.")
         load_in_4bit = False
+    base_kwargs = {}
     if load_in_4bit is None:
         load_in_4bit = _trained_in_4bit(model)
-        if not load_in_4bit:
+        if not load_in_4bit and backend == "unsloth":
+            base_kwargs = _trained_base_kwargs(model)
+        if base_kwargs:
+            typer.echo(
+                "Note: loading the base in the low-bit format this LoRA was trained on "
+                "(pass --no-load-in-4bit for 16-bit)."
+            )
+        elif not load_in_4bit:
             typer.echo(
                 "Note: loading in 16-bit, the precision this checkpoint was trained in "
                 "(pass --load-in-4bit to override)."
@@ -1155,6 +1180,7 @@ def evaluate(
             load_kwargs = dict(
                 max_seq_length = max_seq_length, load_in_4bit = load_in_4bit, token = hf_token or None
             )
+            load_kwargs.update(base_kwargs)
             adapter_vocab = None
             if effective_base and _has_tokenizer_files(model):
                 from transformers import AutoTokenizer
