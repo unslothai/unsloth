@@ -455,6 +455,16 @@ def _other_card_memory(device: Any, primary: Any) -> Any:
         )
 
 
+def cards_memory(pipe: Any, memory: Any) -> tuple:
+    """What ``admit`` reads: the card's memory, and the second card's where each runs half of every block."""
+    try:
+        stack = _two_card_stack(pipe)
+        others = [] if stack is None else stack._devices[1:]
+        return (memory, *(_other_card_memory(d, memory) for d in others))
+    except Exception:  # noqa: BLE001 - ``admit`` then keeps the check's own answer
+        return (memory,)
+
+
 def _runs_plain(pipe: Any) -> bool:
     """Studio's own forward on one card or in halves on two: the paths that know a store in system memory."""
     from .diffusion_layer_split_plan import applied_layer_split

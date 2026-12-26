@@ -125,6 +125,27 @@ def test_the_refusal_stays_where_the_edit_has_no_place(place, monkeypatch, why):
     assert not hp.active(backend._state.pipe)
 
 
+@pytest.mark.parametrize("comes", [True, False])
+def test_a_radeon_pair_is_asked_again_when_only_the_second_card_is_late(place, monkeypatch, comes):
+    from core.inference import rocm_card_room
+
+    backend, reads = place(_split_pipe(), T4, 10_700, 11_400), []
+
+    def second(*_a):
+        reads.append(1)
+        free = 11_400 if comes and len(reads) > 4 else 4_000
+        return DeviceMemory("cuda", "cuda", "discrete_vram", free, T4)
+
+    monkeypatch.setattr(hp, "_other_card_memory", second)
+    monkeypatch.setattr(rocm_card_room, "discrete_rocm_card", lambda _device: 0)
+    if comes:
+        assert len(_edit(backend, 2)["images"]) == 1
+    else:
+        with pytest.raises(dm.ImageActivationShortfallError):
+            _edit(backend, 2)
+    assert not hp.active(backend._state.pipe)
+
+
 def test_only_a_card_that_is_short_takes_system_memory(place):
     # both halves would take 9 GiB, and 4 GiB stay free for the computer
     assert _edit(place(_split_pipe(), T4, 10_700, 11_400, ram = 9_500), 4)["images"]
