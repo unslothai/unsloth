@@ -17088,7 +17088,7 @@ _PIN_OPT_INS = (
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
         free_mib = (28 * 1024, 33 * 1024),
     ),
-    # The drafter reads the model's output matrix, so 816 MiB more hold experts: writing 1.045x. Windows was not measured.
+    # Windows was not measured, so the gate excludes it.
     _PinOptIn(
         "LLAMA_NEMOCHONK_MTP_SHARE_OUTPUT",
         "UNSLOTH_NEMOCHONK_MTP_SHARE_OUTPUT",
