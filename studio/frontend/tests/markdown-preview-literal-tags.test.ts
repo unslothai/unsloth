@@ -54,6 +54,7 @@ const { MarkdownPreview } = loadWithStubs<typeof MarkdownPreviewModule>(
       codePlugin: createCodePlugin(),
     },
     "@streamdown/math": streamdownMath,
+    "@/lib/escaped-inline-math": escapedInlineMath,
     "./dollar-math": {
       dollarMath: streamdownMath.createMathPlugin({ singleDollarTextMath: true }),
       withDollarMath: latex.preprocessLaTeX,
@@ -196,12 +197,17 @@ test("research reports draw every formula that chat replies draw", () => {
     assert.equal(formulas(cited), 1, source);
     assert.ok(cited.includes(`The fee is $5 ${source} and the rate is`), source);
   }
-  for (const words of ["_per request_", "for user_id 7", "each (max_tokens), then"]) {
-    const priced = report(`The fee is $5 ${words}, with probability $p$.`);
+  for (const [words, value] of [
+    ["_per request_", "$p$"], ["for user_id 7", "$0.5$"], ["each (max_tokens), then", "$-r$"],
+  ]) {
+    const priced = report(`The fee is $5 ${words}, with probability ${value}.`);
     assert.equal(formulas(priced), 1, words);
     assert.match(priced, /The fee is \$5 /, words);
   }
-  for (const formula of ["2 x_1 + 3", "30 \\text{ days}^2", "3 AB^2", "3 AB_1", "10 kg \\cdot m/s^2", "9 mol/dm^3"]) {
+  for (const formula of [
+    "2 x_1 + 3", "30 \\text{ days}^2", "3 AB^2", "3 AB_1",
+    "10 kg \\cdot m/s^2", "9 mol/dm^3", "2 log_2 x", "2 mol_{A}", "3 kg m_1",
+  ]) {
     assert.equal(formulas(report(`So $${formula}$ it is.`)), 1, formula);
   }
   const script = report("The fee is $5, use `price_usd=$AMOUNT` in the script.");
@@ -217,6 +223,15 @@ test("research reports draw every formula that chat replies draw", () => {
       }),
     );
     assert.match(html, /See \[1\] and \(a\)\./);
+  }
+});
+
+test("only research previews normalize escaped dollar math like chat", () => {
+  for (const inlineMath of [undefined, true, "tex"] as const) {
+    const html = renderToStaticMarkup(
+      React.createElement(MarkdownPreview, { markdown: "Value \\$a_i\\$ here.", inlineMath }),
+    );
+    assert.equal(html.includes('class="katex"'), inlineMath === "tex");
   }
 });
 

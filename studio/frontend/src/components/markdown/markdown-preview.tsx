@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { cjk } from "@/lib/cjk-emphasis";
+import { normalizeEscapedInlineMath } from "@/lib/escaped-inline-math";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
 import { markdownPluginNeeds } from "@/lib/markdown-plugins";
 import { openLink } from "@/lib/open-link";
@@ -81,7 +82,10 @@ function MarkdownPreviewImpl({
     inlineMath === "tex"
       ? /\$|\\[([]/.test(written)
       : inlineMath && written.includes("$");
-  const markdown = useMemo(() => (dollars ? withDollarMath(written) : written), [dollars, written]);
+  const markdown = useMemo(() => {
+    if (!dollars) return written;
+    return withDollarMath(inlineMath === "tex" ? normalizeEscapedInlineMath(written) : written);
+  }, [dollars, inlineMath, written]);
   const plugins = useMemo<MarkdownPlugins>(() => {
     const needs = markdownPluginNeeds(markdown);
     const next: MarkdownPlugins = { cjk };

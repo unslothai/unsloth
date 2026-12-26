@@ -29,7 +29,7 @@ _SOURCE_LINK = re.compile(
     r"(?:\[[^\]]+\]\(https?://[^\s<>\x00]+\)|<https?://[^\s<>\x00]+>|https?://[^\s<>\x00]+)[.,]?",
     re.IGNORECASE,
 )
-_NUMBERED_CITATION = re.compile(r"(?<!\^)(?<!\\sqrt)\[(\d+)]")
+_NUMBERED_CITATION = re.compile(r"\\sqrt\s*\[\d+]|(?<!\^)\[(\d+)]")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>", re.IGNORECASE)
 # \x00 stops a URL glued to masked code from swallowing its placeholder.
 # Any case: a browser reads `HTTPS://` as https too.
@@ -322,6 +322,8 @@ def _validate_masked_sources(report: str, sources: list[dict], placeholders: dic
         return "".join(pieces)
 
     def replace_number(match: re.Match) -> str:
+        if match[1] is None:
+            return match[0]
         index = int(match.group(1)) - 1
         if 0 <= index < len(source_urls):
             return citation(source_urls[index]) or match.group(0)

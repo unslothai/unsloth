@@ -1415,11 +1415,13 @@ def test_prose_citations_without_code_are_unchanged():
     )
 
 
-def test_a_cube_root_is_not_a_citation():
+@pytest.mark.parametrize("gap", ["", " ", "\n"])
+def test_a_cube_root_is_not_a_citation(gap):
     sources = [{"url": f"https://{name}.com", "title": name} for name in "abc"]
-    report = "The radius is $\\sqrt[3]{V}$ [3], and \\[ d = \\sqrt[2]{A} \\] holds [2]."
+    root = r"$\sqrt" + gap + "[3]{V}$"
+    report = f"The radius is {root} [3], and \\[ d = \\sqrt[2]{{A}} \\] holds [2]."
     assert _validate_report_sources(report, sources) == (
-        "The radius is $\\sqrt[3]{V}$ [c](https://c.com), "
+        f"The radius is {root} [c](https://c.com), "
         "and \\[ d = \\sqrt[2]{A} \\] holds [b](https://b.com)."
     )
 
