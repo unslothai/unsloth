@@ -2286,7 +2286,7 @@ export function ImagesPage({
   const ownStartSize = shownSettings?.start.source === "saved";
   const localDefaultRecipe = useMemo<ImageGenerationPresetParams>(() => {
     const known = startWidth && startHeight ? { width: startWidth, height: startHeight } : null;
-    // Use the resident build's canvas: a constant size could exceed a 24 GB card's budget.
+    // Resident build's canvas: a constant size could exceed a 24 GB card.
     const size = resolutionFor(status?.base_repo ?? status?.repo_id ?? "", {
       modelKind: status?.model_kind,
       transformerQuant: status?.transformer_quant,
