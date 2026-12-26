@@ -176,6 +176,17 @@ def test_a_refusal_the_free_ram_does_not_explain_is_not_tried_again_on_every_loa
     assert video_mod.h3_gguf_takes_vulkan_card(REPO, FILE, new_load = True) is True
 
 
+def test_a_kept_vulkan_build_is_told_to_render_on_the_processor(pc, tmp_path):
+    kept = tmp_path / "sd-vulkan" / "sd-cli"
+    kept.parent.mkdir()
+    kept.write_bytes(b"x")
+    pc.monkeypatch.setattr(sd_cpp_backend, "ensure_sd_cpp_binary", lambda **_k: str(kept))
+    backend = pc.load(DESKTOP_RYZEN)
+    flags = backend._state.pipe.offload_flags
+    assert backend.status()["device"] == "cpu"
+    assert flags[flags.index("--backend") + 1] == "cpu"
+
+
 def test_the_next_model_may_count_the_ram_the_clips_server_holds(pc):
     from core.inference import gpu_residency
 

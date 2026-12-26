@@ -10970,6 +10970,9 @@ class VideoBackend:
             native_offload += tuple(h3_split.flags(native_offload))
             if native_fit_flags is not None:
                 native_fit_flags += tuple(h3_split.flags(native_fit_flags))
+        elif native_device == "cpu" and decided_accelerator == "vulkan":
+            # The processor's build could not replace the Vulkan one, which renders on the card unless told otherwise.
+            native_offload += sd_cpp_args_mod.CPU_BACKEND_FLAGS
         else:
             # After the policy, so the pin sees modules left on the CPU.
             native_offload += tuple(device_backend_flags(native_device_name, list(native_offload)))
