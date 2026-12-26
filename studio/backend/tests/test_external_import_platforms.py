@@ -275,6 +275,68 @@ def test_t3code_chats_keep_thinking_tools_and_forks(monkeypatch, tmp_path, clien
     assert _texts(_chat(t3code.SOURCE, "t2")[1])[-2:] == ["One file.", "Forked"]
 
 
+@pytest.mark.parametrize("missing_kind", ["missing", "corrupt", "unreadable", "dangling"])
+def test_t3code_import_keeps_the_chat_when_an_image_cannot_be_read(
+    monkeypatch, tmp_path, missing_kind
+):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_T3CODE_HOME")
+    attachments = [
+        {"type": "image", "id": "unavailable", "name": "unavailable.png"},
+        {"type": "image", "id": "good", "name": "good.png"},
+    ]
+    _t3code(
+        home,
+        {"t1": {}},
+        [
+            (
+                "t1",
+                "r1",
+                "user_message",
+                {"text": "What is in these pictures?", "attachments": attachments},
+            ),
+            ("t1", "r1", "assistant_message", {"text": "Here is the answer."}),
+        ],
+        [("r1", "t1", "completed")],
+    )
+    folder = home / "userdata/attachments"
+    folder.mkdir()
+    (folder / "good.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    unavailable = folder / "unavailable.png"
+    if missing_kind == "corrupt":
+        unavailable.write_bytes(b"not an image")
+    elif missing_kind == "unreadable":
+        unavailable.write_bytes(b"\x89PNG\r\n\x1a\n")
+        unavailable.chmod(0)
+        try:
+            unavailable.read_bytes()
+        except PermissionError:
+            pass
+        else:
+            unavailable.chmod(0o600)
+            pytest.skip("this platform can read the file regardless of access permissions")
+    elif missing_kind == "dangling":
+        from ._symlinks import skip_without_symlinks
+
+        skip_without_symlinks(folder)
+        unavailable.symlink_to(folder / "not-present.png")
+        assert unavailable.is_symlink() and not unavailable.exists()
+
+    try:
+        result = run_import(t3code.SOURCE, home = home)
+        assert result.new_chats == 1, result.warnings
+        _, rows = _chat(t3code.SOURCE, "t1")
+        assert [row["role"] for row in rows] == ["user", "assistant"]
+        assert rows[0]["content"] == [
+            {"type": "image", "image": "data:image/png;base64,iVBORw0KGgo="},
+            {"type": "text", "text": "unavailable.png"},
+            {"type": "text", "text": "What is in these pictures?"},
+        ]
+        assert _texts(rows[1:]) == ["Here is the answer."]
+    finally:
+        if missing_kind == "unreadable":
+            unavailable.chmod(0o600)
+
+
 def test_a_t3code_chat_waiting_to_be_moved_to_v2_still_imports(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_T3CODE_HOME")
     _t3code(home, {"t1": {}}, [])
