@@ -100,6 +100,10 @@ if own == "optimizer":
 elif own == "lora":
     import peft
     kwargs["peft_config"] = peft.LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"], task_type = "CAUSAL_LM")
+elif own == "noise" and rank == 1:
+    noise = model.model.register_forward_hook(
+        lambda m, a, out: out.__setitem__("last_hidden_state", out.last_hidden_state + 1e-7 * torch.randn_like(out.last_hidden_state))
+    )
 error = None
 try:
     trainer = trl.SFTTrainer(
@@ -198,6 +202,13 @@ def test_full_finetuning_keeps_packing(tmp_path, kind):
     (one,), text = _run(tmp_path / "one", kind, world = 1, rows = 2 if kind == "ep" else 1)
     assert not one["sharded"] and one["packing"] is True, (one, text)
     assert results[0]["losses"] == pytest.approx(one["losses"], rel = 1e-4)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+def test_rounding_on_one_rank_does_not_stop_the_other(tmp_path):
+    # Every forward is a collective: a rank that needs one more row to decide would wait for the others forever.
+    results, text = _run(tmp_path, "ep", "noise")
+    assert [x["packing"] for x in results] == [True, True], (results, text)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
