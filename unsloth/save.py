@@ -10938,6 +10938,14 @@ def _parameter_homes(model):
     return [homes.get(id(p), p.device) for p in model.parameters()]
 
 
+def _model_to_ram(model):
+    try:
+        from unsloth_zoo.host_copy import model_to_ram
+    except ImportError:  # an older unsloth_zoo
+        return model.to("cpu")
+    return model_to_ram(model)
+
+
 def _offload_model_for_quantize_subprocess(model):
     """Best-effort: move the model's weights off the GPU before the quantized export loads its own copy from disk, so the GPUs need not hold both. Returns an opaque token for ``_restore_model_after_quantize_subprocess`` (None if nothing moved). A single-device CUDA/XPU model goes ``.to("cpu")`` and is restored with ``.to(device)``. An accelerate-dispatched model (a multi-GPU ``device_map`` shard) has its hooks removed and is moved to CPU, restored by replaying the dispatch: a plain ``.to("cpu")`` is invalid there, which is why the old single-device-only move left every GPU holding a full copy. A map spilling to CPU is still released, but disk/meta targets are left alone, since accelerate keeps those parameters off the model and moving would materialize the whole checkpoint. Quantized (bnb) models are attempted too rather than skipped, because Unsloth exports load 4-bit by DEFAULT and skipping them left a shard on every GPU. transformers refuses ``.to()`` for some bitsandbytes builds and that refusal raises before anything moves, so the failure path restores the model and returns None, the old behaviour."""
     try:
@@ -10966,7 +10974,7 @@ def _offload_model_for_quantize_subprocess(model):
                 )
             remove_hook_from_submodules(root)
             try:
-                model.to("cpu")
+                _model_to_ram(model)
             except Exception:
                 # The move failed after the hooks came off, so re-dispatch and leave the model usable rather than hookless and half-moved across CPU/GPUs.
                 _restore_model_after_quantize_subprocess(model, ("dispatch", dict(device_map)))
@@ -10980,7 +10988,7 @@ def _offload_model_for_quantize_subprocess(model):
         if len(devices) == 1 and next(iter(devices)).startswith(("cuda", "xpu")):
             device = homes[0]
             try:
-                model.to("cpu")
+                _model_to_ram(model)
             except Exception:
                 _restore_model_after_quantize_subprocess(model, ("device", device))
                 return None
