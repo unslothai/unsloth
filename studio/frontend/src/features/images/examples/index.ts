@@ -81,16 +81,6 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "realistic photograph, soft gray window light, muted colors, quiet rainy mood, shallow depth of field",
   },
   {
-    id: "afterglow",
-    name: "Chrome lettering",
-    src: afterglow,
-    size: [1024, 1024],
-    prompt:
-      'Flowing chrome script lettering that says "Afterglow", sharp liquid metal swashes, violet reflections, on pure black, Y2K logo style',
-    style:
-      "liquid chrome script lettering, sharp swashes, violet reflections, pure black background, Y2K logo style",
-  },
-  {
     id: "turtle",
     name: "Sea turtle",
     src: turtle,
@@ -99,6 +89,16 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "Realistic underwater photograph of a sea turtle gliding over a coral reef, beams of sunlight from the surface, clear blue water, small fish in the distance",
     style:
       "realistic underwater photograph, beams of sunlight from the surface, clear blue water",
+  },
+  {
+    id: "afterglow",
+    name: "Chrome lettering",
+    src: afterglow,
+    size: [1024, 1024],
+    prompt:
+      'Flowing chrome script lettering that says "Afterglow", sharp liquid metal swashes, violet reflections, on pure black, Y2K logo style',
+    style:
+      "liquid chrome script lettering, sharp swashes, violet reflections, pure black background, Y2K logo style",
   },
   {
     id: "cake",

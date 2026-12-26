@@ -113,7 +113,7 @@ const SHELF: Record<MediaRailKind, GalleryKind> = {
 };
 
 const SWITCH_TAB =
-  "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-5 text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground @max-[52rem]/header:px-4 @max-[44rem]/header:px-2.5";
+  "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-4 text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground @max-[44rem]/header:px-2.5";
 
 /** What to make. Each kind keeps its own page, prompt and settings; the open one leads back to its first tool. */
 function MediaSwitch({
@@ -143,7 +143,7 @@ function MediaSwitch({
   return (
     <nav
       aria-label="What to make"
-      className="pointer-events-auto flex min-w-0 items-center gap-2 overflow-x-auto @max-[44rem]/header:gap-0 [scrollbar-width:none]!"
+      className="pointer-events-auto flex min-w-0 items-center gap-1.5 overflow-x-auto @max-[44rem]/header:gap-0 [scrollbar-width:none]!"
     >
       {any && (
         <>
