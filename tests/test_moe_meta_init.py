@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Planning an offload builds NemoChonk and DeepSeek-V4.1 without filling their expert stacks in host memory."""
 
 import pytest
 import torch
@@ -43,7 +42,7 @@ def test_planning_does_not_materialize_expert_stacks(family):
         ):
             kwargs = kwargs or {}
             if func in (torch.ops.aten.zeros.default, torch.ops.aten.empty.memory_format):
-                # Stop before a multi-GiB allocation on regression. Small scale tensors stay on CPU.
+                # Small scale tensors stay on CPU; only the expert stacks are checked.
                 if len(args[0]) == (4 if packed else 3) and args[0][0] == cfg.n_routed_experts:
                     assert torch.device(kwargs.get("device") or "cpu").type == "meta", args[0]
             return func(*args, **kwargs)
