@@ -4294,7 +4294,11 @@ def _refuse_cached_forward(module):
         )
         if past is None and index is not None and len(args) > index:
             past = args[index]
-        if _cache_in_use(past) and not _replica_in(module):
+        if (
+            _cache_in_use(past)
+            and not _replica_in(module)
+            and "_unsloth_pp_driver" not in module.__dict__  # its stages keep their shards' caches
+        ):
             raise RuntimeError(
                 "Unsloth: cached decoding (past_key_values) is not supported on a tensor parallel model in "
                 "v1; save the adapter (save_tp_adapter) and generate on one GPU."
