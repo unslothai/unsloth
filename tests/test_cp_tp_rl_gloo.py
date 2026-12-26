@@ -56,7 +56,6 @@ def _run(tmp, kind, per_device, arch, world, layout, **run):
         command, env = env, cwd = str(tmp), capture_output = True, text = True, timeout = 900
     )
     log = proc.stdout + proc.stderr
-    # A rank's own traceback comes first, the launcher's last; faulthandler's stacks of a hang start with "Timeout".
     start = max(0, log.find("Timeout (") if "Timeout (" in log else log.find("Traceback"))
     assert proc.returncode == 0, f"{layout}\n" + log[start:][:8000]
     return [
@@ -304,7 +303,7 @@ def test_grpo_context_parallel_with_a_vllm_server_matches_one_process(reference)
     tmp, one = reference("server", "Qwen3", 8)
     assert one["served"][0] == [8, 8] and one["served"][1] > 0
     results = _run(tmp, "server", 4, "Qwen3", 4, "dp=2,cp=2")
-    # TRL gathers the peers' shares: the server generates every row once and gets the weights from rank 0 only.
+    # TRL gathers the peers' shares onto rank 0, the only rank that talks to the server.
     assert results[0]["served"] == one["served"]
     for rank, res in enumerate(results):
         assert res["exchanges"] >= LAYERS * 2 and res["rewarded"] == [4] * 2

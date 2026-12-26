@@ -8,7 +8,7 @@ import json
 import os
 import sys
 
-# A rank that waits for ever ends the run with every rank's stack, before the test's own limit cuts it off.
+# A hung rank dumps its stacks and exits before the test's 900 s timeout.
 faulthandler.dump_traceback_later(int(os.environ.get("CP_TP_STACKS_AFTER", "600")), exit = True)
 
 out, root, kind, per_device, arch = (
@@ -284,8 +284,6 @@ else:
     one_x = importlib.util.find_spec("trl.generation") is not None  # TRL 1.x: a list per token
 
     class Client:
-        """trl.extras.vllm_client.VLLMClient without a server: each completion is decided by its prompt."""
-
         def __init__(self, *args, **kwargs):
             pass
 
@@ -326,7 +324,7 @@ else:
             sys.modules[GRPOTrainer.__module__],
             sys.modules["trl.trainer.grpo_trainer"],
         }
-        try:  # TRL 1.x keeps the client here
+        try:
             owners.add(importlib.import_module("trl.generation.vllm_generation"))
         except ImportError:
             pass

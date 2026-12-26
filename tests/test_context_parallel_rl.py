@@ -194,7 +194,6 @@ def test_grpo_with_vllm_splits_the_rows_over_the_peers(engine):
     cp._check_rl_config(trainer, "grpo_trainer")
     prompts = [f"p{i // 4}" for i in range(8)]
     assert cp._generation_share(trainer, prompts, (), {}, _manager(1)) == slice(4, 8)
-    # An engine sharded over Unsloth's tensor parallel ranks needs the same rows on each of them.
     trainer.model = types.SimpleNamespace(
         vllm_engine = types.SimpleNamespace(_unsloth_tensor_parallel = 2), training = True
     )
@@ -205,7 +204,6 @@ def test_grpo_with_vllm_splits_the_rows_over_the_peers(engine):
 
 @pytest.mark.parametrize("axis", ["UNSLOTH_TP_SIZE", "UNSLOTH_EP_SIZE"])
 def test_grpo_with_vllm_beside_model_shards_is_refused(axis, monkeypatch):
-    # Tensor parallel peers would each sample their own completions from the server.
     monkeypatch.setenv(axis, "2")
     args = _args(use_vllm = True, vllm_mode = "server")
     trainer = types.SimpleNamespace(args = args, _generate = None, eval_dataset = None)

@@ -3393,8 +3393,7 @@ def _uses_vllm(trainer) -> bool:
 
 
 def _vllm_beside_shards(trainer) -> bool:
-    """vLLM while tensor / pipeline / expert parallel shards the model too: tensor parallel peers must hold the same
-    completions, but each would sample its own, and a sharded engine needs the same rows on every rank."""
+    """vLLM sharded by TP, PP or EP: ranks need the same rows, so no peer splits generation."""
     model = getattr(trainer, "model", None)
     engine = getattr(model, "vllm_engine", None)
     return bool(
