@@ -3,17 +3,6 @@
 
 // By code point, so emoji are not split.
 
-const UNSAFE_IN_FILE_NAME = /[\p{Cc}\\/:*?"<>|\s]+/gu;
-
-export function mediaFileName(prompt: string, extension: string, maxChars = 60): string {
-  const cleaned = prompt.replace(UNSAFE_IN_FILE_NAME, " ").trim();
-  const base = Array.from(cleaned)
-    .slice(0, maxChars)
-    .join("")
-    .replace(/^[.\s]+|[.\s]+$/g, "");
-  return `${base || "Untitled"}.${extension}`;
-}
-
 export function shortPrompt(prompt: string, maxChars = 80): string {
   const text = prompt.replace(/\s+/g, " ").trim();
   const chars = Array.from(text);

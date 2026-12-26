@@ -175,6 +175,7 @@ def get_favorites(
 ) -> dict:
     """Favorite item ids alone, for pages that mark favorites without listing every source. Only
     those the source still has: a gallery or chat can delete one without the Library."""
+    library.pins_to_favorites()
     ids: dict[str, None] = {}
     for item_id, entry in library_db.list_entries().items():
         if not entry["favorite"] or item_id in ids:
@@ -211,6 +212,17 @@ def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subje
         except KeyError:
             raise HTTPException(status_code = 404, detail = "Folder not found")
     return {"ok": True}
+
+
+@router.get("/items/prompt")
+def get_item_prompt(
+    id: str = Query(max_length = 4096), current_subject: str = Depends(get_current_subject)
+) -> dict:
+    """The whole prompt of a picture, video or clip; the listing shortens it."""
+    try:
+        return {"prompt": library.item_prompt(id)}
+    except LookupError:
+        raise HTTPException(status_code = 404, detail = "Item not found")
 
 
 @router.post("/items/opened")

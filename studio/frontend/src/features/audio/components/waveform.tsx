@@ -74,7 +74,7 @@ export function Waveform({
   onError?: () => void;
   size?: "default" | "lg";
   hidePlay?: boolean;
-  timeAlign?: "start" | "end";
+  timeAlign?: "start" | "end" | "single";
 }) {
   const large = size === "lg";
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -329,8 +329,14 @@ export function PlaybackTime({
 }: {
   position: number;
   duration: number;
-  align?: "start" | "end";
+  align?: "start" | "end" | "single";
 }) {
+  if (align === "single")
+    return (
+      <span className="shrink-0 font-mono text-ui-11 tabular-nums text-muted-foreground">
+        {formatSeconds(position > 0 ? position : duration)}
+      </span>
+    );
   return (
     <span
       className={cn(

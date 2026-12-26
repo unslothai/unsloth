@@ -9,9 +9,9 @@ import type { GalleryImage } from "../src/features/images/api.ts";
 
 registerBundlerResolver();
 const { DEFAULT_SIZE_LIMITS } = await import("../src/features/images/image-size.ts");
-const { activeTier, qualityTiers, tierSettings } = await import("../src/features/images/lib/quality-tiers.ts");
+const { activeTier, draftSettings, qualityTiers, sizeChanged, tierSettings } = await import("../src/features/images/lib/quality-tiers.ts");
 const { estimateSeconds } = await import("../src/features/images/lib/time-estimate.ts");
-const { hasVersions, restorableSlots, versionPath } = await import("../src/features/images/lib/edit-history.ts");
+const { restorableSlots } = await import("../src/features/images/lib/edit-history.ts");
 
 const image = (fields: Partial<GalleryImage>): GalleryImage =>
   ({ id: "x", width: 512, height: 512, steps: 8, batch_size: 1, generation_seconds: 10, ...fields }) as GalleryImage;
@@ -25,6 +25,15 @@ test("Detailed is offered only where more steps help", () => {
     const tiers = qualityTiers({ width: 1024, height: 1024, steps, guidance }, 100);
     assert.deepEqual(tiers.map((t) => t.steps), expected);
   }
+});
+
+test("a draft is smaller at the same shape, with fewer steps only where the model has them to spare", () => {
+  const full = { width: 1344, height: 768, steps: 20, guidance: 4 };
+  const draft = draftSettings(full, DEFAULT_SIZE_LIMITS);
+  assert.ok(draft.width * draft.height < full.width * full.height * 0.7);
+  assert.ok(Math.abs(draft.width / draft.height - 1344 / 768) < 0.05);
+  assert.deepEqual([draft.steps, draft.guidance], [10, 4]);
+  assert.equal(draftSettings({ ...full, steps: 4 }, DEFAULT_SIZE_LIMITS).steps, 4);
 });
 
 test("a tier keeps the picked shape and reads back as the active one", () => {
@@ -58,21 +67,18 @@ test("the estimate comes from comparable images only, scaled when close and abse
   }
 });
 
-test("versions link a picture to what it was edited from, in both directions", () => {
-  const original = image({ id: "a" });
-  const edit = image({ id: "b", sources: { init: { id: "a" } } });
-  const upload = image({ id: "c", sources: { init: { key: "f00" } } });
-  assert.equal(hasVersions(edit, []), true);
-  assert.equal(hasVersions(original, [original, edit]), true);
-  assert.equal(hasVersions(upload, [original, edit, upload]), false);
-  const tree = [original, { ...edit, parent_id: "a" }, image({ id: "d", parent_id: "a" }), image({ id: "e", parent_id: "b" })];
-  assert.deepEqual([...versionPath(tree, "e")].sort(), ["a", "b", "e"]);
-});
-
 test("Restore asks for every input that was kept, in order", () => {
   assert.equal(restorableSlots(image({})), null);
   assert.deepEqual(
     restorableSlots(image({ sources: { init: { id: "a" }, mask: { key: "m" }, marks: { key: "k" }, references: [{ key: "1" }, { key: "2" }] } })),
     { init: "init", mask: "mask", marks: "marks", references: ["references-0", "references-1"] },
   );
+});
+
+test("turning a saved size on its side is a change, turning a recommended one is not", () => {
+  const [wide, tall] = [{ width: 1344, height: 768 }, { width: 768, height: 1344 }];
+  assert.equal(sizeChanged(wide, tall, true), true);
+  assert.equal(sizeChanged(tall, tall, true), false);
+  assert.equal(sizeChanged(wide, tall, false), false);
+  assert.equal(sizeChanged({ width: 1024, height: 1536 }, tall, false), true);
 });

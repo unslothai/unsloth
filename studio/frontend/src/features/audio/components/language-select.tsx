@@ -12,7 +12,12 @@ import { QWEN3_LANGUAGE_NAMES } from "../clone-policy";
 import { FieldLabel } from "./field";
 
 // Radix Select cannot hold an empty value, so "no language" travels as this.
-const AUTO = "__auto__";
+export const AUTO_LANGUAGE = "__auto__";
+
+export const languageNames = (picked: string): string[] =>
+  picked && !(QWEN3_LANGUAGE_NAMES as readonly string[]).includes(picked)
+    ? [...QWEN3_LANGUAGE_NAMES, picked]
+    : [...QWEN3_LANGUAGE_NAMES];
 
 export function LanguageSelect({
   id,
@@ -31,8 +36,7 @@ export function LanguageSelect({
   hint?: string;
   disabled?: boolean;
 }) {
-  const names: string[] = [...QWEN3_LANGUAGE_NAMES];
-  if (value && !names.includes(value)) names.push(value);
+  const names = languageNames(value);
   return (
     <div className="grid gap-2">
       <FieldLabel
@@ -42,15 +46,15 @@ export function LanguageSelect({
         {label}
       </FieldLabel>
       <Select
-        value={value || AUTO}
-        onValueChange={(next) => onChange(next === AUTO ? "" : next)}
+        value={value || AUTO_LANGUAGE}
+        onValueChange={(next) => onChange(next === AUTO_LANGUAGE ? "" : next)}
         disabled={disabled}
       >
         <SelectTrigger id={id} size="sm" className="w-full">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={AUTO}>{emptyLabel}</SelectItem>
+        <SelectContent className="create-menu">
+          <SelectItem value={AUTO_LANGUAGE}>{emptyLabel}</SelectItem>
           {names.map((name) => (
             <SelectItem key={name} value={name}>
               {name}

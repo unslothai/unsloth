@@ -7,7 +7,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { type Ref, useMemo } from "react";
 import { EDIT_DIFF_MAX_WORDS, countChanges, diffSegments } from "../edit-diff";
 import { EDIT_COPY } from "../edit-policy";
-import { FieldLabel } from "./field";
+import {
+  COMPOSER_FIELD_ACTION,
+  COMPOSER_FIELD_INPUT,
+  ComposerField,
+} from "./composer-parts";
 
 export function TranscriptDiffEditor({
   value,
@@ -17,7 +21,6 @@ export function TranscriptDiffEditor({
   onReset,
   id,
   textareaRef,
-  dataTour,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -26,7 +29,6 @@ export function TranscriptDiffEditor({
   onReset: () => void;
   id: string;
   textareaRef?: Ref<HTMLTextAreaElement>;
-  dataTour?: string;
 }) {
   const segments = useMemo(
     () => diffSegments(transcript, value),
@@ -40,15 +42,11 @@ export function TranscriptDiffEditor({
   const diffId = `${id}-diff`;
 
   return (
-    <div className="grid gap-2" data-tour={dataTour}>
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
-        <FieldLabel
-          htmlFor={id}
-          className="whitespace-nowrap text-ui-13 font-medium text-foreground"
-        >
-          {EDIT_COPY.changesLabel}
-        </FieldLabel>
-        <div className="flex shrink-0 items-center gap-1.5">
+    <ComposerField
+      htmlFor={id}
+      label={EDIT_COPY.changesLabel}
+      action={
+        <div className="flex shrink-0 items-center gap-2">
           {changes === null ? (
             <Badge variant="outline">Too long</Badge>
           ) : changes > 0 ? (
@@ -56,32 +54,36 @@ export function TranscriptDiffEditor({
               {changes === 1 ? "1 change" : `${changes} changes`}
             </Badge>
           ) : null}
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={disabled || value === transcript}
-            onClick={onReset}
-          >
-            {EDIT_COPY.resetLabel}
-          </Button>
+          {disabled || value === transcript ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className={COMPOSER_FIELD_ACTION}
+              onClick={onReset}
+            >
+              {EDIT_COPY.resetLabel}
+            </Button>
+          )}
         </div>
-      </div>
+      }
+    >
       <Textarea
         id={id}
         ref={textareaRef}
+        rows={2}
         value={value}
         disabled={disabled}
         aria-describedby={`${hintId} ${diffId}`}
         onChange={(event) => onChange(event.target.value)}
         placeholder={disabled && !transcript.trim() ? EDIT_COPY.changesPlaceholder : undefined}
-        className="min-h-16"
+        className={COMPOSER_FIELD_INPUT}
       />
       {segments && changes ? (
         <p
           id={diffId}
           aria-label="Changes from the transcript"
-          className="rounded-lg bg-muted/50 px-3 py-2 text-ui-13 leading-relaxed text-foreground [overflow-wrap:anywhere]"
+          className="border-t border-border/60 pt-2 text-ui-13 leading-relaxed text-foreground [overflow-wrap:anywhere]"
         >
           {segments.map((segment, index) => {
             return (
@@ -118,6 +120,6 @@ export function TranscriptDiffEditor({
             ? EDIT_COPY.changesHint
             : "Underlined words are new, struck-through words are removed."}
       </p>
-    </div>
+    </ComposerField>
   );
 }

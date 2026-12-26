@@ -282,7 +282,11 @@ from utils.llama_cpp_path_settings import (
 from utils.media_generation_preset_settings import (
     delete_media_generation_preset,
     get_media_generation_preset_settings,
+    get_image_examples,
+    get_media_model_settings,
     set_media_generation_preset_settings,
+    set_image_examples,
+    set_media_model_settings,
     upsert_media_generation_preset,
 )
 
@@ -706,6 +710,63 @@ def delete_custom_generation_preset(
         raise HTTPException(status_code = 422, detail = "Invalid preset name")
     delete_media_generation_preset(kind, name)
     return {"deleted": True}
+
+
+class MediaModelSettings(BaseModel):
+    """The steps, guidance and size a user keeps for one model."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    steps: int = Field(ge = 1, le = 100)
+    guidance: float = Field(ge = 0, le = 20)
+    width: Optional[int] = Field(default = None, ge = 32, le = MAX_REQUEST_SIDE)
+    height: Optional[int] = Field(default = None, ge = 32, le = MAX_REQUEST_SIDE)
+
+
+class MediaModelSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    kind: Literal["image", "video"]
+    model: str = Field(min_length = 1, max_length = 4096)
+    settings: Optional[MediaModelSettings] = None
+
+
+@_account_settings_router.get("/media-model-settings")
+def read_media_model_settings(
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, list]:
+    return get_media_model_settings()
+
+
+@_account_settings_router.put("/media-model-settings")
+def update_media_model_settings(
+    payload: MediaModelSettingsUpdate, current_subject: str = Depends(get_current_subject)
+) -> dict[str, list]:
+    settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None
+    return set_media_model_settings(payload.kind, payload.model, settings)
+
+
+class ImageExamplesUpdate(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    examples: dict[
+        Annotated[str, Field(pattern = r"^[a-z0-9-]{1,40}$")],
+        Optional[Literal["starred", "removed"]],
+    ] = Field(max_length = 100)
+
+
+@_account_settings_router.get("/image-examples")
+def read_image_examples(
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, dict[str, str]]:
+    return {"examples": get_image_examples()}
+
+
+@_account_settings_router.put("/image-examples")
+def update_image_examples(
+    payload: ImageExamplesUpdate, current_subject: str = Depends(get_current_subject)
+) -> dict[str, dict[str, str]]:
+    return {"examples": set_image_examples(payload.examples)}
 
 
 class MultiModelPayload(BaseModel):

@@ -300,7 +300,7 @@ const f5SpeedDialectPanel: AudioToolPanel<SpeedDialectValue> = {
             <SelectTrigger id="clone-dialect" size="sm" className="w-full">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="create-menu">
               {F5_DIALECTS.map((dialect) => (
                 <SelectItem key={dialect.value} value={dialect.value}>
                   {dialect.label}

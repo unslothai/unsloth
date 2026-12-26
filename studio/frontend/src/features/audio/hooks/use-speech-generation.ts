@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { readLastPrompt, saveLastPrompt } from "@/lib/last-prompt";
 import { toast } from "@/lib/toast";
+import { DEFAULT_VOICE } from "../speak-connection-models";
 import { generateAudio, runAudio, runSpeechOnConnection } from "../api";
 import { TTS_MAX_TOKENS } from "../audio-workspace-constants";
 import {
@@ -340,7 +341,7 @@ export function useSpeechGeneration({
                   text,
                   providerId: connection.providerId,
                   model: connection.model,
-                  voice: connection.voice.trim() || "alloy",
+                  voice: connection.voice.trim() || DEFAULT_VOICE,
                   instructions: instructions || null,
                   speed: connection.speed,
                 },

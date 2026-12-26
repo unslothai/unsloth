@@ -36,7 +36,20 @@ export interface LibraryItem {
   openedAt: number | null;
   model: LibraryModel | null;
   audio?: LibraryAudio | null;
+  media?: LibraryMedia | null;
   archived?: boolean;
+}
+
+export interface LibraryMedia {
+  width: number | null;
+  height: number | null;
+  durationS: number | null;
+  prompt: string;
+  promptCut?: boolean;
+  draft?: boolean;
+  orderAt?: number | null;
+  edited?: boolean;
+  sourceId?: string | null;
 }
 
 export interface LibraryAudio {
@@ -147,6 +160,14 @@ export function updateLibraryItem(
   return inOrder(`item:${id}`, (check) =>
     authFetch("/api/library/items", jsonInit("PATCH", { id, ...patch }), { beforeRetry: check }),
   );
+}
+
+export async function fullPrompt({ id, media }: LibraryItem): Promise<string> {
+  if (!media?.promptCut) return media?.prompt.trim() ?? "";
+  const response = await ensureOk(
+    await authFetch(`/api/library/items/prompt?${new URLSearchParams({ id })}`),
+  );
+  return ((await response.json()) as { prompt: string }).prompt;
 }
 
 export async function markLibraryItemOpened(id: string): Promise<void> {
@@ -343,9 +364,12 @@ export async function fetchLibraryPeaks(item: LibraryItem): Promise<number[]> {
   return ((await response.json()) as { peaks: number[] }).peaks;
 }
 
-export async function fetchLibraryThumbnail(item: LibraryItem): Promise<Blob> {
+export async function fetchLibraryThumbnail(
+  item: LibraryItem,
+  signal?: AbortSignal,
+): Promise<Blob> {
   const params = new URLSearchParams({ id: item.id, v: itemVersion(item) });
-  const response = await ensureOk(await authFetch(`/api/library/items/thumbnail?${params}`));
+  const response = await ensureOk(await authFetch(`/api/library/items/thumbnail?${params}`, { signal }));
   return response.blob();
 }
 

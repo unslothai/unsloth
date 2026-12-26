@@ -136,10 +136,19 @@ export const COMPOSER_CLEARANCE_VAR = "--studio-composer-clearance";
 const CORNER_RAIL_INSET = 16;
 const CORNER_RAIL_GAP = 16;
 const composerClearances = new Map<object, number>();
+const crowded = new Set<object>();
 
 function applyComposerClearance(): void {
   const lift = Math.max(0, ...composerClearances.values());
   cornerInsets.style.setProperty(COMPOSER_CLEARANCE_VAR, lift > 0 ? `${lift}px` : "");
+}
+
+const cornerRails = () =>
+  [...insetScopes].filter((scope) => scope.dataset.overlayRail !== undefined);
+
+function hideCrowdedCards(): void {
+  for (const rail of cornerRails())
+    rail.style.visibility = crowded.size > 0 ? "hidden" : "";
 }
 
 /** Where the cards of a rail would sit without a lift; offsets, as rects move with entry animations. */
@@ -162,13 +171,19 @@ function cardStack(rail: HTMLElement): { left: number; right: number; height: nu
   };
 }
 
-/** Lifts the corner cards above the composer whenever they would lie over it. */
+/** Lifts the corner cards above the composer whenever they would lie over it. An open `menu` counts at any height,
+ *  as the cards may already stand above the composer, and cards that find no room above it wait until it is gone. */
 export function watchComposerClearance(
   composer: HTMLElement,
   uiSpaceScale = 1,
+  menu = false,
 ): () => void {
   const key = {};
-  const observer = new ResizeObserver(() => apply());
+  let watching = true;
+  const observer = new ResizeObserver(() => {
+    apply();
+    if (menu) requestAnimationFrame(() => watching && apply());
+  });
   const observed = new Set<Element>();
   const observe = (element: Element) => {
     if (observed.has(element)) return;
@@ -176,26 +191,30 @@ export function watchComposerClearance(
     observer.observe(element);
   };
   const apply = () => {
-    const rails = [...insetScopes].filter((scope) => scope.dataset.overlayRail !== undefined);
+    const rails = cornerRails();
     // Cards come and go, and the desktop app mounts its rail again after an update.
     rails.forEach(observe);
+    const stacks = rails.map(cardStack).filter((stack) => stack !== null);
     const rect = composer.getBoundingClientRect();
     const gap = CORNER_RAIL_GAP * uiSpaceScale;
     const intrudes =
       rect.height > 0 &&
-      rails.some((rail) => {
-        const stack = cardStack(rail);
-        return (
-          stack !== null &&
+      stacks.some(
+        (stack) =>
           stack.left - gap < rect.right &&
           stack.right + gap > rect.left &&
-          window.innerHeight - CORNER_RAIL_INSET - stack.height - gap < rect.bottom
-        );
-      });
+          (menu ||
+            window.innerHeight - CORNER_RAIL_INSET - stack.height - gap < rect.bottom),
+      );
     // Subtracting 8 leaves 8px beside the composer, given the rail's 16px gutter.
     const lift = intrudes ? Math.round(window.innerHeight - rect.top - 8) : 0;
     if (lift > 0) composerClearances.set(key, lift);
     else composerClearances.delete(key);
+    if (menu) {
+      if (lift > 0 && stacks.some((stack) => rect.top - 8 < stack.height)) crowded.add(key);
+      else crowded.delete(key);
+      hideCrowdedCards();
+    }
     applyComposerClearance();
   };
   // Its column moves it without resizing it when the sidebar or a side panel opens.
@@ -203,11 +222,17 @@ export function watchComposerClearance(
   apply();
   const unsubscribe = subscribeCornerInsets(apply);
   window.addEventListener("resize", apply);
+  // A popover that is still growing in reads lower than it will be.
+  if (menu) composer.addEventListener("animationend", apply);
   return () => {
+    watching = false;
+    if (menu) composer.removeEventListener("animationend", apply);
     observer.disconnect();
     unsubscribe();
     window.removeEventListener("resize", apply);
     composerClearances.delete(key);
+    crowded.delete(key);
+    hideCrowdedCards();
     applyComposerClearance();
   };
 }

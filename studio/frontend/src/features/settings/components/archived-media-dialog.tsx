@@ -46,6 +46,7 @@ import {
   getVideoGallery,
   setGalleryVideoFlags,
 } from "@/features/video/api";
+import { useLibraryStore } from "@/features/library/store";
 import { videoThumbnailQueue } from "@/features/video/thumbnail-request-queue";
 import { BlobUrlCache } from "@/lib/blob-url-cache";
 import { notifyArchiveChanged, notifyGalleryChanged } from "@/lib/gallery-flags";
@@ -111,9 +112,23 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
+  const library = useLibraryStore((s) => s.items);
+  useEffect(() => void useLibraryStore.getState().refresh(), []);
+  const named = useMemo(() => {
+    const media = isImages ? "image" : isAudio ? "audio" : "video";
+    const given = new Map(
+      library
+        .filter(({ name, fileName }) => name !== (fileName ?? name))
+        .map(({ id, name }) => [id, name]),
+    );
+    return rows.map((row) => {
+      const title = given.get(`${media}:${row.id}`);
+      return title ? { ...row, title } : row;
+    });
+  }, [library, rows, isImages, isAudio]);
   const filtered = useMemo(
-    () => filterLibraryItems(rows, filters, undefined, undefined, locale),
-    [rows, filters, locale],
+    () => filterLibraryItems(named, filters, undefined, undefined, locale),
+    [named, filters, locale],
   );
   const displayed = useMemo(
     () => filtered.slice(0, visibleCount),

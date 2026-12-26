@@ -816,10 +816,7 @@ def list_videos(
     except OSError:
         return []
     clips.sort(
-        key = lambda c: (
-            gallery_flags.pin_rank(flags, c[0]),
-            gallery_flags.order_rank(flags, c[0], c[1]),
-        ),
+        key = lambda c: gallery_flags.order_rank(flags, c[0], c[1]),
         reverse = True,
     )
     # Page over READABLE records, else orphans skew the window and has_more.
@@ -844,17 +841,12 @@ def list_videos(
     return records[offset:] if limit is None else records[offset : offset + limit]
 
 
-def set_flags(
-    video_id: str,
-    *,
-    pinned: Optional[bool] = None,
-    archived: Optional[bool] = None,
-) -> Optional[dict[str, Any]]:
-    """One lock over check and write, so a concurrent clear cannot delete the pair in between."""
+def set_flags(video_id: str, *, archived: Optional[bool] = None) -> Optional[dict[str, Any]]:
+    """Ownership check and write under one lock so a concurrent clear cannot delete the pair and leave this reporting success for a gone clip."""
     with gallery_flags.exclusive(gallery_dir()):
         if owned_video_path(video_id) is None:
             return None
-        gallery_flags.set_flags_locked(gallery_dir(), video_id, pinned = pinned, archived = archived)
+        gallery_flags.set_flags_locked(gallery_dir(), video_id, archived = archived)
         meta = _read_meta(_sidecar_path(video_id))
     if meta is None:
         return None
@@ -878,13 +870,7 @@ def move(video_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
         except OSError:
             paths = []
         keyed = [(p.stem, _mtime(p)) for p in paths]
-        keyed.sort(
-            key = lambda pair: (
-                gallery_flags.pin_rank(flags, pair[0]),
-                gallery_flags.order_rank(flags, pair[0], pair[1]),
-            ),
-            reverse = True,
-        )
+        keyed.sort(key = lambda pair: gallery_flags.order_rank(flags, *pair), reverse = True)
         gallery_flags.place_locked(gallery_dir(), video_id, keyed, after_id = after_id)
         meta = _read_meta(_sidecar_path(video_id))
     if meta is None:

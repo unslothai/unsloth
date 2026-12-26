@@ -5,8 +5,8 @@ export { useLibraryChatHandoffStore } from "./chat-handoff-store";
 export { createLibraryComposerAttachment } from "./composer-attachment";
 export { LibraryAttachmentTargetContext } from "./composer-attachment-target";
 export { LIBRARY_CHATS_PREFS_STORAGE_KEY } from "./chats/prefs-store";
-export { setFavorites, useLibraryFavorite, useLibraryFavorites, useLibraryFavoritesStore } from "./favorites-store";
-export { chatAboutMedia, resetToNewChat, startLibraryChat } from "./start-chat";
+export { setFavorites, useLibraryFavorite, useLibraryFavoritesStore } from "./favorites-store";
+export { resetToNewChat, startLibraryChat } from "./start-chat";
 export { revealInFolder, useRevealLabel } from "./reveal";
 export { LIBRARY_TABS, validateLibrarySearch, type LibrarySearch, type LibraryTab } from "./search";
 export {

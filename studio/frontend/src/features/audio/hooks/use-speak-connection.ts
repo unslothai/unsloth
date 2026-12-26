@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   buildExternalModelId,
   servesMediaRequests,
@@ -16,6 +16,8 @@ import {
   connectionSpeechModels,
   isDirectOpenAISpeechProvider,
   OPENAI_FALLBACK_SPEECH_MODELS,
+  speechModelAbout,
+  speechModelOrder,
 } from "../speak-connection-models";
 
 export interface SpeakConnection {
@@ -87,6 +89,8 @@ export function useSpeakConnection(active: boolean) {
               connectionSpeechModels(c, catalogs[c.id], Date.parse(day)).map((model) => ({
                 id: buildExternalModelId(c.id, model.id),
                 name: model.id,
+                description: speechModelAbout(model),
+                order: speechModelOrder(model.id),
                 providerId: c.id,
                 providerName: c.name,
                 providerType: c.providerType,
@@ -96,8 +100,17 @@ export function useSpeakConnection(active: boolean) {
         : [],
     [catalogs, connections, connectionsEnabled, day],
   );
-  const [modelId, setModelId] = useState<string | null>(null);
+  const [modelId, setModel] = useState<string | null>(null);
   const [voice, setVoice] = useState("");
+  const setModelId = useCallback(
+    (next: string | null) => {
+      const provider = (id: string | null) => models.find((model) => model.id === id)?.providerId;
+      // One provider's voice means nothing to another.
+      if (next && provider(next) !== provider(modelId)) setVoice("");
+      setModel(next);
+    },
+    [models, modelId],
+  );
   const [speed, setSpeed] = useState(1);
   const connection = useMemo<SpeakConnection | null>(() => {
     const option = models.find((model) => model.id === modelId);

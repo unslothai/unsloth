@@ -22,6 +22,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { CollapsibleSection } from "@/components/collapsible-section";
 import { InfoHint } from "@/components/ui/info-hint";
 import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
 import {
@@ -70,7 +71,7 @@ import { steady } from "@/lib/steady";
 import { toast } from "@/lib/toast";
 import { cornerInsets, watchChatSettingsInset } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
-import { Edit03Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
+import { Edit03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { type CSSProperties, Fragment, type ReactNode } from "react";
@@ -189,10 +190,6 @@ function rememberPopoverWidth(width: number): void {
 export { defaultInferenceParams, type Preset } from "./presets/preset-policy";
 export type { InferenceParams } from "./types/runtime";
 
-function canUseStorage(): boolean {
-  return typeof window !== "undefined";
-}
-
 export const ParamSlider = steady(function ParamSlider({
   label,
   value,
@@ -203,6 +200,7 @@ export const ParamSlider = steady(function ParamSlider({
   onDraft,
   format,
   info,
+  labelAction,
   valueSize,
   disabled,
   inline,
@@ -219,6 +217,7 @@ export const ParamSlider = steady(function ParamSlider({
   onDraft?: (value: number | null) => void;
   format?: (value: number) => string | undefined;
   info?: ReactNode;
+  labelAction?: ReactNode;
   valueSize?: number;
   disabled?: boolean;
   inline?: boolean;
@@ -249,8 +248,10 @@ export const ParamSlider = steady(function ParamSlider({
             {label}
           </span>
           {info && <InfoHint>{info}</InfoHint>}
+          {labelAction}
         </div>
         <Slider
+          aria-label={label}
           min={min}
           max={max}
           step={step}
@@ -281,6 +282,7 @@ export const ParamSlider = steady(function ParamSlider({
             {label}
           </span>
           {info && <InfoHint>{info}</InfoHint>}
+          {labelAction}
         </div>
         <NumericValueInput
           value={shown}
@@ -296,6 +298,7 @@ export const ParamSlider = steady(function ParamSlider({
         />
       </div>
       <Slider
+        aria-label={label}
         min={min}
         max={max}
         step={step}
@@ -305,168 +308,6 @@ export const ParamSlider = steady(function ParamSlider({
     </div>
   );
 }, ["onChange", "onDraft"]);
-
-const COLLAPSIBLE_STATE_KEY = "unsloth_chat_collapsible_state";
-
-function loadCollapsibleState(): Record<string, boolean> {
-  if (!canUseStorage()) return {};
-  try {
-    const raw = localStorage.getItem(COLLAPSIBLE_STATE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      Array.isArray(parsed)
-    ) {
-      return {};
-    }
-    return Object.fromEntries(
-      Object.entries(parsed).filter(
-        (entry): entry is [string, boolean] => typeof entry[1] === "boolean",
-      ),
-    );
-  } catch (error) {
-    console.warn("Failed to load collapsible state from localStorage:", error);
-    return {};
-  }
-}
-
-function saveCollapsibleOpen(label: string, open: boolean) {
-  if (!canUseStorage()) return;
-  try {
-    const state = loadCollapsibleState();
-    state[label] = open;
-    localStorage.setItem(COLLAPSIBLE_STATE_KEY, JSON.stringify(state));
-  } catch {
-    // ignore
-  }
-}
-
-function CollapsibleSection({
-  label,
-  stateKey = label,
-  labelHref,
-  headerAction,
-  onLabelClick,
-  children,
-  defaultOpen = false,
-  first = false,
-  reveal = false,
-  onRevealed,
-}: {
-  label: string;
-  /** Saved open state is filed under this, so it survives a language change. */
-  stateKey?: string;
-  /** Makes the label an external link; link and chevron are siblings, not <a> in <button>. */
-  labelHref?: string;
-  headerAction?: ReactNode;
-  onLabelClick?: () => void;
-  children?: ReactNode;
-  defaultOpen?: boolean;
-  first?: boolean;
-  /** Opens the section and scrolls it into view, whatever was saved; onRevealed then clears it. */
-  reveal?: boolean;
-  onRevealed?: () => void;
-}) {
-  const t = useT();
-  const [open, setOpen] = useState(() => {
-    const saved = loadCollapsibleState();
-    return Object.hasOwn(saved, stateKey) ? saved[stateKey] : defaultOpen;
-  });
-  if (reveal && !open) setOpen(true);
-  const sectionRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!reveal) return;
-    sectionRef.current?.scrollIntoView({ block: "nearest" });
-    onRevealed?.();
-  }, [reveal, onRevealed]);
-
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    saveCollapsibleOpen(stateKey, next);
-  };
-
-  const headerClasses = cn(
-    "flex w-full items-center justify-between text-ui-12 font-medium normal-case tracking-[0.04em] text-nav-fg-muted transition-colors focus-visible:outline-none focus-visible:ring-0",
-    // pt-2 centers the first label on the sidebar's New chat row.
-    first ? "pt-2 pb-5" : "py-5",
-  );
-
-  return (
-    <div
-      ref={sectionRef}
-      className={cn(
-        !first && "border-t border-[rgb(0_0_0_/_calc(0.13*var(--contrast-edge-gain,1)))] dark:border-[rgb(255_255_255_/_calc(0.09*var(--contrast-edge-gain,1)))]",
-      )}
-    >
-      {labelHref ? (
-        <div className={headerClasses}>
-          <a
-            href={labelHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex cursor-pointer items-center gap-1 leading-none transition-colors hover:text-nav-fg"
-          >
-            <span>{label}</span>
-            <HugeiconsIcon icon={LinkSquare02Icon} className="size-3" />
-          </a>
-          <button
-            type="button"
-            onClick={toggle}
-            aria-label={open ? t("runSettings.collapseSection", { label }) : t("runSettings.expandSection", { label })}
-            className="flex shrink-0 cursor-pointer items-center leading-none transition-colors hover:text-nav-fg"
-          >
-            <HugeiconsIcon
-              icon={ChevronDownStandardIcon}
-              className={cn("size-3.5", open ? "rotate-0" : "-rotate-90")}
-            />
-          </button>
-        </div>
-      ) : headerAction ? (
-        <div className={headerClasses}>
-          <button
-            type="button"
-            onClick={onLabelClick ?? toggle}
-            className="flex min-w-0 flex-1 cursor-pointer items-center text-left leading-none transition-colors hover:text-nav-fg"
-          >
-            <span className="leading-none">{label}</span>
-          </button>
-          <span className="flex shrink-0 items-center gap-1">
-            {headerAction}
-            <button
-              type="button"
-              onClick={toggle}
-              aria-label={open ? t("runSettings.collapseSection", { label }) : t("runSettings.expandSection", { label })}
-              className="flex shrink-0 cursor-pointer items-center leading-none transition-colors hover:text-nav-fg"
-            >
-              <HugeiconsIcon
-                icon={ChevronDownStandardIcon}
-                className={cn("size-3.5", open ? "rotate-0" : "-rotate-90")}
-              />
-            </button>
-          </span>
-        </div>
-      ) : (
-        <button
-          type="button"
-          onClick={toggle}
-          className={cn("cursor-pointer hover:text-nav-fg", headerClasses)}
-        >
-          <span className="leading-none">{label}</span>
-          <span className="flex shrink-0 items-center leading-none">
-            <HugeiconsIcon
-              icon={ChevronDownStandardIcon}
-              className={cn("size-3.5", open ? "rotate-0" : "-rotate-90")}
-            />
-          </span>
-        </button>
-      )}
-      {open && <div className="pb-5">{children}</div>}
-    </div>
-  );
-}
 
 interface ChatSettingsPanelProps {
   open: boolean;

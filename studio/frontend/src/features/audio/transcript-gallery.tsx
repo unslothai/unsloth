@@ -308,7 +308,7 @@ export function TranscriptGallery({
             <HugeiconsIcon icon={MoreVerticalIcon} className="size-3.5" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent align="end" className="create-menu">
           <ClipSendToMenu handlers={sendHandlersFor(record)} />
           <TranscriptExportItems
             timed={(record.segment_count ?? 0) > 0}

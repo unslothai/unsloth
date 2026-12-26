@@ -16,7 +16,12 @@ import {
   AudioHistoryProvider,
   AudioSourceInput,
 } from "../components/audio-source-input";
-import { FieldLabel, FieldTag } from "../components/field";
+import {
+  COMPOSER_FIELD_ACTION,
+  COMPOSER_FIELD_INPUT,
+  ComposerField,
+  TranscriberError,
+} from "../components/composer-parts";
 import { TranscriptDiffEditor } from "../components/transcript-diff-editor";
 import { EDIT_COPY } from "../edit-policy";
 import {
@@ -86,29 +91,30 @@ function EditInputs({
         />
       </div>
 
-      <div className="grid gap-2" data-tour="audio-edit-transcript">
-        <div className="flex items-center justify-between gap-2">
-          <FieldLabel
-            htmlFor={EDIT_TRANSCRIPT_FIELD_ID}
-            className="text-ui-13 font-medium text-foreground"
-          >
-            {EDIT_COPY.transcriptLabel}
-            {mode === "delivery" ? <FieldTag>Optional</FieldTag> : null}
-          </FieldLabel>
+      {source === null ? null : (
+      <div className="create-rise grid gap-3 @min-[40rem]/composer:grid-cols-2">
+      <ComposerField
+        htmlFor={EDIT_TRANSCRIPT_FIELD_ID}
+        label={EDIT_COPY.transcriptLabel}
+        tag={mode === "delivery" ? "Optional" : undefined}
+        hint={EDIT_COPY.transcriptHint}
+        action={
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="h-auto gap-1 px-0 py-0 text-ui-12 text-muted-foreground hover:bg-transparent hover:text-foreground dark:hover:bg-transparent"
+            className={COMPOSER_FIELD_ACTION}
             disabled={!sourceUsable || transcriber.transcribing || disabled}
             onClick={() => void transcriber.transcribe(source)}
           >
-            <HugeiconsIcon icon={ClosedCaptionIcon} className="size-[1em]" />
+            <HugeiconsIcon icon={ClosedCaptionIcon} />
             {transcriber.transcribing ? "Transcribing…" : "Transcribe"}
           </Button>
-        </div>
+        }
+      >
         <Textarea
           id={EDIT_TRANSCRIPT_FIELD_ID}
+          rows={2}
           value={edit.transcript}
           disabled={transcriber.transcribing || disabled}
           aria-busy={transcriber.transcribing}
@@ -118,32 +124,17 @@ function EditInputs({
           placeholder={
             transcriber.transcribing
               ? "Listening to the recording…"
-              : "What the recording says. It fills in once you add one."
+              : "What the recording says"
           }
-          className="min-h-16"
+          className={COMPOSER_FIELD_INPUT}
         />
-        {transcriber.error ? (
-          <p
-            role="alert"
-            className="text-ui-11p5 leading-snug text-destructive"
-          >
-            {transcriber.error}{" "}
-            <Button
-              type="button"
-              variant="link"
-              className="h-auto p-0 text-ui-11p5 font-medium text-foreground"
-              onClick={() => void transcriber.transcribe(source)}
-            >
-              Try again
-            </Button>
-          </p>
-        ) : (
-          <p className="text-ui-12 leading-normal text-muted-foreground">
-            {EDIT_COPY.transcriptHint}
-          </p>
-        )}
-      </div>
+        <TranscriberError
+            error={transcriber.error}
+            onRetry={() => void transcriber.transcribe(source)}
+          />
+      </ComposerField>
 
+      <div className="flex min-w-0 flex-col gap-2 [&>:last-child]:flex-1">
       {deliveryRange ? (
         <PillTabs
           ariaLabel="What to change"
@@ -170,7 +161,6 @@ function EditInputs({
             onReset={resetEdited}
             disabled={disabled || !edit.transcript.trim()}
             textareaRef={edit.changesRef}
-            dataTour="audio-edit-changes"
           />
           {edit.transcript.trim() && edit.edited === edit.transcript ? (
             <div className="flex flex-wrap gap-1.5" aria-label="Examples">
@@ -188,7 +178,7 @@ function EditInputs({
           ) : null}
         </div>
       ) : deliveryRange ? (
-        <div className="grid gap-3" data-tour="audio-edit-changes">
+        <div className="grid gap-3">
           <p className="text-ui-13 font-medium text-foreground">
             {EDIT_COPY.deliveryLabel}
           </p>
@@ -219,6 +209,9 @@ function EditInputs({
           </p>
         </div>
       ) : null}
+      </div>
+      </div>
+      )}
       {adapter?.family === "vevo2" ? (
         <p className="text-ui-12 leading-normal text-muted-foreground">
           {EDIT_COPY.vevo2SwitchNote}
@@ -373,7 +366,7 @@ export function EditOutput({
       emptyText={
         modelReady
           ? EDIT_COPY.emptyText
-          : "Load a model that can edit speech, add a recording, and press Generate."
+          : "Change a word in a recording and hear it in the same voice. Start with a model that can edit speech."
       }
     />
   );

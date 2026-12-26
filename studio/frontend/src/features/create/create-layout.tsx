@@ -1,0 +1,923 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import {
+  Album02Icon,
+  AiMagicIcon,
+  Cancel01Icon,
+  Edit03Icon,
+  GridViewIcon,
+  ImageIcon,
+  Layers01Icon,
+  Search01Icon,
+  ApiIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
+import { useNavigate } from "@tanstack/react-router";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+
+import { StripMenu } from "@/components/gallery-strip-parts";
+import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
+import { ASPECT_RATIOS } from "@/components/media-size-controls";
+import { Slider } from "@/components/ui/slider";
+import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
+import { useSidebar } from "@/components/ui/sidebar";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { audioWorkflowTab } from "@/features/audio/workflows";
+import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
+import { useLibraryStore } from "@/features/library/store";
+import { useSettingsDialogStore } from "@/features/settings";
+import {
+  MEDIA_RAIL_ROOT_ATTR,
+  MEDIA_RAIL_WIDTH_MIN,
+  type MediaRailKind,
+  useMediaRailWidth,
+} from "@/hooks/use-media-rail-width";
+import { useScrollFades } from "@/hooks/use-scroll-fades";
+import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
+import { useT } from "@/i18n";
+import { isTauri } from "@/lib/api-base";
+import type { GalleryKind } from "@/lib/gallery-flags";
+import {
+  FilterHorizontalCircleIcon,
+  StarPointedIcon,
+} from "@/lib/hugeicons-derived";
+import { NO_SELECTION } from "@/lib/strip-selection";
+import { watchComposerClearance } from "@/lib/toast-offset";
+import { cn } from "@/lib/utils";
+
+import { EVEN_LABELS } from "./composer";
+import { TILE_HEIGHT, useCreateView } from "./create-store";
+import { type ToolList, TrainButton } from "./create-tools";
+import { useLoadedExampleMarks } from "./example-marks";
+import { useWallStacks } from "./use-wall-stacks";
+import {
+  type WallMedia,
+  type WallOrigin,
+  hasFavoriteImages,
+  originOn,
+} from "./wall-items";
+
+const ORIGINS = [
+  { value: "all", label: "Created and edited", icon: ImageIcon },
+  { value: "created", label: "Created from a prompt", icon: AiMagicIcon },
+  { value: "edits", label: "Edits", icon: Edit03Icon },
+] as const;
+const AUDIO_ORIGINS: {
+  value: WallOrigin;
+  label: string;
+  icon: IconSvgElement;
+}[] = [
+  { value: "all", label: "Every tool", icon: audioWorkflowTab("speak").icon },
+  ...(
+    [
+      ["speak", "Speech"],
+      ["clone", "Cloned voices"],
+      ["edit", "Edited speech"],
+      ["convert", "Converted"],
+      ["music", "Music"],
+      ["separate", "Separated"],
+    ] as const
+  ).map(([value, label]) => ({
+    value,
+    label,
+    icon: audioWorkflowTab(value).icon,
+  })),
+];
+const ORIGIN_NAMES: Partial<Record<WallOrigin, string>> = {
+  created: "From a prompt",
+  ...Object.fromEntries(
+    [...ORIGINS, ...AUDIO_ORIGINS]
+      .filter(({ value }) => value !== "all" && value !== "created")
+      .map(({ value, label }) => [value, label]),
+  ),
+};
+
+export const COMPOSER_MODEL =
+  "!h-9 min-w-0 max-w-56 shrink rounded-full !pl-3 !pr-2 @max-[30rem]/composer:!pl-2 @max-[30rem]/composer:!pr-1 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[44rem]/composer:max-w-36 @max-[30rem]/composer:max-w-28 @max-[30rem]/composer:[&_[data-eject-hit]]:!hidden [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden [&>span:last-child]:hidden";
+export const COMPOSER_MODEL_CHOOSE =
+  "!h-9 max-w-56 shrink-0 rounded-full !bg-foreground !pl-3.5 !pr-3 transition-opacity hover:opacity-90 [&_.text-ui-16]:!text-ui-13 [&_.text-ui-16]:!text-background [&_svg]:!text-background";
+
+const MEDIA: {
+  value: MediaRailKind;
+  label: string;
+  all: string;
+  others: string;
+  to: "/images" | "/video" | "/audio";
+}[] = [
+  {
+    value: "images",
+    label: "Images",
+    all: "images",
+    others: "videos and audio",
+    to: "/images",
+  },
+  {
+    value: "video",
+    label: "Video",
+    all: "videos",
+    others: "images and audio",
+    to: "/video",
+  },
+  {
+    value: "audio",
+    label: "Audio",
+    all: "audio",
+    others: "images and videos",
+    to: "/audio",
+  },
+];
+const SHELF: Record<MediaRailKind, GalleryKind> = {
+  images: "images",
+  video: "videos",
+  audio: "audio",
+};
+
+const WALL: Record<MediaRailKind, WallMedia> = {
+  images: "image",
+  video: "video",
+  audio: "audio",
+};
+
+const SWITCH_TAB =
+  "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-4 text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground @max-[44rem]/header:px-2.5";
+
+function MediaSwitch({
+  kind,
+  onAgain,
+}: { kind: MediaRailKind; onAgain: () => void }) {
+  const navigate = useNavigate();
+  const items = useLibraryStore((s) => s.items);
+  const starred = useLibraryFavoritesStore((s) => s.ids);
+  const { marks } = useLoadedExampleMarks(true);
+  const any = useMemo(
+    () =>
+      Object.values(marks).includes("starred") ||
+      hasFavoriteImages(items, starred),
+    [marks, items, starred],
+  );
+  const favorites = useCreateView((s) => s.favorites);
+  const setFavorites = useCreateView((s) => s.setFavorites);
+  useEffect(() => {
+    if (favorites && !any) setFavorites(false);
+  }, [favorites, any, setFavorites]);
+  const current = kind === "images" && favorites ? "favorites" : kind;
+  const nav = useRef<HTMLElement>(null);
+  // On a narrow phone the tabs scroll, and the open one can start out of view.
+  useEffect(() => {
+    const row = nav.current;
+    const tab = row?.querySelector<HTMLElement>("[aria-current=page]");
+    if (row && tab && row.scrollWidth > row.clientWidth)
+      row.scrollLeft =
+        tab.offsetLeft - row.offsetLeft + tab.offsetWidth - row.clientWidth;
+  }, [current, any]);
+  const open = (value: MediaRailKind | "favorites") => {
+    setFavorites(value === "favorites");
+    const page = MEDIA.find((entry) => entry.value === value) ?? MEDIA[0];
+    if (page.value === kind) onAgain();
+    else void navigate({ to: page.to });
+  };
+  return (
+    <nav
+      ref={nav}
+      aria-label="What to make"
+      className="pointer-events-auto flex min-w-0 items-center gap-1.5 overflow-x-auto @max-[44rem]/header:gap-0 [scrollbar-width:none]!"
+    >
+      {any && (
+        <>
+          <button
+            type="button"
+            aria-label="Favorites"
+            title="Favorites"
+            aria-current={current === "favorites" ? "page" : undefined}
+            onClick={() => open("favorites")}
+            className={cn(
+              SWITCH_TAB,
+              "create-pop w-[calc(36px*var(--ui-space-scale,1))] justify-center !px-0",
+            )}
+          >
+            <HugeiconsIcon
+              icon={StarPointedIcon}
+              strokeWidth={1.75}
+              className={cn(
+                "size-icon",
+                current === "favorites" && "[&_path]:fill-current",
+              )}
+            />
+          </button>
+          <span
+            aria-hidden={true}
+            className="ml-1 h-4.5 w-px shrink-0 bg-border @max-[44rem]/header:mr-1 @max-[44rem]/header:ml-0"
+          />
+        </>
+      )}
+      {MEDIA.map(({ value, label }) => (
+        <button
+          key={value}
+          type="button"
+          aria-current={value === current ? "page" : undefined}
+          onClick={() => open(value)}
+          className={SWITCH_TAB}
+        >
+          {label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+function TileSize() {
+  const tileHeight = useCreateView((s) => s.tileHeight);
+  const setTileHeight = useCreateView((s) => s.setTileHeight);
+  return (
+    <div
+      onKeyDown={(event) =>
+        event.key.startsWith("Arrow") && event.stopPropagation()
+      }
+      className="flex h-9 items-center gap-2.5 px-3.5 text-ui-13"
+    >
+      <HugeiconsIcon
+        icon={GridViewIcon}
+        strokeWidth={1.75}
+        className="size-icon shrink-0"
+      />
+      Size
+      <Slider
+        aria-label="Picture size"
+        min={TILE_HEIGHT.min}
+        max={TILE_HEIGHT.max}
+        value={[tileHeight]}
+        onValueChange={([next]) => setTileHeight(next)}
+        className="ml-1 min-w-0 flex-1 [--slider-thumb-size:calc(13px*var(--ui-space-scale,1))]"
+      />
+    </div>
+  );
+}
+
+function WallFilter({ kind }: { kind: MediaRailKind }) {
+  const starred = useCreateView((s) => s.starred);
+  const origin = useCreateView((s) =>
+    originOn(s.everything ? null : WALL[kind], s.origin),
+  );
+  const showNew = useCreateView((s) => s.showNew);
+  const shown = [starred && "Favorites", ORIGIN_NAMES[origin]].filter(Boolean);
+  if (shown.length === 0) return null;
+  return (
+    <button
+      type="button"
+      title="Show all results"
+      onClick={showNew}
+      className="create-pop flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 @max-[56rem]/header:hidden items-center gap-1.5 rounded-full bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] pl-3.5 pr-3 text-ui-13 font-medium text-foreground outline-none transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_16%,var(--background))] focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {shown.join(", ")}
+      <HugeiconsIcon
+        icon={Cancel01Icon}
+        strokeWidth={2}
+        className="size-3 text-muted-foreground"
+      />
+    </button>
+  );
+}
+
+const HEADER_CIRCLE =
+  "grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-expanded:text-foreground aria-pressed:text-foreground";
+
+function WallMenu({ kind }: { kind: MediaRailKind }) {
+  const {
+    origin: asked,
+    setOrigin,
+    stacked,
+    setStacked,
+    starred,
+    setStarred,
+    everything,
+    setEverything,
+    setPicked,
+    favorites,
+  } = useCreateView();
+  const tab = favorites && kind === "images";
+  const origin = originOn(everything && !tab ? null : WALL[kind], asked);
+  const shelf = SHELF[kind];
+  const any = useWallStacks(true, WALL[kind]).length > 0;
+  const page = MEDIA.find(({ value }) => value === kind);
+  return (
+    <StripMenu
+      active={true}
+      noun={everything && !tab ? "media" : (page?.all ?? "media")}
+      narrowed={starred || origin !== "all"}
+      shelf={shelf}
+      filter={origin}
+      filters={
+        kind === "images" || everything
+          ? ORIGINS
+          : kind === "audio"
+            ? AUDIO_ORIGINS
+            : []
+      }
+      onFilter={setOrigin}
+      toggles={[
+        ...(kind !== "images" || (everything && !tab)
+          ? [
+              {
+                label: "Favorites only",
+                icon: StarPointedIcon,
+                checked: starred,
+                onChange: setStarred,
+              },
+            ]
+          : []),
+        ...(!tab && (kind === "images" || everything)
+          ? [
+              {
+                label: "Group edits",
+                icon: Layers01Icon,
+                checked: stacked,
+                onChange: setStacked,
+              },
+            ]
+          : []),
+        ...(tab
+          ? []
+          : [
+              {
+                label: `Include ${page?.others}`,
+                icon: Album02Icon,
+                checked: everything,
+                onChange: setEverything,
+              },
+            ]),
+      ]}
+      onSelect={
+        any ? () => setPicked({ ...NO_SELECTION, on: true }) : undefined
+      }
+      onOpenArchive={() =>
+        useSettingsDialogStore.getState().openArchivedMedia(shelf)
+      }
+      buttonClassName={HEADER_CIRCLE}
+    >
+      <TileSize />
+    </StripMenu>
+  );
+}
+
+function SettingsButton() {
+  const open = useCreateView((s) => s.panelOpen);
+  const setOpen = useCreateView((s) => s.setPanelOpen);
+  const label = open ? "Hide settings" : "Show settings";
+  return (
+    <Tooltip key={label}>
+      <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label={label}
+          aria-pressed={open}
+          data-settings-button=""
+          onClick={() => setOpen(!open)}
+          className={HEADER_CIRCLE}
+        >
+          <HugeiconsIcon
+            icon={FilterHorizontalCircleIcon}
+            strokeWidth={1.75}
+            className="size-icon"
+          />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+const NO_BUTTON = (
+  <span
+    aria-hidden={true}
+    className="size-[calc(34px*var(--ui-space-scale,1))] shrink-0 @max-[44rem]/header:hidden"
+  />
+);
+
+export function WallControls({
+  kind,
+  wall = true,
+  settings = true,
+  train,
+}: {
+  kind: MediaRailKind;
+  wall?: boolean;
+  settings?: boolean;
+  train?: ToolList["apart"];
+}) {
+  const open = useCreateView((s) => s.panelOpen);
+  return (
+    <>
+      {wall ? <WallFilter kind={kind} /> : NO_BUTTON}
+      {train && <TrainButton {...train} />}
+      {wall && <WallMenu kind={kind} />}
+      {settings ? !open && <SettingsButton /> : NO_BUTTON}
+    </>
+  );
+}
+
+const HEADER_RIGHT =
+  "var(--create-edge) + var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px))";
+
+const SEARCHES: Record<MediaRailKind, string> = {
+  images: "Search images",
+  video: "Search videos",
+  audio: "Search audio",
+};
+
+function WallSearch({
+  kind,
+  onUse,
+}: { kind: MediaRailKind; onUse?: () => void }) {
+  const { isMobile } = useSidebar();
+  const query = useCreateView((s) => s.query);
+  const setQuery = useCreateView((s) => s.setQuery);
+  const favorites = useCreateView((s) => s.favorites) && kind === "images";
+  const [open, setOpen] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const label = favorites ? "Search favorites" : SEARCHES[kind];
+  const leave = () => {
+    setQuery("");
+    setOpen(false);
+  };
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={label}
+        onClick={() => {
+          setOpen(true);
+          requestAnimationFrame(() => input.current?.focus());
+        }}
+        className={cn(
+          HEADER_CIRCLE,
+          "@min-[44rem]/header:hidden",
+          query && "text-control-accent",
+        )}
+      >
+        <HugeiconsIcon
+          icon={Search01Icon}
+          strokeWidth={1.75}
+          className="size-icon"
+        />
+      </button>
+      <label
+        className={cn(
+          isMobile ? "left-12" : "left-(--create-edge)",
+          "flex h-[calc(32px*var(--ui-space-scale,1))] cursor-text items-center gap-2 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @min-[44rem]/header:min-w-32 @min-[44rem]/header:w-84 @min-[44rem]/header:translate-y-[calc(2px*var(--ui-space-scale,1))]",
+          open
+            ? "@max-[44rem]/header:absolute @max-[44rem]/header:right-(--create-edge) @max-[44rem]/header:z-10 @max-[44rem]/header:bg-background"
+            : "@max-[44rem]/header:hidden",
+        )}
+      >
+        <HugeiconsIcon
+          icon={Search01Icon}
+          strokeWidth={1.75}
+          className="size-3.5 shrink-0 text-muted-foreground"
+        />
+        <input
+          ref={input}
+          type="search"
+          aria-label={label}
+          placeholder={label}
+          value={query}
+          onChange={(event) => {
+            if (query === "" && event.target.value !== "") onUse?.();
+            setQuery(event.target.value);
+          }}
+          onKeyDown={(event) => event.key === "Escape" && leave()}
+          onBlur={() => query.trim() === "" && setOpen(false)}
+          className="min-w-0 flex-1 text-ellipsis bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+        />
+        <button
+          type="button"
+          aria-label="Clear search"
+          onClick={leave}
+          className={cn(
+            "grid size-7 shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+            query === "" && !open && "invisible",
+          )}
+        >
+          <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
+        </button>
+      </label>
+    </>
+  );
+}
+
+export function CreateHeader({
+  kind,
+  tools,
+  subject,
+  onHome,
+  back = false,
+  children,
+}: {
+  kind: MediaRailKind;
+  tools: Pick<ToolList, "tools" | "value" | "apart">;
+  subject?: ReactNode;
+  onHome?: () => void;
+  back?: boolean;
+  children?: ReactNode;
+}) {
+  const { isMobile, pinned } = useSidebar();
+  const title =
+    tools.tools.find((tool) => tool.id === tools.value)?.label ??
+    (tools.value === tools.apart?.id ? tools.apart?.label : undefined) ??
+    "Create";
+  return (
+    <div
+      data-create-header={
+        isMobile || (!pinned && isTauri) ? "shared" : undefined
+      }
+      className="pointer-events-none relative z-40 h-(--create-top) shrink-0 @container/header @min-[56rem]/page:mr-[min(var(--media-rail-width,376px),var(--create-panel-cap,0px))]"
+    >
+      <div
+        style={{
+          paddingTop: "var(--create-pad)",
+          paddingRight: `calc(${HEADER_RIGHT})`,
+        }}
+        className={cn(
+          "flex items-start gap-3 @max-[44rem]/header:gap-1.5",
+          isMobile
+            ? "pl-12"
+            : !pinned && isTauri
+              ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
+              : "pl-(--create-edge)",
+        )}
+      >
+        <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
+          <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:w-[5.2em] @max-[38rem]/header:mr-0">
+            {back && onHome && (
+              <span className="-ml-2 flex">
+                <HeaderButton
+                  label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
+                  icon={ChevronLeftStandardIcon}
+                  onClick={onHome}
+                />
+              </span>
+            )}
+            <h1 className="whitespace-nowrap font-heading font-medium leading-none tracking-tight @max-[38rem]/header:hidden">
+              {title}
+            </h1>
+          </div>
+          <div
+            className={cn(
+              "flex min-w-0 @min-[44rem]/header:shrink-0",
+              back && "@max-[44rem]/header:hidden",
+            )}
+          >
+            <MediaSwitch kind={kind} onAgain={() => onHome?.()} />
+          </div>
+          {!back && <WallSearch kind={kind} onUse={onHome} />}
+        </div>
+        <div className="ml-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 items-center gap-2 @max-[44rem]/header:gap-1 [&>*]:pointer-events-auto">
+          {subject}
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function HeaderButton({
+  label,
+  icon,
+  onClick,
+}: {
+  label: string;
+  icon: IconSvgElement;
+  onClick: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label={label}
+          onClick={onClick}
+          className={HEADER_ICON_BUTTON}
+        >
+          <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+export function CreateDock({
+  children,
+  className,
+}: { children: ReactNode; className?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const covered = useCreateView(
+    (s) => s.viewing !== null && !s.viewing.startsWith("audio:"),
+  );
+  useLayoutEffect(() => {
+    const dock = ref.current;
+    const stage = dock?.parentElement;
+    if (!dock || !stage) return;
+    const paint = () =>
+      stage.style.setProperty("--create-dock-height", `${dock.offsetHeight}px`);
+    paint();
+    const observer = new ResizeObserver(paint);
+    observer.observe(dock);
+    return () => observer.disconnect();
+  }, []);
+  const uiSpaceScale = useUiSpaceScale();
+  useEffect(
+    () =>
+      ref.current
+        ? watchComposerClearance(ref.current, uiSpaceScale)
+        : undefined,
+    [uiSpaceScale],
+  );
+  return (
+    <>
+      <div
+        ref={ref}
+        className={cn(
+          "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 transition-[opacity,visibility] duration-150 max-sm:pb-2 motion-reduce:transition-none [&>*]:pointer-events-auto",
+          covered && "invisible opacity-0",
+          className,
+        )}
+      >
+        {children}
+      </div>
+    </>
+  );
+}
+
+export function RatioGlyph({
+  ratio,
+  className,
+}: { ratio: number; className?: string }) {
+  const wide = ratio >= 1;
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("grid size-4 shrink-0 place-items-center", className)}
+    >
+      <span
+        className="rounded-[3px] border-[1.5px] border-current"
+        style={{
+          width: wide ? "100%" : `${Math.max(34, ratio * 100)}%`,
+          height: wide ? `${Math.max(34, 100 / ratio)}%` : "100%",
+        }}
+      />
+    </span>
+  );
+}
+
+const TILE_RATIOS: { key: string; portrait: boolean; ratio: number }[] = [
+  ...Object.entries(ASPECT_RATIOS).map(([key, [a, b]]) => ({
+    key,
+    portrait: false,
+    ratio: a / b,
+  })),
+  ...["4:3", "3:2", "16:9"].map((key) => {
+    const [a, b] = ASPECT_RATIOS[key];
+    return { key, portrait: true, ratio: b / a };
+  }),
+].sort((a, b) => a.ratio - b.ratio);
+
+export function RatioTiles({
+  value,
+  portrait,
+  onPick,
+}: {
+  value: string;
+  portrait: boolean;
+  onPick: (key: string, portrait: boolean) => void;
+}) {
+  return (
+    <fieldset aria-label="Shape" className="grid min-w-0 grid-cols-4 gap-1">
+      {TILE_RATIOS.map((tile) => {
+        const label = tile.portrait
+          ? tile.key.split(":").reverse().join(":")
+          : tile.key;
+        const on =
+          value === tile.key &&
+          (tile.key === "1:1" || portrait === tile.portrait);
+        return (
+          <button
+            key={label}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onPick(tile.key, tile.portrait)}
+            className={cn(
+              "grid justify-items-center gap-1.5 rounded-md pb-2 pt-2.5 text-ui-12 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+              on
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground",
+            )}
+          >
+            <RatioGlyph ratio={tile.ratio} className="size-6" />
+            {label}
+          </button>
+        );
+      })}
+    </fieldset>
+  );
+}
+
+export const TOOL_STRIP_PANE =
+  "@[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1))]";
+
+export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(--create-panel-pad) pr-[calc(var(--create-panel-pad)-var(--classic-scrollbar-width,0px))] -mt-px pb-6`;
+
+const MAIN_MIN = 440;
+// Below this the panel lies over the page (@max-[56rem]).
+const OVER_REM = 56;
+
+export function CreatePanel({
+  kind,
+  title,
+  onApi,
+  children,
+  tour,
+  empty = false,
+}: {
+  kind: MediaRailKind;
+  title: string;
+  /** Opens the API examples for this page's model. */
+  onApi?: () => void;
+  children: ReactNode;
+  tour?: string;
+  empty?: boolean;
+}) {
+  const t = useT();
+  const open = useCreateView((s) => s.panelOpen) && !empty;
+  const setOpen = useCreateView((s) => s.setPanelOpen);
+  const rail = useMediaRailWidth(kind);
+  const ref = useRef<HTMLElement>(null);
+  const [cap, setCap] = useState(rail.max);
+  const [over, setOver] = useState(false);
+  const measured = useRef(false);
+  useLayoutEffect(() => {
+    const row = ref.current?.parentElement;
+    if (!row) return;
+    const update = () => {
+      setCap(
+        Math.max(MEDIA_RAIL_WIDTH_MIN, row.clientWidth / rail.scale - MAIN_MIN),
+      );
+      const rem = Number.parseFloat(
+        getComputedStyle(document.documentElement).fontSize,
+      );
+      const covers = row.clientWidth < OVER_REM * rem;
+      setOver(covers);
+      // Left open on the last visit, it would hide the page it belongs to.
+      if (!measured.current && row.clientWidth > 0) {
+        measured.current = true;
+        if (covers) setOpen(false);
+      }
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [rail.scale, setOpen]);
+  const max = Math.min(rail.max, cap);
+  const width = Math.min(rail.width, max);
+  useLayoutEffect(() => {
+    const page = ref.current?.closest<HTMLElement>(`[${MEDIA_RAIL_ROOT_ATTR}]`);
+    if (!page || !open) return;
+    page.style.setProperty("--create-panel-cap", `${max * rail.scale}px`);
+    return () => void page.style.removeProperty("--create-panel-cap");
+  }, [open, max, rail.scale]);
+  const covering = open && over;
+  useEffect(() => {
+    const panel = ref.current;
+    if (!panel || !covering) return;
+    const from = document.activeElement;
+    const behind = [...(panel.parentElement?.children ?? [])].filter(
+      (element) => element !== panel && !element.matches("[data-scrim]"),
+    );
+    for (const element of behind) element.setAttribute("inert", "");
+    panel.focus();
+    return () => {
+      for (const element of behind) element.removeAttribute("inert");
+      const now = document.activeElement;
+      // A hidden element can still hold the focus here.
+      if (now !== document.body && !panel.contains(now)) return;
+      const back =
+        from instanceof HTMLElement && from.isConnected && from !== document.body
+          ? from
+          : panel
+              .closest(`[${MEDIA_RAIL_ROOT_ATTR}]`)
+              ?.querySelector<HTMLElement>("[data-settings-button]");
+      back?.focus();
+    };
+  }, [covering]);
+  const fades = useScrollFades();
+  return (
+    <>
+      {open && (
+        <button
+          type="button"
+          tabIndex={-1}
+          data-scrim=""
+          aria-label="Close settings"
+          onClick={() => setOpen(false)}
+          className="absolute inset-0 z-50 hidden cursor-default bg-black/40 @max-[56rem]:block"
+        />
+      )}
+      <aside
+        ref={ref}
+        aria-label={title}
+        tabIndex={covering ? -1 : undefined}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.defaultPrevented || !covering)
+            return;
+          if (!event.currentTarget.contains(event.target as Node)) return;
+          event.preventDefault();
+          setOpen(false);
+        }}
+        data-tour={tour}
+        data-testid="create-panel"
+        hidden={!open}
+        style={{
+          maxWidth: `${max * rail.scale}px`,
+          marginTop: "calc(-1*var(--create-top))",
+        }}
+        className={cn(
+          "run-settings-neutral hint-on-hover relative z-50 outline-none w-[var(--media-rail-width,376px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
+          "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0 @max-[56rem]:shadow-2xl",
+          "@max-[44rem]:w-[min(calc(24rem*var(--ui-space-scale,1)),90%)] @max-[44rem]:!max-w-none",
+          open ? "flex flex-col" : "hidden",
+        )}
+      >
+        <PanelResizeHandle
+          edge="left"
+          open={true}
+          width={width}
+          stored={rail.stored}
+          min={Math.min(MEDIA_RAIL_WIDTH_MIN, max)}
+          max={max}
+          scale={rail.scale}
+          clamp={(px) => Math.min(rail.clamp(px), max)}
+          setWidth={(px) => rail.setWidth(Math.min(px, max))}
+          resetWidth={rail.resetWidth}
+          onToggle={() => {}}
+          target={() =>
+            ref.current?.closest<HTMLElement>(`[${MEDIA_RAIL_ROOT_ATTR}]`) ??
+            null
+          }
+          cssVar="--media-rail-width"
+          measure={() => width}
+          label="Resize settings panel"
+          toggleLabel="Resize settings panel"
+          hideTooltip={true}
+          dataSlot="media-rail-resize-handle"
+          className="@max-[56rem]:hidden"
+        />
+        <div
+          style={{
+            paddingTop: "var(--create-pad)",
+            paddingRight: `calc(${HEADER_RIGHT})`,
+          }}
+          className="flex h-(--create-top) shrink-0 items-start gap-2 pl-(--create-panel-pad)"
+        >
+          <h2 className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 flex-1 items-center text-ui-16 font-semibold text-nav-fg dark:tracking-[0.015em]">
+            <span className="truncate">{title}</span>
+          </h2>
+          {onApi && (
+            <HeaderButton
+              label={t("settings.apiKeys.audioApi.useViaApi")}
+              icon={ApiIcon}
+              onClick={onApi}
+            />
+          )}
+          <SettingsButton />
+        </div>
+        <div
+          ref={fades.attach}
+          onScroll={fades.onScroll}
+          className={cn(
+            "run-settings-scroll panel-scroll-fade min-h-0 flex-1 overflow-y-auto",
+            fades.className,
+          )}
+        >
+          {children}
+        </div>
+      </aside>
+    </>
+  );
+}

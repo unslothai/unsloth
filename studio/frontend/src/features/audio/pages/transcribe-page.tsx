@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { MEDIA_GO_BUTTON, MEDIA_STOP_BUTTON } from "@/components/media-generate-bar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -9,21 +8,22 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Progress } from "@/components/ui/progress";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+  COMPOSER_RUN,
+  ComposerChip,
+  ComposerSelect,
+  ComposerToggle,
+} from "@/features/create";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
+  AiTranslateIcon,
+  Clock01Icon,
   Download01Icon,
+  UserCircleIcon,
+  UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
-import { StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, type Ref, useEffect, useState } from "react";
 import type { AudioGalleryClip } from "../api";
@@ -36,7 +36,8 @@ import {
   type AudioSourceInputHandle,
 } from "../components/audio-source-input";
 import { SendToItems } from "../components/clip-card";
-import { Field, FieldLabel } from "../components/field";
+import { ComposerChips } from "../components/composer-parts";
+import { Field } from "../components/field";
 import { TranscriptView } from "../components/transcript-view";
 import {
   TranscriptExportItems,
@@ -63,78 +64,56 @@ import {
 import {
   AUDIO_NOTE_SLOT,
   BlockerNote,
-  GenerateActions,
   type GenerateBlocker,
+  RunButton,
 } from "./tts-workspace";
 import { ArrowUpIcon } from "lucide-react";
 
 // Radix Select cannot hold an empty value, so "detect" travels as this.
 const AUTO = "__auto__";
 
-function SwitchRow({
+function SwitchChip({
   name,
-  label,
   value,
   disabled,
   onUseSpeakersModel,
-  hintShared = false,
 }: {
   name: "timestamps" | "speakers";
-  label: string;
   value: TranscribeSwitch;
   disabled: boolean;
   onUseSpeakersModel?: () => void;
-  /** The rail says this hint once for all its options; keep it for screen readers only. */
-  hintShared?: boolean;
 }) {
-  const id = `transcribe-${name}`;
   return (
-    <div className="grid gap-2">
-      <FieldLabel
-        htmlFor={id}
-        className="flex items-center justify-between gap-3 text-ui-13 font-medium text-foreground"
-      >
-        {label}
-        {value.always ? (
-          <span
-            id={id}
-            className="text-ui-11p5 font-normal text-muted-foreground"
-          >
-            Always on
-          </span>
-        ) : (
-          <Switch
-            id={id}
-            checked={value.checked}
-            disabled={disabled || value.disabled}
-            onCheckedChange={(checked) =>
-              useAudioTranscribeStore.setState({ [name]: checked })
-            }
-            aria-describedby={`${id}-hint`}
-          />
-        )}
-      </FieldLabel>
-      <p
-        id={`${id}-hint`}
-        className={
-          hintShared
-            ? "sr-only"
-            : "text-ui-12 leading-normal text-muted-foreground"
+    <ComposerToggle
+      id={`transcribe-${name}`}
+      icon={
+        <HugeiconsIcon
+          icon={name === "timestamps" ? Clock01Icon : UserGroupIcon}
+          strokeWidth={1.75}
+          className="size-4"
+        />
+      }
+      label={name === "timestamps" ? "Timestamps" : "Speakers"}
+      title={value.always ? `Always on. ${value.hint}` : value.hint}
+      on={value.checked || value.always === true}
+      disabled={disabled}
+      onChange={(checked) => {
+        if (value.disabled || value.always) {
+          toast.info(value.hint, {
+            id: "transcribe-option",
+            action:
+              value.suggestSpeakersModel && onUseSpeakersModel
+                ? {
+                    label: `Use ${SPEAKERS_MODEL_NAME}`,
+                    onClick: onUseSpeakersModel,
+                  }
+                : undefined,
+          });
+          return;
         }
-      >
-        {value.hint}
-        {value.suggestSpeakersModel && onUseSpeakersModel ? (
-          <GenerateActions
-            actions={[
-              {
-                label: `Use ${SPEAKERS_MODEL_NAME}`,
-                onClick: onUseSpeakersModel,
-              },
-            ]}
-          />
-        ) : null}
-      </p>
-    </div>
+        useAudioTranscribeStore.setState({ [name]: checked });
+      }}
+    />
   );
 }
 
@@ -160,17 +139,12 @@ export function TranscribeRail({
   const speakerAccent = useAudioTranscribeStore((state) => state.speakerAccent);
   // A saved language the model no longer lists falls back to Auto rather than vanishing.
   const languageValue = transcribeLanguageFor(language, languages) || AUTO;
-  const sharedHint =
-    switches.accent.hint === switches.timestamps.hint &&
-    switches.timestamps.hint === switches.speakers.hint
-      ? switches.accent.hint
-      : null;
   return (
     <AudioHistoryProvider value={historyClips}>
       <div data-tour="audio-record">
         <AudioSourceInput
           id="transcribe-source"
-          label="Audio"
+          label="Audio to transcribe"
           hint={switches.sourceHint}
           value={source}
           onChange={(next) => useAudioTranscribeStore.setState({ source: next })}
@@ -184,87 +158,78 @@ export function TranscribeRail({
         />
       </div>
 
-      {languages.length > 1 ? (
-        <Field
-          label="Language"
-          htmlFor="transcribe-language"
-          hint="Picking the spoken language helps with short or noisy clips."
-        >
-          <Select
+      <ComposerChips>
+        {languages.length > 1 ? (
+          <ComposerSelect
+            id="transcribe-language"
+            icon={
+              <HugeiconsIcon
+                icon={AiTranslateIcon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            }
+            label="Spoken language. Picking it helps with short or noisy clips."
             value={languageValue}
-            onValueChange={(next) =>
+            onChange={(next) =>
               useAudioTranscribeStore.setState({
                 language: next === AUTO ? "" : next,
               })
             }
             disabled={disabled}
-          >
-            <SelectTrigger
-              id="transcribe-language"
-              size="sm"
-              className="w-full"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {languages.map((entry) => (
-                <SelectItem key={entry.code || AUTO} value={entry.code || AUTO}>
-                  {entry.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-      ) : null}
-
-      <Field
-        label="Speaker accent"
-        optional
-        htmlFor="transcribe-accent"
-        hint={sharedHint ? undefined : switches.accent.hint}
-      >
-        <Input
-          id="transcribe-accent"
-          value={speakerAccent}
-          onChange={(event) =>
-            useAudioTranscribeStore.setState({
-              speakerAccent: event.target.value,
-            })
-          }
-          placeholder="For example, Chinese-accented English"
-          maxLength={200}
-          autoComplete="off"
-          spellCheck={false}
-          disabled={disabled || switches.accent.disabled}
-          aria-describedby={sharedHint ? "transcribe-options-hint" : undefined}
-        />
-      </Field>
-
-      <div className={sharedHint ? "grid gap-4" : "contents"}>
+            options={languages.map((entry) => ({
+              value: entry.code || AUTO,
+              label: entry.code ? entry.name : "Any language",
+            }))}
+          />
+        ) : null}
         {(["timestamps", "speakers"] as const).map((name) => (
-          <SwitchRow
+          <SwitchChip
             key={name}
             name={name}
-            label={name === "timestamps" ? "Timestamps" : "Speakers"}
             value={switches[name]}
             disabled={disabled}
-            hintShared={sharedHint !== null}
-            onUseSpeakersModel={
-              name === "speakers" && switches.timestamps.suggestSpeakersModel
-                ? undefined
-                : onUseSpeakersModel
-            }
+            onUseSpeakersModel={onUseSpeakersModel}
           />
         ))}
-        {sharedHint ? (
-          <p
-            id="transcribe-options-hint"
-            className="text-ui-12 leading-normal text-muted-foreground"
+        {switches.accent.disabled ? null : (
+          <ComposerChip
+            label="Speaker accent"
+            icon={
+              <HugeiconsIcon
+                icon={UserCircleIcon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            }
+            popover={
+              <Field
+                label="Speaker accent"
+                optional
+                htmlFor="transcribe-accent"
+                hint={switches.accent.hint}
+              >
+                <Input
+                  id="transcribe-accent"
+                  value={speakerAccent}
+                  onChange={(event) =>
+                    useAudioTranscribeStore.setState({
+                      speakerAccent: event.target.value,
+                    })
+                  }
+                  placeholder="For example, Chinese-accented English"
+                  maxLength={200}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={disabled}
+                />
+              </Field>
+            }
           >
-            {sharedHint}
-          </p>
-        ) : null}
-      </div>
+            {speakerAccent.trim() || "Accent"}
+          </ComposerChip>
+        )}
+      </ComposerChips>
     </AudioHistoryProvider>
   );
 }
@@ -413,7 +378,7 @@ export function TranscribeOutput({
                     <HugeiconsIcon icon={Download01Icon} className="size-4" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent align="end" className="create-menu">
                   <TranscriptExportItems
                     timed={transcriptDetails.segments.length > 0}
                     label={(format) => <span>{FORMAT_LABELS[format]}</span>}
@@ -434,7 +399,7 @@ export function TranscribeOutput({
                       <ArrowUpIcon className="size-4" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
+                  <DropdownMenuContent align="end" className="create-menu">
                     <SendToItems handlers={sendHandlers} />
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -456,7 +421,7 @@ export function TranscribeOutput({
     <>
         <TranscriptGallery
           top={top}
-          emptyText="Record or upload audio, then press Transcribe. Finished transcripts are kept here."
+          emptyText="Record or add audio, and it becomes text you can search, export and speak again."
           autoSelect={!transcript && !transcribedName && busy === null}
           active={active && mode === "transcribe"}
           currentId={transcriptRecord?.id ?? null}
@@ -524,70 +489,50 @@ export function TranscribeFooter({
   // Progress from the previous run survives until a reload finishes.
   const progressPercent = running ? transcriptProgressPercent(progress) : null;
   return (
-    <div className="flex w-full flex-col gap-2.5">
-      {working ? (
-        <>
-          <output
-            aria-live="polite"
-            aria-atomic="true"
-            className="text-center text-ui-12 text-muted-foreground"
-          >
+    <>
+      <div className={AUDIO_NOTE_SLOT}>
+        {working ? (
+          <output aria-live="polite" aria-atomic="true">
             {status}
             {progressPercent !== null && ` · ${progressPercent}%`}
-            <span className="ml-1.5 font-mono tabular-nums">
+            <span className="ml-1.5 tabular-nums">
               {formatClipDuration(elapsed)}
             </span>
           </output>
-          <Progress
-            value={progressPercent ?? undefined}
-            indeterminate={progressPercent === null}
-            aria-label="Transcription in progress"
-            className="h-1.5"
-          />
-        </>
-      ) : null}
-      <div className="flex items-center justify-center gap-2">
-        <Button
-          className={cn(
-            running ? MEDIA_STOP_BUTTON : MEDIA_GO_BUTTON,
-          )}
-          onClick={running ? onStop : onTranscribe}
-          disabled={running ? stopping : busy !== null || blocker !== null}
-          variant={running ? "outline" : "primary"}
-          aria-describedby={
+        ) : blocker ? (
+          <BlockerNote id="transcribe-blocker" blocker={blocker} />
+        ) : notice ? (
+          <p id="transcribe-notice">{notice}</p>
+        ) : null}
+      </div>
+      <div className={cn(COMPOSER_RUN, "order-3")}>
+        <RunButton
+          label="Transcribe"
+          shortcutLabel={shortcutLabel}
+          blocker={working ? null : blocker}
+          describedBy={
             blocker
               ? "transcribe-blocker"
               : notice
                 ? "transcribe-notice"
                 : undefined
           }
-          aria-keyshortcuts="Control+Enter Meta+Enter"
-          title={running ? undefined : `Transcribe (${shortcutLabel})`}
-        >
-          {running ? (
-            <>
-              <HugeiconsIcon icon={StopIcon} className="size-4" />
-              {stopping ? "Stopping…" : "Stop"}
-            </>
-          ) : busy === "loading" ? (
-            "Loading model…"
-          ) : (
-            "Transcribe"
-          )}
-        </Button>
+          onRun={onTranscribe}
+          disabled={busy !== null || blocker !== null}
+          running={
+            running
+              ? {
+                  label: stopping ? "Stopping…" : "Stop",
+                  progress:
+                    progressPercent === null ? null : progressPercent / 100,
+                  onStop: stopping ? null : onStop,
+                }
+              : busy === "loading"
+                ? { label: "Loading model…", progress: null, onStop: null }
+                : null
+          }
+        />
       </div>
-      <div className={AUDIO_NOTE_SLOT}>
-        {blocker && !running ? (
-          <BlockerNote id="transcribe-blocker" blocker={blocker} />
-        ) : notice && !running ? (
-          <p
-            id="transcribe-notice"
-            className="text-center text-ui-12 leading-normal text-muted-foreground"
-          >
-            {notice}
-          </p>
-        ) : null}
-      </div>
-    </div>
+    </>
   );
 }

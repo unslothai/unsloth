@@ -14,7 +14,6 @@ const {
   connectedConditioning,
   connectedModelId,
   connectionForRestore,
-  connectionToOpen,
   connectionOptionsField,
   findConnectedModel,
   keptWhileChecking,
@@ -118,16 +117,6 @@ test("a pick kept from before a reload waits for its connection, and only for th
   assert.equal(pickUnconfirmed({ ...none, checking: ["p3"] }, picked), true);
   assert.equal(pickUnconfirmed({ ...none, checking: ["p9"] }, picked), false);
   assert.equal(pickUnconfirmed({ ...none, models: [office], checking: null }, picked), false);
-});
-
-test("Connected goes back to the last connection, even while that computer is off", () => {
-  const option = (model: ConnectedImageModel) => ({ id: connectedModelId(model), providerId: model.provider_id });
-  const last = connectedModelId(office);
-  const swapped = { ...office, id: "unsloth/FLUX.2-klein-4B" };
-  const off = { provider_id: "p3", provider_name: "Office PC", problem: "off" };
-  assert.equal(connectionToOpen([option(gpt), option(swapped)], [], last), connectedModelId(swapped));
-  assert.equal(connectionToOpen([option(gpt)], [off], last), last);
-  assert.equal(connectionToOpen([option(gpt)], [], null), connectedModelId(gpt));
 });
 
 test("a provider's smallest size grows a smaller one in shape", () => {

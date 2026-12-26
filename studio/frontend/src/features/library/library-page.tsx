@@ -39,19 +39,15 @@ import { AiSpeechIcon, MessageCircleIcon, StarPointedIcon, TestTubeOutlineIcon, 
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ViewerEditor } from "@/components/media-viewer";
-import { originalOf } from "@/features/images/edit-bar/edit-job";
 import {
-  MAX_EDIT_SOURCE_BYTES,
   chatAboutItems,
   chatWithModel,
   editLibraryImage,
-  galleryIdOf,
   makeVideoFromLibraryImage,
   downloadLibraryItem,
   downloadLibraryItems,
 } from "./actions";
-import { type LibraryFolder, type LibraryItem, type LibraryUploadBatch, errorMessage, libraryItemFile } from "./api";
+import { type LibraryFolder, type LibraryItem, type LibraryUploadBatch, errorMessage } from "./api";
 import {
   type LibraryTypeFilter,
   fileKind,
@@ -68,18 +64,19 @@ import { ChatsLibrary } from "./chats/chats-library";
 import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
 import { CardSelectionProvider } from "./components/card-selection";
-import { FolderGrid, ItemCard, Masonry } from "./components/library-cards";
+import { LibraryExamples, useLibraryExamples } from "@/features/create/library-examples";
+import { FolderGrid, ItemCard, Masonry, cardRatio } from "./components/library-cards";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { NameDialog } from "./components/library-dialogs";
 import { LibraryList } from "./components/library-list";
-import { LibraryPreview } from "./components/library-preview";
+import { LibraryItemViewer } from "./components/library-item-viewer";
 import { LibraryHeader } from "./components/library-header";
 import {
   type LibrarySortChoice,
   LibraryToolbar,
   type NewAction,
 } from "./components/library-toolbar";
-import { audioWorkflowOptions, runSiblings } from "./audio-items";
+import { audioWorkflowOptions } from "./audio-items";
 import { stopLibraryAudio, stopLibraryAudioUnlessShown } from "./audio-playback";
 import { EMPTY_FILTERS, type LibraryFilters, filtersActive, matchesFilters } from "./filters";
 import { LIBRARY_TABS, type LibrarySearch, type LibraryTab } from "./search";
@@ -450,29 +447,10 @@ function LibraryView({
     if (pushedPreview.current === search.item) pushedPreview.current = id;
     go({ ...search, item: id }, true);
   };
-  const previewRun = useMemo(
-    () => (previewItem ? runSiblings(items, previewItem) : []),
-    [items, previewItem],
-  );
   const pictures = useMemo(
     () => visibleItems.filter((item) => ["image", "video"].includes(fileKind(item))),
     [visibleItems],
   );
-  const [edited, setEdited] = useState<Record<string, () => Promise<Blob>>>({});
-  const editorFor = (item: LibraryItem): ViewerEditor => ({
-    read: () => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES),
-    galleryId: galleryIdOf(item),
-    before: edited[item.id],
-    onEdited: (image, show, from) => {
-      const id = `image:${image.id}`;
-      const before = originalOf(image);
-      if (before) setEdited((current) => ({ ...current, [id]: before }));
-      void refresh().then(() => {
-        useLibraryStore.getState().keepBeside(id, from);
-        if (show && useLibraryStore.getState().items.some((other) => other.id === id)) switchPreview(id);
-      });
-    },
-  });
   const closePreview = () => {
     if (!search.item) return;
     setClosingPreview(search.item);
@@ -829,6 +807,8 @@ function LibraryView({
         items={visibleItems}
         getKey={(item) => item.id}
         render={(item, index) => <ItemCard item={item} order={index} />}
+        ratio={cardRatio}
+        pictures={tab === "images" && !folderId}
       />
     );
     if (folderId || tab === "all") {
@@ -930,10 +910,12 @@ function LibraryView({
                       ...visibleItems.map((item, index) => ({
                         key: item.id,
                         node: <ItemCard item={item} order={index} />,
+                        ratio: cardRatio(item),
                       })),
                     ]}
                     getKey={(entry) => entry.key}
                     render={(entry) => entry.node}
+                    ratio={(entry) => ("ratio" in entry ? entry.ratio : 1)}
                   />
                 </CardSelectionProvider>
               </div>
@@ -942,6 +924,17 @@ function LibraryView({
       />
     );
   }
+
+  const examples = useLibraryExamples(
+    tab,
+    status === "ready" && !folderId && !filtersActive(filters),
+    (example) => nameMatches(example, terms),
+  );
+  const onlyExamples =
+    examples.length > 0 &&
+    visibleItems.length === 0 &&
+    visibleFolders.length === 0 &&
+    favoriteChats === 0;
 
   function renderBody() {
     if (status === "loading" || status === "idle") return <LoadingGrid />;
@@ -1115,7 +1108,10 @@ function LibraryView({
           }
           tabs={folderId ? null : headerTabs}
         />
-        <div className="pl-3 max-md:pl-0">{renderBody()}</div>
+        <div className="pl-3 max-md:pl-0">
+          {!onlyExamples && renderBody()}
+          {examples.length > 0 && <LibraryExamples examples={examples} pictures={tab === "images"} />}
+        </div>
 
         {dragging && (
           <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-background/70 backdrop-blur-sm">
@@ -1252,20 +1248,12 @@ function LibraryView({
         onConfirm={() => pendingDelete && void confirmDelete(pendingDelete)}
         onOpenChange={(open) => !open && setPendingDelete(null)}
       />
-      <LibraryPreview
+      <LibraryItemViewer
         item={previewItem}
-        onOpenChange={(open) => !open && closePreview()}
-        onChat={chatAbout}
-        onDownload={(item) => void downloadLibraryItem(item)}
-        onToggleFavorite={actions.toggleFavorite}
-        onEdit={actions.editImage}
-        editor={editorFor}
-        onDelete={(item) => actions.remove({ kind: "item", item })}
-        onSaved={() => void refresh()}
-        run={previewRun}
         pictures={pictures}
+        onClose={closePreview}
         onOpenItem={switchPreview}
-        onDownloadRun={(run) => void downloadLibraryItems(run)}
+        onDelete={(item) => actions.remove({ kind: "item", item })}
       />
     </LibraryActionsProvider>
   );

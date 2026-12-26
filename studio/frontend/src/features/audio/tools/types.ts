@@ -73,6 +73,12 @@ export interface AudioToolPanel<V> {
   families: readonly string[];
   workflows: readonly AudioWorkflowId[];
   title: string;
+  inline?: boolean;
+  summary?: (
+    value: V,
+    specs: readonly AudioOptionSpec[],
+    ctx: AudioModelContext,
+  ) => string | null;
   claims: readonly string[];
   appliesTo?: (ctx: AudioModelContext) => boolean;
   initial: (specs: AudioOptionSpec[]) => V;

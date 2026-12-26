@@ -71,6 +71,7 @@ export interface VideoStatus {
   model_kind?: string | null;
   engine?: "diffusers" | "sd_cpp" | null;
   gguf_variant?: string | null;
+  gguf_filename?: string | null;
   offload_policy?: string | null;
   vae_tiling: boolean;
   memory_mode?: string | null;
@@ -252,7 +253,6 @@ export interface GalleryVideo {
   offload_policy?: string | null;
   baked_loras?: string[];
   created_at: string;
-  pinned?: boolean;
   archived?: boolean;
   order_at?: number | null;
 }
@@ -318,7 +318,7 @@ export interface ConnectedVideoModel {
 }
 
 export type VideoFileSettings = Partial<
-  Omit<GalleryVideo, "id" | "url" | "pinned" | "archived" | "order_at" | "provider" | "generator">
+  Omit<GalleryVideo, "id" | "url" | "archived" | "order_at" | "provider" | "generator">
 >;
 
 async function parseJson<T>(response: Response): Promise<T> {
@@ -478,32 +478,9 @@ export async function getVideoGallery(
   );
 }
 
-export async function moveGalleryVideo(id: string, afterId: string | null): Promise<GalleryVideo> {
-  return parseJson(
-    await authFetch(`/api/inference/video/gallery/${id}/move`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ after_id: afterId }),
-    }),
-  );
-}
-
-export async function addGalleryVideoToProject(
-  id: string,
-  projectId: string,
-): Promise<{ path: string; already: boolean }> {
-  return parseJson(
-    await authFetch(`/api/inference/video/gallery/${id}/project`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: projectId }),
-    }),
-  );
-}
-
 export async function setGalleryVideoFlags(
   id: string,
-  flags: { pinned?: boolean; archived?: boolean },
+  flags: { archived?: boolean },
 ): Promise<GalleryVideo> {
   return parseJson(
     await authFetch(`/api/inference/video/gallery/${id}`, {

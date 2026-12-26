@@ -38,7 +38,14 @@ export function qualityTiers(recommended: TierSettings, maxSteps: number): Quali
   ];
 }
 
-const sameArea = (a: number, b: number) => Math.abs(a / b - 1) < 0.06;
+export const sameArea = (a: number, b: number) => Math.abs(a / b - 1) < 0.06;
+
+type Size = Pick<TierSettings, "width" | "height">;
+/** A saved size is a shape too; a recommended one is only how large. */
+export const sizeChanged = (now: Size, start: Size, saved: boolean) =>
+  saved
+    ? now.width !== start.width || now.height !== start.height
+    : !sameArea(now.width * now.height, start.width * start.height);
 
 export function tierSettings(tier: QualityTier, current: TierSettings, limits: SizeLimits): TierSettings {
   const { steps, guidance } = tier;
@@ -55,4 +62,13 @@ export function activeTier(tiers: readonly QualityTier[], current: TierSettings)
         sameArea(current.width * current.height, t.area),
     )?.id ?? null
   );
+}
+
+export function draftSettings(full: TierSettings, limits: SizeLimits): TierSettings {
+  const area = full.width * full.height * DRAFT_AREA;
+  return {
+    ...matchSourceSize(full.width, full.height, Math.sqrt(area), limits),
+    steps: full.steps <= FEWEST_HALVED_STEPS ? full.steps : Math.round(full.steps / 2),
+    guidance: full.guidance,
+  };
 }

@@ -64,7 +64,6 @@ export interface SeparationGroup {
   stems: AudioGalleryClip[];
   complete: boolean;
   expectedStems: number;
-  pinned: boolean;
 }
 
 function settingsStems(clip: AudioGalleryClip): string[] | null {
@@ -120,7 +119,6 @@ export function groupSeparationClips(
       stems: ordered,
       complete: ordered.length >= expected,
       expectedStems: expected,
-      pinned: ordered.some((clip) => clip.pinned),
     };
   });
   // The oldest group may continue on the next page: hide it until loaded.

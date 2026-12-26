@@ -489,7 +489,7 @@ export function PaintStage({
     <div
       data-testid="images-paint-stage"
       className={cn(
-        "flex min-h-0 flex-1 flex-col items-center gap-3 px-10 pb-4 pt-6 max-sm:px-5 @[50rem]:pt-[calc(60px*var(--ui-space-scale,1))]",
+        "flex min-h-0 flex-1 flex-col items-center gap-3 px-6 py-4",
         hidden && "hidden",
       )}
     >

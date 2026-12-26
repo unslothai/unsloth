@@ -304,6 +304,7 @@ export function CreateImageDownloads() {
 
   return (
     <ImageDownloadConsentDialog
+      repoId={pending.repoId}
       model={`${pending.name}${pending.quant ? ` (${pending.quant})` : ""}`}
       plan={plan.status === "ready" ? plan.plan : {
         entries: [], total_bytes: 0, incompatible_reason: `Couldn't check the download. ${plan.message}`,

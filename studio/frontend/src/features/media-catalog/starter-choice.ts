@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { studioPageForTask } from "../hub/lib/unsloth-support.ts";
 import {
   type HostClass,
   curatedArtifactIsOfferable,
@@ -63,6 +64,8 @@ export interface StarterCard {
   entry: StarterEntry;
   option: StarterOption;
 }
+
+type LicenseLimit = { scope: StarterEntry["scope"]; model: string; files: readonly StarterFile[]; note: string };
 
 type Pick = Omit<StarterOption, "modelName" | "settings">;
 
@@ -224,6 +227,32 @@ export function starterCards(
     return option ? [{ entry, option }] : [];
   });
   return [...cards.filter((c) => c.option.downloaded), ...cards.filter((c) => !c.option.downloaded)];
+}
+
+// Offered in the picker without a starter card.
+const LIMITS_WITHOUT_CARD: readonly LicenseLimit[] = [
+  { scope: "video", model: "MiniMaxAI/MiniMax-H3", files: [], note: "Not licensed in the US, EU, UK or South Korea." },
+  { scope: "image", model: "Qwen/Qwen-Image-2.1-Turbo", files: [], note: "Not for commercial use." },
+];
+
+/** The limit in a model's license, for every repository of that model. */
+export function licenseNoteFor(repoId: string, catalog: MergedMediaCatalog): string | null {
+  const wanted = repoId.trim().toLowerCase();
+  if (!wanted) return null;
+  for (const entry of [...catalog.starters, ...LIMITS_WITHOUT_CARD]) {
+    if (!entry.note) continue;
+    const ids = [entry.model, ...entry.files.map((file) => file.repoId)];
+    if (ids.some((id) => id.toLowerCase() === wanted)) return entry.note;
+    const group = groupForRepoId(repoId, catalog[entry.scope]);
+    if (group && ids.some((id) => groupForRepoId(id, catalog[entry.scope]) === group)) return entry.note;
+  }
+  return null;
+}
+
+export function hasImageModel(
+  models: readonly { task?: string | null; partial?: boolean; companion_prefetch?: boolean }[],
+): boolean {
+  return models.some((m) => !m.partial && !m.companion_prefetch && studioPageForTask(m.task) === "images");
 }
 
 export function promptAfterStarter(

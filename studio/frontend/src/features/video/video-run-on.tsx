@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { CloudIcon, ComputerIcon } from "@hugeicons/core-free-icons";
+import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
-import { InfoHint } from "@/components/ui/info-hint";
 import {
   Select,
   SelectContent,
@@ -17,32 +16,149 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ApiProviderLogo } from "@/features/chat";
-import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
+import {
+  ComposerChip,
+  PANEL_SELECT,
+  PanelRow,
+  PanelSelect,
+  RatioGlyph,
+  COMPOSER_MODEL,
+  COMPOSER_MODEL_CHOOSE,
+} from "@/features/create";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
+import { toast } from "@/lib/toast";
 import type { ConnectedVideoModel } from "./api";
 import {
   type ConnectedVideoSettings,
   connectedVideoId,
   connectedVideoSettings,
-  findConnectedVideo,
 } from "./connected-video";
 
-const LAST_MODEL_KEY = "unsloth_video_connected_model";
+const LOCAL = "local";
 
-function rememberedModel(models: readonly ConnectedVideoModel[]): string | null {
-  let last: string | null = null;
-  try {
-    last = localStorage.getItem(LAST_MODEL_KEY);
-  } catch {
-  }
-  const model = findConnectedVideo(models, last) ?? models[0];
-  return model ? connectedVideoId(model) : null;
+function byProvider(
+  models: readonly ConnectedVideoModel[],
+): ConnectedVideoModel[][] {
+  const groups = new Map<string, ConnectedVideoModel[]>();
+  for (const model of models)
+    groups.set(model.provider_id, [
+      ...(groups.get(model.provider_id) ?? []),
+      model,
+    ]);
+  return [...groups.values()];
 }
 
-function byProvider(models: readonly ConnectedVideoModel[]): ConnectedVideoModel[][] {
-  const groups = new Map<string, ConnectedVideoModel[]>();
-  for (const model of models) groups.set(model.provider_id, [...(groups.get(model.provider_id) ?? []), model]);
-  return [...groups.values()];
+const openConnections = () =>
+  useSettingsDialogStore.getState().openDialog("connections");
+
+export function askForCloudVideo(models: readonly ConnectedVideoModel[]) {
+  if (models.length === 0) openConnections();
+  else toast.info("Select a cloud model first");
+}
+
+/** Without `onLocal` only connected models are offered, for a computer that cannot make video itself. */
+function VideoRunOnSelect({
+  models,
+  hosted,
+  onPick,
+  onLocal,
+  placeholder,
+  className,
+  iconClassName,
+}: {
+  models: readonly ConnectedVideoModel[];
+  hosted: ConnectedVideoModel | null;
+  onPick: (id: string) => void;
+  onLocal?: () => void;
+  placeholder?: string;
+  className?: string;
+  iconClassName?: string;
+}) {
+  return (
+    <Select
+      value={hosted ? connectedVideoId(hosted) : onLocal ? LOCAL : ""}
+      onValueChange={(id) => {
+        if (id === LOCAL) onLocal?.();
+        else if (id === "add") openConnections();
+        else if (id) onPick(id);
+      }}
+    >
+      <SelectTrigger
+        aria-label="Where to run"
+        className={className}
+        iconClassName={iconClassName}
+      >
+        <SelectValue placeholder={placeholder} />
+      </SelectTrigger>
+      <SelectContent align="end" className="create-menu">
+        {onLocal && (
+          <SelectGroup>
+            <SelectItem value={LOCAL}>This computer</SelectItem>
+          </SelectGroup>
+        )}
+        {byProvider(models).map((rows) => (
+          <SelectGroup key={rows[0].provider_id}>
+            <SelectLabel>{rows[0].provider_name}</SelectLabel>
+            {rows.map((model) => (
+              <SelectItem
+                key={connectedVideoId(model)}
+                value={connectedVideoId(model)}
+                textValue={model.label}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <ApiProviderLogo
+                    providerType={model.provider_type}
+                    providerId={model.provider_id}
+                    className="size-3.5"
+                  />
+                  <span className="truncate">{model.label}</span>
+                </span>
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        ))}
+        <SelectGroup>
+          <SelectItem value="add">Add a provider…</SelectItem>
+        </SelectGroup>
+      </SelectContent>
+    </Select>
+  );
+}
+
+/** The prompt bar's model button on a computer that cannot make video itself. */
+export function CloudVideoPicker({
+  models,
+  hosted,
+  onPick,
+}: {
+  models: readonly ConnectedVideoModel[];
+  hosted: ConnectedVideoModel | null;
+  onPick: (id: string) => void;
+}) {
+  if (models.length === 0)
+    return (
+      <Button
+        type="button"
+        variant="dark"
+        className="h-9 rounded-full px-3.5 text-ui-13"
+        onClick={openConnections}
+      >
+        Add a provider
+      </Button>
+    );
+  return (
+    <VideoRunOnSelect
+      models={models}
+      hosted={hosted}
+      onPick={onPick}
+      placeholder="Select model"
+      className={
+        hosted
+          ? `${COMPOSER_MODEL} !border-0 !bg-transparent !text-ui-13`
+          : `${COMPOSER_MODEL_CHOOSE} !text-ui-13 data-[placeholder]:!text-background`
+      }
+    />
+  );
 }
 
 export function VideoRunOn({
@@ -58,175 +174,136 @@ export function VideoRunOn({
   onPick: (id: string) => void;
   onLocal: () => void;
 }) {
-  const [asking, setAsking] = useState(localReason !== null);
-  const connected = hosted !== null || (asking && models.length === 0);
-  const pick = (id: string) => {
-    try {
-      localStorage.setItem(LAST_MODEL_KEY, id);
-    } catch {
-    }
-    onPick(id);
-  };
-  const change = (target: string) => {
-    setAsking(target === "connected");
-    const id = target === "connected" ? rememberedModel(models) : null;
-    if (id) pick(id);
-    else onLocal();
-  };
-  const openConnections = () => useSettingsDialogStore.getState().openDialog("connections");
-
   return (
-    <div data-testid="video-run-on" className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-          Run on
-          <InfoHint>
-            This computer uses the video model you load above. Connected uses a video model of a provider you added in
-            Settings.
-          </InfoHint>
-        </span>
-        <PillTabs
-          compact
-          fit
-          ariaLabel="Where to run"
-          value={connected ? "connected" : "local"}
-          onValueChange={change}
-          tabs={[
-            {
-              value: "local",
-              label: "This computer",
-              icon: <HugeiconsIcon icon={ComputerIcon} className="size-3.5 shrink-0" />,
-            },
-            {
-              value: "connected",
-              label: "Connected",
-              icon: <HugeiconsIcon icon={CloudIcon} className="size-3.5 shrink-0" />,
-            },
-          ]}
+    <div data-testid="video-run-on" className="grid gap-1.5">
+      <PanelRow
+        label="Run on"
+        hint="This computer uses the video model you load above. Or pick a video model of a provider you added, such as Google Gemini or OpenRouter."
+      >
+        <VideoRunOnSelect
+          models={models}
+          hosted={hosted}
+          onPick={onPick}
+          onLocal={onLocal}
+          className={PANEL_SELECT}
         />
-      </div>
-      {!connected && localReason}
-      {connected && models.length === 0 && (
-        <div className="space-y-2 rounded-lg border border-dashed px-3 py-2.5 text-xs text-muted-foreground">
-          <p>Add a provider with video models, such as Google Gemini or OpenRouter, and its models show up here.</p>
-          <Button type="button" size="sm" variant="secondary" className="text-xs" onClick={openConnections}>
-            Add a provider
-          </Button>
-        </div>
-      )}
-      {hosted && (
-        <>
-          <Select
-            value={connectedVideoId(hosted)}
-            onValueChange={(id) => (id === "add" ? openConnections() : pick(id))}
-          >
-            <SelectTrigger aria-label="Connected video model" className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {byProvider(models).map((rows) => (
-                <SelectGroup key={rows[0].provider_id}>
-                  <SelectLabel>{rows[0].provider_name}</SelectLabel>
-                  {rows.map((model) => (
-                    <SelectItem key={connectedVideoId(model)} value={connectedVideoId(model)} textValue={model.label}>
-                      <span className="flex min-w-0 items-center gap-2">
-                        <ApiProviderLogo
-                          providerType={model.provider_type}
-                          providerId={model.provider_id}
-                          className="size-3.5"
-                        />
-                        <span className="truncate">{model.label}</span>
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              ))}
-              <SelectGroup>
-                <SelectItem value="add">Add a provider…</SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-          <p className="text-ui-11 leading-snug text-muted-foreground">
-            {hosted.note} Your prompt and pictures go to {hosted.provider_name}, which charges for each clip.
-          </p>
-        </>
+      </PanelRow>
+      {hosted ? (
+        <p className="text-ui-12 leading-snug text-muted-foreground">
+          {hosted.note} Your prompt and pictures go to {hosted.provider_name},
+          which charges for each clip.
+        </p>
+      ) : (
+        localReason
       )}
     </div>
   );
 }
 
-function ChoiceSelect({
-  label,
-  hint,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  hint?: string;
-  value: string;
-  options: ReadonlyArray<{ value: string; label: string }>;
-  onChange: (value: string) => void;
-}) {
+const capitalized = (text: string) =>
+  text.charAt(0).toUpperCase() + text.slice(1);
+
+interface FieldsProps {
+  model: ConnectedVideoModel;
+  kept: ConnectedVideoSettings;
+  onChange: (next: ConnectedVideoSettings) => void;
+}
+
+const isSize = (field: string) => field === "resolution";
+
+function ratioOf(ratio: string): number {
+  const [w, h] = ratio.split(":").map(Number);
+  return w > 0 && h > 0 ? w / h : 16 / 9;
+}
+
+export function ConnectedVideoChips({
+  runs,
+  clipCount,
+  ...fields
+}: FieldsProps & { runs: number; clipCount: ReactNode }) {
+  const now = connectedVideoSettings(fields.model, fields.kept);
+  const size = fields.model.choices
+    .filter((c) => isSize(c.field))
+    .map((c) => now.choices[c.field]);
   return (
-    <div className="grid gap-1.5">
-      <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-        {label}
-        {hint ? <InfoHint>{hint}</InfoHint> : null}
-      </span>
-      <Select value={value} onValueChange={onChange} disabled={options.length < 2}>
-        <SelectTrigger aria-label={label} className="w-full">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {options.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+    <>
+      <ComposerChip
+        icon={<RatioGlyph ratio={ratioOf(now.ratio)} />}
+        label="Size"
+        popover={<ConnectedVideoFields {...fields} only="size" />}
+      >
+        {[capitalized(now.ratio), ...size].join(" · ")}
+      </ComposerChip>
+      <ComposerChip
+        icon={
+          <HugeiconsIcon
+            icon={Clock01Icon}
+            strokeWidth={1.75}
+            className="size-4"
+          />
+        }
+        label="Length"
+        popover={
+          <>
+            <ConnectedVideoFields {...fields} only="length" />
+            {clipCount}
+          </>
+        }
+      >
+        {now.duration} s{runs > 1 ? ` × ${runs}` : ""}
+      </ComposerChip>
+    </>
   );
 }
-
-const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 export function ConnectedVideoFields({
   model,
   kept,
   onChange,
-}: {
-  model: ConnectedVideoModel;
-  kept: ConnectedVideoSettings;
-  onChange: (next: ConnectedVideoSettings) => void;
-}) {
+  only,
+}: FieldsProps & { only?: "size" | "length" }) {
   const now = connectedVideoSettings(model, kept);
   return (
     <>
-      <ChoiceSelect
-        label="Aspect ratio"
-        value={now.ratio}
-        options={model.ratios.map((ratio) => ({ value: ratio, label: capitalized(ratio) }))}
-        onChange={(ratio) => onChange({ ...kept, ratio })}
-      />
-      <ChoiceSelect
-        label="Duration"
-        hint="Longer clips cost more."
-        value={String(now.duration)}
-        options={model.durations.map((s) => ({ value: String(s), label: `${s} seconds` }))}
-        onChange={(duration) => onChange({ ...kept, duration: Number(duration) })}
-      />
-      {model.choices.map((choice) => (
-        <ChoiceSelect
-          key={choice.field}
-          label={choice.label}
-          hint={choice.hint}
-          value={now.choices[choice.field]}
-          options={choice.options.map((option) => ({ value: option, label: capitalized(option) }))}
-          onChange={(value) => onChange({ ...kept, choices: { ...kept.choices, [choice.field]: value } })}
+      {only !== "length" && (
+        <PanelSelect
+          label="Aspect ratio"
+          value={now.ratio}
+          options={model.ratios.map((ratio) => [ratio, capitalized(ratio)])}
+          onChange={(ratio) => onChange({ ...kept, ratio })}
         />
-      ))}
+      )}
+      {only !== "size" && (
+        <PanelSelect
+          label="Duration"
+          hint="Longer clips cost more."
+          value={String(now.duration)}
+          options={model.durations.map((s) => [String(s), `${s} seconds`])}
+          onChange={(duration) =>
+            onChange({ ...kept, duration: Number(duration) })
+          }
+        />
+      )}
+      {model.choices
+        .filter((c) => !only || (only === "size" && isSize(c.field)))
+        .map((choice) => (
+          <PanelSelect
+            key={choice.field}
+            label={choice.label}
+            hint={choice.hint}
+            value={now.choices[choice.field]}
+            options={choice.options.map((option) => [
+              option,
+              capitalized(option),
+            ])}
+            onChange={(value) =>
+              onChange({
+                ...kept,
+                choices: { ...kept.choices, [choice.field]: value },
+              })
+            }
+          />
+        ))}
     </>
   );
 }

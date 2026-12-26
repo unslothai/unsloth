@@ -897,37 +897,10 @@ def test_gif_export_missing_deps_keeps_the_error_message(monkeypatch):
         vg._transcode_gif(vg.gallery_dir() / "missing.mp4")
 
 
-# --- pin / archive flags ---------------------------------------------------------------------
-
-
 def test_records_carry_default_flags():
     _save_with_mtime("a", 100.0)
     record = gallery.list_videos()[0]
-    assert record["pinned"] is False and record["archived"] is False
-
-
-def test_pinned_videos_sort_ahead_of_newer_ones():
-    old = _save_with_mtime("old", 100.0)
-    _save_with_mtime("new", 200.0)
-    gallery.set_flags(old["id"], pinned = True)
-    assert [r["prompt"] for r in gallery.list_videos()] == ["old", "new"]
-    assert gallery.list_videos()[0]["pinned"] is True
-
-
-def test_most_recently_pinned_leads_the_pinned_group():
-    first = _save_with_mtime("first", 100.0)
-    second = _save_with_mtime("second", 200.0)
-    gallery.set_flags(second["id"], pinned = True)
-    gallery.set_flags(first["id"], pinned = True)
-    assert [r["prompt"] for r in gallery.list_videos()] == ["first", "second"]
-
-
-def test_unpinning_returns_a_video_to_newest_first_order():
-    old = _save_with_mtime("old", 100.0)
-    _save_with_mtime("new", 200.0)
-    gallery.set_flags(old["id"], pinned = True)
-    gallery.set_flags(old["id"], pinned = False)
-    assert [r["prompt"] for r in gallery.list_videos()] == ["new", "old"]
+    assert "pinned" not in record and record["archived"] is False
 
 
 def test_archived_videos_leave_the_default_listing():
@@ -957,24 +930,16 @@ def test_archived_videos_do_not_consume_a_page_slot():
     assert [r["prompt"] for r in gallery.list_videos(archived = True)] == ["a2", "a0"]
 
 
-def test_pinning_survives_pagination():
-    oldest = _save_with_mtime("oldest", 100.0)
-    for i in range(1, 4):
-        _save_with_mtime(f"a{i}", 100.0 + i)
-    gallery.set_flags(oldest["id"], pinned = True)
-    assert gallery.list_videos(limit = 1, offset = 0)[0]["prompt"] == "oldest"
-
-
 def test_set_flags_refuses_a_foreign_or_unknown_id():
-    assert gallery.set_flags("does-not-exist", pinned = True) is None
+    assert gallery.set_flags("does-not-exist", archived = True) is None
     orphan = gallery.gallery_dir() / "orphan.mp4"
     orphan.write_bytes(_mp4())
-    assert gallery.set_flags("orphan", pinned = True) is None
+    assert gallery.set_flags("orphan", archived = True) is None
 
 
 def test_delete_prunes_the_flag_entry():
     record = _save_with_mtime("a", 100.0)
-    gallery.set_flags(record["id"], pinned = True)
+    gallery.set_flags(record["id"], archived = True)
     assert gallery.delete(record["id"]) is True
     assert gallery_flags.read(gallery.gallery_dir()) == {}
 
@@ -1000,7 +965,7 @@ def test_clear_can_include_archived_videos():
 def test_flags_are_not_required_sidecar_keys():
     record = _save_with_mtime("older-schema", 100.0)
     sidecar = gallery.gallery_dir() / f"{record['id']}.json"
-    assert "pinned" not in json.loads(sidecar.read_text(encoding = "utf-8"))
+    assert "archived" not in json.loads(sidecar.read_text(encoding = "utf-8"))
     assert [r["id"] for r in gallery.list_videos()] == [record["id"]]
 
 

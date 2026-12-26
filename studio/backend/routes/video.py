@@ -2017,7 +2017,7 @@ async def move_gallery_video(
     body: GalleryMoveRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Move one video to just after ``after_id``. Dropping among pins pins it, elsewhere unpins it."""
+    """Move one video to just after ``after_id``."""
     from core.inference import video_gallery
 
     try:
@@ -2064,13 +2064,11 @@ async def update_gallery_video_flags(
     patch: GalleryFlagsPatch,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Pin/unpin or archive/restore one clip. Omitted fields are left alone."""
+    """Archive or restore one clip. Omitted fields are left alone."""
     from core.inference import video_gallery
 
     try:
-        record = await asyncio.to_thread(
-            video_gallery.set_flags, video_id, pinned = patch.pinned, archived = patch.archived
-        )
+        record = await asyncio.to_thread(video_gallery.set_flags, video_id, archived = patch.archived)
     except OSError as exc:
         logger.warning("video_gallery.set_flags_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not save the change to this video.")
@@ -2106,7 +2104,7 @@ async def clear_gallery_videos(current_subject: str = Depends(get_current_subjec
         logger.warning("video_gallery.clear_blocked: %s", exc)
         raise HTTPException(
             status_code = 503,
-            detail = "Could not read the gallery's pin/archive data, so clearing was stopped to "
+            detail = "Could not read the gallery's archive data, so clearing was stopped to "
             "avoid deleting archived videos.",
         )
     _forget_terminal_video(None)

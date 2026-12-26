@@ -6,16 +6,6 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-test("media rails reserve a classic scrollbar out of their right padding, not their content", () => {
-  for (const page of ["images/images-page.tsx", "video/video-page.tsx", "audio/audio-page.tsx"]) {
-    assert.match(
-      readSrc(`features/${page}`),
-      /px-10 max-sm:px-5 pt-9 pb-6 @\[50rem\]:overflow-y-auto @\[50rem\]:\[scrollbar-gutter:stable\] @\[50rem\]:pr-\[calc\(var\(--spacing\)\*10-var\(--classic-scrollbar-width,0px\)\)\]/,
-      page,
-    );
-  }
-});
-
 test("the classic scrollbar's width is published, and cleared for overlay scrollbars", () => {
   const lib = readSrc("lib/overlay-scrollbar.ts");
   assert.match(lib, /const classic = probe\.offsetWidth - probe\.clientWidth;/);

@@ -125,7 +125,7 @@ function UpsamplerDownloadNotice({
   return (
     <div
       data-testid="prompt-upsampler-download"
-      className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-2 text-ui-11"
+      className="flex flex-col gap-2 text-ui-12 leading-snug"
     >
       {download.downloading ? (
         <>
@@ -282,7 +282,7 @@ export function EnhancePromptControls({
 
   return (
     <div className="flex flex-col gap-1.5" data-testid="enhance-prompt-controls">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex min-h-8 items-center justify-between gap-2">
         <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
           {ENHANCE_PROMPT_LABEL}
           <InfoHint>{enhancePromptHint(family)}</InfoHint>

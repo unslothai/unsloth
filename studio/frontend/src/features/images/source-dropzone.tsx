@@ -4,6 +4,7 @@
 import { type ComponentProps, useState } from "react";
 
 import { ImageDropzone } from "@/components/image-dropzone";
+import { PanelField, PanelRow } from "@/features/create";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/lib/toast";
@@ -15,9 +16,15 @@ export interface StagePicture {
 }
 
 export function SourceDropzone({
+  label,
+  hint,
   stage,
   ...props
-}: Pick<ComponentProps<typeof ImageDropzone>, "value" | "onChange" | "cropSubject"> & { stage: StagePicture | null }) {
+}: Pick<ComponentProps<typeof ImageDropzone>, "value" | "onChange" | "cropSubject"> & {
+  label: string;
+  hint: string;
+  stage: StagePicture | null;
+}) {
   const [reading, setReading] = useState(false);
   const useStage = async (picture: StagePicture) => {
     setReading(true);
@@ -29,10 +36,16 @@ export function SourceDropzone({
       setReading(false);
     }
   };
+  if (props.value)
+    return (
+      <PanelRow label={label} hint={hint}>
+        <ImageDropzone {...props} compact={true} />
+      </PanelRow>
+    );
   return (
-    <div className="grid gap-1.5">
+    <PanelField label={label} hint={hint}>
       <ImageDropzone {...props} />
-      {!props.value && stage && (
+      {stage && (
         <Button
           type="button"
           variant="secondary"
@@ -49,6 +62,6 @@ export function SourceDropzone({
           Use the selected image
         </Button>
       )}
-    </div>
+    </PanelField>
   );
 }

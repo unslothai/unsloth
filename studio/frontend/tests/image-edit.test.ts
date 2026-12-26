@@ -69,10 +69,11 @@ test("marks reach the model as notes, plain words untouched", () => {
   assert.match(edit.describePrompt("", { drawn: false, pins }), /^At pin 1: red\nAt pin 2: blue\n/);
 });
 
-type Model = { kind: string; id: string };
+const precisionTrigger = await import("../src/features/model-picker/components/model-selector/loaded-precision-trigger.ts");
+type Model = { kind: string; id: string; label: string };
 const models = loadWithStubs<{
   chosenModel: (models: Model[], picked: string | null, known: boolean) => Model | null;
-  editModels: (status: object | null, downloaded: object[], connected: object[]) => Model[];
+  editModels: (status: object | null, downloaded: object[], connected: object[], nameOf: (repo: string) => string) => Model[];
   editRequest: (model: Model, ask: object) => Record<string, unknown>;
   maxReferences: (model: object) => number;
 }>(new URL("../src/features/images/edit-bar/edit-models.ts", import.meta.url), {
@@ -83,8 +84,16 @@ const models = loadWithStubs<{
   "../image-size": sizes,
   "../lib/connected-models": connected,
   "./edit-download": {},
+  "@/features/media-catalog/use-media-catalog": {},
+  "@/features/model-picker": {},
+  "@/features/model-picker/components/model-selector/model-catalog": {},
+  "@/features/model-picker/components/model-selector/loaded-precision-trigger": precisionTrigger,
+  "@/hooks/use-host-class": {},
+  "@/lib/resolved-precision": { loadedTransformerPrecisionLabel: () => "FP8" },
 });
-const { editModels, editRequest, maxReferences } = models;
+const { editModels: modelsNamed, editRequest, maxReferences } = models;
+const editModels = (now: object | null, onDisk: object[], linked: object[]) =>
+  modelsNamed(now, onDisk, linked, (repo) => `named ${repo} (Fast FP8)`);
 const status = { loaded: true, repo_id: "u/klein", gguf_filename: "q4.gguf", family: "flux.3-klein", workflows: ["txt2img", "edit"] };
 const onDisk = { name: "u/klein", model_path: "u/klein", gguf_filename: "q4.gguf", loaded: true };
 const hosted = { provider_id: "p1", provider_name: "OpenAI", id: "gpt-image", label: "GPT Image", max_inputs: 16, choices: [] };
@@ -92,6 +101,7 @@ const hosted = { provider_id: "p1", provider_name: "OpenAI", id: "gpt-image", la
 test("only models that can edit are offered, and a pick survives its load", () => {
   assert.deepEqual(editModels(status, [onDisk], [hosted]).map((model) => model.kind), ["loaded", "connected"]);
   assert.equal(editModels(null, [onDisk], [])[0].id, editModels(status, [onDisk], [])[0].id);
+  assert.deepEqual(editModels(status, [], [hosted]).map(({ label }) => label), ["named u/klein", "GPT Image"], "as the prompt bar names a loaded one");
   assert.deepEqual(editModels({ ...status, workflows: ["txt2img"] }, [], [{ ...hosted, remote: { workflows: ["txt2img"] } }]), []);
 });
 
@@ -105,6 +115,16 @@ test("an edit goes to the picked model at the picture's size, saved under the us
   assert.equal(send(editModels({ ...status, workflows: ["reference"] }, [], [])[0])[0], "reference");
   const remote = { workflows: ["edit"], defaults: { steps: 4, guidance: 1 }, conditioning: {} };
   assert.deepEqual(send(editModels(null, [], [{ ...hosted, remote }])[0]).slice(3), ["add a hat", "p1", 4]);
+});
+
+test("every edit reaches a model that rewrites prompts as it was sent", () => {
+  const ask = { prompt: "add a hat", title: "add a hat", image: "data:", width: 64, height: 64 };
+  const enhance = (model: Model) => editRequest(model, ask).enhance_prompt;
+  assert.equal(enhance(editModels({ ...status, supports_prompt_upsampler: true }, [], [])[0]), false);
+  assert.equal(enhance(editModels(status, [], [])[0]), undefined);
+  const remote = { workflows: ["edit"], defaults: {}, conditioning: {} };
+  assert.equal(enhance(editModels(null, [], [{ ...hosted, remote }])[0]), false);
+  assert.equal(enhance(editModels(null, [], [hosted])[0]), undefined);
 });
 
 type Job = {

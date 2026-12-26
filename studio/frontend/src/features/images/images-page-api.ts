@@ -3,7 +3,7 @@
 
 // Kept out of api.ts, which the eager chat chunk carries.
 import { authFetch } from "@/features/auth";
-import { type DiffusionControlNetInfo, type GalleryImage, parseJson } from "./api";
+import { type DiffusionControlNetInfo, parseJson } from "./api";
 
 export async function listDiffusionControlNets(
   family?: string,
@@ -13,27 +13,4 @@ export async function listDiffusionControlNets(
     await authFetch(`/api/models/diffusion-controlnets${qs}`),
   );
   return data.controlnets ?? [];
-}
-
-export async function moveGalleryImage(id: string, afterId: string | null): Promise<GalleryImage> {
-  return parseJson(
-    await authFetch(`/api/inference/images/gallery/${id}/move`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ after_id: afterId }),
-    }),
-  );
-}
-
-export async function addGalleryImageToProject(
-  id: string,
-  projectId: string,
-): Promise<{ path: string; already: boolean }> {
-  return parseJson(
-    await authFetch(`/api/inference/images/gallery/${id}/project`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: projectId }),
-    }),
-  );
 }

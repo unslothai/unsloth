@@ -18,7 +18,7 @@ import {
   requestModelConfigHandoff,
 } from "@/features/model-picker";
 import { translate } from "@/i18n";
-import { useImageEditHandoffStore } from "@/stores/image-edit-handoff";
+import { type ImageEditTool, useImageEditHandoffStore } from "@/stores/image-edit-handoff";
 import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import { MAX_AUDIO_SIZE } from "@/lib/audio-utils";
 import { isTauri } from "@/lib/api-base";
@@ -241,7 +241,7 @@ async function openImage(read: () => Promise<Blob>, use: (dataUrl: string) => vo
   }
 }
 
-const openLibraryImage = (item: LibraryItem, use: (dataUrl: string) => void) =>
+export const openLibraryImage = (item: LibraryItem, use: (dataUrl: string) => void) =>
   openImage(() => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES), use);
 
 export function editImage(navigate: Navigate, read: () => Promise<Blob>): Promise<void> {
@@ -254,9 +254,9 @@ export function editImage(navigate: Navigate, read: () => Promise<Blob>): Promis
 export const galleryIdOf = (item: LibraryItem): string | undefined =>
   item.id?.startsWith("image:") ? item.id.slice("image:".length) : undefined;
 
-export function editLibraryImage(navigate: Navigate, item: LibraryItem): Promise<void> {
+export function editLibraryImage(navigate: Navigate, item: LibraryItem, tool?: ImageEditTool): Promise<void> {
   return openLibraryImage(item, (dataUrl) => {
-    useImageEditHandoffStore.getState().offer(dataUrl, galleryIdOf(item));
+    useImageEditHandoffStore.getState().offer(dataUrl, galleryIdOf(item), tool);
     void navigate({ to: "/images" });
   });
 }

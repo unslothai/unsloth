@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  CheckmarkCircle02Icon,
   Cancel01Icon,
   CloudIcon,
   Comment01Icon,
@@ -271,10 +272,17 @@ function ModelMenu({
           type="button"
           aria-label={t("imageEdit.model")}
           title={model ? `${model.label}${model.detail ? ` · ${model.detail}` : ""}` : undefined}
-          className="flex h-9 min-w-0 max-w-52 shrink cursor-pointer items-center gap-1 rounded-full px-2.5 text-sm outline-none transition-colors hover:bg-wash-8 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-wash-8 max-sm:max-w-28"
+          className="flex h-9 min-w-0 max-w-56 shrink cursor-pointer items-center gap-2 rounded-full px-3 text-ui-13 outline-none transition-colors hover:bg-wash-8 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-wash-8 max-sm:max-w-28"
         >
-          <span className="truncate">{model?.label ?? (known ? t("imageEdit.pickModel") : t("imageEdit.model"))}</span>
-          <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
+          {model?.kind === "loaded" && (
+            <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={1.75} className="size-3.5 shrink-0 text-emerald-500 max-sm:hidden" />
+          )}
+          <span className="truncate font-heading font-medium leading-tight text-black dark:text-foreground">
+            {model?.label ?? (known ? t("imageEdit.pickModel") : t("imageEdit.model"))}
+          </span>
+          {!model && (
+            <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
+          )}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="top" sideOffset={8} className="unsloth-plus-menu sidebar-row-menu w-72" onKeyDownCapture={ignoreEarly} onClickCapture={ignoreEarly}>
@@ -528,7 +536,7 @@ export default function ImageEditBar({
         tool: "erase",
         model,
         request: (target) =>
-          editRequest(target, { prompt: erasePrompt(key), title: name, image, width: picture.width, height: picture.height, exact: true, from }),
+          editRequest(target, { prompt: erasePrompt(key), title: name, image, width: picture.width, height: picture.height, from }),
         finish: (made, goOn) =>
           swapFor(made, async () => ({
             image: toPng(erasedFrom(source, await openPicture(await fetchGalleryBlob(made.url)), erased)),
@@ -569,7 +577,7 @@ export default function ImageEditBar({
         tool: "cutout",
         model,
         request: (target) =>
-          editRequest(target, { prompt: cutoutPrompt(key), title: name, image, width: picture.width, height: picture.height, exact: true, from }),
+          editRequest(target, { prompt: cutoutPrompt(key), title: name, image, width: picture.width, height: picture.height, from }),
         finish: async (made, goOn) => {
           const cut = cutKeyBackground(picture, await openPicture(await fetchGalleryBlob(made.url)), key);
           if (!cut) throw new Error(t("imageEdit.cutoutFailed"));
@@ -607,7 +615,7 @@ export default function ImageEditBar({
         model,
         canvas: { ...box, of: { width: picture.width, height: picture.height } },
         request: (target) =>
-          editRequest(target, { prompt: extendPrompt(), title: name, image, width: larger.width, height: larger.height, exact: true, from }),
+          editRequest(target, { prompt: extendPrompt(), title: name, image, width: larger.width, height: larger.height, from }),
       });
       if (!done && stillHere()) set({ mode: "resize" });
     });

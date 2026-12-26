@@ -20,6 +20,7 @@ const {
   missingRequiredAudioOptions,
   parseAudioOptions,
   readAudioOptionValues,
+  splitAudioOptions,
   saveAudioOptionValues,
 } = await import("../src/features/audio/audio-options.ts");
 
@@ -129,6 +130,22 @@ test("labels and slider steps read naturally", () => {
   assert.equal(audioOptionFloatStep(1, 1), 0.01);
 });
 
+test("the options most runs touch come first, the rest go under Advanced", () => {
+  const split = (names: string[]) => {
+    const { everyday, advanced } = splitAudioOptions(
+      parseAudioOptions(names.map((name) => ({ name, type: "float" }))),
+    );
+    return [everyday, advanced].map((specs) => specs.map(({ name }) => name));
+  };
+  assert.deepEqual(split(["temperature", "subtalker_top_k", "ace.seed"]), [
+    ["temperature", "ace.seed"],
+    ["subtalker_top_k"],
+  ]);
+  assert.deepEqual(split(["edge_pad_duration_sec"]), [["edge_pad_duration_sec"], []]);
+  const [needed] = parseAudioOptions([{ name: "route", type: "string", required: true }]);
+  assert.deepEqual(splitAudioOptions([needed]).everyday, [needed]);
+});
+
 test("values are remembered per model id, whatever its casing", () => {
   saveAudioOptionValues("audio-cpp/Yue2-3B-GGUF", { cot: "full", num_inference_steps: 30 });
   saveAudioOptionValues("audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF", { speed: 1.2 });
@@ -214,14 +231,13 @@ test("a slider only shows for a bounded number with a default", () => {
     { name: "flag", type: "bool", default: false },
   ]);
   assert.equal(audioOptionUsesSlider(steps), true);
-  // No default: a number box with "Model default", not a slider resting at its minimum.
   assert.equal(audioOptionUsesSlider(guidance), false);
   assert.equal(audioOptionUsesSlider(free), false);
   assert.equal(audioOptionUsesSlider(flag), false);
   assert.equal(audioOptionDisplayValue(guidance, {}), undefined);
   const fields = readSrc("features/audio/audio-options-fields.tsx");
   assert.match(fields, /audioOptionUsesSlider\(spec\)/);
-  assert.match(fields, /"Model default"/);
+  assert.match(fields, /"Auto"/);
 });
 
 test("Reset model options returns every control to the recommended value", () => {

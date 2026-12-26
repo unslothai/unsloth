@@ -12,6 +12,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { assetLabel, formatDownloadBytes } from "@/features/hub";
+import { currentMediaCatalog } from "@/features/media-catalog/catalog-store";
+import { licenseNoteFor } from "@/features/media-catalog/starter-choice";
 import {
   canChooseImageEncoder,
   type diffusionStagingEntries,
@@ -29,6 +31,8 @@ export type ImageDownloadChoice = ImageDownloadPlan & { upgrade: boolean };
 
 export type ImageDownloadRequest = ImageDownloadPlan & {
   model: string;
+  /** The repository, where `model` is a name for people. */
+  repoId?: string;
   noun?: "images" | "videos";
   getUpgrade?: () => Promise<ImageDownloadPlan>;
 };
@@ -179,6 +183,7 @@ function DownloadSummary({
 
 export function ImageDownloadConsentDialog({
   model,
+  repoId = model,
   noun,
   plan,
   entries,
@@ -205,6 +210,7 @@ export function ImageDownloadConsentDialog({
     needsOnlyAssets(plan.entries) &&
     !entries.some((e) => e.hostedDenoiser);
   const canConfirm = !blocked && !!selected;
+  const license = blocked ? null : licenseNoteFor(repoId, currentMediaCatalog());
 
   async function checkUpgrade() {
     if (!getUpgrade) {
@@ -260,6 +266,11 @@ export function ImageDownloadConsentDialog({
           canConfirm={canConfirm}
           lookup={upgrade ? lookup : null}
         />
+        {license && (
+          <p className="text-sm">
+            <span className="font-medium">License:</span> {license}
+          </p>
+        )}
         <DialogFooter className="flex-wrap gap-y-2">
           {details}
           <DialogClose className="px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">

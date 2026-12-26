@@ -198,6 +198,11 @@ export function useAudioSource({
 
   const pickFile = useCallback(
     async (file: File | Blob, name?: string) => {
+      // A recording still going would later take the place of this file.
+      if (recorderRef.current) {
+        discardRecording.current = true;
+        recorderRef.current.stop();
+      }
       const fileName =
         name ?? ("name" in file && file.name ? file.name : "Recording");
       // AUDIO_INPUT_MAX_BYTES is only a fallback for the server's configurable cap.

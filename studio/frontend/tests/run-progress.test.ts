@@ -28,7 +28,11 @@ test("a step reaches the listeners once, and the same step again reaches nobody"
 test("the image and video pages render for a run's first preview, not for every step", () => {
   for (const page of ["images/images-page.tsx", "video/video-page.tsx"]) {
     const source = readFileSync(new URL(`../src/features/${page}`, import.meta.url), "utf8");
-    assert.ok(source.includes("const hasPreview = useRunProgress(genProgress, hasStepPreview);"), page);
     assert.ok(!/\[genStep, setGenStep\] = useState/.test(source), page);
+    const body = source.slice(source.search(/export (default )?function (Images|Video)Page/));
+    const reads = body.match(/useRunProgress\([^)]*\)/g) ?? [];
+    assert.ok(reads.every((read) => read === "useRunProgress(genProgress, hasStepPreview)"), `${page}: ${reads}`);
+    assert.match(source, /<RunWall[\s\S]{0,160}progress=\{genProgress\}/, page);
+    assert.match(source, /<RunStopRing progress=\{genProgress\}/, page);
   }
 });

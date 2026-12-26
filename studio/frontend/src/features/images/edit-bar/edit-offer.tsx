@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { formatDownloadBytes } from "@/features/hub/download-manager";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
-import type { StarterOption } from "@/features/media-catalog/starter-choice";
+import type { StarterCard, StarterOption } from "@/features/media-catalog/starter-choice";
 import { currentMediaCatalog } from "@/features/media-catalog/use-media-catalog";
 import { useStarterCards } from "@/features/media-catalog/use-starter-cards";
 import { loadSpecFor } from "@/features/model-picker/components/model-selector/model-catalog";
@@ -43,9 +43,13 @@ export function offerFrom(option: StarterOption, body: DiffusionLoadRequest, pla
   };
 }
 
+// The first card's model both makes and edits, so its workflow alone does not say it can edit.
+const canEdit = ({ entry }: StarterCard) => entry.id === "image-edit" || entry.workflow === "edit";
+
 export function EditModelOfferCard({ onGet }: { onGet: (offer: EditModelOffer) => void }) {
   const t = useT();
-  const option = useStarterCards("image", useHostClass()).find((card) => card.entry.workflow === "edit")?.option;
+  const card = useStarterCards("image", useHostClass()).find(canEdit);
+  const option = card?.option;
   const body = useMemo(() => option && loadBody(option), [option]);
   const wanted = body && `${body.model_path}:${body.gguf_filename ?? ""}`;
   const [checked, setChecked] = useState<{ wanted: string; plan: DiffusionDownloadPlan | null } | null>(null);
@@ -79,6 +83,7 @@ export function EditModelOfferCard({ onGet }: { onGet: (offer: EditModelOffer) =
         <div className="min-w-0 flex-1 text-ui-12 leading-snug text-muted-foreground">
           <p className="truncate text-sm font-medium text-foreground" title={option.id}>{option.modelName}</p>
           <p aria-live="polite">{size}</p>
+          {card?.entry.note && <p>{card.entry.note}</p>}
           {offer && <p>{t(option.usesSystemMemory ? "imageEdit.fitsWithMemory" : "imageEdit.fits")}</p>}
         </div>
       </div>

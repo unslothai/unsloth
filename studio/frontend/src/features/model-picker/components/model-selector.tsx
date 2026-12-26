@@ -8,6 +8,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiProviderLogo } from "@/features/chat/api-provider-logo";
 
@@ -125,7 +126,7 @@ interface ModelSelectorProps {
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
-  rowNote?: (id: string) => string | undefined;
+  rowNote?: (id: string) => ReactNode;
   cpuLoad?: boolean;
   moreModels?: {
     label: string;
@@ -135,6 +136,8 @@ interface ModelSelectorProps {
   hubCapability?: HubCapabilityFilter;
   hubRepo?: string;
   placeholder?: string;
+  triggerLabel?: string;
+  align?: "start" | "end";
 }
 
 // Inside the text box so the gap truncates away with the text.
@@ -317,6 +320,7 @@ function ModelSelectorContent({
   rowNote,
   cpuLoad,
   moreModels,
+  align = "start",
 }: {
   open: boolean;
   openedByTouch?: RefObject<boolean>;
@@ -339,12 +343,13 @@ function ModelSelectorContent({
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
-  rowNote?: (id: string) => string | undefined;
+  rowNote?: (id: string) => ReactNode;
   cpuLoad?: boolean;
   moreModels?: {
     label: string;
     models: (ModelOption & { sizeBytes?: number | null })[];
   };
+  align?: "start" | "end";
 }) {
   const t = useT();
   const smallScreen = useIsMobile();
@@ -498,8 +503,8 @@ function ModelSelectorContent({
 
   return (
     <PopoverContent
-      align="start"
-      alignOffset={10}
+      align={align}
+      alignOffset={align === "start" ? 10 : 0}
       dropdownGlow="picker"
       collisionPadding={smallScreen ? 8 : undefined}
       ref={surfaceRef}
@@ -535,6 +540,7 @@ function ModelSelectorContent({
             ),
       )}
     >
+      {mediaCards && <ClearCornerCards of="[data-slot=popover-content]" />}
       <TooltipProvider
         delayDuration={0}
         skipDelayDuration={0}
@@ -649,6 +655,8 @@ export function ModelSelector({
   hubCapability,
   hubRepo,
   placeholder,
+  triggerLabel,
+  align,
   loaded,
 }: ModelSelectorProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -794,13 +802,13 @@ export function ModelSelector({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <ModelSelectorTrigger
-        currentModel={currentModel}
-        isLoaded={isLoaded}
+        currentModel={triggerLabel ? undefined : currentModel}
+        isLoaded={isLoaded && !triggerLabel}
         variant={variant}
         className={className}
         dataTour={triggerDataTour}
         onEject={onEject ? () => handleEject() : undefined}
-        placeholder={placeholder}
+        placeholder={triggerLabel ?? placeholder}
         onPointerDown={(event) => {
           openedByTouch.current =
             !open && event.pointerType === "touch" && isMobileViewport();
@@ -835,6 +843,7 @@ export function ModelSelector({
         rowNote={rowNote}
         cpuLoad={cpuLoad}
         moreModels={moreModels}
+        align={align}
       />
     </Popover>
   );

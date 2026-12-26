@@ -64,3 +64,21 @@ def test_prune_just_over_a_cap_still_prunes_the_oldest(monkeypatch, over):
     assert gallery._prune_to_cap() == 1
     assert gallery.audio_path(first["id"]) is None
     assert gallery.audio_path(second["id"]) is not None
+
+
+def test_a_clip_starred_while_the_prune_reads_is_kept(monkeypatch):
+    from storage import library_db
+
+    old = _save_with_mtime("old", 100.0)
+    _save_with_mtime("new", 200.0)
+    monkeypatch.setenv("UNSLOTH_AUDIO_GALLERY_MAX_CLIPS", "1")
+    read_sources, starred = gallery._sources_in_use, set()
+    monkeypatch.setattr(library_db, "favorite_ids", lambda: set(starred))
+
+    def _star_meanwhile(directory, leaving):
+        starred.add(f"audio:{old['id']}")
+        return read_sources(directory, leaving)
+
+    monkeypatch.setattr(gallery, "_sources_in_use", _star_meanwhile)
+    assert gallery._prune_to_cap() == 0
+    assert gallery.audio_path(old["id"]) is not None

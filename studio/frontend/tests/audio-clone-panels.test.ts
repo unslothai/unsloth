@@ -146,10 +146,10 @@ test("Clone's description panel reuses the shared description field", () => {
   assert.match(field, /disabled=\{disabled\}/);
   assert.ok(
     field.includes(
-      "Optional. How the cloned voice should deliver the text, such as its mood, pace or tone.",
+      "How the cloned voice should deliver the text, such as its mood, pace or tone.",
     ),
   );
-  assert.ok(field.includes("Calm and warm, speaking a little slowly…"));
+  assert.ok(field.includes("Calm and warm, speaking a little slowly"));
   assert.doesNotMatch(field, /(?<!Unsloth )\bStudio\b/);
 });
 

@@ -9,12 +9,17 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useRef } from "react";
 import { insertSectionTag, sectionTags } from "../music/music-policy";
 import type { MusicModeRule } from "../music/music-types";
-import { FieldLabel, FieldTag } from "./field";
+import {
+  COMPOSER_FIELD_ACTION,
+  COMPOSER_FIELD_INPUT,
+  ComposerField,
+} from "./composer-parts";
 
 export function LyricsEditor({
   id,
@@ -25,7 +30,6 @@ export function LyricsEditor({
   sectionCase,
   disabled,
   placeholder,
-  describedBy,
 }: {
   id: string;
   label: string;
@@ -35,7 +39,6 @@ export function LyricsEditor({
   sectionCase: MusicModeRule["section_case"];
   disabled: boolean;
   placeholder?: string;
-  describedBy?: string;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const inserted = useRef(false);
@@ -55,61 +58,61 @@ export function LyricsEditor({
     });
   };
   return (
-    <div className="grid gap-2">
-      <div className="flex min-w-0 items-center justify-between gap-2">
-        <FieldLabel
-          htmlFor={id}
-          className="text-ui-13 font-medium text-foreground"
-        >
-          {label}
-          {optional ? <FieldTag>Optional</FieldTag> : null}
-        </FieldLabel>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild={true}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={disabled}
-              className="h-auto gap-1 px-0 py-0 text-ui-12 text-muted-foreground hover:bg-transparent hover:text-foreground dark:hover:bg-transparent"
-            >
-              <HugeiconsIcon icon={PlusSignIcon} className="size-3" />
-              Add section
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="end"
-            className="w-auto min-w-40"
-            onCloseAutoFocus={(event) => {
-              // After a pick the caret goes back into the lyrics, not to this button.
-              if (inserted.current) event.preventDefault();
-              inserted.current = false;
-            }}
-          >
-            {tags.map((section) => (
-              <DropdownMenuItem
-                key={section.tag}
-                onSelect={() => insert(section.tag)}
+    <ComposerField
+      htmlFor={id}
+      label={label}
+      tag={optional ? "Optional" : undefined}
+      hint="Section tags such as [verse] and [chorus] shape the song."
+      action={
+        <span className="flex shrink-0 items-center gap-3">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild={true}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={disabled}
+                className={COMPOSER_FIELD_ACTION}
               >
-                {section.name}
-                <span className="ms-auto text-muted-foreground">
-                  {section.tag}
-                </span>
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
+                <HugeiconsIcon icon={PlusSignIcon} />
+                Add section
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="w-auto min-w-40"
+              onCloseAutoFocus={(event) => {
+                // After a pick the caret goes back into the lyrics, not to this button.
+                if (inserted.current) event.preventDefault();
+                inserted.current = false;
+              }}
+            >
+              {tags.map((section) => (
+                <DropdownMenuItem
+                  key={section.tag}
+                  onSelect={() => insert(section.tag)}
+                >
+                  {section.name}
+                  <span className="ms-auto text-muted-foreground">
+                    {section.tag}
+                  </span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </span>
+      }
+    >
       <Textarea
         ref={textareaRef}
         id={id}
+        rows={4}
         value={value}
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
-        aria-describedby={describedBy}
-        className="min-h-36 font-normal"
+        className={cn(COMPOSER_FIELD_INPUT, "font-normal")}
       />
-    </div>
+    </ComposerField>
   );
 }

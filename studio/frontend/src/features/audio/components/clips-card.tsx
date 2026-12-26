@@ -14,7 +14,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { TrashIcon } from "@/lib/hugeicons-derived";
+import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 
 export const CLIP_ICON_COLUMN = "size-[calc(40px*var(--ui-space-scale,1))]";
@@ -41,7 +41,16 @@ export const CLIP_ROW_DURATION =
 
 export const CLIP_ROW_MENU = "absolute inset-y-0 end-2.5 flex items-center";
 
-export const CLIP_ROW_PIN = "start-[calc(38px*var(--ui-space-scale,1))] top-1";
+export function ClipStar() {
+  return (
+    <HugeiconsIcon
+      icon={StarPointedIcon}
+      role="img"
+      aria-label="Favorite"
+      className="size-3.5 shrink-0 text-muted-foreground [&_path]:fill-current"
+    />
+  );
+}
 
 export const CLIPS_TITLE_INSET = "ps-[calc(52px*var(--ui-space-scale,1))]";
 
@@ -195,7 +204,7 @@ export function ClipsCardEmpty({
         {title ? (
           <h2 className="text-sm font-medium text-balance text-foreground">{title}</h2>
         ) : null}
-        <p className="text-ui-13 leading-normal text-pretty">{text}</p>
+        <p className="text-ui-13 leading-normal text-balance">{text}</p>
       </div>
       {actions ? <div className="mt-1">{actions}</div> : null}
     </div>

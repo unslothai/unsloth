@@ -8,13 +8,8 @@ import {
   BROWSER_ACCOUNT_KEY,
   transitionBrowserAccount,
 } from "../src/lib/account-transition.ts";
-import {
-  dismissExample,
-  isExampleDismissed,
-  readLastPrompt,
-  saveLastPrompt,
-} from "../src/lib/last-prompt.ts";
-import { WORKFLOW_EXAMPLE_PROMPTS, WORKFLOW_TABS } from "../src/features/images/workflows.ts";
+import { readLastPrompt, saveLastPrompt } from "../src/lib/last-prompt.ts";
+import { WORKFLOW_PLACEHOLDERS, WORKFLOW_TABS } from "../src/features/images/workflows.ts";
 
 function withStorage(storage: unknown, run: () => void) {
   const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -44,16 +39,7 @@ test("the last prompt survives a reload, per page and workflow", () => {
   });
 });
 
-test("an example hint dismissed once stays dismissed for that box", () => {
-  withStorage(memoryStorage(), () => {
-    assert.equal(isExampleDismissed("images:edit"), false);
-    dismissExample("images:edit");
-    assert.equal(isExampleDismissed("images:edit"), true);
-    assert.equal(isExampleDismissed("images:create"), false);
-  });
-});
-
-test("unavailable storage reads as nothing saved and the hint shown", () => {
+test("unavailable storage reads as nothing saved", () => {
   const broken = {
     getItem: () => {
       throw new Error("denied");
@@ -64,19 +50,12 @@ test("unavailable storage reads as nothing saved and the hint shown", () => {
   };
   withStorage(broken, () => {
     saveLastPrompt("video", "x");
-    dismissExample("video");
     assert.equal(readLastPrompt("video"), "");
-    assert.equal(isExampleDismissed("video"), false);
   });
 });
 
-test("every image workflow has its own short example prompt", () => {
-  const examples = WORKFLOW_TABS.map(({ id }) => WORKFLOW_EXAMPLE_PROMPTS[id]);
-  assert.equal(new Set(examples).size, WORKFLOW_TABS.length);
-  for (const example of examples) {
-    assert.ok(example.length > 0 && example.length < 200);
-    assert.ok(!example.includes("\u2014"));
-  }
+test("every image workflow has its own hint", () => {
+  assert.equal(new Set(WORKFLOW_TABS.map(({ id }) => WORKFLOW_PLACEHOLDERS[id])).size, WORKFLOW_TABS.length);
 });
 
 function accountBrowser(account: string) {
@@ -109,12 +88,10 @@ test("another account signing in does not see the previous account's prompts", a
   const { browser, localStorage } = accountBrowser("alice");
   withStorage(localStorage, () => {
     saveLastPrompt("images:create", "alice's prompt");
-    dismissExample("images:create");
   });
   await transitionBrowserAccount("bob", "/images", () => {}, browser);
   withStorage(localStorage, () => {
     assert.equal(readLastPrompt("images:create"), "");
-    assert.equal(isExampleDismissed("images:create"), false);
   });
 });
 
@@ -126,4 +103,3 @@ test("the same account signing in again keeps its prompts", async () => {
     assert.equal(readLastPrompt("video"), "alice's clip");
   });
 });
-

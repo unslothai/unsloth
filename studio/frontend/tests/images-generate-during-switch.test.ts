@@ -55,6 +55,14 @@ test("a load, unload or run in flight keeps it off", () => {
   assert.equal(generateGate({ ...idle, presetsHydrated: false }).disabled, true);
 });
 
+test("a form that lacks something keeps it off, with a line only where one is needed", () => {
+  const picture = generateGate({ ...idle, missing: "Pick a picture first." });
+  assert.deepEqual([picture.disabled, picture.notice], [true, "Pick a picture first."]);
+  const prompt = generateGate({ ...idle, missing: "" });
+  assert.deepEqual([prompt.disabled, prompt.notice], [true, null]);
+  assert.equal(generateGate({ ...idle, missing: null }).disabled, false);
+});
+
 test("the Images page tracks every pick and gates the button on it", () => {
   const page = readSrc("features/images/images-page.tsx");
   const assignments = page.match(/quantRevert\.current = [^;\n]+;/g) ?? [];
@@ -66,7 +74,7 @@ test("the Images page tracks every pick and gates the button on it", () => {
     .filter(([, next]) => !next.includes("setPickInFlight(quantRevert.current !== null)"));
   assert.deepEqual(unpaired, []);
   assert.match(page, /switching: pickInFlight,/);
-  assert.match(page, /disabled=\{generateButton\.disabled\}/);
+  assert.match(page, /disabled=\{generateButton\.disabled \|\| ideas\.writing\}/);
   // Compare, Vary and Queue reach handleGenerate directly.
   assert.match(page, /if \(!external && quantRevert\.current\) \{/);
 });

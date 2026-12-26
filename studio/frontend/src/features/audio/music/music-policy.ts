@@ -198,52 +198,6 @@ export function reloadNotice(
   return `Reloads ${name} to make ${variations} variations at once, about 15 s the first time.`;
 }
 
-export const MUSIC_EXAMPLES = {
-  description: [
-    {
-      label: "Acoustic pop",
-      text: "Upbeat acoustic pop, bright female vocals, guitar and light drums, 100 BPM",
-    },
-    {
-      label: "Lo-fi hip hop",
-      text: "Lo-fi hip hop beat, warm vinyl crackle, mellow piano, relaxed",
-    },
-    {
-      label: "Orchestral",
-      text: "Epic orchestral trailer music, big drums, rising strings",
-    },
-  ],
-  instrumental: [
-    {
-      label: "Lo-fi",
-      text: "Warm lo-fi hip hop beat, vinyl crackle, mellow piano, relaxed",
-    },
-    {
-      label: "House",
-      text: "Uplifting house music with bright synths, 124 BPM",
-    },
-    {
-      label: "Orchestral",
-      text: "Epic orchestral trailer music, big drums, rising strings",
-    },
-  ],
-  lyrics: [
-    {
-      label: "River song",
-      text: "Sunlight on the river, golden in the morning\nWe walk along the water, singing as we go\n\nOh, oh, the river runs\nOh, oh, into the sun",
-    },
-  ],
-  sfx: [
-    { label: "Rain", text: "Heavy rain on a tin roof with distant thunder" },
-    { label: "Footsteps", text: "Footsteps on gravel, slow walk" },
-    { label: "Creaky door", text: "A door creaking open in an empty hall" },
-  ],
-  edit: [
-    "Same melody with a saxophone lead",
-    "Softer, with only piano and strings",
-  ],
-} as const;
-
 export function exampleLyrics(
   sectionCase: MusicModeRule["section_case"],
   text: string,

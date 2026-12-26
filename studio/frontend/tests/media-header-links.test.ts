@@ -7,9 +7,9 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 const LINK = readSrc("components/media-page-link.tsx");
-const API = readSrc("components/media-api-button.tsx");
 const IMAGES = readSrc("features/images/images-page.tsx");
 const VIDEO = readSrc("features/video/video-page.tsx");
+const AUDIO = readSrc("features/audio/audio-page.tsx");
 const STORE = readSrc("features/images/stores/image-workflow-store.ts");
 
 test("media header links are the chat header's icon buttons, without a divider", () => {
@@ -24,30 +24,14 @@ test("media header links are the chat header's icon buttons, without a divider",
   assert.match(iconOnly, /className=\{cn\(\s*HEADER_ICON_BUTTON,/);
   assert.match(iconOnly, /className="size-icon"/);
   assert.doesNotMatch(iconOnly, /w-px|labelClassName/);
-  assert.match(API, /className=\{HEADER_ICON_BUTTON\}/);
-  assert.doesNotMatch(API, /@\[84rem\]/);
-});
-
-test("API, Library, then the other media page with an arrow, at the chat header's inset", () => {
-  assert.match(
-    IMAGES,
-    /<MediaApiButton\s+kind="images"[\s\S]{0,120}\/>\s*<LibraryPageLink tab="images" iconOnly=\{true\} \/>\s*<SiblingMediaPageLink to="\/video" \/>/,
-  );
-  assert.match(
-    VIDEO,
-    /<MediaApiButton\s+kind="video"[\s\S]{0,120}\/>\s*<LibraryPageLink tab="videos" iconOnly=\{true\} \/>\s*<SiblingMediaPageLink to="\/images" \/>/,
-  );
-  assert.match(
-    LINK,
-    /icon=\{to === "\/images" \? ImageIcon : FlimSlateIcon\}/,
-  );
 });
 
 test("Video has Create and Train, Train being Images' trainer", () => {
-  assert.match(VIDEO, /dataTour="video-mode"/);
-  assert.match(VIDEO, /\{ value: "train", label: "Train"/);
+  assert.match(VIDEO, /apart: \{\s*\.\.\.TRAIN_TOOL,\s*blocked: canTrain \? undefined :[\s\S]*?onOpen: \(\) => setPageMode\("train"\),/);
+  for (const page of [IMAGES, VIDEO, readSrc("features/audio/audio-page.tsx")])
+    assert.match(page, /<WallControls [^>]*train=\{tools\.apart\} \/>/, "Train opens from the top bar");
   assert.match(VIDEO, /\{trainMounted && \(\s*<div className=\{pageMode === "train" \? "contents" : "hidden"\}[^>]*>\s*<DiffusionTrainPanel/);
-  assert.match(VIDEO, /\{pageMode === "train" \? \(\s*<TrainBaseSelector/);
+  assert.match(VIDEO, /pageMode === "train" \? \(\s*<TrainBaseSelector/);
   assert.match(
     VIDEO,
     /useImageWorkflowStore\.getState\(\)\.requestDeploy\(args\);\s*void navigateToImages\(\{ to: "\/images" \}\);/,
@@ -66,6 +50,19 @@ test("Video has Create and Train, Train being Images' trainer", () => {
   );
 });
 
+test("Images and Audio close Train on an install that cannot train", () => {
+  for (const page of [IMAGES, AUDIO]) {
+    assert.match(page, /const trainBlocked = useTrainBlocked\(\);/);
+    assert.match(page, /apart: \{\s*\.\.\.TRAIN_TOOL,\s*blocked: trainBlocked,\s*onOpen:/);
+  }
+});
+
+test("the loaded video model's facts leave the tabs and Settings their place below a wide header", () => {
+  const details = readSrc("features/video/loaded-model-details.tsx");
+  assert.match(details, /overflow-hidden @max-\[56rem\]\/header:hidden[^"]*">\s*<span aria-hidden/);
+  assert.match(details, /aria-label="About the loaded model"/);
+});
+
 test("the sibling link keeps its icon where the square button puts it and trails an arrow", () => {
   assert.match(
     LINK,
@@ -75,30 +72,6 @@ test("the sibling link keeps its icon where the square button puts it and trails
     LINK,
     /\{iconArrow && \(\s*<>[\s\S]{0,200}<span className="hidden min-w-0 truncate text-ui-13 font-medium @\[50rem\]:inline \[\[data-media-header-icons\]_&\]:hidden">\s*\{label\}\s*<\/span>\s*<ArrowRightIcon className="size-3\.5 shrink-0 opacity-60" \/>/,
   );
-  for (const page of [IMAGES, VIDEO]) {
-    assert.match(
-      page,
-      /<MediaHeaderActions className="pr-\[calc\(var\(--thread-scrollbar-gutter,10px\)\+0\.5rem\*var\(--ui-space-scale,1\)\+var\(--studio-chat-header-right-inset,var\(--studio-window-control-inset,0px\)\)\)\]/,
-    );
-  }
-});
-
-test("media headers keep their links beside Create / Train, hiding them only when both cannot fit or on a tablet", () => {
-  const actions = readSrc("components/media-header-actions.tsx");
-  assert.match(actions, /grid\.toggleAttribute\(MEDIA_HEADER_TIGHT_ATTR, step > 0\)/);
-  assert.match(actions, /if \(width === undefined \|\| width <= room\)/);
-  assert.match(actions, /step === 3 && "hidden"/);
-  // The label outlasts the compact tabs: it goes one step after them, so Video's three tabs keep "Images".
-  assert.match(actions, /grid\.toggleAttribute\(MEDIA_HEADER_ICONS_ATTR, step > 1\)/);
-  assert.match(actions, /@max-\[40rem\]:hidden/);
-  for (const page of [IMAGES, VIDEO, readSrc("features/audio/audio-page.tsx")]) {
-    assert.match(
-      page,
-      /<div className="grid h-full min-w-0 grid-cols-\[minmax\(0,1fr\)_auto_minmax\(max-content,1fr\)\]">/,
-    );
-    assert.match(page, /<div data-media-header-centre className="pointer-events-auto col-start-2/);
-    assert.match(page, /<MediaHeaderActions /);
-  }
 });
 
 test("Library's empty Images and Videos offer Upload and Generate", () => {
@@ -111,12 +84,6 @@ test("Library's empty Images and Videos offer Upload and Generate", () => {
     library,
     /if \(tab === "images" \|\| tab === "videos"\) \{[\s\S]{0,200}\{uploadButton\}\s*\{generate\}/,
   );
-});
-
-test("Create and Train get roomy tabs on Images and Video", () => {
-  for (const page of [IMAGES, VIDEO]) {
-    assert.match(page, /\[&>button\]:px-7 @\[68rem\]:\[&>button\]:px-14/);
-  }
 });
 
 test("Reapply's icon sits at the button's own gap", () => {

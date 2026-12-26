@@ -242,7 +242,7 @@ export default function ComparePanel(props: ComparePanelProps) {
     : "";
 
   return (
-    <div className="flex flex-col gap-1.5 pt-2">
+    <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-1">
         <label htmlFor="images-compare-toggle" className="text-xs font-medium text-muted-foreground">
           Compare grid
@@ -268,7 +268,7 @@ export default function ComparePanel(props: ComparePanelProps) {
                   <SelectTrigger className="h-8 w-32 shrink-0 text-xs" aria-label={`${AXIS_NAMES[i]} type`}>
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent className="create-menu">
                     {defs.map((d) => (
                       <SelectItem key={d.id} value={d.id}>
                         {d.label}

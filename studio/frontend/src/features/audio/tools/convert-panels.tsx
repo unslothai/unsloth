@@ -123,7 +123,7 @@ export const seedVcPanel: AudioToolPanel<SeedVcValue> = {
               >
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 {SEED_VC_ENGINES.map((engine) => (
                   <SelectItem key={engine.value} value={engine.value}>
                     {engine.label}

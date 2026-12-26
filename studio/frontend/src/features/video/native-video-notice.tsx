@@ -14,25 +14,47 @@ import { usePlatformStore } from "@/config/env";
 import { CommandBlock } from "@/features/settings/components/agent-command-block";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import type { TauriRepairController } from "@/hooks/tauri-repair-context";
-import { CheckmarkCircle02Icon, Clock01Icon, HardDriveIcon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, CheckmarkCircle02Icon, Clock01Icon, HardDriveIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useState } from "react";
 
 const FULL_INSTALL_COMMAND = "curl -fsSL https://unsloth.ai/install.sh | sh";
 
 export function NativeVideoNotice({ active, repair }: { active: boolean; repair: TauriRepairController | null }) {
   const isMac = usePlatformStore((s) => s.deviceType === "mac");
   const [seen, setSeen] = usePersistedToggle("unsloth_video_native_notice_seen");
-  const upgrade = () => {
-    setSeen(true);
-    void repair?.repairInstall();
-  };
+  const [open, setOpen] = useState(false);
   const facts = [
     { icon: HardDriveIcon, text: "Needs at least 5 GB of free disk space" },
     { icon: Clock01Icon, text: repair ? "Restarts Unsloth and can take several minutes" : "Can take several minutes" },
     { icon: CheckmarkCircle02Icon, text: "Keeps your chats, models and settings" },
   ];
+  if (!(active && isMac) || (seen && !open)) return null;
+  const close = () => {
+    setOpen(false);
+    setSeen(true);
+  };
+  const upgrade = () => {
+    close();
+    void repair?.repairInstall();
+  };
   return (
-    <Dialog open={active && isMac && !seen} onOpenChange={(open) => !open && setSeen(true)}>
+    <>
+    {!open && (
+      <div
+        role="status"
+        className="create-rise create-notice mx-auto flex w-fit max-w-full items-center gap-1 rounded-full bg-white py-1 pl-4 pr-1 text-ui-13 shadow-[var(--composer-shadow)] dark:bg-card"
+      >
+        <span className="min-w-0 truncate">The full install makes video faster.</span>
+        <Button size="sm" variant="ghost" className="shrink-0" onClick={() => setOpen(true)}>
+          See how
+        </Button>
+        <Button size="icon-sm" variant="ghost" aria-label="Dismiss" className="shrink-0 rounded-full text-muted-foreground" onClick={() => setSeen(true)}>
+          <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-3.5" />
+        </Button>
+      </div>
+    )}
+    <Dialog open={open} onOpenChange={(next) => !next && close()}>
       <DialogContent
         className="corner-squircle dialog-soft-surface gap-5 sm:rounded-[40px] outline-none max-sm:content-start sm:max-w-md"
         data-testid="video-native-notice"
@@ -62,8 +84,8 @@ export function NativeVideoNotice({ active, repair }: { active: boolean; repair:
           </div>
         )}
         <DialogFooter>
-          <Button variant={repair ? "ghost" : "dark"} onClick={() => setSeen(true)}>
-            Continue
+          <Button variant={repair ? "ghost" : "dark"} onClick={close}>
+            Done
           </Button>
           {repair && (
             <Button variant="dark" onClick={upgrade}>
@@ -73,5 +95,6 @@ export function NativeVideoNotice({ active, repair }: { active: boolean; repair:
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    </>
   );
 }

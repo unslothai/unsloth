@@ -488,9 +488,8 @@ def list_images(
         if gallery_flags.on_shelf(flags, stem, archived)
     ]
     pngs.sort(
-        key = lambda png: (
-            gallery_flags.pin_rank(flags, png[0]),
-            gallery_flags.order_rank(flags, png[0], 0.0 if png[2] is None else png[2].st_mtime),
+        key = lambda png: gallery_flags.order_rank(
+            flags, png[0], 0.0 if png[2] is None else png[2].st_mtime
         ),
         reverse = True,
     )
@@ -524,18 +523,13 @@ def list_images(
     return records[offset:] if limit is None else records[offset : offset + limit]
 
 
-def set_flags(
-    image_id: str,
-    *,
-    pinned: Optional[bool] = None,
-    archived: Optional[bool] = None,
-) -> Optional[dict[str, Any]]:
+def set_flags(image_id: str, *, archived: Optional[bool] = None) -> Optional[dict[str, Any]]:
     # Check and write under one lock so a concurrent clear cannot delete the file between them.
     with gallery_flags.exclusive(gallery_dir()):
         path = owned_image_path(image_id)
         if path is None:
             return None
-        gallery_flags.set_flags_locked(gallery_dir(), image_id, pinned = pinned, archived = archived)
+        gallery_flags.set_flags_locked(gallery_dir(), image_id, archived = archived)
         meta = _read_meta(path)
     if meta is None:
         return None
@@ -560,13 +554,7 @@ def move(image_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
             if not gallery_flags.is_archived(flags, stem):
                 info = _entry_stat(entry)
                 keyed.append((stem, 0.0 if info is None else info.st_mtime))
-        keyed.sort(
-            key = lambda pair: (
-                gallery_flags.pin_rank(flags, pair[0]),
-                gallery_flags.order_rank(flags, pair[0], pair[1]),
-            ),
-            reverse = True,
-        )
+        keyed.sort(key = lambda pair: gallery_flags.order_rank(flags, *pair), reverse = True)
         gallery_flags.place_locked(gallery_dir(), image_id, keyed, after_id = after_id)
         meta = _read_meta(path)
     if meta is None:

@@ -402,7 +402,7 @@ function PreviewBody({
       );
     case "audio":
       return (
-        <div className="m-auto flex w-full max-w-2xl flex-col gap-6 px-6">
+        <div className="flex w-full flex-col gap-6 px-6 pb-7 pt-3">
           <Waveform
             peaks={peaks}
             durationS={item.audio?.durationS ?? null}
@@ -505,7 +505,12 @@ export function LibraryPreview({
   run = [],
   pictures = NO_PICTURES,
   onOpenItem,
+  onRename,
   onDownloadRun,
+  tools,
+  extra,
+  moreItems,
+  atHome = false,
 }: {
   item: LibraryItem | null;
   onOpenChange: (open: boolean) => void;
@@ -519,7 +524,12 @@ export function LibraryPreview({
   run?: LibraryItem[];
   pictures?: readonly LibraryItem[];
   onOpenItem: (id: string) => void;
+  onRename: (item: LibraryItem, name: string) => void;
   onDownloadRun: (items: LibraryItem[]) => void;
+  tools?: ReactNode;
+  extra?: ReactNode;
+  moreItems?: ReactNode;
+  atHome?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -572,7 +582,7 @@ export function LibraryPreview({
   const pageScale = item !== null && zoom?.itemId === item.id ? zoom.scale : 1;
   const revealLabel = useRevealLabel();
   const originOf = useLibraryOrigin();
-  const origin = item ? originOf(item) : null;
+  const origin = item && !atHome ? originOf(item) : null;
   // The preview has its own player: a card left playing would talk over it.
   const open = item !== null;
   useEffect(() => {
@@ -697,6 +707,7 @@ export function LibraryPreview({
       open={item !== null}
       onOpenChange={(open) => void handleOpenChange(open)}
       title={item?.name ?? ""}
+      onRename={item ? (name) => onRename(item, name) : undefined}
       meta={meta.join(" · ")}
       media={media}
       variant={wanted}
@@ -706,6 +717,9 @@ export function LibraryPreview({
       editor={item && body === "image" ? editor(item) : undefined}
       focusDialog={item?.sizeBytes === 0 && isEditable(item) && body === "markdown"}
       noun={media ? body : "file"}
+      tools={tools}
+      moreItems={moreItems}
+      compact={body === "audio"}
       onKeyDown={(event) => {
         const saveKey = event.code === "KeyS" || event.key.toLowerCase() === "s";
         if ((event.metaKey || event.ctrlKey) && saveKey) {
@@ -715,6 +729,7 @@ export function LibraryPreview({
       }}
       extra={
         <>
+          {extra}
           {item && ZOOMABLE.has(body) && (
             <ScaleMenu
               value={pageScale}

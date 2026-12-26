@@ -13,6 +13,7 @@ import {
   insetPastChatSettings,
   subscribeCornerInsets,
   watchChatSettingsInset,
+  watchComposerClearance,
 } from "../src/lib/toast-offset.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -305,3 +306,48 @@ test("panel insets are written to their consumers, never to <html>", () => {
   }
 });
 
+test("update cards rise above an open menu, or wait when there is no room for them", () => {
+  const globals = globalThis as Record<string, unknown>;
+  const kept = ["window", "ResizeObserver", "getComputedStyle"].map(
+    (name) => [name, globals[name]] as const,
+  );
+  globals.window = { innerWidth: 1280, innerHeight: 720, addEventListener() {}, removeEventListener() {} };
+  globals.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  globals.getComputedStyle = () => ({ position: "static" });
+  const vars = new Map<string, string>();
+  const rail = {
+    dataset: { overlayRail: "" },
+    children: [{ offsetWidth: 448, offsetHeight: 147, offsetLeft: 816, offsetTop: 0 }],
+    getBoundingClientRect: () => ({ left: 0 }),
+    style: {
+      visibility: "",
+      setProperty: (name: string, value: string) => void vars.set(name, value),
+      removeProperty: (name: string) => void vars.delete(name),
+    },
+  };
+  const leave = cornerInsetScope(rail as unknown as HTMLElement);
+  const menu = (top: number) =>
+    ({
+      parentElement: null,
+      getBoundingClientRect: () => ({ top, left: 700, right: 1100, height: 250, bottom: top + 250 }),
+      addEventListener() {},
+      removeEventListener() {},
+    }) as unknown as HTMLElement;
+  try {
+    let close = watchComposerClearance(menu(300), 1, true);
+    assert.equal(vars.get("--studio-composer-clearance"), "412px");
+    assert.equal(rail.style.visibility, "");
+    close();
+    close = watchComposerClearance(menu(130), 1, true);
+    assert.equal(rail.style.visibility, "hidden");
+    close();
+    assert.equal(rail.style.visibility, "");
+    assert.equal(vars.size, 0);
+  } finally {
+    leave?.();
+    for (const [name, value] of kept) globals[name] = value;
+  }
+});

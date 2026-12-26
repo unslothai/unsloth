@@ -5,12 +5,10 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   Download01Icon,
-  MoreVerticalIcon,
-  PinIcon,
-  PinOffIcon,
+  MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -20,9 +18,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
-import { PinSolidIcon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
 
@@ -30,13 +27,12 @@ import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
 export type GalleryItemMenuVariant = "toolbar" | "overlay" | "row";
 
 export function GalleryItemMenu({
-  pinned,
   archived,
   favorite,
   onToggleFavorite,
-  onTogglePin,
   onToggleArchive,
   onDelete,
+  deleteLabel = "Delete",
   onDownload,
   onAddToProject,
   leadingItems,
@@ -45,15 +41,15 @@ export function GalleryItemMenu({
   active = true,
   open: openProp,
   onOpenChange,
+  tabIndex,
   className,
 }: {
-  pinned: boolean;
-  archived: boolean;
+  archived?: boolean;
   favorite?: boolean;
   onToggleFavorite?: () => void;
-  onTogglePin: () => void;
-  onToggleArchive: () => void;
+  onToggleArchive?: () => void;
   onDelete: () => void;
+  deleteLabel?: string;
   onDownload?: () => void;
   onAddToProject?: (projectId: string) => Promise<{ already: boolean }>;
   leadingItems?: ReactNode;
@@ -63,6 +59,7 @@ export function GalleryItemMenu({
   active?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  tabIndex?: number;
   className?: string;
 }) {
   // Controlled: the menu portals to body, so the inert page wrapper cannot contain it.
@@ -83,6 +80,7 @@ export function GalleryItemMenu({
   }, [active, closeProject]);
 
   const overlay = variant === "overlay";
+  const byKeyboard = useRef(false);
   const row = variant === "row";
   const menu = (
     <DropdownMenu open={active && open} onOpenChange={(o) => setOpen(active && o)}>
@@ -90,26 +88,38 @@ export function GalleryItemMenu({
         <Button
           size={overlay || row ? "icon-xs" : "icon-sm"}
           variant="ghost"
+          tabIndex={tabIndex}
           title="More"
           aria-label={`More actions for this ${noun}`}
+          onKeyDown={() => {
+            byKeyboard.current = true;
+          }}
+          onPointerDown={() => {
+            byKeyboard.current = false;
+          }}
           className={cn(
             // No border: focus returning on close would draw one.
             "rounded-full border-0 focus-visible:bg-muted dark:focus-visible:bg-muted/50",
             overlay &&
-              "bg-background/80 text-foreground shadow-sm backdrop-blur hover:bg-background focus-visible:bg-background aria-expanded:bg-background dark:focus-visible:bg-background",
+              "bg-background/80 text-foreground shadow-sm backdrop-blur pointer-coarse:size-8 hover:bg-background focus-visible:bg-background aria-expanded:bg-background dark:focus-visible:bg-background",
             row && "text-muted-foreground hover:text-foreground",
             className,
           )}
         >
           <HugeiconsIcon
-            icon={MoreVerticalIcon}
+            icon={MoreHorizontalIcon}
             className={overlay || row ? "size-3.5" : "size-4"}
           />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="unsloth-plus-menu sidebar-row-menu menu-flat-destructive w-52"
+        // Focus back on a tile would ring its button and hold its icons in view after the pointer has left.
+        onCloseAutoFocus={(event) => {
+          if (overlay && !byKeyboard.current) event.preventDefault();
+          byKeyboard.current = false;
+        }}
+        className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu menu-flat-destructive w-56"
       >
         {leadingItems ? (
           <>
@@ -117,10 +127,6 @@ export function GalleryItemMenu({
             <DropdownMenuSeparator />
           </>
         ) : null}
-        <DropdownMenuItem onClick={onTogglePin}>
-          <HugeiconsIcon icon={pinned ? PinOffIcon : PinIcon} strokeWidth={1.75} className="size-icon" />
-          {pinned ? "Unpin" : "Pin"}
-        </DropdownMenuItem>
         {onToggleFavorite && (
           <DropdownMenuItem onClick={onToggleFavorite}>
             <HugeiconsIcon
@@ -138,14 +144,16 @@ export function GalleryItemMenu({
           </DropdownMenuItem>
         ) : null}
         {project.submenu}
-        <DropdownMenuItem onClick={onToggleArchive}>
-          <HugeiconsIcon icon={archived ? ArchiveRestoreIcon : ArchiveIcon} strokeWidth={1.75} className="size-icon" />
-          {archived ? "Restore from archive" : "Archive"}
-        </DropdownMenuItem>
+        {onToggleArchive && (
+          <DropdownMenuItem onClick={onToggleArchive}>
+            <HugeiconsIcon icon={archived ? ArchiveRestoreIcon : ArchiveIcon} strokeWidth={1.75} className="size-icon" />
+            {archived ? "Restore from archive" : "Archive"}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onClick={onDelete}>
           <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-icon" />
-          Delete
+          {deleteLabel}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -173,42 +181,5 @@ export function GalleryItemMenu({
       {menu}
       {newProjectDialog}
     </span>
-  );
-}
-
-export function GalleryPinBadge({
-  noun,
-  onUnpin,
-  className,
-}: {
-  noun: string;
-  onUnpin: () => void;
-  className?: string;
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild={true}>
-        <button
-          type="button"
-          title="Unpin"
-          aria-label={`Unpin this ${noun}`}
-          onClick={onUnpin}
-          className={cn(
-            "group/pin absolute flex items-center justify-center rounded-full bg-background/80 p-0.5 text-foreground shadow-sm backdrop-blur outline-none transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring",
-            className,
-          )}
-        >
-          <HugeiconsIcon
-            icon={PinSolidIcon}
-            className="size-3 group-hover/pin:hidden group-focus-visible/pin:hidden"
-          />
-          <HugeiconsIcon
-            icon={PinOffIcon}
-            className="hidden size-3 group-hover/pin:block group-focus-visible/pin:block"
-          />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>Unpin</TooltipContent>
-    </Tooltip>
   );
 }

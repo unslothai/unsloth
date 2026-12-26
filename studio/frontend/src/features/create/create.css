@@ -1,0 +1,519 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
+
+/* In the layer of the rule it outranks: an important rule outside every layer loses to one inside. */
+@layer utilities {
+  .create-menu.create-menu.create-menu[data-slot] {
+    border-radius: calc(16px * var(--ui-space-scale, 1)) !important;
+  }
+}
+.create-menu[data-slot] {
+  padding: calc(6px * var(--ui-space-scale, 1));
+}
+.create-menu.create-menu
+  :is(
+    [data-slot="dropdown-menu-item"],
+    [data-slot="dropdown-menu-checkbox-item"],
+    [data-slot="dropdown-menu-radio-item"],
+    [data-slot="dropdown-menu-sub-trigger"],
+    [data-slot="select-item"]
+  ) {
+  border-radius: calc(10px * var(--ui-space-scale, 1)) !important;
+}
+
+@layer utilities {
+  .create-menu.create-menu.create-menu.create-pill-menu[data-slot] {
+    border-radius: calc(24px * var(--ui-space-scale, 1)) !important;
+  }
+}
+.create-menu.create-menu.create-pill-menu
+  :is(
+    [data-slot="dropdown-menu-item"],
+    [data-slot="dropdown-menu-checkbox-item"],
+    [data-slot="dropdown-menu-radio-item"],
+    [data-slot="dropdown-menu-sub-trigger"]
+  ) {
+  gap: calc(10px * var(--ui-space-scale, 1));
+  border-radius: 999px !important;
+  padding-block: calc(6px * var(--ui-space-scale, 1));
+  padding-left: calc(14px * var(--ui-space-scale, 1));
+  font-size: var(--text-ui-13);
+}
+.create-menu.create-menu.create-pill-menu
+  :is(
+    [data-slot="dropdown-menu-item"],
+    [data-slot="dropdown-menu-sub-trigger"]
+  ) {
+  padding-right: calc(14px * var(--ui-space-scale, 1));
+}
+
+.create-menu[data-slot="select-content"][data-side="bottom"] {
+  margin-top: calc(5px * var(--ui-space-scale, 1));
+}
+.create-menu[data-slot="select-content"][data-side="top"] {
+  margin-bottom: calc(5px * var(--ui-space-scale, 1));
+}
+
+[data-media-rail-root] {
+  --create-edge: calc(1.5rem * var(--ui-space-scale, 1));
+  --create-panel-pad: calc(24px * var(--ui-space-scale, 1));
+  --create-air: calc(4px * var(--ui-space-scale, 1));
+  --create-pad: calc(
+    var(--studio-chat-header-padding-top, 11px) +
+    var(--create-air)
+  );
+  --create-top: calc(
+    var(--studio-chat-header-height, 48px) +
+    2 *
+    var(--create-air) +
+    6px *
+    var(--ui-space-scale, 1)
+  );
+}
+[data-media-rail-root]:has([data-create-header="shared"]) {
+  --create-air: 0px;
+}
+@media (width < 40rem) {
+  [data-media-rail-root] {
+    --create-edge: 0.5rem;
+    --create-panel-pad: 20px;
+  }
+}
+
+.create-dock {
+  --from: calc(var(--wall-rail, var(--tool-rail, 0px)) + var(--create-edge));
+  --to: calc(var(--tool-strip, 0px) + var(--create-edge));
+  --wide: min(820px * var(--ui-space-scale, 1), 100% - var(--from) - var(--to));
+  width: var(--wide);
+  left: calc((var(--from) + 100% - var(--to) - var(--wide)) / 2);
+}
+.dark .create-dock {
+  --composer-shadow: 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 9%, transparent);
+}
+
+.create-rail-clear {
+  --dock: calc(140px * var(--ui-space-scale, 1));
+  bottom: clamp(
+    var(--create-top),
+    var(--create-top) +
+    341px *
+    var(--ui-space-scale, 1) +
+    2 *
+    var(--dock) -
+    100%,
+    var(--dock)
+  );
+}
+
+.dark .create-rail {
+  --composer-shadow: 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 5%, transparent), 0 2px 8px -2px
+    rgb(0 0 0 / 0.16);
+}
+[data-filled] .create-rail-over {
+  --tint: 42%;
+  background-color: color-mix(in oklab, var(--card) var(--tint), transparent);
+  transition: background-color 200ms ease-out;
+  backdrop-filter: blur(14px) saturate(1.6) brightness(1.2);
+}
+.dark [data-filled] .create-rail-over {
+  --tint: 20%;
+  backdrop-filter: blur(14px) saturate(1.6) brightness(0.6);
+}
+[data-filled]
+  .create-rail-over:is(:hover, :focus-within) {
+  --tint: 62%;
+}
+.create-rail-over button[aria-pressed="false"] {
+  color: var(--foreground);
+}
+
+@container composer (width < 44rem) {
+  .create-chips {
+    padding-right: calc(14px * var(--ui-space-scale, 1));
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+  .create-chips [data-chip-name] {
+    display: none;
+  }
+  .create-chips button:has(> [data-chip-name]) {
+    width: calc(34px * var(--ui-space-scale, 1));
+    padding-inline: 0;
+  }
+}
+@container composer (width < 22rem) {
+  .create-chips:has(> button:nth-of-type(3)) {
+    flex-basis: 100%;
+  }
+}
+@container composer (width < 30rem) {
+  .create-chips > button:first-of-type {
+    order: -2;
+  }
+  .create-chips > .create-ideas {
+    order: -1;
+  }
+  .create-chips [data-chip-unit] {
+    display: none;
+  }
+  .create-chips button:not(:first-of-type):not(.create-ideas) {
+    padding-inline: calc(10px * var(--ui-space-scale, 1));
+  }
+  .create-chips button > svg:last-child:not(:first-child) {
+    display: none;
+  }
+}
+
+.create-popover {
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 10%, transparent), 0 16px 44px -10px
+    rgb(0 0 0 / 0.28);
+}
+
+.dark .create-popover {
+  background-color: color-mix(in oklab, var(--popover) 96%, var(--foreground));
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 10%, transparent), 0 20px 50px -10px
+    rgb(0 0 0 / 0.8);
+}
+
+.create-menu-long[data-slot] > [data-slot="dropdown-menu-viewport"] {
+  padding-block: 10px;
+  margin-block: calc(-6px * var(--ui-space-scale, 1));
+  scrollbar-width: none;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 18px,
+    #000 calc(100% - 18px),
+    transparent
+  );
+}
+
+.dark .create-popover .hub-tab-toggle-pill {
+  background-color: rgb(255 255 255 / calc(0.12 * var(--contrast-wash-gain, 1)));
+}
+
+.create-notice:has(~ .create-composer [aria-expanded="true"]) {
+  visibility: hidden;
+}
+
+@keyframes create-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes create-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes create-develop {
+  0% {
+    background-position: 0% 30%, 100% 70%, 50% 50%;
+  }
+  50% {
+    background-position: 90% 60%, 10% 20%, 50% 50%;
+  }
+  100% {
+    background-position: 0% 30%, 100% 70%, 50% 50%;
+  }
+}
+
+@keyframes create-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.create-rise {
+  animation: create-rise 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.create-pop {
+  animation: create-pop 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.create-develop {
+  background-color: var(--muted);
+  background-image: radial-gradient(
+      closest-side,
+      color-mix(in oklab, var(--control-accent) 42%, transparent),
+      transparent
+    ),
+    radial-gradient(
+      closest-side,
+      color-mix(in oklab, var(--foreground) 16%, transparent),
+      transparent
+    ),
+    linear-gradient(
+      color-mix(in oklab, var(--control-accent) 7%, transparent),
+      transparent
+    );
+  background-repeat: no-repeat;
+  background-size: 130% 130%, 110% 110%, 100% 100%;
+  animation: create-develop 7s ease-in-out infinite;
+}
+
+@keyframes create-wait {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.7;
+  }
+}
+
+.create-wait {
+  animation: create-rise 300ms ease-out 400ms backwards, create-wait 1.8s
+    ease-in-out 700ms infinite;
+  opacity: 0.35;
+}
+
+.create-ring-spin {
+  animation: create-spin 1.1s linear infinite;
+  transform-origin: center;
+}
+
+@keyframes idea-push {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.5);
+  }
+}
+@keyframes idea-pan {
+  from {
+    transform: scale(1.4) translateX(12%);
+  }
+  to {
+    transform: scale(1.4) translateX(-12%);
+  }
+}
+@keyframes idea-tilt {
+  from {
+    transform: scale(1.4) translateY(-12%);
+  }
+  to {
+    transform: scale(1.4) translateY(12%);
+  }
+}
+@keyframes idea-orbit {
+  from {
+    transform: perspective(300px) scale(1.45) rotateY(-22deg) translateX(6%);
+  }
+  to {
+    transform: perspective(300px) scale(1.45) rotateY(22deg) translateX(-6%);
+  }
+}
+@keyframes idea-drone {
+  from {
+    transform: scale(1.7) translateY(-12%);
+  }
+  to {
+    transform: scale(1.1) translateY(3%);
+  }
+}
+@keyframes idea-handheld {
+  0%,
+  100% {
+    transform: scale(1.15) translate(0, 0) rotate(0);
+  }
+  20% {
+    transform: scale(1.15) translate(2%, -1.5%) rotate(0.8deg);
+  }
+  45% {
+    transform: scale(1.15) translate(-1.5%, 2%) rotate(-0.7deg);
+  }
+  70% {
+    transform: scale(1.15) translate(1.5%, 1%) rotate(0.5deg);
+  }
+}
+.idea-tile[data-move] {
+  animation: 3.2s ease-in-out infinite alternate;
+}
+.idea-tile[data-move="push"] {
+  transform: scale(1.6);
+  animation-name: idea-push;
+}
+.idea-tile[data-move="pull"] {
+  animation-name: idea-push;
+  animation-direction: alternate-reverse;
+}
+.idea-tile[data-move="pan"] {
+  transform: scale(1.4) translateX(-12%);
+  animation-name: idea-pan;
+}
+.idea-tile[data-move="tilt"] {
+  transform: scale(1.4) translateY(12%);
+  animation-name: idea-tilt;
+}
+.idea-tile[data-move="orbit"] {
+  transform: perspective(300px) scale(1.45) rotateY(22deg);
+  animation-name: idea-orbit;
+}
+.idea-tile[data-move="drone"] {
+  transform: scale(1.7) translateY(-12%);
+  animation-name: idea-drone;
+}
+.idea-tile[data-move="handheld"] {
+  transform: scale(1.2) rotate(-4deg);
+  animation-name: idea-handheld;
+}
+
+html.force-reduced-motion
+  :is(
+    .create-rise,
+    .create-pop,
+    .create-develop,
+    .create-wait,
+    .idea-tile[data-move]
+  ) {
+  animation: none;
+}
+
+@keyframes create-swirl {
+  20% {
+    transform: rotate(-16deg);
+  }
+  50% {
+    transform: rotate(12deg);
+  }
+  75% {
+    transform: rotate(-6deg);
+  }
+}
+.create-train svg {
+  transform-origin: 50% 20%;
+}
+.create-train:is(:hover, :focus-visible) svg {
+  animation: create-swirl 550ms ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not(.force-motion)
+    :is(
+      .create-train svg,
+      .create-rise,
+      .create-pop,
+      .create-develop,
+      .create-wait,
+      .idea-tile[data-move]
+    ) {
+    animation: none;
+  }
+}
+
+html[data-glass][data-over-pictures] {
+  --glass-composer-floor: 76%;
+  --glass-menu-floor: 84%;
+}
+html.dark[data-glass][data-over-pictures] {
+  --glass-composer-floor: 64%;
+  --glass-menu-floor: 74%;
+}
+html[data-glass][data-glass-menus][data-over-pictures]
+  :is(
+    [data-slot$="menu-content"],
+    [data-slot$="menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="popover-content"],
+    .create-popover
+  ),
+html[data-glass][data-over-pictures] .create-composer {
+  --muted-foreground: color-mix(in oklab, var(--foreground) 74%, transparent);
+  --color-muted-foreground: var(--muted-foreground);
+}
+html[data-glass][data-glass-menus][data-glass-plain][data-over-pictures]:not(
+    .dark
+  )
+  :is(
+    [data-slot$="menu-content"],
+    [data-slot$="menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="popover-content"]
+  ) {
+  --glass-menu-fill: color-mix(
+    in srgb,
+    var(--glass-page-popover)
+      min(96%, calc(var(--glass-menu-floor) * var(--glass-opacity, 1))),
+    transparent
+  );
+}
+html[data-glass] .create-pane.create-pane.create-pane.create-pane.create-pane {
+  --lift: color-mix(in oklab, var(--glass-page-card), var(--foreground) 4%);
+  background-color: color-mix(
+    in oklab,
+    var(--lift) calc(36% + 26% * var(--glass-opacity, 1)),
+    transparent
+  );
+  background-image: none;
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 5%, transparent), 0 6px 20px -12px
+    rgb(0 0 0 / 0.3);
+}
+html.dark[data-glass]
+  .create-pane.create-pane.create-pane.create-pane.create-pane {
+  --lift: color-mix(in oklab, var(--glass-page-card), var(--foreground) 3%);
+}
+html[data-glass]
+  [data-media-rail-root]:not([data-filled])
+  .create-dock
+  .create-composer.create-composer.create-composer.create-composer {
+  --lift: color-mix(in oklab, var(--glass-page-card), var(--foreground) 4%);
+  background-color: color-mix(
+    in oklab,
+    var(--lift) calc(36% + 26% * var(--glass-opacity, 1)),
+    transparent
+  );
+  background-image: none;
+}
+html.dark[data-glass]
+  [data-media-rail-root]:not([data-filled])
+  .create-dock
+  .create-composer.create-composer.create-composer.create-composer {
+  --lift: color-mix(in oklab, var(--glass-page-card), var(--foreground) 3%);
+}
+
+html[data-glass] .create-select-bar.create-select-bar.create-select-bar {
+  background-color: color-mix(
+    in srgb,
+    var(--glass-composer-fill) max(var(--glass-composer-floor), 72%),
+    transparent
+  );
+  -webkit-backdrop-filter: blur(var(--glass-blur))
+    saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+html[data-glass]
+  [data-wallpaper-route="page"]
+  .create-composer.create-composer.create-composer.create-composer
+  .unsloth-model-selector-trigger {
+  background-color: transparent !important;
+  background-image: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html[data-glass]
+  [data-wallpaper-route="page"]
+  .create-composer.create-composer.create-composer.create-composer
+  .unsloth-model-selector-trigger:is(
+    :hover:not(:has([data-eject-hit]:hover)),
+    [aria-expanded="true"]
+  ) {
+  background-color: var(--glass-hover) !important;
+}
+html[data-glass]
+  [data-wallpaper-route="page"]
+  .create-composer.create-composer.create-composer.create-composer
+  .unsloth-model-selector-trigger::before {
+  content: none;
+}

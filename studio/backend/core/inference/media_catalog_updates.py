@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -299,6 +300,8 @@ def _starter(entry: dict[str, Any]) -> Optional[dict[str, Any]]:
         out["workflow"] = workflow
     if entry.get("needsImage") is True:
         out["needsImage"] = True
+    if note := _text(entry.get("note"), 60):
+        out["note"] = note
     return {**out, **_size(entry)}
 
 
@@ -488,3 +491,64 @@ def get_media_catalog() -> dict[str, Any]:
         catalog = _current = _load()
     _refresh_in_background()
     return catalog
+
+
+@lru_cache(maxsize = 1)
+def built_in_recipes() -> dict[str, Any]:
+    """Rows stay in match order: the pages take the first that fits."""
+    from . import diffusion_families as image
+    from . import video_families as video
+    from .fast_model_names import FAST_NAMES, FULL_LENGTH_STEPS
+
+    def recipe(steps: int, guidance: float, fast: Optional[float]) -> dict[str, Any]:
+        out = {"steps": steps, "guidance": guidance}
+        return out if fast is None else {**out, "fastGuidance": fast}
+
+    def video_recipe(steps: int, guidance: float) -> dict[str, Any]:
+        return recipe(steps, guidance, 1.0 if steps >= FULL_LENGTH_STEPS else None)
+
+    image_rows = [
+        {"match": key, **recipe(steps, guidance, image.fast_guidance((key, steps, guidance)))}
+        for key, steps, guidance in image._GENERATION_DEFAULTS
+    ]
+    for name in image.unlisted_families():
+        base = next(fam.base_repo for fam in image._FAMILIES if fam.name == name)
+        row = image._generation_defaults_row(base)
+        if row is not None:
+            fast = image.fast_guidance(row)
+            image_rows.append({"match": name, "exact": True, **recipe(row[1], row[2], fast)})
+
+    video_rows: list[dict[str, Any]] = []
+    for key, steps, guidance in video._VIDEO_GENERATION_DEFAULTS:
+        row = {"match": key, **video_recipe(steps, guidance)}
+        if key in video._NAME_SEGMENT_DEFAULT_KEYS:
+            row["nameOnly"] = True
+        if key in video._FAMILY_SCOPED_DEFAULT_KEYS:
+            row["family"] = video._FAMILY_SCOPED_DEFAULT_KEYS[key]
+        video_rows.append(row)
+    video_rows += [
+        {"match": fam.name, **video_recipe(fam.default_steps, fam.default_guidance)}
+        for fam in video.unlisted_video_families()
+    ]
+    fast_names = {
+        kind: [{"name": name, "steps": steps} for name, steps in rows]
+        for kind, rows in FAST_NAMES.items()
+    }
+    return {
+        "image": {
+            "rows": image_rows,
+            "sizes": [
+                {"match": key, "width": width, "height": height}
+                for key, width, height in image._NATIVE_SIZES
+            ],
+            "fastNames": fast_names["image"],
+        },
+        "video": {
+            "rows": video_rows,
+            "ltx25": {
+                "distilled": video_recipe(*video.LTX25_DISTILLED_DEFAULTS),
+                "dev": recipe(*video.LTX25_DEV_DEFAULTS, None),
+            },
+            "fastNames": fast_names["video"],
+        },
+    }

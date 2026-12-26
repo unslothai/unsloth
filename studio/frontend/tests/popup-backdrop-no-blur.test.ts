@@ -35,8 +35,7 @@ test("no dialog passes a blurring overlay", () => {
   }
 });
 
-test("lightboxes, the browser panel and the titlebar backdrop do not blur", () => {
-  assert.doesNotMatch(read("components/media-viewer.tsx"), /media-lightbox-overlay[^"]*backdrop-blur/);
+test("the chat overlays, the browser panel and the titlebar backdrop do not blur", () => {
   assert.match(
     read("components/assistant-ui/thread.tsx"),
     /className="pointer-events-auto absolute inset-0 bg-background\/65 dark:bg-background\/55"/,

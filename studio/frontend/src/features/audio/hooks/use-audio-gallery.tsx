@@ -7,13 +7,8 @@ import { useStripReorder } from "@/hooks/use-strip-reorder";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { loadGalleryUntil } from "@/lib/gallery-deep-link";
 import {
-  applyPin,
   moveGalleryItem,
-  pinnedOrder,
-  restorePinOrder,
-  scopedMoveAfterId,
   serializeById,
-  sortGalleryItems,
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
 import { toast } from "@/lib/toast";
@@ -368,9 +363,9 @@ export function useAudioGallery({
     [dropClip, refreshGallery],
   );
 
-  // Last pin state per id, so a stale response cannot undo a later one.
-  const pinAttempt = useRef(new Map<string, number>());
-  const pinSeq = useRef(0);
+  // The last drag of each id, so a stale response cannot undo a later one.
+  const moveAttempt = useRef(new Map<string, number>());
+  const moveSeq = useRef(0);
 
   const beginOrderWrite = useCallback(() => {
     orderWrites.current.inFlight += 1;
@@ -386,75 +381,30 @@ export function useAudioGallery({
     }
   }, [refreshGallery]);
 
-  const handleTogglePin = useCallback(async (id: string, pinned: boolean) => {
-    const orderBefore = pinnedOrder(galleryCache.clips);
-    const attempt = (pinSeq.current += 1);
-    pinAttempt.current.set(id, attempt);
-    galleryCache.clips = applyPin(galleryCache.clips, id, pinned);
-    setClips(galleryCache.clips);
-    beginOrderWrite();
-    try {
-      // One queue for pins and moves: the server stamps pins in run order.
-      await serializeById("audio-pin", () => setAudioClipFlags(id, { pinned }));
-      // An unpinned clip can belong below the loaded window, so resync.
-      if (!pinned && galleryCache.hasMore) orderWrites.current.deferred = true;
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Could not pin the clip.",
-      );
-      if (pinAttempt.current.get(id) === attempt) {
-        galleryCache.clips = pinned
-          ? applyPin(galleryCache.clips, id, false)
-          : restorePinOrder(galleryCache.clips, id, orderBefore);
-        setClips(galleryCache.clips);
-      }
-    } finally {
-      if (pinAttempt.current.get(id) === attempt) pinAttempt.current.delete(id);
-      endOrderWrite();
-    }
-  }, [beginOrderWrite, endOrderWrite]);
-
   const handleMoveClip = useCallback(
-    async (id: string, viewAfterId: string | null) => {
-      const moving = galleryCache.clips.find((c) => c.id === id);
-      if (!moving) return;
-      const workflow = clipWorkflow(moving);
-      const afterId = scopedMoveAfterId(
-        galleryCache.clips,
-        (c) => clipWorkflow(c) === workflow,
-        id,
-        viewAfterId,
-      );
+    async (id: string, afterId: string | null) => {
       const next = moveGalleryItem(galleryCache.clips, id, afterId);
       if (next === galleryCache.clips) return;
-      const guessedPinned = Boolean(next.find((c) => c.id === id)?.pinned);
-      // Takes a pin token so this response cannot undo a later pin click.
-      const attempt = (pinSeq.current += 1);
-      pinAttempt.current.set(id, attempt);
+      const attempt = (moveSeq.current += 1);
+      moveAttempt.current.set(id, attempt);
       galleryCache.clips = next;
       setClips(next);
       beginOrderWrite();
       try {
-        const record = await serializeById("audio-pin", () =>
+        const record = await serializeById("audio-order", () =>
           moveAudioClip(id, afterId),
         );
-        if (pinAttempt.current.get(id) !== attempt) return;
-        pinAttempt.current.delete(id);
-        const patched = galleryCache.clips.map((c) =>
-          c.id === id
-            ? { ...c, pinned: record.pinned, order_at: record.order_at }
-            : c,
+        if (moveAttempt.current.get(id) !== attempt) return;
+        moveAttempt.current.delete(id);
+        galleryCache.clips = galleryCache.clips.map((c) =>
+          c.id === id ? { ...c, order_at: record.order_at } : c,
         );
-        galleryCache.clips =
-          Boolean(record.pinned) === guessedPinned
-            ? patched
-            : sortGalleryItems(patched);
         setClips(galleryCache.clips);
       } catch (error) {
         toast.error(
           error instanceof Error ? error.message : "Could not move the clip.",
         );
-        if (pinAttempt.current.get(id) === attempt) pinAttempt.current.delete(id);
+        if (moveAttempt.current.get(id) === attempt) moveAttempt.current.delete(id);
         orderWrites.current.deferred = true;
       } finally {
         endOrderWrite();
@@ -571,7 +521,6 @@ export function useAudioGallery({
     handleDeleteClip,
     handleDeleteGroup,
     handleArchiveClip,
-    handleTogglePin,
     historyReorder,
     handleClearGallery,
     handleDownloadClip,

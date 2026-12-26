@@ -56,10 +56,6 @@ test("the section and its wording follow the loaded family", () => {
     page,
     /\{supportsLastFrame \? "Start and end frame" : "Start frame"\}/,
   );
-  assert.match(
-    page,
-    /"Generate a video from a prompt, or animate a start frame"/,
-  );
 });
 
 test("the request carries each frame only where it is supported", () => {

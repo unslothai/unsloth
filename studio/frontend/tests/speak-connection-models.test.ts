@@ -6,7 +6,10 @@ import test from "node:test";
 
 import {
   connectionSpeechModels,
+  firstVoice,
   OPENAI_FALLBACK_SPEECH_MODELS,
+  speechModelAbout,
+  speechModelOrder,
 } from "../src/features/audio/speak-connection-models.ts";
 
 function modelIds(...args: Parameters<typeof connectionSpeechModels>): string[] {
@@ -20,6 +23,13 @@ const liveCatalog = [
   { id: realtimeModel, max_speed: 1.5 },
   { id: "tts-1", max_speed: 4, shutdown_date: "2032-05-11" },
 ];
+
+test("a server without the default voice begins with its own first voice", () => {
+  const voices = (...ids: string[]) => ids.map((id) => ({ id }));
+  assert.equal(firstVoice(voices("af_heart", "am_adam")), "af_heart");
+  assert.equal(firstVoice(voices("ash", "alloy")), "alloy");
+  assert.equal(firstVoice([]), "alloy");
+});
 
 test("a direct OpenAI connection uses its live catalog and the catalog's shutdown date", () => {
   const connection = { providerType: "openai", models: ["gpt-5.5", "gpt-4o-mini-tts"] };
@@ -170,4 +180,11 @@ test("a Remote Unsloth connection offers the speech models it serves (#23595)", 
     }),
     ["Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF", "Piper-TTS-GGUF"],
   );
+});
+
+test("OpenAI voice models say what they are for and when they end", () => {
+  assert.equal(speechModelOrder("gpt-realtime-2.1-mini"), 0);
+  assert.equal(speechModelOrder("kokoro"), undefined);
+  assert.match(speechModelAbout({ id: "tts-1", max_speed: 4, shutdown_date: "2027-01-06" }) ?? "", /drafts\. Ends .*2027/);
+  assert.equal(speechModelAbout({ id: "kokoro", max_speed: 4 }), undefined);
 });

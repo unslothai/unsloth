@@ -167,7 +167,7 @@ test("Audio sends model-specific duration and instruction payloads", () => {
     audioPageSource,
     /instructionsKind !== null && instructions[\s\S]*audio_instructions: instructions/,
   );
-  assert.match(audioPageSource, /\? "Scene description"/);
+  assert.match(audioPageSource, /\? "Scene"/);
 });
 
 test("Mac rejects safetensors-only TTS and redirects sibling families", () => {
@@ -370,7 +370,10 @@ test("routed picks wait in the URL until Audio is idle", () => {
 });
 
 test("picking a file cannot overlap a recording on the same card", () => {
-  assert.match(audioSourceInput, /disabled=\{disabled \|\| recording\}/);
+  assert.match(
+    audioSourceInput,
+    /\{recording \? \(\s*<Button[\s\S]*?source\.stopRecording\(\)[\s\S]*?\) : \(\s*<span[\s\S]*?fileRef\.current\?\.click\(\)/,
+  );
 });
 
 test("gallery refresh preserves fallback selection and pagination identity", () => {
@@ -388,7 +391,7 @@ test("gallery refresh preserves fallback selection and pagination identity", () 
   );
 });
 
-test("a refresh that overlaps a pin or move is dropped and rerun after it", () => {
+test("a refresh that overlaps a move is dropped and rerun after it", () => {
   assert.match(
     audioPageSource,
     /const writeEpoch = orderWrites\.current\.epoch;[\s\S]*listAudioGallery\(\s*0,[\s\S]*orderWrites\.current\.inFlight > 0 \|\| orderWrites\.current\.epoch !== writeEpoch[\s\S]*orderWrites\.current\.deferred = true;\s*return page\.audio;/,
@@ -397,11 +400,7 @@ test("a refresh that overlaps a pin or move is dropped and rerun after it", () =
     audioPageSource,
     /writes\.inFlight === 0 && writes\.deferred\) \{\s*writes\.deferred = false;\s*void refreshGallery\(/,
   );
-  assert.match(
-    audioPageSource,
-    /setAudioClipFlags\(id, \{ pinned \}\)\);\s*\/\/[^\n]*\n\s*if \(!pinned && galleryCache\.hasMore\) orderWrites\.current\.deferred = true;/,
-  );
-  for (const call of ["setAudioClipFlags(id, { pinned })", "moveAudioClip(id, afterId)"]) {
+  for (const call of ["moveAudioClip(id, afterId)"]) {
     const at = audioPageSource.indexOf(call);
     const before = audioPageSource.lastIndexOf("beginOrderWrite();", at);
     const after = audioPageSource.indexOf("endOrderWrite();", at);
@@ -529,7 +528,7 @@ test("Record is offered only where the browser can capture audio", () => {
   );
   assert.match(
     audioSourceInput,
-    /\.\.\.\(recordingSupported\(\) \? \[\{ value: "record", label: "Record" \}\] : \[\]\)/,
+    /\{recordingSupported\(\) \? \(\s*<Button[\s\S]*?aria-label="Start recording"/,
   );
   assert.match(audioPageSource, /<AudioSourceInput/);
 });
@@ -1063,7 +1062,6 @@ test("deleting the audio.cpp package forgets the folders remembered from it", ()
     /\[\.\.\.deleted\.keys\(\)\]\.some\(\(repoId\) =>\s*deleteCoversRememberedModel\(repoId, id\),?\s*\)/,
   );
 });
-
 
 test("Eject is offered only for a resident Transcribe model, and never while loading or unloading", () => {
   const idle = { busy: null, hasValue: true, showLastPageModel: false } as const;

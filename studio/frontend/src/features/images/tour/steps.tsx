@@ -4,15 +4,14 @@
 import { DIFFUSION_TRAIN_GUIDE_URLS } from "../train/diffusion-train-guides";
 import { ReadMore, type TourStep } from "@/features/tour";
 
-const modeStep: TourStep = {
-  id: "mode",
-  target: "images-mode",
-  title: "Create or Train",
+const trainStep: TourStep = {
+  id: "train",
+  target: "create-train",
+  title: "Train your own",
   body: (
     <>
-      Create generates images. Train fine-tunes a diffusion LoRA on your own
-      pictures. The sidebar workflows, such as edit, inpaint, extend and
-      upscale, all run in Create.
+      Train fine-tunes a diffusion LoRA on your own pictures, so a model learns
+      your subject or style.
     </>
   ),
 };
@@ -26,7 +25,6 @@ export function buildImagesTourSteps({
 }): TourStep[] {
   if (pageMode === "train") {
     return [
-      modeStep,
       {
         id: "train-dataset",
         target: "images-train-dataset",
@@ -54,7 +52,18 @@ export function buildImagesTourSteps({
   }
 
   return [
-    modeStep,
+    {
+      id: "tools",
+      target: "images-tools",
+      title: "Pick a tool",
+      body: (
+        <>
+          Create makes new images from words. The rest start from a picture:
+          change it, redraw it, paint over a part, extend it, enlarge it or use
+          it as a reference.
+        </>
+      ),
+    },
     {
       id: "model",
       target: "images-model",
@@ -62,19 +71,18 @@ export function buildImagesTourSteps({
       body: (
         <>
           Image models you have downloaded, plus anything on Hugging Face. The
-          model decides which controls appear below, such as LoRAs and
-          ControlNet.
+          model decides which settings appear, such as LoRAs and ControlNet.
         </>
       ),
     },
     {
       id: "settings",
       target: "images-settings",
-      title: "Settings",
+      title: "Say what to make",
       body: (
         <>
-          Prompt, aspect ratio, steps, guidance, batch size and seed. Save a
-          setup as a preset, and reuse a seed to repeat a result exactly.
+          Type a prompt, add a picture, and pick a size and how many. The
+          sliders button at the top right has the rest.
         </>
       ),
     },
@@ -84,10 +92,11 @@ export function buildImagesTourSteps({
       title: "Results",
       body: (
         <>
-          The selected image fills this pane and everything you make lines up
-          below. Save it here, or send it into another workflow like upscale.
+          Everything you make lands here. Open an image to save it, edit it,
+          upscale it, or go back to an earlier version.
         </>
       ),
     },
+    trainStep,
   ];
 }

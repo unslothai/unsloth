@@ -14,7 +14,6 @@ const { claimedOptionNames, instructionsKindFor, panelApplies } = await import(
 );
 
 const registry = readSrc("features/audio/tools/registry.tsx");
-const panels = readSrc("features/audio/components/instructions-fields.tsx");
 
 const ctx = (
   overrides: Partial<AudioModelContext> = {},
@@ -72,18 +71,6 @@ test("a model gets the instruction field it always got, and nothing else", () =>
   assert.deepEqual(shown("speak", ctx({ audioType: "snac" })), []);
   assert.deepEqual(shown("speak", ctx({ audioType: "csm" })), []);
   assert.deepEqual(shown("speak", ctx({ audioType: "audiocpp_music" })), []);
-});
-
-test("the panels keep the rail's exact copy", () => {
-  assert.match(panels, /\? "Scene description"/);
-  assert.match(panels, /"Voice or style description"/);
-  assert.match(
-    panels,
-    /instructionsKind === "music"\s*\? musicNeedsDescription/,
-  );
-  assert.match(panels, /id="audio-instructions"/);
-  assert.match(panels, /id="audio-language"/);
-  assert.match(registry, /kind === "style" \? \(\s*<MossLanguageField/);
 });
 
 test("a model that needs a voice description (Maya1) is held back without one", () => {

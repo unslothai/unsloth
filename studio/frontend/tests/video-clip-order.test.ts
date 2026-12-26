@@ -7,7 +7,6 @@ import test from "node:test";
 import type { ConnectedVideoModel, VideoGenerateRequest } from "../src/features/video/api.ts";
 import {
   chargesAfterStop,
-  isSecondClick,
   isUnanswered,
   newRequestId,
   orderNotice,
@@ -25,12 +24,6 @@ const request = (extra: Partial<VideoGenerateRequest> = {}): VideoGenerateReques
   seed: 1,
   request_id: "first",
   ...extra,
-});
-
-test("the second press of a double-click is ignored, a later one is not", () => {
-  assert.equal(isSecondClick(null, 0), false);
-  assert.equal(isSecondClick(1000, 1200), true);
-  assert.equal(isSecondClick(1000, 1500), false);
 });
 
 test("a lost answer is asked for again under the same id; a refusal never is", async () => {

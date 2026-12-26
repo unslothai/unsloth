@@ -48,7 +48,8 @@ DESKTOP_UPDATE_POLICY = REPO / "studio/src-tauri/src/desktop_update_policy.rs"
 APP_PROVIDER = FRONTEND / "app/provider.tsx"
 ROOT_ROUTE = FRONTEND / "app/routes/__root.tsx"
 IMAGES_PAGE = FRONTEND / "features/images/images-page.tsx"
-GALLERY_STRIP = FRONTEND / "components/gallery-strip-parts.tsx"
+CREATE_LAYOUT = FRONTEND / "features/create/create-layout.tsx"
+CREATE_CSS = FRONTEND / "features/create/create.css"
 AUDIO_PAGE = FRONTEND / "features/audio/audio-page.tsx"
 
 DIFFUSION_TRAIN_PANEL = FRONTEND / "features/images/train/diffusion-train-panel.tsx"
@@ -258,9 +259,7 @@ def test_media_galleries_save_natively_with_feedback():
     download = images_page.split("async function downloadImage(", 1)[1].split(
         "\n}\n\nfunction formatTimestamp", 1
     )[0]
-    video_download = video_page.split("const handleDownload = useCallback(", 1)[1].split(
-        "\n\n  const handleDelete", 1
-    )[0]
+    video_download = video_page.split("const saveAs = async (", 1)[1].split("\n  };", 1)[0]
 
     assert "await downloadUrl(src, filename);" in download
     # WebKit cannot refetch the cached object URL, so only the unstamped browser PNG reuses src.
@@ -1037,40 +1036,6 @@ def _at_default_scale(source: str) -> str:
     resolved = _MIXED_TOKEN.sub(lambda m: _resolve_mix(resolved, m), resolved)
     resolved = _WHITE_ALPHA.sub(lambda m: _resolve_white_alpha(resolved, m), resolved)
     return _SCALED_AMOUNT.sub(lambda m: _resolve_amount(resolved, m), resolved)
-
-
-RAIL_WIDTH = "@[50rem]:w-[min(var(--media-rail-width,408px),calc(100%-13rem))]"
-# `_ui_source` reads a bare 408px identically, so the scale is pinned raw.
-RAIL_WIDTH_SCALED = (
-    "@[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-13rem))]"
-)
-HEADER_COLUMNS = "grid-cols-[minmax(0,var(--media-rail-width,408px))_minmax(13rem,1fr)]"
-MEDIA_MIN = "var(--media-header-min-width)"
-IMAGE_RAIL_WIDTH = RAIL_WIDTH.replace("13rem", MEDIA_MIN)
-IMAGE_RAIL_WIDTH_SCALED = RAIL_WIDTH_SCALED.replace("13rem", MEDIA_MIN)
-IMAGE_HEADER_COLUMNS = HEADER_COLUMNS.replace("13rem", MEDIA_MIN)
-MEDIA_HEADER_ACTIONS = FRONTEND / "components/media-header-actions.tsx"
-MEDIA_HEADER_ROW = "grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]"
-
-
-def _media_header_actions(header: str) -> str:
-    opened = header.split("<MediaHeaderActions", 1)
-    assert (
-        len(opened) == 2
-    ), "the media header no longer renders its links through MediaHeaderActions"
-    children = opened[1].split("</MediaHeaderActions>", 1)
-    assert len(children) == 2, "MediaHeaderActions is no longer closed inside the header"
-    return children[0]
-
-
-def _assert_media_header_row(header: str) -> str:
-    assert MEDIA_HEADER_ROW in header
-    assert "data-media-header-centre" in header
-    assert "pointer-events-auto col-start-2 justify-self-center pt-" in header
-    actions = _ui_source(MEDIA_HEADER_ACTIONS)
-    assert "pointer-events-none col-start-3 row-start-1" in actions
-    assert '"pointer-events-auto flex shrink-0 items-center' in actions
-    return _media_header_actions(header)
 
 
 def _ui_source(path) -> str:
@@ -1981,59 +1946,6 @@ def test_media_pages_clear_the_custom_titlebar():
         assert "pt-[var(--studio-content-top-inset,0px)]" in shell, page.name
 
 
-def test_image_page_structural_panes_share_the_container_breakpoint():
-    source = _ui_source(IMAGES_PAGE)
-    shell = source.split('className="diffusion-surface', 1)[1].split(">", 1)[0]
-    section = source.split("Settings column + preview canvas", 1)[1]
-
-    assert "@container" in shell
-    assert "@[50rem]:flex-row @[50rem]:overflow-hidden" in section
-    assert IMAGE_RAIL_WIDTH in section
-    assert IMAGE_RAIL_WIDTH_SCALED in IMAGES_PAGE.read_text(
-        encoding = "utf-8"
-    ), "the rail stopped scaling"
-    assert "md:flex-row" not in section
-    # pb-6 is only correct while the -action fade dissolves the last control into the footer.
-    assert "panel-scroll-fade-action" in section
-    assert "gap-4 px-10 max-sm:px-5 pt-9 pb-6 @[50rem]:overflow-y-auto" in section
-    assert "p-6 px-10 @[50rem]:pt-[60px]" in section
-    assert "<StripFrame" in section
-    assert "border-t border-foreground/10" in _ui_source(GALLERY_STRIP)
-
-
-def test_audio_page_matches_the_image_rail_header_and_action_footer():
-    source = _ui_source(AUDIO_PAGE)
-    before, marker, after = source.partition(f"{_BAR_HEIGHT} shrink-0")
-    assert marker
-    header_opening = before.rsplit('<div className="', 1)[1] + marker + after.split(">", 1)[0]
-    header = header_opening + after.split("Below 50rem", 1)[0]
-    layout = source.split("Below 50rem", 1)[1]
-
-    assert HEADER_COLUMNS in header_opening
-    assert "pointer-events-none" in header_opening
-    assert "relative" in header_opening
-    assert "z-40" in header_opening
-    assert "@[50rem]:border-r @[50rem]:border-border/60" in header
-    assert _MEDIA_PICKER_CLASS in header
-    assert "triggerLabelClassName" not in header
-    links = _assert_media_header_row(header)
-    assert "<LibraryPageLink" in links
-    assert "absolute" not in header.split("<PillTabs", 1)[0]
-
-    assert "@[50rem]:flex-row @[50rem]:overflow-hidden" in layout
-    assert RAIL_WIDTH in layout
-    assert RAIL_WIDTH_SCALED in AUDIO_PAGE.read_text(encoding = "utf-8"), "the rail stopped scaling"
-    assert "@[50rem]:border-r @[50rem]:border-b-0" in layout
-    assert "gap-4 px-10 max-sm:px-5 pt-9 pb-6 @[50rem]:overflow-y-auto" in layout
-    assert 'mode === "speak"' in layout
-    assert '"panel-scroll-fade-action"' in layout
-    assert '"panel-scroll-fade"' in layout
-    assert "relative z-10 flex shrink-0 justify-center px-10 pt-3 pb-5 max-sm:px-5" in layout
-    assert "btn-float-action" not in layout
-    assert "absolute inset-x-0 bottom-0" not in layout
-    assert layout.count("px-10 pt-7 pb-6 max-sm:px-5") == 2
-
-
 TRAIN_SCROLLER_LAYOUT = (
     "flex",
     "min-h-0",
@@ -2056,7 +1968,7 @@ def test_image_train_rail_matches_create_and_header():
     # Canonical Tailwind v4 spacing steps only: `8.0` or `08` emit no pr- rule.
     step = r"(?:0|[1-9]\d*)(?:\.(?:25|5|75))?"
     rail = re.search(
-        r"(?<=[\s\"])pl-10 max-sm:pl-5 @\[50rem\]:w-\[min\(var\(--media-rail-width,408px\),"
+        r"(?<=[\s\"])pl-10 max-sm:pl-5 @\[50rem\]:w-\[min\(var\(--media-rail-width,376px\),"
         rf"calc\(100%-var\(--media-header-min-width,13rem\)\+--spacing\(({step})\)\)\)\](?=[\s\"])",
         layout,
     )
@@ -2103,8 +2015,6 @@ def test_compact_media_link_keeps_accessible_name_and_truncation():
     icon_label = icon_button.split("{iconArrow && (", 1)[1]
     assert "min-w-0 truncate" in icon_label
     assert "hidden" in icon_label and "@[50rem]:inline" in icon_label
-    sibling = source.split("export function SiblingMediaPageLink", 1)[1]
-    assert "iconArrow={true}" in sibling
 
 
 def test_media_page_link_tooltip_drops_below_titlebar_controls():
@@ -2122,48 +2032,28 @@ def test_media_page_headers_out_stack_the_mac_drag_region():
     assert f"pointer-events-none absolute inset-x-0 top-0 z-40 {_BAR_HEIGHT}" in navbar
     assert "data-tauri-drag-region" in navbar
 
-    for page, band_end, min_groups in (
-        (IMAGES_PAGE, "MediaPageLink", 3),
-        (VIDEO_PAGE, "MediaPageLink", 2),
-        (AUDIO_PAGE, "PillTabs", 2),
-    ):
-        source = _ui_source(page)
-        before, marker, band = source.partition(f"{_BAR_HEIGHT} shrink-0")
-        assert marker, page.name
-        opening = before.rsplit('<div className="', 1)[1]
-        for token in ("pointer-events-none", "relative", "z-40"):
-            assert token in opening, (page.name, token)
-
-        band = band.split(band_end, 1)[0]
-        groups = re.findall(r'"([^"]*pointer-events-auto[^"]*)"', band)
-        if "<MediaHeaderActions" in band:
-            groups += re.findall(
-                r'"([^"]*pointer-events-auto[^"]*)"', _ui_source(MEDIA_HEADER_ACTIONS)
-            )
-        assert len(groups) >= min_groups, (page.name, groups)
+    layout = CREATE_LAYOUT.read_text(encoding = "utf-8")
+    header = layout.split("data-create-header=", 1)[1].split("\n}\n", 1)[0]
+    bar = re.search(r'className="([^"]*)"', header).group(1).split()
+    assert {"pointer-events-none", "relative", "z-40", "h-(--create-top)"} <= set(bar)
+    assert header.count("[&>*]:pointer-events-auto") == 2
+    for page in (IMAGES_PAGE, VIDEO_PAGE, AUDIO_PAGE):
+        assert "<CreateHeader" in page.read_text(encoding = "utf-8"), page.name
 
 
-def test_images_header_tracks_preview_and_preserves_titlebar_controls():
-    source = _ui_source(IMAGES_PAGE)
-    before, marker, after = source.partition(f"{_BAR_HEIGHT} shrink-0")
-    assert marker
-    opening = before.rsplit("<div", 1)[1] + marker + after.split(">", 1)[0]
-    header = (
-        opening + after.split('      {pageMode === "train" ? (\n        <DiffusionTrainPanel', 1)[0]
-    )
+def test_create_header_and_panel_leave_room_for_titlebar_controls():
+    layout = CREATE_LAYOUT.read_text(encoding = "utf-8")
+    header = layout.split("export function CreateHeader(", 1)[1].split("\n}\n", 1)[0]
+    panel = layout.split("export function CreatePanel(", 1)[1].split("\n}\n", 1)[0]
 
-    assert "const { isMobile, pinned } = useSidebar();" in source
-    assert IMAGE_HEADER_COLUMNS in opening
-    assert "@[50rem]:border-r" in header
-    assert "isMobile" in header and "pl-12" in header
+    assert "const { isMobile, pinned } = useSidebar();" in header
+    assert '"pl-12"' in header
     assert "!pinned && isTauri" in header
     assert "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]" in header
-    assert _MEDIA_PICKER_CLASS in header
-    assert "triggerLabelClassName" not in header
-    links = _assert_media_header_row(header)
-    assert '<LibraryPageLink tab="images" iconOnly={true} />' in links
-    assert '<SiblingMediaPageLink to="/video" />' in links
-    assert "absolute" not in header.split("<PillTabs", 1)[0]
+    right = layout.split("const HEADER_RIGHT =", 1)[1].split(";", 1)[0]
+    assert "var(--studio-window-control-inset,0px)" in right
+    for part in (header, panel):
+        assert "paddingRight: `calc(${HEADER_RIGHT})`" in part
 
 
 def test_a_stopped_repair_update_is_recorded_as_canceled_not_failed():
@@ -2177,26 +2067,17 @@ def test_a_stopped_repair_update_is_recorded_as_canceled_not_failed():
     assert '"failed"' not in call
 
 
-_MEDIA_PICKER_CLASS = (
-    'className="ml-1.5 max-w-full overflow-hidden !pl-2.5 !pr-1.5 '
-    '!h-[var(--studio-chat-control-height,34px)]"'
-)
-
 _BAR_HEIGHT = "h-[var(--studio-chat-header-height,48px)]"
 
 _LENGTHS_THAT_MUST_KEEP_THE_SCALE = (
-    (IMAGES_PAGE, "@[50rem]:", "pt", "60px", 1),
+    (CREATE_LAYOUT, "", "size", "34px", 2),
+    (CREATE_LAYOUT, "", "h", "34px", 4),
     (DIFFUSION_TRAIN_PANEL, "@[50rem]:", "pt", "42px", 1),
     (DIFFUSION_TRAIN_PANEL, "", "pt", "42px", 1),
     (APP_SIDEBAR, "", "h", "30px", 7),
     (APP_SIDEBAR, "", "min-h", "30px", 1),
     (APP_SIDEBAR, "", "gap", "8.5px", 6),
     (APP_SIDEBAR, "", "pl", "39px", 1),
-    (IMAGES_PAGE, "", "h", "34px", 1),
-    (IMAGES_PAGE, "[&>button]:", "h", "34px", 1),
-    (AUDIO_PAGE, "!", "h", "34px", 0),
-    (AUDIO_PAGE, "", "h", "34px", 1),
-    (AUDIO_PAGE, "[&>button]:", "h", "34px", 1),
     (CHAT_PAGE, "!", "size", "30px", 1),
     (CHAT_PAGE, "", "size", "30px", 2),
     (CHAT_HEADER_MENU, "", "size", "30px", 2),
@@ -2206,9 +2087,6 @@ _LENGTHS_THAT_MUST_KEEP_THE_SCALE = (
 # `:` is not a word character, so `\b` would let `hover:h-[...]` answer for `h-[...]`.
 _CLASS_STARTS = r"(?:(?<=[\s\"'`])|^)"
 _CLASS_ENDS = r"(?=[\s\"'`]|$)"
-
-
-_COLOURS_THAT_MUST_KEEP_THEIR_GAIN = ((GALLERY_STRIP, "border", "--foreground", "10", "edge", 1),)
 
 
 _PIN_SELECTOR = ".sidebar-row-action.is-unpin-action"
@@ -2271,24 +2149,6 @@ def test_the_sidebar_action_geometry_still_follows_the_ui_scale():
         ), f"`{_PIN_SELECTOR}` states `{prop}: {values[0].strip()}`, which stays put while the gutter scales"
 
 
-def test_the_colours_these_contracts_read_still_carry_their_gain():
-    for path, utility, colour, amount, gain, expected in _COLOURS_THAT_MUST_KEEP_THEIR_GAIN:
-        source = path.read_text(encoding = "utf-8")
-        scaled = (
-            f"{utility}-[color-mix(in_oklab,var({colour})_"
-            f"calc({amount}%*var(--contrast-{gain}-gain,1)),transparent)]"
-        )
-        found = len(re.findall(_CLASS_STARTS + re.escape(scaled) + _CLASS_ENDS, source))
-        assert found == expected, (
-            f"{path.name} states {found} gain-scaled {utility} {colour} at {amount}%, "
-            f"not {expected}"
-        )
-        bare = f"{utility}-{colour.removeprefix('--')}/{amount}"
-        assert not re.search(
-            _CLASS_STARTS + re.escape(bare) + _CLASS_ENDS, source
-        ), f"{path.name} has a bare {bare}, which stops following the contrast setting"
-
-
 def test_the_lengths_these_contracts_measure_still_follow_the_ui_scale():
     for path, variant, utility, length, expected in _LENGTHS_THAT_MUST_KEEP_THE_SCALE:
         source = path.read_text(encoding = "utf-8")
@@ -2317,30 +2177,24 @@ def test_the_top_bar_height_follows_the_ui_scale():
         body = provider.split(f"const {chrome} = {{", 1)[1].split("} as CSSProperties", 1)[0]
         stated = re.findall(r'"--studio-chat-header-height":\s*"([^"]+)"', body)
         assert len(stated) == 1 and re.fullmatch(scaled, stated[0]), (chrome, stated)
-    for page in (NAVBAR, IMAGES_PAGE, AUDIO_PAGE, VIDEO_PAGE, CHAT_PAGE, API_PAGE):
+    for page in (NAVBAR, CHAT_PAGE, API_PAGE):
         source = page.read_text(encoding = "utf-8")
         assert _BAR_HEIGHT in source, page.name
         assert not re.search(
             r"(?<![\w-])h-\[(?:calc\()?4[48]px", source
         ), f"{page.name} fixes the bar's height"
-
-
-def test_the_media_pickers_take_chats_scaled_control_height():
-    css = (FRONTEND / "index.css").read_text(encoding = "utf-8")
-    assert re.search(
-        r"--studio-chat-control-height:\s*calc\(\d+px \* var\(--ui-space-scale, 1\)\);", css
-    )
-    for page in (IMAGES_PAGE, AUDIO_PAGE, VIDEO_PAGE):
-        source = page.read_text(encoding = "utf-8")
-        assert _MEDIA_PICKER_CLASS in source, page
-        assert not re.search(r"!h-\[(?:calc\()?34px", source), page
+    create_top = re.search(
+        r"--create-top:\s*([^;]+);", CREATE_CSS.read_text(encoding = "utf-8")
+    ).group(1)
+    assert "var(--studio-chat-header-height, 48px)" in create_top
+    assert re.search(r"6px \*\s+var\(--ui-space-scale, 1\)", create_top)
 
 
 def test_the_media_rail_fallback_is_the_width_hook_fallback():
     hook = (FRONTEND / "hooks/use-media-rail-width.ts").read_text(encoding = "utf-8")
     for kind, page in (("images", IMAGES_PAGE), ("audio", AUDIO_PAGE)):
         block = hook.split(f"  {kind}: createPanelWidthStore(", 1)[1].split("}),", 1)[0]
-        assert re.search(r"fallback: 408,", block), (kind, block)
+        assert re.search(r"fallback: 376,", block), (kind, block)
         source = page.read_text(encoding = "utf-8")
         assert f'useMediaRailWidth("{kind}")' in source, page
         root = source.split('{...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}', 1)

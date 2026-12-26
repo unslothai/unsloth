@@ -29,10 +29,6 @@ test("the collapsed rail opens the Images and Audio workflows from their icons",
     flyout,
     /<AudioRailFlyout\s+label=\{row\.label\}\s+active=\{row\.active\}\s+onPick=\{pickAudioWorkflow\}/,
   );
-  assert.match(
-    SIDEBAR,
-    /listed=\{!collapsed && \(active \? pageMode !== "train" : expanded\)\}/,
-  );
 });
 
 test("the rail flyout lists every workflow and greys out what the model cannot do", () => {

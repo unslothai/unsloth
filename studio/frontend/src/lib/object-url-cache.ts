@@ -11,6 +11,7 @@ interface Entry {
   bytes: number;
   users: number;
   resolved?: string;
+  request: AbortController;
 }
 
 const objectUrls = new Map<string, Entry>();
@@ -43,14 +44,14 @@ function trim(): void {
 
 export function acquireObjectUrl(
   key: string,
-  load: () => Promise<Blob>,
+  load: (signal: AbortSignal) => Promise<Blob>,
 ): { url: Promise<string>; release: () => void } {
   let entry = objectUrls.get(key);
   if (entry) {
     objectUrls.delete(key);
   } else {
-    const created: Entry = { url: Promise.resolve(""), bytes: 0, users: 0 };
-    created.url = load().then((blob) => {
+    const created: Entry = { url: Promise.resolve(""), bytes: 0, users: 0, request: new AbortController() };
+    created.url = load(created.request.signal).then((blob) => {
       if (objectUrls.get(key) === created) {
         created.bytes = blob.size;
         cachedBytes += blob.size;
@@ -72,7 +73,12 @@ export function acquireObjectUrl(
       if (released) return;
       released = true;
       held.users -= 1;
-      if (held.users === 0) trim();
+      if (held.users > 0) return;
+      // Nobody waits for it any more: a fast scroll would queue hundreds before the ones in view.
+      if (held.resolved === undefined && objectUrls.get(key) === held) {
+        evict(key);
+        held.request.abort();
+      } else trim();
     },
   };
 }

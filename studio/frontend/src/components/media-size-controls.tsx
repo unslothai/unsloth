@@ -2,29 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { ArrowLeftRightIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactNode, useState } from "react";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useRef, useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 // Landscape ratios; Flip mirrors them to portrait.
@@ -34,14 +21,6 @@ export const ASPECT_RATIOS: Record<string, [number, number]> = {
   "4:3": [4, 3],
   "16:9": [16, 9],
   "21:9": [21, 9],
-};
-export const ASPECT_OPTIONS = ["custom", ...Object.keys(ASPECT_RATIOS)];
-export const ASPECT_LABELS: Record<string, string> = {
-  "1:1": "Square",
-  "3:2": "Photo",
-  "4:3": "Landscape",
-  "16:9": "Widescreen",
-  "21:9": "Ultrawide",
 };
 
 // The ratio key is compared long:short, so it survives orientation.
@@ -56,89 +35,37 @@ export function matchAspect(
   return { key: found ? found[0] : "custom", portrait: height > width };
 }
 
-export function AspectRatioSelect({
-  value,
-  onValueChange,
-  portrait,
-  onFlip,
-  open,
-  onOpenChange,
-  extraItems,
-}: {
-  value: string;
-  onValueChange: (key: string) => void;
-  portrait: boolean;
-  onFlip: () => void;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-  extraItems?: ReactNode;
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      <Select
-        value={value}
-        onValueChange={onValueChange}
-        open={open}
-        onOpenChange={onOpenChange}
-      >
-        <SelectTrigger className="flex-1" aria-label="Aspect ratio">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {extraItems}
-          {ASPECT_OPTIONS.map((key) => (
-            <SelectItem key={key} value={key}>
-              {key === "custom" ? "Custom" : `${ASPECT_LABELS[key]} (${key})`}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <Tooltip>
-        <TooltipTrigger asChild={true}>
-          <Button
-            type="button"
-            variant="secondary"
-            size="icon"
-            aria-label="Flip width and height"
-            onClick={onFlip}
-          >
-            <HugeiconsIcon
-              icon={ArrowLeftRightIcon}
-              className={cn(
-                "size-4 transition-transform duration-200",
-                portrait && "rotate-90",
-              )}
-            />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>
-          {portrait ? "Switch to landscape" : "Switch to portrait"}
-        </TooltipContent>
-      </Tooltip>
-    </div>
-  );
-}
-
 export function DimensionSelect({
-  icon,
   label,
   value,
-  open,
-  onOpenChange,
+  active,
   onChange,
   options,
   snap,
 }: {
-  icon: IconSvgElement;
   label: string;
   value: number;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  active: boolean;
   onChange: (value: number) => void;
   options: number[];
   snap: (value: number) => number;
 }) {
-  // A draft, so a half-entered number is not snapped mid-keystroke.
+  // Not the page's: the panel and prompt bar both show these, and a menu opened by the hidden one closes the popover.
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const chevron = useRef<HTMLButtonElement>(null);
+  const [place, setPlace] = useState({ width: 0, below: 0, beside: 0 });
+  const changeOpen = (next: boolean) => {
+    const whole = box.current?.getBoundingClientRect();
+    const own = chevron.current?.getBoundingClientRect();
+    if (next && whole && own)
+      setPlace({
+        width: whole.width,
+        below: whole.bottom - own.bottom + 6,
+        beside: own.right - whole.right,
+      });
+    setOpen(next);
+  };
   const [draft, setDraft] = useState(String(value));
   const [lastValue, setLastValue] = useState(value);
   if (value !== lastValue) {
@@ -158,12 +85,16 @@ export function DimensionSelect({
     onChange(n);
   };
   return (
-    <div className="flex h-9 flex-1 items-center gap-2 rounded-full border border-border bg-background px-3.5 transition-colors focus-within:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:focus-within:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]">
-      <HugeiconsIcon
-        icon={icon}
-        strokeWidth={1.75}
-        className="size-4 shrink-0 text-muted-foreground"
-      />
+    <div
+      ref={box}
+      className="flex h-9 flex-1 items-center gap-1.5 rounded-full border border-border bg-background px-3 transition-colors focus-within:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:focus-within:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]"
+    >
+      <span
+        aria-hidden="true"
+        className="shrink-0 text-ui-13 text-muted-foreground"
+      >
+        {label[0]}
+      </span>
       <input
         aria-label={label}
         inputMode="numeric"
@@ -178,22 +109,42 @@ export function DimensionSelect({
         }}
         className="w-full min-w-0 bg-transparent text-sm tabular-nums outline-none"
       />
-      <DropdownMenu open={open} onOpenChange={onOpenChange}>
+      <DropdownMenu open={active && open} onOpenChange={changeOpen}>
         <DropdownMenuTrigger
+          ref={chevron}
           aria-label={`${label} presets`}
           className="-mr-1 shrink-0 cursor-pointer rounded-full p-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-4" />
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            className={cn("size-4 transition-transform", open && "rotate-180")}
+          />
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="end"
-          className="max-h-[min(--spacing(72),var(--radix-dropdown-menu-content-available-height))] overflow-y-auto"
+          sideOffset={place.below}
+          alignOffset={place.beside}
+          style={{ width: place.width }}
+          className="create-menu create-menu-long !m-0 min-w-32 max-h-[min(--spacing(72),var(--radix-dropdown-menu-content-available-height))]"
         >
-          {options.map((n) => (
-            <DropdownMenuItem key={n} onSelect={() => pick(n)}>
-              <span className="tabular-nums">{n}</span>
-            </DropdownMenuItem>
-          ))}
+          <DropdownMenuRadioGroup
+            ref={(list) => {
+              if (list)
+                requestAnimationFrame(() =>
+                  list
+                    .querySelector("[data-state=checked]")
+                    ?.scrollIntoView({ block: "center" }),
+                );
+            }}
+            value={String(value)}
+            onValueChange={(next) => pick(Number(next))}
+          >
+            {options.map((n) => (
+              <DropdownMenuRadioItem key={n} value={String(n)}>
+                <span className="tabular-nums">{n}</span>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

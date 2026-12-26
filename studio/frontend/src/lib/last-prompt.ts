@@ -3,7 +3,6 @@
 
 // "unsloth" keys clear on account switch.
 const PREFIX = "unsloth_last_prompt:";
-const DISMISSED_PREFIX = "unsloth_example_prompt_dismissed:";
 
 export function readLastPrompt(key: string): string {
   try {
@@ -16,22 +15,6 @@ export function readLastPrompt(key: string): string {
 export function saveLastPrompt(key: string, prompt: string): void {
   try {
     localStorage.setItem(PREFIX + key, prompt);
-  } catch {
-    // storage unavailable
-  }
-}
-
-export function isExampleDismissed(key: string): boolean {
-  try {
-    return localStorage.getItem(DISMISSED_PREFIX + key) !== null;
-  } catch {
-    return false;
-  }
-}
-
-export function dismissExample(key: string): void {
-  try {
-    localStorage.setItem(DISMISSED_PREFIX + key, "1");
   } catch {
     // storage unavailable
   }

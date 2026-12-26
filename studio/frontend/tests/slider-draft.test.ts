@@ -276,7 +276,7 @@ test("what an owner shows beside its slider follows the drag", () => {
   );
   assert.match(
     readSrc("features/audio/pages/music-page.tsx"),
-    /label="Variations"[\s\S]*?onChange=\{onChange\}\s*commitWhileDragging/,
+    /label="Variations"[\s\S]*?<ParamSlider[\s\S]*?onChange=\{\(variations\) => patch\(mode, \{ variations \}\)\}\s*commitWhileDragging/,
     "the reload notice under Variations named the count from before the drag",
   );
   const edit = readSrc("features/audio/pages/edit-page.tsx");

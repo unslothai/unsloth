@@ -75,7 +75,39 @@ export function audioOptionSpecsFor(
   );
 }
 
-/** Without a default a slider would rest at the minimum and look set. */
+const EVERYDAY_OPTIONS: ReadonlySet<string> = new Set([
+  "speed",
+  "speaking_rate",
+  "variation",
+  "emotion",
+  "exaggeration",
+  "bpm",
+  "keyscale",
+  "timesignature",
+  "duration",
+  "duration_sec",
+  "temperature",
+  "num_inference_steps",
+  "guidance_scale",
+  "negative_prompt",
+  "seed",
+]);
+
+export function splitAudioOptions(specs: readonly AudioOptionSpec[]): {
+  everyday: AudioOptionSpec[];
+  advanced: AudioOptionSpec[];
+} {
+  const first = (spec: AudioOptionSpec) =>
+    spec.required === true ||
+    EVERYDAY_OPTIONS.has(spec.name.split(".").pop() ?? spec.name);
+  if (!specs.some(first)) return { everyday: [...specs], advanced: [] };
+  return {
+    everyday: specs.filter(first),
+    advanced: specs.filter((spec) => !first(spec)),
+  };
+}
+
+/** Without a default a slider rests at the minimum and looks set, so such an option gets a number box. */
 export function audioOptionUsesSlider(spec: AudioOptionSpec): boolean {
   return (
     (spec.type === "int" || spec.type === "float") &&

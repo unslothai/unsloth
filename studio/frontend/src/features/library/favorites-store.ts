@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth";
 import { translate } from "@/i18n";
+import { settleEach } from "@/lib/settle-each";
 import { toast } from "@/lib/toast";
 import { errorMessage, getLibraryFavorites, updateLibraryItem } from "./api";
 
@@ -114,7 +115,7 @@ export const useLibraryFavoritesStore = create<FavoritesState>((set, get) => {
 
 export async function setFavorites(ids: readonly string[], favorite: boolean): Promise<void> {
   const marks = ids.map((id) => useLibraryFavoritesStore.getState().mark(id, favorite));
-  const results = await Promise.allSettled(ids.map((id) => updateLibraryItem(id, { favorite })));
+  const results = await settleEach(ids, (id) => updateLibraryItem(id, { favorite }));
   results.forEach((result, i) => {
     marks[i].settle();
     if (result.status === "rejected") marks[i].undo();
@@ -135,19 +136,6 @@ if (typeof window !== "undefined") {
     pending.clear();
     useLibraryFavoritesStore.setState({ ids: new Set() });
   });
-}
-
-export function useLibraryFavorites() {
-  const ids = useLibraryFavoritesStore((s) => s.ids);
-  const load = useLibraryFavoritesStore((s) => s.load);
-  const setFavorite = useLibraryFavoritesStore((s) => s.setFavorite);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  return {
-    isFavorite: (id: string) => ids.has(id),
-    toggleFavorite: (id: string) => void setFavorite(id, !ids.has(id)),
-  };
 }
 
 export function useLibraryFavorite(id: string | null, active: boolean) {

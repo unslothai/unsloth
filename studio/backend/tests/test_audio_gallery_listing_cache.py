@@ -156,15 +156,15 @@ def test_order_cursor_and_flags_match_a_fresh_read():
     (directory / "not an id.wav").write_bytes(b"x")
     (directory / ".hidden.wav").write_bytes(b"x")
     with gallery_flags.exclusive(directory):
-        gallery_flags.set_flags_locked(directory, "c03", pinned = True)
         gallery_flags.set_flags_locked(directory, "c07", archived = True)
+    gallery.move("c03", None)
     gallery.move("c00", "c03")
     for archived in (False, True):
         listed = gallery.list_audio_page(50, archived = archived)
         assert listed == _fresh(limit = 50, archived = archived)
         for record, cursor in listed:
-            assert record["order_at"] == cursor[1]
-            assert record["id"] == cursor[2]
+            assert record["order_at"] == cursor[0]
+            assert record["id"] == cursor[1]
     ids = [r["id"] for r, _ in gallery.list_audio_page(50)]
     assert ids[0] == "c03" and ids[1] == "c00" and "c07" not in ids and "orphan" not in ids
     walked, cursor = [], None

@@ -16,7 +16,7 @@ test("Edit numbers its steps in text, not circled glyphs", () => {
   }
 });
 
-test("Transcribe buttons use the Transcribe workflow's icon, sized from the label", () => {
+test("Transcribe buttons use the Transcribe workflow's icon", () => {
   assert.match(
     readSrc("features/audio/workflows.ts"),
     /id: "transcribe",[\s\S]{0,80}icon: ClosedCaptionIcon/,
@@ -25,7 +25,7 @@ test("Transcribe buttons use the Transcribe workflow's icon, sized from the labe
     const src = readSrc(`features/audio/pages/${page}-page.tsx`);
     assert.match(
       src,
-      /<HugeiconsIcon icon=\{ClosedCaptionIcon\} className="size-\[1em\]" \/>\s*\{transcriber\.transcribing \? "Transcribing…" : "Transcribe"\}/,
+      /<HugeiconsIcon icon=\{ClosedCaptionIcon\} \/>\s*\{transcriber\.transcribing \? "Transcribing…" : "Transcribe"\}/,
     );
     assert.doesNotMatch(src, /SpeechToTextIcon/);
   }

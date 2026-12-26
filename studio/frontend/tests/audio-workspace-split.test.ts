@@ -30,7 +30,7 @@ test("the host calls its hooks in the order their effects ran in the single page
 test("only the page commits a workflow; the sidebar's request goes through the same gate", () => {
   assert.match(
     host,
-    /if \(!active \|\| requestedWorkflow === null\) return;\s*transitionWorkflow\(requestedWorkflow\);\s*\}, \[active, busy, requestedWorkflow, transitionWorkflow\]\);/,
+    /if \(!active \|\| requestedWorkflow === null \|\| busy === "generating"\) return;\s*transitionWorkflow\(requestedWorkflow\);\s*\}, \[active, busy, requestedWorkflow, transitionWorkflow\]\);/,
   );
   assert.doesNotMatch(host, /clearRequestedWorkflow\(\)/);
   assert.match(
@@ -101,26 +101,16 @@ test("history is per page, and Clear all clears only that page", () => {
   assert.match(host, /\(\) => handleClearGallery\(ttsWorkflow\)/);
 });
 
-test("Create|Train shows on every page, and Train only navigates where the page trains", () => {
-  assert.match(host, /<PillTabs\s*ariaLabel="Page mode"/);
-  assert.doesNotMatch(host, /\{workflowTab\.createTrain \? \(\s*<PillTabs/);
-  assert.match(
-    host,
-    /if \(!workflowTab\.createTrain\) \{\s*toast\.info\([\s\S]*?\);\s*return;\s*\}/,
-  );
-});
-
 test("Generate says why it is off and runs from Mod+Enter anywhere on the page", () => {
   assert.match(host, /: "Type the text to speak\."/);
-  assert.match(host, /const chooseModelAction = \{ label: "Choose a model", onClick: openSelector \};/);
-  assert.match(host, /\{ label: "Choose a music model", onClick: openSelector \}/);
+  assert.match(host, /const chooseModelAction = \{ label: "Select model", onClick: openSelector, primary: true \};/);
   assert.match(host, /if \(busy === "generating"\) setGenerationError\(null\);/);
   assert.match(host, /!pageRootRef\.current\?\.contains\(event\.target\)/);
   assert.match(
     host,
     /const handlePageGenerate =\s*ttsWorkflow === "separate" \? separate\.handleGenerate :\s*ttsWorkflow === "clone" \? clone\.handleGenerate :\s*ttsWorkflow === "edit" \? edit\.handleGenerate :\s*ttsWorkflow === "convert" \? convert\.handleGenerate : handleGenerate;/,
   );
-  assert.match(host, /if \(canGenerate\) void handlePageGenerate\(\);/);
+  assert.match(host, /if \(canGenerate && !useCreateView\.getState\(\)\.dictating\) void handlePageGenerate\(\);/);
 });
 
 test("each page tours its own model and settings", () => {
@@ -128,20 +118,6 @@ test("each page tours its own model and settings", () => {
   assert.match(tour, /if \(workflow === "transcribe"\)/);
   assert.match(tour, /modelStep\(workflow\)/);
   assert.match(host, /buildAudioTourSteps\(\{ workflow: pageWorkflow \}\)/);
-});
-
-test("the rail heading switches pages from a menu of every workflow", () => {
-  const host = readSrc("features/audio/audio-page.tsx");
-  assert.doesNotMatch(host, /ariaLabel="Audio workflow"/);
-  assert.match(
-    host,
-    /<WorkflowTitleMenu\s+workflow=\{pageWorkflow\}\s+onSelect=\{transitionWorkflow\}/,
-  );
-  const menu = readSrc("features/audio/components/workflow-title-menu.tsx");
-  assert.match(menu, /data-tour="audio-mode"/);
-  assert.match(menu, /AUDIO_WORKFLOWS\.map\(\(tab\) =>/);
-  assert.match(menu, /\{tab\.hint\}/);
-  assert.match(menu, /<DropdownMenuRadioGroup\s+value=\{current\.id\}/);
 });
 
 test("results show as a clip card with a waveform, never autoplaying", () => {

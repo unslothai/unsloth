@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updated": "2026-12-23",
+  "updated": "2026-12-26",
   "groups": [
     {
       "canonicalId": "Wan-AI/Wan2.2-TI2V-5B",
@@ -23,25 +23,26 @@
   ],
   "starters": [
     {
-      "id": "image-fast",
+      "id": "image-edit",
       "scope": "image",
-      "icon": "fast",
-      "title": "Fast pictures on most computers",
-      "description": "A good picture in 8 steps, even with little graphics memory.",
-      "model": "unsloth/Z-Image-Turbo",
+      "icon": "photo",
+      "title": "Make and edit pictures",
+      "description": "A good place to start.",
+      "note": "Commercial use only under $5M yearly revenue.",
+      "model": "black-forest-labs/flux-3-image-klein",
       "workflow": "create",
       "prompt": "A red fox sitting in fresh snow at sunrise, soft golden light, shallow depth of field, photograph",
       "width": 1024,
       "height": 1024,
       "files": [
-        { "repoId": "unsloth/Z-Image-Turbo", "downloadBytes": 32900000000, "quantisedDownloadBytes": 14502000000 },
+        { "repoId": "black-forest-labs/flux-3-image-klein", "downloadBytes": 20310000000, "quantisedDownloadBytes": 12030000000 },
         {
-          "repoId": "unsloth/Z-Image-Turbo-GGUF",
-          "companionBytes": 8386589924,
+          "repoId": "unsloth/flux-3-image-klein-GGUF",
+          "companionBytes": 4616620366,
           "variants": [
-            { "quant": "Q4_K_M", "filename": "z-image-turbo-Q4_K_M.gguf", "sizeBytes": 3850130496 },
-            { "quant": "Q2_K", "filename": "z-image-turbo-Q2_K.gguf", "sizeBytes": 2311895616 },
-            { "quant": "Q6_K", "filename": "z-image-turbo-Q6_K.gguf", "sizeBytes": 5387973696 }
+            { "quant": "Q4_K_M", "filename": "flux-3-image-klein-Q4_K_M.gguf", "sizeBytes": 3666908064 },
+            { "quant": "Q3_K_M", "filename": "flux-3-image-klein-Q3_K_M.gguf", "sizeBytes": 3012400032 },
+            { "quant": "Q6_K", "filename": "flux-3-image-klein-Q6_K.gguf", "sizeBytes": 4799886240 }
           ]
         }
       ]
@@ -50,8 +51,9 @@
       "id": "image-best",
       "scope": "image",
       "icon": "quality",
-      "title": "Best quality",
-      "description": "Slower, with more detail and closer to what you ask for.",
+      "title": "More detail",
+      "description": "Slower, with finer detail.",
+      "note": "Not for commercial use.",
       "model": "unsloth/Qwen-Image-2.1",
       "workflow": "create",
       "prompt": "Portrait of an elderly watchmaker at his workbench, brass gears and tools around him, warm lamp light, fine skin detail",
@@ -71,58 +73,12 @@
       ]
     },
     {
-      "id": "image-edit",
-      "scope": "image",
-      "icon": "edit",
-      "title": "Edit a photo",
-      "description": "Add a picture and say what to change.",
-      "model": "black-forest-labs/flux-3-image-klein",
-      "workflow": "edit",
-      "needsImage": true,
-      "prompt": "Change the background to a sunny beach and keep the person exactly as they are",
-      "files": [
-        { "repoId": "black-forest-labs/flux-3-image-klein", "downloadBytes": 20310000000, "quantisedDownloadBytes": 12030000000 },
-        {
-          "repoId": "unsloth/flux-3-image-klein-GGUF",
-          "companionBytes": 4616620366,
-          "variants": [
-            { "quant": "Q4_K_M", "filename": "flux-3-image-klein-Q4_K_M.gguf", "sizeBytes": 3666908064 },
-            { "quant": "Q3_K_M", "filename": "flux-3-image-klein-Q3_K_M.gguf", "sizeBytes": 3012400032 },
-            { "quant": "Q6_K", "filename": "flux-3-image-klein-Q6_K.gguf", "sizeBytes": 4799886240 }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "image-text",
-      "scope": "image",
-      "icon": "text",
-      "title": "Text inside images",
-      "description": "Signs, posters and labels with readable words, in 8 steps.",
-      "model": "Qwen/Qwen-Image-2.1-Turbo",
-      "workflow": "create",
-      "prompt": "A vintage travel poster of a mountain lake with the title \"SUMMER IN THE ALPS\" in bold cream letters across the top",
-      "width": 1024,
-      "height": 1024,
-      "files": [
-        { "repoId": "Qwen/Qwen-Image-2.1-Turbo", "downloadBytes": 32450000000, "quantisedDownloadBytes": 17150000000 },
-        {
-          "repoId": "unsloth/Qwen-Image-2.1-Turbo-GGUF",
-          "companionBytes": 6983239058,
-          "variants": [
-            { "quant": "Q4_K_M", "filename": "qwen-image-2.1-turbo-Q4_K_M.gguf", "sizeBytes": 4199565120 },
-            { "quant": "Q2_K", "filename": "qwen-image-2.1-turbo-Q2_K.gguf", "sizeBytes": 2466137920 },
-            { "quant": "Q6_K", "filename": "qwen-image-2.1-turbo-Q6_K.gguf", "sizeBytes": 6271551296 }
-          ]
-        }
-      ]
-    },
-    {
       "id": "image-combine",
       "scope": "image",
       "icon": "combine",
       "title": "Combine several pictures",
-      "description": "Put people, products or styles from up to 10 pictures into one.",
+      "description": "Up to 10 pictures into one.",
+      "note": "Not licensed in the US, EU, UK or South Korea.",
       "model": "MiniMaxAI/MiniMax-H3-Image",
       "workflow": "edit",
       "needsImage": true,
@@ -186,6 +142,7 @@
       "icon": "sound",
       "title": "Video with sound",
       "description": "Makes the picture and matching sound together.",
+      "note": "Commercial use only under $10M yearly revenue.",
       "model": "Lightricks/LTX-2.5-Diffusers",
       "prompt": "Ocean waves crashing against dark rocks at sunset, seagulls calling, slow aerial shot",
       "width": 1280,

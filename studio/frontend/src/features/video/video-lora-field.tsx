@@ -6,7 +6,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { InfoHint } from "@/components/ui/info-hint";
+import { PanelGroup } from "@/features/create";
 import { Input } from "@/components/ui/input";
 import { ParamSlider } from "@/features/chat";
 import type { DiffusionLoraInfo, LoraSpecInput } from "@/features/images/api";
@@ -45,15 +45,8 @@ export function VideoLoraField({
     onSelectionChange(selection.map((p, j) => (j === i ? { ...p, ...patch } : p)));
 
   return (
-    <div className="flex flex-col gap-1.5" data-testid="video-loras">
-      <div className="flex items-center gap-1">
-        <span className="text-xs font-medium text-muted-foreground">LoRAs</span>
-        <InfoHint>
-          Adapters trained for this model. Most models merge them into their weights when they load,
-          so a change loads the model again. 1.0 is the full effect, 0 leaves it out.
-        </InfoHint>
-      </div>
-      <div className="space-y-2">
+    <PanelGroup title="LoRAs" hint="Adapters trained for this model. Most models merge them into their weights when they load, so a change loads the model again. 1.0 is the full effect, 0 leaves it out.">
+      <div className="space-y-2" data-testid="video-loras">
         {sorted.length > 0 && (
           <datalist id="video-lora-suggestions">
             {sorted.map((a) => (
@@ -144,6 +137,6 @@ export function VideoLoraField({
           </div>
         )}
       </div>
-    </div>
+    </PanelGroup>
   );
 }

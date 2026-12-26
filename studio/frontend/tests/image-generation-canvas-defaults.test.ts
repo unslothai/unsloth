@@ -159,11 +159,10 @@ test("a load that names no size changes nothing, except to undo an earlier CPU s
 test("a size the user picks counts as chosen even when the form already shows it", () => {
   const source = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
   const choices = [
-    "const changeAspect = (key: string) => {",
-    "const changeWidth = (v: number) => {",
-    "const changeHeight = (v: number) => {",
+    "const applyDimensions = (nextWidth: number, nextHeight: number) => {",
     "const flipDimensions = () => {",
     "if (!preset) return;",
+    "const next = matchSourceSize(turned ? b : a, turned ? a : b, Math.sqrt(width * height), sizeLimits);",
   ];
   for (const start of choices) {
     const at = source.indexOf(start);

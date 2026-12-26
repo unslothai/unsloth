@@ -1,19 +1,84 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { ComponentProps } from "react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ParamSlider } from "@/features/chat";
+import {
+  COMPOSER_INPUT,
+  ComposerChip,
+  ComposerPrompt,
+  PanelGroup,
+  PanelSelect,
+} from "@/features/create";
+import { AiSpeechIcon, SpeedMeterIcon } from "@/lib/hugeicons-derived";
+import { cn } from "@/lib/utils";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { type ComponentProps, useEffect, useId, useState } from "react";
+import type { ConnectionVoice } from "../api";
+import {
+  COMPOSER_FIELD_INPUT,
+  ComposerChips,
+  ComposerField,
+} from "../components/composer-parts";
 import { Field } from "../components/field";
+import { RailAdvanced } from "../components/rail-advanced";
+import { useConnectionVoices } from "../hooks/use-connection-voices";
 import type { SpeakConnection } from "../hooks/use-speak-connection";
-import { RecommendedModelPicks } from "../components/recommended-model-picks";
-import { TtsOutput, TtsRailFields } from "./tts-workspace";
+import { DEFAULT_VOICE, firstVoice } from "../speak-connection-models";
+import { TtsRailFields } from "./tts-workspace";
 
 export function SpeakRail(
   props: Omit<ComponentProps<typeof TtsRailFields>, "musicGeneration">,
 ) {
   return <TtsRailFields {...props} musicGeneration={false} />;
+}
+
+const OTHER = "\u0000other";
+
+function VoiceField({
+  connection,
+  voices,
+  setVoice,
+}: {
+  connection: SpeakConnection;
+  voices: readonly ConnectionVoice[];
+  setVoice: (value: string) => void;
+}) {
+  const id = useId();
+  const [typing, setTyping] = useState(false);
+  const known = (voice: string) => voices.some((option) => option.id === voice);
+  if (voices.length > 0 && !typing && (!connection.voice || known(connection.voice)))
+    return (
+      <PanelSelect
+        label="Voice"
+        value={connection.voice || firstVoice(voices)}
+        options={[
+          ...voices.map(
+            (voice) =>
+              [voice.id, voice.name.charAt(0).toUpperCase() + voice.name.slice(1)] as const,
+          ),
+          [OTHER, "Another voice…"],
+        ]}
+        onChange={(voice) => (voice === OTHER ? setTyping(true) : setVoice(voice))}
+      />
+    );
+  return (
+    <Field
+      label="Voice"
+      htmlFor={id}
+      hint="A voice the provider offers. Empty uses alloy."
+    >
+      <Input
+        id={id}
+        value={connection.voice}
+        autoFocus={typing}
+        onBlur={() => setTyping(false)}
+        onChange={(event) => setVoice(event.target.value)}
+        placeholder={DEFAULT_VOICE}
+      />
+    </Field>
+  );
 }
 
 export function SpeakConnectionRail({
@@ -35,86 +100,102 @@ export function SpeakConnectionRail({
   setSpeed: (value: number) => void;
   disabled: boolean;
 }) {
+  const voices = useConnectionVoices(connection.providerId, connection.model);
+  const { voice } = connection;
+  useEffect(() => {
+    if (!voice && voices.length > 0) setVoice(firstVoice(voices));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- setVoice only stores the value
+  }, [voice, voices]);
+  const speed = (
+    <ParamSlider
+      label="Speed"
+      value={connection.speed}
+      min={0.25}
+      max={connection.maxSpeed}
+      step={0.05}
+      onChange={setSpeed}
+      disabled={disabled}
+    />
+  );
   return (
     <>
-      <Field
-        label="Text"
-        htmlFor="audio-prompt"
-        hint={`What ${connection.providerName} should say. The clip lands in the gallery.`}
-      >
+      <RailAdvanced>
+        <PanelGroup title="Voice">
+          <VoiceField
+            connection={connection}
+            voices={voices}
+            setVoice={setVoice}
+          />
+          {speed}
+        </PanelGroup>
+        <PanelGroup title="Runs on">
+          <p className="text-ui-12 leading-normal text-muted-foreground">
+            {connection.providerName}. Your text goes there, and it may bill
+            your account for each clip.
+          </p>
+        </PanelGroup>
+      </RailAdvanced>
+      <ComposerPrompt save={{ text: prompt, kind: "audio" }}>
         <Textarea
           data-type-to-activate="prompt"
           id="audio-prompt"
+          aria-label="Text"
+          rows={2}
           value={prompt}
           onChange={(event) => setPrompt(event.target.value)}
-          placeholder="Type the sentence to speak…"
-          className="min-h-28"
+          placeholder={`Type what ${connection.providerName} should say`}
+          className={cn(COMPOSER_INPUT, "min-h-18")}
         />
-      </Field>
-      <Field
-        label="Voice"
-        htmlFor="audio-connection-voice"
-        hint="A voice the provider offers. Empty uses alloy."
-      >
-        <Input
-          id="audio-connection-voice"
-          value={connection.voice}
-          onChange={(event) => setVoice(event.target.value)}
-          placeholder="alloy"
-        />
-      </Field>
-      <Field
-        label="Style instructions"
+      </ComposerPrompt>
+      <ComposerField
         htmlFor="audio-instructions"
-        hint="Optional. Sent to models that take instructions; others ignore them."
+        label="Style"
+        tag="Optional"
+        hint="Sent to models that take instructions; others ignore them."
       >
         <Textarea
           id="audio-instructions"
+          rows={1}
           value={instructions}
           onChange={(event) => setInstructions(event.target.value)}
-          placeholder="Warm, measured delivery with a calm conversational tone…"
-          className="min-h-24"
+          placeholder="Warm, measured delivery with a calm, conversational tone"
+          className={COMPOSER_FIELD_INPUT}
         />
-      </Field>
-      <ParamSlider
-        label="Speed"
-        value={connection.speed}
-        min={0.25}
-        max={connection.maxSpeed}
-        step={0.05}
-        onChange={setSpeed}
-        disabled={disabled}
-      />
+      </ComposerField>
+      <ComposerChips>
+        <ComposerChip
+          label="Voice"
+          icon={
+            <HugeiconsIcon
+              icon={AiSpeechIcon}
+              strokeWidth={1.75}
+              className="size-4"
+            />
+          }
+          popover={
+            <VoiceField
+              connection={connection}
+              voices={voices}
+              setVoice={setVoice}
+            />
+          }
+        >
+          {connection.voice || firstVoice(voices)}
+        </ComposerChip>
+        <ComposerChip
+          label="Speed"
+          icon={
+            <HugeiconsIcon
+              icon={SpeedMeterIcon}
+              strokeWidth={1.75}
+              className="size-4"
+            />
+          }
+          popover={speed}
+        >
+          {`${Number(connection.speed.toFixed(2))}×`}
+        </ComposerChip>
+      </ComposerChips>
     </>
-  );
-}
-
-export function SpeakOutput(
-  {
-    modelReady,
-    recommendedModels = [],
-    onPickModel,
-    ...props
-  }: Omit<ComponentProps<typeof TtsOutput>, "emptyText" | "emptyActions"> & {
-    modelReady: boolean;
-    recommendedModels?: readonly { id: string; name: string }[];
-    onPickModel?: (id: string) => void;
-  },
-) {
-  return (
-    <TtsOutput
-      {...props}
-      emptyActions={
-        modelReady ? null : (
-          <RecommendedModelPicks models={recommendedModels} onPick={onPickModel} />
-        )
-      }
-      emptyTitle="Generated speech will appear here"
-      emptyText={
-        modelReady
-          ? "Type a sentence and press Generate."
-          : "Load a speech model, type a sentence, and press Generate. For a conversation between several voices, load VibeVoice and write one line per speaker, like \"Speaker 1: Hi.\""
-      }
-    />
   );
 }

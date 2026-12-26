@@ -8,6 +8,9 @@ import type { DiffusionLoraInfo } from "../src/features/images/api.ts";
 import { defaultsFor } from "../src/features/images/image-generation-defaults.ts";
 import { loraPresetRecipe, pickRecipe } from "../src/features/images/lib/lora-preset.ts";
 import { readSrcAsync } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
+
+seedServerRecipes();
 
 function lora(id: string, extra: Partial<DiffusionLoraInfo> = {}): DiffusionLoraInfo {
   return {

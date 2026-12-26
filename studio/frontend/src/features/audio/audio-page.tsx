@@ -3,18 +3,53 @@
 
 // Stays mounted across tab switches (__root.tsx), so `active` gates polling, popovers and the recorder.
 
-import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
-import { SparklesIcon } from "@hugeicons/core-free-icons";
+import {
+  COMPOSER_CARD,
+  COMPOSER_CHIPS,
+  COMPOSER_MODEL,
+  COMPOSER_MODEL_CHOOSE,
+  ComposerModel,
+  type AddChoice,
+  AddMenu,
+  TRAIN_TOOL,
+  useTrainBlocked,
+  IdeasButton,
+  IdeasLine,
+  useOverPictures,
+  usePromptIdeas,
+  promptKindOf,
+  COMPOSER_ROW,
+  ComposerChipsSlot,
+  CreateDock,
+  CreateHeader,
+  CreateNews,
+  CreatePanel,
+  MediaWall,
+  WallViewer,
+  TOOL_RAIL_PANE,
+  ToolBar,
+  ToolRail,
+  WallControls,
+  DictateButton,
+  type WallPending,
+  fileIdOf,
+  useCreateView,
+  wallPrompt,
+  CREATE_PANEL_BODY,
+} from "@/features/create";
+import type { LibraryItem } from "@/features/library";
+import { fullPrompt } from "@/features/library/api";
+import { Copy01Icon } from "@/lib/copy-icon";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { MediaHeaderActions } from "@/components/media-header-actions";
-import { LibraryPageLink } from "@/components/media-page-link";
+import { Button } from "@/components/ui/button";
+import { RailAdvancedSlot } from "./components/rail-advanced";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { buildAudioTourSteps } from "./tour";
-import { useSidebar } from "@/components/ui/sidebar";
 import { usePlatformStore } from "@/config/env";
 import {
   type InferenceStatusResponse,
@@ -24,32 +59,27 @@ import {
   syncKeepModelsLoaded,
   useExternalProvidersStore,
 } from "@/features/chat";
-import { useHubInventory } from "@/features/hub";
+import { publicModelId, useHubInventory } from "@/features/hub";
 import { useInventoryVersion } from "@/features/hub/stores/inventory-events";
 import { ModelSelector } from "@/features/model-picker/components/model-selector";
 import { ggufQuantLabel } from "@/features/model-picker/model-config/model-identity";
 import { AUDIO_CATALOG } from "@/features/model-picker/components/model-selector/model-catalog";
-import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
 import type {
   ExternalModelOption,
   ModelOption,
 } from "@/features/model-picker/components/model-selector/types";
-import { useVoiceSettingsStore } from "@/features/settings";
+import { useSettingsDialogStore, useVoiceSettingsStore } from "@/features/settings";
 import {
   sttModelBytes,
   sttModelSize,
 } from "@/features/settings/stores/stt-model-catalog";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
-import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
-import { useScrollFades } from "@/hooks/use-scroll-fades";
-import { isTauri } from "@/lib/api-base";
 import {
   subscribeModelDeleted,
   subscribeModelLifecycle,
 } from "@/lib/model-lifecycle-events";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { useIsMobileShell } from "@/hooks/use-mobile";
 import { useShallow } from "zustand/react/shallow";
 
 import {
@@ -72,8 +102,12 @@ import {
   settledDeleteMarkers,
 } from "./audio-page-policy";
 import { type AudioSourceSelection, clipReference } from "./audio-run-request";
-import { AudioActiveProvider } from "./components/audio-source-input";
-import { audioModelLabel, type CreateMode } from "./audio-workspace-utils";
+import { AUDIO_ACCEPT, AudioActiveProvider } from "./components/audio-source-input";
+import {
+  audioModelLabel,
+  type CreateMode,
+  spokenLength,
+} from "./audio-workspace-utils";
 import {
   audioCapabilityLine,
   audioModelsForTask,
@@ -82,12 +116,12 @@ import {
 } from "./catalog";
 import { audioFailureActions } from "./audio-failure-actions";
 import { useLlamaUpdateCheck } from "@/hooks/use-llama-update-check";
-import type { ClipSendHandlers } from "./components/clip-card";
+import { ClipCard, type ClipSendHandlers } from "./components/clip-card";
 import { sendClipToMusic } from "./components/music-send-to";
 import { SaveVoiceDialog } from "./components/save-voice-dialog";
-import { UseViaApiButton } from "./components/use-via-api-button";
-import { WorkflowTitleMenu } from "./components/workflow-title-menu";
+import { WithClip } from "./components/with-clip";
 import { galleryCache, useAudioGallery, useWorkflowHistory } from "./hooks/use-audio-gallery";
+import { RecommendedModelPicks } from "./components/recommended-model-picks";
 import { useAudioHandoff } from "./hooks/use-audio-handoff";
 import { useAudioModelSlot } from "./hooks/use-audio-model-slot";
 import { useCloneGeneration } from "./hooks/use-clone-generation";
@@ -108,7 +142,7 @@ import {
 import { ConvertFooter, ConvertOutput, ConvertRail } from "./pages/convert-page";
 import { EditFooter, EditOutput, EditRail } from "./pages/edit-page";
 import { useMusicGeneration } from "./hooks/use-music-generation";
-import { MusicOutput, MusicRail } from "./pages/music-page";
+import { MusicRail } from "./pages/music-page";
 import {
   SeparateFooter,
   SeparateOutput,
@@ -116,19 +150,19 @@ import {
 } from "./pages/separate-page";
 import {
   SpeakConnectionRail,
-  SpeakOutput,
   SpeakRail,
 } from "./pages/speak-page";
-import { type GenerateBlocker, TtsFooter } from "./pages/tts-workspace";
+import { ClipMenuItems, type GenerateBlocker, TtsFooter } from "./pages/tts-workspace";
 import { TranscribeFooter, TranscribeOutput, TranscribeRail } from "./pages/transcribe-page";
 import type { SendTarget } from "./components/stem-mixer-types";
-import { AUDIO_CPP_REPO, audioCppModelFor } from "./audio-cpp-catalog";
+import { AUDIO_CPP_REPO, audioCppModelFor, isAudioCppFolderId } from "./audio-cpp-catalog";
 import { AUDIO_DEVICE_KEY } from "./audio-workspace-constants";
 import { selectionExpired } from "./audio-run-request";
 import type { AudioSourceInputHandle } from "./components/audio-source-input";
 import type { AudioSourceStatus } from "./hooks/audio-source-state";
 import { useAlignerDownload } from "./hooks/use-aligner-download";
 import { useTranscribeCapabilities } from "./hooks/use-transcribe-capabilities";
+import { useAddedRecording } from "./stores/added-recording";
 import { useAudioTranscribeStore } from "./stores/audio-transcribe-store";
 import {
   SPEAKERS_MODEL_NAME,
@@ -160,6 +194,7 @@ import {
 } from "./stores/audio-clone-store";
 import { useAudioConvertStore } from "./stores/audio-convert-store";
 import { useAudioEditStore } from "./stores/audio-edit-store";
+import { useAudioMusicStore } from "./stores/audio-music-store";
 import { useAudioSeparateStore } from "./stores/audio-separate-store";
 import { useAudioVoicesStore } from "./stores/audio-voices-store";
 import { useAudioWorkspaceStore } from "./stores/audio-workspace-store";
@@ -167,6 +202,7 @@ import { clipSendTargets, transcriptSendTargets } from "./send-targets";
 import { AudioToolPanels } from "./tools/tool-panel-host";
 import type { TranscriptSource } from "./transcript-model";
 import {
+  AUDIO_WORKFLOWS,
   type AudioWorkflowId,
   audioWorkflowTab,
   clipWorkflow,
@@ -263,6 +299,10 @@ function reuseConvertInputs(clip: AudioGalleryClip) {
   }
 }
 
+const SPOKEN: ReadonlySet<string> = new Set(["speak", "clone", "music", "edit"]);
+const TYPED: ReadonlySet<string> = new Set(["speak", "clone", "music"]);
+const isSpoken = (item: LibraryItem) => promptKindOf(item) === "audio";
+
 export function AudioPage({
   active = true,
   onInitialReady,
@@ -271,8 +311,6 @@ export function AudioPage({
   onInitialReady?: () => void;
 }) {
   const initialReadySent = useRef(false);
-  const isMobileShell = useIsMobileShell();
-  const { pinned } = useSidebar();
   const [mode, setMode] = useState<CreateMode>("speak");
   const workflow = useAudioWorkspaceStore((state) => state.workflow);
   const pageWorkflow: AudioWorkflowId =
@@ -323,14 +361,10 @@ export function AudioPage({
   const modeRef = useRef(mode);
   modeRef.current = mode;
 
-  const {
-    attach: attachSettingsScroll,
-    onScroll: onSettingsScroll,
-    className: settingsFadeClass,
-  } = useScrollFades();
-  const [advancedOpen, setAdvancedOpen] = usePersistedToggle(
-    "unsloth_audio_advanced_open",
-  );
+  const setAdvancedOpen = useCreateView((s) => s.setPanelOpen);
+  const setViewing = useCreateView((s) => s.setViewing);
+  const [advancedSlot, setAdvancedSlot] = useState<HTMLElement | null>(null);
+  const [chipsSlot, setChipsSlot] = useState<HTMLElement | null>(null);
   // Read at load time; the handler below ejects so a change takes effect.
   const [audioDevice, setAudioDeviceState] = usePersistedChoice(
     AUDIO_DEVICE_KEY,
@@ -360,6 +394,7 @@ export function AudioPage({
   }, []);
 
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
+  const trainBlocked = useTrainBlocked();
   const audioCatalog = useAudioCatalog(active);
   const pagePrefs = useMemo<PageModelPrefs>(
     () => ({ isMac, catalog: audioCatalog.byId }),
@@ -450,7 +485,6 @@ export function AudioPage({
     handleDeleteClip,
     handleDeleteGroup,
     handleArchiveClip,
-    handleTogglePin,
     historyReorder,
     handleClearGallery,
     handleDownloadClip,
@@ -523,7 +557,6 @@ export function AudioPage({
 
   const {
     replayQueuedTtsPick,
-    transitionMode,
     transitionWorkflow,
     pendingTranscribeRelease,
     handleModelSelect,
@@ -732,6 +765,13 @@ export function AudioPage({
     loadMore,
     loadingMoreRef,
     selectClip,
+    onItemOpened: useCallback(
+      (clip: AudioGalleryClip) => {
+        const made = clipWorkflow(clip);
+        if (made === "speak" || made === "music") setViewing(`audio:${clip.id}`);
+      },
+      [setViewing],
+    ),
   });
 
   const requestedWorkflow = useAudioWorkspaceStore(
@@ -739,7 +779,7 @@ export function AudioPage({
   );
   // A refused request stays pending (the commit clears it) and is retried when busy settles.
   useEffect(() => {
-    if (!active || requestedWorkflow === null) return;
+    if (!active || requestedWorkflow === null || busy === "generating") return;
     transitionWorkflow(requestedWorkflow);
   }, [active, busy, requestedWorkflow, transitionWorkflow]);
 
@@ -904,13 +944,14 @@ export function AudioPage({
   const handleUseTextAgain = useCallback(
     (clip: AudioGalleryClip) => {
       const target = clipWorkflow(clip);
+      if (target !== ttsWorkflow && runBusy()) return;
       if (!transitionWorkflow(target)) return;
       if (target === "clone") useAudioCloneStore.getState().setText(clip.prompt);
       else if (target === "convert") reuseConvertInputs(clip);
       else if (target === "edit") useAudioEditStore.getState().setEdited(clip.prompt);
       else setPrompt(clip.prompt);
     },
-    [transitionWorkflow, setPrompt],
+    [transitionWorkflow, runBusy, ttsWorkflow, setPrompt],
   );
   const handleReuseSeed = useCallback(
     (seed: number) => {
@@ -1107,7 +1148,7 @@ export function AudioPage({
       selectCpuDevice: () => setAudioDeviceState("cpu"),
     });
   });
-  const chooseModelAction = { label: "Choose a model", onClick: openSelector };
+  const chooseModelAction = { label: "Select model", onClick: openSelector, primary: true };
   const handlePickRecommended = useCallback(
     (id: string) => void pickRecommendedModel(id),
     [pickRecommendedModel],
@@ -1141,6 +1182,7 @@ export function AudioPage({
             : { reason: "Type the text to speak." }
         : !ttsLoaded
           ? {
+              quiet: true,
               reason:
                 ttsWorkflow === "music"
                   ? "Load a music model to generate."
@@ -1170,7 +1212,7 @@ export function AudioPage({
             ? {
                 reason: "The loaded model cannot edit speech.",
                 actions: [
-                  { label: "Choose a model", onClick: openSelector },
+                  { label: "Select model", onClick: openSelector, primary: true },
                   ...recommendedEditActions,
                   openLoadedModelHome,
                 ],
@@ -1179,7 +1221,7 @@ export function AudioPage({
             ? {
                 reason: "The loaded model cannot separate audio.",
                 actions: [
-                  { label: "Choose a model", onClick: openSelector },
+                  { label: "Select model", onClick: openSelector, primary: true },
                   ...recommendedSeparateActions,
                 ],
               }
@@ -1187,7 +1229,7 @@ export function AudioPage({
             ? {
                 reason: "The loaded model separates audio.",
                 actions: [
-                  { label: "Choose a different model", onClick: openSelector },
+                  { label: "Select model", onClick: openSelector, primary: true },
                   {
                     label: "open Separate",
                     onClick: () => transitionWorkflow("separate"),
@@ -1198,7 +1240,7 @@ export function AudioPage({
             ? {
                 reason: "The loaded model cannot clone a voice.",
                 actions: [
-                  { label: "Choose a model", onClick: openSelector },
+                  { label: "Select model", onClick: openSelector, primary: true },
                   ...recommendedCloneActions,
                   openLoadedModelHome,
                 ],
@@ -1207,7 +1249,7 @@ export function AudioPage({
               ? {
                   reason: "The loaded model cannot convert a voice.",
                   actions: [
-                    { label: "Choose a model", onClick: openSelector },
+                    { label: "Select model", onClick: openSelector, primary: true },
                     ...recommendedConvertActions,
                   ],
                 }
@@ -1216,7 +1258,7 @@ export function AudioPage({
               ? {
                   reason: "The loaded model makes music.",
                   actions: [
-                    { label: "Choose a speech model", onClick: openSelector },
+                    { label: "Select model", onClick: openSelector, primary: true },
                     {
                       label: "open Music",
                       onClick: () => transitionWorkflow("music"),
@@ -1227,7 +1269,7 @@ export function AudioPage({
                 ? {
                     reason: "The loaded model converts recordings.",
                     actions: [
-                      { label: "Choose a speech model", onClick: openSelector },
+                      { label: "Select model", onClick: openSelector, primary: true },
                       {
                         label: "open Convert",
                         onClick: () => transitionWorkflow("convert"),
@@ -1238,7 +1280,7 @@ export function AudioPage({
                 ? {
                     reason: "The loaded model needs a voice to clone.",
                     actions: [
-                      { label: "Choose a speech model", onClick: openSelector },
+                      { label: "Select model", onClick: openSelector, primary: true },
                       {
                         label: "open Clone",
                         onClick: () => transitionWorkflow("clone"),
@@ -1248,7 +1290,7 @@ export function AudioPage({
                 : {
                     reason: "The loaded model makes speech.",
                     actions: [
-                      { label: "Choose a music model", onClick: openSelector },
+                      { label: "Select model", onClick: openSelector, primary: true },
                       ...recommendedMusicActions,
                       openLoadedModelHome,
                     ],
@@ -1483,6 +1525,7 @@ export function AudioPage({
         ? null
         : !transcribeRepo && !transcribeConnection
           ? {
+              quiet: true,
               reason: "Pick a speech-to-text model to transcribe.",
               actions: [chooseModelAction, ...recommendedSttActions],
             }
@@ -1613,7 +1656,7 @@ export function AudioPage({
     ttsWorkflow === "convert" ? convert.handleGenerate : handleGenerate;
   generateShortcut.current = () => {
     if (canTranscribe) handleTranscribe();
-    else if (canGenerate) void handlePageGenerate();
+    else if (canGenerate && !useCreateView.getState().dictating) void handlePageGenerate();
   };
   useEffect(() => {
     if (!active) return;
@@ -1726,7 +1769,7 @@ export function AudioPage({
       ? connection
         ? `Speaks through ${connection.providerName}, a saved connection.`
         : showLastPageModel
-        ? `${lastPageModel.split("/").pop()} is not loaded. Pick it above to load it.`
+        ? `${lastPageModel.split("/").pop()} is not loaded. Pick it again to load it.`
         : ttsLoaded
         ? pageModelLoaded
           ? audioCapabilityLine(
@@ -1776,16 +1819,174 @@ export function AudioPage({
       ? !connection && !showLastPageModel && ttsLoaded && pageModelLoaded
       : !transcribeConnection && sttSelected && sttReady;
 
+  const openTraining = () => {
+    if (!workflowTab.createTrain) {
+      toast.info(
+        `Training isn't available for ${workflowTab.label} yet. Unsloth trains text-to-speech and speech-to-text models on the Train page.`,
+      );
+      return;
+    }
+    toast.info(
+      "Audio fine-tuning lives on the Train page. Unsloth trains TTS and STT models there. Pick an audio model and appropriate dataset.",
+      { duration: 8000 },
+    );
+    void navigateSelf({ to: "/studio" });
+  };
+  const editing = useAudioEditStore((s) => s.source !== null);
+  const stageShown = pageWorkflow !== "speak" && pageWorkflow !== "music";
+  const showWall = () => {
+    if (!runBusy()) void transitionWorkflow("speak");
+  };
+  const cloneText = useAudioCloneStore((s) => s.text);
+  const setCloneText = useAudioCloneStore((s) => s.setText);
+  const described = ttsWorkflow === "music";
+  const musicDraft = described && (music.rule?.id === "sfx" || music.rule?.id === "edit") ? music.rule.id : null;
+  const [ideasPrompt, setIdeasPrompt] = musicDraft
+    ? ([music[musicDraft].prompt, (text: string) => useAudioMusicStore.getState().patchDraft(musicDraft, { prompt: text })] as const)
+    : described
+      ? ([audioInstructions, setAudioInstructions] as const)
+      : ttsWorkflow === "clone"
+        ? ([cloneText, setCloneText] as const)
+        : ([prompt, setPrompt] as const);
+  useOverPictures(active);
+  const ideas = usePromptIdeas({
+    kind: described ? "music" : "audio",
+    active: active && mode === "speak",
+    generating: busy === "generating",
+    tool: musicDraft ?? ttsWorkflow,
+    prompt: ideasPrompt,
+    setPrompt: setIdeasPrompt,
+  });
+  const choosing = Boolean(
+    (mode === "transcribe" ? transcribeBlocker : generateBlocker)?.actions?.some(({ primary }) => primary),
+  );
+  const modelPicker = (
+    <ComposerModel choosing={choosing} className="order-2">
+    <ModelSelector
+      triggerDataTour="audio-model"
+      models={selectorModels}
+      additionalOnDeviceModels={
+        mode === "transcribe"
+          ? sttOnDeviceModels
+          : // Trained speech checkpoints only speak (or make music); no other page loads them.
+            ttsWorkflow !== "speak" && ttsWorkflow !== "music"
+            ? []
+            : trainedTtsModels.filter(
+              (model) =>
+                isMusicGenerationModel(model.id, model.audioType) ===
+                (ttsWorkflow === "music"),
+            )
+      }
+      externalModels={
+        mode === "transcribe"
+          ? transcribeExternalModels
+          : mode === "speak" && ttsWorkflow === "speak"
+            ? speakConnection.models
+            : undefined
+      }
+      rowFilter={selectorRowFilter}
+      moreModels={selectorMoreModels}
+      loadedModelIdOverride={
+        mode === "transcribe" && sttReady
+          ? (selectedSttRepo ?? undefined)
+          : mode === "speak"
+            ? (speakLoaded.id ?? "")
+            : undefined
+      }
+      loadedGgufVariantOverride={
+        mode === "speak" ? speakLoaded.variant : undefined
+      }
+      loaded={
+        mode === "transcribe"
+          ? sttReady
+          : showLastPageModel
+            ? false
+            : undefined
+      }
+      value={
+        mode === "transcribe" && transcribeConnection
+          ? transcribeConnection.id
+          : (connection && speakConnection.modelId) || selectorValue
+      }
+      onValueChange={selectModel}
+      onEject={
+        !connection &&
+        audioEjectAvailable({
+          mode,
+          busy,
+          hasValue: Boolean(selectorValue),
+          showLastPageModel,
+          sttReady,
+        })
+          ? handleEject
+          : undefined
+      }
+      variant="ghost"
+      className={choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL}
+      triggerLabel={choosing ? "Select model" : undefined}
+      align="end"
+      task={HUB_TASKS_BY_MODE[mode]}
+      // Separate's models are folders of one repo tagged text-to-speech, so no Hub task filter finds them.
+      hubRepo={pageWorkflow === "separate" ? AUDIO_CPP_REPO : undefined}
+      catalog={AUDIO_CATALOG}
+      cpuLoad={audioDevice === "cpu"}
+      communityModelPolicy="search-only"
+      hubCapability="audio"
+      placeholder="Select model"
+      open={active && selectorOpen}
+      onOpenChange={(o) => setSelectorOpen(active && o)}
+    />
+    </ComposerModel>
+  );
+  const tools = {
+    label: "Tools",
+    apart: {
+      ...TRAIN_TOOL,
+      blocked: trainBlocked,
+      onOpen: openTraining,
+    },
+    value: pageWorkflow,
+    onPick: (id: string) => transitionWorkflow(id as AudioWorkflowId),
+    tools: AUDIO_WORKFLOWS.map(({ id, label, icon }) => ({
+      id,
+      label: id === "speak" ? "Speech" : label,
+      icon,
+    })),
+  };
+  const addRecording = (tool: AudioWorkflowId, card: string, label: string): AddChoice => ({
+    id: tool,
+    label,
+    icon: audioWorkflowTab(tool).icon,
+    file: {
+      accept: AUDIO_ACCEPT,
+      onFile: (file) => {
+        if (runBusy() || (tool !== pageWorkflow && !transitionWorkflow(tool))) return;
+        useAddedRecording.setState({ pending: { card, file } });
+      },
+    },
+  });
+  const addChoices = [
+    addRecording("clone", "clone-reference", "Clone its voice"),
+    addRecording("edit", "edit-recording", "Edit what it says"),
+    addRecording("convert", "convert-source", "Change its voice"),
+    addRecording("separate", "separate-source", "Separate its sounds"),
+    addRecording("transcribe", "transcribe-source", "Transcribe it"),
+  ];
+  const wallPending: WallPending[] =
+    busy === "generating" && generationPresentation
+      ? [{ id: "pending-audio", ratio: 2.3, label: generationPresentation.status, progress: null }]
+      : [];
+
   return (
     <div
       {...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}
       style={railRootStyle}
       ref={pageRootRef}
-      className="diffusion-surface @container relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
+      className="diffusion-surface @container/page relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
     >
-      <MediaRailResizeHandle kind="audio" placement="page" className="hidden @[50rem]:block" />
       {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
       {active && <GuidedTour {...tour.tourProps} />}
+      <CreateNews kind="audio" active={active} />
       <SaveVoiceDialog
         open={active && savingVoice}
         onOpenChange={setSavingVoice}
@@ -1806,565 +2007,491 @@ export function AudioPage({
           toast.success(`Saved ${voice.name}. Pick it under Saved voice next time.`);
         }}
       />
-      <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(13rem,1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
-        <div
-          className={cn(
-            "pointer-events-none flex h-full min-w-0 items-start overflow-hidden pr-3 @[50rem]:border-r @[50rem]:border-border/60",
-            isMobileShell
-            ? "pl-12"
-            : // Collapsed desktop sidebar: clear the titlebar buttons, as Chat does.
-              !pinned && isTauri
-              ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
-              : "pl-[var(--studio-media-header-left-inset,1.5rem)]",
-          )}
-        >
-          {/* A long resident model name must yield to the mode pill instead of painting over it. */}
-          <div className="pointer-events-auto flex min-w-0 max-w-full items-center gap-2 overflow-hidden pt-[var(--studio-chat-header-padding-top,11px)]">
-            <ModelSelector
-              triggerDataTour="audio-model"
-              models={selectorModels}
-              additionalOnDeviceModels={
-                mode === "transcribe"
-                  ? sttOnDeviceModels
-                  : // Trained speech checkpoints only speak (or make music); no other page loads them.
-                    ttsWorkflow !== "speak" && ttsWorkflow !== "music"
-                    ? []
-                    : trainedTtsModels.filter(
-                      (model) =>
-                        isMusicGenerationModel(model.id, model.audioType) ===
-                        (ttsWorkflow === "music"),
-                    )
-              }
-              externalModels={
-                mode === "transcribe"
-                  ? transcribeExternalModels
-                  : mode === "speak" && ttsWorkflow === "speak"
-                    ? speakConnection.models
-                    : undefined
-              }
-              rowFilter={selectorRowFilter}
-              moreModels={selectorMoreModels}
-              loadedModelIdOverride={
-                mode === "transcribe" && sttReady
-                  ? (selectedSttRepo ?? undefined)
-                  : mode === "speak"
-                    ? (speakLoaded.id ?? "")
-                    : undefined
-              }
-              loadedGgufVariantOverride={
-                mode === "speak" ? speakLoaded.variant : undefined
-              }
-              loaded={
-                mode === "transcribe"
-                  ? sttReady
-                  : showLastPageModel
-                    ? false
-                    : undefined
-              }
-              value={
-                mode === "transcribe" && transcribeConnection
-                  ? transcribeConnection.id
-                  : (connection && speakConnection.modelId) || selectorValue
-              }
-              onValueChange={selectModel}
-              onEject={
-                !connection &&
-                audioEjectAvailable({
-                  mode,
-                  busy,
-                  hasValue: Boolean(selectorValue),
-                  showLastPageModel,
-                  sttReady,
-                })
-                  ? handleEject
-                  : undefined
-              }
-              variant="ghost"
-              className="ml-1.5 max-w-full overflow-hidden !pl-2.5 !pr-1.5 !h-[var(--studio-chat-control-height,34px)]"
-              task={HUB_TASKS_BY_MODE[mode]}
-              // Separate's models are folders of one repo tagged text-to-speech, so no Hub task filter finds them.
-              hubRepo={pageWorkflow === "separate" ? AUDIO_CPP_REPO : undefined}
-              catalog={AUDIO_CATALOG}
-              cpuLoad={audioDevice === "cpu"}
-              // TTS/ASR use the checkpoint's own tokenizer, so any publisher's audio repo loads.
-              communityModelPolicy="search-only"
-              hubCapability="audio"
-              placeholder="Select audio model"
-              open={active && selectorOpen}
-              onOpenChange={(o) => setSelectorOpen(active && o)}
-            />
-          </div>
-        </div>
-        <div className="grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]">
-          <div data-media-header-centre className="pointer-events-auto col-start-2 justify-self-center pt-[calc(var(--studio-chat-header-padding-top,11px)-2px*var(--ui-space-scale,1))]">
-            <PillTabs
-              ariaLabel="Page mode"
-              // Always "create": Train navigates away, so the pill never latches.
-              value="create"
-              onValueChange={(v) => {
-                if (v !== "train") return;
-                // Every audio page shows the pill; only speech and transcription models train today.
-                if (!workflowTab.createTrain) {
-                  toast.info(
-                    `Training isn't available for ${workflowTab.label} yet. Unsloth trains text-to-speech and speech-to-text models on the Train page.`,
-                  );
-                  return;
-                }
-                toast.info(
-                  "Audio fine-tuning lives on the Train page. Unsloth trains TTS and STT models there. Pick an audio model and appropriate dataset.",
-                  { duration: 8000 },
-                );
-                void navigateSelf({ to: "/studio" });
-              }}
-              fit={true}
-              className="h-[calc(34px*var(--ui-space-scale,1))] [&>button]:h-[calc(34px*var(--ui-space-scale,1))] [&>button]:px-7 @[68rem]:[&>button]:px-14 [[data-media-header-tight]_&]:[&>button]:px-4 @max-[30rem]:[&>button]:px-2.5 @max-[30rem]:[&>button>[data-pill-tab-label]]:sr-only"
-              tabs={[
-                {
-                  value: "create",
-                  label: "Create",
-                  icon: (
-                    <HugeiconsIcon icon={SparklesIcon} className="size-3.5" />
-                  ),
-                },
-                {
-                  value: "train",
-                  label: "Train",
-                  title: workflowTab.createTrain
-                    ? "Fine-tune an audio model on the Train page"
-                    : `Training isn't available for ${workflowTab.label} yet`,
-                  icon: (
-                    <HugeiconsIcon
-                      icon={TestTubeOutlineIcon}
-                      className="size-3.5"
+      <CreateHeader kind="audio" tools={tools} onHome={stageShown ? showWall : undefined}
+      >
+        <WallControls kind="audio" wall={!stageShown} settings={mode !== "transcribe"} train={tools.apart} />
+      </CreateHeader>
+      <RailAdvancedSlot.Provider value={advancedSlot}>
+      <ComposerChipsSlot.Provider value={chipsSlot}>
+      <div className="relative flex min-h-0 w-full min-w-0 flex-1">
+        <div data-tour="audio-output" className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}>
+          <ToolRail {...tools} dataTour="audio-mode" />
+          <WallViewer
+            active={active}
+            kind="audio"
+            tools={(item) => (
+              <WithClip id={fileIdOf(item.id)} clips={clips}>
+                {(clip) => (
+                  <div
+                    className="contents"
+                    onClick={(event) =>
+                      !(event.target as Element).closest("[aria-haspopup]") && setViewing(null)
+                    }
+                  >
+                    <ClipMenuItems
+                      clip={clip}
+                      handlers={sendHandlersFor(clip)}
+                      onSaveVoice={handleSaveVoice}
+                      onUseTextAgain={handleUseTextAgain}
+                      onReuseSeed={handleReuseSeed}
                     />
-                  ),
-                },
-              ]}
+                  </div>
+                )}
+              </WithClip>
+            )}
+            more={(item) => (
+              <DropdownMenuItem onClick={() =>
+                  void fullPrompt(item).then(
+                    (text) => handleCopyPrompt(text || wallPrompt(item)),
+                    () => toast.error("Could not read the whole text"),
+                  )
+                }
+              >
+                <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} className="size-icon" />
+                Copy text
+              </DropdownMenuItem>
+            )}
+          />
+          {!stageShown && (
+            <output aria-live="polite" aria-atomic="true" className="sr-only">
+              {announcement}
+            </output>
+          )}
+          <div className={cn("flex min-h-0 flex-1 flex-col", stageShown && "hidden")} inert={stageShown || undefined}>
+            <MediaWall
+              active={active && !stageShown}
+              kind="audio"
+              pending={wallPending}
+              empty={
+                <div className="flex flex-col items-center gap-8 pt-[max(2rem,10vh)] text-center">
+                  <h1 className="text-balance font-heading text-3xl font-medium">What do you want to make?</h1>
+                  {!pageModelLoaded && busy === null && (
+                    <RecommendedModelPicks models={emptyStatePicks} onPick={(id) => void pickRecommendedModel(id)} />
+                  )}
+                </div>
+              }
             />
           </div>
-          <MediaHeaderActions className="pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]">
-            {connection || (mode === "transcribe" && transcribeConnection) ? null : (
-              <UseViaApiButton
-                workflow={pageWorkflow}
-                model={selectorValue ?? null}
-              />
-            )}
-            <LibraryPageLink
-              tab="audio"
-              labelClassName="hidden @[50rem]:inline [[data-media-header-icons]_&]:hidden"
-              arrowClassName="hidden @[50rem]:block [[data-media-header-icons]_&]:hidden"
-            />
-          </MediaHeaderActions>
-        </div>
-      </div>
-      {/* Below 50rem the panes stack and the page scrolls as one column. */}
-      <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden @[50rem]:flex-row @[50rem]:overflow-hidden">
-        <div
-          data-tour="audio-settings"
-          className="flex w-full shrink-0 flex-col border-b border-border/60 @[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-13rem))] @[50rem]:overflow-hidden @[50rem]:border-r @[50rem]:border-b-0"
-        >
           <div
-            ref={attachSettingsScroll}
-            onScroll={onSettingsScroll}
             className={cn(
-              "hover-scrollbar flex min-h-0 flex-col gap-4 px-10 max-sm:px-5 pt-9 pb-6 @[50rem]:overflow-y-auto @[50rem]:[scrollbar-gutter:stable] @[50rem]:pr-[calc(var(--spacing)*10-var(--classic-scrollbar-width,0px))]",
-              "flex-1",
-              mode === "speak"
-                ? "panel-scroll-fade-action"
-                : "panel-scroll-fade",
-              settingsFadeClass,
+              "flex min-h-0 flex-1 flex-col overflow-y-auto mt-(--create-top) pb-[var(--create-dock-height,180px)] pl-[var(--tool-rail,0px)]",
+              !stageShown && "hidden",
             )}
           >
-            {/* Keep one child: scroll fades watch only the first. */}
-            <div className="flex flex-col gap-7">
-              <div className="grid gap-1.5">
-                <WorkflowTitleMenu
-                  workflow={pageWorkflow}
-                  onSelect={transitionWorkflow}
+            {mode === "transcribe" ? (
+              <div
+                data-reload-snapshot-sensitive={
+                  transcript || transcribedName ? "" : undefined
+                }
+                className="hover-scrollbar flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto"
+              >
+                <div className="mx-auto flex min-h-full w-full max-w-[calc(880px*var(--ui-space-scale,1))] flex-col gap-3 px-10 pt-7 pb-6 max-sm:px-5"
+              >
+                <TranscribeOutput
+                  transcriptionStartedAt={transcriptionStartedAt}
+                  transcriptionFinishedAt={transcriptionFinishedAt}
+                  transcriptionStopping={transcriptionStopping}
+                  transcriptionProgress={transcriptionProgress}
+                  setTranscriptionStopping={setTranscriptionStopping}
+                  transcriptionAbort={transcriptionAbort}
+                  transcript={transcript}
+                  handleCopyTranscript={handleCopyTranscript}
+                  handleDownloadTranscript={handleDownloadTranscript}
+                  transcribedName={transcribedName}
+                  transcriptModel={transcriptModel}
+                  transcriptRecord={transcriptRecord}
+                  transcriptExported={transcriptExported}
+                  transcriptError={transcriptError}
+                  busy={busy}
+                  active={active}
+                  mode={mode}
+                  confirmTranscriptReplacement={confirmTranscriptReplacement}
+                  clearTranscript={clearTranscript}
+                  transcriptDetails={transcriptDetails}
+                  speakerNames={speakerNames}
+                  renameSpeaker={renameSpeaker}
+                  selectRecord={selectRecord}
+                  sendHandlersFor={sendTranscriptHandlersFor}
                 />
-                <p className="text-xs leading-snug text-muted-foreground">
-                  {workflowTab.hint}
-                </p>
-                {capabilityReady || capabilityLine === null ? null : (
-                  <p
-                    className={cn(
-                      "mt-2 rounded-lg bg-wash-5 px-3 py-2 text-ui-12 leading-normal text-muted-foreground",
-                      // Side by side, the note under Generate says the same thing in view; stacked, it is a scroll away.
-                      generateBlocker?.reason === capabilityLine && "@[50rem]:hidden",
-                    )}
-                  >
+                <output aria-live="polite" aria-atomic="true" className="sr-only">
+                  {transcribeAnnouncement}
+                </output>
+                </div>
+              </div>
+            ) : (
+              <div className="flex min-h-0 flex-1 flex-col gap-4 mx-auto w-full max-w-[calc(880px*var(--ui-space-scale,1))] px-10 pt-7 pb-6 max-sm:px-5">
+                {(() => {
+                  const outputProps = {
+                    workflow: ttsWorkflow,
+                    peaksById,
+                    sendHandlersFor,
+                    onSaveVoice: handleSaveVoice,
+                    pending:
+                      busy === "generating" && generationPresentation
+                        ? {
+                            title:
+                              prompt.trim() ||
+                              audioInstructions.trim() ||
+                              (ttsWorkflow === "music" ? "New track" : "New clip"),
+                            status: generationPresentation.status,
+                            elapsedSeconds,
+                            canStop: generationPresentation.canStop,
+                            onStop: handleStopGeneration,
+                          }
+                        : null,
+                    clips: visibleClips,
+                    selectedClip,
+                    selectedClipSrc,
+                    retryClipSrc,
+                    srcById,
+                    handleDownloadClip,
+                    handleDeleteClip,
+                    fallbackClip: pageFallbackClip,
+                    handleDownloadFallbackClip,
+                    handleClearGallery: handleClearWorkflowGallery,
+                    historyReorder,
+                    hasMore,
+                    loadMore: loadMoreVisible,
+                    selectedId,
+                    selectClip,
+                    active,
+                    handleArchiveClip,
+                    handleDownloadClipById,
+                    onUseTextAgain: handleUseTextAgain,
+                    onReuseSeed: handleReuseSeed,
+                    handleCopyPrompt,
+                    freshClipId,
+                    onFreshClipFocused: clearFreshClip,
+                    announcement,
+                  };
+                  return ttsWorkflow === "edit" ? (
+                    <EditOutput
+                      {...outputProps}
+                      modelReady={pageModelLoaded}
+                      recommendedModels={emptyStatePicks}
+                      onPickModel={pickRecommendedModel}
+                    />
+                  ) : ttsWorkflow === "separate" ? (
+                    <SeparateOutput
+                      {...outputProps}
+                      modelReady={pageModelLoaded}
+                      recommendedModels={emptyStatePicks}
+                      onPickModel={pickRecommendedModel}
+                      separate={separate}
+                      onSendStem={handleSendStem}
+                      handleDeleteGroup={handleDeleteGroup}
+                    />
+                  ) : ttsWorkflow === "clone" ? (
+                    <CloneOutput
+                      {...outputProps}
+                      modelReady={pageModelLoaded}
+                      recommendedModels={emptyStatePicks}
+                      onPickModel={pickRecommendedModel}
+                    />
+                  ) : ttsWorkflow === "convert" ? (
+                    <ConvertOutput
+                      {...outputProps}
+                      useAgainLabel="Use these inputs again"
+                      modelReady={pageModelLoaded}
+                      recommendedModels={emptyStatePicks}
+                      onPickModel={pickRecommendedModel}
+                    />
+                  ) : null;
+                })()}
+              </div>
+            )}
+          </div>
+          <CreateDock>
+            {!stageShown && pageFallbackClip?.saved === false && (
+              <div
+                role="status"
+                className="create-rise create-notice w-full max-w-lg rounded-xl bg-white shadow-[var(--composer-shadow)] dark:bg-card"
+              >
+                <ClipCard
+                  title={pageFallbackClip.prompt}
+                  model={pageFallbackClip.model}
+                  durationS={null}
+                  src={pageFallbackClip.url}
+                  peaks={null}
+                  status="Not saved. Download to keep."
+                  onDownload={handleDownloadFallbackClip}
+                  menu={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      title="Dismiss"
+                      aria-label="Dismiss unsaved clip"
+                      onClick={() => setFallbackClip(null)}
+                      className="rounded-full text-muted-foreground"
+                    >
+                      <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-4" />
+                    </Button>
+                  }
+                />
+              </div>
+            )}
+            <ToolBar {...tools} dataTour="audio-mode" />
+            <div data-tour="audio-settings" data-testid="audio-composer" className={COMPOSER_CARD}>
+              <IdeasLine ideas={ideas} />
+              <div className="hover-scrollbar -mx-1 flex max-h-[min(48dvh,32rem)] flex-col gap-2 overflow-y-auto px-1">
+                {capabilityReady || capabilityLine === null || generateBlocker?.reason === capabilityLine ? null : (
+                  <p className="px-1.5 text-ui-12 leading-normal text-muted-foreground">
                     {capabilityLine}
                   </p>
                 )}
-              </div>
-
-              {mode === "speak" ? (
-                (() => {
-                  const railProps = {
-                    prompt,
-                    setPrompt,
-                    toolPanels: (
-                      <AudioToolPanels
-                        workflow={ttsWorkflow === "music" ? "music" : "speak"}
-                        ctx={toolContext}
-                        values={toolValues}
-                        onChange={handleToolValueChange}
-                        specs={pageAudioOptionSpecs}
+                {mode === "speak" ? (
+                  (() => {
+                    const railProps = {
+                      prompt,
+                      setPrompt,
+                      toolPanels: (
+                        <AudioToolPanels
+                          workflow={ttsWorkflow === "music" ? "music" : "speak"}
+                          ctx={toolContext}
+                          values={toolValues}
+                          onChange={handleToolValueChange}
+                          specs={pageAudioOptionSpecs}
+                          disabled={busy === "generating"}
+                          core={{ text: prompt }}
+                        />
+                      ),
+                      audioDevice,
+                      busy,
+                      status,
+                      setAudioDeviceState,
+                      ttsLoaded,
+                      handleEject,
+                      samplingControls: pageModelLoaded && samplingControls,
+                      audioOptionSpecs: pageAudioOptionSpecs,
+                      claimedOptions,
+                      temperature,
+                      mossFrameLimit,
+                      handleTemperatureChange,
+                      musicSeconds,
+                      musicRange,
+                      setMinimaxMaxSeconds,
+                      cudaMusicGeneration,
+                      mossMaxSeconds,
+                      mossMaxSecondsLimit,
+                      setMossMaxSeconds,
+                      maxTokens,
+                      setMaxTokens,
+                      audioOptionValues,
+                      handleAudioOptionChange,
+                      handleAudioOptionsReset,
+                    };
+                    return ttsWorkflow === "music" ? (
+                      <AudioActiveProvider value={active}>
+                        <MusicRail
+                          {...railProps}
+                          music={music}
+                          historyClips={clips}
+                          description={audioInstructions}
+                          setDescription={setAudioInstructions}
+                        />
+                      </AudioActiveProvider>
+                    ) : ttsWorkflow === "separate" ? (
+                      <AudioActiveProvider value={active}>
+                        <SeparateRail
+                          {...railProps}
+                          separate={separate}
+                          historyClips={clips}
+                          pageModelLoaded={pageModelLoaded}
+                          pageModelId={lastPageModel}
+                          audioOptionSpecs={pageModelLoaded ? separate.audioOptionSpecs : []}
+                        />
+                      </AudioActiveProvider>
+                    ) : ttsWorkflow === "clone" ? (
+                      <AudioActiveProvider value={active}>
+                        <CloneRail
+                          {...railProps}
+                          audioOptionSpecs={pageModelLoaded ? clone.audioOptionSpecs : []}
+                          clone={clone}
+                          historyClips={clips}
+                        />
+                      </AudioActiveProvider>
+                    ) : ttsWorkflow === "edit" ? (
+                      <AudioActiveProvider value={active}>
+                        <EditRail
+                          {...railProps}
+                          audioOptionSpecs={pageModelLoaded ? edit.audioOptionSpecs : []}
+                          edit={edit}
+                          historyClips={clips}
+                        />
+                      </AudioActiveProvider>
+                    ) : ttsWorkflow === "convert" ? (
+                      <AudioActiveProvider value={active}>
+                        <ConvertRail
+                          {...railProps}
+                          convert={convert}
+                          historyClips={clips}
+                        />
+                      </AudioActiveProvider>
+                    ) : connection ? (
+                      <SpeakConnectionRail
+                        connection={connection}
+                        prompt={prompt}
+                        setPrompt={setPrompt}
+                        instructions={audioInstructions}
+                        setInstructions={setAudioInstructions}
+                        setVoice={speakConnection.setVoice}
+                        setSpeed={speakConnection.setSpeed}
                         disabled={busy === "generating"}
-                        core={{ text: prompt }}
                       />
-                    ),
-                    audioDevice,
-                    busy,
-                    status,
-                    setAudioDeviceState,
-                    ttsLoaded,
-                    handleEject,
-                    samplingControls: pageModelLoaded && samplingControls,
-                    audioOptionSpecs: pageAudioOptionSpecs,
-                    claimedOptions,
-                    advancedOpen,
-                    setAdvancedOpen,
-                    temperature,
-                    mossFrameLimit,
-                    handleTemperatureChange,
-                    musicSeconds,
-                    musicRange,
-                    setMinimaxMaxSeconds,
-                    cudaMusicGeneration,
-                    mossMaxSeconds,
-                    mossMaxSecondsLimit,
-                    setMossMaxSeconds,
-                    maxTokens,
-                    setMaxTokens,
-                    audioOptionValues,
-                    handleAudioOptionChange,
-                    handleAudioOptionsReset,
-                  };
-                  return ttsWorkflow === "music" ? (
-                    <AudioActiveProvider value={active}>
-                      <MusicRail
-                        {...railProps}
-                        music={music}
-                        historyClips={clips}
-                        description={audioInstructions}
-                        setDescription={setAudioInstructions}
-                      />
-                    </AudioActiveProvider>
-                  ) : ttsWorkflow === "separate" ? (
-                    <AudioActiveProvider value={active}>
-                      <SeparateRail
-                        {...railProps}
-                        separate={separate}
-                        historyClips={clips}
-                        pageModelLoaded={pageModelLoaded}
-                        pageModelId={lastPageModel}
-                        audioOptionSpecs={pageModelLoaded ? separate.audioOptionSpecs : []}
-                      />
-                    </AudioActiveProvider>
-                  ) : ttsWorkflow === "clone" ? (
-                    <AudioActiveProvider value={active}>
-                      <CloneRail
-                        {...railProps}
-                        audioOptionSpecs={pageModelLoaded ? clone.audioOptionSpecs : []}
-                        clone={clone}
-                        historyClips={clips}
-                      />
-                    </AudioActiveProvider>
-                  ) : ttsWorkflow === "edit" ? (
-                    <AudioActiveProvider value={active}>
-                      <EditRail
-                        {...railProps}
-                        audioOptionSpecs={pageModelLoaded ? edit.audioOptionSpecs : []}
-                        edit={edit}
-                        historyClips={clips}
-                      />
-                    </AudioActiveProvider>
-                  ) : ttsWorkflow === "convert" ? (
-                    <AudioActiveProvider value={active}>
-                      <ConvertRail
-                        {...railProps}
-                        convert={convert}
-                        historyClips={clips}
-                      />
-                    </AudioActiveProvider>
-                  ) : connection ? (
-                    <SpeakConnectionRail
-                      connection={connection}
-                      prompt={prompt}
-                      setPrompt={setPrompt}
-                      instructions={audioInstructions}
-                      setInstructions={setAudioInstructions}
-                      setVoice={speakConnection.setVoice}
-                      setSpeed={speakConnection.setSpeed}
-                      disabled={busy === "generating"}
+                    ) : (
+                      <SpeakRail {...railProps} />
+                    );
+                  })()
+                ) : (
+                  <AudioActiveProvider value={active}>
+                    <TranscribeRail
+                      historyClips={clips}
+                      disabled={busy === "transcribing"}
+                      sourceHandle={transcribeSourceHandle}
+                      onSourceStatusChange={setTranscribeSourceStatus}
+                      switches={transcribeOptions}
+                      languages={transcribeLanguages}
+                      onUseSpeakersModel={() =>
+                        void pickRecommendedModel(SPEAKERS_MODEL_REPO)
+                      }
                     />
+                  </AudioActiveProvider>
+                )}
+              </div>
+              <div className={COMPOSER_ROW}>
+                <div className={COMPOSER_CHIPS}>
+                  <AddMenu active={active} title="Open a recording to" choices={addChoices} />
+                  <div ref={setChipsSlot} className="contents" />
+                  {mode === "speak" && TYPED.has(ttsWorkflow) && <IdeasButton ideas={ideas} again={!described && isSpoken} />}
+                </div>
+                  {modelPicker}
+                  {mode === "speak" && SPOKEN.has(ttsWorkflow) && (ttsWorkflow !== "edit" || editing) && <DictateButton active={active} className="order-2" />}
+                  {mode === "speak" ? (
+                    <>
+                      {ttsWorkflow === "edit" ? (
+                        <EditFooter
+                          busy={busy}
+                          generationPresentation={
+                            generationPresentation && edit.phaseLabel && generationPresentation.canStop
+                              ? { ...generationPresentation, status: `${edit.phaseLabel}…` }
+                              : generationPresentation
+                          }
+                          handleStopGeneration={handleStopGeneration}
+                          ttsLoaded={pageModelLoaded}
+                          blocker={generateBlocker}
+                          shortcutLabel={shortcutLabel}
+                          error={generateFailure}
+                          elapsedSeconds={elapsedSeconds}
+                          edit={edit}
+                        />
+                      ) : ttsWorkflow === "separate" ? (
+                        <SeparateFooter
+                          busy={busy}
+                          generationPresentation={generationPresentation}
+                          generationPhase={generationPhase}
+                          handleStopGeneration={handleStopGeneration}
+                          ttsLoaded={pageModelLoaded}
+                          blocker={generateBlocker}
+                          shortcutLabel={shortcutLabel}
+                          error={generateFailure}
+                          elapsedSeconds={elapsedSeconds}
+                          separate={separate}
+                        />
+                      ) : ttsWorkflow === "clone" ? (
+                        <CloneFooter
+                          busy={busy}
+                          generationPresentation={generationPresentation}
+                          handleStopGeneration={handleStopGeneration}
+                          ttsLoaded={pageModelLoaded}
+                          blocker={generateBlocker}
+                          shortcutLabel={shortcutLabel}
+                          error={generateFailure}
+                          elapsedSeconds={elapsedSeconds}
+                          clone={clone}
+                        />
+                      ) : ttsWorkflow === "convert" ? (
+                        <ConvertFooter
+                          busy={busy}
+                          generationPresentation={generationPresentation}
+                          handleStopGeneration={handleStopGeneration}
+                          ttsLoaded={pageModelLoaded}
+                          blocker={generateBlocker}
+                          shortcutLabel={shortcutLabel}
+                          error={generateFailure}
+                          elapsedSeconds={elapsedSeconds}
+                          convert={convert}
+                        />
+                      ) : (
+                        <TtsFooter
+                          busy={busy}
+                          generationPresentation={
+                            musicStudio && music.runStatus && generationPresentation?.canStop
+                              ? { ...generationPresentation, status: music.runStatus }
+                              : generationPresentation
+                          }
+                          handleStopGeneration={handleStopGeneration}
+                          handleGenerate={handleGenerate}
+                          ttsLoaded={pageModelLoaded}
+                          prompt={prompt}
+                          lyricsOptional={musicStudio || lyricsOptional}
+                          musicNeedsDescription={
+                            !musicStudio && !connection && musicNeedsDescription
+                          }
+                          audioInstructions={audioInstructions}
+                          blocker={generateBlocker}
+                          shortcutLabel={shortcutLabel}
+                          error={generateFailure}
+                          elapsedSeconds={elapsedSeconds}
+                          note={ttsWorkflow === "speak" && prompt.trim() ? spokenLength(prompt) : null}
+                        />
+                      )}
+                    </>
                   ) : (
-                    <SpeakRail {...railProps} />
-                  );
-                })()
-              ) : (
-                <AudioActiveProvider value={active}>
-                  <TranscribeRail
-                    historyClips={clips}
-                    disabled={busy === "transcribing"}
-                    sourceHandle={transcribeSourceHandle}
-                    onSourceStatusChange={setTranscribeSourceStatus}
-                    switches={transcribeOptions}
-                    languages={transcribeLanguages}
-                    onUseSpeakersModel={() =>
-                      void pickRecommendedModel(SPEAKERS_MODEL_REPO)
-                    }
-                  />
-                </AudioActiveProvider>
-              )}
-            </div>
-          </div>
-          {mode === "speak" ? (
-            /* The scroll mask provides the fade; leave the footer unpainted to avoid dark-mode banding. */
-            <div className="relative z-10 flex shrink-0 justify-center px-10 pt-3 pb-5 max-sm:px-5">
-              {ttsWorkflow === "edit" ? (
-                <EditFooter
-                  busy={busy}
-                  generationPresentation={
-                    generationPresentation && edit.phaseLabel && generationPresentation.canStop
-                      ? { ...generationPresentation, status: `${edit.phaseLabel}…` }
-                      : generationPresentation
-                  }
-                  handleStopGeneration={handleStopGeneration}
-                  ttsLoaded={pageModelLoaded}
-                  blocker={generateBlocker}
-                  shortcutLabel={shortcutLabel}
-                  error={generateFailure}
-                  elapsedSeconds={elapsedSeconds}
-                  edit={edit}
-                />
-              ) : ttsWorkflow === "separate" ? (
-                <SeparateFooter
-                  busy={busy}
-                  generationPresentation={generationPresentation}
-                  generationPhase={generationPhase}
-                  handleStopGeneration={handleStopGeneration}
-                  ttsLoaded={pageModelLoaded}
-                  blocker={generateBlocker}
-                  shortcutLabel={shortcutLabel}
-                  error={generateFailure}
-                  elapsedSeconds={elapsedSeconds}
-                  separate={separate}
-                />
-              ) : ttsWorkflow === "clone" ? (
-                <CloneFooter
-                  busy={busy}
-                  generationPresentation={generationPresentation}
-                  handleStopGeneration={handleStopGeneration}
-                  ttsLoaded={pageModelLoaded}
-                  blocker={generateBlocker}
-                  shortcutLabel={shortcutLabel}
-                  error={generateFailure}
-                  elapsedSeconds={elapsedSeconds}
-                  clone={clone}
-                />
-              ) : ttsWorkflow === "convert" ? (
-                <ConvertFooter
-                  busy={busy}
-                  generationPresentation={generationPresentation}
-                  handleStopGeneration={handleStopGeneration}
-                  ttsLoaded={pageModelLoaded}
-                  blocker={generateBlocker}
-                  shortcutLabel={shortcutLabel}
-                  error={generateFailure}
-                  elapsedSeconds={elapsedSeconds}
-                  convert={convert}
-                />
-              ) : (
-                <TtsFooter
-                  busy={busy}
-                  generationPresentation={
-                    musicStudio && music.runStatus && generationPresentation?.canStop
-                      ? { ...generationPresentation, status: music.runStatus }
-                      : generationPresentation
-                  }
-                  handleStopGeneration={handleStopGeneration}
-                  handleGenerate={handleGenerate}
-                  ttsLoaded={pageModelLoaded}
-                  prompt={prompt}
-                  lyricsOptional={musicStudio || lyricsOptional}
-                  musicNeedsDescription={
-                    !musicStudio && !connection && musicNeedsDescription
-                  }
-                  audioInstructions={audioInstructions}
-                  blocker={generateBlocker}
-                  shortcutLabel={shortcutLabel}
-                  error={generateFailure}
-                  elapsedSeconds={elapsedSeconds}
-                />
-              )}
-            </div>
-          ) : (
-            <div className="relative z-10 flex shrink-0 justify-center px-10 pt-3 pb-5 max-sm:px-5">
-              <TranscribeFooter
-                busy={busy}
-                blocker={transcribeBlocker}
-                notice={transcribeNotice}
-                modelName={transcribeModelName}
-                progress={transcriptionProgress}
-                shortcutLabel={shortcutLabel}
-                stopping={transcriptionStopping}
-                onTranscribe={handleTranscribe}
-                onStop={() => {
-                  setTranscriptionStopping(true);
-                  transcriptionAbort.current?.abort();
-                }}
-              />
-            </div>
-          )}
-        </div>
-
-        <div
-          data-tour="audio-output"
-          className="relative flex min-h-[60dvh] min-w-0 flex-1 flex-col overflow-hidden @[50rem]:min-h-0"
-        >
-          {mode === "transcribe" ? (
-            <div
-              data-reload-snapshot-sensitive={
-                transcript || transcribedName ? "" : undefined
-              }
-              className="hover-scrollbar flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto"
-            >
-              <div className="mx-auto flex min-h-full w-full max-w-[calc(880px*var(--ui-space-scale,1))] flex-col gap-3 px-10 pt-7 pb-6 max-sm:px-5"
-            >
-              <TranscribeOutput
-                transcriptionStartedAt={transcriptionStartedAt}
-                transcriptionFinishedAt={transcriptionFinishedAt}
-                transcriptionStopping={transcriptionStopping}
-                transcriptionProgress={transcriptionProgress}
-                setTranscriptionStopping={setTranscriptionStopping}
-                transcriptionAbort={transcriptionAbort}
-                transcript={transcript}
-                handleCopyTranscript={handleCopyTranscript}
-                handleDownloadTranscript={handleDownloadTranscript}
-                transcribedName={transcribedName}
-                transcriptModel={transcriptModel}
-                transcriptRecord={transcriptRecord}
-                transcriptExported={transcriptExported}
-                transcriptError={transcriptError}
-                busy={busy}
-                active={active}
-                mode={mode}
-                confirmTranscriptReplacement={confirmTranscriptReplacement}
-                clearTranscript={clearTranscript}
-                transcriptDetails={transcriptDetails}
-                speakerNames={speakerNames}
-                renameSpeaker={renameSpeaker}
-                selectRecord={selectRecord}
-                sendHandlersFor={sendTranscriptHandlersFor}
-              />
-              <output aria-live="polite" aria-atomic="true" className="sr-only">
-                {transcribeAnnouncement}
-              </output>
+                    <>
+                      <TranscribeFooter
+                        busy={busy}
+                        blocker={transcribeBlocker}
+                        notice={transcribeNotice}
+                        modelName={transcribeModelName}
+                        progress={transcriptionProgress}
+                        shortcutLabel={shortcutLabel}
+                        stopping={transcriptionStopping}
+                        onTranscribe={handleTranscribe}
+                        onStop={() => {
+                          setTranscriptionStopping(true);
+                          transcriptionAbort.current?.abort();
+                        }}
+                      />
+                    </>
+                  )}
               </div>
             </div>
-          ) : (
-            <div className="flex min-h-0 flex-1 flex-col gap-4 mx-auto w-full max-w-[calc(880px*var(--ui-space-scale,1))] px-10 pt-7 pb-6 max-sm:px-5">
-              {(() => {
-                const outputProps = {
-                  workflow: ttsWorkflow,
-                  peaksById,
-                  sendHandlersFor,
-                  onSaveVoice: handleSaveVoice,
-                  pending:
-                    busy === "generating" && generationPresentation
-                      ? {
-                          title:
-                            prompt.trim() ||
-                            audioInstructions.trim() ||
-                            (ttsWorkflow === "music" ? "New track" : "New clip"),
-                          status: generationPresentation.status,
-                          elapsedSeconds,
-                          canStop: generationPresentation.canStop,
-                          onStop: handleStopGeneration,
-                        }
-                      : null,
-                  clips: visibleClips,
-                  selectedClip,
-                  selectedClipSrc,
-                  retryClipSrc,
-                  srcById,
-                  handleDownloadClip,
-                  handleDeleteClip,
-                  fallbackClip: pageFallbackClip,
-                  handleDownloadFallbackClip,
-                  handleClearGallery: handleClearWorkflowGallery,
-                  historyReorder,
-                  hasMore,
-                  loadMore: loadMoreVisible,
-                  selectedId,
-                  selectClip,
-                  handleTogglePin,
-                  active,
-                  handleArchiveClip,
-                  handleDownloadClipById,
-                  onUseTextAgain: handleUseTextAgain,
-                  onReuseSeed: handleReuseSeed,
-                  handleCopyPrompt,
-                  freshClipId,
-                  onFreshClipFocused: clearFreshClip,
-                  announcement,
-                };
-                return ttsWorkflow === "music" ? (
-                  <MusicOutput
-                    {...outputProps}
-                    modelReady={pageModelLoaded}
-                    loading={busy === "loading"}
-                    onChooseModel={openSelector}
-                    recommendedModels={emptyStatePicks}
-                    onPickModel={pickRecommendedModel}
-                  />
-                ) : ttsWorkflow === "edit" ? (
-                  <EditOutput
-                    {...outputProps}
-                    modelReady={pageModelLoaded}
-                    recommendedModels={emptyStatePicks}
-                    onPickModel={pickRecommendedModel}
-                  />
-                ) : ttsWorkflow === "separate" ? (
-                  <SeparateOutput
-                    {...outputProps}
-                    modelReady={pageModelLoaded}
-                    recommendedModels={emptyStatePicks}
-                    onPickModel={pickRecommendedModel}
-                    separate={separate}
-                    onSendStem={handleSendStem}
-                    handleDeleteGroup={handleDeleteGroup}
-                  />
-                ) : ttsWorkflow === "clone" ? (
-                  <CloneOutput
-                    {...outputProps}
-                    modelReady={pageModelLoaded}
-                    recommendedModels={emptyStatePicks}
-                    onPickModel={pickRecommendedModel}
-                  />
-                ) : ttsWorkflow === "convert" ? (
-                  <ConvertOutput
-                    {...outputProps}
-                    useAgainLabel="Use these inputs again"
-                    modelReady={pageModelLoaded}
-                    recommendedModels={emptyStatePicks}
-                    onPickModel={pickRecommendedModel}
-                  />
-                ) : (
-                  <SpeakOutput
-                    {...outputProps}
-                    modelReady={pageModelLoaded || Boolean(connection)}
-                    recommendedModels={emptyStatePicks}
-                    onPickModel={pickRecommendedModel}
-                  />
-                );
-              })()}
-            </div>
-          )}
+          </CreateDock>
         </div>
+        <CreatePanel
+          kind="audio"
+          title="Audio settings"
+          empty={mode === "transcribe"}
+          onApi={
+            connection
+              ? undefined
+              : () =>
+                  useSettingsDialogStore.getState().openAudioApi({
+                    workflow: pageWorkflow,
+                    // /v1 names a model by its public id; an audio.cpp folder id already is one.
+                    model: selectorValue
+                      ? isAudioCppFolderId(selectorValue)
+                        ? selectorValue
+                        : publicModelId(selectorValue)
+                      : null,
+                  })
+          }
+        >
+          <div ref={setAdvancedSlot} className={CREATE_PANEL_BODY} />
+        </CreatePanel>
       </div>
+      </ComposerChipsSlot.Provider>
+      </RailAdvancedSlot.Provider>
     </div>
   );
 }

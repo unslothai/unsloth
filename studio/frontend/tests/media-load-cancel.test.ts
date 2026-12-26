@@ -250,7 +250,7 @@ for (const [page, path] of PAGES) {
   test(`the ${page} cancel names the load, not the download`, () => {
     const control = SOURCE.slice(
       SOURCE.indexOf('aria-label="Cancel load"'),
-      SOURCE.indexOf('aria-label="Cancel load"') + 400,
+      SOURCE.indexOf('aria-label="Cancel load"') + 600,
     );
     assert.doesNotMatch(control, /Cancel download/);
     assert.match(control, /Stop loading this model/);

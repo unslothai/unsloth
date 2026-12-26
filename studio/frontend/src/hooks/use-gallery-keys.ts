@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 
 const OWN_KEYS =
   "input, textarea, select, video, audio, [contenteditable]:not([contenteditable=false]), [role=slider], [role=radiogroup], [role=menu], [role=listbox], [role=tablist], [role=dialog]";
@@ -9,6 +9,7 @@ const OVERLAY = "[role=dialog], [role=alertdialog], [role=menu], [role=listbox]"
 
 export interface GalleryKeyActions {
   step: (delta: 1 | -1) => void;
+  row: (delta: 1 | -1) => boolean;
   remove: () => void;
   escape: () => boolean;
 }
@@ -29,6 +30,8 @@ export function useGalleryKeys(enabled: boolean, strip: RefObject<HTMLElement | 
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
         event.preventDefault();
         latest.current.step(event.key === "ArrowLeft" ? -1 : 1);
+      } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        if (inPane && latest.current.row(event.key === "ArrowUp" ? -1 : 1)) event.preventDefault();
       } else if ((event.key === "Delete" || event.key === "Backspace") && inPane) {
         event.preventDefault();
         latest.current.remove();
@@ -39,60 +42,4 @@ export function useGalleryKeys(enabled: boolean, strip: RefObject<HTMLElement | 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [enabled, strip]);
-}
-
-export function followTile(strip: HTMLElement | null, id: string, focus = false): void {
-  requestAnimationFrame(() => {
-    const tile = strip?.querySelector<HTMLElement>(`[data-reorder-id="${CSS.escape(id)}"]`);
-    if (!strip || !tile) return;
-    tile.scrollIntoView({ block: "nearest", inline: "nearest" });
-    if (focus || strip.contains(document.activeElement)) tile.querySelector("button")?.focus({ preventScroll: true });
-  });
-}
-
-export function useStripFill(
-  strip: RefObject<HTMLElement | null>,
-  hasMore: boolean,
-  shown: number,
-  loaded: number,
-  loadMore: () => Promise<void>,
-): void {
-  useEffect(() => {
-    const el = strip.current;
-    if (hasMore && el && el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1) void loadMore();
-  }, [strip, hasMore, shown, loaded, loadMore]);
-}
-
-export function useSelectAll(
-  on: boolean,
-  hasMore: boolean,
-  loaded: number,
-  loadMore: () => Promise<void>,
-  select: () => void,
-): { selecting: boolean; selectAll: () => void } {
-  const [selecting, setSelecting] = useState(false);
-  const latest = useRef(select);
-  useEffect(() => {
-    latest.current = select;
-  });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each page that arrives asks for the next
-  useEffect(() => {
-    if (!selecting) return;
-    if (!on) {
-      setSelecting(false);
-      return;
-    }
-    const finish = () => {
-      setSelecting(false);
-      latest.current();
-    };
-    if (!hasMore) {
-      finish();
-      return;
-    }
-    void loadMore();
-    const stalled = setTimeout(finish, 8_000);
-    return () => clearTimeout(stalled);
-  }, [selecting, on, hasMore, loaded, loadMore]);
-  return { selecting, selectAll: () => setSelecting(true) };
 }

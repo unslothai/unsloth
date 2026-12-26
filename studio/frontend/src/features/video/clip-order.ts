@@ -4,13 +4,6 @@
 import type { ConnectedVideoModel, VideoGenerateRequest, VideoGenerateResponse } from "./api.ts";
 import { type ConnectedVideoSettings, connectedVideoSettings } from "./connected-video.ts";
 
-/** Generate gives its place to Cancel and Add to queue, so a double-click's second press lands on one of them. */
-const DOUBLE_CLICK_MS = 500;
-
-export function isSecondClick(startedAt: number | null, now: number): boolean {
-  return startedAt !== null && now - startedAt < DOUBLE_CLICK_MS;
-}
-
 export function newRequestId(): string {
   // randomUUID needs a secure context, which a plain LAN address is not.
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
