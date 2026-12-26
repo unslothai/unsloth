@@ -4870,23 +4870,12 @@ class TestInstallBnbWindowsRocm:
             lambda version: True,
         )
 
-    PINNED_URL = (
-        "https://example.invalid/bitsandbytes-0.50.2-py3-none-win_amd64.whl#sha256=" + "0" * 64
-    )
-
     def test_installs_the_pypi_floor_not_a_release_url(self):
         with patch.object(stack_mod, "pip_install_try", return_value = True) as mock_pip:
             stack_mod._install_bnb_windows_rocm()
         assert mock_pip.call_count == 1
         assert stack_mod._BNB_ROCM_PYPI_FALLBACK in mock_pip.call_args.args
         assert "continuous-release" not in str(mock_pip.call_args)
-
-    def test_a_listed_wheel_is_installed_with_plain_pip(self):
-        with patch.dict(stack_mod._BNB_ROCM_PRERELEASE_URLS, {"win_amd64": self.PINNED_URL}):
-            with patch.object(stack_mod, "pip_install_try", return_value = True) as mock_pip:
-                stack_mod._install_bnb_windows_rocm()
-        assert self.PINNED_URL in mock_pip.call_args.args
-        assert mock_pip.call_args.kwargs.get("force_pip") is True
 
     def test_does_not_touch_uv_skip_env_var(self):
         observed = {}
@@ -4909,37 +4898,6 @@ class TestInstallBnbWindowsRocm:
                 result = stack_mod._install_bnb_windows_rocm()
             assert result is False
             assert "BNB_ROCM_VERSION" not in os.environ
-
-    def test_falls_back_to_pypi_when_win_amd64_url_missing(self):
-        """PyPI bitsandbytes >=0.50.0 ships ROCm DLLs, so the fallback is a real ROCm build."""
-        with patch.object(stack_mod, "_BNB_ROCM_PRERELEASE_URLS", {}):
-            with patch.object(stack_mod, "pip_install_try", return_value = True) as mock_pip:
-                stack_mod._install_bnb_windows_rocm()
-        assert mock_pip.call_count == 1
-        assert stack_mod._BNB_ROCM_PYPI_FALLBACK in mock_pip.call_args.args
-
-    def test_falls_back_to_pypi_when_prerelease_install_fails(self):
-        with (
-            patch.dict(stack_mod._BNB_ROCM_PRERELEASE_URLS, {"win_amd64": self.PINNED_URL}),
-            patch.object(stack_mod, "pip_install_try", side_effect = [False, True]) as mock_pip,
-            patch.object(stack_mod, "_detect_bnb_rocm_dll_ver", return_value = "72"),
-        ):
-            result = stack_mod._install_bnb_windows_rocm()
-        assert result is True
-        assert mock_pip.call_count == 2
-        assert "win_amd64" in str(mock_pip.call_args_list[0])
-        assert stack_mod._BNB_ROCM_PYPI_FALLBACK in mock_pip.call_args_list[1].args
-
-    def test_returns_false_only_when_both_paths_fail(self):
-        with patch.dict(os.environ, {}, clear = False):
-            os.environ.pop("BNB_ROCM_VERSION", None)
-            with (
-                patch.dict(stack_mod._BNB_ROCM_PRERELEASE_URLS, {"win_amd64": self.PINNED_URL}),
-                patch.object(stack_mod, "pip_install_try", return_value = False) as mock_pip,
-            ):
-                result = stack_mod._install_bnb_windows_rocm()
-        assert result is False
-        assert mock_pip.call_count == 2
 
     def test_sets_bnb_rocm_version_from_detected_dll(self):
         with patch.dict(os.environ, {}, clear = False):
@@ -7287,210 +7245,78 @@ def test_the_extractor_still_returns_the_probe_it_does_define():
 class TestBnbRocmProvenance:
     """--force-reinstall downloads before checking, so a no-op update must not refetch bnb."""
 
-    URL = "https://example.invalid/bitsandbytes-1.33.7.preview-py3-none-manylinux.whl"
-    # ETag and size
-    ASSET = '"3f2a"|43000000'
-
-    @pytest.fixture(autouse = True)
-    def _healthy_payload(self, monkeypatch):
-        monkeypatch.setattr(stack_mod, "_installed_bnb_provenance", _real_bnb_provenance)
-        monkeypatch.setattr(stack_mod.install_manifest, "damaged_payload_files", lambda *a, **k: [])
-        monkeypatch.setattr(stack_mod, "_bnb_asset_identity", lambda _url: self.ASSET)
-        monkeypatch.setattr(stack_mod, "_BNB_ROCM_PASS_ASSET", None)
-
-    def _evidence(self, monkeypatch, **extra):
-        monkeypatch.setattr(
-            stack_mod,
-            "_PASS_EVIDENCE",
-            {"bnb_rocm": f"url:{self.URL}", "bnb_rocm_asset": self.ASSET, **extra},
-        )
-
-    def test_a_republished_wheel_at_the_same_url_is_fetched_again(self, monkeypatch):
-        """continuous-release_main replaces the file, so a recorded URL cannot identify it."""
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        self._evidence(monkeypatch)
-        monkeypatch.setattr(stack_mod, "_bnb_asset_identity", lambda _url: '"9c1d"|43100000')
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
-
-    def test_an_unreachable_release_page_keeps_the_recorded_build(self, monkeypatch):
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        self._evidence(monkeypatch)
-        monkeypatch.setattr(stack_mod, "_bnb_asset_identity", lambda _url: None)
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is True
-        assert stack_mod._BNB_ROCM_PASS_ASSET == self.ASSET
-
-    def test_a_run_that_recorded_no_asset_identity_reinstalls_once(self, monkeypatch):
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        monkeypatch.setattr(stack_mod, "_PASS_EVIDENCE", {"bnb_rocm": f"url:{self.URL}"})
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
-
-    def test_the_kept_asset_identity_is_what_the_pass_records(self, monkeypatch):
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        self._evidence(monkeypatch)
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is True
-        assert stack_mod._BNB_ROCM_PASS_ASSET == self.ASSET
-        monkeypatch.setattr(
-            stack_mod,
-            "_bnb_asset_identity",
-            lambda _url: (_ for _ in ()).throw(AssertionError("second HEAD")),
-        )
-        stack_mod._record_bnb_rocm_provenance()
-        assert stack_mod._BNB_ROCM_PASS_ASSET == self.ASSET
-
-    def _installed(self, monkeypatch, version, direct_url):
-        monkeypatch.setattr(stack_mod, "_installed_distribution_version", lambda _n: version)
-        monkeypatch.setattr(stack_mod, "_installed_direct_url", lambda _n: direct_url)
-
-    def test_a_matching_direct_url_recorded_last_run_is_kept(self, monkeypatch):
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        self._evidence(monkeypatch)
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is True
-
-    def test_a_forced_pass_reinstalls(self, monkeypatch):
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        monkeypatch.setattr(stack_mod, "_PASS_EVIDENCE", None)
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
-
-    def test_the_escape_hatch_reinstalls(self, monkeypatch):
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        self._evidence(monkeypatch)
-        monkeypatch.setenv(stack_mod._FULL_DEPS_ENV, "1")
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
-
-    def test_a_damaged_payload_reinstalls(self, monkeypatch):
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        monkeypatch.setattr(
-            stack_mod.install_manifest,
-            "damaged_payload_files",
-            lambda *a, **k: ["bitsandbytes/libbitsandbytes_rocm.so"],
-        )
-        self._evidence(monkeypatch)
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
-
-    def test_an_absent_bitsandbytes_reinstalls(self, monkeypatch):
-        self._installed(monkeypatch, None, None)
-        self._evidence(monkeypatch)
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
-
-    def test_a_wheel_url_that_moved_reinstalls(self, monkeypatch):
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        self._evidence(monkeypatch)
-        assert stack_mod._bnb_rocm_install_is_current(self.URL + ".new") is False
-
-    def test_a_wheel_nobody_recorded_reinstalls(self, monkeypatch):
-        self._installed(monkeypatch, "0.50.2", None)
-        monkeypatch.setattr(stack_mod, "_PASS_EVIDENCE", {"bnb_rocm": None})
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
-
-    def test_a_recorded_pypi_fallback_is_kept(self, monkeypatch):
-        self._installed(monkeypatch, "0.50.2", None)
-        monkeypatch.setattr(stack_mod, "_PASS_EVIDENCE", {"bnb_rocm": "version:0.50.2"})
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is True
-
     MOVING = (
         "https://github.com/bitsandbytes-foundation/bitsandbytes/releases/download/"
         "continuous-release_main/bitsandbytes-1.33.7.preview-py3-none-manylinux_2_24_x86_64.whl"
     )
 
-    @pytest.mark.parametrize("recorded", [None, "url", "version:0.51.0"])
+    @pytest.fixture(autouse = True)
+    def _healthy_payload(self, monkeypatch):
+        monkeypatch.setattr(stack_mod, "_installed_bnb_provenance", _real_bnb_provenance)
+        monkeypatch.setattr(stack_mod.install_manifest, "damaged_payload_files", lambda *a, **k: [])
+        monkeypatch.setattr(stack_mod, "_BNB_ROCM_PASS_PROVENANCE", None)
+        monkeypatch.delenv(stack_mod._FULL_DEPS_ENV, raising = False)
+
+    def _installed(
+        self,
+        monkeypatch,
+        version,
+        direct_url = None,
+    ):
+        monkeypatch.setattr(stack_mod, "_installed_distribution_version", lambda _n: version)
+        monkeypatch.setattr(stack_mod, "_installed_direct_url", lambda _n: direct_url)
+
     @pytest.mark.parametrize(
         "version,direct_url,kept",
         [
+            (None, None, False),
             ("0.51.1.dev0", MOVING, False),
             ("0.50.0", None, False),
             ("0.50.2", None, True),
-            ("0.51.0", None, True),
             ("0.52.0", None, True),
             ("0.52.0.dev0", "file:///home/me/bitsandbytes", True),
             ("0.49.2", "file:///home/me/bitsandbytes", False),
         ],
     )
-    def test_pypi_replaces_only_the_moving_release_and_builds_below_the_floor(
-        self, monkeypatch, version, direct_url, kept, recorded
+    def test_only_the_moving_release_and_builds_below_the_floor_are_replaced(
+        self, monkeypatch, version, direct_url, kept
     ):
         self._installed(monkeypatch, version, direct_url)
-        monkeypatch.setattr(stack_mod, "_BNB_ROCM_PASS_PROVENANCE", None)
-        evidence = f"url:{self.MOVING}" if recorded == "url" else recorded
-        monkeypatch.setattr(
-            stack_mod, "_PASS_EVIDENCE", None if recorded is None else {"bnb_rocm": evidence}
-        )
-        assert stack_mod._bnb_rocm_install_is_current(None) is kept
+        assert stack_mod._bnb_rocm_install_is_current() is kept
 
-    def test_pypi_is_reinstalled_when_damaged_or_when_all_dependencies_are_asked_for(
-        self, monkeypatch
-    ):
-        self._installed(monkeypatch, "0.51.0", None)
-        monkeypatch.setattr(stack_mod, "_BNB_ROCM_PASS_PROVENANCE", None)
-        monkeypatch.setenv(stack_mod._FULL_DEPS_ENV, "1")
-        assert stack_mod._bnb_rocm_install_is_current(None) is False
-        monkeypatch.delenv(stack_mod._FULL_DEPS_ENV)
-        assert stack_mod._bnb_rocm_install_is_current(None) is True
+    def test_a_damaged_payload_reinstalls(self, monkeypatch):
+        self._installed(monkeypatch, "0.51.0")
         monkeypatch.setattr(
             stack_mod.install_manifest, "damaged_payload_files", lambda *a, **k: ["x.so"]
         )
-        assert stack_mod._bnb_rocm_install_is_current(None) is False
+        assert stack_mod._bnb_rocm_install_is_current() is False
 
-    def test_a_filename_version_match_stands_in_for_a_missing_direct_url(self, monkeypatch):
-        """1.33.7.preview in the filename is 1.33.7rc0 in the metadata."""
-        assert stack_mod._bnb_wheel_version(self.URL) == "1.33.7.preview"
-        assert stack_mod._versions_are_same_release("1.33.7rc0", "1.33.7.preview") is True
-        assert stack_mod._bnb_provenance_matches_request("version:1.33.7rc0", self.URL) is True
-
-    def test_the_second_call_of_one_pass_does_not_repeat_the_install(self, monkeypatch):
-        """_ensure_rocm_torch runs twice per dependency pass."""
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        monkeypatch.setattr(stack_mod, "_PASS_EVIDENCE", None)
-        monkeypatch.setattr(stack_mod, "_BNB_ROCM_PASS_PROVENANCE", None)
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
+    def test_the_escape_hatch_reinstalls_once_per_pass(self, monkeypatch):
+        self._installed(monkeypatch, "0.51.0")
+        monkeypatch.setenv(stack_mod._FULL_DEPS_ENV, "1")
+        assert stack_mod._bnb_rocm_install_is_current() is False
         stack_mod._record_bnb_rocm_provenance()
-        assert stack_mod._BNB_ROCM_PASS_PROVENANCE == f"url:{self.URL}"
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is True
+        assert stack_mod._bnb_rocm_install_is_current() is True
 
-    def test_a_clobber_between_the_two_calls_is_still_repaired(self, monkeypatch):
-        """With-deps steps between the two calls can re-resolve bnb to a generic wheel."""
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        monkeypatch.setattr(stack_mod, "_PASS_EVIDENCE", None)
-        monkeypatch.setattr(stack_mod, "_BNB_ROCM_PASS_PROVENANCE", None)
-        stack_mod._record_bnb_rocm_provenance()
-        self._installed(monkeypatch, "0.50.2", None)
-        assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
-
-    def test_a_kept_wheel_is_still_recorded_for_the_next_update(self, monkeypatch):
-        import ast
-
-        source = _STACK_PATH.read_text(encoding = "utf-8")
-        calls = [
-            node
-            for node in ast.walk(ast.parse(source))
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "_record_bnb_rocm_provenance"
-        ]
-        # Two per platform path: the install arm and the keep arm.
-        assert len(calls) == 4
-        assert '"bnb_rocm": _BNB_ROCM_PASS_PROVENANCE,' in source
-
-    def test_a_current_wheel_makes_the_linux_path_install_nothing(self, monkeypatch):
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        monkeypatch.setattr(stack_mod, "_bnb_rocm_prerelease_url", lambda: self.URL)
-        self._evidence(monkeypatch)
-        pip, pip_try = run_ensure_rocm_torch(
+    @pytest.mark.parametrize("direct_url,installs", [(None, 0), (MOVING, 1)])
+    def test_the_linux_path(self, monkeypatch, direct_url, installs):
+        self._installed(monkeypatch, "0.51.0", direct_url)
+        pip, _ = run_ensure_rocm_torch(
             probe = json.dumps({"version": "2.10.0+rocm7.1", "hip": "7.1", "cuda": None}),
             _has_rocm_gpu = True,
             _detect_rocm_version = (7, 1),
         )
         assert pip.call_count == 0
-        assert pip_try.call_count == 0
+        assert pip.bnb.call_count == installs
 
-    def test_a_current_wheel_makes_the_windows_path_install_nothing(self, monkeypatch):
-        self._installed(monkeypatch, "1.33.7rc0", self.URL)
-        monkeypatch.setitem(stack_mod._BNB_ROCM_PRERELEASE_URLS, "win_amd64", self.URL)
-        self._evidence(monkeypatch)
+    @pytest.mark.parametrize("direct_url,installs", [(None, 0), (MOVING, 1)])
+    def test_the_windows_path(self, monkeypatch, direct_url, installs):
+        self._installed(monkeypatch, "0.51.0", direct_url)
         monkeypatch.setattr(stack_mod, "_persist_bnb_rocm_version", lambda _v: True)
         monkeypatch.setattr(stack_mod, "_detect_bnb_rocm_dll_ver", lambda: "72")
         with patch.object(stack_mod, "pip_install_try", return_value = True) as mock_pip:
             assert stack_mod._install_bnb_windows_rocm() is True
-        assert mock_pip.call_count == 0
+        assert mock_pip.call_count == installs
 
 
 class _Py39(tuple):

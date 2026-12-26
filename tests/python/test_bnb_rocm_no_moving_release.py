@@ -2,7 +2,6 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 """bitsandbytes for ROCm / XPU comes from PyPI; bnb's continuous-release_main is re-uploaded on every push."""
 
-import ast
 import os
 import re
 import shutil
@@ -30,22 +29,6 @@ MOVING = "releases/download/continuous-release"
 def test_no_installer_pulls_bnb_from_the_moving_release(rel):
     text = (ROOT / rel).read_text(encoding = "utf-8")
     assert not re.search(r"https?://[^\s\"']*" + MOVING, text)
-
-
-def test_rocm_bnb_falls_back_to_the_pypi_release_with_the_fix():
-    tree = ast.parse((ROOT / "studio/install_python_stack.py").read_text(encoding = "utf-8"))
-    values = {}
-    for node in tree.body:
-        target = getattr(node, "target", None) or (
-            node.targets[0] if isinstance(node, ast.Assign) else None
-        )
-        if isinstance(target, ast.Name) and target.id in (
-            "_BNB_ROCM_PRERELEASE_URLS",
-            "_BNB_ROCM_PYPI_FALLBACK",
-        ):
-            values[target.id] = ast.literal_eval(node.value)
-    assert values["_BNB_ROCM_PRERELEASE_URLS"] == {}
-    assert values["_BNB_ROCM_PYPI_FALLBACK"] == "bitsandbytes>=0.50.2"
 
 
 @pytest.mark.skipif(
