@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { keepDraftFiles } from "./draft-files.ts";
+import { draftFiles, keepDraftFiles } from "./draft-files.ts";
 
 // The chat-draft prefix is what account-transition.ts clears on account switches.
 const DRAFT_KEY = "chat-draft:latest";
@@ -18,8 +18,12 @@ export function isQueryDraftId(threadId: string | null | undefined): threadId is
   return threadId?.startsWith(QUERY_DRAFT_ID_PREFIX) ?? false;
 }
 
+function slotId(key: string): string {
+  return key.slice(key.indexOf(":") + 1);
+}
+
 function storageFor(key: string): Storage {
-  return isQueryDraftId(key.slice(key.indexOf(":") + 1)) ? window.sessionStorage : window.localStorage;
+  return isQueryDraftId(slotId(key)) ? window.sessionStorage : window.localStorage;
 }
 
 export function composerDraftKey(threadId: string, shared = false): string {
@@ -62,6 +66,11 @@ export function latestPasteDraft(key = PASTE_DRAFT_KEY): string[] {
   }
   if (!perChatPastes.has(key)) perChatPastes.set(key, readPasteDraft(key));
   return [...perChatPastes.get(key)!];
+}
+
+/** Whether text or pastes wait in the slot. */
+export function draftTextWaits(key: string): boolean {
+  return latestDraft(key) !== "" || latestPasteDraft(LEGACY_PASTE_DRAFT_PREFIX + slotId(key)).length > 0;
 }
 
 // A quota error here leaves the text draft untouched, hence separate slots.
@@ -116,6 +125,42 @@ export function writeComposerDraft(key: string, text: string): void {
   }
 }
 
+const MEMORY_OFF_PREFIX = "chat-draft-memory-off:";
+// Storage seeds a tab once, as it does the text.
+const memoryOff = new Map<string, boolean>();
+
+/** Whether the draft in this slot was written with Memory off. */
+export function draftMemoryIsOff(key: string): boolean {
+  if (!memoryOff.has(key)) memoryOff.set(key, readComposerDraft(MEMORY_OFF_PREFIX + slotId(key)) !== null);
+  return memoryOff.get(key)!;
+}
+
+export function keepDraftMemoryOff(key: string, off: boolean): void {
+  if (off && deletedDraftIds.has(slotId(key))) return;
+  memoryOff.set(key, off);
+  const stored = MEMORY_OFF_PREFIX + slotId(key);
+  try {
+    if (off) storageFor(stored).setItem(stored, "1");
+    else storageFor(stored).removeItem(stored);
+  } catch {
+    // This tab still has it.
+  }
+}
+
+/** Goes with the text and pastes that replace those in the other slot. */
+export function moveDraftMemoryOff(from: string, to: string): void {
+  const off = draftMemoryIsOff(from);
+  keepDraftMemoryOff(from, false);
+  if (off || !draftMemoryIsOff(to)) {
+    keepDraftMemoryOff(to, off);
+    return;
+  }
+  // Files are not replaced, so theirs stays.
+  void draftFiles(to).then((files) => {
+    if (files.length === 0) keepDraftMemoryOff(to, false);
+  });
+}
+
 // Adopts a per-chat draft as shared unless newer text waits, so upgrades keep unsent text.
 export function adoptLegacyDraft(threadId: string | null, overwrite = false): boolean {
   // Text typed this session and not yet saved is newer than any old slot.
@@ -156,6 +201,7 @@ export function adoptLegacyDraft(threadId: string | null, overwrite = false): bo
       latest = text ?? "";
       seeded = null;
       latestPastes = parsePastes(pastes);
+      moveDraftMemoryOff(textKey, DRAFT_KEY);
       // Moved, not copied: a copy left behind would return a prompt sent from the shared slot.
       dropPerChatDraft(id);
     }
@@ -233,6 +279,7 @@ function dropPerChatDraft(threadId: string): void {
   if (lastTypedDraftId === threadId) lastTypedDraftId = null;
   perChatDrafts.delete(composerDraftKey(threadId));
   perChatPastes.delete(composerPasteDraftKey(threadId));
+  keepDraftMemoryOff(composerDraftKey(threadId), false);
   void keepDraftFiles(composerDraftKey(threadId), []);
   try {
     const textKey = `${LEGACY_DRAFT_PREFIX}${threadId}`;

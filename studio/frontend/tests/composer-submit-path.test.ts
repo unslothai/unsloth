@@ -467,7 +467,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       notifyPromptQueueRunFailed: () => undefined,
       referenceThreadId: "chat",
       composerIdentity: "chat",
-      threadListItemRemoteId: undefined,
+      draftMemoryIsOff: () => false,
       draftKeyRef: { current: "draft" },
       draftScopeRef: { current: "draft:chat" },
       INCOGNITO_DRAFT_SCOPE: "temporary",
@@ -495,7 +495,7 @@ test("a message whose file fails while sending comes back, above what was typed 
     const stored: unknown[][] = [];
     const nothing = () => undefined;
     createCallback(reservedSendCallback, {
-      threadListItemRemoteId: undefined,
+      draftMemoryIsOff: () => false,
       aui: {
         threads: () => ({}),
         composer: () => ({
