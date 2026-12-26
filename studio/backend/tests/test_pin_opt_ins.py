@@ -3327,7 +3327,7 @@ def test_qwen4_pictures_share_the_text_buffer_with_the_whole_model_on_rtx50(
     assert not on()
     monkeypatch.delenv("UNSLOTH_SHARE_ENCODER_BUFFERS")
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
-    assert not on()  # Linux without WSL2 was not measured
+    assert not on()
     monkeypatch.setattr(lc.sys, "platform", "darwin")
     assert not on()
     monkeypatch.setattr(lc.sys, "platform", "win32")

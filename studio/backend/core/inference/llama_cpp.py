@@ -17029,7 +17029,6 @@ def _qwen4_wsl_plan_mem(
     model_path: Optional[str],
     cuda_sm: Callable[[int], Optional[int]],
 ) -> list[tuple[int, int, int]]:
-    """Free memory to plan an automatic context with, for UD-Q4_K_XL and its picture encoder on one 32 GB RTX 50 in WSL2."""
     rows = list(rows)
     name = os.path.basename(model_path or "").lower()
     if len(rows) != 1 or not name.startswith(_QWEN4_LONG_CTX_QUANTS[0]) or not _is_wsl():
@@ -17042,7 +17041,6 @@ def _qwen4_wsl_plan_mem(
 
 
 def _qwen4_whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """UD-Q4_K_XL and its picture encoder, both fully on the card. The encoder and the text model never compute at the same time."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
@@ -18226,7 +18224,6 @@ _PIN_OPT_INS = (
             ),
         )
     ),
-    # A context planned with about 100 MiB more free memory left no room for CUDA graphs: short replies wrote at half speed.
     _PinOptIn(
         "LLAMA_SHARE_ENCODER_BUFFERS",
         "UNSLOTH_SHARE_ENCODER_BUFFERS",
