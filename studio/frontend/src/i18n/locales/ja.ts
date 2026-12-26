@@ -3800,6 +3800,7 @@ export const ja = {
             matplotlib: "Matplotlibフォントキャッシュ",
             vllm: "vLLMキャッシュ",
             unslothCompiled: "Unslothのコンパイル済みモジュール",
+            mlxDiffusion: "Mac向けに変換した画像モデル",
             hfXet: "Hugging Face転送キャッシュ",
             hfAssets: "Hugging Faceアセットキャッシュ",
             hfDatasets: "Hugging Faceデータセットキャッシュ",
@@ -7588,6 +7589,7 @@ export const ja = {
     skippedUpdates: "{components} の更新を今回はスキップしました",
     vulkanFaster: "10% 以上高速",
     noRestart: "再起動は不要です",
+    takenBack: "{component} {version} には不具合があり、公開が取り消されました。更新すると {target} に戻ります。",
     downloadSize: "ダウンロードサイズ {size}",
     backendChange: "{change} バックエンド",
     updating: "{component} を更新しています...",
@@ -8076,6 +8078,10 @@ export const ja = {
         "一致する DFlash サイドカーファイルが見つかりませんでした。dflash-*.gguf をモデルの横に置いてから、モデルを再読み込みしてください。",
       dflashNotFoundRemote:
         "DFlash サイドカーファイルをダウンロードできなかったため、このモデルは投機的デコードなしで実行しています。ネットワークまたは Hugging Face へのアクセスを確認してから、再読み込みしてください。",
+      drafterNotPublished:
+        "このモデルのリポジトリには {drafter} ドラフターがないため、投機的デコードなしで実行しています。投機的デコードで「自動」または別の方式を選んでください。",
+      mtpNotInModel:
+        "このモデルには MTP ヘッドも MTP ドラフターもないため、MTP は使われません。投機的デコードで「自動」または別の方式を選んでください。",
       mtpNotFoundLocal:
         "このローカルモデルは MTP に対応していますが、一致するドラフターファイルが見つかりませんでした。mtp-*.gguf をモデルの横、または MTP フォルダーに置いてから、モデルを再読み込みしてください。",
       mtpNotFoundRemote:
@@ -8612,6 +8618,7 @@ export const ja = {
       fastVerifyHint: "ドラフターのトークンをより速く検証して、投機的デコードを高速化します。回答は通常のデコードとわずかに異なる場合がありますが、毎回同じように変わります。ドラフターが読み込まれる場合にのみ適用され、変更するとモデルが再読み込みされます。",
       ggufHint: "生成を高速化します。「自動」ではモデルとプラットフォームに最適な方式を選びます。方式を選ぶと強制的に使います。DSpark と DFlash はドラフターのサイドカー（約 11 GB と 1.5 GB）をダウンロードし、VRAM と引き換えに速度を上げます。MTP と ngram は出力を変えません。",
       ggufDraftTokensHint: "ステップあたりの最大ドラフトトークン数です。空欄にするとデフォルト（方式とデバイスに応じて 2 または 3）になります。",
+      noDrafter: "このモデルには {drafter} ドラフターがありません。",
     },
     npu: {
       powerSaver: "省電力",

@@ -4126,6 +4126,7 @@ export const pl = {
             matplotlib: "Pamięć podręczna czcionek Matplotlib",
             vllm: "Pamięć podręczna vLLM",
             unslothCompiled: "Skompilowane moduły Unsloth",
+            mlxDiffusion: "Modele obrazów przekonwertowane dla komputerów Mac",
             hfXet: "Pamięć podręczna transferu Hugging Face",
             hfAssets: "Pamięć podręczna zasobów Hugging Face",
             hfDatasets: "Pamięć podręczna zbiorów danych Hugging Face",
@@ -8115,6 +8116,7 @@ export const pl = {
     skippedUpdates: "Na razie pominięto aktualizacje: {components}",
     vulkanFaster: "Ponad 10% szybciej",
     noRestart: "Nie trzeba uruchamiać ponownie",
+    takenBack: "{component} {version} zawiera błąd i została wycofana. Aktualizacja przywraca {target}.",
     downloadSize: "Do pobrania: {size}",
     backendChange: "Backend: {change}",
     updating: "Aktualizowanie: {component}...",
@@ -8619,6 +8621,10 @@ export const pl = {
         "Nie znaleziono pasującego pliku pomocniczego DFlash. Umieść plik dflash-*.gguf obok modelu, a potem wczytaj model ponownie.",
       dflashNotFoundRemote:
         "Nie udało się pobrać pliku pomocniczego DFlash, więc ten model działa bez dekodowania spekulatywnego. Sprawdź sieć lub dostęp do Hugging Face, a potem wczytaj model ponownie.",
+      drafterNotPublished:
+        "Repozytorium tego modelu nie zawiera draftera {drafter}, więc model działa bez dekodowania spekulatywnego. Wybierz Auto lub inną metodę dekodowania spekulatywnego.",
+      mtpNotInModel:
+        "Ten model nie ma głowicy MTP ani draftera MTP, więc MTP nie jest używane. Wybierz Auto lub inną metodę dekodowania spekulatywnego.",
       mtpNotFoundLocal:
         "Ten lokalny model obsługuje MTP, ale nie znaleziono pasującego pliku modelu szkicującego. Umieść plik mtp-*.gguf obok modelu lub w jego folderze MTP, a potem wczytaj model ponownie.",
       mtpNotFoundRemote:
@@ -9177,6 +9183,7 @@ export const pl = {
       fastVerifyHint: "Przyspiesza dekodowanie spekulatywne dzięki szybszemu sprawdzaniu tokenów modelu szkicującego. Odpowiedzi mogą się nieco różnić od zwykłego dekodowania, w ten sam sposób przy każdym uruchomieniu. Działa tylko, gdy wczytany jest model szkicujący; zmiana powoduje ponowne wczytanie.",
       ggufHint: "Szybsze generowanie. Tryb automatyczny wybiera najlepszą strategię dla modelu i platformy; możesz też wybrać jedną, aby ją wymusić. DSpark i DFlash pobierają dodatkowy model szkicujący (około 11 GB i 1,5 GB) i wymieniają VRAM na szybkość; MTP i ngram nie zmieniają wyniku.",
       ggufDraftTokensHint: "Maksymalna liczba tokenów szkicu na krok. Pozostaw puste, aby użyć wartości domyślnej (2 lub 3, zależnie od strategii i urządzenia).",
+      noDrafter: "Ten model nie ma draftera {drafter}.",
     },
     npu: {
       powerSaver: "Oszczędzanie energii",

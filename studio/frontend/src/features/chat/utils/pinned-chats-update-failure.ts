@@ -12,7 +12,7 @@ import {
   isTerminalSettingsRejection,
 } from "./settings-retry.ts";
 
-// Judged when the request fails: the queue reports after a recovery read, by when the flag may be gone.
+// Judged at failure time: the update flag may be gone when reported.
 const failedUnderUpdate = new WeakSet<object>();
 
 function unreachable(error: unknown, down: boolean): boolean {
@@ -30,7 +30,6 @@ export function notePinRequestFailure(error: unknown, downWhenIssued: boolean): 
   }
 }
 
-/** A pin sync failure caused by the backend the desktop update stopped: no toast for it. */
 export function isPinFailureUnderDesktopUpdate(error: unknown): boolean {
   if (error instanceof PinnedChatsBlockedError) {
     return error.cause === undefined
@@ -43,7 +42,6 @@ export function isPinFailureUnderDesktopUpdate(error: unknown): boolean {
   return unreachable(error, isBackendDownForDesktopUpdate());
 }
 
-/** Transient failures the journal retries on the next refresh: no toast for them either. */
 export function isExpectedPinSyncInterruption(error: unknown): boolean {
   if (error instanceof PinnedChatsBlockedError) {
     return error.cause !== undefined && isExpectedPinSyncInterruption(error.cause);
@@ -55,7 +53,6 @@ export function isExpectedPinSyncInterruption(error: unknown): boolean {
   return error instanceof ChatSettingsRequestError && !isTerminalSettingsRejection(error);
 }
 
-/** Only a pin change the sync discarded is news; the journal retries every other failure. */
 export function shouldReportPinSyncFailure(error: unknown, editLost: boolean): boolean {
   return (
     editLost && !isPinFailureUnderDesktopUpdate(error) && !isExpectedPinSyncInterruption(error)

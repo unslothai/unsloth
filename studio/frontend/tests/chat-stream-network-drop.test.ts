@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 let nextResponse: (url: string, init?: { signal?: AbortSignal }) => Response | Promise<Response> =
@@ -25,7 +24,7 @@ const {
   streamChatCompletions,
   StreamInterruptedError: Interrupted,
 } = loadWithStubs<ChatApi>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
-    "./skill-load-event": { skillLoadCardEvent },
+    "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
     "./thread-read-cache.ts": loadWithStubs(
       new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
       {},

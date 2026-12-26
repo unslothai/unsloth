@@ -3958,6 +3958,7 @@ export const th = {
             matplotlib: "แคชฟอนต์ Matplotlib",
             vllm: "แคช vLLM",
             unslothCompiled: "โมดูลที่คอมไพล์แล้วของ Unsloth",
+            mlxDiffusion: "โมเดลรูปภาพที่แปลงสำหรับ Mac",
             hfXet: "แคชการรับส่งข้อมูล Hugging Face",
             hfAssets: "แคชแอสเซ็ต Hugging Face",
             hfDatasets: "แคชชุดข้อมูล Hugging Face",
@@ -7776,6 +7777,7 @@ export const th = {
     skippedUpdates: "ข้ามการอัปเดต {components} ไว้ก่อน",
     vulkanFaster: "เร็วขึ้นมากกว่า 10%",
     noRestart: "ไม่ต้องรีสตาร์ท",
+    takenBack: "{component} {version} มีข้อผิดพลาดและถูกถอนออกแล้ว การอัปเดตจะกลับไปใช้ {target}",
     downloadSize: "ดาวน์โหลด {size}",
     backendChange: "แบ็กเอนด์ {change}",
     updating: "กำลังอัปเดต {component}...",
@@ -8270,6 +8272,10 @@ export const th = {
         "ไม่พบไฟล์ sidecar ของ DFlash ที่ตรงกัน ให้วางไฟล์ dflash-*.gguf ไว้ข้างโมเดล แล้วโหลดโมเดลใหม่",
       dflashNotFoundRemote:
         "ไม่สามารถดาวน์โหลดไฟล์ sidecar ของ DFlash ได้ โมเดลนี้จึงทำงานโดยไม่มีการถอดรหัสแบบคาดการณ์ ตรวจสอบเครือข่ายหรือการเข้าถึง Hugging Face แล้วโหลดโมเดลใหม่",
+      drafterNotPublished:
+        "คลังของโมเดลนี้ไม่มี drafter {drafter} จึงทำงานโดยไม่ใช้การถอดรหัสแบบคาดเดา เลือกอัตโนมัติหรือวิธีอื่นสำหรับการถอดรหัสแบบคาดเดา",
+      mtpNotInModel:
+        "โมเดลนี้ไม่มีทั้งหัว MTP และ drafter MTP จึงไม่ได้ใช้ MTP เลือกอัตโนมัติหรือวิธีอื่นสำหรับการถอดรหัสแบบคาดเดา",
       mtpNotFoundLocal:
         "โมเดลภายในเครื่องนี้รองรับ MTP แต่ไม่พบไฟล์ drafter ที่ตรงกัน ให้วางไฟล์ mtp-*.gguf ไว้ข้างโมเดลหรือในโฟลเดอร์ MTP ของโมเดล แล้วโหลดโมเดลใหม่",
       mtpNotFoundRemote:
@@ -8820,6 +8826,7 @@ export const th = {
       fastVerifyHint: "เร่งการถอดรหัสแบบคาดการณ์ด้วยการตรวจโทเค็นของ drafter ที่เร็วขึ้น คำตอบอาจต่างจากการถอดรหัสปกติเล็กน้อย และต่างแบบเดิมทุกครั้งที่รัน มีผลเฉพาะเมื่อโหลด drafter การเปลี่ยนค่าจะโหลดใหม่",
       ggufHint: "สร้างได้เร็วขึ้น อัตโนมัติจะเลือกกลยุทธ์ที่ดีที่สุดสำหรับโมเดลและแพลตฟอร์ม หรือเลือกเองเพื่อบังคับใช้ DSpark และ DFlash จะดาวน์โหลด drafter sidecar (ประมาณ 11 GB และ 1.5 GB) และแลก VRAM กับความเร็ว MTP และ ngram ไม่เปลี่ยนเอาต์พุต",
       ggufDraftTokensHint: "โทเค็นร่างสูงสุดต่อขั้น เว้นว่างเพื่อใช้ค่าเริ่มต้น (2 หรือ 3 ขึ้นอยู่กับกลยุทธ์และอุปกรณ์)",
+      noDrafter: "โมเดลนี้ไม่มี drafter {drafter}",
     },
     npu: {
       powerSaver: "ประหยัดพลังงาน",

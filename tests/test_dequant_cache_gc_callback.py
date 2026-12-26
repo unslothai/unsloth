@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The NF4 dequant cache holds its gc callback only while something is cached: with any gc callback registered,
-loading and saving run all their full gc.collect() passes instead of stopping after an empty one."""
-
 import gc
 import importlib.util
 import sys
@@ -46,7 +43,6 @@ def _registered():
 
 @pytest.fixture
 def quiet_gc():
-    """No callback but the cache's, no automatic collection, and a heap with nothing left to find."""
     dc.clear_dequant_cache()
     others = [c for c in gc.callbacks if c is not dc._sweep_after_gc]
     for callback in others:
@@ -100,9 +96,9 @@ def test_registered_once_while_cached_and_removed_by_a_clear(quiet_gc):
     assert dc.cached_count() == 3 and _registered() == 1
     dc.clear_dequant_cache()
     assert _registered() == 0 and _passes() == 1
-    dc.clear_dequant_cache()  # nothing cached: a no-op
+    dc.clear_dequant_cache()
     assert _registered() == 0
-    _admit(weights[0])  # the next training run
+    _admit(weights[0])
     assert _registered() == 1
 
 

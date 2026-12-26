@@ -4128,6 +4128,7 @@ export const nl = {
             matplotlib: "Matplotlib-lettertypecache",
             vllm: "vLLM-cache",
             unslothCompiled: "Gecompileerde Unsloth-modules",
+            mlxDiffusion: "Voor Mac geconverteerde afbeeldingsmodellen",
             hfXet: "Hugging Face-overdrachtscache",
             hfAssets: "Hugging Face-assetcache",
             hfDatasets: "Hugging Face-datasetcache",
@@ -8119,6 +8120,7 @@ export const nl = {
     skippedUpdates: "De updates van {components} voorlopig overgeslagen",
     vulkanFaster: "Meer dan 10% sneller",
     noRestart: "Opnieuw starten niet nodig",
+    takenBack: "{component} {version} bevat een fout en is teruggetrokken. De update gaat terug naar {target}.",
     downloadSize: "{size} downloaden",
     backendChange: "Backend {change}",
     updating: "{component} bijwerken...",
@@ -8634,6 +8636,10 @@ export const nl = {
         "Geen bijpassende DFlash-sidecar gevonden. Zet de bijbehorende dflash-*.gguf naast het model en laad het model opnieuw.",
       dflashNotFoundRemote:
         "De DFlash-sidecar kon niet worden gedownload, dus dit model draait zonder speculatieve decodering. Controleer het netwerk of de toegang tot Hugging Face en laad het opnieuw.",
+      drafterNotPublished:
+        "De repository van dit model bevat geen {drafter}-drafter, dus het draait zonder speculatieve decodering. Kies Auto of een andere methode voor speculatieve decodering.",
+      mtpNotInModel:
+        "Dit model heeft geen MTP-kop en geen MTP-drafter, dus MTP wordt niet gebruikt. Kies Auto of een andere methode voor speculatieve decodering.",
       mtpNotFoundLocal:
         "Dit lokale model ondersteunt MTP, maar er is geen bijpassend drafterbestand gevonden. Zet de bijbehorende mtp-*.gguf naast het model of in de MTP-map ervan en laad het model opnieuw.",
       mtpNotFoundRemote:
@@ -9193,6 +9199,7 @@ export const nl = {
       fastVerifyHint: "Versnelt speculatieve decodering door de tokens van de drafter sneller te controleren. Antwoorden kunnen iets afwijken van gewoon decoderen, bij elke run op dezelfde manier. Geldt alleen als er een drafter wordt geladen; wijzigen laadt het model opnieuw.",
       ggufHint: "Sneller genereren. Automatisch kiest de beste strategie voor het model en platform, of kies er een om die af te dwingen. DSpark en DFlash downloaden een drafter-sidecar (ongeveer 11 GB en 1,5 GB) en ruilen VRAM in voor snelheid; MTP en ngram veranderen de uitvoer niet.",
       ggufDraftTokensHint: "Maximaal aantal drafttokens per stap. Leeg laten voor de standaard (2 of 3, afhankelijk van de strategie en het apparaat).",
+      noDrafter: "Dit model heeft geen {drafter}-drafter.",
     },
     npu: {
       powerSaver: "Energiebesparing",

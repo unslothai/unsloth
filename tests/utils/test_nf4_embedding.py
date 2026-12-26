@@ -554,8 +554,7 @@ def test_decode_every_byte_matches_the_two_nibble_reference():
 
 
 def test_decode_scratch_stays_small():
-    # One int32 index and one float32 pair per byte; the old path held two nibble arrays, their stack
-    # and the scaled copy (24 bytes per packed byte) before the cast.
+    # One int32 and a float32 pair per byte.
     import weakref
     from torch.utils._python_dispatch import TorchDispatchMode
 

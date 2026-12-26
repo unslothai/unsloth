@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The baked IPython profile must be writable by any uid, or IPython silently uses a temp dir."""
-
 from __future__ import annotations
 
 import os
@@ -24,7 +22,6 @@ _IPY_DIR = "/opt/unsloth-nb/ipython"
 
 
 def _profile_setup_commands() -> list[str]:
-    """The `mkdir` / `cp` / `chmod` steps of the RUN layer that builds the profile."""
     text = DOCKERFILE.read_text(encoding = "utf-8")
     start = text.index("COPY unsloth_nb_compat.py")
     block = text[start : text.index("\nENV PATH=", start)]
@@ -42,7 +39,7 @@ def _profile_setup_commands() -> list[str]:
 
 
 def _as_foreign_uid(root: Path) -> None:
-    """Copies each path's other bits onto its owner bits, so os.access answers as a foreign uid would."""
+    """Copy other bits onto owner bits so os.access answers as a foreign uid would."""
     # Deepest first: dropping a directory's owner bits would hide its children.
     paths = sorted([root, *root.rglob("*")], key = lambda p: len(p.parts), reverse = True)
     for path in paths:
@@ -81,7 +78,6 @@ def staged_profile(tmp_path_factory):
     subprocess.run(["bash", "-c", script], check = True)
     _as_foreign_uid(root / "ipython")
     yield root / "ipython"
-    # Restore owner bits so pytest can remove its tmp tree.
     for path in sorted(root.rglob("*"), key = lambda p: len(p.parts), reverse = True):
         try:
             path.chmod(stat.S_IMODE(path.stat().st_mode) | 0o700)

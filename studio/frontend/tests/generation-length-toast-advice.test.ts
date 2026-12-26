@@ -46,7 +46,7 @@ const { createReasoningOnlyLengthCheck, GenerationLengthError, offersKvCacheHint
   GenerationLengthError: new (cause: string) => Error & { stopCause: string };
   offersKvCacheHint: (isGguf: boolean | null, kv: string | null) => boolean;
 }>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
-  "./skill-load-event": { skillLoadCardEvent: () => ({}) },
+  "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
   "./thread-read-cache.ts": {},
   "@/features/auth": { authFetch: async () => new Response(null) },
   "@/lib/format-fastapi-error": { formatApiErrorBody: () => null },

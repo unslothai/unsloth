@@ -4132,6 +4132,7 @@ export const es419 = {
             matplotlib: "Caché de fuentes de Matplotlib",
             vllm: "Caché de vLLM",
             unslothCompiled: "Módulos compilados de Unsloth",
+            mlxDiffusion: "Modelos de imagen convertidos para Mac",
             hfXet: "Caché de transferencia de Hugging Face",
             hfAssets: "Caché de recursos de Hugging Face",
             hfDatasets: "Caché de conjuntos de datos de Hugging Face",
@@ -8155,6 +8156,7 @@ export const es419 = {
     skippedUpdates: "Actualizaciones de {components} omitidas por ahora",
     vulkanFaster: "Más de un 10 % más rápido",
     noRestart: "No hace falta reiniciar",
+    takenBack: "{component} {version} tiene un fallo y fue retirada. La actualización vuelve a {target}.",
     downloadSize: "Descarga de {size}",
     backendChange: "Backend {change}",
     updating: "Actualizando {component}...",
@@ -8666,6 +8668,10 @@ export const es419 = {
         "No se encontró ningún sidecar DFlash compatible. Coloca su dflash-*.gguf junto al modelo y vuelve a cargar el modelo.",
       dflashNotFoundRemote:
         "No se pudo descargar el sidecar DFlash, así que este modelo se ejecuta sin decodificación especulativa. Revisa la red o el acceso a Hugging Face y vuelve a cargarlo.",
+      drafterNotPublished:
+        "El repositorio de este modelo no tiene un drafter {drafter}, por lo que se ejecuta sin decodificación especulativa. Elige Auto u otro método de decodificación especulativa.",
+      mtpNotInModel:
+        "Este modelo no tiene cabezal MTP ni drafter MTP, por lo que no se usa MTP. Elige Auto u otro método de decodificación especulativa.",
       mtpNotFoundLocal:
         "Este modelo local es compatible con MTP, pero no se encontró ningún archivo de modelo de borrador compatible. Coloca su mtp-*.gguf junto al modelo o en su carpeta MTP y vuelve a cargar el modelo.",
       mtpNotFoundRemote:
@@ -9221,6 +9227,7 @@ export const es419 = {
       fastVerifyHint: "Acelera la decodificación especulativa con comprobaciones más rápidas de los tokens del modelo de borrador. Las respuestas pueden variar ligeramente respecto a la decodificación normal, de la misma forma en cada ejecución. Solo se aplica cuando se carga un modelo de borrador; cambiarlo vuelve a cargar el modelo.",
       ggufHint: "Generación más rápida. Automático elige la mejor estrategia para el modelo y la plataforma, o elige una para forzarla. DSpark y DFlash descargan un sidecar de modelo de borrador (unos 11 GB y 1,5 GB) y cambian VRAM por velocidad; MTP y ngram no cambian la salida.",
       ggufDraftTokensHint: "Máximo de tokens de borrador por paso. Déjalo en blanco para usar el valor predeterminado (2 o 3, según la estrategia y el dispositivo).",
+      noDrafter: "Este modelo no tiene un drafter {drafter}.",
     },
     npu: {
       powerSaver: "Ahorro de energía",

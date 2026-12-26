@@ -130,7 +130,6 @@ def _fake_torch(
         (False, None, 1, False, "", False),
         (True, None, 2, False, "", False),
         (True, None, 1, True, "", False),
-        # A discrete ROCm card swaps like a CUDA one (install_block_swap takes CUDA or ROCm).
         (True, "6.4", 1, False, "gfx1201", True),
         (True, "6.4", 1, False, "gfx942:sramecc+:xnack-", True),
         (True, "6.4", 2, False, "gfx1201", False),
@@ -148,7 +147,6 @@ def test_one_discrete_cuda_or_rocm_card_counts_as_supported(
 ):
     from types import SimpleNamespace
 
-    # The name main shipped, so the same rows run against it.
     from core.training.offload_default import nvidia_single_gpu_supports_offload as supported
 
     name = "AMD Radeon " + arch if arch.endswith("M") else "AMD Radeon"
@@ -178,7 +176,6 @@ def test_a_rocm_wheel_without_version_hip_is_still_classified_as_rocm(monkeypatc
 
 
 def test_the_default_on_a_discrete_rocm_card_matches_what_the_training_page_sends(monkeypatch):
-    """The page sends Auto on a ROCm card whose unified_memory flag is false; an API caller that omits it gets the same."""
     from types import SimpleNamespace
 
     card = SimpleNamespace(is_integrated = 0, gcnArchName = "gfx1201", name = "AMD Radeon AI PRO R9700")

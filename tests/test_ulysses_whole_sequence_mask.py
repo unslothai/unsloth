@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The generic Ulysses whole-sequence mask: bitwise equal to the previous construction for causal,
-sliding window, packed documents and their combinations, without the [T, T] int64 temporary."""
-
 import random
 import weakref
 
@@ -17,7 +14,7 @@ from unsloth.utils import ulysses_hybrid as uh
 
 
 def _reference_mask(total, device, dtype, window, cu_seqlens):
-    # The construction before the fix, kept verbatim as the oracle.
+    # The earlier mask construction, kept verbatim as the oracle.
     idx = torch.arange(total, device = device)
     allowed = idx[None, :] <= idx[:, None]
     if window is not None:
@@ -30,7 +27,6 @@ def _reference_mask(total, device, dtype, window, cu_seqlens):
 
 
 def _random_cu_seqlens(rng, total):
-    # Documents covering a prefix of the sequence (the rest is the padding tail), or all of it.
     end = total if rng.random() < 0.5 else rng.randint(1, total)
     cuts = sorted(rng.sample(range(1, end), min(rng.randint(0, 5), end - 1))) if end > 1 else []
     return torch.tensor([0, *cuts, end], dtype = rng.choice([torch.int32, torch.int64]))
@@ -54,7 +50,7 @@ def test_mask_is_bitwise_equal_to_the_reference():
 
 
 class _PeakBytes(TorchDispatchMode):
-    """Peak bytes of live tensor storages created inside the mode (views share their base's storage)."""
+    """Peak bytes of live tensor storages created inside the mode; views share storage."""
 
     def __init__(self):
         super().__init__()
@@ -106,22 +102,18 @@ def _peak_per_element(build, total, window, cu_seqlens):
 def test_mask_peak_memory_has_no_int64_square(window, packed):
     total = 4096
     cu_seqlens = torch.tensor([0, 1000, 2500, total - 3]) if packed else None
-    # 3 B per element: fp16 output (2 B) plus one bool; old windowed 10 B, unwindowed 4 B.
+    # 3 B per element: fp16 output (2 B) plus one bool.
     bound = 3.1
     assert _peak_per_element(uh._whole_sequence_mask, total, window, cu_seqlens) < bound
     reference = _peak_per_element(_reference_mask, total, window, cu_seqlens)
-    assert reference > bound  # the tracker sees what it is meant to bound
+    assert reference > bound
 
 
 @pytest.mark.parametrize("window", [5, 6, 2**31, 2**63 + 1])
 def test_window_at_or_past_the_length_is_plain_causal(window):
-    """A window of T or more removes nothing: the mask equals the causal one, including windows past int64."""
     total = 5
     causal = uh._whole_sequence_mask(total, "cpu", torch.float32, None, None)
     assert torch.equal(uh._whole_sequence_mask(total, "cpu", torch.float32, window, None), causal)
-
-
-# Query-chunked sdpa: the long-sequence replacement for the dense mask.
 
 
 def _sdpa():
@@ -177,8 +169,6 @@ def _dense_and_chunked(
 
 
 def test_chunked_attention_matches_the_dense_mask_in_fp64():
-    """Forward and dq / dk / dv of the chunked, key-cropped path equal the dense mask's: causal, windows
-    shorter and longer than a chunk, packed documents, the cp padding tail, chunk sizes that do not divide T."""
     rng = random.Random(1)
     worst, cropped = 0.0, 0
     for _ in range(24):
@@ -198,7 +188,6 @@ def test_chunked_attention_matches_the_dense_mask_in_fp64():
 
 
 def test_chunked_keys_are_cropped_to_what_the_chunk_can_see():
-    """The key slice of a chunk starts at its first row's document or window start (rounded down to 16)."""
     seen = []
 
     def recording(module, q, k, v, mask, **kwargs):
@@ -208,19 +197,18 @@ def test_chunked_keys_are_cropped_to_what_the_chunk_can_see():
     cu_seqlens = torch.tensor([0, 100, 230])
     _dense_and_chunked(256, 40, cu_seqlens, 64, attention_fn = recording)
     forward, backward = seen[1:5], seen[5:]
-    # Rows 0:64 see keys 0:64; 64:128 from 64 - 39 = 25 -> 16; 128:192 from document start 100 -> 96;
-    # 192:256 from 192 - 39 = 153 -> 144.
+    # Key starts for window 40: 0, 25 -> 16, document start 100 -> 96, 153 -> 144.
     assert forward == [
         (64, 64, (64, 64)),
         (64, 112, (64, 112)),
         (64, 96, (64, 96)),
         (64, 112, (64, 112)),
     ]
-    assert sorted(backward) == sorted(forward)  # checkpoint recomputes each chunk once
+    assert sorted(backward) == sorted(forward)
 
 
 class _SavesMask(torch.autograd.Function):
-    """Attention that keeps its mask for backward, as CUDA's efficient sdpa kernel does with attn_bias."""
+    """Keeps its mask for backward, as CUDA's efficient sdpa kernel does with attn_bias."""
 
     @staticmethod
     def forward(ctx, out, mask):
@@ -256,16 +244,16 @@ def test_chunk_masks_do_not_live_until_backward(checkpointed, monkeypatch):
     assert alive == (0 if checkpointed else 4)
     torch.autograd.grad(out, (q, k, v), g)
     if checkpointed:
-        assert len(masks) == 8  # each chunk's slice rebuilt once in backward
+        assert len(masks) == 8
 
 
 @pytest.mark.parametrize(
     "implementation, total, env, rows",
     [
-        ("sdpa", 8192, {}, 0),  # short: the dense mask, one call
+        ("sdpa", 8192, {}, 0),
         ("sdpa", 8193, {}, 0),  # one chunk would hold the whole mask
         ("sdpa", 16384, {}, 8192),
-        ("sdpa", 8192, {"UNSLOTH_CP_MASK_CHUNK_ROWS": "1024"}, 0),  # the short path stays dense
+        ("sdpa", 8192, {"UNSLOTH_CP_MASK_CHUNK_ROWS": "1024"}, 0),
         ("sdpa", 8193, {"UNSLOTH_CP_MASK_CHUNK_ROWS": "1024"}, 1024),
         ("sdpa", 32768, {}, 4096),
         ("sdpa", 65536, {}, 2048),
@@ -300,9 +288,7 @@ def test_chunk_rows(implementation, total, env, rows, monkeypatch):
 
 
 def test_bf16_key_gradients_sum_over_chunks_in_float32():
-    """dk / dv sum over every chunk that sees a key; summed in bf16 their error would grow with the chunk
-    count (here 6.7e-3 vs the dense mask's 3.8e-3 relative error for dk). With 96 chunks over one long
-    document, summed in float32 they stay at the dense mask's error against float64."""
+    """bf16 dk / dv sums lose accuracy as chunk count grows; float32 sums match the dense mask."""
     total, rows = 768, 8
     cu_seqlens = torch.tensor([0, total - 5])
     fn = _sdpa()

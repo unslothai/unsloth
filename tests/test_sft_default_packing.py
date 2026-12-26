@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""SFT packs text datasets by default when `packing` is unset; explicit settings, collators, streams,
-UNSLOTH_DEFAULT_PACKING=0 and refusing trainers keep padding-free."""
-
 from types import SimpleNamespace
 
 import pytest

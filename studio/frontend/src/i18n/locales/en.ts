@@ -3881,6 +3881,7 @@ export const en = {
             matplotlib: "Matplotlib font cache",
             vllm: "vLLM cache",
             unslothCompiled: "Unsloth compiled modules",
+            mlxDiffusion: "Image models converted for Mac",
             hfXet: "Hugging Face transfer cache",
             hfAssets: "Hugging Face asset cache",
             hfDatasets: "Hugging Face dataset cache",
@@ -7806,6 +7807,7 @@ export const en = {
     skippedUpdates: "Skipped the {components} updates for now",
     vulkanFaster: "Over 10% faster",
     noRestart: "No restart needed",
+    takenBack: "{component} {version} has a fault and was taken back. Update returns to {target}.",
     downloadSize: "{size} download",
     // {change}: "<from backend> → <to backend>".
     backendChange: "{change} backend",
@@ -7824,8 +7826,6 @@ export const en = {
     update: "Update",
     undo: "Undo",
   },
-  // The live prompt and reply figures (Settings > Chat > Display > Generation details), the reply's
-  // timing tooltip and the Run settings "Weight placement" row. Keep GPU, CPU, RAM and VRAM.
   claudeAgent: {
     title: "Claude Agent",
     experimental: "Experimental",
@@ -8223,6 +8223,10 @@ export const en = {
         "No matching DFlash sidecar was found. Place its dflash-*.gguf beside the model, then reload the model.",
       dflashNotFoundRemote:
         "The DFlash sidecar could not be downloaded, so this model is running without speculative decoding. Check network or Hugging Face access, then reload it.",
+      drafterNotPublished:
+        "This model's repository has no {drafter} drafter, so it is running without speculative decoding. Choose Auto or another method in Speculative Decoding.",
+      mtpNotInModel:
+        "This model has neither an MTP head nor an MTP drafter, so MTP is not used. Choose Auto or another method in Speculative Decoding.",
       mtpNotFoundLocal:
         "This local model supports MTP, but no matching drafter file was found. Place its mtp-*.gguf beside the model or in its MTP folder, then reload the model.",
       mtpNotFoundRemote:
@@ -8774,6 +8778,7 @@ export const en = {
       fastVerifyHint: "Speeds up speculative decoding with faster checks of the drafter's tokens. Answers can change slightly from plain decoding, the same way on every run. Applies only when a drafter loads; changing it reloads.",
       ggufHint: "Faster generation. Auto picks the best strategy for the model and platform, or choose one to force it. DSpark and DFlash download a drafter sidecar (about 11 GB and 1.5 GB) and trade VRAM for speed; MTP and ngram do not change output.",
       ggufDraftTokensHint: "Max draft tokens per step. Leave blank for the default (2 or 3, depending on the strategy and device).",
+      noDrafter: "This model has no {drafter} drafter.",
     },
     npu: {
       powerSaver: "Power saver",

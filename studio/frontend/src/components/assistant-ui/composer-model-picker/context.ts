@@ -17,13 +17,11 @@ import { createContext, useContext } from "react";
 export interface ComposerModelPickerSource {
   models: readonly ModelOption[];
   loraModels: readonly LoraModelOption[];
-  /** `loraModels` comes from the chat store, whose refresh mark says when to read its folders again. */
   lorasFromChatStore?: boolean;
   externalModels: readonly ExternalModelOption[];
   onPick: (id: string, meta: ModelSelectorChangeMeta) => void;
   eject: (modelId?: string) => void;
   ejectAll: () => void;
-  /** So a model whose connection is gone keeps its name. */
   externalConnections: readonly ExternalConnectionRef[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -33,11 +31,9 @@ export interface ComposerModelPickerSource {
   onModelsChange: (deleted?: DeletedModelRef) => void;
   deleteDisabled: boolean;
   activeModelConfig: PerModelConfig | null;
-  /** The checkpoint `activeModelConfig` belongs to, when `selection.id` may name it by its public id. */
   activeModelCheckpoint?: string | null;
   loadedContextLength: number | null;
   loaded: boolean;
-  /** A panel opened to browse (Translate): the full list, never collapsed, opening on the models to download. */
   browseOnly?: boolean;
   downloadsDisabled?: boolean;
   clearsTrigger?: boolean;
@@ -45,9 +41,8 @@ export interface ComposerModelPickerSource {
   connectedSettings?: { id: string; open: () => void } | null;
   listsAudioChat?: boolean;
   hiddenIds?: ReadonlySet<string>;
-  /** False where only local models run (the API page): no Connected or provider tabs. */
   connections?: boolean;
-  /** A choice owned outside Chat (Compare, API page): Eject only while `loaded`; reasoning only with `reasoningPane`. */
+  /** Outside Chat: Eject needs `loaded`, reasoning needs `reasoningPane`. */
   selection?: {
     id: string;
     reasoningPane?: ComparePaneKey;
@@ -57,7 +52,6 @@ export interface ComposerModelPickerSource {
     loading?: boolean;
     placeholder?: string;
     chevron?: boolean;
-    /** The settings this selection runs with, seeding its Run settings. */
     config?: PerModelConfig | null;
   };
 }
