@@ -539,6 +539,7 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .diffusion_te_lean import lean_text_encode
 from .diffusion_te_prequant import (
     _dense_component_cached,
     _is_fp8_te_name,
@@ -16949,8 +16950,6 @@ class DiffusionBackend:
 
                     skip_text_encoder_kv_cache(pipe, logger = logger)
                     select_final_hidden_state(pipe, logger = logger)
-                    from .diffusion_te_lean import lean_text_encode
-
                     lean_text_encode(pipe, logger = logger)
                     from .diffusion_qwen_vl_mm_types import forward_mm_token_type_ids
 
@@ -20234,6 +20233,8 @@ class DiffusionBackend:
         import diffusers
 
         pipe = self._from_pipe_no_recast(state.pipe, getattr(diffusers, class_name))
+        # from_pipe copies components, not the base pipe's wrapped methods.
+        lean_text_encode(pipe, logger = logger)
         prompt_cache.install(
             pipe,
             identity = {
@@ -20365,7 +20366,8 @@ class DiffusionBackend:
             pipe = self._from_pipe_no_recast(
                 state.pipe, getattr(diffusers, pipe_cls_name), controlnet = cn_model
             )
-            # from_pipe copies components, not the base pipe's wrapped encode_prompt.
+            # from_pipe copies components, not the base pipe's wrapped methods.
+            lean_text_encode(pipe, logger = logger)
             prompt_cache.install(
                 pipe,
                 identity = {

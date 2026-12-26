@@ -278,6 +278,39 @@ def test_klein_keeps_the_three_states_it_reads_and_is_bitwise(monkeypatch):
     assert lean._klein_layers(Flux2KleinPipeline.__new__(Flux2KleinPipeline), {}) == (9, 18, 27)
 
 
+@pytest.mark.parametrize("route", ["workflow", "controlnet"])
+def test_a_pipeline_made_from_the_loaded_one_is_wrapped_too(monkeypatch, route):
+    """from_pipe drops the wrapper: an inpaint would keep all 28 fp32 states on a small card."""
+    import threading
+    import types
+
+    from core.inference.diffusion import DiffusionBackend
+
+    made = _Klein()
+    stock = made.encode()
+    be = DiffusionBackend()
+    monkeypatch.setattr(be, "_from_pipe_no_recast", lambda pipe, cls, **extra: made)
+    family = types.SimpleNamespace(
+        name = "flux.2-klein",
+        pipeline_class = "Flux2KleinPipeline",
+        controlnet_pipeline_class = "FluxControlNetPipeline",
+        controlnet_model_class = "FluxControlNetModel",
+    )
+    state = types.SimpleNamespace(
+        family = family, repo_id = "r", pipe = types.SimpleNamespace(), device = "cpu"
+    )
+    be._state = state
+    if route == "workflow":
+        pipe = be._workflow_pipe(state, "Flux2KleinInpaintPipeline", "inpaint")
+    else:
+        be._cn_models["c"] = torch.nn.Linear(2, 2)
+        resolved = types.SimpleNamespace(id = "c", path = "c", is_local = True)
+        pipe = be._controlnet_pipe(state, resolved, threading.Event())
+    before = sel.call_count()
+    _bitwise(pipe.encode(), stock)
+    assert pipe is made and sel.call_count() == before + 1
+
+
 def test_other_pipelines_are_left_alone():
     class _Other:
         text_encoder = torch.nn.Linear(2, 2)
