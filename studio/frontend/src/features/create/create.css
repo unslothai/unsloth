@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
 
-/* Rows whose corners follow their menu's. */
 /* In the layer of the rule it outranks: an important rule outside every layer loses to one inside. */
 @layer utilities {
   .create-menu.create-menu.create-menu[data-slot] {
@@ -22,7 +21,6 @@
   border-radius: calc(10px * var(--ui-space-scale, 1)) !important;
 }
 
-/* One line a row, each a pill, in a menu whose corners go around them. */
 @layer utilities {
   .create-menu.create-menu.create-menu.create-pill-menu[data-slot] {
     border-radius: calc(24px * var(--ui-space-scale, 1)) !important;
@@ -33,7 +31,6 @@
   padding-inline: calc(14px * var(--ui-space-scale, 1));
 }
 
-/* Clear of the control it came from, which the app's selects otherwise touch. */
 .create-menu[data-slot="select-content"][data-side="bottom"] {
   margin-top: calc(5px * var(--ui-space-scale, 1));
 }
@@ -41,8 +38,6 @@
   margin-bottom: calc(5px * var(--ui-space-scale, 1));
 }
 
-/* Its own surface: the bar behind it has the same grey. */
-/* The prompt bar, the pictures and the top bar's buttons all end this far in. */
 [data-media-rail-root] {
   --create-edge: calc(1.5rem * var(--ui-space-scale, 1));
   --create-panel-pad: calc(24px * var(--ui-space-scale, 1));
@@ -57,7 +52,6 @@
     var(--create-air)
   );
 }
-/* The bar shares its row with the sidebar's own buttons there, so it keeps their height. */
 [data-media-rail-root]:has([data-create-header="shared"]) {
   --create-air: 0px;
 }
@@ -68,7 +62,6 @@
   }
 }
 
-/* From edge to edge of what is above it, and in the middle of that where there is room to be. */
 .create-dock {
   --from: calc(var(--wall-rail, var(--tool-rail, 0px)) + var(--create-edge));
   --to: calc(var(--tool-strip, 0px) + var(--create-edge));
@@ -82,7 +75,6 @@
     color-mix(in srgb, var(--foreground) 9%, transparent);
 }
 
-/* The tool menu is in the middle, and moves up only as far as a short window needs to clear the prompt bar at rest: a bar that grows does not move it. */
 .create-rail-clear {
   --dock: calc(140px * var(--ui-space-scale, 1));
   bottom: clamp(
@@ -97,7 +89,6 @@
   );
 }
 
-/* Clear glass over pictures of any colour: what is behind is lit towards the theme, so the icons stay readable. */
 .create-rail-over {
   --tint: 42%;
   background-color: color-mix(in oklab, var(--card) var(--tint), transparent);
@@ -114,7 +105,6 @@
     rgb(255 255 255 / 0.16), inset 0 0 0 1px
     color-mix(in srgb, var(--foreground) 10%, transparent);
 }
-/* Words need more than icons do. */
 .create-rail-over:is(:hover, :focus-within) {
   --tint: 62%;
 }
@@ -122,7 +112,6 @@
   color: var(--foreground);
 }
 
-/* A narrow bar has room for the icons only, and shows that there are more past its edge. */
 @container composer (width < 44rem) {
   .create-chips {
     padding-right: calc(14px * var(--ui-space-scale, 1));
@@ -151,7 +140,6 @@
     rgb(0 0 0 / 0.8);
 }
 
-/* A list too long to show at once fades at both ends; the padding keeps its first and last rows clear of that. */
 .create-menu-long[data-slot] > [data-slot="dropdown-menu-viewport"] {
   padding-block: 10px;
   margin-block: calc(-6px * var(--ui-space-scale, 1));
@@ -165,12 +153,10 @@
   );
 }
 
-/* The dark segment is the popover's own grey. */
 .dark .create-popover .hub-tab-toggle-pill {
   background-color: rgb(255 255 255 / calc(0.12 * var(--contrast-wash-gain, 1)));
 }
 
-/* The space over the bar belongs to whatever just opened there. */
 .create-notice:has(~ .create-composer [aria-expanded="true"]) {
   visibility: hidden;
 }
@@ -240,7 +226,6 @@
   transform-origin: center;
 }
 
-/* Each camera tile plays its own move, there and back; with motion off it rests where the move ends. */
 @keyframes idea-push {
   from {
     transform: scale(1);

@@ -292,9 +292,7 @@ function reuseConvertInputs(clip: AudioGalleryClip) {
   }
 }
 
-/** Tools with a box to type in, so there is somewhere for speech to go. */
 const SPOKEN: ReadonlySet<string> = new Set(["speak", "clone", "music", "edit"]);
-/** Tools whose words are worth keeping for next time. */
 const TYPED: ReadonlySet<string> = new Set(["speak", "clone", "music"]);
 const isSpoken = (item: LibraryItem) => promptKindOf(item) === "audio";
 
@@ -356,7 +354,6 @@ export function AudioPage({
   const modeRef = useRef(mode);
   modeRef.current = mode;
 
-  // A refused run that needs a model option opens the panel that has it.
   const setAdvancedOpen = useCreateView((s) => s.setPanelOpen);
   const setViewing = useCreateView((s) => s.setViewing);
   const [advancedSlot, setAdvancedSlot] = useState<HTMLElement | null>(null);
@@ -822,7 +819,6 @@ export function AudioPage({
     loadMore,
     loadingMoreRef,
     selectClip,
-    // Speech and songs open in the viewer; the other tools show their own output.
     onItemOpened: useCallback(
       (clip: AudioGalleryClip) => {
         const made = clipWorkflow(clip);
@@ -2055,7 +2051,6 @@ export function AudioPage({
       />
       <CreateHeader kind="audio" tools={tools} onHome={stageShown ? showWall : undefined}
       >
-        {/* Transcribe keeps all it offers in the prompt bar. */}
         <WallControls kind="audio" wall={!stageShown} settings={mode !== "transcribe"} />
       </CreateHeader>
       <RailAdvancedSlot.Provider value={advancedSlot}>
@@ -2069,7 +2064,6 @@ export function AudioPage({
             tools={(item) => (
               <WithClip id={fileIdOf(item.id)} clips={clips}>
                 {(clip) => (
-                  // Each of these goes on elsewhere on the page; the one that opens a submenu does not yet.
                   <div
                     className="contents"
                     onClick={(event) =>

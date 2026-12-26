@@ -51,11 +51,9 @@ function saveCollapsibleOpen(label: string, open: boolean) {
   }
 }
 
-/** The hairline over a section. */
 export const SECTION_LINE =
   "border-t border-[rgb(0_0_0_/_calc(0.13*var(--contrast-edge-gain,1)))] dark:border-[rgb(255_255_255_/_calc(0.09*var(--contrast-edge-gain,1)))]";
 
-/** A titled block of a settings panel, under a hairline. Chat's run settings and the media pages share it. */
 export function CollapsibleSection({
   label,
   stateKey = label,
@@ -85,10 +83,8 @@ export function CollapsibleSection({
   /** Opens the section and scrolls it into view, whatever was saved; onRevealed then clears it. */
   reveal?: boolean;
   onRevealed?: () => void;
-  /** Keeps half-typed fields while closed, and drops the whole section while its content is empty. */
   keepMounted?: boolean;
   bodyClassName?: string;
-  /** Held elsewhere instead of remembered here. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {

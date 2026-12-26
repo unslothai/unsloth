@@ -18,13 +18,10 @@ import { buildShortRequest } from "@/features/chat/utils/chat-title";
 export interface PromptWriter {
   id: string;
   name: string;
-  /** Where it runs, when that is not this computer. */
   provider: string | null;
-  /** Whether it can look at a picture. */
   sees: boolean;
 }
 
-/** A picture to describe, or a few words to fill out. */
 export type PromptSource = { picture: string } | { words: string };
 
 const MEDIUM = {

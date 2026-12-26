@@ -7,7 +7,6 @@ import { useLibraryStore } from "@/features/library/store";
 
 import { type WallMedia, pastPrompts } from "./wall-items";
 
-/** Up in an empty prompt brings back the last one, and again the one before, as a shell does. */
 export function usePromptHistory(
   kind: WallMedia,
   setPrompt: (prompt: string) => void,
@@ -24,7 +23,6 @@ export function usePromptHistory(
     )
       return false;
     const { value } = event.currentTarget;
-    // Edited since: the arrows move through the text again.
     if (value !== "" && value !== recalled.current?.text) return false;
     const past = pastPrompts(useLibraryStore.getState().items, kind);
     const from = value === "" ? -1 : (recalled.current?.at ?? -1);

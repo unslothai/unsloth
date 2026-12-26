@@ -195,7 +195,6 @@ function GalleryArrow({
   );
 }
 
-/** A labelled button in the viewer's top bar. */
 export function ViewerPill({
   icon,
   label,
@@ -208,9 +207,7 @@ export function ViewerPill({
   icon: IconSvgElement;
   label: string;
   floating?: boolean;
-  /** Past the usual ones: gives up its label first. */
   extra?: boolean;
-  /** Opens a list. */
   menu?: boolean;
 } & ComponentProps<"button">) {
   return (
@@ -264,7 +261,6 @@ export function MediaViewer({
   media: boolean;
   noun: MediaNoun;
   actions: MediaViewerActions;
-  /** Stands in for the Edit button, where there is more than one way to edit. */
   tools?: ReactNode;
   extra?: ReactNode;
   moreItems?: ReactNode;
@@ -277,7 +273,6 @@ export function MediaViewer({
   itemKey?: string;
   closeOnPictureClick?: boolean;
   editor?: ViewerEditor;
-  /** A bar under the lightbox's picture, where the edit tools would be. */
   footer?: ReactNode;
   children: ReactNode;
 }) {
@@ -570,7 +565,6 @@ export function MediaViewer({
             <div
               className="absolute inset-0 flex"
               onClick={(event) => {
-                // That click only put the new name down.
                 if (pressedRenaming.current) return;
                 const target = event.target;
                 const picture = target instanceof HTMLImageElement || target instanceof HTMLVideoElement;
@@ -651,7 +645,6 @@ export function MediaViewer({
               <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-2">
                 {tools ? null : editButton}
                 {(tools || extra) && (
-                  // A phone's top bar is full, and Close must stay on it.
                   <div className="flex items-center gap-2 max-sm:absolute max-sm:right-3 max-sm:top-15">
                     {tools}
                     {extra}

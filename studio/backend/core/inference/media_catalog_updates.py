@@ -499,7 +499,6 @@ def built_in_recipes() -> dict[str, Any]:
 
     def recipe(steps: int, guidance: float, fast: Optional[float]) -> dict[str, Any]:
         out = {"steps": steps, "guidance": guidance}
-        # What a few-step build of a full-length row runs at; absent on a row no name hint changes.
         return out if fast is None else {**out, "fastGuidance": fast}
 
     def video_recipe(steps: int, guidance: float) -> dict[str, Any]:

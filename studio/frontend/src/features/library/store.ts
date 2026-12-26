@@ -38,7 +38,6 @@ interface LibraryState {
   error: string | null;
   refresh: () => Promise<void>;
   patchItem: (id: string, patch: ItemPatch) => Promise<void>;
-  /** Shows a gallery change at once; the request that makes it runs behind. */
   patchMedia: (
     ids: readonly string[],
     patch: { archived?: boolean; orderAt?: number },

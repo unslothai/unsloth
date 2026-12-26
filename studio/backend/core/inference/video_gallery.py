@@ -868,7 +868,6 @@ def list_videos(
     """Newest first, or where it was dragged; archived selects one shelf, does not widen it; valid filters run before slicing so has_more counts accepted clips"""
     try:
         directory = gallery_dir()
-        # Shelf split and sort use stems only, before any stat or sidecar read.
         flags, clips = _listed_mp4s(directory, archived)
     except OSError:
         return []
@@ -959,7 +958,6 @@ def delete(video_id: str) -> bool:
         _sidecar_path(video_id).unlink()
     except OSError:
         pass
-    # Drop the flags with the pair, so the id cannot hand stale flags to anything.
     gallery_flags.forget(gallery_dir(), [video_id])
     return True
 

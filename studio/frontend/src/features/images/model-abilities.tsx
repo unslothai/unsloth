@@ -18,7 +18,6 @@ function Ability({ icon, label }: { icon: IconSvgElement; label: string }) {
   );
 }
 
-/** What a model does and in how many steps, each in its own column down the list. */
 export function ModelAbilities({ creates, edits, steps }: ModelNote) {
   return (
     <span className="flex items-center gap-2 self-center text-muted-foreground">

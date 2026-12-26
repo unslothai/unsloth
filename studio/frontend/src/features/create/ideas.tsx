@@ -76,13 +76,9 @@ const DESCRIBE_IMAGE_SIDE = 1024;
 type View = "home" | "picture" | "words" | "again" | "saved";
 
 interface Written {
-  /** Null once an earlier prompt was put back, which nothing has to write. */
   source: PromptSource | null;
-  /** From the saved prompts, rather than an earlier result. */
   saved?: boolean;
-  /** What the line says instead of naming where the words came from. */
   note?: string;
-  /** What the prompt said before, for Undo. */
   before: string;
   writing: boolean;
 }
@@ -90,7 +86,6 @@ interface Written {
 const canWrite = (writers: readonly PromptWriter[], source: PromptSource) =>
   "picture" in source ? writers.filter(({ sees }) => sees) : writers;
 
-/** Everything Ideas puts into the prompt box, and the way back out of it. */
 export function usePromptIdeas({
   kind,
   active,
@@ -98,7 +93,6 @@ export function usePromptIdeas({
   prompt,
   setPrompt,
 }: {
-  /** What the box makes; sound takes no pictures and no looks. */
   kind: IdeaKind | "audio" | "music";
   active: boolean;
   generating: boolean;
@@ -124,14 +118,12 @@ export function usePromptIdeas({
     return () => request.abort();
   }, [open, sound]);
   useEffect(() => () => run.current?.abort(), []);
-  // Typing, clearing or reusing another prompt ends the writing instead of being written over.
   useEffect(() => {
     if (mine.current.has(prompt)) return;
     mine.current = new Set([prompt]);
     run.current?.abort();
     setWritten(null);
   }, [prompt]);
-  // Once used, it is the prompt like any other.
   useEffect(() => {
     if (generating) setWritten(null);
   }, [generating]);
@@ -149,7 +141,6 @@ export function usePromptIdeas({
     const request = new AbortController();
     run.current = request;
     mine.current = new Set([prompt]);
-    // A dropped picture gets here without the list having been opened.
     const found = writers ?? (await listPromptWriters(request.signal));
     if (request.signal.aborted) return;
     setWriters(found);
@@ -266,7 +257,6 @@ function StartCard({
   );
 }
 
-// The picture every tile is cut from, in cells.
 const SHEET = { columns: 8, rows: 4 };
 
 function PartTile({
@@ -335,7 +325,6 @@ function PartTile({
   );
 }
 
-/** Pictures that add words to the prompt under them, and take them out again. */
 function PromptParts({
   ideas,
   groups,
@@ -383,7 +372,6 @@ function PromptParts({
                 Opens Edit
               </span>
             )}
-            {/* Keeps its room, so the tabs stay where they are. */}
             <Button
               type="button"
               variant="ghost"
@@ -525,7 +513,6 @@ function PromptRow({
   onPick,
 }: {
   text: string;
-  /** Shown over the words where someone gave it one. */
   name?: string;
   item?: LibraryItem;
   kind: PromptKind;
@@ -575,7 +562,6 @@ function PromptRow({
 }
 
 const PAGE = 20;
-/** Fewer than this are quicker to read than to search. */
 const SEARCHABLE = 6;
 
 function PromptSearch({
@@ -747,12 +733,9 @@ export function IdeasButton({
   onChange,
 }: {
   ideas: Ideas;
-  /** Takes a change to the tool that makes it, off where the box takes changes itself. */
   onChange?: (words: string) => void;
-  /** Off where a picture has nothing to say, as for a change to one. */
   onFile?: (file: File) => void;
   onItem?: (item: LibraryItem) => void;
-  /** Which earlier results have words for this box; off where none do. */
   again?: false | ((item: LibraryItem) => boolean);
 }) {
   const button = useRef<HTMLButtonElement>(null);
@@ -776,7 +759,6 @@ export function IdeasButton({
   const loadSaved = useSavedPrompts((s) => s.load);
   const [managing, setManaging] = useState(false);
   const open = view !== null;
-  // Chat edits the same prompts.
   useEffect(() => {
     if (open && !managing) void loadSaved();
   }, [open, managing, loadSaved]);
@@ -848,7 +830,6 @@ export function IdeasButton({
             }
           />
         )}
-        {/* Nothing to say while one model on this computer does it. */}
         {onFile &&
           typed &&
           (writers ?? []).some(({ provider }) => provider !== null) && (
@@ -961,7 +942,6 @@ const LINE_BUTTON = "h-8 rounded-full px-3 text-ui-13 font-medium";
 const focusPrompt = (from: HTMLElement | null) =>
   from?.closest("form")?.querySelector("textarea")?.focus();
 
-/** Over the prompt while it is written, then until it is undone, typed into or used. */
 export function IdeasLine({ ideas }: { ideas: Ideas }) {
   const { written } = ideas;
   if (!written) return null;

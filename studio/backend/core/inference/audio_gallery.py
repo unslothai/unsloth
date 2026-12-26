@@ -483,7 +483,6 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
-# (order key, id), newest first.
 GalleryCursor = tuple[float, str]
 
 

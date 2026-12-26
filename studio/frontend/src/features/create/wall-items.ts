@@ -6,7 +6,6 @@ import type { LibraryItem } from "@/features/library";
 import { matchesSearch, searchTerms } from "@/lib/search-match";
 
 export type WallMedia = "image" | "video" | "audio";
-/** Pictures made from a prompt, or from another picture. */
 export type WallOrigin = "all" | "created" | "edits";
 
 export const wallMedia = (id: string): WallMedia | null => {
@@ -30,7 +29,6 @@ const withoutExtension = (name: string) =>
 export const wallPrompt = (item: LibraryItem): string =>
   item.media?.prompt || withoutExtension(item.fileName ?? item.name);
 
-/** The name it was given, or the prompt that stands in for one. */
 export function wallName(item: LibraryItem): string {
   const own = item.fileName ?? item.name;
   if (item.name === own) return wallPrompt(item);
@@ -48,7 +46,6 @@ export const hasFavoriteImages = (
   favorites.size > 0 &&
   wallItems(items, { kind: "image", starred: favorites }).length > 0;
 
-/** What was made here, newest first, each prompt once. */
 export function pastPromptItems(
   items: readonly LibraryItem[],
   kind: WallMedia,
@@ -80,7 +77,6 @@ export const pastPrompts = (
 const placeOf = (item: LibraryItem) =>
   item.media?.orderAt ?? item.createdAt / 1000;
 
-/** Generated media, newest first or wherever it was dragged. A split song is one tile, not one per stem. */
 export function wallItems(
   items: readonly LibraryItem[],
   {
@@ -145,7 +141,6 @@ export const wallStacks = (
     versions: versions.map((version) => version.item),
   }));
 
-/** A song's tile stands for every stem. */
 export const tileMembers = (
   item: LibraryItem,
   items: readonly LibraryItem[],

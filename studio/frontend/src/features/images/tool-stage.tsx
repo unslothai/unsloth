@@ -20,7 +20,6 @@ const SIDES = [
   ["right", "top-1/2 -translate-y-1/2 left-full ml-2"],
 ] as const;
 
-/** The picture inside the canvas it will grow to; each side switches on and off right there. */
 export function ExtendPreview({
   src,
   width,

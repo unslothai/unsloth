@@ -31,7 +31,6 @@ export interface FormSettings {
 }
 
 export interface ModelSettings {
-  /** What the model starts from: the user's own settings, else the recommended ones. */
   start: Recipe;
   recommended: Recipe;
 }
@@ -47,7 +46,6 @@ export function modelSettings(
   };
 }
 
-/** `modelSettings`, kept current as the server's list and the saved settings arrive. */
 export function useModelSettings(
   kind: Kind,
   model: ModelRef | null,
@@ -58,7 +56,6 @@ export function useModelSettings(
   return model ? modelSettings(kind, model, reported) : null;
 }
 
-/** The loaded model as a pick names it, so both find the same saved settings. */
 export function loadedModelRef(
   status:
     | {
@@ -77,7 +74,6 @@ export function loadedModelRef(
   return repoId ? { repoId, filename: status?.gguf_filename, family } : null;
 }
 
-/** "unsloth/FLUX.2-klein-4B-GGUF" -> "FLUX.2-klein-4B" */
 export function modelShortName({ repoId, filename }: ModelRef): string {
   const base = (text: string) =>
     text.split(/[\\/]/).filter(Boolean).pop() ?? "";
@@ -110,7 +106,6 @@ function settingsText({
 
 const toastId = (kind: Kind) => `${kind}-model-settings`;
 
-/** Says that a newly picked model replaced the form's settings, and offers the old ones back. */
 export function announceModelSettings(
   kind: Kind,
   model: ModelRef,
@@ -144,7 +139,6 @@ const HINT: Record<Recipe["source"], string> = {
     "Unsloth does not know this model, so these are typical values. If results look wrong, try more steps or a higher guidance.",
 };
 
-/** Where the current settings come from, with a way back to them and a way to keep changed ones. */
 export function ModelSettingsBar({
   kind,
   model,
@@ -267,7 +261,6 @@ export function ModelSettingsBar({
   );
 }
 
-/** Beside a slider that moved away from the model's own value. */
 export function ResetValue({
   label,
   value,

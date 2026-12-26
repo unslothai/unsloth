@@ -265,7 +265,6 @@ export interface DiffusionLoadRequest {
   allow_oversized_load?: boolean;
 }
 
-/** The full settings a quick, small render stands for. */
 export interface DraftSpec {
   width: number;
   height: number;
@@ -849,7 +848,6 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
   );
 }
 
-/** Archive or restore one image; omitted flags are left alone. Returns the new record. */
 export async function setGalleryImageFlags(
   id: string,
   flags: { archived?: boolean },

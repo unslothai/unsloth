@@ -43,7 +43,6 @@ export const CLIP_ROW_DURATION =
 
 export const CLIP_ROW_MENU = "absolute inset-y-0 end-2.5 flex items-center";
 
-/** Marks a favorite in a row. */
 export function ClipStar() {
   return (
     <HugeiconsIcon

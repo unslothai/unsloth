@@ -138,7 +138,6 @@ export function cornerInsetScope(
 export const COMPOSER_CLEARANCE_VAR = "--studio-composer-clearance";
 // The collapsed download button's column: 16px inset, 44px button, 16px of air.
 const CORNER_RAIL_COLUMN = 76;
-// The same air on both sides of any other card in the rail.
 const CORNER_CARD_AIR = 32;
 const composerClearances = new Map<object, number>();
 

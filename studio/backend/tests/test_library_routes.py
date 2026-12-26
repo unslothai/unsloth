@@ -729,7 +729,6 @@ def test_what_was_pinned_is_a_favorite_from_the_first_listing(client, monkeypatc
     favorites = body.get("ids") or [i["id"] for i in body["items"] if i["favorite"]]
     assert favorites == [f"image:{pinned}"] and other
     assert gallery_flags.read(image_gallery.gallery_dir()) == {}
-    # Taken out of favorites, it stays out.
     client.patch("/api/library/items", json = {"id": f"image:{pinned}", "favorite": False})
     assert client.get("/api/library/favorites").json()["ids"] == []
 
@@ -748,7 +747,6 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     assert (item["source"], item["createdAt"]) == ("generated", 1_700_000_000_000)
     item = items[f"video:{video}"]
     assert (item["name"], item["contentType"]) == ("A calm sea.mp4", "video/mp4")
-    # What the wall lays a tile out and orders it with.
     assert item["media"].pop("orderAt") > 0
     assert item["media"] == {
         "width": 1,

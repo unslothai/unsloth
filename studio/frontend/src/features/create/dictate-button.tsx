@@ -21,7 +21,6 @@ const promptOf = (button: HTMLElement | null) =>
     ?.closest(".create-composer")
     ?.querySelector<HTMLTextAreaElement>("textarea:not(:disabled)") ?? null;
 
-/** Chat's microphone: what is said goes to the end of the prompt bar's first box. */
 export function DictateButton({
   active,
   className,

@@ -22,7 +22,6 @@ import { DEFAULT_PRESET_NAME } from "./preset-policy";
 import type { MediaGenerationKind } from "./types";
 import { Tick02Icon } from "@/lib/tick-icon";
 
-// Reads as the app's menus do: an icon, then what it does.
 const ACTION =
   "flex h-9 w-full items-center gap-2.5 rounded-full px-3 text-left text-ui-13 transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50";
 
@@ -38,7 +37,6 @@ interface MediaGenerationPresetControlProps {
   onImportFromFile?: () => void;
   importLabel?: string;
   onPasteParameters?: () => void;
-  /** A field across the settings panel instead of a chip. */
   wide?: boolean;
 }
 

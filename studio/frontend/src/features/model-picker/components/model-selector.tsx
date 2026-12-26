@@ -146,9 +146,7 @@ interface ModelSelectorProps {
   /** Trigger text when nothing is loaded. Defaults to "Select model"; task pages name what they
    *  pick so it reads as separate from the chat model. */
   placeholder?: string;
-  /** Says this instead of the model's name, where picking one is the thing to do. */
   triggerLabel?: string;
-  /** The side of the trigger the panel lines up with. */
   align?: "start" | "end";
 }
 

@@ -13,25 +13,20 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 
-/** What the prompt is for: a picture, a clip, or a change to a picture. */
 export type IdeaKind = "image" | "video" | "edit";
 
 export interface PromptPart {
   label: string;
-  /** The words it puts in the prompt. */
   words: string;
   /** Column and row of its picture in idea-tiles.webp. */
   tile: readonly [number, number];
-  /** How the picture moves, for a camera, and its sign for when nothing may. */
   move?: string;
   icon?: IconSvgElement;
-  /** Recolours the picture, for a change of colour. */
   tint?: string;
 }
 
 export interface PartGroup {
   label: string;
-  /** Changes go together; a look or a light replaces the one before. */
   many?: boolean;
   parts: readonly PromptPart[];
 }
@@ -136,7 +131,6 @@ const CAMERA: PartGroup = {
     },
   ],
 };
-/** Edit has these alone; Create leads to them. */
 export const CHANGES: PartGroup = {
   label: "Changes",
   many: true,
@@ -185,7 +179,6 @@ function withoutPart(prompt: string, { words }: PromptPart): string {
   return before.trim() ? before + after : after.replace(/^[\s,.;]+/, "");
 }
 
-/** Adds the part's words to the end of the prompt, or takes them out again. */
 export function togglePart(
   prompt: string,
   part: PromptPart,
@@ -198,7 +191,6 @@ export function togglePart(
   return `${start}${group.many ? ". " : ", "}${part.words}`;
 }
 
-/** One part from every group, each different from what is there. */
 export const shuffleParts = (
   prompt: string,
   groups: readonly PartGroup[],

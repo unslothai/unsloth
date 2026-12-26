@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export interface WallRow {
-  /** Index of the row's first tile, and one past its last. */
   from: number;
   to: number;
   top: number;
@@ -13,7 +12,6 @@ export interface WallRow {
 const MIN_RATIO = 0.5;
 const MAX_RATIO = 2.6;
 
-/** Rows of whole tiles that share a height and fill `width`. A short last row keeps the asked height. */
 export function justifiedRows(
   ratios: readonly number[],
   width: number,
@@ -80,7 +78,6 @@ export function balancedRows(
   return rows;
 }
 
-/** Even cells, for tiles with no shape of their own. */
 export function gridRows(
   count: number,
   width: number,
@@ -104,7 +101,6 @@ export function gridRows(
   });
 }
 
-/** The rows a viewport shows, with one screen of slack either side. */
 export function visibleRows(
   rows: readonly WallRow[],
   scrollTop: number,
@@ -115,6 +111,5 @@ export function visibleRows(
   return rows.filter((row) => row.top + row.height >= min && row.top <= max);
 }
 
-/** Tiles grow with a very wide wall, slower than it does, so a big screen shows bigger pictures and more of them. */
 export const wideScale = (width: number) =>
   Math.min(1.6, Math.max(1, Math.sqrt(width / 1400)));

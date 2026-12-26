@@ -104,12 +104,10 @@ import {
 } from "./wall-layout";
 import { WallTileMenu } from "./wall-tile-menu";
 
-/** A result still being made: it takes its place on the wall at once. */
 export interface WallPending {
   id: string;
   ratio: number;
   label: string;
-  /** 0 to 1; null while the run has not started counting. */
   progress: number | null;
   preview?: string;
 }
@@ -118,7 +116,6 @@ const GAP = 8;
 const NOTHING: ReadonlySet<string> = new Set();
 const TILE_NOTE =
   "pointer-events-none rounded-full bg-black/60 px-2 py-0.5 text-ui-11 font-medium tabular-nums text-white";
-/** A bare white icon: the shade behind it is the picture's own, darkened while the tile is pointed at. */
 const TILE_BUTTON =
   "grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-white shadow-none outline-none drop-shadow-[0_1px_2px_rgb(0_0_0/0.6)] backdrop-blur-none transition-transform hover:scale-115 hover:bg-transparent hover:text-white focus-visible:bg-transparent focus-visible:ring-2 focus-visible:ring-white aria-expanded:bg-transparent aria-expanded:text-white motion-reduce:transition-none motion-reduce:hover:scale-100 dark:hover:bg-transparent dark:focus-visible:bg-transparent";
 const TILE_SHADE =
@@ -360,7 +357,6 @@ const WallTile = memo(function WallTile({
       type="button"
       data-open=""
       aria-label={`${picking ? "Select" : "Open"}: ${name || media}`}
-      // A prompt is a paragraph; a given name fits a hint.
       title={item.name === (item.fileName ?? item.name) ? undefined : name}
       aria-pressed={picking ? ticked : undefined}
       onClick={(event) => onPress(item, event)}
@@ -369,7 +365,6 @@ const WallTile = memo(function WallTile({
         keyboard &&
           "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         ticked && "ring-3 ring-foreground",
-        // Over the play button too, so a tap anywhere picks.
         picking && "z-20",
       )}
     />
@@ -617,14 +612,12 @@ function ExampleTile({
   );
 }
 
-/** A tool that needs a picture is open: an example is one to work on. */
 export interface ToolStart {
   label: string;
   icon: IconSvgElement;
   onPick: (example: WallExample) => void;
 }
 
-/** Generated media, newest first: the page's own kind, or all of it. */
 export function MediaWall({
   active,
   kind,
@@ -641,14 +634,11 @@ export function MediaWall({
   kind: WallMedia;
   pending: readonly WallPending[];
   onEnhance?: (item: LibraryItem) => void;
-  /** The one thing to do next with a tile of the page's own. */
   action?: (item: LibraryItem) => WallAction | null;
-  /** Entries only the owning page can offer. */
   menuItems?: (item: LibraryItem) => ReactNode;
   examples?: readonly WallExample[];
   onExample?: (example: WallExample, use: ExampleUse) => void;
   toolStart?: ToolStart;
-  /** Instead of the examples, or under them. */
   empty: ReactNode;
 }) {
   const all = useLibraryStore((s) => s.items);
@@ -682,13 +672,11 @@ export function MediaWall({
     };
   }, [active, refresh]);
 
-  // Left for a tool or another page, the tab is closed: coming back starts from all the images.
   useEffect(
     () => (active && kind === "image" ? () => openFavorites(false) : undefined),
     [active, kind, openFavorites],
   );
 
-  // A finished tile keeps its place until the result it stands for has loaded.
   const [settling, setSettling] = useState<readonly WallPending[]>([]);
   const lastRunning = useRef(running);
   useLayoutEffect(() => {
@@ -739,7 +727,6 @@ export function MediaWall({
   const [fresh, setFresh] = useState<ReadonlySet<string>>(NOTHING);
   const unseen = items.filter(({ id }) => !seen.has(id));
   if (unseen.length > 0) {
-    // The first ones are the wall itself, not news.
     setFresh(seen.size > 0 ? new Set(unseen.map(({ id }) => id)) : NOTHING);
     setSeen(new Set([...seen, ...unseen.map(({ id }) => id)]));
   }
@@ -915,7 +902,6 @@ export function MediaWall({
   const rows = useMemo(() => {
     const height = tileHeight * wideScale(view.width);
     const ratios = pendingRatios.split(",").filter(Boolean).map(Number);
-    // Sounds alone need no more room than their name and wave.
     if (kind === "audio" && items.every(({ id }) => wallMedia(id) === kind))
       return gridRows(
         ratios.length + items.length,
@@ -939,7 +925,6 @@ export function MediaWall({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-gallery-pane="">
-      {/* The pictures end under the top bar, at a line that shows once there are some past it. */}
       <div
         aria-hidden="true"
         data-shown={scrolled || undefined}
@@ -1071,7 +1056,6 @@ export function MediaWall({
         <ExampleViewer examples={offered} onUse={onExample} />
       )}
       {picked.on && (
-        // The bar sits 6rem up from its frame; this one ends just inside the prompt bar.
         <div className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--create-dock-height,180px)-4.75rem)]">
           <StripSelectionBar
             count={pickedItems.length}

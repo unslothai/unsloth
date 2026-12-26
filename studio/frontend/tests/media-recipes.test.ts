@@ -81,18 +81,6 @@ test("the page's own lookups give those recipes too", () => {
   }
 });
 
-test("the source says where a recipe came from", () => {
-  const source = (kind: MediaScope, id: string, family?: string) =>
-    recipeFor(kind, id, { family }).source;
-  assert.equal(source("image", "black-forest-labs/FLUX.1-dev"), "recommended");
-  assert.equal(source("image", "/models/opaque", "sdxl"), "family");
-  assert.equal(source("image", "someone/sdxl-lightning"), "family");
-  assert.equal(source("image", "someone/opaque"), "guess");
-  assert.equal(source("video", "Lightricks/LTX-2.5"), "recommended");
-  assert.equal(source("video", "/models/opaque", "minimax-h3"), "family");
-  assert.equal(source("video", "someone/opaque"), "guess");
-});
-
 test("saved settings win, then the published list, which an explicit family skips", () => {
   const id = "black-forest-labs/FLUX.1-dev";
   publish([

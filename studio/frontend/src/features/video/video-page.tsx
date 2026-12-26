@@ -524,7 +524,6 @@ const FALLBACK_FRAME_OFFSET = 1;
 const FALLBACK_FPS = 24;
 const FALLBACK_DURATION_TARGETS = [1, 2, 3, 5];
 
-// Survives a tab switch.
 const galleryCache: { quant: string | null } = { quant: null };
 
 type VideoExportFormat = "mp4" | "webm" | "gif";
@@ -849,7 +848,6 @@ function ReferenceVideoTrimStatus({
   );
 }
 
-/** The gallery has no single-clip read, so page to it. */
 async function videoRecord(id: string): Promise<GalleryVideo> {
   for (let offset = 0; ; ) {
     const { videos, has_more } = await getVideoGallery(offset, 100);
@@ -1580,7 +1578,6 @@ function VideoGenerator({
 
   const [heldStart, setHeldStart] = useState<VideoStart | null>(null);
   const offeredStart = useVideoStartHandoffStore((s) => s.pending);
-  // What the start picture is for: a still to animate, or a clip's last frame to go on from.
   const [startFrom, setStartFrom] = useState<"animate" | "continue">("animate");
   const [picking, setPicking] = useState<"animate" | "continue" | null>(null);
   const holdStart = useCallback((start: VideoStart, from: "animate" | "continue" = "animate") => {
@@ -1712,7 +1709,6 @@ function VideoGenerator({
     status,
     explicitFamily(resolvedFamilyOverrideSelection(status?.resolved?.family_override)),
   );
-  // What the resident model starts from, even while a pick is pending.
   const {
     steps: residentSteps,
     guidance: residentGuidance,
@@ -2058,14 +2054,12 @@ function VideoGenerator({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- resolvedKey stands for the record
   }, [resolvedKey, failedLoadReseed]);
 
-  // For "Reuse last seed" before this session has made a clip.
   const loadSavedSeed = useCallback(async () => {
     try {
       const { videos } = await getVideoGallery(0, 20);
       const newest = videos.reduce<GalleryVideo | null>((a, b) => (a && a.created_at >= b.created_at ? a : b), null);
       setSavedSeed(typeof newest?.seed === "number" ? newest.seed : null);
     } catch {
-      // Only the shortcut goes without.
     }
   }, []);
   useEffect(() => subscribeGalleryChanged("videos", () => void loadSavedSeed()), [loadSavedSeed]);
@@ -2213,7 +2207,6 @@ function VideoGenerator({
     },
     [restoreSettings],
   );
-  /** A dropped picture is where the next clip starts. */
   const takePicture = useRef<(file: File) => void>(() => {});
   // Desktop: Tauri delivers OS drops as paths and suppresses the DOM drop event.
   const importNativePath = useCallback(
@@ -4611,7 +4604,6 @@ function VideoGenerator({
       }}
     />
   );
-  // Only worth a place at the top when there is something to choose, or this computer cannot make video.
   const runOnFirst = hosted !== null || connectedModels.length > 0 || localRefusal !== null;
   const runOnRow = (
     <VideoRunOn

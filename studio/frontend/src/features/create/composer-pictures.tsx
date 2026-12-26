@@ -27,7 +27,6 @@ export function ComposerPictures({
   pictures,
   onRemove,
 }: {
-  /** `badge` names a picture's part; without one, several are numbered. A sound or a clip has an icon. */
   pictures: readonly {
     src: string | null;
     icon?: IconSvgElement;

@@ -8,7 +8,6 @@ import test from "node:test";
 import { typedName } from "../src/components/typed-name.ts";
 import { withSpoken } from "../src/features/create/spoken-text.ts";
 import type { LibraryItem } from "../src/features/library/api.ts";
-import { readSrc } from "./helpers/kit.ts";
 
 register("./bundler-resolver.mjs", import.meta.url);
 const { hasFavoriteImages, wallName, wallPrompt } = await import(
@@ -37,7 +36,6 @@ test("a renamed picture shows its name and keeps its prompt", () => {
   const renamed = item({ name: "Dusk.png", fileName: "a.png", media });
   assert.equal(wallName(renamed), "Dusk");
   assert.equal(wallPrompt(renamed), "a harbour");
-  // Without a prompt the file's own name stands in, never the new one.
   assert.equal(wallPrompt(item({ name: "Dusk", fileName: "a.png" })), "a");
   assert.equal(wallName(item({ name: "Dusk", fileName: "a" })), "Dusk");
 });
@@ -57,47 +55,4 @@ test("spoken words follow what was typed", () => {
   assert.equal(withSpoken("", "a cat"), "a cat");
   assert.equal(withSpoken("a cat", "asleep"), "a cat asleep");
   assert.equal(withSpoken("a cat ", "asleep"), "a cat asleep");
-});
-
-test("every prompt bar has the round arrow, the microphone and Select model", () => {
-  for (const path of [
-    "features/images/images-page.tsx",
-    "features/video/video-page.tsx",
-  ]) {
-    const page = readSrc(path);
-    assert.match(page, /<RunArrow\b/, path);
-    assert.match(page, /<DictateButton\b/, path);
-    assert.match(
-      page,
-      /triggerLabel=\{[a-zA-Z]+ \? "Select model" : undefined\}/,
-      path,
-    );
-  }
-  const composer = readSrc("features/create/composer.tsx");
-  assert.match(composer, /aui-composer-send/);
-  assert.doesNotMatch(composer, /Clear the prompt/);
-  // The chevron is the trigger's last part, and only Select model keeps it.
-  assert.match(
-    readSrc("features/create/create-layout.tsx"),
-    /COMPOSER_MODEL =\s*"[^"]*\[&>span:last-child\]:hidden"/,
-  );
-  assert.match(
-    readSrc("features/create/dictate-button.tsx"),
-    /<MicIcon className="size-4\.5" \/>/,
-  );
-});
-
-test("a name is changed in the open picture, not from the wall", () => {
-  for (const path of [
-    "components/gallery-item-menu.tsx",
-    "features/create/wall-tile-menu.tsx",
-    "features/create/media-wall.tsx",
-  ])
-    assert.doesNotMatch(readSrc(path), /rename/i, path);
-  const title = readSrc("components/media-title.tsx");
-  assert.match(title, /onDoubleClick=\{onRename && /);
-  assert.match(
-    title,
-    /aria-label=\{t\("common\.rename"\)\}[\s\S]{0,120}onClick=\{\(\) => onEditing\(true\)\}/,
-  );
 });

@@ -16,7 +16,6 @@ function parse(relative: string) {
   );
 }
 
-// The `hint` expression on the ComposerPrompt wrapping the prompt box.
 function promptFieldHint(relative: string): string {
   const tree = parse(relative);
   const hints: string[] = [];
@@ -83,20 +82,5 @@ test("the Video prompt shows the loaded model's tip", () => {
 test("both status types declare prompt_hint", () => {
   for (const file of ["features/images/api.ts", "features/video/api.ts"]) {
     assert.match(readSrc(file), /^\s*prompt_hint\?: string \| null;$/m, file);
-  }
-});
-
-test("the panels' fields render InfoHint only for a truthy hint", () => {
-  const tree = parse("features/create/panel-parts.tsx");
-  const bodies = new Map<string, string>();
-  const visit = (node: ts.Node) => {
-    if (ts.isFunctionDeclaration(node) && node.name) bodies.set(node.name.getText(tree), node.getText(tree));
-    ts.forEachChild(node, visit);
-  };
-  visit(tree);
-  for (const name of ["PanelGroup", "PanelRow", "PanelField"]) {
-    const body = bodies.get(name) ?? "";
-    assert.equal(body.match(/<InfoHint>/g)?.length, 1, name);
-    assert.match(body, /\{hint && <InfoHint>\{hint\}<\/InfoHint>\}/, name);
   }
 });

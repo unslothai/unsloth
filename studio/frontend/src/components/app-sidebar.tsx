@@ -3700,7 +3700,6 @@ export function AppSidebar() {
   };
   const navRowPinned = (item: SidebarNavItemPref) =>
     sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
-  // A media page is temporarily pinned while active without saving the preference.
   const { inline: inlineNavIds, overflow: overflowNavIds } = placeNavRows(
     sidebarNav.map((item) => ({ id: item.id, pinned: navRowPinned(item) })),
     (["audio", "images", "video"] as const).find((id) => navRows[id].active) ?? null,

@@ -298,7 +298,6 @@ export interface GalleryVideo {
   created_at: string;
   // Library state, not recipe; absent on older sidecars.
   archived?: boolean;
-  /** The server's sort key: the drag key, else the file mtime. */
   order_at?: number | null;
 }
 

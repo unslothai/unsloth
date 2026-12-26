@@ -4,7 +4,6 @@
 import { authFetch } from "@/features/auth";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 
-/** What a prompt makes. One written in Chat has none. */
 export type PromptKind = "image" | "video" | "audio" | "music";
 
 export interface PromptEntry {
@@ -14,7 +13,6 @@ export interface PromptEntry {
   createdAt: number;
   updatedAt: number;
   kind?: PromptKind | null;
-  /** The Library item it was saved from. */
   itemId?: string | null;
 }
 

@@ -359,7 +359,6 @@ test("a sidebar row's inset scales on both sides", () => {
 });
 
 test("a scaled settings panel leaves the wall its minimum", () => {
-  // A shrink-0 panel overflowed its split at 200%.
   const layout = readSrc("features/create/create-layout.tsx");
   assert.match(layout, /row\.clientWidth \/ rail\.scale - MAIN_MIN/);
   assert.match(layout, /maxWidth: `\$\{max \* rail\.scale\}px`/);

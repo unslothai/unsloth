@@ -105,7 +105,6 @@ async function takeNative(
   }
 }
 
-/** While a picture is dragged anywhere on the page, the prompt bar offers what to do with it. */
 export function ComposerDrop({
   active,
   targets,

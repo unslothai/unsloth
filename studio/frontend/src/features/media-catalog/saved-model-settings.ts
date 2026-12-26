@@ -32,7 +32,6 @@ function request(init?: RequestInit): Promise<void> {
   return run;
 }
 
-/** Once per session; after a failure the next mount asks again. */
 export function loadSavedModelSettings(): Promise<void> {
   loading ??= request().catch(() => {
     loading = null;
@@ -69,7 +68,6 @@ async function write(
   }
 }
 
-/** False when the server refused; the reason is already on screen. */
 export function saveModelSettings(
   kind: MediaScope,
   repoId: string,

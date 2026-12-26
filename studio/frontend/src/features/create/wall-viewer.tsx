@@ -65,7 +65,6 @@ function ToolsMenu({
                 <DropdownMenuItem
                   key={id}
                   title={hint}
-                  // Without a tool named, an edit goes to whichever one the loaded model has.
                   onClick={() =>
                     void editLibraryImage(
                       navigate,
@@ -104,7 +103,6 @@ function ToolsMenu({
   );
 }
 
-/** The Library's viewer over whatever a Create page shows, walking the wall in its own order. */
 export function WallViewer({
   active,
   kind,
@@ -114,7 +112,6 @@ export function WallViewer({
 }: {
   active: boolean;
   kind: WallMedia;
-  /** What only the owning page can do, for its own kind: buttons, then entries for the Tools and "…" menus. */
   extra?: (item: LibraryItem) => ReactNode;
   tools?: (item: LibraryItem) => ReactNode;
   more?: (item: LibraryItem) => ReactNode;
@@ -164,7 +161,6 @@ export function WallViewer({
 
   const media = item && wallMedia(item.id);
   const own = media === kind;
-  // Speech and songs open here; the other audio tools have a view of their own, with the source beside the result.
   const audioTool =
     own && item && media === "audio" ? audioWorkflow(item) : null;
   const toolView =

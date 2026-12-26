@@ -5,7 +5,6 @@ import type { CSSProperties } from "react";
 import { useUiSpaceScale } from "./use-ui-space-scale";
 import { createPanelWidthStore } from "./use-panel-width.ts";
 
-/** Below this the width and height boxes cut their numbers. */
 export const MEDIA_RAIL_WIDTH_MIN = 300;
 export const MEDIA_RAIL_WIDTH_MAX = 760;
 
@@ -40,7 +39,6 @@ export const MEDIA_RAIL_ROOT_ATTR = "data-media-rail-root";
 export function useMediaRailWidth(kind: MediaRailKind) {
   const store = stores[kind];
   const rail = store.useWidth();
-  // Includes the interface scale.
   const scale = useUiSpaceScale();
   return {
     ...rail,

@@ -10,7 +10,6 @@ export type ImageEditTool = "transform" | "inpaint" | "extend" | "upscale" | "re
 interface ImageEditSource {
   dataUrl: string;
   galleryId?: string;
-  /** The tool to open it in; omitted, whichever one follows instructions. */
   tool?: ImageEditTool;
 }
 

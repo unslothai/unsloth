@@ -18,7 +18,6 @@ import { cn } from "@/lib/utils";
 import { usePictures } from "./use-wall-stacks";
 import { wallName } from "./wall-items";
 
-/** Loads the thumbnail once what holds it is near the screen. */
 export function useNearThumbnail<T extends HTMLElement>(item: LibraryItem) {
   const ref = useRef<T>(null);
   const [near, setNear] = useState(false);
@@ -121,7 +120,6 @@ function UploadTile({
 
 const PAGE = 30;
 
-/** Upload, or pick one already made. */
 export function PictureGrid({
   active,
   kind,
@@ -130,7 +128,6 @@ export function PictureGrid({
 }: {
   active: boolean;
   kind: "image" | "video";
-  /** Off for clips, which come from the gallery. */
   onFile?: (file: File) => void;
   onPick: (item: LibraryItem) => void;
 }) {
@@ -159,7 +156,6 @@ export function PictureGrid({
   );
 }
 
-/** Beside the picture a tool works on: every version of it, and the others to switch to. */
 export function PictureStrip({
   active,
   current,
@@ -178,7 +174,6 @@ export function PictureStrip({
     versions.some(({ id }) => id === current),
   );
   const refresh = useLibraryStore((s) => s.refresh);
-  // A result that has just finished on the stage.
   const unlisted = active && current !== null && at < 0;
   useEffect(() => {
     if (unlisted) void refresh();

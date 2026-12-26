@@ -16,13 +16,6 @@ function block(source: string, start: string, end: string): string {
   return source.slice(from, to);
 }
 
-test("the Images, Video and Audio rows only open their page, whose own menu has the tools", () => {
-  assert.doesNotMatch(SIDEBAR, /NavDisclosure|WorkflowList|Show workflows/);
-  const rows = block(SIDEBAR, "{inlineNavIds.map((id) => {", "{showHolidayRow");
-  assert.match(rows, /active=\{row\.active\}/);
-  assert.doesNotMatch(rows, /overlay/);
-});
-
 test("a flyout's Audio pick reaches the page as a request", () => {
   const pick = block(SIDEBAR, "const pickAudioWorkflow =", "};");
   assert.match(

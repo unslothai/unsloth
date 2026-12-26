@@ -63,7 +63,6 @@ def test_toggling_everything_off_removes_the_entry(gdir):
     ],
 )
 def test_a_corrupt_store_degrades_to_no_flags(gdir, raw):
-    # Losing a flag beats failing to list the gallery, so unreadable stores read empty.
     _store(gdir).write_text(raw, encoding = "utf-8")
     assert flags.read(gdir) == {}
 

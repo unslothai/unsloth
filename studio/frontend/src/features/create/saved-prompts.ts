@@ -34,7 +34,6 @@ const failed = (what: string, error: unknown) =>
     description: error instanceof Error ? error.message : undefined,
   });
 
-/** The prompts Chat keeps, with what each one makes. */
 export const useSavedPrompts = create<SavedPrompts>((set, get) => {
   const put = async (entry: PromptEntry) => {
     turn += 1;
@@ -56,9 +55,7 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
       try {
         const entries = await listPromptEntries();
         if (asked === turn) set({ entries, loaded: true });
-      } catch {
-        // What was there stays; opening the list asks again.
-      }
+      } catch {}
     },
     save: (text, kind, itemId) => {
       const now = Date.now();
@@ -95,7 +92,6 @@ if (typeof window !== "undefined")
     useSavedPrompts.setState({ entries: [], loaded: false });
   });
 
-/** What a prompt is saved as, and a way to change that. */
 export function useSavedPrompt(text: string) {
   const entry = useSavedPrompts((s) => savedAs(s.entries, text));
   return {
@@ -107,7 +103,6 @@ export function useSavedPrompt(text: string) {
   };
 }
 
-/** What a result's prompt makes; null where it is not one to type again. A song's may be its lyrics. */
 export function promptKindOf(item: LibraryItem): PromptKind | null {
   if (!item.media?.prompt?.trim()) return null;
   const media = wallMedia(item.id);
@@ -116,7 +111,6 @@ export function promptKindOf(item: LibraryItem): PromptKind | null {
   return tool === "speak" || tool === "clone" ? "audio" : null;
 }
 
-/** From a result's menu: the result stays with its prompt, as its picture. */
 export async function savePromptOf(item: LibraryItem) {
   const text = item.media?.prompt?.trim();
   const kind = promptKindOf(item);

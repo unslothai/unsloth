@@ -44,7 +44,6 @@ test("mac chat and media headers share the lowered control row", async () => {
   for (const page of [chat, media]) {
     assert.match(page, /var\(--studio-chat-header-padding-top,/);
   }
-  // Taller only where the sidebar's buttons are not on the same row.
   assert.match(media, /:has\(\[data-create-header="shared"\]\) \{\s*--create-air: 0px;/);
 });
 

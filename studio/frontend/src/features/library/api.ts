@@ -40,16 +40,13 @@ export interface LibraryItem {
   archived?: boolean;
 }
 
-/** Generated media only; an older server sends none. */
 export interface LibraryMedia {
   width: number | null;
   height: number | null;
   durationS: number | null;
   prompt: string;
   draft?: boolean;
-  /** Epoch seconds: where it was dragged, else when it was saved. */
   orderAt?: number | null;
-  /** Made from another picture; `sourceId` when that one was in the gallery. */
   edited?: boolean;
   sourceId?: string | null;
 }

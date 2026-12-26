@@ -508,7 +508,6 @@ def list_images(
     except OSError:
         return []
     flags = gallery_flags.read(directory)
-    # Shelf split and sort use file stems before any recipe read, keeping the early break intact.
     pngs = [
         (stem, entry, _entry_stat(entry))
         for stem, entry in listed
@@ -704,7 +703,6 @@ def delete(image_id: str) -> bool:
         logger.warning("image_gallery.delete_failed: %s", exc)
         # Propagate I/O failures instead of reporting a missing image.
         raise
-    # drop the flags with the file, so the id cannot hand out stale flags and the store cannot grow forever
     gallery_flags.forget(gallery_dir(), [image_id])
     _release_sources(gallery_dir(), [meta])
     return removed

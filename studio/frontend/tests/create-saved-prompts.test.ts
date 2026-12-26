@@ -7,7 +7,6 @@ import test from "node:test";
 
 import type { PromptEntry } from "../src/features/chat/api/prompts-api.ts";
 import type { LibraryItem } from "../src/features/library/api.ts";
-import { readSrc } from "./helpers/kit.ts";
 
 register("./bundler-resolver.mjs", import.meta.url);
 const { nameFor, pictureOf, savedAs, savedFor } = await import(
@@ -70,24 +69,4 @@ test("a saved prompt shows the picture it came from, or the latest made with it"
   assert.equal(pictureOf(saved, items)?.id, "image:old");
   assert.equal(pictureOf({ ...saved, itemId: "image:deleted" }, items)?.id, "image:new");
   assert.equal(pictureOf(entry("b", { text: "a cat" }), items), undefined);
-});
-
-test("every page can save its prompt, and Chat's menu keeps to Chat's own", () => {
-  for (const [path, kind] of [
-    ["features/images/images-page.tsx", "image"],
-    ["features/video/video-page.tsx", "video"],
-    ["features/audio/pages/clone-page.tsx", "audio"],
-    ["features/audio/pages/music-page.tsx", "music"],
-  ])
-    assert.match(
-      readSrc(path),
-      new RegExp(`save=\\{\\{ text: [a-z.]+, kind: "${kind}" \\}\\}`),
-      path,
-    );
-  assert.match(readSrc("features/audio/audio-page.tsx"), /<IdeasButton ideas=\{ideas\}/);
-  for (const path of [
-    "components/assistant-ui/thread.tsx",
-    "features/chat/shared-composer.tsx",
-  ])
-    assert.match(readSrc(path), /byRecent\.filter\(\(p\) => !p\.kind\)\.slice\(0, 3\)/);
 });

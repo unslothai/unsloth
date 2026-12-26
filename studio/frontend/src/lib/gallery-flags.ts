@@ -71,7 +71,6 @@ export function sortGalleryItems<T extends FlaggableItem>(items: T[]): T[] {
   return [...items].sort(newestFirst);
 }
 
-/** A no-op returns the same items. */
 export function moveGalleryItem<T extends FlaggableItem>(
   items: T[],
   id: string,
@@ -91,7 +90,6 @@ export function mergeGenerated<T extends FlaggableItem>(items: T[], fresh: T[]):
   return sortGalleryItems([...fresh.filter((i) => !known.has(i.id)), ...items]);
 }
 
-/** What was listed before a POST whose response may be lost. */
 export interface NewRecordProbeBaseline {
   knownIds: ReadonlySet<string>;
   newestCreatedAt?: number;
@@ -127,7 +125,6 @@ export function recoveredGalleryItems<T extends FlaggableItem>(
   });
 }
 
-/** The newest record is one that was not there before. */
 export async function hasUnknownRecord<T extends FlaggableItem>(
   baseline: NewRecordProbeBaseline,
   fetchNewest: () => Promise<T[]>,

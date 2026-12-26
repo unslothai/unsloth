@@ -115,7 +115,6 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
-  // Names live in the Library, not in the gallery's own record.
   const library = useLibraryStore((s) => s.items);
   useEffect(() => void useLibraryStore.getState().refresh(), []);
   const named = useMemo(() => {

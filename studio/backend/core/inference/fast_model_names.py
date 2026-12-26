@@ -33,7 +33,6 @@ FAST_NAMES: dict[str, tuple[tuple[str, int], ...]] = {
         ("distilled", 8),
     ),
 }
-# A row below this already is a fast recipe, so a name never changes it.
 FULL_LENGTH_STEPS = 20
 
 # Civitai spells names as one word: juggernautXL_v9Rdphoto2Lightning.

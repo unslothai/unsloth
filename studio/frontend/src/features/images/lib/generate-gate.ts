@@ -21,7 +21,6 @@ export interface GenerateGateInput {
   canQueue: boolean;
   /** Why the picked other computer cannot draw now, or null: Generate never falls back to this one by itself. */
   computerProblem?: string | null;
-  /** What the form still lacks: a line saying so, or "" where the form itself makes it plain. */
   missing?: string | null;
 }
 

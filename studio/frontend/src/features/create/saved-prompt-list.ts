@@ -7,7 +7,6 @@ import { matchesSearch, searchTerms } from "@/lib/search-match";
 
 const NAME_LENGTH = 60;
 
-/** A name for a prompt nobody named: how it starts, cut between words. */
 export function nameFor(text: string): string {
   const start = text.trim().replace(/\s+/g, " ");
   if (start.length <= NAME_LENGTH) return start;
@@ -23,7 +22,6 @@ export const savedAs = (entries: readonly PromptEntry[], text: string) => {
     : undefined;
 };
 
-/** What this page makes comes first; everything else saved stays within reach under it. */
 export function savedFor(
   entries: readonly PromptEntry[],
   kind: PromptKind,
@@ -39,7 +37,6 @@ export function savedFor(
   };
 }
 
-/** The picture beside a saved prompt: the one it was saved from, or the latest made with it. */
 export function pictureOf(
   entry: PromptEntry,
   items: readonly LibraryItem[],

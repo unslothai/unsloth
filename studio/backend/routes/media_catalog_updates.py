@@ -17,6 +17,5 @@ router = APIRouter()
 
 @router.get("/media-catalog")
 def media_model_updates(current_subject: str = Depends(get_current_subject)) -> dict[str, Any]:
-    # refreshing is set while a newer list downloads: the page asks again for it.
     catalog = get_media_catalog()
     return {**catalog, "recipes": built_in_recipes(), "refreshing": refreshing()}

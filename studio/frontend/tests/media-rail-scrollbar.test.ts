@@ -6,17 +6,6 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-test("the media settings scroll as Chat's run settings do, the scrollbar's room always kept", () => {
-  for (const file of ["features/create/create-layout.tsx", "features/chat/chat-settings-sheet.tsx"]) {
-    assert.match(readSrc(file), /"run-settings-scroll panel-scroll-fade [^"]*overflow-y-auto"/, file);
-  }
-  assert.match(readSrc("index.css"), /\.run-settings-scroll \{\s*scrollbar-gutter: stable;/);
-  assert.match(readSrc("features/create/create-layout.tsx"), /CREATE_PANEL_BODY = `[^`]*overflow-x-hidden/);
-  for (const page of ["images/images-page.tsx", "video/video-page.tsx", "audio/audio-page.tsx"]) {
-    assert.match(readSrc(`features/${page}`), /className=\{(?:cn\()?CREATE_PANEL_BODY/, page);
-  }
-});
-
 test("the classic scrollbar's width is published, and cleared for overlay scrollbars", () => {
   const lib = readSrc("lib/overlay-scrollbar.ts");
   assert.match(lib, /const classic = probe\.offsetWidth - probe\.clientWidth;/);

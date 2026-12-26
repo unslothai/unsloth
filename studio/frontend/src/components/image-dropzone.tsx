@@ -73,7 +73,6 @@ export function ImageDropzone({
   /** Larger uploads are downscaled to this per side; null keeps them as chosen. */
   maxSide?: number | null;
   cropSubject?: string;
-  /** The picture as a thumbnail with its buttons beside it. */
   compact?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);

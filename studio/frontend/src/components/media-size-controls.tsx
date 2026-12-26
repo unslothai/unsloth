@@ -16,7 +16,6 @@ import { cn } from "@/lib/utils";
 
 /** Output size controls shared by the Images and Video Create panels. */
 
-// Landscape ratios; portrait mirrors them.
 export const ASPECT_RATIOS: Record<string, [number, number]> = {
   "1:1": [1, 1],
   "3:2": [3, 2],
@@ -48,7 +47,6 @@ export function DimensionSelect({
 }: {
   label: string;
   value: number;
-  /** Off while its page is hidden, which would leave the menu over another one. */
   active: boolean;
   onChange: (value: number) => void;
   options: number[];
@@ -59,7 +57,6 @@ export function DimensionSelect({
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const chevron = useRef<HTMLButtonElement>(null);
-  // The menu hangs from the whole box, though only its chevron opens it.
   const [place, setPlace] = useState({ width: 0, below: 0, beside: 0 });
   const changeOpen = (next: boolean) => {
     const whole = box.current?.getBoundingClientRect();
@@ -135,7 +132,6 @@ export function DimensionSelect({
           className="create-menu create-menu-long !m-0 min-w-32 max-h-[min(--spacing(72),var(--radix-dropdown-menu-content-available-height))]"
         >
           <DropdownMenuRadioGroup
-            // Opens on the size in use, not at the far end of the list; a frame on, once the menu has its height.
             ref={(list) => {
               if (list)
                 requestAnimationFrame(() =>

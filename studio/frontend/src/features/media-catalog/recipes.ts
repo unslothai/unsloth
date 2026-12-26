@@ -23,7 +23,6 @@ export type Recipe = {
 type StepsAndGuidance = { steps: number; guidance: number };
 type Size = { width: number; height: number };
 
-// Shown until the server's list arrives, and for a model nothing recognises.
 export const IMAGE_DEFAULT_GEN: StepsAndGuidance = { steps: 9, guidance: 0 };
 export const VIDEO_DEFAULT_GEN: StepsAndGuidance = { steps: 8, guidance: 1 };
 // A loaded model seeds its canvas once, maybe before the list arrives.
@@ -56,7 +55,6 @@ function namePattern(name: string): RegExp {
   return pattern;
 }
 
-/** File, then folders or repo name; a Hub owner says nothing about the checkpoint. */
 function nameSegments(id: string): string[] {
   const identity = modelPathIdentity(id);
   const parts = identity.split(/[/\\]+/).filter(Boolean);
@@ -82,7 +80,6 @@ function segmentSteps(
   return said?.steps ?? null;
 }
 
-/** The steps of the first name that says it is few-step; a name of a model without a hint ends the search. */
 function fastSteps(
   kind: MediaScope,
   ids: readonly string[],
@@ -141,7 +138,6 @@ const namesImageModel = (segment: string) =>
 const imageFastSteps = (id: string) =>
   fastSteps("image", [id], namesImageModel);
 
-// Recipes of a name that says only "fast": the loaded model may still name the guidance.
 const hintsOnly = new WeakSet<StepsAndGuidance>();
 
 function matchImage(id: string): Match {
@@ -155,7 +151,6 @@ export function imageDefaultsFor(repoId: string): StepsAndGuidance {
   return matchImage(repoId).recipe;
 }
 
-/** True when the recipe came from no known model, so the loaded one may correct it. */
 export function isGuessedImageRecipe(
   recipe: StepsAndGuidance | null | undefined,
 ): boolean {
@@ -409,13 +404,11 @@ export function recommendedRecipe(
     (reported.steps === builtIn.steps && reported.guidance === builtIn.guidance)
   )
     return builtIn;
-  // The loaded weights tell the model apart where its name did not.
   const source = builtIn.source === "guess" ? "family" : builtIn.source;
   const { steps, guidance } = reported;
   return { ...builtIn, steps, guidance, source };
 }
 
-/** The settings saved for this model, else the recommended ones. */
 export function recipeFor(
   kind: MediaScope,
   repoId: string,

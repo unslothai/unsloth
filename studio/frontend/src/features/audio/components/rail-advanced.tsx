@@ -4,7 +4,6 @@
 import { type ReactNode, createContext, useContext } from "react";
 import { createPortal } from "react-dom";
 
-/** Where the forms in the prompt bar put their advanced settings: the panel beside the wall. */
 export const RailAdvancedSlot = createContext<HTMLElement | null>(null);
 
 export function RailAdvanced({ children }: { children: ReactNode }) {

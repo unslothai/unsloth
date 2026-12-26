@@ -41,7 +41,6 @@ export function NegativePromptField({
           Negative prompt
         </button>
         <InfoHint>{hint}</InfoHint>
-        {/* The named button is the accessible toggle; this only makes the whole line one. */}
         <button
           type="button"
           aria-hidden={true}

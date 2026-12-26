@@ -8243,7 +8243,6 @@ class AudioGalleryListResponse(BaseModel):
 
     audio: List[AudioGalleryItem] = Field(default_factory = list)
     has_more: bool = False
-    # Cursor: the last clip's order key (mtime unless dragged) and id.
     next_before_mtime: Optional[float] = None
     next_before_id: Optional[str] = None
 

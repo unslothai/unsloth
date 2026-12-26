@@ -14,7 +14,6 @@ const targets = new Map<HTMLElement, NativeDropTargetHandlers>();
 
 const watchers = new Set<(over: boolean) => void>();
 
-/** Told while files are dragged over the window, wherever they are, so a page can show where they may go. */
 export function watchNativeDrag(onChange: (over: boolean) => void): () => void {
   watchers.add(onChange);
   return () => {

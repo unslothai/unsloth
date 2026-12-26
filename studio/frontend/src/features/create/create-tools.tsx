@@ -12,7 +12,6 @@ export interface CreateTool {
   id: string;
   label: string;
   icon: IconSvgElement;
-  /** Why it cannot run now; the button stays visible, greyed, and says so. */
   blocked?: string;
   dataTour?: string;
 }
@@ -31,17 +30,14 @@ export interface ToolList {
   value: string | null;
   onPick: (id: string) => void;
   fix?: { label: string; onClick: () => void };
-  /** A page of its own, set apart after the tools. */
   apart?: CreateTool & { onOpen: () => void };
 }
 
 const SURFACE =
   "bg-card shadow-[var(--composer-shadow)] [scrollbar-width:none]!";
 
-/** Goes on the pane that holds a ToolRail: under the top bar, with the room its content leaves beside it. */
 export const TOOL_RAIL_PANE =
   "-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(88px*var(--ui-space-scale,1))]";
-/** The same where it floats over a wall of pictures, which then takes the whole width. */
 export const TOOL_RAIL_OVER =
   "-mt-(--create-top) [--wall-rail:0px] @[44rem]:tool-rail:[--tool-rail:calc(76px*var(--ui-space-scale,1))]";
 
@@ -118,25 +114,19 @@ function ToolButtons({
   );
 }
 
-// The names open together under the pointer, or one at a time from the keyboard.
 const RAIL_NAME =
   "max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,padding,opacity] duration-200 ease-out group-hover/rail:max-w-32 group-hover/rail:pr-4 group-hover/rail:opacity-100 group-hover/rail:delay-75 group-focus-visible/tool:max-w-32 group-focus-visible/tool:pr-4 group-focus-visible/tool:opacity-100 motion-reduce:transition-none";
 
-/** What the page can do, down its left side. A narrow pane, or a finger with nothing to hover, gets a ToolBar instead. */
 export function ToolRail({
   label,
   dataTour,
   floating = false,
   ...list
 }: ToolList & {
-  /** Over the pictures, as glass. */
   floating?: boolean;
 }) {
   return (
-    <div
-      // One place for every tool and page: the longest menu's middle, with a shorter one from the same top.
-      className="create-rail-clear pointer-events-none absolute top-(--create-top) left-[calc(var(--create-edge)+12px*var(--ui-space-scale,1))] z-30 hidden items-center py-2 @[44rem]:tool-rail:flex"
-    >
+    <div className="create-rail-clear pointer-events-none absolute top-(--create-top) left-[calc(var(--create-edge)+12px*var(--ui-space-scale,1))] z-30 hidden items-center py-2 @[44rem]:tool-rail:flex">
       <div className="flex h-[min(100%,calc(353px*var(--ui-space-scale,1)))] items-start">
         <div
           role="toolbar"

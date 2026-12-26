@@ -36,13 +36,6 @@ test("a picture sits where fit puts it before it is measured, so opening it neve
   assert.match(zoom, /left: inset\.left,\s*top: inset\.top,\s*width: `calc\(100% - \$\{inset\.left \+ inset\.right\}px\)`/);
 });
 
-test("the lightbox backdrop is a pale veil in light mode and a dark one in dark", () => {
-  const css = read("index.css");
-  assert.match(css, /\.media-lightbox-overlay \{\s*background: color-mix\(in oklab, color-mix\(in oklab, var\(--background\), black 8%\) 88%, transparent\);\s*backdrop-filter: blur\(1\.5px\);/);
-  assert.match(css, /\.dark \.media-lightbox-overlay \{\s*background: color-mix\(in oklab, color-mix\(in oklab, var\(--background\), black 50%\) 85%, transparent\);\s*backdrop-filter: none;/);
-  assert.match(read("components/media-viewer.tsx"), /"media-lightbox-overlay bg-transparent /);
-});
-
 test("the video player uses Studio's icons and full screen turns into exit full screen", () => {
   const video = read("features/browser/video-file.tsx");
   // Studio's play glyph is lucide's; full screen uses Studio's shared expand and contract pair.

@@ -25,13 +25,9 @@ export interface AddChoice {
   id: string;
   label: string;
   icon: IconSvgElement;
-  /** Why it cannot be used now, in a few words; the row greys out and says so. */
   blocked?: string;
-  /** Starts a new part of the menu. */
   apart?: boolean;
-  /** Opens the file dialog. */
   file?: { accept: string; onFile: (file: File) => void };
-  /** Opens the pictures or clips already made. */
   grid?: {
     title: string;
     kind?: "image" | "video";
@@ -40,7 +36,6 @@ export interface AddChoice {
   };
 }
 
-/** Everything the prompt can work from, behind one plus. */
 export function AddMenu({
   active,
   title,
@@ -52,10 +47,8 @@ export function AddMenu({
   active: boolean;
   title?: string;
   choices: readonly AddChoice[];
-  /** The choice whose pictures are open, which the page may open itself. */
   picking?: string | null;
   onPicking?: (id: string | null) => void;
-  /** Nothing can run before this choice, so the button names it and goes straight there. */
   needs?: { id: string; label: string };
 }) {
   const button = useRef<HTMLButtonElement>(null);
@@ -84,7 +77,6 @@ export function AddMenu({
     const bar = button.current
       ?.closest(".create-composer")
       ?.getBoundingClientRect();
-    // Clear of the whole bar, so the words being written stay in view.
     if (show && own && bar) setGap(own.y - bar.y + 8);
     setOpen(show);
   };
@@ -144,7 +136,6 @@ export function AddMenu({
               <DropdownMenuItem
                 disabled={Boolean(choice.blocked)}
                 onSelect={() => pick(choice)}
-                // The reason stays readable.
                 className="data-[disabled]:text-muted-foreground/60 data-[disabled]:opacity-100"
               >
                 <HugeiconsIcon icon={choice.icon} strokeWidth={1.75} />

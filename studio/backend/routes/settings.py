@@ -729,9 +729,7 @@ class MediaModelSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
     kind: Literal["image", "video"]
-    # A Hub id or the path of a local model, with the picked file when it has several.
     model: str = Field(min_length = 1, max_length = 4096)
-    # None forgets the saved settings.
     settings: Optional[MediaModelSettings] = None
 
 

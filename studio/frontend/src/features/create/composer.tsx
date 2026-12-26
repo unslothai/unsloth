@@ -60,7 +60,6 @@ export const COMPOSER_ESTIMATE =
 export const COMPOSER_NOTE =
   "line-clamp-2 min-w-0 max-w-80 shrink-[999] px-1 text-right text-ui-12 leading-snug tabular-nums text-muted-foreground @max-[44rem]/composer:order-last @max-[44rem]/composer:max-w-none @max-[44rem]/composer:basis-full";
 
-/** Chat's send button. What it runs is its name, and its tooltip. */
 export function RunArrow({
   label,
   hint = label,
@@ -88,7 +87,6 @@ export function RunArrow({
   );
 }
 
-/** Beside the arrow; last in the row when picking a model is the next thing to do. */
 export function ComposerModel({
   choosing,
   className,
@@ -107,7 +105,6 @@ export function ComposerModel({
   );
 }
 
-/** The chips' place on the prompt bar's last row, which the open tool fills. */
 export const ComposerChipsSlot = createContext<HTMLElement | null>(null);
 
 export function ComposerPrompt({
@@ -116,10 +113,8 @@ export function ComposerPrompt({
   save,
   children,
 }: {
-  /** What the prompt works from, on a line above it. */
   pictures?: ReactNode;
   hint?: string;
-  /** Offers to keep what is typed. */
   save?: { text: string; kind: PromptKind };
   children: ReactNode;
 }) {
@@ -172,7 +167,6 @@ export function ComposerSlot({
   );
 }
 
-/** Moves the app's corner cards, such as an update, above the popover it sits in. */
 function ClearCornerCards() {
   const ref = useRef<HTMLSpanElement>(null);
   const uiSpaceScale = useUiSpaceScale();
@@ -185,7 +179,6 @@ function ClearCornerCards() {
   return <span ref={ref} hidden={true} />;
 }
 
-/** Opens over the whole bar, level with its button, so it never hides what it changes. */
 export function ComposerPopover({
   button,
   className,
@@ -371,7 +364,6 @@ export function ComposerToggle({
   );
 }
 
-/** Fields come from several features; here every label reads like the sliders'. */
 export const EVEN_LABELS =
   "[&_.text-xs.font-medium.text-muted-foreground]:text-ui-13 [&_.text-xs.font-medium.text-muted-foreground]:text-nav-fg";
 
@@ -380,7 +372,6 @@ export const COMPOSER_QUEUE =
 
 const RING = 2 * Math.PI * 8;
 
-/** How far the run is, around a stop square. Turns while there is nothing to count. */
 export function StopRing({
   progress,
   square = true,

@@ -12,7 +12,6 @@ import { cn } from "@/lib/utils";
 
 import { typedName } from "./typed-name";
 
-/** What is open, by name. Its pencil or a double-click changes it; Enter or leaving the box saves, Escape does not. */
 export function MediaTitle({
   title,
   editing,

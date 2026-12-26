@@ -36,7 +36,6 @@ export function TileTick({ ticked }: { ticked: boolean }) {
       aria-hidden="true"
       className={cn(
         MARK,
-        // Level with the corner's curve on every tile.
         "left-2.5 top-2.5 z-30 size-5.5 ring-[1.5px] ring-white/85 bg-black/35 dark:bg-black/35",
         ticked && "bg-foreground text-background ring-background dark:bg-foreground",
       )}
@@ -72,9 +71,7 @@ export function StripMenu<T extends string>({
 }: {
   active: boolean;
   noun: string;
-  /** Something is left out, which the button shows. */
   narrowed: boolean;
-  /** What the archive shortcut opens. */
   shelf: string;
   filter: T;
   filters: readonly StripFilter<T>[];

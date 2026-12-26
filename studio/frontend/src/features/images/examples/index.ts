@@ -24,7 +24,6 @@ import yacht from "./yacht.webp";
 import yachtRed from "./yacht-red.webp";
 import yachtSunset from "./yacht-sunset.webp";
 
-/** What an empty gallery shows: pictures made with Gemini, mostly photographs, and the words that ask for them. */
 export const IMAGE_EXAMPLES: readonly WallExample[] = [
   {
     id: "fox",

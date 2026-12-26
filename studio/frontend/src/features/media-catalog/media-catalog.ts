@@ -92,13 +92,9 @@ export interface RecipeRow {
   match: string;
   steps: number;
   guidance: number;
-  /** Guidance of a few-step build of this model; absent when a name hint never changes the row. */
   fastGuidance?: number;
-  /** Matches the family name alone, never part of a repo or file name. */
   exact?: boolean;
-  /** Matches the model or file name, never an owner or folder. */
   nameOnly?: boolean;
-  /** Counts only for a model of this family. */
   family?: string;
 }
 

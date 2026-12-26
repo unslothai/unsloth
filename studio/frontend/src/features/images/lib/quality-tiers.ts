@@ -59,7 +59,6 @@ export function activeTier(tiers: readonly QualityTier[], current: TierSettings)
   );
 }
 
-/** A quick stand-in for `full`: smaller, with fewer steps where the model has them to spare. */
 export function draftSettings(full: TierSettings, limits: SizeLimits): TierSettings {
   const area = full.width * full.height * DRAFT_AREA;
   return {

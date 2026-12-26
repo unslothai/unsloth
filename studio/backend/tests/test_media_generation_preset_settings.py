@@ -618,7 +618,6 @@ def test_saved_model_settings_replace_and_forget_one_model_in_any_case(monkeypat
     assert client.get(url).json() == saved
     assert put("/models/mine.safetensors", None).json()["image"] == []
     assert len(client.get(url).json()["video"]) == 1
-    # Named presets live under their own keys.
     assert list(stored) == ["media_model_settings"]
 
 

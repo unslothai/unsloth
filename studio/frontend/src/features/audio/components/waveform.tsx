@@ -318,7 +318,6 @@ export function PlaybackTime({
 }: {
   position: number;
   duration: number;
-  /** "single" shows one time only, so it needs no room for two. */
   align?: "start" | "end" | "single";
 }) {
   if (align === "single")

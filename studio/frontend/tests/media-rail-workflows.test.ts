@@ -19,7 +19,6 @@ function block(source: string, start: string, end: string): string {
 test("the collapsed rail opens the Images and Audio workflows from their icons", () => {
   const inline = block(SIDEBAR, "{inlineNavIds.map((id) => {", "{/* Unpinned destinations");
   const flyout = block(inline, "flyout={", "\n                  >");
-  // Only the collapsed rail: a labelled row just opens its page.
   assert.match(flyout, /sidebarRowsLabelled \|\|/);
   assert.match(flyout, /rowState\.disabled \|\|/);
   assert.match(

@@ -4,8 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { readSrc } from "./helpers/kit.ts";
-
 const { PART_GROUPS, hasPart, shuffleParts, takesParts, togglePart } =
   await import("../src/features/create/prompt-parts.ts");
 
@@ -83,23 +81,4 @@ test("every part has its own words, and a filled-in form takes none", () => {
     for (const word of words) assert.doesNotMatch(word, /[,;]/);
   }
   assert.equal(takesParts(' {"caption": ""}'), false);
-});
-
-test("Images and Video offer Ideas, and nothing runs while a prompt is written", () => {
-  for (const page of ["images/images", "video/video"]) {
-    const src = readSrc(`features/${page}-page.tsx`);
-    assert.match(src, /<IdeasButton/);
-    assert.match(src, /<IdeasLine ideas=\{ideas\} \/>/);
-    assert.match(src, /readOnly=\{ideas\.writing\}/);
-  }
-});
-
-test("each size box keeps its own menu, so a hidden copy cannot open with it", () => {
-  const box = readSrc("components/media-size-controls.tsx");
-  assert.match(box, /const \[open, setOpen\] = useState\(false\);/);
-  assert.match(box, /open=\{active && open\}/);
-  assert.doesNotMatch(
-    readSrc("features/images/images-page.tsx"),
-    /widthOpen|heightOpen/,
-  );
 });

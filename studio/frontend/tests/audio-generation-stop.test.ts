@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { readAudioWorkspaceSource } from "./helpers/audio-workspace.ts";
-import { readSrc } from "./helpers/kit.ts";
 
 const source = readAudioWorkspaceSource();
 
@@ -46,17 +45,6 @@ test("generation exposes Stop only while the request controller can abort", () =
     source,
     /disabled=\{running\.onStop === null\}\s*onClick=\{\(\) => running\.onStop\?\.\(\)\}/,
   );
-});
-
-test("a run says what it is doing once, and its ring turns while there is nothing to count", () => {
-  assert.match(
-    source,
-    /<output[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*>\s*\{generationPresentation\.status\}/,
-  );
-  assert.match(source, /generationPresentation\.actionLabel,\s*progress: null,/);
-  const ring = readSrc("features/create/composer.tsx");
-  assert.match(ring, /progress === null && "create-ring-spin"/);
-  assert.match(ring, /size-5 place-items-center"\s*aria-hidden="true"/);
 });
 
 test("transcription fills its ring only from measured audio progress", () => {

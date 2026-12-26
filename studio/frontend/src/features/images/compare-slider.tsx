@@ -3,7 +3,6 @@
 
 import { type CSSProperties, useState } from "react";
 
-/** The source and the result in one frame, split by a line that drags. */
 export function CompareSlider({
   before,
   after,

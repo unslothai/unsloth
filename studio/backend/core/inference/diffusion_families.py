@@ -2642,7 +2642,6 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
 )
 # Unrecognised model: distilled few-step / no-CFG shape, matching the UI fallback.
 _GENERATION_DEFAULT_FALLBACK = (9, 0.0)
-# The reference recipe of these renders at this size instead of 1024x1024.
 _NATIVE_SIZES: tuple[tuple[str, int, int], ...] = (
     ("minimax-h3-image", 2048, 2048),
     ("sdxl-turbo", 512, 512),

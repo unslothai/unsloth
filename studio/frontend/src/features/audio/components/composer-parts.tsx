@@ -60,7 +60,6 @@ export function ComposerField({
 export const COMPOSER_FIELD_ACTION =
   "h-auto shrink-0 gap-1 px-0 py-0 text-ui-12 text-muted-foreground hover:bg-transparent hover:text-foreground dark:hover:bg-transparent [&_svg]:size-3.5";
 
-/** Why the words were not filled in. A missing model is fetched in Settings, so trying again would not help. */
 export function TranscriberError({
   error,
   onRetry,

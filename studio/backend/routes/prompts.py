@@ -32,7 +32,6 @@ class PromptEntry(BaseModel):
     text: str = Field(max_length = 100_000)
     createdAt: SqliteInt
     updatedAt: SqliteInt
-    # What it makes, and the Library item it was saved from; a chat prompt has neither.
     kind: Optional[Literal["image", "video", "audio", "music"]] = None
     itemId: Optional[str] = Field(default = None, max_length = 512)
 

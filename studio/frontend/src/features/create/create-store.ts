@@ -16,10 +16,8 @@ interface CreateView {
   setTileHeight: (tileHeight: number) => void;
   panelOpen: boolean;
   setPanelOpen: (panelOpen: boolean) => void;
-  /** The settings list's last section. Closed each time the list opens. */
   advancedOpen: boolean;
   setAdvancedOpen: (advancedOpen: boolean) => void;
-  /** Show every kind of media, not just the page's own. */
   everything: boolean;
   setEverything: (everything: boolean) => void;
   starred: boolean;
@@ -28,16 +26,13 @@ interface CreateView {
   setOrigin: (origin: WallOrigin) => void;
   query: string;
   setQuery: (query: string) => void;
-  /** The Favorites tab: the Images page showing its starred pictures. */
   favorites: boolean;
   setFavorites: (favorites: boolean) => void;
   stacked: boolean;
   setStacked: (stacked: boolean) => void;
-  /** Drops whatever could hide a new result. */
   showNew: () => void;
   picked: StripSelection;
   setPicked: (picked: StripSelection) => void;
-  /** Library id of the result open in the viewer. */
   viewing: string | null;
   setViewing: (viewing: string | null) => void;
   /** Examples are not in the Library, so what was starred or removed is kept here. */
@@ -46,7 +41,6 @@ interface CreateView {
   setExamples: (
     next: Partial<Pick<CreateView, "starredExamples" | "removedExamples">>,
   ) => void;
-  /** Speech is on its way into the prompt, so nothing runs yet. */
   dictating: boolean;
   setDictating: (dictating: boolean) => void;
 }

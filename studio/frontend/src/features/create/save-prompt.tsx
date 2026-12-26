@@ -22,7 +22,6 @@ import {
   useSavedPrompts,
 } from "./saved-prompts";
 
-/** Keeps a prompt, and lets it go again. */
 export function SavePromptButton({
   text,
   kind,

@@ -35,13 +35,11 @@ import { cn } from "@/lib/utils";
 import { useCreateView } from "./create-store";
 import { ResetValue } from "./model-settings";
 
-/** Inside Advanced a group is a plain heading: nothing in there folds twice. */
 const Folded = createContext(false);
 
 const GROUP_BODY =
   "grid min-w-0 grid-cols-1 gap-4 [&>*]:min-w-0 [&_.panel-number-input]:-mr-3";
 
-/** Settings that belong together: a section of the panel, as in Chat's run settings. Gone while nothing in it applies. */
 export function PanelGroup({
   title,
   hint,
@@ -95,12 +93,10 @@ export function PanelGroup({
   );
 }
 
-/** The settings few people change, at the end of the list. Closed until asked for. */
 export function AdvancedSettings({
   changed = false,
   children,
 }: {
-  /** Something in here is off its default, which a closed section would hide. */
   changed?: boolean;
   children: ReactNode;
 }) {
@@ -114,7 +110,6 @@ export function AdvancedSettings({
         open={open}
         onOpenChange={(next) => {
           setOpen(next);
-          // It opens below the fold.
           if (next)
             requestAnimationFrame(() =>
               ref.current?.scrollIntoView({ block: "start" }),
@@ -137,7 +132,6 @@ export function AdvancedSettings({
 
 const LABEL = "text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg";
 
-/** A name on the left, its control on the right. */
 export function PanelRow({
   label,
   hint,
@@ -165,7 +159,6 @@ export function PanelRow({
   );
 }
 
-/** A control too wide to share a line with its name. */
 export function PanelField({
   label,
   hint,
@@ -230,7 +223,6 @@ export function PanelSlider({
   max: number;
   step: number;
   onChange: (value: number) => void;
-  /** The model's own value: a reset button shows while `value` differs. */
   initial?: number;
   disabled?: boolean;
 }) {
@@ -252,11 +244,9 @@ export function PanelSlider({
   );
 }
 
-/** Value and chevron only: a column of boxes says nothing the rows do not. */
 export const PANEL_SELECT =
   "-mr-2.5 !h-8 pointer-coarse:!h-10 !w-auto min-w-0 max-w-[62%] shrink-0 gap-1 !border-0 !bg-transparent !px-2.5 !text-ui-13 text-muted-foreground shadow-none transition-colors hover:!bg-wash-8 hover:text-foreground aria-expanded:!bg-wash-8 aria-expanded:text-foreground";
 
-/** [value, label, why it cannot be picked] */
 export type PanelOption = readonly [string, ReactNode, (string | null)?];
 
 export function PanelSelect({
@@ -309,7 +299,6 @@ export function PanelSelect({
 const STEP_BUTTON =
   "grid size-8 shrink-0 pointer-coarse:size-10 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-35";
 
-/** How many of something. */
 export function PanelCount({
   label,
   hint,
@@ -323,7 +312,6 @@ export function PanelCount({
   max: number;
   onChange: (value: number) => void;
 }) {
-  // What is being typed, which may be empty for a moment.
   const [typed, setTyped] = useState<string | null>(null);
   return (
     <PanelRow label={label} hint={hint}>
@@ -374,7 +362,6 @@ export function PanelCount({
   );
 }
 
-/** Empty is random; the button inside goes back to random, or to the last seed used. */
 export function PanelSeed({
   value,
   last,
@@ -426,7 +413,6 @@ export function PanelSeed({
   );
 }
 
-/** Width and height, with the button that swaps them in between. */
 export function SizeBoxes({
   width,
   height,

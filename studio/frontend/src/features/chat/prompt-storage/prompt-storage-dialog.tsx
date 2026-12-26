@@ -2618,7 +2618,6 @@ export function PromptStorageDialog({
   onOpenChange: (open: boolean) => void;
   onUse: (text: string) => void;
   onRunList?: (items: string[]) => void;
-  /** What the page behind it makes; those prompts come first. */
   kind?: PromptKind | null;
 }): ReactElement {
   const [activeTab, setActiveTab] = useState<Tab>("prompts");

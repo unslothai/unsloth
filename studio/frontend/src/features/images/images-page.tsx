@@ -735,10 +735,8 @@ const CONTROL_TYPE_LABELS: Record<string, string> = {
 };
 
 // The number box accepts higher typed values on purpose.
-// Over the picture's foot; a running job shows its progress there instead.
 const STAGE_BAR =
   "absolute bottom-7 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted";
-/** The bar's place on a picture the stage shows with room above and below. */
 const pictureFoot = ({ width, height }: { width: number; height: number }) => ({
   bottom: `calc(1.75rem + (100cqh - min(100cqh, 100cqw * ${height / width}, ${height}px)) / 2)`,
 });
@@ -782,9 +780,7 @@ const galleryCache: {
 };
 
 const PAGE_SIZE = 20;
-// More would bury the wall under one big batch.
 const MAX_PENDING_TILES = 8;
-// Enough to finish a draft at full size without moving what is in it.
 const DRAFT_DETAIL = 0.35;
 
 const RESYNC_MAX_ATTEMPTS = 3;
@@ -914,7 +910,6 @@ function genStepLabel(p: DiffusionGenerateProgress): string {
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
 }
 
-/** Short enough for a tile: the step and what is left, else the phase. */
 function wallStepLabel(p: DiffusionGenerateProgress): string {
   if ((p.phase ?? "denoise") !== "denoise" || p.total_steps <= 0) return genStepLabel(p);
   const left = p.eta_seconds ? ` · ${formatEta(p.eta_seconds)}` : "";
@@ -1083,7 +1078,6 @@ function ResolvedBadge({
 const COMPONENT_FILES_HINT =
   "Optional. Use separate ComfyUI text encoder / VAE .safetensors files instead of downloading the base model's. Absolute path, or relative to the model folder (e.g. ../text_encoders/clip_l.safetensors). Only for single-file or GGUF transformers.";
 
-/** A picture can sit past the loaded pages. */
 async function imageRecord(id: string): Promise<GalleryImage> {
   const found =
     galleryCache.images.find((image) => image.id === id) ??
@@ -1810,7 +1804,6 @@ export function ImagesPage({
   const inpaintPaint = useRef<PaintMemory | null>(null);
   const editPaint = useRef<PaintMemory | null>(null);
   const [stageView, setStageView] = useState<"paint" | "result">("paint");
-  // An upload has no gallery picture to show, so the stage shows the upload itself until there is a result.
   const [uploadOnStage, setUploadOnStage] = useState(false);
   const [pendingMask, setPendingMask] = useState<AppliedMask | null>(null);
   const onMaskApplied = useCallback(() => setPendingMask(null), []);
@@ -1891,7 +1884,6 @@ export function ImagesPage({
   const [controlStrength, setControlStrength] = useState(0.7);
   const [availableControlNets, setAvailableControlNets] = useState<DiffusionControlNetInfo[]>([]);
   const advancedOpen = useCreateView((s) => s.panelOpen && s.advancedOpen);
-  // One result open over the wall. A tool other than Create always shows its picture.
   const [allowOversized, setAllowOversized] = usePersistedToggle(
     "unsloth_images_allow_oversized",
   );
@@ -2827,7 +2819,6 @@ export function ImagesPage({
 
   const pendingGallery = useRef<ReturnType<typeof createGalleryIdleRefresh<GalleryImage>> | null>(null);
 
-  /** Archiving can promote an unloaded image into the window. */
   const resyncWindow = useCallback(
     async (count: number, stillFresh?: () => boolean) => {
       const ticket = (resyncSeq.current += 1);
@@ -3353,7 +3344,6 @@ export function ImagesPage({
       event.dataTransfer.dropEffect = "copy";
     }
   }, []);
-  /** A dropped picture is what an open tool works on; on the results it brings its settings back. */
   const takeDrop = useRef<(file: File, onComposer: boolean) => boolean>(() => false);
   const onImportDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
@@ -3373,7 +3363,6 @@ export function ImagesPage({
 
   // A locked ratio keeps the paired dimension in step; "custom" frees both, Flip swaps W/H. ratioHW is h/w for [a,b].
   const ratioHW = (a: number, b: number) => (portrait ? a / b : b / a);
-  // Typed sizes are taken as they are; the shape follows them.
   const applyDimensions = (nextWidth: number, nextHeight: number) => {
     const matched = matchAspect(nextWidth, nextHeight);
     setWidth(nextWidth);
@@ -4196,7 +4185,6 @@ export function ImagesPage({
   const editRequest = useRef(0);
   const applyEditSource = useCallback(
     (dataUrl: string, galleryId?: string, tool?: ImageEditTool) => {
-      // The stage opens on the picture being changed.
       const claimed = editRequest.current;
       const show = (then?: (image: GalleryImage) => void) => {
         if (!galleryId) return;
@@ -4231,7 +4219,6 @@ export function ImagesPage({
             : null;
       if (target) setWorkflow(target);
       handleInitChange(dataUrl, galleryId);
-      // Edit and Reference say what to do next themselves; the others need a word on why they were picked.
       if (target === "transform") {
         toast.success("Image added to Transform", {
           description: "The loaded model cannot follow edit instructions, so it redraws the image from your prompt.",
@@ -5583,7 +5570,6 @@ export function ImagesPage({
       </PanelField>
     ) : null;
 
-  // These tools give back the source's own size.
   const sizeFromSource =
     workflow === "inpaint" ||
     workflow === "extend" ||
@@ -5669,7 +5655,6 @@ export function ImagesPage({
     steps !== imageDefaultRecipe.steps ||
     effectiveGuidance !== imageDefaultRecipe.guidance ||
     !sameArea(width * height, defaultArea);
-  // Reset keeps the shape; saved settings bring their own.
   const applyModelSettings = (recipe: Recipe) => {
     const size =
       recipe.width && recipe.height
@@ -5686,7 +5671,6 @@ export function ImagesPage({
     );
     applyRecipe(next);
   };
-  // Enhancing redraws the draft through Upscale, so a model without it gets no drafts.
   const canDraft = !external && workflow === "create" && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
   const drafting = draftFirst && canDraft;
   const shownTiers = tiers.filter((tier) => tier.id !== "draft");
@@ -6817,7 +6801,6 @@ export function ImagesPage({
         </>
       );
   const stageShown = workflow !== "create";
-  // With no picture at all, a tool offers the examples to try it on.
   const wallShown = !stageShown || (!initImage && !selected && busy !== "generating");
   const showWall = () => setWorkflow("create");
   const stageUpload = uploadOnStage ? initImage : null;
@@ -6987,7 +6970,6 @@ export function ImagesPage({
     else setReferenceImages((prev) => prev.filter((_, i) => i !== index - 1));
   };
   const composerImages = workflow === "create" || !initImage ? [] : [initImage, ...referenceImages.filter(Boolean)];
-  // The stage already shows what a one-picture tool works on, so the prompt bar need not repeat it.
   const shownSources = composerImages.length > 1 || !sourceOnStage ? composerImages : [];
   const ideas = usePromptIdeas({
     kind: workflow === "edit" ? "edit" : "image",
@@ -7247,7 +7229,6 @@ export function ImagesPage({
   );
   const howMany = batchSize * count;
   const pickHowMany = (next: number) => {
-    // A provider takes them in one request. Here the batch size stays while it still divides the total.
     let batch = cloud ? Math.min(next, maxBatch) : batchSize;
     while (next % batch !== 0) batch = cloud ? batch - 1 : 1;
     setBatchSize(batch);

@@ -20,24 +20,19 @@ import { toast } from "@/lib/toast";
 import { useCreateView } from "./create-store";
 import { useSavedPrompt } from "./saved-prompts";
 
-/** Shown while there is nothing made yet. */
 export interface WallExample {
   id: string;
   name: string;
   src: string;
-  /** The size to ask for, which is also its shape. */
   size: readonly [number, number];
   prompt: string;
-  /** Only how it looks, for a subject of one's own. */
   style: string;
-  /** The same picture after an edit. */
   versions?: readonly { src: string; change: string; prompt: string }[];
 }
 
 export type ExampleUse = "prompt" | "style" | "edit" | "video";
 
 const PREFIX = "example:";
-/** What `viewing` holds while an example is open, which is not in the Library. */
 export const exampleKey = (example: WallExample, version = 0) =>
   `${PREFIX}${example.id}:${version}`;
 export const isExampleKey = (key: string | null) =>
@@ -94,7 +89,6 @@ function Entry({
   );
 }
 
-/** What an example's menu starts with. Open, it has buttons for the words and Edit already. */
 export function ExampleEntries({
   example,
   open = false,
@@ -135,7 +129,6 @@ export function ExampleEntries({
   );
 }
 
-/** An example, large, with its words under it. */
 export function ExampleViewer({
   examples,
   onUse,
@@ -150,7 +143,6 @@ export function ExampleViewer({
       isExampleKey(viewing) &&
       viewing?.slice(PREFIX.length).split(":")[0] === example.id,
   );
-  // The one that is open stands with its versions, as in the Library's viewer.
   const pictures = examples.flatMap((example) => {
     const first = { example, key: exampleKey(example), change: "", ...example };
     if (example !== open) return [first];

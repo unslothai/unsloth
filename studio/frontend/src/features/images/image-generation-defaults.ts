@@ -10,7 +10,6 @@ import {
   isGuessedImageRecipe,
 } from "../media-catalog/recipes.ts";
 
-// The rows come from the server; see media-catalog/recipes.ts.
 export {
   defaultSizeFor,
   IMAGE_DEFAULT_GEN as DEFAULT_GEN,

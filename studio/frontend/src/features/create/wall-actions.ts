@@ -66,7 +66,6 @@ function announce(ids: readonly string[], archive = false) {
   }
 }
 
-/** Returns the ids that went through; a failure says so and the rest stand. */
 async function change(
   ids: readonly string[],
   patch: Parameters<
@@ -108,7 +107,6 @@ const setArchived = (
 
 const idsOf = (items: readonly LibraryItem[]) => items.map(({ id }) => id);
 
-/** Shelved at once; the files go when the time to undo runs out. */
 export async function deleteFromWall(items: readonly LibraryItem[]) {
   const gone = await setArchived(idsOf(items), true, "Could not delete");
   if (gone.length === 0) return;

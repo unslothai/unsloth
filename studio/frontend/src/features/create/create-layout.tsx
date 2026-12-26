@@ -70,7 +70,6 @@ const ORIGINS = [
   { value: "edits", label: "Edits", icon: Edit03Icon },
 ] as const;
 
-/** The model picker in the prompt bar: just its name beside the arrow, or in the arrow's place while there is none to run. */
 export const COMPOSER_MODEL =
   "!h-9 min-w-0 max-w-56 shrink rounded-full !px-3 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[44rem]/composer:max-w-36 @max-[30rem]/composer:max-w-28 [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden [&>span:last-child]:hidden";
 export const COMPOSER_MODEL_CHOOSE =
@@ -80,7 +79,6 @@ const MEDIA: {
   value: MediaRailKind;
   label: string;
   all: string;
-  /** What the wall's "show everything" adds to this page. */
   others: string;
   to: "/images" | "/video" | "/audio";
 }[] = [
@@ -115,7 +113,6 @@ const SHELF: Record<MediaRailKind, GalleryKind> = {
 const SWITCH_TAB =
   "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-4 text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground @max-[44rem]/header:px-2.5";
 
-/** What to make. Each kind keeps its own page, prompt and settings; the open one leads back to its first tool. */
 function MediaSwitch({
   kind,
   onAgain,
@@ -273,7 +270,6 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       filters={kind === "images" || everything ? ORIGINS : []}
       onFilter={setOrigin}
       toggles={[
-        // On Images the Favorites tab does this, unless other media is mixed in.
         ...(kind !== "images" || (everything && !tab)
           ? [
               {
@@ -345,7 +341,6 @@ function SettingsButton() {
   );
 }
 
-/** Holds the place of a button a tool does not have, so the search keeps its width. */
 const NO_BUTTON = (
   <span
     aria-hidden={true}
@@ -353,14 +348,12 @@ const NO_BUTTON = (
   />
 );
 
-/** At the end of the top bar: what the results show, then the settings. */
 export function WallControls({
   kind,
   wall = true,
   settings = true,
 }: {
   kind: MediaRailKind;
-  /** Off while a tool covers the results. */
   wall?: boolean;
   settings?: boolean;
 }) {
@@ -383,7 +376,6 @@ const SEARCHES: Record<MediaRailKind, string> = {
   audio: "Search audio",
 };
 
-/** Narrows the results as you type. A narrow bar shows a button for it, which opens over the bar. */
 function WallSearch({
   kind,
   onUse,
@@ -422,7 +414,6 @@ function WallSearch({
       </button>
       <label
         className={cn(
-          // The sidebar's own button keeps its corner on a phone.
           isMobile ? "left-12" : "left-(--create-edge)",
           "flex h-[calc(36px*var(--ui-space-scale,1))] cursor-text items-center gap-2.5 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @min-[44rem]/header:min-w-32 @min-[44rem]/header:w-84",
           open
@@ -443,7 +434,6 @@ function WallSearch({
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);
-            // The results are what it searches, so they come back into view.
             onUse?.();
           }}
           onKeyDown={(event) => event.key === "Escape" && leave()}
@@ -466,7 +456,6 @@ function WallSearch({
   );
 }
 
-/** The tool in use, what to make, then the page's own controls. `onHome` is set while something else covers the results. */
 export function CreateHeader({
   kind,
   tools,
@@ -477,7 +466,6 @@ export function CreateHeader({
 }: {
   kind: MediaRailKind;
   tools: Pick<ToolList, "tools" | "value" | "apart" | "onPick">;
-  /** What a page of its own works with, such as the model being trained. */
   subject?: ReactNode;
   onHome?: () => void;
   back?: boolean;
@@ -578,13 +566,11 @@ function HeaderButton({
   );
 }
 
-/** The prompt bar's place, floating over the wall. Paints its height so what scrolls under it can clear it. */
 export function CreateDock({
   children,
   className,
 }: { children: ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  // An open picture or video brings its own prompt bar, and two at once are confusing. A clip has none.
   const covered = useCreateView(
     (s) => s.viewing !== null && !s.viewing.startsWith("audio:"),
   );
@@ -656,7 +642,6 @@ const TILE_RATIOS: { key: string; portrait: boolean; ratio: number }[] = [
   }),
 ].sort((a, b) => a.ratio - b.ratio);
 
-/** The common shapes, drawn. */
 export function RatioTiles({
   value,
   portrait,
@@ -697,16 +682,13 @@ export function RatioTiles({
   );
 }
 
-/** Goes on the pane that holds a PictureStrip: the room it takes on the right. */
 export const TOOL_STRIP_PANE =
   "@[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1))]";
 
-/** What the panel's sections sit in. The first one's line is out of sight above: it needs none, whichever comes first. */
 export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(--create-panel-pad) pr-[calc(var(--create-panel-pad)-var(--classic-scrollbar-width,0px))] -mt-px pb-6`;
 
 const MAIN_MIN = 440;
 
-/** Every setting, beside the wall. Stays mounted while closed so half-typed fields survive. */
 export function CreatePanel({
   kind,
   title,
@@ -718,7 +700,6 @@ export function CreatePanel({
   title: string;
   children: ReactNode;
   tour?: string;
-  /** The page has no settings right now. */
   empty?: boolean;
 }) {
   const open = useCreateView((s) => s.panelOpen) && !empty;
@@ -740,7 +721,6 @@ export function CreatePanel({
   }, [rail.scale]);
   const max = Math.min(rail.max, cap);
   const width = Math.min(rail.width, max);
-  // The top bar ends where the panel begins.
   useLayoutEffect(() => {
     const page = ref.current?.closest<HTMLElement>(`[${MEDIA_RAIL_ROOT_ATTR}]`);
     if (!page || !open) return;
@@ -759,7 +739,6 @@ export function CreatePanel({
           className="absolute inset-0 z-50 hidden cursor-default bg-black/40 @max-[56rem]:block"
         />
       )}
-      {/* Chat's run settings: flat, full height, a hairline from the page. */}
       <aside
         ref={ref}
         aria-label={title}
@@ -772,7 +751,6 @@ export function CreatePanel({
         }}
         className={cn(
           "run-settings-neutral hint-on-hover relative z-50 w-[var(--media-rail-width,376px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
-          // Over the results where it cannot sit beside them.
           "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0 @max-[56rem]:shadow-2xl",
           "@max-[44rem]:w-[min(calc(24rem*var(--ui-space-scale,1)),90%)] @max-[44rem]:!max-w-none",
           open ? "flex flex-col" : "hidden",
@@ -812,7 +790,6 @@ export function CreatePanel({
           <h2 className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 flex-1 items-center text-ui-16 font-semibold text-nav-fg dark:tracking-[0.015em]">
             <span className="truncate">{title}</span>
           </h2>
-          {/* Where the bar's own was, so the same spot opens and closes. */}
           <SettingsButton />
         </div>
         <div

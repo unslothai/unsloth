@@ -10,7 +10,6 @@ import { toast } from "@/lib/toast";
 
 import type { StagePicture } from "./source-dropzone";
 
-/** What the open tool works from, offering the picture on screen while there is none. */
 export function ComposerSources({
   images,
   word,
@@ -19,7 +18,6 @@ export function ComposerSources({
   onUseStage,
 }: {
   images: readonly string[];
-  /** What the model calls an input: "Image" or "Picture". */
   word: string;
   stage: StagePicture | null;
   onRemove: (index: number) => void;

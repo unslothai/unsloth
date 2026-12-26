@@ -28,7 +28,6 @@ export function subscribeSavedSettings(listener: () => void): () => void {
   return () => void listeners.delete(listener);
 }
 
-// Every quant of a checkpoint shares its settings.
 const QUANT =
   /[-_.](?:ud-)?(?:i?q\d+(?:_[a-z0-9]+)*|b?f(?:16|32)|fp\d+)(?=\.gguf$)/i;
 
@@ -51,7 +50,6 @@ export function savedSettingsFor(
   return saved[kind].get(savedModelId(repoId, filename).toLowerCase()) ?? null;
 }
 
-/** The server's answer replaces every row; anything but its shape clears them. */
 export function setSavedSettings(answer: unknown): void {
   const lists = (answer ?? {}) as Partial<Record<MediaScope, SavedRow[]>>;
   saved = nothingSaved();

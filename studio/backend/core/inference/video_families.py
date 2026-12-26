@@ -1999,7 +1999,6 @@ def default_video_generation_params(
     recipe = next((row[1:] for row in _VIDEO_GENERATION_DEFAULTS if row[0] == variant), fallback)
     if variant is not None and recipe[0] < FULL_LENGTH_STEPS:
         return recipe
-    # A few-step build ("...-Lightning-4steps") has CFG distilled in.
     steps = fast_name_steps("video", identifiers, _names_video_model)
     return recipe if steps is None else (steps, 1.0)
 

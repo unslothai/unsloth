@@ -138,7 +138,6 @@ export const WORKFLOW_PLACEHOLDERS: Record<WorkflowId, string> = {
   reference: "Describe the new picture",
 };
 
-/** What an empty prompt says around the picture a tool still needs. */
 export const WORKFLOW_SLOTS: Record<
   Exclude<WorkflowId, "create">,
   { before: string; after?: string }

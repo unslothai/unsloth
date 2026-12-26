@@ -91,13 +91,11 @@ import { type AudioWorkflowId, audioWorkflowTab, clipWorkflow } from "../workflo
 export interface GenerateAction {
   label: string;
   onClick: () => void;
-  /** Takes Generate's place: until it is done there is nothing to run. */
   primary?: boolean;
 }
 
 export interface GenerateBlocker {
   reason: string;
-  /** Its button already says it; the reason is only read out. */
   quiet?: boolean;
   actions?: GenerateAction[];
 }
@@ -166,7 +164,6 @@ export function RunButton({
   describedBy?: string;
   disabled: boolean;
   onRun: () => void;
-  /** A run or a load under way; `onStop` is null while it cannot be stopped. */
   running: {
     label: string;
     progress: number | null;
@@ -187,7 +184,6 @@ export function RunButton({
       </Button>
     );
   }
-  // The model picker takes the arrow's place then; here is what else would get it going.
   if (blocker?.actions?.some((action) => action.primary)) {
     const others = blocker.actions.filter((action) => !action.primary);
     if (others.length === 0) return null;
@@ -400,7 +396,6 @@ export function TtsRailFields({
             />
           ) : null}
         </PanelGroup>
-        {/* Always shown: where the model loads is a choice on every audio page. */}
         <PanelGroup title="Load model into">
             <PillTabs
               ariaLabel="Load model into"

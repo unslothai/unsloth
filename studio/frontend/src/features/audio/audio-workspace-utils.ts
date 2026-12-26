@@ -41,7 +41,6 @@ export function formatClipDuration(seconds: number): string {
   return `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
-// About 150 words a minute, the pace of a calm reader.
 const SPOKEN_CHARS_PER_SECOND = 15;
 
 export function spokenLength(text: string): string {

@@ -3,7 +3,6 @@
 
 import { create } from "zustand";
 
-/** A file picked from the prompt bar, on its way to the card of the tool it opens. */
 export const useAddedRecording = create<{
   pending: { card: string; file: File } | null;
 }>(() => ({ pending: null }));

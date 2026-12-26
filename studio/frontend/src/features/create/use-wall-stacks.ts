@@ -16,7 +16,6 @@ import {
 
 const NONE: WallStack[] = [];
 
-/** The wall's tiles in order. Only a whole wall groups edits: a filtered one lists every match. */
 export function useWallStacks(active: boolean, page: WallMedia): WallStack[] {
   const items = useLibraryStore((s) => s.items);
   const favorites = useLibraryFavoritesStore((s) => s.ids);
@@ -44,7 +43,6 @@ export function useWallStacks(active: boolean, page: WallMedia): WallStack[] {
   );
 }
 
-/** Every picture (or clip), edits grouped with their original, whatever the wall is narrowed to. */
 export function usePictures(
   active: boolean,
   kind: WallMedia = "image",

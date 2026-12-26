@@ -26,7 +26,6 @@ async function findClip(
   return null;
 }
 
-/** A clip's full record, for an item opened from the wall that the page's own list has not reached. */
 export function WithClip({
   id,
   clips,

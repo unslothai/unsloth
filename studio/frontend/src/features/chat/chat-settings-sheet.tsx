@@ -213,7 +213,6 @@ export function ParamSlider({
   onDraft?: (value: number | null) => void;
   format?: (value: number) => string | undefined;
   info?: ReactNode;
-  /** Beside the label. */
   labelAction?: ReactNode;
   valueSize?: number;
   disabled?: boolean;
