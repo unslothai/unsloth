@@ -3609,12 +3609,12 @@ def _live_tool_turn_tail(turn: dict) -> Optional[list]:
     if "sent" not in turn:
         return turn.get("tail")
     sent, start = turn["sent"], turn["start"]
-    if not sent or len(sent) <= len(start):
+    if not sent:
         return None
     tail = sent[len(start) :]
     if turn.get("after_cut"):
         tail = turn["after_cut"]
-    elif tuple(_message_digest(message) for message in sent[: len(start)]) != start:
+    elif not tail or tuple(_message_digest(message) for message in sent[: len(start)]) != start:
         return None  # compacted or fitted: the sent prompt no longer extends the request
     last = tail[-1]
     if not isinstance(last, dict) or (
@@ -68681,6 +68681,7 @@ class LlamaCppBackend:
         # Recall needs the live branch: the thread archive also stores replaced responses as siblings.
         _request_branch: list[dict] = list(conversation)
         _request_text = request_text(_request_branch)
+        _asked = next((m for m in reversed(_request_branch) if m.get("role") == "user"), None)
         # Accumulates all this request adds, or an evicted tool exchange looks abandoned and recall refuses it.
         _live_branch: list[dict] = list(conversation)
         _live_branch_ids: set[int] = {id(message) for message in conversation}
@@ -69273,7 +69274,7 @@ class LlamaCppBackend:
         _markup_cache = _sweep_cache()
 
         def _sendable(messages, markup_cache):
-            cut, after = _turn_record.sending(messages)
+            cut, after = _turn_record.sending(messages, _asked)
             if _live_turn is not None:
                 _live_turn.update(sent = list(messages), cut = cut, after_cut = after)
             sent = neutralize_control_markup_in_messages(

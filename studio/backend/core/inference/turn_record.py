@@ -29,6 +29,7 @@ from core.inference.context_window import (
     compact_completed_tool_arguments,
     compact_refused_tool_arguments,
     prompt_budget,
+    source_of,
 )
 from core.inference.cut_thought import notes_alone
 from core.inference.instruction_pin import _FUNCTION_WORDS, LATIN, UNSPACED
@@ -1237,8 +1238,15 @@ class TurnRecord:
             while len(_SENT) > _SENT_CHATS:
                 _SENT.popitem(last = False)
 
-    def sending(self, prompt: list[dict]) -> tuple[Optional[dict], list[dict]]:
+    def sending(
+        self,
+        prompt: list[dict],
+        request: Optional[dict] = None,
+    ) -> tuple[Optional[dict], list[dict]]:
         """The last call the cut took, and what the running turn is sent with after it."""
+        if self._sent is None:
+            at = next((i for i, m in enumerate(prompt) if source_of(m) is request), len(prompt))
+            return None, prompt[at + 1 :]
         front = {id(m) for m in (self._request, *self._sent.between)} if self._sent else ()
         place = max((i for i, message in enumerate(prompt) if id(message) in front), default = None)
         if place is None:

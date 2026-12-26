@@ -398,9 +398,10 @@ def test_a_message_that_compacts_in_its_middle_is_read_once(chat, fits):
     assert len(sent[0]) > len(sent[-1])
     saved = report["boundary_messages"], report["boundary_exchanges"]
     for text in ("Make a commit.", "Thanks."):
-        before = [*sent[-1], ("assistant", "Done.", [])]
-        sent, report = chat.say(text)
-        assert sent[0] == [*before, ("user", text, [])]
+        # Byte for byte: the page writes the same calls in another way.
+        before, first = chat.payloads[-1]["messages"], len(chat.payloads)
+        _, report = chat.say(text)
+        assert chat.payloads[first]["messages"][: len(before)] == before
         assert (report["boundary_messages"], report["boundary_exchanges"]) == saved
     # Without the memory of this process the same part of the chat stays.
     turn_record._SENT.clear()
