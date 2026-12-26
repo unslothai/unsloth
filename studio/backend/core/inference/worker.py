@@ -2386,6 +2386,13 @@ def run_inference_process(
                 exc,
             )
 
+    # install() imports huggingface_hub, which must come from the activated sidecar.
+    from utils.hub_http_timeout import install as bound_hub_reads
+
+    _hub_bounded = is_apple_silicon() and not _native_audio_worker
+    if _hub_bounded:
+        bound_hub_reads()
+
     from utils.hardware import hardware as _hw
     from utils.utils import hf_env_offline
 
@@ -2759,6 +2766,8 @@ def run_inference_process(
                 },
             )
             return
+    if not _audio_cpp_worker and not _hub_bounded:
+        bound_hub_reads()
 
     # Gates (model and genuine LoRA base only), then SSM kernels, both before transformers snapshots backends.
     _gate_targets = _native_audio_security_targets_or_error(model_name, _hf_token, resp_queue)

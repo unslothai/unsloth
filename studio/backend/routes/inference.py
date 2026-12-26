@@ -19319,6 +19319,13 @@ def _spec_dspark_sidecar_absent(llama_backend) -> Optional[bool]:
         return None
 
 
+def _spec_dflash_sidecar_absent(llama_backend) -> Optional[bool]:
+    try:
+        return bool(llama_backend._dflash_sidecar_absent)
+    except Exception:
+        return None
+
+
 def _spec_dflash_retry_pending(llama_backend) -> Optional[bool]:
     """Auto records no spec_fallback_reason for a retryable DFlash sidecar fetch failure."""
     try:
@@ -26850,6 +26857,7 @@ async def _slot_status(current_subject: str):
                 spec_probe_retry_pending = _spec_probe_retry_pending(llama_backend),
                 spec_dflash_retry_pending = _spec_dflash_retry_pending(llama_backend),
                 spec_dspark_sidecar_absent = _spec_dspark_sidecar_absent(llama_backend),
+                spec_dflash_sidecar_absent = _spec_dflash_sidecar_absent(llama_backend),
                 gpu_placement_paravirtual = _gpu_placement_paravirtual(),
                 audio_probe_pending = _audio_probe_pending(llama_backend),
                 diffusion_split_supported = _diffusion_split_supported(llama_backend),

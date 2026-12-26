@@ -18874,15 +18874,72 @@ def _load_probe_memo_scope():
         ) = prev
 
 
-def _companion_repo_files(hf_repo: str, hf_token: Optional[str]) -> list[str]:
-    """One load's companion lookups share a listing until a download; failures are never kept."""
+# Whole-lookup budget: the time a slow link gets for the main listing (_GGUF_LISTING_TIMEOUTS).
+_COMPANION_LISTING_DEADLINE_S = 60.0
+_COMPANION_SIZE_TIMEOUT_S = 15.0
+
+
+class _HubSilent(TimeoutError):
+    """The Hub gave no answer in the time a load waits for one."""
+
+
+def _hub_read_with_deadline(
+    read: Callable[[], Any],
+    seconds: float,
+    cancel_event: Optional[threading.Event] = None,
+) -> Any:
+    done = threading.Event()
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = read()
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(
+        target = contextvars.copy_context().run,
+        args = (run,),
+        name = "hub-read",
+        daemon = True,
+    ).start()
+    deadline = time.monotonic() + seconds
+    while not done.wait(max(0.0, min(0.25, deadline - time.monotonic()))):
+        if cancel_event is not None and cancel_event.is_set():
+            raise _HubSilent("cancelled")
+        if time.monotonic() >= deadline:
+            raise _HubSilent(f"no answer from the Hub within {seconds:.0f} s")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def _companion_repo_files(
+    hf_repo: str,
+    hf_token: Optional[str],
+    seconds: float = _COMPANION_LISTING_DEADLINE_S,
+    cancel_event: Optional[threading.Event] = None,
+) -> list[str]:
     from huggingface_hub import list_repo_files
 
     store = getattr(_LOAD_PROBE_STATE, "companion_listings", None)
     key = (hf_repo, hf_token)
     if store is not None and key in store:
+        if store[key] is None:
+            raise _HubSilent("the Hub gave no answer earlier in this load")
         return list(store[key])
-    files = list(call_hub_with_anonymous_retry(list_repo_files, hf_token, hf_repo))
+    try:
+        files = _hub_read_with_deadline(
+            lambda: list(call_hub_with_anonymous_retry(list_repo_files, hf_token, hf_repo)),
+            seconds,
+            cancel_event,
+        )
+    except _HubSilent:
+        if store is not None:
+            store[key] = None
+        raise
     if store is not None:
         store[key] = tuple(files)
     return files
@@ -18922,8 +18979,11 @@ class _CompanionDownload:
             self._blobs /= "blobs"
             infos = {
                 info.path: info
-                for info in call_hub_with_anonymous_retry(
-                    HfApi().get_paths_info, hf_token, hf_repo, names
+                for info in _hub_read_with_deadline(
+                    lambda: call_hub_with_anonymous_retry(
+                        HfApi().get_paths_info, hf_token, hf_repo, names
+                    ),
+                    _COMPANION_SIZE_TIMEOUT_S,
                 )
             }
             # The blob is named after the LFS sha256, else the git blob id.
@@ -19665,6 +19725,7 @@ class LlamaCppBackend:
         self._spec_drafter_kind: Optional[str] = None
         self._dspark_sidecar_absent: bool = False
         self._dflash_sidecar_absent: bool = False
+        self._mtp_absence_unproven: bool = False
         # Sidecar fetch failed transiently, so one more Apply is worth it.
         self._dflash_retry_needed: bool = False
         # Studio update replaces the binary in place; this lets a stand-down spot a real update.
@@ -37509,6 +37570,7 @@ class LlamaCppBackend:
         if cancel_event.is_set():
             return None
 
+        self._companion_absence_unproven = True
         available: list[str] = []
 
         def _pick_from(names: list[str]) -> Optional[str]:
@@ -37536,12 +37598,20 @@ class LlamaCppBackend:
         # A listing that never completed says nothing about the repo's contents.
         listing_answered = False
         listing_failed = False
+        listing_deadline = time.monotonic() + _COMPANION_LISTING_DEADLINE_S
         # Retry transient listing errors only; offline raises at once and falls through to cache.
         for attempt in range(3):
             if cancel_event.is_set():
                 return None
             try:
-                target = _pick_from(_companion_repo_files(hf_repo, hf_token))
+                target = _pick_from(
+                    _companion_repo_files(
+                        hf_repo,
+                        hf_token,
+                        max(0.0, listing_deadline - time.monotonic()),
+                        cancel_event,
+                    )
+                )
                 listing_answered = True
                 listing_failed = False
                 break
@@ -37550,6 +37620,10 @@ class LlamaCppBackend:
                     logger.debug(f"Could not list repo files for {label}: {e}")
                     break
                 listing_failed = True
+                if isinstance(e, _HubSilent):
+                    if not cancel_event.is_set():
+                        logger.warning("Skipping the %s lookup in %s: %s.", label, hf_repo, e)
+                    break
                 logger.debug(
                     f"Could not list repo files for {label} (attempt {attempt + 1}/3): {e}"
                 )
@@ -37571,6 +37645,7 @@ class LlamaCppBackend:
             except Exception as e:
                 logger.debug(f"Offline cache lookup for {label} failed: {e}")
 
+        self._companion_absence_unproven = not (listing_answered and target is None)
         # Record absence only when really answered, so an unreachable Hub is retried on next Apply.
         if (
             outcome is not None
@@ -37836,6 +37911,7 @@ class LlamaCppBackend:
                 logger.info(f"Reusing cached MTP drafter (offline): {cached}")
                 return cached
 
+        self._companion_absence_unproven = False
         fetched = self._download_companion_gguf(
             hf_repo = hf_repo,
             hf_token = hf_token,
@@ -37845,6 +37921,7 @@ class LlamaCppBackend:
             near_path = near_path,
             reuse_snapshot_sibling = borrowed_cached is None,
         )
+        self._mtp_absence_unproven = fetched is None and self._companion_absence_unproven
         if fetched is None and borrowed_cached is not None:
             # An unmeasurable drafter still drafts; no drafter at all is the bigger loss.
             logger.info("Keeping the cached borrowing MTP drafter: %s", borrowed_cached)
@@ -38238,7 +38315,12 @@ class LlamaCppBackend:
         """Empty means no size bound; this lookup must not decide the family, the caller's pick does."""
         try:
             from huggingface_hub import model_info
-            info = call_hub_with_anonymous_retry(model_info, hf_token, hf_repo, files_metadata = True)
+            info = _hub_read_with_deadline(
+                lambda: call_hub_with_anonymous_retry(
+                    model_info, hf_token, hf_repo, files_metadata = True
+                ),
+                _COMPANION_LISTING_DEADLINE_S,
+            )
             return {
                 name: int(getattr(sibling, "size", 0) or 0)
                 for sibling in (getattr(info, "siblings", None) or [])
@@ -42472,6 +42554,7 @@ class LlamaCppBackend:
                 self._dflash_retry_needed,
             )
             self._dflash_retry_needed = False
+            self._mtp_absence_unproven = False
             model_path = _preflight_model_path
             _mmproj_q8_fetched: Optional[str] = None
             _mmproj_small_fetched: Optional[str] = None
@@ -62071,6 +62154,11 @@ class LlamaCppBackend:
                     )
                     flags.append("--spec-default")
                     self._speculative_type = "default"
+                # "binary_outdated" from the ngram fallback stays: an update repairs that one.
+                if self._spec_fallback_reason is None and not getattr(
+                    self, "_mtp_absence_unproven", False
+                ):
+                    self._spec_fallback_reason = "mtp_not_in_model"
                 return flags
             if _mtp_drafter_missing:
                 _fallback_drafter_not_found()
