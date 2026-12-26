@@ -17,14 +17,12 @@ import ts from "./helpers/typescript.mjs";
 type Row = { key: string; files: { name: string; file?: File }[] };
 const rows = new Map<string, Row>();
 const written: string[] = [];
-// Two tabs never save in the same millisecond, but tests do.
 let clock = Date.now();
 Date.now = () => (clock += 1);
 let databaseBusy: Promise<void> | undefined;
 Object.assign(globalThis, {
   FakeDexie: class {
     drafts = {
-      // As in Safari, a file read from the database is gone with its record.
       get: async (key: string) => {
         await databaseBusy;
         const row = rows.get(key);
@@ -280,7 +278,6 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
       },
     });
   if (!initial.later) await update();
-  // The box moves from the middle of an empty chat to the bottom of one with messages.
   const rebuild = () => {
     for (const slot of slots as ({ cleanup?: () => void } | null)[]) slot?.cleanup?.();
     slots.length = 0;
@@ -301,7 +298,6 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
       for (const file of files) await composer.addAttachment(file);
       await update();
     },
-    /** What is typed is saved 300 ms later. */
     save() {
       for (const timer of [...timers.values()]) timer();
       timers.clear();
@@ -310,27 +306,23 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
       chatPage().toggleIncognito();
       await update();
     },
-    /** Another page, chat or Compare: leaving it ends the flag, and the unsent chat keeps its thread for New chat. */
     async open(search: Search, saved?: string) {
       props.search = search;
       await update();
       await update({ incognito: false });
       if (saved) await update({ runtimeId: saved, remoteId: saved, text: "", attachments: [] });
     },
-    /** New chat and its shortcuts set the flag as they open an address of their own. */
     newChat: (nonce: string, temporary = props.byDefault) => update({ search: { new: nonce }, incognito: temporary }),
     async visitPage() {
       await update({ active: false });
       await update({ incognito: props.byDefault });
       await update({ active: true });
     },
-    /** What the page knows of a temporary chat after its first message, until it is saved to history. */
     sent(threadId: string) {
       newChatRef.current = { nonce: props.search.new!, threadId };
       temporaryThreads.add(threadId);
       return () => temporaryThreads.delete(threadId);
     },
-    /** The browser's Back and Forward. */
     async back(search: Search) {
       props.search = search;
       await update();

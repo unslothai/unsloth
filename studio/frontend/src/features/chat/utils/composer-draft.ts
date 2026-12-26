@@ -12,7 +12,6 @@ export const NEW_CHAT_DRAFT_ID = "__new__";
 export const NEW_COMPARE_DRAFT_ID = "__compare_new__";
 export const QUERY_DRAFT_ID_PREFIX = "query-";
 
-// An unsent chat turned temporary, by its address: its draft lives in this tab's memory only.
 const TEMPORARY_DRAFT_ID_PREFIX = "temporary-";
 
 export function isQueryDraftId(threadId: string | null | undefined): threadId is string {
@@ -190,7 +189,6 @@ let seeded: string | null = null;
 const perChatDrafts = new Map<string, string>();
 let lastTypedDraftId: string | null = null;
 
-// Query and temporary chats keep own slots, so sharing never deletes one.
 function noteTyped(threadId: string): void {
   if (!isQueryDraftId(threadId) && !isTemporaryDraft(threadId)) lastTypedDraftId = threadId;
 }
@@ -258,7 +256,6 @@ function dropPerChatDraft(threadId: string): void {
 }
 
 type Draft = { text: string; pastes: string[]; files: Promise<readonly File[]> };
-// What each of those chats held before, for turning Temporary off again; null once it is sent.
 const beforeTemporary = new Map<string, Draft | null>();
 const RETURNED = Symbol("draft of a chat that is no longer temporary");
 
@@ -287,7 +284,6 @@ export function takeDraftIntoMemory(nonce: string): void {
   if (lastTypedDraftId === from) lastTypedDraftId = null;
 }
 
-/** False when another draft waits in its place: neither may replace the other. */
 export function returnDraftFromMemory(nonce: string, shared: boolean): boolean {
   const before = beforeTemporary.get(nonce);
   if (!before) return true;
@@ -296,7 +292,6 @@ export function returnDraftFromMemory(nonce: string, shared: boolean): boolean {
   const pasteKey = composerPasteDraftKey(id, shared);
   const waiting = () => latestDraft(textKey) !== "" || latestPasteDraft(pasteKey).length > 0 || hasDraftFiles(textKey);
   if (!waiting() && !(slotIsOurs(textKey) && slotIsOurs(pasteKey))) {
-    // Another tab saved something there since: read it again.
     if (shared) latest = seeded = latestPastes = null;
     perChatDrafts.delete(textKey);
     perChatPastes.delete(pasteKey);

@@ -4131,7 +4131,7 @@ const Composer: FC<{
   const newChatNonce = useContext(NewChatNonceContext);
   const draftQueryId =
     !threadListItemRemoteId && isQueryDraftId(newChatNonce) ? newChatNonce : null;
-  // Only while the unsent chat itself is on screen: the address changes before the runtime swaps threads.
+  // Unsent chat on screen only: the address changes before the runtime swaps threads.
   const temporaryId =
     incognito && !detached && !threadListItemRemoteId ? temporaryDraftId(newChatNonce) : null;
   const shareDraft =
@@ -4209,7 +4209,6 @@ const Composer: FC<{
       void keepDraftFiles(previousKey, []);
     }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
-      // Sent: the box may hold a follow-up already.
       if (threadListItemRemoteId && isSentTemporaryChat(newChatNonce)) {
         pasteKeyShownRef.current = null;
         return;
@@ -4272,7 +4271,7 @@ const Composer: FC<{
     restoredPasteScopeRef.current = undefined;
     if (pasteKeyShownRef.current !== shownDraftKey) {
       const { current: left } = pasteKeyShownRef;
-      // At once: the draft shown next saves whatever is still in the box.
+      // Flush now: the draft shown next saves what is still in the box.
       if (left === null || isTemporaryDraft(left)) {
         void flushResourcesSync(() => composer.clearAttachments()).catch(() => undefined);
       }

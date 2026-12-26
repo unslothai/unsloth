@@ -87,7 +87,6 @@ test("the saved draft slot matches the composer's: query chats and shared drafts
     MENU,
     /if \(shared\) publishDraft\(text, ENHANCE_DRAFT_SOURCE\);/,
   );
-  // Started as an ordinary chat and turned temporary since: its question stays out of storage.
   assert.match(MENU, /if \(temporaryDraftId\(newChatNonce\)\) return;\n\s+writeComposerDraft/);
 });
 

@@ -2583,7 +2583,6 @@ function createPersistedRunAdapter(
   };
 }
 
-/** Counts the times this chat stopped being temporary: a file still being added must not land in what follows. */
 function useTemporaryEnds(aui: ReturnType<typeof useAui>): { readonly current: number } {
   const ends = useRef(0);
   useEffect(
@@ -2592,7 +2591,6 @@ function useTemporaryEnds(aui: ReturnType<typeof useAui>): { readonly current: n
         if (!prev.incognito || state.incognito) return;
         try {
           const { remoteId } = aui.threadListItem().getState();
-          // Saved to history, it goes on as the same chat.
           if (remoteId && !isThreadIncognito(remoteId)) return;
         } catch {
           // The chat is gone.

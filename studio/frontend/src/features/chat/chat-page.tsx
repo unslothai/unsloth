@@ -3112,8 +3112,7 @@ export function ChatPage({
     }
     const sameChat = unsent && (!wasIncognito || returnDraftFromMemory(nonce, sharing));
     store.setIncognito(!wasIncognito);
-    // On an empty scratch chat flip in place: navigating would remount the thread. Otherwise start a
-    // clean chat so the temporary session cannot inherit or leave a persisted thread.
+    // Flip in place on an empty scratch chat (navigating remounts it); else start clean, so no saved thread carries over.
     const inPlace = sameChat && Boolean(search.new) && !search.project;
     if (!inPlace) store.setActiveThreadId(null);
     // Last: leaving a chat ends a rewrite in progress, which puts the question back into its draft.
@@ -3134,7 +3133,6 @@ export function ChatPage({
     newChatsShown.current.now = active ? search.new : undefined;
     if (!active) return;
     if (!search.new) {
-      // The first page has no address of its own, and goes on showing a chat that was sent.
       const { activeThreadId: shown } = useChatRuntimeStore.getState();
       const unsent = shown === null || isPendingNewThread(shown);
       if (left && temporary.get(left) && unsent) setIncognito(newChatsStartTemporary());

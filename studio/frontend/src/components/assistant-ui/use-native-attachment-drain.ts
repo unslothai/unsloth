@@ -143,7 +143,6 @@ export function useNativeAttachmentDrain(
               continue;
             }
             if (!wasAttachmentAddCancelled(file)) continue;
-            // It was for a temporary chat, so it is not tried again in what followed.
             if (temporaryEnded()) {
               cancelQueuedSend();
               continue;

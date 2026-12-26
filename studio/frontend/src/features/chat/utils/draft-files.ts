@@ -15,7 +15,6 @@ const MAX_BYTES = 200 * 1024 * 1024;
 const MAX_DRAFTS = 20;
 /** Keys of queued prompts, which the draft limit neither counts nor removes. */
 export const QUEUED_FILES_PREFIX = "queued:";
-/** A link's chat and a temporary one keep their files in this tab only. */
 const UNSAVED_KEY = /^chat-draft:(query|temporary)-/;
 
 type Database = Dexie & { drafts: EntityTable<SavedFiles, "key"> };
@@ -31,7 +30,6 @@ function drafts(): Database["drafts"] {
 
 const kept = new Map<string, readonly File[]>();
 let writes: Promise<unknown> = Promise.resolve();
-// When what this tab last read or wrote under each key was saved: anything else there is another tab's.
 const savedAts = new Map<string, number | undefined>();
 const moves = new Map<string, Promise<unknown>>();
 
@@ -119,7 +117,6 @@ export function forgetDraftFiles(key: string): void {
   kept.delete(key);
 }
 
-/** Moves a draft's files to `to`, which is never stored, and out of storage. */
 export function takeDraftFiles(from: string, to: string): Promise<readonly File[]> {
   const files = draftFiles(from);
   const none: File[] = [];
@@ -151,7 +148,6 @@ export function returnDraftFiles(key: string, files: Promise<readonly File[]>): 
     files.then(async (mine) => {
       const savedAt = savedAts.get(key);
       const there = await savedDraftFiles(key);
-      // What another tab saved there since stays, next to these.
       const theirs = savedAts.get(key) === savedAt ? [] : there;
       if (mine.length > 0) void keepDraftFiles(key, [...theirs, ...mine]);
       else kept.set(key, theirs);
