@@ -457,7 +457,12 @@ def test_without_a_network_the_message_has_the_command_and_there_is_one_try(unix
     assert len(unix.asked) == (0 if how == "offline" else 1)
 
 
-def test_an_install_that_was_cut_off_is_done_again(unix):
+def test_an_install_that_was_cut_off_is_done_again(unix, monkeypatch):
+    from core.inference import diffusion_nvfp4_install
+
+    monkeypatch.setattr(
+        diffusion_nvfp4_install, "installed_distributions", lambda: {"joblib": "1.5.3"}
+    )
     (unix.root / science._UNFINISHED).write_text("scikit-learn\njoblib")
     for name in ("sklearn", "scipy"):
         (unix.site / name).mkdir()
@@ -496,6 +501,20 @@ def test_after_a_network_failure_the_command_of_the_message_is_enough(unix, monk
     assert "or run: " in science.fetch("librosa")
     (unix.site / "librosa").mkdir()  # the user ran it
     assert science.fetch("librosa") is None
+
+
+def test_a_later_install_also_repairs_the_others_that_were_cut_off(unix, monkeypatch):
+    from core.inference import diffusion_nvfp4_install
+
+    monkeypatch.setattr(
+        diffusion_nvfp4_install, "installed_distributions", lambda: {"joblib": "1.5.3"}
+    )
+    (unix.root / science._UNFINISHED).write_text("joblib\nlibrosa\nnumba\nscipy")
+    (unix.site / "librosa").mkdir()
+    assert science.fetch("scipy") is None
+    assert "librosa==0.11.0" in unix.command
+    assert unix.command[-1] == "joblib" and not any("numba" in part for part in unix.command)
+    assert science._installed("librosa") and not (unix.root / science._UNFINISHED).exists()
 
 
 def test_a_folder_that_an_uninstall_left_is_not_a_package(unix):

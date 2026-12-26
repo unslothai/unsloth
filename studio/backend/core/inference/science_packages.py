@@ -167,7 +167,11 @@ def _install_alone(names: list[str]) -> str:
             return ""
         if package_installs_offline():
             return "offline mode is on"
-        halves = _unfinished()
+        halves = _unfinished() & _begun()
+        # All of them are repaired now, as a success removes the mark.
+        names += [
+            name for name, package in _REFUSED.items() if package in halves and name not in names
+        ]
         absent = set(_CLOSURE).difference(installed_distributions())
         (root / _UNFINISHED).write_text("\n".join(sorted(halves | absent)), encoding = "utf-8")
         logger.info("science_packages: installing %s", ", ".join(names))
@@ -215,6 +219,7 @@ def _run_installer(names: list[str], again: list[str] | tuple = ()) -> tuple[boo
             "-c",
             constraints,
             *(specs[name] for name in names),
+            *(package for package in again if package not in _REFUSED.values()),
         ]
         done = subprocess.run(
             command,
