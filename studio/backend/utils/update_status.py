@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Update status for browser-served Studio: no network at import or from /api/health; the PyPI check
-is lazy, cached, and only for PyPI-managed installs."""
+"""No network at import or from /api/health."""
 
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drops the ones newer llama.cpp pads shapes with. Same rule as Core's unsloth/_gguf_load.py, which needs torch."""
+"""Keep the trim rule in sync with unsloth/_gguf_load.py, which needs torch."""
 
 import functools
 
@@ -9,7 +9,7 @@ GGML_MAX_DIMS = 4
 
 
 def drop_padded_dims(shapes):
-    """Shapes in ggml order (innermost first); only a file whose shapes all have 4 dims loses its trailing ones."""
+    """ggml order (innermost first); trims only if all are 4D."""
     shapes = [tuple(int(d) for d in shape) for shape in shapes]
     if any(len(shape) != GGML_MAX_DIMS for shape in shapes):
         return shapes

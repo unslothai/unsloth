@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Few-step DMD sampling for distribution-matching distilled Wan students (FastVideo FastWan, dense
-attention): fixed trained timesteps, x0 = x_t - sigma_t * v, seeded re-noise between steps, no
-CFG, last step returns x0; swapped into pipe.scheduler per render so the pipeline runs unchanged."""
+"""Few-step DMD sampling for distilled Wan students: x0 = x_t - sigma_t * v, seeded re-noise, no CFG."""
 
 from __future__ import annotations
 
@@ -11,19 +9,17 @@ import contextlib
 import re
 from typing import Any, Iterator, Optional
 
-# Trained sigma table (1000 steps, shift 8); timesteps snap to nearest, not repo's flow_shift.
+# Trained sigma table; the repo's flow_shift does not apply.
 DMD_TRAINING_SHIFT = 8.0
 DMD_TRAIN_TIMESTEPS = 1000
 
-# Rows: regex on normalised last path segment, trained timesteps; other FastWan refused.
 _DMD_RECIPES: tuple[tuple[str, tuple[int, ...]], ...] = (
     (r"(?<![a-z0-9])fastwan-?2-2-ti2v-5b-fullattn(?![a-z0-9])", (1000, 757, 522)),
-    # Distilled with sparse attention; sampled dense it matches the 30-step base on CLIP-T / PickScore (L4, 8 prompts).
+    # Distilled with sparse attention, but sampled dense.
     (r"(?<![a-z0-9])fastwan-?2-1-t2v-1-3b(?![a-z0-9])", (1000, 757, 522)),
 )
 DMD_STEPS_DEFAULT = 3
 
-# Engagement counter (renders that ran under the DMD scheduler); read by tests and the GPU bench.
 _ENGAGED = {"renders": 0, "steps": 0}
 
 
@@ -32,13 +28,11 @@ def _normalise(identifier: str) -> str:
 
 
 def dmd_timesteps(*identifiers: Optional[str]) -> Optional[tuple[int, ...]]:
-    """The trained timesteps when the first identifier naming a model is a known DMD student, else None."""
     for identifier in identifiers:
         if not identifier:
             continue
         from .family_name_match import model_identity
 
-        # The same identity the family / defaults matchers read: an HF cache snapshot path names its repo.
         name = re.split(r"[/\\]", _normalise(model_identity(identifier)).rstrip("/\\"))[-1]
         for pattern, timesteps in _DMD_RECIPES:
             if re.search(pattern, name):
@@ -47,7 +41,6 @@ def dmd_timesteps(*identifiers: Optional[str]) -> Optional[tuple[int, ...]]:
 
 
 def training_sigma_table():
-    """``(sigmas, timesteps)`` float64 of the DMD training table, highest noise first."""
     import torch
 
     s = torch.linspace(1.0, float(DMD_TRAIN_TIMESTEPS), DMD_TRAIN_TIMESTEPS, dtype = torch.float64)
@@ -58,7 +51,6 @@ def training_sigma_table():
 
 
 def dmd_sigmas(timesteps: tuple[int, ...]) -> list[float]:
-    """Sigma per trained timestep: the training-table entry whose timestep is nearest."""
     import torch
 
     sigmas, table = training_sigma_table()
@@ -86,8 +78,7 @@ def make_dmd_scheduler(
     *,
     device: Any = None,
 ) -> Any:
-    """Diffusers scheduler for the DMD update over timesteps; re-noise on a CPU generator seeded by
-    renoise_seed(seed), identical on CUDA, ROCm, MPS and CPU, separate from initial noise."""
+    """Re-noises on a CPU generator, so the noise is identical on CUDA, ROCm, MPS and CPU."""
     import torch
 
     base = _scheduler_base()
@@ -104,7 +95,7 @@ def make_dmd_scheduler(
             self.set_timesteps(len(self._dmd_timesteps), device = device)
 
         def set_shift(self, shift: float) -> None:
-            # The trained timesteps fix the noise levels; a request flow shift has nothing to move.
+            # The trained timesteps fix the noise levels, so a request's flow shift is ignored.
             return None
 
         def set_timesteps(
@@ -119,7 +110,7 @@ def make_dmd_scheduler(
             )
             self.sigmas = torch.tensor([*self._dmd_sigmas, 0.0], dtype = torch.float32, device = dev)
             self.num_inference_steps = len(self._dmd_timesteps)
-            # Reseeded per render, so an OOM retry of the same request draws the same noise.
+            # Reseeded so an OOM retry of the same request draws the same noise.
             self._dmd_generator.manual_seed(self._dmd_seed)
             self._dmd_index = 0
             self._step_index = None
@@ -168,7 +159,6 @@ def dmd_sampling(
     *,
     logger: Any = None,
 ) -> Iterator[Any]:
-    """Swap ``pipe.scheduler`` for the DMD scheduler for one render; the original is always restored."""
     original = getattr(pipe, "scheduler", None)
     device = getattr(pipe, "_execution_device", None)
     scheduler = make_dmd_scheduler(timesteps, seed, device = device)

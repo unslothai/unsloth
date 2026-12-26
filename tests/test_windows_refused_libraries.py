@@ -416,6 +416,53 @@ def test_triton_compiles_its_refused_helper_again(windows, monkeypatch, tmp_path
     assert module.__name__ == name and built == [name]
 
 
+def test_the_next_start_does_not_wait_again_for_a_refused_triton_helper(
+    windows, monkeypatch, tmp_path
+):
+    def start(
+        folder,
+        build,
+        allowed = (),
+    ):
+        """A new process: Triton tries its cached file, then builds a new one, whose bytes always differ."""
+        module = windows.module
+        module._spent, module._still_refused[:], module.time.now = 0.0, [], 0.0
+        file = tmp_path / folder / "cuda_utils.pyd"
+        file.parent.mkdir(exist_ok = True)
+
+        def load(self, spec):
+            if file.read_bytes() not in allowed:
+                raise _refusal("cuda_utils")
+            return "loaded"
+
+        windows.load[0] = load
+        loaded = None
+        for data in (None, build):
+            if data is not None:
+                file.write_bytes(data)
+            elif file.exists():
+                os.utime(file, (1, 1))
+            else:
+                continue
+            try:
+                loaded = ExtensionFileLoader("cuda_utils", str(file)).create_module(
+                    ModuleSpec("cuda_utils", None, origin = str(file))
+                )
+                break
+            except ImportError as error:
+                assert "Smart App Control" in str(error)
+        return loaded, module.time.now
+
+    assert start("a", b"1") == (None, 27.0)
+    assert start("a", b"2") == (None, 0.0)
+    assert start("a", b"3", allowed = [b"2"]) == (
+        "loaded",
+        0.0,
+    )  # Windows allowed the last build since
+    assert start("a", b"4", allowed = [b"4"]) == ("loaded", 0.0)
+    assert start("b", b"5") == (None, 27.0)  # another Triton has another folder
+
+
 # Refuses files matching REFUSE on their first TIMES loads; the module under test sees Windows and a fake clock.
 _SIMULATION = r"""
 import ctypes, importlib.machinery as m, os, re, sys, time, types
