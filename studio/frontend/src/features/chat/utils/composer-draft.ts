@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { draftFiles, keepDraftFiles } from "./draft-files.ts";
+import { draftFiles, keepDraftFiles, savedFilesAreOurs } from "./draft-files.ts";
 
 // account-transition.ts clears the chat-draft prefix on account switch.
 const DRAFT_KEY = "chat-draft:latest";
@@ -141,15 +141,18 @@ function storeMemoryOff(key: string): void {
   const off = memoryOff.get(key);
   const stored = MEMORY_OFF_PREFIX + slotId(key);
   if (off === undefined || off === (readComposerDraft(stored) !== null)) return;
-  if ((readComposerDraft(key) ?? "") !== latestDraft(key)) return;
+  const textIsOurs = () => (readComposerDraft(key) ?? "") === latestDraft(key);
   const pasteKey = LEGACY_PASTE_DRAFT_PREFIX + slotId(key);
-  if (!off && JSON.stringify(readPasteDraft(pasteKey)) !== JSON.stringify(latestPasteDraft(pasteKey))) return;
+  const pastesAreOurs = () => JSON.stringify(readPasteDraft(pasteKey)) === JSON.stringify(latestPasteDraft(pasteKey));
   try {
-    if (off) storageFor(stored).setItem(stored, "1");
-    else storageFor(stored).removeItem(stored);
+    if (off && textIsOurs()) storageFor(stored).setItem(stored, "1");
   } catch {
     // This tab still has it.
   }
+  if (off) return;
+  void savedFilesAreOurs(key).then((filesAreOurs) => {
+    if (filesAreOurs && memoryOff.get(key) === false && textIsOurs() && pastesAreOurs()) storageFor(stored).removeItem(stored);
+  });
 }
 
 /** Goes with the text and pastes that replace those in the other slot. */

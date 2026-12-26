@@ -54,6 +54,14 @@ export async function draftFiles(key: string): Promise<readonly File[]> {
   return kept.get(key)!;
 }
 
+/** Whether every saved file is one this tab has: another tab may have saved others since. */
+export async function savedFilesAreOurs(key: string): Promise<boolean> {
+  await draftFiles(key);
+  await writes;
+  const saved = await savedDraftFiles(key);
+  return saved.every((file) => kept.get(key)?.some((ours) => sameFile(ours, file)));
+}
+
 export function unsentFiles(key: string, shown: readonly File[], refused: readonly File[]): File[] {
   const saved = kept.get(key) ?? [];
   return [...shown, ...refused.filter((file) => saved.includes(file) && !shown.some((other) => sameFile(other, file)))];

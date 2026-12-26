@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { register } from "node:module";
+import { register, registerHooks } from "node:module";
 import test from "node:test";
 
 import { open, react } from "./helpers/component-view.ts";
@@ -600,4 +600,47 @@ test("a draft that becomes the shared one never shows the choice of the draft it
   assert.equal(tab.isOff(), false);
   assert.equal((await openTab({ share: true })).isOff(), false);
   await keepDraftFiles("chat-draft:latest", []);
+});
+
+test("switching Memory in a tab that shows older files leaves the choice of the newer ones alone", async () => {
+  const rows = new Map<string, { key: string }>();
+  class FakeDexie {
+    version = () => ({ stores: () => undefined });
+    drafts = {
+      get: async (key: string) => rows.get(key),
+      put: async (row: { key: string }) => void rows.set(row.key, row),
+      delete: async (key: string) => void rows.delete(key),
+      orderBy: () => ({ reverse: () => ({ primaryKeys: async () => [...rows.keys()] }) }),
+    };
+  }
+  Object.assign(globalThis, { FakeDexie });
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      const tab = context.parentURL?.match(/\?files=\d+$/)?.[0];
+      if (tab && specifier === "dexie") return { url: "data:text/javascript,export default globalThis.FakeDexie", shortCircuit: true };
+      const resolved = next(specifier, context);
+      return tab && resolved.url.endsWith("/draft-files.ts") ? { ...resolved, url: resolved.url + tab } : resolved;
+    },
+  });
+  const key = "chat-draft:__new__";
+  const stored = "chat-draft-memory-off:__new__";
+  const openFiles = async (tab: number) => ({
+    ...((await import(`${CHAT}utils/composer-draft.ts?files=${tab}`)) as Drafts),
+    ...((await import(`${CHAT}utils/draft-files.ts?files=${tab}`)) as typeof import("../src/features/chat/utils/draft-files.ts")),
+  });
+  const [first, old] = [await openFiles(1), await openFiles(2)];
+  hooks.deregister();
+  const switchOn = async (tab: typeof old) => {
+    tab.keepDraftMemoryOff(key, false);
+    await new Promise((done) => later(done, 5));
+    return localStorage.getItem(stored) === null;
+  };
+  await first.keepDraftFiles(key, [new File(["x"], "recipe.pdf", { lastModified: 1 })]);
+  first.keepDraftMemoryOff(key, true);
+  assert.deepEqual([(await old.draftFiles(key)).length, old.draftMemoryIsOff(key)], [1, true]);
+  assert.equal(await switchOn(old), true, "both show the same file");
+  first.keepDraftMemoryOff(key, true);
+  await first.keepDraftFiles(key, [new File(["x"], "lease.pdf", { lastModified: 1 })]);
+  assert.equal(await switchOn(old), false, "the first tab has another file since");
+  assert.equal(await switchOn(first), true);
 });
