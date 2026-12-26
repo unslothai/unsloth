@@ -5485,6 +5485,21 @@ def _is_host_decoded_table(model, name):
         return False
 
 
+def _room_for_whole_table(model, table_bytes, ggml_types, device):
+    """Whether the card holds a whole unpacked table (twice, while it is cast) beside every weight still to load. Unpacking
+    there is faster than by rows into RAM."""
+    from ._utils import usable_cuda_bytes
+
+    if device.type != "cuda":
+        return False
+    waiting = 0
+    for name, param in model.named_parameters():
+        if param.is_meta:
+            elements, size = _ref.GGML_BLOCK.get(int(ggml_types.get(name, -1)), (1, 4))
+            waiting += param.numel() // elements * size
+    return usable_cuda_bytes(device) >= waiting + 2 * table_bytes + (1 << 30)
+
+
 @functools.lru_cache(maxsize = None)
 def _host_table_dequantize_class(base):
     class HostTableDequantize(base):
@@ -5512,6 +5527,15 @@ def _host_table_dequantize_class(base):
                     and blocks.dtype == torch.uint8
                     and blocks.dim() == 2
                     and _on_accelerator(blocks)
+                    and not _room_for_whole_table(
+                        model,
+                        blocks.numel()
+                        // _ref.GGML_BLOCK[int(ggml_type)][1]
+                        * _ref.GGML_BLOCK[int(ggml_type)][0]
+                        * self.dtype.itemsize,
+                        self.ggml_types,
+                        blocks.device,
+                    )
                 ):
                     block_elements, block_bytes = _ref.GGML_BLOCK[int(ggml_type)]
                     table = _dequantize_gguf_rows(

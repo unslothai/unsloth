@@ -283,6 +283,43 @@ def test_offloaded_embedding_never_sits_dense_on_the_card(muse, monkeypatch, off
         assert torch.equal(model(input_ids = _ids()).logits, want(input_ids = _ids()).logits)
 
 
+def test_a_card_with_room_unpacks_the_table_itself(muse, monkeypatch):
+    _, path, _, state = muse
+    asked = []
+
+    def room(model, table_bytes, ggml_types, device):
+        waiting = [n for n, p in model.named_parameters() if p.is_meta]
+        asked.append((table_bytes, all(n in ggml_types for n in waiting if "embed" not in n)))
+        return True
+
+    monkeypatch.setattr(gp, "_room_for_whole_table", room)
+    monkeypatch.setattr(gp, "_on_accelerator", lambda tensor: tensor.device.type != "meta")
+    monkeypatch.setattr(gp, "_dequantize_gguf_rows", lambda *a, **k: pytest.fail("rows in RAM"))
+    with gp.gguf_input_embedding_on_host(True):
+        with pytest.MonkeyPatch.context() as late:
+            # What follows the load moves a table that is still on the card: not under test here.
+            late.setattr(gp, "_host_decoded_input_embedding", lambda *a: None)
+            model = _load(path)
+    table = model.get_input_embeddings().weight
+    assert asked == [(table.numel() * table.element_size(), True)]
+    torch.testing.assert_close(table.data, state["model.embed_tokens.weight"])
+
+
+@pytest.mark.parametrize("short_by", [0, 1])
+def test_room_counts_the_weights_still_to_load(monkeypatch, short_by):
+    from unsloth.models import _utils
+
+    model = torch.nn.Module()
+    model.done = torch.nn.Parameter(torch.zeros(4096))
+    with torch.device("meta"):
+        model.packed = torch.nn.Parameter(torch.zeros(64, 32))
+        model.other = torch.nn.Parameter(torch.zeros(10))
+    need = 64 * (2 + 16) + 10 * 4 + 2 * 1000 + (1 << 30)
+    monkeypatch.setattr(_utils, "usable_cuda_bytes", lambda device: need - short_by)
+    room = gp._room_for_whole_table(model, 1000, {"packed": 2}, torch.device("cuda", 0))
+    assert room is not bool(short_by)
+
+
 def test_lora_gradients_match_transformers(muse):
     _, path, config, state = muse
     import peft
