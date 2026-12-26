@@ -295,6 +295,56 @@ def test_two_cards_of_the_same_model_only_get_a_total(chat_only_rocm_host, monke
     assert info["vram_used_gb_aggregate"] == 22.0
 
 
+def test_a_card_filled_to_the_last_mib_still_reads(chat_only_rocm_host, monkeypatch):
+    info = _windows_usage(
+        monkeypatch, {0x42: "AMD Radeon RX 9070 XT"}, {0x42: 16304 * 1024**2 - 4096}
+    )
+    [card] = info["devices"]
+    assert (card["vram_used_gb"], card["vram_free_gb"]) == (15.92, 0.0)
+
+
+def test_a_pc_with_other_makes_reads_only_the_amd_card(chat_only_rocm_host, monkeypatch):
+    import utils.hardware.hardware as hw
+    from test_rocm_windows_vram_7072 import _fake_winreg
+
+    cards = [
+        (0x10DE, 0x1, "NVIDIA GeForce RTX 4090"),
+        (0x8086, 0x2, "Intel(R) UHD Graphics"),
+        (0x1002, 0x3, "AMD Radeon(TM) Graphics"),
+        (0x1002, 0x4, "AMD Radeon RX 9070 XT"),
+        (0x1002, 0x5, "AMD Radeon RX 9070 XT"),  # removed: no counter
+    ]
+    registry = {
+        f"{{{luid}}}": {"VendorId": vendor, "AdapterLuid": luid, "Description": name}
+        for vendor, luid, name in cards
+    }
+    asked = []
+
+    def samples(*counters, instance = "*"):
+        asked.append((counters, instance))
+        return [(instance, float(4 * GIB))] if "_0x00000004*" in instance else []
+
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(registry))
+    monkeypatch.setattr(hw, "sys", SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(hw, "platform", SimpleNamespace(system = lambda: "Windows"))
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CUDA)
+    monkeypatch.setattr(hw, "IS_ROCM", False)
+    monkeypatch.setattr(hw, "_installed_llama_backend", lambda: "rocm")
+    monkeypatch.setattr(hw, "_windows_gpu_memory_samples", samples)
+    monkeypatch.setattr(hw, "_rocm_windows_perf_counter_gpu_util_pct", {0x4: 50.0}.get)
+    monkeypatch.setattr(hw, "_rocm_windows_d3dkmt_temperature_c", {0x4: 60.0}.get)
+    [card] = hw.get_cross_vendor_inference_gpu_info()["devices"]
+    assert (card["vram_used_gb"], card["gpu_utilization_pct"], card["temperature_c"]) == (
+        4.0,
+        50.0,
+        60.0,
+    )
+    assert asked == [
+        (("Dedicated Usage",), "*luid_0x00000000_0x00000004*"),
+        (("Dedicated Usage",), "*luid_0x00000000_0x00000005*"),
+    ]
+
+
 def test_two_different_cards_each_get_their_own_usage(chat_only_rocm_host, monkeypatch):
     chat_only_rocm_host["rows"] = [
         ("ROCm0", "AMD Radeon RX 5700 XT (8176 MiB, 8000 MiB free)"),
