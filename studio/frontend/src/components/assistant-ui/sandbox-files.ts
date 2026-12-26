@@ -110,13 +110,11 @@ export function hasCreatedFiles(toolName: unknown, result: unknown): boolean {
   return Array.isArray(files) && files.length > 0;
 }
 
-/** A move adds a number to a name that is taken. */
 function namesOneFile(a: string, b: string): boolean {
   const withoutNumber = (name: string) => name.replace(/ \(\d+\)(?=(?:\.[^./]*)?$)/, "");
   return a === b || withoutNumber(a) === b || a === withoutNumber(b);
 }
 
-/** An edit needs a row of its own only when the last one for that file opens the folder the chat worked in before. */
 export function withRowAfterMove<T extends RanIn & { text: string; files: SandboxFile[] }>(
   toolName: unknown,
   result: T,
@@ -129,7 +127,6 @@ export function withRowAfterMove<T extends RanIn & { text: string; files: Sandbo
   const folderOf = ({ sessionId, folder = unmarkedFolder?.(sessionId) }: RanIn) => folderSession({ sessionId, folder });
   const here = folderOf(result);
   let last = here;
-  // Stored messages of older or imported chats can have no content.
   const parts = messages.flatMap(({ content }) => (Array.isArray(content) ? content : []));
   for (const part of parts as ({ toolName?: unknown; result?: unknown } | null)[]) {
     if (!part || !hasCreatedFiles(part.toolName, part.result)) continue;
