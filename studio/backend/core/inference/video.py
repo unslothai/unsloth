@@ -342,6 +342,7 @@ from .diffusion_batched import (
     raise_if_host_memory_error,
 )
 from .diffusion_block_graph import compile_pipe_below_offload_hooks
+from .diffusion_load_stop import stops_between_layers
 from .diffusion_offload_prefetch import (
     cross_forward_render,
     cross_forward_step,
@@ -14257,6 +14258,7 @@ class VideoBackend:
     @rocm_probe_load_scoped
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
+    @stops_between_layers(lambda self, token: self._raise_if_video_load_superseded(token))
     def load_pipeline(
         self,
         repo_id: str,
@@ -18447,6 +18449,7 @@ class VideoBackend:
                             try:
                                 pin_streamed_top_level_group(denoiser, logger = logger)
                             except Exception as exc:  # noqa: BLE001 -- a speed-up only
+                                stop_check()
                                 logger.warning("video.h3_top_group: %s", exc)
                             block_pinner = None
                             if (
@@ -18507,6 +18510,7 @@ class VideoBackend:
                                             denoiser, logger = logger
                                         )
                                     except Exception as exc:  # noqa: BLE001 -- a speed-up only
+                                        stop_check()
                                         done, total = 0, 0
                                         logger.warning("video.h3_block_pin: %s", exc)
                                     if total and done == total:
@@ -18525,7 +18529,8 @@ class VideoBackend:
                                 logger.warning("video.h3_stream_prefetch: %s", exc)
                             if block_pinner is not None and not covered:
                                 # Only the prefetcher's onload is sure to wait for a group's pin: finish it now.
-                                block_pinner.join()
+                                while not block_pinner.join(0.25):
+                                    stop_check()
                         if h3_dit_resident_enabled() and denoiser_streamed in (
                             "stream",
                             "stream_lazy",
