@@ -10348,10 +10348,43 @@ def _memory_watchdog(
         logger.debug("sandbox memory watchdog stopped", exc_info = True)
 
 
+def _end_tool_first(pid) -> None:
+    """Mark the program and its existing descendants for the OOM killer; later forks inherit the mark."""
+    programs = [(pid, os.getpid())]
+    for pid, parent in programs:
+        try:
+            # Pins this process: a reused pid is never marked in its place.
+            program = os.open(f"/proc/{pid}", os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            inside = partial(os.open, dir_fd = program)
+            with open("stat", "rb", opener = inside) as status:
+                if int(status.read().rpartition(b")")[2].split()[1]) != parent:
+                    continue
+            with open("oom_score_adj", "w", encoding = "ascii", opener = inside) as mark:
+                mark.write("1000")
+            with open(f"task/{pid}/children", encoding = "ascii", opener = inside) as children:
+                programs += [(int(child), pid) for child in children.read().split()]
+        except (OSError, ValueError, IndexError):
+            pass
+        finally:
+            os.close(program)
+
+
+def _end_tool_first_again(proc) -> None:
+    """The OS sandbox forks at once, and a program forked just before the first mark has none."""
+    if proc.returncode is None:
+        _end_tool_first(proc.pid)
+
+
 def _cap_tool_memory(proc, pgid, sandboxed: bool) -> None:
-    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere.
-    On Linux it only notes the kernel's count for _killed_note."""
+    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere."""
     if sys.platform == "linux":
+        _end_tool_first(proc.pid)
+        again = threading.Timer(0.1, _end_tool_first_again, (proc,))
+        again.daemon = True
+        again.start()
         proc._unsloth_oom_kills = _oom_kills()
         return
     if not sandboxed:
@@ -12056,11 +12089,16 @@ def recorded_workdir(session_id: str) -> "str | None":
 
 def reply_session(session_id: str, name: str) -> str:
     from storage.studio_db import ProjectWorkspaceUnavailableError
+    from utils.paths.path_utils import is_share_outside
 
     session, named = split_folder_session(session_id)
     if named not in (None, "managed"):
         with contextlib.suppress(ProjectWorkspaceUnavailableError):
-            if not os.path.lexists(os.path.join(reply_workdir(session_id), name)):
+            folder = reply_workdir(session_id)
+            # The join drops the folder when the name is a share path.
+            if is_share_outside(name, folder, pathmod = os.path) or not os.path.lexists(
+                os.path.join(folder, name)
+            ):
                 return session
     return session_id
 
@@ -13230,6 +13268,7 @@ def _edit_file_write(
     *,
     expect: "bytes | None" = None,
     workdir: "str | None" = None,
+    history: "dict | None" = None,
 ) -> str:
     """Atomic rename from a temp file; will not revert a file another chat rewrote since expect; containment rechecked before the rename catches a symlink swap."""
     payload = (bom + text.replace("\n", newline)).encode("utf-8")
@@ -13275,6 +13314,8 @@ def _edit_file_write(
 
         library.replace_file(tmp, path, dir_fd = dir_fd)
         tmp = ""
+        if history is not None:
+            history["written"] = payload
     except OSError as exc:
         return f"Error: cannot write '{os.path.basename(path)}': {exc}"
     finally:
@@ -13440,6 +13481,7 @@ def _edit_file_create(
     newline: str,
     workdir: "str | None" = None,
     require_absent: bool = False,
+    history: "dict | None" = None,
 ) -> str:
     """O_EXCL, not a lexists check, so two chats cannot drop each other's file."""
     payload = (new.replace("\n", newline)).encode("utf-8")
@@ -13477,6 +13519,8 @@ def _edit_file_create(
         finally:
             if dir_fd is not None:
                 os.close(dir_fd)
+        if history is not None:
+            history["written"] = payload
         return f"Created {name} ({new.count(chr(10)) + 1 if new else 0} lines)"
     try:
         st = os.stat(target)
@@ -13489,7 +13533,7 @@ def _edit_file_create(
             "creates a new file; to change this one, pass the exact text to "
             "replace."
         )
-    error = _edit_file_write(target, new, newline, "", expect = b"", workdir = workdir)
+    error = _edit_file_write(target, new, newline, "", expect = b"", workdir = workdir, history = history)
     if error:
         return error
     return f"Created {name} ({new.count(chr(10)) + 1 if new else 0} lines)"
@@ -13732,6 +13776,7 @@ def _edit_file_apply(
             "\n",
             workdir = None if disable_sandbox else _get_workdir(session_id),
             require_absent = edit_version is not None,
+            history = history,
         )
         if result.startswith("Created "):
             created.append(target)
@@ -13789,6 +13834,7 @@ def _edit_file_apply(
         bom,
         expect = data,
         workdir = None if disable_sandbox else _get_workdir(session_id),
+        history = history,
     )
     if error:
         return error
@@ -26488,9 +26534,10 @@ def _snapshot_and_history_begin(
 
 
 def _history_begin_file(session_id: "str | None", target: str) -> dict:
-    if file_history.current_turn() is None or not session_id:
+    if not session_id:
         return {}
-    workdir = os.path.realpath(_get_workdir(session_id))
+    shared = _get_workdir(session_id)
+    workdir = os.path.realpath(shared)
     try:
         rel = os.path.relpath(os.path.realpath(target), workdir)
     except ValueError:  # Windows: another drive, so outside the folder
@@ -26498,6 +26545,10 @@ def _history_begin_file(session_id: "str | None", target: str) -> dict:
     if rel.startswith(os.pardir) or os.path.isabs(rel):
         return {}
     rel = rel.replace(os.sep, "/")
+    if rel.startswith(_ATTACHMENTS_DIR + "/"):
+        return {"attachment": rel, "call": _call_started(shared)}
+    if file_history.current_turn() is None:
+        return {}
     if (
         not all(map(_servable_segment, rel.split("/")))
         or rel in _INTERNAL_SANDBOX_FILES
@@ -26529,13 +26580,30 @@ def _history_file_snapshot(workdir: str, rel: str) -> dict:
 
 
 def _history_end_file(history: dict) -> None:
+    wrote = hashlib.sha256(history["written"]).hexdigest() if "written" in history else None
+    if "attachment" in history:
+        if wrote:
+            _note_attachment_edit(history["call"]["workdir"], history["attachment"], wrote)
+        _call_finished(history["call"])
+        return
     if history.get("token") is None:
         return
     file_history.end_call(
         history["token"],
         _history_file_snapshot(history["workdir"], history["rel"]),
         paths = {history["rel"]},
+        wrote = wrote,
     )
+
+
+def _note_attachment_edit(workdir: str, name: str, digest: "str | None") -> None:
+    turn = file_history.current_turn()
+    if turn is None:
+        return
+    try:
+        file_history.store().note_edit(turn[0], workdir, name, digest)
+    except Exception:
+        logger.warning("file history: could not record an attachment", exc_info = True)
 
 
 def _snapshot_differs(before: tuple, after: tuple) -> bool:
@@ -26617,6 +26685,11 @@ def _created_file_sentinels(
     )
     if not changed:
         return folder
+    for name in changed:
+        if name.startswith(_ATTACHMENTS_DIR + "/"):
+            digest = _file_digest(os.path.join(os.path.realpath(workdir), *name.split("/")))
+            if token is not None and not token.get("shared"):
+                _note_attachment_edit(workdir, name, digest)
 
     import json as _json
 

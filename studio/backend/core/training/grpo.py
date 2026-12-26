@@ -98,8 +98,10 @@ def _answer_text(value: Any, column: Any = None) -> str:
         return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
         value = _single_answer(value)
-    if isinstance(value, dict) and "content" not in value:
-        answer = value.get("value", value.get("text"))
+    if isinstance(value, dict) and value.get("content") is None:
+        answer = value.get("value")
+        if answer is None:
+            answer = value.get("text")
         value = _nested_answer(value) if answer is None else answer
     if isinstance(value, (list, tuple)) and value and not isinstance(value[0], dict):
         value = next((v for v in value if v is not None and str(v).strip()), None)
@@ -156,9 +158,10 @@ def _last_line(text: str) -> Optional[str]:
     return lines[-1] if lines else None
 
 
-_NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
+_NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?")
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
+_LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
 
 
 def _last_number_text(text: str) -> Optional[str]:
@@ -298,7 +301,7 @@ def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
 
 
 def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
-    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
@@ -408,7 +411,7 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
-    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
     last = None
     for last in _NUMBER.finditer(text):
         pass
@@ -1146,7 +1149,8 @@ def build_prompt_dataset(
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
-            out["answer"] = _answer_text(example[answer_col], answer_col)
+            # The keyword invalidates cached maps that dropped answers from null-padded structs.
+            out["answer"] = _answer_text(example[answer_col], column = answer_col)
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         if keeps_tools:

@@ -2704,6 +2704,28 @@ def _diffusers_package_has_file(relative: str) -> Optional[bool]:
     return any((Path(location) / relative).is_file() for location in locations)
 
 
+def diffusers_model_source(class_name: str) -> Optional[str]:
+    """The model's source without the slow diffusers import. Empty: no such model here; None: ask the class itself."""
+    if "diffusers" in sys.modules:
+        return None
+    try:
+        for location in importlib.util.find_spec("diffusers").submodule_search_locations:
+            exported = (Path(location) / "__init__.py").read_text(encoding = "utf-8")
+            if class_name not in exported:
+                return "" if "_import_structure" in exported else None
+            models = Path(location) / "models"
+            table = (models / "__init__.py").read_text(encoding = "utf-8")
+            for module, names in re.findall(
+                r'_import_structure\["([\w.]+)"\][^\[\n]*\[([^\]]*)\]', table
+            ):
+                if f'"{class_name}"' in names:
+                    source = (models / f"{module.replace('.', '/')}.py").read_text(encoding = "utf-8")
+                    return source if f"class {class_name}(" in source else None
+    except Exception:  # noqa: BLE001 -- the caller imports diffusers instead
+        pass
+    return None
+
+
 _DIFFUSERS_MAIN_PIN = Path(__file__).resolve().parents[2] / "requirements" / "diffusers-main.txt"
 _DIFFUSERS_MAIN_COMMIT_RE = re.compile(
     r"github\.com/(?P<repo>[^/\s]+/[^/@\s]+?)(?:\.git)?@(?P<commit>[0-9a-fA-F]{40})\b"

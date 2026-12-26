@@ -241,6 +241,35 @@ def _packed_matmul(
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
 
+_ON_ROCM = getattr(torch.version, "hip", None) is not None
+
+
+def _token_in_one_launch(module, x, bias):
+    """One token per row without LoRA on a Radeon, read from the packed blocks. None: the caller's own path."""
+    if not _ON_ROCM:
+        return None
+    if (
+        x.dim() != 3
+        or x.shape[1] != 1
+        or x.shape[0] > 128
+        or module.training
+        or x.device.type != "cuda"
+    ):
+        return None
+    if torch.is_grad_enabled() or _compiling():
+        return None
+    from ..kernels import utils as kernels
+
+    if kernels._gguf_lora_linear is None:
+        return None
+    state = module.mxfp4_quant_state()
+    if not getattr(type(state), "_unsloth_gguf_blocks", False):
+        return None
+    if bias is not None and bias.dtype != x.dtype:
+        bias = bias.to(x.dtype)
+    return kernels._gguf_lora_linear(x, state, None, None, 1.0, bias)
+
+
 def _gguf_route(packed):
     return _dequant_cache.gguf_route(packed, gguf_ops().name == "reference")
 
@@ -784,8 +813,11 @@ class UnslothGGUFLinear(nn.Linear):
             y = self._int8_forward(x, bias)
             if y is not None:
                 return y
-        packed = self.weight_packed
         offloaded = "_unsloth_gguf_packed_home" in self.__dict__
+        y = None if offloaded else _token_in_one_launch(self, x, bias)
+        if y is not None:
+            return y
+        packed = self.weight_packed
         if offloaded:
             # Blocks are in host RAM: use a device copy, which backward keeps.
             packed = _resident_packed(self)
