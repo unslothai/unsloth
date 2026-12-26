@@ -32,7 +32,8 @@ def _compacted_at(thread_id: str) -> Optional[list]:
         metadata = message.get("metadata") or {}
         if message.get("role") == "assistant" and "delivery" not in (metadata.get("claw") or {}):
             cut = metadata.get("contextTruncation")
-            if not isinstance(cut, dict):
+            # None gone means that only earlier thoughts were left out: the prompt still begins as before.
+            if not isinstance(cut, dict) or cut.get("boundary_messages") == 0:
                 return None
             return [cut.get("boundary_messages"), cut.get("boundary_anchor")]
     return None

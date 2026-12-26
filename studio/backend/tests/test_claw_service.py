@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 import uuid
@@ -907,16 +908,23 @@ async def test_a_memory_change_leaves_the_sent_prompt_as_it_was(claw):
     assert "Kanaalweg 82" in system and "Tulpstraat" not in system
 
 
-async def test_a_compaction_brings_the_memory_up_to_date(claw, monkeypatch):
-    from core.claw import memory_view
-
+@pytest.mark.parametrize("dropped", [4, 0])
+async def test_a_compaction_brings_the_memory_up_to_date(claw, dropped):
     service, script, _ = claw
     await _send_in_window(service, "Hello")
     workspace._write("USER.md", "- Home address: Kanaalweg 82\n")
-    monkeypatch.setattr(memory_view, "_compacted_at", lambda thread_id: [4, "x"])
+    cut = {"boundary_messages": dropped, "boundary_anchor": "x", "boundary_thoughts": 2}
+    with studio_db.connection() as conn:
+        conn.execute(
+            "UPDATE chat_messages SET metadata_json ="
+            " json_set(metadata_json, '$.contextTruncation', json(?)) WHERE role = 'assistant'",
+            (json.dumps(cut),),
+        )
     await _send_in_window(service, "And now?")
     messages = script.calls[-1]["messages"]
-    assert "Kanaalweg 82" in messages[0]["content"] and "Now in" not in messages[-1]["content"]
+    # Only thoughts left the prompt: its start stays, and the change comes with the message.
+    shown = [part for part in (0, -1) if "Kanaalweg 82" in messages[part]["content"]]
+    assert shown == ([0] if dropped else [-1])
 
 
 async def test_the_owners_earlier_words_come_with_a_question(claw):
