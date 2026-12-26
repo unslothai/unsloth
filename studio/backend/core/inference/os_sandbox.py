@@ -783,7 +783,13 @@ def _tree_rows(
     rows = []
     pending = [folder]
     deadline = None if seconds is None else time.monotonic() + seconds
+
+    def check_time():
+        if deadline is not None and time.monotonic() > deadline:
+            raise _TreeRefused(f"takes more than {seconds:g} seconds to check")
+
     while pending:
+        check_time()
         directory = pending.pop()
         try:
             entries = os.scandir(directory)
@@ -795,8 +801,7 @@ def _tree_rows(
             for entry in entries:
                 if len(rows) >= limit:
                     raise _TreeRefused(f"holds more than {limit:,} files and folders")
-                if deadline is not None and time.monotonic() > deadline:
-                    raise _TreeRefused(f"takes more than {seconds:g} seconds to check")
+                check_time()
                 target = nlink = None
                 try:
                     # is_symlink() misses a junction, and 3.11 has no DirEntry.is_junction.

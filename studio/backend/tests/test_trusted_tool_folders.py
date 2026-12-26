@@ -153,6 +153,21 @@ def test_a_folder_too_slow_to_check_is_not_granted(folder, monkeypatch):
     assert os_sandbox.trusted_tool_folder_roots() == ()
 
 
+def test_slow_empty_directories_count_toward_the_time_limit(folder, monkeypatch):
+    for index in range(6):
+        (folder / f"empty{index}").mkdir()
+    clock = [0.0]
+    real = os.scandir
+
+    def slow(path):
+        clock[0] += 4
+        return real(path)
+
+    monkeypatch.setattr(os_sandbox.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(os_sandbox.os, "scandir", slow)
+    assert os_sandbox.trusted_folder_problem(str(folder)) == "takes more than 10 seconds to check"
+
+
 def test_a_rescan_checks_only_what_changed(folder, monkeypatch):
     for index in range(20):
         (folder / f"f{index}.txt").touch()
