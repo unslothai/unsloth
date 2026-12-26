@@ -72,9 +72,9 @@ def test_activation_guard_fires_on_a_full_card_that_reports_itself_empty(win_roc
     memory = dm.snapshot_device_memory(_Target())
     assert memory.free_mib == 4 * 1024
 
-    message = dm.image_activation_shortfall_message(
+    message = dm.image_activation_verdict(
         device_memory = memory, width = 1536, height = 1536, family = "sdxl"
-    )
+    ).message
     assert message is not None
     with pytest.raises(dm.ImageActivationShortfallError):
         dm.raise_on_image_activation_shortfall(
@@ -86,9 +86,9 @@ def test_activation_guard_still_silent_at_the_default_resolution(win_rocm, monke
     _shared_setup_1(monkeypatch)
     memory = dm.snapshot_device_memory(_Target())
     assert (
-        dm.image_activation_shortfall_message(
+        dm.image_activation_verdict(
             device_memory = memory, width = 1024, height = 1024, family = "sdxl"
-        )
+        ).message
         is None
     )
 

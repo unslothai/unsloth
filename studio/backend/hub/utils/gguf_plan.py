@@ -290,32 +290,6 @@ def separate_drafter_kinds(names: Sequence[str], repo_id: Optional[str] = None) 
     return kinds
 
 
-def preferred_dflash_sibling(
-    siblings: Sequence,
-    weight_name: Optional[str] = None,
-    other_weight_names: Sequence[str] = (),
-    model_names: Sequence[Optional[str]] = (),
-) -> Optional[object]:
-    """MTP/ only for Qwen4 targets, like detect_dflash_file; nested dflash-* elsewhere are ordinary weights."""
-    from utils.gguf_names import is_dflash_sidecar_path
-    from utils.models.drafters.common import is_qwen4_dflash_target
-
-    qwen4 = is_qwen4_dflash_target(*model_names, weight_name)
-    candidates = [
-        s
-        for s in siblings
-        if (name := _gguf_rfilename(s)) and is_dflash_sidecar_path(name, qwen4 = qwen4)
-    ]
-    if not candidates:
-        return None
-    return min(
-        candidates,
-        key = lambda s: _dflash_sidecar_rank(
-            getattr(s, "rfilename"), weight_name, other_weight_names, qwen4
-        ),
-    )
-
-
 def _dflash_sidecar_rank(
     name: str,
     weight_name: Optional[str],

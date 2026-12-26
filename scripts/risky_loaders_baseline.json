@@ -814,6 +814,14 @@
       "file": "unsloth/_compressed_quantize.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
+      "digest": "c685045b54da058d",
+      "count": 1,
+      "reason": "Loads Unsloth's own _compressed_shards.py, a fixed file name in this file's own folder, so the quantizing process does not import unsloth; never a downloaded or user-supplied path."
+    },
+    {
+      "file": "unsloth/_compressed_quantize.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
       "digest": "f899abbca58d16e7",
       "count": 1,
       "reason": "Loads unsloth/models/lora_rounding.py from a fixed path next to this file, so the quantizing process does not import unsloth; never a downloaded or user-supplied path."
