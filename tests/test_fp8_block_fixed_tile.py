@@ -4,11 +4,14 @@
 """RTX 50: block FP8 runs our kernel with a tile known in advance, so nothing times 48 variants per weight shape."""
 
 import contextlib
+import sys
 
 import pytest
 import torch
 
-from unsloth.kernels import fp8 as F8
+if sys.platform == "darwin":
+    pytest.skip("these kernels are not built on macOS", allow_module_level = True)
+from unsloth.kernels import fp8 as F8  # noqa: E402
 
 CUDA = torch.device("cuda", 0)
 
