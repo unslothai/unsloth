@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""4-bit and int8 bases under PEFT's LoRA forward (FastModel): base + LoRA is rounded once, as FastLanguageModel does."""
-
 import types
 
 import pytest
@@ -42,7 +40,6 @@ def _check(add, w, x, delta, exact, dy):
     assert lost < 0.6  # the order it replaces
     assert torch.equal(dd, dy)
     assert (dx.float() - dy.float() @ w.float()).norm() < 0.01 * dx.float().norm()
-    # A frozen input: no gradient for it, the LoRA term still gets its own.
     y = add(x.detach(), start * 1)
     assert torch.equal(torch.autograd.grad(y, start, dy)[0], dy)
 
