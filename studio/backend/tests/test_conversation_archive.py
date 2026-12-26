@@ -5893,34 +5893,25 @@ def _vectors(conn, thread_id):
     return len(rows), sum(row[1] != conversation_archive.LEXICAL_ONLY_IDENTITY for row in rows)
 
 
-def test_a_question_leaves_long_embedding_to_the_gap_after_the_reply(conn, monkeypatch):
-    import time
-
-    from core.rag import embeddings
-
+def test_a_question_leaves_many_missing_vectors_to_the_gap_after_the_reply(conn, monkeypatch):
     turns = _gap_thread("later-vectors", 90, tag = "later")
-    real = embeddings.encode_with_identity
-    calls, seconds = [], [0.03]
-
-    def slow(texts, **kwargs):
-        calls.append(len(texts))
-        time.sleep(seconds[0] * len(texts))
-        return real(texts, **kwargs)
-
-    monkeypatch.setattr(embeddings, "encode_with_identity", slow)
+    calls = _counting_encoder(monkeypatch)
     evicted = (turns, None, turns)
     conversation_archive.note_branch("later-vectors", turns, evicted = evicted)
-    assert conversation_archive.archive_turns("later-vectors", *evicted, rest_later = True) >= 90
-    stored, ready = _vectors(conn, "later-vectors")
-    assert stored == 90 and 0 < ready < 20 and sum(calls) < 20
+    assert conversation_archive.archive_turns("later-vectors", *evicted, rest_later = True) == 90
+    assert calls == [] and _vectors(conn, "later-vectors") == (90, 0)
     found = conversation_archive.recall("later-vectors", "later question 80 unique 80")
     assert "later answer 80" in found[0]
 
-    seconds[0] = 0
     monkeypatch.setattr(conversation_archive, "_STORE_EVERY", 32)
     _run_gap()
     assert _vectors(conn, "later-vectors") == (90, 90)
-    assert conversation_archive.archive_turns("later-vectors", *evicted, rest_later = True) == 0
+    calls.clear()
+    more = turns + _gap_thread("later-vectors", 3, tag = "few")
+    assert (
+        conversation_archive.archive_turns("later-vectors", more, None, more, rest_later = True) == 3
+    )
+    assert calls and _vectors(conn, "later-vectors") == (93, 93)
 
 
 def test_a_question_writes_few_of_the_vectors_that_are_ready(conn, monkeypatch):
@@ -5930,7 +5921,7 @@ def test_a_question_writes_few_of_the_vectors_that_are_ready(conn, monkeypatch):
     calls = _counting_encoder(monkeypatch)
     conversation_archive.archive_turns("ready-vectors", turns, None, turns, rest_later = True)
     assert calls == []
-    assert _vectors(conn, "ready-vectors") == (90, conversation_archive._QUESTION_MAX_CHUNKS)
+    assert _vectors(conn, "ready-vectors") == (90, conversation_archive._QUESTION_MAX_TURNS)
 
 
 @pytest.mark.parametrize("end", ["edited", "deleted", "next question"])
@@ -5967,6 +5958,6 @@ def test_the_gap_stores_no_turn_anew_and_ends_with_the_next_question(conn, monke
         assert _vectors(conn, thread_id) == (0, 0)
         return
     stored, ready = _vectors(conn, thread_id)
-    assert stored == 40 and 4 <= ready <= 6
+    assert stored == 40 and 3 <= ready <= 6
     conversation_archive._noted_branches.clear()
     holds[-1]()

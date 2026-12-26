@@ -35,9 +35,9 @@ logger = logging.getLogger(__name__)
 
 _ARCHIVE_EMBED_BATCH = 64
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
-# A question embeds only what fits in this time; the gap worker does the rest.
-_QUESTION_EMBED_S = 0.25
-_QUESTION_MAX_CHUNKS = 64
+# A question embeds no more than this and writes the vectors of few turns; the gap worker does the rest.
+_QUESTION_MAX_CHUNKS = 8
+_QUESTION_MAX_TURNS = 64
 _STORE_EVERY = 256
 # Remote embedders only, billed by request; a local one gets single chunks so generation waits less.
 _PREWARM_BATCH = 16
@@ -496,7 +496,6 @@ def _embed_pending_chunks(
     expected_identity: Optional[str] = None,
     cached: Optional[list] = None,
     max_encode: Optional[int] = None,
-    within: Optional[float] = None,
 ):
     """Returns partial vectors after a cancel or late failure; a failing first batch raises."""
     # The caller's cap came from `cached`; a second lookup could see a later eviction.
@@ -506,14 +505,11 @@ def _embed_pending_chunks(
     restarted = cancelled = False
     error = None
     k = 0
-    size = _ARCHIVE_EMBED_BATCH if within is None else 4
-    until = None if within is None else time.monotonic() + within
     while k < len(misses):
         if cancel_check is not None and cancel_check():
             cancelled = True
             break
-        began = time.monotonic()
-        idx = misses[k : k + size]
+        idx = misses[k : k + _ARCHIVE_EMBED_BATCH]
         try:
             out, batch_identity = embeddings.encode_with_identity(
                 [texts[i] for i in idx], model_name = model_name, normalize = True
@@ -535,12 +531,7 @@ def _embed_pending_chunks(
         for i, vector in zip(idx, out):
             vectors[i] = vector
         _remember_vectors(batch_identity, [texts[i] for i in idx], out)
-        k += len(idx)
-        if until is not None:
-            now = time.monotonic()
-            if now + 2 * (now - began) > until:
-                break
-            size = min(2 * size, _ARCHIVE_EMBED_BATCH)
+        k += _ARCHIVE_EMBED_BATCH
     prefix = []
     for vector in vectors:
         if vector is None:
@@ -880,6 +871,10 @@ class _EmbedderResting(Exception):
     pass
 
 
+class _LeftToTheGap(Exception):
+    pass
+
+
 def _yielding(count: Callable[[str], int]) -> Callable[[str], int]:
     def call(text: str) -> int:
         if not _embedder_free():
@@ -927,7 +922,7 @@ def archive_turns(
     cancel_check: Optional[Callable[[], bool]] = None,
     rest_later: bool = False,
 ) -> int:
-    """rest_later: `note_branch` has the turns too, so vectors that take long are left to the gap worker.
+    """rest_later: `note_branch` has the turns too, so many missing vectors are left to the gap worker.
     Returns how many evicted turns were newly written; idempotent by content hash."""
     if not thread_id or not evicted or not enabled():
         return 0
@@ -1120,7 +1115,9 @@ def _archive_groups(
                 continue
             if vectors_only and not copies:
                 continue
-            if collected >= max_chunks or (rest_later and len(pending) >= _QUESTION_MAX_CHUNKS):
+            if collected >= max_chunks or (
+                rest_later and (skipped or len(pending) >= _QUESTION_MAX_TURNS)
+            ):
                 skipped += 1
                 continue
             if _resting():
@@ -1134,6 +1131,9 @@ def _archive_groups(
                 if vectors_only and need:
                     # The worker goes through the turns in this order.
                     break
+                if rest_later and collected + need > _QUESTION_MAX_CHUNKS:
+                    skipped += 1
+                    continue
                 pending.append(
                     (
                         group,
@@ -1148,7 +1148,14 @@ def _archive_groups(
                 needs.append(need)
                 snapshots.append(hits)
                 collected += need
+        if rest_later and skipped and collected:
+            # Embedding a few of many turns would only make this question wait.
+            ready = [index for index, need in enumerate(needs) if not need]
+            skipped += len(pending) - len(ready)
+            pending, needs, snapshots = ([x[i] for i in ready] for x in (pending, needs, snapshots))
         if not pending:
+            if rest_later and skipped:
+                raise _LeftToTheGap
             return 0
 
         if cancel_check is not None and cancel_check():
@@ -1205,7 +1212,6 @@ def _archive_groups(
             expected_identity = expected_identity,
             cached = [vector for hits in snapshots for vector in hits],
             max_encode = max(max_chunks, sum(needs[: len(pending)])),
-            within = _QUESTION_EMBED_S if rest_later else None,
         )
         logger.info(
             "conversation_archive.embed_done thread_id=%s vectors=%s/%s cancelled=%s elapsed_ms=%s",
@@ -1228,7 +1234,6 @@ def _archive_groups(
             complete.append((entry, vectors[offset : offset + n]))
             offset += n
         if len(complete) < len(pending):
-            capped = capped or rest_later
             logger.info(
                 "conversation_archive.embed_partial thread_id=%s written_groups=%s/%s",
                 thread_id,
@@ -1350,6 +1355,8 @@ def _archive_groups(
         globals()["_INGEST_FAILED"] = True
         dense_failed = True
         _log_embedder_pending(model, exc)
+    except _LeftToTheGap:
+        capped = True
     except _EmbedderResting:
         globals()["_INGEST_FAILED"] = True
         dense_failed = True
