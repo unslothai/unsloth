@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import sys
 import threading
+import time
 
 import pytest
 from PIL import Image, ImageDraw
@@ -215,3 +217,43 @@ def test_only_plain_numbers_name_a_reference(gallery):
     assert image_sources.entry(sources, "references-2")
     for index in ("\u00b2", "02", "-1", "9" * 5000, ""):
         assert image_sources.entry(sources, f"references-{index}") is None
+
+
+def test_uploads_left_behind_by_a_crash_go_after_a_day(gallery, monkeypatch):
+    stored = gallery / image_sources.SOURCES_DIR
+    used = _save(1.0, image_sources.record(gallery, init_image = _url("red")))
+    names = {"red": next(stored.iterdir()).name}
+
+    def left_behind(color, hours):
+        # Studio stopped between keeping the upload and saving its picture.
+        before = set(stored.iterdir())
+        image_sources.record(gallery, init_image = _url(color))
+        (path,) = set(stored.iterdir()) - before
+        os.utime(path, (time.time() - hours * 3600,) * 2)
+        names[color] = path.name
+
+    left_behind("blue", 30)
+    left_behind("green", 1)
+    half_written = stored / f".{names['blue']}.0123.tmp"
+    half_written.write_bytes(b"half")
+    foreign = stored / "notes.txt"
+    foreign.write_text("mine")
+    for path in (stored / names["red"], half_written, foreign):
+        os.utime(path, (time.time() - 30 * 3600,) * 2)
+
+    listed = image_gallery._listed_pngs
+    monkeypatch.setattr(
+        image_gallery, "_listed_pngs", lambda _d: (_ for _ in ()).throw(PermissionError("locked"))
+    )
+    image_gallery.sweep_uploads()
+    assert (stored / names["blue"]).is_file()
+
+    monkeypatch.setattr(image_gallery, "_listed_pngs", listed)
+    image_gallery.sweep_uploads()
+    assert {p.name for p in stored.iterdir()} == {names["red"], names["green"], "notes.txt"}
+    assert image_gallery.source_image(used, "init").is_file()
+
+
+def test_the_start_sweeps_the_uploads_of_every_account():
+    source = (image_gallery.Path(__file__).parent.parent / "main.py").read_text(encoding = "utf-8")
+    assert "run_as(account, image_gallery.sweep_uploads)" in source
