@@ -30,18 +30,18 @@ from test_tp_native_gloo import _free_port, _import_checkout_unsloth  # noqa: E4
 LAYERS, PROJS = 2, 7
 
 
-def _model():
+def _model(layers = LAYERS, hidden = 128):
     from transformers import Qwen3Config, Qwen3ForCausalLM
 
     torch.manual_seed(0)
     config = Qwen3Config(
         vocab_size = 256,
-        hidden_size = 128,
-        intermediate_size = 256,
-        num_hidden_layers = LAYERS,
+        hidden_size = hidden,
+        intermediate_size = 2 * hidden,
+        num_hidden_layers = layers,
         num_attention_heads = 4,
         num_key_value_heads = 2,
-        head_dim = 32,
+        head_dim = hidden // 4,
         tie_word_embeddings = False,
     )
     config._attn_implementation = "eager"
@@ -131,22 +131,28 @@ def _moves(tp, ids, tpn, f8, stats):
 def _exact(mesh):
     """INT8 LoRA: the MLP output that writes the first token's huge activation stays in 16-bit, as on one GPU, also when
     the model is probed on its shards; every other layer runs on int8."""
-    from test_int8_lora_exact_linears import LAYERS, SPIKE, _model
     from unsloth.kernels import int8_lora
     from unsloth.models import float8_training as f8
     from unsloth.models import tp_native as tpn
 
     int8_lora.min_hidden = lambda device = None: 0
-    out = {"want": [f"layers.{SPIKE}.mlp.down_proj"]}
+    layers, spike = 16, 3
+    out = {"want": [f"layers.{spike}.mlp.down_proj"]}
     for probed_first in (True, False):
-        model = _model(hidden = 512)
+        model = _model(layers, hidden = 512)
+        with torch.no_grad():
+            model.model.layers[spike].mlp.down_proj.weight.mul_(3000.0)
+        model = _lora(model)
+        for name, p in model.named_parameters():
+            if "lora_B" in name:
+                torch.nn.init.zeros_(p)
         if probed_first:
             f8.int8_exact_linears(model)
         tpn.apply_tensor_parallel(model, mesh)
         converted = f8.enable_fp8_lora(model, f8.INT8_LORA_RECIPE, allow_cpu = True)
         names = {n for n, m in model.named_modules() if hasattr(m, "lora_A")}
         out[probed_first] = [n[n.index("layers.") :] for n in names - set(converted)]
-        assert len(converted) == 5 * LAYERS - 1
+        assert len(converted) == PROJS * layers - 1
     return out
 
 
