@@ -6651,6 +6651,15 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	font-size: calc(0.75rem * var(--ui-font-scale, 1));
 }
 
+/* What Radix Select put in a <style> per open menu (vite-plugin-select-style.ts). */
+[data-radix-select-viewport] {
+	scrollbar-width: none;
+	-ms-overflow-style: none;
+	-webkit-overflow-scrolling: touch;
+}
+[data-radix-select-viewport]::-webkit-scrollbar {
+	display: none;
+}
 [data-slot="select-content"] [data-radix-select-viewport]::-webkit-scrollbar {
 	display: block !important;
 	width: 8px;

@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import test from "node:test";
 
 import { blurInsideClosingDialog } from "../src/lib/closing-dialog-focus.ts";
@@ -9,6 +11,7 @@ import {
   PINNED_POINTER_EVENTS,
   pinPointerListenerRegions,
 } from "../src/lib/pointer-listener-pin.ts";
+import { dropViewportStyle, selectViewportStyle } from "../vite-plugin-select-style.ts";
 import { readSrc, readText } from "./helpers/kit.ts";
 
 function rule(css: string, selector: string): string {
@@ -155,4 +158,19 @@ test("pointer-events-auto restorations go inert in a lower modal layer, not in t
   for (const [file, re] of live) assert.match(readSrc(file), re, file);
   assert.equal(readSrc("app/provider.tsx").match(/data-testid="overlay-rail"\s+data-overlay-rail=""/g)?.length, 2);
   assert.equal(readSrc("components/tauri/window-titlebar.tsx").match(/"pointer-events-auto fixed /g), null);
+});
+
+test("the select viewport's stylesheet is static, not mounted and removed with every menu", () => {
+  const path = createRequire(import.meta.url).resolve("@radix-ui/react-select").replace(/index\.js$/, "index.mjs");
+  const library = readFileSync(path, "utf8");
+  const { code, css } = dropViewportStyle(library);
+  assert.equal(css.length, 1, "Radix Select changed how it adds its <style>: update vite-plugin-select-style.ts");
+  assert.doesNotMatch(code, /"style",\s*\{/);
+  assert.equal(dropViewportStyle(code).css.length, 0);
+  assert.match(code, /"data-radix-select-viewport": ""/);
+  const flat = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+|;(?=\s*\})/g, "");
+  assert.ok(flat(readSrc("index.css")).includes(flat(css[0])), "index.css lost the rules Radix Select had");
+  const { filter } = selectViewportStyle().transform as { filter: { id: RegExp } };
+  for (const id of [path, path.replaceAll("/", "\\"), `${path}?v=1`]) assert.match(id, filter.id);
+  assert.equal(readText("../vite.config.ts").match(/selectViewportStyle\(\)/g)?.length, 2);
 });
