@@ -59309,11 +59309,14 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
 def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     if request.init_image is None:
         return None
-    from core.inference import image_gallery, image_sources
+    from core.inference import image_gallery, image_sources, temporary_media
 
     source_id = request.source_image_id
     if source_id and image_gallery.owned_image_path(source_id) is None:
         source_id = None
+    if temporary_media.temporary_chat.get() is not None:
+        # A temporary chat leaves nothing the user sent on the disk.
+        return {"init": {"id": source_id}} if source_id else None
     return image_sources.record(
         image_gallery.gallery_dir(),
         init_image = request.init_image,
