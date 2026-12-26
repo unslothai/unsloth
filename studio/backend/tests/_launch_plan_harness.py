@@ -2721,6 +2721,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             cache_type_kv = backend.cache_type_kv,
             context_length = backend.context_length,
             max_context_length = backend.max_context_length,
+            warning = backend.last_load_warning,
         )
         backend.unload_model()
     return dict(

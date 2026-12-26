@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+"""Parallel slots set by hand stay as they are, also where fewer would keep the whole model on the card."""
+
+import sys
+
+import _launch_plan_harness as H
+import pytest
+
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness"),
+    pytest.mark.xdist_group("test_typed_slots_kept"),
+]
+
+_SWITCH = "UNSLOTH_KEEP_SLOTS_SET_BY_HAND"
+_AUTO = H.PROFILES["auto"]
+_QWEN = "cuda-win|qwen36_35b_a3b_q4kxl|v24|g4|r16|"
+_QWEN_MTP = "cuda-linux|qwen36_35b_a3b_mtp_q4kxl|v24|g4|r32|"
+_MUSE = "cuda-linux|muse_glimmer_q4kxl|v16|g4|r64|"
+_SMALL_24 = {"total_mib": 23040, "free_mib": 22560}
+# cell -> (profile, slots before)
+_LOADS = {
+    _QWEN + "slots4": ({**_SMALL_24, "n_parallel": 4, "ctx": 8448}, "1"),
+    _QWEN_MTP + "slots4mtp": ({"n_parallel": 4, "ctx": 61184}, "3"),
+    _MUSE + "slots3": ({"n_parallel": 3, "ctx": 55040}, "1"),
+    _MUSE + "slots4muse": ({"n_parallel": 4, "ctx": 27520}, "3"),
+}
+_DEFAULT = _MUSE + "default"
+
+
+@pytest.fixture(scope = "module")
+def plans(tmp_path_factory):
+    profiles = {
+        c.rsplit("|", 1)[1]: {**_AUTO, **p, "server_runs": 1} for c, (p, _n) in _LOADS.items()
+    }
+    profiles["default"] = {**_AUTO, "ctx": 27520, "server_runs": 1}
+    cells = [*_LOADS, _DEFAULT]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    return H.plan_variants(
+        tmp_path_factory.mktemp("plans"),
+        [(cells, {_SWITCH: "0"}, release), (cells, {}, release)],
+        profiles,
+    )
+
+
+def test_slots_set_by_hand_are_kept(plans):
+    off, on = plans
+    for cell, (profile, before) in _LOADS.items():
+        flag = lambda rows, name: H.flag(rows[cell][2], name)
+        assert flag(off, "--parallel") == before, cell
+        assert flag(on, "--parallel") == str(profile["n_parallel"]), cell
+        # The context and the drafter stay too: a part of the model goes to RAM.
+        assert flag(on, "-c") == str(profile["ctx"]), cell
+        assert flag(on, "--spec-type") == flag(off, "--spec-type"), cell
+        assert flag(on, "--fit") == "on", cell
+        assert on[cell][0]["started"]["reused"], cell
+
+
+def test_the_user_is_told(plans):
+    for cell, (profile, before) in _LOADS.items():
+        said = plans[1][cell][0]["started"]["warning"]
+        assert f"{profile['n_parallel']} parallel slots are kept as you set them" in said, cell
+        assert f"With {before} the whole model fits" in said, cell
+
+
+def test_default_slots_may_still_be_lowered(plans):
+    off, on = plans
+    assert on[_DEFAULT][2] == off[_DEFAULT][2]
+    assert int(H.flag(on[_DEFAULT][2], "--parallel")) < 4
