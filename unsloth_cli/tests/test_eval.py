@@ -1010,6 +1010,12 @@ def test_dataset_budget_values(tmp_path, question, answer, seq2seq, expected):
     assert budget == expected
 
 
+def test_dataset_budget_for_blank_csv_answer(tmp_path):
+    data = tmp_path / "qa.csv"
+    _write_dataset(data, [{"question": "Read " * 500, "answer": None}])
+    assert evalmod._completion_budget(data, "question", "answer", _tokenizer(), 512) == 12
+
+
 def test_dataset_budget_sizes_crlf_answers_as_written(tmp_path):
     # few-shot shows CRLF golds as written, so a verbatim reply costs the raw answer's tokens
     data = tmp_path / "qa.jsonl"
