@@ -75,6 +75,15 @@ from ._windows_hub_refs import install as _let_hub_refs_be_replaced
 _let_hub_refs_be_replaced()
 del _let_hub_refs_be_replaced
 
+if sys.platform == "win32":
+    # Windows gives a process without a visible window the slow cores. UNSLOTH_WIN_NO_POWER_THROTTLE=0 opts out.
+    try:
+        from studio.backend.utils.windows_power import full_speed_without_window as _full_speed
+        _full_speed()
+        del _full_speed
+    except Exception:
+        pass
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
