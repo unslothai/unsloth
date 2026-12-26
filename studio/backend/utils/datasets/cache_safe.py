@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 _WINDOWS_SYMLINK_PRIVILEGE_ERROR = 1314
 
 # Bump when the same training data prepares into different rows: datasets does not hash imported helpers.
-PREPARATION_VERSION = 4
+PREPARATION_VERSION = 7
 
 
 def with_preparation_version(dataset):

@@ -1014,19 +1014,22 @@ export function ElementOutlineSliderRow() {
   const themeOutline = useThemeElementOutline(outline === null);
   const value = outline ?? themeOutline ?? GLASS_ELEMENT_OUTLINE[resolved];
   const set = (next: number) => patch({ elementOutline: next });
+  const { draft, sliderProps } = useSliderDraft(value, set, undefined, {
+    preview: true,
+    stored: outline,
+  });
   const label = t("settings.appearance.custom.elementOutline.label");
   return (
     <div className="flex w-64 items-center gap-3">
       <Slider
-        value={[value]}
+        {...sliderProps}
         min={0}
         max={100}
         step={1}
-        onValueChange={(values: number[]) => set(values[0])}
         aria-label={label}
       />
       <NumericValueInput
-        value={value}
+        value={draft ?? value}
         min={0}
         max={100}
         step={1}
@@ -1047,18 +1050,21 @@ export function ComposerOutlineSliderRow() {
   const patch = useAppearanceCustomStore((s) => s.patch);
   const value = outline ?? backgroundOutline ?? 0;
   const set = (next: number) => patch({ composerOutline: next });
+  const { draft, sliderProps } = useSliderDraft(value, set, undefined, {
+    preview: true,
+    stored: outline,
+  });
   return (
     <div className="flex w-64 items-center gap-3">
       <Slider
-        value={[value]}
+        {...sliderProps}
         min={0}
         max={100}
         step={1}
-        onValueChange={(values: number[]) => set(values[0])}
         aria-label={t("chatBackground.outline")}
       />
       <NumericValueInput
-        value={value}
+        value={draft ?? value}
         min={0}
         max={100}
         step={1}

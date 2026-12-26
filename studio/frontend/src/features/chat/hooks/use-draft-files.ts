@@ -3,12 +3,13 @@
 
 import { useAui } from "@assistant-ui/react";
 import { useCallback, useEffect, useRef } from "react";
-import { addDraftFiles, draftFiles, draftFilesRead, keepDraftFiles, sameFile, unsentFiles } from "../utils/draft-files";
+import { draftFiles, draftFilesRead, sameFile, unsentFiles } from "../utils/draft-files";
+import { saveDraftFiles } from "../utils/composer-draft";
 import { draftPasteOf } from "../utils/pasted-text";
 
 const MAX_WAIT_MS = 3000;
 
-export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void, onRefused: () => void): (files: readonly File[]) => void {
+export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void, onRefused: () => void, queryChat = false): (files: readonly File[]) => void {
   const aui = useAui();
   const latestScope = useRef(scope);
   latestScope.current = scope;
@@ -25,9 +26,9 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
         .getState()
         .attachments.flatMap((attachment) => {
           const { file } = attachment as { file?: File };
-          return file && draftPasteOf(file) === undefined ? [file] : [];
+          return file && draftPasteOf(file, queryChat) === undefined ? [file] : [];
         }),
-    [aui],
+    [aui, queryChat],
   );
   useEffect(
     () => () => {
@@ -36,7 +37,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     [],
   );
   const save = useCallback(
-    (key: string) => void keepDraftFiles(key, unsentFiles(key, shown(), refused.current)),
+    (key: string) => void saveDraftFiles(key, unsentFiles(key, shown(), refused.current)),
     [shown],
   );
   const waitFor = useCallback(
@@ -75,7 +76,13 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
       restoring.current = null;
       return;
     }
-    if (!aui.composer().getState().isEditing) return;
+    const composer = aui.composer();
+    if (!composer.getState().isEditing) return;
+    const once = new Set<File>();
+    for (const { id, file } of composer.getState().attachments as readonly { id: string; file?: File }[]) {
+      if (file && once.has(file)) void composer.attachment({ id }).remove().catch(() => undefined);
+      else if (file) once.add(file);
+    }
     if (restored.current === scope) {
       save(key);
       return;
@@ -83,6 +90,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     if (restoring.current?.scope === scope) return;
     const run = { scope };
     restoring.current = run;
+    restored.current = null;
     const current = () => restoring.current === run && latestScope.current === scope;
     reading.current = !draftFilesRead(key);
     waitFor(adding.current.files);
@@ -111,7 +119,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
   return useCallback(
     (files) => {
       const key = latestKey.current;
-      if (key !== null) void addDraftFiles(key, files.filter((file) => draftPasteOf(file) === undefined));
+      if (key !== null) void saveDraftFiles(key, files.filter((file) => draftPasteOf(file) === undefined), true);
       void add(files);
     },
     [add],
