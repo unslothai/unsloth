@@ -5,6 +5,7 @@
 several processes run this check too."""
 
 import logging
+import os
 
 from .utils.packing import _stateful_mixer_kind, splits_rows_per_document
 
@@ -180,10 +181,24 @@ def _packed_rows_verdict(
     return verdict
 
 
-def _dpo_padding_free_allowed(model):
+def _split_before_check(model, arguments):
+    """The check runs the model, which a load for tensor / expert parallel refuses until it is split. `arguments`: the
+    trainer's, by name, with its keyword arguments under "kwargs"."""
+    if all(
+        os.environ.get(x, "1").strip() in ("", "1") for x in ("UNSLOTH_TP_SIZE", "UNSLOTH_EP_SIZE")
+    ):
+        return
+    from .models.tp_env import split_before_forward
+
+    split_before_forward(model, {**arguments, **(arguments.get("kwargs") or {})})
+
+
+def _dpo_padding_free_allowed(model, arguments = None):
     """TRL's DPO `padding_free = True` flattens a batch into one row and passes position_ids alone."""
     if model is None or isinstance(model, str):
         return True
+    if arguments is not None:
+        _split_before_check(model, arguments)
     base = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
     try:
         # Nothing hands packed_seq_lengths to the hybrid shim or expands mRoPE position_ids on this route.

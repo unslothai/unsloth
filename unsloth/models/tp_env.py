@@ -559,6 +559,26 @@ def tensor_parallel_env_trainer_pre(model):
     return layout
 
 
+def split_before_forward(model, arguments):
+    """Split a sharded load now (full finetuning: otherwise only Trainer.__init__ does), for a check that has to run
+    the model earlier. `arguments` are the trainer's. Collective, and not for a LoRA or an optimizer that the trainer
+    brings: those hold or replace the weights as they were loaded."""
+    if (
+        not isinstance(model, torch.nn.Module)
+        or arguments.get("peft_config") is not None
+        or arguments.get("optimizer_cls_and_kwargs") is not None
+        or any(x is not None for x in arguments.get("optimizers") or ())
+        or not _holds_unapplied_shards(model)
+    ):
+        return
+    layout = env_layout()
+    if layout is None:
+        from .ep_native import ep_env_apply
+        ep_env_apply(model)
+    elif layout.tp > 1 and layout.pp == 1:
+        _apply(model, layout)
+
+
 def _broadcast_trainable(model, dp_mesh):
     """DDP's start: every dp replica begins from dp rank 0's trainable weights (same tp index)."""
     import torch.distributed as dist

@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Full finetuning under tensor and expert parallel keeps packing = True and DPO's padding_free = True. The check for mixed rows runs the model, and a
+sharded load refuses to run until its shards are applied: that error read as "mixes tokens across packed documents"."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("trl")
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+_RANK = r"""
+import json, os, sys
+from pathlib import Path
+
+out, root, kind, own = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+import unsloth
+assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(root)), unsloth.__file__
+import tokenizers, torch, torch.distributed as dist, transformers, trl
+from datasets import Dataset
+from unsloth.models import ep_native, tp_env, tp_native
+from unsloth.models._utils import patch_gradient_accumulation_fix
+from unsloth.trainer import _patch_sft_trainer_auto_packing
+
+dist.init_process_group("gloo")
+rank = dist.get_rank()
+torch.manual_seed(190)
+shape = dict(
+    vocab_size = 128, hidden_size = 32, intermediate_size = 64, num_hidden_layers = 2, num_attention_heads = 2,
+    num_key_value_heads = 2, head_dim = 16, pad_token_id = 0, bos_token_id = 1, eos_token_id = 2,
+    tie_word_embeddings = False,
+)
+if kind == "ep":
+    config = transformers.Qwen3MoeConfig(
+        **shape, moe_intermediate_size = 24, num_experts = 4, num_experts_per_tok = 2, decoder_sparse_step = 1,
+        mlp_only_layers = [],
+    )
+else:
+    config = transformers.LlamaConfig(**shape)
+if rank == 0:
+    transformers.AutoModelForCausalLM.from_config(config).save_pretrained(out / "model")
+dist.barrier()
+tk = tokenizers.Tokenizer(tokenizers.models.WordLevel({f"t{i}": i for i in range(128)}, unk_token = "t3"))
+tk.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+tok = transformers.PreTrainedTokenizerFast(
+    tokenizer_object = tk, unk_token = "t3", pad_token = "t0", eos_token = "t2", bos_token = "t1",
+    model_input_names = ["input_ids", "attention_mask"],
+)
+patch_gradient_accumulation_fix(transformers.Trainer)
+_patch_sft_trainer_auto_packing(trl)
+
+
+def load(model_name, load_in_4bit = False, full_finetuning = True, **kwargs):
+    model = transformers.AutoModelForCausalLM.from_pretrained(
+        model_name, torch_dtype = torch.float32, attn_implementation = "sdpa"
+    )
+    return model.requires_grad_(True)
+
+
+model = tp_env.tensor_parallel_env_load(load)(str(out / "model"), load_in_4bit = False, full_finetuning = True)
+sharded = tp_native._holds_unapplied_shards(model)
+if len(sys.argv) > 5:  # what the generated DPOTrainer asks
+    from unsloth._packed_rows import _dpo_padding_free_allowed
+    allowed = _dpo_padding_free_allowed(model, dict(model = model, args = None, kwargs = {}))
+    (out / f"{rank}.json").write_text(json.dumps(dict(sharded = sharded, allowed = allowed)))
+    sys.exit(0)
+rows = [dict(input_ids = [1] + [(7 * i + 3 * j) % 120 + 4 for j in range(11)]) for i in range(64)]
+kwargs = dict(optimizers = (torch.optim.SGD(model.parameters(), lr = 0.1), None)) if own else {}
+error = None
+try:
+    trainer = trl.SFTTrainer(
+        model = model, processing_class = tok, train_dataset = Dataset.from_list(rows), **kwargs,
+        args = trl.SFTConfig(
+            output_dir = str(out / "run"), use_cpu = True, bf16 = False, fp16 = False, max_steps = 2, max_length = 64,
+            packing = True, per_device_train_batch_size = 1, dataset_num_proc = 1, report_to = "none",
+            logging_steps = 1, save_strategy = "no", disable_tqdm = True, gradient_checkpointing = False,
+        ),
+    )
+except Exception as e:
+    error = f"{type(e).__name__}: {e}"
+result = dict(sharded = sharded, error = error)
+if error is None:
+    before = [p.detach().clone() for p in model.parameters()]
+    trainer.train()
+    moved = [not torch.equal(getattr(a, "_local_tensor", a), getattr(b, "_local_tensor", b)) for a, b in zip(before, model.parameters())]
+    result.update(
+        packing = trainer.args.packing, longest = max(len(x["input_ids"]) for x in trainer.train_dataset),
+        split = tp_native.is_tensor_parallel(model) if kind == "tp" else ep_native.is_expert_parallel(model),
+        moved = sum(moved), parameters = len(moved), losses = [x["loss"] for x in trainer.state.log_history if "loss" in x],
+    )
+(out / f"{rank}.json").write_text(json.dumps(result))
+"""
+
+
+def _run(tmp_path, kind, own, *more):
+    from spawned_exit import rank_command
+    from tests._rendezvous_port import free_port
+
+    script = tmp_path / "rank.py"
+    script.write_text(_RANK)
+    env = dict(
+        {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")},
+        CUDA_VISIBLE_DEVICES = "",
+        PYTHONPATH = os.pathsep.join([str(_ROOT), os.environ.get("PYTHONPATH", "")]),
+        UNSLOTH_ALLOW_CPU = "1",  # Unsloth's GPU trainer code on gloo ranks
+        UNSLOTH_IS_PRESENT = "1",
+        UNSLOTH_DISABLE_STATISTICS = "1",
+        HF_HUB_OFFLINE = "1",
+        WORLD_SIZE = "2",
+        LOCAL_WORLD_SIZE = "2",
+        MASTER_ADDR = "127.0.0.1",
+        MASTER_PORT = str(free_port()),
+        OMP_NUM_THREADS = "1",
+        **{f"UNSLOTH_{kind.upper()}_SIZE": "2"},
+    )
+    logs = [open(tmp_path / f"{rank}.log", "w+") for rank in range(2)]
+    procs = [
+        subprocess.Popen(
+            rank_command(str(script), str(tmp_path), str(_ROOT), kind, "1" if own else "0", *more),
+            env = dict(env, RANK = str(rank), LOCAL_RANK = str(rank)),
+            stdout = logs[rank],
+            stderr = subprocess.STDOUT,
+            cwd = tmp_path,
+        )
+        for rank in range(2)
+    ]
+    try:
+        codes = [p.wait(timeout = 600) for p in procs]
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+    text = ""
+    for log in logs:
+        log.seek(0)
+        text += log.read()[-4000:]
+        log.close()
+    assert codes == [0, 0], text
+    return [json.loads((tmp_path / f"{rank}.json").read_text()) for rank in range(2)], text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+@pytest.mark.parametrize("kind", ["tp", "ep"])
+def test_full_finetuning_keeps_packing(tmp_path, kind):
+    results, text = _run(tmp_path, kind, own = False)
+    for result in results:
+        assert result["error"] is None, result["error"]
+        assert result["sharded"] and result["split"], result
+        assert result["packing"] is True and result["longest"] > 40, (result, text)
+        assert result["moved"] == result["parameters"] and len(result["losses"]) == 2, result
+    assert "mixes tokens" not in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+def test_an_optimizer_of_the_script_is_still_refused(tmp_path):
+    # It holds the weights as loaded: after a silent early split it would train nothing.
+    results, text = _run(tmp_path, "tp", own = True)
+    for result in results:
+        assert result["error"] is not None and "optimizer" in result["error"], (result, text)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+def test_dpo_keeps_padding_free(tmp_path):
+    results, text = _run(tmp_path, "tp", False, "dpo")
+    assert results == [dict(sharded = True, allowed = True)] * 2, (results, text)
+    rl = (_ROOT / "unsloth" / "models" / "rl.py").read_text(encoding = "utf-8")
+    assert "_dpo_padding_free_allowed(model, locals())" in rl

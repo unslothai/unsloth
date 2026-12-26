@@ -45,6 +45,7 @@ from ._packed_rows import (
     _dpo_padding_free_allowed,  # noqa: F401
     _is_hybrid_linear_attention_model,
     _packed_rows_verdict,
+    _split_before_check,
     _uses_multimodal_rope,
 )
 
@@ -2366,6 +2367,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 or getattr(config_arg, "eval_packing", None)
             )
         ):
+            by_position = inspect.signature(original_init).bind_partial(self, *args).arguments
+            _split_before_check(model, {**by_position, "kwargs": kwargs})
             try:
                 packed_rows = _packed_rows_verdict(model, model_config)
             except Exception as error:
