@@ -1709,7 +1709,6 @@ def default_video_generation_params(
 
 
 def unlisted_video_families() -> tuple[VideoFamily, ...]:
-    """Families no row names (MiniMax-H3): their recipe lives on the family."""
     return tuple(fam for fam in _FAMILIES if video_generation_variant(fam.name) is None)
 
 

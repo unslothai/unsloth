@@ -3,7 +3,7 @@
 
 import type { WorkflowId } from "../workflows";
 
-/** Whether opening a tool starts it on the gallery picture behind the stage. Never over an upload that is on it, or by pressing the open tool again. */
+/** Never replaces an upload on the stage, nor when the open tool is pressed again. */
 export const toolTakesStage = ({
   next,
   open,

@@ -8,65 +8,25 @@ import { toolTakesStage } from "../src/features/images/lib/tool-source.ts";
 import { upscaledSize } from "../src/features/images/lib/upscale-size.ts";
 
 test("changing tools keeps an uploaded picture, and otherwise takes the one on the stage", () => {
-  const upload = { id: null, onStage: true };
-  const from = { open: "edit", stageId: "a" } as const;
-  assert.equal(
-    toolTakesStage({ ...from, next: "inpaint", source: upload }),
-    false,
-  );
-  assert.equal(
-    toolTakesStage({ ...from, next: "inpaint", source: null }),
-    true,
-  );
-  assert.equal(
-    toolTakesStage({
-      ...from,
-      next: "inpaint",
-      source: { id: "a", onStage: false },
-    }),
-    false,
-    "already on it",
-  );
-  assert.equal(
-    toolTakesStage({
-      ...from,
-      next: "inpaint",
-      source: { id: "b", onStage: false },
-    }),
-    true,
-    "a newer result is what the stage shows",
-  );
-  assert.equal(
-    toolTakesStage({
-      ...from,
-      next: "edit",
-      source: { id: "b", onStage: false },
-    }),
-    false,
-    "pressing the open tool again changes nothing",
-  );
-  assert.equal(
-    toolTakesStage({ ...from, next: "create", source: null }),
-    false,
-  );
-  assert.equal(
-    toolTakesStage({ ...from, stageId: null, next: "edit", source: null }),
-    false,
-  );
+  const from = { open: "edit", stageId: "a", next: "inpaint", source: null } as const;
+  for (const [change, takes] of [
+    [{ source: { id: null, onStage: true } }, false],
+    [{}, true],
+    [{ source: { id: "a", onStage: false } }, false],
+    [{ source: { id: "b", onStage: false } }, true],
+    [{ source: { id: "b", onStage: false }, next: "edit" }, false],
+    [{ next: "create" }, false],
+    [{ stageId: null, next: "edit" }, false],
+  ] as const)
+    assert.equal(toolTakesStage({ ...from, ...change }), takes, JSON.stringify(change));
 });
 
 test("an upscale shows the size it really comes out at", () => {
-  assert.deepEqual(upscaledSize({ width: 512, height: 384 }, 2), {
-    width: 1024,
-    height: 768,
-  });
-  assert.deepEqual(upscaledSize({ width: 1360, height: 768 }, 2), {
-    width: 2048,
-    height: 1152,
-  });
-  assert.deepEqual(upscaledSize({ width: 1024, height: 1024 }, 4), {
-    width: 2048,
-    height: 2048,
-  });
-  assert.equal(upscaledSize({ width: 2048, height: 1152 }, 2), null);
+  for (const [width, height, scale, expected] of [
+    [512, 384, 2, { width: 1024, height: 768 }],
+    [1360, 768, 2, { width: 2048, height: 1152 }],
+    [1024, 1024, 4, { width: 2048, height: 2048 }],
+    [2048, 1152, 2, null],
+  ] as const)
+    assert.deepEqual(upscaledSize({ width, height }, scale), expected);
 });

@@ -8,7 +8,6 @@ import {
 import type { BuiltInRecipes } from "../../src/features/media-catalog/media-catalog.ts";
 import { readText } from "./kit.ts";
 
-/** The steps / guidance list the server sends; test_media_recipes.py keeps the file equal to it. */
 export const SERVER_RECIPES = JSON.parse(
   readText("../../backend/tests/fixtures/media_recipes.json"),
 ) as BuiltInRecipes;

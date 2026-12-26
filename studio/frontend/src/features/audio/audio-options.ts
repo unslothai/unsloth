@@ -107,8 +107,7 @@ export function splitAudioOptions(specs: readonly AudioOptionSpec[]): {
   };
 }
 
-/** A slider needs a range and a value to sit on: without a default it would rest at the
- *  minimum and look like a setting, so such an option gets a number box instead. */
+/** Without a default a slider rests at the minimum and looks set, so such an option gets a number box. */
 export function audioOptionUsesSlider(spec: AudioOptionSpec): boolean {
   return (
     (spec.type === "int" || spec.type === "float") &&

@@ -711,7 +711,6 @@ const IDLE_PROGRESS: VideoLoadProgress = {
 
 const SAVING_PROGRESS: VideoLoadProgress = { ...IDLE_PROGRESS, phase: "saving_chat_context" };
 
-// "Auto: X" when the backend decided, warning tone when an explicit request was declined.
 function ResolvedBadge({
   status,
   controlKey,
@@ -1909,7 +1908,6 @@ function VideoGenerator({
       pickRecipeSuperseded.current?.() ?? false,
     );
     if (familyChanged && loadedFamily && applyFamilyDefault && !resolutionChosen.current) {
-      // The family's first-render size (MiniMax-H3: the templates' 864x480), so a fresh page renders it.
       const firstSize: [number, number] | null | undefined =
         residentWidth && residentHeight
           ? [residentWidth, residentHeight]
@@ -2068,7 +2066,6 @@ function VideoGenerator({
   }, []);
   useEffect(() => subscribeGalleryChanged("videos", () => void loadSavedSeed()), [loadSavedSeed]);
 
-  // WebM/GIF transcode can take seconds and 501s without the codec.
   const saveAs = async (video: GalleryVideo, format: VideoExportFormat) => {
     const toastId = format === "mp4" ? null : toast.loading(`Converting to ${format.toUpperCase()}…`);
     try {
@@ -4221,7 +4218,6 @@ function VideoGenerator({
           externalModels={externalModels}
           value={hosted ? generator : selectorModelId}
           loadedModelIdOverride={selectorModelId}
-          // The resident build's precision, not the catalog row's: an FP8 load of the BF16 Wan row reads FP8.
           loadedPrecisionOverride={!hosted && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null}
           activeGgufVariant={quant}
           onValueChange={handleModelSelect}
@@ -5024,7 +5020,6 @@ function VideoGenerator({
                     )}
                   </div>
                   {canvasKeyframe && !matchedResolution && canvasRefusesAspect && autoMatchSource && (
-                    // Surface the same aspect-ratio rejection before Generate.
                     <p className="text-ui-11 leading-snug text-destructive">
                       This picture is too far from square for MiniMax-H3, which was trained between
                       1:4 and 4:1. Crop it, or pick a resolution preset to stretch it onto.
@@ -5050,7 +5045,6 @@ function VideoGenerator({
 
                   <div className="grid grid-cols-3 gap-2">
                     {referenceImages.map((image, index) => (
-                      // The tag in the prompt is the position.
                       // biome-ignore lint/suspicious/noArrayIndexKey: position is the reference's name
                       <div key={`picture-${index}`} className="grid gap-1">
                         <span className="text-ui-11 text-muted-foreground/70">
@@ -5109,7 +5103,6 @@ function VideoGenerator({
                           }
                           label="Add"
                           className="h-24"
-                          // MiniMax-H3 references take up to 8192px and have their own crop and fit.
                           maxSide={null}
                         />
                       </div>

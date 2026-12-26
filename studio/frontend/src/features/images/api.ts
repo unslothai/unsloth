@@ -393,7 +393,6 @@ export interface GalleryImage {
   detailer?: DetailerRecord | null;
   upscale_model?: string | null;
   draft?: DraftSpec | null;
-  // Hires fix; `width` / `height` stay the output size, hires_base_* the base pass.
   hires_scale?: number | null;
   hires_denoise?: number | null;
   hires_steps?: number | null;

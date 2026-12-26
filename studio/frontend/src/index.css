@@ -2813,7 +2813,6 @@ html[data-chat-font] .aui-root {
 		}
 	}
 
-	/* Run settings keep their neutral grey sliders; everywhere else fills with the accent. */
 	[data-tour="chat-settings"],
 	.run-settings-neutral {
 		--slider-fill: var(--panel-slider-fg);

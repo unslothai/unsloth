@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The steps, guidance and sizes the pages read from the server. A changed row regenerates the list the frontend tests
-seed with ``UNSLOTH_FREEZE_UPDATE=1 pytest tests/test_media_recipes.py``."""
+"""After changing a recipe: ``UNSLOTH_FREEZE_UPDATE=1 pytest tests/test_media_recipes.py``."""
 
 from __future__ import annotations
 
@@ -20,12 +19,10 @@ from core.inference.media_catalog_updates import built_in_recipes
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SNAPSHOT = FIXTURES / "media_recipes.json"
-# media-recipes.test.ts reads the same names.
 NAMES = json.loads((FIXTURES / "model_recipe_names.json").read_text(encoding = "utf-8"))
 
 
 def _rows(value, indent = ""):
-    """One line per row, so a changed recipe is a one-line diff."""
     if isinstance(value, dict) and any(isinstance(v, (dict, list)) for v in value.values()):
         inner = ",\n".join(
             f"{indent} {json.dumps(k)}: {_rows(v, indent + ' ')}" for k, v in value.items()
@@ -71,10 +68,7 @@ def test_a_name_gets_the_same_recipe_as_on_the_pages(case):
     assert got == (case["steps"], case["guidance"])
 
 
-def test_a_companion_base_repo_does_not_make_the_checkpoint_fast():
+def test_a_companion_base_repo_or_a_shipped_sigma_grid_outranks_a_fast_name():
     ids = ("my_flux.safetensors", "flux.1-dev", "/models/mine", "black-forest-labs/FLUX.1-schnell")
     assert df.default_generation_params(*ids) == (20, 3.5)
-
-
-def test_a_shipped_sigma_grid_outranks_a_name_hint():
     assert df.generation_params_with_grid((1.0, 0.5), "someone/x-8step") == (2, 0.0)

@@ -126,7 +126,6 @@ interface ModelSelectorProps {
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
   rowNote?: (id: string) => ReactNode;
-  /** Audio's "Load model into: CPU RAM": audio.cpp variants skip their GPU estimate. */
   cpuLoad?: boolean;
   moreModels?: {
     label: string;

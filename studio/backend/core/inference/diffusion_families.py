@@ -2232,7 +2232,6 @@ def _generation_defaults_row(*identifiers: Optional[str]) -> Optional[tuple[str,
 
 
 def fast_guidance(row: tuple[str, int, float]) -> Optional[float]:
-    """The guidance a few-step build of a full-length row runs at, or None for a row that already is a fast recipe."""
     key, steps, guidance = row
     if steps < FULL_LENGTH_STEPS:
         return None
@@ -2297,7 +2296,6 @@ def krea2_sd_cpp_flow_shift(width: int, height: int) -> float:
 
 
 def default_generation_params(*identifiers: Optional[str]) -> tuple[int, float]:
-    """:func:`named_generation_params`, else the generic fallback."""
     return named_generation_params(*identifiers) or _unnamed_generation_params(*identifiers)
 
 

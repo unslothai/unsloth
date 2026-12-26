@@ -90,7 +90,6 @@ def delete_media_generation_preset(kind: MediaGenerationKind, name: str) -> None
 
 
 def get_media_model_settings() -> dict[str, list]:
-    """The steps, guidance and size the user saved per model: ``{"image": [row], "video": [row]}``, oldest first."""
     from storage.studio_db import get_app_setting
     with _settings_lock:
         stored = get_app_setting(_MODEL_SETTINGS_KEY, {})
@@ -105,7 +104,6 @@ def get_media_model_settings() -> dict[str, list]:
 def set_media_model_settings(
     kind: Literal["image", "video"], model: str, settings: Optional[dict]
 ) -> dict[str, list]:
-    """Replaces the row of this model, or removes it when ``settings`` is None."""
     from storage.studio_db import upsert_app_settings
     with _settings_lock:
         saved = get_media_model_settings()
@@ -118,7 +116,6 @@ def set_media_model_settings(
 
 
 def get_image_examples() -> dict[str, str]:
-    """The pictures Images opens on that the user starred or removed: ``{"fox": "starred"}``."""
     from storage.studio_db import get_app_setting
     with _settings_lock:
         stored = get_app_setting(_EXAMPLES_KEY, {})

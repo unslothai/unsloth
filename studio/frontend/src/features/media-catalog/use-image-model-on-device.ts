@@ -6,7 +6,6 @@ import { useInventoryVersion } from "@/features/hub/stores/inventory-events";
 import { useEffect, useState } from "react";
 import { hasImageModel } from "./starter-choice";
 
-/** Null until the on-device list answers; a list that fails counts as none. */
 export function useImageModelOnDevice(enabled: boolean): boolean | null {
   const inventory = useInventoryVersion();
   const [found, setFound] = useState<boolean | null>(null);

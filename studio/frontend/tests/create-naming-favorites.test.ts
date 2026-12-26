@@ -41,14 +41,13 @@ test("a renamed picture shows its name and keeps its prompt", () => {
 });
 
 test("Favorites shows for a starred picture only", () => {
-  const items = [item(), item({ id: "video:b", name: "b.mp4" })];
-  assert.equal(hasFavoriteImages(items, new Set()), false);
-  assert.equal(hasFavoriteImages(items, new Set(["video:b"])), false);
-  assert.equal(hasFavoriteImages(items, new Set(["image:a"])), true);
-  assert.equal(
-    hasFavoriteImages([item({ archived: true })], new Set(["image:a"])),
-    false,
-  );
+  const items = [item(), item({ id: "video:b", name: "b.mp4" }), item({ id: "image:old", archived: true })];
+  for (const [starred, shows] of [
+    ["video:b", false],
+    ["image:old", false],
+    ["image:a", true],
+  ] as const)
+    assert.equal(hasFavoriteImages(items, new Set([starred])), shows, starred);
 });
 
 test("spoken words follow what was typed", () => {

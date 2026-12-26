@@ -206,8 +206,7 @@ def _finite(value: Any) -> Optional[float]:
 
 
 def pins_to_favorites(directory: Path, kind: str) -> None:
-    """Pinning is gone: what an older version pinned becomes a Library favorite, once. The pin goes only after the
-    favorite is stored, so a failure here is tried again."""
+    """The pin goes only after its favorite is stored, so a failure here is tried again."""
     if not any("pinned_at" in entry for entry in read(directory).values()):
         return
     from storage import library_db
@@ -226,7 +225,6 @@ def pins_to_favorites(directory: Path, kind: str) -> None:
 
 
 def flags_for(items: dict[str, dict[str, Any]], item_id: str) -> dict[str, Any]:
-    """The public record fields for one id, from an already-read ``items`` map."""
     return {"archived": is_archived(items, item_id)}
 
 
@@ -308,8 +306,7 @@ def set_flags_locked(
     *,
     archived: Optional[bool] = None,
 ) -> dict[str, Any]:
-    """``set_flags`` for a caller already inside ``exclusive()``, so the ownership check and the
-    write land as one step."""
+    """Only inside ``exclusive()``, so the ownership check and the write are one step."""
     # A write repairs the store: drop only unreadable entries so later clear() calls are not refused.
     data = _load_repaired(directory)
     items = data["items"]

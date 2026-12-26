@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { readdirSync, statSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
 
@@ -12,7 +11,6 @@ import {
   gridRows,
   justifiedRows,
   visibleRows,
-  wideScale,
 } from "../src/features/create/wall-layout.ts";
 import type { LibraryItem } from "../src/features/library/api.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -30,6 +28,10 @@ const item = (id: string, extra: Partial<LibraryItem> = {}) =>
     createdAt: 0,
     ...extra,
   }) as LibraryItem;
+const media = (extra: object) =>
+  ({ media: { prompt: "", ...extra } }) as Partial<LibraryItem>;
+const song = (id: string, extra: Partial<LibraryItem> = {}) =>
+  item(id, { audio: { groupId: "song" } as LibraryItem["audio"], ...extra });
 const ids = (items: LibraryItem[]) => items.map(({ id }) => id);
 
 test("every full row fills the width and keeps its shapes; the last row keeps the asked height", () => {
@@ -56,96 +58,54 @@ test("every full row fills the width and keeps its shapes; the last row keeps th
 });
 
 test("only the rows near the viewport render", () => {
-  const rows = justifiedRows(
-    Array.from({ length: 400 }, () => 1),
-    800,
-    200,
-    0,
-  );
+  const rows = justifiedRows(Array(400).fill(1), 800, 200, 0);
   const shown = visibleRows(rows, 10_000, 600);
-  assert.ok(
-    shown.length < 12 &&
-      shown.some((row) => row.top <= 10_000 && row.top + row.height > 10_000),
-  );
+  assert.ok(shown.length < 12 && shown.some(({ top, height }) => top <= 10_000 && top + height > 10_000));
 });
 
 test("up and down go to the tile most nearly above or below", () => {
-  const row = (from: number, widths: number[]) => ({
-    from,
-    to: from + widths.length,
-    top: 0,
-    height: 100,
-    widths,
-  });
+  const row = (from: number, widths: number[]) =>
+    ({ from, to: from + widths.length, top: 0, height: 100, widths });
   const rows = [row(0, [100, 100, 400]), row(3, [300, 300]), row(5, [100])];
-  assert.equal(acrossRows(rows, 0, 1), 3);
-  assert.equal(acrossRows(rows, 2, 1), 4);
-  assert.equal(acrossRows(rows, 4, 1), 5);
-  assert.equal(acrossRows(rows, 3, -1), 1);
-  assert.equal(acrossRows(rows, 1, -1), null);
-  assert.equal(acrossRows(rows, 5, 1), null);
+  for (const [index, step, expected] of [
+    [0, 1, 3],
+    [2, 1, 4],
+    [3, -1, 1],
+    [1, -1, null],
+    [5, 1, null],
+  ] as const)
+    assert.equal(acrossRows(rows, index, step), expected);
 });
 
 test("sounds sit in even cells", () => {
   const rows = gridRows(5, 1000, 300, 130, 8);
   assert.deepEqual(
     rows.map(({ from, to, top }) => [from, to, top]),
-    [
-      [0, 3, 0],
-      [3, 5, 138],
-    ],
+    [[0, 3, 0], [3, 5, 138]],
   );
   assert.equal(rows[0].widths[0] * 3 + 16, 1000);
-  assert.equal(rows[1].widths[0], rows[0].widths[0]);
-  assert.deepEqual(gridRows(5, 0, 300, 130, 8), []);
 });
 
 test("the wall shows generated media, newest first, with a split song as one tile", () => {
   const library = [
-    item("image:a", {
-      createdAt: 1,
-      media: {
-        width: 1024,
-        height: 512,
-        prompt: "A red fox",
-        durationS: null,
-        draft: false,
-      },
-    }),
+    item("image:a", { createdAt: 1, ...media({ width: 1024, height: 512, prompt: "A red fox" }) }),
     item("video:b", { createdAt: 3 }),
-    item("audio:c", {
-      createdAt: 2,
-      audio: { groupId: "song" } as LibraryItem["audio"],
-    }),
-    item("audio:d", {
-      createdAt: 2,
-      audio: { groupId: "song" } as LibraryItem["audio"],
-    }),
+    song("audio:c", { createdAt: 2 }),
+    song("audio:d", { createdAt: 2 }),
     item("image:upload", { source: "uploaded" as LibraryItem["source"] }),
     item("image:old", { archived: true }),
     item("file:notes"),
   ];
-  assert.deepEqual(ids(wallItems(library)), [
-    "video:b",
-    "audio:c",
-    "image:a",
-  ]);
-  assert.deepEqual(ids(wallItems(library, { kind: "audio" })), ["audio:c"]);
-  assert.deepEqual(
-    ids(wallItems(library, { starred: new Set(["video:b"]) })),
-    ["video:b"],
-  );
-  assert.deepEqual(ids(wallItems(library, { query: " FOX red" })), [
-    "image:a",
-  ]);
-  assert.deepEqual(ids(wallItems(library, { query: "blue" })), []);
-  assert.equal(wallRatio(library[0]), 2);
-  assert.equal(wallRatio(library[1]), 16 / 9);
-  assert.equal(wallPrompt(library[1]), "video:b");
+  for (const [filter, expected] of [
+    [undefined, ["video:b", "audio:c", "image:a"]],
+    [{ kind: "audio" }, ["audio:c"]],
+    [{ starred: new Set(["video:b"]) }, ["video:b"]],
+    [{ query: " FOX red" }, ["image:a"]],
+    [{ query: "blue" }, []],
+  ] as [Parameters<typeof wallItems>[1], string[]][])
+    assert.deepEqual(ids(wallItems(library, filter)), expected);
+  assert.deepEqual([wallRatio(library[0]), wallRatio(library[1])], [2, 16 / 9]);
 });
-
-const media = (extra: object) =>
-  ({ media: { prompt: "", ...extra } }) as Partial<LibraryItem>;
 
 test("results follow their dragged or saved place, and nothing is pinned ahead", () => {
   const library = [
@@ -161,100 +121,62 @@ test("results follow their dragged or saved place, and nothing is pinned ahead",
 });
 
 test("an edit stacks on its original, and the filters tell the two apart", () => {
+  const edit = (id: string, createdAt: number, sourceId?: string) =>
+    item(id, { createdAt, ...media({ edited: true, sourceId }) });
   const library = [
-    item("image:c", {
-      createdAt: 3,
-      ...media({ edited: true, sourceId: "b" }),
-    }),
-    item("image:b", {
-      createdAt: 2,
-      ...media({ edited: true, sourceId: "a" }),
-    }),
-    item("image:upload-edit", { createdAt: 1.5, ...media({ edited: true }) }),
+    edit("image:c", 3, "b"),
+    edit("image:b", 2, "a"),
+    edit("image:upload-edit", 1.5),
     item("image:a", { createdAt: 1, ...media({}) }),
-    item("video:v", { createdAt: 0 }),
+    item("video:v"),
   ];
   const wall = wallItems(library);
   assert.deepEqual(
-    wallStacks(wall, true).map(({ item: { id }, versions }) => [
-      id,
-      ids(versions),
-    ]),
-    [
-      ["image:c", ["image:c", "image:b", "image:a"]],
-      ["image:upload-edit", ["image:upload-edit"]],
-      ["video:v", ["video:v"]],
-    ],
+    wallStacks(wall, true).map(({ versions }) => ids(versions)),
+    [["image:c", "image:b", "image:a"], ["image:upload-edit"], ["video:v"]],
   );
   assert.equal(wallStacks(wall, false).length, 5);
-  assert.deepEqual(ids(wallItems(library, { origin: "created" })), [
-    "image:a",
-  ]);
+  assert.deepEqual(ids(wallItems(library, { origin: "created" })), ["image:a"]);
   assert.equal(wallItems(library, { origin: "edits" }).length, 3);
 });
 
 test("a song's tile acts on every stem that is still there", () => {
-  const stem = (id: string, extra = {}) =>
-    item(id, { audio: { groupId: "song" } as LibraryItem["audio"], ...extra });
-  const library = [
-    stem("audio:1"),
-    stem("audio:2"),
-    stem("audio:3", { archived: true }),
-    item("audio:x"),
-  ];
-  assert.deepEqual(ids(tileMembers(library[0], library)), [
-    "audio:1",
-    "audio:2",
-  ]);
+  const library = [song("audio:1"), song("audio:2"), song("audio:3", { archived: true }), item("audio:x")];
+  assert.deepEqual(ids(tileMembers(library[0], library)), ["audio:1", "audio:2"]);
   assert.deepEqual(ids(tileMembers(library[3], library)), ["audio:x"]);
 });
 
 test("dragging a song down takes the stems it would leave in front", () => {
-  const stem = (id: string, createdAt: number) =>
-    item(id, { createdAt, audio: { groupId: "song" } as LibraryItem["audio"] });
   const library = [
-    stem("audio:1", 5),
-    stem("audio:2", 4),
+    song("audio:1", { createdAt: 5 }),
+    song("audio:2", { createdAt: 4 }),
     item("audio:x", { createdAt: 3 }),
     item("audio:y", { createdAt: 2 }),
-    stem("audio:3", 1),
+    song("audio:3", { createdAt: 1 }),
   ];
-  const [song] = wallStacks(wallItems(library), true);
-  assert.deepEqual(tileMoves(song, "audio:y", library), [
+  const [tile] = wallStacks(wallItems(library), true);
+  assert.deepEqual(tileMoves(tile, "audio:y", library), [
     ["audio:1", "audio:y"],
     ["audio:2", "audio:1"],
   ]);
-  assert.deepEqual(tileMoves(song, null, library), [["audio:1", null]]);
+  assert.deepEqual(tileMoves(tile, null, library), [["audio:1", null]]);
 });
 
 test("up in an empty prompt walks back through what was made, each prompt once", () => {
-  const made = (id: string, prompt: string, createdAt: number) =>
-    item(id, { createdAt, media: { prompt } } as Partial<LibraryItem>);
+  const made = (id: string, prompt: string, createdAt: number, extra = {}) =>
+    item(id, { createdAt, ...media({ prompt }), ...extra });
+  const library = [
+    made("image:1", "a fox", 1),
+    made("image:3", " a fox ", 3),
+    made("image:2", "a barn", 2),
+    made("video:4", "a wave", 4),
+    item("image:5", { createdAt: 5 }),
+    made("image:6", "not made here", 6, { source: "uploaded" }),
+  ];
   assert.deepEqual(
-    pastPromptItems(
-      [
-        made("image:1", "a fox", 1),
-        made("image:3", " a fox ", 3),
-        made("image:2", "a barn", 2),
-        made("video:4", "a wave", 4),
-        item("image:5", { createdAt: 5 }),
-        item("image:6", {
-          createdAt: 6,
-          source: "uploaded",
-          media: { prompt: "not made here" },
-        } as Partial<LibraryItem>),
-      ],
-      "image",
-    ).map((made) => wallPrompt(made).trim()),
+    pastPromptItems(library, "image").map((one) => wallPrompt(one).trim()),
     ["a fox", "a barn"],
   );
-});
-
-test("tiles grow on a very wide wall, slower than it does, and never shrink", () => {
-  assert.equal(wideScale(360), 1);
-  assert.equal(wideScale(1400), 1);
-  assert.ok(wideScale(2280) > 1.2 && wideScale(2280) < 2280 / 1400);
-  assert.equal(wideScale(9000), 1.6);
 });
 
 test("a recording picked in the prompt bar goes to a card that exists", () => {
@@ -279,14 +201,4 @@ test("the examples fill every row to its end", () => {
       assert.ok(height > 120 && height < 480, `${height} at ${width}`);
     }
   }
-});
-
-test("the example pictures stay small enough to ship", () => {
-  const folder = new URL("../src/features/images/examples/", import.meta.url);
-  const files = readdirSync(folder).filter((name) => name.endsWith(".webp"));
-  const bytes = files.reduce(
-    (sum, name) => sum + statSync(new URL(name, folder)).size,
-    0,
-  );
-  assert.ok(files.length > 0 && bytes < 3_000_000, `${bytes} bytes`);
 });

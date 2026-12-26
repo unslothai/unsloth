@@ -4,7 +4,7 @@
 const MAX_UPSCALE_SIDE = 2048;
 const MULTIPLE = 16;
 
-/** The size an upscale really comes out at: both engines stop at 2048 a side and round to 16. Null when that is no larger than the source, which they refuse. */
+/** Both engines stop at 2048 a side, round to 16 and refuse a result no larger than the source (null). */
 export function upscaledSize(
   { width, height }: { width: number; height: number },
   factor: number,

@@ -26,7 +26,6 @@ export function DictateButton({
   const { dictating, finalizing, start, stop } = useDictation((transcript) => {
     const box = promptBox(button.current);
     if (!box || box.readOnly) return;
-    // Through the box itself, so each page's own state takes it as typing.
     Object.getOwnPropertyDescriptor(
       HTMLTextAreaElement.prototype,
       "value",

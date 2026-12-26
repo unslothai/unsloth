@@ -254,7 +254,6 @@ export interface GalleryVideo {
   offload_policy?: string | null;
   baked_loras?: string[];
   created_at: string;
-  // Library state, not recipe; absent on older sidecars.
   archived?: boolean;
   order_at?: number | null;
 }

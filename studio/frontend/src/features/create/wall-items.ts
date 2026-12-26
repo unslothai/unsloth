@@ -145,7 +145,7 @@ export const tileMembers = (
     : [item];
 };
 
-/** A tile's versions and stems that would be left in front of its new place go with it, or one would show there. */
+/** Versions and stems left in front of the new place go too, or one would show there. */
 export function tileMoves(
   { item, versions }: WallStack,
   afterId: string | null,

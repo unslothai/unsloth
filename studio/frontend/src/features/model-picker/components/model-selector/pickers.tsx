@@ -3939,7 +3939,6 @@ export function HubModelPicker({
   npu?: NpuPickerSource;
   rowFilter?: ModelPickerRowFilter;
   rowNote?: (id: string) => ReactNode;
-  /** A second Recommended group under its own ListLabel; rows reuse the recommended renderer. */
   moreModels?: {
     label: string;
     models: (ModelOption & {

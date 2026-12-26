@@ -79,7 +79,6 @@ export function residentDefaultsKey(
 
 export const DEFAULT_RESOLUTION = { width: 1024, height: 1024 } as const;
 
-// Quant picks of activation-heavy families use a smaller canvas to fit 24 GB; GGUF keeps 1024.
 const QUANTISED_CANVAS: Array<{
   match: string;
   schemes: readonly string[];

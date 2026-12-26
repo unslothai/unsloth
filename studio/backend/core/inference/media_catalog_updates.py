@@ -494,7 +494,7 @@ def get_media_catalog() -> dict[str, Any]:
 
 @lru_cache(maxsize = 1)
 def built_in_recipes() -> dict[str, Any]:
-    """The built-in steps, guidance and sizes, in match order: the pages read these instead of keeping a copy."""
+    """Rows stay in match order: the pages take the first that fits."""
     from . import diffusion_families as image
     from . import video_families as video
     from .fast_model_names import FAST_NAMES, FULL_LENGTH_STEPS

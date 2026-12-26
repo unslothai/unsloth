@@ -37,7 +37,7 @@ export function dragsPicture(data: DataTransfer | null): boolean {
   );
 }
 
-// Dragover repeats while a drag goes on, at worst every 350 ms; there is no other sign that it left the window.
+// Dragover repeats at worst every 350 ms; nothing else says it left the window.
 const DRAG_IDLE_MS = 600;
 
 function Zone({

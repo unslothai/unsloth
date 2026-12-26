@@ -514,7 +514,6 @@ def list_audio_page(
 
 
 def set_flags(audio_id: str, *, archived: Optional[bool] = None) -> Optional[dict[str, Any]]:
-    """Archive or restore one owned clip; None when the id is not an Unsloth-owned clip."""
     directory = gallery_dir()
     with gallery_flags.exclusive(directory):
         if owned_audio_path(audio_id, directory) is None:

@@ -538,7 +538,6 @@ _MEDIA_PROMPT_CHARS = 500
 
 
 def _media_details(record: dict) -> dict:
-    """What a wall of mixed media needs to place a tile before its thumbnail arrives."""
     from core.inference import image_sources
 
     full = str(record.get("prompt") or record.get("text") or "").strip()
@@ -1683,7 +1682,6 @@ def _gallery_file(kind: str, ref: str) -> tuple[Path, str]:
 
 
 def item_prompt(item_id: str) -> str:
-    """The prompt as it was sent; the listing shortens it. LookupError for an item without one."""
     kind, _, ref = item_id.partition(":")
     if kind not in _GALLERIES:
         raise LookupError(item_id)

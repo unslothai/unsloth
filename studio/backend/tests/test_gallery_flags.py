@@ -380,34 +380,21 @@ def test_a_pin_is_turned_into_a_favorite_once(gdir):
     assert _favorites() == set()
 
 
-def test_a_pin_stays_until_its_favorite_is_stored(gdir, monkeypatch):
+@pytest.mark.parametrize("target,name", [(library_db, "add_favorites"), (flags, "_save")])
+def test_a_failed_move_leaves_the_pin_and_no_star_and_is_retried(gdir, monkeypatch, target, name):
     _pinned_store(gdir, a = {"pinned_at": 5.0})
 
-    def _boom(_ids):
+    def _boom(*_args):
         raise OSError("disk full")
 
     with monkeypatch.context() as patch:
-        patch.setattr(library_db, "add_favorites", _boom)
+        patch.setattr(target, name, _boom)
         with pytest.raises(OSError):
             flags.pins_to_favorites(gdir, "audio")
     assert flags.read(gdir) == {"a": {"pinned_at": 5.0}}
+    assert _favorites() == set()
     flags.pins_to_favorites(gdir, "audio")
     assert _favorites() == {"audio:a"}
-
-
-def test_a_folder_that_cannot_be_written_gives_no_star_that_would_come_back(gdir, monkeypatch):
-    _pinned_store(gdir, a = {"pinned_at": 5.0})
-
-    def _read_only(_directory, _data):
-        raise PermissionError("read only")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(flags, "_save", _read_only)
-        with pytest.raises(PermissionError):
-            flags.pins_to_favorites(gdir, "image")
-    assert _favorites() == set()
-    flags.pins_to_favorites(gdir, "image")
-    assert _favorites() == {"image:a"}
 
 
 def test_an_unreadable_store_is_left_as_it_is(gdir):

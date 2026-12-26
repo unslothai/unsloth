@@ -11,7 +11,7 @@ from typing import Callable, Optional
 
 from .family_name_match import _LOCAL_PATH, _WEIGHT_FILE_SUFFIXES, model_identity
 
-# Steps when the name gives no count: what the publishers run, per kind; first match wins.
+# First match wins.
 FAST_NAMES: dict[str, tuple[tuple[str, int], ...]] = {
     "image": (
         ("schnell", 4),
@@ -88,8 +88,7 @@ def _segment_steps(segment: str, kind: str) -> Optional[int]:
 def fast_name_steps(
     kind: str, identifiers: tuple[Optional[str], ...], names_model: Callable[[str], bool]
 ) -> Optional[int]:
-    """The step count of the first name that says it is fast, or None. A name of a model without a hint ends the
-    search: a folder of turbo files can hold the base one, and a companion base repo is another checkpoint."""
+    """A model name without a hint ends the search: a turbo folder can hold the base file, a base repo is another checkpoint."""
     for identifier in identifiers:
         for segment in _name_segments(identifier):
             steps = _segment_steps(segment, kind)

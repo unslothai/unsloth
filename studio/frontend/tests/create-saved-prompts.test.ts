@@ -33,11 +33,7 @@ const item = (id: string, prompt: string, extra: Partial<LibraryItem> = {}) =>
 
 test("a prompt nobody named is called by how it starts, cut between words", () => {
   assert.equal(nameFor("  a red\n fox "), "a red fox");
-  const long = nameFor(
-    "a quiet harbour town at blue hour with coloured houses mirrored in still water",
-  );
-  assert.ok(long.length <= 61 && long.endsWith("…"));
-  assert.doesNotMatch(long, /\s…$/);
+  assert.match(nameFor("harbour ".repeat(20)), /^(harbour ){6}harbour…$/);
   assert.equal(nameFor("x".repeat(80)).length, 61);
 });
 

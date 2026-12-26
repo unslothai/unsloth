@@ -50,8 +50,7 @@ export function DimensionSelect({
   options: number[];
   snap: (value: number) => number;
 }) {
-  // Its own, never the page's: the panel and the prompt bar both show these boxes, and a menu opened by the hidden
-  // one lands in the screen's corner and closes the popover.
+  // Not the page's: the panel and prompt bar both show these, and a menu opened by the hidden one closes the popover.
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const chevron = useRef<HTMLButtonElement>(null);

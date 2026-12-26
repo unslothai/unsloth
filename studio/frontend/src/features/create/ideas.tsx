@@ -125,7 +125,6 @@ export function usePromptIdeas({
   }, [open, sound]);
   useEffect(() => () => run.current?.abort(), []);
   const leave = useRef<(() => void) | null>(null);
-  // Another tool has another box: words still coming in belong to the last one, which gets its own back.
   // biome-ignore lint/correctness/useExhaustiveDependencies: only the tool; the prompt is the new tool's by then
   useEffect(() => {
     mine.current = new Set([prompt]);
@@ -305,7 +304,6 @@ function PartTile({
       >
         <span
           data-move={part.move}
-          // Past the tile, so the pictures next to it on the sheet never show at its edges.
           className="idea-tile absolute -inset-[3%]"
           style={{
             backgroundImage: `url(${tiles})`,

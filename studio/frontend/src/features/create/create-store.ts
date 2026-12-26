@@ -73,7 +73,7 @@ export const useCreateView = create<CreateView>()(
     {
       name: CREATE_VIEW_STORAGE_KEY,
       version: 3,
-      // Every visit stored the size, so it says little about what was wanted: all start from the new one.
+      // Every visit stored the size, so an old one was not chosen.
       migrate: (stored) => ({
         ...(stored as CreateView),
         tileHeight: TILE_HEIGHT.initial,

@@ -2190,7 +2190,6 @@ export function ImagesPage({
     galleryCache.thumbById.toRecord(),
   );
   const [srcErrors, setSrcErrors] = useState<Record<string, boolean>>({});
-  // Tab switches keep this mounted, so a batch keeps generating off-tab.
   const isMounted = useRef(true);
   // The backend cancel only reaches the current denoise, so later runs must be stopped here.
   const cancelRequested = useRef(false);
@@ -2397,7 +2396,6 @@ export function ImagesPage({
       effectiveFamilyOverride = familyOverride,
       forceLoad = false,
       ggufFilename: string | null = null,
-      // The file the loaded model will report, for a pick whose recipe goes by its repo alone.
       modelFile = ggufFilename,
     ) => {
       if (modelSelectionAction === "download" && !forceLoad) return;
@@ -6052,7 +6050,6 @@ export function ImagesPage({
           if (!isMounted.current) break;
           await loadGallery();
           showOnWall();
-          // A compare cell takes its record from what the gallery gained (matched by seed in compare/).
           const gained = recoveredGalleryItems(probeBaseline, [...galleryCache.images, ...pending.archived()]);
           compare?.onImages(i, gained);
           gained.forEach((image) => knownIds.add(image.id));
@@ -6086,7 +6083,6 @@ export function ImagesPage({
           sessionSeedAt.current = runAt;
           setSessionSeed(runSeed);
         }
-        // Asked for enhancement and did not get it: say so once, without blocking the result.
         if (enhanceOn && exact === null && upsamplerCapability.supported) {
           const notice = enhancementNotice(res.images[0]?.prompt_enhancement);
           if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
@@ -6959,7 +6955,6 @@ export function ImagesPage({
     try {
       const answer = await fetch(src);
       if (!answer.ok) throw new Error(answer.statusText);
-      // Named here: some systems serve .webp without a type.
       const file = new File([await answer.blob()], name, { type: "image/webp" });
       if (claimed === editRequest.current) await readFile(file, onRead);
     } catch {
@@ -7213,8 +7208,6 @@ export function ImagesPage({
                 aria-pressed={on}
                 onClick={() => setExtendSides((s) => ({ ...s, [key]: !s[key] }))}
                 className={cn(
-                  // No border in either mode: the fill alone marks the state, and a ring would not survive
-                  // mouse focus anyway (index.css blanks it).
                   "rounded-full px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   on
                     ? "bg-wash-15 text-foreground hover:bg-wash-20 dark:bg-wash-25 dark:hover:bg-wash-30"
@@ -7741,7 +7734,6 @@ export function ImagesPage({
                         void addPicture(picture);
                         return;
                       }
-                      // A whole AUTOMATIC1111 / Forge / Civitai block fills the form instead of the prompt.
                       const text = e.clipboardData.getData("text/plain");
                       if (isGenerationParametersPaste(text)) {
                         e.preventDefault();
@@ -8396,7 +8388,6 @@ export function ImagesPage({
                     family={status?.family ?? null}
                     prompt={prompt}
                     previewRequest={() => {
-                      // Edit and Reference condition on their images, so the caption describes them too.
                       const conditioned = workflow === "edit" || workflow === "reference";
                       const images = conditioned
                         ? [initImage, ...referenceImages].filter((src): src is string => Boolean(src))
@@ -8457,7 +8448,6 @@ export function ImagesPage({
                   </Button>
                 </div>
               )}
-                {/* LoRA adapters: shown whenever the loaded model + quant can apply them. Each carries a 0-2 weight. */}
                 {loraCapable && (
                   <PanelGroup
                     title="LoRAs"
@@ -8467,7 +8457,6 @@ export function ImagesPage({
                     <div className="space-y-2">
                       {availableLoras.length > 0 && (
                         <datalist id="diffusion-lora-suggestions">
-                          {/* A datalist has no groups, so the label carries the fine-tuned mark. */}
                           {sortedLoras.map((a) => (
                             <option key={a.id} value={a.id}>
                               {a.fine_tuned ? `${a.display_name} (fine-tuned)` : a.display_name}
@@ -8530,7 +8519,6 @@ export function ImagesPage({
                             onAdd={(spec, focusRow) => {
                               setFocusLoraRow(focusRow ? loras.length : null);
                               setLoras((prev) => [...prev, spec]);
-                              // A step-distilled adapter runs its own recipe (e.g. 8 steps at CFG 1).
                               const preset = loraPresetRecipe([spec], sortedLoras);
                               if (preset) {
                                 setSteps(preset.steps);

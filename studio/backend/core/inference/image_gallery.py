@@ -524,7 +524,6 @@ def list_images(
 
 
 def set_flags(image_id: str, *, archived: Optional[bool] = None) -> Optional[dict[str, Any]]:
-    """Returns None unless the id is Unsloth-owned, so a hand-dropped PNG cannot be flagged."""
     # Check and write under one lock so a concurrent clear cannot delete the file between them.
     with gallery_flags.exclusive(gallery_dir()):
         path = owned_image_path(image_id)

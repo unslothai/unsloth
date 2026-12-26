@@ -133,8 +133,7 @@ export function snapVideoDim(value: number, limits: VideoSizeLimits): number {
   );
 }
 
-/** The nearest size the backend accepts: kept when valid, else rescaled into the area band at the
- *  nearest ratio (clamped to the aspect cap), else the closest trained preset. */
+/** Rescales into the area band at the nearest ratio the backend accepts, else the closest trained preset. */
 export function fitVideoSize(
   width: number,
   height: number,

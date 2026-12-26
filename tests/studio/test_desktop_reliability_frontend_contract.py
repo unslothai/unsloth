@@ -2036,7 +2036,6 @@ def test_media_page_headers_out_stack_the_mac_drag_region():
     header = layout.split("data-create-header=", 1)[1].split("\n}\n", 1)[0]
     bar = re.search(r'className="([^"]*)"', header).group(1).split()
     assert {"pointer-events-none", "relative", "z-40", "h-(--create-top)"} <= set(bar)
-    # The bar's two halves: page switch and search, then filter and settings.
     assert header.count("[&>*]:pointer-events-auto") == 2
     for page in (IMAGES_PAGE, VIDEO_PAGE, AUDIO_PAGE):
         assert "<CreateHeader" in page.read_text(encoding = "utf-8"), page.name

@@ -199,9 +199,7 @@ const withFile = (repoId: string, file: string) => {
   return holdsFile ? folder : `${folder}/${file}`;
 };
 
-/** A recognizable variant (Schnell vs Dev) keeps its own key; an explicit family keys only an opaque path. A GGUF
- * filename that names a model outranks its repo, as on the backend: one repo can hold several checkpoints
- * (realrebelai/KREA-2_GGUFs ships BASE/Krea-2-Base-* beside TURBO/Krea-2-Turbo-*). */
+/** A GGUF filename that names a model outranks its repo, as on the backend: realrebelai/KREA-2_GGUFs holds Base and Turbo. */
 export function imageDefaultsKeyFor(
   repoId: string,
   familyOverride: unknown,
@@ -268,8 +266,7 @@ function ltxMinor(text: string): number | undefined {
   return undefined;
 }
 
-/** LTX-2.5 (and pre-release 2.4) reads its variant from the file and repo last path segments as the backend does:
- * the first name naming one decides, distill before a dev, full or sft token. Null for any other model. */
+/** As the backend: the first of file, then repo leaf that names a variant decides, distill before dev, full or sft. */
 function ltx25Variant(
   path: string,
   family?: string,
@@ -286,7 +283,6 @@ function ltx25Variant(
       ? segments[1]
       : undefined;
   const names = repoLeaf ? [fileLeaf, repoLeaf] : [fileLeaf];
-  // The family itself comes from the weights, so a name-less pair falls back to the nearest folder naming a release.
   const minor = [...names, ...segments.slice(0, -1).reverse()]
     .map(ltxMinor)
     .find((m) => m !== undefined);

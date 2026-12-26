@@ -154,8 +154,7 @@ function widestRailCard(): number {
   return Math.max(0, ...widths) + CORNER_CARD_AIR;
 }
 
-/** Lifts the corner rail above `composer` while it reaches into the rail's column (#14146); compare panes each register.
- *  `clearCards` measures that column by the widest card up, so an update card never covers the buttons. */
+/** Lifts the rail while `composer` reaches its column (#14146); `clearCards` measures that by the widest card up. */
 export function watchComposerClearance(
   composer: HTMLElement,
   uiSpaceScale = 1,
