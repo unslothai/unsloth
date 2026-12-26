@@ -231,7 +231,12 @@ def test_the_loaded_model_is_listed_with_its_own_settings(studios):
     assert (model["provider_name"], model["id"]) == ("Office PC", MODEL)
     assert (model["max_inputs"], model["size_limits"]["max_side"]) == (4, 1536)
     assert model["remote"]["workflows"] == LOADED["workflows"]
-    assert model["remote"]["defaults"] == {"steps": 9, "guidance": 0.0, "width": 1024, "height": 1024}
+    assert model["remote"]["defaults"] == {
+        "steps": 9,
+        "guidance": 0.0,
+        "width": 1024,
+        "height": 1024,
+    }
     studios.client.get(MODELS)
     assert len(studios.sent) == 1
 
