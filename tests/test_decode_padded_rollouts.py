@@ -218,7 +218,6 @@ cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
 
 @cuda
 def test_float32_products_keep_their_precision(allow_tf32):
-    """Triton's own default cuts every factor to 10 bits (TF32): 6e-4 off float64, where torch is 2e-7 off."""
     generator = torch.Generator("cuda").manual_seed(0)
     cache, Q = (
         torch.randn(shape, device = "cuda", generator = generator) for shape in ((512, 2, 3, 8, 64), (3, 32, 1, 64))
@@ -234,7 +233,7 @@ def test_float32_products_keep_their_precision(allow_tf32):
 
     assert error(False) < 2e-6
     if torch.cuda.get_device_capability()[0] >= 8 and torch.version.hip is None:
-        assert error(True) > 2e-5  # the switch reaches the kernel
+        assert error(True) > 2e-5
 
 
 @cuda

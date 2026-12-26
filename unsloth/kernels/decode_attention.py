@@ -42,7 +42,7 @@ if triton is not None:
         D: tl.constexpr,  # head dimension
         BLOCK: tl.constexpr,  # cache rows per step
         PARTS: tl.constexpr,  # programs that share the rows of one K / V head
-        PRECISION: tl.constexpr,  # of the float32 products
+        PRECISION: tl.constexpr,
     ):
         """Every PARTS-th block of one K / V head's rows: sum of exp(score - top) V, sum of exp(score - top), top."""
         part, head = tl.program_id(0) % PARTS, tl.program_id(0) // PARTS
@@ -106,8 +106,7 @@ def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
 
 
 def _precision(dtype):
-    """Of the products. Triton's own default is TF32, which cuts every factor to 10 bits: float32 loses what it is chosen
-    for, and torch.matmul only takes it when allowed. A 16-bit factor has no more bits to lose, and TF32 is faster there."""
+    """Float32 products are IEEE unless torch allows TF32, which cuts factors to 10 bits; 16-bit ones have no bits to lose, so Triton's faster default stays."""
     if dtype != torch.float32:
         return None
     flags = torch.backends.cuda.matmul

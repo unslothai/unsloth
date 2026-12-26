@@ -27,8 +27,6 @@ PROMPTS = [
 
 
 def same_length(enc):
-    """The batch cut to its shortest prompt. Without padding, graphs replay the kernels of the plain route, bit by bit;
-    a padded batch attends in kernels/decode_attention.py, which rounds differently (test_decode_padded_rollouts.py)."""
     n = int(enc["attention_mask"].sum(1).min())
     return {k: v[:, -n:] for k, v in enc.items()}
 

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Graph decode KV growth and non-current-GPU capture. Bitwise equal to eager with the kernels eager runs; padded
-batches attend in a kernel of their own (kernels/decode_attention.py), which rounds differently: as close to float32."""
-
 import contextlib
 
 import pytest
@@ -21,7 +18,6 @@ from tests.test_decode_cuda_graphs import same_length
 cuda = pytest.mark.skipif(not has_real_cuda(), reason = "CUDA only")
 MODEL = "trl-internal-testing/tiny-Qwen3ForCausalLM"
 PROMPTS = ["Once upon a time there was", "The capital of France is Paris and"] * 4
-# Bitwise batches: no padding with the defaults, or padding with the attention that is masked from Python.
 BITWISE = pytest.mark.parametrize(
     "padded", [False, True], ids = ["no padding", "padding, own kernel off"]
 )
@@ -236,8 +232,6 @@ def test_eager_growth_does_not_replay_a_retained_graph(monkeypatch):
 
 
 class _Force(LogitsProcessor):
-    """Draws the given tokens, and keeps the error of every step's logits against the reference."""
-
     def __init__(self, tokens, reference):
         self.tokens, self.reference, self.errors = tokens, reference, []
 
@@ -250,7 +244,6 @@ class _Force(LogitsProcessor):
 
 @cuda
 def test_padded_long_rollout_is_as_close_to_float32_as_without_graphs(monkeypatch):
-    """The padded kernel across two growths of the cache: a replay that lost the padding or the length would drift."""
     model, tok = _load()
     enc = tok(PROMPTS[:2], return_tensors = "pt", padding = True).to("cuda")
     assert bool((enc.attention_mask == 0).any())
@@ -286,7 +279,6 @@ def test_padded_long_rollout_is_as_close_to_float32_as_without_graphs(monkeypatc
     assert (
         padded_off is None and 2 <= delta["captures"] <= 4 and delta["replays"] >= new - 10
     ), delta
-    # By position: the cache grows after about 512 and 1024 new tokens.
     for start in range(0, new, 200):
         ours, plain = (float(x[:, start : start + 200].mean()) for x in (graph, eager))
         assert ours < 1.5 * plain + 1e-4, (start, ours, plain)
