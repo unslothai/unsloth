@@ -77,3 +77,18 @@ test("every prompt bar has the round arrow, the microphone and Select model", ()
   assert.match(composer, /aui-composer-send/);
   assert.doesNotMatch(composer, /Clear the prompt/);
 });
+
+test("a name is changed in the open picture, not from the wall", () => {
+  for (const path of [
+    "components/gallery-item-menu.tsx",
+    "features/create/wall-tile-menu.tsx",
+    "features/create/media-wall.tsx",
+  ])
+    assert.doesNotMatch(readSrc(path), /rename/i, path);
+  const title = readSrc("components/media-title.tsx");
+  assert.match(title, /onDoubleClick=\{onRename && /);
+  assert.match(
+    title,
+    /aria-label=\{t\("common\.rename"\)\}[\s\S]{0,120}onClick=\{\(\) => onEditing\(true\)\}/,
+  );
+});

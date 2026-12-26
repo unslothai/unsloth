@@ -248,10 +248,10 @@ test("settings are one list, with Advanced closed at its end", () => {
 test("a tile offers its favorite, one action and its menu, and says what its count counts", () => {
   const wall = readSrc("features/create/media-wall.tsx");
   assert.doesNotMatch(wall, /Make a video|Use this prompt/);
-  // The star and the menu at the top right, the count and the action at the bottom right.
+  // The menu and the star at the top right, the star last so it never moves, the count and the action at the bottom right.
   assert.match(
     wall,
-    /absolute top-2 right-2 flex[\s\S]*icon=\{StarPointedIcon\}[\s\S]*<WallTileMenu[\s\S]*absolute right-2 bottom-2 flex[\s\S]*\{versions\} versions[\s\S]*icon=\{action\.icon\}/,
+    /absolute top-2 right-2 flex[\s\S]*<WallTileMenu[\s\S]*icon=\{StarPointedIcon\}[\s\S]*absolute right-2 bottom-2 flex[\s\S]*\{versions\} versions[\s\S]*icon=\{action\.icon\}/,
   );
   assert.match(wall, /\{versions\} versions/);
 });

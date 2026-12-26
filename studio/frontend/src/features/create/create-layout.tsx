@@ -113,7 +113,7 @@ const SHELF: Record<MediaRailKind, GalleryKind> = {
 };
 
 const SWITCH_TAB =
-  "flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-4.5 text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground @max-[52rem]/header:px-3.5 @max-[44rem]/header:px-2.5";
+  "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-5 text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground @max-[52rem]/header:px-4 @max-[44rem]/header:px-2.5";
 
 /** What to make. Each kind keeps its own page, prompt and settings; the open one leads back to its first tool. */
 function MediaSwitch({
@@ -142,7 +142,7 @@ function MediaSwitch({
   return (
     <nav
       aria-label="What to make"
-      className="pointer-events-auto flex min-w-0 items-center gap-1.5 overflow-x-auto @max-[44rem]/header:gap-0 [scrollbar-width:none]!"
+      className="pointer-events-auto flex min-w-0 items-center gap-2 overflow-x-auto @max-[44rem]/header:gap-0 [scrollbar-width:none]!"
     >
       {any && (
         <>
@@ -160,7 +160,10 @@ function MediaSwitch({
               className="size-icon"
             />
           </button>
-          <span aria-hidden={true} className="h-4.5 w-px shrink-0 bg-border" />
+          <span
+            aria-hidden={true}
+            className="mr-1 h-4.5 w-px shrink-0 bg-border @max-[44rem]/header:mr-0"
+          />
         </>
       )}
       {MEDIA.map(({ value, label }) => (
@@ -406,7 +409,7 @@ function WallSearch({
         className={cn(
           // The sidebar's own button keeps its corner on a phone.
           isMobile ? "left-12" : "left-(--create-edge)",
-          "flex h-[calc(34px*var(--ui-space-scale,1))] cursor-text items-center gap-2.5 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-6 @max-[52rem]/header:ml-3 @min-[44rem]/header:min-w-32 @min-[44rem]/header:w-60",
+          "flex h-[calc(36px*var(--ui-space-scale,1))] cursor-text items-center gap-2.5 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @min-[44rem]/header:min-w-32 @min-[44rem]/header:w-84",
           open
             ? "@max-[44rem]/header:absolute @max-[44rem]/header:right-(--create-edge) @max-[44rem]/header:z-10 @max-[44rem]/header:bg-background"
             : "@max-[44rem]/header:hidden",
@@ -500,11 +503,14 @@ export function CreateHeader({
             />
           )}
           {/* As wide as "Create" at least, so most tools leave the tabs where they were. */}
-          <h1 className="mr-6 min-w-[3.1em] shrink-0 font-heading text-ui-25 font-medium leading-none tracking-tight @max-[52rem]/header:mr-2 @max-[36rem]/header:hidden">
+          <h1 className="mr-7 min-w-[3.1em] shrink-0 font-heading text-ui-25 font-medium leading-none tracking-tight @max-[52rem]/header:mr-3 @max-[36rem]/header:hidden">
             {title}
           </h1>
           <div
-            className={cn("flex min-w-0", back && "@max-[44rem]/header:hidden")}
+            className={cn(
+              "flex min-w-0 @min-[44rem]/header:shrink-0",
+              back && "@max-[44rem]/header:hidden",
+            )}
           >
             <MediaSwitch
               kind={kind}
@@ -516,7 +522,7 @@ export function CreateHeader({
           </div>
           {!back && <WallSearch kind={kind} onUse={onHome} />}
         </div>
-        <div className="ml-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 items-center gap-1 [&>*]:pointer-events-auto">
+        <div className="ml-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 items-center gap-2 @max-[44rem]/header:gap-1 [&>*]:pointer-events-auto">
           {subject}
           {children}
         </div>

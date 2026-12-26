@@ -40,9 +40,6 @@ interface CreateView {
   /** Library id of the result open in the viewer. */
   viewing: string | null;
   setViewing: (viewing: string | null) => void;
-  /** Library id of the result whose name is being changed. */
-  renaming: string | null;
-  setRenaming: (renaming: string | null) => void;
   /** Speech is on its way into the prompt, so nothing runs yet. */
   dictating: boolean;
   setDictating: (dictating: boolean) => void;
@@ -76,8 +73,6 @@ export const useCreateView = create<CreateView>()(
       setPicked: (picked) => set({ picked }),
       viewing: null,
       setViewing: (viewing) => set({ viewing }),
-      renaming: null,
-      setRenaming: (renaming) => set({ renaming }),
       dictating: false,
       setDictating: (dictating) => set({ dictating }),
     }),

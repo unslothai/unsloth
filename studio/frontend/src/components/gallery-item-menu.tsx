@@ -4,7 +4,6 @@
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
-  CursorTextIcon,
   Download01Icon,
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
@@ -31,7 +30,6 @@ export function GalleryItemMenu({
   archived,
   favorite,
   onToggleFavorite,
-  onRename,
   onToggleArchive,
   onDelete,
   onDownload,
@@ -47,7 +45,6 @@ export function GalleryItemMenu({
   archived: boolean;
   favorite?: boolean;
   onToggleFavorite?: () => void;
-  onRename?: () => void;
   onToggleArchive: () => void;
   onDelete: () => void;
   onDownload?: () => void;
@@ -126,12 +123,6 @@ export function GalleryItemMenu({
             <DropdownMenuSeparator />
           </>
         ) : null}
-        {onRename && (
-          <DropdownMenuItem onClick={onRename}>
-            <HugeiconsIcon icon={CursorTextIcon} strokeWidth={1.75} className="size-icon" />
-            {t("common.rename")}
-          </DropdownMenuItem>
-        )}
         {onToggleFavorite && (
           <DropdownMenuItem onClick={onToggleFavorite}>
             <HugeiconsIcon

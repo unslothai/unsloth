@@ -18,7 +18,6 @@ import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
 
-import { useCreateView } from "./create-store";
 import { SavePromptMenuItem } from "./save-prompt";
 import {
   addWallItemToProject,
@@ -60,7 +59,6 @@ export function WallTileMenu({
       onToggleFavorite={() =>
         void useLibraryFavoritesStore.getState().setFavorite(item.id, !favorite)
       }
-      onRename={() => useCreateView.getState().setRenaming(item.id)}
       onToggleArchive={() =>
         void archiveFromWall(
           members(),

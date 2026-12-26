@@ -25,7 +25,6 @@ import {
 } from "react";
 
 import { StripSelectionBar, TileTick } from "@/components/gallery-strip-parts";
-import { typedName } from "@/components/typed-name";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -55,7 +54,6 @@ import {
   useLibraryThumbnail,
 } from "@/features/library/hooks";
 import { useLibraryStore } from "@/features/library/store";
-import { NameDialog } from "@/features/library/components/library-dialogs";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useGalleryKeys } from "@/hooks/use-gallery-keys";
 import { GALLERY_ITEM_DRAG_TYPE } from "@/hooks/use-strip-reorder";
@@ -78,7 +76,6 @@ import {
   deleteFromWall,
   fileIdOf,
   moveOnWall,
-  renameOnWall,
 } from "./wall-actions";
 import {
   type WallMedia,
@@ -432,28 +429,6 @@ const WallTile = memo(function WallTile({
               !visual && "top-2.5 right-2.5",
             )}
           >
-            {visual && (
-              <TileButton
-                label={favorite ? "Remove from favorites" : "Add to favorites"}
-                icon={StarPointedIcon}
-                pressed={favorite}
-                onClick={() =>
-                  void useLibraryFavoritesStore
-                    .getState()
-                    .setFavorite(item.id, !favorite)
-                }
-                className={
-                  favorite
-                    ? cn(
-                        // Alone it takes the corner, and makes way for the menu.
-                        "transition-[translate,scale]",
-                        !menuOpen &&
-                          "translate-x-9 group-data-[keyboard]/tile:translate-x-0 group-hover/tile:translate-x-0 pointer-coarse:translate-x-0",
-                      )
-                    : cn(ON_HOVER, "pointer-coarse:hidden")
-                }
-              />
-            )}
             <span
               className={cn(
                 ON_HOVER,
@@ -477,6 +452,21 @@ const WallTile = memo(function WallTile({
                 }
               />
             </span>
+            {visual && (
+              <TileButton
+                label={favorite ? "Remove from favorites" : "Add to favorites"}
+                icon={StarPointedIcon}
+                pressed={favorite}
+                onClick={() =>
+                  void useLibraryFavoritesStore
+                    .getState()
+                    .setFavorite(item.id, !favorite)
+                }
+                className={
+                  favorite ? undefined : cn(ON_HOVER, "pointer-coarse:hidden")
+                }
+              />
+            )}
           </div>
           <div className="pointer-events-none absolute right-2 bottom-2 flex items-center gap-1.5">
             {versions > 1 && (
@@ -632,9 +622,6 @@ export function MediaWall({
     () => (active ? () => setPicked(NO_SELECTION) : undefined),
     [active, setPicked],
   );
-  const renaming = useCreateView((s) => s.renaming);
-  const setRenaming = useCreateView((s) => s.setRenaming);
-  const renamed = renaming && all.find(({ id }) => id === renaming);
   const navigate = useNavigate();
   const page = useRef({ action, onEnhance });
   page.current = { action, onEnhance };
@@ -880,19 +867,6 @@ export function MediaWall({
           </ul>
         )}
       </div>
-      {active && renamed && (
-        <NameDialog
-          open={true}
-          title={`Rename ${wallMedia(renamed.id) === "audio" ? "clip" : wallMedia(renamed.id)}`}
-          submitLabel="Rename"
-          initialValue={renamed.name}
-          onOpenChange={(open) => !open && setRenaming(null)}
-          onSubmit={async (value) => {
-            const name = typedName(value, renamed.name);
-            if (name) await renameOnWall(renamed, name);
-          }}
-        />
-      )}
       {picked.on && (
         // The bar sits 6rem up from its frame; this one ends just inside the prompt bar.
         <div className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--create-dock-height,180px)-4.75rem)]">
