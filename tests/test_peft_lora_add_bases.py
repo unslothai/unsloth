@@ -68,14 +68,13 @@ def test_4bit(tensors, monkeypatch):
     assert BNB._nf4_lora_add(layer, x) is None
     monkeypatch.setattr(BNB, "_LORA_ADD_MIN_ROWS", x.shape[0])
     _check(lambda x, delta: BNB._nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
-    # A training step compiles its blocks: the same limit holds while they are traced.
+    # A training step compiles its blocks: there is no limit while they are traced, so no guard on the rows.
+    monkeypatch.setattr(BNB, "_LORA_ADD_MIN_ROWS", x.shape[0] + 1)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     for name, value in dict(_TRACE = True, _CACHEABLE = True, _TRACE_BF16 = True).items():
         monkeypatch.setattr(BNB, name, value)
     monkeypatch.setattr(BNB, "_traced_weight", lambda *args: w)
     assert torch.equal(BNB._nf4_lora_add(layer, x)(delta.clone()), torch.addmm(delta, x, w.t()))
-    monkeypatch.setattr(BNB, "_LORA_ADD_MIN_ROWS", x.shape[0] + 1)
-    assert BNB._nf4_lora_add(layer, x) is None
 
 
 def _int8_layer(

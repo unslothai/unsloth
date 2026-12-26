@@ -320,6 +320,7 @@ def _nf4_lora_add(self, x):
         or quant_state.dtype is not x.dtype
         or (
             _BNB_FUSED
+            and not compiling  # compiled blocks never run it (_block_compile.py), and a limit would be one more guard
             and x.shape[0] < _LORA_ADD_MIN_ROWS
             and _bnb_fused_takes(self, x, quant_state)
         )
