@@ -2544,6 +2544,43 @@ def _graphs_unsafe_int8(layer, note = True):
     return int8
 
 
+def _packed_base(module):
+    """Whether a LoRA module's base holds anything but plain 16 / 32-bit floats: bitsandbytes 4-bit, packed GGUF, NVFP4 /
+    MXFP4, FP8, int8. _parameters, not .weight: a packed GGUF linear's weight property unpacks the projection."""
+    base = module._modules.get("base_layer")
+    weight = getattr(base, "_parameters", {}).get("weight")
+    return (
+        weight is None
+        or weight.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+        or getattr(weight, "quant_state", None) is not None
+        or "_unsloth_fp8_lora" in base.__dict__
+    )
+
+
+def _graphs_unsafe_dora(layer, note = True):
+    """An active DoRA adapter on packed weights. With graphs the loss became NaN for bitsandbytes 4-bit (RTX 4060 Ti, in
+    pipeline and FSDP2 runs); 16-bit DoRA and 4-bit LoRA were right. Other packed formats are untested with graphs."""
+    d = layer.__dict__
+    _watch_registrations()
+    gen = _PARAMS_GEN[0]
+    gen_seen, modules = d.get("_unsloth_block_lora_modules", (None, None))
+    if modules is None or gen is False or gen_seen != gen:  # adapters can still be added
+        modules = [m for m in layer.modules() if "lora_magnitude_vector" in m._modules]
+        d["_unsloth_block_lora_modules"] = (gen, modules)
+    dora = any(
+        any(name in m._modules["lora_magnitude_vector"] for name in m.active_adapters)
+        and _packed_base(m)
+        for m in modules
+    )
+    if dora and note:
+        _rank0_note(
+            "dora",
+            "Unsloth: block CUDA graphs do not support DoRA on 4-bit and other packed weights "
+            "(UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored); these blocks run compiled without graphs.",
+        )
+    return dora
+
+
 def _flex_block_mask_call(
     args,
     kwargs,
@@ -3755,6 +3792,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return why
     if _graphs_unsafe_int8(layer, note = False):
         return "8-bit layer"
+    if _graphs_unsafe_dora(layer, note = False):
+        return "DoRA on packed weights"
     if _graphs_unsafe_tensor_parallel(layer, note = False):
         return "tensor parallel"
     if (
@@ -5841,6 +5880,7 @@ _DENSE_CAUSAL_KWARG = "unsloth_qsa_dense_causal"
 # Qwen4's n-gram layers read the token ids: the batch's own tensor without padding, a new one with it.
 _NGRAM_IDS_KWARG = "ple_input_ids"
 _MASK_FLAGS = "_unsloth_block_mask_flags"
+_MASK_FLAGS_SEEN = "_unsloth_block_mask_flags_seen"
 _MATERIALISED_ATTR = "_unsloth_block_materialised"
 _MASK_FLAG_ATTRS = ("_unsloth_block_band", _PLAIN_CAUSAL_ATTR, _LONG_BAND_ATTR)
 # Shared rebuilt masks (4D, 2D: one layer may take both); held strongly only up to this size.
@@ -6041,7 +6081,18 @@ def _settle_mask_flags(layer, kwargs, hidden_states):
     if not isinstance(mask, torch.Tensor):
         return
     if not getattr(mask, _MATERIALISED_ATTR, False):
-        layer.__dict__[_MASK_FLAGS] = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
+        flags = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
+        # A layer with a graph without flags keeps it: the first unpadded batch would compile every layer kind again.
+        # A recompute decides as its forward did: nothing is added once the plain set is there.
+        seen = layer.__dict__.setdefault(_MASK_FLAGS_SEEN, set())
+        plain = tuple(None if flag is None else False for flag in flags)
+        if flags not in seen and plain in seen:
+            for name, flag in zip(_MASK_FLAG_ATTRS, flags):
+                if flag:
+                    setattr(mask, name, False)
+            flags = plain
+        seen.add(flags)
+        layer.__dict__[_MASK_FLAGS] = flags
         return
     replay = _mask_replay(layer, hidden_states)
     if replay is not None and replay[1] is not None:
@@ -6957,6 +7008,7 @@ def _wrap(
                     or _nonreentrant_refuses(self)
                     or _graphs_unsafe_moe(self)
                     or _graphs_unsafe_int8(self)
+                    or _graphs_unsafe_dora(self)
                     or _graphs_unsafe_tensor_parallel(self)
                     or flex
                     or side
@@ -7889,6 +7941,25 @@ def _rebind_hooked_instances(model, cls, before):
     return rebound
 
 
+# Multi-card hooks make dynamo break on the per-batch packed max_length_q/k, so the layer compiles again and again.
+_HOOK_SKIPPED_NUMBERS = ("max_length_q", "max_length_k")
+
+
+def _hooks_leave_packed_numbers(layers):
+    for layer in layers:
+        for module in layer.modules():
+            hook = module.__dict__.get("_hf_hook")
+            if type(hook).__name__ != "AlignDevicesHook":
+                continue
+            keys = (
+                [hook.skip_keys] if isinstance(hook.skip_keys, str) else [*(hook.skip_keys or ())]
+            )
+            missing = [key for key in _HOOK_SKIPPED_NUMBERS if key not in keys]
+            if missing:
+                # Assign a new list: accelerate may share one skip_keys list across a model's hooks.
+                hook.skip_keys = keys + missing
+
+
 def disable_block_compile(model):
     """Run every wrapped block of `model` eager, as UNSLOTH_BLOCK_COMPILE=0 at load would. Returns how many."""
     count = 0
@@ -8023,6 +8094,7 @@ def patch_block_compile(model):
         if nf4 is not None:
             # Hooked Linear4bit layers inside blocks (dispatch_model) hold the forward _nf4_in_blocks replaced.
             _rebind_hooked_instances(model, nf4, before)
+    _hooks_leave_packed_numbers(compiled_layers)
     kinds, mixes = {}, {}
     for layer in compiled_layers:
         kinds.setdefault(type(layer), set()).add(_layer_kind(layer))

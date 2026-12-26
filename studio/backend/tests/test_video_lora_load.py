@@ -272,7 +272,10 @@ def test_load_refusal_by_family_and_path(monkeypatch):
         assert video_lora.load_refusal(fam, "pipeline", "int8") is None
         assert "single-file" in video_lora.load_refusal(fam, "single_file", None)
         assert video_lora.dense_transformer_quant(fam, None, [("x", 1.0)]) is None
-    assert "GGUF" in video_lora.load_refusal(wan, "gguf", None)  # LTX-2.x: test_video_gguf_lora
+    assert (
+        video_lora.load_refusal(wan, "gguf", None) is None
+    )  # GGUF side branch: test_video_gguf_lora
+    assert "GGUF" in video_lora.load_refusal(h3, "gguf", None)
     # MiniMax-H3 keeps LoRAs as an unmerged side branch: the hosted quantized denoiser stays a valid pick.
     assert video_lora.load_refusal(h3, "pipeline", None) is None
     assert video_lora.load_refusal(h3, "pipeline", "none") is None

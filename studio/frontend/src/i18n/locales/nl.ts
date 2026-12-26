@@ -8827,8 +8827,6 @@ export const nl = {
     loadingSelectedGguf: "Geselecteerd lokaal GGUF-model laden.",
     loadingDroppedGguf: "Neergezet lokaal GGUF-model laden.",
     replacingWithDroppedGguf: "Vervangen door neergezet lokaal GGUF-model.",
-    imageSnippet: "Afbeelding",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Nieuwe chat in {name}",
       chats: "Chats",
