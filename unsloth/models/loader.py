@@ -5155,6 +5155,9 @@ class FastModel(FastBaseModel):
         from .moe_router_aux import install_statistics_load_balancing_loss
 
         install_statistics_load_balancing_loss(model)
+        if text_only and not (text_only_decoder or fast_inference or full_finetuning):
+            from .media_towers import keep_media_towers_in_ram
+            keep_media_towers_in_ram(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
 

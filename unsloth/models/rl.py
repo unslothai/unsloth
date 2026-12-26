@@ -725,6 +725,11 @@ def prepare_for_training_mode(f):
             _was_training = self.model.training
         if hasattr(self, 'model') and hasattr(self.model, "for_training"):
             self.model.for_training(use_gradient_checkpointing=use_gc)
+        try:
+            from unsloth.models.media_towers import keep_media_towers_in_ram_for_training
+            keep_media_towers_in_ram_for_training(self)
+        except Exception as e:
+            print("Unsloth: The vision / audio weights stay on the GPU (" + type(e).__name__ + ": " + str(e)[:200] + ")")
         output = f(self, *args, **kwargs)
         # Restore previous mode when possible
         if hasattr(self, 'model') and hasattr(self.model, "for_inference"):
