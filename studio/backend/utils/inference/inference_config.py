@@ -67,7 +67,7 @@ def get_family_inference_params(model_id: str) -> Dict[str, Any]:
 
 # The smallest quants of these families loop on long outputs; a min_p floor and presence penalty stop that.
 _LOW_BIT_SAMPLING = {"min_p": 0.01, "presence_penalty": 1.5}
-_QUANT_LABEL_RE = re.compile(r"(?:^|[-_./\\:\s])((?:i?q\d|b?f16|f32)[a-z0-9_]*)")
+_QUANT_LABEL_RE = re.compile(r"(?:^|[-_./\\:@\s])((?:i?q\d|b?f16|f32)[a-z0-9_]*)")
 _LOW_BIT_QUANT_RE = re.compile(r"iq1_|iq2_xxs(?:_|$)")
 
 

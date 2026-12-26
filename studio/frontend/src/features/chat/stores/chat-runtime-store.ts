@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { SAVED_SAMPLING_KEYS, type SavedSampling } from "../lib/sampling-memory";
+import { knownSavedSampling } from "../lib/saved-sampling-models";
 import { authFetch } from "@/features/auth";
 import {
   type InferenceEngineId,
@@ -1592,12 +1593,22 @@ function rowsForQuant(
   variant: string | null = state.activeGgufVariant,
 ): Record<string, PersistedInferenceParams> {
   const row = rows[checkpoint];
-  const moved = row && recommendedValuesForPick(
-    otherQuantDefaults(row, checkpoint, variant),
+  const saved = knownSavedSampling(checkpoint);
+  const values = Object.entries((row && otherQuantDefaults(row, checkpoint, variant)) ?? {});
+  const moved = recommendedValuesForPick(
+    Object.fromEntries(values.filter(([key]) => saved?.[key as keyof SavedSampling] === undefined)),
     state.activePresetSource,
     state.presetEditedKeys,
   );
   return moved ? { ...rows, [checkpoint]: { ...row, ...moved } } : rows;
+}
+
+/** Only a row that rowsForQuant could change needs to know what the user saved. */
+async function readSavedSamplingOfMovableRows(settings: PersistedChatSettings): Promise<void> {
+  const movable = Object.entries(settings.inferenceParamsByModel ?? {}).filter(
+    ([id, row]) => otherQuantDefaults(row, id, "IQ1_S") ?? otherQuantDefaults(row, id, "Q4_K_M"),
+  );
+  await Promise.all(movable.map(([id]) => savedSamplingForMigration(id)));
 }
 
 let paramsUnderChatValues: InferenceParams | null = null;
@@ -3567,6 +3578,8 @@ type ChatRuntimeStore = {
       trackQueuedSettings?: boolean;
       minPChoiceEdited?: boolean;
       fromModelDefaults?: boolean;
+      /** The quant being loaded, when setCheckpoint has not stored it yet. */
+      ggufVariant?: string | null;
       fromThinkingMode?: boolean;
       maxTokensCap?: number;
       migrateOwnedGlobalQwenDefaults?: boolean;
@@ -5774,6 +5787,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           }
         }
         const hydratedSettings = migration.settings;
+        if (fromServer) await readSavedSamplingOfMovableRows(hydratedSettings);
         let applied = false;
         set((state) => {
           if (state.settingsHydrated) {
@@ -5885,7 +5899,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         : undefined;
       const nextParams = getReplayedParams(
         state.rememberParamsPerModel,
-        rowsForQuant(state, outgoing ?? state.paramsByModel, params.checkpoint),
+        rowsForQuant(state, outgoing ?? state.paramsByModel, params.checkpoint, options?.ggufVariant),
         deferred ? { ...loadBase, ...deferred.values }
           : limit !== undefined ? { ...loadBase, maxTokens: limit } : loadBase,
         params.checkpoint,

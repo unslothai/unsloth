@@ -17,6 +17,7 @@ const { applyQwenThinkingParams } = await import(
 const { MODEL_FAMILIES, isPresenceBumpQwen, resolveQwenThinkingParams } = await import(
   "../src/features/chat/utils/qwen-sampling-table.ts"
 );
+const { noteSavedSampling } = await import("../src/features/chat/lib/saved-sampling-models.ts");
 const { useChatRuntimeStore } = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
@@ -146,6 +147,32 @@ test("a remembered row follows the loaded quant unless the user set its values",
     assert.deepEqual(load(row, "UD-IQ1_S"), [row.temperature, row.minP, row.presencePenalty]);
   }
   assert.deepEqual(load(large, "UD-IQ1_S", ["minP", "presencePenalty"]), [1, 0, 0]);
+  // "Remember for this model" leaves Min P out when the server picks it.
+  noteSavedSampling(model, { presencePenalty: 0 });
+  assert.deepEqual(load(large, "UD-IQ1_S"), [1, 0.01, 0]);
+  noteSavedSampling(model, { minP: 0.01, presencePenalty: 1.5 });
+  assert.deepEqual(load(small, "UD-Q4_K_XL"), [1, 0.01, 1.5]);
+  noteSavedSampling(model, null);
+  assert.deepEqual(load(large, "UD-IQ1_S"), [1, 0.01, 1.5]);
+});
+
+test("a load that names its quant is not judged by the outgoing model's", () => {
+  const model = "unsloth/Qwen3.8-27B-GGUF";
+  const large = { temperature: 1, topP: 0.95, topK: 20, minP: 0, repetitionPenalty: 1, presencePenalty: 0 };
+  for (const [outgoing, incoming, expected] of [["UD-IQ1_S", "UD-Q4_K_XL", [0, 0]], ["UD-Q4_K_XL", "UD-IQ1_S", [0.01, 1.5]]] as const) {
+    const store = useChatRuntimeStore.getState();
+    useChatRuntimeStore.setState({
+      params: { ...store.params, checkpoint: "unsloth/Qwen4-35B-A3B-GGUF" },
+      activeGgufVariant: outgoing,
+      paramsByModel: { [model]: large },
+      rememberParamsPerModel: true,
+      activePresetSource: "builtin-default",
+      presetEditedKeys: [],
+    });
+    store.setParams({ ...store.params, checkpoint: model }, { fromModelDefaults: true, ggufVariant: incoming });
+    const { minP, presencePenalty } = useChatRuntimeStore.getState().params;
+    assert.deepEqual([minP, presencePenalty], expected);
+  }
 });
 
 test("the file name outranks the folders it sits in", () => {

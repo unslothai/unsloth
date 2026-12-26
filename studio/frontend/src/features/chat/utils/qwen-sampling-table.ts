@@ -89,7 +89,7 @@ export function isPresenceBumpQwen(modelId: string): boolean {
 }
 
 // Mirrors _QUANT_LABEL_RE and _LOW_BIT_QUANT_RE in the backend's inference_config.py.
-const QUANT_LABEL = /(?:^|[-_./\\:\s])((?:i?q\d|b?f16|f32)[a-z0-9_]*)/g;
+const QUANT_LABEL = /(?:^|[-_./\\:@\s])((?:i?q\d|b?f16|f32)[a-z0-9_]*)/g;
 const LOW_BIT_QUANT = /^(?:iq1_|iq2_xxs(?:_|$))/;
 const LOW_BIT_SAMPLING = { minP: 0.01, presencePenalty: 1.5 };
 

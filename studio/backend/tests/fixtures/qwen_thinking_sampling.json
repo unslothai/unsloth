@@ -34,6 +34,7 @@
   {"model": "/data/Qwen3.8-27B-UD-IQ1_M-00001-of-00002.gguf", "thinking": [1, 0.95, 20, 0.01, 1.5], "nonThinking": [0.7, 0.8, 20, 0.01, 1.5]},
   {"model": "C:\\models\\Qwen3.6-27B-UD-IQ2_XXS.gguf", "thinking": [1, 0.95, 20, 0.01, 1.5], "nonThinking": [0.7, 0.8, 20, 0.01, 1.5]},
   {"model": "ollama-manifest:%2Fmodels%2Fhf.co%2Funsloth%2FQwen3.8-27B-GGUF%2FUD-IQ1_S", "thinking": [1, 0.95, 20, 0.01, 1.5], "nonThinking": [0.7, 0.8, 20, 0.01, 1.5]},
+  {"model": "qwen3.8-27b@iq1_s", "thinking": [1, 0.95, 20, 0.01, 1.5], "nonThinking": [0.7, 0.8, 20, 0.01, 1.5]},
   {"model": "unsloth/Qwen3.5-397B-A17B-GGUF", "variant": "UD-IQ2_XXS", "thinking": [0.6, 0.95, 20, 0.01, 1.5], "nonThinking": [0.7, 0.8, 20, 0.01, 1.5]},
   {"model": "unsloth/Qwen3.8-27B-GGUF", "variant": "UD-IQ2_XS", "thinking": [1, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
   {"model": "unsloth/Qwen3.8-27B-GGUF", "variant": "UD-IQ2_S", "thinking": [1, 0.95, 20, 0, 0], "nonThinking": [0.7, 0.8, 20, 0, 1.5]},
