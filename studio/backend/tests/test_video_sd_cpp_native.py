@@ -733,7 +733,8 @@ H3 = ("unsloth/MiniMax-H3-GGUF", "minimax_h3_fl2va_pruned-Q2_K.gguf")
 @pytest.fixture
 def h3_on(served, monkeypatch):
     """Loads MiniMax-H3 on a made-up PC without PyTorch; ``asked`` lists the engine builds it wanted."""
-    from core.inference import diffusion_engine_router as router, sd_cpp_backend, sd_cpp_engine
+    from core.inference import diffusion_engine_router as router, diffusion_small_host
+    from core.inference import sd_cpp_backend, sd_cpp_engine, video_minimax_h3
     from core.inference.diffusion_device import DiffusionDeviceTarget
 
     asked = []
@@ -753,6 +754,9 @@ def h3_on(served, monkeypatch):
     ):
         monkeypatch.setattr(sd_cpp_backend, name, answer)
     monkeypatch.setattr(sd_cpp_engine, "llama_cpp_cuda_major", lambda: 13)
+    # A small PC must not decide these tests.
+    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda *_a: (65536, 65536))
+    monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (64 << 30, 64 << 30))
     for name, answer in (
         ("_nvidia_adapter_present", lambda: False),
         ("_accessible_render_vendors", lambda vendors: set(vendors)),
