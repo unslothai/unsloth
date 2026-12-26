@@ -69,7 +69,8 @@ def test_import_unsloth_asks_for_the_fast_cores(switch, tmp_path):
     line = [x for x in run.stdout.splitlines() if x.startswith("SPEED")]
     assert line, run.stdout[-2000:] + run.stderr[-3000:]
     seen = json.loads(line[0][6:])
-    asked = not switch and not seen.pop("battery")
+    on_battery = seen.pop("battery")
+    asked = not switch and not on_battery
     assert seen == {"script": asked, "loader": [asked] * 2, "map": [asked] * 2}
 
 
