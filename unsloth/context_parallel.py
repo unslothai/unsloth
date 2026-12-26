@@ -3393,7 +3393,7 @@ def _uses_vllm(trainer) -> bool:
 
 
 def _vllm_beside_shards(trainer) -> bool:
-    """vLLM while TP, PP or EP shards the model: those ranks need the same completions, but each would sample its own."""
+    """vLLM beside TP, PP or EP shards: each rank would sample its own completions, but they must match."""
     model = getattr(trainer, "model", None)
     engine = getattr(model, "vllm_engine", None)
     return bool(

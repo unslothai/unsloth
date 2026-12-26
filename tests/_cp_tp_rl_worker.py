@@ -8,7 +8,6 @@ import json
 import os
 import sys
 
-# A hung rank dumps its stacks and exits before the test's 900 s timeout.
 faulthandler.dump_traceback_later(int(os.environ.get("CP_TP_STACKS_AFTER", "600")), exit = True)
 
 out, root, kind, per_device, arch = (
@@ -281,7 +280,7 @@ else:
         g = torch.Generator().manual_seed(seed)
         return torch.randint(4, 500, (4 + seed % 5,), generator = g).tolist()
 
-    one_x = importlib.util.find_spec("trl.generation") is not None  # TRL 1.x: a list per token
+    one_x = importlib.util.find_spec("trl.generation") is not None
 
     class Client:
         def __init__(self, *args, **kwargs):
