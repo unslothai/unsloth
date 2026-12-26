@@ -615,7 +615,12 @@ _FACE_PRICES = ["$35", "$60", "$22", "$8"]
 _HAIR = ["Cut and wash", "Perm", "Colour", "Blow dry"]
 
 
-def _page_of_lists(tmp_path, monkeypatch, *columns):
+def _page_of_lists(
+    tmp_path,
+    monkeypatch,
+    *columns,
+    rules = (),
+):
     pymupdf4llm = pytest.importorskip("pymupdf4llm")
     if pymupdf4llm.to_markdown.__module__ != "pymupdf4llm.helpers.pymupdf_rag":
         pytest.skip("the layout analyzer reads the page")
@@ -626,6 +631,8 @@ def _page_of_lists(tmp_path, monkeypatch, *columns):
     monkeypatch.setattr(config, "PDF_MARKDOWN", True)
     doc = pymupdf.open()
     page = doc.new_page()
+    for rule in rules:
+        page.draw_rect(rule, color = None, fill = (0, 0, 0))
     for x, texts, *place in columns:
         top, step = place or (100, 15)
         for i, text in enumerate(texts):
@@ -714,6 +721,8 @@ def test_pdf_markdown_keeps_prices_behind_their_names(tmp_path, monkeypatch, col
     "columns",
     [
         [(40, _NAILS), (400, ["10", "5", "0", "\u20135"])],
+        [(40, _NAILS), (400, ["2,000", "1,500", "1,000", "500"])],
+        [(40, _NAILS), (400, ["2.000", "1.500", "1.000", "500"])],
         [(40, _NAILS), (400, ["1,000", "100", "10", "1"])],
         [
             *[(40, _NAILS), (330, ["Small", *_NAIL_PRICES], 85, 15)],
@@ -751,6 +760,8 @@ def test_pdf_markdown_keeps_prices_behind_their_names(tmp_path, monkeypatch, col
     ],
     ids = [
         "scale of a chart",
+        "scale of a chart in thousands",
+        "scale of a chart in thousands with points",
         "logarithmic scale of a chart",
         "the right column of prices read first",
         "the right column of prices read and drawn first",
@@ -777,6 +788,19 @@ def test_pdf_markdown_leaves_doubtful_numbers_where_they_are(tmp_path, monkeypat
     lines = _page_of_lists(tmp_path, monkeypatch, *columns)
     monkeypatch.setattr(parsers, "_amounts_beside_names", lambda blocks, is_read: {}, raising = False)
     assert lines == _page_of_lists(tmp_path, monkeypatch, *columns)
+
+
+def test_pdf_markdown_keeps_the_amounts_of_a_ruled_table_out_of_the_address_beside_it(
+    tmp_path, monkeypatch
+):
+    address = (40, ["Acme Limited", "Rose Street 14", "London", "United Kingdom"])
+    table = (306, ["501", "519", "503", "526"]), (406, _NAIL_PRICES)
+    rules = [(300, 89 + 15 * i, 500, 90 + 15 * i) for i in range(5)]
+    lines = _page_of_lists(tmp_path, monkeypatch, address, *table, rules = rules)
+    assert set(lines) >= {*address[1], *_NAIL_PRICES}
+    boxes = [(400, top, 500, bottom) for _, top, _, bottom in rules]
+    lines = _page_of_lists(tmp_path, monkeypatch, (40, _NAILS), table[1], rules = boxes)
+    assert lines == ["Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"]
 
 
 def test_pdf_markdown_keeps_prices_behind_their_names_beside_a_table(tmp_path, monkeypatch):

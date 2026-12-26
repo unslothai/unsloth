@@ -679,6 +679,8 @@ const LEFT_ALONE: [what: string, placed: Placed[]][] = [
   ["the scale of a chart", [...column(40, NAILS), ...column(200, ["10", "5", "0", "-5"])]],
   ["prices printed before their names", [...column(40, NAIL_PRICES), ...column(70, NAILS), ...column(300, FACE_PRICES), ...column(370, FACE)]],
   ["form numbers before their titles", [...column(40, NAILS), ...column(200, ["501", "503", "519", "526"]), ...column(225, FACE)]],
+  ["the scale of a chart in thousands", [...column(40, NAILS), ...column(200, ["2,000", "1,500", "1,000", "500"])]],
+  ["the scale of a chart in thousands with points", [...column(40, NAILS), ...column(200, ["2.000", "1.500", "1.000", "500"])]],
   ["the logarithmic scale of a chart", [...column(40, NAILS), ...column(200, ["1,000", "100", "10", "1"])]],
   ["two columns of prices, the right one drawn first,", [...column(40, NAILS), ...column(260, ["Large", ...FACE_PRICES], 315), ...column(200, ["Small", ...NAIL_PRICES], 315)]],
   ["running text beside a column of numbers", [...column(40, ["The rate rose again in", "the last quarter, while", "wages did not follow", "as the bank expected"]), ...column(200, ["31", "8", "55", "12"])]],
@@ -701,3 +703,24 @@ for (const [what, placed] of LEFT_ALONE) {
     assert.equal(await read(pdf(placed)), placed.map(([, , text]) => text).join("\n"));
   });
 }
+
+const ADDRESS = ["Acme Limited", "Rose Street 14", "London", "United Kingdom"];
+const INVOICE = [...column(40, ADDRESS), ...column(306, ["Item", "501", "519", "503", "526"], 315), ...column(406, ["Amount", ...NAIL_PRICES], 315)];
+const SIDES = [300, 400, 500];
+const INVOICE_RULES: [how: string, drawn: string][] = [
+  ["lines", ruled(SIDES, 5, 326)],
+  ["thin boxes", [...SIDES.map((x) => `${x} 251 1 75 re f`), ...edges(5, 326).map((y) => `300 ${y} 201 1 re f`)].join(" ")],
+  ["lines between its rows only", flats(SIDES, edges(5, 326))],
+];
+for (const [how, drawn] of INVOICE_RULES) {
+  test(`the amounts of a table ruled with ${how} stay out of the address beside it`, async () => {
+    assert.equal(await read(pdf(INVOICE, drawn)), INVOICE.map(([, , text]) => text).join("\n"));
+  });
+}
+
+test("prices in a ruled table and in boxes of their own stand behind their names", async () => {
+  const placed = [...column(40, NAILS), ...column(306, NAIL_PRICES)];
+  const expected = "Manicure $9\nLuxury Manicure $14\nPedicure $10\nLuxury Pedicure $12";
+  assert.equal(await read(pdf(placed, ruled([34, 300, 400], 4))), expected);
+  assert.equal(await read(pdf(placed, ruled([300, 400], 4))), expected);
+});
