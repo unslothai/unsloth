@@ -172,7 +172,9 @@ def test_the_request_takes_every_input_a_connected_model_offers():
     for provider, own in (("openai", OPENAI), ("gemini", GEMINI)):
         for model in hosted_images.provider_models(provider, own):
             extras = ["x"] * (model.max_inputs - 1)
-            DiffusionGenerateRequest(prompt = "p", init_image = "x", reference_images = extras)
+            DiffusionGenerateRequest(
+                prompt = "p", provider_id = "p1", init_image = "x", reference_images = extras
+            )
 
 
 @pytest.fixture
