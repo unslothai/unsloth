@@ -5615,7 +5615,6 @@ def _untied_input_embedding(model, output_embeddings):
 
 
 def _is_host_decoded_table(model, name):
-    """Whether parameter `name`, being loaded, is the input embedding `gguf_input_embedding_on_host` keeps in RAM."""
     if model is None or not name or not _INPUT_EMBEDDING_ON_HOST.get():
         return False
     module_name, _, leaf = name.rpartition(".")
@@ -5629,8 +5628,7 @@ def _is_host_decoded_table(model, name):
 
 
 def _room_for_whole_table(model, table_bytes, ggml_types, device):
-    """Whether the card holds a whole unpacked table (twice, while it is cast) beside every weight still to load. Unpacking
-    there is faster than by rows into RAM."""
+    """Whether the card holds a whole unpacked table (twice, while it is cast) beside every weight still to load."""
     from ._utils import usable_cuda_bytes
 
     if device.type != "cuda":
@@ -5646,9 +5644,7 @@ def _room_for_whole_table(model, table_bytes, ggml_types, device):
 @functools.lru_cache(maxsize = None)
 def _host_table_dequantize_class(base):
     class HostTableDequantize(base):
-        """transformers keeps only a plain nn.Embedding packed. An input table with its own class (Muse Glimmer and
-        Inkling 2 normalize it) is unpacked while loading: by rows into host RAM, never whole on the card."""
-
+        # transformers keeps only a plain nn.Embedding packed; a table with its own class is unpacked while loading.
         _unsloth_host_table = True
 
         @torch.no_grad
@@ -5711,7 +5707,6 @@ def _host_table_dequantize(quantizer, conversions):
         return conversions
     from transformers.integrations.gguf.gguf_conversion_mapping import Dequantize
 
-    # One Dequantize serves every converter, so it can come up more than once.
     for op in (op for c in conversions for op in getattr(c, "operations", None) or ()):
         if isinstance(op, Dequantize) and not getattr(op, "_unsloth_host_table", False):
             op.__class__ = _host_table_dequantize_class(type(op))
@@ -7001,7 +6996,6 @@ def convert_gguf_packed_model(model, dtype = None):
     output_embeddings = model.get_output_embeddings()
     host_embedding = _host_decoded_input_embedding(model, output_embeddings)
     if getattr(model, GGUF_EMBEDDING_HOME, None) is not None:
-        # Unpacked into host RAM while loading (_host_table_dequantize_class).
         table = model.get_input_embeddings()
         if table.weight.device.type == "cpu":
             census["embedding_on_host"] = next(n for n, m in model.named_modules() if m is table)

@@ -247,7 +247,6 @@ def test_packed_load_matches_transformers(muse):
 
 @pytest.mark.parametrize("offloaded", [True, False])
 def test_offloaded_embedding_never_sits_dense_on_the_card(muse, monkeypatch, offloaded):
-    # The table has its own class, which transformers unpacks itself: whole, where the blocks were read to.
     _, path, _, state = muse
     want = _load(path)
     decoded, rows_of = [], gp._dequantize_gguf_rows
@@ -286,7 +285,7 @@ def test_a_card_with_room_unpacks_the_table_itself(muse, monkeypatch):
     monkeypatch.setattr(gp, "_dequantize_gguf_rows", lambda *a, **k: pytest.fail("rows in RAM"))
     with gp.gguf_input_embedding_on_host(True):
         with pytest.MonkeyPatch.context() as late:
-            # What follows the load moves a table that is still on the card: not under test here.
+            # Post-load code would move the table still on the card: not under test here.
             late.setattr(gp, "_host_decoded_input_embedding", lambda *a: None)
             model = _load(path)
     table = model.get_input_embeddings().weight
