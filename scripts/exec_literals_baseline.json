@@ -56,7 +56,7 @@
       "sink": "exec",
       "digest": "4a75831d59bd0eaf",
       "count": 1,
-      "reason": "REVIEW ME"
+      "reason": "Runs the script file of the python tool call inside that call's own sandboxed process, exactly the file `python script.py` would run; nothing else reaches it."
     },
     {
       "file": "studio/backend/core/inference/sandbox_site/sitecustomize.py",
