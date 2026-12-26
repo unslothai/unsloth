@@ -685,6 +685,7 @@ def _remote_etag(
         token = _LOAD_HF_TOKEN.get()  # a gated / private base answers only to the load's own token
     except Exception:  # noqa: BLE001
         token = None
+    asked = time.monotonic()
     head = None
     try:
         metadata = get_hf_file_metadata(
@@ -703,13 +704,17 @@ def _remote_etag(
     with _lock:
         _UNREACHABLE.pop(endpoint, None)
         _REMOTE_MEMO[memo] = (time.monotonic(), value)
-        if revision == "main":
-            _REMOTE_MEMO[(repo, None, revision)] = (time.monotonic(), head)
+        # Answers can arrive out of order: keep the one asked for last.
+        newest = _REMOTE_MEMO.get((repo, None, revision))
+        if revision == "main" and (newest is None or newest[0] < asked):
+            _REMOTE_MEMO[(repo, None, revision)] = (asked, head)
     return value
 
 
 def _main_is_at(repo: str, commit: str) -> bool:
     """Whether the last answer about main, for any file of the repo, came from this commit."""
+    if not _is_content_hash(commit):
+        return False  # a mirror can send a branch name, which never changes
     with _lock:
         hit = _REMOTE_MEMO.get((repo, None, "main"))
     return hit is not None and hit[1] == commit and time.monotonic() - hit[0] < _REMOTE_TTL_SECONDS
@@ -731,7 +736,7 @@ def _hub_source_stale(shards: Optional[list], logger: Any = None) -> bool:
             continue
         repo, filename, blob, commit = coords
         if _main_is_at(repo, commit):
-            continue  # main has not moved since the download, so none of its files changed
+            continue
         etag = _remote_etag(repo, filename)
         if _main_is_at(repo, commit):
             continue

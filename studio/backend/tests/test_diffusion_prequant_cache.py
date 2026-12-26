@@ -1269,6 +1269,48 @@ def test_an_unmoved_main_is_one_request_for_all_shards(
         assert C._hub_source_stale(shards[1:]) is False and len(asked) == 2
 
 
+def test_a_mirror_that_names_a_branch_as_its_commit_is_asked_per_file(env, tmp_path, monkeypatch):
+    import huggingface_hub
+
+    shards = _sharded_hub_snapshot(tmp_path, 2)
+    snapshots = Path(shards[0]).parents[2]
+    (snapshots / ("c" * 40)).rename(snapshots / "main")
+    shards = [s.replace("c" * 40, "main") for s in shards]
+    etags = [os.path.basename(os.path.realpath(shards[0])), "f" * 64]
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
+    C._REMOTE_MEMO.clear()
+    monkeypatch.setattr(
+        huggingface_hub,
+        "get_hf_file_metadata",
+        lambda url, **_k: types.SimpleNamespace(
+            etag = etags[url.endswith(os.path.basename(shards[1]))], commit_hash = "main"
+        ),
+    )
+    assert C._hub_source_stale(shards) is True
+
+
+def test_a_late_answer_does_not_undo_a_newer_one_about_main(env, tmp_path, monkeypatch):
+    import huggingface_hub
+
+    shards = _sharded_hub_snapshot(tmp_path, 2)
+    slow, changed = (C._hub_coords(s)[1] for s in shards)
+    repo = C._hub_coords(shards[0])[0]
+    blob = os.path.basename(os.path.realpath(shards[0]))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
+    C._REMOTE_MEMO.clear()
+
+    def metadata(url, **_k):
+        if url.endswith(changed):
+            return types.SimpleNamespace(etag = "f" * 64, commit_hash = "d" * 40)
+        # main moves, and another load asks and is answered, while this answer is on its way
+        C._remote_etag(repo, changed)
+        return types.SimpleNamespace(etag = blob, commit_hash = "c" * 40)
+
+    monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", metadata)
+    assert C._remote_etag(repo, slow) == blob
+    assert C._hub_source_stale(shards) is True
+
+
 def test_an_http_answer_is_not_taken_for_an_unreachable_hub(env, tmp_path, monkeypatch):
     import huggingface_hub
     from huggingface_hub.errors import HfHubHTTPError
