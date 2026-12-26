@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Mistral v0.3 / Nemo / Codestral templates wrote the system message only when a user turn ends the chat, so training
-rows, which end in an answer, lost it."""
-
 import copy
 
 import pytest
@@ -43,7 +40,7 @@ TURNS = """
     {%- endif %}
 {%- endfor %}
 """
-# The v0.3 / Nemo / Mixtral 8x22B template walks the turns twice, the Codestral one once.
+# v0.3 walks the turns twice (CHECK), Codestral once: keep both shapes.
 TEMPLATES = {"v0.3": HEAD + CHECK + TURNS, "codestral": HEAD + TURNS}
 
 

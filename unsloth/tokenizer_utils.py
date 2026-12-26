@@ -575,7 +575,7 @@ def _fix_mistral_tools_chat_template(tokenizer):
 
 
 def _fix_mistral_system_chat_template(tokenizer):
-    # Rendering repairs the template too; here it also reaches saves, exports and the cache key of Dataset.map.
+    # Also fix the stored template: saves, exports and Dataset.map cache keys read it.
     from .import_fixes import _MISTRAL_SYSTEM_GUARD, _mistral_system_in_last_user_turn
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)

@@ -2339,8 +2339,7 @@ _MISTRAL_TURNS_LOOP = "{%- for message in loop_messages %}"
 
 @functools.lru_cache(maxsize = 64)
 def _mistral_system_in_last_user_turn(template):
-    """Mistral 7B v0.3, Nemo, Mixtral 8x22B and Codestral write the system message into the last user turn, but only
-    when that turn ends the chat: a training row ends in an answer and lost it. Mistral's own encoder has no such rule."""
+    """Put the system message in the last user turn even when the chat ends in an answer, as training rows do."""
     start = template.rfind(_MISTRAL_TURNS_LOOP, 0, max(template.find(_MISTRAL_SYSTEM_GUARD), 0))
     if start < 0 or template.count(_MISTRAL_SYSTEM_GUARD) != 1:
         return template
@@ -2377,7 +2376,7 @@ def fix_gemma4_string_tool_arguments():
             kwargs["tools"] = tools
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
         if isinstance(chat_template, str) and _MISTRAL_SYSTEM_GUARD in chat_template:
-            # A template a trainer or the caller passes in; the loaded tokenizer's own is repaired at load.
+            # Caller- or trainer-supplied templates skip the load-time repair.
             chat_template = _mistral_system_in_last_user_turn(chat_template)
             if len(args) > 3:
                 args = (*args[:3], chat_template, *args[4:])
