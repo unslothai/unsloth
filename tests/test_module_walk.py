@@ -12,8 +12,9 @@ import unsloth  # noqa: F401
 from unsloth._module_walk import walk_modules
 
 
-# for_inference() + for_training() of a LoRA model.
-MOST_WALKS = 100
+# Walks through all modules of a LoRA model per call.
+FOR_INFERENCE = 1
+FOR_TRAINING = 4
 
 
 class Block(nn.Module):
@@ -91,11 +92,10 @@ class Counted(dict):
         return self._read(super().items())
 
 
-def test_a_switch_visits_each_module_a_fixed_number_of_times():
+@pytest.fixture
+def lora_model():
     peft = pytest.importorskip("peft")
     transformers = pytest.importorskip("transformers")
-    from unsloth import FastLanguageModel
-
     config = transformers.LlamaConfig(
         vocab_size = 64,
         hidden_size = 32,
@@ -109,20 +109,43 @@ def test_a_switch_visits_each_module_a_fixed_number_of_times():
     )
     layer = model.base_model.model.model.layers[0].self_attn
     layer.__dict__["_modules"] = Counted(layer._modules)
+    return model
 
-    def switch():
-        Counted.reads = 0
-        FastLanguageModel.for_inference(model)
-        FastLanguageModel.for_training(model)
-        return Counted.reads
 
-    switch()
-    reads = switch()
-    print("walks per for_inference + for_training:", reads)
-    assert 0 < reads <= MOST_WALKS, (
-        f"for_inference + for_training walked the model {reads} times, at most {MOST_WALKS} before. Every GRPO step "
-        "pays for them: reuse one list from walk_modules() for several questions."
+def walks(call, *args):
+    Counted.reads = 0
+    call(*args)
+    print(f"{getattr(call, '__qualname__', call)}: {Counted.reads} walks")
+    return Counted.reads
+
+
+TOO_MANY = "more walks through all modules than before. Every GRPO step pays for them: ask several questions of one list from walk_modules()."
+
+
+@pytest.mark.parametrize("loader", ["FastLlamaModel", "FastBaseModel"])
+def test_a_switch_walks_the_model_a_fixed_number_of_times(loader, lora_model):
+    # The loaders for a graphics card, also on a host without one: FastLanguageModel is the CPU backend's there.
+    from unsloth.models import llama, vision
+
+    fast = getattr(llama if loader == "FastLlamaModel" else vision, loader)
+    fast.for_inference(lora_model), fast.for_training(lora_model)
+    assert 0 < walks(fast.for_inference, lora_model) <= FOR_INFERENCE, TOO_MANY
+    assert 0 < walks(fast.for_training, lora_model) <= FOR_TRAINING, TOO_MANY
+
+
+def test_keeping_the_decode_graphs_takes_one_walk(lora_model, monkeypatch):
+    from unsloth.models import _decode_graphs as graphs
+
+    held = graphs._held
+    monkeypatch.setenv("UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING", "1")
+    monkeypatch.setattr(graphs, "_held", lambda *a: (held(*a)[0], torch.device("cuda", 0)))
+    vmm = types.SimpleNamespace(
+        buffer_of = lambda t: None, in_use = lambda t: False, sleep = lambda t: None
     )
+    monkeypatch.setattr(graphs, "_vmm_module", lambda: vmm)
+    lora_model.__dict__["_unsloth_decode_graphs"] = types.SimpleNamespace(graphs = {1: 1})
+    assert walks(graphs.release_for_training, lora_model) == 1, TOO_MANY
+    assert lora_model.__dict__[graphs.KEEP_CASTS] is True  # they were kept
 
 
 def test_accelerate_finds_compiled_regions_as_before():
