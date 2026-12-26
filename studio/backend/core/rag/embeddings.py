@@ -53,7 +53,7 @@ _served_by = threading.local()
 _torch_thread: threading.Thread | None = None
 _torch_thread_lock = threading.Lock()
 _torch_jobs: queue.SimpleQueue = queue.SimpleQueue()
-# When an encode last started or reached a layer; inf during other jobs, as a load may take minutes.
+# inf during other jobs such as loads, which can outlast the encode timeout.
 _encode_alive_at = 0.0
 
 
