@@ -444,7 +444,7 @@ def test_a_failed_listing_leaves_vision_unknown(monkeypatch, args):
     failed = JSONResponse({}, status_code = 503)
     world = {**_world("off", [], image = FLUX_GGUF), ("GET", "/api/hub/gguf-variants"): failed}
     plan = _plan(monkeypatch, world, args)
-    # A vision model uses the GPU even on device='cpu', so the image model may be unloaded.
+    # A vision model uses the GPU even on device='cpu'.
     assert _names(plan["would_evict"]) == {("image", FLUX_GGUF)}
     assert plan["would_evict_exact"] is False
 
