@@ -53,7 +53,9 @@ _ENABLED = (
     and os.environ.get("UNSLOTH_TRITON_FAST_LAUNCH", "1") != "0"
 )
 _CACHE = {}
-_KERNELS = {}  # keeps every cached kernel alive: the key holds its id (hashing a JITFunction runs Python code)
+# id(kernel) -> (kernel, positions of the constexprs among its args). The key holds the id (hashing a JITFunction runs
+# Python code), so the kernel is kept alive here.
+_KERNELS = {}
 _knobs = getattr(triton, "knobs", None)
 
 
@@ -110,16 +112,21 @@ def _number_key(arg):
 
 def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
     """kernel[grid](*args, **constexprs, **options) on the current stream of device_index, which
-    must be the current device. args are the runtime arguments in signature order, before every
-    constexpr: n_tensors tensors, then numbers and tensors in any order. Returns the cache entry relaunch() takes, or
+    must be the current device. args are the arguments in signature order up to the trailing
+    constexprs: n_tensors tensors, then numbers and tensors in any order. Returns the cache entry relaunch() takes, or
     None (always on ROCm, so callers keep no plan, and no tensors with it, that relaunch() would refuse)."""
     global _ENABLED
     if _ENABLED and not _hooks_set():
+        known = _KERNELS.get(id(kernel))
+        if known is None:
+            baked = [i for i in getattr(kernel, "constexprs", ()) if i < len(args)]
+            known = _KERNELS[id(kernel)] = (kernel, baked)
         key = (
             id(kernel),
             device_index,
             tuple(constexprs.values()),
             tuple(options.values()),
+            tuple([args[i] for i in known[1]]),
             tuple(map(_tensor_key, args[:n_tensors])),
             tuple(
                 [
@@ -155,7 +162,6 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
             names = kernel.arg_names[len(args) :]
             if len(names) == len(constexprs):
                 compiled.run  # loads the module now, so the fast path never does
-                _KERNELS[id(kernel)] = kernel
                 entry = _CACHE[key] = (compiled, tuple(constexprs[name] for name in names))
                 return None if _HIP else entry
         return None

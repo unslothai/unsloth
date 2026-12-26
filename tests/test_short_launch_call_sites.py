@@ -12,6 +12,7 @@ pytest.importorskip("triton")
 from unsloth.kernels import large_head_attention as LH  # noqa: E402
 from unsloth.kernels import rope_embedding as ROPE  # noqa: E402
 from unsloth.kernels import swiglu as GLU  # noqa: E402
+from unsloth.kernels import triton_launch  # noqa: E402
 
 
 @pytest.fixture
@@ -74,3 +75,47 @@ def test_large_head_attention(calls, monkeypatch):
     LH._bwd_impl(o, q, k, k, o, lse, lo, hi, 0.1)
     want = [LH._lh_fwd.fn, LH._lh_bwd_pre, LH._lh_bwd_dkdv.fn, LH._lh_bwd_dq.fn]
     assert [c[0] for c in calls] == want
+
+
+@pytest.mark.parametrize("hip", [True, False], ids = ["rocm", "cuda"])
+def test_rope_layers_of_two_layouts_stay_on_the_short_launch(monkeypatch, hip):
+    # _rope_embedding_QK compiles strides and head counts in; they sit between its runtime arguments.
+    own, short = [], []
+    baked = ROPE._rope_embedding_QK.constexprs
+
+    class Compiled:
+        function = packed_metadata = None
+
+        def __init__(self, args):
+            self.args = args
+
+        def run(self, *launched):
+            short.append([(self.args[i], a) for i, a in enumerate(launched[9:]) if i in baked])
+
+    def triton_run(self, *args, **kwargs):
+        own.append(self)
+        return Compiled((*args, *(kwargs[name] for name in self.arg_names[len(args) :])))
+
+    launch_eager = triton_launch.launch_eager
+    monkeypatch.setattr(
+        ROPE,
+        "launch_eager",
+        lambda *args, **options: launch_eager(*args[:5], torch.device("cuda", 0), **options),
+    )
+    monkeypatch.setattr(ROPE.triton.runtime.jit.JITFunction, "run", triton_run)
+    monkeypatch.setattr(torch.Tensor, "data_ptr", lambda self: 0)
+    for name, value in dict(
+        _HIP = hip, _ENABLED = True, _CACHE = {}, _KERNELS = {}, _raw_stream = lambda index: 0
+    ).items():
+        monkeypatch.setattr(triton_launch, name, value)
+
+    cos = torch.randn(16, 64)
+    contiguous, transposed = torch.randn(2, 8, 16, 64), torch.randn(2, 16, 8, 64).transpose(1, 2)
+    shapes = (contiguous, transposed, torch.randn(2, 40, 16, 64), torch.randn(2, 56, 16, 64))
+    layers, steps = 12, 3
+    for _ in range(steps * layers):
+        for q in shapes:
+            ROPE._rope_launch(q, q, q, q, cos, cos, None, False, False, True, ROPE._eager_kernel)
+    assert own == [ROPE._rope_embedding_QK] * len(shapes)
+    assert len(short) == (steps * layers - 1) * len(shapes)
+    assert all(compiled == launched for call in short for compiled, launched in call)
