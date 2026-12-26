@@ -126,6 +126,7 @@ export function ArtifactHtmlFrame({
   onOutputCountChange,
   onFixWithModel,
   onFrameReady,
+  onUsedChange,
   kind = "html",
   chatPreview = false,
 }: {
@@ -143,6 +144,7 @@ export function ArtifactHtmlFrame({
   kind?: "html" | "react";
   chatPreview?: boolean;
   onFrameReady?: (frame: HTMLIFrameElement) => (() => void) | undefined;
+  onUsedChange?: (used: boolean) => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -254,8 +256,10 @@ export function ArtifactHtmlFrame({
     if (iframeRef.current) return onFrameReady?.(iframeRef.current);
   }, [onFrameReady, src]);
   const pendingPostRef = useRef(true);
+  const renderedRef = useRef(false);
   useEffect(() => {
     pendingPostRef.current = true;
+    renderedRef.current = false;
   }, [src]);
   const postArtifactHtml = useCallback(() => {
     if (!pendingPostRef.current) return;
@@ -267,10 +271,21 @@ export function ArtifactHtmlFrame({
     );
   }, [artifactHtml]);
 
+  // First the shell loads, then the page; a third load is a followed link.
+  const onLoad = () => {
+    if (pendingPostRef.current) postArtifactHtml();
+    else if (renderedRef.current) onUsedChange?.(false);
+    else renderedRef.current = true;
+  };
+  useEffect(() => () => onUsedChange?.(false), [loadVersion, onUsedChange]);
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return;
       if (event.origin !== "null") return;
+      if (event.data?.type === "unsloth:artifact-used") {
+        if (event.data.v === loadVersion) onUsedChange?.(true);
+        return;
+      }
       if (event.data?.type === "unsloth:artifact-blocked") {
         // event.source survives the swap, so drop the outgoing canvas's reports by version stamp.
         if (event.data.v !== loadVersion) return;
@@ -309,7 +324,7 @@ export function ArtifactHtmlFrame({
     };
     window.addEventListener("message", handler);
     return () => window.removeEventListener("message", handler);
-  }, [postArtifactHtml, code, loadVersion, queueEntry]);
+  }, [postArtifactHtml, code, loadVersion, queueEntry, onUsedChange]);
 
   const showBlockedBanner =
     !networkAllowed && !dismissedForCanvas && blockedForCanvas.uris.length > 0;
@@ -353,7 +368,7 @@ export function ArtifactHtmlFrame({
         src={src}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
-        onLoad={postArtifactHtml}
+        onLoad={onLoad}
         className={cn(
           "block w-full border-0 bg-background outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
           className,

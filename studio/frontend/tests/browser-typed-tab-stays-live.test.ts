@@ -7,6 +7,7 @@ import { register } from "node:module";
 import { test } from "node:test";
 import ts from "./helpers/typescript.mjs";
 import { userActionGate } from "../src/features/browser/frame-message.ts";
+import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "../src/features/browser/react-preview-type.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs, type StubElement, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
@@ -36,7 +37,7 @@ function sourceCode(file: string, names: string[], globals: Record<string, unkno
 
 const { liveTabIds, mountedTabIds, retainedTabs } = sourceCode(
   "features/browser/browser-panel.tsx",
-  ["MAX_MOUNTED_TABS", "MAX_HIDDEN_WEB_PAGES", "MAX_TYPED_PAGES", "MAX_LOADING_PAGES", "typedTabIds", "loadingTabIds", "mountedTabIds", "liveTabIds", "retainedTabs"],
+  ["MAX_MOUNTED_TABS", "MAX_HIDDEN_WEB_PAGES", "MAX_TYPED_PAGES", "MAX_LOADING_PAGES", "runsPage", "typedTabIds", "loadingTabIds", "mountedTabIds", "liveTabIds", "retainedTabs"],
   { currentEntry, isEditorPreviewTab },
 ) as {
   liveTabIds: (mounted: readonly string[], tabs: Tab[], activeTabId: string | null) => Set<string>;
@@ -93,7 +94,7 @@ function browserPanel() {
       "react/jsx-runtime": stubJsxRuntime(),
       "zustand/shallow": { useShallow: (selector: unknown) => selector },
       "@tanstack/react-router": { useNavigate: () => (to: unknown) => opened.push(to) },
-      "@/components/ui/alert-dialog": { AlertDialog: "question" },
+      "@/components/ui/alert-dialog": { AlertDialog: "question", AlertDialogAction: "unload" },
       "./editor-preview-tab": { isEditorPreviewTab, threadOfChatKey },
       "./store": { ...browserStore, useBrowserStore: useStore },
       "./tab-view": { TabView: "page" },
@@ -123,6 +124,7 @@ function browserPanel() {
     pages: (props?: object) => render("page", props).map((page) => `${(page.tab as Tab).id}${page.active ? " front" : ""}`),
     shows: (component: string, props?: object) => render(component, props).length > 0,
     question: () => render("question")[0] as { open: boolean; onOpenChange: (open: boolean) => void },
+    unload: () => (render("unload")[0]!.onClick as (event: object) => void)({ preventDefault() {} }),
   };
 }
 
@@ -235,6 +237,38 @@ test("Cancel goes back to the chat whose page would be unloaded", () => {
   }
 });
 
+const file = (name: string, contentType: string, key: string) => useBrowserStore.getState().openFile({ blob: new Blob([name]), name, contentType, key });
+for (const [kind, open] of [
+  ["website", (name) => useBrowserStore.getState().openUrl(`https://${name}.example/`, { newTab: true })],
+  ["HTML", (name) => file(`${name}.html`, "text/html", `html:${name}`)],
+  ["React", (name) => file(`${name}.tsx`, REACT_PREVIEW_TYPE, `${REACT_PREVIEW_KEY_PREFIX}${name}`)],
+] as [string, (name: string) => void][]) {
+  test(`a page unloaded from the question stops until it is opened again (${kind})`, () => {
+    const store = useBrowserStore.getState();
+    store.showChat("single:a");
+    openTabs([]);
+    const panel = browserPanel();
+    const [first, ...rest] = ["1", "2", "3", "4", "5", "6"].map((name) => {
+      open(name);
+      const id = useBrowserStore.getState().activeTabId!;
+      store.updateTab(id, { loading: false });
+      panel.pages();
+      if (name !== "6") type(id);
+      return id;
+    });
+    assert.equal(panel.question().open, true);
+    panel.unload();
+    assert.equal(panel.question().open, false);
+    const running = () => new Set(panel.pages().map((page) => page.replace(" front", "")));
+    assert.deepEqual(running(), new Set(rest));
+    for (const id of rest.slice(2, 4)) store.closeTab(id, true);
+    assert.deepEqual(running(), new Set([rest[0], rest[1], rest[4]]), "nor when there is room again");
+    store.activateTab(first!);
+    assert.ok(panel.pages().includes(`${first} front`));
+    openTabs([]);
+  });
+}
+
 test("a chat that was never saved does not keep its page running", async () => {
   const store = useBrowserStore.getState();
   store.showChat("project:p:draft");
@@ -302,6 +336,24 @@ test("the fourth most recent draft leaves the live set only after consent", () =
   assert.deepEqual(confirmed.pendingDrafts, []);
   assert.deepEqual([...confirmed.live], [f, e, d, c, b]);
   assert.ok(!mountedTabIds(mounted, tabs(), f).includes(a));
+});
+
+test("websites and pages from chat share the three draft slots", () => {
+  const [site, looked, shown, ...sites] = openTabs(["a", "b", "c", "d", "e"].map((name) => `https://${name}.example/`));
+  for (const tab of tabs()) useBrowserStore.getState().updateTab(tab.id, { loading: false });
+  const pages = ["one", "two", "three"].map((name) => {
+    useBrowserStore.getState().openFile({ blob: new Blob([name]), name: `${name}.html`, contentType: "text/html", key: `html:${name}` });
+    return useBrowserStore.getState().activeTabId ?? "";
+  });
+  const pending = (ids: string[]) => retainedTabs(visit(ids), tabs(), shown);
+  for (const id of [site, pages[0], pages[1]]) type(id);
+  assert.deepEqual(pending([site, ...pages, looked, shown]).pendingDrafts, []);
+  type(pages[2]);
+  assert.deepEqual(pending([site, ...pages, looked, shown]).pendingDrafts.map((tab) => tab.id), [site]);
+  for (const id of sites) type(id);
+  const { live, pendingDrafts } = pending([site, ...pages, ...sites, looked, shown]);
+  assert.deepEqual(pendingDrafts.map((tab) => tab.id), [site, pages[0], pages[1]]);
+  assert.ok(!live.has(shown), "the shown tab waits rather than run one more page");
 });
 
 test("the active draft is separate from the three hidden draft slots", () => {

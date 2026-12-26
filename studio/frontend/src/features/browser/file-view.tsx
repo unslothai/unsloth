@@ -137,6 +137,11 @@ function TextFile({
     (frame: HTMLIFrameElement) => tabId ? registerArtifactFrame(tabId, frame) : undefined,
     [tabId],
   );
+  // Whole seconds, so a page that keeps reporting does not update its tab each time.
+  const onUsedChange = useCallback(
+    (used: boolean) => tabId && useBrowserStore.getState().updateTab(tabId, { typedAt: used ? Math.floor(Date.now() / 1000) * 1000 : undefined }),
+    [tabId],
+  );
   const language = useMemo(() => {
     if (!text || text.length > MAX_HIGHLIGHT_CHARS) return null;
     if (kind === "html") return "html";
@@ -181,6 +186,7 @@ function TextFile({
           <div className={cn("size-full overflow-auto", (source || changes) && "hidden")} style={{ zoom: scale }}>
             <ReactPreview
               onFrameReady={onFrameReady}
+              onUsedChange={onUsedChange}
               source={text}
               lang={/\.jsx$/i.test(name) ? "jsx" : "tsx"}
               title={name}
@@ -208,6 +214,7 @@ function TextFile({
               code={previewHtml}
               chatPreview={chatPage && !origin}
               onFrameReady={onFrameReady}
+              onUsedChange={onUsedChange}
               title={name}
               fill={true}
               reloadNonce={reloadNonce}

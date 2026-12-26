@@ -4338,6 +4338,102 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
               (+c ^ (randomByte() & (15 >> (+c / 4)))).toString(16));
         };
+        // While its chat is not on screen, a kept page waits: timers, drawing, sound and video.
+        const installPause = () => {
+          let paused = false;
+          const due = new Map(), playing = new Set(), stopped = new Map(), later = window.setTimeout;
+          // This name lets canvasStack() cut it from an error's stack.
+          const unslothRenderArtifactTimer = (run, args) => run.apply(window, args);
+          // WebKit keeps drawing in a hidden frame.
+          for (const [name, stop, kind] of [["setTimeout", "clearTimeout", "timer"], ["setInterval", "clearInterval", "timer"], ["requestAnimationFrame", "cancelAnimationFrame", "frame"], ["requestIdleCallback", "cancelIdleCallback", "idle"]]) {
+            const start = window[name], clear = window[stop];
+            if (!start) continue;
+            window[name] = (run, ...rest) => {
+              const id = start(typeof run !== "function" ? run : (...args) => {
+                if (!paused) unslothRenderArtifactTimer(run, args);
+                else if (name !== "setInterval") due.set(kind + id, [run, args]);
+              }, ...rest);
+              return id;
+            };
+            window[stop] = (id) => { due.delete(kind + id); clear(id); };
+          }
+          const forget = () => { for (const item of playing) if (item.paused ?? item.state === "closed") playing.delete(item); };
+          const wait = (item) => stopped.set(item, [item.src, item.isConnected]);
+          const hold = (item) => {
+            if (!item || (item.speaking === false && !item.pending) || (item.paused ?? item.state !== "running")) return;
+            item.pause ? item.pause() : item.suspend();
+            wait(item);
+          };
+          // What the page starts or stops itself while it waits counts once it goes on.
+          for (const [kind, go, ...stops] of [["HTMLMediaElement", "play", "pause", "load"], ["AudioContext", "resume", "suspend"], ["SpeechSynthesis", "resume", "pause"]]) {
+            const proto = window[kind]?.prototype, start = proto?.[go];
+            if (!start) continue;
+            proto[go] = function () {
+              if (paused) {
+                wait(this);
+                return Promise.resolve();
+              }
+              forget();
+              playing.add(this);
+              // The wait itself is no error for the page.
+              return start.call(this)?.catch((error) => { if (!stopped.has(this)) throw error; });
+            };
+            for (const name of stops) {
+              const stop = proto[name];
+              proto[name] = function () {
+                stopped.delete(this);
+                return stop.call(this);
+              };
+            }
+          }
+          // Autoplay starts without play(), and a new context starts late: only they themselves tell.
+          const started = ({ target }) => {
+            playing.add(target);
+            forget();
+            if (paused) hold(target);
+          };
+          const { connect } = window.AudioNode?.prototype ?? {}, { speak, cancel } = window.SpeechSynthesis?.prototype ?? {};
+          if (connect) AudioNode.prototype.connect = function (...to) {
+            const { context } = this;
+            if (context.close) {
+              context.addEventListener("statechange", started);
+              started({ target: context });
+            }
+            return connect.apply(this, to);
+          };
+          if (speak) {
+            SpeechSynthesis.prototype.speak = function (text) {
+              if (paused) due.set(text, [() => this.speak(text), []]);
+              else speak.call(this, text);
+            };
+            SpeechSynthesis.prototype.cancel = function () {
+              for (const key of due.keys()) if (typeof key !== "string") due.delete(key);
+              cancel.call(this);
+            };
+          }
+          const autoplay = Object.getOwnPropertyDescriptor(window.HTMLMediaElement?.prototype ?? {}, "autoplay");
+          if (autoplay) Object.defineProperty(HTMLMediaElement.prototype, "autoplay", {
+            ...autoplay,
+            set(on) {
+              this.addEventListener("play", started);
+              autoplay.set.call(this, on);
+            },
+          });
+          return (on) => {
+            if (on === paused) return;
+            paused = on;
+            if (on) {
+              window.addEventListener("play", started, true);
+              return [...playing, ...document.querySelectorAll("audio, video"), window.speechSynthesis].forEach(hold);
+            }
+            for (const [item, [src, shown]] of stopped) {
+              // With another src, or taken out of the page, it had stopped.
+              if (item.src === src && (!shown || item.isConnected)) (item.play ? item.play() : item.resume())?.catch(() => {});
+            }
+            stopped.clear();
+            for (const [key, call] of due) later(() => { if (!paused && due.delete(key)) unslothRenderArtifactTimer(...call); });
+          };
+        };
         // Stamp the load this frame was served for. A report still in flight
         // when the canvas is swapped would otherwise be read as the new one's.
         const loadVersion = new URLSearchParams(location.search).get("v") || "";
@@ -4502,7 +4598,8 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             } else if (data.command === "annotate") {
               if (data.on === true) annotation?.start(data.color);
               else annotation?.stop();
-            } else if (data.command === "annotateForget") annotation?.forget(Number(data.id));
+            } else if (data.command === "pause") pause(data.on === true);
+            else if (data.command === "annotateForget") annotation?.forget(Number(data.id));
             else if (data.command === "annotateNumbers") annotation?.number(data.numbers);
             else if (data.command === "agent" && typeof data.id === "string") {
               if (!agent && typeof data.code === "string" && data.code.length <= 262144) agent = buildAgent(data.code);
@@ -4512,10 +4609,15 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
           postAnnotation({ type: "annotate", event: "ready" });
           // document.open() drops listeners bound before it, so rebind here.
           document.addEventListener("securitypolicyviolation", reportBlocked, true);
+          const reportUse = (event) => {
+            if (event.isTrusted) parent.postMessage({ type: "unsloth:artifact-used", v: loadVersion }, "*");
+          };
+          for (const type of ["pointerup", "keydown", "input", "drop"]) window.addEventListener(type, reportUse, true);
         };
         installStorageFallbacks();
         // Survives the document.open() in unslothRenderArtifact(), so once is enough.
         installRandomUUIDFallback();
+        const pause = installPause();
         window.addEventListener("message", (event) => {
           // The canvas shares this window, so it can post to itself. Only the embedder drives unslothRenderArtifact().
           if (event.source !== parent) return;
