@@ -553,14 +553,17 @@ def _slower_on_rocm(model):
     """Where a replay is not measured or saves nothing. R9700: only gpt-oss 4-bit (short calls 5% slower). Ryzen AI Max:
     experts (Gemma 4 26B 0 to 5%) and Qwen3.5 (up to 18% slower on Windows, where a replayed sort takes 10 times as long).
     An RX 9000 on Windows is not measured, so it follows the Ryzen."""
-    if not G._rocm_default_ok():
+    index = (
+        model.device.index or 0
+    )  # this model's card: another card in the machine may be a measured one
+    if not (G._rocm_16bit_ok(index) or G._rocm_nf4_ok(index)):
         return True
     from ..kernels.hip_runtime import arch
 
     experts = any(
         "Experts" in type(m).__name__ or "Moe" in type(m).__name__ for m in walk_modules(model)
     )
-    if sys.platform != "win32" and arch(model.device.index or 0).startswith("gfx12"):
+    if sys.platform != "win32" and arch(index).startswith("gfx12"):
         return experts and G._projection_kind(model) == "nf4"
     config = getattr(model, "config", None)
     if hasattr(config, "get_text_config"):

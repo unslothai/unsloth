@@ -861,7 +861,8 @@ def _radeon(
     monkeypatch.setattr(torch.version, "hip", "7.13", raising = False)
     monkeypatch.setattr(G, "ENABLED", None)
     monkeypatch.setattr(G, "_DEFAULT_OK", True)
-    monkeypatch.setattr(G, "_rocm_default_ok", lambda: ok)
+    monkeypatch.setattr(G, "_rocm_16bit_ok", lambda index: ok)
+    monkeypatch.setattr(G, "_rocm_nf4_ok", lambda index: False)
     monkeypatch.setattr(GG.sys, "platform", platform)
     for name in ("UNSLOTH_DECODE_CUDA_GRAPHS", "UNSLOTH_DECODE_GENERIC_GRAPHS"):
         monkeypatch.delenv(name, raising = False)
@@ -919,6 +920,39 @@ def test_radeon_experts_with_bitsandbytes_weights_stay_eager(monkeypatch):
     with G.rl_generation():
         assert GG.wanted(_OnCard())
         assert not GG.wanted(_OnCard(experts = True))
+
+
+@pytest.mark.parametrize("measured", ["_rocm_16bit_ok", "_rocm_nf4_ok"])
+def test_radeon_default_reads_the_card_of_the_model(monkeypatch, measured):
+    from unsloth.kernels import hip_runtime
+
+    _radeon(monkeypatch, ok = False)
+    monkeypatch.setattr(G, measured, lambda index: index == 1)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: ("gfx1100", "gfx1201")[index])
+    model = _OnCard()
+    with G.rl_generation():
+        assert not GG.wanted(model)
+        model.device = torch.device("cuda", 1)
+        assert GG.wanted(model)
+
+
+@pytest.mark.parametrize("arch", ["gfx1201", "gfx1151"])
+def test_radeon_default_replays_every_step_of_a_layer_chain(host, llama, monkeypatch, arch):
+    from unsloth.kernels import hip_runtime
+
+    ids, mask = _ids(llama, 4, pad = 2)
+    _fresh(llama)
+    eager = _generate(llama, ids, mask, False)
+    _radeon(monkeypatch)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: arch)
+    with G.rl_generation():
+        assert (
+            GG.plan(llama, (), {"input_ids": ids, "max_new_tokens": 10}, ids) == "graph"
+        ), GG.PLANS
+        assert torch.equal(eager, _generate(llama, ids, mask, True))
+    assert llama.config.num_hidden_layers > 1
+    s = GG.stats(llama)
+    assert s["captures"] == 1 and s["replays"] == 8 and s["refusals"] == {}, s
 
 
 def test_two_radeon_cards_stay_eager(monkeypatch):
