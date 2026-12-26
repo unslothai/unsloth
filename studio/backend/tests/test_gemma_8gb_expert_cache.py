@@ -178,3 +178,31 @@ def test_planned_launches(tmp_path):
             continue
         assert LEND not in on[cell][0]["env_added"], cell
         assert on[cell][2] == off[cell][2], cell
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_picked_q8_keeps_gemma_lending(tmp_path):
+    prefix = CELL.format(4, 64)
+    q8 = {"pin_oi_lib": True, "kv": "q8_0"}
+    profiles = {
+        "picked": q8,
+        "automatic": {"pin_oi_lib": True},
+        "explicit_ctx": {**q8, "ctx": 32768},
+        "slow_link": {**q8, "width": 4},
+        "no_lend": {**q8, "env": {LEND: "0"}},
+        "no_keep": {**q8, "pin_oi_no_keep": True},
+        "batch": {**q8, "n_batch": 1024},
+    }
+    cells = [prefix + name for name in profiles] + [CELL.format(4, 32) + "picked"]
+    switch = lc._GEMMA_KEEP_LENDING_ENV
+    before, after = H.plan_variants(tmp_path, [(cells, {switch: "0"}), (cells, {})], profiles)
+    picked = prefix + "picked"
+    row, _, argv = after[picked]
+    assert int(H.flag(before[picked][2], "-c")) < 2 * lc._KV_LEND_CELLS
+    assert int(H.flag(argv, "-c")) >= 2 * lc._KV_LEND_CELLS
+    assert argv == before[prefix + "automatic"][2]
+    assert H.flag(argv, "--moe-cache-mib") == "auto"
+    assert row["env_added"][LEND] == "8192"
+    for cell in cells:
+        if cell != picked:
+            assert before[cell][2] == after[cell][2]
