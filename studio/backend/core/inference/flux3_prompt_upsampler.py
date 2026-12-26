@@ -1482,6 +1482,7 @@ class PromptUpsamplerSidecar:
             LlamaCppBackend,
             _llama_server_api_key_enabled,
             _llama_server_key_launch,
+            keep_vulkan_kernels,
         )
 
         api_key = key_file = None
@@ -1507,6 +1508,8 @@ class PromptUpsamplerSidecar:
         log_file = open(log_path, "ab") if log_path else None
         try:
             env = {**_llama_server_child_env(binary), **key_env, **_child_device_mask(ordinal)}
+            if layers:
+                keep_vulkan_kernels(env, binary)
             # PDEATHSIG fires when the forking thread exits, so fork from the process-lifetime thread.
             process = spawn_on_lifetime_thread(
                 lambda: subprocess.Popen(

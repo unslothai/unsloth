@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -119,9 +120,51 @@ def _whisper(binary):
     return _whisper_server_child_env(binary)
 
 
-def _dictation(binary):
-    from core.inference.stt_mtmd_sidecar import _llama_server_child_env
-    return _llama_server_child_env(binary)
+def _launch_env(start, *patches):
+    """The environment `start` gives the server it launches."""
+    seen = []
+
+    def popen(
+        cmd,
+        env = None,
+        **_,
+    ):
+        seen.append(env)
+        raise RuntimeError("launched")
+
+    with pytest.MonkeyPatch.context() as patch:
+        for target, name, value in patches:
+            patch.setattr(target, name, value)
+        patch.setattr(subprocess, "Popen", popen)
+        with pytest.raises(RuntimeError, match = "launched"):
+            start()
+    return seen[-1]
+
+
+def _dictation(binary, use_gpu = True):
+    from core.inference import stt_mtmd_sidecar as mtmd
+    server = mtmd.MtmdSttSidecar(keep_alive_seconds = 0)
+    return _launch_env(
+        lambda: server.load("qwen3-asr-0.6b", device = "gpu" if use_gpu else "cpu"),
+        (mtmd, "ensure_engine_available", lambda: binary),
+        (mtmd, "_training_active", lambda: False),
+        (mtmd.MtmdSttSidecar, "_ensure_model_downloaded", lambda *_: ("m.gguf", "p.gguf")),
+        (lc, "_llama_server_api_key_enabled", lambda: False),
+    )
+
+
+def _prompt_writer(binary, use_gpu = True):
+    from core.inference import flux3_prompt_upsampler as writer
+    from utils import process_lifetime
+    return _launch_env(
+        lambda: writer.PromptUpsamplerSidecar()._spawn_server(binary, __file__, None),
+        (writer, "_resident_cuda_ordinal", lambda: None),
+        (writer, "_accelerator_memory_mib", lambda *_: (90_000, 90_000, "cuda")),
+        (writer, "_gpu_unowned", lambda: not use_gpu),
+        (writer, "_vulkan_device_args", lambda *_, **__: None),
+        (lc, "_llama_server_api_key_enabled", lambda: False),
+        (process_lifetime, "spawn_on_lifetime_thread", lambda launch: launch()),
+    )
 
 
 def _embeddings(binary, use_gpu = True):
@@ -132,7 +175,7 @@ def _embeddings(binary, use_gpu = True):
     return server._build_env(binary, use_gpu = use_gpu)
 
 
-@pytest.mark.parametrize("server", [_whisper, _dictation, _embeddings])
+@pytest.mark.parametrize("server", [_whisper, _dictation, _embeddings, _prompt_writer])
 @pytest.mark.parametrize("lib", _REAL)
 @pytest.mark.parametrize(
     "vendors, marker, on",
@@ -162,6 +205,28 @@ def test_the_helper_servers_share_chats_folder(
     assert got == (str(tmp_path / "cache" / "vulkan-kernels") if on else None)
 
 
-def test_an_embedding_server_on_the_cpu_gets_no_folder(tmp_path, monkeypatch):
+@pytest.mark.parametrize("server", [_dictation, _embeddings, _prompt_writer])
+def test_a_helper_server_on_the_cpu_gets_no_folder(tmp_path, monkeypatch, server):
+    from utils import llama_cpp_path_settings as settings
+
     monkeypatch.setattr(lc, "_vulkan_kernel_cache_dir", lambda env, binary: "the-folder")
-    assert _DIR not in _embeddings(str(tmp_path / "llama-server"), use_gpu = False)
+    monkeypatch.setattr(settings, "host_gpu_vendors", lambda **_: {"amd"})
+    monkeypatch.delenv(_DIR, raising = False)
+    binary = str(tmp_path / "llama-server")
+    assert server(binary).get(_DIR) == "the-folder"
+    assert _DIR not in server(binary, use_gpu = False)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "reads /sys/class/drm")
+@pytest.mark.parametrize("vendor, on", [("0x10de", False), ("0x1002", True)])
+def test_a_card_hidden_from_cuda_still_counts(tmp_path, monkeypatch, vendor, on):
+    from utils import llama_cpp_path_settings as settings
+
+    device = tmp_path / "card0" / "device"
+    device.mkdir(parents = True)
+    (device / "vendor").write_text(vendor)
+    monkeypatch.setattr(settings, "_DRM_ROOT", str(tmp_path))
+    monkeypatch.setattr(settings.os.path, "isdir", lambda path: False)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    monkeypatch.setattr(lc, "_vulkan_kernel_cache_dir", lambda env, binary: "the-folder")
+    assert (_DIR in lc.keep_vulkan_kernels({}, "llama-server")) == on

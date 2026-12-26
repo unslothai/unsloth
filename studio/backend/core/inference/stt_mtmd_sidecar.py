@@ -185,8 +185,8 @@ def is_available() -> bool:
 
 
 def _llama_server_child_env(binary: str) -> dict:
-    from core.inference.llama_cpp import LlamaCppBackend, keep_vulkan_kernels
-    return keep_vulkan_kernels(LlamaCppBackend._llama_server_env_for_binary(binary), binary)
+    from core.inference.llama_cpp import LlamaCppBackend
+    return LlamaCppBackend._llama_server_env_for_binary(binary)
 
 
 def ensure_engine_available() -> str:
@@ -886,6 +886,7 @@ class MtmdSttSidecar:
                 LlamaCppBackend,
                 _llama_server_api_key_enabled,
                 _llama_server_key_launch,
+                keep_vulkan_kernels,
             )
 
             api_key = key_file = None
@@ -899,6 +900,9 @@ class MtmdSttSidecar:
                 key_argv, key_env, key_file = _llama_server_key_launch(api_key)
                 # Right after the binary: --no-mmproj-offload has to stay last.
                 cmd[1:1] = key_argv
+            env = {**_llama_server_child_env(binary), **key_env}
+            if not training:
+                keep_vulkan_kernels(env, binary)
             # A file, never a pipe: an undrained pipe blocks llama-server once its output fills the buffer.
             log_handle = _open_server_log(port)
             try:
@@ -907,7 +911,7 @@ class MtmdSttSidecar:
                     stdout = log_handle if log_handle is not None else subprocess.DEVNULL,
                     stderr = subprocess.STDOUT if log_handle is not None else subprocess.DEVNULL,
                     stdin = subprocess.DEVNULL,
-                    env = {**_llama_server_child_env(binary), **key_env},
+                    env = env,
                     # Die with Unsloth, so a crash never orphans a server on the GPU.
                     **child_popen_kwargs(),
                 )
