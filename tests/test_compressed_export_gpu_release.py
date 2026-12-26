@@ -24,6 +24,7 @@ _WANTED = {
     "_share_tensor",
     "_restore_dispatch_state",
     "_parameter_homes",
+    "_model_to_ram",
     "_offload_model_for_quantize_subprocess",
     "_restore_model_after_quantize_subprocess",
 }
@@ -637,3 +638,17 @@ def test_a_live_traceback_pins_the_failed_copy_until_its_frames_are_cleared():
 
     assert _run(clear_frames = False), "expected the traceback to pin the copy"
     assert not _run(clear_frames = True), "clear_frames must release it"
+
+
+@pytest.mark.parametrize("zoo", ["new", "old"])
+def test_the_move_works_with_an_older_unsloth_zoo(monkeypatch, zoo):
+    asked = []
+    host_copy = types.ModuleType("unsloth_zoo.host_copy")
+    if zoo == "new":
+        host_copy.model_to_ram = lambda model: (asked.append(model), model.to("cpu"))[1]
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.host_copy", host_copy)
+    helpers = _load_helpers(_fake_torch(), _FakeLogger())
+    model = _FakeModel()
+    assert helpers["_offload_model_for_quantize_subprocess"](model) == ("device", "cuda:0")
+    assert model.moved_to == ["cpu"] and asked == ([model] if zoo == "new" else [])
