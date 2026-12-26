@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image VAE single-frame untiled decode (encoder 3D); UNSLOTH_DIFFUSION_VAE_SINGLE_FRAME=0"""
-
 from __future__ import annotations
 
 import os
@@ -29,7 +27,6 @@ def _conv_forward(
     x: Any,
     cache_x: Any = None,
 ) -> Any:
-    """``QwenImageCausalConv3d.forward`` with the one-frame, no-cache case as a 2D conv."""
     import torch.nn.functional as F
 
     pad = self._padding
@@ -82,7 +79,6 @@ def _tiles(vae: Any, z: Any) -> bool:
 
 
 def _coalesced_call() -> bool:
-    """Inside a call carrying several requests (image_request_batching through diffusion_cuda_graph.batch_rows)."""
     try:
         from .diffusion_cuda_graph import current_batch_rows
     except Exception:  # noqa: BLE001
@@ -102,8 +98,7 @@ def _fast_decode(
     import torch
 
     if getattr(z, "shape", (1,))[0] > 1 and _coalesced_call():
-        # Several requests' images: decode one at a time, like the strip decoder, so the peak is one feature map and
-        # each image decodes exactly as its own request would.
+        # One image at a time: the peak is one feature map and each image decodes as its own request would.
         out = torch.cat([_fast_decode(self, part, return_dict = False)[0] for part in z.split(1)])
         if not return_dict:
             return (out,)
@@ -126,7 +121,6 @@ def _fast_decode(
 
 
 def install(vae: Any, logger: Any = None) -> bool:
-    """Arm the single-frame path on one VAE instance. Idempotent; False when the class is not covered."""
     if vae is None or single_frame_disabled() or type(vae).__name__ not in _VAE_CLASSES:
         return False
     if getattr(vae, "_unsloth_single_frame", False):
@@ -145,7 +139,7 @@ def install(vae: Any, logger: Any = None) -> bool:
         vae._unsloth_sf_gate = gate
         vae._unsloth_stock_decode = vae._decode
         vae._decode = types.MethodType(_fast_decode, vae)
-        # Encoder stays 3D: the 2D form's rounding moved Qwen-Image-Edit renders (up to 0.037 LPIPS).
+        # Encoder stays 3D: the 2D form's rounding changed Qwen-Image-Edit renders.
         vae._unsloth_single_frame = True
     except Exception as exc:  # noqa: BLE001 - an optimisation: the stock VAE still decodes
         if logger is not None:

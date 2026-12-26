@@ -53,8 +53,7 @@ def _office_text(archive):
     strings = []
     if "xl/sharedStrings.xml" in archive.namelist():
         strings = ["".join(s.itertext()) for s in xml("xl/sharedStrings.xml").iter("{*}si")]
-    # Use the same Excel display formats as document search, while preserving
-    # the connector's cell addresses and missing-formula-result warnings.
+    # Must match document search's display formats.
     from core.rag.office_formats import _CellNumbers
 
     workbook = xml("xl/workbook.xml") if "xl/workbook.xml" in archive.namelist() else None
