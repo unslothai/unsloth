@@ -20,14 +20,24 @@ import unsloth.models._lora_fold_generate as fold
 import unsloth.models.media_towers as MT
 from test_generic_decode_graphs import host  # noqa: E402, F401  (fixture)
 
+from accelerate import Accelerator
 from peft import LoraConfig, get_peft_model
-from transformers import AutoModelForImageTextToText
+from peft.tuners.tuners_utils import BaseTuner
+from transformers import AutoModelForImageTextToText, Trainer
 
 
 @pytest.fixture
 def small(monkeypatch):
     monkeypatch.setattr(MT, "_MIN_BYTES", 0)
     monkeypatch.setattr(MT, "_movable", lambda param: type(param) is torch.nn.Parameter)
+    # Keeping the towers in RAM wraps these for the whole process: put them back for other test files.
+    for owner, names in {
+        Trainer: ["_move_model_to_device"],
+        Accelerator: ["prepare_model"],
+        BaseTuner: ["_unload_and_optionally_merge", "merge_adapter"],
+    }.items():
+        for name in names:
+            monkeypatch.setattr(owner, name, getattr(owner, name))
 
 
 def _model(lora = True, dtype = torch.float32):
