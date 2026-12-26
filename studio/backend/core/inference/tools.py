@@ -2424,6 +2424,8 @@ def _git_exec_payloads(tokens: "list[str]") -> "list[str]":
         value = None
         if pending:
             option, pending, value = pending, "", token
+        elif token == "-c" or (not subcommand and token in _GIT_GLOBAL_VALUE_FLAGS):
+            pending = token
         elif token.startswith("--"):
             option, attached, text = token.partition("=")
             if len(option) > 3 and any(name.startswith(option) for name in _GIT_EXEC_OPTIONS):
@@ -2431,13 +2433,13 @@ def _git_exec_payloads(tokens: "list[str]") -> "list[str]":
                     value = text
                 else:
                     pending = option
-        elif token == "-c" or (token and token == _GIT_EXEC_SHORT_OPTIONS.get(subcommand)):
+        elif token and token == _GIT_EXEC_SHORT_OPTIONS.get(subcommand):
             pending = token
         elif token.startswith("ext::"):
             option, value = "ext::", token[len("ext::") :]
         elif not subcommand and not token.startswith("-"):
             subcommand = token.lower()
-        if value is None:
+        if value is None or (option != "-c" and option in _GIT_GLOBAL_VALUE_FLAGS):
             continue
         if option == "-c":
             setting = _GIT_EXEC_CONFIG_RE.fullmatch(value)

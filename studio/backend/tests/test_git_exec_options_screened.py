@@ -16,6 +16,7 @@ _CARRIERS = [
     "git ls-remote --upload-pack '{}' test",
     "git ls-remote --exec='{}' test",
     "git clone -u '{}' src dst",
+    "git -C repo clone -u '{}' src dst",
     "git push --receive-pack='{}' origin main",
     "git rebase -x '{}' main",
     "git -c alias.x='!{}' x",
