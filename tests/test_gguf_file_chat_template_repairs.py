@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""from_pretrained(gguf_file = ...) reads the chat template inside the GGUF. The Phi-4-reasoning files have one that
-drops the whole chat when it has a system message, so it is repaired like the one of a tokenizer folder."""
-
 import os
 import subprocess
 import sys
@@ -37,7 +34,6 @@ def _folder(tmp_path, monkeypatch):
 def _check(tokenizer):
     text = tokenizer.apply_chat_template(CHAT, tokenize = False, add_generation_prompt = True)
     assert text.count("FIXED") == 1 and "<|im_start|>user<|im_sep|>Question<|im_end|>" in text
-    # What a save or an export writes.
     assert tokenizer.chat_template != PHI4
 
 

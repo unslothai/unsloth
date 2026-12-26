@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Known faults of chat templates that lose text without an error, and their repairs. A template that has none of them
-comes back unchanged. Studio loads this file by path, because `import unsloth` would load torch: keep it free of imports."""
+"""Repairs for chat templates that lose text silently. Keep it import-free: Studio loads it by path."""
 
 import functools
 import re
@@ -13,7 +12,6 @@ _MISTRAL_TURNS_LOOP = "{%- for message in loop_messages %}"
 
 
 def _mistral_system_in_last_user_turn(template):
-    """Put the system message in the last user turn even when the chat ends in an answer, as training rows do."""
     start = template.rfind(_MISTRAL_TURNS_LOOP, 0, max(template.find(_MISTRAL_SYSTEM_GUARD), 0))
     if start < 0 or template.count(_MISTRAL_SYSTEM_GUARD) != 1:
         return template
@@ -30,17 +28,17 @@ def _mistral_system_in_last_user_turn(template):
     )
 
 
-# With a system message first, writes the fixed system prompt for every turn and none of the chat.
+# Phi-4-reasoning: with a system message, repeats the fixed system prompt and drops the chat.
 _PHI4_TESTS_FIRST_ROLE = (
     "{% for message in messages %}{% if messages[0]['role'] == 'system' %}{{'<|im_start|>system"
 )
-# LLaVA 1.6 Mistral: a mistyped `</s>` after every answer.
+# LLaVA 1.6 Mistral: a mistyped `</s>`.
 _LLAVA_MISTYPED_END = "+ '<\\s> '}}"
 
 
 @functools.lru_cache(maxsize = 64)
 def repaired_prompt_template(template):
-    """The template without the known faults that lose text of a prompt: what a chat with the model needs."""
+    """Only the repairs a chat needs."""
     template = _mistral_system_in_last_user_turn(template)
     template = template.replace(_LLAVA_MISTYPED_END, "+ '</s> '}}")
     return template.replace(
@@ -49,7 +47,7 @@ def repaired_prompt_template(template):
     )
 
 
-# DeepSeek R1 Distill, R1-0528-Qwen3 and DeepScaleR cut the reasoning out of every answer. [1] is the condition.
+# DeepSeek R1 Distill, R1-0528-Qwen3 and DeepScaleR. [1] is the condition.
 _R1_CUTS_REASONING = re.compile(
     r"\{%-? if ('</think>' in content) %\}\s*"
     r"\{%-? set content = \(?content\.split\('</think>'\)(?:\[-1\]|\|last)\)? %\}\s*(?=\{%-? endif %\})"
@@ -78,7 +76,7 @@ def _reasoning_of_the_last_answer(template):
 
 
 _LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
-# (text of the template, what it becomes): Apertus, Reka Flash 3, LLaVA 1.5.
+# (text, repair): Apertus, Reka Flash 3, LLaVA 1.5.
 _ENDS_THE_LAST_ANSWER = (
     (
         "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
@@ -105,7 +103,7 @@ _ENDS_THE_LAST_ANSWER = (
 
 @functools.lru_cache(maxsize = 64)
 def repaired_chat_template(template):
-    """Also without those that lose the reasoning or the end of the last answer: what a training row needs."""
+    """Also those only a training row needs."""
     template = _reasoning_of_the_last_answer(repaired_prompt_template(template))
     for text, repaired in _ENDS_THE_LAST_ANSWER:
         if repaired not in template:

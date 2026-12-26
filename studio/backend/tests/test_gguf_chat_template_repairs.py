@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF of Mistral 7B v0.3 forgets the system message as soon as a tool has answered. Studio starts a GGUF whose
-template has a known fault of this kind from a repaired copy of its own template."""
-
 import sys
 from pathlib import Path
 
@@ -86,7 +83,6 @@ def test_phi_4_reasoning_sees_the_chat_when_there_is_a_system_message():
         "<|im_start|>assistant<|im_sep|>Quatre.<|im_end|><|im_start|>user<|im_sep|>And 3+3?<|im_end|>"
         "<|im_start|>assistant<|im_sep|>"
     )
-    # Without a system message the embedded template was right.
     assert text == _render(PHI4_REASONING, CHAT[1:])
 
 
