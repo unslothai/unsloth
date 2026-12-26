@@ -499,6 +499,7 @@ def _url_is_silent(url: str) -> bool:
 
 
 def _loop_is_responsive(loop) -> bool:
+    """A busy server is silent too, so silence only counts while its loop still turns."""
     turned = threading.Event()
     try:
         loop.call_soon_threadsafe(turned.set)
@@ -539,6 +540,7 @@ def _check_reach(server, loop, urls: tuple[str, ...]) -> None:
 
 
 def silent_lan_urls(urls: list[str], loop) -> list[str]:
+    """Served URLs that accept connections but never reply. Returns the last off-thread finding."""
     global _reach_checking, _reach_result
 
     if sys.platform != "darwin" or not urls or loop is None:
