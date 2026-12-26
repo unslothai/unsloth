@@ -19,8 +19,12 @@ pytest.importorskip("accelerate")
 pytest.importorskip("torchao")
 
 BACKEND = Path(__file__).resolve().parents[1]
-if str(BACKEND) not in sys.path:
-    sys.path.insert(0, str(BACKEND))
+for p in (str(BACKEND), str(Path(__file__).resolve().parent)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import test_video_native_prequant_cache as W  # noqa: E402
+from test_video_native_prequant_cache import base_dir, cache_root  # noqa: E402,F401
 
 from core.inference import diffusion_prequant as pq  # noqa: E402
 from core.inference import diffusion_transformer_quant as tq  # noqa: E402
@@ -574,6 +578,35 @@ def test_short_host_ram_moves_auto_to_int8_for_a14b_only(monkeypatch):
     monkeypatch.setattr(small_host, "host_ram_mib", lambda: (16_000, 8_000))
     assert V._auto_dense_load_exceeds_host_ram(_family(), "int8") is True
     assert V._auto_dense_load_exceeds_host_ram(_ti2v(), "int8") is False
+
+
+def test_a_saved_5b_build_spares_the_download_of_the_hosted_file(base_dir, nvidia, monkeypatch):
+    from core.inference import diffusion_native_cache as NC
+
+    target = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, ordinal = 0)
+    monkeypatch.setattr(V, "resolve_diffusion_device_target", lambda **k: target)
+    monkeypatch.setattr(V, "_video_auto_denoiser_scheme", lambda fam, **k: "int8")
+    monkeypatch.setattr(V, "_auto_seed_yields_to_resident_bf16", lambda *a: False)
+    monkeypatch.setattr(V, "_video_seed_stays_resident", lambda fam, **k: False)
+
+    def hosted():
+        out: list = []
+        got = V.VideoBackend()._video_planned_auto_denoiser_scheme(
+            _ti2v(),
+            base = base_dir,
+            kind = "pipeline",
+            transformer_quant = "int8",
+            speed_mode = None,
+            native_hosted = out,
+        )
+        assert got == V.DENOISER_SEED_DECLINED
+        return out
+
+    assert hosted() == ["int8"]
+    fresh = W._fresh_build(base_dir, "transformer")
+    spec = native_spec("int8", "wan2.2-ti2v-5b", act_int8 = True)
+    assert NC.save(fresh, _ti2v(), spec, base_repo = base_dir, component = "transformer")
+    assert hosted() == []
 
 
 def test_the_opted_in_pickle_families():

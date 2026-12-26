@@ -7365,6 +7365,23 @@ def _video_native_hosted_scheme(fam: Any, scheme: Optional[str], target: Any) ->
         return None
 
 
+def _video_saved_native_build(fam: Any, base: Optional[str]) -> bool:
+    """Whether the load finds its own earlier int8 build, which it reads before the hosted file."""
+    if not getattr(fam, "native_hosted_int8_offload_only", False):
+        return False
+    try:
+        from .diffusion_native_cache import lookup, native_spec
+        from .video_denoiser_prequant import denoiser_components
+
+        spec = native_spec(TQ_INT8, fam.name, act_int8 = True)
+        return all(
+            lookup(fam, spec, base_repo = base, component = c, logger = logger)
+            for c in denoiser_components(fam)
+        )
+    except Exception:  # noqa: BLE001 -- unanswerable: the hosted file
+        return False
+
+
 # Denoise-side base of estimate_video_runtime_mib; the rest scales with the decoded clip.
 _VIDEO_DENOISE_ACTIVATION_MIB = 4096
 
@@ -11907,6 +11924,14 @@ class VideoBackend:
                         )
                         return scheme
                     hosted = _video_native_hosted_scheme(fam, scheme, target)
+                    if hosted is not None and _video_saved_native_build(fam, base):
+                        logger.info(
+                            "video.denoiser_prequant: this machine's own saved %s build of %s is used, so the "
+                            "hosted checkpoint is not downloaded",
+                            hosted,
+                            getattr(fam, "name", None),
+                        )
+                        return DENOISER_SEED_DECLINED
                     if native_hosted is not None and hosted is not None:
                         native_hosted.append(hosted)
                         logger.info(
