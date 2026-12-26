@@ -824,7 +824,9 @@ async def plan_load(
     hf_token: Optional[str] = None,
     gpu_layers: GpuLayers = None,
     kv_cache_type: KvCacheType = None,
-    fit_profiles: Annotated[Optional[list[ChatFitProfile]], Field(min_length = 1, max_length = 12)] = None,
+    fit_profiles: Annotated[
+        Optional[list[ChatFitProfile]], Field(min_length = 1, max_length = 12)
+    ] = None,
 ) -> PlanLoadResult:
     """Preview a load_model call without loading or downloading anything.
     ``kind`` unset is inferred as load_model infers it.

@@ -25560,7 +25560,9 @@ async def preview_chat_fit(
                 gpu = (
                     visible[profile.gpu_id]
                     if profile.gpu_id < len(visible)
-                    else None if visible else profile.gpu_id
+                    else None
+                    if visible
+                    else profile.gpu_id
                 )
                 row = (rows or {}).get(gpu)
                 if rows is None:
@@ -25587,7 +25589,8 @@ async def preview_chat_fit(
                         gpu_bytes = estimate.gpu_bytes,
                         gpu_budget_bytes = max(
                             0, budget["free_mib"][gpu] - gpu_residency.FIT_MARGIN_MIB
-                        ) * mi,
+                        )
+                        * mi,
                         host_bytes = host_bytes,
                         host_budget_bytes = host_budget,
                     )
