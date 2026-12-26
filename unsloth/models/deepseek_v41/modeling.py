@@ -2426,6 +2426,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             compile_prompt,
             compile_prompts_from_now_on,
             one_token_step,
+            uncompiled,
         )
 
         if input_ids is None or (cache is None and any(l.training for l in self.layers)):
@@ -2489,11 +2490,11 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             else:
                 h, limit = None, cache.limit
                 try:
-                    with one_token_step():
+                    with uncompiled():
                         h = through_the_layers(inputs_embeds, engram_rows)
                 except torch.OutOfMemoryError:
                     # Compiled, a large prompt needs less memory (16 x 1,024 tokens: 19.7 instead of 23.9 GB).
-                    if not compile_prompts_from_now_on(self):
+                    if not compile_prompts_from_now_on(self, bsz, seqlen):
                         raise
                 if h is None:
                     cache = DeepseekV41Cache(lengths, seqlen, self.config.sliding_window, context)

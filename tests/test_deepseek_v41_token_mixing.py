@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 _INTERPRETED = """
 import os
@@ -137,7 +138,8 @@ def test_an_offloaded_layer_leaves_the_kernel_to_the_others(monkeypatch):
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None, reason = "NVIDIA card"
+    not has_real_cuda() or torch.version.hip is not None,
+    reason = "NVIDIA card",
 )
 def test_on_a_card():
     from unsloth.models.deepseek_v41 import modeling

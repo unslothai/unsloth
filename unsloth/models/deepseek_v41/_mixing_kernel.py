@@ -24,7 +24,7 @@ def _mixing_rounds_kernel(
     OUT,
     rows,
     eps,
-    ROUNDS: tl.constexpr,
+    ROUNDS: tl.constexpr,  # config.hc_sinkhorn_iters, one value per model
     HC: tl.constexpr,  # residual streams, a power of two
     BLOCK: tl.constexpr,  # rows per program
 ):

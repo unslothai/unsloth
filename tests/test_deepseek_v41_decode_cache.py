@@ -223,6 +223,13 @@ def test_prompts_of_generate_compile_once_that_pays(one_compiled_norm, monkeypat
     monkeypatch.setenv("UNSLOTH_DSV41_COMPILE_PROMPT", "0")
     torch._dynamo.reset()
     assert _generate_and_count(model) == 0
+    monkeypatch.setenv("UNSLOTH_DSV41_COMPILE_NEW_TOKENS", "1")
+    ids, mask = _batch((9, 9))
+    before = counters["stats"]["unique_graphs"]
+    with torch.no_grad():  # the prompt alone: new tokens may compile here
+        model.generate(input_ids = ids, attention_mask = mask, max_new_tokens = 1, do_sample = False)
+    assert counters["stats"]["unique_graphs"] == before
+    monkeypatch.delenv("UNSLOTH_DSV41_COMPILE_NEW_TOKENS")
     ids, mask = _batch((9, 9))
     before = counters["stats"]["unique_graphs"]
     with torch.no_grad():
@@ -235,13 +242,13 @@ def test_every_prompt_compiles_when_asked(one_compiled_norm, monkeypatch):
     assert _generate_and_count(one_compiled_norm, rows = 1) > 0
 
 
-@pytest.mark.parametrize("flag", ["auto", "0"])
-def test_a_prompt_that_does_not_fit_runs_compiled(monkeypatch, flag):
+@pytest.mark.parametrize("flag, lengths", [("auto", (9, 6)), ("auto", (9,)), ("0", (9, 6))])
+def test_a_prompt_that_does_not_fit_runs_compiled(monkeypatch, flag, lengths):
     from torch._dynamo import eval_frame
 
     monkeypatch.setenv("UNSLOTH_DSV41_COMPILE_PROMPT", flag)
     model = _model()
-    ids, mask = _batch((9, 6))
+    ids, mask = _batch(lengths)
     ask = dict(
         input_ids = ids, attention_mask = mask, max_new_tokens = 5, min_new_tokens = 5, do_sample = False
     )
