@@ -3309,10 +3309,10 @@ def _offline_quantize_to_fp8(
         # Own folder: earlier copies kept the whole model's weight names and do not load.
         temp_dir = os.path.join(temp_dir, "text")
         os.makedirs(temp_dir, mode = 0o700, exist_ok = True)
-    cache_name = model_name.split("/")[-1] + "-fp8-" + fp8_mode
+    name_prefix = cache_name = model_name.split("/")[-1] + "-fp8-" + fp8_mode + "-"
     # The basename alone would let org-a/model and org-b/model share one artifact.
     source = os.path.abspath(model_name) if os.path.isdir(model_name) else model_name
-    cache_name += "-" + _fp8_source_digest(source, revision, token)
+    cache_name += _fp8_source_digest(source, revision, token)
     if revision is not None:
         # Sanitizing is lossy, so a digest of the raw ref keeps two refs from sharing an artifact.
         digest = hashlib.sha256(revision.encode("utf-8")).hexdigest()[:12]
@@ -3430,7 +3430,7 @@ def _offline_quantize_to_fp8(
     _record_fp8_source(new_model_name, source, revision)
     if converted:
         _fp8_copies.hold(new_model_name)
-        for old in _fp8_copies.remove_replaced(new_model_name, fp8_mode):
+        for old in _fp8_copies.remove_replaced(new_model_name, name_prefix):
             print(f"Unsloth: Removed {old}, an fp8 copy of older weights of this model")
     return new_model_name
 

@@ -4,6 +4,7 @@
 
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -111,6 +112,10 @@ def remove(folder, even_unmarked = False):
     return True
 
 
+def _is_partial(name):
+    return re.search(r"\.partial-[^.-]*$", name) is not None  # a model may be named so too
+
+
 def _folders(root):
     for parent in (root, os.path.join(root, TEXT_ONLY)):
         try:
@@ -127,7 +132,7 @@ def _folders(root):
 def remove_stale_partials(root):
     left = 0
     for entry in _folders(root):
-        if PARTIAL not in entry.name:
+        if not _is_partial(entry.name):
             continue
         try:
             newest = max(
@@ -155,7 +160,8 @@ def _source(folder):
         return None
 
 
-def remove_replaced(folder, mode):
+def remove_replaced(folder, prefix):
+    """`prefix`: the names of the model's copies up to the digest of the weights."""
     if os.environ.get("UNSLOTH_FP8_KEEP_OLD_COPIES", "0") == "1":
         return []
     parent, source, gone = os.path.dirname(folder), _source(folder), []
@@ -167,8 +173,8 @@ def remove_replaced(folder, mode):
         if (
             os.path.dirname(entry.path) == parent
             and entry.name != os.path.basename(folder)
-            and PARTIAL not in entry.name
-            and f"-fp8-{mode}-" in entry.name
+            and not _is_partial(entry.name)
+            and entry.name.startswith(prefix)
             and _source(entry.path) == source
             and remove(entry.path)
         ):
@@ -180,6 +186,6 @@ def clear(root):
     left = [
         entry.name
         for entry in _folders(root)
-        if PARTIAL not in entry.name and not remove(entry.path, even_unmarked = True)
+        if not _is_partial(entry.name) and not remove(entry.path, even_unmarked = True)
     ]
     return left + ["an unfinished conversion"] * bool(remove_stale_partials(root))

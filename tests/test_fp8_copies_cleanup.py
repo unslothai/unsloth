@@ -58,15 +58,25 @@ def test_only_older_weights_of_the_same_request_go(tmp_path):
         _copy(tmp_path, "m-fp8-row-444444444444-rev-v1-0", revision = "v1"),
         _copy(tmp_path / "text", "m-fp8-row-111111111111-text-only"),
     ]
-    assert copies.remove_replaced(str(new), "row") == [str(old)]
+    assert copies.remove_replaced(str(new), "m-fp8-row-") == [str(old)]
     assert not old.exists() and new.is_dir() and all(folder.is_dir() for folder in stay)
     assert [p for p in os.listdir(tmp_path) if copies.PARTIAL in p] == []
+
+
+def test_model_names_that_look_like_a_mode_or_a_partial(tmp_path):
+    new = _copy(tmp_path, "m-fp8-row-v2-fp8-row-222222222222")
+    old = _copy(tmp_path, "m-fp8-row-v2-fp8-row-111111111111")
+    block = _copy(tmp_path, "m-fp8-row-v2-fp8-block-111111111111")
+    finished = _copy(tmp_path, "m.partial-x-fp8-row-111111111111", model = "org/p", days = 9)
+    assert copies.remove_replaced(str(new), "m-fp8-row-v2-fp8-row-") == [str(old)]
+    assert block.is_dir() and finished.is_dir()
+    assert copies.clear(str(tmp_path)) == [] and not finished.exists()
 
 
 def test_the_switch_keeps_every_copy(tmp_path, monkeypatch):
     new, old = _copy(tmp_path, "m-fp8-row-2"), _copy(tmp_path, "m-fp8-row-1")
     monkeypatch.setenv("UNSLOTH_FP8_KEEP_OLD_COPIES", "1")
-    assert copies.remove_replaced(str(new), "row") == [] and old.is_dir()
+    assert copies.remove_replaced(str(new), "m-fp8-row-") == [] and old.is_dir()
 
 
 def test_a_copy_another_process_uses_stays_until_it_ends(tmp_path):
@@ -81,7 +91,7 @@ def test_a_copy_another_process_uses_stays_until_it_ends(tmp_path):
     )
     try:
         assert user.stdout.readline().strip() == "True"
-        assert copies.remove_replaced(str(new), "row") == [] and old.is_dir()
+        assert copies.remove_replaced(str(new), "m-fp8-row-") == [] and old.is_dir()
         assert copies.clear(str(tmp_path)) == [old.name] and not new.exists()
     finally:
         user.stdin.close()
@@ -106,9 +116,9 @@ def test_a_copy_built_again_at_the_same_name_is_held_again(tmp_path):
 def test_a_copy_this_process_uses_stays(tmp_path):
     new, old = _copy(tmp_path, "m-fp8-row-2"), _copy(tmp_path, "m-fp8-row-1")
     assert copies.hold(str(old)) and copies.hold(str(old))
-    assert copies.remove_replaced(str(new), "row") == [] and old.is_dir()
+    assert copies.remove_replaced(str(new), "m-fp8-row-") == [] and old.is_dir()
     copies._HELD.pop(str(old)).close()
-    assert copies.remove_replaced(str(new), "row") == [str(old)]
+    assert copies.remove_replaced(str(new), "m-fp8-row-") == [str(old)]
     assert not copies.hold(str(old))
 
 
@@ -123,7 +133,7 @@ def test_without_file_locks_a_copy_loads_and_is_never_removed(tmp_path, monkeypa
     monkeypatch.setattr(fcntl, "flock", flock)
     new, old = _copy(tmp_path, "m-fp8-row-2"), _copy(tmp_path, "m-fp8-row-1")
     assert copies.hold(str(new))
-    assert copies.remove_replaced(str(new), "row") == [] and old.is_dir()
+    assert copies.remove_replaced(str(new), "m-fp8-row-") == [] and old.is_dir()
     copies._HELD.pop(str(new)).close()
 
 
@@ -131,7 +141,7 @@ def test_without_file_locks_a_copy_loads_and_is_never_removed(tmp_path, monkeypa
 def test_a_copy_of_an_older_version_waits_two_days(tmp_path, days, gone):
     new = _copy(tmp_path, "m-fp8-row-2")
     old = _copy(tmp_path, "m-fp8-row-1", days = days, marked = False)
-    copies.remove_replaced(str(new), "row")
+    copies.remove_replaced(str(new), "m-fp8-row-")
     assert old.exists() is not gone
 
 
@@ -141,7 +151,7 @@ def test_stopped_conversions_go_after_a_day(tmp_path):
     in_text = _copy(tmp_path / "text", "n-fp8-row-1-text-only.partial-bb", days = 2)
     running = _copy(tmp_path, "m-fp8-row-1.partial-cc", days = 2)
     (running / "pytorch_model.bin").write_bytes(b"still writing")
-    copies.remove_replaced(str(new), "row")
+    copies.remove_replaced(str(new), "m-fp8-row-")
     assert not stopped.exists() and not in_text.exists() and running.is_dir()
 
 
