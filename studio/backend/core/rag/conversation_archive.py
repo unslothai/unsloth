@@ -201,6 +201,8 @@ def _probe_text(message: dict) -> str:
         return [spaced] if spaced == compact else [spaced, compact]
 
     content = message.get("content")
+    if isinstance(content, str) and content and not message.get("tool_calls"):
+        return content
     if isinstance(content, list):
         for part in content:
             if not isinstance(part, dict):
@@ -1057,18 +1059,24 @@ def _archive_groups(
             digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
             seats = _occurrences(positions, group, seat_memo)
             budget = _write_budget(positions, seats, live_positions, group, live_memo)
-            if _archived_under(conn, scope, digest, expected_identity, occurrences = budget):
+            copies = store.documents_by_hash(conn, scope, digest)
+            stale = _stale_document(
+                conn, scope, digest, expected_identity, occurrences = budget, copies = copies
+            )
+            if stale is _ARCHIVED:
                 # Commit here: this path may return before the write lock.
                 _restamp(
                     conn,
                     scope,
                     digest,
                     seats[: max(1, budget)] if seats else seats,
+                    copies = copies,
                     commit = True,
                 )
                 if _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats):
                     conn.commit()
-                _widen_span(conn, scope, digest, span)
+                if any((copy["archive_messages"] or 0) < span for copy in copies):
+                    _widen_span(conn, scope, digest, span)
                 continue
             if collected >= max_chunks:
                 skipped += 1
@@ -1363,11 +1371,13 @@ def _archive_turns_lexically(
             digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
             seats = _occurrences(positions, group, seat_memo)
             budget = _write_budget(positions, seats, live_positions, group, live_memo)
-            if len(store.documents_by_hash(conn, scope, digest)) >= budget:
-                _restamp(conn, scope, digest, seats[:budget], commit = True)
+            copies = store.documents_by_hash(conn, scope, digest)
+            if len(copies) >= budget:
+                _restamp(conn, scope, digest, seats[:budget], copies = copies, commit = True)
                 if _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats):
                     conn.commit()
-                _widen_span(conn, scope, digest, span)
+                if any((copy["archive_messages"] or 0) < span for copy in copies):
+                    _widen_span(conn, scope, digest, span)
                 continue
             chunks = _turn_chunks(text, max(1, int(config.CHUNK_TOKENS)), _rough_token_count)
             if not chunks:
@@ -1812,6 +1822,13 @@ def _as_wire(messages: list[dict], sanitise_assistant: bool = True) -> list[dict
     """Pass sanitise_assistant=False for request messages."""
     wire: list[dict] = []
     for message in messages:
+        content = message.get("content")
+        if content and isinstance(content, str) and not message.get("attachments"):
+            if sanitise_assistant and str(message.get("role") or "") == "assistant":
+                content = _sanitised_assistant_text(content)
+            calls = message.get("tool_calls")
+            wire.append({"role": message.get("role"), "content": content, "tool_calls": calls})
+            continue
         # Stored rows keep the answer copy that the request dropped.
         content = _dropped_answer_copy(message) or with_attachments(message)
         parts = content if isinstance(content, list) else None
@@ -1917,11 +1934,25 @@ _REQUEST_ONLY_TEXT = re.compile(
 )
 
 
+_seat_texts: dict[tuple, str] = {}
+_seat_chars = 0
+_SEAT_CHARS_MAX = 8 << 20
+
+
 def _seat_text(message: dict) -> str:
+    global _seat_chars
     text = _probe_text(message)
-    if str(message.get("role") or "") == "user":
-        text = _REQUEST_ONLY_TEXT.sub("", text)
-    return _normalise_cased(text)
+    user = str(message.get("role") or "") == "user"
+    key = user, len(text), hash(text)
+    seat = _seat_texts.get(key)
+    if seat is None:
+        seat = _normalise_cased(_REQUEST_ONLY_TEXT.sub("", text) if user else text)
+        _seat_chars += len(seat) + 200
+        if _seat_chars > _SEAT_CHARS_MAX:
+            _seat_texts.clear()
+            _seat_chars = len(seat) + 200
+        _seat_texts[key] = seat
+    return seat
 
 
 def _fallback_ordinal(conn, scope: str, positions: Optional[list[list[str]]]) -> int:
@@ -2169,8 +2200,10 @@ def _stale_document(
     identity: str,
     *,
     occurrences: int = 1,
+    copies: Optional[list[dict]] = None,
 ):
-    copies = store.documents_by_hash(conn, scope, digest)
+    if copies is None:
+        copies = store.documents_by_hash(conn, scope, digest)
     if not copies:
         return None
     for copy in copies:

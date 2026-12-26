@@ -17016,6 +17016,41 @@ def _prompt_free_floor_argv(
     return None
 
 
+def _x86_64_windows_or_wsl() -> bool:
+    return _x86_64_windows() or (_is_wsl() and _x86_64_linux_or_windows())
+
+
+# In WSL2, plans with 8,192 more tokens than this still wrote at 0.56x the speed with shared picture buffers.
+_QWEN4_WHOLE_WSL_HELD_MIB = 703
+
+
+def _qwen4_wsl_plan_mem(
+    rows: Sequence[tuple[int, int, int]],
+    model_path: Optional[str],
+    cuda_sm: Callable[[int], Optional[int]],
+) -> list[tuple[int, int, int]]:
+    rows = list(rows)
+    name = os.path.basename(model_path or "").lower()
+    if len(rows) != 1 or not name.startswith(_QWEN4_LONG_CTX_QUANTS[0]) or not _is_wsl():
+        return rows
+    idx, free, total = rows[0]
+    most = total - _QWEN4_WHOLE_WSL_HELD_MIB
+    if not 32000 <= total <= 33 * 1024 or free <= most or cuda_sm(idx) != 120:
+        return rows
+    return [(idx, most, total)]
+
+
+def _qwen4_whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
+        and _last_flag_value(cmd, frozenset({"--mmproj", "-mm"})) is not None
+        and _resolved_mmproj_offload(cmd, env) is not False
+        and not _moe_cache_on(cmd, env)
+    )
+
+
 # Untimed on Windows. On an RTX 3090 with DFlash, 32K prompts were 5% slower with these and LLAMA_DFLASH2_P_CUM.
 # The switch below turns all of these off.
 _QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
@@ -18188,6 +18223,17 @@ _PIN_OPT_INS = (
                 None,
             ),
         )
+    ),
+    _PinOptIn(
+        "LLAMA_SHARE_ENCODER_BUFFERS",
+        "UNSLOTH_SHARE_ENCODER_BUFFERS",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_whole_with_pictures,
+        host = _x86_64_windows_or_wsl,
+        gpu_only = True,
+        free_mib = (28 * 1024, 33 * 1024),
+        cuda_sms = frozenset({120}),
     ),
 )
 
@@ -44600,6 +44646,7 @@ class LlamaCppBackend:
                 _one_chat_bytes = 0
                 _size_win_full_cache = False
                 _win_full_cache_ram: Optional[int] = None
+                _win_radeon_one_chat = False
                 _win_radeon_parks = False
                 # Set by the except arm below if the placement threw, so nothing was priced.
                 _placement_unpriced = False
@@ -44749,6 +44796,17 @@ class LlamaCppBackend:
                             None if tensor_parallel or n_cpu_moe else model_path,
                             extra_args,
                             binary,
+                        )
+                    if (
+                        requested_ctx <= 0
+                        and launch_mmproj_path
+                        and _user_mmproj_offload is not False
+                        and not is_vulkan_backend
+                        and gpu_memory_mode != "manual"
+                        and self._architecture in _QWEN4_ARCHS
+                    ):
+                        _gpu_mem = _qwen4_wsl_plan_mem(
+                            _gpu_mem, model_path, self._single_cuda_gpu_sm
                         )
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
                     if gpu_ids:
@@ -54577,24 +54635,28 @@ class LlamaCppBackend:
                             _raised_from or "default",
                             n_ubatch,
                         )
-                    # ROCm reads every chat's cells, so idle chats go to RAM.
-                    _win_radeon_parks = (
+                    _win_radeon_cache = (
                         sys.platform == "win32"
                         and not is_vulkan_backend
                         and gpu_indices is not None
-                        and (_extra_args_n_parallel(extra_args, os.environ) or n_parallel) > 1
                         and not self._sysmem_fallback_risk()  # a CUDA build beside a ROCm torch
                         and self._llama_server_runs_on_rocm(binary)
                         and not self._rocm_unified_memory_gpu_ids().intersection(gpu_indices)
                     )
+                    # ROCm reads every chat's cells, so with several slots idle chats go to RAM.
+                    _win_radeon_parks = (
+                        _win_radeon_cache
+                        and (_extra_args_n_parallel(extra_args, os.environ) or n_parallel) > 1
+                    )
+                    _win_radeon_one_chat = _win_radeon_cache and not _win_radeon_parks
                     _size_win_full_cache = (
                         sys.platform == "win32"
                         and not use_fit
                         and gpu_indices is not None
                         and not (gpu_memory_mode == "manual" and gpu_layers >= 0)
                         and _moe_switch(_WIN_FULL_PROMPT_CACHE_ENV) != "off"
-                        # Never measured: a Radeon with one slot, and Vulkan.
-                        and (self._sysmem_fallback_risk() or _win_radeon_parks)
+                        # Never measured: Vulkan.
+                        and (self._sysmem_fallback_risk() or _win_radeon_cache)
                         and not is_vulkan_backend
                         # Excludes an RTX Spark, which charges GPU memory and this cache to the same Windows commit.
                         and not (
@@ -57787,7 +57849,12 @@ class LlamaCppBackend:
                     binary = binary,
                     n_parallel = n_parallel,
                     one_chat_bytes = _one_chat_bytes,
-                    checkpoints = _auto_ctx_checkpoints,
+                    # The cache of a one-slot Radeon takes no rewind points from the live chat.
+                    checkpoints = (
+                        None
+                        if _win_full_cache_ram is not None and _win_radeon_one_chat
+                        else _auto_ctx_checkpoints
+                    ),
                     checkpoint_flags = _auto_ckpt_emitted,
                 )
                 if _hybrid_keep_checkpoints is not None:

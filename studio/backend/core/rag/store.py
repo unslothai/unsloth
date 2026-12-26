@@ -446,7 +446,7 @@ def reusable_document_by_hash(
 def documents_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> list[dict]:
     """Every live copy in the scope, oldest first, so the nth copy matches the nth transcript occurrence."""
     rows = conn.execute(
-        "SELECT id, archive_ordinal, embedding_model, created_at FROM documents "
+        "SELECT id, archive_ordinal, archive_messages, embedding_model, created_at FROM documents "
         "WHERE scope=? AND sha256=? AND status!='failed' AND linked_folder_id IS NULL "
         "ORDER BY COALESCE(archive_ordinal, -1), created_at",
         (scope, sha256),
