@@ -90,6 +90,7 @@ def github_rate_limit_remaining() -> float:
 # A ``withdrawn: <reason>`` line in the release notes; it counts only while the release is a pre-release.
 _WITHDRAWN_LINE = re.compile(r"^[ \t]*withdrawn:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
 KEEP_WITHDRAWN_ENV = "UNSLOTH_KEEP_WITHDRAWN_ENGINE"
+# Repo -> withdrawn tag -> whether it came out after the newest release.
 _withdrawn_tags: dict[str, dict[str, bool]] = {}
 
 
@@ -116,6 +117,7 @@ def is_withdrawn(
     if not installed or not latest or installed == latest:
         return False
     came_after = _withdrawn_tags.get(marker.get("published_repo") or "", {}).get(installed)
+    # Mixes of one base build always compare as ``behind``, so only the dates tell a way back from an update.
     if came_after is None or (behind and not came_after):
         return False
     if os.environ.get(KEEP_WITHDRAWN_ENV) == "1" or marker.get("release_pinned"):
