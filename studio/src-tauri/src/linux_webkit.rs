@@ -220,7 +220,7 @@ fn operator_forces_dmabuf(env: &impl Fn(&str) -> Option<OsString>) -> bool {
             .is_some_and(force_dmabuf_requested)
 }
 
-/// Auto and On use composited shared memory here: the GPU path crashes (Error 71, WebKit bug 324551); with GTK 3 only WebKit's EGLImage buffers give the explicit sync surface.
+/// Composited shared memory instead of the GPU path: with GTK 3 only WebKit's EGLImage buffers give the explicit sync surface.
 fn nvidia_wayland_shared_memory(
     env: &impl Fn(&str) -> Option<OsString>,
     webkit_version: (u32, u32, u32),

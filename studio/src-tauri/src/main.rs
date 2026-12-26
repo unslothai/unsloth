@@ -2422,7 +2422,7 @@ fn main() {
         gpu_setting,
         gpu_fallback_active,
         webkit_rendering.env_override,
-        // On does not take the GPU path there, so the warning about it does not apply.
+        // Shared-memory hosts never take the GPU path the warning is about.
         gpu_rendering::old_webkit_warning(
             webkit_rendering.webkit_version,
             webkit_rendering.wayland_session,
