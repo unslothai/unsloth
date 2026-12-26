@@ -3,8 +3,9 @@
 
 """When the passages Studio looked up for an earlier question leave the prompt.
 
-Once: at the next question, if that brings its own or the room gets short. Later only a compaction
-drops them. So nothing before the last question changes, and no request reads more than it again."""
+Once: at the next question, if that brings its own or the prompt gets too long with them. Later only a
+compaction drops them. So nothing before the last question changes, and no request reads more than it
+again."""
 
 from __future__ import annotations
 
@@ -121,14 +122,6 @@ class EarlierRecalls:
         own: bool,
     ) -> list[dict]:
         """``messages`` with the held look-ups, or with them gone for good."""
-        import os
-
-        if os.environ.get("J_FORM") == "beside" and self.matched:
-            beside = [*messages, *(message for _, message in self.held)]
-            for _, message in self.held:
-                self.left.update((i, 0) for i in _card_ids(message))
-            self.held, self.tokens = [], {}
-            return beside if not own and fits(beside) else messages
         whole = None if own or not self.held else self._with_held(messages)
         if whole is not None and fits(whole):
             for branch in (*branches, self.messages):
