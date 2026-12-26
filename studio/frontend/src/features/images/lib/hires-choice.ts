@@ -247,7 +247,7 @@ export function parseHiresInfotext(
     const rw = Number(wh[1]);
     const rh = Number(wh[2]);
     const factor = Math.round(Math.max(rw / size.width, rh / size.height) * 100) / 100;
-    // Use the resize only if one scale factor reproduces it; Studio cannot crop to another aspect.
+    // Studio cannot crop, so one scale factor must reproduce the resize.
     const reaches = (maxSide: number) => {
       const t = hiresTargetSize(size.width as number, size.height as number, factor, maxSide);
       return t.width === rw && t.height === rh;

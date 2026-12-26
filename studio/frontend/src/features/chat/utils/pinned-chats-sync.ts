@@ -39,7 +39,6 @@ export function isValidPinId(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || value.length > 512) {
     return false;
   }
-  // UTF-8 cannot store lone surrogates.
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
     if (code >= 0xd800 && code <= 0xdbff) {
@@ -146,7 +145,7 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
       throw new PinnedChatsValidationError("Invalid pending pin operations");
     }
     const operations = saved.map(validatePinOperation);
-    // An intent missing from the journal was acknowledged or cancelled elsewhere.
+    // An intent missing from the journal was acked or cancelled elsewhere.
     const next = [
       ...new Map(operations.map((entry) => [entry.operationId, entry])).values(),
     ];

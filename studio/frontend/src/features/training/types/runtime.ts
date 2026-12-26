@@ -145,7 +145,7 @@ export interface TrainingRuntimeState {
   currentStep: number;
   totalSteps: number;
   currentEpoch: number;
-  // null while the latest reported loss is non-finite
+  // null while the latest loss is non-finite
   currentLoss: number | null;
   currentLearningRate: number;
   progressPercent: number;

@@ -90,7 +90,6 @@ function* batches(rows: Row[]): Generator<Row[]> {
   if (batch.length > 0) yield batch;
 }
 
-// Statuses that reject the records themselves; auth, throttling and server errors retry later.
 const RECORD_REJECTED = new Set([400, 413, 422]);
 
 async function submit(

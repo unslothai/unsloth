@@ -168,7 +168,7 @@ export function useDragPosition(storageKey: string): UseDragPosition {
     (event: React.PointerEvent<HTMLElement>) => {
       const panel = panelRef.current;
       if (event.button !== 0 || !panel) return;
-      // Without capture a pointerup over another window is never delivered.
+      // Without capture, pointerup over another window is lost.
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
       } catch {

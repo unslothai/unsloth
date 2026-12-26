@@ -27,7 +27,7 @@ export function useLinkedFolderNames(
   return names;
 }
 
-/** A linked folder is one item, as it can hold thousands of files. */
+/** A folder is one item: it can hold thousands of files. */
 export function groupByLinkedFolder<T extends RagDocument>(
   docs: T[],
 ): {

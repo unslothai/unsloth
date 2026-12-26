@@ -4,7 +4,6 @@
 export type ReloadHint =
   | { reloadRequired: boolean }
   | "unsupported"
-  /** The read failed: this says nothing, which is not "no". */
   | "unknown";
 
 function declines(hint: ReloadHint): boolean {
