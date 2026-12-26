@@ -1124,8 +1124,9 @@ OLLAMA_TEMPLATES["phi-4-mini-reasoning"] = phi_4_mini_reasoning_ollama
 
 
 # https://ollama.com/library/gemma3/blobs/e0a42594d802
+# https://ollama.com/library/gemma3n/blobs/e0a42594d802
 # The system prompt goes into the first user turn, like the HF chat template.
-gemma3_ollama = '''
+gemma3n_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{- $systemPromptAdded := false }}
 {{- range $i, $_ := .Messages }}
@@ -1143,7 +1144,9 @@ TEMPLATE """{{- $systemPromptAdded := false }}
 {{- if and (ne .Role "assistant") $last }}<start_of_turn>model
 {{ end }}
 {{- end }}"""
-PARAMETER stop "<end_of_turn>"
+'''
+
+gemma3_ollama = gemma3n_ollama + '''PARAMETER stop "<end_of_turn>"
 PARAMETER stop "<eos>"
 PARAMETER temperature 1.0
 PARAMETER min_p 0.0
@@ -1247,28 +1250,6 @@ qwen3_template_eos_token = "<|im_end|>"
 OLLAMA_TEMPLATES["qwen-3"] = qwen3_ollama
 OLLAMA_TEMPLATES["qwen3"] = qwen3_ollama
 
-
-# https://ollama.com/library/gemma3n/blobs/e0a42594d802
-# The system prompt goes into the first user turn, like the HF chat template.
-gemma3n_ollama = '''
-FROM {__FILE_LOCATION__}
-TEMPLATE """{{- $systemPromptAdded := false }}
-{{- range $i, $_ := .Messages }}
-{{- $last := eq (len (slice $.Messages $i)) 1 }}
-{{- if eq .Role "user" }}<start_of_turn>user
-{{- if (and (not $systemPromptAdded) $.System) }}
-{{- $systemPromptAdded = true }}
-{{ $.System }}
-{{ end }}
-{{ .Content }}<end_of_turn>
-{{ else if eq .Role "assistant" }}<start_of_turn>model
-{{ .Content }}{{ if not $last }}<end_of_turn>
-{{ end }}
-{{- end }}
-{{- if and (ne .Role "assistant") $last }}<start_of_turn>model
-{{ end }}
-{{- end }}"""
-'''
 
 OLLAMA_TEMPLATES["gemma-3n"] = gemma3n_ollama
 OLLAMA_TEMPLATES["gemma3n"] = gemma3n_ollama
