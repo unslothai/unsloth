@@ -189,7 +189,7 @@ def test_the_env_becomes_accelerates_fsdp2_plugin(monkeypatch, launch):
 
 
 def _imports_transformers(node):
-    """By module name: `._import_transformers_index` only mentions transformers, and is stdlib only."""
+    """Whole module names: `._import_transformers_index` mentions transformers but is stdlib-only."""
     if isinstance(node, ast.Import):
         modules = [alias.name for alias in node.names]
     elif isinstance(node, ast.ImportFrom) and node.level:

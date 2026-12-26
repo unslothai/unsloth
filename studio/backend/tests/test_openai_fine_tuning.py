@@ -70,7 +70,7 @@ def studio(monkeypatch):
 
     app = FastAPI()
     app.include_router(openai_fine_tuning.router, prefix = "/v1")
-    # As main.py does: newer openai clients show the message of an OpenAI error body only, not FastAPI's `detail`.
+    # As main.py: newer openai clients show only an OpenAI error body's message, not `detail`.
     install_api_error_handlers(app)
     app.dependency_overrides[get_current_subject] = lambda: "unsloth"
     app.dependency_overrides[authenticated_via_api_key] = lambda: True

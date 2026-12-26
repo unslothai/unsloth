@@ -30,7 +30,7 @@ def _wav_bytes(samples = 1600, sampling_rate = 16000):
 
 
 def _stock_audio():
-    """datasets' own Audio class. `import unsloth` in an earlier test may have replaced both methods."""
+    """Unpatched Audio: `import unsloth` may have replaced the imported class's methods."""
     from datasets.features import audio
 
     spec = importlib.util.spec_from_file_location("datasets.features._stock_audio", audio.__file__)

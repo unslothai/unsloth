@@ -41,7 +41,7 @@ class _PipeLike:
 def _restore(monkeypatch):
     monkeypatch.delenv(rf.FUSED_ROPE_ENV, raising = False)
     monkeypatch.delenv(rf.FUSED_ADALN_ENV, raising = False)
-    # Kept for the whole process: an earlier test's load may have recorded Studio's eager forward here.
+    # Fresh per test: an earlier load may have recorded Studio's eager forward here.
     monkeypatch.setattr(rf, "_ADALN_ORIGINAL", {})
     rf.uninstall()
     ep.uninstall_patches()
