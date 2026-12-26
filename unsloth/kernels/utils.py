@@ -35,7 +35,7 @@ from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
-from .fp8 import _FP8_BLOCK_ADD, _SMALL_M_MAX, _is_per_row_scale, fp8_linear_add
+from .fp8 import _FP8_BLOCK_ADD, _FP8_FEW_ROWS, _is_per_row_scale, fp8_linear_add
 from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
 
 # Kill switch for the traced NVFP4 base GEMM routing in matmul_lora (0: the dense-dequantize order).
@@ -3251,16 +3251,13 @@ def _shares_storage(out, *tensors):
 from . import dequant_cache as _dequant_cache
 
 
-def _lora_delta(X, A, B, s, XA, dtype):
-    """s * X @ A.t() @ B.t() in a new tensor, for a base GEMM that adds itself onto it."""
+def _lora_factors(X, A, B, XA, dtype):
+    """X @ A.t() and B.t() in `dtype`, for a base GEMM that adds their product itself."""
     if XA is None:
         XA = torch_matmul(X, A.t() if A.dtype is dtype else A.t().to(dtype))
     if XA.dtype is not dtype:
         XA = XA.to(dtype)
-    B = B.t() if B.dtype is dtype else B.t().to(dtype)
-    if _is_compiling():
-        return torch.addmm(XA.new_zeros(1), XA, B, beta = 0, alpha = s)
-    return XA.new_empty((XA.shape[0], B.shape[1])).addmm_(XA, B, alpha = s, beta = 0)
+    return XA, B.t() if B.dtype is dtype else B.t().to(dtype)
 
 
 def matmul_lora(
@@ -3355,12 +3352,14 @@ def matmul_lora(
         )
     )
     fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
-    if lora_first and fp8 and not _is_compiling() and X.shape[0] <= _SMALL_M_MAX:
-        lora_first = False  # generation: a few rows have their own kernels
+    if lora_first and fp8 and not _is_compiling() and X.shape[0] <= _FP8_FEW_ROWS:
+        lora_first = (
+            False  # decoding: few rows have faster kernels (compiled: decided in fp8_linear_add)
+        )
     if lora_first and fp8:
-        delta = _lora_delta(X, A, B, s, XA, dtype)
+        XA, Bt = _lora_factors(X, A, B, XA, dtype)
         codes, scale, block_n, block_k = _fp8_add_operands(W, W_quant)
-        done = fp8_linear_add(X, codes, scale, delta, block_n, block_k)
+        done = fp8_linear_add(X, codes, scale, XA, Bt, float(s), block_n, block_k)
         out = done if out is None else out.copy_(done)
         A = None
     elif isinstance(W, Float8Tensor):

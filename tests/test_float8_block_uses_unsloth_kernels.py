@@ -133,11 +133,6 @@ def test_every_layer_of_a_generating_chain_takes_fp8_linear(
     calls = []
     real = U.fp8_linear
     monkeypatch.setattr(U, "fp8_linear", lambda X, w, s: calls.append(w.shape) or real(X, w, s))
-    # Several tokens: base and LoRA in one FP8 product.
-    fused = U.fp8_linear_add
-    monkeypatch.setattr(
-        U, "fp8_linear_add", lambda X, w, *rest: calls.append(w.shape) or fused(X, w, *rest)
-    )
     X = torch.randn(rows, tokens, 512, dtype = torch.bfloat16)
     with torch.no_grad():
         for layer, W in zip(layers, dense):
