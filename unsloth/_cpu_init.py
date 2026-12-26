@@ -909,10 +909,15 @@ def _cpu_from_pretrained(
         cache_dir = kwargs.get("cache_dir"),
         revision = kwargs.get("revision"),
     )
+    if kwargs.get("fix_tokenizer", True):
+        tokenizer = _import_without_triton("tokenizer_utils")._fix_mistral_system_chat_template(
+            tokenizer
+        )
     _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _patch_cpu_rms_norms(model)
     _report_cpu_memory("load", model)
+    tokenizer = _import_without_triton("tokenizer_utils")._mark_inline_reasoning_split(tokenizer)
     return _attach_cpu_lora_gguf(model), tokenizer
 
 
@@ -1697,9 +1702,8 @@ def _install_cpu_parallel_resume_guard():
                 os.path.isdir(os.path.join(checkpoint, d)) for d in ("unsloth_tp", "unsloth_ep")
             )
         ):
-            # Imported only for a run that stops here: unsloth.models patches expert LoRA layouts, too late for this model.
-            from .models.adafactor_sharded import refuse_adafactor_on_another_layout
-            refuse_adafactor_on_another_layout(self, checkpoint)
+            adafactor = _import_without_triton("models.adafactor_sharded")
+            adafactor.refuse_adafactor_on_another_layout(self, checkpoint)
             raise RuntimeError(
                 f"Unsloth: {checkpoint} was written under tensor / pipeline / expert parallel without the "
                 "1-GPU optimizer.pt, so its optimizer state only resumes on the layout it was saved on. "

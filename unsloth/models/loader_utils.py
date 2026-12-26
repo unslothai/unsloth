@@ -3213,6 +3213,27 @@ def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kw
     return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
 
 
+def _fp8_copy_incomplete(folder):
+    """A copy without its config or without all its weights (a rank that wrote none, a cleaned /tmp): it is found by
+    name on every later load, so it would fail until someone deletes it."""
+    try:
+        files = set(os.listdir(folder))
+    except OSError:
+        return False  # no copy yet
+    if "config.json" not in files:
+        return True
+    for name in ("model.safetensors", "pytorch_model.bin"):
+        if name in files:
+            return False
+        if name + ".index.json" in files:
+            try:
+                with open(os.path.join(folder, name + ".index.json"), encoding = "utf-8") as f:
+                    return not files.issuperset(json.load(f)["weight_map"].values())
+            except (OSError, ValueError):
+                return True  # another rank is removing the same incomplete copy, or the index is cut off
+    return True
+
+
 def _offline_quantize_to_fp8(
     model_name: str,
     fp8_mode: str,
@@ -3279,6 +3300,8 @@ def _offline_quantize_to_fp8(
     if os.path.lexists(new_model_name):
         _refuse_unless_private(new_model_name, "a cached fp8 artifact")
 
+    if _fp8_copy_incomplete(new_model_name):
+        shutil.rmtree(new_model_name, ignore_errors = True)
     if not os.path.isdir(new_model_name):
         from ._utils import _apply_text_only_key_mapping
 
@@ -3333,12 +3356,21 @@ def _offline_quantize_to_fp8(
             ):
                 # Else Transformers restores the whole model's weight names, which the text-only class does not know.
                 names["save_original_format"] = False
+            if hasattr(model, "should_save_on_this_rank"):
+                # Transformers 5 writes on rank 0 alone once the ranks are connected (expert / tensor parallel connect
+                # them before the load): another rank published its empty folder, and no later run could load it.
+                model.should_save_on_this_rank = lambda is_main_process: is_main_process
             model.save_pretrained(partial, safe_serialization = False, **names)
             del model
             for _ in range(2):
                 clean_gpu_cache()
                 gc.collect()
             tokenizer.save_pretrained(partial)
+            if _fp8_copy_incomplete(partial):
+                raise RuntimeError(
+                    f"Unsloth: the fp8 copy of {model_name} in {temp_dir} was not written completely. "
+                    "Check the free disk space there and load the model again."
+                )
             try:
                 os.rename(partial, new_model_name)
             except OSError:

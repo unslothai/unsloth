@@ -1471,6 +1471,7 @@ def detach_fp8_lora_base(
         # Already detached (a retried restore): the methods are the layer's own again.
         return
     module.__dict__.pop("forward", None)
+    module.__dict__.pop("_unsloth_lora_add", None)
     module.__dict__.pop("_apply", None)
     module.__dict__.update(getattr(state, "module_methods", {}))
 

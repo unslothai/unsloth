@@ -7983,6 +7983,13 @@ def patch_gradient_accumulation_fix(Trainer):
                         settle_int8_lora_auto(getattr(self, "model", None), inputs)
                     packed = sys.modules.get("unsloth.models.gguf_packed")
                     if packed is not None:
+                        packed.settle_gguf_int8_rollouts(
+                            getattr(self, "model", None),
+                            any(
+                                c.__name__.endswith(_MULTI_FORWARD_TRAINERS)
+                                for c in type(self).__mro__
+                            ),
+                        )
                         packed.settle_tight_gguf_int8(
                             getattr(self, "model", None), not _step_runs_once(self)
                         )
@@ -8961,6 +8968,12 @@ def _unsloth_tp_skip_ref_adapter(model, trainer = "DPOTrainer"):
     local parameters, so the copy is exact."""
     if not (_is_unsloth_tensor_parallel(model) or _unsloth_env_size("UNSLOTH_TP_SIZE") > 1):
         return _unsloth_fresh_adapter_is_reference(model, trainer)
+    if any("lora_magnitude_vector" in name for name, _ in model.named_parameters()):
+        # Whatever the adapter holds: apply_tensor_parallel refuses DoRA right after this.
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not support DoRA ({trainer}, use_dora = True). Use plain LoRA "
+            "(use_dora = False), or train DoRA with DDP or FSDP2 (unset UNSLOTH_TP_SIZE, or tp in UNSLOTH_PARALLEL)."
+        )
     nonzero = _unsloth_adapter_departures(model)
     if nonzero:
         raise ValueError(
@@ -13804,6 +13817,9 @@ class _AutoCheckpointSkip:
             set()
         )  # layers run unchecked in the first forward under non-reentrant checkpointing
         self.non_reentrant = False
+        self.checkpointed = (
+            set()
+        )  # layers with checkpointing on when the first training forward starts
         self.before = None
         self.measured = set()
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
@@ -14066,6 +14082,12 @@ class _AutoCheckpointSkip:
             self.fresh_grads = [
                 p for p in self._parameters() if p.requires_grad and self._gradient(p) is None
             ]
+            # Read here: DeepSeek-V4.1 turns a layer's flag off while the layer runs inside its checkpoint.
+            self.checkpointed = {
+                i
+                for i in self._eligible()
+                if getattr(self.layers[i], "gradient_checkpointing", False)
+            }
             return
         if self.layer_bytes is None and self.stepped and not self.no_grad_forward:
             # A whole step ran with no recompute to measure, so there is nothing to plan.
@@ -14103,7 +14125,7 @@ class _AutoCheckpointSkip:
         if (
             not self.non_reentrant
             and not self.no_grad_forward
-            and getattr(module, "gradient_checkpointing", False)
+            and (getattr(module, "gradient_checkpointing", False) or index in self.checkpointed)
             and torch._C._current_graph_task_id() == -1
         ):
             self.non_reentrant = True
@@ -16443,12 +16465,16 @@ def _layer_devices(layers):
 def _drop_layer_int8(layers, indices):
     """Swapped weights leave the GPU between uses, so free their int8 codes."""
     try:
-        from .gguf_packed import _drop_gguf_int8
+        from .gguf_packed import _drop_gguf_int8, _modules_and_shards
     except ImportError:
         return
     for i in indices:
         _drop_gguf_int8(
-            [m for m in layers[i].modules() if m.__dict__.get("_unsloth_gguf_int8_ok") is True]
+            [
+                m
+                for m in _modules_and_shards(layers[i])
+                if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+            ]
         )
 
 
@@ -16493,6 +16519,8 @@ def _attach_block_swap(
     if swapper is not None:
         # A trainer re-plan swaps prepared layers.
         _drop_layer_int8(layers, getattr(swapper, "indices", ()))
+        from .layout_offload import swap_tensor_parallel_shards
+        swap_tensor_parallel_shards(model, layers, getattr(swapper, "indices", ()))
     if restored:
         # Layers left resident keep their codes: their blocks go back to host RAM.
         from .gguf_packed import offload_prepared_gguf_packed
