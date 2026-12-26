@@ -397,7 +397,8 @@ def _discord_tools(api, read):
         limit: int = 20,
         before: str = "",
     ):
-        """Read recent Discord messages, newest first. For older, set before to the oldest ID or a textless page's before."""
+        """Read recent Discord messages, newest first. For older messages, pass the oldest
+        message ID or the before value from a page without text as before."""
         channel = _discord_id(channel_id)
         info = await api.request(f"/channels/{channel}")
         if not info.get("guild_id"):

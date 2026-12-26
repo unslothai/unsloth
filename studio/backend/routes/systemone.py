@@ -543,7 +543,11 @@ def _upstream_error(name: str, response: httpx.Response) -> HTTPException:
 
 
 async def decide(state: JSONContent, questions: dict[str, QuestionIn]) -> dict[str, Any]:
-    """name->{type,instructions,criteria}; noul: yes/no odds; choice: {option: desc}; score: 1-10 levels, low first"""
+    """Ask Unsloth's decision model typed questions about a state (text or JSON).
+    questions maps a name you pick to {"type", "instructions", "criteria"}, for example
+    {"urgent": {"type": "noul", "instructions": "Does this need a reply within the hour?"}}.
+    "noul" is yes/no and answers a probability; "choice" needs criteria mapping each option name
+    to a description; "score" needs criteria listing 1 to 10 levels, lowest first."""
     try:
         await asyncio.to_thread(_require_enabled)
         checkpoint = await asyncio.to_thread(catalog.default_checkpoint)
