@@ -179,8 +179,9 @@ def test_older_receipts_stay_paired_bounded_and_idempotent(tool):
     assert "R17" not in json.dumps(fit(True))
 
 
+@pytest.mark.parametrize("newer_id", ["c2", "c1"])
 @pytest.mark.parametrize("tool", ["web_search", "search_conversation"])
-def test_a_newer_call_leaves_the_front_of_the_prompt_as_it_was(tool):
+def test_a_newer_call_leaves_the_front_of_the_prompt_as_it_was(tool, newer_id):
     from core.inference import llama_cpp
 
     history = [
@@ -208,7 +209,7 @@ def test_a_newer_call_leaves_the_front_of_the_prompt_as_it_was(tool):
     assert [m["tool_call_id"] for m in before if m["role"] == "tool"] == ["c1"]
     history.extend(
         [
-            *_pair(tool, "c2", "The second result."),
+            *_pair(tool, newer_id, "The second result."),
             {"role": "assistant", "content": "Third answer."},
             {"role": "user", "content": "Last question"},
         ]

@@ -15,11 +15,12 @@ def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
         "terminal",
         "python",
     )
-    seen = {m["tool_call_id"] for m in fitted if isinstance(m.get("tool_call_id"), str)}
     live = {id(m) for m in fitted}
     insert = next((i for i, m in enumerate(fitted) if m.get("role") == "user"), None)
     if insert is None:
         return fitted, tokens
+    # Only what stands in front: ids like call_0 come back in later turns.
+    seen = {m["tool_call_id"] for m in fitted[:insert] if isinstance(m.get("tool_call_id"), str)}
     # Never move a receipt ahead of a retained question that originally preceded it.
     edge = next((i for i, m in enumerate(messages) if m is fitted[insert]), None)
     if edge is None:
