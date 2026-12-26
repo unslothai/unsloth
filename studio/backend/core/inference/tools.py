@@ -25636,7 +25636,6 @@ def _capitalise(phrase: str) -> str:
     return phrase[:1].upper() + phrase[1:]
 
 
-# Programs whose exit code 1 is an answer; an error of theirs is 2 or more.
 _EXIT_ONE_MEANS = {
     **dict.fromkeys(("grep", "egrep", "fgrep", "rg", "pgrep"), "The last search found no match"),
     **dict.fromkeys(("diff", "cmp"), "The compared files differ"),
