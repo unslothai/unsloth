@@ -4,13 +4,15 @@
 import { modelIdsMatch } from "../../hub/lib/model-identity.ts";
 import type { SavedSampling } from "./sampling-memory";
 
-const savedByModel = new Map<string, SavedSampling | null>();
+const savedByModel = new Map<string, SavedSampling | null | undefined>();
 
-export function noteSavedSampling(modelId: string, saved: SavedSampling | null): void {
+export function noteSavedSampling(modelId: string, saved: SavedSampling | null | undefined): void {
   savedByModel.set(modelId, saved);
 }
 
+/** Undefined after a failed read: what the user saved is then unknown. */
 export function knownSavedSampling(modelId: string): SavedSampling | null | undefined {
   if (savedByModel.has(modelId)) return savedByModel.get(modelId);
-  return [...savedByModel].find(([id]) => modelIdsMatch(id, modelId))?.[1];
+  const alias = [...savedByModel].find(([id]) => modelIdsMatch(id, modelId));
+  return alias ? alias[1] : null;
 }

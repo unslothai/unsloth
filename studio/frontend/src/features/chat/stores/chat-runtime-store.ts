@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { SAVED_SAMPLING_KEYS, type SavedSampling } from "../lib/sampling-memory";
-import { knownSavedSampling } from "../lib/saved-sampling-models";
+import { knownSavedSampling, noteSavedSampling } from "../lib/saved-sampling-models";
 import { authFetch } from "@/features/auth";
 import {
   type InferenceEngineId,
@@ -1593,6 +1593,7 @@ function rowsForQuant(
 ): Record<string, PersistedInferenceParams> {
   const row = rows[checkpoint];
   const saved = knownSavedSampling(checkpoint);
+  if (saved === undefined) return rows;
   const values = Object.entries((row && otherQuantDefaults(row, checkpoint, variant)) ?? {});
   const moved = recommendedValuesForPick(
     Object.fromEntries(values.filter(([key]) => saved?.[key as keyof SavedSampling] === undefined)),
@@ -1606,7 +1607,9 @@ async function readSavedSamplingOfMovableRows(settings: PersistedChatSettings): 
   const movable = Object.entries(settings.inferenceParamsByModel ?? {}).filter(
     ([id, row]) => otherQuantDefaults(row, id, "IQ1_S") ?? otherQuantDefaults(row, id, "Q4_K_M"),
   );
-  await Promise.all(movable.map(([id]) => savedSamplingForMigration(id)));
+  await Promise.all(
+    movable.map(async ([id]) => noteSavedSampling(id, await savedSamplingForMigration(id))),
+  );
 }
 
 let paramsUnderChatValues: InferenceParams | null = null;
@@ -5784,7 +5787,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           }
         }
         const hydratedSettings = migration.settings;
-        if (fromServer) await readSavedSamplingOfMovableRows(hydratedSettings);
+        await readSavedSamplingOfMovableRows(hydratedSettings);
         let applied = false;
         set((state) => {
           if (state.settingsHydrated) {

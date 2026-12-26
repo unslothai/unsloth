@@ -151,6 +151,8 @@ test("a remembered row follows the loaded quant unless the user set its values",
   assert.deepEqual(load(large, "UD-IQ1_S"), [1, 0.01, 0]);
   noteSavedSampling(model, { minP: 0.01, presencePenalty: 1.5 });
   assert.deepEqual(load(small, "UD-Q4_K_XL"), [1, 0.01, 1.5]);
+  noteSavedSampling(model, undefined);
+  assert.deepEqual(load(large, "UD-IQ1_S"), [1, 0, 0]);
   noteSavedSampling(model, null);
   assert.deepEqual(load(large, "UD-IQ1_S"), [1, 0.01, 1.5]);
 });
