@@ -87,6 +87,19 @@ def own_prequant_file(folder: Optional[str], filename: Optional[str]) -> Optiona
     return own
 
 
+def own_file_on_disk(own: OwnPrequantFile) -> str:
+    """Looked up again when it is opened: the load may start minutes after the pick was checked, and a link put
+    there since must not lead anywhere else."""
+    from .diffusion_families import resolve_local_gguf_child
+
+    try:
+        if str(resolve_local_gguf_child(Path(own.folder).expanduser(), own.filename)) == str(own):
+            return str(own)
+    except (OSError, RuntimeError, ValueError):
+        pass
+    raise FileNotFoundError(f"{Path(own.filename).name} is no longer the file that was picked")
+
+
 def own_file_base(own: OwnPrequantFile, base_repo: Optional[str]) -> str:
     """The pipeline the file is loaded into: the base it was made for, or the caller's own copy of it."""
     from .diffusion_families import companion_base
@@ -185,11 +198,15 @@ def own_file_for(
 ) -> Optional[OwnPrequantFile]:
     """The picked file, when this family's pipeline can take a ready-made transformer."""
     from .diffusion_denoiser_prequant import pipeline_seed_supported
-    from .diffusion_families import MINIMAX_H3_IMAGE_FAMILY_NAME
+    from .diffusion_families import MINIMAX_H3_IMAGE_FAMILY_NAME, detect_family
 
     if fam is None or getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
         return None
-    return own_prequant_file(folder, filename) if pipeline_seed_supported(fam) else None
+    own = own_prequant_file(folder, filename) if pipeline_seed_supported(fam) else None
+    # A folder or file named after another family: its pipeline cannot take these weights.
+    if own is None or getattr(detect_family(own.base), "name", None) != fam.name:
+        return None
+    return own
 
 
 def is_own_file(path: Any) -> bool:

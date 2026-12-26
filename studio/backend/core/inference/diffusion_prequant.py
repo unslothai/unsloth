@@ -974,7 +974,7 @@ def resolve_prequant_source(
             location = path_override.base,
             filename = name,
             declared_filenames = (name,),
-            local_file = str(path_override),
+            local_file = path_override,
         )
     override = (path_override or "").strip()
     if override:
@@ -2775,9 +2775,8 @@ def _resolve_checkpoint_path(
             return None
         picked = getattr(source, "local_file", None)
         if picked:
-            if not os.path.isfile(picked):
-                raise FileNotFoundError(f"{os.path.basename(picked)} is no longer there")
-            return picked
+            from .diffusion_own_files import own_file_on_disk
+            return own_file_on_disk(picked)
         # Mirror first for every name, else an earlier name's Hub copy is downloaded.
         mirrored = _first_mirrored(
             source.location, names, lambda n: restricted_prequant_load_supported(scheme, n)

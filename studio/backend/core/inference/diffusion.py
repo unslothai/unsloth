@@ -8446,8 +8446,11 @@ class DiffusionBackend:
     ) -> None:
         """Base-access and variant refusals before eviction; fails open when offline or transient."""
         kind = resolve_model_kind(gguf_filename, model_kind)
+        own = own_file_for(fam, repo_id, gguf_filename) if kind == "single_file" else None
         if kind == "pipeline":
             base = repo_id
+        elif own is not None:
+            base = own_file_base(own, base_repo)
         else:
             base = _resolve_base_repo(repo_id, base_repo, fam, hf_token, gguf_filename)
         # Probe the ungated mirror the load fetches; the upstream id would reject gated picks.
@@ -11281,16 +11284,27 @@ class DiffusionBackend:
         kind = resolve_model_kind(gguf_filename, model_kind)
         own = own_file_for(fam, repo_id, gguf_filename) if kind == "single_file" else None
         if own is not None:
-            check_own_file_request(
-                own,
-                fam,
-                transformer_quant = load_kwargs.get("transformer_quant"),
-                has_lora = _has_active_lora(load_kwargs.get("loras")),
-                component_files = bool(
-                    load_kwargs.get("text_encoder_files") or load_kwargs.get("vae_file")
-                ),
-            )
-            repo_id, gguf_filename, kind = own_file_base(own, base_repo), None, "pipeline"
+            try:
+                check_own_file_request(
+                    own,
+                    fam,
+                    transformer_quant = load_kwargs.get("transformer_quant"),
+                    has_lora = _has_active_lora(load_kwargs.get("loras")),
+                    component_files = bool(
+                        load_kwargs.get("text_encoder_files") or load_kwargs.get("vae_file")
+                    ),
+                )
+                repo_id = own_file_base(own, base_repo)
+            except ValueError as exc:
+                # Reported, as below: a load would unload the current model first and then refuse.
+                return {
+                    "entries": [],
+                    "total_bytes": 0,
+                    "required_bytes": 0,
+                    "checkpoint_bytes": 0,
+                    "incompatible_reason": str(exc),
+                }
+            gguf_filename, kind = None, "pipeline"
             load_kwargs.update(transformer_quant = own.scheme, transformer_prequant_path = own)
         if kind == "pipeline":
             base = repo_id

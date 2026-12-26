@@ -22,7 +22,11 @@ from core.inference import diffusion as d  # noqa: E402
 from core.inference import diffusion_compat as compat  # noqa: E402
 from core.inference import diffusion_prequant as pq  # noqa: E402
 from core.inference.diffusion_families import detect_family  # noqa: E402
-from core.inference.diffusion_own_files import is_own_file, own_prequant_file  # noqa: E402
+from core.inference.diffusion_own_files import (  # noqa: E402
+    is_own_file,
+    own_file_for,
+    own_prequant_file,
+)
 from core.inference.prequant_safetensors import safetensors_prequant_supported  # noqa: E402
 from hub.services.models import account_access  # noqa: E402
 from models.inference import DiffusionLoadRequest  # noqa: E402
@@ -106,7 +110,7 @@ def _link_out(tmp_path):
     try:
         (tmp_path / "models" / "link.safetensors").symlink_to(target)
     except OSError:
-        pytest.skip("this host cannot make symlinks")
+        pytest.skip("symlinks need a privilege on this Windows host")
     return "link.safetensors"
 
 
@@ -115,7 +119,7 @@ def _link_to_pickle(tmp_path):
     try:
         (tmp_path / "models" / "link.safetensors").symlink_to(target)
     except OSError:
-        pytest.skip("this host cannot make symlinks")
+        pytest.skip("symlinks need a privilege on this Windows host")
     return "link.safetensors"
 
 
@@ -196,6 +200,68 @@ def test_the_picked_file_stands_in_for_the_hosted_one(picked):
     assert pq.resolve_prequant_source(fam, "int8", path_override = own, base_repo = BASE) is None
 
 
+def _sources(picked):
+    own = own_prequant_file(str(picked.parent), NAME)
+    source = pq.resolve_prequant_source(
+        detect_family(BASE), "fp8", path_override = own, base_repo = BASE
+    )
+    assert pq._resolve_checkpoint_path(source, None, scheme = "fp8") == str(own)
+    return source
+
+
+def test_a_file_replaced_by_a_link_after_the_check_is_not_opened(tmp_path, picked):
+    """The base may download for minutes in between; the folder's owner can put a link there meanwhile."""
+    source = _sources(picked)
+    private = _write(tmp_path / "private" / NAME)
+    picked.unlink()
+    try:
+        picked.symlink_to(private)
+    except OSError:
+        pytest.skip("symlinks need a privilege on this Windows host")
+    with pytest.raises(FileNotFoundError, match = "no longer the file that was picked"):
+        pq._resolve_checkpoint_path(source, None, scheme = "fp8")
+    model = pq.load_prequantized_transformer(
+        object, BASE, source, device = "cpu", dtype = None, scheme = "fp8"
+    )
+    assert model is None and "no longer the file" in pq.last_prequant_failure()
+
+
+def test_a_folder_replaced_by_a_link_after_the_check_is_not_opened(tmp_path, picked):
+    source = _sources(picked)
+    private = _write(tmp_path / "private" / NAME)
+    picked.parent.rename(tmp_path / "before")
+    try:
+        picked.parent.symlink_to(private.parent, target_is_directory = True)
+    except OSError:
+        pytest.skip("symlinks need a privilege on this Windows host")
+    with pytest.raises(FileNotFoundError):
+        pq._resolve_checkpoint_path(source, None, scheme = "fp8")
+
+
+def test_a_name_of_another_family_keeps_the_sentence(monkeypatch, tmp_path):
+    """FLUX.3 klein weights in a file named after Qwen-Image never go into a Qwen-Image pipeline."""
+    base, name = "black-forest-labs/flux-3-image-klein", "Qwen-Image-INT8.safetensors"
+    folder = str(_write(tmp_path / "models" / name, scheme = "int8", base_model_id = base).parent)
+    assert own_file_for(detect_family(base), folder, name) is not None
+    assert own_file_for(detect_family("Qwen/Qwen-Image"), folder, name) is None
+    backend = _plan_backend(monkeypatch, planned = "int8")
+    plan = backend.download_plan(folder, gguf_filename = name, model_kind = "single_file")
+    assert f"Pick {base}" in plan["incompatible_reason"]
+
+
+def test_access_is_checked_for_the_base_the_file_loads(monkeypatch, tmp_path):
+    """FLUX.1-dev is gated and FLUX.1-schnell, the family's default, is not."""
+    base = "black-forest-labs/FLUX.1-dev"
+    folder = str(_write(tmp_path / "models" / NAME, base_model_id = base).parent)
+    asked = []
+    monkeypatch.setattr(d, "_assert_base_repo_accessible", lambda repo, *a: asked.append(repo))
+    monkeypatch.setattr(d, "prefer_ungated_mirror", lambda repo, *a, **k: repo)
+    d.DiffusionBackend().preflight_base_access(
+        folder, detect_family(base), gguf_filename = NAME, model_kind = "single_file"
+    )
+    assert asked == [base]
+
+
 def test_the_header_checks_of_a_download_apply(picked):
     fam = detect_family(BASE)
     good = own_prequant_file(str(picked.parent), NAME)
@@ -253,6 +319,23 @@ def test_a_request_cannot_swap_the_picked_file(monkeypatch, tmp_path, picked):
 def test_what_the_file_cannot_do_is_said_before_anything_loads(monkeypatch, picked, asked, said):
     with pytest.raises(ValueError, match = said):
         _begin(monkeypatch, str(picked.parent), **asked)
+
+
+@pytest.mark.parametrize(
+    "asked,said",
+    [
+        ({"loras": [("style", 1.0)]}, "its weights are already quantized"),
+        ({"vae_file": "vae.safetensors"}, "separate text encoder or VAE files"),
+        ({"base_repo": "unsloth/Qwen-Image"}, "it cannot run with unsloth/Qwen-Image"),
+    ],
+)
+def test_the_plan_reports_a_refusal(monkeypatch, picked, asked, said):
+    """A plan that raises sends the page on to a load, which unloads the current model and then refuses."""
+    backend = _plan_backend(monkeypatch, planned = "fp8")
+    plan = backend.download_plan(
+        str(picked.parent), gguf_filename = NAME, model_kind = "single_file", **asked
+    )
+    assert plan["entries"] == [] and said in plan["incompatible_reason"]
 
 
 def test_a_file_of_an_older_build_is_said_before_anything_loads(monkeypatch, picked):
