@@ -308,7 +308,7 @@ def test_base_z_image_on_a_new_install_downloads_no_16_bit_weights_and_runs_in_i
     _write_gguf(hub / name, model)
     model.save_pretrained(str(hub / "transformer"))
     weights = "transformer/diffusion_pytorch_model.safetensors"
-    files = {str(f.relative_to(hub)): f for f in hub.rglob("*") if f.is_file()}
+    files = {f.relative_to(hub).as_posix(): f for f in hub.rglob("*") if f.is_file()}
     assert weights in files
 
     class _Hub:
