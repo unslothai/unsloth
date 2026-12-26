@@ -161,3 +161,24 @@ def test_the_repaired_template_is_saved(r1, tmp_path):
     tokenizer.save_pretrained(str(tmp_path))
     saved = PreTrainedTokenizerFast.from_pretrained(str(tmp_path)).chat_template
     assert saved == tokenizer.chat_template == _loaded(saved).chat_template
+
+
+@pytest.mark.parametrize("name", ["deepseek_r1_distill", "deepseek_r1_distill_v2"])
+def test_assistant_only_loss_trains_on_the_reasoning_field_of_r1(name):
+    trl_utils = pytest.importorskip("trl.chat_template_utils", exc_type = ImportError)
+    if not hasattr(trl_utils, f"{name}_training_chat_template"):
+        pytest.skip("this TRL has no such training template")
+    from unsloth.models._trl_tool_templates import patch_trl_tool_chat_templates
+
+    patch_trl_tool_chat_templates()
+    tokenizer = _loaded(getattr(trl_utils, f"{name}_chat_template"))
+    question = {"role": "user", "content": "Q"}
+    field = {"role": "assistant", "reasoning_content": "R", "content": "A"}
+    inline = {"role": "assistant", "content": "<think>\nR\n</think>\n\nA"}
+    training = trl_utils.get_training_chat_template(tokenizer)
+    texts = [
+        tokenizer.apply_chat_template([question, turn], chat_template = template, tokenize = False)
+        for turn in (field, inline)
+        for template in (training, tokenizer.chat_template)
+    ]
+    assert "<think>\nR\n</think>\n\nA" in texts[0] and set(texts) == {texts[0]}

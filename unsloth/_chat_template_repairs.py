@@ -75,6 +75,18 @@ def _reasoning_of_the_last_answer(template):
     return template[: cut.start()] + kept + template[cut.end() :]
 
 
+# TRL's R1 Distill template for assistant_only_loss keeps the reasoning inside an answer, but not the separate field.
+_TRL_R1_READS_CONTENT = (
+    "{%- set content = message['content'] %}{%- if content.startswith('<think>\\n') %}"
+)
+_TRL_R1_READS_REASONING = (
+    "{%- set content = message['content'] %}"
+    "{%- if message['reasoning_content'] and '</think>' not in content %}"
+    "{%- set content = '<think>\\n' + message['reasoning_content'] + '\\n</think>\\n\\n' + content %}{%- endif %}"
+    "{%- if content.startswith('<think>\\n') %}"
+)
+
+
 _LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
 # (text, repair): Apertus, Reka Flash 3, LLaVA 1.5.
 _ENDS_THE_LAST_ANSWER = (
@@ -105,6 +117,7 @@ _ENDS_THE_LAST_ANSWER = (
 def repaired_chat_template(template):
     """Also those only a training row needs."""
     template = _reasoning_of_the_last_answer(repaired_prompt_template(template))
+    template = template.replace(_TRL_R1_READS_CONTENT, _TRL_R1_READS_REASONING)
     for text, repaired in _ENDS_THE_LAST_ANSWER:
         if repaired not in template:
             template = template.replace(text, repaired)
