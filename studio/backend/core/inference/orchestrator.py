@@ -3247,7 +3247,7 @@ class InferenceOrchestrator:
         timeout: float = 30.0,
         screenshot: bool = True,
     ) -> Optional[int]:
-        """Prompt tokens a screenshot (or else a photo) of this size costs; None while busy or when the worker cannot count it."""
+        """Prompt tokens of a screenshot (else a photo) this size; None while busy or uncountable."""
         if getattr(self, "_managed_engine", None) is not None or self.active_model_name is None:
             return None
         generation, counts = self._image_token_counts

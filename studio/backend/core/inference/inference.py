@@ -1939,7 +1939,6 @@ class InferenceBackend:
         height: int,
         screenshot: bool = True,
     ) -> Optional[int]:
-        """Tokens a screenshot or photo this size adds; None without an image processor."""
         from PIL import Image
 
         processor = (self.models.get(self.active_model_name) or {}).get("processor")

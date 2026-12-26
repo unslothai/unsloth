@@ -482,7 +482,6 @@ def _research_pictures(run: dict) -> list[dict]:
     by_id = {message["id"]: message for message in list_chat_messages(run["threadId"])}
     urls: list[str] = []
     message = by_id.get(run["userMessageId"])
-    # The question's own, else those of the message before it. An older one rarely belongs to it.
     for _ in range(3):
         if urls or message is None:
             break
@@ -1261,7 +1260,6 @@ def _with_pictures(
     words = _RESEARCH_STATE.sub(r"\1{}\2", prompt["content"], count = 1)
     room = math.inf
     if window is not None:
-        # Past what leaves a full report, a picture takes the place of evidence.
         room = max(window, fixed + len(prompt["content"])) - fixed - len(words) + len(evidence)
     shown: list[dict] = []
     used = 0
@@ -1955,7 +1953,7 @@ class ResearchSupervisor:
         while loop.time() < deadline:
             await self._check_active(run["id"])
             await asyncio.sleep(_MODEL_WAIT_POLL_SECONDS)
-            # Any loaded model ends the wait, also when the call was routed to one kept alongside.
+            # Any loaded model ends the wait, even when routed to a kept-alongside one.
             if model_slots.in_slot(None, _local_model_ready):
                 return True
         return False
@@ -3613,7 +3611,7 @@ class ResearchSupervisor:
                     if not serving_model_reads_pictures():
                         break
                     await asyncio.to_thread(_count_pictures, pictures)
-                    # Read again: the model can be loaded or changed between the audit and the report.
+                    # Re-read: the model can be loaded or changed between audit and report.
                     loaded = _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run))
                     shown = _with_pictures(messages, pictures, notes, evidence, loaded)
                     if shown is messages:
