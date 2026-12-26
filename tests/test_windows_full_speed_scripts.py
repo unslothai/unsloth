@@ -97,6 +97,22 @@ def test_workers_are_asked_for_once(monkeypatch):
     W._cover_workers("no_such_package", asked.append)
 
 
+def test_a_users_own_studio_module_is_not_run(monkeypatch, tmp_path):
+    (tmp_path / "studio.py").write_text("raise SystemExit('ran')", encoding = "utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for name in [x for x in sys.modules if x.split(".")[0] == "studio"]:
+        monkeypatch.delitem(sys.modules, name)
+    covered = []
+    monkeypatch.setattr(W, "sys", types.SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(
+        W, "_cover_workers", lambda package, ask: covered.append((package, ask.__name__))
+    )
+    W.install()
+    assert covered == [
+        (x, "full_speed_without_window") for x in ("multiprocessing", "multiprocess")
+    ]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason = "other systems")
 def test_other_systems_do_nothing(monkeypatch):
     monkeypatch.setattr(W, "_cover_workers", lambda *a: pytest.fail("off Windows"))
