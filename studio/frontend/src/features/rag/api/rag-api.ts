@@ -6,7 +6,7 @@ import { apiUrl } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
-import { terminalJobStatus } from "../types/rag";
+import { folderJobHasWorkLeft, terminalJobStatus } from "../types/rag";
 import type {
   DocumentUploadResult,
   FolderSyncJob,
@@ -555,25 +555,71 @@ export function projectWorkCount(projectId: string): number {
 
 const MAX_FOLDER_JOB_READ_FAILURES = 20;
 
-const watchedFolderJobs = new Set<string>();
+interface WatchedFolderJob {
+  projectId: string;
+  read: boolean;
+  awaited: boolean;
+  holding: boolean;
+  changes: number;
+}
 
-export function watchProjectFolderJob(projectId: string, jobId: string): void {
-  if (watchedFolderJobs.has(jobId)) {
+const watchedFolderJobs = new Map<string, WatchedFolderJob>();
+
+function holdSends(projectId: string, watched: WatchedFolderJob, hold: boolean): void {
+  if (watched.holding === hold) return;
+  watched.holding = hold;
+  // Announce before releasing the gate, or a released send reads the cached "no sources".
+  if (!hold) announceProjectSourcesUpdated(projectId);
+  noteProjectWork(projectId, hold ? 1 : -1);
+}
+
+/** A `background` (timed) pass holds sends only while files are left; `holdUntilRead` also holds until the first read. */
+export function watchProjectFolderJob(
+  projectId: string,
+  jobId: string,
+  {
+    background = false,
+    holdUntilRead = false,
+  }: { background?: boolean; holdUntilRead?: boolean } = {},
+): void {
+  const known = watchedFolderJobs.get(jobId);
+  if (known) {
+    if (!background) known.awaited = true;
+    if (known.awaited || (holdUntilRead && !known.read)) holdSends(projectId, known, true);
     return;
   }
-  watchedFolderJobs.add(jobId);
-  noteProjectWork(projectId, 1);
+  const watched: WatchedFolderJob = {
+    projectId,
+    read: false,
+    awaited: !background,
+    holding: false,
+    changes: 0,
+  };
+  watchedFolderJobs.set(jobId, watched);
+  if (watched.awaited || holdUntilRead) holdSends(projectId, watched, true);
   void (async () => {
     // A failed read is not a finished job: the backend may be restarting.
     let consecutiveFailures = 0;
+    let announced = false;
     try {
       for (let attempt = 0; attempt < 600; attempt += 1) {
         try {
           const job = await getFolderSyncJob(jobId);
           consecutiveFailures = 0;
+          const changes =
+            (job.indexedFiles ?? 0) + (job.removedFiles ?? 0) + (job.renamedFiles ?? 0);
           if (terminalJobStatus(job.status)) {
+            announced = changes === watched.changes;
             break;
           }
+          watched.read = true;
+          if (!job.background) watched.awaited = true;
+          const hold = watched.awaited || folderJobHasWorkLeft(job);
+          if (!hold && !watched.holding && changes !== watched.changes) {
+            announceProjectSourcesUpdated(projectId);
+          }
+          watched.changes = changes;
+          holdSends(projectId, watched, hold);
         } catch (error) {
           // An answered 4xx means the job rows are gone.
           if (isRagClientError(error)) break;
@@ -586,9 +632,9 @@ export function watchProjectFolderJob(projectId: string, jobId: string): void {
       }
     } finally {
       watchedFolderJobs.delete(jobId);
-      // Announce first, or a released send reads cached "no sources".
-      announceProjectSourcesUpdated(projectId);
-      noteProjectWork(projectId, -1);
+      if (watched.holding) holdSends(projectId, watched, false);
+      // Each announcement reloads the list, which holds sends: not for a rescan that changed nothing.
+      else if (!announced) announceProjectSourcesUpdated(projectId);
     }
   })();
 }
@@ -598,24 +644,58 @@ const folderReconcileNotBefore = new Map<string, number>();
 /** Shorter than the backend scan interval, so periodic callers aren't skipped. */
 const FOLDER_RECONCILE_MIN_GAP_MS = 5000;
 
+interface FolderLookup {
+  holds: boolean;
+  done: Promise<void>;
+}
+
+const folderLookups = new Map<string, FolderLookup>();
+
+async function joinFolderLookup(projectId: string): Promise<void> {
+  for (const watched of watchedFolderJobs.values()) {
+    if (watched.projectId === projectId && !watched.read) holdSends(projectId, watched, true);
+  }
+  const lookup = folderLookups.get(projectId);
+  if (!lookup) return;
+  lookup.holds = true;
+  noteProjectWork(projectId, 1);
+  await lookup.done;
+  noteProjectWork(projectId, -1);
+}
+
+/** A `quiet` repeat does not hold sends, or a slow backend would hold them most of the time. */
 export async function reconcileProjectFolderJobs(
   projectId: string,
+  { quiet = false }: { quiet?: boolean } = {},
 ): Promise<void> {
   const now = Date.now();
-  if ((folderReconcileNotBefore.get(projectId) ?? 0) > now) return;
+  if ((folderReconcileNotBefore.get(projectId) ?? 0) > now) {
+    return quiet ? undefined : joinFolderLookup(projectId);
+  }
   folderReconcileNotBefore.set(projectId, now + FOLDER_RECONCILE_MIN_GAP_MS);
-  noteProjectWork(projectId, 1);
+  let finish!: () => void;
+  const lookup: FolderLookup = {
+    holds: !quiet,
+    done: new Promise<void>((resolve) => { finish = resolve; }),
+  };
+  folderLookups.set(projectId, lookup);
+  if (!quiet) noteProjectWork(projectId, 1);
   try {
     const folders = await listLinkedFolders({ type: "project", id: projectId });
     for (const folder of folders) {
       if (folder.activeJobId) {
-        watchProjectFolderJob(projectId, folder.activeJobId);
+        watchProjectFolderJob(projectId, folder.activeJobId, {
+          background: Boolean(folder.lastSyncedAt),
+          holdUntilRead: lookup.holds,
+        });
       }
     }
   } catch {
     folderReconcileNotBefore.delete(projectId);
   } finally {
-    noteProjectWork(projectId, -1);
+    if (folderLookups.get(projectId) === lookup) folderLookups.delete(projectId);
+    finish();
+    if (!quiet) noteProjectWork(projectId, -1);
   }
 }
 
