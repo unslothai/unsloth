@@ -2311,7 +2311,7 @@
 	try {
 		W.__sbArms = api;
 	} catch (e) {
-		/* if we cannot publish, the driver sees __sbArms undefined: the honest signal */
+		/* An unpublished API leaves __sbArms undefined for the driver. */
 	}
 
 	debug("installed", VERSION, "available:", available, "unavailable:", unavailable);

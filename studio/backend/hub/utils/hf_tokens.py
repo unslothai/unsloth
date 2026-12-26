@@ -176,7 +176,6 @@ def _is_probe_timeout(exc: BaseException) -> bool:
         if name in {"Timeout", "ReadTimeout", "ConnectTimeout", "ConnectionError"}:
             return True
         module = getattr(cls, "__module__", "") or ""
-        # Top-level package, not "httpx.": that prefix matched none of httpx's own.
         if module.split(".", 1)[0] in _UNREACHABLE_PACKAGES and (
             "Timeout" in name or name in _UNREACHABLE_EXC_NAMES
         ):
@@ -339,6 +338,7 @@ def _host_hf_credentials() -> "tuple[bool, tuple]":
     return (True, tuple(value for value in (ambient, saved) if value))
 
 
+# Without this record, repos fetched with a one-off X-Unsloth-HF-Token would read as public.
 _REQUEST_TOKEN_REPOS_SETTING_KEY = "hub_repos_fetched_with_a_request_token"
 
 
@@ -381,7 +381,7 @@ def note_repo_fetched_with_a_request_token(
             if len(recorded) >= _REQUEST_TOKEN_REPOS_MAX:
                 logger.debug("the request-token provenance map is full; not recording %s", key)
                 return None
-        # First record wins; decided inside the write transaction to avoid a concurrent-writer race.
+        # First record wins, decided inside the write transaction to avoid a race.
         entry = {"at": time.time(), "by": fetched_by}
         stored = _as_owner(
             upsert_app_setting_map_entry,
@@ -473,6 +473,7 @@ _HOST_CREDENTIAL_IDENTITIES_MAX = 64
 _noted_credential_identities: "set[str]" = set()
 
 
+# One-way: the ledger must never be readable back into a credential.
 def _credential_identity(token: str) -> str:
     return hashlib.sha256(
         b"unsloth-hf-credential-identity:" + token.encode("utf-8", "surrogatepass")
@@ -731,7 +732,7 @@ def _explicit_token_reaches_repo(
             allowed = None
         # Timed after the probe, or a stalled Hub memoizes an already expired entry.
         finished = time.monotonic()
-        # No elapsed-time denial: the budget covers the cold import, so slow is not denied.
+        # No elapsed-time denial: the budget also covers the cold import.
         expiry = finished + (
             _REPO_ACCESS_UNREACHABLE_TTL_S if allowed is None else _REPO_ACCESS_TTL_S
         )
@@ -967,7 +968,7 @@ def _wire_hf_token() -> Optional[str]:
 
 
 def _implicit_token_disabled() -> bool:
-    # huggingface_hub reads its import-time constant, not later env changes.
+    # huggingface_hub reads its import-time constant, not the live env.
     try:
         from huggingface_hub import constants
     except Exception:

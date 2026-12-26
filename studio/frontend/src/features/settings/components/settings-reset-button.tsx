@@ -15,7 +15,6 @@ export function SettingsResetButton({
   pristine: boolean;
   onReset: () => void;
   label: string;
-  /** For section headings. */
   size?: "sm";
   variant?: "outline" | "ghost";
   className?: string;

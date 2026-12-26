@@ -1235,6 +1235,14 @@ def _model_load_security_error(config: dict, load_target: str, hf_token: str | N
                 "security": decision.response_payload(),
             }
 
+    from core.inference.science_packages import (
+        add_what_model_code_imports,
+        add_what_model_types_import,
+    )
+
+    refusal = add_what_model_types_import(targets, hf_token)
+    if refusal:
+        return {"error": refusal}
     if not config.get("trust_remote_code", False):
         return None
 
@@ -1247,7 +1255,6 @@ def _model_load_security_error(config: dict, load_target: str, hf_token: str | N
         load_subdirs_by_target = consent_load_subdirs,
     )
     if not decision.blocked:
-        from core.inference.science_packages import add_what_model_code_imports
         refusal = add_what_model_code_imports(decision)
         return {"error": refusal} if refusal else None
     return {

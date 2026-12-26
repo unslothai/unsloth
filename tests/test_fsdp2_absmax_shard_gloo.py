@@ -502,9 +502,14 @@ def _check(results, world_size):
     assert writer["frozen_base_scales_equal"], writer
 
 
+def _needs_the_package():
+    if getattr(pytest.importorskip("bitsandbytes"), "__unsloth_shim__", False):
+        pytest.skip("needs the bitsandbytes package, this run has Unsloth's stand-in for it")
+
+
 @pytest.mark.parametrize("world_size", [2, 4])
 def test_absmax_sharded_with_bitsandbytes(world_size):
-    pytest.importorskip("bitsandbytes")
+    _needs_the_package()
     _check(_run(world_size, False), world_size)
 
 
@@ -513,7 +518,7 @@ def test_absmax_sharded_with_the_stand_in():
 
 
 def test_checkpoints_load_across_bitsandbytes_and_the_stand_in(tmp_path):
-    pytest.importorskip("bitsandbytes")
+    _needs_the_package()
     save_dir = str(tmp_path)
     results = [
         _spawn(_reload_worker, [(save_dir, shim)], shim)[0]["reload"]

@@ -149,7 +149,7 @@ def pair_refusal(pipe: Any, tokens: Optional[int] = None) -> Optional[str]:
 
 
 def _whole_linear(parts: list, dim: int, card: int, device: Any) -> Any:
-    """Builds the unsplit layer on `device` from both shards and makes card `card`'s row shard a view of it."""
+    """Builds the unsplit layer on `device`; card `card`'s row shard becomes a view of it."""
     import torch
     from torch import nn
 
@@ -204,7 +204,7 @@ def _whole_block(shards: list, card: int, device: Any) -> Any:
 
 
 def _detach_views(stack: Any) -> None:
-    """Gives the row shards their own storage again, so the whole weights can be freed."""
+    """Gives the row shards their own storage, so the whole weights can be freed."""
     import torch
     from torch import nn
 
@@ -373,7 +373,7 @@ def run(
     if state is None or layer_cache is None:
         return None
     if kv_cache_mode == "cached":
-        # decided at the prefill: these rows' prefix K/V exists only per row
+        # decided at the prefill: the prefix K/V exists only per row
         caches = stack._kv.get(layer_cache)
         if not isinstance(caches, RowCaches):
             return None

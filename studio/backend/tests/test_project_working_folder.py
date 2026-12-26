@@ -4,6 +4,7 @@
 import asyncio
 import os
 import base64
+import errno
 import hashlib
 import hmac
 import json
@@ -1105,28 +1106,265 @@ def test_a_sandboxed_users_folder_cannot_read_outside_it(env, repo_parent):
     platform.system() not in ("Linux", "Darwin"), reason = "needs bubblewrap or Seatbelt"
 )
 def test_a_sandboxed_users_folder_keeps_the_sandbox_home_out_of_git(env):
-    import subprocess
     from core.inference import os_sandbox
 
-    if not os_sandbox.capability_snapshot().available or not shutil.which("git"):
-        pytest.skip("needs the OS sandbox and git on this host")
-    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
-    subprocess.run([*git, "init", "-q"], cwd = env.repo, check = True)
-    subprocess.run([*git, "add", "main.py"], cwd = env.repo, check = True)
-    subprocess.run([*git, "commit", "-qm", "init"], cwd = env.repo, check = True)
-    _use_repo(env)
+    if not os_sandbox.capability_snapshot().available:
+        pytest.skip(reason = "needs the OS sandbox on this host")
+    _git_repo(env)
     _keep_sandbox(env)
-    code = "import os; p = os.path.expanduser('~/.cache/pip'); os.makedirs(p); open(p + '/x', 'w').write('x')"
-    env.tools.execute_tool("python", {"code": code}, session_id = "project-p1")
-    env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
-    status = subprocess.run(
-        ["git", "status", "--porcelain", "--untracked-files=all"],
-        cwd = env.repo,
-        capture_output = True,
-        text = True,
-        check = True,
-    ).stdout
-    assert ".cache" not in status
+    _write_from_a_tool(env, "python", ".cache/routes.json", ".cache/pip/x")
+    _write_from_a_tool(env, "terminal", ".cache/matplotlib/y")
+    assert (env.repo / ".cache/pip/x").is_file()
+    assert (env.repo / ".cache/matplotlib/y").is_file()
+    assert _uncommitted(env) == [".cache/routes.json"]
+
+
+@pytest.mark.skipif(
+    platform.system() not in ("Linux", "Darwin"), reason = "needs bubblewrap or Seatbelt"
+)
+def test_a_sandboxed_command_can_stage_its_output_without_its_cache(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    if not os_sandbox.capability_snapshot().available:
+        pytest.skip(reason = "needs the OS sandbox on this host")
+    if sys.platform == "linux":
+        from core.inference import sandbox_linux
+        monkeypatch.setattr(sandbox_linux, "_model_cache_binds", lambda workdir: {})
+    _git_repo(env, ".cache/uv/owned")
+    _keep_sandbox(env)
+    command = (
+        "mkdir -p .cache/pip && echo cache > .cache/pip/x && "
+        "echo project > .cache/uv/new && echo done > report.md && git add -A"
+    )
+    result = env.tools.execute_tool("terminal", {"command": command}, session_id = "project-p1")
+    assert (env.repo / ".cache/pip/x").is_file(), result
+    staged = _git(env, "diff", "--cached", "--name-only").splitlines()
+    assert staged == [".cache/uv/new", "report.md"], result
+
+
+def _git(env, *args):
+    git = ["git", "-C", str(env.repo), "-c", "user.email=t@t", "-c", "user.name=t", *args]
+    return subprocess.check_output(git, text = True)
+
+
+def _git_repo(env, *own):
+    if not shutil.which("git"):
+        pytest.skip(reason = "requires a Git repository")
+    for name in own:
+        (env.repo / name).parent.mkdir(parents = True, exist_ok = True)
+        (env.repo / name).write_text("own")
+    _git(env, "init", "-q")
+    _git(env, "add", "-f", "main.py", *own)
+    _git(env, "commit", "-qm", "init")
+    _use_repo(env)
+
+
+def _uncommitted(env):
+    status = _git(env, "status", "--porcelain", "--untracked-files=all")
+    return [line[3:] for line in status.splitlines()]
+
+
+def _write_from_a_tool(env, kind, *names, **options):
+    if kind == "terminal" and sys.platform == "win32":
+        pytest.skip(reason = "the Terminal command uses a POSIX shell")
+    if kind == "terminal":
+        lines = [f'mkdir -p "$(dirname "$HOME/{name}")"; echo x > "$HOME/{name}"' for name in names]
+        args = {"command": "; ".join(lines)}
+    else:
+        args = {
+            "code": "import os\n"
+            f"for name in {names!r}:\n"
+            "    path = os.path.join(os.environ['HOME'], name)\n"
+            "    os.makedirs(os.path.dirname(path), exist_ok = True)\n"
+            "    open(path, 'w').write('x')"
+        }
+    result = env.tools.execute_tool(kind, args, session_id = "project-p1", **options)
+    assert not result.startswith(("Execution error", "Exit code", "Blocked")), result
+
+
+_TOOL_LEFTOVERS = (
+    ".cache/pip/http-v2/x",
+    ".cache/matplotlib/x",
+    ".npm/_cacache/x",
+    ".rustup/settings.toml",
+    ".matplotlib/fontlist.json",
+    ".unsloth-packages/lib/x.py",
+    "Library/Caches/pip/x",
+    "npm-cache/_cacache/x",
+    "pip/Cache/http-v2/x",
+)
+
+
+@pytest.mark.parametrize("full_access", [False, True], ids = ["default", "full-access"])
+@pytest.mark.parametrize("kind", ["terminal", "python"])
+def test_caches_and_packages_of_a_call_stay_out_of_the_users_commit(env, kind, full_access):
+    _git_repo(env)
+    _write_from_a_tool(env, kind, "chart.png", *_TOOL_LEFTOVERS, disable_sandbox = full_access)
+    assert _uncommitted(env) == ["chart.png"]
+    _write_from_a_tool(env, kind, ".npm/_logs/y", ".cache/pip/y", disable_sandbox = full_access)
+    assert _uncommitted(env) == ["chart.png"]
+
+
+@pytest.mark.parametrize("kind", ["terminal", "python"])
+def test_a_cache_folder_of_the_users_own_keeps_its_place_in_the_commit(env, kind):
+    _git_repo(env)
+    own = [".cache/data.json", "Library/Caches/data.json"]
+    for name in own:
+        (env.repo / name).parent.mkdir(parents = True)
+        (env.repo / name).write_text("{}")
+    _write_from_a_tool(env, kind, ".cache/pip/x", ".cache/built/x", "Library/Caches/pip/x")
+    assert _uncommitted(env) == [".cache/built/x", *own]
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        ".unsloth-packages",
+        ".npm",
+        ".rustup",
+        ".yarn/berry",
+        ".bun/install",
+        ".cache/huggingface",
+        "npm-cache",
+        "pip",
+    ],
+)
+def test_new_files_in_a_folder_the_project_commits_are_listed(env, folder):
+    _git_repo(env, f"{folder}/own.tgz")
+    _write_from_a_tool(env, "python", f"{folder}/new.tgz", ".cache/pip/x")
+    assert _uncommitted(env) == [f"{folder}/new.tgz"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the Terminal command uses a POSIX shell")
+def test_a_cache_folder_a_command_brings_in_is_listed(env):
+    _git_repo(env)
+    _git(env, "checkout", "-qb", "site")
+    (env.repo / ".cache").mkdir()
+    (env.repo / ".cache" / "routes.json").write_text("{}")
+    _git(env, "add", "-f", ".cache")
+    _git(env, "commit", "-qm", "routes")
+    _git(env, "checkout", "-q", "-")
+    env.tools.execute_tool("terminal", {"command": "git checkout -q site"}, session_id = "project-p1")
+    _write_from_a_tool(env, "terminal", ".cache/more.json", ".cache/pip/x")
+    assert _uncommitted(env) == [".cache/more.json"]
+
+
+@pytest.mark.parametrize(
+    "name", [".cache/routes.json", "npm-cache/action.yml", "pip/cache/keys.json"]
+)
+def test_a_new_file_the_user_asked_for_is_listed(env, name):
+    _git_repo(env)
+    _write_from_a_tool(env, "python", name)
+    assert _uncommitted(env) == [name]
+
+
+def test_a_full_disk_costs_the_ignore_file_not_the_answer(env, monkeypatch):
+    _git_repo(env)
+    attempted = []
+
+    def full(fd, *args, **kwargs):
+        attempted.append(fd)
+        os.close(fd)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    code = "import os; os.makedirs('.npm/_logs'); print('the answer')"
+    real = env.tools._git_ignore_dir
+
+    def on_a_full_disk(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(env.tools.os, "fdopen", full)
+            real(*args)
+
+    monkeypatch.setattr(env.tools, "_git_ignore_dir", on_a_full_disk)
+    result = env.tools.execute_tool("python", {"code": code}, session_id = "project-p1")
+    assert attempted
+    assert "the answer" in result
+    assert not env.tools._workdir_calls
+
+
+def test_packages_an_older_version_left_in_the_users_folder_leave_the_commit(env):
+    _git_repo(env)
+    for name in (".unsloth-packages/lib/x.py", ".npm/_cacache/x", ".cache/pip/x"):
+        (env.repo / name).parent.mkdir(parents = True)
+        (env.repo / name).write_text("x")
+    _write_from_a_tool(env, "python", "chart.png")
+    assert _uncommitted(env) == ["chart.png"]
+
+
+def test_nested_caches_are_opened_from_the_project_root(env, monkeypatch):
+    _git_repo(env)
+    history = env.tools.file_history
+    opened = []
+    open_parent = history._open_parent
+
+    def record(root, rel, create_dirs):
+        opened.append((root, rel, create_dirs))
+        return open_parent(root, rel, create_dirs)
+
+    monkeypatch.setattr(history, "_open_parent", record)
+    _write_from_a_tool(env, "python", ".cache/pip/x")
+    assert (str(env.repo.resolve()), ".cache/pip/.gitignore", False) in opened
+    assert _uncommitted(env) == []
+
+
+def test_a_cache_folder_linked_from_elsewhere_is_left_alone(env, tmp_path):
+    _git_repo(env)
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "pip").mkdir(parents = True)
+    try:
+        (env.repo / ".cache").symlink_to(elsewhere, target_is_directory = True)
+    except OSError:
+        pytest.skip(reason = "creating directory symlinks is unavailable")
+    _write_from_a_tool(env, "python", "chart.png")
+    assert not (elsewhere / "pip" / ".gitignore").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the Terminal command uses a POSIX shell")
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_folder_put_in_the_place_of_the_linked_one_gets_no_ignore_files(env, linked):
+    _git_repo(env)
+    other = env.repo.with_name("other")
+    (other / ".npm").mkdir(parents = True)
+    (other / ".npm" / "notes.md").write_text("own")
+    subprocess.run(["git", "-C", str(other), "init", "-q"], check = True)
+    replace = f"ln -s {other} {env.repo}" if linked else f"mv {other} {env.repo}"
+    env.tools.execute_tool(
+        "terminal",
+        {"command": f"mv {env.repo} {env.repo}-moved && {replace}"},
+        session_id = "project-p1",
+        disable_sandbox = True,
+    )
+    assert (env.repo / ".npm" / "notes.md").exists()
+    assert not (env.repo / ".npm" / ".gitignore").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the Terminal command uses a POSIX shell")
+def test_a_call_moved_to_the_background_hides_its_caches_while_it_runs(env):
+    from core.inference import tool_tasks
+
+    _git_repo(env)
+    result = env.tools.execute_tool(
+        "terminal",
+        {"command": "mkdir -p ~/.npm/_logs; echo x > ~/.npm/_logs/x; sleep 60"},
+        timeout = 4,
+        session_id = "project-p1",
+        thread_id = "chat-1",
+        background_tasks = True,
+    )
+    (task,) = tool_tasks.thread_tasks("chat-1")
+    try:
+        assert task.running(), result
+        assert _uncommitted(env) == []
+    finally:
+        task.stop("user")
+        assert task.done.wait(30)
+
+
+def test_the_managed_folder_gets_no_ignore_files(env):
+    _write_from_a_tool(env, "python", ".cache/pip/x")
+    managed = Path(env.tools._get_project_workdir("project-p1"))
+    assert (managed / ".cache" / "pip" / "x").exists()
+    assert not list(managed.rglob(".gitignore"))
 
 
 def test_a_folder_reached_through_a_new_ancestor_link_is_not_followed(env):

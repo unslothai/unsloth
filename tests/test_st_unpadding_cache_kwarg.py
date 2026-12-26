@@ -16,7 +16,7 @@ _PATH = os.path.join(
 
 
 def _load():
-    # By path: importing unsloth needs an accelerator.
+    # By path: unsloth import needs an accelerator.
     spec = importlib.util.spec_from_file_location("_u_st_unpadding", _PATH)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod

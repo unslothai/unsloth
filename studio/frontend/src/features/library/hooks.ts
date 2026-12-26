@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { MAX_DOCUMENT_PREVIEW_BYTES } from "@/components/file-viewer";
-import { decodePeaks } from "@/features/audio/components/waveform-decode";
+import { DECODE_MAX_BYTES, decodePeaks } from "@/features/audio/components/waveform-decode";
 import { translate } from "@/i18n";
 import { subscribeLayoutScale } from "@/lib/layout-scale";
 import { type RefObject, useEffect, useState } from "react";
@@ -11,6 +11,7 @@ import {
   type LibraryItem,
   errorMessage,
   fetchLibraryBlob,
+  fetchLibraryPeaks,
   fetchLibraryStreamUrl,
   fetchLibraryThumbnail,
 } from "./api";
@@ -108,16 +109,19 @@ export function useLibraryDocument(
   return { file: current?.file ?? null, error: current?.error ?? null };
 }
 
-const MAX_PEAKS_BYTES = 60 * 1024 * 1024;
-
 export function useLibraryAudioPeaks(item: LibraryItem, enabled: boolean): number[] | null {
   const key = itemVersion(item);
   const [state, setState] = useState<{ key: string; peaks: number[] | null } | null>(null);
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    fetchLibraryBlob(item, item.contentType, MAX_PEAKS_BYTES)
-      .then(decodePeaks)
+    const serverPeaks = streamsPreview(item.id, "audio") ? () => fetchLibraryPeaks(item) : undefined;
+    fetchLibraryBlob(item, item.contentType, DECODE_MAX_BYTES)
+      .catch((error: unknown) => {
+        if (error instanceof LibraryFileTooLarge) return null;
+        throw error;
+      })
+      .then((blob) => decodePeaks(blob, serverPeaks))
       .then(
         ({ peaks }) => !cancelled && setState({ key, peaks }),
         () => !cancelled && setState({ key, peaks: null }),

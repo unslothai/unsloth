@@ -2932,7 +2932,10 @@ def _folder_fallback_file_key(model_id: str, ignoring: Optional[str] = None) -> 
     import os
 
     from core.inference.model_ids import hf_cache_repo_id
+    from utils.paths.storage_roots import share_outside_account
 
+    if share_outside_account(model_id):
+        return None
     split = split_quant_suffix(model_id)
     # A real file such as ``M:Q6_K.gguf`` is not a folder selector.
     if split is None and not os.path.lexists(model_id):
@@ -4562,6 +4565,7 @@ class TrustedToolFoldersResponse(BaseModel):
 class ChatMemoryPayload(BaseModel):
     enabled: Optional[StrictBool] = None
     text: Optional[StrictStr] = None
+    base_text: Optional[StrictStr] = None
 
 
 class ChatMemoryResponse(BaseModel):
@@ -4734,6 +4738,8 @@ class LanAccessResponse(BaseModel):
     state: Literal["off", "online", "error"]
     urls: list[str] = []
     public_urls: list[str] = []
+    silent_urls: list[str] = []
+    firewall_program: Optional[str] = None
     error: Optional[str] = None
     auto_start: bool
 
@@ -5036,9 +5042,11 @@ def update_chat_memory(
 
     try:
         if payload.text is not None:
-            agents_md.write_memory(payload.text)
+            agents_md.write_memory(payload.text, base = payload.base_text)
         if payload.enabled is not None:
             agents_md.set_memory_enabled(payload.enabled)
+    except agents_md.MemoryChanged as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
     except (ValueError, OSError, RetiredAccountError) as exc:
         raise log_and_http_error(
             exc,

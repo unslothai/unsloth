@@ -122,6 +122,7 @@ export { branchSignature, refreshContextUsage } from "./utils/refresh-context-us
 export { contextBreakdownKey, contextBreakdownScope } from "./utils/context-breakdown-key";
 export {
   ChatComposerFocusableContext,
+  mcpToolOnlyEnabled,
   pythonToolRunsInStudio,
   useChatActive,
   useInComparePane,
@@ -130,6 +131,8 @@ export {
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
 export { syncShownThreadScroll, syncThreadScroll } from "./thread-scroll-flag";
+export { lacksPythonCopy } from "./sandbox-attachments";
+export { isMcpToolOnly } from "./api/mcp-image";
 export {
   CHAT_RAG_CAPTION_KEY,
   CHAT_RAG_OCR_KEY,
@@ -225,6 +228,7 @@ export {
   useRewindDialogStore,
 } from "./stores/rewind-dialog-store";
 export {
+  collectHiddenTurnIds,
   collectRewindTurnIds,
   defaultRewindMode,
   isRewindCommand,
@@ -657,6 +661,9 @@ export {
   publishDraft,
   subscribeDraft,
   composerDraftKey,
+  draftMemoryIsOff,
+  moveDraftMemoryOff,
+  saveDraftFiles,
   composerPasteDraftKey,
   readComposerDraft,
   readPasteDraft,

@@ -50,6 +50,7 @@ class MovedFiles:
     _placed: set[str] = field(default_factory = set)
     _replaced: dict[str, tuple[str, str]] = field(default_factory = dict)  # path -> backup, digest
     _rows: list[tuple] = field(default_factory = list)
+    _attachment_edits: list[tuple] = field(default_factory = list)
     _seen: dict[str, Optional[str]] = field(default_factory = dict)
     _source: str = ""
     _since: int = 0
@@ -68,6 +69,8 @@ class MovedFiles:
                     self.put_back(self._replaced[rel][0], rel)
 
     def finish(self) -> None:
+        for edit in self._attachment_edits:
+            _history("copy_attachment_edit", *edit)
         for rel, (spare, digest) in self._replaced.items():
             with contextlib.suppress(OSError):
                 self._drop(spare, self._unedited(spare, digest), rel)
@@ -178,7 +181,8 @@ def bring_edits(project_id: str, folder: Optional[str]) -> None:
                 # Another program may be in the middle of saving.
                 time.sleep(1)
             with contextlib.suppress(OSError, tools.SandboxUploadExists):
-                _copy_in(path, target, rel, stamp)
+                copied = _copy_in(path, target, rel, stamp)
+                _history("copy_attachment_edit", left, rel, target, rel, copied)
                 if folder:
                     tools._git_ignore_dir(os.path.join(target, tools._ATTACHMENTS_DIR))
     except Exception:  # noqa: BLE001
@@ -194,12 +198,14 @@ def _tool_in(root: str) -> bool:
     return any(is_path_within(os.path.realpath(at), root, allow_root = True) for at in folders)
 
 
-def _copy_in(path: str, target: str, rel: str, stamp: Optional[str]) -> None:
+def _copy_in(path: str, target: str, rel: str, stamp: Optional[str]) -> str:
     from core import library
     from core.inference import tools
 
+    digest = hashlib.sha256()
+
     def chunks() -> Iterator[bytes]:
-        yield from _chunks(source, hashlib.sha256())
+        yield from _chunks(source, digest)
         if tools._spill_stamp(path) != stamp:
             raise tools.SandboxUploadExists(path)
 
@@ -208,6 +214,7 @@ def _copy_in(path: str, target: str, rel: str, stamp: Optional[str]) -> None:
         with library._open_regular(path) as source:
             tools._install_upload(target, rel, chunks(), overwrite = False)
             _keep_mode_and_time(source, os.path.join(target, *rel.split("/")))
+            return digest.hexdigest()
     finally:
         tools._call_finished(token)
 
@@ -239,7 +246,8 @@ def edits_outlive(root: str, project_id: str) -> dict[str, str]:
                 for name in _numbered(rel):
                     there = os.path.join(home, *name.split("/"))
                     if not os.path.lexists(there):
-                        _copy_in(path, home, name, files[folder][rel])
+                        copied = _copy_in(path, home, name, files[folder][rel])
+                        _history("copy_attachment_edit", folder, rel, home, name, copied)
                     elif not digest or tools._file_digest(there) != digest:
                         continue
                     break
@@ -271,10 +279,12 @@ def note_generated(session_id: Optional[str], result: str) -> None:
     if not (turn and files and session_id and session_id.startswith(tools._PROJECT_SESSION_PREFIX)):
         return
     folder = tools.get_sandbox_workdir(session_id)
+    names = [made["name"] for made in json.loads(files.partition("\n")[0])]
     rows = [
         (session_id, rel, tools._file_digest(os.path.join(folder, rel)) or "", _another(rel))
-        for rel in (made["name"] for made in json.loads(files.partition("\n")[0]))
+        for rel in names
     ]
+    _history("note_written", turn[0], folder, turn[1], names, *tools._history_walk(folder))
     _history("note_moved", turn[0], rows, session_id, _history("latest") or 0)
 
 
@@ -411,6 +421,8 @@ def _copy_files(
                     continue
                 if placed in moved._made:
                     room -= size
+                if hidden:
+                    moved._attachment_edits.append((root, rel, dest, placed, digest, thread_id))
                 if placed != _path_of(name):
                     moved.renamed[rel] = placed
                 text = digest if mine(digest) else file_history.OTHERS + digest

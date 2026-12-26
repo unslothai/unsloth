@@ -19,6 +19,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   cancelRecipeJob,
+  confirmImportedCommands,
   createRecipeJob,
   getRecipeJobDataset,
   isRecipeJobRunning,
@@ -264,7 +265,7 @@ async function localSelectionMatchesResident(input: {
   }
 }
 
-/** llama.cpp echoes n_ctx while Auto and MLX does not, so only a pinning request counts. */
+/** Only MLX's context request counts: llama.cpp echoes n_ctx under Auto. */
 function contextIntent(
   value: number | null | undefined,
   isMlx: boolean | null | undefined,
@@ -692,7 +693,6 @@ export function useRecipeExecutions({
   );
   const payloadErrorMessage = payloadResult.errors[0] ?? "Invalid payload.";
 
-  // A run outlives the page it was started on; only the recipe on screen may be touched.
   const whenOpen = useCallback(
     (update: () => void): void => {
       if (useRecipeExecutionsStore.getState().recipeId === recipeId) {
@@ -953,6 +953,17 @@ export function useRecipeExecutions({
 
       const payload = readExecutablePayload();
       if (!payload) {
+        return false;
+      }
+
+      try {
+        if (!(await confirmImportedCommands(payload.recipe.mcp_providers))) {
+          return false;
+        }
+      } catch (error) {
+        const message = toErrorMessage(error, "Request failed.");
+        setRunErrors([message]);
+        toastError(`${executionLabel(kind)} failed`, message);
         return false;
       }
 

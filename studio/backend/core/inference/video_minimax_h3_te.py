@@ -16,6 +16,7 @@ from .diffusion_convrot import (  # noqa: F401  (re-export: callers and tests na
     rotate_convrot_activation,
 )
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 # Not H3_COMPONENT_REPO: the VAEs moved to the GGUF mirror, the conditioner did not.
 H3_TE_QUANT_REPO = "unsloth/MiniMax-H3-FP8"
@@ -348,7 +349,7 @@ def h3_te_unread_bytes(shape: Optional[dict] = None, *, bytes_per_param: int = 2
         2 * hidden * c["num_attention_heads"] * head_dim  # q, o
         + 2 * hidden * c["num_key_value_heads"] * head_dim  # k, v
         + 3 * hidden * c["intermediate_size"]  # gate, up, down
-        + 2 * hidden  # input / post-attention norms
+        + 2 * hidden
         + 2 * head_dim  # q / k norms
     )
     unread_layers = max(0, c["num_hidden_layers"] - H3_TE_READ_LAYER)
@@ -722,7 +723,7 @@ def h3_te_pin_allowed(
     device: Any = None,
     spare_bytes: int = 0,
 ) -> bool:
-    """Whether to pin a payload whole, leaving spare_bytes free; honors group switch and Windows/WSL cap; never raises."""
+    """Whether to pin a payload whole, leaving spare_bytes free; honors group switch, Win/WSL cap; never raises."""
     try:
         import os
 
@@ -888,6 +889,7 @@ def pin_module_in_place(
             arena[0] = min(arena[0], _round_up(arena[1], _PIN_PAGE))
     placed = []
     for size, _used, entries in arenas:
+        raise_if_load_stopped()
         fill = functools.partial(_fill_arena, entries = entries)
         if _arena_factory is not None:
             arena = _arena_factory(size)
@@ -1141,6 +1143,7 @@ def stream_h3_text_encoder(
         try:
             pinned_bytes = pin_module_in_place(text_encoder, skip = (table,))
         except Exception as exc:  # noqa: BLE001 -- pinned host RAM refused: stream unpinned
+            raise_if_load_stopped()
             if logger is not None:
                 logger.warning("video.h3_te_stream: pinning failed, streaming unpinned: %s", exc)
             pin = False
@@ -1187,6 +1190,7 @@ def stream_h3_text_encoder(
         _pin_vision_embedding_device(target)
     except Exception as exc:  # noqa: BLE001 -- keep the rotation
         _remove_group_offload_hooks(target)
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning(
                 "video.h3_te_stream: group offloading refused, keeping the rotation: %s", exc
@@ -1358,6 +1362,7 @@ def keep_h3_te_resident(
             )
         return mib
     except Exception as exc:  # noqa: BLE001 -- the mapping still works
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning("video.h3_te_resident: kept the mapping: %s", exc)
         return 0
@@ -1472,8 +1477,8 @@ class _MappedLayerReadAhead:
             room = (available << 20) - int(TE_PAGE_KEEP_MARGIN_GB * 1e9)
             self._outgrows = sum(sizes) > max(0, room)
             if not self._outgrows:
-                return  # the page cache holds them all, or none is mapped
-        # No pin budget is asked: the ring takes the place of the 128 MiB pin each large weight gets without it.
+                return
+        # No pin budget is asked: the ring replaces the 128 MiB pin each large weight gets without it.
         self.reader = read_ahead(self, [(host, True) for row in hosts for host in row], device)
         for row in groups:
             for group in row:
@@ -1531,7 +1536,15 @@ def _copy_host_tensors_(
         return out
 
     with torch.no_grad(), ThreadPoolExecutor(_H3_TE_COPY_THREADS) as pool:
-        fresh = list(pool.map(lambda e: _fresh(e[2]), entries))
+        jobs = [pool.submit(_fresh, e[2]) for e in entries]
+        fresh = []
+        try:
+            for job in jobs:
+                raise_if_load_stopped()
+                fresh.append(job.result())
+        except BaseException:
+            pool.shutdown(wait = False, cancel_futures = True)
+            raise
     copied = 0
     with torch.no_grad():
         for (group, tensor, host), new in zip(entries, fresh):

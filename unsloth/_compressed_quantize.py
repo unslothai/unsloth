@@ -60,8 +60,7 @@ def compressed_ignore_patterns(config):
 
 
 def _ignored_layers(config, model, scheme):
-    """`compressed_ignore_patterns` and the layers whose rows do not divide into the groups of `scheme`, for which
-    llm-compressor would refuse the whole export: Muse Glimmer's 1176 pixels a patch."""
+    """Also ignores layers whose rows don't divide into the scheme's groups, else llm-compressor refuses export."""
     import torch
 
     ignore = compressed_ignore_patterns(config)
@@ -307,8 +306,7 @@ def _pack_fp4_to_uint8(x):
 
 
 def _search_scales_in_pieces():
-    """On the CPU, search the scales of a weight in pieces that fit its caches, one per thread: same scales, faster. Only
-    where every candidate is tried: a search that stops early decides that for the whole weight. True if swapped in."""
+    """Searches CPU weight scales in per-thread pieces, only where all candidates are tried; True if swapped in."""
     import inspect
     from concurrent.futures import ThreadPoolExecutor
 
@@ -517,8 +515,7 @@ def _pack_when_saving():
 
 
 def _rounded_for_lora(name, module, factors, rounding):
-    """The weight of `module`, merged with the LoRA in the open file `factors`, on the grid of its scales so that the LoRA
-    survives; None where round to nearest keeps it."""
+    """The LoRA-merged weight on its scales' grid, so the LoRA survives; None where round to nearest keeps it."""
     weight, grid = module.weight, _grid(module, rounding)
     A, B = (factors.get_tensor(f"{name}.lora_{x}").to(weight.device) for x in "AB")
     if grid is None or tuple(weight.shape) != (B.shape[0], A.shape[1]):

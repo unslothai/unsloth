@@ -8,6 +8,7 @@ import json
 import re
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from core import research_runs as worker
@@ -57,6 +58,8 @@ def research_home(tmp_path, monkeypatch):
 def _create(
     rag_scope = None,
     queries = ("similar tools",),
+    provider = None,
+    question = QUESTION,
     **budgets,
 ):
     research_db.create_run(
@@ -67,10 +70,10 @@ def _create(
         assistant_message_id = None,
         config = {
             "model": "local-model",
-            "inferenceRequest": {"model": "local-model"},
+            "inferenceRequest": {"model": "local-model", **(provider or {})},
             "ragScope": rag_scope,
             "instructions": "",
-            "question": QUESTION,
+            "question": question,
             "budgets": {
                 "maxSteps": 8,
                 "maxSources": 40,
@@ -93,6 +96,7 @@ def _process(
     pages = (("text", LINKED, BODY),),
     documents = "",
     context_length = None,
+    respond = None,
 ):
     calls: list[dict] = []
     prompts: dict[str, list[tuple[str, str]]] = {}
@@ -112,6 +116,8 @@ def _process(
     async def fake_stream_completion(run, messages, **kwargs):
         phase = kwargs.get("phase")
         prompts.setdefault(phase, []).append((messages[0]["content"], messages[1]["content"]))
+        if respond and (reply := respond(phase, messages[1]["content"])):
+            return reply
         if phase == "decision":
             reply = next(replies, FINISH)
             return reply if isinstance(reply, str) else json.dumps(reply), "", "stop", None
@@ -481,3 +487,193 @@ def test_the_note_stays_out_of_a_code_block_the_report_was_cut_in(cut, closing):
 
     body = f"{cut}\n{closing}" if closing else cut
     assert noted == f"{body}\n\n*Read only in part, because of length: {CITED}*"
+
+
+READ_TO_THE_END = [_fetch(start = start) for start in (12000, 24000, 36000)]
+REPORTS = ("synthesis", "synthesis_recovery")
+LEASE = "承租人应当提前三十天书面通知出租人。\n"
+
+
+def _evidence(prompt):
+    return prompt.split("<untrusted_evidence>\n")[1].split("\n</untrusted_evidence>")[0]
+
+
+def _paragraphs(text):
+    return re.findall(r"Paragraph (\d{4})\.", text)
+
+
+@pytest.mark.parametrize("context_length", [65_536, 131_072])
+@pytest.mark.parametrize("resumed", [False, True])
+def test_a_page_read_to_its_end_reaches_the_report_whole(
+    research_home, monkeypatch, context_length, resumed
+):
+    _create()
+    _, _, prompts = _process(monkeypatch, READ_TO_THE_END, context_length = context_length)
+    if resumed:
+        _resume()
+        _, _, prompts = _process(monkeypatch, [FINISH], context_length = context_length)
+
+    assert _paragraphs(_evidence(prompts["synthesis"][0][1])) == _paragraphs(BODY)
+    assert len(_evidence(prompts["synthesis_audit"][0][1])) <= worker._MAX_SYNTHESIS_EVIDENCE_CHARS
+
+
+SERVER = {"providerType": "llama_cpp", "providerId": "c1", "externalModel": "m"}
+
+
+@pytest.mark.parametrize("context_length", [None, 8_192, 16_384, 24_576, 32_768])
+@pytest.mark.parametrize("provider", [None, SERVER, {**SERVER, "maxOutputTokensPublished": 2_048}])
+def test_windows_up_to_32768_keep_the_old_limit(
+    research_home, monkeypatch, context_length, provider
+):
+    _create(provider = provider)
+    page = "The survey covers every single place in the whole country " * 1_000
+    _, _, prompts = _process(
+        monkeypatch,
+        READ_TO_THE_END,
+        pages = [("text", LINKED, page)],
+        context_length = context_length,
+    )
+
+    for phase in ("synthesis_audit", "synthesis"):
+        assert len(_evidence(prompts[phase][0][1])) <= worker._MAX_SYNTHESIS_EVIDENCE_CHARS
+
+
+def _dense_audit(phase, _prompt):
+    if phase == "synthesis_audit":
+        return json.dumps({"outline": [LEASE * 20] * 16}), "", "stop", None
+
+
+def _seed_dense_chat():
+    answer = {"id": "a0", "threadId": "thread-1", "role": "assistant", "createdAt": 1}
+    user = studio_db.get_chat_message("thread-1", "user-1")
+    for index in range(3):
+        text = [{"type": "text", "text": (LEASE * 300)[:3_900]}]
+        parent = f"a{index - 1}" if index else None
+        studio_db.upsert_chat_message(
+            {**answer, "id": f"a{index}", "parentId": parent, "content": text}
+        )
+    studio_db.upsert_chat_message({**user, "parentId": "a2"})
+
+
+def _seed_dense_file():
+    user = studio_db.get_chat_message("thread-1", "user-1")
+    file = {"id": "f", "name": "lease.txt", "content": [{"type": "text", "text": LEASE * 600}]}
+    studio_db.upsert_chat_message({**user, "attachments": [file]})
+
+
+@pytest.mark.parametrize("context_length", [65_536, 131_072])
+@pytest.mark.parametrize("line", [LEASE, "2024-05-17,8431.20,77\n"])
+@pytest.mark.parametrize("beside", ["nothing", "chat", "file", "check", "question"])
+def test_dense_pages_leave_room_for_a_full_report(
+    research_home, monkeypatch, context_length, line, beside
+):
+    {"chat": _seed_dense_chat, "file": _seed_dense_file}.get(beside, lambda: None)()
+    question = f"{QUESTION} {LEASE * 400}" if beside == "question" else QUESTION
+    _create(question = question, maxSteps = 12)
+    _, _, prompts = _process(
+        monkeypatch,
+        [_fetch(start = start) for start in range(12_000, 132_000, 12_000)],
+        pages = [("text", LINKED, line * 12_000)],
+        context_length = context_length,
+        respond = _dense_audit if beside == "check" else None,
+    )
+
+    prompt = "".join(prompts["synthesis"][0])
+    letters = sum(char.isascii() and (char.isalpha() or char == " ") for char in prompt)
+    tokens = letters / 3 + len(prompt) - letters
+    assert tokens + worker._SYNTHESIS_MAX_TOKENS <= context_length + 500
+    if context_length > 65_536:
+        assert len(_evidence(prompts["synthesis"][0][1])) > worker._MAX_SYNTHESIS_EVIDENCE_CHARS
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("context exceeded"),
+        worker.ModelFirstOutputTimeout("too slow"),
+        worker.ModelWallClockTimeout("over the time limit"),
+    ],
+)
+def test_a_refused_long_report_is_asked_for_again_with_the_old_limit(
+    research_home, monkeypatch, error
+):
+    def respond(phase, prompt):
+        if phase == "synthesis" and len(prompt) > 40_000:
+            raise error
+
+    _create()
+    finished, _, prompts = _process(
+        monkeypatch, READ_TO_THE_END, context_length = 65_536, respond = respond
+    )
+
+    assert finished["status"] == "completed"
+    whole, again = (_evidence(prompt) for _, prompt in prompts["synthesis"])
+    assert _paragraphs(whole) == _paragraphs(BODY)
+    assert len(again) <= worker._MAX_SYNTHESIS_EVIDENCE_CHARS
+
+
+@pytest.mark.parametrize("decisions, asked", [(READ_TO_THE_END, 2), ([FINISH], 1)])
+def test_a_model_that_refuses_everything_is_not_asked_for_ever(
+    research_home, monkeypatch, decisions, asked
+):
+    reports = []
+
+    def respond(phase, _prompt):
+        if phase in REPORTS:
+            reports.append(phase)
+            if len(reports) > 5:
+                pytest.fail("asked for ever")
+            raise RuntimeError("refused")
+
+    _create()
+    finished, _, _ = _process(monkeypatch, decisions, context_length = 65_536, respond = respond)
+
+    assert finished["status"] == "failed"
+    assert len(reports) == asked
+
+
+def test_pages_are_shortened_before_a_file(research_home, monkeypatch):
+    file = "Clause. The tenant pays the rent in time. " * 700
+
+    def respond(phase, prompt):
+        if phase == "synthesis" and len(_evidence(prompt)) > worker._MAX_SYNTHESIS_EVIDENCE_CHARS:
+            raise RuntimeError("context exceeded")
+
+    user = studio_db.get_chat_message("thread-1", "user-1")
+    attachment = {"id": "f", "name": "lease.txt", "content": [{"type": "text", "text": file}]}
+    studio_db.upsert_chat_message({**user, "attachments": [attachment]})
+    _create()
+    finished, _, prompts = _process(
+        monkeypatch, READ_TO_THE_END, context_length = 65_536, respond = respond
+    )
+
+    assert finished["status"] == "completed"
+    assert [file.strip() in prompt for _, prompt in prompts["synthesis"]] == [True, True]
+
+
+@pytest.mark.parametrize(
+    "written, total, kept",
+    [(1_200, 65_536, False), (1_200, 60_000, False), (16_384, 40_000, True)],
+    ids = ["window full", "cut early", "report at its own limit"],
+)
+def test_a_report_without_room_is_written_again_with_the_old_limit(
+    research_home, monkeypatch, written, total, kept
+):
+    def respond(phase, _prompt):
+        if phase == "synthesis":
+            usage = {"prompt_tokens": total - written, "completion_tokens": written}
+            return "## Findings\n\nThe survey", "", "length", {**usage, "total_tokens": total}
+        if phase == "synthesis_recovery":
+            return f"## Findings\n\nThe survey is long [survey]({LINKED}).", "", "stop", None
+
+    _create()
+    finished, _, prompts = _process(
+        monkeypatch, READ_TO_THE_END, context_length = 65_536, respond = respond
+    )
+
+    [(_, first)], [(_, second)] = prompts["synthesis"], prompts["synthesis_recovery"]
+    assert _paragraphs(_evidence(first)) == _paragraphs(BODY)
+    assert (_evidence(second) == _evidence(first)) is kept
+    assert kept or len(_evidence(second)) <= worker._MAX_SYNTHESIS_EVIDENCE_CHARS
+    assert "The survey is long" in finished["report"]
+    assert "Incomplete report" not in finished["report"]

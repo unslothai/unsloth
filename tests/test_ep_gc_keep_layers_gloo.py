@@ -58,6 +58,7 @@ def _planner_ns():
         "math": __import__("math"),
         "logger": logging.getLogger("test_ep_gc_keep_layers_gloo"),
         "find_decoder_layers": _decoder_layers,
+        "attention_used_in_training": lambda model_type, attn: attn,
     }
     for n in ast.parse(src).body:
         if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and (

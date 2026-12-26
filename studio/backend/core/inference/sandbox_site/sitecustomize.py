@@ -162,7 +162,7 @@ def _record_sidecar(cwd, source, target):
 
 
 def _is_creating_mode(mode):
-    """r+ must not trip the write fallback, which would corrupt an unrelated same-basename file."""
+    """r+ must not trip the write fallback, which could corrupt an unrelated file."""
     return isinstance(mode, str) and any(c in mode for c in ("w", "a", "x"))
 
 
@@ -212,7 +212,6 @@ def _remap(path, notify = True):
         return path
     if not isinstance(text, str):
         return path
-    # Windows renders Path("/mnt/data/x") with backslashes.
     windows = os.sep == "\\"
     if windows:
         text = text.replace("\\", "/")
@@ -293,7 +292,6 @@ def _install():
         pathlib.Path.mkdir = _path_mkdir
 
     builtins.open = _open
-    # pathlib calls io.open directly.
     io.open = _io_open
     # Path.touch() calls os.open directly.
     os.open = _os_open
@@ -431,7 +429,7 @@ _PIP_VALUE_OPTIONS = (
 _PIP_VALUE_SHORTS = "Ccefirt"
 
 
-# Exact flags that are also prefixes of a value option: optparse takes the exact match.
+# Exact flags that also prefix a value option: optparse takes the exact match.
 _PIP_PREFIX_FLAGS = ("--pre", "--upgrade")
 
 
@@ -491,7 +489,7 @@ def _cli_locations():
                 ):
                     found[full[2:]] = value if eq else argv[at + 1]
             continue
-        # -t DIR, -tDIR, or clustered after no-operand flags (-qt DIR).
+        # -t may be clustered after no-operand flags (-qt DIR).
         for j, flag in enumerate(arg[1:], 1):
             if flag == "t":
                 found["target"] = arg[j + 1 :] or argv[at + 1]
@@ -685,7 +683,7 @@ def _save_shown_charts(plt):
     from matplotlib.backend_bases import FigureManagerBase
     from matplotlib.figure import Figure
 
-    # Agg has no window: show() saves into HOME, the tool folder the chat lists, also after a cd.
+    # Agg has no window: show() saves into HOME, the tool folder the chat lists.
     home = os.path.realpath(os.environ.get("HOME") or os.getcwd())
     # figure -> (chart path, stamp), or ("", None) once the code saved it.
     charts = weakref.WeakKeyDictionary()
@@ -762,7 +760,6 @@ def _save_shown_charts(plt):
             try:
                 path = os.fspath(fname)
                 if not (kwargs.get("format") or os.path.splitext(path)[1].strip(".")):
-                    # as matplotlib does
                     path = f"{path.rstrip('.')}.{self.canvas.get_default_filetype()}"
                 _saved_by_code(self, path, unchanged)
             except Exception:  # noqa: BLE001
@@ -970,7 +967,7 @@ def _route_pip(is_pip = None):
         ):
             global _chat_prefix
             _chat_prefix = prefix
-            # Only pip gets PIP_PREFIX: children of other processes (venv --upgrade-deps) must not inherit it.
+            # Only pip gets PIP_PREFIX: children of other processes must not inherit it.
             if is_pip is None:
                 is_pip = _is_pip_launch()
                 if not is_pip:
@@ -1089,7 +1086,6 @@ def _install_editable_finder(
     exec(compile(code, "<" + module + ">", "exec"), finder_module.__dict__)
     finder = finder_module._EditableFinder
     if finder_file:
-        # Retired once its finder file is gone (replaced or uninstalled mid-process).
         lookup = finder.find_spec
 
         def find_spec(
@@ -1151,11 +1147,11 @@ def _read_pth_files(entries, on_sys_path = True):
                 continue
     installed = []
     if finders and on_sys_path:
-        # The helpers' imports must never resolve to a chat-planted copy.
+        # These imports must never resolve to a chat-planted copy.
         saved = sys.path[:]
         sys.path[:] = _stdlib_paths()
         try:
-            # Read every file before registering any finder, so none answers the others' imports.
+            # Read every file before registering, so no finder answers the others' imports.
             parsed = []
             for entry, module in finders:
                 try:
@@ -1281,7 +1277,7 @@ class _SessionPackagesFinder:
             return None
         for portion in portions:
             path.append(portion)
-        # A late portion is last in __path__: search in sys.path order, as a fresh start would.
+        # A late portion is last in __path__: search in sys.path order.
         rank = {}
         for i, e in enumerate(sys.path):
             rank.setdefault(os.path.abspath(os.path.join(e, *parts)), i)
@@ -1401,7 +1397,7 @@ def _fcntl():
 
 
 def _write_held(path, lines):
-    # Locked under a temporary name, then renamed: no process ever sees it unlocked.
+    # Locked before the rename, so no process ever sees it unlocked.
     fcntl = _fcntl()
     if fcntl is None:
         # Windows: an open CRT handle blocks the rename.
@@ -1838,7 +1834,7 @@ def _start_cleanup(is_pip):
     try:
         import atexit
 
-        _failed_installs()  # Read a killed pip's note before anything else changes the prefix.
+        _failed_installs()  # Read a killed pip's note before the prefix changes.
         _prune_stale_dist_info()
         if is_pip:
             _track_pip()
@@ -1935,7 +1931,7 @@ if (
     sys.meta_path.append(_HostWorkdirFinder(_host_workdir, _host_modules))
 
 
-# matplotlib's own font has no Chinese, Japanese or Korean; the one inside PyMuPDF does. Added once a text needs it.
+# matplotlib's font lacks Chinese, Japanese and Korean; PyMuPDF's has them. Added once a text needs it.
 _CJK = chr(0x2E80)  # where those scripts start
 
 
@@ -2002,7 +1998,6 @@ def _add_cjk_font():
         paths = find(self, prop, fontext, *args, **kwargs)
         return [*paths, path] if fontext == "ttf" else paths
 
-    # A label with $math$ in it takes one font per character here, not a list.
     def _get_glyph(self, fontname, font_class, sym):
         if len(sym) == 1 and sym >= _CJK:
             own = self._get_font(fontname)  # None for a name like bb, which has no font of its own

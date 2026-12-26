@@ -36,7 +36,7 @@ export interface ParallelCapabilities {
   multiProcessReason: string | null;
   gpus: ParallelGpu[];
   modes: ParallelModeAvailability[];
-  /** Layout axes this install can train with Offload layers; only DDP when the backend does not say. */
+  /** Axes this install can train with Offload layers; only DDP if the backend is silent. */
   offloadAxes: string[];
 }
 

@@ -23,7 +23,7 @@ DEFAULT_PREFETCH_FACTOR = 4
 
 ENV_FLAG = "UNSLOTH_STUDIO_ONLINE_TOKENIZATION"
 
-# Already tokenized columns, or prompt/completion splits, which the zoo tokenizes with a different function.
+# Pre-tokenized columns, or prompt/completion splits, which the zoo tokenizes differently.
 _PRETOKENIZED_COLUMNS = ("input_ids", "labels", "prompt", "completion")
 
 # Unsloth's max_length scan reads this as proof every row is already truncated to that width.

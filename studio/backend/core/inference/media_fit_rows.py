@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cards and RAM that ran image/video models the picker says do not fit; torch-free as /api/system polls it."""
-
 from __future__ import annotations
 
 import os
@@ -20,20 +18,19 @@ _NVIDIA = {
     _QWEN_TURBO: ((11.5, 10.0),),
     _LTX25: ((22.0, 50.0),),
 }
-# By chip, since other Radeon generations were not run.
 _RADEON = {
     "gfx1200": {_H3_IMAGE: ((15.5, 27.0),), _QWEN_TURBO: ((15.5, 27.0),)},
     "gfx1201": {_H3_IMAGE: ((31.0, 29.0),), _LTX25: ((31.0, 110.0),)},
 }
-# Radeon chips on shared memory: GiB the driver gives the GPU.
+# GiB of shared memory the driver gives the GPU.
 _RADEON_SHARED = {"gfx1151": {_H3_VIDEO: 72.0, _H3_IMAGE: 72.0, _LTX25: 72.0}}
-# Off Linux, the most shared GiB: above it Auto loads bf16, which was not run.
+# Most shared GiB off Linux: above it Auto loads bf16, which was not run.
 _INT8_POOL_MAX = {_LTX25: 78.5}
 _INTEGRATED = frozenset("gfx90c gfx1035 gfx1036 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153".split())
 
 
 def _radeon_rows() -> dict:
-    """Empty on a PC with different cards: a load may land on one that was not run."""
+    """Empty with mixed cards: a load may land on one not run."""
     from utils.hardware import hardware
     from utils.hardware.amd import amd_kfd_gpu_gfx_targets
 

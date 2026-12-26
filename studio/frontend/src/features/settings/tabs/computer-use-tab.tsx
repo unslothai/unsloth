@@ -34,6 +34,7 @@ import { useT } from "@/i18n";
 import { bold } from "@/lib/bold";
 import { isTauri } from "@/lib/api-base";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { Cursor02Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useState } from "react";
@@ -69,7 +70,7 @@ function AppList({
               variant="ghost"
               disabled={disabled}
               aria-label={t("computerUse.settings.removeApp", { app })}
-              onClick={() => onRemove(app)}
+              onClick={onceOnDoubleClick(() => onRemove(app))}
             >
               {t("computerUse.settings.remove")}
             </Button>

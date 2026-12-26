@@ -308,6 +308,7 @@ function persistWith(mod: Record<string, unknown>, ensureThreadRecord: (record: 
     unmarkThreadIncognito: () => events.push("saved"),
     markThreadIncognito: () => events.push("temporary"),
     temporaryThreadCreation: new Map(),
+    keepTemporaryChat: () => {},
     temporaryCharacterChatRecord: () => null,
     threadScopedSettingsSnapshot: mod.threadScopedSettingsSnapshot,
     temporaryChatSettingsForRow: mod.temporaryChatSettingsForRow,
@@ -355,13 +356,16 @@ function newChatSwitch(
   store: unknown,
   activeNonce: string | null,
   nonceThread: { nonce: string; threadId: string } | null = null,
+  ended: unknown[] = [],
+  arrives = async () => {},
 ) {
   const threads = { isLoading: false, mainThreadId: "local" };
   const scope = {
     useAui: () => ({
       composer: () => ({ clearAttachments: async () => undefined }),
       threads: () => ({
-        switchToNewThread: async () => undefined,
+        getState: () => threads,
+        switchToNewThread: arrives,
         switchToThread: async () => undefined,
         __internal_getAssistantRuntime: () => ({
           threads: { getItemById: (remoteId: string) => ({ getState: () => ({ remoteId }) }) },
@@ -372,6 +376,7 @@ function newChatSwitch(
     useChatRuntimeStore: store,
     useEffect: (effect: () => void) => effect(),
     requestTemporaryPromptQueueStop: () => {},
+    endTemporaryChat: (id: unknown) => ended.push(id),
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
     openTemporaryCharacterChat: async () => {},
@@ -478,4 +483,53 @@ test("Back from another chat gives a temporary chat its settings back", async ()
   assert.equal(chat.state().activeThreadId, "t11");
   chat.state().applyThreadScopedSettings("t11", chat.mod.takeTemporaryChatSettings("t11"), { temporary: true });
   assert.deepEqual(chat.shown(), OWN);
+});
+
+test("a chat ends when another new chat replaces it, not while Back can still open it or the switch failed", async () => {
+  const chat = await open("temporary-ends");
+  const store = Object.assign(() => undefined, { getState: chat.state });
+  const own = { nonce: "n1", threadId: "t12" };
+  const ends = async (from: string | null, nonceThread: typeof own | null, to: string, arrives?: () => Promise<void>) => {
+    const ended: unknown[] = [];
+    newChatSwitch(store, from, nonceThread, ended, arrives)(to);
+    assert.deepEqual(ended, []);
+    await settle();
+    return ended.filter(Boolean);
+  };
+  assert.deepEqual(await ends(null, own, "n1"), [], "Back");
+  assert.deepEqual(await ends("n1", own, "n2"), ["t12", "local"]);
+  assert.deepEqual(await ends(null, null, "n3"), ["local"]);
+  assert.deepEqual(await ends("n1", { nonce: "n1", threadId: "local" }, "n2"), ["local"], "once");
+  assert.deepEqual(await ends("n1", own, "n2", () => Promise.reject(new Error("offline"))), []);
+});
+
+test("opening a saved chat ends the temporary one, unless that failed or Back can still open it", async () => {
+  const from = provider.indexOf("function ThreadAutoSwitch({");
+  const source = stripTypeScriptTypes(provider.slice(from, provider.indexOf("\n}\n", from) + 2));
+  const ends = async (nonceThread: object | null, arrives = async () => {}) => {
+    const ended: unknown[] = [];
+    const scope = {
+      useAui: () => ({ threads: () => ({ switchToThread: arrives }) }),
+      useAuiState: (select: (state: object) => unknown) =>
+        select({ threads: { isLoading: false, mainThreadId: "t14" } }),
+      useChatActive: () => false,
+      useEffect: (effect: () => void) => effect(),
+      requestTemporaryPromptQueueStop: () => {},
+      endTemporaryChat: (id: unknown) => ended.push(id),
+      useChatRuntimeStore: { getState: () => ({ setActiveThreadId: () => {} }) },
+      MAX_PENDING_SAVED_THREAD_SWITCHES: 8,
+    };
+    const Switch = new Function(...Object.keys(scope), `${source}\nreturn ThreadAutoSwitch;`)(...Object.values(scope));
+    Switch({
+      threadId: "saved",
+      paused: false,
+      newThreadSwitchStateRef: { current: { attempt: 1, pendingSavedThreadIds: [], nonceThread } },
+    });
+    assert.deepEqual(ended, []);
+    await new Promise((resolve) => setTimeout(resolve));
+    return ended;
+  };
+  assert.deepEqual(await ends(null), ["t14"]);
+  assert.deepEqual(await ends({ nonce: "n1", threadId: "t14" }), []);
+  assert.deepEqual(await ends(null, () => Promise.reject(new Error("offline"))), []);
 });

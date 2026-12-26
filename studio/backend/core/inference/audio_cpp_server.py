@@ -25,6 +25,7 @@ from loggers import get_logger
 from utils import binary_scan, gpu_stop
 from utils.prebuilt.child_env import isolate_home, scrub_env
 from utils.rocm_blas_env import strip_torch_blas_env
+from utils.scan_memo import memoized
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs
 from utils.process_lifetime import (
     adopt_pid,
@@ -32,13 +33,13 @@ from utils.process_lifetime import (
     forget_pid,
     is_process_shutting_down,
 )
+from utils.windows_power import full_speed_without_window
 
 logger = get_logger(__name__)
 
 BINARY_NAME = "audiocpp_server.exe" if sys.platform == "win32" else "audiocpp_server"
 INSTALL_RECORD = "UNSLOTH_AUDIO_CPP_PREBUILT_INFO.json"
 
-# Covers model load: a multi-GB music model can take a while from a cold disk.
 _SERVER_START_TIMEOUT_SECONDS = 600.0
 _PROBE_TIMEOUT_SECONDS = 2.0
 _SINK_CHUNK_BYTES = 1 << 20
@@ -108,7 +109,6 @@ def _is_runnable(p: Path) -> bool:
     try:
         return p.is_file() and (sys.platform == "win32" or os.access(p, os.X_OK))
     except OSError:
-        # An unreadable install dir reads as engine-unavailable, never a 500.
         return False
 
 
@@ -131,6 +131,10 @@ def _layout_candidates(d: Path) -> list[Path]:
 
 
 def find_audio_cpp_server_binary() -> Optional[str]:
+    return memoized(("audio_cpp_server_binary",), _find_audio_cpp_server_binary)
+
+
+def _find_audio_cpp_server_binary() -> Optional[str]:
     env_path = os.environ.get("AUDIOCPP_SERVER_PATH")
     if env_path and _is_runnable(Path(env_path)):
         return str(Path(env_path))
@@ -170,7 +174,12 @@ def runtime_release_key(binary: Optional[str] = None) -> Optional[tuple[int, int
             return None
         from utils.audio_cpp_freshness import parse_release_version
 
-        key = parse_release_version(read_install_record(binary).get("release_tag"))
+        key = parse_release_version(
+            memoized(
+                ("audio_cpp_release_tag", binary),
+                lambda: read_install_record(binary).get("release_tag"),
+            )
+        )
     except Exception:  # noqa: BLE001 - an unknown runtime is not an old one
         return None
     return tuple(key[:3]) if key else None
@@ -201,7 +210,6 @@ def binary_has_espeak(binary: Optional[str]) -> bool:
     return any((bin_dir / name).exists() for name in _ESPEAK_DATA_NAMES)
 
 
-# Set by utils.audio_cpp_update while it replaces the managed tree.
 UPDATE_IN_PROGRESS = threading.Event()
 
 
@@ -219,7 +227,6 @@ def stale_runtime_download_problem(
     from core.inference.audio_cpp_files import missing_files
 
     try:
-        # Only a GGUF carries the spec an old runtime may misread.
         missing = [] if assume_fetched else missing_files(model, hub_cache = hub_cache)
         if not assume_fetched and not any(path.lower().endswith(".gguf") for path, _ in missing):
             return None
@@ -330,7 +337,7 @@ def compiled_backends(binary: str) -> Optional[frozenset[str]]:
                 found = frozenset(b.strip().lower() for b in value.split(",") if b.strip()) or None
                 break
     except (OSError, subprocess.SubprocessError):
-        return None  # a failed probe is retried, never kept
+        return None
     if proc.returncode != 0 and found is None:
         return None
     _compiled_cache[key] = found
@@ -405,7 +412,15 @@ def vulkan_amd_device(binary: str) -> Optional[int]:
 
 def runtime_runs_on_cpu() -> bool:
     binary = find_audio_cpp_server_binary()
-    return bool(binary) and select_backend(binary, False) == "cpu"
+    if not binary:
+        return False
+    backend = select_backend(binary, False)
+    if backend != "vulkan" or (os.environ.get("UNSLOTH_AUDIO_CPP_BACKEND") or "").strip():
+        return backend == "cpu"
+    # A failed listing is not cached and proves nothing.
+    return not _vulkan_device_rows(binary) and (
+        binary_scan.file_identity(binary) in _vulkan_rows_cache
+    )
 
 
 def child_env(binary: str) -> dict[str, str]:
@@ -481,7 +496,7 @@ _START_ATTEMPTS = 3
 # The same pattern as lemonade_server._PORT_TAKEN (a test keeps the two equal).
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
-    r"|(?:winerror|errno|error)\s*:?\s*10048\b",
+    r"|(?:winerror|errno|error)\s*:?\s*100(?:48|13)\b",
     re.IGNORECASE,
 )
 
@@ -647,6 +662,7 @@ class AudioCppServer:
             raise AudioCppUnavailableError(
                 f"The audio runtime could not be started: {exc}"
             ) from exc
+        full_speed_without_window(process)
         adopt_pid(process.pid)
         if on_process is not None:
             on_process(process)

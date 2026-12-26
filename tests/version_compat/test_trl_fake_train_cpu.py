@@ -255,6 +255,62 @@ def test_grpo_trains_on_cpu(tmp_path):
     ).train()
 
 
+def test_fastmodel_reload_keeps_grpo_lora_methods(tmp_path, monkeypatch):
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM, Trainer
+    from unsloth import FastModel
+
+    # FastModel replaces this for the whole process: put it back for the tests that read the original.
+    monkeypatch.setattr(Trainer, "get_batch_samples", Trainer.get_batch_samples)
+    base = str(tmp_path / "base")
+    adapter = str(tmp_path / "adapter")
+    config = Qwen2Config(
+        vocab_size = 128,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        bos_token_id = 1,
+        eos_token_id = 2,
+        pad_token_id = 0,
+    )
+    Qwen2ForCausalLM(config).save_pretrained(base)
+    vocab = {f"t{i}": i for i in range(config.vocab_size)}
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = Tokenizer(models.WordLevel(vocab, unk_token = "t3")),
+        pad_token = "t0",
+        bos_token = "t1",
+        eos_token = "t2",
+        unk_token = "t3",
+    )
+    tokenizer.save_pretrained(base)
+    options = dict(
+        load_in_4bit = False,
+        max_seq_length = 512,
+        device_map = {"": "cpu"},
+        dtype = torch.bfloat16,
+        local_files_only = True,
+        use_gradient_checkpointing = False,
+        attn_implementation = "eager",
+    )
+    model, tokenizer = FastModel.from_pretrained(model_name = base, **options)
+    model = FastModel.get_peft_model(
+        model,
+        r = 8,
+        target_modules = ["q_proj", "v_proj"],
+        finetune_vision_layers = False,
+        use_gradient_checkpointing = False,
+    )
+    model.save_pretrained(adapter)
+    tokenizer.save_pretrained(adapter)
+
+    reloaded, _ = FastModel.from_pretrained(model_name = adapter, **options)
+    reloaded.save_lora(str(tmp_path / "export"))
+    assert (tmp_path / "export" / "adapter_model.safetensors").is_file()
+    assert not hasattr(reloaded, "load_lora")
+
+
 def test_dpo_trains_on_cpu(tmp_path):
     from datasets import Dataset
     from trl import DPOConfig, DPOTrainer
@@ -366,7 +422,7 @@ def _group_trainer(
 @pytest.mark.parametrize(
     ("config", "expected"),
     [
-        ({}, 8),  # nothing set: 8 answers per prompt, and Unsloth's evaluation batch of 4
+        ({}, 8),  # defaults: 8 answers per prompt, eval batch 4
         ({"num_generations": 3, "per_device_train_batch_size": 3}, 6),
         ({"num_generations": 6, "per_device_eval_batch_size": 7}, 12),
         ({"num_generations": 2, "per_device_train_batch_size": 2}, 4),
@@ -374,9 +430,13 @@ def _group_trainer(
     ids = ["defaults", "3", "6", "2"],
 )
 def test_group_trainers_evaluate_whole_groups(tmp_path, capsys, algo, config, expected):
-    """TRL refuses an evaluation batch that cuts a group, and Unsloth's default of 4 did for its 8 answers."""
+    """Unsloth's default eval batch of 4 cut groups of 8, which TRL refuses."""
     if algo == "GRPO":
         _skip_if_unsloth_refuses_grpo()
+    else:
+        import trl
+        if "num_generations" not in trl.RLOOConfig.__dataclass_fields__:
+            pytest.skip("the RLOOTrainer of this TRL takes policies and has no groups of answers")
     trainer = _group_trainer(algo, tmp_path, **config)
     assert trainer.args.per_device_eval_batch_size == expected
     assert ("Evaluation compares all" in capsys.readouterr().out) == (expected != 4)
@@ -385,14 +445,14 @@ def test_group_trainers_evaluate_whole_groups(tmp_path, capsys, algo, config, ex
 
 
 def test_evaluate_by_hand_gets_whole_groups_too(tmp_path):
-    """Without eval_strategy nothing checks the batch: evaluate() failed on rewards.view(-1, num_generations)."""
+    """Without eval_strategy nothing checks the batch size."""
     _skip_if_unsloth_refuses_grpo()
     trainer = _group_trainer("GRPO", tmp_path, eval_strategy = "no")
     assert "eval_loss" in trainer.evaluate()
 
 
 def test_group_trainers_keep_an_evaluation_batch_for_one_answer(tmp_path):
-    """num_generations_eval = 1 draws one answer per prompt: every batch size holds whole groups."""
+    """One answer per prompt: any batch size holds whole groups."""
     import inspect
 
     import trl
@@ -410,7 +470,7 @@ def test_group_trainers_keep_an_evaluation_batch_for_one_answer(tmp_path):
     ids = ["defaults", "3", "eval_2"],
 )
 def test_sdft_evaluation_batch_holds_whole_groups(tmp_path, config, expected):
-    """SDFT keeps TRL's evaluation batch of 8, which 3 answers do not divide."""
+    """TRL's SDFT eval batch of 8 is not divisible by 3 answers."""
     sdft = pytest.importorskip("trl.experimental.sdft", reason = "this TRL has no SDFT")
     args = sdft.SDFTConfig(
         output_dir = str(tmp_path / "ci_sdft_eval"),
@@ -788,7 +848,7 @@ def test_sft_router_aux_loss_keeps_its_gradient_under_gradient_checkpointing(tmp
     )
     torch.manual_seed(0)
     model = MixtralForCausalLM(config)
-    # Train in float32, as bf16 autocast noise would hide the aux gradient from the float64 oracle.
+    # bf16 autocast noise would hide the aux gradient from the float64 oracle.
     model._unsloth_forced_float32 = True
     oracle = copy.deepcopy(model).to(torch.float64)
     ds = Dataset.from_list([{"text": "The quick brown fox jumps over the lazy dog."}] * 8)
@@ -838,7 +898,7 @@ def test_sft_router_aux_loss_keeps_its_gradient_under_gradient_checkpointing(tmp
     kwargs = batch["kwargs"]
     oracle.train()
     oracle.router_aux_loss_coef = coef
-    # torch._grouped_mm has no float64 kernel, so the float64 oracle uses native_torch.
+    # torch._grouped_mm has no float64 kernel.
     with monkeypatch.context() as mp:
         mp.setenv("UNSLOTH_MOE_BACKEND", "native_torch")
         _clear_moe_backend_caches()

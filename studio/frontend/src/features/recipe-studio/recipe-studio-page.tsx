@@ -43,6 +43,8 @@ import {
 } from "./components/recipe-graph-aux-node";
 import { RecipeNode } from "./components/recipe-graph-node";
 import { RecipeGraphSemanticEdge } from "./components/recipe-graph-semantic-edge";
+import { RecipeCommandDialog } from "./components/recipe-command-dialog";
+import { RecipePackagesDialog } from "./components/recipe-packages-dialog";
 import { RecipeStudioHeader } from "./components/recipe-studio-header";
 import { DataEdge } from "./components/rf-ui/data-edge";
 import { ExecutionProgressIsland } from "./components/runtime/execution-progress-island";
@@ -938,6 +940,8 @@ export function RecipeStudioPage({
         }}
         container={sheetContainer}
       />
+      <RecipePackagesDialog />
+      <RecipeCommandDialog />
     </div>
   );
 }
