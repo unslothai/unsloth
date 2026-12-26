@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -115,9 +116,17 @@ def test_nvidia_starts_without_the_folder(tmp_path, monkeypatch, platform, card,
 
 
 @pytest.mark.parametrize("lib", _REAL)
-@pytest.mark.parametrize("marker, on", [(True, True), (False, False)])
+@pytest.mark.parametrize(
+    "kind, backend, marker, on",
+    [
+        ("slim", "vulkan", True, True),
+        ("slim", "vulkan", False, False),
+        ("slim", "cuda", True, False),
+        (None, "vulkan", True, False),
+    ],
+)
 def test_the_audio_server_on_llama_cpps_vulkan_library_keeps_its_shaders_too(
-    tmp_path, monkeypatch, lib, marker, on
+    tmp_path, monkeypatch, lib, kind, backend, marker, on
 ):
     from core.inference import audio_cpp_server as srv
 
@@ -128,5 +137,8 @@ def test_the_audio_server_on_llama_cpps_vulkan_library_keeps_its_shaders_too(
     server = tmp_path / srv.BINARY_NAME
     server.write_bytes(b"x")
     (tmp_path / lib).write_bytes(_REAL[lib] if marker else b"x\0")
+    (tmp_path / srv.INSTALL_RECORD).write_text(
+        json.dumps({"install_kind": kind, "backend": backend}), encoding = "utf-8"
+    )
     got = srv.child_env(str(server)).get(_DIR)
     assert got == (str(tmp_path / "cache" / "vulkan-kernels") if on else None)

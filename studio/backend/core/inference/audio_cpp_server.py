@@ -426,7 +426,8 @@ def child_env(binary: str) -> dict[str, str]:
     isolate_home(env, str(_child_home_dir()))
     bin_dir = str(Path(binary).parent)
     runtime_dirs: list[str] = []
-    if read_install_record(binary).get("backend") == "cuda" or not read_install_record(binary):
+    record = read_install_record(binary)
+    if record.get("backend") == "cuda" or not record:
         # No-cudart CUDA bundles use torch's CUDA runtime dirs, after the bundle dir so co-located DLLs win
         try:
             from utils.prebuilt.runtime_libs import python_runtime_dirs
@@ -441,12 +442,12 @@ def child_env(binary: str) -> dict[str, str]:
         var = "LD_LIBRARY_PATH"
     existing = [p for p in env.get(var, "").split(os.pathsep) if p]
     env[var] = os.pathsep.join(dedupe_existing_dirs([bin_dir, *runtime_dirs, *existing]))
-    # The slim package runs on llama.cpp's Vulkan library. Without a folder it translates its shaders again in each start:
-    # Kokoro's first request took 4 s instead of 1.1 (Radeon 8060S). Other packages do not know the variable: None.
-    from core.inference.llama_cpp import _VULKAN_KERNEL_CACHE_DIR_ENV, _vulkan_kernel_cache_dir
-
-    if folder := _vulkan_kernel_cache_dir(env, binary):
-        env[_VULKAN_KERNEL_CACHE_DIR_ENV] = folder
+    if record.get("install_kind") == "slim" and record.get("backend") == "vulkan":
+        # llama.cpp's Vulkan library else translates its shaders in each start: Kokoro's first request took 4 s, not 1.1
+        # (Radeon 8060S). Imported here: the audio worker needs that large module for nothing else.
+        from core.inference.llama_cpp import _VULKAN_KERNEL_CACHE_DIR_ENV, _vulkan_kernel_cache_dir
+        if folder := _vulkan_kernel_cache_dir(env, binary):
+            env[_VULKAN_KERNEL_CACHE_DIR_ENV] = folder
     return env
 
 
