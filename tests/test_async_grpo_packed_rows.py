@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import ast
+import copy
 import functools
 import importlib
+import logging
 import os
 import types
 from importlib.metadata import version as importlib_version
@@ -20,6 +22,8 @@ RL_SOURCE_PATH = os.path.join(os.path.dirname(__file__), os.pardir, "unsloth", "
 NAMES = (
     "_packed_seq_lengths_from_position_ids",
     "_text_prepended_position_ids",
+    "_CompiledBlockCheck",
+    "_LayerCheck",
     "_packing_honored",
     "_unsloth_async_grpo_lm_head",
     "_async_grpo_unsloth_loaded",
@@ -35,12 +39,14 @@ def _load():
         "importlib": importlib,
         "Version": Version,
         "importlib_version": importlib_version,
+        "copy": copy,
+        "logger": logging.getLogger(__name__),
     }
     # _packing_honored's helper, a file without imports.
     helper = os.path.join(os.path.dirname(RL_SOURCE_PATH), "_compute_device.py")
     exec(open(helper, encoding = "utf-8").read(), ns)
     for node in ast.parse(src).body:
-        if isinstance(node, ast.FunctionDef) and node.name in NAMES:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in NAMES:
             exec(compile(ast.Module([node], []), RL_SOURCE_PATH, "exec"), ns)
     ns["_is_unsloth_fast_backbone"] = lambda backbone: False
     return ns

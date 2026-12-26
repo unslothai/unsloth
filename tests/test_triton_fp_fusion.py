@@ -52,9 +52,9 @@ def _launch_sites():
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id == helper
+                and node.func.id in (helper, "launch_eager")
             ):
-                yield f"{rel}:{node.lineno}:{helper}", node
+                yield f"{rel}:{node.lineno}:{node.func.id}", node
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Subscript):
                 key = node.func.slice
                 if (not node.args and not node.keywords) or (
