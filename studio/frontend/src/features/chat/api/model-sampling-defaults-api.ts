@@ -10,6 +10,7 @@ import {
   fromApiSampling,
   toApiSampling,
 } from "../lib/sampling-memory";
+import { noteSavedSampling } from "../lib/saved-sampling-models";
 
 const DEFAULTS_URL = "/api/settings/model-sampling-defaults";
 
@@ -31,7 +32,9 @@ export async function readSavedSampling(
   const body = (await res.json()) as {
     resolved?: Record<string, unknown> | null;
   };
-  return fromApiSampling(body.resolved);
+  const saved = fromApiSampling(body.resolved);
+  noteSavedSampling(modelId, saved);
+  return saved;
 }
 
 export async function writeSavedSampling(
@@ -55,4 +58,5 @@ export async function writeSavedSampling(
       ),
     );
   }
+  noteSavedSampling(modelId, sampling);
 }

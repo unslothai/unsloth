@@ -4434,6 +4434,26 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
 
     forward = _unsloth_compressed_tensors_nvfp4_forward
 
+    def _unsloth_lora_add(self, x):
+        """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
+        once; None when it cannot or for few rows. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA
+        term as delta."""
+        from unsloth.kernels.nvfp4 import LORA_ADD_FEW_ROWS, nvfp4_linear_add
+
+        dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
+        packed = self.weight_packed
+        if (
+            dtype is not torch.bfloat16
+            or x.dtype is not torch.bfloat16
+            or packed.dim() != 2
+            or packed.device != x.device
+            or x.shape[-1] != packed.shape[1] * 2
+            or x.shape[0] <= LORA_ADD_FEW_ROWS
+        ):
+            return None
+        scale, global_scale = self.weight_scale, self.weight_global_scale
+        return lambda delta: nvfp4_linear_add(delta, x, packed, scale, global_scale)
+
     @property
     def weight(self):
         from unsloth.kernels.nvfp4 import NVFP4QuantState
@@ -4490,6 +4510,7 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
                     self.weight_packed, self.weight_scale, self.weight_global_scale, dtype
                 )
         self.__dict__.pop("forward", None)
+        self.__dict__.pop("_unsloth_lora_add", None)
         self.__class__ = torch.nn.Linear
         self._unsloth_compressed_tensors_nvfp4 = False
         _decompress_like_a_full_load(self, dense)
@@ -5049,7 +5070,7 @@ def _route_compressed_tensors_nvfp4_to_unsloth(model):
                 param.requires_grad_(False)
         module.__class__ = _UnslothNVFP4Linear
         module._unsloth_nvfp4_dtype = compute_dtype
-        module.forward = _unsloth_compressed_tensors_nvfp4_forward.__get__(module)
+        module.__dict__.pop("forward", None)
         module._unsloth_compressed_tensors_nvfp4 = True
     _remove_compressed_tensors_decompress_hook(model)
     _patch_peft_for_routed_compressed_tensors()

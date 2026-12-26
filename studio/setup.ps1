@@ -10378,6 +10378,16 @@ if (($script:SetupVenvChanged -or $env:UNSLOTH_SETUP_RERUN -eq '1') -and $_pycOp
     $global:LASTEXITCODE = $_pycPrevExit
 }
 
+# Versions that this update replaced stay in uv's cache for ever otherwise. Only Studio's own cache.
+$_uvcHelper = Join-Path $PSScriptRoot 'clean_uv_cache.py'
+if ((Test-Path -LiteralPath $_pycPython -PathType Leaf) -and (Test-Path -LiteralPath $_uvcHelper -PathType Leaf)) {
+    $_uvcPrevExit = $global:LASTEXITCODE
+    $_uvcPrevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $_pycPython -I $_uvcHelper --studio-home $StudioHome } catch { } finally { $ErrorActionPreference = $_uvcPrevEAP }
+    $global:LASTEXITCODE = $_uvcPrevExit
+}
+
 # Footer
 # ---------------------------------------------
 $DoneLabel = if ($env:SKIP_STUDIO_BASE -eq "1") { "Unsloth Studio Setup Complete" } else { "Unsloth Studio Updated" }
