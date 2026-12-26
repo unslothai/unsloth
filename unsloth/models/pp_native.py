@@ -3072,10 +3072,7 @@ class PipelineParallel:
 
     @property
     def device(self):
-        for p in self.module.parameters():
-            if p.device.type != "meta":
-                return p.device
-        return torch.device("cpu")
+        return _stage_device(self.module)
 
     def parameters(self):
         """This stage's trainable parameters (disjoint across stages)."""
@@ -4092,6 +4089,12 @@ def _sync_trainable(
             dist.broadcast(buf, src = dist.get_global_rank(group, root), group = group)
 
 
+def _stage_device(module):
+    from ._compute_device import compute_device
+    device = compute_device(module)
+    return torch.device("cpu") if device is None or device.type == "meta" else device
+
+
 def _default_mesh(model):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
@@ -4100,8 +4103,9 @@ def _default_mesh(model):
         raise RuntimeError(
             "Unsloth: apply_pipeline_parallel needs an initialized process group (torchrun) or a pp_mesh."
         )
-    device = next(model.parameters()).device
-    return init_device_mesh(device.type, (dist.get_world_size(),), mesh_dim_names = ("pp",))
+    return init_device_mesh(
+        _stage_device(model).type, (dist.get_world_size(),), mesh_dim_names = ("pp",)
+    )
 
 
 def apply_pipeline_parallel(

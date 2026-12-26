@@ -73,6 +73,9 @@ if cfg.get("fast"):  # Unsloth's own forwards and one-token step, which a CPU lo
     patcher.pre_patch()
     L._record_pre_patch_changes(before)
     L._gate_pre_patch_to_unsloth_models(before)
+if cfg.get("loaded"):  # the GPU loaders' wrapper, which refuses and shards at the load; a CPU load has its own
+    from unsloth.models import tp_env
+    FastLanguageModel.from_pretrained = tp_env.tensor_parallel_env_load(FastLanguageModel.from_pretrained)
 model, tok = FastLanguageModel.from_pretrained(
     path, max_seq_length = cfg.get("max_seq_length", 128), dtype = torch.float32, load_in_4bit = four,
     full_finetuning = bool(cfg.get("full")), **gc,

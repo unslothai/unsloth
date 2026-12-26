@@ -23,7 +23,7 @@ def test_pp2_full_finetuning_matches_one_process_and_saves_one_model(family, tra
     args = dict(router_aux_loss_coef = 0.0, learning_rate = 1e-3)
     if trainer == "dpo":
         args["precompute_ref_log_probs"] = True  # no second copy of the model for the reference
-    kw = dict(trainer = trainer, args = args, full = True, save = True)
+    kw = dict(trainer = trainer, args = args, full = True, save = True, loaded = family == "qwen3")
     [one] = train(str(tmp_path), "one", path, **kw)
     two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
     same_training(two, one, limit = 5e-5)
@@ -47,7 +47,7 @@ def test_pp2_x_tp2_full_finetuning_matches_one_process_and_saves_one_model(train
     args = dict(learning_rate = 1e-3)
     if trainer == "dpo":
         args["precompute_ref_log_probs"] = True
-    kw = dict(trainer = trainer, args = args, full = True, save = True)
+    kw = dict(trainer = trainer, args = args, full = True, save = True, loaded = trainer == "sft")
     [one] = train(str(tmp_path), "one", path, **kw)
     four = train(str(tmp_path), "four", path, "pp=2,tp=2", 4, **kw)
     same_training(four, one, limit = 5e-5)

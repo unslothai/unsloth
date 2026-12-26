@@ -55,7 +55,7 @@ __all__ = [
 _UNSET = object()
 _LAYOUT = _UNSET
 _LAYOUT_SIGNATURE = None  # parallel_env.layout_signature() when _LAYOUT was read
-_DEPTH = {"load": 0, "peft": 0}
+_DEPTH = {"load": 0, "peft": 0, "swap": 0}
 _DDP_MESH = "_unsloth_tp_ddp_mesh"
 
 
@@ -123,15 +123,17 @@ _REFUSED_LOAD_FLAGS = (
     ("fast_inference", "vLLM (fast_inference = True)"),
     ("load_in_8bit", "8-bit weights (load_in_8bit = True; load in 4-bit or 16-bit)"),
     ("load_in_fp8", "fp8 weights (load_in_fp8)"),
-    # Refused again at Trainer init ("tp / pp x precision"); here before any shard is read.
-    ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
 )
 # Expert parallel (UNSLOTH_EP_SIZE): 8-bit weights and fp8 training have no ep cell in the capability registry.
 _REFUSED_EP_LOAD_FLAGS = (
     ("load_in_8bit", "8-bit weights (load_in_8bit = True; load in 4-bit or 16-bit)"),
     ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
 )
-_REFUSED_PIPELINE_LOAD_FLAGS = (("qat_scheme", "QAT (qat_scheme)"),)
+_REFUSED_PIPELINE_LOAD_FLAGS = (
+    # Refused again at Trainer init ("pp x precision"); here before any shard is read.
+    ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
+    ("qat_scheme", "QAT (qat_scheme)"),
+)
 # A stage sharded by FSDP2 cannot be gathered into the saved model yet.
 _REFUSED_SHARDED_PIPELINE_LOAD_FLAGS = (
     (
@@ -142,9 +144,10 @@ _REFUSED_SHARDED_PIPELINE_LOAD_FLAGS = (
 )
 
 
-def _gguf_packed_asked(values):
-    """The loader's rule (check_gguf_packed_request): `gguf_packed = True` together with a gguf_file."""
-    return bool(values.get("gguf_packed")) and bool(values.get("gguf_file"))
+def _int8_training(values):
+    from .float8_training import INT8_TRAINING_NAMES
+    asked = values.get("float8_training")
+    return isinstance(asked, str) and asked.strip().lower() in INT8_TRAINING_NAMES
 
 
 def _bound(fn, args, kwargs):
@@ -266,19 +269,15 @@ def tensor_parallel_env_load(fn):
                 vllm_problem if what_ == "vLLM (fast_inference = True)" else what_
                 for what_ in refused
             ]
+        if layout.tp > 1 and values.get("full_finetuning") and _int8_training(values):
+            refused.append(
+                "INT8 full finetuning (float8_training = 'int8'; use float8_training = True, or INT8 with LoRA)"
+            )
         if layout.pp > 1:  # tensor parallel alone trains these
             flags = _REFUSED_PIPELINE_LOAD_FLAGS
-            if layout.tp > 1 or (layout.fsdp2 and layout.dp > 1):
+            if layout.fsdp2 and layout.dp > 1:
                 flags += _REFUSED_SHARDED_PIPELINE_LOAD_FLAGS
             refused += [what_ for key, what_ in flags if values.get(key)]
-        if layout.tp > 1 and _gguf_packed_asked(values):
-            # Before the load: tensor parallel shards dense weights only (apply_tensor_parallel refuses them too).
-            refused.append(
-                "packed GGUF weights (gguf_packed = True; load the gguf_file without gguf_packed to dequantize it "
-                "to 16-bit for tensor parallel"
-                + (", or set UNSLOTH_TP_SIZE=1 and keep UNSLOTH_PP_SIZE" if layout.pp > 1 else "")
-                + ")"
-            )
         if refused:
             raise NotImplementedError(
                 f"Unsloth: {layout.env_vars} ({what}) does not support "
@@ -344,6 +343,7 @@ def tensor_parallel_env_load(fn):
                 return _check_pipeline_model(out, layout) if layout.pp > 1 else out
             from .tp_native import (
                 HFDistributedKwargsError,
+                _load_gguf_slices,
                 _sharded_from_pretrained,
                 _tp_load_quantizing,
             )
@@ -358,6 +358,7 @@ def tensor_parallel_env_load(fn):
                     {
                         "mesh": mesh,
                         "plan": None,
+                        "gguf_chunks": _load_gguf_slices,
                         "prequantized_only": four_bit,
                         "quantize_on_load": _tp_load_quantizing,
                         "quantize_on_load_auto": True,
@@ -397,6 +398,8 @@ def _ep_tp_load(fn, args, kwargs, values, layout):
 
     ep_refuse_fast_inference(values, _four_bit(values, fn))
     refused = [what for key, what in _REFUSED_EP_LOAD_FLAGS if values.get(key)]
+    if values.get("gguf_packed") and values.get("gguf_file"):
+        refused.append("packed GGUF weights (gguf_packed = True; use ep or tp alone)")
     if refused:
         raise NotImplementedError(
             f"Unsloth: {layout.env_vars} with expert parallel (ep) does not support "
@@ -481,6 +484,20 @@ def _model_of(out):
     return out if isinstance(out, torch.nn.Module) else None
 
 
+def _tensor_parallel_model(model):
+    from .tp_native import is_tensor_parallel
+    return is_tensor_parallel(model)
+
+
+def _enable_shard_kernels(model):
+    """The fp8 / int8 LoRA base a load asked for, and the int8 codes of packed GGUF blocks, on each rank's shards."""
+    from .float8_training import _fp8_lora_request, enable_fp8_lora
+    from .tp_native import _is_gguf_linear
+
+    if _fp8_lora_request(model) is not None or any(_is_gguf_linear(m) for m in model.modules()):
+        enable_fp8_lora(model)
+
+
 def _apply(model, layout):
     from .tp_native import apply_tensor_parallel, is_tensor_parallel
 
@@ -491,7 +508,10 @@ def _apply(model, layout):
     ep = ep_env_group() if ep_env_size() > 1 and layout.pp == 1 else 0
     try:
         if not ep:
-            return apply_tensor_parallel(model, layout.tp_mesh)
+            out = apply_tensor_parallel(model, layout.tp_mesh)
+            if not _DEPTH["swap"]:  # else once offload_layers took its layers, which get no codes
+                _enable_shard_kernels(model)
+            return out
         from .tp_native import TPConfig
 
         apply_tensor_parallel(model, layout.tp_mesh, config = TPConfig(expert_parallel = ep))
@@ -512,11 +532,17 @@ def tensor_parallel_env_peft(fn):
             request = layout_offload.take(kwargs) or layout_offload.asked(base)
             if request is not None:
                 layout_offload.forget(base)
-                out = get_peft_model(*args, **kwargs)
+                _DEPTH["swap"] += 1
+                try:
+                    out = get_peft_model(*args, **kwargs)
+                finally:
+                    _DEPTH["swap"] -= 1
                 model = _model_of(out)
                 layout_offload.note(model, request)
                 if layout_offload.layout_cuts() in ("tp", "ep"):
                     layout_offload.install(model)
+                if model is not None and _tensor_parallel_model(model):
+                    _enable_shard_kernels(model)
                 return out
         layout = env_layout()
         if layout is None and not _DEPTH["peft"]:
@@ -604,6 +630,24 @@ def tensor_parallel_env_trainer_pre(model):
             for level in levels:
                 level.__dict__[_DDP_MESH] = dp_mesh
     return layout
+
+
+def split_before_forward(model, arguments):
+    """Split a sharded load now, for a check that must run the model first. Collective; not for a LoRA or optimizer the trainer brings, which hold or replace the weights as loaded."""
+    if (
+        not isinstance(model, torch.nn.Module)
+        or arguments.get("peft_config") is not None
+        or arguments.get("optimizer_cls_and_kwargs") is not None
+        or any(x is not None for x in arguments.get("optimizers") or ())
+        or not _holds_unapplied_shards(model)
+    ):
+        return
+    layout = env_layout()
+    if layout is None:
+        from .ep_native import ep_env_apply
+        ep_env_apply(model)
+    elif layout.tp > 1 and layout.pp == 1:
+        _apply(model, layout)
 
 
 def _broadcast_trainable(model, dp_mesh):
