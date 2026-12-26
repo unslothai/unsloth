@@ -188,6 +188,14 @@ def test_release_finder_reads_every_committed_lock_and_starts_from_the_newest_to
     assert finder.newest_template("sglang").name == "sglang-linux-cu130-torch214.in"
 
 
+def test_a_drafted_lock_keeps_the_overrides_of_other_packages_than_torch():
+    finder = _releases_script()
+    template = install._REQUIREMENTS / "sglang-linux-cu130-torch214.in"
+    assert finder.carried_overrides(template) == ["pillow>=13.0.0"]
+    assert not finder.carried_overrides(install._REQUIREMENTS / "vllm-linux-cu130-torch214.in")
+    assert not finder.carried_overrides(install._REQUIREMENTS / "vllm-linux-cu130.in")
+
+
 def test_the_drafted_row_omits_exactly_what_the_lock_excludes():
     finder = _releases_script()
     omit = finder.excluded(install._REQUIREMENTS / "sglang-linux-cu130-torch214.excludes")

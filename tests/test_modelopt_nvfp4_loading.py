@@ -395,3 +395,15 @@ def test_rewritten_config_reaches_the_fast_language_model_load(ckpt):
     assert not modelopt_rewritten(config)
     check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = ckpt[0])
     assert modelopt_rewritten(config)
+
+
+def test_a_compiled_layer_runs_after_a_plain_transformers_load(ckpt, tmp_path):
+    # The first forward decompresses the model and must not leave wrapped layers, also after a save.
+    model, _ = _load(ckpt[0], "rewrite")
+    ids = torch.tensor([[1, 2, 3, 4]])
+    gate = model.model.layers[0].mlp.gate
+    router = torch.compile(lambda x: gate(x), backend = "eager", fullgraph = True)
+    for _ in range(2):
+        model(ids)
+        router(torch.ones(3, H, dtype = torch.bfloat16))
+        model.save_pretrained(tmp_path)

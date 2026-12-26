@@ -260,7 +260,7 @@ def test_pp_refuses_loraplus_without_lora_b_on_every_rank(tmp_path):
 _LAYOUT = types.SimpleNamespace(env_vars = "UNSLOTH_PP_SIZE=2")
 
 
-def test_pp_admits_unsloth_trainer_but_not_its_overrides(tmp_path):
+def test_pp_schedule_runs_unsloth_trainer_but_not_its_overrides(tmp_path):
     from unsloth import UnslothTrainer, UnslothTrainingArguments
     from unsloth.models import pp_env
 
@@ -273,15 +273,16 @@ def test_pp_admits_unsloth_trainer_but_not_its_overrides(tmp_path):
         def compute_loss(self, *a, **k):
             raise AssertionError
 
-    with pytest.raises(NotImplementedError, match = "overrides compute_loss"):
-        pp_env.pp_trainer_refusals(CustomLoss, args, _LAYOUT)
+    # Their own step runs on the last stage (pp_driver.py): the schedule would skip the override.
+    assert pp_env.driver_reason(UnslothTrainer, args) is None
+    pp_env.pp_trainer_refusals(CustomLoss, args, _LAYOUT)
+    assert "overrides compute_loss" in pp_env.driver_reason(CustomLoss, args)
 
     class MyTrainer(UnslothTrainer):  # a user subclass: its own overrides are still checked
         def training_step(self, *a, **k):
             raise AssertionError
 
-    with pytest.raises(NotImplementedError, match = "overrides training_step"):
-        pp_env.pp_trainer_refusals(MyTrainer, args, _LAYOUT)
+    assert "overrides training_step" in pp_env.driver_reason(MyTrainer, args)
     q_galore = types.SimpleNamespace(
         **{k: getattr(args, k) for k in ("loss_type",) if hasattr(args, k)}
     )

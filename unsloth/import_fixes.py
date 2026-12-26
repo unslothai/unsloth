@@ -37,6 +37,7 @@ import threading
 import functools
 import gc
 import inspect
+import itertools
 import types
 
 # Values of UNSLOTH_ENABLE_LOGGING that turn verbose output on, everywhere in Unsloth.
@@ -2156,6 +2157,74 @@ def _has_inline_reasoning(content):
     )
 
 
+@functools.lru_cache(maxsize = 64)
+def _turns_with_a_second_think_block(chat_template, render):
+    """Qwen3.8, Qwen3-VL Thinking and DeepSeek V4.1 write <think></think> from reasoning_content before a reply, so
+    reasoning inside the content comes out as <think></think><think>...</think>; Qwen3 and 3.5 take it from the content.
+    None, "last" (only replies after the last user turn) or "all"."""
+    if "reasoning_content" not in chat_template or "<think>" not in chat_template:
+        return None
+
+    def shown(first, *more):
+        row = [{"role": "user", "content": "Q"}, {"role": "assistant", **first}, *more]
+        text = render([row], chat_template = chat_template, bos_token = "", eos_token = "")[0][0]
+        return "".join(text.split())
+
+    inline = {"content": "<think>R</think>A"}
+    later = ({"role": "user", "content": "Q"}, {"role": "assistant", "content": "B"})
+    try:
+        if "<think></think><think>R</think>A" not in shown(inline):
+            return None
+        if "<think>R</think>A" not in shown({"content": "A", "reasoning_content": "R"}):
+            return None
+        return "all" if "</think><think>R</think>A" in shown(inline, *later) else "last"
+    except Exception:
+        return None
+
+
+def _split_inline_reasoning(content):
+    """(reasoning, answer) of a content that opens with its reasoning, else None. The opening tag may be missing, as in
+    replies whose prompt already held it."""
+    if isinstance(content, (list, tuple)):
+        part = content[0] if content else None
+        split = _split_inline_reasoning(part.get("text")) if isinstance(part, dict) else None
+        return split and (split[0], [{**part, "text": split[1]}, *content[1:]])
+    if not isinstance(content, str) or "</think>" not in content:
+        return None
+    reasoning, answer = content.split("</think>", 1)
+    reasoning = reasoning.strip().removeprefix("<think>")
+    if "<think>" in reasoning:
+        return None
+    # Only blank lines or one space go: other leading whitespace can be the indentation of code.
+    return reasoning.strip(), re.sub(r"\A(?:\s*(?:\n|\Z)| (?=\S))", "", answer)
+
+
+def _inline_reasoning_as_field(conversations, turns):
+    def separate(message):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            return message
+        if any(message.get(name) for name in _REASONING_FIELDS):
+            return message
+        split = _split_inline_reasoning(message.get("content"))
+        return {**message, "reasoning_content": split[0], "content": split[1]} if split else message
+
+    result = []
+    for conversation in conversations:
+        if isinstance(conversation, (list, tuple)):
+            start = 0
+            if turns == "last":
+                users = [
+                    i
+                    for i, m in enumerate(conversation)
+                    if isinstance(m, dict) and m.get("role") == "user"
+                ]
+                # Without a user turn the template writes every reply as it is and drops the field.
+                start = users[-1] + 1 if users else len(conversation)
+            conversation = [*conversation[:start], *map(separate, conversation[start:])]
+        result.append(conversation)
+    return result
+
+
 def _reasoning_under_template_names(conversations, fields):
     changed = False
     result = []
@@ -2188,11 +2257,15 @@ def _reasoning_under_template_names(conversations, fields):
 
 
 def _without_null_tool_fields(conversations):
-    """Drops None tool_calls / tool_call_id that datasets fills in: Llama 3 and gpt-oss test only key presence."""
+    """Drops None tool_calls / tool_call_id that datasets fills in, and empty call lists: Llama 3, Mistral v0.3 and
+    gpt-oss test only key presence."""
 
     def clean(message):
         nulls = isinstance(message, dict) and [
-            key for key in ("tool_calls", "tool_call_id") if key in message and message[key] is None
+            key
+            for key in ("tool_calls", "tool_call_id")
+            if key in message
+            and (message[key] is None or (isinstance(message[key], list) and not message[key]))
         ]
         return {k: v for k, v in message.items() if k not in nulls} if nulls else message
 
@@ -2202,6 +2275,73 @@ def _without_null_tool_fields(conversations):
         else conversation
         for conversation in conversations
     ]
+
+
+# Mistral v0.3 / Nemo take ids of exactly 9 characters, Small 3.2 of at least 9.
+_CALL_ID_CHECK = re.compile(r"tool_call(?:\.id|_id)\s*\|\s*length\s*(!=|<)\s*9\b")
+_RESULT_ROLES = ("tool", "tool_results")
+
+
+def _with_nine_character_call_ids(turns, exact):
+    """New ids for the calls whose id the template refuses, and the same id for their results. Other ids stay. A call
+    without content gets an empty one: Small 3.2 stops when it is missing or null."""
+
+    def usable(value):
+        return isinstance(value, str) and (len(value) == 9 if exact else len(value) >= 9)
+
+    if not isinstance(turns, (list, tuple)) or not all(isinstance(turn, dict) for turn in turns):
+        return turns
+    turns = [
+        {**turn, "content": ""}
+        if turn.get("tool_calls") is not None and turn.get("content") is None
+        else turn
+        for turn in turns
+    ]
+    calls_of = [turn.get("tool_calls") for turn in turns]
+    calls_of = [
+        calls if isinstance(calls, list) and all(isinstance(c, dict) for c in calls) else ()
+        for calls in calls_of
+    ]
+    ids = [call.get("id") for calls in calls_of for call in calls]
+    ids += [turn.get("tool_call_id") for turn in turns if turn.get("role") in _RESULT_ROLES]
+    if all(map(usable, ids)):
+        return turns
+    new_ids = (new for new in map("call{:05d}".format, itertools.count(1)) if new not in ids)
+    for i, calls in enumerate(calls_of):
+        if not calls:
+            continue
+        waiting, numbered = [], []
+        for call in calls:
+            new = call["id"] if usable(call.get("id")) else next(new_ids)
+            function = call.get("function")
+            name = function.get("name") if isinstance(function, dict) else call.get("name")
+            waiting.append((call.get("id"), name, new))
+            numbered.append({**call, "id": new})
+        turns[i] = {**turns[i], "tool_calls": numbered}
+        end = i + 1
+        while end < len(turns) and turns[end].get("role") in _RESULT_ROLES:
+            end += 1
+        results = list(range(i + 1, end))
+        in_order = len(results) == len(calls)
+        # A later rule only gets what the earlier ones left, or results of parallel calls are swapped.
+        for rule in ("id", "name", "position"):
+            for j in list(results):
+                old, name = turns[j].get("tool_call_id"), turns[j].get("name")
+                if rule == "id":
+                    match = [w for w in waiting if old and w[0] == old]
+                else:
+                    match = [w for w in waiting if not old or not w[0]]
+                    if rule == "name":
+                        match = [w for w in match if name and w[1] == name]
+                if len(match) == 1 or (match and in_order):
+                    waiting.remove(match[0])
+                    results.remove(j)
+                    turns[j] = {**turns[j], "tool_call_id": match[0][2]}
+        if not all(usable(call.get("id")) for call in calls):
+            # Without an id the template stops, instead of accepting a result that belongs to no call.
+            for j in results:
+                turns[j] = {k: v for k, v in turns[j].items() if k != "tool_call_id"}
+    return turns
 
 
 def _one_call_per_turn(conversations):
@@ -2297,6 +2437,44 @@ def _has_several_calls(conversations):
     )
 
 
+def _with_empty_call_content(conversations):
+    """The conversations with "" as the content of tool calls that have none, or None when there is no such call."""
+
+    def empty(turn):
+        return isinstance(turn, dict) and turn.get("tool_calls") and turn.get("content") is None
+
+    if not isinstance(conversations, (list, tuple)):
+        return None
+    if not any(empty(t) for c in conversations if isinstance(c, (list, tuple)) for t in c):
+        return None
+    return [
+        [{**t, "content": ""} if empty(t) else t for t in c] if isinstance(c, (list, tuple)) else c
+        for c in conversations
+    ]
+
+
+@functools.lru_cache(maxsize = 64)
+def _template_writes_calls(chat_template, render):
+    # DeepSeek and Apertus join the arguments as a string, Qwen and Mistral also read a dict.
+    for arguments in ({}, "{}"):
+        call = {"name": "unsloth_probe", "arguments": arguments}
+        row = [
+            {"role": "user", "content": "Q"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "abcdefghi", "type": "function", "function": call}],
+            },
+        ]
+        try:
+            text = render([row], chat_template = chat_template, bos_token = "", eos_token = "")
+        except Exception:
+            continue
+        if "unsloth_probe" in text[0][0]:
+            return True
+    return False
+
+
 def _wrapped_tool(tool):
     """A flat {"name", "parameters"} definition inside {"type": "function", "function": ...}, which
     chat templates read. None when it is no function definition."""
@@ -2333,6 +2511,29 @@ def _decode_tool_schemas(tools):
     return decoded
 
 
+_MISTRAL_SYSTEM_GUARD = "loop.last and system_message is defined"
+_MISTRAL_TURNS_LOOP = "{%- for message in loop_messages %}"
+
+
+@functools.lru_cache(maxsize = 64)
+def _mistral_system_in_last_user_turn(template):
+    """Put the system message in the last user turn even when the chat ends in an answer, as training rows do."""
+    start = template.rfind(_MISTRAL_TURNS_LOOP, 0, max(template.find(_MISTRAL_SYSTEM_GUARD), 0))
+    if start < 0 or template.count(_MISTRAL_SYSTEM_GUARD) != 1:
+        return template
+    find_last_user = (
+        "{%- if system_message is defined %}\n"
+        "    {%- set last_user = namespace(index = -1) %}\n"
+        "    {%- for message in loop_messages %}\n"
+        "        {%- if message['role'] == 'user' %}{%- set last_user.index = loop.index0 %}{%- endif %}\n"
+        "    {%- endfor %}\n"
+        "{%- endif %}\n"
+    )
+    return (template[:start] + find_last_user + template[start:]).replace(
+        _MISTRAL_SYSTEM_GUARD, "system_message is defined and loop.index0 == last_user.index"
+    )
+
+
 def fix_gemma4_string_tool_arguments():
     try:
         from jinja2.exceptions import UndefinedError
@@ -2352,9 +2553,22 @@ def fix_gemma4_string_tool_arguments():
         elif tools is not None:
             kwargs["tools"] = tools
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
+        if isinstance(chat_template, str) and _MISTRAL_SYSTEM_GUARD in chat_template:
+            # Caller- or trainer-supplied templates skip the load-time repair.
+            chat_template = _mistral_system_in_last_user_turn(chat_template)
+            if len(args) > 3:
+                args = (*args[:3], chat_template, *args[4:])
+            else:
+                kwargs["chat_template"] = chat_template
         conversations = args[0] if args else kwargs.get("conversations")
         if isinstance(conversations, (list, tuple)):
             conversations = _without_null_tool_fields(conversations)
+            check = isinstance(chat_template, str) and _CALL_ID_CHECK.search(chat_template)
+            if check:
+                conversations = [
+                    _with_nine_character_call_ids(turns, check[1] == "!=")
+                    for turns in conversations
+                ]
             if (
                 isinstance(chat_template, str)
                 and _has_several_calls(conversations)
@@ -2387,6 +2601,14 @@ def fix_gemma4_string_tool_arguments():
                     args = (decoded,) + args[1:]
                 else:
                     kwargs["conversations"] = decoded
+        turns = isinstance(chat_template, str) and _turns_with_a_second_think_block(
+            chat_template, original
+        )
+        if turns:
+            if args:
+                args = (_inline_reasoning_as_field(args[0], turns),) + args[1:]
+            elif "conversations" in kwargs:
+                kwargs["conversations"] = _inline_reasoning_as_field(kwargs["conversations"], turns)
         fields = _reasoning_fields_read_by(chat_template) if isinstance(chat_template, str) else ()
         if fields:
             if args:
@@ -2395,6 +2617,20 @@ def fix_gemma4_string_tool_arguments():
                 kwargs["conversations"] = _reasoning_under_template_names(
                     kwargs["conversations"], fields
                 )
+        filled = _with_empty_call_content(args[0] if args else kwargs.get("conversations"))
+        if filled is not None:
+            # OpenAI writes a tool call with "content": null; Qwen3, QwQ and Devstral stop on it but accept "".
+            try:
+                return original(*args, **kwargs)
+            except Exception:
+                # A template without tool calls would drop the call in silence: there the error is right.
+                if isinstance(chat_template, str) and _template_writes_calls(
+                    chat_template, original
+                ):
+                    if args:
+                        args = (filled, *args[1:])
+                    else:
+                        kwargs["conversations"] = filled
         try:
             return original(*args, **kwargs)
         except UndefinedError:
@@ -7133,6 +7369,132 @@ def patch_trainer_max_steps_none():
 
     __init__._unsloth_max_steps_none = True
     Trainer.__init__ = __init__
+
+
+_FILTERED_ROWS_HINT = "If you filter rows by length, compare len(dataset) before and after the filter, and raise the limit."
+_STOCK_SAMPLERS = ("torch", "accelerate", "transformers", "trl", "unsloth")
+
+
+def refuse_empty_train_dataset(dataset):
+    try:
+        empty = len(dataset) == 0
+    except Exception:
+        return  # None, a stream, or a dataset that knows no length
+    if empty:
+        raise ValueError(
+            f"Unsloth: train_dataset has no rows, so there is nothing to train on. {_FILTERED_ROWS_HINT}"
+        )
+
+
+@contextlib.contextmanager
+def naming_an_empty_dataset(dataset):
+    try:
+        yield
+    except Exception:
+        refuse_empty_train_dataset(dataset)
+        raise
+
+
+def name_empty_train_dataset(cls):
+    """TRL reads the first row of an empty dataset and stops with a bare StopIteration. Only a failed __init__ is
+    renamed: a trainer that brings its own dataloader may hold an empty placeholder."""
+    if cls is None:
+        return
+    original = cls.__init__
+
+    @functools.wraps(original)
+    def __init__(self, *args, **kwargs):
+        try:
+            return original(self, *args, **kwargs)
+        except Exception:
+            try:
+                bound = inspect.signature(original).bind_partial(self, *args, **kwargs).arguments
+            except Exception:
+                bound = {}
+            refuse_empty_train_dataset(kwargs.get("train_dataset", bound.get("train_dataset")))
+            raise
+
+    cls.__init__ = __init__
+
+
+def _refuse_zero_batches(trainer, loader):
+    """GRPO and dataloader_drop_last skip a batch that is not full: with too few rows training ends at step 0.
+
+    Reads the loader the Trainer runs, not its arguments: samplers, split_batches and resume change the batch. A
+    custom sampler or a dataset that may still grow is left alone."""
+    try:
+        from datasets import Dataset
+
+        if len(loader) or not isinstance(loader.dataset, Dataset):
+            return
+        rows = len(loader.dataset)
+        shard = batches = loader.batch_sampler
+        while hasattr(batches, "batch_sampler"):
+            batches = batches.batch_sampler
+        sampler = batches.sampler
+        for part in (batches, sampler):
+            if type(part).__module__.split(".")[0] not in _STOCK_SAMPLERS:
+                return
+        generations = getattr(sampler, "mini_repeat_count", None)
+        if generations and not len(sampler):
+            needed = sampler.batch_size
+            why = f"{needed} prompts (a batch of {needed * generations} completions, num_generations = {generations})"
+            lower = "per_device_train_batch_size or gradient_accumulation_steps"
+        else:
+            split = getattr(shard, "split_batches", False)
+            processes = getattr(shard, "num_processes", trainer.accelerator.num_processes)
+            needed = batches.batch_size * (1 if split else processes)
+            why, lower = (
+                f"{needed} rows (dataloader_drop_last = True)",
+                "per_device_train_batch_size",
+            )
+        if rows >= needed:
+            return
+    except Exception:
+        return
+    refuse_empty_train_dataset(loader.dataset)
+    raise ValueError(
+        f"Unsloth: train_dataset has only {rows} row{'s' * (rows > 1)}, but one full batch takes {why}. Smaller "
+        f"batches are skipped, so training would end after 0 steps. Add rows or lower {lower}. {_FILTERED_ROWS_HINT}"
+    )
+
+
+def patch_trainer_zero_steps():
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    original = Trainer.train
+    if getattr(original, "_unsloth_zero_steps", False):
+        return
+
+    @functools.wraps(original)
+    def train(self, *args, **kwargs):
+        build = self.get_train_dataloader
+        previous = self.__dict__.get("get_train_dataloader")
+
+        @functools.wraps(build)
+        def checked(*build_args, **build_kwargs):
+            try:
+                loader = build(*build_args, **build_kwargs)
+            except Exception:
+                refuse_empty_train_dataset(getattr(self, "train_dataset", None))
+                raise
+            _refuse_zero_batches(self, loader)
+            return loader
+
+        self.get_train_dataloader = checked
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            if self.__dict__.get("get_train_dataloader") is checked:
+                if previous is None:
+                    del self.get_train_dataloader
+                else:
+                    self.get_train_dataloader = previous
+
+    train._unsloth_zero_steps = True
+    Trainer.train = train
 
 
 def _fused_head_backbone_attr(model):
@@ -16924,7 +17286,13 @@ def fix_compressed_tensors_model_setup():
     def _process_model_after_weight_loading(self, model, *args, **kwargs):
         for module in self.__dict__.pop("_unsloth_packed_embeddings", ()):
             module.__dict__.pop("weight", None)
-        return after(self, model, *args, **kwargs)
+        result = after(self, model, *args, **kwargs)
+        # Compiled layers cannot trace what the first forward leaves behind. The CPU backend compiles none and must
+        # not import the GPU model package.
+        if not getattr(sys.modules.get(__package__), "_IS_CPU_BACKEND", False):
+            from .models.mxfp4_compressed_linear import _unwrap_offload_after_lazy_decompress
+            _unwrap_offload_after_lazy_decompress(model)
+        return result
 
     CompressedTensorsHfQuantizer._process_model_after_weight_loading = (
         _process_model_after_weight_loading
