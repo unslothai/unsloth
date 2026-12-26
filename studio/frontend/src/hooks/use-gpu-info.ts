@@ -21,6 +21,7 @@ import {
 import {
   gpuMemoryTotalsGb,
   gpuSharedHostMemoryGb,
+  largestCardMemoryGb,
   sharesHostMemory,
   sharesHostMemoryDevice,
   systemRamAvailableOutsideSharedPoolGb,
@@ -55,6 +56,7 @@ export interface GpuInfo {
   mediaCards?: readonly MediaCard[];
   /** GGUF pictures run on a card that only sd.cpp's Vulkan build can use. */
   imageGgufVulkan?: boolean;
+  largestCardMemoryGb?: number;
   nvfp4Diffusion: boolean;
   checkpointQuantFormats: readonly string[];
   checkpointQuantDequantOnly?: readonly string[];
@@ -301,6 +303,7 @@ function toGpuInfo(
       (max, d) => Math.max(max, d.memory_total_gb ?? 0),
       0,
     ),
+    largestCardMemoryGb: largestCardMemoryGb(runnable),
     loadDeviceMemoryGb: loadDevice?.memory_total_gb ?? 0,
     loadDeviceSharedMemory: loadDevice?.shared_memory === true,
     loadDeviceSharesHostMemory: sharesHostMemory({

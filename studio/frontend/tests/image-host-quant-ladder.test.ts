@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { largestCardMemoryGb } from "../src/hooks/gpu-vram.ts";
 import { classifyMediaGgufFit } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 import { pickerOrderedGgufVariants } from "../src/features/model-picker/components/model-selector/variant-order.ts";
 
@@ -162,6 +163,16 @@ test("the list takes the drawing device from the server and the card from the Vu
   const src = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
   assert.match(src("hooks/use-gpu-info.ts"), /imageGgufVulkan: data\?\.image_gguf_vulkan === true/);
   const pickers = src("features/model-picker/components/model-selector/pickers.tsx");
-  assert.match(pickers, /hostQuantLadder && !hostIsMac && imageGgufVulkan\s*\?\s*Math\.min\(vulkanGpu\.dedicatedMemoryTotalGb \|\| Infinity, vulkanGpu\.maxDeviceMemoryGb\)/);
+  assert.match(pickers, /hostQuantLadder && !hostIsMac && imageGgufVulkan\s*\?\s*\(vulkanGpu\.largestCardMemoryGb \?\? 0\)/);
   assert.match(pickers, /hostQuantLadder,\s*vulkanCardGb,\s*repoId,\s*tablesStream/);
+});
+
+test("the room is one real card's, however many GPUs the PC lists", () => {
+  const card = (memory_total_gb?: number) => ({ memory_total_gb });
+  const igpu = { memory_total_gb: 32, shared_memory: true };
+  assert.equal(largestCardMemoryGb([card(4)]), 4);
+  assert.equal(largestCardMemoryGb([card(4), card(8), igpu]), 8);
+  assert.equal(largestCardMemoryGb([igpu]), 32);
+  assert.equal(largestCardMemoryGb([card(), igpu]), 0);
+  assert.equal(largestCardMemoryGb([]), 0);
 });

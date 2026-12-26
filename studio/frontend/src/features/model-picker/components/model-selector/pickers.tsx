@@ -3017,7 +3017,7 @@ function GgufVariantExpander({
   const vulkanGpu = useInferenceGpuInfo();
   const vulkanCardGb =
     hostQuantLadder && !hostIsMac && imageGgufVulkan
-      ? Math.min(vulkanGpu.dedicatedMemoryTotalGb || Infinity, vulkanGpu.maxDeviceMemoryGb)
+      ? (vulkanGpu.largestCardMemoryGb ?? 0)
       : undefined;
   const effectiveRecommendedByGroup = useMemo(
     () =>

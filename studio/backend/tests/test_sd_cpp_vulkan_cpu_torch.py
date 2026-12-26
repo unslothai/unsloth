@@ -685,7 +685,7 @@ def _probed_image_gguf_vulkan(monkeypatch, backend):
     )
     namespace: dict = {}
     exec(ast.get_source_segment(src, node), namespace)  # noqa: S102 -- the real body
-    assert '"image_gguf_vulkan": _image_gguf_vulkan,' in src
+    assert '"image_gguf_vulkan": _image_gguf_vulkan is True,' in src
     return namespace["_probe_image_gguf_vulkan"]()
 
 
@@ -709,3 +709,52 @@ def test_the_page_learns_that_pictures_run_through_vulkan(monkeypatch, devices, 
 def test_a_vulkan_build_that_failed_here_is_a_processor_pc_for_the_page(monkeypatch):
     monkeypatch.setattr(sd_cpp_backend, "accelerator_runtime_failed", lambda *_a, **_k: True)
     assert _probed_image_gguf_vulkan(monkeypatch, "cpu") is False
+
+
+def test_a_slow_vulkan_probe_never_holds_up_a_status_poll():
+    import ast
+    import threading
+    import time
+
+    src = (_STUDIO / "backend" / "main.py").read_text(encoding = "utf-8")
+    node = next(
+        n
+        for n in ast.parse(src).body
+        if isinstance(n, ast.FunctionDef) and n.name == "_refresh_image_gguf_vulkan"
+    )
+    clock = [1000.0]
+    release = threading.Event()
+    probes = []
+
+    def slow_probe():
+        probes.append(threading.current_thread())
+        release.wait(30)
+        return False
+
+    namespace = {
+        "Optional": object,
+        "threading": threading,
+        "time": SimpleNamespace(monotonic = lambda: clock[0]),
+        "_IMAGE_GGUF_VULKAN_REPROBE_S": 60.0,
+        "_image_gguf_vulkan": None,
+        "_image_gguf_vulkan_probed_at": None,
+        "_probe_image_gguf_vulkan": lambda: True,
+    }
+    exec(ast.get_source_segment(src, node), namespace)  # noqa: S102 -- the real body
+    refresh = namespace["_refresh_image_gguf_vulkan"]
+    refresh()
+    assert namespace["_image_gguf_vulkan"] is True
+
+    namespace["_probe_image_gguf_vulkan"] = slow_probe
+    clock[0] += 59
+    refresh()
+    assert probes == []
+    clock[0] += 1
+    started = time.perf_counter()
+    refresh()
+    assert time.perf_counter() - started < 5
+    assert namespace["_image_gguf_vulkan"] is True
+    release.set()
+    for thread in probes:
+        thread.join(10)
+    assert namespace["_image_gguf_vulkan"] is False

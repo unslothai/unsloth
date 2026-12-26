@@ -3198,7 +3198,32 @@ def _probe_media_cards() -> dict[str, dict]:
         return {}
 
 
-_image_gguf_vulkan = False
+_IMAGE_GGUF_VULKAN_REPROBE_S = 60.0
+_image_gguf_vulkan: Optional[bool] = None
+_image_gguf_vulkan_probed_at: Optional[float] = None
+
+
+def _refresh_image_gguf_vulkan() -> None:
+    """On Windows the probe can wait for PowerShell, so it runs on a thread; only the first answer is awaited."""
+    global _image_gguf_vulkan_probed_at
+    now = time.monotonic()
+    if (
+        _image_gguf_vulkan_probed_at is not None
+        and now - _image_gguf_vulkan_probed_at < _IMAGE_GGUF_VULKAN_REPROBE_S
+    ):
+        return
+    _image_gguf_vulkan_probed_at = now
+
+    def probe() -> None:
+        global _image_gguf_vulkan
+        _image_gguf_vulkan = _probe_image_gguf_vulkan()
+
+    thread = threading.Thread(target = probe, name = "image-gguf-vulkan-probe", daemon = True)
+    thread.start()
+    if _image_gguf_vulkan is None:
+        thread.join(1.0)
+
+
 _dense_quant_capability: Optional[bool] = None
 _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
@@ -3208,12 +3233,11 @@ _media_gguf_limits: dict[str, float] = {}
 
 def _refresh_dense_quant_capability() -> bool:
     """Imports torch and torchao; never call from a route that has not already loaded them."""
-    global _image_gguf_vulkan
     global _dense_quant_capability, _dense_quant_scheme_ladder, _slow_media_rows, _media_cards
     global _media_gguf_limits
     _dense_quant_capability = _probe_dense_quant_supported()
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
-    _image_gguf_vulkan = _probe_image_gguf_vulkan()
+    _refresh_image_gguf_vulkan()
     _slow_media_rows = _probe_slow_media_rows()
     _media_cards = _probe_media_cards()
     _media_gguf_limits = _probe_media_gguf_limits()
@@ -3603,8 +3627,8 @@ def get_system_info(
         "ml_packages": ml_packages,
         **export_capability(),
         **video_capability(),
-        "image_gguf_vulkan": _image_gguf_vulkan,
         "dense_quant_supported": _dense_quant_supported(),
+        "image_gguf_vulkan": _image_gguf_vulkan is True,
         "dense_quant_schemes": _dense_quant_schemes(),
         "slow_media_rows": dict(_slow_media_rows),
         "media_cards": dict(_media_cards),

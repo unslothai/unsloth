@@ -31,6 +31,20 @@ export function sharesHostMemoryDevice(device: MemoryTotalDevice): boolean {
   });
 }
 
+/** The largest single card; a GPU on host memory counts only without a real card, and 0 is unread. */
+export function largestCardMemoryGb(devices: MemoryTotalDevice[]): number {
+  const cards = devices.filter((device) => !sharesHostMemoryDevice(device));
+  return (cards.length ? cards : devices).reduce(
+    (max, device) => Math.max(max, finiteTotalGb(device)),
+    0,
+  );
+}
+
+function finiteTotalGb(device: MemoryTotalDevice): number {
+  const total = device.memory_total_gb ?? 0;
+  return Number.isFinite(total) && total > 0 ? total : 0;
+}
+
 export function aggregateGpuMemoryTotalGb(
   devices: MemoryTotalDevice[],
 ): number {
@@ -40,10 +54,7 @@ export function aggregateGpuMemoryTotalGb(
 export function gpuMemoryTotalsGb(
   devices: MemoryTotalDevice[],
 ): GpuMemoryTotalsGb {
-  const size = (device: MemoryTotalDevice) => {
-    const total = device.memory_total_gb ?? 0;
-    return Number.isFinite(total) && total > 0 ? total : 0;
-  };
+  const size = finiteTotalGb;
   const dedicatedDevices = roundToDevicePrecision(
     devices
       .filter((device) => !sharesHostMemoryDevice(device))

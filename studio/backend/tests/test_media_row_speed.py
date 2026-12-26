@@ -150,7 +150,7 @@ def _main_function(name, namespace):
 
 def test_a_radeon_without_dense_quant_still_gets_its_labels():
     namespace = {
-        "_probe_image_gguf_vulkan": lambda: False,
+        "_refresh_image_gguf_vulkan": lambda: None,
         "_probe_dense_quant_supported": lambda: False,
         "_probe_slow_media_rows": lambda: {"a": False},
         "_probe_media_cards": dict,
