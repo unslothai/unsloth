@@ -23,6 +23,7 @@ import {
   normalizeQueuedPrompt,
   prepareQueuedPromptFiles,
   queuedPromptHasContent,
+  queuedPromptUnread,
   queuedPromptMessage,
   snapshotQueuedTextPrompt,
   type QueuedPrompt,
@@ -1015,7 +1016,7 @@ function getActivePromptQueueItem(run: PromptQueueRun) {
 }
 
 function isPromptQueueItemOnHold(item: PromptQueueItem) {
-  return Boolean(item.held) || item.editDraft !== undefined;
+  return Boolean(item.held) || item.editDraft !== undefined || queuedPromptUnread(item);
 }
 
 function isActivePromptQueueItem(
@@ -1789,6 +1790,18 @@ function holdPausedPromptQueueItems(run: PromptQueueRun) {
   unpausePromptQueueRun(run);
 }
 
+async function readQueuedPromptFiles(item: PromptQueueItem) {
+  if (!item.read) return;
+  try {
+    item.attachments = await item.read();
+  } catch (error) {
+    if (removePromptQueueItem(item.id)) item.unsent?.(error);
+    return;
+  }
+  syncPromptQueueUI();
+  requestPromptQueuePumpIfReady();
+}
+
 function addPromptQueueRun(
   items: PromptQueueItem[],
   state: Partial<PromptQueueRun>,
@@ -1831,6 +1844,7 @@ function startPromptQueue(
   const newItems = filtered.map((prompt) =>
     createQueuedPrompt(prompt, target, steering),
   );
+  for (const item of newItems) void readQueuedPromptFiles(item);
   const openRun = findPromptQueueRunByTarget(target);
   if (openRun) dropTakenOverPrompts(openRun);
   const existingRun = findPromptQueueRunByTarget(target);
@@ -4606,8 +4620,6 @@ const Composer: FC<{
       }
     >(),
   );
-  // A text sent while a file is still being read for the queue must not overtake it.
-  const queuedFileReadRef = useRef<Promise<void>>(undefined);
   // The pasted-text read precedes queue registration, so record the intent here, keyed like a
   // reservation so a second submit cannot start a second read.
   const pastedTextQueuePendingRef = useRef(
@@ -5070,7 +5082,6 @@ const Composer: FC<{
         temporary: boolean;
       },
       behavior: ComposerFollowUpBehavior = "queue",
-      fileRead?: Promise<void>,
     ) => {
       const reservationKey = JSON.stringify([referenceThreadId, items]);
       // replace only invalid reservations so one attempt owns each prompt
@@ -5096,11 +5107,8 @@ const Composer: FC<{
         behavior,
       };
       promptQueueStartPendingRef.current.set(reservationKey, reservation);
-      const earlierFileRead = queuedFileReadRef.current;
-      const targetReady = createPromptQueueTarget();
-      const started = (fileRead ? Promise.all([targetReady, fileRead]).then(([target]) => target) : targetReady)
-        .then(async (target) => {
-          if (earlierFileRead) await earlierFileRead;
+      void createPromptQueueTarget()
+        .then((target) => {
           const currentQueueSettings = useChatRuntimeStore.getState();
           const modelBoundaryInvalidated = target
             ? shouldAbortPendingQueueForModelBoundary({
@@ -5155,7 +5163,6 @@ const Composer: FC<{
             promptQueueStartPendingRef.current.delete(reservationKey);
           }
         });
-      if (fileRead) queuedFileReadRef.current = started;
       return true;
     },
     [
@@ -5167,8 +5174,10 @@ const Composer: FC<{
   );
 
   // Puts the message back where it was written, above anything typed there since.
-  const captureUnsent = useCallback(() => {
-    const { text: unsentText, attachments: unsentFiles } = aui.composer().getState();
+  const captureUnsent = useCallback((
+    { text: unsentText, attachments: unsentFiles }: { text: string; attachments: readonly { file?: File }[] } =
+      aui.composer().getState(),
+  ) => {
     const unsentFrom = {
       composer: composerIdentity,
       draftKey: draftKeyRef.current,
@@ -5205,38 +5214,24 @@ const Composer: FC<{
       // keep validated decoded file payloads separate from the editable prompt
       if (!attachments.every((attachment) => isPastedTextFile(attachment.file))) {
         const text = composer.getState().text;
-        const prepared = snapshotQueuedTextPrompt(text, attachments);
-        if (!prepared) {
-          if (!attachments.every(canQueueReadAttachment)) return false;
-          const item: QueuedPrompt = {
-            prompt: text,
-            attachments: attachments.map((file) => ({ ...file, content: [], status: { type: "complete" } })),
-            attachmentFiles: attachments.map(({ file }) => file),
-          };
-          const reading = Promise.all(attachments.map(readAttachment)).then((read) => {
-            item.attachments = read;
-          });
-          const putBack = captureUnsent();
-          void composer.clearAttachments();
-          flushResourcesSync(() => composer.setText(""));
-          clearStoredDraft();
-          armJustSent(text);
-          startHydratedPromptQueue(
-            [item],
-            waitForCurrentRun,
-            undefined,
-            () => {
-              putBack();
-              toast.info(translate("chatComposer.toast.messageNotQueued"), {
-                description: translate("chatComposer.toast.messageNotQueuedDescription"),
-              });
-            },
-            undefined,
-            behavior,
-            reading,
-          );
-          return true;
-        }
+        const putBack = captureUnsent();
+        const prepared: QueuedPrompt | null =
+          snapshotQueuedTextPrompt(text, attachments) ??
+          (attachments.every(canQueueReadAttachment)
+            ? {
+                prompt: text,
+                attachments: attachments.map((file) => ({ ...file, content: [], status: { type: "complete" } })),
+                attachmentFiles: attachments.map(({ file }) => file),
+                read: () => Promise.all(attachments.map(readAttachment)),
+                unsent: (error) => {
+                  putBack();
+                  toast.info(translate("chatComposer.toast.messageNotQueued"), {
+                    description: error instanceof Error ? error.message : undefined,
+                  });
+                },
+              }
+            : null);
+        if (!prepared) return false;
         const ids = attachments.map((attachment) => attachment.id);
         startHydratedPromptQueue(
           [prepared],
@@ -5256,6 +5251,12 @@ const Composer: FC<{
             armJustSent(text);
           },
           () => {
+            if (prepared.read) {
+              toast.info(translate("chatComposer.toast.messageNotQueued"), {
+                description: translate("chatComposer.toast.messageNotQueuedDescription"),
+              });
+              return;
+            }
             toast.info(translate("chatComposer.toast.textAttachmentsNotQueued"), {
               description: translate("chatComposer.toast.textAttachmentsNotQueuedDescription"),
             });
@@ -5815,6 +5816,7 @@ const Composer: FC<{
       }
       clearStoredDraft();
       // keep this synchronous so stale run state cannot drop the send after dismissing the toast.
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- see above
       sendReservedComposer();
     }
   }, [
@@ -6525,7 +6527,11 @@ const Composer: FC<{
             duration: Number.POSITIVE_INFINITY,
           });
         }
-        const prompts = saved.filter(queuedPromptHasContent);
+        // Reloaded before its files were read: it was never ready to send.
+        for (const { prompt, attachmentFiles = [] } of saved.filter(queuedPromptUnread)) {
+          captureUnsent({ text: prompt, attachments: attachmentFiles.map((file) => ({ file })) })();
+        }
+        const prompts = saved.filter((item) => queuedPromptHasContent(item) && !queuedPromptUnread(item));
         if (prompts.length > 0) {
           restorePromptQueue(prompts, target, createPromptQueueTarget);
         }
@@ -6536,6 +6542,7 @@ const Composer: FC<{
       left = true;
     };
   }, [
+    captureUnsent,
     createPromptQueueTarget,
     disableQueue,
     incognito,

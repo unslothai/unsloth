@@ -15,7 +15,7 @@ import {
   savedDraftFiles,
 } from "./draft-files.ts";
 import { type ProjectPlace, projectPlaceOf, withProjectPlace } from "./project-files.ts";
-import type { QueuedPrompt } from "./queued-text-attachments.ts";
+import { type QueuedPrompt, queuedPromptUnread } from "./queued-text-attachments.ts";
 
 type QueueItem = QueuedPrompt & { id: string };
 type StoredFile = { name: string; type: string; text: string; base64?: string; projectPlace?: ProjectPlace };
@@ -218,7 +218,7 @@ export function savePromptQueues(
   queues: ReadonlyMap<string, readonly QueueItem[]>,
 ): void {
   for (const [threadId, items] of queues) {
-    const signature = JSON.stringify(items.map(({ id, prompt }) => [id, prompt]));
+    const signature = JSON.stringify(items.map((item) => [item.id, item.prompt, queuedPromptUnread(item)]));
     if (savedQueues.get(threadId)?.signature === signature) continue;
     if (isPromptQueueTakenOver(threadId)) continue;
     openChannel();

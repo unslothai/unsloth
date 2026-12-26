@@ -131,6 +131,23 @@ test("reloads keep the queue, attached files included, and share repeat claims",
   }
 });
 
+test("a photo is saved as soon as it is queued, and again once it is read", async () => {
+  const file = new File(["pixels"], "cat.jpg", { type: "image/jpeg" });
+  for (const content of [[], [{ type: "image", image: "data:image/jpeg;base64,AA" }]]) {
+    const old = await openTab();
+    const item = { id: "photo", prompt: "What is this?", attachmentFiles: [file] };
+    old.savePromptQueues(new Map([["chat", [{ ...item, attachments: [{ id: "a", content: [] }] as never }]]]));
+    await settled();
+    old.savePromptQueues(new Map([["chat", [{ ...item, attachments: [{ id: "a", content }] as never }]]]));
+    await settled();
+    channels.clear();
+    const [restored] = await restore(await openTab(), "chat");
+    assert.deepEqual([restored.prompt, restored.attachments![0].content], ["What is this?", content]);
+    assert.equal(await restored.attachmentFiles![0].text(), "pixels");
+    await settled();
+  }
+});
+
 test("an unsent project file keeps its place after a reload, and in a new worktree", async () => {
   const place = { sessionId: "project-shop", file: "website/menu/index.html" };
   const picked = (text: string) => withProjectPlace(new File([text], "index.html", { type: "text/html" }), place);

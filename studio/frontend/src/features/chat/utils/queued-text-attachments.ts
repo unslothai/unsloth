@@ -17,7 +17,14 @@ export type QueuedPrompt = {
   attachmentFiles?: File[];
   /** Names of files a restart could not bring back. */
   lostFiles?: string[];
+  /** Fills in the files once the prompt is in the queue, which sends it only then. */
+  read?: () => Promise<CompleteAttachment[]>;
+  unsent?: (error: unknown) => void;
 };
+
+export function queuedPromptUnread({ attachments }: QueuedPrompt): boolean {
+  return Boolean(attachments?.some(({ content }) => content?.length === 0));
+}
 
 export async function prepareQueuedPromptFiles(
   item: QueuedPrompt,

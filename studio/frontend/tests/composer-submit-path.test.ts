@@ -72,7 +72,6 @@ const reservedSendCallback = lift(
 const captureUnsentCallback = lift(
   (n) =>
     ts.isArrowFunction(n) &&
-    n.getText(source).startsWith("() =>") &&
     n.getText(source).includes("const unsentFrom = {") &&
     ts.isCallExpression(n.parent),
 );
