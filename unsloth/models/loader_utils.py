@@ -3420,11 +3420,7 @@ def _offline_quantize_to_fp8(
                     f"Unsloth: the fp8 copy of {model_name} in {temp_dir} was not written completely. "
                     "Check the free disk space there and load the model again."
                 )
-            try:
-                os.rename(partial, new_model_name)
-            except OSError:
-                if not os.path.isdir(new_model_name):
-                    raise
+            _fp8_copies.publish(partial, new_model_name)
         finally:
             shutil.rmtree(partial, ignore_errors = True)
     _record_fp8_source(new_model_name, source, revision)

@@ -72,6 +72,23 @@ def hold(folder):
     return True
 
 
+def publish(partial, folder):
+    """Give a finished conversion its name, in use from the first moment; a copy that is already there stays."""
+    if os.name != "nt":  # there an open file blocks the rename
+        hold(partial)
+    lock = _HELD.pop(partial, None)
+    try:
+        os.rename(partial, folder)
+    except OSError:
+        if lock is not None:
+            lock.close()
+        if not os.path.isdir(folder):
+            raise
+    else:
+        if lock is not None:
+            _HELD[folder] = lock
+
+
 def _last_used(folder):
     newest = 0
     for entry in os.scandir(folder):

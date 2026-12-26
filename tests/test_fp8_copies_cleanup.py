@@ -127,6 +127,28 @@ def test_a_copy_built_again_while_the_old_one_is_removed_stays(tmp_path, monkeyp
     assert not copies.remove(str(folder)) and folder.is_dir()
 
 
+@pytest.mark.skipif(os.name == "nt", reason = "Windows takes the mark after the rename")
+def test_a_new_copy_is_in_use_from_the_moment_it_has_its_name(tmp_path, monkeypatch):
+    partial = _copy(tmp_path, "m-fp8-row-1.partial-aa", marked = False)
+    folder, rename, left = tmp_path / "m-fp8-row-1", os.rename, []
+
+    def cleared_right_after(source, target):
+        rename(source, target)
+        left.extend(copies.clear(str(tmp_path)))
+
+    monkeypatch.setattr(os, "rename", cleared_right_after)
+    copies.publish(str(partial), str(folder))
+    assert left == [folder.name] and folder.is_dir() and list(copies._HELD) == [str(folder)]
+
+
+def test_publishing_beside_a_finished_copy_keeps_that_one(tmp_path):
+    folder, partial = (_copy(tmp_path, n) for n in ("m-fp8-row-1", "m-fp8-row-1.partial-aa"))
+    copies.publish(str(partial), str(folder))
+    assert folder.is_dir() and copies._HELD == {}
+    with pytest.raises(OSError):
+        copies.publish(str(tmp_path / "gone"), str(tmp_path / "m-fp8-row-2"))
+
+
 def test_a_copy_this_process_uses_stays(tmp_path):
     new, old = _copy(tmp_path, "m-fp8-row-2"), _copy(tmp_path, "m-fp8-row-1")
     assert copies.hold(str(old)) and copies.hold(str(old))
