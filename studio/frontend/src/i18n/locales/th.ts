@@ -8458,8 +8458,6 @@ export const th = {
     loadingSelectedGguf: "กำลังโหลดโมเดล GGUF ภายในเครื่องที่เลือก",
     loadingDroppedGguf: "กำลังโหลดโมเดล GGUF ภายในเครื่องที่วาง",
     replacingWithDroppedGguf: "กำลังแทนที่ด้วยโมเดล GGUF ภายในเครื่องที่วาง",
-    imageSnippet: "รูปภาพ",
-    audioSnippet: "เสียง",
     project: {
       newChatIn: "แชทใหม่ใน {name}",
       chats: "แชท",

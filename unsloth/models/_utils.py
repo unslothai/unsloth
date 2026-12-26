@@ -22,6 +22,8 @@ __all__ = [
     "_drop_float16_overflowing_attention_dropout",
     "_mark_full_finetuning",
     "_is_full_finetuning",
+    "_mark_new_model_path",
+    "_is_new_model_path",
     "is_vLLM_available",
     "prepare_model_for_kbit_training",
     "xformers",
@@ -190,7 +192,12 @@ from ..device_type import (
     xpu_supports_native_bf16,
     zoo_shares_xpu_bf16,
 )
-from ..import_fixes import UNSLOTH_ENABLE_LOGGING, stale_kernel_hint
+from ..import_fixes import (
+    UNSLOTH_ENABLE_LOGGING,
+    require_torchao,
+    stale_kernel_hint,
+    torchao_install_hint,
+)
 from unsloth_zoo.log import logger
 from unsloth_zoo.tokenizer_utils import (
     patch_tokenizer as _patch_tokenizer,
@@ -4254,7 +4261,11 @@ warnings.filterwarnings(action = "ignore", category = UserWarning, module = "bit
 
 logging.getLogger("transformers.tokenization_utils_base").setLevel(logging.CRITICAL + 1)
 
-TORCHAO_MSG = "Error: torchao not found, please install with `pip install torchao`"
+# After require_torchao: torchao is there, but this release does not have what is asked for.
+TORCHAO_MSG = (
+    "Unsloth: the installed torchao does not have what this `qat_scheme` needs. Update it with "
+    + torchao_install_hint(upgrade = True)
+)
 
 
 # Artifacts a Transformers/PEFT load never reads (ONNX/TF/Flax/CoreML/GGUF/training state), skipped when prewarming so a mixed-format repo is not pulled in full.
@@ -6820,6 +6831,23 @@ def _is_full_finetuning(model):
     if full_finetuning is None:
         return os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
     return bool(full_finetuning)
+
+
+def _mark_new_model_path(model, new_model_path):
+    """Record which loader built this model: UNSLOTH_USE_NEW_MODEL is process wide and every load rewrites it."""
+    try:
+        model._unsloth_new_model_path = bool(new_model_path)
+    except Exception:
+        pass
+    return model
+
+
+def _is_new_model_path(model):
+    """The model's own stamp; UNSLOTH_USE_NEW_MODEL (the last load) decides only for a model without one."""
+    new_model_path = getattr(model, "_unsloth_new_model_path", None)
+    if new_model_path is None:
+        return os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1"
+    return bool(new_model_path)
 
 
 def is_vLLM_available():
@@ -12998,6 +13026,7 @@ def _prepare_model_for_qat(
     lora_merged: Optional[bool] = None,
 ) -> torch.nn.Module:
     """Transform a model for Quantization-Aware Training: fake quantize the base (frozen) model during training, simulating quantization numerics in high precision (e.g. bf16) to mitigate post-training quantization degradation. Can be combined with LoRA; see https://dev-discuss.pytorch.org/t/speeding-up-qat-by-1-89x-with-lora/2700"""
+    require_torchao("`qat_scheme` (quantization aware training)")
     try:
         from torchao.quantization import PerRow, quantize_
         from torchao.quantization.granularity import PerGroup, PerAxis

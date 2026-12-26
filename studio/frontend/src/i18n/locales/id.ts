@@ -8761,8 +8761,6 @@ export const id = {
     loadingSelectedGguf: "Memuat model GGUF lokal yang dipilih.",
     loadingDroppedGguf: "Memuat model GGUF lokal yang diletakkan.",
     replacingWithDroppedGguf: "Mengganti dengan model GGUF lokal yang diletakkan.",
-    imageSnippet: "Gambar",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Chat baru di {name}",
       chats: "Chat",

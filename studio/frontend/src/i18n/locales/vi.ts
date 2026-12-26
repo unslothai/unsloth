@@ -8754,8 +8754,6 @@ export const vi = {
     loadingSelectedGguf: "Đang nạp mô hình GGUF cục bộ đã chọn.",
     loadingDroppedGguf: "Đang nạp mô hình GGUF cục bộ đã thả.",
     replacingWithDroppedGguf: "Đang thay bằng mô hình GGUF cục bộ đã thả.",
-    imageSnippet: "Hình ảnh",
-    audioSnippet: "Âm thanh",
     project: {
       newChatIn: "Cuộc trò chuyện mới trong {name}",
       chats: "Trò chuyện",

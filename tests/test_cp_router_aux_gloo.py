@@ -155,6 +155,8 @@ _FAMILIES = {
     "qwen3_5_moe": {},
     "qwen3_next": {},
     "gpt_oss": {"attn": "eager"},
+    "qwen4_moe": {},
+    "qwen4_exp": {},
 }
 _FAMILY_CELLS = [("lora", None), ("lora", "right"), ("lora", "odd"), ("full", None)]
 # transformers 4.x already fuses gpt_oss's experts, so only it runs under cp there.
