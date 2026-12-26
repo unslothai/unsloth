@@ -1363,8 +1363,18 @@ def _restore_optimizer_from_host(record):
         flat_owner.__dict__.pop("_unsloth_flat_disabled", None)
 
 
+def _rollout_keeps_lora(model):
+    try:
+        from unsloth_zoo.vllm_utils import merged_rollout_keeps_lora
+    except ImportError:
+        return False
+    return merged_rollout_keeps_lora(model)
+
+
 def _wrap_grpo_vllm_lora_rounding(trainer_cls, always = False):
-    """With use_vllm (or always), run train/evaluate/predict under vllm_lora_rounding, rounding LoRA as rollouts do"""
+    """train / evaluate / predict of an RL trainer with use_vllm (GRPO, RLOO, Online DPO; always for AsyncGRPO, which only
+    samples with vLLM) run under vllm_lora_rounding, matching the rollout unless it keeps the whole update (not for always);
+    the previous order comes back afterwards (a later SFT keeps the fused one)."""
     from ..kernels.utils import vllm_lora_rounding
     for name in ("train", "evaluate", "predict"):
         original = method_to_wrap(trainer_cls, name)
@@ -1381,8 +1391,20 @@ def _wrap_grpo_vllm_lora_rounding(trainer_cls, always = False):
             use_vllm = getattr(self, "use_vllm", None)
             if use_vllm is None:
                 use_vllm = getattr(getattr(self, "args", None), "use_vllm", False)
-            with vllm_lora_rounding(always or bool(use_vllm)):
-                return _original(self, *args, **kwargs)
+            model = getattr(self, "model", None)
+            in_process = bool(use_vllm) and getattr(model, "vllm_engine", None) is not None
+            outermost = in_process and getattr(model, "_unsloth_rollout_trainer", None) is None
+            if outermost:
+                # The rollout draws its chance rounding from the weight and this trainer's step.
+                model._unsloth_rollout_trainer = weakref.ref(self)
+            try:
+                with vllm_lora_rounding(
+                    always or (bool(use_vllm) and not (in_process and _rollout_keeps_lora(model)))
+                ):
+                    return _original(self, *args, **kwargs)
+            finally:
+                if outermost:
+                    del model._unsloth_rollout_trainer
 
         functools.update_wrapper(wrapped, original)
         wrapped._unsloth_vllm_lora_rounding = True
