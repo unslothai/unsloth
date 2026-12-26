@@ -5008,8 +5008,15 @@ def apply_vision_tower_checkpoint_policy(model):
     return switched
 
 
+_LARGE_HEAD_DIMS = (512,)  # _SUPPORTED_HEAD_DIMS of kernels/large_head_attention.py
+
+
 def _patch_large_head_attention(model):
     """head_dim 512 layers (Gemma-4 globals) otherwise fall to SDPA's efficient / math kernels."""
+    if model is not None:
+        head_dims = (getattr(module, "head_dim", 0) for module in model.modules())
+        if not any(isinstance(dim, int) and dim in _LARGE_HEAD_DIMS for dim in head_dims):
+            return False
     # Lazy: the kernel module defines Triton autotuners, which need a driver at import.
     try:
         from ..kernels.large_head_attention import patch_large_head_attention
