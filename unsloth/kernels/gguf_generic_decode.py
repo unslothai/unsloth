@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One-token steps of packed GGUF layers in one launch per layer on NVIDIA, for models without a fast inference forward of
-their own (FastModel: Gemma 3 and 4, Qwen4, vision models), in the steps generate() records as CUDA graphs, compiled
-blocks too: base layers through unsloth_zoo's gguf_linear, PEFT's LoRA layers through an operator of their own. The hooks
-exist only while such a step runs (recorded_step), so everything else calls the functions it always called.
-UNSLOTH_GGUF_LORA_ROWS_CUDA=0 turns it off."""
+"""One-token steps of packed GGUF layers in one launch per layer on NVIDIA, for models without a
+fast inference forward of their own, in steps generate() records as CUDA graphs. Hooks exist
+only while such a step runs (recorded_step). UNSLOTH_GGUF_LORA_ROWS_CUDA=0 turns it off.
+"""
 
 import contextlib
 import functools
@@ -23,15 +22,13 @@ __all__ = ["recorded_step", "keep_lora_casts", "GGUF_GENERIC_DECODE_STATS"]
 
 GGUF_GENERIC_DECODE_STATS = {"base": 0, "lora": 0}
 _DTYPES = (torch.float16, torch.bfloat16)
-_KEPT = {}  # (address, type, N, K) of a packed weight -> its launches without a LoRA: addresses and numbers only
+_KEPT = {}  # (address, type, N, K) of a packed weight -> launches without a LoRA
 _LAYERS = (
     weakref.WeakValueDictionary()
-)  # same keys -> launches with a LoRA: they hold card memory, so the layer owns them
-_HOOKED = [
-    False
-]  # read by _with_lora: compiled code of a recorded step then serves recorded steps only
+)  # same keys, with a LoRA: hold card memory, so the layer owns them
+_HOOKED = [False]
 _ROWS = "_unsloth_gguf_one_launch_rows"  # on a LoRA layer: {adapter: most rows}
-_ADAPTERS = {}  # address of a LoRA A -> weak references to it and its B: the A Parameter holds both 16-bit copies
+_ADAPTERS = {}  # address of a LoRA A -> weakrefs to A and B; A holds both 16-bit copies
 
 
 def _nothing():
@@ -39,7 +36,7 @@ def _nothing():
 
 
 def in_recorded_step():
-    """Inside a one-token step that generate() replays as a CUDA graph, in this thread."""
+    """In this thread, inside a step generate() replays as a CUDA graph."""
     try:
         from unsloth_zoo.decode_graph_state import in_graph_decode_step
     except ImportError:
@@ -74,7 +71,7 @@ def _base(x, packed, ggml_type, N, bias):
 
 
 def _casts(A, B, dtype):
-    """The 16-bit copies the layer keeps, which a decode graph refreshes in place before it is replayed."""
+    """The layer's 16-bit copies, refreshed in place before a decode graph replays."""
     own, other = (ref() for ref in _ADAPTERS.get(A.data_ptr(), (_nothing, _nothing)))
     if (
         own is not None
@@ -122,7 +119,7 @@ def _lora_fake(x, packed, ggml_type, N, A, B, scale, bias):
 
 
 def _lora_rows(index, ggml_type, N, columns, rank):
-    """Most rows for which a layer with a LoRA of this rank takes the kernel on card `index`."""
+    """Most rows for which the LoRA layer takes the kernel."""
     if not 0 < rank <= NF4.MAX_RANK or ggml_type not in G.TYPES:
         return 0
     if columns % max(64, G.TYPES[ggml_type][0]) or not G._pays(2, N, columns, ggml_type, True):
@@ -131,7 +128,7 @@ def _lora_rows(index, ggml_type, N, columns, rank):
 
 
 def _with_lora(layer, x):
-    """One token per row through PEFT's LoRA layer around a packed GGUF weight, or None: PEFT's forward runs."""
+    """One token per row through PEFT's LoRA layer, or None: PEFT's forward runs."""
     base = layer.base_layer
     if (
         not _HOOKED[0]
@@ -150,9 +147,7 @@ def _with_lora(layer, x):
     if len(adapters) != 1 or adapters[0] not in layer.lora_A or adapters[0] in layer.lora_variant:
         return None
     adapter = adapters[0]
-    # Written by prepare(). Not worked out here: a block compiled for every size does not know a layer's sizes, and asking
-    # for them would split it in front of this layer. The part before the split has no check for a recorded step, so later
-    # plain steps would run it too.
+    # From prepare(): asking for layer sizes here would split a compiled block, and plain steps would run its first part too.
     rows = layer.__dict__.get(_ROWS, {}).get(adapter, 0)
     if not rows:
         return None
@@ -189,8 +184,7 @@ def _own_launches(base):
 
 
 def keep_lora_casts(model):
-    """Lets the operator find each layer's own 16-bit copies of its adapters from their addresses, and notes on each layer
-    for how many rows it takes the kernel. False without a packed GGUF layer."""
+    """Lets the operator find each layer's 16-bit adapter copies by address; notes its row limit. False without a packed GGUF layer."""
     packed = False
     for module in model.modules():
         packed = packed or getattr(type(module), "_unsloth_gguf_packed_linear", False)
@@ -218,8 +212,8 @@ def keep_lora_casts(model):
 
 
 _LOCK = threading.Lock()
-_STEPS = [0]  # recorded steps that run now, every thread together
-_TODAY = [None]  # PEFT's forward (as unsloth_zoo last left it) while a step runs
+_STEPS = [0]  # recorded steps running now, all threads
+_TODAY = [None]  # PEFT's forward, as unsloth_zoo last left it
 
 
 @functools.lru_cache(maxsize = 4)
@@ -245,8 +239,7 @@ def _install():
     Linear.forward = _hook(Linear.forward)
     if hasattr(ops, "ONE_LAUNCH"):  # an older unsloth_zoo has no hook
         ops.ONE_LAUNCH[0] = (_base_rows, _base)
-    # Dynamo does not guard on a class's forward: every packed layer reads this flag, so a compiled block has one
-    # version for recorded steps and one for all others.
+    # Dynamo does not guard on a class's forward: this flag gives recorded steps their own compiled version.
     gguf_packed.IN_RECORDED_STEP[0] = _HOOKED[0] = True
 
 
@@ -290,12 +283,12 @@ def _hooked_step():
 
 
 def recorded_step(model):
-    """Around a one-token step that generate() records or replays: packed GGUF layers ask the one launch kernel first."""
+    """Around a one-token step that generate() records or replays."""
     if not model.__dict__.get("_unsloth_gguf_one_launch", False):
         return contextlib.nullcontext()
     return _hooked_step()
 
 
 def prepare(model):
-    """Before a generate() call that records its steps. Marks a model that has packed GGUF layers."""
+    """Before a generate() call that records its steps."""
     model.__dict__["_unsloth_gguf_one_launch"] = _available() and keep_lora_casts(model)
