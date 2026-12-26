@@ -10,17 +10,14 @@ import {
   useState,
 } from "react";
 
-/** mounts the next page this far below the sidebar's visible edge. */
 const PRELOAD_PX = 800;
-/** frees a fetch that drew no rows (an error or the end), past the sidebar's render batching. */
 const FETCH_SETTLE_MS = 250;
-/** a scroll this soon after a page is drawn is the same gesture's own scroll, not a new one. */
 const GESTURE_TAIL_MS = 200;
 
-// one server page per user scroll, so a tall window or the preload margin never drains pages
+// One page per scroll, or tall windows drain pages.
 const ARMING_EVENTS = ["scroll", "wheel", "touchstart", "touchmove"] as const;
 
-/** preserves mounted rows when the list grows because `render` remains stable. */
+/** memo needs a stable `render`. */
 const Row = memo(function Row<T>({
   item,
   render,
@@ -28,7 +25,6 @@ const Row = memo(function Row<T>({
   return render(item);
 }) as <T>(props: { item: T; render: (item: T) => ReactNode }) => ReactNode;
 
-/** pages mounted rows to bound Radix keydown listeners; with `hasMore`, the end asks `onReachEnd` for more. */
 export function ProgressiveRows<T extends { id: string }>({
   items,
   pageSize,
@@ -44,7 +40,6 @@ export function ProgressiveRows<T extends { id: string }>({
   end?: ReactNode;
   hasMore?: boolean;
   onReachEnd?: () => Promise<void> | void;
-  /** Mounts every row for paged lists; navigation and selection then see the shown rows. */
   mountAll?: boolean;
 }) {
   const [limit, setLimit] = useState(mountAll ? Number.POSITIVE_INFINITY : pageSize);
@@ -79,7 +74,7 @@ export function ProgressiveRows<T extends { id: string }>({
     [items.length, limit, pageSize, fetchMore, onReachEnd],
   );
 
-  // a scroll between the answer and the rows being drawn sees the old sentinel and would fetch again
+  // Scrolls before rows draw would refetch via the old sentinel.
   useEffect(() => {
     itemCountRef.current = items.length;
     if (fetchingRef.current && items.length > fetchFromRef.current) {
@@ -88,11 +83,10 @@ export function ProgressiveRows<T extends { id: string }>({
     }
   }, [items.length]);
 
-  // re-observe because IntersectionObserver does not repeat while the sentinel stays intersecting
+  // re-observe: IntersectionObserver won't repeat while still intersecting
   useEffect(() => {
     const sentinel = sentinelRef.current;
     if (!showSentinel || !sentinel) return;
-    // use the sidebar scroller because the viewport sees its clipped sentinel only when visible
     const root = sentinel.closest<HTMLElement>("[data-sidebar='content']");
     const observer = new IntersectionObserver(
       (entries) => {
@@ -109,7 +103,6 @@ export function ProgressiveRows<T extends { id: string }>({
         touchY = (event as TouchEvent).touches[0]?.clientY ?? null;
         return;
       }
-      // only a scroll down asks for more: a click's focus nudge or a scroll up does not
       if (event.type === "scroll") {
         const top = root?.scrollTop ?? 0;
         const down = top > lastTop;
@@ -118,7 +111,6 @@ export function ProgressiveRows<T extends { id: string }>({
       } else if (event.type === "wheel" && (event as WheelEvent).deltaY <= 0) {
         return;
       } else if (event.type === "touchmove") {
-        // a finger moving up scrolls the list down; a swipe up the list or sideways does not
         const y = (event as TouchEvent).touches[0]?.clientY;
         const down = touchY !== null && y !== undefined && y < touchY;
         if (y !== undefined) touchY = y;

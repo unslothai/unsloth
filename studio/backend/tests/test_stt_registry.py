@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dictation lifecycle goes through one place, shared with the orchestrator."""
-
 import pytest
 import threading
 
@@ -89,7 +87,6 @@ def test_load_releases_the_other_engines_after_the_target_loads(monkeypatch):
     target = sidecars["mtmd"]
     target.load = lambda model, request_cancel_event = None, device = None: order.append("load:mtmd")
     monkeypatch.setattr(stt_registry, "sidecar_for", lambda name: sidecars[name])
-    # Not on disk: the load must answer before anything is released.
     monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda engine, model: False)
 
     stt_registry.load("qwen3-asr-0.6b", "mtmd")
@@ -195,7 +192,7 @@ def test_load_never_blocks_on_an_engine_that_is_serving_a_request(monkeypatch):
 
 
 def test_a_busy_sidecar_keeps_its_model_and_an_idle_one_releases_it():
-    """wait=False declines a busy sidecar; RLock.locked() is 3.14-only and mtmd drops _lock."""
+    """RLock.locked() is 3.14-only and mtmd drops _lock."""
     from core.inference.stt_ggml_sidecar import get_ggml_stt_sidecar
     from core.inference.stt_mtmd_sidecar import get_mtmd_stt_sidecar
 
@@ -224,7 +221,6 @@ def test_a_busy_sidecar_keeps_its_model_and_an_idle_one_releases_it():
 
 
 def test_a_failed_load_leaves_the_engine_the_user_was_using(monkeypatch):
-    """The sidecars order preflight before release for this reason; so does the registry."""
     sidecars = {name: _Sidecar(name) for name in stt_registry.STT_ENGINES}
 
     def refuse(
@@ -245,8 +241,7 @@ def test_a_failed_load_leaves_the_engine_the_user_was_using(monkeypatch):
 
 
 def test_a_non_curated_whisper_cache_row_cannot_chat():
-    """_hidden_stt comes from the config sniff, covering distil-whisper and user fine-tunes;
-    can_chat gates auto-load and the picker, which ignore the task."""
+    """can_chat gates auto-load and the picker, which ignore the task."""
     from hub.services.models.cache_inventory import _cache_inventory_fields
 
     fields = _cache_inventory_fields(
@@ -259,8 +254,7 @@ def test_a_non_curated_whisper_cache_row_cannot_chat():
 
 
 def test_a_wait_false_unload_rechecks_active_requests_under_the_lock():
-    """transcribe claims _active_requests while holding _lock, so a request starting between
-    the unlocked probe and the acquire would have llama-server killed underneath it."""
+    """transcribe claims _active_requests under _lock, so unload must recheck it under that lock."""
     import threading
 
     from core.inference.stt_mtmd_sidecar import MtmdSttSidecar
@@ -296,7 +290,7 @@ def test_a_wait_false_unload_rechecks_active_requests_under_the_lock():
 
 
 def test_a_downloaded_switch_releases_the_old_engine_before_allocating(monkeypatch):
-    """Holding two engines across the load is what OOMs a device that fits either alone."""
+    """Holding two engines across the load OOMs a device that fits either alone."""
     from core.inference import stt_registry
 
     order = []
@@ -323,7 +317,6 @@ def test_a_downloaded_switch_releases_the_old_engine_before_allocating(monkeypat
 
 
 def test_an_undownloaded_switch_keeps_the_resident_engine_until_the_load_succeeds(monkeypatch):
-    """A 409 for a model that was never downloaded must not cost the engine in use."""
     from core.inference import stt_registry
 
     order = []
@@ -350,7 +343,6 @@ def test_an_undownloaded_switch_keeps_the_resident_engine_until_the_load_succeed
 
 
 def _racing_sidecar():
-    """An MtmdSttSidecar stripped to the fields unload() touches."""
     import threading
 
     from core.inference.stt_mtmd_sidecar import MtmdSttSidecar
@@ -368,8 +360,6 @@ def _racing_sidecar():
 
 
 def test_a_blocking_unload_drains_a_request_that_started_during_the_acquire():
-    """The under-lock recheck only guarded wait=False; a blocking unload could reap llama-server
-    under a new transcription and lose the recording."""
     import threading
 
     from core.inference.stt_mtmd_sidecar import MtmdSttSidecar
@@ -402,7 +392,7 @@ def test_a_blocking_unload_drains_a_request_that_started_during_the_acquire():
 
 
 def test_a_blocking_unload_still_gives_up_after_the_drain_window(monkeypatch):
-    """Training needs the VRAM, so a stuck request must not turn the drain window into a hang."""
+    """Training needs the VRAM, so a stuck request must not turn the drain into a hang."""
     from core.inference import stt_mtmd_sidecar
     from core.inference.stt_mtmd_sidecar import MtmdSttSidecar
 
@@ -414,7 +404,6 @@ def test_a_blocking_unload_still_gives_up_after_the_drain_window(monkeypatch):
 
 
 def test_an_implicit_transcribe_load_releases_the_other_engines(monkeypatch):
-    """Transcribe loads must release the other engine's model, or alternating clients hold both."""
     import asyncio
 
     import routes.inference as ri
@@ -455,7 +444,6 @@ def test_an_implicit_transcribe_load_releases_the_other_engines(monkeypatch):
 
 
 def test_the_registry_load_is_what_frees_the_other_engines(monkeypatch):
-    """Registry load must free the other engines (single residency), not only allocate."""
     from core.inference import stt_registry
 
     released: list = []
@@ -475,8 +463,7 @@ def test_the_registry_load_is_what_frees_the_other_engines(monkeypatch):
 
 
 def test_a_scoped_unload_leaves_another_surfaces_newer_model_alone():
-    """The caller decides ownership; a queued Eject can arrive after another surface switched the
-    engine, so compare under the sidecar's lock, where the answer cannot go stale."""
+    """A queued Eject can arrive after a model switch, so compare under the sidecar's lock."""
     import threading
 
     from core.inference.stt_sidecar import WhisperSttSidecar
@@ -497,7 +484,7 @@ def test_a_scoped_unload_leaves_another_surfaces_newer_model_alone():
 
 
 def test_a_scoped_unload_accepts_the_short_key_the_client_sends():
-    """Clients name the sidecar key ("small"), which the sidecar stores resolved."""
+    """Clients send the short key ("small"), but the sidecar stores it resolved."""
     import threading
 
     from core.inference.stt_sidecar import WhisperSttSidecar, resolve_model_id
@@ -626,7 +613,6 @@ def test_the_unload_route_reports_a_model_it_kept(monkeypatch):
 
 
 def test_the_unload_route_reports_a_replacement_as_kept(monkeypatch):
-    # Another surface swaps in a new model between the route's snapshot and the sidecar lock.
     sidecar = _resident_audiocpp()
     unload = sidecar.unload
     other = "audio-cpp/audio.cpp-gguf/Whisper-Large-v3-GGUF"

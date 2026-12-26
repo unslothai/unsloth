@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import itertools
 import sys
 import threading
@@ -63,20 +64,27 @@ def _run_with(parts):
     return run
 
 
+def _expected(run):
+    """python-docx's Run.text, with page and column breaks as line breaks."""
+    element = copy.deepcopy(run._r)
+    for line_break in element.findall(qn("w:br")):
+        line_break.attrib.clear()
+    return element.text
+
+
 def test_run_text_matches_python_docx_for_every_text_child():
-    """Without checkbox fields or symbols, the run text is exactly python-docx's Run.text."""
     kinds = len(_children())
     for i, j in itertools.product(range(kinds), repeat = 2):
         fresh = _children()
         run = _run_with([fresh[i], fresh[j]])
-        assert parsers._docx_run_text(run._r) == run.text, (i, j)
+        assert parsers._docx_run_text(run._r) == _expected(run), (i, j)
     run = _run_with(_children())
-    assert parsers._docx_run_text(run._r) == run.text
+    assert parsers._docx_run_text(run._r) == _expected(run)
 
 
 def test_run_text_is_the_same_on_every_thread():
     run = _run_with(_children())
-    expected = run.text
+    expected = _expected(run)
     results = []
 
     def read():

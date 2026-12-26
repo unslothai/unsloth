@@ -708,8 +708,10 @@ def install_fsdp2_prepare_hook():
 
     @functools.wraps(original)
     def fsdp2_prepare_model(accelerator, model, *args, **kwargs):
+        from .fsdp2_native import _forget_outdated_fsdp_classes
         from .fsdp2_qlora import fsdp2_qlora_wrap
 
+        _forget_outdated_fsdp_classes(model.modules())
         plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
         # cpu_ram_efficient_loading reloads the state dict into meta-sharded parameters, which has no
         # entry for an absmax holder: keep the absmax replicated there.
@@ -783,7 +785,8 @@ def _localize_or_refuse_bnb(objects):
         if not localize_bnb_optimizer(inner):
             raise ValueError(
                 f"Unsloth: FSDP2 shards parameters as DTensors, which bitsandbytes' {name} cannot step "
-                f"(only bitsandbytes Adam / AdamW, Lion and AdEMAMix step local shards). {_BNB_ALTERNATIVE}"
+                "(only bitsandbytes Adam / AdamW, Lion, AdEMAMix, SGD, RMSprop and Adagrad step local shards). "
+                f"{_BNB_ALTERNATIVE}"
             )
         _print_rank0(
             f"Unsloth: FSDP2 keeps the bitsandbytes optimizer ({name}): it steps each rank's local "

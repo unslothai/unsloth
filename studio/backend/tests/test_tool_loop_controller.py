@@ -45,6 +45,7 @@ from core.inference.tool_call_parser import (
     repeated_result_message,
 )
 from core.inference.tools import (
+    _PAGE_READ_ON_NOTICE,
     _timed_out_result,
     _truncate,
     ALL_TOOLS,
@@ -247,7 +248,7 @@ def test_a_page_read_again_for_the_same_thing_is_a_duplicate():
         )
     )
     assert first.arguments == {"url": page, "query": looked_for}
-    controller.record_result(first, "page")
+    controller.record_result(first, "page" + _PAGE_READ_ON_NOTICE.format(90_000, 4000))
 
     def again(query):
         arguments = {"href": page, "query": query, "image_queries": ["different"]}
@@ -259,6 +260,86 @@ def test_a_page_read_again_for_the_same_thing_is_a_duplicate():
     assert duplicate.key == first.key
     # A page that was cut shows other passages for other words.
     assert again("ticket prices").action == "execute"
+
+
+def test_a_page_shown_whole_is_not_shown_again_for_other_words():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    page = {"url": "https://example.com/page"}
+
+    def read(call_id, **more):
+        return controller.prepare_call(_call("web_search", {**page, **more}, call_id))
+
+    controller.record_result(read("call_a", query = "opening hours"), "All of a short page")
+    assert read("call_b", query = "ticket prices").action == "duplicate"
+    assert read("call_c").action == "duplicate"
+    assert read("call_d", start = 4000).action == "execute"
+
+
+@pytest.mark.parametrize(
+    "cut",
+    [
+        _PAGE_READ_ON_NOTICE.format(90_000, 4000),
+        "\n\n... (truncated, 90000 chars total)",
+        "\n\n... (truncated to 400 chars for the model; 90000 chars total.)",
+        "(output omitted: 90000 chars, no context room left)",
+    ],
+)
+def test_a_page_that_was_cut_can_be_read_for_other_words(cut):
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    first = {"url": "https://example.com/page", "query": "opening hours"}
+    controller.record_result(controller.prepare_call(_call("web_search", first, "a")), "Page" + cut)
+    again = controller.prepare_call(_call("web_search", {**first, "query": "prices"}, "b"))
+    assert again.action == "execute"
+
+
+def test_the_end_of_a_cut_page_is_not_all_of_it():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    page = {"url": "https://example.com/page"}
+
+    def read(call_id, **more):
+        return controller.prepare_call(_call("web_search", {**page, **more}, call_id))
+
+    cut = "Page" + _PAGE_READ_ON_NOTICE.format(9000, 4000)
+    controller.record_result(read("call_a", query = "opening hours"), cut)
+    controller.record_result(read("call_b", start = 4000), "The end of the page")
+    assert read("call_c", query = "ticket prices").action == "execute"
+    assert read("call_d", query = "opening hours").action == "duplicate"
+
+
+def test_a_whole_page_that_comes_back_cut_can_be_read_for_other_words():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+
+    def read(call_id, query):
+        arguments = {"url": "https://example.com/page", "query": query}
+        return controller.prepare_call(_call("web_search", arguments, call_id))
+
+    controller.record_result(read("call_a", "opening hours"), "All of the page")
+    controller.messages_to_send([])
+    again = read("call_b", "ticket prices")
+    assert again.action == "execute"
+    cut = controller.record_result(again, "Page" + _PAGE_READ_ON_NOTICE.format(9000, 4000))
+    assert read("call_c", "parking").action == "execute"
+    assert read("call_d", "ticket prices").action == "duplicate"
+    # Its own result is gone and the new one quotes the page for other words.
+    controller.messages_to_send([cut.model_message()])
+    assert read("call_e", "opening hours").action == "execute"
+
+
+def test_a_whole_page_clipped_to_fit_the_prompt_can_be_read_for_other_words():
+    from routes.inference import _clip_text, _shorten_tool_result
+    text = "All of the page. " * 100
+    for clipped, action in (
+        (text, "duplicate"),
+        (_clip_text(text, 400), "execute"),
+        (_shorten_tool_result(text), "execute"),
+    ):
+        controller = ToolLoopController(tools = [_tool("web_search")])
+        page = {"url": "https://example.com/page", "query": "opening hours"}
+        first = controller.prepare_call(_call("web_search", page, "call_a"))
+        shown = controller.record_result(first, text).model_message()
+        controller.messages_to_send([{**shown, "content": clipped}])
+        again = _call("web_search", {**page, "query": "ticket prices"}, "call_b")
+        assert controller.prepare_call(again).action == action
 
 
 def test_reading_on_from_the_same_place_is_a_duplicate_whatever_is_looked_for():
@@ -766,8 +847,6 @@ def test_strip_result_for_model_removes_frontend_image_sentinel():
 
 
 def test_a_result_that_only_quotes_the_image_or_source_marker_is_kept_whole():
-    """Only a structurally valid trailing envelope is stripped, the way
-    `_strip_files_sentinel` and `_strip_mcp_image_suffix` beside it already are."""
     quoted = 'tools.py:16134:        out += f"\\n__IMAGES__:{_json.dumps(images)}"\nsecond hit\nthird hit'
     for name in (None, "terminal", "mcp__fs__read"):
         assert strip_result_for_model(quoted, name) == quoted
@@ -792,9 +871,7 @@ def test_a_result_that_only_quotes_the_image_or_source_marker_is_kept_whole():
 
 
 def test_two_plots_in_one_code_execution_turn_replay_no_base64():
-    """A Gemini `code_execution` turn that draws two figures stacks one envelope per
-    `inlineData` part (external_provider re-appends to the result it just emitted), so
-    peeling once would hand the model the earlier plot's whole data URI."""
+    """Gemini code_execution can stack one image envelope per figure, so peel more than once."""
     first = "data:image/png;base64," + "A" * 64
     second = "data:image/png;base64," + "B" * 64
     stacked = (
@@ -872,8 +949,7 @@ def test_only_the_tools_that_emit_an_envelope_have_one_taken_off():
 
 
 def test_the_card_text_keeps_digits_the_browser_would_round():
-    """`JSON.parse` reads 9007199254740993 back as ...992, so a card that re-encodes the
-    parsed arguments in the browser would show a record the tool is not being run with."""
+    """`JSON.parse` rounds 9007199254740993 to ...992."""
     exact = 9007199254740993
     controller = ToolLoopController(tools = [_tool("del_rec")])
     decision = controller.prepare_call(_call("del_rec", {"id": exact}))

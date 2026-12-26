@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stop strings end a reply's answer, never its reasoning: a character chat stops on other speakers'
-"\\nName:" labels, and a thought that drafts such a line used to end the reply inside the thought."""
-
 import contextlib
 import copy
 import json

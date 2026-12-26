@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Checks each tracked PEFT tag's GitHub source for every symbol unsloth touches, catching API drift."""
 
 from __future__ import annotations
 
@@ -55,7 +54,6 @@ def test_peft_lora_config_class(tag: str):
 
 
 def test_get_peft_model_function(tag: str):
-    """get_peft_model may live in mapping.py or mapping_func.py (0.18+ split)."""
     candidates = [
         "src/peft/mapping.py",
         "src/peft/mapping_func.py",
@@ -253,8 +251,7 @@ def test_peft_version_parseable(tag: str):
     ), f"{tag}: peft.__version__ not exported via any known mechanism"
 
 
-# 11. init_lora_weights="mica": check_mica_init imports MiCALinearVariant; PEFT inits via LoraLayer.mica_init
-#     and freezes lora_B via _freeze_non_trainable_peft_weights (freeze_peft_variant_weights). PEFT >= 0.20.0.
+# check_mica_init imports MiCALinearVariant; PEFT inits via mica_init and freezes lora_B.
 def test_peft_mica_variant_and_init(tag: str):
     variants_src = fetch_text("huggingface/peft", tag, "src/peft/tuners/lora/variants.py")
     if variants_src is None or not has_def(variants_src, "MiCALinearVariant", "class"):
@@ -269,8 +266,7 @@ def test_peft_mica_variant_and_init(tag: str):
     ), f"{tag}: _freeze_non_trainable_peft_weights missing"
 
 
-# 12. unsloth/models/lora_init.py replaces LoraLayer.pissa_init(self, adapter_name, init_lora_weights) and
-#     mica_init(self, adapter_name) during get_peft_model and calls layer.py's `transpose`.
+# unsloth/models/lora_init.py replaces pissa_init and mica_init, and calls layer.py's `transpose`.
 def test_peft_lora_init_hooks(tag: str):
     src = fetch_text("huggingface/peft", tag, "src/peft/tuners/lora/layer.py")
     if src is None:

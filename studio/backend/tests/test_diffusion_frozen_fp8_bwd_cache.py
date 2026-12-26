@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the frozen-fp8 backward weight cache: grad_x is bit-identical with and without it, the cache keeps
-to its budget, gives the room back, and a budget change neither breaks nor recompiles a compiled graph."""
-
 from __future__ import annotations
 
 import pytest
@@ -61,7 +58,6 @@ def test_grad_x_is_bit_identical_with_the_cache():
     got = [_grad_x(model, s) for s in (1, 2, 3)]
     assert all(torch.equal(a, b) for a, b in zip(ref, got))
     stats = f8.BACKWARD_WEIGHTS.stats()
-    # The first backward fills one entry per layer; the next two read them.
     assert stats["fp8_bwd_layers"] == 3 and stats["fp8_bwd_hits"] == 6
     for q, qcm in f8.BACKWARD_WEIGHTS.entries.values():
         assert torch.equal(qcm.float(), q.float()) and qcm.stride() == (1, q.shape[0])
@@ -83,7 +79,7 @@ def test_no_budget_keeps_mains_behaviour():
 
 
 def test_inactive_keeps_the_inline_copy():
-    # Outside a budgeted trainer run (the load probe, other callers) the backward never touches the cache.
+    # Outside a budgeted trainer run the backward never touches the cache.
     model = _model()
     ref = _grad_x(model)
     f8.BACKWARD_WEIGHTS.active = False
@@ -140,7 +136,6 @@ def test_return_never_restores_more_than_the_room_left():
     room = {"bytes": GIB}
     handle = f8.fp8_backward_vram_handler(room = lambda: room["bytes"])
     handle("lend")
-    # A step-down (or the lent load) left room for one layer's copy only.
     room["bytes"] = 64 * 64
     handle("return")
     assert f8.BACKWARD_WEIGHTS.budget == 64 * 64
@@ -167,7 +162,7 @@ def test_a_freed_weight_is_never_served_for_another():
     _grad_x(a)
     ((q, _qcm),) = f8.BACKWARD_WEIGHTS.entries.values()
     del a
-    # The entry holds its source weight, so its storage (the key) cannot be handed to another tensor.
+    # The entry holds its source weight, so its storage key cannot be reused by another tensor.
     assert q.untyped_storage().data_ptr() in f8.BACKWARD_WEIGHTS.entries
 
 

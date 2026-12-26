@@ -7,10 +7,9 @@ import { hubFetch } from "@/lib/hub-fetch";
 import { listFiles } from "@huggingface/hub";
 import { useEffect, useMemo, useState } from "react";
 
-// Summed from files: the Hub's parameter counts read packed MLX weights at full width.
+// Sizes are summed from files, since Hub parameter counts read packed MLX weights at full width.
 const sizes = new Map<string, number | null>();
 const inflight = new Map<string, Promise<number | null>>();
-// A failed listing (often a 429) waits this long before it is asked again.
 const FAILURE_COOLDOWN_MS = 5 * 60_000;
 const failedAt = new Map<string, number>();
 const MAX_CONCURRENT = 3;

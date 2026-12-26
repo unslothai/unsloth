@@ -26,7 +26,6 @@ _CURRENT_AUDIT: contextvars.ContextVar = contextvars.ContextVar(
 )
 
 
-# ---------------------------------------------------------------------------------------------------------- audit
 @dataclass
 class Audit:
     """One record per load: ``{step: {"status", "reason"}}`` in first-seen order."""
@@ -43,7 +42,6 @@ class Audit:
         reason: Optional[str] = None,
     ) -> None:
         prev = self.entries.get(step)
-        # A failure is never overwritten by a later "declined"; an engagement upgrades a decline (dual-DiT views).
         if prev is not None:
             if prev["status"] == "failed" and status != "engaged":
                 return
@@ -103,7 +101,6 @@ def auditing_logger(logger: Any, audit: Optional[Audit]) -> Any:
     return _AuditingLogger(logger, audit)
 
 
-# ------------------------------------------------------------------------------------------------- family hooks
 @dataclass(frozen = True)
 class FamilyHook:
     """Per-family code that must run around the speed primitive for one view. ``applies(family)`` gates it; ``pre``
@@ -117,8 +114,6 @@ class FamilyHook:
 
 
 def _profile_flag(attr: str) -> Callable[[Any], bool]:
-    """Gate a hook on a ``FamilyProfile`` flag (registry data), so a new family opts in by data."""
-
     def applies(family: Any) -> bool:
         try:
             from ..family_profile import profile_for  # noqa: PLC0415
@@ -130,7 +125,6 @@ def _profile_flag(attr: str) -> Callable[[Any], bool]:
 
 
 def _ltx_static_pre(view: Any, family: Any) -> None:
-    # Token counts depend only on (w, h, frames), so static compile: one recompile per shape, ~1.3x faster.
     dit = getattr(view, getattr(family, "denoiser_attr", "transformer"), None)
     if dit is not None:
         try:
@@ -167,15 +161,6 @@ FAMILY_HOOKS: list[FamilyHook] = [
 ]
 
 
-def register_family_hook(hook: FamilyHook) -> None:
-    for i, existing in enumerate(FAMILY_HOOKS):
-        if existing.name == hook.name:
-            FAMILY_HOOKS[i] = hook
-            return
-    FAMILY_HOOKS.append(hook)
-
-
-# ------------------------------------------------------------------------------------------------ patch stages
 def install_patches(
     stage: str,
     *,
@@ -213,7 +198,6 @@ def install_compile_patches(
     offload_active: bool,
     denoiser_offloaded: Optional[bool],
 ) -> dict:
-    """Per-denoiser patch stage inside the regional compile (``pre_int8`` / ``pre_compile``)."""
     ctx = patches.PatchContext(
         transformer = transformer,
         offload_active = offload_active,
@@ -223,7 +207,6 @@ def install_compile_patches(
     return patches.install_stage(stage, ctx, audit = current_audit())
 
 
-# ------------------------------------------------------------------------------------------------ the speed layer
 def _generic_family_view(
     view: Any, family: Any, plan: plan_mod.OptimizationPlan, logger: Any
 ) -> Any:
@@ -234,7 +217,6 @@ def _generic_family_view(
         and not step.attempt
         and str(step.reason or "").startswith(plan_mod.GRAPH_BREAK_DECLINE)
     ):
-        # Graph-break suspects in a discovered block: decline rather than compile a graph that breaks every call.
         if logger is not None:
             logger.info("diffusion.autoopt: compile declined for %s: %s", plan.family, step.reason)
         return _family_with(family, supports_torch_compile = False)
@@ -285,12 +267,6 @@ def run_speed_layer(
     audit: Optional[Audit] = None,
     logger: Any = None,
 ) -> dict[str, bool]:
-    """Plan + apply the speed primitives for one pipe (image) or one denoiser view (video).
-
-    ``apply(family, logger)`` runs the primitive (the backends' ``apply_speed_optims(...)`` call, so its arguments
-    stay where the load computes them); the optimizer supplies the family it should see (a registered family is
-    passed through untouched; a family with no data may get its compile declined) and the auditing logger. Family
-    hooks run around it. Returns the primitive's dict after the hooks, exactly what the backends recorded before."""
     plan: Optional[plan_mod.OptimizationPlan]
     try:
         plan = plan_mod.build_plan(
@@ -319,7 +295,6 @@ def run_speed_layer(
         and not is_gguf
         and getattr(target, "backend", None) == "rocm"
     ):
-        # Pass the decline so a model with nothing to compile never pays the ROCm card probe.
         family_for_apply = _family_with(family, supports_torch_compile = False)
     if plan is not None and plan.generic:
         try:
@@ -358,7 +333,6 @@ def record_applied(
     plan: Optional[plan_mod.OptimizationPlan],
     view: Any = None,
 ) -> None:
-    """Fold an ``apply_speed_optims`` result into the audit with the plan's reasons for what did not engage."""
     for name, on in applied.items():
         if on:
             audit.record(name, "engaged")
@@ -414,7 +388,6 @@ def finalize(
     speed_optims: Any,
     resolved: Optional[dict] = None,
 ) -> Optional[list]:
-    """Reconcile the audit with final speed_optims, which placement can change; never raises."""
     if audit is None:
         return None
     try:

@@ -2,6 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  type OverlapOptions,
+  type PartRequest,
+  runParts,
+} from "./translate-overlap.ts";
+import {
   TRANSLATE_CHUNK_CHARS,
   type TranslateChunk,
   joinPassage,
@@ -12,7 +17,6 @@ import {
 export type SubtitleFormat = "srt" | "vtt";
 
 type SubtitleCue = {
-  /** The optional cue number or identifier and the timing line, as written. */
   head: string;
   newline: string;
   text: string;
@@ -21,7 +25,7 @@ type SubtitleCue = {
 export type SubtitleDocument = {
   format: SubtitleFormat;
   cues: SubtitleCue[];
-  /** Verbatim text, or the index of a cue. */
+  /** Verbatim text, or a cue index. */
   pieces: Array<string | number>;
   eol: string;
 };
@@ -30,10 +34,9 @@ const TIME = String.raw`(?:\d+:)?\d{1,2}:\d{2}[,.]\d{1,3}`;
 const TIMING = new RegExp(`^[ \\t]*${TIME}[ \\t]*-->[ \\t]*${TIME}`);
 const VTT_HEADER = /^WEBVTT(?:[ \t]|\r?\n|$)/;
 
-/** Null for anything that is not a whole SRT or WebVTT file; a clipped last SRT block is kept as is. */
+/** Null unless a whole SRT or WebVTT file; a clipped last SRT block is kept as is. */
 export function parseSubtitles(file: string): SubtitleDocument | null {
-  // A CR-only file comes back with LF, which the page shows as line breaks. A file with
-  // any LF is read as is: "\r\r\n" in a CRLF file is a stray CR, not a blank line.
+  // Only a CR-only file is converted: a stray CR in CRLF is not a blank line.
   const source = file.includes("\n") ? file : file.replace(/\r/g, "\n");
   const lead = /^\s*/.exec(source)?.[0] ?? "";
   const body = source.slice(lead.length);
@@ -79,7 +82,7 @@ export function parseSubtitles(file: string): SubtitleDocument | null {
   return doc.cues.length > 0 ? doc : null;
 }
 
-/** `texts[i]` replaces cue i's text; with `done`, the file stops after that many cues. */
+/** With `done`, the file stops after that many cues. */
 export function rebuildSubtitles(
   doc: SubtitleDocument,
   texts: ReadonlyArray<string | null | undefined>,
@@ -99,7 +102,7 @@ export function rebuildSubtitles(
   return out;
 }
 
-/** Blank lines would end the cue early, so a translated cue keeps none. */
+/** Blank lines would end the cue early. */
 export function cueText(translated: string, eol: string): string {
   return translated
     .split(/\r?\n/)
@@ -108,7 +111,6 @@ export function cueText(translated: string, eol: string): string {
     .join(eol);
 }
 
-/** Consecutive cue indexes with text, each group within the passage size. */
 export function subtitleBatches(
   texts: readonly string[],
   limit: number = TRANSLATE_CHUNK_CHARS,
@@ -139,7 +141,6 @@ export function numberedBatch(texts: readonly string[]): string {
 
 const MARKER = /^\s*(\d+)\s*[.．、:：)]\s*/;
 
-/** The cue texts of a numbered reply, or null unless it numbers exactly `count` items in order. */
 export function splitNumberedBatch(
   reply: string,
   count: number,
@@ -162,8 +163,11 @@ export function splitNumberedBatch(
   return texts.some((text) => !text.trim()) ? null : texts;
 }
 
+type Complete = (source: string, request?: PartRequest) => Promise<string>;
+
 type BatchOptions = {
   signal: AbortSignal;
+  overlap?: OverlapOptions;
   onPhase: (phase: {
     kind: "translating";
     part: number;
@@ -172,11 +176,10 @@ type BatchOptions = {
   annotate?: (text: string, source: string) => string;
 };
 
-/** Texts go out in numbered batches; a batch whose reply does not number every text goes again one by one.
- *  `onBatch` sees the translations so far (null = not yet) and how many texts lead up to the batch's end. */
+/** onBatch's `done` counts through the batch's end; with `overlap`, later texts may be filled. */
 export async function translateTexts(
   sources: readonly string[],
-  complete: (source: string) => Promise<string>,
+  complete: Complete,
   options: BatchOptions & {
     eol?: string;
     onBatch?: (texts: ReadonlyArray<string | null>, done: number) => void;
@@ -187,15 +190,13 @@ export async function translateTexts(
   const annotate = options.annotate ?? ((text: string) => text);
   const texts: Array<string | null> = sources.map(() => null);
   const batches = subtitleBatches(sources);
-  const single = async (index: number) => {
-    const translated = cueText(await complete(sources[index]), eol);
+  const single = async (index: number, ask: Complete) => {
+    const translated = cueText(await ask(sources[index]), eol);
     texts[index] = translated
       ? annotate(translated, sources[index])
       : sources[index];
   };
-  for (const [part, batch] of batches.entries()) {
-    signal.throwIfAborted();
-    onPhase({ kind: "translating", part: part + 1, parts: batches.length });
+  const translateBatch = async (batch: number[], ask: Complete) => {
     // A line that already reads like a marker would shift the numbering.
     const numbered = batch.some((i) =>
       sources[i].split(/\r?\n/).some((line) => MARKER.test(line)),
@@ -203,11 +204,11 @@ export async function translateTexts(
     if (batch.length === 1 || numbered) {
       for (const index of batch) {
         signal.throwIfAborted();
-        await single(index);
+        await single(index, ask);
       }
     } else {
       const reply = splitNumberedBatch(
-        await complete(numberedBatch(batch.map((i) => sources[i]))),
+        await ask(numberedBatch(batch.map((i) => sources[i]))),
         batch.length,
       );
       if (reply) {
@@ -217,19 +218,32 @@ export async function translateTexts(
       } else {
         for (const index of batch) {
           signal.throwIfAborted();
-          await single(index);
+          await single(index, ask);
         }
       }
     }
+  };
+  const takeBatch = runParts({
+    parts: batches.length,
+    signal,
+    overlap: options.overlap,
+    start: (part, request) =>
+      translateBatch(batches[part], (source) =>
+        request((sent) => complete(source, sent)),
+      ),
+  });
+  for (const [part, batch] of batches.entries()) {
+    signal.throwIfAborted();
+    onPhase({ kind: "translating", part: part + 1, parts: batches.length });
+    await takeBatch(part);
     onBatch?.(texts, batch[batch.length - 1] + 1);
   }
   return texts.map((text, index) => text ?? sources[index]);
 }
 
-/** Cue texts go out in numbered batches, keeping every cue number and timing. */
 export async function translateSubtitles(
   doc: SubtitleDocument,
-  complete: (source: string) => Promise<string>,
+  complete: Complete,
   options: BatchOptions & { onOutput: (output: string) => void },
 ): Promise<string> {
   const texts = await translateTexts(
@@ -237,6 +251,7 @@ export async function translateSubtitles(
     complete,
     {
       signal: options.signal,
+      overlap: options.overlap,
       onPhase: options.onPhase,
       annotate: options.annotate,
       eol: doc.eol,
@@ -249,7 +264,6 @@ export async function translateSubtitles(
 
 const EXTENSION = /\.(srt|vtt|mp4|m4v|webm|mkv|mov)$/i;
 
-/** `movie.srt` or `movie.mp4` translated into French saves as `movie.fr.srt`. */
 export function subtitleFileName(
   sourceName: string | null,
   target: string,
@@ -265,7 +279,6 @@ function srtTime(seconds: number): string {
   return `${pad(Math.floor(ms / 3_600_000))}:${pad(Math.floor(ms / 60_000) % 60)}:${pad(Math.floor(ms / 1000) % 60)},${pad(ms % 1000, 3)}`;
 }
 
-/** An SRT file of timed transcript segments, or null when none has text. */
 export function segmentsToSrt(
   segments: ReadonlyArray<{ start: number; end: number; text: string }>,
 ): string | null {
@@ -279,10 +292,9 @@ export function segmentsToSrt(
   return blocks.length > 0 ? `${blocks.join("\n\n")}\n` : null;
 }
 
-/** Like `translateTexts`, but a text longer than one passage is split like any text, never sent whole. */
 export async function translateTextList(
   texts: readonly string[],
-  complete: (source: string) => Promise<string>,
+  complete: Complete,
   options: Parameters<typeof translateTexts>[2],
 ): Promise<string[]> {
   const long = texts.map((text) => text.length > TRANSLATE_CHUNK_CHARS);

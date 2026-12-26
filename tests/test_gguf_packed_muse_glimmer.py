@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import json
 import os
@@ -78,7 +68,7 @@ def _unpermuted(value, heads):
 
 
 def build(window = 8):
-    """(config, dense state of the text model, GGUF tensors): random blocks, so nothing is rounded twice."""
+    """Blocks are random, so nothing is rounded twice."""
     from unsloth_zoo.gguf_kernels import dequantize_reference
     from unsloth_zoo.gguf_kernels.testing import random_packed
 
@@ -175,7 +165,6 @@ def write(path, config, tensors):
 
 
 def reference(config, state):
-    """transformers' own image + text class around the same text weights."""
     from transformers.models.muse_glimmer import modeling_muse_glimmer as mg
 
     full = mg.MuseGlimmerConfig(text_config = config.to_dict())
@@ -332,7 +321,7 @@ def test_lora_converter_tensors_have_ndim(tmp_path, has_ndim):
 
 @pytest.mark.parametrize("route", ["gpu", "cpu"])
 def test_gpt2_default_token_past_the_vocabulary_is_dropped(muse, route):
-    """transformers adds `<|endoftext|>` to a vocabulary without it: the shared steps of both loaders drop it."""
+    """transformers adds `<|endoftext|>` to a vocabulary without it; both loaders must drop it."""
     _, path, _, _ = muse
     from types import SimpleNamespace
 
@@ -353,7 +342,6 @@ def test_gpt2_default_token_past_the_vocabulary_is_dropped(muse, route):
 
 
 def test_text_only_load_of_the_full_checkpoint(muse, tmp_path):
-    """text_only = True: the published checkpoint without its vision tower."""
     from transformers import AutoConfig, AutoModelForCausalLM
 
     from unsloth.models._utils import (
@@ -383,3 +371,60 @@ def test_text_only_load_of_the_full_checkpoint(muse, tmp_path):
         torch.testing.assert_close(
             model.eval()(input_ids = ids).logits, full(input_ids = ids).logits, rtol = 1e-5, atol = 1e-5
         )
+
+
+def test_text_class_source_is_what_the_compiler_copies(muse):
+    """The zoo compiler runs the class source with transformers' module names; needed for the fused loss."""
+    import ast
+    import inspect
+
+    from transformers.models.muse_glimmer import modeling_muse_glimmer as mg
+
+    from unsloth.models.muse_glimmer import muse_glimmer_causal_lm
+
+    cls = muse_glimmer_causal_lm()
+    assert mg.MuseGlimmerForCausalLM is cls
+    source = inspect.getsource(cls)
+    assert source.startswith("class MuseGlimmerForCausalLM(")
+    tree = ast.parse(source)
+    own = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    own |= {
+        a.arg
+        for n in ast.walk(tree)
+        if isinstance(n, ast.arguments)
+        for a in [*n.args, n.kwarg]
+        if a
+    }
+    read = (
+        {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        - own
+        - set(dir(__builtins__) if not isinstance(__builtins__, dict) else __builtins__)
+    )
+    assert not [n for n in read if not hasattr(mg, n)]
+
+
+def test_loader_builds_the_compiled_text_class(muse, monkeypatch):
+    """register() stores the class object, so the Auto class must pick up the compiler's swapped copy."""
+    import sys
+    import types
+
+    from transformers import AutoModelForCausalLM
+    from transformers.models.muse_glimmer import modeling_muse_glimmer as mg
+
+    from unsloth.models.loader import _sync_registered_auto_classes
+    from unsloth.models.muse_glimmer import muse_glimmer_causal_lm
+
+    muse_glimmer_causal_lm()
+    stock = mg.MuseGlimmerForCausalLM
+    extra = AutoModelForCausalLM._model_mapping._extra_content
+    monkeypatch.setitem(extra, mg.MuseGlimmerTextConfig, stock)
+    compiled = type(stock.__name__, stock.__bases__, dict(stock.__dict__))
+    built = types.ModuleType("unsloth_compiled_module_muse_glimmer_test")
+    built.MuseGlimmerForCausalLM = compiled
+    monkeypatch.setitem(sys.modules, built.__name__, built)
+    monkeypatch.setattr(mg, "MuseGlimmerForCausalLM", compiled)
+    _sync_registered_auto_classes(AutoModelForCausalLM)
+    assert extra[mg.MuseGlimmerTextConfig] is compiled
+    monkeypatch.setattr(mg, "MuseGlimmerForCausalLM", stock)
+    _sync_registered_auto_classes(AutoModelForCausalLM)
+    assert extra[mg.MuseGlimmerTextConfig] is stock

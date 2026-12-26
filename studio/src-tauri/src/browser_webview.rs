@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Browser panel pages: one native child webview per tab. Pages are untrusted:
-//! - Navigations (frames too): http(s) to a public host or a local origin typed in that tab; all go via
-//!   `browser_proxy`, which refuses private addresses after DNS. macOS < 14 falls back to the proxied frame.
-//! - No IPC (capabilities bound to `main`); own profile, never the app's (holds sign-in).
+//! Untrusted pages: no IPC, own profile (the app's holds sign-in), traffic goes via `browser_proxy`.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -33,8 +30,7 @@ const PARK_GAP: f64 = 64.0;
 #[cfg(target_os = "macos")]
 const PAGE_DATA_STORE: [u8; 16] = *b"unsloth-browser1";
 
-/// WebKit has no public view mute: mute media and suspend later Web Audio contexts. Runs in the
-/// page's world, so a page can undo it for itself; installed once per document, then toggled.
+/// Runs in the page's world, so a page can undo the mute; installed once per document.
 #[cfg(target_os = "macos")]
 const MUTE_SCRIPT: &str = r#"((muted) => {
   const key = Symbol.for("unsloth.browser.mute");
@@ -98,8 +94,7 @@ const STRAY_KEY_TEXT_SCRIPT: &str = r#"window.addEventListener("beforeinput", (e
   if (event.inputType === "insertText" && /^[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+$/.test(event.data ?? "")) event.preventDefault();
 }, true);"#;
 
-/// Pages get every plugin's init script too, but their commands are refused there (opener eats `_blank`
-/// clicks, dialog/notification stub `alert`/`confirm`/`Notification`); `PAGE_RESTORE_SCRIPT` undoes them.
+/// Plugin init scripts reach pages but their commands are refused; PAGE_RESTORE_SCRIPT undoes them.
 const PAGE_GUARD_SCRIPT: &str = r#"(() => {
   const label = window.__TAURI_INTERNALS__?.metadata?.currentWebview?.label;
   if (typeof label !== "string" || !label.startsWith("unsloth-browser-")) return;
@@ -338,8 +333,7 @@ pub fn window_changed<R: Runtime>(app: &AppHandle<R>, focused: Option<bool>) {
     else {
         return;
     };
-    // Windows reports focus moving into a child webview as the window losing focus, so only
-    // minimised or hidden pauses the poll there.
+    // Windows reports focus moving into a child webview as the window losing focus.
     let focused = cfg!(windows) || focused == Some(true) || window.is_focused().unwrap_or(true);
     let active =
         focused && window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
@@ -1102,8 +1096,7 @@ fn download_destination(dir: &Path, suggested: &Path, reserved: &HashSet<&Path>)
         .unwrap_or(candidate)
 }
 
-/// Where a download came from, for the file's internet mark: no credentials, query or fragment,
-/// which can carry tokens. Web addresses only.
+/// Strips credentials, query and fragment, which can carry tokens.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn sanitized_source(url: &Url) -> Option<String> {
     if !matches!(url.scheme(), "http" | "https") {
@@ -1117,8 +1110,6 @@ fn sanitized_source(url: &Url) -> Option<String> {
     Some(clean.to_string())
 }
 
-/// Mark a download as from the internet, so Gatekeeper or SmartScreen checks it. Whether that
-/// worked (FAT, exFAT and some network drives keep no mark); None where there is no mark.
 pub(crate) fn mark_downloaded(path: &Path, url: &Url) -> Option<bool> {
     #[cfg(target_os = "macos")]
     {
@@ -1188,12 +1179,7 @@ fn page_user_agent() -> Option<String> {
     ))
 }
 
-/// Pages ask before using a capture device. With no handler wry grants every WKWebView capture
-/// request on macOS without a prompt, so any page could open the microphone the app holds for
-/// dictation. `Default` is WebKit's own per-site prompt there and the platform default elsewhere
-/// (WebView2's prompt, WebKitGTK's deny), so only the silent grant goes away.
-/// The user's camera and microphone settings can only turn that prompt into a refusal: nothing
-/// here returns `Allow`.
+/// Without a handler wry silently grants macOS capture; user settings may only refuse, never `Allow`.
 fn page_permission(
     rules: &CaptureRules,
     page: Option<&Url>,
@@ -1303,8 +1289,7 @@ pub fn browser_capture_rules_set<R: Runtime>(
     Ok(())
 }
 
-/// Pages' own profile, proxied via `browser_proxy` (macOS: set on first load). Every
-/// browser-panel webview is built through here, so none can miss the permission handler.
+/// Build every browser-panel webview through here, so none misses the permission handler.
 fn with_page_profile<R: Runtime>(
     builder: WebviewBuilder<R>,
     app: &AppHandle<R>,
@@ -1355,8 +1340,7 @@ fn with_page_profile<R: Runtime>(
     }
 }
 
-/// These replace wry's defaults, so repeat them except SmartScreen (kept on for open-web pages).
-/// Chromium bypasses the proxy for loopback otherwise.
+/// Repeats wry's defaults except SmartScreen; <-loopback> stops Chromium bypassing the proxy for loopback.
 #[cfg(any(windows, test))]
 /// `disable_gpu` follows the GPU rendering setting (Off) so pages match the main window.
 fn page_browser_args(proxy: &str, disable_gpu: bool) -> String {
@@ -1484,8 +1468,7 @@ pub(crate) fn download_requested<R: Runtime>(
     let path = {
         let state = app.state::<BrowserViews>();
         let mut inner = state.inner.lock().unwrap();
-        // macOS reports no path when a download finishes, so two of one URL at
-        // once couldn't be told apart: one at a time.
+        // macOS reports no path when a download finishes, so allow one download per URL at a time.
         let busy = cfg!(target_os = "macos") && inner.downloads.contains_key(url.as_str());
         let in_flight = inner.downloads.values().map(Vec::len).sum();
         let starts = inner
@@ -2133,8 +2116,7 @@ pub fn browser_view_supported() -> bool {
     false
 }
 
-/// Whether pages sit under the app's webview (`browser_layer`). Elsewhere covered pages are snapshotted.
-/// Asked once per load of the app, so it also drops input state a reload left behind.
+/// Asked once per app load, so it also drops input state a reload left behind.
 #[tauri::command]
 pub fn browser_view_layered<R: Runtime>(webview: Webview<R>) -> Result<bool, String> {
     require_main(&webview)?;
@@ -2166,9 +2148,7 @@ pub fn browser_view_input<R: Runtime>(
     Ok(())
 }
 
-/// Show a tab's page at `bounds` (created at `url` first time), hide the rest; `None` hides all.
-/// `parked` moves the page just off-window instead of hiding it, so it keeps painting under its snapshot.
-/// Async: creating a webview from a sync command deadlocks on Windows (Tauri known issue).
+/// Async: creating a webview from a sync command deadlocks on Windows.
 #[tauri::command]
 pub async fn browser_view_show<R: Runtime>(
     webview: Webview<R>,
@@ -2256,8 +2236,6 @@ async fn set_view_bounds<R: Runtime>(page: &Webview<R>, rect: Rect) -> Result<()
     page.set_bounds(rect).map_err(|error| error.to_string())
 }
 
-/// Opens a tab's page without showing it: the agent at work in a chat that isn't on screen. Made
-/// just off the window and hidden, so nothing flashes and the page on screen stays.
 #[tauri::command]
 pub async fn browser_view_open_background<R: Runtime>(
     webview: Webview<R>,
@@ -2292,8 +2270,7 @@ pub async fn browser_view_open_background<R: Runtime>(
     Ok(())
 }
 
-/// A hidden page paints nothing to capture (WebView2 doesn't render it; WebKit's snapshot waits
-/// on a paint that never comes), so it shows just off the window for the shot. True if it did.
+/// A hidden page paints nothing to capture, so show it just off the window for the shot.
 pub(crate) async fn show_for_capture<R: Runtime>(
     views: &BrowserViews,
     page: &Webview<R>,
@@ -2328,8 +2305,6 @@ pub(crate) async fn show_for_capture<R: Runtime>(
     true
 }
 
-/// Hides a page `show_for_capture` showed. One that became the shown page meanwhile goes back
-/// where the switch put it, not off the window.
 pub(crate) async fn end_capture<R: Runtime>(views: &BrowserViews, page: &Webview<R>, tab_id: &str) {
     let rect = {
         let mut inner = views.inner.lock().unwrap();
@@ -2510,9 +2485,6 @@ pub enum AnnotateCommand {
     Poll,
 }
 
-// Installs the annotate code under a non-enumerable key. `post` queues reports for the panel to
-// poll, keeping only the latest `rects`. Each call returns whether the code is installed (a
-// navigation drops it) and the reports since the last call.
 const ANNOTATE_SCRIPT: &str = r#"(() => {
   const key = Symbol.for("unsloth.annotate");
   const command = __COMMAND__;
@@ -2568,8 +2540,7 @@ fn annotate_script(command: &AnnotateCommand) -> Result<String, String> {
         }
         AnnotateCommand::Poll => (serde_json::json!({ "command": "poll" }), ""),
     };
-    // Spliced in, not compiled in the page, so a CSP without 'unsafe-eval' can't block it.
-    // Single pass, so neither part can inject the other's placeholder.
+    // Spliced in so CSP can't block it; single pass so neither part can inject a placeholder.
     let (head, rest) = ANNOTATE_SCRIPT
         .split_once("__COMMAND__")
         .ok_or("bad annotate script")?;
@@ -2577,8 +2548,7 @@ fn annotate_script(command: &AnnotateCommand) -> Result<String, String> {
     Ok(format!("{head}{args}{middle}{code}{tail}"))
 }
 
-/// Runs an annotate command in a tab's page and returns `{ installed, events }`. The panel
-/// validates events like frame messages, since the page can write to the queue.
+/// The panel must validate events, since the page can write to the queue.
 #[tauri::command]
 pub async fn browser_view_annotate<R: Runtime>(
     webview: Webview<R>,
@@ -2605,8 +2575,6 @@ pub async fn browser_view_annotate<R: Runtime>(
     serde_json::from_str(&inner).map_err(|error| error.to_string())
 }
 
-// The panel's browser agent (frontend agent/page-agent.ts): installed on first use per page, then
-// each call runs one command and returns `{ installed, result }`.
 const AGENT_SCRIPT: &str = r#"(() => {
   const key = Symbol.for("unsloth.agent");
   const command = __COMMAND__;
@@ -2643,8 +2611,7 @@ fn agent_script(command: &AgentCommand) -> Result<String, String> {
     Ok(format!("{head}{args}{middle}{code}{tail}"))
 }
 
-/// Runs a browser agent command in a tab's page. The panel checks the result, since the page
-/// shares the agent's world and can write to it.
+/// The panel checks the result, since the page can write to the agent's world.
 #[tauri::command]
 pub async fn browser_view_agent<R: Runtime>(
     webview: Webview<R>,
@@ -2739,8 +2706,6 @@ async fn eval_json<R: Runtime>(
     serde_json::from_str(&inner).map_err(|error| error.to_string())
 }
 
-/// Mute or unmute a tab's page. Windows mutes the whole view (Web Audio too) and keeps it muted
-/// across loads; macOS mutes the page's media, and each page it loads after (see `MUTE_SCRIPT`).
 #[tauri::command]
 pub async fn browser_view_mute<R: Runtime>(
     webview: Webview<R>,
@@ -2984,12 +2949,7 @@ fn platform_clear(platform: tauri::webview::PlatformWebview, finish: ClearFinish
     }
 }
 
-/// The reservation a finished download of one URL settles, and any it retires. No path: the first on
-/// macOS, which reports none and runs downloads of one URL in turn. Elsewhere a missing path (WebView2
-/// sends none for a failed download) or one matching none stands for the sole reservation only, else
-/// settling one of several would hand it another download's result. Such a finish is counted instead:
-/// once every other download has finished, the reservations left are exactly the counted ones, and
-/// they are retired as failed so none holds a download slot or waits forever.
+/// A missing or unmatched path settles only a sole download, else it is counted; macOS takes the first if missing.
 fn take_finished(
     pending: &mut Vec<PathBuf>,
     unexplained: &mut usize,
