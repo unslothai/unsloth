@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's save wait needs a longer grace than the 10s default that supervisord and docker stop use."""
-
 from __future__ import annotations
 
 import os
@@ -27,7 +25,7 @@ def _program(name: str) -> str:
     return match.group(1)
 
 
-# EXIT trap reads back the exported wait, even on the check-only exit.
+# The EXIT trap reads the exported wait, even on the check-only exit.
 _PROBE = r"""trap 'printf "WAIT=%s\n" "${UNSLOTH_STUDIO_STOP_WAIT_S-unset}"' EXIT; . "$1" """
 
 
@@ -56,7 +54,7 @@ def test_the_image_defaults_resolve_the_placeholder_without_the_launcher():
     assert "UNSLOTH_STUDIO_STOP_WAIT_S=150" in dockerfile
 
 
-# "0600" and "08" would read as octal; an unset budget must still produce a wait.
+# "0600" and "08" would read as octal.
 @pytest.mark.parametrize(
     "value, expected", [(None, "150"), ("0", "30"), ("120", "150"), ("0600", "630"), ("08", "38")]
 )
@@ -141,7 +139,7 @@ def test_run_sh_refuses_a_budget_that_is_not_a_number_of_seconds(tmp_path, budge
     assert argv == []
 
 
-# The watchdog cap travels too: a budget raised past it alone waits on a save it kills.
+# A budget raised past the watchdog cap alone waits on a save the cap kills.
 _BUDGET_VARS = ("UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S", "UNSLOTH_STUDIO_TRAINING_STOP_TIMEOUT_S")
 
 

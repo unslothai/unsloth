@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastSentenceTransformer.get_peft_model seeds the adapter init with random_state on the fast
-encoder path (BERT, ModernBERT, ...), as FastModel.get_peft_model does. It was ignored there, so the
-LoRA matrices depended on whatever had used the RNG before, and under torchrun every rank drew its own
-adapters (native FSDP2 then sharded a mix of them)."""
-
 import pytest
 from real_accelerator import has_real_accelerator
 
@@ -26,8 +21,8 @@ def _adapters(random_state, burn):
     model = FastSentenceTransformer.from_pretrained(
         ENCODER, max_seq_length = 32, dtype = torch.float32, device_map = "cpu"
     )
-    assert getattr(model, "_unsloth_fast_encoder", False)  # the path under test
-    torch.rand(burn)  # a different RNG history before the adapters are made
+    assert getattr(model, "_unsloth_fast_encoder", False)
+    torch.rand(burn)
     model = FastSentenceTransformer.get_peft_model(
         model, r = 4, lora_alpha = 8, target_modules = ["query", "value"], random_state = random_state
     )

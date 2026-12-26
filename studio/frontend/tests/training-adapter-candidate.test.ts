@@ -13,7 +13,7 @@ const { validateTrainingModelCandidate } = await import(
 );
 
 test("a scanned adapter folder is not refused as untrainable", () => {
-  // The inventory marks adapters canTrain=false because they are not bases.
+  // The inventory marks adapters canTrain=false as they are not bases.
   const capabilities = {
     canChat: true,
     canTrain: false,

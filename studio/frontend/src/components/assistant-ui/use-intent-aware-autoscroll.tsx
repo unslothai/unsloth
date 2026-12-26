@@ -18,26 +18,15 @@ import {
   useSyncExternalStore,
 } from "react";
 
-/**
- * Replaces assistant-ui's autoscroll, whose observers write `isAtBottom` on every layout change
- * and race our correction. A rAF loop pins until a follow deadline; upward intent detaches, and
- * scrolling back within 24px of the bottom re-attaches.
- */
-
-// 2px, not 1: HiDPI subpixel rounding can leave a fractional gap.
+// 2px, not 1: HiDPI rounding can leave a fractional gap.
 const AT_BOTTOM_THRESHOLD_PX = 2;
 const RE_ATTACH_THRESHOLD_PX = 24;
 const TOUCH_MOVE_THRESHOLD_PX = 4;
-// Summed, not per event, so 1px-per-event sources still detach.
+// Summed across events so 1px-per-event sources still detach.
 const UPWARD_DETACH_THRESHOLD_PX = 2;
 const SCROLL_KEY_WINDOW_MS = 500;
-// Window the viewport stays pinned through layout/content races. Extends on every resize/mutation,
-// so streaming keeps it pinned; settles this long after the last change.
 const FOLLOW_SETTLE_MS = 600;
-// Content can grow with no mutation or border-box resize (image decode, fonts, KaTeX), so a
-// quiet pinned frame re-checks layout on this timer.
 const SETTLE_CHECK_MS = 100;
-// Absorbs sub-frame transients (shiki re-renders); larger shrinks are real removals and re-pin.
 const STABILIZER_MAX_PX = 64;
 
 export type ScrollToBottom = (behavior?: ScrollBehavior) => void;
@@ -46,12 +35,7 @@ type AutoScrollContextValue = {
   scrollToBottom: ScrollToBottom;
   getIsAtBottom: () => boolean;
   subscribe: (listener: () => void) => () => void;
-  /** Detach as if scrolled up: composer growth must not let observer pins shove the chat up. */
   detachFromBottom: () => void;
-  /**
-   * Called on every widening commit, zero included, since this hook owns scrollTop and resyncs
-   * intent.
-   */
   adjustForContentInsertedAbove: (deltaPx: number) => boolean;
   notifyContentResized: () => void;
 };
@@ -91,12 +75,10 @@ export function useScrollThreadToBottom(): ScrollToBottom {
   return useContext(AutoScrollContext).scrollToBottom;
 }
 
-/** See AutoScrollContextValue.adjustForContentInsertedAbove. */
 export function useAdjustForContentInsertedAbove(): (deltaPx: number) => boolean {
   return useContext(AutoScrollContext).adjustForContentInsertedAbove;
 }
 
-/** Opening a collapsible near the bottom must grow it downward, not pin and shove the header. */
 export function useDetachThreadFromBottom(): () => void {
   return useContext(AutoScrollContext).detachFromBottom;
 }
@@ -117,7 +99,7 @@ export function useIntentAwareAutoScroll(): {
   const parkedRef = useRef(false);
   const followUntilRef = useRef(0);
   const runStartedHereRef = useRef(false);
-  // runEnd fires before the last chunk commits, so the hold outlives it briefly.
+  // runEnd fires before the last chunk commits.
   const runEndAtRef = useRef(Number.NEGATIVE_INFINITY);
 
   const isAtBottomRef = useRef(true);
@@ -185,8 +167,6 @@ export function useIntentAwareAutoScroll(): {
       let scrollKeyAt = Number.NEGATIVE_INFINITY;
       let pointerHeld = false;
       let insertionRemainder = 0;
-      // Set when distant-rows.ts skips or releases a row, so a clamped scrollTop is not a scroll
-      // up.
       let rowsToggledSinceScroll = false;
 
       const distanceFromBottom = (): number => {
@@ -202,17 +182,14 @@ export function useIntentAwareAutoScroll(): {
       const atBottomStrict = (): boolean =>
         distanceFromBottom() <= AT_BOTTOM_THRESHOLD_PX;
 
-      // On the viewport itself, matched as the subject: reaching it through the hidden host made
-      // WebKit restyle the whole thread on every flip (40-70 ms each at 150 turns).
+      // Set on the viewport: via the hidden host, WebKit restyled the whole thread.
       const setFollowing = (on: boolean): void => {
         el.toggleAttribute("data-aui-following", on);
       };
 
-      // Upward wheel/touch detaches only with room above, else auto-follow stays dead for the
-      // session.
+      // Without room above, detaching would leave auto-follow dead.
       const canScrollUp = (): boolean => el.scrollTop > 0;
 
-      // An inner scroller with room above consumes the upward delta, so it must not detach.
       const innerScrollWillConsumeUpward = (
         target: EventTarget | null,
       ): boolean => {
@@ -234,10 +211,9 @@ export function useIntentAwareAutoScroll(): {
         return false;
       };
 
-      // Stabilizer state lives in this closure so it resets when the viewport remounts.
       let stabilizerPx = 0;
       let maxContentHeight = 0;
-      // A spacer, not el: viewport padding shrinks the sticky area and moves the turn rail.
+      // A spacer, since viewport padding shrinks the sticky area and moves the turn rail.
       const stabilizerStyle = (): CSSStyleDeclaration | undefined =>
         el.querySelector<HTMLElement>(":scope > .aui-scroll-stabilizer")?.style;
 
@@ -301,9 +277,7 @@ export function useIntentAwareAutoScroll(): {
         parkedRef.current = false;
         userDetachedRef.current = true;
         followUntilRef.current = 0;
-        // Hygiene: `following` checks userDetached first, so a queued check cannot re-pin anyway.
         clearSettleCheck();
-        // Drop residual stabilizer padding once the user scrolls up so the bottom stays flush.
         releaseStabilizer();
         maxContentHeight = el.scrollHeight;
       };
@@ -330,7 +304,6 @@ export function useIntentAwareAutoScroll(): {
       };
       tickRequestRef.current = requestTick;
 
-      // A quiet pinned frame hands the window to this self-rearming timer. See SETTLE_CHECK_MS.
       const scheduleSettleCheck = (): void => {
         if (settleTimer !== null) {
           return;
@@ -343,7 +316,6 @@ export function useIntentAwareAutoScroll(): {
         settleTimer = window.setTimeout(
           () => {
             settleTimer = null;
-            // The window may have closed by then; grant that frame one last follow pass.
             settleCheckDue = true;
             requestTick();
           },
@@ -351,12 +323,10 @@ export function useIntentAwareAutoScroll(): {
         );
       };
 
-      // Edge-triggered rAF loop: re-arms only while layout is still moving.
       const tick = (): void => {
         rafId = null;
         const settling = settleCheckDue;
         settleCheckDue = false;
-        // Park first so a frame without an observer record can't overshoot.
         parkIfHeld();
         if (pendingInitialPin && el.querySelector("[data-role]") !== null) {
           pendingInitialPin = false;
@@ -408,9 +378,6 @@ export function useIntentAwareAutoScroll(): {
         requestTick();
       };
 
-      // Correct prepends before paint: a queued follow tick can run a frame late.
-      // This hook owns scrollTop and resyncs intent after either kind of correction.
-      // Use instant scrolling despite the viewport's scroll-smooth class.
       adjustImplRef.current = (deltaPx: number) => {
         if (!userDetachedRef.current) {
           insertionRemainder = 0;
@@ -424,11 +391,10 @@ export function useIntentAwareAutoScroll(): {
             el.scrollHeight - el.clientHeight,
           ));
           el.scrollTo({ top, behavior: "instant" });
-          // WebKit rounds scrollTop; carry the fraction across background prepends.
+          // WebKit rounds scrollTop; carry the fraction across prepends.
           insertionRemainder = top - el.scrollTop;
         }
-        // Resync lastScrollTop even with no write: native anchoring may have moved scrollTop and its
-        // scroll event would otherwise read as a downward scroll that re-attaches the user.
+        // Resync without a scroll write too, or native anchoring's scroll could re-attach the user.
         lastScrollTop = el.scrollTop;
         lastDistanceFromBottom = distanceFromBottom();
         lastScrollHeight = el.scrollHeight;
@@ -481,7 +447,6 @@ export function useIntentAwareAutoScroll(): {
 
       const onTouchMove = (e: TouchEvent) => {
         const y = e.touches[0]?.clientY ?? 0;
-        // Finger moves DOWN on the screen = content scrolls UP.
         if (
           y - touchStartY > TOUCH_MOVE_THRESHOLD_PX &&
           canScrollUp() &&
@@ -503,7 +468,7 @@ export function useIntentAwareAutoScroll(): {
         const distanceNow = distanceFromBottom();
         const scrollHeight = el.scrollHeight;
 
-        // Resizes can clamp scrollTop and fake direction; only deliberate scrolls flip intent.
+        // Resizes can clamp scrollTop and fake direction; they must not flip intent.
         if (sizeChanged) {
           upwardAccumulator = 0;
         } else if (delta > 0) {
@@ -517,13 +482,10 @@ export function useIntentAwareAutoScroll(): {
             extendFollow();
           }
         } else if (delta < 0 && !userDetachedRef.current) {
-          // Count distance-from-bottom growth, not scrollTop: anchoring moves scrollTop, distance stays put.
+          // Anchoring moves scrollTop, so use distance-from-bottom.
           const distanceDelta = distanceNow - lastDistanceFromBottom;
           const keyed =
             performance.now() - scrollKeyAt < SCROLL_KEY_WINDOW_MS;
-          // Leaving a pinned bottom in the same event the content changed, with no key or pointer
-          // behind it, is a clamp (something below shrank as a new row landed), not the user.
-          // The stabilizer refills a shrink after it clamps, so its padding moving is a change too.
           const clamped =
             lastDistanceFromBottom <= AT_BOTTOM_THRESHOLD_PX &&
             (scrollHeight !== lastScrollHeight ||
@@ -555,19 +517,16 @@ export function useIntentAwareAutoScroll(): {
         requestTick();
       };
 
-      // Keeps scrollHeight monotonic during the follow window: a finalizing code block briefly shrinks
-      // and the browser caps scrollTop. The shortfall goes into the `--aui-scroll-stabilizer` spacer.
       const stabilize = (): number => {
         const sh = el.scrollHeight;
         const currentContent = sh - stabilizerPx;
-        // A hidden page has no jump to mask, and no later frame would take the spacer back out.
+        // A hidden page gets no later frame to remove the spacer.
         if (el.ownerDocument.hidden) {
           maxContentHeight = currentContent;
           releaseStabilizer();
           return currentContent;
         }
-        // Runs only: opening a thread shrinks too, and that spacer stuck under the reply.
-        // `source` is null outside a thread runtime, where `aui.thread()` throws.
+        // Pad only around runs, else a spacer sticks under the reply on open.
         const runSettling =
           aui.thread.source != null &&
           (aui.thread().getState().isRunning ||
@@ -577,7 +536,6 @@ export function useIntentAwareAutoScroll(): {
           !userDetachedRef.current &&
           performance.now() < followUntilRef.current;
         if (!followActive) {
-          // Outside the follow window: stop adjusting but keep maxContentHeight current.
           maxContentHeight = currentContent;
           return sh;
         }
@@ -585,7 +543,6 @@ export function useIntentAwareAutoScroll(): {
           maxContentHeight = currentContent;
         }
         const shrink = maxContentHeight - currentContent;
-        // Large shrinks are intentional removals; release and re-anchor rather than pad a gap.
         if (shrink > STABILIZER_MAX_PX) {
           maxContentHeight = currentContent;
           if (stabilizerPx !== 0) {
@@ -602,7 +559,6 @@ export function useIntentAwareAutoScroll(): {
         return currentContent + stabilizerPx;
       };
 
-      // Observer callbacks run after layout and before paint, so this lands in the same frame.
       const pinIfFollowing = (scrollHeight: number): void => {
         if (userDetachedRef.current) {
           return;
@@ -616,7 +572,7 @@ export function useIntentAwareAutoScroll(): {
         el.scrollTo({ top: scrollHeight, behavior: "instant" });
       };
 
-      // Order matters: extend first so the stabilizer sees follow active, then stabilize, then pin.
+      // Extend follow first so stabilize sees it active.
       const onLayoutChange = (): void => {
         layoutChanged = true;
         if (!parkIfHeld()) {
@@ -646,12 +602,11 @@ export function useIntentAwareAutoScroll(): {
       const mutationObserver = new MutationObserver(onMutation);
       const onViewportResize = onLayoutChange;
 
-      // Only a fresh attach pins: React re-runs the composed ref on unrelated renders for the same element.
+      // Pin only on fresh attach; React re-runs the ref on unrelated renders.
       if (!isRebind) {
         userDetachedRef.current = false;
         parkedRef.current = false;
 
-        // Pin on first attach, covering thread.initialize firing before the ref is bound.
         extendFollow();
         if (el.scrollHeight > el.clientHeight) {
           el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
@@ -662,13 +617,13 @@ export function useIntentAwareAutoScroll(): {
       }
       requestTick();
 
-      // Border box: the stabilizer's padding writes would otherwise echo back as resizes.
+      // Border box, or stabilizer padding writes echo back as resizes.
       resizeObserver.observe(el, { box: "border-box" });
       mutationObserver.observe(el, {
         childList: true,
         subtree: true,
         characterData: true,
-        // Excludes `style` to avoid a feedback loop; `class` and the rest catch collapsibles.
+        // `style` is excluded to avoid a feedback loop.
         attributes: true,
         attributeFilter: [
           "class",
@@ -689,8 +644,7 @@ export function useIntentAwareAutoScroll(): {
       el.addEventListener("pointerdown", onPointerDown, { passive: true });
       el.ownerDocument.addEventListener("pointerup", onPointerUp, true);
       el.ownerDocument.addEventListener("pointercancel", onPointerUp, true);
-      // visualViewport resize is the only signal for iOS keyboard changes, where clientHeight stays
-      // put.
+      // iOS keyboard changes fire only visualViewport resize.
       window.visualViewport?.addEventListener("resize", onViewportResize);
 
       const unsubscribePreferences = useChatPreferencesStore.subscribe(
@@ -744,7 +698,6 @@ export function useIntentAwareAutoScroll(): {
     [aui, setIsAtBottom],
   );
 
-  // Thread lifecycle moments that always pin, regardless of detach state.
   const pinToBottom = useCallback((behavior: ScrollBehavior) => {
     userDetachedRef.current = false;
     scrollImplRef.current(behavior);
@@ -787,7 +740,7 @@ export function useIntentAwareAutoScroll(): {
         lastElRef.current = el;
         cleanupRef.current = attach(el, isRebind);
       }
-      // On null, keep lastElRef so a rebind to the same element is recognized.
+      // Keep lastElRef on null so a same-element rebind is recognized.
     },
     [attach],
   );

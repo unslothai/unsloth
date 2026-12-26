@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Name the transformers release a new model type needs. Plain Python: the CPU loader imports it without Triton."""
+"""Plain Python: the CPU loader imports it without Triton."""
 
 import re
 
@@ -14,8 +14,7 @@ __all__ = [
 ]
 
 
-# (model type pattern, name, first transformers release registering it). qwen4_exp shipped earlier.
-# Matched whole against the refused type.
+# (model type pattern, name, first transformers release registering it)
 _MIN_TRANSFORMERS_FOR_MODEL_TYPE = (
     (re.compile(r"qwen4(?:_moe)?(?:_text)?"), "Qwen4", "5.26.0"),
     (re.compile(r"qwen3_5(?:_moe)?(?:_text)?"), "Qwen3.5", "5.2.0"),
@@ -32,7 +31,6 @@ def _transformers_model_types():
         return {}
 
 
-# transformers' own wording for a type it lacks: AutoConfig (4.57 - 5.26) and the GGUF config reader.
 _MODEL_TYPE_IN_ERROR = (
     re.compile(r"has model type `([^`]+)` but Transformers does not recognize this architecture"),
     re.compile(r"GGUF model with architecture ([\w.\-]+) is not supported yet"),
@@ -50,7 +48,6 @@ def _transformers_release_below(minimum):
 
 
 def transformers_minimum_error(name, minimum):
-    # transformers 5.23.0 onwards requires Python >= 3.11.
     python = (
         " (it needs Python 3.11 or newer)"
         if tuple(map(int, minimum.split(".")[:2])) >= (5, 23)
@@ -62,17 +59,15 @@ def transformers_minimum_error(name, minimum):
         f'Try `pip install --upgrade "transformers>={minimum}"`\n'
         f"to obtain the latest transformers build{python}, then restart this session."
     )
-    # A plain ImportError (pickles across processes) marked final: the GGUF packed retry keeps it.
+    # The GGUF packed retry keeps an error marked this way.
     error._unsloth_transformers_minimum = True
     return error
 
 
 def _raise_if_transformers_too_old(autoconfig_error):
-    # Only the type transformers names in its refusal: a path or repo id elsewhere in the message never counts.
+    # Only the type transformers names counts, never a path or repo id elsewhere in the message.
     model_types = [m.group(1) for p in _MODEL_TYPE_IN_ERROR for m in p.finditer(autoconfig_error)]
     for pattern, name, minimum in _MIN_TRANSFORMERS_FOR_MODEL_TYPE:
-        # Registered but refused (e.g. by its GGUF loader), or unregistered on a release at or above the minimum
-        # (a misspelled type): not a version issue. Dev builds may predate the type whatever their number says.
         if _transformers_release_below(minimum) and any(
             pattern.fullmatch(t) and t not in _transformers_model_types() for t in model_types
         ):
@@ -80,12 +75,11 @@ def _raise_if_transformers_too_old(autoconfig_error):
 
 
 def raise_if_transformers_too_old_in_chain(error, stop = None):
-    """The same check over an error and its causes (a wrapper may re-raise transformers' refusal). `stop` is the
-    exception already being handled when the load began (`sys.exc_info()[1]` at entry): the walk ends there."""
+    """`stop` is the exception already being handled when the load began."""
     seen = set()
     while error is not None and error is not stop and id(error) not in seen:
         if getattr(error, "_unsloth_transformers_minimum", False):
-            raise error  # already named: final, no retry may replace it
+            raise error
         seen.add(id(error))
         _raise_if_transformers_too_old(str(error))
         error = error.__cause__ or error.__context__

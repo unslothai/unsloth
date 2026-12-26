@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inpaint "Mask blur" and "Inpaint area: Only masked" (AUTOMATIC1111 semantics), no GPU."""
-
 from __future__ import annotations
 
 import inspect
@@ -357,8 +355,6 @@ def test_external_connection_refuses_inpaint_mask_fields(client, monkeypatch, fi
 
 
 class _PilInpaintPipe(_FakeInpaintPipe):
-    """Returns a solid green picture over the whole canvas, as a pipeline with no overlay does."""
-
     def __call__(self, **kw):
         from PIL import Image
 
@@ -414,7 +410,6 @@ def test_mask_blur_pastes_the_render_back_through_the_soft_mask(
     assert edge not in (source, render)
     assert render[1] > edge[1] > source[1] and source[0] > edge[0] > render[0]
     assert out["mask_blur"] == 4
-    # Unblurred inpaint is unchanged: the pipeline's own output comes back as is.
     plain = _inpaint(backend)["images"][0]
     assert plain.getpixel((2, 2)) == render
 
@@ -461,6 +456,5 @@ def test_only_masked_with_an_empty_mask_runs_as_a_plain_inpaint(
     )
     assert _FakeInpaintPipe.last_kwargs.get("padding_mask_crop") is None
     assert out["inpaint_only_masked"] is None and out["inpaint_padding"] is None
-    # A painted mask still crops.
     _inpaint(backend, inpaint_only_masked = True)
     assert _FakeInpaintPipe.last_kwargs["padding_mask_crop"] == 32

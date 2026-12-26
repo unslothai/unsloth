@@ -1,9 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The hardware report must not say "none (chat-only / GGUF)" on a working XPU host.
-# Test-VenvTorchIsXpu must stay free: CPU-only hosts must not pay for `import torch`.
-# Run: pwsh -NoProfile -File tests/studio/test_setup_xpu_runtime_prereport.ps1
+# The report must not say "none (chat-only / GGUF)" on XPU; CPU-only hosts must not pay for `import torch`.
 
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -29,11 +27,9 @@ function Check($name, $cond) {
 
 $venvDirFn = Get-FunctionText $setup "Get-ProbableStudioVenvDir"
 $isXpuFn = Get-FunctionText $setup "Test-VenvTorchIsXpu"
-# An empty extraction would make every case below pass vacuously.
 Check "extraction kept the home override" ($venvDirFn -match 'UNSLOTH_STUDIO_HOME')
 Check "extraction kept the version file"  ($isXpuFn -match 'version\.py')
 
-# Test-Path is shadowed so Linux CI asserts the Windows path the helper built.
 function Invoke-VenvDir {
     param([hashtable] $Env, [string[]] $Exists = @())
     $sb = [scriptblock]::Create(@"
@@ -122,7 +118,6 @@ Check "no torch installed"      (-not (Invoke-IsXpu "C:\v" $XPU -Missing))
 Check "unreadable file"         (-not (Invoke-IsXpu "C:\v" $XPU -Throws))
 Check "no venv path"            (-not (Invoke-IsXpu "" $XPU))
 
-# The fast path must judge the wheel only: no dependency pass repairs a driver.
 $isXpuSupFn = Get-FunctionText $setup "Test-VenvTorchIsXpuSupported"
 Check "extraction kept the range" ($isXpuSupFn -match '11')
 function Invoke-IsXpuSupported {
@@ -166,11 +161,10 @@ Check "no torch installed"   (-not (Invoke-IsXpuSupported "C:\v" $XPU -Missing))
 Check "unreadable file"      (-not (Invoke-IsXpuSupported "C:\v" $XPU -Throws))
 Check "no venv path"         (-not (Invoke-IsXpuSupported "" $XPU))
 
-# Normalised to LF: on a CRLF checkout \n-anchored patterns match nothing and -not checks pass vacuously.
+# Normalised to LF: on CRLF, -anchored patterns miss and -not checks pass vacuously.
 $setupText = (Get-Content -Raw $setup) -replace "`r`n", "`n"
 Write-Host "the scan asks before the report, and only when it has to"
 Check "promotion is gated on the scan having failed" ($setupText -match '(?s)if \(-not \$script:IsIntelXpu\) \{\s*try \{\s*\$_probeVenv = Get-ProbableStudioVenvDir')
-# Its own try: a junk UNSLOTH_STUDIO_HOME makes Join-Path throw and must not abort setup.
 Check "promotion cannot abort setup" ($setupText -match '(?s)\$_probeVenv = Get-ProbableStudioVenvDir.{0,600}?\} catch \{\}')
 Check "disk read gates the probe" ($setupText -match '(?s)if \(Test-VenvTorchIsXpu \$_probeVenv\) \{\s*\$_probePy = .*?Test-TorchXpuAvailable')
 $_scanLine = ($setupText -split "`n" | Select-String -Pattern '\$_probeVenv = Get-ProbableStudioVenvDir' | Select-Object -First 1).LineNumber
@@ -178,7 +172,6 @@ $_reportLine = ($setupText -split "`n" | Select-String -Pattern 'none \(chat-onl
 Check "promotion precedes the hardware report" ($_scanLine -and $_reportLine -and $_scanLine -lt $_reportLine)
 
 Write-Host "the fast-path escape judges the wheel, never the driver"
-# A driver-only failure must leave the fast path intact; clearing it costs a full resolution.
 $_fastPat = '(?s)(if \(\$script:IsIntelXpu -and \$SkipPythonDeps -and \$_xpuIsReachable\) \{.*?\n        \}\n)'
 $_fast = if ($setupText -match $_fastPat) { $Matches[1] } else { "" }
 Check "the escape was found"           ($_fast -ne "")
@@ -204,15 +197,14 @@ Check "other families still rebuild"   ($_rescue -match '(?s)\} else \{\s*\$shou
 Check "the rescue launches no interpreter" (-not ($_rescue -match '(?s)elseif \(Test-VenvTorchIsXpu.*?Invoke-BoundedPythonProbe'))
 
 Write-Host "a direct update never deletes an XPU venv"
-# On a hybrid NVIDIA+Arc box a later pinless update would otherwise wipe the working Arc venv.
+# A later pinless update on a hybrid NVIDIA+Arc box must not wipe the Arc venv.
 $_keep = if ($setupText -match '(?s)(\$script:PinChangedForceReinstall = \$true.*?if \(\$shouldRebuild\) \{)') { $Matches[1] } else { "" }
 Check "the rebuild decision was found"  ($_keep -ne "")
 Check "an xpu venv is spared the wipe"  ($_keep -match '\$installedTorchTag -eq "xpu"')
 Check "the escape clears shouldRebuild" ($_keep -match '(?s)\$installedTorchTag -eq "xpu"\) \{.*?\$shouldRebuild = \$false')
-# Installer-managed runs reach the in-place repair below, which already covers xpu.
 Check "installer-managed runs skip the xpu-only escape" ($_keep -match '-not \$InstallerManagedSetup')
 Check "the escape says how to replace it" ($_keep -match 'substep "[^"]*install\.ps1')
-# The CUDA arm would install triton-windows over torch's XPU triton; stay on the xpu index.
+# The CUDA arm would install triton-windows over torch's XPU triton.
 Check "the escape steers the install too" ($_keep -match '\$script:PreservedXpuVenv = \$true')
 Check "the flag is declared up front"     ($setupText -match '(?m)^\$script:PreservedXpuVenv = \$false')
 $_tagChain = if ($setupText -match '(?s)(\$PinnedTorchIndexUrl\) \{\s*\$CuTag = Get-TorchIndexLeaf.*?\$CuTag = "cpu")') { $Matches[1] } else { "" }
@@ -223,11 +215,9 @@ Check "it outranks the NVIDIA arm" (
     $_tagChain.IndexOf('$script:PreservedXpuVenv') -lt $_tagChain.IndexOf('$HasNvidiaSmi'))
 Check "an explicit pin still outranks it" (
     $_tagChain.IndexOf('$PinnedTorchIndexUrl') -lt $_tagChain.IndexOf('$script:PreservedXpuVenv'))
-# The report must stay honest: there is an NVIDIA GPU in this machine.
 Check "the report is not forced to Intel" (-not ($_keep -match '\$script:IsIntelXpu = \$true'))
 
 Write-Host "a Triton swap that strands the venv must fail the setup"
-# Failed fallback verification must not commit a broken installer-managed venv.
 $_bothFailed = if ($setupText -match '(?s)(could not verify the triton-windows fallback:.*?\n\s*\}\s*\n)') { $Matches[1] } else { "" }
 Check "the both-failed branch was found" ($_bothFailed -ne "")
 Check "it sets a nonzero stack exit"     ($_bothFailed -match '\$stackExit = if \(\$tritonBackExit -ne 0\) \{ \$tritonBackExit \} else \{ 1 \}')

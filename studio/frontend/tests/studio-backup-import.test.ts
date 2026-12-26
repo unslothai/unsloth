@@ -131,6 +131,7 @@ function originalsStubs(chatApi: Record<string, unknown>) {
         "./api/chat-api": chatApi,
         "@/lib/audio-utils": loadWithStubs(new URL("../src/lib/audio-utils.ts", import.meta.url), {}),
         "@/lib/base64-bytes": loadWithStubs(new URL("../src/lib/base64-bytes.ts", import.meta.url), {}),
+        "./utils/project-files": {},
       },
     ),
   };
@@ -725,8 +726,7 @@ test("a fork keeps its badge when only the branch-point message is gone", async 
 });
 
 test("a settings snapshot this build rejects costs the settings, not the chat", async () => {
-  // The backend bounds settings with ge/le, so a newer backup's value can 422 this build;
-  // retry without settings rather than drop the chat.
+  // A newer backup's settings can 422 this build.
   const saved: ThreadRecord[] = [];
   const attempts: (ThreadRecord["settings"] | undefined)[] = [];
   const module = loadWithStubs<Module>(
@@ -1128,6 +1128,7 @@ test("a backup embeds only as many originals as the importer can read back as on
     },
     "@/lib/audio-utils": { fileToBase64: async () => "data" },
     "@/lib/base64-bytes": {},
+    "./utils/project-files": {},
   });
   const sizes = [50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 1024];
   const messages = [{

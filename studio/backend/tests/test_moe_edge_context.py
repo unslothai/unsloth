@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 import threading
 from pathlib import Path
@@ -43,8 +42,6 @@ _LOW_RAM = [
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
-    if not hasattr(os, "fork"):
-        pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
     ids = {
         k: f"{k[0]}|{k[1]}|v24|g4|r{k[3] if len(k) > 3 else 64}|free_{k[2]}"
         for k in _CELLS + _LOW_RAM

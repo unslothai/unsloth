@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Multi-GPU placement of a dense fp16 FLUX.2 Klein seeded on the default / max tiers.
-
-The tier seed was measured on text-to-image. A reference request (the source image joins the denoiser's sequence
-unpriced) is sized from the flat estimate, and on one card the resident DiT groups stream back to pay for it. A
-companion or layer split keeps no such groups, so pricing the split from the seed packed the primary with weights a
-reference request could never get back: on two T4s a two-image edit at 1024x1024 was refused where the flat placement
-tiled the decode and ran (measured on FLUX.2-klein-4B: the reference images add under 1.6 GiB at 1024x1024). The
-split is now priced as before the seed for such a family; text-to-image-only families keep the seeded split.
-CPU-only: fake cards, loaded sizes stubbed.
-"""
-
 from __future__ import annotations
 
 import dataclasses
@@ -132,11 +121,9 @@ def _shape(plan):
 def test_a_reference_family_split_is_priced_as_before_the_seed(monkeypatch, cards):
     measured, plan = _place(monkeypatch, cards, unpriced = True)
     _, flat = _place(monkeypatch, cards, unpriced = True, tier_seeds = False)
-    # the split matches the flat placement, so a two-image edit runs instead of being refused ...
     assert _two_reference_verdict(cards, flat) != dm.ACTIVATION_REFUSE
     assert _two_reference_verdict(cards, plan) != dm.ACTIVATION_REFUSE
     assert _shape(plan) == _shape(flat)
-    # ... while one card still places from the seed (resident groups a reference request can stream back)
     assert measured.estimates["measured_runtime_headroom_mib"] == 3072
     assert measured.estimates["measured_omits_references"] is True
     assert measured.resident_transformer_mib
@@ -151,7 +138,6 @@ def test_a_text_to_image_family_keeps_the_seeded_split(monkeypatch, cards):
 
 
 def test_the_eager_tier_is_unchanged(monkeypatch):
-    # the eager dense table never sized reference requests from the flat estimate (measured_request_extra_mib)
     measured, plan = _place(monkeypatch, T4, unpriced = True, speed = "off")
     assert not measured.estimates.get("measured_omits_references")
     _, text_only = _place(monkeypatch, T4, unpriced = False, speed = "off")
@@ -178,7 +164,7 @@ def test_klein_is_the_family_whose_references_go_unpriced():
 
 
 def test_a_learned_peak_above_the_flat_estimate_still_prices_the_split(monkeypatch):
-    # the reference fallback raises the split's headroom to the flat estimate, never below a larger measured one
+    # The fallback never lowers a larger measured headroom to the flat estimate.
     measured, _ = _place(monkeypatch, T4, unpriced = True)
     flat = int(measured.estimates["runtime_headroom_mib"])
     seen = []
@@ -201,8 +187,7 @@ def test_a_learned_peak_above_the_flat_estimate_still_prices_the_split(monkeypat
 
 @pytest.mark.parametrize("unpriced", [True, False])
 def test_a_phase_seeded_reference_family_is_flagged_like_the_request_guard(monkeypatch, unpriced):
-    # a quantized (non-dense) denoiser places from the phase seed, also measured on text-to-image: the request guard
-    # sizes its references flat too, so the split must not be priced from that seed either
+    # A quantized denoiser's phase seed is also measured on text-to-image only.
     measured, _ = _place(monkeypatch, T4, unpriced = unpriced, torchao = True)
     assert measured.estimates["measured_dense_transformer_mib"] is None
     assert bool(measured.estimates.get("measured_omits_references")) is unpriced
