@@ -2725,7 +2725,7 @@ _setup_persist_uv_path() {
     if mkdir -p "$_supp_fish_dir" 2>/dev/null; then
         _supp_fish="$_supp_fish_dir/unsloth.fish"
         _supp_quoted=$(printf '%s' "$_supp_dir" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
-        # fish_add_path prepends; -a -P makes it a PATH append and -m moves an existing entry.
+        # fish_add_path prepends; -a -P makes it a PATH append and -m moves an existing entry: https://fishshell.com/docs/current/cmds/fish_add_path.html
         _supp_fish_line="fish_add_path '$_supp_quoted'"
         if _unsloth_conda_env_active; then
             _supp_fish_line="fish_add_path -a -P -m '$_supp_quoted'"
@@ -3710,8 +3710,7 @@ _setup_rocminfo_gpu_records() {
 # amd-smi lists in discovery order but HIP/ROCR masks index HIP order; map via `amd-smi list -e`
 # (HIP_ID). Keep in sync with install.sh.
 _setup_amd_smi_hip_order() {
-    # POSIX awk forbids a newline in a -v value (fatal under gawk --posix), so records arrive
-    # on stdin before the map, sentinel-separated. Line 1 names the index space.
+    # POSIX awk forbids a newline in a -v value, so records arrive on stdin.
     { printf '%s\n' "$1"; echo "@@hip-map@@"; cat; } | awk '
         function value(line,   v) {
             v = line
@@ -5447,6 +5446,10 @@ elif [ -f "$SCRIPT_DIR/install_audio_cpp_prebuilt.py" ]; then
         else
             step "audio.cpp" "prebuilt installed"
         fi
+        _AUDIO_CPP_CPU_NOTE="$(sed -n 's/^audio\.cpp: \(audio runs on the CPU: .*\)$/\1/p' "$_AUDIO_CPP_LOG" | tail -n 1)"
+        if [ -n "$_AUDIO_CPP_CPU_NOTE" ]; then
+            step "audio.cpp" "$_AUDIO_CPP_CPU_NOTE" "$C_WARN"
+        fi
         if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ] && [ -d "$AUDIO_CPP_DIR" ]; then
             : > "$AUDIO_CPP_DIR/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
         fi
@@ -5487,6 +5490,12 @@ if { [ "${_SETUP_VENV_CHANGED:-false}" = true ] || [ "${UNSLOTH_SETUP_RERUN:-}" 
     && [ -f "$SCRIPT_DIR/precompile_bytecode.py" ] && ! _setup_bytecode_opted_out; then
     step "python" "precompiling bytecode..."
     "$VENV_DIR/bin/python" -I "$SCRIPT_DIR/precompile_bytecode.py" </dev/null || true
+fi
+
+# Versions that this update replaced stay in uv's cache for ever otherwise. Only Studio's own cache.
+if [ "$_LLAMA_ONLY" != "1" ] && [ "${_COLAB_NO_VENV:-false}" != true ] \
+    && [ -x "$VENV_DIR/bin/python" ] && [ -f "$SCRIPT_DIR/clean_uv_cache.py" ]; then
+    "$VENV_DIR/bin/python" -I "$SCRIPT_DIR/clean_uv_cache.py" --studio-home "$STUDIO_HOME" </dev/null || true
 fi
 
 # ── Footer ──

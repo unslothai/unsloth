@@ -39,6 +39,7 @@ UNNAMED = {
 LOADED_THROUGH_OTHERS = frozenset(
     f"unsloth/{name}.py"
     for name in (
+        "_chat_template_repairs",
         "_cpu_allocator_env",
         "_fsspec_reference_guard",
         "_gpu_init",

@@ -466,17 +466,30 @@ def _repair_tokenizer_backend_from_json(
 
 
 def _mark_inline_reasoning_split(tokenizer):
-    # Rendering moves inline reasoning for these templates. datasets keys a cached map on the tokenizer, not on the
-    # renderer, so rows prepared before that would come back; the mark is not saved with the tokenizer.
+    # Rendering moves inline reasoning, lost text blocks or the messages of Harmony channels for these templates.
+    # datasets keys a cached map on the tokenizer, not on the renderer, so rows prepared before that would come back; the
+    # marks are not saved.
     from transformers.utils.chat_template_utils import render_jinja_template
 
-    from .import_fixes import _turns_with_a_second_think_block
+    from .import_fixes import (
+        _reads_harmony_thinking,
+        _text_block_format,
+        _turns_with_a_second_think_block,
+    )
 
     render = getattr(render_jinja_template, "__wrapped__", render_jinja_template)
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
         if isinstance(template, str) and _turns_with_a_second_think_block(template, render):
             obj._unsloth_inline_reasoning_split = True
+        if isinstance(template, str) and any(
+            _text_block_format(template, render, role, key) in ("silent", "text")
+            for role in ("system", "user", "assistant")
+            for key in ("text", "value")
+        ):
+            obj._unsloth_text_blocks = True
+        if isinstance(template, str) and _reads_harmony_thinking(template):
+            obj._unsloth_harmony_channels = True
     return tokenizer
 
 
@@ -577,11 +590,11 @@ _QWEN3_INSTRUCT_2507 = re.compile(r"qwen3-.*instruct-2507", re.IGNORECASE)
 
 def _repair_chat_template(tokenizer):
     # Also fix the stored template: saves, exports and Dataset.map cache keys read it.
-    from .import_fixes import _repaired_chat_template
+    from ._chat_template_repairs import repaired_chat_template
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
-        if isinstance(template, str) and _repaired_chat_template(template) != template:
-            obj.chat_template = template = _repaired_chat_template(template)
+        if isinstance(template, str) and repaired_chat_template(template) != template:
+            obj.chat_template = template = repaired_chat_template(template)
         if isinstance(template, str) and _QWEN3_INSTRUCT_2507.search(
             str(getattr(obj, "name_or_path", "") or "")
         ):
@@ -1259,6 +1272,8 @@ def load_correct_tokenizer(
 
     if fix_tokenizer:
         _fix_pad_token(tokenizer)
+        # A tokenizer read from a GGUF has not been through the fixes above.
+        tokenizer = _repair_chat_template(tokenizer)
 
     old_chat_template = getattr(tokenizer, "chat_template", None)
 
