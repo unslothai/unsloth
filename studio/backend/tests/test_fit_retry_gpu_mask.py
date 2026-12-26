@@ -304,6 +304,8 @@ def one_card(monkeypatch):
         planned.append(ask(self, *args, **kwargs))
         return planned[-1]
 
+    # Counts the passes of one plan, without the comparison with Auto's.
+    monkeypatch.setenv("UNSLOTH_OWN_VALUES_AS_AUTO", "0")
     monkeypatch.setattr(LlamaCppBackend, "_one_card_for_whole_model", record)
     monkeypatch.setattr(
         LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda _b = None: {"cuda"})

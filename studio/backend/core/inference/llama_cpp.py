@@ -6119,6 +6119,252 @@ def _plan_again_on_one_card(load: Callable):
     return wrapped
 
 
+_AS_AUTO_ENV = "UNSLOTH_OWN_VALUES_AS_AUTO"
+# run.py's _PARALLEL_DEFAULT_PLAIN: what Auto starts from when the user names no slots.
+_AS_AUTO_DEFAULT_SLOTS = 4
+# From 5% more experts on the GPU, Auto's launch is worth what it gives up for them.
+_AS_AUTO_MORE_EXPERTS = 1.05
+
+
+def _argv_without_run_values(argv: Iterable[str]) -> tuple[str, ...]:
+    # With -c on the command line --fit-ctx changes nothing; K/V types are compared by their effect.
+    changing = {
+        "--port",
+        "--api-key-file",
+        "--slot-save-path",
+        "--chat-template-file",
+        "--fit-ctx",
+        "--cache-type-k",
+        "--cache-type-v",
+    }
+    out, skip = [], False
+    for arg in argv:
+        if not skip and arg not in changing:
+            out.append(arg)
+        skip = not skip and arg in changing
+    return tuple(out)
+
+
+class _LaunchFacts(NamedTuple):
+    """What a launch gives the user, the most important first, read from the final command line."""
+
+    drafter: bool
+    resident: bool
+    expert_cache: bool
+    ctx: int
+    slots: int
+    draft_depth: int
+    kv_bytes: float
+    # Expert cache borrowing unused K/V memory, then how many prompt tokens go in one group and one step.
+    lends: bool
+    prompt_group: int
+    ubatch: int
+    kv_types: tuple[str, str] = ("f16", "f16")
+    batch: int = 2048
+    # The whole launch without what changes with every start.
+    launch: tuple = ()
+    # Share of the experts on the GPU, cached ones included.
+    experts: float = 0.0
+
+    @classmethod
+    def read(
+        cls,
+        argv: list[str],
+        env: Mapping[str, str],
+        resident: bool,
+        experts: Optional[float] = None,
+    ) -> "_LaunchFacts":
+        cache = _last_flag_value(argv, frozenset({"--moe-cache-mib"}))
+        types = _effective_main_cache_types(argv, env)
+        drafter = "draft-" in str(_last_flag_value(argv, frozenset({"--spec-type"})) or "")
+        depth = _last_flag_value(argv, frozenset({"--spec-draft-n-max"})) if drafter else 0
+        return cls(
+            drafter = drafter,
+            resident = resident,
+            expert_cache = resident or str(cache or "0") != "0",
+            ctx = parse_ctx_override(argv) or 0,
+            slots = _extra_args_n_parallel(argv, env) or 1,
+            draft_depth = int(depth or 0),
+            kv_bytes = min(_kv_bytes_per_elem(t) for t in types),
+            lends = str(env.get("LLAMA_KV_LEND") or "0") != "0",
+            prompt_group = int(env.get(_LM_BATCH_ENV) or 0),
+            ubatch = _extra_args_n_ubatch(argv) or _DEFAULT_LLAMA_N_UBATCH,
+            batch = _named_batch_sizes(argv, {})[0],
+            launch = (_argv_without_run_values(argv), frozenset(env.items())),
+            kv_types = types,
+            experts = 1.0 if resident else experts or 0.0,
+        )
+
+    def gives_back(self, own: "_LaunchFacts") -> bool:
+        """Whether this launch is worth fewer slots, a less exact K/V type or a shorter draft than ``own`` has."""
+        return (
+            self.drafter > own.drafter
+            or self.resident > own.resident
+            or self.expert_cache > own.expert_cache
+            or self.prompt_group > own.prompt_group
+            or self.ctx > own.ctx
+            or self.experts > _AS_AUTO_MORE_EXPERTS * own.experts
+            or all(a >= o for a, o in zip(self[:10], own[:10]))
+        )
+
+
+class _AsAutoTry(NamedTuple):
+    """How Auto plans again: at most ``ctx_cap`` tokens, with the user's K/V type, with ``slots`` pinned (0: the request's)
+    or with the slots and batch sizes the user set left to Auto as well."""
+
+    ctx_cap: int = 0
+    keep_kv: bool = False
+    slots: int = 0
+    auto_slots: bool = False
+    auto_batch: bool = False
+
+
+class _AsAutoPlan(Exception):
+    """Plan again with the context and K/V type the user set left to Auto, whose launch is used only if it has exactly
+    these values. ``tries`` empty: plan with the user's values, for good."""
+
+    def __init__(
+        self,
+        own: _LaunchFacts,
+        tries: tuple[_AsAutoTry, ...] = (_AsAutoTry(),),
+        # Whether the user's own plan spills, has fewer slots or lost its drafter: else a shorter context gains nothing.
+        lacks: bool = True,
+        # Longest context that a plan of this load found room for: a cap must not lower what the UI offers.
+        max_ctx: int = 0,
+    ):
+        super().__init__(tries)
+        self.own = own
+        self.tries = tries
+        self.lacks = lacks
+        self.max_ctx = max_ctx
+
+    @property
+    def now(self) -> Optional[_AsAutoTry]:
+        return self.tries[0] if self.tries else None
+
+    def again(self, **changes) -> "_AsAutoPlan":
+        return _AsAutoPlan(**{**vars(self), **changes})
+
+    def settle(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> None:
+        """Returns if ``auto`` is to be started."""
+        own = self.own
+        same = ctx <= 0 or auto.ctx == ctx
+        same_kv = not kv_type or auto.kv_types == (kv_type, kv_type)
+        if self.now.ctx_cap:
+            # Only a drafter is worth fewer slots than the user's own plan has.
+            better = auto[:10] > own[:10] and (
+                auto.slots >= own.slots or auto.drafter > own.drafter
+            )
+            if same and same_kv and better:
+                return
+            raise self.again(tries = self.tries[1:])
+        if (self.now.auto_slots or self.now.auto_batch) and not (
+            same
+            and same_kv
+            and (auto.slots == own.slots or not self.now.auto_slots)
+            and ((auto.ubatch, auto.batch) == (own.ubatch, own.batch) or not self.now.auto_batch)
+        ):
+            raise self.again(tries = self.tries[1:])
+        # Today's launch stays unless Auto's gives something back, and always if only it drafts.
+        kept = (
+            (own.launch, own.kv_types) == (auto.launch, auto.kv_types)
+            or own.drafter > auto.drafter
+            or not auto.gives_back(own)
+        )
+        if same and same_kv and not kept:
+            return
+        if not self.lacks or ctx <= 0 or auto.ctx < ctx or (same and same_kv):
+            raise self.again(tries = ())
+        slots = (own.slots, 0) if own.slots > auto.slots else (0,)
+        keep = (True,) if same else (False, True) if kv_type else (False,)
+        raise self.again(
+            tries = tuple(_AsAutoTry(ctx, k, n) for k in keep for n in slots),
+            max_ctx = max(self.max_ctx, auto.ctx),
+        )
+
+
+_AS_AUTO_PLAN = threading.local()
+
+
+def _slots_set_by_user(intent: GgufLoadIntent) -> bool:
+    """Extra arguments with their own --parallel win over any plan."""
+    return not intent.n_parallel_from_default and not _extra_args_n_parallel(intent.extra_args, {})
+
+
+def _batch_set_by_user(intent: GgufLoadIntent) -> bool:
+    return (intent.n_batch or intent.n_ubatch) is not None and not any(
+        _named_batch_sizes(intent.extra_args)[2:]
+    )
+
+
+def _own_values_as_auto(intent: GgufLoadIntent, env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether the user set a context, K/V type, slots or batch sizes that Auto could have chosen itself."""
+    value = (os.environ if env is None else env).get(_AS_AUTO_ENV)
+    if str(value or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    return bool(
+        (
+            int(intent.n_ctx or 0) > 0
+            or _requested_kv_type(intent.cache_type_kv)
+            or _slots_set_by_user(intent)
+            or _batch_set_by_user(intent)
+        )
+        and intent.gpu_memory_mode == "auto"
+        and not intent.cpu_fallback
+        and not getattr(_AUTO_RECOVERY_LOAD, "active", False)
+        # Extra arguments come last and win over any plan.
+        and not _extra_args_set_any_flag(
+            intent.extra_args, _CTX_OVERRIDE_FLAGS | _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
+        )
+        # Auto does not plan around cards that the user names there.
+        and _explicit_device_ordinals_needed(intent.extra_args or ()) == 0
+    )
+
+
+def _plan_again_as_auto(load: Callable):
+    """A context, K/V type, slots or batch size equal to Auto's own must not start a worse launch than Auto."""
+
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        if not _own_values_as_auto(intent):
+            return load(self, intent, load_cancel_event = load_cancel_event)
+
+        def _cancelled() -> bool:
+            return self._cancel_event.is_set() or bool(
+                load_cancel_event is not None and load_cancel_event.is_set()
+            )
+
+        with self._serial_load_lock:
+            try:
+                while True:
+                    plan = getattr(_AS_AUTO_PLAN, "plan", None)
+                    trial = plan is not None and plan.now is not None
+                    try:
+                        loaded = load(self, intent, load_cancel_event = load_cancel_event)
+                        if loaded or not trial or _cancelled():
+                            return loaded
+                        again = plan.again(tries = ())
+                    except _AsAutoPlan as exc:
+                        again = exc
+                    except Exception as exc:
+                        if not trial or _cancelled() or isinstance(exc, _AssumedLimitPlan):
+                            raise
+                        logger.info("Auto's launch for these values did not start: %s", exc)
+                        again = plan.again(tries = ())
+                    if _cancelled():
+                        logger.info("Load cancelled while Studio compared the plan with Auto's")
+                        return False
+                    _AS_AUTO_PLAN.plan = again
+            finally:
+                _AS_AUTO_PLAN.plan = None
+
+    return wrapped
+
+
 class _InklingMaskPlan(Exception):
     """Plan again without _inkling2_one_slot_causal: only an expert cache on pinned experts pays for it."""
 
@@ -42332,6 +42578,7 @@ class LlamaCppBackend:
     @holds_inference
     @_retry_failed_auto_tensor_split
     @_plan_again_within_assumed_limit
+    @_plan_again_as_auto
     @_plan_again_with_inkling_mask
     @_plan_again_with_table_in_ram
     @_plan_again_without_unused_head
@@ -42403,6 +42650,26 @@ class LlamaCppBackend:
         _replan_for_cpu = False
         chat_template_override = intent.chat_template_override
         cache_type_kv = intent.cache_type_kv
+        _experts_on_gpu: Optional[float] = None
+        # Stays None where the planning below failed and --fit places the model.
+        _moe_resident_share_now: Optional[Callable] = None
+        _as_auto = getattr(_AS_AUTO_PLAN, "plan", None)
+        _as_auto_try = None if _as_auto is None else _as_auto.now
+        _as_auto_trial = _as_auto_try is not None
+        # The user's own plan is known only at the start; then Auto's is compared with it.
+        _as_auto_open = _as_auto is None and _own_values_as_auto(intent)
+        _as_auto_cap = _as_auto_try.ctx_cap if _as_auto_trial else 0
+        n_parallel = intent.n_parallel
+        _slots_from_default = intent.n_parallel_from_default
+        if _as_auto_trial:
+            n_ctx = 0
+            if not _as_auto_try.keep_kv:
+                cache_type_kv = None
+            if _as_auto_try.slots:
+                n_parallel, _slots_from_default = _as_auto_try.slots, False
+            elif _as_auto_try.auto_slots:
+                n_parallel, _slots_from_default = _AS_AUTO_DEFAULT_SLOTS, True
+        _kv_named = cache_type_kv
         speculative_type = intent.speculative_type
         spec_draft_n_max = intent.spec_draft_n_max
         tensor_parallel = intent.tensor_parallel
@@ -42414,9 +42681,9 @@ class LlamaCppBackend:
         gpu_ids_are_vulkan_ordinals = intent.gpu_ids_are_vulkan_ordinals
         thread_cap = _studio_cpu_thread_cap(os.environ)
         n_threads = intent.n_threads if (intent.n_threads or 0) > 0 else thread_cap
-        n_parallel = intent.n_parallel
-        n_batch = intent.n_batch
-        n_ubatch = intent.n_ubatch
+        n_batch, n_ubatch = intent.n_batch, intent.n_ubatch
+        if _as_auto_trial and _as_auto_try.auto_batch:
+            n_batch = n_ubatch = None
         load_mode = intent.load_mode
         spec_draft_cache_type = intent.spec_draft_cache_type
         ctx_checkpoints = intent.ctx_checkpoints
@@ -42609,6 +42876,7 @@ class LlamaCppBackend:
                 and _shared_table_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
                 and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
+                and _as_auto is None
             ):
                 self._cancel_event.clear()
             # Per attempt: a guard before the first health wait would see the old cancellation.
@@ -42907,7 +43175,7 @@ class LlamaCppBackend:
                                 plan = dict(
                                     n_ctx = n_ctx,
                                     n_parallel = n_parallel,
-                                    slots_from_default = intent.n_parallel_from_default,
+                                    slots_from_default = _slots_from_default,
                                     cache_type_kv = cache_type_kv,
                                     ctx_checkpoints = ctx_checkpoints,
                                     n_batch = n_batch,
@@ -43197,6 +43465,8 @@ class LlamaCppBackend:
                     replace(intent, hf_token = None, force_reload = False, verified_gguf = None),
                     _vram_frac,
                     _model_memory_settings_or_none(),
+                    # A failed try of Auto's launch says nothing about the user's own.
+                    *(("as_auto",) if _as_auto_trial else ()),
                 )
             )
             if intent.force_reload:
@@ -44301,7 +44571,7 @@ class LlamaCppBackend:
                         total_by_idx,
                         model_size,
                         n_parallel = n_parallel,
-                        slots_from_default = bool(intent.n_parallel_from_default)
+                        slots_from_default = bool(_slots_from_default)
                         and _extra_args_n_parallel(extra_args, env = {}) is None,
                     )
                     if _single_slot_card_mib is not None:
@@ -44320,7 +44590,7 @@ class LlamaCppBackend:
                     elif (
                         _cpu_ram_only
                         and n_parallel > 1
-                        and intent.n_parallel_from_default
+                        and _slots_from_default
                         and _extra_args_n_parallel(extra_args, env = {}) is None
                         and self._cpu_load_overflows_ram(
                             model_size,
@@ -44821,6 +45091,8 @@ class LlamaCppBackend:
                         _oom_ctx_cap = (
                             min(_oom_ctx_cap, _apu_ctx_cap) if _oom_ctx_cap else _apu_ctx_cap
                         )
+                    if _as_auto_cap:
+                        _oom_ctx_cap = min(_oom_ctx_cap or _as_auto_cap, _as_auto_cap)
                     if _oom_ctx_cap:
                         effective_ctx = (
                             min(effective_ctx, _oom_ctx_cap) if effective_ctx > 0 else _oom_ctx_cap
@@ -46133,7 +46405,7 @@ class LlamaCppBackend:
                             _mm_slots_reducible = (
                                 _spec_canon_requested == "auto"
                                 and n_parallel > 1
-                                and intent.n_parallel_from_default
+                                and _slots_from_default
                                 and _extra_args_n_parallel(extra_args, env = {}) is None
                             )
 
@@ -46773,7 +47045,7 @@ class LlamaCppBackend:
 
                         _slots_reducible = (
                             n_parallel > 1
-                            and intent.n_parallel_from_default
+                            and _slots_from_default
                             and _extra_args_n_parallel(extra_args, env = {}) is None
                         )
 
@@ -47355,7 +47627,7 @@ class LlamaCppBackend:
                             and not intent.tensor_split
                             and not intent.cpu_fallback
                             # The spill slot pass below reduces the default four to two.
-                            and intent.n_parallel_from_default
+                            and _slots_from_default
                             and n_parallel == 4
                             and not os.environ.get(_MOE_SPILL_SLOTS_ENV)
                             and not os.environ.get(_MOE_CACHE_CPU_SHARE_ENV)
@@ -47732,7 +48004,7 @@ class LlamaCppBackend:
                         and not tensor_parallel
                         and not _device_selection_is_cpu(extra_args, os.environ)
                         and not _extra_args_set_any_flag(extra_args, _MOE_CACHE_USER_OWNED_FLAGS)
-                        and intent.n_parallel_from_default
+                        and _slots_from_default
                         and _extra_args_n_parallel(extra_args, env = {}) is None
                         and _spill_budget_mib > 0
                         and self._discrete_gpu_for_expert_spill(
@@ -48317,7 +48589,7 @@ class LlamaCppBackend:
                                                 and not extra_args
                                                 and not _user_named_batch
                                                 and not intent.spec_draft_n_max
-                                                and not intent.cache_type_kv
+                                                and not _kv_named
                                                 and self._is_qwen4_model(model_path)
                                                 and self._n_layers == 41
                                                 and self._n_kv_heads == 2
@@ -48453,7 +48725,7 @@ class LlamaCppBackend:
                                                 # Priced again at the slots the floor leaves (default slots drop to keep it).
                                                 _floor_s = (
                                                     _reasoning_floor_slots(n_parallel, _floor_t)
-                                                    if intent.n_parallel_from_default
+                                                    if _slots_from_default
                                                     and _extra_args_n_parallel(extra_args, env = {})
                                                     is None
                                                     else n_parallel
@@ -49533,6 +49805,7 @@ class LlamaCppBackend:
                                     and self._moe_cache_on_any_spill(model_path)
                                 ),
                                 _pooled_auto_cap or max_available_ctx,
+                                _as_auto_cap or max_available_ctx,
                             )
                         elif _apple_ctx_unmeasured:
                             # Never publish a ceiling below the launched context.
@@ -49708,7 +49981,7 @@ class LlamaCppBackend:
                             and _metal_reads_faster_unpacked(
                                 model_path,
                                 _extra_args_n_parallel(extra_args, os.environ)
-                                or (1 if intent.n_parallel_from_default else intent.n_parallel),
+                                or (1 if _slots_from_default else intent.n_parallel),
                             )
                         )
 
@@ -50158,7 +50431,7 @@ class LlamaCppBackend:
                             if (
                                 _under_floor
                                 and not _edge_keeps_spill
-                                and intent.n_parallel_from_default
+                                and _slots_from_default
                                 and _extra_args_n_parallel(extra_args, env = {}) is None
                             ):
                                 _pre_floor_cut = (
@@ -50481,7 +50754,7 @@ class LlamaCppBackend:
                             )
                         )
                         and n_parallel > 1
-                        and intent.n_parallel_from_default
+                        and _slots_from_default
                         and _extra_args_n_parallel(extra_args, env = {}) is None
                     )
                     _floor_slots_asked = n_parallel
@@ -50567,7 +50840,7 @@ class LlamaCppBackend:
 
                         _cpu_ctx = _cpu_ctx_with_checkpoints()
                         if (
-                            intent.n_parallel_from_default
+                            _slots_from_default
                             and _extra_args_n_parallel(extra_args, env = {}) is None
                         ):
                             _cpu_slots_before = _cpu_slots = n_parallel
@@ -55207,6 +55480,7 @@ class LlamaCppBackend:
                 cmd.extend(_trace_verbosity_args(_caps, extra_args, os.environ))
 
                 _valid_cache_types = _VALID_CACHE_TYPES
+                _kv_asked = _requested_kv_type(intent.cache_type_kv)
                 # Lowercase like the budget does: a case-sensitive match would drop Q8_0 and run f16 though q8_0 was priced.
                 cache_type_kv = cache_type_kv.strip().lower() if cache_type_kv else cache_type_kv
                 if (
@@ -55235,11 +55509,9 @@ class LlamaCppBackend:
                     if not _extra_args_set_any_flag(extra_args, _CACHE_TYPE_V_FLAGS):
                         cmd.extend(["--cache-type-v", cache_type_kv])
                     # Store the requested type, not a stepped or extras one: a client saving that back would pin Auto.
-                    self._cache_type_kv = (
-                        _requested_kv if _requested_kv in _valid_cache_types else None
-                    )
+                    self._cache_type_kv = _kv_asked if _kv_asked in _valid_cache_types else None
                     self._effective_cache_type_kv = cache_type_kv
-                    self._cache_type_kv_auto_stepped = _kv_step_chosen is not None
+                    self._cache_type_kv_auto_stepped = _kv_step_chosen is not None and not _kv_asked
                     if _kv_step_chosen is not None and explicit_ctx:
                         _kv_step_note = (
                             f"The {requested_ctx:,}-token context does not fit with an f16 KV "
@@ -55247,6 +55519,15 @@ class LlamaCppBackend:
                             "generation is slower. Pick a KV cache type, a smaller context, or "
                             f"set {_KV_STEP_ENV}=off to keep f16."
                         )
+                    elif self._cache_type_kv_auto_stepped and _as_auto_trial and intent.n_ctx:
+                        _kv_step_note = (
+                            f"Auto runs a {int(intent.n_ctx):,}-token context with a {cache_type_kv} KV cache "
+                            "here, so this launch does too. Pick a KV cache type, or set "
+                            f"{_KV_STEP_ENV}=off to keep f16."
+                        )
+                    else:
+                        _kv_step_note = None
+                    if _kv_step_note is not None:
                         if self._last_load_warning is None:
                             self._record_load_warning(_kv_step_note)
                         elif _kv_step_note not in self._last_load_warning:
@@ -55414,6 +55695,12 @@ class LlamaCppBackend:
                     elif _shared_table_hits and gpu_memory_mode != "manual":
                         raise _SharedTablePlan(_this_plan, _cache_mib)
                     if (
+                        _moe_resident_share_now is not None
+                        and use_fit
+                        and (_as_auto_trial or _as_auto_open)
+                    ):
+                        _experts_on_gpu = _moe_resident_share_now()
+                    if (
                         self._inkling2_one_slot
                         and n_parallel == 1
                         and not (
@@ -55551,9 +55838,11 @@ class LlamaCppBackend:
                     and not _spill_mtp_host_too_weak(
                         _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
                     )
-                    and _cache_capped_live
+                    # A typed shorter context needs no cap to leave the cache its share, and leaves it more.
+                    and (_cache_capped_live or (_as_auto_cap and _spill_mtp_cached))
                     and _moe_cache_switch == "auto"
-                    and effective_ctx == _REASONING_SLOT_CTX_FLOOR
+                    and effective_ctx
+                    == min(_REASONING_SLOT_CTX_FLOOR, _as_auto_cap or _REASONING_SLOT_CTX_FLOOR)
                     and n_parallel == 1
                     and not extra_args
                     and not _user_named_batch
@@ -57127,7 +57416,7 @@ class LlamaCppBackend:
                     and not extra_args
                     and not _user_named_batch
                     and _argv_loads_pinned(cmd, _fit_load_mode_env_view)
-                    and not intent.cache_type_kv
+                    and not _kv_named
                     and not intent.spec_draft_n_max
                     and not launch_mmproj_path
                     and not gguf_lora_path
@@ -58210,7 +58499,7 @@ class LlamaCppBackend:
 
                 # Studio's own context (Auto, or filled in by the UI from the model), never a typed one.
                 _studio_chose_ctx = ctx_override is None and (
-                    requested_ctx <= 0
+                    (requested_ctx <= 0 and int(intent.n_ctx or 0) <= 0)
                     or bool(getattr(intent, "max_seq_length_auto_derived", False))
                 )
 
@@ -58351,6 +58640,9 @@ class LlamaCppBackend:
                         + bool(_cuda_fit_raise_mib)
                         + int(_plain_window or bool(_long_ctx))
                     ):
+                        if _as_auto_trial and (label or _spawn_attempt):
+                            # Retries of an Auto launch may change the context, which here is the user's.
+                            raise _as_auto.again(tries = ())
                         if _spawn_attempt:
                             run_cmd = self._drop_managed_lazy_mode(run_cmd, "startup")
                         # Drops an orphan Popen a concurrent load may have stored before we overwrite it (#5161).
@@ -58750,6 +59042,8 @@ class LlamaCppBackend:
                                 _lend_now[1],
                                 _QWEN4_LONG_CTX_ENV,
                             )
+                        if _as_auto_cap:
+                            _grow_ctx = min(_grow_ctx, _as_auto_cap)
                         if _grow_plain:
                             _plain_base = run_cmd
                             run_cmd = list(run_cmd)
@@ -59468,6 +59762,47 @@ class LlamaCppBackend:
                         _attempt_env = (
                             _kv_lend_logits_env(_spawn_argv, _attempt_env) or _attempt_env
                         )
+                        if (_as_auto_trial or _as_auto_open) and not label and not _spawn_attempt:
+                            _facts = _LaunchFacts.read(
+                                _spawn_argv, _attempt_env, not use_fit, _experts_on_gpu
+                            )
+                            try:
+                                if _as_auto_trial:
+                                    _as_auto.settle(
+                                        _facts,
+                                        int(intent.n_ctx or 0),
+                                        _requested_kv_type(intent.cache_type_kv),
+                                    )
+                                    logger.info(
+                                        "The context and K/V type you set are what Auto plans here: using "
+                                        "Auto's launch (%s=0 plans them on their own).",
+                                        _AS_AUTO_ENV,
+                                    )
+                                else:
+                                    _tries = tuple(
+                                        _AsAutoTry(auto_slots = n, auto_batch = b)
+                                        for n in (True, False)[not _slots_set_by_user(intent) :]
+                                        for b in (True, False)[not _batch_set_by_user(intent) :]
+                                        if n or b
+                                    )
+                                    if int(intent.n_ctx or 0) or _requested_kv:
+                                        _tries += (_AsAutoTry(),)
+                                    raise _AsAutoPlan(
+                                        _facts,
+                                        _tries,
+                                        lacks = bool(
+                                            use_fit
+                                            or self._spec_fallback_reason
+                                            or _facts.slots < int(intent.n_parallel or 1)
+                                        ),
+                                        max_ctx = int(max_available_ctx or 0),
+                                    )
+                            except _AsAutoPlan:
+                                self._close_attempt_log()
+                                if self._llama_log_path is not None:
+                                    with contextlib.suppress(OSError):
+                                        os.unlink(self._llama_log_path)
+                                raise
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
@@ -60245,6 +60580,8 @@ class LlamaCppBackend:
                 self._max_context_length = (
                     max_available_ctx if max_available_ctx > 0 else self._effective_context_length
                 )
+                if _as_auto_cap:
+                    self._max_context_length = max(self._max_context_length or 0, _as_auto.max_ctx)
                 # The fit priced only Unsloth's own placement and the base weights.
                 if _vram_fit_ctx is not None:
                     _child_extras = (
@@ -60973,7 +61310,7 @@ class LlamaCppBackend:
                         env,
                         _kvw_failure,
                         slots = int(n_parallel or 1),
-                        slots_from_default = bool(intent.n_parallel_from_default)
+                        slots_from_default = bool(_slots_from_default)
                         and not _extra_args_set_any_flag(extra_args, {"--parallel", "-np"})
                         and env.get("LLAMA_ARG_N_PARALLEL") is None,
                         supports_kv_unified = bool(server_caps.get("supports_kv_unified")),
@@ -61843,8 +62180,12 @@ class LlamaCppBackend:
                         and self._effective_cache_type_kv is not None
                     )
                 # Launch rewrites can reset quantized V to f16; the matcher needs the requested pair or rejects repeat loads.
-                self._requested_cache_types = _planned_cache_pair
-                self._requested_cache_type_kv = _requested_kv
+                self._requested_cache_types = (
+                    _planned_main_cache_types(intent.cache_type_kv, extra_args)
+                    if _as_auto_trial
+                    else _planned_cache_pair
+                )
+                self._requested_cache_type_kv = _requested_kv_type(intent.cache_type_kv)
                 self._slot_ctx_checkpoints = effective_ctx_checkpoints_for_caps(
                     server_caps, _last_spawn_cmd, None, env = env
                 )
@@ -61911,7 +62252,7 @@ class LlamaCppBackend:
                     )
                     self._extra_args_source = (model_identifier, hf_variant)
                 # A re-fit replay records what launched, which is what the client replays next.
-                self._requested_n_ctx = int(effective_ctx if _replayed_ctx_refit else n_ctx)
+                self._requested_n_ctx = int(effective_ctx if _replayed_ctx_refit else intent.n_ctx)
                 # Local n_parallel may have been reduced above; the snapshot has the ask.
                 self._requested_n_parallel = max(1, int(intent.n_parallel))
                 self._slots_cut_for_drafter = (
