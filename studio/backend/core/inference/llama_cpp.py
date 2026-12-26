@@ -16697,6 +16697,16 @@ _CKPT_MIN_SPAN_ARCHS = {
 }
 
 
+_DFLASH_PROMPT_TAIL_ENV = "LLAMA_DFLASH_PROMPT_TAIL"
+
+
+def _muse_with_its_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured with the whole model on one card and the DFlash drafter."""
+    return "draft-dflash" in _accumulated_spec_types(cmd, env) and _argv_fully_gpu_resident(
+        cmd, env
+    )
+
+
 def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Measured with the whole model on the GPU."""
     return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
@@ -17615,6 +17625,17 @@ _PIN_OPT_INS = (
         )
         for arch, (_, names) in _HIP_PROMPT_GFX11_MOE.items()
         for name in (_HIP_PROMPT_GFX11_ENV, *names)
+    ),
+    # The drafter of Muse Glimmer looks back 2,048 tokens but read every token of a prompt. Reading only the end: 32K prompts
+    # 1.033x, 8K 1.021x, same text and drafts (RTX 4090). Not measured on Windows.
+    _PinOptIn(
+        _DFLASH_PROMPT_TAIL_ENV,
+        "UNSLOTH_DFLASH_PROMPT_TAIL",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _MUSE_GLIMMER_ARCHS,
+        host = lambda: sys.platform.startswith("linux"),
+        when = _muse_with_its_drafter,
+        gpu_only = True,
     ),
     *(
         _PinOptIn(
