@@ -3387,7 +3387,11 @@ def assert_pipeline_class_available(
     """Raises ValueError before any download if diffusers lacks the class (400 on routes); strict=True also refuses an unimportable diffusers."""
     try:
         from loggers import get_logger
+        from utils.lean_media_imports import install_lean_media_imports
         from utils.torch_warmup import close_dynamo_import_window
+
+        # A load asks this before hand_media_imports_to_load runs.
+        install_lean_media_imports()
         close_dynamo_import_window(get_logger(__name__))
     except Exception:  # noqa: BLE001, S110 - optimisation only, and this module has no logger
         pass

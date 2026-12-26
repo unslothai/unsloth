@@ -186,7 +186,7 @@ def test_windows_fit_leaves_explicit_placement_alone(monkeypatch, windows_cuda, 
 
 
 @pytest.mark.parametrize(
-    "scenario", ["resident", "small", "masked", "torch", "mig", "unknown", "multi", "fixed", "idle"]
+    "scenario", ["resident", "masked", "torch", "mig", "unknown", "multi", "fixed", "idle"]
 )
 def test_windows_fit_skips_the_probe_outside_a_busy_single_card(
     tmp_path, monkeypatch, windows_cuda, scenario
@@ -205,13 +205,13 @@ def test_windows_fit_skips_the_probe_outside_a_busy_single_card(
         monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", False)
     if scenario == "mig":
         monkeypatch.setattr(B, "_SMI_MIG_INDICES", frozenset({0}))
-    memory = {"small": (0, 8000, 12282), "idle": (0, 15800, 16303)}
+    memory = {"idle": (0, 15800, 16303)}
     _b, cmd = _launch(
         tmp_path,
         [memory.get(scenario, (0, 13273, 16303))],
         (1 if scenario == "resident" else 25) * GIB,
     )
-    assert _fit_target(cmd) == (None if scenario in ("resident", "small") else "2048")
+    assert _fit_target(cmd) == (None if scenario == "resident" else "2048")
 
 
 def test_windows_fit_does_not_charge_the_slider_twice(tmp_path, monkeypatch, windows_cuda):

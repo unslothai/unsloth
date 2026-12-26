@@ -47,6 +47,13 @@ _WINDOWS_FREE: ContextVar[Optional[int]] = ContextVar(
 )
 
 
+# On the VAE of a Ryzen AI load that fits only with parts left in their files: ROCm's allocator took 1.3 to 1.6 times what
+# the decode needs, so each decode runs whole only if the generic allowance is really free then. The kept plan stays whole.
+TIGHT_POOL_ATTR = "_unsloth_tight_pool"
+# On the VAE of such a load whose text connectors stay in their file too: its tiles get a wider allowance.
+TIGHT_TILES_ATTR = "_unsloth_tight_tiles"
+
+
 def _enabled() -> bool:
     return os.environ.get(UNTILED_ENV, "").strip().lower() not in ("0", "false", "no", "off")
 
@@ -910,8 +917,11 @@ def install_untiled_decode(
         device: Any,
         card_budget: Optional[int],
     ) -> bool:
-        strict = _gains(need, card_budget) and _uses_measured_margin(
-            family, shape, itemsize, device
+        strict = need is not None and (
+            getattr(vae, TIGHT_POOL_ATTR, False)
+            or (
+                _gains(need, card_budget) and _uses_measured_margin(family, shape, itemsize, device)
+            )
         )
         return _plan_usable(
             plan,

@@ -7,7 +7,10 @@ fastapi==0.141.1; python_version >= "3.10"
 fastapi==0.128.8; python_version < "3.10"
 uvicorn==0.52.1; python_version >= "3.10"
 uvicorn==0.39.0; python_version < "3.10"
-pydantic==2.13.4
+pydantic==2.13.4; sys_platform != "win32"
+# A range on Windows, so that an update leaves the version of an older installation: see pyyaml in
+# single-env/constraints.txt. 2.12.5 is what the first Studio had.
+pydantic>=2.12.5,<=2.13.4; sys_platform == "win32"
 packaging==26.3
 matplotlib==3.10.9; sys_platform != "win32"  # Windows: see extras.txt
 pillow>=8; sys_platform == "win32"  # the backend opens pictures with it; matplotlib brings it elsewhere

@@ -108,6 +108,8 @@ def checkpoint(tmp_path):
 
 
 def test_the_text_model_gets_the_checkpoints_weights(checkpoint):
+    from unsloth_zoo.packed_experts import is_new_packed_expert_param
+
     path, want = checkpoint
     config = transformers.AutoConfig.from_pretrained(path)
     flags = check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = path)
@@ -120,7 +122,9 @@ def test_the_text_model_gets_the_checkpoints_weights(checkpoint):
     packed = 0
     for name, values in want.items():
         if name in params:
-            assert torch.equal(params[name].data, values.to(torch.bfloat16)), name
+            is_packed = is_new_packed_expert_param(params[name])
+            got = params[name].dequantize(torch.bfloat16) if is_packed else params[name].data
+            assert torch.equal(got, values.to(torch.bfloat16)), name
             continue
         packed += 1
         head = name[: -len(".weight")]

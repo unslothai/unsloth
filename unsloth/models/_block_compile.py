@@ -103,6 +103,7 @@ def _class_stats(name):
         name,
         {
             "compiled": 0,
+            "in_parts": 0,
             "fallback": 0,
             "skipped": 0,
             "recompile_limit": 0,
@@ -129,6 +130,45 @@ def _count_layer(
     layer.__dict__["_unsloth_block_counted"] = (_STATS_GEN[0], verdict)
     if cause is not None:
         stats["causes"][cause] = stats["causes"].get(cause, 0) + 1
+
+
+def _runs_in_parts(function):
+    """Whether Dynamo tried `function` and holds no graph for it: it met something it cannot trace, runs the function
+    eagerly and compiles only what that calls. A decorator's own frame says nothing (it may keep a call to the
+    function): the innermost one tried decides, and one traced inside its decorator was never tried by itself.
+    False when this torch cannot tell."""
+    try:
+        from torch._dynamo import eval_frame
+        from torch._dynamo.convert_frame import input_codes
+
+        entries = getattr(eval_frame, "_get_total_cache_entry_count", None) or (
+            lambda code: len(eval_frame._debug_get_cache_entry_list(code))
+        )
+        held = None
+        while function is not None:
+            code = getattr(function, "__code__", None)
+            if code is not None and code in input_codes:
+                held = entries(code)
+            function = getattr(function, "__wrapped__", None)
+        return held == 0
+    except Exception:
+        return False
+
+
+_IN_PARTS_CAUSE = (
+    "Dynamo left the layer itself out of its graphs (TORCH_LOGS=graph_breaks shows where)"
+)
+
+
+def _note_in_parts(layer):
+    name = type(layer).__name__
+    _count_layer(layer, "in_parts", _IN_PARTS_CAUSE)
+    if (name, "in_parts") not in _WARNED_CAUSES:
+        _WARNED_CAUSES.add((name, "in_parts"))
+        print(
+            f"Unsloth: {name} could not be compiled as one region, only its parts were. Results do not change. "
+            "TORCH_LOGS=graph_breaks shows where it stopped."
+        )
 
 
 def _cudagraph_tree_error(e):
@@ -6837,6 +6877,7 @@ def _wrap(
     # Errors raise on each grad mode's first compile: retry with flex outside, then stock; per layer
     # (recompute must not switch graph); failures start later same-kind layers there.
     state = {"reported": set(), "start": {}, "cause": {}}
+    ran_stock = [False]  # a call ran the stock forward on purpose, so no graph says nothing
     # Under Unsloth checkpointing each block call is a new cudagraph generation, so outputs/grads
     # are cloned out of the pool; auto keeps compiled graphs-off, graphed once graphs turn on.
     auto = not graphs and _CUDAGRAPH_MODE == "auto"
@@ -7097,9 +7138,11 @@ def _wrap(
             routers = _router_scratch(self) if ROUTER_COLLECTORS else _NO_SCRATCH
             with scratch, routers, _no_ddp_graph_split():
                 if cls.__name__ in _FULL_BLOCKS and _recompute_runs_stock(self, original):
+                    ran_stock[0] = True
                     return original(self, hidden_states, *args, **kwargs)
                 if _set_lru_cache is None and _second_forward_runs_stock(self):
                     # Its small compiled functions have the same fault: run them eager too.
+                    ran_stock[0] = True
                     with torch.compiler.set_stance("force_eager"):
                         return original(self, hidden_states, *args, **kwargs)
                 use_graphs = graphs
@@ -7449,11 +7492,15 @@ def _wrap(
         attempt = _Attempt(self, hidden_states)
         while True:
             try:
+                ran_stock[0] = False
                 with _strict_dynamo():
                     out = run(self, hidden_states, args, kwargs, mode, skip_down, trial)
                 self.__dict__["_unsloth_block_checked"] = checked | bit
                 self.__dict__["_unsloth_block_cpp_checked"] = cpp_checked | cpp_bit
-                _count_layer(self, "compiled")
+                if not ran_stock[0] and _runs_in_parts(original):
+                    _note_in_parts(self)
+                else:
+                    _count_layer(self, "compiled")
                 return out
             except torch.OutOfMemoryError:
                 raise

@@ -95,8 +95,9 @@ propcache==0.5.4; sys_platform == "win32" and python_version >= "3.12"
 protobuf==7.37.1; sys_platform == "win32" and python_version >= "3.12"
 psutil==7.2.2; sys_platform == "win32" and python_version >= "3.12"
 pywin32==312; sys_platform == "win32" and python_version >= "3.12"
-# A range, no exact version: `unsloth.exe` up to 2026.8.22 has PyYAML's library loaded during its update, and with Studio
-# on another drive than the user's temporary folder nothing can replace it (tests/studio/install/test_smart_app_control_pins.py).
+# A range, no exact version: `unsloth.exe` up to 2026.8.22 has PyYAML's library loaded during its update. Windows deletes
+# a loaded library only while uv's cache holds a second hard link to it: not with Studio on another drive than the cache,
+# and not after `uv cache clean` (tests/studio/install/test_smart_app_control_pins.py). The same for pydantic in studio.txt.
 pyyaml>=6.0.3,<=6.0.5; sys_platform == "win32" and python_version >= "3.12"
 regex==2026.12.23; sys_platform == "win32" and python_version >= "3.12"
 rpds-py==2026.12.2; sys_platform == "win32" and python_version >= "3.12"
