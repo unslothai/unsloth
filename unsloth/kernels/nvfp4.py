@@ -184,7 +184,6 @@ def _nvfp4_dequantize_triton(
                 BLOCK_R = BLOCK_R,
                 BLOCK_C = BLOCK_C,
                 SCALE_E4M3_BYTES = e4m3,
-                # int32 offsets wrap past 2^31 elements.
                 INT64_OFFSETS = rows * half * 2 >= 2**31,
             ),
             packed.device,

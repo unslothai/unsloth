@@ -96,7 +96,6 @@ def test_nvfp4(calls, monkeypatch):
 
 @pytest.mark.parametrize("message, kept", [("out of resources", True), ("out of memory", False)])
 def test_nvfp4_sees_a_failed_first_launch(monkeypatch, message, kept):
-    # The first launch goes through Triton: a refused tile falls back, a driver fault is raised.
     def triton_run(self, *args, **kwargs):
         raise RuntimeError(f"Triton Error [CUDA]: {message}" if not kept else message)
 
