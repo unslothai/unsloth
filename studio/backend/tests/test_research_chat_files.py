@@ -338,14 +338,15 @@ def test_the_changed_copy_of_an_attached_file_takes_its_place(chats, monkeypatch
     )
 
 
+@pytest.mark.parametrize("sent", [ARTICLE, "[XLSX: draft.md]\nSheet: Costs"])
 @pytest.mark.parametrize("context_length, status", [(2_048, "failed"), (32_768, "completed")])
 def test_a_changed_attached_file_is_evidence_only_if_it_fits(
-    chats, monkeypatch, context_length, status
+    chats, monkeypatch, context_length, status, sent
 ):
     from core.inference.tools import EMPTY_SEARCH_RESULTS
 
     sha256, path = chats.attach("thread-1", "draft.md", ARTICLE.encode())
-    draft = {**_document(ARTICLE, "draft.md"), "original": {"sha256": sha256}}
+    draft = {**_document(sent, "draft.md"), "original": {"sha256": sha256}}
     chats.edit("thread-1", path, "1791", old = "1788")
     _run(
         monkeypatch,
@@ -355,6 +356,30 @@ def test_a_changed_attached_file_is_evidence_only_if_it_fits(
         search = EMPTY_SEARCH_RESULTS[0],
         status = status,
     )
+
+
+@pytest.mark.parametrize("changed_by", ["this chat", "another chat", "nobody"])
+def test_a_file_picked_from_the_project_is_read_where_it_is(chats, monkeypatch, changed_by):
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.move("thread-1", "p1")
+    _write(chats, "letters/offer.md", ARTICLE, "project-p1")
+    sha256, _path = chats.attach("thread-1", "offer.md", ARTICLE.encode())
+    text = ""
+    if changed_by != "nobody":
+        chat = "thread-1" if changed_by == "this chat" else "thread-2"
+        text = chats.edit(chat, "letters/offer.md", "1791", old = "1788")
+    offer = {
+        **_document(ARTICLE, "offer.md"),
+        "original": {"sha256": sha256},
+        "projectPlace": {"sessionId": "project-p1", "file": "letters/offer.md"},
+    }
+    made = _made(session = "project-p1", tool = "edit_file", text = text)
+    prompts, _ = _research(monkeypatch, made, [offer])
+
+    now = ARTICLE.strip().replace("1788", "1791")
+    mine = f"<attachment name=offer.md>\n{now}\n</attachment>"
+    assert _files_in(prompts) == (mine if changed_by == "this chat" else ARTICLE.strip())
 
 
 def test_an_unchanged_attached_file_stays_as_it_was_sent(chats, monkeypatch):

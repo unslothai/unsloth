@@ -546,18 +546,27 @@ def _read_chat_files(
     while message is not None:
         branch.append(message)
         message = by_id.pop(message.get("parentId"), None)
+    read: set[str] = set()
     for attachment in [item for message in branch for item in message.get("attachments") or ()]:
         original = attachment_sha256(attachment)
         if original is None:
             continue
         path = sandbox_attachment_path(original, str(attachment.get("name") or ""))
-        file = copies.get(path, path), os.path.basename(path), original
-        if time.monotonic() < until and (text := _chat_file(thread_id, session, *file)):
-            changed[content_to_text(attachment.get("content")).strip()] = text
+        place = attachment.get("projectPlace")
+        place = place if isinstance(place, dict) and place.get("sessionId") == session else {}
+        # The chat is told to change a file picked from the project where it is, not its copy.
+        for name in filter(None, (place.get("file"), copies.get(path, path))):
+            file = name, os.path.basename(path), original
+            if time.monotonic() < until and (text := _chat_file(thread_id, session, *file)):
+                changed[content_to_text(attachment.get("content")).strip()] = text
+                read.add(name)
+                break
     # A photo at the question comes first, and can need the room.
     if len(branch) < 2 or any(map(_message_pictures, branch[:3])):
         return
     for name in _saved_names(thread_id, copies, branch[1], session, project):
+        if name in read:
+            continue
         if time.monotonic() < until and (text := _chat_file(thread_id, session, name, name)):
             made[text] = name
 
@@ -3478,12 +3487,11 @@ class ResearchSupervisor:
             attached = await asyncio.to_thread(
                 _research_attachments, run["threadId"], run["userMessageId"], ""
             )
-            readable = [t for t in attached if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
+            now = [changed.get(text, text) for text in attached]
+            readable = [t for t in now if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
             if not readable:
                 raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
-            attachments_are_only_evidence = all(
-                changed.get(text, text) in attachments for text in readable
-            )
+            attachments_are_only_evidence = all(text in attachments for text in readable)
         web_entries = [
             f"{index}. Title: {_citation_title(source, source['url'])}\n   URL: {source['url']}"
             for index, source in enumerate(sources, 1)
