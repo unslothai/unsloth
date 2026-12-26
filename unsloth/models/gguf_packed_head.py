@@ -218,6 +218,7 @@ def _scores_by_vocabulary_chunk(args):
 
 
 def share_packed_output_head(model, args = None):
+    """True keeps the head packed for GRPO; False decodes it once, e.g. where rollouts run slower packed and the card has room."""
     flag = os.environ.get("UNSLOTH_GRPO_PACKED_LM_HEAD", "1").strip().lower()
     if flag in ("0", "false", "no", "off") or not isinstance(model, nn.Module):
         return False
