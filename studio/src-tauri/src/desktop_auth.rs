@@ -159,8 +159,12 @@ fn read_secret_if_exists(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-async fn current_backend_port(state: &BackendState) -> Result<BackendPort, String> {
-    let cached_port = {
+/// `window_port` is where the window sends its requests, so signing in anywhere else would not help it.
+async fn current_backend_port(
+    state: &BackendState,
+    window_port: Option<u16>,
+) -> Result<BackendPort, String> {
+    let (cached_port, known_port) = {
         let proc = state.lock().map_err(|e| e.to_string())?;
         if let Some(port) = proc.owned_backend_port() {
             return Ok(BackendPort {
@@ -169,19 +173,23 @@ async fn current_backend_port(state: &BackendState) -> Result<BackendPort, Strin
             });
         }
         if proc.has_owned_backend() {
-            None
+            (None, None)
         } else {
-            proc.port
+            (proc.port, window_port.or(proc.port))
         }
     };
 
-    if let Some(port) = cached_port {
+    let mut found = None;
+    if let Some(port) = known_port {
         // That server can be gone and another install's on its port: ask before the secret goes there.
         if crate::preflight::attachable_backend_on(port, SIGN_IN_TIMEOUT).await {
-            return Ok(BackendPort {
-                port,
-                source: PortSource::Cached,
-            });
+            if cached_port == known_port {
+                return Ok(BackendPort {
+                    port,
+                    source: PortSource::Cached,
+                });
+            }
+            found = known_port;
         }
     }
 
@@ -193,14 +201,18 @@ async fn current_backend_port(state: &BackendState) -> Result<BackendPort, Strin
         return Err("Backend is not ready".to_string());
     }
 
-    let port = discover_compatible_backend_port()
-        .await
-        .ok_or_else(|| match cached_port {
-            Some(port) => format!(
-                "Port {port} no longer serves the Unsloth server this app was connected to. Retry to connect again."
-            ),
-            None => "Backend is not ready".to_string(),
-        })?;
+    if found.is_none() {
+        found = discover_compatible_backend_port().await;
+    }
+    let port = match (found, known_port) {
+        (Some(port), _) if window_port.is_none_or(|window| window == port) => port,
+        (found, Some(gone)) if found.or(cached_port).is_some() => {
+            return Err(format!(
+                "Port {gone} no longer serves the Unsloth server this app was connected to. Retry to connect again."
+            ))
+        }
+        _ => return Err("Backend is not ready".to_string()),
+    };
 
     {
         let mut proc = state.lock().map_err(|e| e.to_string())?;
@@ -400,8 +412,9 @@ async fn authenticate_with_stale_port_retry(
 pub async fn desktop_auth(
     state: tauri::State<'_, BackendState>,
     diagnostics: tauri::State<'_, DiagnosticsState>,
+    port: Option<u16>,
 ) -> Result<DesktopAuthResponse, String> {
-    let result = desktop_auth_inner(&state, diagnostics.inner()).await;
+    let result = desktop_auth_inner(&state, diagnostics.inner(), port).await;
     if let Err(message) = &result {
         let port = state.lock().ok().and_then(|proc| proc.port);
         diagnostics::record_auth_failure(&diagnostics, "desktop_auth", port, message);
@@ -412,12 +425,13 @@ pub async fn desktop_auth(
 async fn desktop_auth_inner(
     state: &tauri::State<'_, BackendState>,
     diagnostics: &DiagnosticsState,
+    window_port: Option<u16>,
 ) -> Result<DesktopAuthResponse, String> {
     let _auth_guard = DESKTOP_AUTH_LOCK.lock().await;
     if let Some(signed_out) = signed_out_response(&signed_out_marker_path()?) {
         return Ok(signed_out);
     }
-    let mut backend = current_backend_port(state.inner()).await?;
+    let mut backend = current_backend_port(state.inner(), window_port).await?;
     if backend.source == PortSource::Discovered {
         diagnostics::record_attached_external_backend(diagnostics, backend.port);
     }
@@ -618,18 +632,35 @@ mod tests {
                 let state = crate::process::new_backend_state();
 
                 state.lock().unwrap().port = Some(foreign);
-                let found = current_backend_port(&state).await.unwrap();
+                let found = current_backend_port(&state, None).await.unwrap();
                 assert_eq!((found.port, found.source), (own, PortSource::Discovered));
                 assert_eq!(state.lock().unwrap().port, Some(own));
 
-                let kept = current_backend_port(&state).await.unwrap();
+                let kept = current_backend_port(&state, None).await.unwrap();
                 assert_eq!((kept.port, kept.source), (own, PortSource::Cached));
+
+                // The window still talks to the lost port: signing in on the new one would leave it there.
+                state.lock().unwrap().port = Some(foreign);
+                let error = current_backend_port(&state, Some(foreign))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    error.contains(&format!("Port {foreign} no longer serves")),
+                    "{error}"
+                );
+                // Retry moves the window first, and the port remembered from before does not matter.
+                let moved = current_backend_port(&state, Some(own)).await.unwrap();
+                assert_eq!((moved.port, moved.source), (own, PortSource::Discovered));
+                assert_eq!(state.lock().unwrap().port, Some(own));
 
                 // No server of this install left: an error the window shows, not a silent wait.
                 state.lock().unwrap().port = Some(foreign);
                 std::fs::write(install_id_path(home), "c".repeat(64)).unwrap();
-                let error = current_backend_port(&state).await.unwrap_err();
-                assert!(error.contains(&format!("Port {foreign} no longer serves")), "{error}");
+                let error = current_backend_port(&state, None).await.unwrap_err();
+                assert!(
+                    error.contains(&format!("Port {foreign} no longer serves")),
+                    "{error}"
+                );
                 assert_eq!(foreign_logins.load(Ordering::SeqCst), 0);
             });
         });
