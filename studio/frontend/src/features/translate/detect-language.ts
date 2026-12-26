@@ -292,7 +292,7 @@ export function detectTranslateLanguage(text: string): string | null {
     .normalize("NFC")
     .replace(/https?:\/\/\S+/gi, " ")
     .toLowerCase();
-  // Count marks too, since script patterns match Devanagari vowel signs.
+  // Count marks too: script patterns match Devanagari vowel signs.
   const letters = count(sample, /[\p{L}\p{M}]/gu);
   if (letters < 2) return null;
   const dominant = (pattern: RegExp) => count(sample, pattern) >= letters * 0.6;

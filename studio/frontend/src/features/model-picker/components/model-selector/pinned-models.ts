@@ -130,10 +130,9 @@ interface PinnedModelsState {
   toggleRepoPinned: (repoId: string) => void;
   replacePinned: (fromKey: string, toKey: string) => void;
   movePinned: (fromKey: string, toKey: string) => void;
-  /** Moves a Hub row: its exact pin, else every quant pin covering it. */
   moveRepoPinned: (fromId: string, targetId: string, edge: "top" | "bottom") => void;
   beginPinnedDrag: () => void;
-  /** Idempotent: only the first of drop and dragend decides. */
+  /** Only the first of drop and dragend decides. */
   endPinnedDrag: (commit: boolean) => void;
 }
 

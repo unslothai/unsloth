@@ -202,7 +202,7 @@ def _weight_names(folder: Path) -> list:
 
 
 def escaping_weight_references(folder) -> list:
-    """Returns weight names leaving the folder, judged by text (blob symlinks pass) except "..", as the kernel does."""
+    """Weight names leaving the folder, by text except ".." (resolved like the kernel); blob symlinks pass."""
     names = _escaping_weight_references(folder)
     # Loaders open the normalize_path spelling, which can be another folder.
     try:
@@ -359,7 +359,6 @@ def _indexed_shard_paths(
                 ) or {}
                 for shard in weight_map.values():
                     shard_norm = _normalize_repo_path(str(shard))
-                    # weight_map paths are relative to the index file's directory.
                     if prefix and not shard_norm.startswith(prefix):
                         shard_norm = prefix + shard_norm
                     paths.add(shard_norm)
@@ -588,7 +587,7 @@ def _cached_pickle_weight_files(snapshot: Path, load_subdirs = ()) -> list:
             if root == snapshot:
                 raise
             continue
-        # Only safetensors the loader would actually resolve count; merely case-folding names would fail open.
+        # Only safetensors the loader resolves count; case-folding names would fail open.
         has_direct_base_safetensors = _loader_resolves(root, "model.safetensors")
         has_base_safetensors = has_direct_base_safetensors or _loader_resolves(
             root, "model.safetensors.index.json"
@@ -601,7 +600,7 @@ def _cached_pickle_weight_files(snapshot: Path, load_subdirs = ()) -> list:
             has_alternative = has_adapter_safetensors if is_adapter else has_base_safetensors
             if not has_alternative:
                 _add(path)
-        # Indexed shards can be nested where iterdir misses them; model.safetensors wins over indexes.
+        # Nested shards escape iterdir; model.safetensors wins over indexes.
         for index_name in _TORCH_INDEX_FILES:
             if not _loader_resolves(root, index_name):
                 continue

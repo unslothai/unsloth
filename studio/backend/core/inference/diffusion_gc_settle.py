@@ -83,7 +83,7 @@ def _start_limit_locked() -> bool:
 
 @contextmanager
 def hold_full_gc() -> Iterator[None]:
-    """No automatic full GC in the block or until the idle collection (HOLD_LIMIT_S at most); holders are counted."""
+    """No automatic full GC in the block or until the idle collection (HOLD_LIMIT_S at most)."""
     import gc
 
     with _LOCK:
@@ -105,7 +105,7 @@ def hold_full_gc() -> Iterator[None]:
                     _give_threshold_back_locked()
                 else:
                     _STATE[0] = True
-        schedule_settle()  # a client that polls nothing sends no request that would
+        schedule_settle()
 
 
 def quiet_load_request(begin: Callable) -> Callable:

@@ -101,7 +101,7 @@ backend_dir = Path(__file__).parent
 if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
-# Must run before any import that can size an OpenMP/BLAS pool.
+# Must precede imports that size OpenMP/BLAS pools.
 from utils.cpu_threads import configure_cpu_threads
 
 try:
@@ -645,7 +645,6 @@ def _emit_startup_output(
         port = port,
         bind_host = host,
         display_host = display_host,
-        # The LAN-device hint needs the LAN address; display_host may be public.
         network_host = _network_share_host_for_bind(host),
         include_stop_hint = False,
         lan_addresses = lan_addresses,
@@ -707,7 +706,6 @@ def _print_cloudflare_line(
                 )
         return
     if remote_access_starting:
-        # The banner already announces the auto-start tunnel; "OFF" would contradict it.
         if _public_reachable is True:
             _emit(
                 "  The raw port is also reachable from the public internet (see the "
@@ -924,7 +922,6 @@ from utils.pid_records import (
     pid_start_matches,
 )
 
-# Legacy file, still read so `stop` finds an older build's server.
 _PID_FILE = _studio_root() / "studio.pid"
 PID_FILE_GLOB = "studio-*.pid"
 # Not a .pid: PID_FILE_GLOB readers expect a bound server with a port in the name.
@@ -957,7 +954,6 @@ def _pid_alive(pid: int) -> bool:
                 timeout = 10,
             )
         except Exception:
-            # An uncertain probe must not erase a live backend's record.
             return True
         if out.returncode != 0:
             return True
@@ -991,7 +987,7 @@ def _read_pid_record(path: Path) -> "tuple[int, RecordedStart, str | None] | Non
         pid = int(lines[0].strip())
     except ValueError:
         return None
-    # kill(0) signals our whole process group; kill(1) is init. Never either.
+    # Never kill(0) (our process group) or kill(1) (init).
     if pid < 2:
         return None
     created = recorded_start(lines)
@@ -1054,7 +1050,7 @@ def _pid_record_version(path: Path) -> tuple[int, int, int, int, int]:
 
 
 def _prune_dead_pid_records() -> None:
-    """Needs the cache lock; recheck file and PID before unlinking: epoch drift is not death."""
+    """Needs the cache lock; epoch drift is not death, so recheck before unlink."""
     me = os.getpid()
     for pattern in (STARTUP_MARKER_GLOB, PID_FILE_GLOB):
         try:
@@ -1091,7 +1087,7 @@ def write_startup_marker() -> None:
         import contextlib
         compiled_cache_lock = lambda **kwargs: contextlib.nullcontext()
         LOCK_BUSY, LOCK_HELD = "busy", "held"
-    # Publish even if the lock wait times out: without a marker this backend is invisible.
+    # Publish even on lock timeout, or this backend is invisible.
     with compiled_cache_lock(timeout = 30.0) as lock_state:
         if lock_state == LOCK_HELD:
             _prune_dead_pid_records()
@@ -1216,7 +1212,7 @@ def _live_sibling(records: "list", me: int, timed: "list") -> "int | None":
         pid, created, _address = record
         if pid == me or not _sibling_is_running(pid):
             continue
-        # studio.pid has no start time; only records no older than it may corroborate its PID.
+        # studio.pid has no start time; only records no older than it may vouch for its PID.
         corroborating = [
             other[1]
             for other, other_written in timed
@@ -1443,7 +1439,7 @@ def _install_windows_console_handler(shutdown) -> bool:
                 ctypes.get_last_error(),
             )
             return False
-        # Hold a reference: a collected callback leaves Windows calling into freed memory.
+        # A collected callback leaves Windows calling freed memory.
         globals()["_WINDOWS_CONSOLE_HANDLER"] = callback
         logger.info("Console-close handler installed")
         return True
@@ -1495,7 +1491,7 @@ def _end_running_chats() -> None:
 def _graceful_shutdown(server = None):
     logger.info("Graceful shutdown initiated -- cleaning up subprocesses...")
 
-    # Latch first: in-flight loads can reach spawners whose step already ran.
+    # Latch first: in-flight loads can still spawn.
     try:
         from utils.process_lifetime import mark_process_shutting_down
         mark_process_shutting_down()
@@ -1503,7 +1499,7 @@ def _graceful_shutdown(server = None):
         logger.warning("Could not latch the process shutdown flag: %s", e)
     _forget_running_models()
 
-    # Drop the LAN listener first: it shares the loop uvicorn is about to stop.
+    # The LAN listener shares the loop uvicorn is about to stop.
     try:
         from lan_access import close_lan_listener_lifecycle
         close_lan_listener_lifecycle()
@@ -1557,7 +1553,7 @@ def _graceful_shutdown(server = None):
         from core.inference.model_slots import unload_extra_models
         from routes.inference import _llama_cpp_backend, cancel_pending_loads
 
-        # Before the kill: a load in the lifecycle gate could spawn llama-server afterwards.
+        # A gated load could spawn llama-server after the kill.
         try:
             cancelled = cancel_pending_loads()
             if cancelled:
@@ -1597,7 +1593,7 @@ def _graceful_shutdown(server = None):
     except Exception as e:
         logger.warning("Error in process-lifetime sweep: %s", e)
 
-    # Last: a retried `stop` or new launch must still find the server during cleanup.
+    # Last, so `stop` or a new launch still finds us during cleanup.
     _remove_pid_file()
     logger.info("All subprocesses cleaned up")
 
@@ -1672,7 +1668,6 @@ def _exit_without_finalizing() -> NoReturn:
             stream.flush()
         except Exception:
             status = 120
-    # os._exit skips the writer thread, so flush the session log first.
     _close_session_log()
     # Windows ROCm: os._exit hangs on unsynchronized GPU work.
     try:
@@ -1701,7 +1696,6 @@ def _publish_cloudflare_url(app_state, cloudflare_url: "Optional[str]") -> None:
 _public_reachable = None
 
 _cloudflare_requested = False
-# None: off by default; True: on; False: explicit --no-cloudflare.
 _cloudflare_flag = None
 
 
@@ -1806,7 +1800,7 @@ class _AsyncLogFile:
         self._closed = False
         self._dropped = 0
         self._dropped_total = 0
-        # RLock is needed: a finalizer run under it can write to stderr from this thread.
+        # RLock: a finalizer run under it may write to stderr.
         self._cond = threading.Condition()
         stdout_file_writers.append(self)
         self._worker = threading.Thread(target = self._run, name = "studio-session-log", daemon = True)
@@ -1844,13 +1838,13 @@ class _AsyncLogFile:
         return self._fh.fileno()
 
     def write(self, data):
-        # Reject bytes: click probes write(b"") and accepting it killed the writer thread.
+        # Reject bytes: accepting click's write(b"") killed the writer.
         if not isinstance(data, str):
             raise TypeError(f"write() argument must be str, not {type(data).__name__}")
         if not data:
             return 0
         with self._cond:
-            # After a timed-out close the worker may still own the file: queue, don't write.
+            # After a timed-out close the worker may own the file: queue.
             if not self._direct_locked():
                 if self._queued_chars + len(data) > self._max_chars:
                     self._dropped += 1
@@ -1887,7 +1881,7 @@ class _AsyncLogFile:
                     self._cond.wait()
                 if not self._queue:
                     return
-                # Set busy and swap first, so a finalizer's write lands in the next batch.
+                # Set busy and swap first: a finalizer may write.
                 self._busy = True
                 queue, self._queue = self._queue, type(self._queue)()
                 self._queued_chars = 0
@@ -2001,7 +1995,6 @@ def _regular_file_identity(stream):
 
 
 def _async_console_streams(stdout, stderr):
-    """One file for stdout and stderr shares a writer to keep line order."""
     out_id = _regular_file_identity(stdout)
     err_id = _regular_file_identity(stderr)
     out_writer = _AsyncLogFile(stdout) if out_id is not None else None
@@ -2027,7 +2020,7 @@ class _TeeStream:
 
     @staticmethod
     def _last_frame(line):
-        # A trailing "\r" ends the line (CRLF, tqdm sign-off), not an empty redraw.
+        # A trailing "\r" ends the line (CRLF), not an empty redraw.
         line = line.rstrip("\r")
         if "\r" not in line:
             return line
@@ -2044,7 +2037,6 @@ class _TeeStream:
             return
 
         if self._pending_frame and data[:1] not in ("\r", "\n"):
-            # Close the held frame on its own line; concatenating breaks a JSON reader.
             self._log_fh.write(self._pending_frame + "\n")
             self._pending_frame = ""
 
@@ -2055,7 +2047,6 @@ class _TeeStream:
             complete = head + newline
             self._log_fh.write("\n".join(self._last_frame(line) for line in complete.split("\n")))
         if tail:
-            # Hold an unterminated tail only if it is a redraw, so a hang cannot swallow output.
             if "\r" in tail:
                 self._pending_frame = self._last_frame(tail)
             else:
@@ -2206,7 +2197,6 @@ def _setup_server_disk_logging():
         pass
     os.environ.setdefault("PYTHONFAULTHANDLER", "1")
 
-    # Guard close() before replacing console streams (ipykernel issue 867).
     _harden_console_close(sys.stdout)
     _harden_console_close(sys.stderr)
 
@@ -2222,7 +2212,6 @@ def _setup_server_disk_logging():
     sys.stdout = _TeeStream(console_out, tee_target)
     sys.stderr = _TeeStream(console_err, tee_target)
 
-    # `protect` because same-second starts may not sort newest.
     try:
         from utils.log_retention import prune_log_dir
         prune_log_dir(log_dir, "server-*.log", protect = log_path)
@@ -2242,7 +2231,7 @@ def _cloudflare_tunnel_should_start(
 
 
 async def _hold_ipv6_loopback(protocol_factory, server, host: str, backlog: int):
-    """Hold [::1] too, or another local listener could get localhost requests and the session token."""
+    """Hold [::1] too, or another local listener could get the session token."""
     import asyncio
 
     if host != "127.0.0.1":
@@ -2306,7 +2295,6 @@ def _stream_isatty(stream) -> bool:
         return False
 
 
-# Wait for the first keystroke only; fits a Docker HEALTHCHECK start period.
 _UNATTENDED_PROMPT_SECONDS = 30.0
 
 
@@ -2344,7 +2332,6 @@ def _terminal_password_gate(
     if not tunnel_will_start and not bind_is_exposed:
         return True, False
 
-    # Pop, not peek, so the parent's wait is not repeated or leaked.
     if os.environ.pop("UNSLOTH_STUDIO_UNATTENDED_PROMPT_DONE", "") and not tunnel_will_start:
         return True, False
 
@@ -2381,7 +2368,6 @@ def _terminal_password_gate(
         # Refusing a headless raw bind would break -H 0.0.0.0 containers.
         if not tunnel_will_start:
             return True, False
-        # api-only and UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT=0 never arm the deadline.
         deadline_arms = should_arm_bootstrap_timeout(
             host = host,
             secure = secure,
@@ -2609,7 +2595,7 @@ def run_server(
 
     boot_started = time.perf_counter()
 
-    # Reject before the tee replaces stdout/stderr, or an embedder retrying would nest tees.
+    # Reject before the tee replaces stdout/stderr, or retries would nest tees.
     if secure and cloudflare is False:
         raise SystemExit(
             "--secure requires the Cloudflare tunnel; do not combine it with --no-cloudflare."
@@ -2618,7 +2604,6 @@ def run_server(
 
     tls = resolve_studio_tls(ssl_certfile, ssl_keyfile)
     if tls is not None and (secure or cloudflare):
-        # The tunnel dials the origin over plain HTTP.
         raise SystemExit(
             "--ssl-certfile/--ssl-keyfile serve HTTPS directly; do not combine them with --secure or --cloudflare."
         )
@@ -2640,7 +2625,7 @@ def run_server(
         except Exception:
             pass
 
-    # Set up before anything else, so import-time native crashes leave evidence.
+    # Set up first, so import-time native crashes leave evidence.
     _session_log = _setup_server_disk_logging()
     if _session_log is not None and not silent:
         print(f"Session log: {_session_log}")
@@ -2731,7 +2716,6 @@ def run_server(
 
     import gc
 
-    # Raise the GC threshold for the allocation-heavy import; 0 (GC off) is left alone.
     _gc_threshold = gc.get_threshold()
     if _gc_threshold[0]:
         gc.set_threshold(max(_gc_threshold[0], 100_000), *_gc_threshold[1:])
@@ -2744,7 +2728,6 @@ def run_server(
     if not _shared_process:
         gc.freeze()
 
-    # On app.state because main.py must not import this module.
     app.state.live_sibling_backend = live_sibling_backend
 
     logger.info(
@@ -2831,7 +2814,6 @@ def run_server(
                 "Fix one of:\n"
                 f"  - run the installer's binary directly: {installer_bin} studio\n"
                 + (
-                    # App Control can block unsloth.exe while the signed interpreter still runs.
                     f"  - or through the interpreter: {sys.executable} -I -m unsloth_cli studio\n"
                     if sys.platform == "win32"
                     else ""
@@ -2981,7 +2963,6 @@ def run_server(
         frontend_served = _serve_frontend and _frontend_mounted,
     )
 
-    # Set before serving so /api/shutdown works once readiness publishes.
     def _trigger_shutdown():
         _graceful_shutdown(_server)
         if _shutdown_event is not None:
@@ -2992,7 +2973,6 @@ def run_server(
     # Supplied --password/UNSLOTH_STUDIO_PASSWORD/stdin sets the admin password before the gate and bind.
     _apply_supplied_password(password)
 
-    # Reset per launch: embedders may call run_server() again.
     app.state.api_only = api_only
     app.state.suppress_bootstrap_injection = False
 
@@ -3044,7 +3024,6 @@ def run_server(
             loop.close()
             if not ready_event.is_set():
                 startup_failed.set()
-            # Remove here: embedded hosts outlive the server thread.
             _remove_startup_marker()
             _remove_pid_file()
             # Embedded hosts calling run_server again need this so the old listener no longer looks live.
@@ -3109,7 +3088,7 @@ def run_server(
 
     if api_only and emit_tauri_port:
         print(f"TAURI_PORT={port}", flush = True)
-        # Desktop-owned only: headless --api-only must survive its terminal (nohup).
+        # Desktop-owned only: headless --api-only must survive its terminal.
         from main import _desktop_owner
         if _desktop_owner() is not None:
             from utils.parent_watchdog import start_parent_watchdog
@@ -3130,7 +3109,6 @@ def run_server(
     app.state.remote_access_ready = True
     app.state.lan_access_ready = True
 
-    # Start even when silent: the CLI banner reads app.state.cloudflare_url.
     _cloudflare_enabled = _launch_tunnel_managed
     _cloudflare_requested = _cloudflare_enabled
 
@@ -3388,7 +3366,6 @@ if __name__ == "__main__":
         sys.exit(1)
 
     def _signal_handler(signum, frame):
-        # A second signal force-quits if shutdown stalls.
         signal.signal(signal.SIGINT, signal.SIG_DFL)
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         if hasattr(signal, "SIGBREAK"):
@@ -3405,7 +3382,7 @@ if __name__ == "__main__":
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, _signal_handler)
 
-    # A timeout-less Event.wait() blocks SIGINT delivery on Linux.
+    # Untimed wait() blocks SIGINT on Linux.
     while not _shutdown_event.is_set():
         _shutdown_event.wait(timeout = 1)
     _wait_for_server_shutdown()

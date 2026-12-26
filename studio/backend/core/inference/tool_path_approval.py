@@ -201,7 +201,7 @@ def _build_silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
         well_known_model_dirs,
     )
 
-    # Never the studio home, which holds studio.db and auth/; shared_sandbox_root is that dir by default.
+    # Never the studio home (studio.db, auth/); shared_sandbox_root is that dir by default.
     write_roots = _silent_root_list(
         (
             sandbox_root,
@@ -340,7 +340,7 @@ def _trusted_tool_folder_roots() -> "tuple[str, ...]":
     return _trusted_roots_built.roots
 
 
-# Trusted roots of the allowlist this thread builds; per thread so a concurrent build cannot overwrite them.
+# Trusted roots of this thread's allowlist build; per thread so a concurrent build can't overwrite them.
 _trusted_roots_built = threading.local()
 
 
@@ -681,7 +681,6 @@ _ARCHIVE_WRITE_SHORT_MODES = ("c", "r", "u", "A")
 _SEVENZIP_WRITE_COMMANDS = frozenset({"a", "u", "d", "rn"})
 
 
-# These flags supply the pattern, so no positional is skipped for one.
 _PATTERN_SUPPLYING_FLAGS = {
     "grep": {"-f", "--file", "-e", "--regexp"},
     "egrep": {"-f", "--file", "-e", "--regexp"},
@@ -1018,7 +1017,7 @@ _PATH_HINT_RE = re.compile(r"[/~\\:]")
 
 
 _SED_INPLACE_FLAGS = ("-i", "--in-place")
-# A short option that takes the rest of its token as a value, so `perl -Ilib` is not an `-i`.
+# These take the rest of the token as a value, so `perl -Ilib` is not an `-i`.
 _SHORT_OPTION_VALUE_CHARS = "eflI"
 
 
@@ -1085,7 +1084,6 @@ _MAGICK_COMPARE_VALUE_FLAGS = dict.fromkeys(
     1,
 ) | {"-limit": 2, "-set": 2}
 
-# `-/opt FILE` also loads an option's value from FILE.
 _FFMPEG_READ_VALUE_FLAGS = frozenset(
     "-i -filter_script -filter_complex_script -attach -fpre -vpre -apre -spre -pre "
     "-hls_key_info_file".split()
@@ -1368,7 +1366,7 @@ def _split_attached_redirections(tokens, text = None) -> "list[str]":
     return out
 
 
-# Control words count as separators; otherwise a segment starting with one goes unscanned.
+# Control words count as separators, or a segment starting with one goes unscanned.
 _SHELL_CONTROL_WORDS = frozenset(
     """
     if then elif else fi for while until select do done case esac in { } !
@@ -1946,7 +1944,7 @@ _PY_PATH_DEST_KWARGS = frozenset(
 )
 
 
-# A child process is not visible to this scan, so its argv is screened wholesale.
+# This scan cannot see a child process, so its argv is screened wholesale.
 _PY_PATH_SUBPROCESS_CALLS = frozenset(
     {
         "run",
@@ -2758,7 +2756,7 @@ def _python_reaches_outside_sandbox(tree, code = None) -> bool:
 def _open_call_writes(node, *, mode_index: int) -> bool:
     """mode_index is 1 for open(file, mode) and 0 for Path(p).open(mode)."""
     if _has_kwarg_splat(node):
-        return True  # **{"mode": "w"} could request a write
+        return True
     if any(isinstance(a, ast.Starred) for a in node.args):
         return True
     mode = node.args[mode_index] if len(node.args) > mode_index else None

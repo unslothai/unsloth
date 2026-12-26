@@ -1088,19 +1088,18 @@ def build_prompt_dataset(
 
     def _row(example):
         prompt = example[prompt_col]
-        reading = pair in _READING_PAIRS
-        if pair and not reading:
+        if pair == _ALPACA_PROMPT:
             prefix = _content_text(example[pair[0]]).strip()
-            body = _content_text(prompt).strip()
-            if body or pair == _ALPACA_PROMPT:
-                prompt = f"{prefix}\n\n{body}".strip()
+            prompt = f"{prefix}\n\n{_content_text(prompt).strip()}".strip()
+        elif pair == _CONTEXT_QA:
+            prompt = _content_text(prompt).strip()
         if choice and isinstance(prompt, str) and prompt.strip():
             # The keyword changes the datasets.map cache key, so cached "A. A ) 14" rows are rebuilt.
             prompt = _with_choices(prompt, example[choice[-1]], kind = choice.labels)
-        # An article can mention every option without listing their labels. Check the question alone.
-        if reading and isinstance(prompt, str) and prompt.strip():
+        # The context can mention every option without listing its label.
+        if pair and pair != _ALPACA_PROMPT and isinstance(prompt, str) and prompt.strip():
             prefix = _content_text(example[pair[0]]).strip()
-            if prefix and prefix not in example[prompt_col]:
+            if prefix and (pair == _CONTEXT_QA or prefix not in example[prompt_col]):
                 prompt = f"{prefix}\n\n{prompt.strip()}"
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}

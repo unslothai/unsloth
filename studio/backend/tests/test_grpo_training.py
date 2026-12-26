@@ -2347,6 +2347,28 @@ def test_grpo_uses_correct_only_when_no_other_answer_is_there():
             g.build_prompt_dataset(rows, rewards = rewards)
 
 
+def test_grpo_context_mentions_choices_without_their_labels():
+    row = {"context": "Gold: Paris\nSilver: Rome", "question": "Who won gold?"}
+    first = {**row, "choices": ["Paris", "Rome"], "answer": "A"}
+    rows = _dataset(
+        [
+            first,
+            {**row, "choices": ["Rome", "Paris"], "answer": "B"},
+            {**first, "question": "Who won gold?\nA. Paris\nB. Rome  "},
+        ]
+    )
+    build = _grpo_module().build_prompt_dataset
+    train, selector, answer = build(rows)
+    prefix = "Gold: Paris\nSilver: Rome\n\nWho won gold?"
+    assert [p[-1]["content"] for p in train["prompt"]] == [
+        prefix + "\n\nA. Paris\nB. Rome",
+        prefix + "\n\nA. Rome\nB. Paris",
+        prefix + "\nA. Paris\nB. Rome",
+    ]
+    assert list(train["answer"]) == ["A", "B", "A"]
+    assert build(rows.select([1]), selector, answer)[0][0] == train[1]
+
+
 def test_prepare_grpo_dataset_lists_the_options_of_a_class_label_after_the_passage():
     ds = pytest.importorskip("datasets")
     rows = ds.Dataset.from_list(
