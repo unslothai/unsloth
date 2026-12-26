@@ -169,11 +169,7 @@ jobs:
               PY
 
           - name: License-header drift (informational; whole repo)
-            #   1. SPDX one-liner: `# SPDX-License-Identifier: ...`
-            #      Used across studio/ (AGPL-3.0-only) and a few new
-            #      files elsewhere.
-            #   2. Apache-2.0 long form, marker phrase
-            #      "Licensed under the Apache License". Used across
+            # Accepted headers: SPDX line, long Apache-2.0 form or long GNU form.
             continue-on-error: true
             run: |
               python <<'PY'
@@ -332,8 +328,7 @@ jobs:
             # Non-blocking until install.sh's hand-rolled patterns are cleaned up.
             continue-on-error: true
             run: |
-              # Exclude SC1090: installer scripts legitimately source files at runtime
-              # paths shellcheck cannot resolve statically.
+              # SC1090: installers source runtime paths shellcheck cannot resolve.
               # SC2034 fires on the export-only assignments in install.sh.
               shellcheck -e SC1090,SC2034 $(git ls-files '*.sh')
 

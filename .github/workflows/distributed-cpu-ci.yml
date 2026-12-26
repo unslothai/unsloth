@@ -335,7 +335,6 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/studio
           UNSLOTH_COMPILE_DISABLE: '1'
-        # globals. The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
         # The outer timeout must fire before the job cap.
         run: |
           timeout --signal=INT --kill-after=60 2100 \
