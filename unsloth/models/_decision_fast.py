@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# Laya's encoder is launch bound at decision sizes, so long runs compile each layer.
-# UNSLOTH_DECISION_COMPILE=0 or 1 turns it off or forces it on.
+# UNSLOTH_DECISION_COMPILE=0 or 1 turns per-layer encoder compilation off or forces it on.
 
 import contextlib
 import functools
@@ -14,14 +13,14 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from ._compute_device import compute_device
+
 
 __all__ = ["compiled_encoder", "pad_length"]
 
 # Shorter runs spend more on a cold compile than it saves.
 COMPILE_MIN_FORWARDS = 4000
-# Static shapes launch far cheaper than dynamic ones on short decisions, one graph per 64-token bucket
-# (G4: full fine-tune 0.528 -> 0.482 s/step at 2 x 16). Past STATIC_MAX_LEN there are too many buckets
-# to compile, so long-context data keeps dynamic shapes.
+# One static graph per 64-token bucket; past STATIC_MAX_LEN there are too many buckets to compile.
 STATIC_MULTIPLE = 64
 STATIC_MAX_LEN = 1024
 
@@ -36,7 +35,7 @@ def _encoder_sdpa(
     scaling = None,
     **kwargs,
 ):
-    # SDPA, no unsloth_zoo wrapper: its __module__ defeats torch 2.11 dynamo; eager on Linux.
+    # Plain SDPA: the unsloth_zoo wrapper's __module__ defeats torch 2.11 dynamo.
     out = torch.nn.functional.scaled_dot_product_attention(
         query, key, value, attn_mask = attention_mask, dropout_p = dropout, scale = scaling
     )
@@ -44,8 +43,7 @@ def _encoder_sdpa(
 
 
 def _reads_attention_registry(encoder) -> bool:
-    # transformers 4's ModernBERT picks from its own dict, where a registered name is a KeyError; its "sdpa"
-    # calls torch directly, so it compiles as it is.
+    # transformers 4 ModernBERT rejects registered names.
     modules = {type(module).__module__ for module in encoder.modules()}
     return any(
         name.startswith("transformers.")
@@ -63,7 +61,7 @@ def _compilable_attention(model, enabled: bool):
         from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS
 
         AttentionInterface.register("unsloth_decision_sdpa", _encoder_sdpa)
-        # The registry entry, which carries the fully masked row fix (import_fixes).
+        # The registry entry carries the fully masked row fix (import_fixes).
         AttentionMaskInterface.register(
             "unsloth_decision_sdpa", ALL_MASK_ATTENTION_FUNCTIONS["sdpa"]
         )
@@ -118,7 +116,7 @@ def _encoder_layers(model):
 
 
 def _on_gpu(model) -> bool:
-    return next(model.parameters()).device.type == "cuda"
+    return compute_device(model).type == "cuda"
 
 
 def _has_triton() -> bool:
@@ -134,7 +132,7 @@ def _wants_compile(model, forwards: int) -> bool:
 
 def _warm_up(model, amp_dtype) -> None:
     # Fails here, not mid-run, on a platform Inductor cannot serve; RNG and gradients are restored.
-    device = next(model.parameters()).device
+    device = compute_device(model)
     vocab = int(getattr(model.encoder.config, "vocab_size", 1000))
     params = [p for p in model.parameters() if p.requires_grad]
     grads = [p.grad for p in params]
@@ -173,8 +171,7 @@ def compiled_encoder(
     static = bool(layers) and max_length is not None and max_length <= STATIC_MAX_LEN
     # Every bucket compiles once with and once without grad (the KL reference forward), plus slack.
     buckets = -(-max_length // STATIC_MULTIPLE) if static else 0
-    # Unsloth's reentrant offloaded checkpoint gives compiled bf16 layers wrong gradients (cosine 0.68
-    # to eager, 0.30 full fine-tune), so compiled runs checkpoint with torch's own.
+    # Unsloth's reentrant offloaded checkpoint gives compiled bf16 layers wrong gradients, so use torch's own.
     swapped = {}
 
     def restore():

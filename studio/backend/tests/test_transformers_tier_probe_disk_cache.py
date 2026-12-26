@@ -413,8 +413,7 @@ def test_tier_version_reads_dist_info(tmp_path):
 
 
 def test_cached_tier_whose_sidecar_is_unavailable_walks_on(env, monkeypatch, tmp_path):
-    # A damaged sidecar that cannot be repaired now (offline, rebuild lock held, latest in a
-    # worker) keeps its dist-info; a live probe skips it and settles on the next tier.
+    # A damaged, unrepairable sidecar keeps its dist-info.
     model = _model(tmp_path)
     env["results"] = {"default": False, "530": False}
     assert _probe(model) == "550"

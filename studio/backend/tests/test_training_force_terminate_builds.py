@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Force-terminating a training run also stops the processes its worker started: a kernel source
-build runs in its own session (so a timeout can stop its compilers together) and would otherwise
-outlive the worker, keep compiling, and leave its install lock free for a peer to race."""
+"""A kernel build in its own session would outlive the worker and race on its install lock."""
 
 import os
 import subprocess

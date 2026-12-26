@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Eager widening of int8 / stored-fp8 codes with a per-row scale, without full float32 temporaries: one Triton
-kernel on CUDA / ROCm, one Metal kernel on MPS (``diffusion_fp8_dequant_mps``), bounded row chunks elsewhere.
-Bitwise equal to ``(codes.float() * scale[:, None]).to(dtype)`` for every non-NaN value; torch imported lazily"""
+"""Widens int8 / fp8 codes with a per-row scale, without full float32 temporaries; torch is imported lazily."""
 
 from __future__ import annotations
 
@@ -14,7 +12,7 @@ from typing import Any, Callable, Optional
 
 from .rocm_bf16 import is_rocm_torch
 
-# ``0`` widens a whole layer at once again (two float32 matrices per call).
+# ``0`` widens a whole layer at once (two float32 matrices per call).
 FP8_DEQUANT_FUSED_ENV = "UNSLOTH_DIFFUSION_FP8_DEQUANT_FUSED"
 INT8_ONE_PASS_ENV = "UNSLOTH_DIFFUSION_INT8_DEQUANT_ONE_PASS"
 FP8_DEQUANT_ROCM_PITCH_ENV = "UNSLOTH_DIFFUSION_FP8_DEQUANT_ROCM_PITCH"
@@ -45,7 +43,7 @@ def chunk_rows(
     device: Any,
     per_elem: int = 4,
 ) -> int:
-    """Rows per chunk under the scratch budget, or 0 when the old two-temporary widen (8 B/elem) fits it."""
+    """Rows per chunk under the scratch budget, or 0 when the whole-layer widen (8 B/elem) fits it."""
     budget = chunk_scratch_bytes(device)
     if rows * cols * 8 <= budget:
         return 0
@@ -260,7 +258,7 @@ def int8_one_pass(
     dtype: Any,
     pitch: int = 0,
 ) -> Any:
-    """Bitwise equal to ``(codes.float() * scale[:, None]).to(dtype)``: float32 multiply, rounded once on store."""
+    """Float32 multiply, rounded once on store."""
     import torch
 
     rows, cols = int(codes.shape[0]), int(codes.shape[1])
@@ -277,22 +275,20 @@ def dequant_rows(
     fmt: Optional[str] = None,
     triton_ok: bool = True,
 ) -> Any:
-    """``(widen(codes) * scale[:, None]).to(dtype)`` for 2-D ``codes`` and an fp32 ``scale`` of shape [rows].
-    ``widen`` maps a row slice to its exact float32 values; ``fmt`` names the fp8 bits (None: integer codes)."""
+    """``widen`` maps a row slice to its exact float32 values; ``fmt`` names the fp8 bits (None: integer codes)."""
     import torch
 
     rows = codes.shape[0]
     cols = int(codes.shape[1]) if codes.dim() >= 2 else codes.numel() // max(1, rows)
     scale = scale.reshape(-1)
-    # A per-tensor (one-element) scale is valid: broadcast it, since the kernel and the row chunks read scale[row].
+    # A one-element scale is broadcast: the kernel and the row chunks read scale[row].
     if scale.numel() == 1 and rows != 1:
         scale = scale.expand(rows)
     if scale.numel() != rows:
         raise ValueError(f"weight scale has {scale.numel()} values for {rows} rows")
     pitch = _rocm_out_pitch(codes, dtype)
     if triton_ok:
-        # Triton launches on the current device's current stream and the capture probe reads that stream too:
-        # both must be the operand's device, not whichever GPU the caller left current.
+        # Triton and the capture probe use the current device, which must be the operand's.
         guard = torch.cuda.device(codes.device) if codes.is_cuda else contextlib.nullcontext()
         with guard:
             ok = _triton_ok(codes, dtype, pitch) if pitch > 0 else _triton_ok(codes, dtype)

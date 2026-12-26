@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keeps what a temporary chat makes out of the galleries and the Library until that chat is saved"""
-
 from __future__ import annotations
 
 import time
@@ -17,7 +15,6 @@ logger = get_logger(__name__)
 
 temporary_chat: ContextVar[Optional[str]] = ContextVar("temporary_chat", default = None)
 
-# A page can outlive a restart with its temporary chat still open, and save it then.
 _KEEP_S = 24 * 3600
 
 
@@ -27,7 +24,7 @@ def _galleries() -> tuple:
 
 
 def _saved(chat_id: str) -> bool:
-    # A save that failed can leave the thread row behind without its messages.
+    # A failed save can leave the thread row without messages.
     from storage.studio_db import chat_thread_has_messages
     return chat_thread_has_messages(chat_id)
 
@@ -45,12 +42,11 @@ def unsaved_chats() -> set[str]:
 
 
 def hold(directory: Path, item_id: str) -> None:
-    """Called before the item's file is in place, so no listing sees it first."""
+    """Call before the item's file is in place, or a listing may show it."""
     chat_id = temporary_chat.get()
     if chat_id is None:
         return
     with gallery_flags.exclusive(directory):
-        # Read under the lock: a chat saved during the render has already released its items.
         if not _saved(chat_id):
             gallery_flags.hold_locked(directory, item_id, chat_id)
 
@@ -68,7 +64,7 @@ def _expire(gallery, directory: Path, item_id: str) -> None:
     from storage.studio_db import get_chat_thread
 
     with gallery_flags.exclusive(directory):
-        # Again under the lock: a save since the scan has released it, and it must not be deleted.
+        # Recheck under the lock: a save since the scan may have released the item.
         held = gallery_flags.held(directory).get(item_id)
         if held is None or _saved(held["chat"]):
             return
@@ -89,7 +85,6 @@ def _expire(gallery, directory: Path, item_id: str) -> None:
 
 
 def sweep() -> None:
-    """Deletes what temporary chats left behind, a day after it was made."""
     cutoff = time.time() - _KEEP_S
     for gallery in _galleries():
         try:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the dense quant capability reported by ``/api/system``."""
-
 import ast
 import sys
 import types
@@ -23,8 +21,6 @@ def _src(name: str) -> str:
 
 
 def _cuda_namespace(device_count, switched):
-    """A ``torch.cuda`` whose context-pinning calls record, then raise."""
-
     def _forbid(name):
         def _call(*_a, **_k):
             switched.append(name)
@@ -44,7 +40,6 @@ def _cuda_namespace(device_count, switched):
 
 
 def _run(monkeypatch, *, device_count, capable_by_ordinal):
-    """Run an uncached copy of ``_probe_dense_quant_supported`` with mocked dependencies."""
     switched: list = []
     asked: list = []
 
@@ -104,8 +99,6 @@ def test_no_gpu_reports_incapable(monkeypatch):
 
 
 def test_a_probe_failure_reports_incapable(monkeypatch):
-    """A probe that raises must report the conservative result, not fail the status request."""
-
     class _Boom(dict):
         def __getitem__(self, key):
             raise RuntimeError("driver went away")
@@ -148,7 +141,6 @@ def test_the_polled_route_never_imports_the_ml_stack():
 
 
 def test_the_probe_follows_the_smoke_cache_as_it_warms(monkeypatch):
-    """A verdict the loader has since paid for must reach the next resolution."""
     answers = {None: True}
     result, _, _ = _run(monkeypatch, device_count = 1, capable_by_ordinal = answers)
     assert result is True
@@ -158,15 +150,12 @@ def test_the_probe_follows_the_smoke_cache_as_it_warms(monkeypatch):
 
 
 def test_the_scheme_ladder_is_published_beside_the_bit():
-    """``/api/system`` publishes the scheme ladder beside the capability bit, from the same
-    ``auto_scheme_candidates`` the loader's selector reads."""
     src = (_BACKEND / "main.py").read_text(encoding = "utf-8")
     assert '"dense_quant_schemes": _dense_quant_schemes()' in src
     assert "auto_scheme_candidates" in _src("_probe_dense_quant_schemes")
 
 
 def test_the_ladder_is_read_off_the_same_refresh_as_the_bit():
-    """Polled route is a pure read: no probe or torch import; both entries from one refresh."""
     reader = _src("_dense_quant_schemes")
     assert "_probe_dense_quant_schemes" not in reader
     assert "_refresh_dense_quant_capability" not in reader
@@ -179,7 +168,6 @@ def test_the_ladder_is_read_off_the_same_refresh_as_the_bit():
 
 
 def _run_schemes(monkeypatch, *, device_count, schemes_by_ordinal):
-    """Run an uncached copy of ``_probe_dense_quant_schemes`` with mocked dependencies."""
     switched: list = []
     asked: list = []
 
@@ -257,7 +245,7 @@ def test_the_warm_refresh_honours_the_torch_kill_switch():
 
 
 def test_the_polled_ladder_never_runs_the_allocating_smoke_probe(monkeypatch):
-    """The polled ladder reads only _SMOKE_CACHE; an allocating smoke probe would repeat on every poll."""
+    """An allocating smoke probe in the polled ladder would repeat on every poll."""
     from core.inference import diffusion_transformer_quant as tq
 
     def _never(*_a, **_k):

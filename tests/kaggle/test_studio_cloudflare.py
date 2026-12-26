@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The tunnel must refuse unauthenticated requests, or anyone holding the URL can drive inference."""
-
 from __future__ import annotations
 
 import ast
@@ -34,7 +32,6 @@ def test_the_assertion_exists_and_is_driven_from_the_run():
 
 
 def _flat(text: str) -> str:
-    """Whitespace-stripped, so a reformat of the argument list does not break the guard."""
     return "".join(text.split())
 
 
@@ -45,7 +42,7 @@ def test_it_binds_a_wildcard_or_there_is_nothing_to_publish():
 
 
 def test_the_url_matcher_rejects_cloudflareds_own_failure_host():
-    """The failure line contains a trycloudflare URL, so the URL matcher must reject it."""
+    """cloudflared's failure line contains a trycloudflare URL too."""
     body = _body()
     literal = re.search(r"re\.search\((r\"[^\"]+\")", body)
     assert literal, "no URL matcher found"
@@ -57,8 +54,7 @@ def test_the_url_matcher_rejects_cloudflareds_own_failure_host():
 
 
 def test_the_tunnel_must_actually_serve():
-    """ "a URL was printed" and "a URL that works" are different claims. A
-    tunnel whose edge never registers answers 530."""
+    """A tunnel whose edge never registers prints a URL but answers 530."""
     func = _func("assert_cloudflare")
     assert any(
         isinstance(n, ast.If) and ast.unparse(n.test) == "code != 200" for n in ast.walk(func)
@@ -66,7 +62,6 @@ def test_the_tunnel_must_actually_serve():
 
 
 def test_an_unauthenticated_request_through_the_tunnel_must_be_refused():
-    """Unauthenticated tunnel requests must be refused; that makes opening the URL defensible."""
     func = _func("assert_cloudflare")
     unauth = [
         n
@@ -84,7 +79,6 @@ def test_an_unauthenticated_request_through_the_tunnel_must_be_refused():
 
 
 def test_the_no_tunnel_excuse_is_narrow():
-    """The no-tunnel excuse is reported, not failed, only while no URL was published."""
     func = _func("assert_cloudflare")
     excuses = [
         n for n in ast.walk(func) if isinstance(n, ast.If) and ast.unparse(n.test) == "url is None"
@@ -108,7 +102,6 @@ def test_the_no_tunnel_excuse_is_narrow():
 
 
 def test_the_public_url_is_registered_as_a_secret():
-    """The public URL is a live route into this machine and the artifact is read by others."""
     body = _body()
     assert "self.secrets.add(url)" in body
     assert '"unsloth_cloudflare.log",' in _body(
@@ -117,7 +110,6 @@ def test_the_public_url_is_registered_as_a_secret():
 
 
 def test_the_child_is_always_torn_down():
-    """A tunnel left up outlives the assertion and keeps the machine public."""
     func = _func("assert_cloudflare")
     finals = "\n".join(
         ast.unparse(n) for t in ast.walk(func) if isinstance(t, ast.Try) for n in t.finalbody
@@ -127,6 +119,5 @@ def test_the_child_is_always_torn_down():
 
 
 def test_it_can_be_switched_off():
-    """The only public-internet check should be switchable via --no-cloudflare-check."""
     assert '"--no-cloudflare-check"' in SRC
     assert "self.args.cloudflare_check" in _body("execute")
