@@ -32,7 +32,7 @@ _DECAY_FIRST = []
 
 
 def decay_first():
-    """UNSLOTH_BNB_DECAY_AFTER_STEP is read once per process; own_8bit.py resets the cache after the probe."""
+    """Reads UNSLOTH_BNB_DECAY_AFTER_STEP once per process; own_8bit.py resets the cache after the probe."""
     if not _DECAY_FIRST:
         _DECAY_FIRST.append(os.environ.get(DECAY_AFTER_STEP_ENV, "0").strip() != "1")
     return _DECAY_FIRST[0]
@@ -288,7 +288,7 @@ def _adam8bit_blockwise_kernel(
         STEP, LR, BETA1, BETA2, WEIGHT_DECAY, (ROWS, 1), CAPTURABLE, EXACT
     )
     one = tl.full((ROWS, 1), 1.0, tl.float32)
-    # Padding matches bitsandbytes' block loads, so the tail absmax agrees.
+    # Pad as bitsandbytes' block loads do, so the tail absmax agrees.
     g = tl.load(G + offs, valid, 0.0).to(tl.float32)
     c1 = tl.load(S1 + offs, valid, 128).to(tl.int32)
     c2 = tl.load(S2 + offs, valid, 0).to(tl.int32)
@@ -399,7 +399,7 @@ def _adam32bit_kernel(
 
 @triton.jit
 def _round_bf16(x, random):
-    # Rounds up with probability low / 2**16, as bf16_stochastic_rounding.py does.
+    # Round up with probability low / 2**16, as in bf16_stochastic_rounding.py.
     bits = x.to(tl.uint32, bitcast = True)
     low = bits & 65535
     upper = bits & 4294901760
@@ -458,7 +458,7 @@ def _tensor_args(t, GROUPS, STEPS, LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, 
     )
 
 
-# The op order matches the per-tensor kernels for identical bits.
+# Op order matches the per-tensor kernels for identical bits.
 @triton.jit(do_not_specialize = ["T"])
 def _adam8bit_multi_kernel(
     PTRS,  # int64 [6, T]: weight, gradient, state1, state2, absmax1, absmax2 data pointers
@@ -644,7 +644,7 @@ tag_compile_cache(__file__)
 
 _LAUNCHERS = {}
 _FAST_LAUNCH = None  # None: untried, True: works, False: this Triton's CompiledKernel differs
-# Whether the launcher takes constexpr values after the runtime arguments.
+# Does the launcher take constexpr values after runtime arguments?
 _TAIL = None
 _raw_stream = getattr(torch._C, "_cuda_getCurrentRawStream", None)
 _DIRECT = _raw_stream is not None and not is_rocm_torch(torch)
@@ -668,7 +668,7 @@ def _key(kernel, device, args, constexprs):
         ],
     )
     if _HIP:
-        # HIP also specializes on storage < 2 GiB; the cutoff is one byte lower after Triton 3.9, so key on both.
+        # HIP also specializes on storage < 2 GiB (cutoff one byte lower after Triton 3.9), so key on both.
         key += tuple(
             (a.untyped_storage().size() < _INT32 - 1) + (a.untyped_storage().size() < _INT32)
             for a in args
@@ -723,7 +723,7 @@ def _run(
                 return entry
             kernel[grid](*args, **constexprs, enable_fp_fusion = True)
             return None
-        # A launcher given the wrong argument count raises TypeError before launching.
+        # A wrong argument count raises TypeError before the launch.
         for tail in (False, True):
             if tail and entry[1] is None:
                 break
@@ -747,7 +747,7 @@ def _run_on(device, kernel, grid, args, **constexprs):
         return _run(kernel, grid, args, index, **constexprs)
 
 
-# Keyed by id of the first state tensor and dropped with it.
+# Keyed by the first state tensor's id, dropped with it.
 _PLANS = {}
 PLANNED_LAUNCHES = [0]
 _PLANS_ON = os.environ.get("UNSLOTH_OPTIM_LAUNCH_PLANS", "1") != "0"
@@ -765,7 +765,7 @@ def _plan(owner, tensors, g, mode):
     if plan is None or plan.mode != mode or plan.owner() is not owner:
         return None
     for ref, t, ptr in zip(plan.refs, tensors, plan.ptrs):
-        # An in-place layout change (transpose_) keeps the address, but the kernels index flat.
+        # In-place layout changes (transpose_) keep the address, but kernels index flat.
         if ref() is not t or t.data_ptr() != ptr or not t.is_contiguous():
             return None
     if (
@@ -828,7 +828,7 @@ _S2_PRODUCT_FMA = {torch.float32: True, torch.float16: not _EXACT, torch.bfloat1
 
 
 def bump_versions(tensors):
-    """The kernels write through raw pointers, so autograd versions need an explicit bump."""
+    """Kernels write through raw pointers, so bump autograd versions explicitly."""
     increment = getattr(torch.autograd.graph, "increment_version", None)
     if increment is None:
         return
@@ -849,7 +849,7 @@ class Adam8bitUsageError(ValueError):
 
 
 class Adam8bitUnsupported(ValueError):
-    """A dtype / layout these kernels do not take: the torch path steps this weight."""
+    """Dtype / layout these kernels do not take: the torch path steps the weight."""
 
 
 def _check(p, g, *tensors):
@@ -1157,7 +1157,7 @@ class MultiTensorPlan:
 _TL_DTYPE = {torch.float32: tl.float32, torch.float16: tl.float16, torch.bfloat16: tl.bfloat16}
 
 
-# Opaque ops: Dynamo would otherwise trace the launcher inside torch.compile'd code.
+# Opaque ops: else Dynamo traces the launcher under torch.compile.
 _OPS_NS = "unsloth_bnb_shim"
 
 

@@ -14,7 +14,7 @@ import { readSrc } from "./helpers/kit.ts";
 
 type Box = { left: number; top: number; width: number; height: number };
 
-/** The page as the browser lays it out: a rail in the corner, and a composer 16px above the bottom. */
+/** Page layout: corner rail, composer 16px off bottom. */
 function page(t: { after: (fn: () => void) => void }, width: number, height = 900, menu = false) {
   const observers: (() => void)[] = [];
   const globals = globalThis as unknown as Record<string, unknown>;
@@ -63,7 +63,7 @@ function page(t: { after: (fn: () => void) => void }, width: number, height = 90
     for (const [name, value] of saved) globals[name] = value;
   });
   return {
-    /** The rail's cards from top to bottom, right edges 16px from the window. */
+    /** Rail cards top-down, right edges 16px from window. */
     show(...sizes: [cardWidth: number, cardHeight: number, position?: string][]) {
       let top = 0;
       cards.splice(0);
@@ -91,7 +91,7 @@ function page(t: { after: (fn: () => void) => void }, width: number, height = 90
     },
     hidden: () => (rail.style as { visibility?: string }).visibility === "hidden",
     lift: () => Number.parseFloat(cornerInsets.style.getPropertyValue(COMPOSER_CLEARANCE_VAR)) || 0,
-    /** The free pixels between the lowest card and the composer. */
+    /** Pixels from lowest card to composer. */
     gap: () => box.top - (height - 16 - page.lift()),
   } as const;
 }
@@ -115,7 +115,7 @@ for (const [name, width, left, composerWidth] of [
     const overlaps = left + composerWidth > width - 16 - NOTICE[0];
     assert.equal(at.lift() > 0, overlaps);
     if (overlaps) assert.ok(at.gap() >= 8, `${at.gap()}px`);
-    // A long input grows upwards and takes the notice with it.
+    // Long input grows up, lifting the notice.
     at.composer(left, composerWidth, 320);
     if (overlaps) assert.ok(at.gap() >= 8, `${at.gap()}px`);
   });
@@ -137,7 +137,7 @@ test("a card that does not reach the chat input stays in the corner", (t) => {
   assert.equal(at.lift(), 0);
   at.show(NOTICE, PILL);
   assert.ok(at.lift() > 0);
-  // Dragged elsewhere by the user, so it is out of the stack.
+  // Dragged away by user: unstacked.
   at.show([400, 300, "fixed"], PILL);
   assert.equal(at.lift(), 0);
   at.show();

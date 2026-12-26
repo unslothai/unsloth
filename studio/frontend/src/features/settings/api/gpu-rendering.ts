@@ -41,7 +41,7 @@ function nextFrame(): Promise<void> {
   });
 }
 
-/** Call after show(): ends the GPU startup watch. */
+/** Call after show(): ends GPU startup watch. */
 export async function notifyRendererReady(): Promise<void> {
   if (!isTauri) return;
   try {

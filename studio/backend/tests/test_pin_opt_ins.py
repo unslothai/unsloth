@@ -24,6 +24,8 @@ except ImportError:
 ALL = (
     "LLAMA_GRAMMAR_INDEX",
     "LLAMA_GRAMMAR_TILES",
+    "LLAMA_GRAMMAR_INDEX",
+    "LLAMA_GRAMMAR_TILES",
     "GGML_CUDA_FA_SERIAL_KV",
     "GGML_CPU_MMID_LOCAL_WIDE",
     "GGML_CPU_FP4_ROWS4",
@@ -163,6 +165,7 @@ ALL = (
     "GGML_CUDA_HC_PRE_FINE",
     "LLAMA_MOE_CACHE_IDS_IN_PLACE",
     "GGML_CUDA_CACHE_ASSIGN_QUICK",
+    "LLAMA_SHARE_ENCODER_BUFFERS",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -241,6 +244,26 @@ def test_qwen4_gets_the_grammar_rows_only(tmp_path):
     done, env = _run(_build(tmp_path), [*MTP, *CACHE], arch = "qwen4exp")
     assert done == ["LLAMA_GRAMMAR_INDEX", "LLAMA_GRAMMAR_TILES"]
     assert env == {"LLAMA_GRAMMAR_INDEX": "1", "LLAMA_GRAMMAR_TILES": "1"}
+
+
+def test_small_qwen35_on_the_gpu_gets_the_grammar_switches(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    args = ["--fit", "off", "-ngl", "-1", "--spec-default"]
+    shape = {"qwen35.embedding_length": 4096, "qwen35.block_count": 32}
+    monkeypatch.setattr(lc, "_argv_gguf_ints_match", lambda _c, _e, want: want == shape)
+
+    def enabled(extra = (), **kw):
+        return _run(binary, [*args, *extra], arch = "qwen35", **kw)[0]
+
+    for n_embd, want in ((4096, GRAMMAR), (2560, GRAMMAR), (5120, [])):
+        monkeypatch.setitem(shape, "qwen35.embedding_length", n_embd)
+        assert enabled() == want, n_embd
+    monkeypatch.setitem(shape, "qwen35.embedding_length", 4096)
+    assert enabled(weights_on_cpu = True) == enabled(["-ngl", "12"]) == enabled(MTP) == []
+    assert enabled(env = {GRAMMAR[0]: "0"}) == []
+    assert enabled(env = {GRAMMAR[1]: "0"}) == GRAMMAR[:1]
+    monkeypatch.setenv("UNSLOTH_GRAMMAR_INDEX", "off")
+    assert enabled() == []
 
 
 def test_inkling_gets_nothing_on_gpu_launches(tmp_path):
@@ -2829,15 +2852,17 @@ def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
     assert limits(off) == limits(env_of(launch, old)) and not {CHAIN, EXPERTS_AT} & set(off)
 
 
-def test_prompt_switches_on_windows_only_for_the_timed_16_gb_launch(tmp_path, linux, monkeypatch):
+def test_prompt_switches_on_windows_only_for_the_timed_16_gb_launches(tmp_path, linux, monkeypatch):
     both = {CHAIN: "1", EXPERTS_AT: "1"}
     iq3 = [*_from_ram("1024", IQ3_GGUF), *DFLASH]
     timed = {"sm": 120, "free": (15754,), "link_gbps": 15.752}
     assert _prompt_switches(tmp_path, iq3, **timed) == {}
     monkeypatch.setattr(sys, "platform", "win32")
     assert _prompt_switches(tmp_path, iq3, **timed) == both
+    assert _prompt_switches(tmp_path, [*_from_ram("1024"), *MTP], **timed) == both
     for args in (
         [*_from_ram("1024"), *DFLASH],
+        [*_from_ram("2048"), *MTP],
         [*_from_ram("2048", IQ3_GGUF), *DFLASH],
         [*_from_ram("1024", IQ3_GGUF), *MTP],
         [*iq3, "--moe-cache-mib", "0"],
@@ -3286,3 +3311,71 @@ def test_qwen4_step_kernels_under_24_gb_need_room(tmp_path, linux, x86, free, ar
         want = {*STEP, *EXPERTS_CUDA[:3]} if on else set()
         assert got & {*STEP, *EXPERTS_CUDA} == want
         assert not _step(binary, [*args, *drafter], env = dict(env), free = (free,), sm = 86) & STEP
+
+
+def test_qwen4_pictures_share_the_text_buffer_with_the_whole_model_on_rtx50(
+    tmp_path, x86, monkeypatch
+):
+    name = "LLAMA_SHARE_ENCODER_BUFFERS"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (name,), "llama.dll": (name,)})
+    q4 = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
+    whole = [*q4, "--fit", "off", "--mmproj", "mmproj-F16.gguf", *MTP]
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+
+    def on(args = whole, **kw):
+        return name in _step(binary, args, **{"sm": 120, "free": (31837,), **kw})
+
+    assert on() and on(free = (31175,))
+    for args in (
+        [*q4, "--fit", "off", *MTP],
+        [*q4, "--fit", "on", "--mmproj", "mmproj-F16.gguf", *MTP],
+        [*whole, "--no-mmproj-offload"],
+        [*whole, *CACHE],
+        [*whole, "-m", "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"],
+    ):
+        assert not on(args), args
+    for other in (
+        {"sm": 89},
+        {"sm": 121},
+        {"free": (24100,)},
+        {"free": None},
+        {"arch": "gemma4"},
+        {"n_gpus": 2},
+        {"backend": "rocm"},
+        {"env": {name: "0"}},
+        {"env": {"LLAMA_ARG_MMPROJ_OFFLOAD": "0"}},
+    ):
+        assert not on(**other), other
+    monkeypatch.setenv("UNSLOTH_SHARE_ENCODER_BUFFERS", "0")
+    assert not on()
+    monkeypatch.delenv("UNSLOTH_SHARE_ENCODER_BUFFERS")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    assert not on()
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
+    assert not on()
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert on()
+
+
+def test_qwen4_whole_on_rtx50_in_wsl2_plans_with_at_most_the_measured_memory(monkeypatch):
+    q4 = "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+
+    def free(
+        mib,
+        model = q4,
+        total = 32607,
+        sm = 120,
+        extra = (),
+    ):
+        rows = [(0, mib, total), *extra]
+        return lc._qwen4_wsl_plan_mem(rows, model, lambda _idx: sm)[0][1]
+
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert [free(mib) for mib in (31781, 31904, 31905, 32128)] == [31781, 31904, 31904, 31904]
+    assert free(32128, model = q4.replace("Q4_K_XL", "IQ3_XXS")) == 32128
+    assert free(32128, sm = 89) == free(32128, sm = None) == 32128
+    assert free(48000, total = 49140) == 48000
+    assert free(32128, extra = ((1, 32128, 32607),)) == 32128
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    assert free(32128) == 32128

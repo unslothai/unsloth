@@ -16632,15 +16632,18 @@ def _x86_64_windows() -> bool:
     return sys.platform == "win32" and _x86_64_linux_or_windows()
 
 
-def _qwen4_iq3_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The one launch these were timed on; UD-Q4_K_XL there missed a limit of the test."""
+def _qwen4_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The two launches these were timed on: UD-Q4_K_XL with MTP, UD-IQ3_XXS with DFlash."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    q4, iq3 = _QWEN4_LONG_CTX_QUANTS
     return (
-        model.startswith(_QWEN4_LONG_CTX_QUANTS[1])
+        (
+            (model.startswith(q4) and _extra_args_requests_mtp(cmd, env))
+            or (model.startswith(iq3) and _extra_args_requests_dflash(cmd, env))
+        )
         and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
         and _argv_moe_cache_auto(cmd)
         and _argv_loads_pinned(cmd, env)
-        and _extra_args_requests_dflash(cmd, env)
         and "LLAMA_KV_LEND" not in env
     )
 
@@ -17016,6 +17019,41 @@ def _prompt_free_floor_argv(
     return None
 
 
+def _x86_64_windows_or_wsl() -> bool:
+    return _x86_64_windows() or (_is_wsl() and _x86_64_linux_or_windows())
+
+
+# In WSL2, plans with 8,192 more tokens than this still wrote at 0.56x the speed with shared picture buffers.
+_QWEN4_WHOLE_WSL_HELD_MIB = 703
+
+
+def _qwen4_wsl_plan_mem(
+    rows: Sequence[tuple[int, int, int]],
+    model_path: Optional[str],
+    cuda_sm: Callable[[int], Optional[int]],
+) -> list[tuple[int, int, int]]:
+    rows = list(rows)
+    name = os.path.basename(model_path or "").lower()
+    if len(rows) != 1 or not name.startswith(_QWEN4_LONG_CTX_QUANTS[0]) or not _is_wsl():
+        return rows
+    idx, free, total = rows[0]
+    most = total - _QWEN4_WHOLE_WSL_HELD_MIB
+    if not 32000 <= total <= 33 * 1024 or free <= most or cuda_sm(idx) != 120:
+        return rows
+    return [(idx, most, total)]
+
+
+def _qwen4_whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
+        and _last_flag_value(cmd, frozenset({"--mmproj", "-mm"})) is not None
+        and _resolved_mmproj_offload(cmd, env) is not False
+        and not _moe_cache_on(cmd, env)
+    )
+
+
 # Untimed on Windows. On an RTX 3090 with DFlash, 32K prompts were 5% slower with these and LLAMA_DFLASH2_P_CUM.
 # The switch below turns all of these off.
 _QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
@@ -17125,6 +17163,28 @@ _PIN_OPT_INS = (
         backends = frozenset(),
         single_gpu = False,
         requires = ("LLAMA_GRAMMAR_INDEX",),
+    ),
+    # Same two for small Qwen3.5 JSON answers: timed on 9B; 4B has the same vocabulary.
+    _PinOptIn(
+        "LLAMA_GRAMMAR_INDEX",
+        "UNSLOTH_GRAMMAR_INDEX",
+        _LLAMA_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        backends = frozenset(),
+        single_gpu = False,
+        when = _qwen35_4b_9b_on_gpu,
+        gpu_only = True,
+    ),
+    _PinOptIn(
+        "LLAMA_GRAMMAR_TILES",
+        "UNSLOTH_GRAMMAR_TILES",
+        _LLAMA_COMMON_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        backends = frozenset(),
+        single_gpu = False,
+        requires = ("LLAMA_GRAMMAR_INDEX",),
+        when = _qwen35_4b_9b_on_gpu,
+        gpu_only = True,
     ),
     # llama.cpp#661: Gemma D512 target FA converts its KV heads one at a time; --fit gives the MoE cache more room.
     _PinOptIn(
@@ -17547,7 +17607,7 @@ _PIN_OPT_INS = (
             _LLAMA_LIB_GLOBS,
             _QWEN4_ARCHS,
             requires = requires,
-            when = _qwen4_iq3_16gb_prompts,
+            when = _qwen4_16gb_prompts,
             host = _x86_64_windows,
             free_mib = _KV_LEND_FREE_MIB_16,
             cuda_sms = frozenset({120}),
@@ -18188,6 +18248,17 @@ _PIN_OPT_INS = (
                 None,
             ),
         )
+    ),
+    _PinOptIn(
+        "LLAMA_SHARE_ENCODER_BUFFERS",
+        "UNSLOTH_SHARE_ENCODER_BUFFERS",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_whole_with_pictures,
+        host = _x86_64_windows_or_wsl,
+        gpu_only = True,
+        free_mib = (28 * 1024, 33 * 1024),
+        cuda_sms = frozenset({120}),
     ),
 )
 
@@ -44751,6 +44822,17 @@ class LlamaCppBackend:
                             extra_args,
                             binary,
                         )
+                    if (
+                        requested_ctx <= 0
+                        and launch_mmproj_path
+                        and _user_mmproj_offload is not False
+                        and not is_vulkan_backend
+                        and gpu_memory_mode != "manual"
+                        and self._architecture in _QWEN4_ARCHS
+                    ):
+                        _gpu_mem = _qwen4_wsl_plan_mem(
+                            _gpu_mem, model_path, self._single_cuda_gpu_sm
+                        )
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
                     if gpu_ids:
                         _wanted_ids = {int(x) for x in gpu_ids}
@@ -68565,6 +68647,7 @@ class LlamaCppBackend:
             search_images_kwargs,
             stream_tool_execution,
         )
+        from core.rag.document_query import picked_kb_ids
         from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
         from core.inference.tools import (
             _PAGE_CONTEXT_SHARE,
@@ -68926,7 +69009,7 @@ class LlamaCppBackend:
             and bool(self._effective_context_length)
             and rag_scope
             and rag_scope.get("thread_id")
-            and not rag_scope.get("kb_id")
+            and not picked_kb_ids(rag_scope)
             and rag_scope.get("whole_doc") is not False
             and (not (_auto and _auto.get("whole_document")) or _mcp_auto)
         )
@@ -69194,7 +69277,7 @@ class LlamaCppBackend:
         # Hold a leading { well past the 32-char XML cap until it balances.
         _MAX_BARE_JSON_BUFFER = 16384
         _append_budget_exhausted_nudge = True
-        _rag_progress = RagSearchProgress()
+        _rag_progress = RagSearchProgress(conversation)
 
         _reprompt_count = 0
         # Budgeted apart from _reprompt_count so a pre-tool nudge can't spend it.
@@ -69802,6 +69885,7 @@ class LlamaCppBackend:
                                         _auto = refreshed
                                         _shorten_earlier_copies(refreshed)
                                         conversation = accepted
+                                        _rag_progress.count_from(refreshed["messages"])
                                         truncation["prompt_tokens_after"] = measured
                                         # A forced name stays forced: this fit priced and worded the prompt for that one tool.
                                         if tool_choice == "required":
@@ -71833,6 +71917,23 @@ class LlamaCppBackend:
                 _batch_marker = object()
                 batch_conversation_start = len(conversation)
 
+                def _receipts_due() -> bool:
+                    if (
+                        not self._effective_context_length
+                        or estimate_messages_tokens_dense(self._countable_messages(conversation))
+                        + estimate_messages_tokens_dense(safe_tools or [])
+                        <= 0.7 * _receipts_past
+                    ):
+                        return False
+                    try:
+                        return (
+                            _fit_count_tokens(conversation, safe_tools, _reasoning_kw)
+                            > _receipts_past
+                        )
+                    except Exception:
+                        logger.debug("declined call: prompt count failed", exc_info = True)
+                        return True
+
                 # Reuse the text card's id for the first same-name call, or a duplicate card opens.
                 _text_provisional_id = _text_args_id if not has_structured_tc else ""
                 _started_reads: dict = {}
@@ -72064,7 +72165,7 @@ class LlamaCppBackend:
                             _forced_choice_resolved = True
                             resolved_provisional_tool_call_ids.add(decision.tool_call_id)
                             denial = decision.tool_denied_event(_decision_reason)
-                            tool_controller.record_refusal(_decision_reason)
+                            tool_controller.record_refusal(_decision_reason, decision.key)
                             yield denial
                             denied_message = {
                                 "role": "tool",
@@ -72075,8 +72176,8 @@ class LlamaCppBackend:
                                 denied_message["tool_call_id"] = decision.tool_call_id
                                 _tool_card_by_message[id(denied_message)] = decision.tool_call_id
                             conversation.append(denied_message)
-                            # Refused args are rendered; compact them or the context overflows.
-                            if decision.tool_call_id:
+                            # Without room only: a model may send the marker back as its next call.
+                            if decision.tool_call_id and _receipts_due():
                                 conversation[:] = compact_refused_tool_arguments(
                                     conversation, decision.tool_call_id
                                 )
@@ -72661,7 +72762,7 @@ class LlamaCppBackend:
                                 ):
                                     _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                     _every, _n_every = compact_completed_tool_arguments(
-                                        conversation, protect_last = 1
+                                        conversation, protect_last = 1, declined = True
                                     )
                                     _spent_every = None
                                     if _n_every:
@@ -72928,7 +73029,7 @@ class LlamaCppBackend:
                         if _with_result_tokens is None:
                             # Unverified, so apply the compaction the budget assumed rather than overflow the next fit.
                             _fitted, _n_fitted = compact_completed_tool_arguments(
-                                conversation, protect_last = 1
+                                conversation, protect_last = 1, declined = True
                             )
                             _why = "its prompt could not be counted"
                         elif _with_result_tokens > _result_ceiling:

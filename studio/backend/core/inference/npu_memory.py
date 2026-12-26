@@ -9,7 +9,7 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-# Windows caps NPU RAM at about half (lemonade-sdk/lemonade#839); not measured.
+# Unmeasured: Windows caps NPU RAM near half (lemonade-sdk/lemonade#839)
 _WINDOWS_NPU_RAM_SHARE = 0.5
 _NPU_OS_RESERVE_GB = 2.0
 _NPU_LOAD_MARGIN_GB = 1.0

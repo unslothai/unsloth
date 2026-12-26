@@ -15,7 +15,7 @@ import {
 
 const STATUS_POLL_INTERVAL_MS = 5000;
 const LOADING_STATUS_POLL_INTERVAL_MS = 1000;
-// Idle polling only catches a run started in another tab.
+// Idle polls only catch runs from other tabs.
 const IDLE_STATUS_POLL_INTERVAL_MS = 30_000;
 const STREAM_RECONNECT_DELAY_MS = 600;
 const LOG_POLL_INTERVAL_MS = 750;
@@ -61,7 +61,7 @@ export function useExportRuntimeLifecycle(): void {
       store.getState().setConnected(false);
     };
 
-    // Polls alongside SSE, which a Cloudflare tunnel buffers.
+    // Cloudflare tunnels buffer SSE, so poll too.
     const pollLogsOnce = async () => {
       if (disposed || !store.getState().isExporting) return;
       try {
@@ -72,7 +72,7 @@ export function useExportRuntimeLifecycle(): void {
           store.getState().appendLogs(res.entries);
         }
       } catch {
-        // Transient poll failure: the next poll (or the SSE) will catch up.
+        // Transient poll failure: the next poll or SSE catches up.
       }
     };
 
@@ -126,13 +126,13 @@ export function useExportRuntimeLifecycle(): void {
           },
         });
       } catch {
-        // fetch-level failure: fall through to the reconnect below.
+        // fetch-level failure: reconnect below.
       } finally {
         openingStream = false;
         if (streamController === controller) {
           streamController = null;
         }
-        // Keep `connected`: the poll owns it, and SSE reconnects would flap it.
+        // Keep `connected`: poll owns it; SSE reconnects would flap it.
 
         if (
           !disposed &&
@@ -173,7 +173,7 @@ export function useExportRuntimeLifecycle(): void {
       }
       statusPolling = true;
       try {
-        // Ask for the followed run by id: a newer run may be the latest.
+        // Request followed run by id: a newer one may be latest.
         const { isExporting, opId } = store.getState();
         const status = await getExportStatus(
           isExporting && opId ? opId : undefined,

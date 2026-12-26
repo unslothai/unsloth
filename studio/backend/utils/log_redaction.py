@@ -75,7 +75,7 @@ def _strip_ansi(text: str) -> str:
     return "".join(out)
 
 
-# Bare "token" is deliberately absent so n_tokens and token_id survive.
+# Bare "token" is omitted so n_tokens and token_id survive.
 _SECRET_KEYS = (
     "authorization|x-api-key|api[-_]?key|apikey|hf[-_]?token|access[-_]?token|"
     "refresh[-_]?token|auth[-_]?token|bearer[-_]?token|client[-_]?secret|"
@@ -109,7 +109,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}"), REDACTED),
     (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "://" + REDACTED + "@"),
-    # Bare "key" is deliberately absent: in storage URLs it names the object.
+    # Bare "key" is omitted: in storage URLs it names the object.
     (
         re.compile(
             r"(?i)([?&](?:token|api[-_]key|apikey|sig|signature|x-amz-signature|"
@@ -145,12 +145,12 @@ _COOKIE_RE = re.compile(
     re.MULTILINE,
 )
 
-# Elsewhere a bare number is a count or an id, but a numeric password is still a password.
+# Elsewhere a bare number is a count or id; a numeric password is still secret.
 _NUMERIC_IS_STILL_SECRET = re.compile(r"(?i)pass(word|wd)?$|secret$")
 
 
 def _looks_like_credential(value: str) -> bool:
-    """Spares English such as "Bearer credentials were not accepted"."""
+    """Spares English like "Bearer credentials were not accepted"."""
     if len(value) < 8:
         return False
     if len(value) >= 20:
@@ -194,7 +194,7 @@ def _redact_cookie(match: re.Match[str]) -> str:
     return f"{match.group('key')}{match.group('sep')}{REDACTED}{tail}"
 
 
-# Literals each match of a _PATTERNS rule contains (None = always run); case-sensitive.
+# Case-sensitive literals in each match of a _PATTERNS rule (None = always run).
 _PATTERN_LITERALS: tuple[tuple[str, ...] | None, ...] = (
     ("hf_",),
     ("sk-",),
@@ -247,7 +247,7 @@ def _lowered(text: str) -> str | None:
     return text.lower() if text.isascii() else None
 
 
-# _KV_RE cannot match across escaped quotes, so decode nested JSON strings.
+# _KV_RE can't match across escaped quotes, so decode nested JSON strings.
 _JSON_STRING = re.compile(r'"(?:[^"\\\x00-\x1f]|\\.)*"?')
 _JSON_COLON = re.compile(r"\s*:\s*")
 _JSON_SECRET_KEY = re.compile(_KEY_START + r"(?:" + _SECRET_KEYS + r")$", re.IGNORECASE)
@@ -307,7 +307,7 @@ def _mask_json_strings(text: str, *, inside_message: bool = False) -> str:
 def redact_log_text(text: str) -> str:
     if not text:
         return text
-    # Strip ANSI first: escapes between a key and value defeat the rules.
+    # Strip ANSI first: escapes between key and value defeat the rules.
     if _ANSI_INTRODUCER_RE.search(text):
         text = _strip_ansi(text)
     if r"\"" in text and ":" in text:

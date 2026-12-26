@@ -23,6 +23,7 @@ import {
   noteProjectWork,
   projectWorkCount,
   reconcileProjectFolderJobs,
+  retryDocument,
   streamJobEvents,
   subscribeProjectSourcesBroadcast,
   uploadKnowledgeBaseDocument,
@@ -33,8 +34,10 @@ import { useRagAvailabilityStore } from "../api/rag-availability";
 import {
   type RagDocument,
   type TerminalJobStatus,
+  isLinkedFolderManaged,
   terminalJobStatus,
 } from "../types/rag";
+import { UNREAD_PAGES_HELP, unreadPagesNote } from "./source-folder-copy";
 import { resolveVisionOverrides } from "./vision-overrides";
 
 export interface TrackedDocument extends RagDocument {
@@ -71,11 +74,11 @@ export function uploadItemFromIntent(intent: NativeIntent): RagUploadItem {
 export function sameDocument(a: TrackedDocument, b: TrackedDocument): boolean {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
   for (const key of keys) {
-    if (
-      a[key as keyof TrackedDocument] !== b[key as keyof TrackedDocument]
-    ) {
-      return false;
-    }
+    const [x, y] = [a, b].map((doc) => {
+      const value = doc[key as keyof TrackedDocument];
+      return Array.isArray(value) ? value.join() : value;
+    });
+    if (x !== y) return false;
   }
   return true;
 }
@@ -134,6 +137,7 @@ function reportFailureAfterLeaving(
 export function useRagDocuments(
   scope: RagDocumentScope | null,
   lister: Lister,
+  { keepFailed = false }: { keepFailed?: boolean } = {},
 ) {
   const [documents, setDocuments] = useState<TrackedDocument[]>([]);
   const [loading, setLoading] = useState(false);
@@ -155,6 +159,7 @@ export function useRagDocuments(
     if (docs.length === 0) return false;
     return docs.some((d) => d.status !== "completed" || (d.numChunks ?? 0) > 0);
   }, []);
+  const replacing = useRef<Map<string, string>>(new Map());
   const uploadInFlightRef = useRef(false);
   const materializedKeyRef = useRef<string | null>(null);
   const uploadGenerationRef = useRef(0);
@@ -186,6 +191,7 @@ export function useRagDocuments(
     liveScopeKeyRef.current = scopeKey;
   }, [scopeKey]);
 
+  const refreshRef = useRef<(opts: { quiet: boolean; silentErrors: boolean }) => unknown>(() => {});
   const patchDoc = useCallback(
     (documentId: string, patch: Partial<TrackedDocument>) => {
       setDocuments((rows) =>
@@ -216,8 +222,10 @@ export function useRagDocuments(
         status: TerminalJobStatus,
         error?: string | null,
         numChunks?: number | null,
+        unreadPages?: number[],
       ) => {
         if (stale()) return forget();
+        const replaced = replacing.current.delete(documentId);
         if (status !== "failed") retryItems.current.delete(documentId);
         if (status === "cancelled") {
           sigByDocId.current.delete(documentId);
@@ -238,8 +246,15 @@ export function useRagDocuments(
             error: null,
             progress: 1,
             ...(numChunks != null ? { numChunks } : {}),
+            ...(unreadPages ? { unreadPages } : {}),
           });
+          if (unreadPages?.length) {
+            toast.warning(`${filename}: ${unreadPagesNote(unreadPages)}`, {
+              description: UNREAD_PAGES_HELP,
+            });
+          }
         }
+        if (replaced) void refreshRef.current({ quiet: true, silentErrors: true });
         forget();
       };
 
@@ -254,7 +269,7 @@ export function useRagDocuments(
                 stage: ev.stage ?? null,
               });
             } else if (ev.type === "complete") {
-              finish("completed", null, ev.num_chunks);
+              finish("completed", null, ev.num_chunks, ev.unread_pages);
               return;
             } else if (ev.type === "error") {
               finish(
@@ -268,7 +283,7 @@ export function useRagDocuments(
           const job = await getJob(jobId, controller.signal);
           const terminal = terminalJobStatus(job.status);
           if (terminal) {
-            finish(terminal, job.error, job.numChunks);
+            finish(terminal, job.error, job.numChunks, job.unreadPages);
             return;
           }
         } catch {
@@ -289,6 +304,7 @@ export function useRagDocuments(
                   ? (job.error ?? "Indexing failed")
                   : job.error,
                 job.numChunks,
+                job.unreadPages,
               );
             }
             patchDoc(documentId, {
@@ -317,8 +333,14 @@ export function useRagDocuments(
       refreshInFlight.current = true;
       if (!opts?.quiet) setLoading(true);
       try {
-        const rows = (await lister()).filter(
-          (row) => row.status !== "failed" || retryItems.current.has(row.id),
+        const listed = await lister();
+        const superseded = new Set(replacing.current.values());
+        const rows = listed.filter(
+          (row) =>
+            !superseded.has(row.id) &&
+            (row.status !== "failed" ||
+              retryItems.current.has(row.id) ||
+              (keepFailed && !isLinkedFolderManaged(row))),
         );
         if (refreshSeq.current !== requestId) return true;
         setDocuments((prev) => {
@@ -366,8 +388,11 @@ export function useRagDocuments(
         }
       }
     },
-    [scopeKey, lister],
+    [scopeKey, lister, keepFailed],
   );
+  useEffect(() => {
+    refreshRef.current = refresh;
+  }, [refresh]);
 
   const loadProjectSources = useCallback(
     async (projectId: string, opts?: { quiet?: boolean }) => {
@@ -412,6 +437,7 @@ export function useRagDocuments(
       activeUploadsRef.current.clear();
       uploadInFlightRef.current = false;
       retryItems.current.clear();
+      replacing.current.clear();
       setUploading(false);
       // Keep synchronous so StrictMode's effect replay cannot cancel the only refresh.
       setDocuments([]);
@@ -785,18 +811,50 @@ export function useRagDocuments(
   );
 
   const canRetry = useCallback(
-    (documentId: string) => retryItems.current.has(documentId),
-    [],
+    (documentId: string) => {
+      if (retryItems.current.has(documentId)) return true;
+      const doc = documents.find((row) => row.id === documentId);
+      return (
+        keepFailed &&
+        doc !== undefined &&
+        !documentId.startsWith("pending_") &&
+        !isLinkedFolderManaged(doc) &&
+        (doc.status === "failed" ||
+          (doc.status === "completed" && Boolean(doc.unreadPages?.length)))
+      );
+    },
+    [documents, keepFailed],
   );
 
   const retry = useCallback(
     async (documentId: string) => {
       const item = retryItems.current.get(documentId);
-      if (!item) return;
-      if (!(await remove(documentId))) return;
-      await upload([item]);
+      const doc = documentsRef.current.find((row) => row.id === documentId);
+      if (item && doc?.status !== "completed") {
+        if (!(await remove(documentId))) return;
+        await upload([item]);
+        return;
+      }
+      if (!doc) return;
+      const generation = uploadGenerationRef.current;
+      patchDoc(documentId, { status: "pending", progress: null, stage: null });
+      try {
+        const started = await retryDocument(documentId, await resolveVisionOverrides());
+        if (generation !== uploadGenerationRef.current) return;
+        if (started.documentId !== documentId) {
+          replacing.current.set(started.documentId, documentId);
+        }
+        patchDoc(documentId, { id: started.documentId, status: "running", error: null });
+        trackJob(started.jobId, started.documentId, started.filename);
+      } catch (err) {
+        if (generation !== uploadGenerationRef.current) return;
+        patchDoc(documentId, { status: doc.status });
+        toast.error(`Couldn't read ${doc.filename} again`, {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
     },
-    [remove, upload],
+    [remove, upload, patchDoc, trackJob],
   );
 
   return {

@@ -28,7 +28,7 @@ async function previewSource(
     try {
       return { url: await fetchLibraryStreamUrl(item), streamed: true };
     } catch {
-      // An older server lacks the route: the blob below still plays it.
+      // Older servers lack the route: the blob below plays it.
     }
   }
   const tooLarge = () => new Error(translate("library.preview.tooLargeToPreview"));

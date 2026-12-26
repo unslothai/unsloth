@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Reads accept both legacy plain strings and {id, deletedAt}. */
+/** Reads accept legacy plain strings and {id, deletedAt}. */
 
 interface Tombstone {
   id: string;
@@ -71,7 +71,7 @@ function persist(): void {
     const arr = Array.from(deletedThreads.values());
     localStorage.setItem(TOMBSTONES_KEY, JSON.stringify(arr));
   } catch {
-    // ignore quota / serialization failures
+    // ignore quota/serialization errors
   }
 }
 
@@ -94,7 +94,7 @@ export function onChatThreadsDeleted(listener: (threadIds: string[], pairIds: st
   return () => deletedListeners.delete(listener);
 }
 
-/** `quiet` skips listeners, for a delete that can still fail and roll back. */
+/** `quiet` skips listeners, for deletes that can still fail and roll back. */
 export function markChatThreadsDeleted(threadIds: Iterable<string>, { quiet = false } = {}): void {
   const now = nowMs();
   const ids = [...threadIds];

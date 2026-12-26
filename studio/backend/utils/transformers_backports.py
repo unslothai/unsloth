@@ -6,7 +6,7 @@ import os
 
 
 def _load_import_fixes():
-    """Loads unsloth/import_fixes.py by path, since importing unsloth would init the GPU stack."""
+    """Loads unsloth/import_fixes.py by path: importing unsloth inits GPU stack."""
     spec = importlib.util.find_spec("unsloth")
     for root in list(spec.submodule_search_locations or []) if spec else []:
         path = os.path.join(root, "import_fixes.py")

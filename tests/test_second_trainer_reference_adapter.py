@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL's DPO (0.29+) and KTO (1.2+) trainers add a frozen "ref" copy of the adapter; a second trainer on the model adds it again."""
+"""TRL's DPO (0.29+) and KTO (1.2+) trainers add a frozen "ref" adapter copy; a second trainer re-adds it."""
 
 import peft
 import pytest

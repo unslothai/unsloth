@@ -68,13 +68,13 @@ def is_compiling() -> bool:
     if compiler.is_dynamo_compiling():
         return True
     if _STATE["torch"] is None:
-        install()  # Never install under a trace: Dynamo cannot enter install()'s lock.
+        install()  # Never in a trace: Dynamo cannot take install()'s lock.
     if not compiler.is_compiling():
         return False
     return _STATE["per_thread"] or getattr(_TLS, "depth", 0) > 0 or _OPEN[0] == 0
 
 
 if "torch" in sys.modules:
-    install()  # Must run before any compile
+    install()  # Must precede compiles
 
 __all__ = ["install", "is_compiling", "thread_compiling"]

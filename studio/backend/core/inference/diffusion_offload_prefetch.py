@@ -438,7 +438,7 @@ def _go() -> Any:
 
 
 def _group_tensors(group: Any) -> list:
-    """In the order diffusers' stream onload moves them: module params, module buffers, then the group's."""
+    """In diffusers' stream onload order: module params, module buffers, then the group's."""
     out: list = []
     seen: set = set()
     for module in getattr(group, "modules", None) or ():
@@ -517,7 +517,7 @@ def _generic_to_device(src: Any, device: Any) -> Any:
 
 
 def _to_device(src: Any, device: Any) -> Any:
-    """torchao <= 0.17 int8 payloads drop non_blocking in to(), so they are moved directly."""
+    """torchao <= 0.17 int8 payloads drop non_blocking in to(), so move them directly."""
     if _generic_to_copy_drops_non_blocking(type(src)):
         return _generic_to_device(src, device)
     name = type(src).__name__
@@ -762,7 +762,7 @@ class GroupPrefetcher:
             return False
         occupant = self.by_id.get(owner)
         if occupant is not None and self.ready.get(owner) is not None:
-            # copied ahead but not yet run (the order changed): drop it, it is copied again when reached
+            # copied ahead but not yet run (the order changed): drop it, it is recopied when reached
             self._release(occupant, self.ready.pop(owner))
             return True
         self.stats["slot_fallbacks"] = self.stats.get("slot_fallbacks", 0) + 1
@@ -870,7 +870,9 @@ class GroupPrefetcher:
             if self.on_order and self.pos < len(self.order) and self.order[self.pos] == gid:
                 self.pos += 1
             else:
-                self.on_order = False  # off the recorded order: no prefetch this forward, the next one re-records
+                self.on_order = (
+                    False  # off the recorded order: no prefetch this forward, the next re-records
+                )
         if gid not in self.ready:
             self._issue(group)
             if self.active and self.order:
@@ -945,11 +947,11 @@ class GroupPrefetcher:
                 compute.wait_event(event)
             self.inflight_bytes -= self.nbytes.get(gid, 0)
             if group is not None and getattr(self, "slot_of", None) and self._holds_slot(group):
-                # made resident while it sat in a slot: give it its own copy before the slot is refilled
+                # made resident while in a slot: give it its own copy before the slot is refilled
                 compute = compute or self._compute()
                 with torch.cuda.stream(compute):
                     _detach_from_slot(group, self.slot_buffers[gid])
-                # the slot is refilled only after the compute that read it, and this clone, are done
+                # the slot is refilled only after the compute that read it, and this clone, finish
                 done = torch.cuda.Event()
                 done.record(compute)
                 group.stream.wait_event(done)
@@ -1188,7 +1190,7 @@ class GroupPrefetcher:
             raw = torch.empty(self.slot_size, dtype = torch.uint8, device = self.device)
         self.slot_raw[where] = raw
         self.slot_bytes += self.slot_size
-        bump_placement_epoch()  # a whole-step graph keys its recorded copies on the ring's addresses
+        bump_placement_epoch()  # a whole-step graph keys recorded copies on the ring's addresses
         return raw
 
     def materialize_slots(self) -> None:
@@ -1220,7 +1222,7 @@ class GroupPrefetcher:
                 return
             self._drop_slots_at_end = False
             self.disable_slots()
-            # Return the ring's segments to the device, not just to the cache.
+            # Return the ring's segments to the device, not just the cache.
             flush_now_locked(clear_cublas = True)
 
     def disable_slots(self) -> None:
@@ -1524,7 +1526,7 @@ def install_group_prefetch(
                 return "record_stream off"
             return None
 
-        # All or nothing: a group left to diffusers would onload itself unfenced once the chain is cut.
+        # All or nothing: a group left to diffusers would onload unfenced once the chain is cut.
         refused = (
             next((r for r in map(_refusal, groups) if r), None) if groups else "no stream groups"
         )
@@ -2055,7 +2057,7 @@ def stream_module_list(
         kept_bytes = sum(int(_group_nbytes(reuse[id(b)])) for b in streamed if id(b) in reuse)
         budget = _pin_budget_mib()
         replaced = need if replaces_counted and pin_replaces_host_enabled() else 0
-        # Empty the cache per forward only if the pin fits `max_pin_bytes` just through the replaced-host credit.
+        # Empty the cache per forward only if the pin fits `max_pin_bytes` just via the replaced-host credit.
         release_after_forward = bool(
             release_after_forward
             and replaced
@@ -2093,7 +2095,7 @@ def stream_module_list(
     try:
         from .diffusion_memory import install_group_offload_buffer_restore
 
-        # diffusers restores only parameters: buffer weights would otherwise stay on the device.
+        # diffusers restores only parameters, so buffer weights would stay on the device.
         install_group_offload_buffer_restore()
         from .diffusion_pinned_arena import packable_bytes, pinned_arena_for_group_offload
 

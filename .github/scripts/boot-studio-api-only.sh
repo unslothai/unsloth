@@ -21,7 +21,7 @@ done
 
 [ -n "$PORT" ] || { echo "boot-studio-api-only.sh: --port is required" >&2; exit 2; }
 
-# Wipe auth: the boot re-seeds .bootstrap_password only when the dir is gone.
+# Wipe auth: boot re-seeds .bootstrap_password only when the dir is gone.
 studio_home="${UNSLOTH_STUDIO_HOME:-$HOME/.unsloth/studio}"
 rm -rf "$studio_home/auth"
 mkdir -p "$(dirname "$LOG")"
