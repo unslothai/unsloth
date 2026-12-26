@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The LAN share host must come from _network_share_host_for_bind, never the public IP probe."""
-
 import logging
 import socket
 import urllib.request
@@ -23,8 +21,6 @@ ROUTE_ONLY_IP = "172.29.1.5"
 
 
 class _FakeSocket:
-    """Stand-in for the UDP route lookup: no packet ever leaves the host."""
-
     def connect(self, addr):
         pass
 
@@ -37,8 +33,6 @@ class _FakeSocket:
 
 @pytest.fixture
 def public_and_lan(monkeypatch):
-    """ifconfig.me answers with a public IP; the LAN socket trick answers separately."""
-
     def _urlopen(req, *args, **kwargs):
         class _Resp:
             def __enter__(self):
@@ -89,7 +83,6 @@ def test_network_share_host_is_unchanged_for_a_specific_bind(public_and_lan):
 
 
 def test_external_ip_falls_back_to_the_raw_route_address(monkeypatch):
-    """LAN filtering is wrong for 'where am I'; _resolve_external_ip falls back to the raw route address."""
     monkeypatch.setattr(lan_access, "detect_lan_addresses", lambda _ip_version = 4: [])
     monkeypatch.setattr(
         urllib.request,
@@ -124,9 +117,7 @@ def test_direct_server_url_formats_specific_bind_addresses(host, authority):
 
 
 def test_direct_server_url_is_unset_when_no_lan_address_is_detectable(monkeypatch):
-    """Never publish the wildcard: the frontend prefers any non-null server_url
-    over the origin the client actually reached, so http://0.0.0.0:8888 would be
-    what the API panel, the desktop agent command and a copied preview link name."""
+    """Never publish the wildcard: the frontend prefers any non-null server_url over its origin."""
     monkeypatch.setattr(run, "_resolve_lan_ip", lambda ip_version = 4: "0.0.0.0")
     assert _direct_server_url("0.0.0.0", 8888) is None
     monkeypatch.setattr(run, "_resolve_lan_ip", lambda ip_version = 6: "::")
@@ -135,7 +126,7 @@ def test_direct_server_url_is_unset_when_no_lan_address_is_detectable(monkeypatc
 
 @pytest.fixture
 def uvicorn_log_filters():
-    """The rewrite installs a filter on the uvicorn loggers and never removes it."""
+    """The rewrite installs a uvicorn log filter and never removes it."""
     loggers = [logging.getLogger(name) for name in ("uvicorn", "uvicorn.error")]
     saved = [list(log.filters) for log in loggers]
     yield loggers[1]
@@ -159,7 +150,6 @@ def _rewritten_startup_line(logger, bind_host: str) -> str:
 
 
 def test_startup_log_line_names_the_lan_address(uvicorn_log_filters, monkeypatch):
-    """The startup log names where this host answers, so a wildcard bind must not be rewritten to WAN IP."""
     monkeypatch.setattr(run, "_resolve_lan_ip", lambda ip_version = 4: LAN_IP)
     run._install_uvicorn_startup_log_rewrite("0.0.0.0")
     line = _rewritten_startup_line(uvicorn_log_filters, "0.0.0.0")

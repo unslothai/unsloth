@@ -91,7 +91,6 @@ def test_t4_other_radeons_and_a_switched_off_kernel_keep_the_old_labels(monkeypa
 
 
 def _kernels_on(backend):
-    """What the kernels' own modules say about the environment."""
     if not gguf_compile._enabled(gguf_compile._ENV_COMPILE_DEQUANT):
         return False
     if backend == "rocm":
@@ -141,7 +140,6 @@ def test_the_slow_bitsandbytes_file_and_its_gguf_belong_to_one_model():
 
 
 def _main_function(name, namespace):
-    """The real body of a function of ``main.py``."""
     source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding = "utf-8")
     node = next(
         n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == name

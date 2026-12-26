@@ -21,7 +21,7 @@ export function useFullInstallUpgrade(): TauriRepairController | null {
     : null;
 }
 
-/** Video-page full install; own eligibility so a training-only blocker does not hide it. */
+/** A training-only blocker must not hide the Video-page full install. */
 export function useFullInstallBringsVideo(): TauriRepairController | null {
   const repair = useTauriRepairController();
   const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);

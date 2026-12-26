@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The in-process embedder loads and encodes on one thread, whichever thread asks. On Windows every
-other thread that ran torch would leave its OpenMP workers behind (#25444)."""
-
 import contextlib
 import contextvars
 import gc
@@ -22,7 +19,7 @@ class _Model:
         self.seen = seen
 
     def encode(self, texts, **_kwargs):
-        # The object, not get_ident(): the OS reuses the id of a thread that exited.
+        # Not get_ident(): the OS reuses the id of a thread that exited.
         self.seen.append(threading.current_thread())
         return np.zeros((len(texts), 2), dtype = np.float32)
 
@@ -79,7 +76,6 @@ def test_the_caller_gets_its_context_and_its_exception():
 
     with pytest.raises(ValueError, match = "encode failed"):
         embeddings._on_torch_thread(boom)
-    # The thread survives a failed job, and a nested call runs in place instead of waiting on itself.
     assert embeddings._on_torch_thread(lambda: embeddings._on_torch_thread(lambda: 7)) == 7
 
 
@@ -87,7 +83,7 @@ def test_an_idle_thread_does_not_keep_an_unloaded_model(loaded):
     embeddings._st_encode(["x"], model_name = "org/embedder")
     ref = weakref.ref(embeddings._model)
     embeddings._model = None
-    # The caller can wake before the job's frame is gone. No second job here: it would hide a pinned one.
+    # No second job here: it would hide a pinned model.
     deadline = time.monotonic() + 5
     while ref() is not None and time.monotonic() < deadline:
         gc.collect()
@@ -103,7 +99,7 @@ def test_a_failed_encode_does_not_keep_an_unloaded_model(monkeypatch):
     monkeypatch.setattr(embeddings, "_model", _Broken())
     monkeypatch.setattr(embeddings, "_name", "org/embedder")
     ref = weakref.ref(embeddings._model)
-    # No collection: a cycle through the job's future would hold the model until one happens to run.
+    # gc stays off so it cannot hide a reference cycle.
     gc.collect()
     gc.disable()
     try:

@@ -69,8 +69,7 @@ def test_a_custom_folder_lists_every_build_at_one_quant(tmp_path):
     from routes.models import _resolve_quant_gguf
     from utils.models.model_config import _find_local_gguf_by_variant
 
-    # custom folders have no remote listing to constrain their keys, so every build keeps a row (#13926).
-    # NVFP4 ends each name, so it is the quant all three share (mid-name it is part of the model name).
+    # NVFP4 ends each name, so it is the shared quant (#13926).
     folder = tmp_path / "esatapedico" / "Qwen3.8-27B-MTP-NVFP4-GGUF"
     folder.mkdir(parents = True)
     names = [f"Qwen3.8-27B-MTP-{build}-NVFP4.gguf" for build in ("HIGHEST", "LOW", "MID-HIGH_enru")]

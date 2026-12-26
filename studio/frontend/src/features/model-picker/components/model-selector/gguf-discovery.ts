@@ -3,7 +3,6 @@
 
 import type { GgufVariantDetail, GgufVariantsResponse } from "@/features/chat";
 
-/** Hub-only state the disk answer cannot know: a newer revision or a companion the Hub added. */
 function withHubState<V extends GgufVariantDetail>(
   local: V,
   published: V | undefined,
@@ -21,7 +20,7 @@ function withHubState<V extends GgufVariantDetail>(
           download_size_bytes: published.download_size_bytes,
         }
       : {}),
-    // A newer revision's reading wins, even 0; else local, with the Hub filling an unread 0.
+    // A newer revision's value wins, even 0.
     lookup_table_bytes: published?.update_available
       ? (published.lookup_table_bytes ?? 0)
       : published
@@ -49,7 +48,7 @@ export async function loadPickerGgufVariants<T extends GgufVariantsResponse>(
     return list(false);
   }
   onCached(cached);
-  // Remote discovery still runs with All quantizations off: update badges come only from the Hub.
+  // Discover even with All quantizations off: update badges need the Hub.
   if (options.signal?.aborted || !options.canDiscoverRemote()) {
     return cached;
   }
@@ -70,7 +69,6 @@ export async function loadPickerGgufVariants<T extends GgufVariantsResponse>(
       default_variant: remote.default_variant ?? cached.default_variant,
     };
   } catch {
-    // A remote error must not replace the usable disk answer.
     return cached;
   }
 }

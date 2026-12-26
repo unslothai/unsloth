@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each image on a user turn is served to a template that can mark it, not flattened to one string."""
-
 import base64
 import io
 import json
@@ -85,7 +83,6 @@ def _call(
 def test_every_image_a_user_turn_carried_is_served_in_document_order_at_that_turn(
     monkeypatch, messages, sizes, markers
 ):
-    """An image on an earlier turn used to be replaced by the newest one, with no error at all."""
     call = _call(monkeypatch, messages).calls[0]
 
     assert [image.width for image in call["images"]] == sizes
@@ -107,7 +104,7 @@ def test_every_image_a_user_turn_carried_is_served_in_document_order_at_that_tur
 def test_what_cannot_be_served_is_answered_as_a_bad_request(
     monkeypatch, content, accepts_multiple_images, detail
 ):
-    """A part yielding no payload is still an image to the renderer, so the turn stays a 400."""
+    """A part with no payload is still an image to the renderer, so it stays a 400."""
     turn = [ChatMessage(role = "user", content = content)]
     with pytest.raises(HTTPException) as refusal:
         _call(monkeypatch, turn, accepts_multiple_images = accepts_multiple_images)
@@ -122,13 +119,12 @@ def test_what_cannot_be_served_is_answered_as_a_bad_request(
 def test_an_image_reaches_the_backend_in_a_mode_it_can_be_handed_over_in(
     monkeypatch, mode, container
 ):
-    """All arrive as RGB; the first three reopen in a mode PNG cannot write."""
+    """The first three modes reopen as ones PNG cannot write."""
     part = _part(Image.new(mode, (16, 16)), container = container)
 
     delivered = _call(monkeypatch, [ChatMessage(role = "user", content = [part])]).calls[0]["image"]
 
     assert delivered.mode == "RGB"
-    # The boundary itself, not a claim about which modes it takes.
     delivered.save(io.BytesIO(), format = "PNG")
 
 
@@ -161,8 +157,6 @@ def test_an_opaque_photo_reaches_the_model_unchanged(monkeypatch):
 
 
 def test_each_image_is_decoded_once_for_a_request_that_rebuilds_the_conversation(monkeypatch):
-    """A client-tool request renders a rebuilt conversation, which used to decode the whole set a
-    second time -- twice the work and both full sets resident, on exactly the largest requests."""
     from routes import inference as route
 
     decoded = []
@@ -188,20 +182,19 @@ def test_a_16_bit_image_keeps_its_levels_instead_of_clipping_to_white(monkeypatc
 
     delivered = _call(monkeypatch, turn).calls[0]["image"]
 
-    # getpixel: the flattened read is getdata() on Pillow 10/11, get_flattened_data() on 12.
+    # getpixel avoids getdata(), which is get_flattened_data() on Pillow 12.
     levels = delivered.convert("RGB")
     assert [levels.getpixel(at)[0] for at in ((0, 0), (1, 0), (0, 1), (1, 1))] == [0, 77, 155, 255]
 
 
 def _as_image(delivered):
-    """A served entry, whether it rides as pixels or as the base64 they came in."""
     if isinstance(delivered, str):
         return Image.open(io.BytesIO(base64.b64decode(delivered)))
     return delivered
 
 
 def test_a_16_bit_image_on_a_multi_image_turn_keeps_its_levels_too(monkeypatch):
-    """Only _decode_and_resize_image scales 0..65535 to 8-bit; a multi-image turn must not skip it."""
+    """Only _decode_and_resize_image scales 16-bit levels to 8-bit."""
     source = Image.new("I;16", (2, 2))
     source.putdata([0, 20000, 40000, 65535])
     turn = [ChatMessage(role = "user", content = [_part(source), _sized(4), _ASK])]
@@ -278,9 +271,7 @@ _PDF = {
 
 
 def test_a_document_part_in_history_never_reaches_the_local_template(monkeypatch):
-    """Local templates take text and image only: mistral3's raises "Only text and image blocks
-    are supported in message content!", and mlx_inference re-raises that instead of recovering
-    whenever the request carries tools or a reasoning knob, so the turn 500s."""
+    """Local templates such as mistral3's raise on non-text, non-image blocks, causing a 500."""
     messages = [
         ChatMessage(role = "user", content = [_text("here is the spec"), _PDF, _sized(2)]),
         ChatMessage(role = "assistant", content = "Got it."),
@@ -300,8 +291,7 @@ def test_a_document_part_in_history_never_reaches_the_local_template(monkeypatch
 
 
 def test_a_request_beyond_the_image_budget_is_refused_before_decoding(monkeypatch):
-    """Each retained raster is up to 1.92 MB while a solid 800x800 PNG is ~4.8 KB of base64, so
-    an unbounded list reaches gigabytes from a body small enough to pass any transport limit."""
+    """Small base64 bodies can decode to gigabytes of rasters."""
     from routes import inference as inference_route
 
     monkeypatch.setattr(inference_route, "_MAX_SERVED_IMAGES", 3)
@@ -332,8 +322,7 @@ def test_a_request_at_the_image_budget_is_served(monkeypatch):
 
 
 def test_the_image_budget_counts_repeats_not_distinct_payloads(monkeypatch):
-    """The worker decodes every entry of images_base64, so a payload repeated N times costs N
-    rasters there even though this route reuses one PIL object for all of them."""
+    """The worker decodes every images_base64 entry, so repeats count against the budget."""
     from routes import inference as inference_route
 
     monkeypatch.setattr(inference_route, "_MAX_SERVED_IMAGES", 3)
@@ -346,7 +335,7 @@ def test_the_image_budget_counts_repeats_not_distinct_payloads(monkeypatch):
 
 
 def test_the_image_budget_refusal_goes_through_the_callers_reject(monkeypatch):
-    """Use _reject, which closes the monitor row; a raw HTTPException leaves it running."""
+    """_reject closes the monitor row; a raw HTTPException leaves it running."""
     import asyncio
 
     from routes import inference as inference_route

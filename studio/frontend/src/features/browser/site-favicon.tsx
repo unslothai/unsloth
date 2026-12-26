@@ -31,7 +31,7 @@ function iconsFor(
   ];
 }
 
-/** A site's icon, via the guarded proxy once on screen: `icon`, then the declared one, then /favicon.ico; a globe until one loads. */
+/** Icons load through the guarded proxy, once on screen. */
 export function SiteFavicon({
   url,
   icon,
@@ -39,7 +39,7 @@ export function SiteFavicon({
   fallbackClassName,
 }: {
   url: string;
-  /** Tried first. A path is Studio's own, and a data: image already fetched (a bookmark's): both used as is. */
+  /** A path or data:image icon is used as is, without the proxy. */
   icon?: string;
   className?: string;
   fallbackClassName?: string;
