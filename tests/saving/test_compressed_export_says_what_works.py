@@ -4,6 +4,7 @@
 """A compressed-tensors export that llm-compressor cannot do here says which exports work, and its second process finds the
 installed packages and keeps the LoRA with newer llm-compressor releases."""
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -41,6 +42,15 @@ def test_a_failed_install_names_them_too(monkeypatch):
         with pytest.raises(RuntimeError) as error:
             save.install_llm_compressor(install_missing_dependencies = allowed)
         assert save._WITHOUT_LLM_COMPRESSOR in str(error.value)
+
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name, *a: None if name == "pip" else find_spec(name, *a)
+    )
+    monkeypatch.setattr(save.shutil, "which", lambda *args, **kwargs: None)
+    with pytest.raises(RuntimeError, match = "neither pip nor uv") as error:
+        save.install_llm_compressor()
+    assert save._WITHOUT_LLM_COMPRESSOR in str(error.value)
 
 
 @pytest.mark.parametrize("linked", [None, "folder", "file"])

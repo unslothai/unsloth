@@ -2748,7 +2748,8 @@ def install_llm_compressor(install_missing_dependencies: bool = True):
         raise RuntimeError(
             "Unsloth: cannot install llm-compressor because this environment has neither pip nor "
             f"uv. Install it manually with:\n    uv pip install --python {sys.executable} '{_LLM_COMPRESSOR_SPEC}'\n"
-            "(pin torch and transformers to your current versions to avoid upgrading them)."
+            "(pin torch and transformers to your current versions to avoid upgrading them).\n"
+            f"{_WITHOUT_LLM_COMPRESSOR}"
         )
     cmd = [*installer, _LLM_COMPRESSOR_SPEC]
     pillow = _pillow_version()
