@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { SAVED_SAMPLING_KEYS, type SavedSampling } from "../lib/sampling-memory";
+import { knownSavedSampling, noteSavedSampling } from "../lib/saved-sampling-models";
 import { authFetch } from "@/features/auth";
 import {
   type InferenceEngineId,
@@ -68,7 +69,7 @@ import {
   parseExternalModelId,
   providerModelSupportsStudioTools,
 } from "../external-providers";
-import { isOllamaManifestRef } from "../utils/qwen-sampling-table";
+import { isOllamaManifestRef, otherQuantDefaults } from "../utils/qwen-sampling-table";
 import {
   type ChatPresetSource,
   type Preset,
@@ -79,6 +80,7 @@ import {
   isSamePresetConfig,
   isRecommendedSamplingKey,
   getPresetSource,
+  recommendedValuesForPick,
 } from "../presets/preset-policy";
 import {
   modelIdsMatch,
@@ -1650,6 +1652,33 @@ function firstSetThreadScopedValue(...values: unknown[]): unknown {
   return values.find((value) => value !== undefined);
 }
 
+function rowsForQuant(
+  state: ChatRuntimeStore,
+  rows: Record<string, PersistedInferenceParams>,
+  checkpoint: string,
+  variant: string | null = state.activeGgufVariant,
+): Record<string, PersistedInferenceParams> {
+  const row = rows[checkpoint];
+  const saved = knownSavedSampling(checkpoint);
+  if (saved === undefined) return rows;
+  const values = Object.entries((row && otherQuantDefaults(row, checkpoint, variant)) ?? {});
+  const moved = recommendedValuesForPick(
+    Object.fromEntries(values.filter(([key]) => saved?.[key as keyof SavedSampling] === undefined)),
+    state.activePresetSource,
+    state.presetEditedKeys,
+  );
+  return moved ? { ...rows, [checkpoint]: { ...row, ...moved } } : rows;
+}
+
+async function readSavedSamplingOfMovableRows(settings: PersistedChatSettings): Promise<void> {
+  const movable = Object.entries(settings.inferenceParamsByModel ?? {}).filter(
+    ([id, row]) => otherQuantDefaults(row, id, "IQ1_S") ?? otherQuantDefaults(row, id, "Q4_K_M"),
+  );
+  await Promise.all(
+    movable.map(async ([id]) => noteSavedSampling(id, await savedSamplingForMigration(id))),
+  );
+}
+
 let paramsUnderChatValues: InferenceParams | null = null;
 
 function defaultsUnderOpenChat(state: ChatRuntimeStore): ThreadScopedSettings | null {
@@ -1658,7 +1687,7 @@ function defaultsUnderOpenChat(state: ChatRuntimeStore): ThreadScopedSettings | 
   if (!memory || !state.rememberParamsPerModel || paramsUnderChatValues?.checkpoint !== checkpoint) {
     return globalThreadScopedDefaults;
   }
-  const own = getReplayedParams(true, state.paramsByModel, paramsUnderChatValues, checkpoint, true);
+  const own = getReplayedParams(true, rowsForQuant(state, state.paramsByModel, checkpoint), paramsUnderChatValues, checkpoint, true);
   const remembered = THREAD_SCOPED_PARAM_KEYS.filter((key) => memory[key] !== undefined);
   return {
     ...globalThreadScopedDefaults,
@@ -3630,6 +3659,7 @@ type ChatRuntimeStore = {
       trackQueuedSettings?: boolean;
       minPChoiceEdited?: boolean;
       fromModelDefaults?: boolean;
+      ggufVariant?: string | null;
       fromThinkingMode?: boolean;
       maxTokensCap?: number;
       migrateOwnedGlobalQwenDefaults?: boolean;
@@ -4643,6 +4673,7 @@ function getHydratedSettingsState(
   settings: PersistedChatSettings,
   state: ChatRuntimeStore,
   versions: SettingsHydrationVersions,
+  presetState: Partial<ChatRuntimeStore>,
 ): Partial<ChatRuntimeStore> {
   settings = normalizeSavedChatSettings(settings);
   const nextState: Partial<ChatRuntimeStore> = {};
@@ -4827,9 +4858,11 @@ function getHydratedSettingsState(
       (nextState as Record<ScalarSettingKey, unknown>)[key] = value;
     }
   }
-  const remembered = (nextState.paramsByModel ?? state.paramsByModel)[
-    params.checkpoint
-  ];
+  const remembered = rowsForQuant(
+    { ...state, ...presetState, ...nextState },
+    nextState.paramsByModel ?? state.paramsByModel,
+    params.checkpoint,
+  )[params.checkpoint];
   if (
     (nextState.rememberParamsPerModel ?? state.rememberParamsPerModel) &&
     remembered
@@ -5855,23 +5888,26 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           }
         }
         const hydratedSettings = migration.settings;
+        await readSavedSamplingOfMovableRows(hydratedSettings);
         let applied = false;
         set((state) => {
           if (state.settingsHydrated) {
             return state;
           }
           applied = true;
+          const presetState = getHydratedPresetState(
+            hydratedSettings,
+            state,
+            hydrationVersions.presets,
+          );
           const nextState: Partial<ChatRuntimeStore> = {
             settingsHydrated: true,
-            ...getHydratedPresetState(
-              hydratedSettings,
-              state,
-              hydrationVersions.presets,
-            ),
+            ...presetState,
             ...getHydratedSettingsState(
               hydratedSettings,
               state,
               hydrationVersions,
+              presetState,
             ),
           };
           return nextState;
@@ -5966,7 +6002,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         : undefined;
       const nextParams = getReplayedParams(
         state.rememberParamsPerModel,
-        outgoing ?? state.paramsByModel,
+        rowsForQuant(state, outgoing ?? state.paramsByModel, params.checkpoint, options?.ggufVariant),
         deferred ? { ...loadBase, ...deferred.values }
           : limit !== undefined ? { ...loadBase, maxTokens: limit } : loadBase,
         params.checkpoint,
@@ -6346,7 +6382,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         : state.params;
       let baseParams = getReplayedParams(
         state.rememberParamsPerModel,
-        outgoing ?? state.paramsByModel,
+        rowsForQuant(state, outgoing ?? state.paramsByModel, modelId, ggufVariant ?? null),
         deferred ? { ...loadBase, ...deferred.values } : loadBase,
         modelId,
         checkpointChanged,
