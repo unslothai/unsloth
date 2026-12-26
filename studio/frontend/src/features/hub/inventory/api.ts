@@ -244,6 +244,7 @@ export interface GgufVariantsResponse {
   /** Whether this server's llama.cpp takes --ple; null when there are no tables or no probe. */
   engram_supported?: boolean | null;
   drafter_kinds?: string[] | null;
+  extras_pending?: boolean;
 }
 
 async function parseJsonOrThrow<T>(
@@ -686,8 +687,9 @@ export async function listGgufVariants(
   const promise = requestPromise.then((result) => {
     const current = ggufVariantsCache.get(key);
     if (current?.promise === promise) {
-      current.expiresAt =
-        Date.now() + ggufVariantsTtlMs(result, preferLocalCache);
+      current.expiresAt = result.extras_pending
+        ? 0
+        : Date.now() + ggufVariantsTtlMs(result, preferLocalCache);
     }
     return result;
   });

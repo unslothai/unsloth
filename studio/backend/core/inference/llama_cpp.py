@@ -12680,6 +12680,13 @@ _NVIDIA_GPU_NAME_RE = re.compile(r"\b(?:nvidia|geforce|quadro|tesla)\b", re.IGNO
 _VULKAN_KERNEL_CACHE_DIR_ENV = "GGML_VK_KERNEL_CACHE_DIR"
 _VULKAN_KERNEL_CACHE_SWITCH_ENV = "UNSLOTH_VULKAN_KERNEL_CACHE"
 _GGML_VULKAN_LIB_GLOBS = ("libggml-vulkan.so*", "ggml-vulkan.dll")
+# ggml-vulkan.dll reads it with _wgetenv, for folders outside the code page, so its name is there in UTF-16 only.
+_VULKAN_KERNEL_CACHE_DIR_RE = re.compile(
+    b"|".join(
+        re.escape((_VULKAN_KERNEL_CACHE_DIR_ENV + "\0").encode(code))
+        for code in ("ascii", "utf-16-le")
+    )
+)
 
 
 def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> Optional[str]:
@@ -12689,8 +12696,8 @@ def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> O
             not binary
             or _VULKAN_KERNEL_CACHE_DIR_ENV in env
             or not _env_switch(env, _VULKAN_KERNEL_CACHE_SWITCH_ENV, True)
-            or not _lib_reads_env(
-                _llama_lib_dir(binary), _GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_ENV
+            or not _lib_dir_matches(
+                _llama_lib_dir(binary), _GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_RE
             )
         ):
             return None
@@ -12698,6 +12705,24 @@ def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> O
         return str(vulkan_kernel_cache_root())
     except Exception:
         return None
+
+
+def _vulkan_picked_devices(argv: Sequence[str], env: Mapping[str, str]) -> list[str]:
+    main = _extra_args_main_device(argv)
+    main = env.get("LLAMA_ARG_DEVICE") if main is None else main
+    return [d.strip().lower() for d in (main or "").split(",") if d.strip()]
+
+
+def _vulkan_launch_is_nvidia_only(
+    cmd: Sequence[str], env: Mapping[str, str], devices: Iterable[Mapping[str, object]]
+) -> bool:
+    devices = list(devices)
+    picked = _vulkan_picked_devices([str(a) for a in cmd], env)
+    if picked:
+        used = [d for d in devices if f"vulkan{d.get('index')}" in picked]
+    else:
+        used = [d for d in devices if not d.get("is_igpu")] or devices
+    return bool(used) and all(_NVIDIA_GPU_NAME_RE.search(str(d.get("name") or "")) for d in used)
 
 
 # A lookup table that stays on disk: read the rows of a prompt ahead of it, and the whole table once while the
@@ -16122,22 +16147,28 @@ _HIP_FA_128_BANDED_ENV = "GGML_HIP_FA_128_BANDED"
 _HIP_MOE_FFN_SITU_ENV = "GGML_HIP_MOE_FFN_SITU"
 _HIP_MM_F32_ENV = "GGML_HIP_MM_F32_WMMA"
 _HIP_INKLING_ARCHS = _HIP_PROMPT_GFX11_ARCHS | _HIP_PROMPT_KERNELS_ARCHS
+# Under Windows only Strix Halo was measured: 1.8x to 1.9x.
+_HIP_INKLING_SYSTEMS = {"linux": _HIP_INKLING_ARCHS, "win32": _HIP_PROMPT_GFX11_ARCHS}
 # libllama asks the ROCm library under this name whether prompts have the banded kernel.
 _LLAMA_ROCM_BANDED_MARKER = b"ggml_backend_banded_prompts\0"
 # llama.cpp switches that take prompts off the banded graph.
 _INKLING2_BANDED_GRAPH_ENVS = ("LLAMA_INKLING_BANDED_POS", "LLAMA_INKLING_DENSE_NMAX")
 
 
-def _hip_inkling_prompts_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _hip_prompt_kernels_f16_kv(cmd, env) and _lib_has_bytes(
-        _llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LLAMA_ROCM_BANDED_MARKER
+def _hip_inkling_prompts_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        sys.platform.startswith(system)
+        and _moe_switch(_HIP_PROMPT_KERNELS_SWITCH) != "off"
+        and _argv_fully_gpu_resident(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+        and _lib_has_bytes(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LLAMA_ROCM_BANDED_MARKER)
     )
 
 
-def _hip_inkling_seqs_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _hip_inkling_seqs_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Several slots in one K/V stream; one slot needs no switch."""
     return (
-        _hip_inkling_prompts_ok(cmd, env)
+        _hip_inkling_prompts_ok(system, cmd, env)
         and _extra_args_n_parallel(cmd, env) != 1
         and _kv_unified_from_args(cmd, env = env)
         and _inkling2_causal_on(cmd[0], env)
@@ -17097,10 +17128,11 @@ _PIN_OPT_INS = (
             _INKLING2_ARCHS,
             backends = _HIP_PROMPT_GFX11_BACKENDS,
             requires = requires,
-            when = when,
+            when = functools.partial(when, system),
             gpu_only = True,
-            hip_archs = archs,
+            hip_archs = archs & chips,
         )
+        for system, chips in _HIP_INKLING_SYSTEMS.items()
         for name, requires, when, archs in (
             (_HIP_FA_128_BANDED_ENV, (), _hip_inkling_prompts_ok, _HIP_INKLING_ARCHS),
             (_HIP_MOE_FFN_SITU_ENV, (), _hip_inkling_prompts_ok, _HIP_INKLING_ARCHS),
@@ -30050,9 +30082,7 @@ class LlamaCppBackend:
         names = {d.get("index"): str(d.get("name") or "") for d in devices if not d.get("is_igpu")}
         argv = [str(a) for a in cmd]
         free = {g[0]: g[1] for g in gpus if g[0] in names}
-        main = _extra_args_main_device(argv)
-        main = env.get("LLAMA_ARG_DEVICE") if main is None else main
-        picked = [d.strip().lower() for d in (main or "").split(",") if d.strip()]
+        picked = _vulkan_picked_devices(argv, env)
         # In the child's device order, which is what --tensor-split counts in.
         order = {f"vulkan{i}": i for i in free}
         used = [order[d] for d in picked if d in order] if picked else list(free)
@@ -57594,7 +57624,12 @@ class LlamaCppBackend:
                         _QSA_VIEW_ENV,
                     )
 
-                if is_vulkan_backend and (_vk_kernel_dir := _vulkan_kernel_cache_dir(env, binary)):
+                # Not for NVIDIA: with the folder the first prompt took 290 ms instead of 222 (RTX 5090, Windows).
+                if (
+                    is_vulkan_backend
+                    and (_vk_kernel_dir := _vulkan_kernel_cache_dir(env, binary))
+                    and not _vulkan_launch_is_nvidia_only(cmd, env, self._run_vulkan_probe(binary))
+                ):
                     env[_VULKAN_KERNEL_CACHE_DIR_ENV] = _vk_kernel_dir
                     logger.info(
                         "Vulkan: translated shaders are kept in %s for the next start (%s=0 turns it off).",
@@ -73567,7 +73602,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
 _binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker("GGML_CUDA_GRAPH_RESERVE_MIB"))
-_binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _env_marker(_VULKAN_KERNEL_CACHE_DIR_ENV))
+_binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_RE)
 _binary_scan.register(
     ("libggml-vulkan.so",),
     *(

@@ -196,6 +196,7 @@ export interface GgufVariantsResponse {
   engram_supported?: boolean | null;
   /** Separate-file drafters the repo or cache has; null when the Hub's list was not available. */
   drafter_kinds?: string[] | null;
+  extras_pending?: boolean;
 }
 
 export function isMultimodalResponse(
