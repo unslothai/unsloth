@@ -271,6 +271,7 @@ class WithoutThought(Shortened):
     def __init__(self, message: dict):
         super().__init__(message)
         self.pop("reasoning_content", None)
+        self.whole = message
 
 
 # Set while a prompt is counted as if the template did not keep the thoughts of earlier turns.
