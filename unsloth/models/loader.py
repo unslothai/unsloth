@@ -2042,6 +2042,7 @@ def _probe_checkpoint_configs(
     load_in_fp8,
     user_config = None,
 ):
+    """Returns model config, adapter config, the config the model types came from, model types, adapter FP8 source."""
     local_files_only = kwargs.get("local_files_only", False)
     cache_dir = kwargs.get("cache_dir", None)
     model_config, peft_config = user_config, None
@@ -2200,6 +2201,7 @@ def _resolve_adapter_base(
     fp8_source,
     on_model_resolved,
 ):
+    """Returns the repo to load, the precision flags, the offline FP8 mode, its revision and a ModelScope (repo id, folder)."""
     local_files_only = kwargs.get("local_files_only", False)
     cache_dir = kwargs.get("cache_dir", None)
     quantization_config = kwargs.get("quantization_config", None)
@@ -2233,6 +2235,7 @@ def _resolve_adapter_base(
         token = token,
         trust_remote_code = trust_remote_code,
     )
+    # No online FP8, which vLLM refuses below an H100, on top of FP8 weights.
     if (
         load_in_fp8 != False
         and fp8_mode is None
