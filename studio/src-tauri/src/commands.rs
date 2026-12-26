@@ -821,7 +821,7 @@ pub async fn attached_update_blocker(port: u16) -> Option<String> {
     if let Some(conflict) = crate::preflight::mutation_blocking_backend_ignoring(&[port]).await {
         return Some(external_conflict_message(&conflict));
     }
-    (!crate::preflight::attachable_backend_on(port).await).then(|| {
+    (!crate::preflight::attachable_backend_on(port, Duration::from_secs(2)).await).then(|| {
         format!(
             "Port {port} no longer serves the Unsloth server this app was connected to, so nothing was stopped. Quit and reopen the app, then try again."
         )
