@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""sd-server polls wake on server log lines: a real loopback HTTP fake plus a piped stdout.
-
-Upstream sd-server (examples/server/async_jobs.cpp) logs ``generate_image completed`` and then encodes
-the PNG before the job flips to ``completed``; ``listening on`` is logged just before the port binds.
-Neither flip has its own line, so the poll must follow a line up, not trust it.
-"""
+"""Upstream sd-server logs before the job flips or port binds, so polls must follow up a line."""
 
 from __future__ import annotations
 
@@ -33,8 +28,6 @@ _PNG = base64.b64decode(
 
 
 class _PipeProc:
-    """A live child whose stdout is a real pipe the test writes server log lines into."""
-
     def __init__(self):
         r, w = os.pipe()
         self.stdout = io.TextIOWrapper(io.FileIO(r, "r"), encoding = "utf-8", errors = "replace")
@@ -63,8 +56,6 @@ class _PipeProc:
 
 
 class _FakeSdServer:
-    """Loopback job API: one img_gen job that flips to completed ``gap`` after its last log line."""
-
     def __init__(
         self,
         proc: _PipeProc,
@@ -127,7 +118,7 @@ class _FakeSdServer:
             time.sleep(self.step_s)
             self.proc.log(f"|=====| {i + 1}/{self.step_lines} - 14.2it/s")
         self.proc.log("generate_image completed in 0.25s")
-        time.sleep(self.gap_s)  # PNG encode + base64 before the status flip, with no line
+        time.sleep(self.gap_s)  # PNG encode before the status flip logs no line
         self.flipped_at = time.monotonic()
         self.status = "completed"
 
@@ -172,13 +163,12 @@ def test_job_completion_is_seen_soon_after_the_last_log_line():
     for _ in range(5):
         lag, images, requests = _one_job(steps.append)
         lags.append(lag)
-        assert images == [_PNG]  # same bytes as served
+        assert images == [_PNG]
         posts = [r for r in requests if r[0] == "POST"]
         assert [(m, p, json.loads(b)) for m, p, b in posts] == [
             ("POST", "/sdcpp/v1/img_gen", {"prompt": "a cat", "seed": 7})
         ]
         assert all(p == "/sdcpp/v1/jobs/job1" for m, p, _ in requests if m == "GET")
-        # Log-driven polling stays bounded: at most one GET per floor over the job.
         assert len(requests) < 60
     assert steps == [
         line
@@ -208,7 +198,7 @@ def test_ready_is_seen_soon_after_listening_line(monkeypatch):
         bound: list[float] = []
 
         def _serve():
-            time.sleep(0.12)  # model load
+            time.sleep(0.12)
             proc.log(f"listening on: http://127.0.0.1:{port}")
             time.sleep(0.005)
             # Before bind: a ready poll can return before this thread runs again.
@@ -231,7 +221,6 @@ def test_ready_is_seen_soon_after_listening_line(monkeypatch):
 
 
 def test_timer_still_drives_polls_without_log_lines():
-    """No line at all: the fallback timer alone finishes the job (pre-change behaviour)."""
     wait = srv._LogPacedWait(threading.Event(), 0.05)
     t0 = time.monotonic()
     wait.wait()
@@ -242,16 +231,16 @@ def test_follow_up_backs_off_to_the_timer():
     wake = threading.Event()
     wait = srv._LogPacedWait(wake, 0.4, floor = 0.02)
     wake.set()
-    wait.wait()  # line: one floor
+    wait.wait()
     follows = []
     for _ in range(6):
         follows.append(wait._follow)
         wait.wait()
     assert follows[:4] == [0.02, 0.04, 0.08, 0.16]
-    assert follows[5] is None  # back on the plain interval timer
+    assert follows[5] is None
 
 
-# As sd-server writes them: a progress text ends without a line break, and the next log line can follow at once.
+# sd-server progress text ends without a line break, and the next log line can follow at once.
 _REDRAWS = r"""
 import sys
 sys.stdout.write("[I] sampling\n\r  |==>   | 1/2 -  64.26s/it\x1b[K[I] plan done\n[I] half a ")
@@ -280,7 +269,7 @@ def test_a_step_is_reported_when_it_ends_not_with_the_next_one():
     while len(seen) < 3 and time.monotonic() < end:
         time.sleep(0.01)
     try:
-        assert seen == first  # while the engine still computes step 2
+        assert seen == first
     finally:
         proc.stdin.write("\n")
         proc.stdin.close()

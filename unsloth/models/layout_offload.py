@@ -296,6 +296,23 @@ def _point_at(model, swapper):
             m._unsloth_block_swap = swapper
 
 
+def swap_tensor_parallel_shards(model, layers, indices):
+    """The swapped layers' stand-ins of tensor parallel (tp_native) follow the shards into host RAM."""
+    import sys
+
+    tp_native = sys.modules.get(f"{__package__}.tp_native")
+    if tp_native is None:
+        return
+    left = {id(m) for i in indices for m in tp_native.follow_swapped_shards(layers[i])}
+    if left:
+        from .float8_training import _fp8_lora_owner
+
+        owner = _fp8_lora_owner(model).__dict__
+        bases = owner.get("_unsloth_fp8_lora_bases")
+        if bases:
+            owner["_unsloth_fp8_lora_bases"] = tuple(m for m in bases if id(m) not in left)
+
+
 def bring_back(model, group, what):
     """Collective over `group`, before tensor parallel gathers whole weights for a generate or an export: every swapped
     layer returns to its GPU, or every rank refuses. `put_back` swaps them again."""

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``diffusion_qwenimage21_fused``; exactness tests need CUDA sm90 / sm100."""
-
 from __future__ import annotations
 
 import pytest
@@ -36,7 +34,7 @@ needs_cuda = pytest.mark.skipif(
 @pytest.fixture(autouse = True)
 def _restore(monkeypatch):
     monkeypatch.delenv(qf.Q21_CONVROT_FUSED_ENV, raising = False)
-    # pins the stock rotation; rotq_h16 dispatch: test_diffusion_convrot_unlisted.py
+    # Pins the stock rotation.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_ROTQUANT_UNLISTED", "0")
     monkeypatch.setattr(i8f, "_RQ_DEVICES", frozenset())
     yield
@@ -186,7 +184,7 @@ def test_replaced_projection_falls_back_and_uninstall_restores(monkeypatch):
     attn = blk.attn
     assert qf._qkv_intact(attn) is not None
     original = attn.to_k
-    attn.to_k = torch.nn.Identity()  # a LoRA wrapper / later swap
+    attn.to_k = torch.nn.Identity()
     assert qf._qkv_intact(attn) is None
     attn.to_k = original
     qf.uninstall(blk)
@@ -251,9 +249,6 @@ def _gemm_path_ready() -> bool:
 
 @pytest.mark.skipif(not _gemm_path_ready(), reason = "needs NVIDIA sm80+ CUDA and torchao Int8Tensor")
 def test_int8_gemm_path_rotates_each_shared_input_once(monkeypatch):
-    """Where diffusion_int8_gemm swaps the rotated Linears (forced here on any sm80+ part): Q / K / V and the SwiGLU
-    gate / value each quantize their shared input ONCE (4 fused rotation calls per block instead of 7), Q / K / V
-    bit-identical to the stock helper on the same swapped Linears, the block within the int8 rounding of it."""
     from core.inference import diffusion_convrot_quant as cq
     from core.inference import diffusion_int8_gemm as g8
     from core.inference.diffusion_convrot import rotate_linears_, warm_rotation_cache
@@ -300,15 +295,11 @@ def test_int8_gemm_path_rotates_each_shared_input_once(monkeypatch):
 
 
 def test_shared_qkv_reported_and_gated_on_the_transformer_cards(monkeypatch):
-    """Shared-QKV installs on the transformer's card (not the current one) if int8 GEMM covers it;
-    its count is reported even where fused-QKV declines."""
     import core.inference.diffusion_qwenimage21_fused as mod
 
     model = type("QwenImage21Transformer2DModel", (torch.nn.Module,), {})()
     calls = []
-    swap_cards = {
-        1
-    }  # cuda:1 holds the transformer and is swap-covered; the current card cuda:0 is not
+    swap_cards = {1}  # cuda:1 holds the transformer and is swap-covered; current cuda:0 is not.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
@@ -320,15 +311,14 @@ def test_shared_qkv_reported_and_gated_on_the_transformer_cards(monkeypatch):
     monkeypatch.setattr(mod, "install_modules", lambda r, logger = None: {"fused_qkv": 0, "out": 0})
     assert mod.install(model) == {"fused_qkv": 2, "out": 0}
     assert calls == [model, model]
-    swap_cards.clear()  # every card on the stock path: the helper is not installed
+    swap_cards.clear()
     assert mod.install(model) == {"fused_qkv": 0, "out": 0}
     assert calls == [model, model]
 
 
 @pytest.mark.parametrize("rocm", ["hip", "tag"])
 def test_rocm_cards_are_not_swap_covered(monkeypatch, rocm):
-    """ROCm: ``torch.cuda.is_available()`` and a CUDA-like capability, but the int8 GEMM swap declines it, so no card
-    counts as swap-covered and the process-global QKV helper is not installed or reported."""
+    """ROCm looks CUDA-like to torch, but the int8 GEMM swap declines it."""
     import core.inference.diffusion_int8_gemm as g8
     import core.inference.diffusion_qwenimage21_fused as mod
 
@@ -342,7 +332,7 @@ def test_rocm_cards_are_not_swap_covered(monkeypatch, rocm):
     monkeypatch.setattr(g8, "int8_gemm_mode", lambda: "auto")
     monkeypatch.setattr(mod, "install_shared_qkv", lambda t, logger = None: calls.append(t) or 2)
     monkeypatch.setattr(i8f, "resident_cuda_cards", lambda m: ())
-    assert mod._swap_card_present(model)  # NVIDIA with the swap gated in: covered
+    assert mod._swap_card_present(model)
     if rocm == "hip":
         monkeypatch.setattr(torch.version, "hip", "6.4.0", raising = False)
     else:
@@ -373,8 +363,6 @@ def test_swap_probe_failure_is_not_swap_covered(monkeypatch):
     "env", ["UNSLOTH_DIFFUSION_INT8_ROTQUANT", "UNSLOTH_DIFFUSION_INT8_GEMM_CONVROT", "probe"]
 )
 def test_shared_qkv_needs_the_rotation_kernel_not_just_the_fused_gemm(monkeypatch, env):
-    """A fused-GEMM arch with ``rotq_i8`` switched off (or failed its per-device probe): ``shared_rotq_linears``
-    declines every record (``not r[2]``), so the helper is neither installed nor counted."""
     import core.inference.diffusion_convrot_quant as cq
     import core.inference.diffusion_int8_gemm as g8
     import core.inference.diffusion_qwenimage21_fused as mod
@@ -397,7 +385,7 @@ def test_shared_qkv_needs_the_rotation_kernel_not_just_the_fused_gemm(monkeypatc
     monkeypatch.setattr(i8f, "resident_cuda_cards", lambda m: ())
     monkeypatch.delitem(cq._ROTQ_DEVICE, 0, raising = False)
     assert g8._gates((8, 9)) == (True, True)
-    assert mod.install(model, offload_active = True) == {"fused_qkv": 2, "out": 0}  # control: engaged
+    assert mod.install(model, offload_active = True) == {"fused_qkv": 2, "out": 0}
     assert calls == [model]
     calls.clear()
     qf.uninstall()

@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Mixed CUDA cards in one diffusion selection (diffusion_multigpu), CPU only with faked capabilities.
-
-A secondary below the primary's capability is kept (only a card this torch build has no kernels for is left out); what
-the planner places there is checked per component (bf16 sm_80, FP8 sm_89, INT8 sm_75, packed formats the primary's
-capability, the attention backend), each card sized from its own free memory. Replica-type splits stay same-model. A
-multi-card request that ends on one card says why. Identical cards decide exactly as before."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -52,7 +45,7 @@ def _cards(monkeypatch, *caps):
 
 
 def _old_rule(caps, primary, ordinals):
-    """main's make_selection on CUDA: no secondary below the primary's capability (unknown kept)."""
+    """main's make_selection rule on CUDA, kept as the reference."""
     need = caps.get(primary)
     others = tuple(dict.fromkeys(o for o in ordinals if o != primary))
     if need is not None:
@@ -66,7 +59,7 @@ def test_ampere_secondary_beside_an_ada_primary_is_kept(monkeypatch, primary_cap
     sel = mg.make_selection(0, [0, 1])
     assert sel == mg.MultiGpuSelection(primary = 0, secondaries = (1,))
     assert sel.excluded == ()
-    assert mg.automatic_selection_and_reason  # the Automatic path shares the rule
+    assert mg.automatic_selection_and_reason
     _fake_host(monkeypatch, count = 2)
     _cards(monkeypatch, primary_cap, RTX3090)
     assert mg.automatic_selection(0) == mg.MultiGpuSelection(
@@ -75,7 +68,7 @@ def test_ampere_secondary_beside_an_ada_primary_is_kept(monkeypatch, primary_cap
 
 
 def test_identical_and_upward_pairs_decide_as_main(monkeypatch):
-    # runs on main too: only make_selection, the selection's equality and its (new, uncompared) exclusions
+    # Runs on main too, so it uses only make_selection and the selection's equality and exclusions.
     caps_pool = [T4, A100, RTX3090, ADA, H100, P100, None]
     for a, b, c in itertools.product(caps_pool, repeat = 3):
         caps = {0: a, 1: b, 2: c}
@@ -88,7 +81,6 @@ def test_identical_and_upward_pairs_decide_as_main(monkeypatch):
             if all(
                 need is None or caps[o] is None or caps[o] >= need for o in ordinals if o != primary
             ):
-                # every pair main kept (identical cards included): the same selection, nothing excluded
                 assert new == old and (new is None or getattr(new, "excluded", ()) == ())
 
 
@@ -113,7 +105,7 @@ _T4_PAIR_DECISION = {
 
 @pytest.mark.parametrize("te_dtype", [torch.float16, torch.bfloat16])
 def test_identical_t4_pair_decision_is_unchanged(monkeypatch, te_dtype):
-    # runs on main too: an identical pair decides byte for byte as before, whatever the weights hold
+    # Runs on main too: an identical pair must decide byte for byte as before.
     _cards(monkeypatch, T4, T4)
     pipe = _Pipe(
         transformer = torch.nn.Linear(2, 2).to(torch.float16),
@@ -140,11 +132,10 @@ def test_identical_pairs_never_inspect_the_weights(monkeypatch):
 
 
 def test_a_turing_card_beside_an_a100_stays_in_the_selection(monkeypatch):
-    # main dropped it; now the planner decides per component (bf16 is refused there, fp16 / fp32 is not)
+    # bf16 is refused on the Turing card, fp16 / fp32 is not.
     _cards(monkeypatch, A100, T4)
     sel, why = mg.selection_and_reason(0, [0, 1])
     assert sel == mg.MultiGpuSelection(primary = 0, secondaries = (1,)) and why is None
-    # a card this torch build has no kernels for is the only one left out, and the reason says so
     _cards(monkeypatch, A100, P100)
     monkeypatch.setattr(mg, "_torch_arch_floor", lambda: (7, 0))
     sel, why = mg.selection_and_reason(0, [0, 1])
@@ -171,7 +162,6 @@ def test_fp8_weights_need_ada_on_the_secondary(monkeypatch):
     assert mg.placement_refusal(pipe, ("text_encoder", "vae"), 0, 1) is None
     why = mg.placement_refusal(pipe, ("transformer",), 0, 1)
     assert "transformer cannot run on cuda:1 (sm 8.6)" in why and "FP8" in why and "sm 8.9" in why
-    # an Ada / Hopper secondary runs the same FP8 weights
     _cards(monkeypatch, H100, ADA)
     assert mg.placement_refusal(pipe, ("transformer",), 0, 1) is None
 
@@ -221,7 +211,7 @@ def test_sd_cpp_servers_keep_the_previous_rule(monkeypatch):
 
 
 def test_a_card_the_old_rule_kept_is_tried_first(monkeypatch):
-    # 4090 primary, a 3090 with the most free memory and a second 4090: the companion split goes to the 4090, as on main
+    # The companion split goes to the second 4090, though the 3090 has more free memory.
     _cards(monkeypatch, RTX4090, RTX3090, RTX4090)
     sel = mg.make_selection(0, [0, 1, 2])
     probes = {
@@ -241,7 +231,6 @@ def test_a_card_the_old_rule_kept_is_tried_first(monkeypatch):
         selection = sel,
     )
     assert split is not None and split.secondary_ordinal == 2
-    # only the 3090 beside the 4090: it is used
     sel = mg.make_selection(0, [0, 1])
     assert mg.best_secondary(sel, probes) == 1
 
@@ -250,7 +239,7 @@ def test_lower_card_helpers(monkeypatch):
     _cards(monkeypatch, ADA, RTX3090, ADA)
     with mg.selection_scope(mg.make_selection(0, [0, 1, 2])):
         assert mg.secondary_below_primary(1) and not mg.secondary_below_primary(2)
-    assert not mg.secondary_below_primary(1)  # no selection
+    assert not mg.secondary_below_primary(1)
     bnb = torch.nn.Module()
 
     class Int8Params(torch.nn.Parameter):
@@ -259,9 +248,6 @@ def test_lower_card_helpers(monkeypatch):
     bnb.weight = Int8Params(torch.zeros(2, 2, dtype = torch.int8), requires_grad = False)
     why = mg.placement_refusal(_Pipe(text_encoder = bnb), ("text_encoder",), 0, 1)
     assert why is not None and "packed / quantized weights" in why
-
-
-# -- the planner on a mixed pair -----------------------------------------------------------------------------------
 
 
 @dataclasses.dataclass
@@ -320,7 +306,6 @@ def test_ada_primary_moves_a_bf16_text_encoder_to_the_3090(monkeypatch):
     )
     plan, refined = _refine(monkeypatch, pipe)
     assert refined.secondary_ordinal == 1 and "text_encoder" in refined.secondary_components
-    # recorded by the planner (placement_status reports the live correction once place_split ran)
     assert mg.placement_decision(pipe).chosen == "companion_split"
 
 
@@ -365,7 +350,6 @@ def test_a100_with_a_t4_moves_fp16_companions_and_refuses_bf16_ones(monkeypatch)
 
 @pytest.mark.parametrize("caps", [(A100, (8, 9)), (RTX4090, RTX3090), (ADA, RTX3090)])
 def test_each_card_is_sized_from_its_own_memory(monkeypatch, caps):
-    # A100 + L4, 4090 + 3090, Ada + 3090: the text encoder goes to the secondary only when that card's own limit fits it
     _cards(monkeypatch, *caps)
     pipe = _Pipe(
         transformer = torch.nn.Linear(2, 2).to(torch.bfloat16),
@@ -441,9 +425,6 @@ def test_decision_names_a_card_the_selection_left_out(monkeypatch):
         "kind": "card",
         "reason": "cuda:1 (Tesla P100, sm 6.0) left out: this torch build has no kernels below sm 7.0",
     }
-
-
-# -- a multi-card request that ends on one card says so ------------------------------------------------------------
 
 
 def _fake_host(
@@ -537,7 +518,6 @@ def test_one_card_requests_record_nothing(monkeypatch):
     _fake_host(monkeypatch, count = 2)
     backend, status = _load(0, [0, 1])
     assert status is None
-    # a real selection keeps the decision to the planner (nothing recorded by the wrapper)
     monkeypatch.delenv(mg.MULTIGPU_ENV)
     _cards(monkeypatch, ADA, RTX3090)
     backend, status = _load(0, [0, 1])

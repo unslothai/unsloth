@@ -1,20 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Triton interpreter fix for scalar comparisons splatted into a block (call it after TRITON_INTERPRET=1 imports).
-
-The interpreter labels the handle of a scalar comparison (`cols > 0` on a loaded scalar) with the operand's dtype
-(int64) instead of int1, and create_splat sizes the block from that label rather than from the int1 result type. So
-`block_mask & (cols > 0)` is an int1 tensor whose numpy data is int64. Triton 3.8 and earlier load with any nonzero
-mask; Triton 3.9's interpreter rejects it ("mask has unsupported dtype") although the compiled kernel is fine, since
-the IR type is int1 there. Only the interpreter is patched, and only where the probe shows the bad splat.
-"""
+"""Triton 3.9's interpreter rejects int64 masks."""
 
 from __future__ import annotations
 
 
 def splat_keeps_the_result_dtype() -> bool:
-    """True when the interpreter splats a scalar comparison into a bool block (nothing to fix)."""
     import numpy as np
     import torch
     import triton
@@ -47,7 +39,6 @@ def splat_keeps_the_result_dtype() -> bool:
 
 
 def fix_scalar_splat_dtype() -> bool:
-    """Patch create_splat to build the block in its result dtype. Returns True if a patch was applied."""
     if splat_keeps_the_result_dtype():
         return False
     import triton.runtime.interpreter as interp
@@ -62,7 +53,7 @@ def fix_scalar_splat_dtype() -> bool:
 
     def create_splat(self, ret_ty, arg):
         if isinstance(ret_ty, interp.TensorHandle):
-            # Triton <= 3.2 signature (arg, shape) carries no result type: relabel bool data as int1.
+            # Triton <= 3.2 passes (arg, shape), with no result type.
             arg, shape = ret_ty, arg
             if np.asarray(arg.data).dtype == np.bool_ and arg.dtype != tl.int1:
                 arg = interp.TensorHandle(arg.data, tl.int1)

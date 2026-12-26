@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.1, Z-Image and Qwen-Image pin inductor's reduction-config filter on sm120, sm80, sm89 and B200 (sm100), so one
-seed renders one image in every fresh server there.
+"""FLUX.1, Z-Image and Qwen-Image pin inductor's reduction-config filter on sm80, sm86, sm89, sm120 and B200 (sm100), so
+one seed renders one image in every fresh server there.
 
 A few of their norm reductions get several configs that sum in different orders, and a cold-cache server benchmarks
 them in its own process on near-equal timings: fresh servers rendered 2-4 variants per seed on an RTX PRO 6000, A100
-and L4, and on B200 for all three. The opt-in is per (family, compute capability)."""
+and L4, and on B200 for all three; on sm86 only Z-Image was measured (RTX 3090). The opt-in is
+per (family, compute capability)."""
 
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from core.inference import diffusion_speed as ds  # noqa: E402
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 _SM120 = (12, 0)
-_MEASURED_ARCHS = ((8, 0), (8, 9), (12, 0))
+_PINNED_ARCHS = ((8, 0), (8, 6), (8, 9), (12, 0))
 _IMAGE_FAMILIES = ("flux.1", "z-image", "qwen-image", "flux.1-kontext", "qwen-image-edit")
 _QWEN_FAMILIES = ("qwen-image", "qwen-image-edit", "qwen-image-layered")
 _FLUX1_FAMILIES = ("flux.1", "flux.1-kontext")
@@ -60,9 +61,9 @@ def _filter_reaching_compile(monkeypatch, family):
     return seen["filter_reductions"]
 
 
-@pytest.mark.parametrize("cap", _MEASURED_ARCHS)
+@pytest.mark.parametrize("cap", _PINNED_ARCHS)
 @pytest.mark.parametrize("name", _IMAGE_FAMILIES)
-def test_image_family_opts_in_on_the_measured_archs(monkeypatch, name, cap):
+def test_image_family_opts_in_on_the_pinned_archs(monkeypatch, name, cap):
     fam = _family(name)
     assert cap in fam.filter_reduction_configs_archs
     _on(monkeypatch, cap)
@@ -85,9 +86,9 @@ def test_the_race_families_share_one_arch_list():
             # + gfx1151: the explicit int8 W8A8 build raced there across fresh processes
             expected = tuple(expected) + ("gfx1151",)
         assert tuple(_family(name).filter_reduction_configs_archs) == tuple(expected)
-    assert set(diffusion_families._REDUCTION_RACE_ARCHS) == set(_MEASURED_ARCHS)
-    assert set(diffusion_families._QWEN_REDUCTION_RACE_ARCHS) == {*_MEASURED_ARCHS, (10, 0)}
-    assert set(diffusion_families._FLUX1_REDUCTION_RACE_ARCHS) == {*_MEASURED_ARCHS, (10, 0)}
+    assert set(diffusion_families._REDUCTION_RACE_ARCHS) == set(_PINNED_ARCHS)
+    assert set(diffusion_families._QWEN_REDUCTION_RACE_ARCHS) == {*_PINNED_ARCHS, (10, 0)}
+    assert set(diffusion_families._FLUX1_REDUCTION_RACE_ARCHS) == {*_PINNED_ARCHS, (10, 0)}
 
 
 @pytest.mark.parametrize("name", _B200_PINNED)
