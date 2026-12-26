@@ -35,6 +35,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { audioWorkflowTab } from "@/features/audio/workflows";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
@@ -62,13 +63,47 @@ import { TILE_HEIGHT, useCreateView } from "./create-store";
 import { type ToolList, TrainButton } from "./create-tools";
 import { useLoadedExampleMarks } from "./example-marks";
 import { useWallStacks } from "./use-wall-stacks";
-import { type WallMedia, hasFavoriteImages } from "./wall-items";
+import {
+  type WallMedia,
+  type WallOrigin,
+  hasFavoriteImages,
+  originOn,
+} from "./wall-items";
 
 const ORIGINS = [
   { value: "all", label: "Created and edited", icon: ImageIcon },
   { value: "created", label: "Created from a prompt", icon: AiMagicIcon },
   { value: "edits", label: "Edits", icon: Edit03Icon },
 ] as const;
+const AUDIO_ORIGINS: {
+  value: WallOrigin;
+  label: string;
+  icon: IconSvgElement;
+}[] = [
+  { value: "all", label: "Every tool", icon: audioWorkflowTab("speak").icon },
+  ...(
+    [
+      ["speak", "Speech"],
+      ["clone", "Cloned voices"],
+      ["edit", "Edited speech"],
+      ["convert", "Converted"],
+      ["music", "Music"],
+      ["separate", "Separated"],
+    ] as const
+  ).map(([value, label]) => ({
+    value,
+    label,
+    icon: audioWorkflowTab(value).icon,
+  })),
+];
+const ORIGIN_NAMES: Partial<Record<WallOrigin, string>> = {
+  created: "From a prompt",
+  ...Object.fromEntries(
+    [...ORIGINS, ...AUDIO_ORIGINS]
+      .filter(({ value }) => value !== "all" && value !== "created")
+      .map(({ value, label }) => [value, label]),
+  ),
+};
 
 export const COMPOSER_MODEL =
   "!h-9 min-w-0 max-w-56 shrink rounded-full !pl-3 !pr-2 @max-[30rem]/composer:!pl-2 @max-[30rem]/composer:!pr-1 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[44rem]/composer:max-w-36 @max-[30rem]/composer:max-w-28 @max-[30rem]/composer:[&_[data-eject-hit]]:!hidden [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden [&>span:last-child]:hidden";
@@ -231,15 +266,13 @@ function TileSize() {
   );
 }
 
-function WallFilter() {
+function WallFilter({ kind }: { kind: MediaRailKind }) {
   const starred = useCreateView((s) => s.starred);
-  const origin = useCreateView((s) => s.origin);
+  const origin = useCreateView((s) =>
+    originOn(s.everything ? null : WALL[kind], s.origin),
+  );
   const showNew = useCreateView((s) => s.showNew);
-  const shown = [
-    starred && "Favorites",
-    origin === "created" && "From a prompt",
-    origin === "edits" && "Edits",
-  ].filter(Boolean);
+  const shown = [starred && "Favorites", ORIGIN_NAMES[origin]].filter(Boolean);
   if (shown.length === 0) return null;
   return (
     <button
@@ -263,7 +296,7 @@ const HEADER_CIRCLE =
 
 function WallMenu({ kind }: { kind: MediaRailKind }) {
   const {
-    origin,
+    origin: asked,
     setOrigin,
     stacked,
     setStacked,
@@ -275,6 +308,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     favorites,
   } = useCreateView();
   const tab = favorites && kind === "images";
+  const origin = originOn(everything && !tab ? null : WALL[kind], asked);
   const shelf = SHELF[kind];
   const any = useWallStacks(true, WALL[kind]).length > 0;
   const page = MEDIA.find(({ value }) => value === kind);
@@ -285,7 +319,13 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       narrowed={starred || origin !== "all"}
       shelf={shelf}
       filter={origin}
-      filters={kind === "images" || everything ? ORIGINS : []}
+      filters={
+        kind === "images" || everything
+          ? ORIGINS
+          : kind === "audio"
+            ? AUDIO_ORIGINS
+            : []
+      }
       onFilter={setOrigin}
       toggles={[
         ...(kind !== "images" || (everything && !tab)
@@ -381,7 +421,7 @@ export function WallControls({
   const open = useCreateView((s) => s.panelOpen);
   return (
     <>
-      {wall ? <WallFilter /> : NO_BUTTON}
+      {wall ? <WallFilter kind={kind} /> : NO_BUTTON}
       {train && <TrainButton {...train} />}
       {wall && <WallMenu kind={kind} />}
       {settings ? !open && <SettingsButton /> : NO_BUTTON}

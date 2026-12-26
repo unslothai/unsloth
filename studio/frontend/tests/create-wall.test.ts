@@ -11,7 +11,7 @@ import { readSrc } from "./helpers/kit.ts";
 register("./bundler-resolver.mjs", import.meta.url);
 const { columnCount, columnSpots, gridSpots, nearView, spotBeside, spotInColumn, wallHeight } =
   await import("../src/features/create/wall-layout.ts");
-const { clockText, finishedItem, pastPromptItems, starredGroups, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
+const { clockText, finishedItem, originOn, pastPromptItems, starredGroups, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
   await import("../src/features/create/wall-items.ts");
 
 const item = (id: string, extra: Partial<LibraryItem> = {}) =>
@@ -189,4 +189,17 @@ test("a split song counts as starred when one of its stems is", () => {
 
 test("a length rounds up into the next minute", () => {
   assert.deepEqual([59.4, 59.6, 119.7, 0.2].map(clockText), ["0:59", "1:00", "2:00", "0:00"]);
+});
+
+test("Audio can show one tool's clips, and another page drops that choice", () => {
+  const clip = (id: string, workflow: string) =>
+    item(id, { audio: { workflow } as LibraryItem["audio"] });
+  const items = [clip("audio:said", "speak"), clip("audio:tune", "music"), item("image:cat")];
+  const shown = ids(wallItems(items, { kind: "audio", origin: originOn("audio", "music") }));
+  assert.deepEqual(shown, ["audio:tune"]);
+  assert.deepEqual(
+    [originOn("image", "music"), originOn("video", "music"), originOn("audio", "edits")],
+    ["all", "all", "all"],
+  );
+  assert.equal(originOn("image", "edits"), "edits");
 });

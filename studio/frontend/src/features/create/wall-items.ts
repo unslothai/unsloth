@@ -6,7 +6,29 @@ import type { LibraryItem } from "@/features/library";
 import { matchesSearch, searchTerms } from "@/lib/search-match";
 
 export type WallMedia = "image" | "video" | "audio";
-export type WallOrigin = "all" | "created" | "edits";
+const AUDIO_TOOLS = [
+  "speak",
+  "clone",
+  "edit",
+  "convert",
+  "music",
+  "separate",
+] as const;
+export type AudioTool = (typeof AUDIO_TOOLS)[number];
+export type WallOrigin = "all" | "created" | "edits" | AudioTool;
+
+const isAudioTool = (origin: WallOrigin) =>
+  AUDIO_TOOLS.some((tool) => tool === origin);
+
+/** One choice is kept for all pages: a page drops the one that is not about what it shows. */
+export function originOn(
+  kind: WallMedia | null,
+  origin: WallOrigin,
+): WallOrigin {
+  const fits =
+    kind === "audio" ? isAudioTool(origin) : kind !== "video" && !isAudioTool(origin);
+  return fits ? origin : "all";
+}
 
 export const wallMedia = (id: string): WallMedia | null => {
   const kind = id.slice(0, id.indexOf(":"));
@@ -108,8 +130,10 @@ export function wallItems(
       if (starred && !starred.has(item.id)) return false;
       if (
         origin !== "all" &&
-        (media !== "image" ||
-          Boolean(item.media?.edited) !== (origin === "edits"))
+        (isAudioTool(origin)
+          ? item.audio?.workflow !== origin
+          : media !== "image" ||
+            Boolean(item.media?.edited) !== (origin === "edits"))
       )
         return false;
       return matchesSearch(terms, wallPrompt(item), item.name);

@@ -96,6 +96,7 @@ import {
   type WallMedia,
   clockText,
   finishedItem,
+  originOn,
   starredGroups,
   tileMembers,
   tileMoves,
@@ -699,8 +700,10 @@ export function MediaWall({
   const status = useLibraryStore((s) => s.status);
   const refresh = useLibraryStore((s) => s.refresh);
   const favorites = useLibraryFavoritesStore((s) => s.ids);
-  const origin = useCreateView((s) => s.origin);
   const tab = useCreateView((s) => s.favorites) && kind === "image";
+  const origin = useCreateView((s) =>
+    originOn(s.everything && !tab ? null : kind, s.origin),
+  );
   const starred = useCreateView((s) => s.starred) || tab;
   const openFavorites = useCreateView((s) => s.setFavorites);
   const showNew = useCreateView((s) => s.showNew);
