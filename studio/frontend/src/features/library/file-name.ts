@@ -29,6 +29,26 @@ function clean(name: string): string {
   return out.replace(/[. ]+$/, "").trim();
 }
 
+function fitFileName(stem: string, suffix: string, counter = ""): string {
+  if (utf8.encode(suffix).length + counter.length >= MAX_NAME_BYTES) {
+    // A suffix this long is part of the title, rather than a usable extension.
+    stem += suffix;
+    suffix = "";
+  }
+  const budget = MAX_NAME_BYTES - utf8.encode(suffix).length - counter.length;
+  if (utf8.encode(stem).length > budget) {
+    let cut = "";
+    let bytes = 0;
+    for (const char of stem) {
+      bytes += utf8.encode(char).length;
+      if (bytes > budget) break;
+      cut += char;
+    }
+    stem = clean(cut) || FALLBACK_STEM.slice(0, budget);
+  }
+  return `${stem}${counter}${suffix}`;
+}
+
 export function libraryFileName(item: {
   name: string;
   fileName?: string;
@@ -41,18 +61,7 @@ export function libraryFileName(item: {
   const [base, suffix] = splitName(name);
   let stem = base.trim() ? base : FALLBACK_STEM;
   if (RESERVED_STEM.test(stem.split(".", 1)[0]!.trim())) stem = `_${stem}`;
-  const budget = MAX_NAME_BYTES - utf8.encode(suffix).length;
-  if (utf8.encode(stem).length > budget) {
-    let cut = "";
-    let bytes = 0;
-    for (const char of stem) {
-      bytes += utf8.encode(char).length;
-      if (bytes > budget && cut) break;
-      cut += char;
-    }
-    stem = clean(cut) || FALLBACK_STEM;
-  }
-  return `${stem}${suffix}`;
+  return fitFileName(stem, suffix);
 }
 
 export function uniqueFileNames(names: string[]): string[] {
@@ -60,7 +69,9 @@ export function uniqueFileNames(names: string[]): string[] {
   return names.map((name) => {
     const [stem, suffix] = splitName(name);
     let candidate = name;
-    for (let n = 2; taken.has(candidate.toLowerCase()); n++) candidate = `${stem} (${n})${suffix}`;
+    for (let n = 2; taken.has(candidate.toLowerCase()); n++) {
+      candidate = fitFileName(stem, suffix, ` (${n})`);
+    }
     taken.add(candidate.toLowerCase());
     return candidate;
   });
