@@ -208,6 +208,7 @@ test("local server arguments lose credentials and still paste as a command", () 
     [["postgresql://me:S3CRET@localhost/app"], ["postgresql://YOUR_VALUE@localhost/app"]],
     [["--header", "X-Team: S3CRET"], ["--header", "X-Team: YOUR_VALUE"]],
     [["--header=X-Team: S3CRET"], ["--header=X-Team: YOUR_VALUE"]],
+    [["--api-key=${KEY:-S3CRET}"], ["--api-key=YOUR_VALUE"]],
     [["--env=API_TOKEN=S3CRET"], ["--env=API_TOKEN=YOUR_VALUE"]],
     [["--config", '{"apiKey":"S3CRET","n":1}'], ["--config", '{"apiKey":"","n":1}']],
     [["--headers", '{"X-Any":"S3CRET"}'], ["--headers", '{"X-Any":""}']],
@@ -218,6 +219,9 @@ test("local server arguments lose credentials and still paste as a command", () 
     ["--from", "git+ssh://git@github.com/org/repo", "server"],
     ["mcp-remote", "https://a.example/mcp", "--header", "Authorization:${AUTH}"],
     ["run", "-i", "-e", "API_TOKEN", "image"],
+    ["API_KEY=${KEY}", "--api-key=${KEY}", "--api-key", "${KEY}", "--env=API_KEY=${KEY}"],
+    ["https://${USER}:${PASS}@a.example/mcp?api_key=${KEY}"],
+    ["--config", '{"apiKey":"${KEY}"}', "--headers", '{"X-Any":"Bearer ${KEY}"}'],
     ["--config", '{ "path": "/tmp", "port": 3 }', "--env=MODE=fast"],
   ];
   const { recipe } = share(

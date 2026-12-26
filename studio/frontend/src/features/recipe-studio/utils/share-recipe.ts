@@ -28,6 +28,9 @@ const VOCABULARY_TOKEN =
 const KNOWN_TOKEN =
   /\b(sk-|hf_|gh[opsu]_|github_pat_|glpat-|gsk_|nvapi-|xox[abps]-|AIza)[\w-]{16,}/g;
 
+// Only names a variable, so it holds no secret. `${NAME:-value}` could.
+const REFERENCE = /^["']?((Bearer|Basic|token)\s+)?(\$\{\w+\}:?)+["']?$/i;
+
 type Json = Record<string, unknown>;
 
 function isObject(value: unknown): value is Json {
@@ -53,14 +56,15 @@ function redactText(text: string): string {
     .replace(
       /([a-z][a-z0-9+.-]*):\/\/([^\s/?#"']+)@/gi,
       (match, scheme: string, login: string) =>
-        /ssh$/i.test(scheme) && !login.includes(":")
+        (/ssh$/i.test(scheme) && !login.includes(":")) || REFERENCE.test(login)
           ? match
           : `${scheme}://${PLACEHOLDER}@`,
     )
     .replace(
       /([?&]?)([\w.-]+)=("[^"]*"|'[^']*'|[^\s&;#"']+)/g,
-      (match, start: string, name: string) =>
-        isSecretName(name) || (start && name === "code")
+      (match, start: string, name: string, value: string) =>
+        !REFERENCE.test(value) &&
+        (isSecretName(name) || (start && name === "code"))
           ? `${start}${name}=${PLACEHOLDER}`
           : match,
     )
@@ -74,14 +78,16 @@ function redactHeaders(headers: Json): Json {
       name,
       HARMLESS_HEADERS.has(name.toLowerCase()) && typeof value === "string"
         ? redactText(value)
-        : "",
+        : typeof value === "string" && REFERENCE.test(value)
+          ? value
+          : "",
     ]),
   );
 }
 
 function redactBody(value: unknown, name = ""): unknown {
   if (typeof value === "string") {
-    return isSecretName(name) ? "" : redactText(value);
+    return isSecretName(name) && !REFERENCE.test(value) ? "" : redactText(value);
   }
   if (Array.isArray(value)) {
     return value.map((entry) => redactBody(entry, name));
@@ -101,17 +107,15 @@ function redactArg(arg: string, flag: string): string {
   if (flag === "--header" || flag === "-H") {
     const [, name, value] = arg.match(/^([^:]+):\s*(.*)$/s) ?? [];
     if (name && !HARMLESS_HEADERS.has(name.trim().toLowerCase())) {
-      return /^(Bearer\s+)?\$\{\w+\}$/i.test(value)
-        ? arg
-        : `${name}: ${PLACEHOLDER}`;
+      return REFERENCE.test(value) ? arg : `${name}: ${PLACEHOLDER}`;
     }
   }
   if (/^--?[\w.-]+$/.test(flag) && isSecretName(flag) && !arg.startsWith("-")) {
-    return PLACEHOLDER;
+    return REFERENCE.test(arg) ? arg : PLACEHOLDER;
   }
   const [, name, value] = arg.match(/^(-{0,2}[\w.-]+)=(.*)$/s) ?? [];
   if (name && isSecretName(name)) {
-    return `${name}=${PLACEHOLDER}`;
+    return REFERENCE.test(value) ? arg : `${name}=${PLACEHOLDER}`;
   }
   if (name?.startsWith("-")) {
     return `${name}=${redactArg(value, name)}`;
