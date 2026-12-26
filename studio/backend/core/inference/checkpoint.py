@@ -535,7 +535,6 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
 
 
 def _completed_turn(messages: list[dict], end: int) -> Optional[tuple[int, ...]]:
-    """The request, the newest tool exchange and the answer; a turn stopped after a result has no answer."""
     answer = end - 1
     if answer < 1:
         return None
@@ -573,9 +572,6 @@ def _older_exchanges(
     estimate_message: Optional[Callable[[dict], int]] = None,
     room: int = 0,
 ) -> list[tuple[int, int]]:
-    """(request, first message kept) for each deeper cut, across earlier turns too.
-    A cut starts at a result shown whole: shortened ones and plain turns only come along.
-    ``estimate_message`` ends the walk once it is clearly past ``room``."""
     if len(span) < 2:
         return []
     request, end = span[0], span[1]

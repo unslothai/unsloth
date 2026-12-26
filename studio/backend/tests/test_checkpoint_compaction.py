@@ -545,7 +545,6 @@ def test_a_followup_reset_keeps_the_newest_calls_of_a_long_turn(between):
     assert target // 4 < report["prompt_tokens_after"] == count(fitted) < target // 2
     shown = [m for m in fitted if m["role"] != "system"]
     assert shown[0] == turn[0] and shown[-1] == branch[-1]
-    # One unbroken run of whole exchanges up to the newest message.
     assert shown[1:] == branch[len(branch) - len(shown) + 1 :]
     assert len(_kept(shown)) > 10
 
