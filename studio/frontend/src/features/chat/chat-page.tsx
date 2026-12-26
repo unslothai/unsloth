@@ -4042,11 +4042,12 @@ export function ChatPage({
     if (!active || linkOpening || openedRef.current) return;
     openedRef.current = true;
     const { new: draft, thread, compare, project, live } = search;
-    // An address that opens the editor preview opens it in the chat it finds.
-    if (incognito && !draft && !thread && !compare && !project && !live) {
+    // One that opens the editor preview opens it in the chat it finds, and a chat already written in stays.
+    const started = activeThreadId !== null && isThreadIncognito(activeThreadId);
+    if (incognito && !draft && !thread && !compare && !project && !live && !started) {
       void navigate({ to: "/chat", search: { new: createThreadNonce() }, replace: true });
     }
-  }, [active, incognito, linkOpening, navigate, search]);
+  }, [active, activeThreadId, incognito, linkOpening, navigate, search]);
 
   // A comparison first renders with the last chat's tabs, whose pages must not be drawn in both panels.
   const browserOpen = useBrowserStore(

@@ -318,6 +318,10 @@ test("a shared link being opened keeps its address, and a dismissed one leaves t
   followed.show(null, { new: "shared" });
   followed.shareLink(null);
   assert.deepEqual(followed.address(), { new: "shared" });
+  const written = openChat({}, ["t"], true, true, { id: "shared" });
+  written.show("t");
+  written.shareLink(null);
+  assert.deepEqual(written.address(), {}, "a message sent meanwhile stays on screen");
   const dismissed = openChat({}, [], true, true, { id: "shared" });
   dismissed.shareLink(null);
   assert.ok(dismissed.address().new);
