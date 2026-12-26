@@ -5982,6 +5982,7 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	height: var(--slider-thumb-size);
 	background: transparent;
 	cursor: pointer;
+	touch-action: pan-y;
 }
 
 .native-range:disabled {

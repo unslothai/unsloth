@@ -11928,6 +11928,18 @@ def reply_workdir(session_id: str) -> str:
     return resolve_sandbox_workdir(session)
 
 
+def recorded_workdir(session_id: str) -> "str | None":
+    """Where the project folder a reply names is, or was: its file history outlives it."""
+    session, named = split_folder_session(session_id)
+    project = _project_of_session(session) if named not in (None, "managed") else None
+    for folder in project["folders"][int(named) :][:1] if project else ():
+        if folder["workingFolder"] and _api_host_access_refused():
+            return None
+        if not folder.get("unsure"):
+            return folder["workingFolder"] or project["sandboxPath"]
+    return None
+
+
 def reply_session(session_id: str, name: str) -> str:
     from storage.studio_db import ProjectWorkspaceUnavailableError
 
@@ -17502,6 +17514,7 @@ def _build_rag_autoinject(
                     top_k = 1,
                     min_dense_score = floor,
                     mode = "dense",
+                    column_names = False,
                 )
             )
         except Exception:  # noqa: BLE001 - an unavailable dense leg keeps the plain top-k

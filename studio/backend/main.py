@@ -2317,6 +2317,7 @@ app.add_middleware(
         "X-Unsloth-Conflict-Kind",
         "X-Unsloth-Chat-Revision",
         "X-Unsloth-Refusal",
+        "X-Unsloth-File-Changed",
         "x-typesafe-request-id",
         "X-Unsloth-Monitor-ID",
         "Retry-After",
@@ -2759,9 +2760,14 @@ async def health_check(request: Request, detect_hardware: bool = False):
 
 
 @app.get("/api/studio/install-source")
-def studio_install_source(_current_subject: str = Depends(get_current_subject)):
+def studio_install_source(
+    _current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
     """Return source-aware install metadata without remote update checks."""
-    return get_studio_install_source_status(UNSLOTH_VERSION)
+    return redact_inventory_host_paths(
+        get_studio_install_source_status(UNSLOTH_VERSION), via_api_key = via_api_key
+    )
 
 
 @app.get("/api/studio/update-status")

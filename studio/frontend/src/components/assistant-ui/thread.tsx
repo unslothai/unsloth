@@ -380,6 +380,7 @@ import { PermissionModeComposerPill } from "@/features/chat/permission-mode-sele
 import {
   codeToolsOn,
   useChatRuntimeStore,
+  withChatOwnedSettings,
   withDeepResearchSpent,
 } from "@/features/chat/stores/chat-runtime-store";
 import {
@@ -4596,6 +4597,7 @@ const Composer: FC<{
       {
         deferModelResolution,
         chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
+        chatThinking: withChatOwnedSettings(chatStateAtQueueStart).reasoningEnabled,
         modelIntent: persistChatModelSelection.intent(),
       },
     );
@@ -8687,7 +8689,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
       <span className="min-w-0 flex-1 text-muted-foreground">
         {t(incompleteNoticeKey(reason))}{remedy ? ` ${t(remedy)}` : ""}
       </span>
-      {remedy ? null : (
+      {remedy && !(reason === "repeating" && resumable) ? null : (
         <Button
           type="button"
           size="sm"
