@@ -61,6 +61,8 @@ _INTERRUPTED_THOUGHT = "[Reasoning interrupted by the context limit.]"
 MAX_TOKENS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_TOKENS", "1024"))
 MAX_FRACTION = float(os.environ.get("UNSLOTH_CHECKPOINT_MAX_FRACTION", "0.10"))
 MAX_ITEMS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_ITEMS", "8"))
+# Share of the prompt a reset gives the newest earlier exchanges. More would leave the next reset close.
+_HISTORY_FRACTION = 1 / 3
 
 _CALENDAR_SERIES = {
     name.casefold(): kind
@@ -533,11 +535,13 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
 
 
 def _completed_turn(messages: list[dict], end: int) -> Optional[tuple[int, ...]]:
+    """The request, the newest tool exchange and the answer; a turn stopped after a result has no answer."""
     answer = end - 1
     if answer < 1:
         return None
     reply = messages[answer]
-    if (
+    stopped = reply.get("role") == "tool"
+    if not stopped and (
         reply.get("role") != "assistant"
         or reply.get("tool_calls")
         or _has_non_text_part(reply)
@@ -552,48 +556,72 @@ def _completed_turn(messages: list[dict], end: int) -> Optional[tuple[int, ...]]
             return None
     else:
         return None
-    results = answer
+    last = results = end if stopped else answer
     while results - 1 > request and messages[results - 1].get("role") == "tool":
         results -= 1
     call = results - 1
-    if results == answer or call <= request or not messages[call].get("tool_calls"):
-        return request, answer
-    return request, *range(call, answer + 1)
+    if results == last or call <= request or not messages[call].get("tool_calls"):
+        return None if stopped else (request, answer)
+    return request, *range(call, end)
 
 
-def _older_exchanges(messages: list[dict], span: tuple[int, ...]) -> list[int]:
-    if len(span) <= 2:
+def _older_exchanges(
+    messages: list[dict],
+    span: tuple[int, ...],
+    result_chars: int,
+    alive: set[int] = frozenset(),
+    estimate_message: Optional[Callable[[dict], int]] = None,
+    room: int = 0,
+) -> list[tuple[int, int]]:
+    """(request, first message kept) for each deeper cut, across earlier turns too.
+    A cut starts at a result shown whole: shortened ones and plain turns only come along.
+    ``estimate_message`` ends the walk once it is clearly past ``room``."""
+    if len(span) < 2:
         return []
-    starts = []
-    end = span[1]
-    while end > span[0] + 1 and len(starts) < MAX_ITEMS:
-        start = end
-        while start > span[0] + 1 and messages[start - 1].get("role") == "tool":
+    request, end = span[0], span[1]
+    newest = [row for row in messages[end : span[-1] + 1] if row.get("role") == "tool"]
+    cuts = []
+    if any(_RESTATED_RESULT_CHARS < len(_text_of(row)) <= result_chars for row in newest):
+        cuts.append((request, end))
+    spent = 0
+    while True:
+        if end == request + 1:
+            earlier = _completed_turn(messages, request)
+            if earlier is None or _has_non_text_part(messages[earlier[0]]):
+                break
+            request, start = earlier[0], earlier[1]
+        else:
+            start = end
+            while messages[start - 1].get("role") == "tool":
+                start -= 1
             start -= 1
-        if start == end or start == span[0] + 1:
-            break
-        call = messages[start - 1]
-        results = messages[start:end]
-        if call.get("role") != "assistant" or any(
-            _has_non_text_part(row) or len(_text_of(row)) > _RESTATED_RESULT_CHARS
-            for row in results
-        ):
-            break
-        calls = call.get("tool_calls") or []
-        if len(calls) != len(results) or not all(isinstance(item, dict) for item in calls):
-            break
-        ids = [item.get("id") for item in calls]
+            if start <= request or start == end - 1:
+                break
+        calls = messages[start].get("tool_calls") or []
+        results = [row for row in messages[start + 1 : end] if row.get("role") == "tool"]
+        ids = [call.get("id") if isinstance(call, dict) else None for call in calls]
         if not all(ids) or ids != [row.get("tool_call_id") for row in results]:
             break
-        end = start - 1
-        starts.append(end)
-    return starts
+        if any(id(message) in alive for message in (messages[request], *messages[start:end])):
+            break
+        if any(not _too_long(row, result_chars) for row in results):
+            cuts.append((request, start))
+        if estimate_message is not None:
+            spent += sum(
+                estimate_message(row)
+                for row in messages[start:end]
+                if row.get("role") != "tool" or not _too_long(row, result_chars)
+            )
+            if spent > 2 * room:
+                break
+        end = start
+    return cuts
 
 
 def _recap_forms(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, ...]]:
     """Smaller forms: arguments can stay large, and a long reply must not cost its picture the place."""
     forms = [span]
-    if len(span) > 2:
+    if len(span) > 2 and messages[span[-1]].get("role") != "tool":
         forms.append((span[0], span[-1]))
     if len(span) > 1 and _has_image(messages[span[0]]):
         forms.append((span[0],))
@@ -660,7 +688,7 @@ def _recap_turns(
             continue
         end = starts[position + 1] if position + 1 < len(starts) else edge
         span = _completed_turn(messages, end)
-        if span is None or span[0] != start:
+        if span is None or span[0] != start or messages[span[-1]].get("role") == "tool":
             span = picture(start)
         if turns and start in turns[0]:
             break
@@ -671,26 +699,37 @@ def _recap_turns(
 
 
 _RESTATED_RESULT_CHARS = 1024
-_RESTATED_RESULT = "[Output compacted to save room; the answer that follows was written from it.]"
+_ELIDED = "[Output compacted to save room"
+_RESTATED_RESULT = f"{_ELIDED}; the answer that follows was written from it.]"
 
 
-def _result_excerpt(message: dict) -> str:
+def _too_long(result: dict, result_chars: int) -> bool:
+    return _has_non_text_part(result) or len(_text_of(result)) > result_chars
+
+
+def _result_excerpt(message: dict, note: str) -> str:
     if _has_non_text_part(message):
-        return _RESTATED_RESULT
+        return note
     tail = _text_of(message)[-384:]
     if re.search(r"(?i)(?:error\b|failed\b|\.unsloth_tool_output/)", tail):
-        return _RESTATED_RESULT + "\n[End of output]\n" + tail
-    return _RESTATED_RESULT
+        return note + "\n[End of output]\n" + tail
+    return note
 
 
-def _restated(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, dict]]:
+def _restated(
+    messages: list[dict],
+    span: tuple[int, ...],
+    result_chars: int = _RESTATED_RESULT_CHARS,
+) -> list[tuple[int, dict]]:
     copies = [dict(messages[index]) for index in span]
     if len(span) > 2:
-        exchange, _ = compact_completed_tool_arguments(copies[1:-1])
-        copies[1:-1] = [
-            {**message, "content": _result_excerpt(message)}
-            if message.get("role") == "tool"
-            and (_has_non_text_part(message) or len(_text_of(message)) > _RESTATED_RESULT_CHARS)
+        stopped = copies[-1].get("role") == "tool"
+        end = len(copies) - (not stopped)
+        note = f"{_ELIDED}.]" if stopped else _RESTATED_RESULT
+        exchange, _ = compact_completed_tool_arguments(copies[1:end])
+        copies[1:end] = [
+            {**message, "content": _result_excerpt(message, note)}
+            if message.get("role") == "tool" and _too_long(message, result_chars)
             else dict(message)
             for message in exchange
         ]
@@ -702,6 +741,7 @@ def _with_turns(
     kept: list[dict],
     spans: list[tuple[int, ...]],
     gap: str = _OMITTED_TOOL_EXCHANGE,
+    result_chars: int = _RESTATED_RESULT_CHARS,
 ) -> list[dict]:
     """Copies: the originals still count as compacted, so the boundary keeps the reset's depth."""
     order = {id(message): index for index, message in enumerate(messages)}
@@ -713,7 +753,7 @@ def _with_turns(
         last = order.get(id(message), last)
         rows.append((last, len(rows), message))
     for span in spans:
-        for position, copy in _restated(messages, span):
+        for position, copy in _restated(messages, span, result_chars):
             rows.append((position, len(rows), copy))
     out: list[dict] = []
     for _, _, message in sorted(rows, key = lambda row: row[:2]):
@@ -1045,6 +1085,7 @@ def fit_checkpoint_context(
         kept: list[dict],
         spans: list[tuple[int, ...]] = (),
         with_block: bool = True,
+        result_chars: int = _RESTATED_RESULT_CHARS,
     ) -> tuple[list[dict], str]:
         if spans:
             gap = (
@@ -1052,7 +1093,7 @@ def fit_checkpoint_context(
                 if recovering_thought and force_reset
                 else _OMITTED_TOOL_EXCHANGE
             )
-            kept = _with_turns(messages, kept, spans, gap)
+            kept = _with_turns(messages, kept, spans, gap, result_chars)
         if pinned_instruction:
             return kept, ""
         if not with_block:
@@ -1134,17 +1175,23 @@ def fit_checkpoint_context(
         retained = 0
         if chosen and chosen[0] == spans[0] and exchanges != 0:
             span = chosen[0]
-            starts = _older_exchanges(messages, span)
+            room = int(prompt_target * _HISTORY_FRACTION)
+            # From the window alone, so a replay shows the same text.
+            result_chars = max(_RESTATED_RESULT_CHARS, room)
+            alive = {id(message) for message in kept}
             if exchanges is None:
-                low, high = 0, len(starts)
-                limit = min(line, settled[2] + prompt_target // 6)
+                cuts = _older_exchanges(messages, span, result_chars, alive, estimate_message, room)
+                low, high = 0, len(cuts)
+                limit = min(line, settled[2] + room)
             else:
-                low, high = exchanges - 1, min(exchanges, len(starts))
+                cuts = _older_exchanges(messages, span, result_chars, alive)
+                low, high = exchanges - 1, min(exchanges, len(cuts))
                 limit = line
             while low < high:
                 mid = (low + high) // 2
-                grown = (span[0], *range(starts[mid], span[-1] + 1))
-                candidate, text = _project(kept, [grown, *chosen[1:]], with_block)
+                request, start = cuts[mid]
+                grown = (request, *range(start, span[-1] + 1))
+                candidate, text = _project(kept, [grown, *chosen[1:]], with_block, result_chars)
                 try:
                     cost = count_tokens(candidate)
                 except (RuntimeError, ValueError):

@@ -490,10 +490,98 @@ def test_keep_recent_evidence_with_its_call_and_the_plan(replay):
     tools = [m for index in range(30) for m in _exchange(index, f"Job {index}: " + "x" * 390)]
     branch = [request, *tools, answer, followup]
     fitted, report = _fit(branch, sticky_dropped = len(branch) - 1 if replay else 0)
-    assert fitted == [request, *tools[-4:], answer, followup]
+    assert fitted == [request, *tools[-8:], answer, followup]
     assert report["prompt_tokens_after"] == count(fitted)
     assert report["checkpoint_started"] is not replay
     assert report["dropped_messages"] == len(branch) - 1
+
+
+def _long_turn(calls, size = 900):
+    request = {"role": "user", "content": "Track down the GUI bug."}
+    answer = {"role": "assistant", "content": "The resize handler repaints twice. Commit it next."}
+    work = []
+    for index in range(calls):
+        call, result = _exchange(index, f"key_{index} " + "x" * size)
+        work += [{**call, "content": f"Finding {index}."}, result]
+    return [request, *work, answer]
+
+
+def _kept(rows):
+    return [m["tool_call_id"] for m in rows if m["role"] == "tool"]
+
+
+def test_a_followup_reset_keeps_the_calls_of_a_turn_the_user_stopped():
+    stopped = _long_turn(150, size = 4000)[:-1]
+    branch = [*stopped, {"role": "user", "content": "Stop. Commit what you have."}]
+    fitted, report = _fit(branch, context_length = 65536, max_tokens = None)
+    shown = [m for m in fitted if m["role"] != "system"]
+    assert report["fits"] and len(_kept(shown)) > 10
+    assert shown == [stopped[0], *branch[len(branch) - len(shown) + 1 :]]
+
+
+def test_a_followup_reset_keeps_the_only_result_of_the_turn_before():
+    turn = _long_turn(1, size = 8000)
+    branch = [*_long_turn(100, size = 4000)[:-1], *turn, {"role": "user", "content": "Go on."}]
+    fitted, _ = _fit(branch, context_length = 65536, max_tokens = None)
+    assert turn[2] in fitted
+
+
+@pytest.mark.parametrize("between", ["nothing", "a plain turn", "a short tool turn"])
+def test_a_followup_reset_keeps_the_newest_calls_of_a_long_turn(between):
+    turn = _long_turn(150, size = 4000)
+    if between == "a plain turn":
+        turn += [{"role": "user", "content": "Nice."}, {"role": "assistant", "content": "Thanks."}]
+    if between == "a short tool turn":
+        turn += [
+            {"role": "user", "content": "Run git status."},
+            *_exchange(150, "clean"),
+            {"role": "assistant", "content": "Clean."},
+        ]
+    branch = [*turn, {"role": "user", "content": "Make a commit."}]
+    options = {"context_length": 65536, "max_tokens": None}
+    fitted, report = _fit(branch, **options)
+    target = 65536 - 65536 // 4
+    assert report["checkpoint_started"] and report["fits"]
+    assert target // 4 < report["prompt_tokens_after"] == count(fitted) < target // 2
+    shown = [m for m in fitted if m["role"] != "system"]
+    assert shown[0] == turn[0] and shown[-1] == branch[-1]
+    # One unbroken run of whole exchanges up to the newest message.
+    assert shown[1:] == branch[len(branch) - len(shown) + 1 :]
+    assert len(_kept(shown)) > 10
+
+    reply = {"role": "assistant", "content": "Committed."}
+    later = [*branch, reply, {"role": "user", "content": "Now push."}]
+    replayed, again = _fit(
+        later,
+        **options,
+        sticky_dropped = report["dropped_messages"],
+        sticky_exchanges = report["boundary_exchanges"],
+    )
+    assert not again["checkpoint_started"] and replayed[: len(fitted)] == fitted
+
+
+def test_a_result_too_long_to_show_does_not_end_the_calls_kept_before_it():
+    turn = _long_turn(150)
+    turn[2 * 145 + 2]["content"] = "y" * 200_000
+    turn.append({"role": "user", "content": "Commit."})
+    fitted, _ = _fit(turn, context_length = 65536, max_tokens = None)
+    results = {m["tool_call_id"]: m["content"] for m in fitted if m["role"] == "tool"}
+    assert results["call-145"] == checkpoint._RESTATED_RESULT
+    assert results["call-144"].startswith("key_144 ") and "call-120" in results
+
+
+def test_the_walk_back_stops_at_a_pinned_turn_and_at_a_picture():
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,cGljdHVyZQ=="}}
+    for case in ("pinned", "picture"):
+        first = _long_turn(4)
+        if case == "picture":
+            first[0]["content"] = [{"type": "text", "text": "Look."}, picture]
+        call, result = _exchange(9, "ok")
+        rows = [*first, {"role": "user", "content": "Go on."}, call, result]
+        rows += [{"role": "assistant", "content": "Done."}, {"role": "user", "content": "More."}]
+        span = checkpoint._completed_turn(rows, len(rows) - 1)
+        alive = {id(first[0])} if case == "pinned" else set()
+        assert checkpoint._older_exchanges(rows, span, 4096, alive) == []
 
 
 def test_keep_the_plan_over_one_old_live_exchange():
@@ -685,12 +773,16 @@ def test_a_reset_restates_the_previous_turn_only_when_it_can(case):
         # Recall takes the room the reset leaves; none is held back from the restated turn.
         turn = _restated(request, _exchange(1, "log " * 2000), answer)
         assert [m for m in fitted if m["role"] != "system"] == [*turn, followup]
+    elif case == "unanswered":
+        call, result = _exchange(1, "[Output compacted to save room.]")
+        assert [m for m in fitted if m["role"] != "system"] == [request, call, result, followup]
     elif case == "template":
         # The template rejects the restated exchange, not the bare request and answer.
         assert [m for m in fitted if m["role"] != "system"] == [request, answer, followup]
     else:
         assert [m for m in fitted if m["role"] != "system"] == [followup]
-    assert reset["kept_turns"] == (case in ("newer_plain_turn", "media", "reserve", "template"))
+    kept = ("newer_plain_turn", "media", "reserve", "template", "unanswered")
+    assert reset["kept_turns"] == (case in kept)
 
 
 def test_a_reset_inside_a_tool_loop_leaves_room_for_the_next_tool_call():
