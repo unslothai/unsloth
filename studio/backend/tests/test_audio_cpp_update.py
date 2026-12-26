@@ -76,6 +76,7 @@ def managed(monkeypatch, tmp_path):
     monkeypatch.setattr(aupd, "_installer_script", lambda: script)
     monkeypatch.setattr(audio_cpp_freshness, "latest_published_release", latest)
     monkeypatch.setattr(audio_cpp_freshness, "latest_release_assets", assets)
+    monkeypatch.setattr(audio_cpp_freshness, "_release_failed_at", {})
     monkeypatch.setattr(aupd.platform, "system", lambda: "Linux")
     monkeypatch.setattr(aupd.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(aupd._installer(), "detect_accelerator", lambda: "cpu")

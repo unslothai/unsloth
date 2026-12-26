@@ -377,7 +377,12 @@ def _perturb_trainable(model):
 
 def _merged_state(model):
     import copy
-    return {k: v.clone() for k, v in copy.deepcopy(model).merge_and_unload().state_dict().items()}
+
+    # The sync rounds to nearest; a merge for a saved model may round otherwise.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
+        merged = copy.deepcopy(model).merge_and_unload().state_dict()
+    return {k: v.clone() for k, v in merged.items()}
 
 
 def _base_mlp():

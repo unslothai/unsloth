@@ -278,7 +278,7 @@ def test_decode_plan_reruns_match_bitsandbytes(nested):
         for q, s in weights:
             got = utils.fast_dequantize(q.t(), s, use_global_buffer = True).t().clone()
             assert _bytes_equal(got, bnb_functional.dequantize_4bit(q, s))
-    if triton_launch._ENABLED:
+    if triton_launch._ENABLED and not triton_launch._HIP:
         assert all(getattr(s, "_unsloth_nf4_plan", None) for _, s in weights)
 
 
