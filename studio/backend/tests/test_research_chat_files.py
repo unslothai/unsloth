@@ -994,6 +994,25 @@ def test_an_edit_another_chats_call_records_first_is_still_this_chats(chats, mon
     assert _files_in(prompts) == _block("report.md", ARTICLE.replace("Peter", "Paul"))
 
 
+@pytest.mark.parametrize("saved_again", [False, True])
+def test_a_report_saved_before_returning_to_a_project(chats, monkeypatch, saved_again):
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.move("thread-1", "p1")
+    chats.edit("thread-1", "report.md", ARTICLE)
+    chats.move("thread-1", None)
+    chats.edit("thread-2", "report.md", "LOTUS-184", old = "BIRCH-114")
+    chats.move("thread-1", "p1")
+    folder = chats.folder("project-p1")
+    assert (folder / "report (2).md").read_text() == ARTICLE
+    if saved_again:
+        chats.edit("thread-1", "report.md", "FIR-101", old = "LOTUS-184")
+    prompts, _ = _research(monkeypatch, _made("report.md", session = "project-p1"))
+    expected = "FIR-101" if saved_again else "BIRCH-114"
+    assert expected in _files_in(prompts)
+    assert "LOTUS-184" not in _files_in(prompts)
+
+
 def test_the_numbered_copy_of_an_attachment_is_read_after_a_move_back(chats, monkeypatch):
     chats.project("p1")
     chats.chat("thread-2", "p1")

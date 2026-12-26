@@ -544,14 +544,14 @@ def _moved_name(thread_id: str, copies: dict, session: str, name: str) -> str:
 
 def _saved_names(
     thread_id: str, copies: dict, reply: dict, session: str, project: dict
-) -> list[str]:
+) -> list[tuple[str, ...]]:
     from core.inference.tools import _ATTACHMENTS_DIR
     from core.rag.config import DOCUMENT_UPLOAD_EXTS, SUPPORTED_UPLOAD_EXTS
     from core.rag.conversation_archive import _sandbox_wrapper
 
     kinds = SUPPORTED_UPLOAD_EXTS | DOCUMENT_UPLOAD_EXTS | {".csv", ".tsv"}
     content = reply.get("content")
-    names: list[str] = []
+    names: list[tuple[str, ...]] = []
     for part in reversed(content if isinstance(content, list) else []):
         result = part.get("result") if isinstance(part, dict) else None
         if not _sandbox_wrapper(result, part.get("toolName")):
@@ -561,15 +561,23 @@ def _saved_names(
             saved.append(edit[1])
         ran_in = result["sessionId"], result.get("folder", project.get("unmarkedFolder"))
         here = ran_in == (session, project.get("folder"))
-        if ran_in[0] != session:
-            names += [_moved_name(thread_id, copies, ran_in[0], name) for name in saved]
-        else:
-            names += [name if here else copies.get(name, "") for name in saved]
-    return [
-        name
-        for name in dict.fromkeys(names)
-        if os.path.splitext(name)[1].lower() in kinds and not name.startswith(_ATTACHMENTS_DIR)
-    ][:_MAX_MADE_FILES]
+        for name in saved:
+            if ran_in[0] != session:
+                moved = _moved_name(thread_id, copies, ran_in[0], name)
+            else:
+                moved = copies.get(name, "")
+            candidates = (name, moved) if here and name != moved else (moved,)
+            choices = tuple(
+                path
+                for path in candidates
+                if os.path.splitext(path)[1].lower() in kinds
+                and not path.startswith(_ATTACHMENTS_DIR)
+            )
+            if choices and choices not in names:
+                names.append(choices)
+                if len(names) == _MAX_MADE_FILES:
+                    return names
+    return names
 
 
 def _message_attachments(message: dict):
@@ -620,11 +628,15 @@ def _read_chat_files(
                 read.add(name)
     if len(branch) < 2 or any(map(_message_pictures, branch[:3])):
         return
-    for name in _saved_names(thread_id, copies, branch[1], session, project):
-        if name in read:
-            continue
-        if time.monotonic() < until and (text := _chat_file(thread_id, session, name, name)):
-            made[text] = name
+    for choices in _saved_names(thread_id, copies, branch[1], session, project):
+        for name in choices:
+            if name in read or time.monotonic() >= until:
+                break
+            text = _chat_file(thread_id, session, name, name)
+            if text is not None:
+                if text:
+                    made[text] = name
+                break
 
 
 def _research_attachments(
