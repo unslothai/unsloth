@@ -462,7 +462,6 @@ _CPU_RETRY_CODES = frozenset({"out_of_memory", "gpu_unavailable"})
 
 
 def _with_experts_on_disk(entry: AudioCppModel, served: AudioCppModel) -> Optional[AudioCppModel]:
-    """The GPU keeps a small cache of experts and reads the rest from the model file."""
     if "disk_experts" not in offload_options(entry):
         return None
     options = dict(served.model_options or {})
