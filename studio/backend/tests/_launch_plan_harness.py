@@ -2663,6 +2663,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["disable_vision"] = True
     if "spec" in prof:
         req_kw["speculative_type"] = prof["spec"]
+    if "depth" in prof:
+        req_kw["spec_draft_n_max"] = prof["depth"]
     request = LoadRequest(**req_kw)
     cfg_kw = dict(model_id = model_path, hf_token = None, owner_session = True, require_llama_server = True)
     csig = inspect.signature(ModelConfig.from_identifier).parameters
