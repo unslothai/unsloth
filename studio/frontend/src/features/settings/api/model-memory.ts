@@ -15,10 +15,8 @@ export type ModelMemorySettings = {
   defaultKeepResident: boolean;
   defaultNoRamReserve: boolean;
   mlockActive: boolean;
-  /** False when the model is fully on a discrete GPU, so nothing in host RAM to lock. */
   mlockApplicable: boolean;
   reloadRequired: boolean;
-  /** Soft RLIMIT_MEMLOCK; null means unlimited or N/A. */
   memlockLimitBytes: number | null;
 };
 
@@ -42,7 +40,6 @@ type ApiModelMemorySettings = {
 };
 
 let inFlightModelMemory: Promise<ModelMemorySettings> | null = null;
-// Bumped by every forced read so a displaced read stops publishing to other subscribers.
 let modelMemoryGeneration = 0;
 
 export function subscribeModelMemorySettings(
@@ -62,14 +59,12 @@ function fromApi(settings: ApiModelMemorySettings): ModelMemorySettings {
     defaultKeepResident: settings.default_keep_resident,
     defaultNoRamReserve: settings.default_no_ram_reserve,
     mlockActive: settings.mlock_active,
-    // Older backends omit this; do not claim nothing is lockable.
     mlockApplicable: settings.mlock_applicable ?? true,
     reloadRequired: settings.reload_required,
     memlockLimitBytes: settings.memlock_limit_bytes,
   };
 }
 
-// No cache: reloadRequired and memlockLimitBytes go stale on any load or swap.
 function publishModelMemory(settings: ModelMemorySettings) {
   window.dispatchEvent(
     new CustomEvent(MODEL_MEMORY_EVENT, { detail: settings }),
@@ -80,7 +75,6 @@ function publishModelMemory(settings: ModelMemorySettings) {
 async function fetchModelMemorySettings(): Promise<ModelMemorySettings> {
   const res = await authFetch("/api/settings/model-memory");
   if (res.status === 404) {
-    // A caller deciding whether to skip a load treats "no such setting" and "could not ask" oppositely.
     throw new SettingsRouteAbsentError("/api/settings/model-memory");
   }
   if (!res.ok) {
@@ -91,8 +85,6 @@ async function fetchModelMemorySettings(): Promise<ModelMemorySettings> {
   return fromApi(await res.json());
 }
 
-/** Always refetches; concurrent calls share one request unless `force`, which a caller deciding
- * whether to reload needs so it never gets a read that predates a save or model change. */
 export async function loadModelMemorySettings(
   options: { force?: boolean } = {},
 ) {
@@ -103,13 +95,11 @@ export async function loadModelMemorySettings(
   const generation = modelMemoryGeneration;
   inFlightModelMemory ??= fetchModelMemorySettings()
     .then((settings) =>
-      // A displaced read is already known stale; publishing it would repaint subscribers out of order.
       generation === modelMemoryGeneration
         ? publishModelMemory(settings)
         : settings,
     )
     .finally(() => {
-      // Only the current request owns the slot, or the next caller opens a third request.
       if (generation === modelMemoryGeneration) {
         inFlightModelMemory = null;
       }
@@ -137,7 +127,6 @@ export async function updateModelMemorySettings(
       await readFastApiError(res, "Failed to update model memory settings"),
     );
   }
-  // Residency vetoes the idle-unload TTL, so the auto-switch cache's idleUnloadActive is stale.
   invalidateOpenAIAutoSwitchSettings();
   return publishModelMemory(fromApi(await res.json()));
 }

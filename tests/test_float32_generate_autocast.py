@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""CUDA enables a float32 autocast instead of rejecting it, so float32 models need enabled=False."""
 
 import ast
 import sys
@@ -21,7 +8,7 @@ from pathlib import Path
 import pytest
 from real_accelerator import (
     has_real_cuda,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +19,6 @@ SRC = VISION.read_text(encoding = "utf-8")
 
 
 def _the_autocaster_call():
-    """Found by AST shape, so an edit above cannot retarget the UNSLOTH_FORCE_FLOAT32 autocaster."""
     for node in ast.walk(ast.parse(SRC)):
         if not isinstance(node, ast.Assign):
             continue
@@ -59,7 +45,6 @@ def test_the_generate_autocaster_is_gated_on_a_dtype_it_can_use():
 
 
 def test_the_forced_float16_branch_is_left_alone():
-    """UNSLOTH_FORCE_FLOAT32 builds a float16 autocaster on purpose."""
     assert "dtype = torch.float16)" in SRC
 
 
@@ -77,7 +62,6 @@ def test_the_gate_by_execution(dtype, expected):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
 def test_cuda_really_does_accept_float32_as_an_autocast_dtype():
-    """If torch rejects or ignores float32 autocast, the fix above is no longer load-bearing."""
     with torch.autocast(device_type = "cuda", dtype = torch.float32):
         assert torch.is_autocast_enabled("cuda") is True
         assert torch.get_autocast_dtype("cuda") == torch.float32

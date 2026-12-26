@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import * as csvExport from "../src/features/chat/utils/csv-export.ts";
 import { parseCsv } from "../src/features/chat/utils/csv-parse.ts";
 

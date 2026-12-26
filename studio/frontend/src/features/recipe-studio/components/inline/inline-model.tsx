@@ -67,7 +67,6 @@ export function InlineModel(props: InlineModelProps): ReactElement {
     );
   }
 
-  // Mirror the dialog path's local-aware provider sync without the legacy "local" placeholder.
   const localNames = props.localProviderNames ?? new Set<string>();
   const modelConfig = props.config;
   const isLinkedToLocal = localNames.has(modelConfig.provider);
@@ -178,7 +177,7 @@ export function InlineModel(props: InlineModelProps): ReactElement {
             className="nodrag h-8 w-full text-xs"
             type="number"
             placeholder="0.7"
-            value={modelConfig.inference_temperature ?? ""}
+            value={modelConfig.inference_temperature?.replace(",", ".") ?? ""}
             onChange={(event) =>
               props.onUpdate({
                 // biome-ignore lint/style/useNamingConvention: api schema

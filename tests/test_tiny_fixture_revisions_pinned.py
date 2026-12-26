@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Every tiny Hub repo the gloo TP / PP builders read has a pinned revision, and the builders use it."""
-
 import ast
 import re
 from pathlib import Path

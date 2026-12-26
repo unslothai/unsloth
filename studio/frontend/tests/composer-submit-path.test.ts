@@ -1,13 +1,17 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { awaitsUserAnswer } from "../src/features/chat/utils/ask-user.ts";
 import {
   composerKeyEventForImeSubmit,
   composerSubmitIntent,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
   parkedSendSteer,
 } from "../src/features/chat/utils/composer-preferences.ts";
+import { isTemporaryDraft } from "../src/features/chat/utils/composer-draft.ts";
+import { createPastedTextFile, draftPasteOf } from "../src/features/chat/utils/pasted-text.ts";
 import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -68,6 +72,12 @@ const reservedSendCallback = lift(
     n.getText(source).startsWith("(...alsoGuard: string[]) =>") &&
     n.getText(source).includes("reservePreStreamRun"),
 );
+const captureUnsentCallback = lift(
+  (n) =>
+    ts.isArrowFunction(n) &&
+    n.getText(source).includes("const unsentFrom = {") &&
+    ts.isCallExpression(n.parent),
+);
 const steerParkedSendCallback = lift(
   (n) =>
     ts.isArrowFunction(n) &&
@@ -83,12 +93,14 @@ function createCallback(
 test("the shipped main composer key handler protects IME and mention selection", () => {
   let submits = 0;
   let prevented = 0;
+  const others: string[] = [];
   const composingRef = { current: false };
   const imeSessionOpenRef = { current: false };
   const skipEnterRef = { current: false };
   const deps = {
     composerSubmitIntent,
     composerKeyEventForImeSubmit,
+    enterClosesImeSession,
     imeKeydownBlocksComposerSubmit,
     sendShortcut: "mod-enter",
     submitOnEnter: true,
@@ -104,6 +116,7 @@ test("the shipped main composer key handler protects IME and mention selection",
     onSubmitKey: () => {
       submits += 1;
     },
+    onOtherKey: ({ key }: { key: string }) => others.push(key),
   };
   const onKey = createCallback(keyCallback, deps) as unknown as (
     event: Record<string, unknown>,
@@ -120,6 +133,7 @@ test("the shipped main composer key handler protects IME and mention selection",
       prevented += 1;
     },
   };
+  imeSessionOpenRef.current = true;
   onKey({ ...event, nativeEvent: { isComposing: true } });
   onKey(event); // Candidate-confirming Enter can arrive with native isComposing=false.
   assert.equal(submits, 0);
@@ -133,16 +147,26 @@ test("the shipped main composer key handler protects IME and mention selection",
   onKey(event);
   assert.equal(submits, 1);
   assert.ok(prevented > 0);
+  others.length = 0;
+  imeSessionOpenRef.current = true;
+  onKey({ ...event, key: "ArrowUp", keyCode: 229, metaKey: false, nativeEvent: { isComposing: true } });
+  assert.deepEqual(others, []);
+  imeSessionOpenRef.current = false;
+  composingRef.current = false;
+  onKey({ ...event, key: "ArrowUp", keyCode: 38, metaKey: false });
+  assert.deepEqual(others, ["ArrowUp"]);
 });
 
 test("idle IME Enter sends, the WebKit candidate-confirming Enter does not (#12137)", () => {
   let submits = 0;
+  const others: string[] = [];
   const composingRef = { current: false };
   const imeSessionOpenRef = { current: false };
   const compositionEndedAtRef = { current: Number.NEGATIVE_INFINITY };
   const deps = {
     composerSubmitIntent,
     composerKeyEventForImeSubmit,
+    enterClosesImeSession,
     imeKeydownBlocksComposerSubmit,
     sendShortcut: "enter",
     submitOnEnter: true,
@@ -158,6 +182,7 @@ test("idle IME Enter sends, the WebKit candidate-confirming Enter does not (#121
     onSubmitKey: () => {
       submits += 1;
     },
+    onOtherKey: ({ key }: { key: string }) => others.push(key),
   };
   const onKey = createCallback(keyCallback, deps) as unknown as (
     event: Record<string, unknown>,
@@ -232,7 +257,7 @@ for (const active of ["runtime", "pre-stream", "queue", "idle", "answer"]) {
         getState: () => ({ followUpBehavior: "queue" }),
       },
       isResearchActive: false,
-      findPromptQueueEntry: () => active === "queue" || active === "answer",
+      isPromptQueueSending: () => active === "queue" || active === "answer",
       usePromptQueueUI: { getState: () => ({}) },
       disableQueue: false,
       canQueueCurrentPrompt: true,
@@ -311,7 +336,7 @@ for (const [active, behavior] of [
         getState: () => ({ followUpBehavior: "queue" }),
       },
       isResearchActive: false,
-      findPromptQueueEntry: () => state.active && active === "queue",
+      isPromptQueueSending: () => state.active && active === "queue",
       hasPendingQueueStart: () => false,
       usePromptQueueUI: { getState: () => ({}) },
       disableQueue: false,
@@ -423,7 +448,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       aui: {
         threads: () => ({ __internal_getAssistantRuntime: () => undefined }),
         composer: () => ({
-          getState: () => ({ text: "Draft" }),
+          getState: () => ({ text: "Draft", attachments: [] }),
           send: () => calls.push("send"),
         }),
       },
@@ -436,6 +461,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
         getState: () => ({
           params: { checkpoint: "local/model" },
           incognito: false,
+          draftMemoryOff: [],
           activeGgufVariant: null,
         }),
       },
@@ -449,6 +475,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       releasePreStreamRunReservation: () => true,
       notifyPromptQueueRunFailed: () => undefined,
       referenceThreadId: "chat",
+      captureUnsent: () => undefined,
     };
     const send = createCallback(reservedSendCallback, deps);
     send();
@@ -462,6 +489,94 @@ test("main cancels an audio upload only after a normal send reservation succeeds
     "send",
     "arm",
   ]);
+});
+
+test("a message whose file fails while sending comes back, above what was typed since", () => {
+  const file = new File(["x"], "report.pdf");
+  type Place = { scope: string; id?: string };
+  const run = (openChat: string, typedSince: string, sentFrom: Place = { scope: "draft:chat" }, now = sentFrom, files = [file], memoryOff = false) => {
+    let failed = () => {};
+    let draft: { text: string; attachments: object[] } = { text: "Sent", attachments: files.map((file) => ({ file })) };
+    const added: File[] = [];
+    const stored: unknown[][] = [];
+    const nothing = () => undefined;
+    const draftScopeRef = { current: sentFrom.scope };
+    const draftThreadIdRef = { current: sentFrom.id ?? "chat" };
+    const aui = {
+      threads: () => ({}),
+      composer: () => ({
+        getState: () => draft,
+        setText: (text: string) => (draft = { ...draft, text }),
+        send: () => (draft = { text: "", attachments: [] }),
+      }),
+    };
+    createCallback(reservedSendCallback, {
+      aui,
+      reservePreStreamRun: (_ids: string[], options: { failed: () => void }) => {
+        failed = options.failed;
+        return Symbol("reservation");
+      },
+      formRef: { current: null },
+      submittedChoice: { current: null },
+      preStreamThreadIds: ["chat"],
+      parseExternalModelId: () => null,
+      useChatRuntimeStore: { getState: () => ({ params: {}, draftMemoryOff: [] }) },
+      preStreamRunReservationRef: { current: null },
+      cancelAudioUpload: nothing,
+      claimThreadCreation: nothing,
+      projectScope: null,
+      armJustSent: nothing,
+      captureUnsent: createCallback(captureUnsentCallback, {
+        aui,
+        draftMemoryIsOff: () => memoryOff,
+        returnDraftMemoryOff: (key: string) => stored.push([key, "Memory off"]),
+        justSentRef: { current: {} },
+        composerIdentity: "chat",
+        stillOnScreen: (identity: string) => identity === openChat,
+        draftKeyRef: { current: "draft" },
+        pasteDraftKeyRef: { current: "pastes" },
+        draftScopeRef,
+        draftThreadIdRef,
+        isTemporaryDraft,
+        INCOGNITO_DRAFT_SCOPE: "temporary",
+        restoreDraftFiles: (files: File[]) => added.push(...files),
+        draftPasteOf,
+        latestPasteDraft: () => ["Pasted since"],
+        writePasteDraft: (...entry: unknown[]) => stored.push(entry),
+        saveDraftFiles: (key: string, files: File[]) => stored.push([key, files]),
+        latestDraft: () => typedSince,
+        writeComposerDraft: (...entry: string[]) => stored.push(entry),
+      }),
+    })();
+    draft = { ...draft, text: typedSince };
+    draftScopeRef.current = now.scope;
+    draftThreadIdRef.current = now.id ?? "chat";
+    failed();
+    return [draft.text, added, stored];
+  };
+  assert.deepEqual(run("chat", "More"), ["Sent\n\nMore", [file], []]);
+  assert.deepEqual(run("other", "More"), ["More", [], [["draft", "Sent\n\nMore"], ["draft", [file]]]]);
+  const [temporary, remembered, ordinary] = [{ scope: "temporary" }, { scope: "draft", id: "temporary-1" }, { scope: "draft", id: "__new__" }];
+  const saved = [["draft", "Sent\n\nMore"], ["draft", [file]]];
+  assert.deepEqual(run("other", "More", temporary), ["More", [], []]);
+  for (const chat of [temporary, remembered]) assert.deepEqual(run("chat", "More", chat), ["Sent\n\nMore", [file], []]);
+  assert.deepEqual(run("chat", "More", remembered, temporary), ["Sent\n\nMore", [file], []], "the same chat, once it has a thread");
+  assert.deepEqual(run("chat", "More", temporary, ordinary), ["More", [], []]);
+  assert.deepEqual(run("chat", "More", remembered, ordinary), ["More", [], saved], "under its own key, which is kept in memory");
+  const paste = createPastedTextFile("A long pasted log");
+  assert.deepEqual(run("chat", "More", remembered, ordinary, [file, paste])[2], [saved[0], ["pastes", ["A long pasted log", "Pasted since"]], saved[1]]);
+  const hugePaste = createPastedTextFile("x".repeat(250_001));
+  const mixed = [file, paste, hugePaste];
+  assert.deepEqual(run("chat", "More", undefined, undefined, mixed), ["Sent\n\nMore", mixed, []]);
+  assert.deepEqual(run("other", "More", undefined, undefined, mixed), [
+    "More",
+    [],
+    [["draft", "Sent\n\nMore"], ["pastes", ["A long pasted log", "Pasted since"]], ["draft", [file, hugePaste]]],
+  ]);
+  assert.deepEqual(run("other", "More", temporary, temporary, mixed), ["More", [], []]);
+  assert.deepEqual(run("chat", "", ordinary, ordinary, [], true), ["Sent", [], [["draft", "Memory off"]]]);
+  assert.deepEqual(run("other", "", ordinary, ordinary, [], true), ["", [], [["draft", "Memory off"], ["draft", "Sent"]]]);
+  assert.deepEqual(run("chat", "", temporary, temporary, [], true)[2], []);
 });
 
 test("the composer's right controls keep their element across keystrokes", () => {

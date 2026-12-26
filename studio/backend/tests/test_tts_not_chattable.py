@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""TTS models must never be chat-loadable: chat would synthesize the prompt, not refuse it."""
-
 from __future__ import annotations
 
 import json
@@ -67,7 +65,7 @@ def test_every_tts_codec_is_detected(tmp_path):
         "dac": ["<|audio_start|>", "<|audio_end|>", "<|text_start|>", "<|text_end|>"],
         "snac": _snac_tokens(),
     }
-    # Pinned against the source of truth so a codec added there without a case here fails.
+    # A codec added to TTS_AUDIO_TYPES without a case here must fail.
     assert set(cases) == set(TTS_AUDIO_TYPES)
     for audio_type, tokens in cases.items():
         path = _model_dir(tmp_path, audio_type, ["LlamaForCausalLM"], tokens)
@@ -75,9 +73,7 @@ def test_every_tts_codec_is_detected(tmp_path):
 
 
 def test_a_speech_model_is_not_chattable_despite_a_causal_lm_head(tmp_path):
-    """The whole point: the suffix rule below it answers True for this directory."""
     from hub.services.models.common import _local_transformers_can_chat
-
     path = _model_dir(tmp_path, "orpheus", ["LlamaForCausalLM"], _snac_tokens())
     assert _local_transformers_can_chat(path) is False
 
@@ -89,7 +85,7 @@ def test_an_ordinary_chat_model_stays_chattable(tmp_path):
 
 
 def test_an_audio_input_chat_model_stays_chattable(tmp_path):
-    """Gemma 3n takes audio IN and answers in text, so the probe must not claim it."""
+    """Gemma 3n takes audio in and answers in text."""
     from hub.services.models.common import _local_transformers_can_chat
 
     path = _model_dir(
@@ -100,7 +96,6 @@ def test_an_audio_input_chat_model_stays_chattable(tmp_path):
 
 
 def test_whisper_is_not_claimed_by_the_tts_probe(tmp_path):
-    """STT has its own path (stt_only / is_curated_stt_repo_id); the two must not overlap."""
     path = _model_dir(
         tmp_path, "whisper", ["WhisperForConditionalGeneration"], ["<|startoftranscript|>"]
     )
@@ -145,9 +140,7 @@ def test_curated_tts_repo_ids_cover_the_gguf_companion():
 
 
 def test_a_curated_tts_repo_row_is_not_chat_loadable(tmp_path):
-    """can_chat drives auto-load; GGUF rows get capabilities from the file format alone."""
     from hub.services.models.cache_inventory import _cache_inventory_fields
-
     fields = _cache_inventory_fields(
         "unsloth/orpheus-3b-0.1-ft-GGUF",
         "gguf",
@@ -167,7 +160,6 @@ def test_an_ordinary_gguf_repo_row_still_chats(tmp_path):
 
 
 def test_a_lora_over_a_speech_base_is_not_chattable(tmp_path):
-    """Adapters resolve their base; without the probe, voice LoRAs became chat-loadable."""
     from hub.services.models.common import _local_path_can_chat
 
     base = _model_dir(tmp_path, "orpheus-base", ["LlamaForCausalLM"], _snac_tokens())
@@ -181,9 +173,7 @@ def test_a_lora_over_a_speech_base_is_not_chattable(tmp_path):
 
 
 def test_the_tts_only_flag_clears_can_chat(tmp_path):
-    """The probe's answer for an uncurated safetensors copy reaches the row."""
     from hub.services.models.cache_inventory import _cache_inventory_fields
-
     fields = _cache_inventory_fields(
         "someone/my-finetuned-voice",
         "gguf",

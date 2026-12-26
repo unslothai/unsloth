@@ -1,28 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Peak memory of the current process, for the training run record and status API.
-
-Every value is in bytes, or None when this host cannot measure it:
-
-- ``gpu_peak_allocated_bytes``: ``torch.cuda.max_memory_allocated`` summed over every device
-  visible to this process (tensors the caching allocator handed out).
-- ``gpu_peak_reserved_bytes``: ``torch.cuda.max_memory_reserved`` summed the same way (what the
-  allocator held from the driver, so it is at least the allocated peak).
-- ``gpu_device_count``: how many devices the two sums cover.
-- ``host_peak_rss_bytes``: peak resident set (Linux / macOS ``ru_maxrss``; Windows peak working set).
-- ``host_peak_commit_bytes``: Windows only, peak committed (pagefile-backed) private memory.
-
-Training runs in its own spawned worker per run, so a process peak is that run's peak. The CUDA
-peak counters are never reset here: the live offload panel reads the same counters. Code that does
-reset them (the diffusion trainer excludes load and preview rounds from its own figure) calls
-``bank_gpu_peaks`` first, so the process peak still covers the whole run.
-
-On Apple MPS torch keeps no peak counter, so ``current_allocated_memory`` (allocated) and
-``driver_allocated_memory`` (reserved) are sampled on every call and the running max is reported.
-ROCm builds answer through ``torch.cuda``. ``include_children`` adds the resident sets of the
-process's live descendants (the diffusion trainer's multi-GPU ranks) to a sampled tree total.
-"""
+"""Process peak memory in bytes; None when unmeasurable."""
 
 from __future__ import annotations
 
@@ -37,8 +16,7 @@ MEMORY_PEAK_FIELDS = (
 )
 
 
-# Running maxima this module keeps itself: CUDA peaks banked before a counter reset, sampled MPS
-# values, and the sampled process-tree RSS. Per process, so per run (one spawned worker per run).
+# Per-process running maxima; one spawned worker per run makes them per run.
 _banked_cuda: dict[int, tuple[int, int]] = {}
 _mps_peak: list[Optional[int]] = [None, None]
 _tree_rss_peak: list[Optional[int]] = [None]
@@ -51,7 +29,7 @@ def _max_opt(a: Optional[int], b: Optional[int]) -> Optional[int]:
 
 
 def _resolve_torch(torch_module: Any) -> Any:
-    # Never import torch just to measure: the MLX worker has no torch, and an import costs seconds.
+    # Never import torch just to measure: the MLX worker has none, and imports are slow.
     return torch_module if torch_module is not None else sys.modules.get("torch")
 
 
@@ -73,7 +51,7 @@ def _cuda_device_peaks(cuda: Any) -> Optional[list[tuple[int, int]]]:
 
 
 def bank_gpu_peaks(torch_module: Any = None) -> None:
-    """Remember the CUDA peaks so far; call before ``reset_peak_memory_stats`` so they survive it."""
+    """Call before reset_peak_memory_stats so the CUDA peaks survive it."""
     try:
         peaks = _cuda_device_peaks(getattr(_resolve_torch(torch_module), "cuda", None))
     except Exception:
@@ -109,7 +87,6 @@ def _gpu_peaks(torch_module: Any = None) -> tuple[Optional[int], Optional[int], 
 
 
 def _tree_rss() -> Optional[int]:
-    """Sampled resident set of this process plus its live descendants (running max), or None."""
     try:
         import psutil
 
@@ -118,7 +95,7 @@ def _tree_rss() -> Optional[int]:
         for child in me.children(recursive = True):
             try:
                 total += int(child.memory_info().rss)
-            except Exception:  # exited between the listing and the read
+            except Exception:
                 continue
     except Exception:
         return _tree_rss_peak[0]
@@ -185,7 +162,6 @@ def _posix_peak_rss() -> Optional[int]:
 
 
 def host_peaks() -> tuple[Optional[int], Optional[int]]:
-    """(peak RSS bytes, peak commit bytes); commit is only measured on Windows."""
     if sys.platform == "win32":
         return _windows_peaks()
     return _posix_peak_rss(), None
@@ -194,11 +170,7 @@ def host_peaks() -> tuple[Optional[int], Optional[int]]:
 def process_memory_peaks(
     torch_module: Any = None, *, include_children: bool = False
 ) -> Optional[dict]:
-    """This process's memory peaks so far, or None when nothing could be measured.
-
-    ``include_children``: the host RSS peak covers the process tree, the larger of this process's
-    own peak and the sampled sum over it and its live descendants.
-    """
+    """include_children also counts live descendants' sampled RSS in the host peak."""
     allocated, reserved, count = _gpu_peaks(torch_module)
     rss, commit = host_peaks()
     if include_children:
@@ -216,7 +188,7 @@ def process_memory_peaks(
 
 
 def merge_memory_peaks(current: Optional[dict], incoming: Any) -> Optional[dict]:
-    """Field-wise max of two samples, so a late or partial sample never lowers a recorded peak."""
+    """Field-wise max, so a late or partial sample never lowers a recorded peak."""
     if not isinstance(incoming, dict):
         return current
     merged = dict(current or {})
@@ -232,18 +204,11 @@ def merge_memory_peaks(current: Optional[dict], incoming: Any) -> Optional[dict]
     return merged
 
 
-# Terminal events: the last chance to record a peak, e.g. the OOM that ends a run or a final save.
 _TERMINAL_EVENT_TYPES = frozenset({"error", "complete"})
 
 
 class PeakStampingQueue:
-    """Wraps the worker's event queue so every terminal event (or every ``event_types`` event)
-    carries a fresh sample.
-
-    Error events are emitted from many places (load failures, OOMs, security refusals) and the MLX
-    completion path sends its own events, so stamping them here keeps every exit covered. Events that
-    already carry ``memory_peaks`` are passed through unchanged.
-    """
+    """Stamps memory_peaks on terminal (or event_types) events lacking them."""
 
     def __init__(
         self,
@@ -279,6 +244,6 @@ class PeakStampingQueue:
             "_queue",
             "_event_types",
             "_include_children",
-        ):  # not set yet (e.g. while unpickling): avoid recursing
+        ):  # Not set while unpickling: avoid recursion.
             raise AttributeError(name)
         return getattr(self._queue, name)

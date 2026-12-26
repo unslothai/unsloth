@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Audio page inputs kept a day under <gallery_dir>/inputs; requests name an input, clip or voice by
-id, resolved in the current account, never a file path."""
+"""Requests name an input, clip or voice by id in the current account, never a file path."""
 
 from __future__ import annotations
 
@@ -21,13 +20,14 @@ from typing import Any, AsyncIterable, Optional
 from core.inference import audio_gallery
 from loggers import get_logger
 from utils.account_context import OWNER, AccountContext, is_owner_context, run_as
+from utils.audio_resampler import AudioResampler, freed_encoders
 from utils.paths.storage_roots import account_path
 from utils.upload_limits import audio_input_max_bytes
 
 logger = get_logger(__name__)
 
 MAX_SECONDS = 30 * 60
-# Uploads (and Transcribe on audio.cpp) take up to this; minutes in the env var override it.
+# The env var is in minutes; it limits uploads and Transcribe on audio.cpp.
 TRANSCRIBE_MAX_MINUTES_ENV = "UNSLOTH_STUDIO_TRANSCRIBE_MAX_MINUTES"
 DEFAULT_TRANSCRIBE_MAX_SECONDS = 4 * 60 * 60
 TTL_SECONDS = 24 * 60 * 60
@@ -35,15 +35,14 @@ BYTE_CAP = 2 * 1024 * 1024 * 1024
 REFERENCE_MAX_SECONDS = 30.0
 REFERENCE_RATE = 24000
 _MAX_CHANNELS = 2
-# Caps the stored rate so a 30 minute upload stays under ~350 MB however it was encoded;
-# longer uploads are refused once their WAV copy would pass BYTE_CAP.
+# Caps stored rate: 30 minutes stays under ~350 MB; longer uploads are refused if the WAV would pass BYTE_CAP.
 MAX_RATE = 48000
 _NAME_MAX = 255
 _STALE_TMP_SECONDS = 60 * 60
 
 
 def transcribe_max_seconds() -> int:
-    """The longest upload, read per call; never under MAX_SECONDS."""
+    """Read per call; never under MAX_SECONDS."""
     try:
         minutes = int(os.environ.get(TRANSCRIBE_MAX_MINUTES_ENV, "").strip())
     except ValueError:
@@ -53,7 +52,6 @@ def transcribe_max_seconds() -> int:
 
 
 def length_words(seconds: float) -> str:
-    """``4 hours``, ``1 hour`` or ``90 minutes``."""
     if seconds >= 3600 and seconds % 3600 == 0:
         hours = int(seconds // 3600)
         return "1 hour" if hours == 1 else f"{hours} hours"
@@ -68,8 +66,6 @@ def _size_words(nbytes: int) -> str:
 
 
 class AudioInputError(ValueError):
-    """A refusal with the HTTP status and plain reason the route sends."""
-
     def __init__(self, status: int, detail: str):
         super().__init__(detail)
         self.status = status
@@ -77,7 +73,7 @@ class AudioInputError(ValueError):
 
 
 def inputs_dir() -> Path:
-    """``<gallery_dir>/inputs``, which ``gallery_dir`` scopes to the account for a non-owner."""
+    """gallery_dir already scopes this to the account for a non-owner."""
     directory = audio_gallery.gallery_dir() / "inputs"
     directory.mkdir(parents = True, exist_ok = True)
     return directory
@@ -96,7 +92,6 @@ def _iso(epoch: float) -> str:
 
 
 def _clean_name(name: Optional[str]) -> str:
-    """The file's own name: no folders, no control characters, bounded."""
     text = str(name or "").replace("\\", "/").rsplit("/", 1)[-1]
     text = "".join(ch for ch in text if ch.isprintable()).strip()
     return text[:_NAME_MAX] or "audio"
@@ -151,7 +146,7 @@ def _write_json(path: Path, meta: dict[str, Any]) -> None:
 
 
 def _protocol_options(source) -> dict:
-    # Playlists open what they name: a path may read files only, a buffer nothing.
+    # Pass as container_options: PyAV < 19 crashes on `options` for some late-stream files (MPEG, FLV).
     local = isinstance(source, (str, os.PathLike))
     return {"protocol_whitelist": "file" if local else "none"}
 
@@ -159,15 +154,15 @@ def _protocol_options(source) -> dict:
 def _av_open(av, source):
     from utils.media_playlist import refuse_playlist
 
-    # `file` stays allowed for a path, so a playlist that names local files is refused here.
+    # `file` stays allowed for a path, so a playlist naming local files is refused here.
     refuse_playlist(source)
     options = _protocol_options(source)
     try:
-        return av.open(source, mode = "r", metadata_errors = "ignore", options = options)
+        return av.open(source, mode = "r", metadata_errors = "ignore", container_options = options)
     except TypeError as exc:
         if "metadata_errors" not in str(exc):
             raise
-        return av.open(source, mode = "r", format = None, options = options)
+        return av.open(source, mode = "r", format = None, container_options = options)
 
 
 def default_audio_stream(container):
@@ -196,8 +191,7 @@ def transcode(
     cut: bool = False,
     max_bytes: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Streams through the FFmpeg resampler so a voice reference does not alias; past max_seconds it is cut if cut is set, else refused with 413.
-    A WAV that would pass max_bytes is refused with 413."""
+    """Resamples via FFmpeg (no aliasing). Past max_seconds: cut if cut, else 413. A WAV over max_bytes: 413."""
     import av
 
     max_seconds = MAX_SECONDS if max_seconds is None else max_seconds
@@ -255,7 +249,7 @@ def transcode(
                         if resampler is not None and write(resampler.resample(None)):
                             break
                         source = (frame.format.name, frame.layout.name, frame.sample_rate)
-                        resampler = av.AudioResampler(format = "s16", layout = layout, rate = rate)
+                        resampler = AudioResampler(av, format = "s16", layout = layout, rate = rate)
                     if write(resampler.resample(frame)):
                         break
                 else:
@@ -280,7 +274,7 @@ def transcode(
     return {"duration_s": round(frames / rate, 3), "sample_rate": rate, "channels": channels}
 
 
-# /v1/audio/speech formats besides WAV: (container, encoder, media type, sample rate it needs).
+# Values: (container, encoder, media type, required sample rate).
 _SPEECH_ENCODINGS = {
     "mp3": ("mp3", "mp3", "audio/mpeg", None),
     "opus": ("ogg", "libopus", "audio/ogg", 48000),
@@ -292,7 +286,6 @@ _SPEECH_ENCODINGS = {
 
 
 def speech_formats() -> list[str]:
-    """``wav`` plus each speech format whose encoder this FFmpeg build has."""
     import av
 
     formats = ["wav"]
@@ -306,8 +299,7 @@ def speech_formats() -> list[str]:
 
 
 def encode_wav(wav_bytes: bytes, fmt: str) -> tuple[bytes, str]:
-    """A WAV re-encoded as ``fmt`` (a ``speech_formats`` name but wav); ``(bytes, media type)``.
-    ``pcm`` is 24 kHz 16-bit little-endian mono samples, with no header."""
+    """Returns (bytes, media type); pcm is headerless 24 kHz s16le mono."""
     import io
 
     import av
@@ -319,10 +311,11 @@ def encode_wav(wav_bytes: bytes, fmt: str) -> tuple[bytes, str]:
         rate = fixed_rate or audio.rate
         # A WAV with no channel mask reads as "1 channels", which no encoder takes.
         layout = "stereo" if audio.channels == 2 and fmt != "pcm" else "mono"
-        with av.open(out, "w", format = container_format) as dst:
+        with freed_encoders(av.open(out, "w", format = container_format)) as dst:
             stream = dst.add_stream(codec, rate = rate, layout = layout)
             stream.codec_context.open(strict = True)  # sets frame_size, which mp3, aac and opus need
-            resampler = av.AudioResampler(
+            resampler = AudioResampler(
+                av,
                 format = stream.format.name,
                 layout = layout,
                 rate = rate,
@@ -388,8 +381,7 @@ def save_from_media(
     start_s: float = 0.0,
     end_s: Optional[float] = None,
 ) -> tuple[dict[str, Any], bool]:
-    """Register the audio track of a media file (a gallery video), cut to ``[start_s, end_s)``,
-    as an input; ``(record, created)``. The same cut again returns the existing record."""
+    """Cut to [start_s, end_s); returns (record, created), reusing the record for an identical cut."""
     directory = inputs_dir()
     full = directory / f".{uuid.uuid4().hex}.upload.tmp"
     cut = directory / f".{uuid.uuid4().hex}.upload.tmp"
@@ -465,8 +457,7 @@ def _finish_upload(
     max_seconds: Optional[float] = None,
     max_wav_bytes: Optional[int] = None,
 ) -> tuple[dict[str, Any], bool]:
-    """``prepared``: ``tmp`` is already a ``transcode`` output with this info, so it is moved in
-    as is; otherwise it is transcoded under ``max_seconds`` and ``max_wav_bytes``."""
+    """prepared means tmp is already transcode() output with this info, so it is moved in as is."""
     existing = _find_by_sha(directory, sha)
     if existing is not None:
         input_id, meta = existing
@@ -501,14 +492,13 @@ def _finish_upload(
 
 
 def _has_inputs() -> bool:
-    """Whether the acting account has an inputs folder, checked without creating one."""
+    """Checks without creating the folder."""
     if is_owner_context():
         return (audio_gallery.gallery_dir() / "inputs").is_dir()
     return (account_path("audio") / "inputs").is_dir()
 
 
 def sweep_all_accounts() -> int:
-    """Sweeps owner and every account with inputs, else expired inputs wait until next upload."""
     from auth.storage import list_accounts
 
     accounts = [OWNER] + [
@@ -526,8 +516,6 @@ def sweep_all_accounts() -> int:
 
 
 def start_sweeper(interval_seconds: float = 3600.0) -> None:
-    """Sweep every account at startup and then hourly, on a daemon thread."""
-
     def loop() -> None:
         while True:
             try:
@@ -540,7 +528,6 @@ def start_sweeper(interval_seconds: float = 3600.0) -> None:
 
 
 def _derived(directory: Path, stem: str) -> list[Path]:
-    """Prepared copies made from one input (``{id}.24000.mono....wav``)."""
     try:
         return [p for p in directory.glob(f"{stem}.*.wav") if p.name != f"{stem}.wav"]
     except OSError:
@@ -548,7 +535,7 @@ def _derived(directory: Path, stem: str) -> list[Path]:
 
 
 def _derived_index(directory: Path) -> Optional[dict[str, list[Path]]]:
-    """``_derived`` for every id from one listing (an id has no dot); None where pathlib's case folding cannot be matched exactly."""
+    """Returns None where pathlib's case folding cannot be matched exactly; ids have no dot."""
     fold = os.path.normcase
     insensitive = fold("A") != "A"
     try:
@@ -607,7 +594,6 @@ def sweep(
     ttl: Optional[float] = None,
     byte_cap: Optional[int] = None,
 ) -> int:
-    """Best-effort: removes expired inputs and the oldest over the byte cap, never the one just saved."""
     ttl = TTL_SECONDS if ttl is None else ttl
     byte_cap = BYTE_CAP if byte_cap is None else byte_cap
     try:
@@ -644,7 +630,6 @@ def sweep(
             # "." = a crashed timed transcription's upload; full TTL (aligner downloads take an hour).
             elif name.startswith(("c-", "v-", ".")) and name.endswith(".wav") and age > ttl:
                 path.unlink(missing_ok = True)
-        # Music run folders a crash left behind.
         runs = directory / "runs"
         if runs.is_dir():
             for run in runs.iterdir():
@@ -657,7 +642,6 @@ def sweep(
 
 
 def input_path(input_id: str) -> Optional[Path]:
-    """The canonical WAV of a live input in this account, else None."""
     if not _valid_id(input_id):
         return None
     directory = inputs_dir()
@@ -690,9 +674,7 @@ class Source:
 
 
 def resolve_source(ref: dict[str, Any]) -> Source:
-    """The canonical file behind ``{"input_id"|"clip_id"|"voice_id": id}`` in this account.
-
-    404 for an id that is unknown, expired, unsafe or another account's."""
+    """Raises 404 for an id that is unknown, expired, unsafe or another account's."""
     kinds = [k for k in ("input_id", "clip_id", "voice_id") if ref.get(k)]
     if len(kinds) != 1:
         raise AudioInputError(400, "Name exactly one of input_id, clip_id or voice_id.")
@@ -710,7 +692,6 @@ def resolve_source(ref: dict[str, Any]) -> Source:
             raise AudioInputError(404, "That clip is no longer in your history.")
         meta = audio_gallery._read_meta(audio_gallery._sidecar_path(source_id, path.parent)) or {}
         prompt = " ".join(str(meta.get("prompt") or "").split())
-        # A cut name ends in an ellipsis, so the title it becomes doesn't stop mid-word.
         name = prompt if len(prompt) <= 60 else prompt[:59].rstrip() + "…"
         return Source("clip", source_id, path, (name or "Clip"))
     from core.inference import audio_voices
@@ -728,7 +709,7 @@ def prepared_path(
     max_seconds: Optional[float] = None,
     stereo: bool = False,
 ) -> Path:
-    """Input copies go with their input; clip and voice copies (c-/v- files) are swept after the TTL."""
+    """Input copies go with their input; clip and voice copies (c-/v-) are swept after the TTL."""
     prefix = {"input": "", "clip": "c-", "voice": "v-"}[source.kind]
     cap = f".m{max_seconds:g}" if max_seconds is not None else ""
     layout = "stereo" if stereo else "mono"
@@ -764,6 +745,5 @@ def wav_info(path: Path) -> dict[str, Any]:
 
 
 def prepare_reference(ref: dict[str, Any]) -> tuple[Source, Path]:
-    """A voice reference ready for the runtime: 24 kHz mono, at most 30 s."""
     source = resolve_source(ref)
     return source, prepared_path(source, REFERENCE_RATE, REFERENCE_MAX_SECONDS)

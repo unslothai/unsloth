@@ -68,7 +68,7 @@ function sameLayout(a: MonitorLayout, b: MonitorLayout): boolean {
   );
 }
 
-// Lift the maxWidth cap for one measurement so an anchored panel can widen again.
+// Lift maxWidth to measure so an anchored panel can widen again.
 function naturalWidth(monitor: HTMLDivElement): number {
   const capped = monitor.style.maxWidth;
   monitor.style.maxWidth = "none";
@@ -106,7 +106,6 @@ export function useFloatingPanelLayout(
   restingObstacle?: FrameBox | null,
   resize?: PanelResizeOptions,
 ) {
-  // Per instance: a panel unmounting mid-exit clears only its own frame.
   const publisher = useMemo(() => ({}), []);
   const monitorRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -190,18 +189,16 @@ export function useFloatingPanelLayout(
       const maxTop = Math.max(0, constraintsBox.height - height);
       const session = dragSessionRef.current;
       if (resizeSessionRef.current) {
-        // Mid-resize the resize handler owns position; only refresh the content floor.
         preferredHeightRef.current = desiredHeight;
         return;
       }
-      // Mid-drag the pointer owns the spot: the measured box can be a frame behind it.
+      // Pointer owns the spot mid-drag; the measured box can lag a frame.
       let left = session
         ? clamp(session.left, 0, maxLeft)
         : placeAxis(intentRef.current.left, maxLeft);
       let top = session
         ? clamp(session.top, 0, maxTop)
         : placeAxis(intentRef.current.top, maxTop);
-      // Obstacle avoidance applies to the first placement only, and a remembered spot wins.
       if (
         !initializedRef.current &&
         initialPlacementRef.current &&
@@ -273,7 +270,7 @@ export function useFloatingPanelLayout(
       }
 
       setLayout((current) => {
-        // Mid-drag the measured box includes the transform; finishDrag commits instead.
+        // Mid-drag the box includes the transform: keep the held position.
         const held = session && current ? current : null;
         const restLeft = held?.left ?? left;
         const restTop = held?.top ?? top;
@@ -337,7 +334,7 @@ export function useFloatingPanelLayout(
     }
   }, [narrowed]);
 
-  // Position-only changes fire no ResizeObserver, so republish per committed layout.
+  // Position-only changes fire no ResizeObserver, so republish per layout.
   useLayoutEffect(() => {
     void layout;
     const monitor = monitorRef.current;
@@ -370,7 +367,6 @@ export function useFloatingPanelLayout(
     const left = monitorBox.left - constraintsBox.left;
     const top = monitorBox.top - constraintsBox.top;
 
-    // Sync inline size where max-width/height clipped a native resize; a state-held width is left alone.
     const inlineWidth = Number.parseFloat(monitor.style.width);
     const inlineHeight = Number.parseFloat(monitor.style.height);
     if (
@@ -403,7 +399,7 @@ export function useFloatingPanelLayout(
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
-  // A transform, never left/top: those re-layout and re-sample the backdrop blur.
+  // A transform, not left/top, which re-layout and re-sample the backdrop blur.
   function paintDrag() {
     const session = dragSessionRef.current;
     const monitor = monitorRef.current;
@@ -421,8 +417,7 @@ export function useFloatingPanelLayout(
       return;
     }
 
-    // From the grab point, not the last move: an edge clamp must not eat the overshoot, or the grip
-    // slides off the pointer when it comes back.
+    // From the grab point, so edge clamps don't slide the grip off the pointer.
     session.left = clamp(
       session.baseLeft + event.clientX - session.startX,
       0,
@@ -433,7 +428,7 @@ export function useFloatingPanelLayout(
       0,
       session.maxTop,
     );
-    // Paint now: a rAF left the card a frame behind a fast pointer.
+    // Paint now: a rAF left the card a frame behind.
     paintDrag();
   }
 
@@ -473,7 +468,7 @@ export function useFloatingPanelLayout(
       };
       storePanelIntent(storageKey, intentRef.current);
     }
-    // Write the node before state so the handoff never flashes the start position.
+    // Write node before state, or the start position flashes.
     const monitor = monitorRef.current;
     if (monitor) {
       monitor.style.left = `${left}px`;
@@ -541,7 +536,7 @@ export function useFloatingPanelLayout(
       0,
       Math.max(0, constraintsBox.height - monitorBox.height),
     );
-    // Only the moved axis becomes absolute: a null axis stays anchored to the far edge, as after a drag.
+    // Only the moved axis becomes absolute; a null axis stays anchored.
     const previous = intentRef.current;
     intentRef.current = {
       left: delta.dx !== 0 ? left : previous.left,
@@ -612,7 +607,7 @@ export function useFloatingPanelLayout(
     session.moved = true;
     let width = next;
     let left = session.hx === -1 ? right - width : session.left;
-    // Write the node first: motion.div style lands a frame late, and text rewraps at the new width.
+    // Write the node first: motion.div style lands a frame late.
     monitor.style.maxWidth = `${session.constraintsWidth - left}px`;
     monitor.style.width = `${width}px`;
     monitor.style.left = `${left}px`;
@@ -687,7 +682,7 @@ export function useFloatingPanelLayout(
       return;
     }
     resizeSessionRef.current = null;
-    // A click (or the double-click that resets) must not turn an anchored corner into a fixed spot.
+    // A click must not unanchor a corner.
     if (session.moved) {
       const { width: last, left, top } = session.last;
       const previous = intentRef.current;
@@ -699,7 +694,7 @@ export function useFloatingPanelLayout(
       try {
         localStorage.setItem(options.storageKey, String(Math.round(last)));
       } catch {
-        // Storage blocked: the width still applies this session.
+        // Storage blocked: width still applies this session.
       }
     }
     reconcileRef.current?.();

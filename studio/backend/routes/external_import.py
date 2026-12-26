@@ -12,15 +12,25 @@ from pydantic import BaseModel
 
 from auth.authentication import get_current_subject
 from auth.policy import OwnerOnly
-from core.external_import import setup, sources, sync
+from core.external_import import llamacpp, setup, sources, sync
 from core.external_import import unsloth as unsloth_source
 from loggers import get_logger
-from utils.account_context import is_owner_context
+from utils.account_context import is_owner_context, via_api_key_context
 from utils.utils import log_and_http_error
 
 router = APIRouter()
 
 logger = get_logger(__name__)
+
+
+async def _require_ui_session() -> None:
+    if via_api_key_context():
+        raise HTTPException(
+            status_code = 403, detail = "Importing from other apps needs a Studio UI session."
+        )
+
+
+UiSessionOnly = Depends(_require_ui_session)
 
 SourceKey = Literal[
     "cursor",
@@ -30,7 +40,8 @@ SourceKey = Literal[
     "dsh",
     "lmstudio",
     "ollama",
-    "jan",
+    "strata",
+    "t3code",
     "pi",
     "gemini",
     "hermes",
@@ -40,6 +51,7 @@ SourceKey = Literal[
 class ExternalImportStatus(BaseModel):
     available: bool = False
     chats: int = 0
+    unreadable: Optional[bool] = None
 
 
 class ExternalImportResult(BaseModel):
@@ -49,6 +61,8 @@ class ExternalImportResult(BaseModel):
     messages: int = 0
     skipped: int = 0
     warnings: list[str] = []
+    missing_documents: list[str] = []
+    indexing_documents: dict[str, str] = {}
     instructions_added: bool = False
     mcp_servers_added: int = 0
 
@@ -112,7 +126,7 @@ class ImportSettings(BaseModel):
 
 @router.get("/overview", response_model = ImportOverview)
 def import_overview(current_subject: str = Depends(get_current_subject)):
-    if not is_owner_context():
+    if not is_owner_context() or via_api_key_context():
         return ImportOverview()
     return ImportOverview(
         autoSync = sync.auto_sync_enabled(),
@@ -123,7 +137,7 @@ def import_overview(current_subject: str = Depends(get_current_subject)):
 @router.put(
     "/settings",
     response_model = ImportOverview,
-    dependencies = [Depends(get_current_subject), OwnerOnly],
+    dependencies = [Depends(get_current_subject), OwnerOnly, UiSessionOnly],
 )
 def update_import_settings(
     body: ImportSettings, current_subject: str = Depends(get_current_subject)
@@ -138,7 +152,7 @@ def update_import_settings(
 # Declared before "/{source}" so the literal path wins.
 @router.get("/unsloth/candidates", response_model = list[UnslothInstall])
 def unsloth_import_candidates(current_subject: str = Depends(get_current_subject)):
-    if not is_owner_context():
+    if not is_owner_context() or via_api_key_context():
         return []
     found = []
     for home in unsloth_source.candidates():
@@ -153,7 +167,7 @@ def unsloth_import_candidates(current_subject: str = Depends(get_current_subject
 @router.post(
     "/unsloth",
     response_model = ExternalImportResult,
-    dependencies = [Depends(get_current_subject), OwnerOnly],
+    dependencies = [Depends(get_current_subject), OwnerOnly, UiSessionOnly],
 )
 def unsloth_import(body: UnslothImportRequest, current_subject: str = Depends(get_current_subject)):
     home = Path(body.path.strip()).expanduser()
@@ -174,7 +188,16 @@ def unsloth_import(body: UnslothImportRequest, current_subject: str = Depends(ge
     return ExternalImportResult(**vars(summary))
 
 
-@router.get("/{source}/status", response_model = ExternalImportStatus)
+@router.get(
+    "/llamacpp/status", response_model = ExternalImportStatus, response_model_exclude_none = True
+)
+def llamacpp_import_status(current_subject: str = Depends(get_current_subject)):
+    return ExternalImportStatus(available = is_owner_context() and llamacpp.installed())
+
+
+@router.get(
+    "/{source}/status", response_model = ExternalImportStatus, response_model_exclude_none = True
+)
 def external_import_status(source: SourceKey, current_subject: str = Depends(get_current_subject)):
     # The host home is the owner's: a managed account never sees its histories.
     if not is_owner_context():
@@ -184,14 +207,14 @@ def external_import_status(source: SourceKey, current_subject: str = Depends(get
         available = bool(chats) or setup.has_setup(source)
     except (OSError, sqlite3.Error) as exc:
         logger.warning("external_import_status_failed", source = source, error = str(exc))
-        return ExternalImportStatus()
+        return ExternalImportStatus(unreadable = True)
     return ExternalImportStatus(available = available, chats = chats)
 
 
 @router.get(
     "/{source}/projects",
     response_model = list[SourceProjectPreview],
-    dependencies = [Depends(get_current_subject), OwnerOnly],
+    dependencies = [Depends(get_current_subject), OwnerOnly, UiSessionOnly],
 )
 def external_import_projects(
     source: SourceKey, current_subject: str = Depends(get_current_subject)
@@ -211,7 +234,7 @@ def external_import_projects(
 @router.put(
     "/{source}/selection",
     response_model = ImportSourceState,
-    dependencies = [Depends(get_current_subject), OwnerOnly],
+    dependencies = [Depends(get_current_subject), OwnerOnly, UiSessionOnly],
 )
 def update_import_selection(
     source: SourceKey,
@@ -226,7 +249,7 @@ def update_import_selection(
 @router.get(
     "/{source}/setup",
     response_model = SetupPreview,
-    dependencies = [Depends(get_current_subject), OwnerOnly],
+    dependencies = [Depends(get_current_subject), OwnerOnly, UiSessionOnly],
 )
 def external_import_setup(source: SourceKey, current_subject: str = Depends(get_current_subject)):
     return SetupPreview(**setup.preview(source))
@@ -236,7 +259,7 @@ def external_import_setup(source: SourceKey, current_subject: str = Depends(get_
 @router.post(
     "/{source}",
     response_model = ExternalImportResult,
-    dependencies = [Depends(get_current_subject), OwnerOnly],
+    dependencies = [Depends(get_current_subject), OwnerOnly, UiSessionOnly],
 )
 def external_import(
     source: SourceKey,

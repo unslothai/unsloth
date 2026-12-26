@@ -6,7 +6,6 @@ import { INFRA_NODE_KINDS, type NodeConfig } from "../types";
 
 export type ConnectionStatus = {
   isDisconnected: boolean;
-  /** No incoming data edge (infra edges only). */
   missingDataInput: boolean;
 };
 
@@ -25,7 +24,7 @@ const MISSING_DATA_INPUT: ConnectionStatus = {
 
 type Adjacency = Map<string, string[]>;
 
-// One index per edges array, shared by every node: the store replaces the array on each change.
+// The store replaces the edges array on each change, so it can key this cache.
 const adjacencyByEdges = new WeakMap<readonly Edge[], Adjacency>();
 
 export function edgeAdjacency(edges: readonly Edge[]): Adjacency {
@@ -73,7 +72,6 @@ export function nodeConnectionStatus(
   return hasDataEdge ? CONNECTED : MISSING_DATA_INPUT;
 }
 
-// One key per configs object, shared by every node: the store replaces the object on each change.
 const localProviderKeyByConfigs = new WeakMap<
   Record<string, NodeConfig>,
   string

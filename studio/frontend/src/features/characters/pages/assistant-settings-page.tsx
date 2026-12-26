@@ -3,6 +3,7 @@
 
 import "@/i18n/en/surfaces";
 import { useAppShellReadySignal } from "@/components/app-readiness";
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useT } from "@/i18n";
@@ -12,8 +13,8 @@ import { SettingsRow } from "@/features/settings/components/settings-row";
 import { SettingsSection } from "@/features/settings/components/settings-section";
 import { DashboardCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { Link, useBlocker } from "@tanstack/react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getCharacter, isNotFound, updateCharacter } from "../api";
 import {
   AssistantContextSettings,
@@ -35,6 +36,8 @@ interface Draft {
   model: CharacterModel | null;
 }
 
+const valueOf = (draft: Draft) => JSON.stringify([cleanAssistant(draft.assistant), draft.model]);
+
 export function AssistantSettingsPage({ characterId }: { characterId: string }) {
   const t = useT();
   const character = useCharactersStore((s) => s.characters[characterId]);
@@ -44,6 +47,12 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [fresh, setFresh] = useState(false);
   const [saving, setSaving] = useState(false);
+  // The values as they were loaded, or as a running save sent them: leaving loses neither.
+  const settled = useRef<string | null>(null);
+  const settle = (next: Draft) => {
+    settled.current = valueOf(next);
+    setDraft(next);
+  };
   useAppShellReadySignal();
 
   useEffect(() => {
@@ -64,22 +73,29 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   // Seeded once from the fetched copy, so a later refresh never drops an edit.
   useEffect(() => {
     if (draft || !fresh || !character?.assistant) return;
-    setDraft({ assistant: character.assistant, model: character.model ?? null });
+    settle({ assistant: character.assistant, model: character.model ?? null });
   }, [character, draft, fresh]);
 
   const saved = useMemo(
     () =>
       character?.assistant
-        ? JSON.stringify([cleanAssistant(character.assistant), character.model ?? null])
+        ? valueOf({ assistant: character.assistant, model: character.model ?? null })
         : null,
     [character],
   );
-  const dirty =
-    draft !== null && saved !== JSON.stringify([cleanAssistant(draft.assistant), draft.model]);
+  const shown = draft && valueOf(draft);
+  const dirty = shown !== null && saved !== null && saved !== shown;
+  // While a save runs, `saved` is about to be replaced by what it sent.
+  const unsaved = () => (dirty || (saving && saved !== null)) && shown !== settled.current;
+  const blocker = useBlocker({
+    shouldBlockFn: unsaved,
+    enableBeforeUnload: () => saving || unsaved(),
+    withResolver: true,
+  });
 
   if (missing || loadFailed) {
     return (
-      <main className="mx-auto w-full max-w-3xl px-6 pt-8 font-heading sm:px-10">
+      <main className="mx-auto w-full max-w-3xl px-6 pt-8 phone:pt-1.5 font-heading max-sm:px-4 sm:px-10">
         <BackLink characterId={characterId} />
         {loadFailed ? <LoadFailed onRetry={() => setAttempt((n) => n + 1)} /> : null}
       </main>
@@ -87,7 +103,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   }
   if (!character || (!draft && !fresh)) {
     return (
-      <main className="mx-auto w-full max-w-3xl px-6 pt-8 font-heading sm:px-10">
+      <main className="mx-auto w-full max-w-3xl px-6 pt-8 phone:pt-14 font-heading max-sm:px-4 sm:px-10">
         <Skeleton className="h-9 w-64 rounded-xl" />
         <Skeleton className="mt-6 h-40 w-full rounded-[24px]" />
       </main>
@@ -95,7 +111,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   }
   if (!character.assistant || !draft) {
     return (
-      <main className="mx-auto w-full max-w-3xl px-6 pt-8 font-heading sm:px-10">
+      <main className="mx-auto w-full max-w-3xl px-6 pt-8 phone:pt-1.5 font-heading max-sm:px-4 sm:px-10">
         <BackLink characterId={characterId} />
         <p className="mt-6 text-ui-14 text-muted-foreground">{t("characters.assistants.settingsNotAssistant")}</p>
       </main>
@@ -105,6 +121,8 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   const setAssistant = (assistant: AssistantSettings) => setDraft({ ...draft, assistant });
   const save = async () => {
     setSaving(true);
+    const sent = valueOf(draft);
+    settled.current = sent;
     try {
       const assistant = cleanAssistant(draft.assistant);
       const updated = await updateCharacter(
@@ -112,9 +130,12 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
         draft.model ? { assistant, model: draft.model } : { assistant, clear: ["model"] },
       );
       useCharactersStore.getState().upsert(updated);
-      setDraft({ assistant: updated.assistant ?? assistant, model: updated.model ?? null });
+      const next = { assistant: updated.assistant ?? assistant, model: updated.model ?? null };
+      settled.current = valueOf(next);
+      setDraft((current) => (current && valueOf(current) === sent ? next : current));
       toast.success(t("characters.assistants.settingsSaved", { name: character.name }));
     } catch (error) {
+      settled.current = null;
       toast.error(t("characters.assistants.settingsSaveFailed"), {
         description: error instanceof Error ? error.message : String(error),
       });
@@ -125,8 +146,8 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   const props = { assistant: draft.assistant, onChange: setAssistant };
 
   return (
-    <main className="mx-auto w-full max-w-3xl px-6 pb-16 pt-8 max-sm:px-4 sm:px-10" data-testid="assistant-settings">
-      <BackLink characterId={characterId} />
+    <main className="mx-auto w-full max-w-3xl page-top px-6 pb-16 max-sm:px-4 sm:px-10" data-testid="assistant-settings">
+      <BackLink characterId={characterId} phoneTitle={t("characters.assistants.settingsTitle", { name: character.name })} />
       <AssistantSettingsLayout.Provider value="settings">
         <div className="settings-page mt-5">
           <header className="flex flex-wrap items-start justify-between gap-4">
@@ -142,7 +163,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
                 variant="outline"
                 className="rounded-full"
                 disabled={saving || !dirty}
-                onClick={() => setDraft({ assistant: character.assistant!, model: character.model ?? null })}
+                onClick={() => settle({ assistant: character.assistant!, model: character.model ?? null })}
               >
                 {t("common.cancel")}
               </Button>
@@ -181,17 +202,27 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
           </SettingsSection>
         </div>
       </AssistantSettingsLayout.Provider>
+      <ConfirmDestructiveDialog
+        open={blocker.status === "blocked"}
+        title={t("characters.editor.unsavedTitle")}
+        description={t("characters.editor.unsavedBody", { name: character.name })}
+        confirmLabel={t("characters.editor.discard")}
+        cancelLabel={t("characters.editor.keepEditing")}
+        onOpenChange={(open) => !open && blocker.reset?.()}
+        onConfirm={() => blocker.proceed?.()}
+      />
     </main>
   );
 }
 
-function BackLink({ characterId }: { characterId: string }) {
+function BackLink({ characterId, phoneTitle }: { characterId: string; phoneTitle?: string }) {
   const t = useT();
   return (
     <Link
       to="/characters/$characterId"
       params={{ characterId }}
-      className="inline-flex items-center gap-1 text-ui-14 text-muted-foreground transition-colors hover:text-foreground"
+      data-phone-title={phoneTitle}
+      className="inline-flex items-center gap-1 phone:ml-9 phone:h-9 text-ui-14 text-muted-foreground transition-colors hover:text-foreground"
     >
       <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-4" />
       {t("characters.assistants.title")}

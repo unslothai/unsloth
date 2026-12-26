@@ -19,8 +19,9 @@ import {
   FOLDER_ROW_CLASS,
 } from "@/features/rag/components/linked-folders-manager";
 import { Folder02Icon } from "@/lib/folder-icons";
-import { Alert02Icon, GitBranchIcon } from "@hugeicons/core-free-icons";
+import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { GitBranchIcon } from "lucide-react";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { getProjectFolderAccess } from "../api/chat-api";
 
@@ -65,20 +66,23 @@ export type WorkingFolderDetail = {
   problem?: string | null;
 };
 
-export function WorkingFolderPicker({
-  value,
+export function useCanChooseFolder(): boolean {
+  const isOwner = useIsAccountOwner();
+  const supported = useNativePathLeasesSupported();
+  const browse = useServerFolderPick(!isTauri && isOwner);
+  return (isTauri && supported && isOwner) || browse;
+}
+
+export function useFolderChoice({
   onChange,
   disabled,
-  needsReselect = false,
   onPendingChange,
-  detail,
+  initialPath,
 }: {
-  value: string | null;
   onChange: (value: WorkingFolderSelection | null) => void | Promise<void>;
   disabled?: boolean;
-  needsReselect?: boolean;
   onPendingChange?: (pending: boolean) => void;
-  detail?: WorkingFolderDetail;
+  initialPath?: string;
 }) {
   const t = useT();
   const isOwner = useIsAccountOwner();
@@ -97,26 +101,12 @@ export function WorkingFolderPicker({
   const available = native || browse;
   const [browsing, setBrowsing] = useState(false);
 
-  async function change(choose: boolean, picked?: ServerFolderSelection) {
-    if ((choose && !available) || disabled || pending.current) return;
-    if (choose && !native && !picked) {
-      setBrowsing(true);
-      return;
-    }
+  async function settle(work: () => Promise<void>) {
     pending.current = true;
     setPicking(true);
     onPendingChange?.(true);
     try {
-      const selected = !choose
-        ? null
-        : (picked ?? (await pickNativeDocumentFolder()));
-      if (mounted.current && (!choose || selected)) await onChange(selected);
-    } catch (error) {
-      if (mounted.current) {
-        toast.error(t("projectDialog.workingFolder.changeFailed"), {
-          description: error instanceof Error ? error.message : String(error),
-        });
-      }
+      await work();
     } finally {
       pending.current = false;
       if (mounted.current) {
@@ -125,6 +115,78 @@ export function WorkingFolderPicker({
       }
     }
   }
+
+  async function change(choose: boolean) {
+    if ((choose && !available) || disabled || pending.current) return;
+    if (choose && !native) {
+      setBrowsing(true);
+      return;
+    }
+    try {
+      await settle(async () => {
+        const selected = choose ? await pickNativeDocumentFolder() : null;
+        if (mounted.current && (!choose || selected)) await onChange(selected);
+      });
+    } catch (error) {
+      if (mounted.current) {
+        toast.error(t("projectDialog.workingFolder.changeFailed"), {
+          description: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
+  async function choosePath(serverPath: string) {
+    if (disabled || pending.current) return;
+    const displayName =
+      serverPath
+        .replace(/[\\/]+$/, "")
+        .split(/[\\/]/)
+        .pop() || serverPath;
+    await settle(async () => {
+      await onChange({ serverPath, displayName });
+    });
+  }
+
+  const browser = browsing ? (
+    <Suspense fallback={null}>
+      <FolderBrowser
+        open={true}
+        onOpenChange={setBrowsing}
+        onSelect={choosePath}
+        initialPath={initialPath}
+        title={t("projectDialog.workingFolder.browserTitle")}
+        description={t("projectDialog.workingFolder.browserDescription")}
+        confirmLabel={t("projectDialog.workingFolder.browserConfirm")}
+        showModelHints={false}
+      />
+    </Suspense>
+  ) : null;
+  return { isOwner, native, available, picking, change, browser };
+}
+
+export function WorkingFolderPicker({
+  value,
+  onChange,
+  disabled,
+  needsReselect = false,
+  onPendingChange,
+  detail,
+}: {
+  value: string | null;
+  onChange: (value: WorkingFolderSelection | null) => void | Promise<void>;
+  disabled?: boolean;
+  needsReselect?: boolean;
+  onPendingChange?: (pending: boolean) => void;
+  detail?: WorkingFolderDetail;
+}) {
+  const t = useT();
+  const { isOwner, available, picking, change, browser } = useFolderChoice({
+    onChange,
+    disabled,
+    onPendingChange,
+    initialPath: (value && detail?.path) || undefined,
+  });
 
   const chosen = Boolean(value);
   const problem = detail?.problem && !needsReselect ? detail.problem : null;
@@ -186,11 +248,7 @@ export function WorkingFolderPicker({
                 name: detail.branch,
               })}
             >
-              <HugeiconsIcon
-                icon={GitBranchIcon}
-                strokeWidth={1.75}
-                className="size-3 shrink-0"
-              />
+              <GitBranchIcon strokeWidth={1.75} className="size-3 shrink-0" aria-hidden={true} />
               <span className="truncate font-mono text-ui-12">
                 {detail.branch}
               </span>
@@ -270,29 +328,7 @@ export function WorkingFolderPicker({
                 : t("projectDialog.workingFolder.unavailable")}
         </p>
       )}
-      {browsing && (
-        <Suspense fallback={null}>
-          <FolderBrowser
-            open={true}
-            onOpenChange={setBrowsing}
-            onSelect={(path) =>
-              void change(true, {
-                serverPath: path,
-                displayName:
-                  path
-                    .replace(/[\\/]+$/, "")
-                    .split(/[\\/]/)
-                    .pop() || path,
-              })
-            }
-            initialPath={(value && detail?.path) || undefined}
-            title={t("projectDialog.workingFolder.browserTitle")}
-            description={t("projectDialog.workingFolder.browserDescription")}
-            confirmLabel={t("projectDialog.workingFolder.browserConfirm")}
-            showModelHints={false}
-          />
-        </Suspense>
-      )}
+      {browser}
     </section>
   );
 }

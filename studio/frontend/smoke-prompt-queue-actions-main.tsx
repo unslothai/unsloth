@@ -122,8 +122,13 @@ function App() {
             temporary: false,
             dispatched: false,
             paused,
+            held: paused,
+            editing: false,
           }}
-          items={items}
+          items={items.map((item, index) =>
+            paused && index === 0 ? { ...item, status: "paused" } : item,
+          )}
+          sendsNow={paused}
           onEdit={(id, prompt) => {
             setItems((old) =>
               old.map((item) =>
@@ -132,6 +137,7 @@ function App() {
             );
             return true;
           }}
+          onEditDraft={() => !rejectMoves}
           onRemove={(id) => {
             setItems((old) => old.filter((item) => item.id !== id));
             return true;
@@ -158,6 +164,7 @@ function App() {
             return true;
           }}
           onResume={() => setPaused(false)}
+          onClear={() => setItems([])}
         />
         <textarea
           aria-label="Composer draft"

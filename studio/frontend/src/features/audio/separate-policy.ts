@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Free of app imports so the node test runner can load it directly.
-
 import type { SeparationGoal } from "./audio-cpp-catalog";
 import type { AudioGenerationPresentation } from "./audio-page-policy";
 import type { AudioSourceSelection } from "./audio-run-request";
@@ -72,7 +70,7 @@ export function separateBlocker({
   return null;
 }
 
-// GPU seconds per second of audio, measured on the pinned runtime (180 s track).
+// GPU seconds per second of audio.
 const GPU_SECONDS_PER_SECOND: Record<string, number> = {
   htdemucs: 0.032,
   htdemucs_6stems: 0.036,
@@ -95,7 +93,6 @@ export function estimateSeparateSeconds(
   return Math.max(1, Math.round(rate * durationS + durationS / 60));
 }
 
-/** RoFormers on the CPU take minutes for seconds of audio (142 s for an 8 s clip). */
 export function separateCpuWarning(
   family: string | null | undefined,
   device: string | null | undefined,
@@ -161,7 +158,6 @@ export function separateEmptyTitle(
   return goalCopy(goal).emptyTitle;
 }
 
-/** Spec options an s2s model takes, over any tool panel's; undefined when there are none. */
 export function separateRunOptions<T>(
   toolOptions: Readonly<Record<string, T>> | undefined,
   specOptions: Readonly<Record<string, T>>,

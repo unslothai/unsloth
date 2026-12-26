@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generation_kwargs = {"max_new_tokens": N} overrides max_completion_length for Transformers generation in
-GRPO / RLOO, so a non-EOS completion of N tokens was cut by the length limit and mask_truncated_completions must
-drop it, exactly as with max_completion_length = N. Stock TRL does this (any non-EOS ending is truncated); Unsloth's
-stop-string aware check compared against max_completion_length and trained on those rows. Real CPU flow: the
-generated Unsloth trainers on a tiny Qwen3, override run vs direct-limit run (metrics, gradients, final weights)."""
+"""A non-EOS completion cut by max_new_tokens must count as truncated, as in stock TRL."""
 
 from __future__ import annotations
 
@@ -139,7 +135,7 @@ def test_max_new_tokens_override_masks_like_the_direct_limit(tmp_path, kind, rou
     )
     lines = [l for l in out.stdout.splitlines() if l.startswith("PROBE ")]
     if not lines:
-        if "unsloth_zoo" in out.stderr and "cpu" in out.stderr and "No module" in out.stderr:
+        if "No module named 'unsloth_zoo.cpu" in out.stderr:
             pytest.skip(reason = "installed unsloth_zoo predates the CPU backend")
         raise AssertionError(out.stdout[-4000:] + out.stderr[-4000:])
     result = json.loads(lines[-1][6:])
@@ -147,7 +143,7 @@ def test_max_new_tokens_override_masks_like_the_direct_limit(tmp_path, kind, rou
         pytest.skip(reason = result["skip"])
     print(result)
     direct, override = result["direct"], result["override"]
-    # Both runs really sample at most 5 tokens, and the direct-limit run clips rows (else this proves nothing).
+    # Both runs must cap at 5 tokens and the direct run must clip rows, else this proves nothing.
     assert max(direct["lengths"]) <= 5 and max(override["lengths"]) <= 5, result
     assert max(direct["clipped"]) > 0, result
     assert override["clipped"] == direct["clipped"], result

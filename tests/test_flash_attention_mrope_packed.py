@@ -8,7 +8,7 @@ import pytest
 torch = pytest.importorskip("torch")
 fa_utils = pytest.importorskip("transformers.modeling_flash_attention_utils")
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 from unsloth.import_fixes import (  # noqa: E402
     _mrope_position_ids_read_as_packed,
@@ -153,8 +153,7 @@ def test_every_other_call_is_passed_through_unchanged(packed_rows):
 
 
 def test_padded_tail_gets_its_own_segment(packed_rows):
-    # TRL's padding-free collator pads the flattened row to pad_to_multiple_of after the lengths
-    # are taken: the tail must not fall back to causal attention over every document.
+    # TRL pads the flat row after taking lengths; the tail must not fall back to causal attention.
     forward, calls = packed_rows
     lengths = torch.tensor([3, 5], dtype = torch.int32)
     q = _query(16)

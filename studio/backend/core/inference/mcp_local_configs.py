@@ -9,11 +9,12 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from core.inference.mcp_client import parse_stdio_command
 from core.inference.mcp_config_import import ParsedMcpEntry, parse_mcp_config
@@ -28,6 +29,23 @@ def _app_data(name: str) -> Path:
     if sys.platform == "win32":
         return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / name
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / name
+
+
+def _claude_desktop_config() -> Path:
+    folders = [_app_data("Claude")]
+    if sys.platform == "win32":
+        local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        # The claude.ai download, then the Microsoft Store build.
+        packages = ("Claude_pzs8sxrjxfjjc", "AnthropicPBC.Claude_fnn82j28hfe8t")
+        moved = [local / "Claude-Data" / package for package in packages]
+        folders[:0] = [
+            local / "Packages" / package / "LocalCache" / "Roaming" / "Claude"
+            for package in packages
+        ]
+        # Once Claude has moved to Claude-Data it ignores the older files left behind.
+        folders = [folder for folder in moved if os.path.isdir(folder)] or folders
+    paths = [folder / "claude_desktop_config.json" for folder in folders]
+    return next((path for path in paths if os.path.isfile(path)), paths[-1])
 
 
 def _codex_servers(config: dict, warnings: list[str]) -> dict:
@@ -64,7 +82,7 @@ def _codex_servers(config: dict, warnings: list[str]) -> dict:
             spec["headers"] = headers
         oauth = {key: table[key] for key in ("scopes", "oauth_resource") if key in table}
         # Codex sends a configured token instead of signing in, so its OAuth settings go unused.
-        if oauth and not any(key.strip().lower() in CREDENTIAL_HEADERS for key in headers):
+        if oauth and not any(map(is_credential_header, headers)):
             registration = spec.get("oauth", {})
             if not isinstance(registration, dict) or any(
                 registration.get(key, value) != value for key, value in oauth.items()
@@ -83,7 +101,7 @@ def _sources() -> dict[str, tuple[str, Path]]:
     claude_config = Path(claude).expanduser() / ".claude.json" if claude else home / ".claude.json"
     return {
         "claude-code": ("Claude Code", claude_config),
-        "claude-desktop": ("Claude", _app_data("Claude") / "claude_desktop_config.json"),
+        "claude-desktop": ("Claude", _claude_desktop_config()),
         "cursor": ("Cursor", home / ".cursor" / "mcp.json"),
         "codex": ("Codex", codex / "config.toml"),
     }
@@ -209,15 +227,30 @@ def same_endpoint(url: str, canonical: str) -> bool:
         return False
 
 
-CREDENTIAL_HEADERS = frozenset(
-    {"authorization", "proxy-authorization", "x-api-key", "api-key", "cookie", "x-auth-token"}
+_CREDENTIAL_HEADER = re.compile(
+    r"authorization|token|secret|cookie|password|credential|key(?![a-z])|(?<![a-z])auth(?![a-z])",
+    re.IGNORECASE,
 )
+
+
+def is_credential_header(name: str) -> bool:
+    return bool(_CREDENTIAL_HEADER.search(name))
+
+
+def url_has_credential(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.username is not None or any(
+        is_credential_header(name) for name, _ in parse_qsl(parts.query)
+    )
 
 
 def uses_oauth(entry: ParsedMcpEntry) -> bool:
     if entry.is_stdio:
         return False
-    return entry.use_oauth or not any(k.lower() in CREDENTIAL_HEADERS for k in entry.headers or {})
+    return entry.use_oauth or not any(map(is_credential_header, entry.headers or {}))
 
 
 def connector(entry: ParsedMcpEntry):
@@ -230,6 +263,11 @@ def connector(entry: ParsedMcpEntry):
         ),
         None,
     )
+
+
+def is_token_app(url: str) -> bool:
+    from core.inference.mcp_connectors import CONNECTORS
+    return any(item.auth == "token" and same_endpoint(url, item.url) for item in CONNECTORS)
 
 
 def revision(source: str, entry: ParsedMcpEntry) -> str:
@@ -261,7 +299,7 @@ def discover(env, warnings: list[str], sources: dict[str, str]):
             for name, spec in config["mcpServers"].items():
                 try:
                     entries, errors = parse_local({name: spec}, env)
-                    if errors:
+                    if errors or entries[0].missing:
                         warnings.append(
                             f"{app} · {name} could not be imported. Check variables and supported options."
                         )

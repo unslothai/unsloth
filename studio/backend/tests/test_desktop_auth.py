@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 import importlib.util
 import asyncio
 import hashlib
@@ -293,8 +294,7 @@ def test_normalising_opens_the_file_in_binary_mode(monkeypatch):
 
 
 def test_clearing_by_truncation_mid_normalisation_is_not_undone(monkeypatch):
-    # clear_bootstrap_password() truncates via its own fd when unlink fails (Windows);
-    # the append must not restore the plaintext.
+    # On Windows a failed unlink falls back to truncation; the append must not restore the secret.
     seed_user()
     storage._BOOTSTRAP_PW_PATH.write_bytes(b"legacy-bootstrap-secret")
 
@@ -436,7 +436,6 @@ def test_desktop_refresh_preserves_desktop_marker():
 
 
 def test_consume_refresh_token_second_call_returns_none():
-    """Single-use rotation rejects the same token on a second consume."""
     seed_user()
     from datetime import datetime, timedelta, timezone
 
@@ -451,7 +450,6 @@ def test_consume_refresh_token_second_call_returns_none():
 
 
 def test_consume_refresh_token_concurrent_only_one_succeeds(tmp_path, monkeypatch):
-    """64-thread pile-up on one token; DELETE RETURNING permits one winner."""
     seed_user()
     from concurrent.futures import ThreadPoolExecutor
     from datetime import datetime, timedelta, timezone
@@ -633,7 +631,6 @@ def test_local_recipe_token_authenticates_as_admin_for_web_user(loaded_local_mod
 
 
 def test_rotated_credential_job_start_is_401_not_500(loaded_local_model):
-    # A reset mid-request makes the mint refuse; that must surface as a revoked credential.
     from fastapi import HTTPException
 
     seed_user()
@@ -771,9 +768,7 @@ def test_desktop_capabilities_json_reports_rollout_safe_flags():
 
 
 def _routers_main_imports() -> set[str]:
-    """Every ``*_router`` name in main.py's ``from routes import (...)`` block, read textually:
-    importing ``routes`` would pull in torch, transformers and llama.cpp, which is what the stub
-    below exists to avoid."""
+    """Read main.py textually: importing routes would pull in torch, transformers and llama.cpp."""
     import re
     from pathlib import Path
 
@@ -848,7 +843,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     browser_module.BROWSER_PRINT_PATH = "/api/browser/print"
     browser_module.EXPOSED_HEADERS = ()
 
-    # Derived from main.py's import block: hand-listed stubs went stale and broke this file.
+    # Derived from main.py's imports; a hand-written list goes stale.
     for name in _routers_main_imports():
         setattr(
             routes_module,
@@ -1117,7 +1112,6 @@ def test_desktop_auth_provision_has_bounded_timeout():
 
 
 def test_the_router_stub_covers_every_router_main_imports():
-    """Router stub is parsed from main.py, so a reshaped import shrinks it; check __all__."""
     import re
     from pathlib import Path
 
@@ -1152,7 +1146,7 @@ def test_the_router_stub_covers_every_router_main_imports():
 
 
 def test_desktop_login_validates_off_the_event_loop():
-    """Keep desktop_login sync so its 100k PBKDF2 runs in the threadpool, not the uvicorn event loop."""
+    """Keep desktop_login sync: its PBKDF2 must run in the threadpool, not the event loop."""
     auth_route = auth_route_module()
 
     assert not asyncio.iscoroutinefunction(auth_route.desktop_login)
@@ -1166,12 +1160,10 @@ _SHIPPED_PROBE_SECRETS = (
 
 
 def well_formed_wrong_secret(body = "A"):
-    """A candidate shaped exactly like a real secret, and not one. What a KDF flood would send."""
     return storage.DESKTOP_SECRET_PREFIX + body * 64
 
 
 def test_desktop_login_throttles_unauthenticated_attempts():
-    """The route takes no credential and pays the KDF before it can reject the secret."""
     seed_user(must_change_password = False)
     auth_route = auth_route_module()
     client = auth_client(auth_route)
@@ -1190,13 +1182,12 @@ def test_desktop_login_throttles_unauthenticated_attempts():
 
 
 def test_desktop_login_still_admits_the_real_shell_after_a_miss():
-    """A stale secret from a restarted shell must not lock the retry out."""
     seed_user(must_change_password = False)
     auth_route = auth_route_module()
     client = auth_client(auth_route)
 
     stale = storage.create_desktop_secret()
-    raw = storage.create_desktop_secret()  # rotation makes `stale` a real, well formed miss
+    raw = storage.create_desktop_secret()
     assert client.post("/api/auth/desktop-login", json = {"secret": stale}).status_code == 401
     admitted = client.post("/api/auth/desktop-login", json = {"secret": raw})
     assert admitted.status_code == 200
@@ -1206,7 +1197,7 @@ def test_desktop_login_still_admits_the_real_shell_after_a_miss():
 
 @pytest.mark.parametrize("probe", _SHIPPED_PROBE_SECRETS)
 def test_the_shipped_desktop_probes_never_consume_the_login_budget(probe):
-    """Desktop probes must not use the login budget, or the shell's own secret exchange gets a 429."""
+    """Probes must not use the login budget, or the shell's own exchange gets a 429."""
     seed_user(must_change_password = False)
     auth_route = auth_route_module()
     client = auth_client(auth_route)
@@ -1240,7 +1231,6 @@ def test_the_shipped_desktop_probe_is_answered_during_a_real_lockout():
 
 
 def test_a_malformed_desktop_secret_never_reaches_the_kdf(monkeypatch):
-    """Malformed secrets fail before the KDF, so unauthenticated callers cannot burn KDF time."""
     seed_user(must_change_password = False)
     auth_route = auth_route_module()
     client = auth_client(auth_route)
@@ -1268,7 +1258,6 @@ def test_a_malformed_desktop_secret_never_reaches_the_kdf(monkeypatch):
 
 
 def test_a_well_formed_guess_still_pays_the_kdf_and_still_throttles(monkeypatch):
-    """The DoS fix is preserved: a shaped guess costs a KDF, and stops costing one once blocked."""
     seed_user(must_change_password = False)
     storage.create_desktop_secret()
     auth_route = auth_route_module()
@@ -1295,7 +1284,6 @@ def test_a_well_formed_guess_still_pays_the_kdf_and_still_throttles(monkeypatch)
 
 
 def test_a_minute_of_watchdog_ticks_does_not_lock_the_shell_out():
-    """Watchdog probes must not lock the shell out before its preflight sends the real secret."""
     seed_user(must_change_password = False)
     raw = storage.create_desktop_secret()
     auth_route = auth_route_module()
@@ -1311,7 +1299,7 @@ def test_a_minute_of_watchdog_ticks_does_not_lock_the_shell_out():
 
 
 def test_desktop_login_failures_do_not_lock_everyone_out_of_login():
-    """Desktop failures must not fill the unknown-user bucket that /login reads; tunnels share one peer."""
+    """Desktop failures must not fill the /login unknown-user bucket; tunnels share one peer."""
     seed_user(must_change_password = False)
     auth_route = auth_route_module()
     client = auth_client(auth_route)
@@ -1390,7 +1378,6 @@ def test_a_desktop_success_clears_its_own_ip_aggregate():
 
 
 def test_multi_user_desktop_exchange_grants_no_session_and_clears_no_aggregate(monkeypatch):
-    """The sharpest case: multi-user returns login_required, so nothing was authenticated at all."""
     seed_user(must_change_password = False)
     raw = storage.create_desktop_secret()
     auth_route = auth_route_module()

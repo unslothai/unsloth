@@ -13,6 +13,8 @@ from utils.audio_tokens import SNAC_PROBE_TOKEN_IDS
 from utils.models import gguf_metadata
 from utils.models.gguf_metadata import classify_gguf_tts_audio_prefix, read_gguf_tts_audio_type
 
+from ._stub_unsloth import stubbed_unsloth
+
 
 def test_outetts_v3_speakerless_prompt_stops_before_generated_features():
     from core.inference.chat_template_helpers import build_dac_tts_prompt
@@ -28,7 +30,9 @@ def test_outetts_v3_speakerless_prompt_stops_before_generated_features():
 def test_native_outetts_uses_the_same_speakerless_prompt(monkeypatch):
     pytest.importorskip("peft")
     import torch
-    from core.inference.inference import InferenceBackend
+
+    with stubbed_unsloth():
+        from core.inference.inference import InferenceBackend
 
     captured = []
 
@@ -59,7 +63,9 @@ def test_native_outetts_uses_the_same_speakerless_prompt(monkeypatch):
 def test_native_outetts_penalizes_recent_tokens_once_per_row(monkeypatch):
     pytest.importorskip("peft")
     import torch
-    from core.inference.inference import InferenceBackend
+
+    with stubbed_unsloth():
+        from core.inference.inference import InferenceBackend
     from transformers.generation import utils as generation_utils
 
     monkeypatch.setattr(InferenceBackend, "_repetition_penalty_patched", False)

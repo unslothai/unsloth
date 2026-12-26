@@ -48,6 +48,8 @@ const dictation = loadWithStubs<
     "./pcm-recorder": {},
     "./stt-errors": {},
     "./dictation-outcome": {},
+    "./dictation-progress": {},
+    "@/i18n": {},
     "./studio-web-speech-dictation-adapter": {},
   },
 );

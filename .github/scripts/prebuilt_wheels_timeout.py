@@ -14,6 +14,7 @@ Usage: prebuilt_wheels_timeout.py <duration, e.g. 300m, 90s, 2h> -- <command> [a
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -38,7 +39,6 @@ def parse_duration(text: str) -> float:
 
 def kill_tree(process: subprocess.Popen) -> None:
     if os.name == "nt":
-        # /T takes every descendant, /F because nvcc ignores a polite close.
         subprocess.run(
             ["taskkill", "/T", "/F", "/PID", str(process.pid)],
             stdout = subprocess.DEVNULL,
@@ -60,6 +60,8 @@ def kill_tree(process: subprocess.Popen) -> None:
 
 
 def run(seconds: float, command: list[str]) -> int:
+    # CreateProcess checks beside the running python.exe before PATH, which in a venv is the base Python.
+    command = [shutil.which(command[0]) or command[0], *command[1:]]
     if os.name == "nt":
         process = subprocess.Popen(command, creationflags = subprocess.CREATE_NEW_PROCESS_GROUP)
     else:

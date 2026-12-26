@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rebuilds header-only GGUF changes from the cached copy; opt-in; no network unless the target-
-commit file is missing and an older snapshot has it; falls back to normal download, never raises;
-keeps only if sha256 matches Hub."""
+"""Opt-in rebuild of header-only GGUF changes from a cached copy; kept only if sha256 matches Hub."""
 
 from __future__ import annotations
 
@@ -22,6 +20,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from loggers import get_logger
+from utils.gguf_dims import drop_padded_dims
 
 logger = get_logger(__name__)
 
@@ -29,15 +28,15 @@ DELTA_ENV = "UNSLOTH_GGUF_HEADER_DELTA"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
 _GGUF_MAGIC = b"GGUF"
-# The first Range asks for the cached header's size plus this, so a header that only gained a few KVs takes one request.
+# The first Range asks for cached header size plus this, so small KV additions take one request.
 _HEADER_SLACK = 64 << 10
 _FIRST_RANGE = 64 << 10
-# Text encoder GGUFs carry a tokenizer (tens of MB); past this a full download is the better deal.
+# Text encoder tokenizers make big headers; past this a full download is better.
 _MAX_HEADER_BYTES = 256 << 20
 _COPY_CHUNK = 16 << 20
 _DISK_MARGIN = 256 << 20
 _METADATA_TIMEOUT = 10.0
-# "image-diffusion-unsupported" is an image / video family this install cannot run yet; still rebuilt.
+# "image-diffusion-unsupported" (family this install can't run yet) is still rebuilt.
 _MEDIA_TASKS = frozenset({"text-to-image", "text-to-video", "image-diffusion-unsupported"})
 
 _SCALAR_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
@@ -45,7 +44,7 @@ _STRING, _ARRAY, _UINT32 = 8, 9, 4
 
 FetchRange = Callable[[int, int], bytes]
 
-# Refused (repo cache dir, path, new sha256), persisted under Studio's state dir so a restart does not retry them.
+# Refused (repo cache dir, path, new sha256), persisted so restarts don't retry.
 _REFUSED_FILE = "gguf_header_delta_refused.json"
 _REFUSED_LIMIT = 512
 _refused: Optional[list] = None
@@ -78,8 +77,7 @@ def delta_enabled() -> bool:
 
 
 def parse_gguf_layout(buf: bytes) -> GgufLayout:
-    """Tensor table and data offset of a GGUF v2/v3 header held in ``buf``. Raises ``_NeedMore`` when ``buf`` ends
-    inside the header (the data offset itself may lie past it), ``ValueError`` when it is not a GGUF this can read."""
+    """Raises _NeedMore if buf ends inside the header, ValueError if unreadable GGUF."""
     pos = 0
 
     def take(n: int) -> bytes:
@@ -116,7 +114,6 @@ def parse_gguf_layout(buf: bytes) -> GgufLayout:
                 for _ in range(count):
                     string()
             else:
-                # Nested arrays are legal but no published GGUF writes them; not worth a reader here.
                 raise ValueError(f"unsupported array item type {item}")
         else:
             raise ValueError(f"unknown value type {vtype}")
@@ -151,7 +148,12 @@ def parse_gguf_layout(buf: bytes) -> GgufLayout:
         offset = u64()
         tensors.append((name, dims, ggml_type, offset))
     data_offset = -(-pos // alignment) * alignment
-    return GgufLayout(data_offset, tuple(tensors))
+    # Newer llama.cpp pads shapes to 4 dims; drop padding so re-uploads compare equal.
+    shapes = drop_padded_dims([dims for _name, dims, _type, _offset in tensors])
+    return GgufLayout(
+        data_offset,
+        tuple((name, dims, *rest) for (name, _dims, *rest), dims in zip(tensors, shapes)),
+    )
 
 
 def _layout_of_local(path: Path, cap: int) -> GgufLayout:
@@ -171,8 +173,6 @@ def _layout_of_local(path: Path, cap: int) -> GgufLayout:
 def _layout_of_remote(
     fetch: FetchRange, size: int, cap: int, first: int
 ) -> tuple[GgufLayout, bytes]:
-    """Layout plus the new file's bytes up to its data offset. One Range of ``first`` bytes, grown only if the header
-    turns out longer."""
     buf = b""
     want = min(max(first, 1), size, cap)
     while True:
@@ -199,7 +199,6 @@ def _layout_of_remote(
 
 
 def _other_snapshot_copies(repo_dir: Path, commit: str, rel_path: str) -> list[Path]:
-    """Copies of ``rel_path`` in snapshots other than ``commit``, newest first. Local only."""
     try:
         snaps = [p for p in (repo_dir / "snapshots").iterdir() if p.is_dir() and p.name != commit]
     except OSError:
@@ -272,7 +271,6 @@ def _lock_path(repo_dir: Path, digest: str) -> Path:
 
 
 def _is_media_gguf(path: Path, repo_id: str, rel_path: str) -> bool:
-    """Whether Studio lists this GGUF for the Images or Video page (header + name, as the catalog does)."""
     try:
         from hub.services.models.catalog_classification import _gguf_file_task
         return _gguf_file_task(path, (repo_id, rel_path)) in _MEDIA_TASKS
@@ -289,7 +287,6 @@ def _build(
     digest: str,
     cancel_event: Optional[threading.Event],
 ) -> bool:
-    """Write prefix + the old tensor data to ``tmp`` and check the sha256 in the same pass."""
     h = hashlib.sha256(prefix)
     written = len(prefix)
     with open(tmp, "wb") as out, open(old_path, "rb") as src:
@@ -321,9 +318,7 @@ def rebuild_from_older_snapshot(
     cancel_event: Optional[threading.Event] = None,
     media_gate: Optional[Callable[[Path], bool]] = None,
 ) -> DeltaResult:
-    """Place ``rel_path`` at ``commit`` (blob + pointer, in the cache's own layout) from an older snapshot's copy when
-    only the header differs. ``media_gate`` (old copy -> bool) restricts it to some files. Never raises; ``placed``
-    False means use the normal download."""
+    """Never raises; placed=False means use the normal download. media_gate filters old copies."""
     t0 = time.perf_counter()
     tmp: Optional[Path] = None
     fetched = 0
@@ -467,8 +462,7 @@ def hub_range_fetcher(
     repo_type: str = "model",
     revision: Optional[str] = None,
 ) -> FetchRange:
-    """Range GETs on the file's resolve URL, authenticated like huggingface_hub's own downloads. A server that ignores
-    Range (status 200) is refused before its body is read."""
+    """A server ignoring Range (status 200) is refused before its body is read."""
     from huggingface_hub import hf_hub_url
     from huggingface_hub.utils import build_hf_headers, get_session
 
@@ -505,7 +499,6 @@ def prepare_media_gguf(
     metadata_fn: Optional[Callable] = None,
     fetcher_fn: Optional[Callable] = None,
 ) -> DeltaResult:
-    """Tries to rebuild the GGUF from an older snapshot before hf_hub_download; local checks come first."""
     t0 = time.perf_counter()
     try:
         if not delta_enabled() or not str(filename).lower().endswith(".gguf"):

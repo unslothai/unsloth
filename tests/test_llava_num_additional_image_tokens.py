@@ -1,4 +1,4 @@
-"""LLaVA processors saved without num_additional_image_tokens (#2225, #3783)."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def test_saved_processor_keeps_repair(tmp_path):
 @pytest.mark.parametrize(
     "value, vision_model_type, config_style",
     [
-        (1, "clip_vision_model", "object"),  # already right
+        (1, "clip_vision_model", "object"),
         (0, "siglip_vision_model", "object"),  # no CLS token: 0 is right
         (0, None, "object"),
         (0, "clip_vision_model", "none"),

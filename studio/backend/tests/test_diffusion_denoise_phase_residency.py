@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A partially streamed denoiser sizes its resident blocks from the denoise phase; CPU only.
-
-Numbers from a Qwen-Image-2.1 int8 load on an A100 under an 8 GiB budget: 7482 MiB free, 6922 MiB DiT, 644 MiB VAE,
-625 MiB prefetch window, tiled + sliced VAE."""
-
 from __future__ import annotations
 
 import types
@@ -104,7 +99,6 @@ def _record(peak, phases = None):
 
 
 def _old_room() -> int:
-    """The whole-render placement: the 1849 MiB seed x margin (2304) instead of the denoise phase."""
     return FREE_8G - 1024 - 644 - 2304 - WINDOW
 
 
@@ -112,11 +106,11 @@ def test_8gib_sizes_resident_blocks_from_the_denoise_phase(pipe):
     plan = _flat_plan(FREE_8G, 8192)
     assert plan.offload_policy == dm.OFFLOAD_STREAMING
     new = _refine(pipe, plan)
-    # denoise seed 666 MiB x 1.15, rounded up to 256 MiB; the window is charged once beside it
+    # Denoise seed x 1.15, rounded up to 256 MiB; the window is charged once.
     assert new.estimates["measured_denoise_phase_headroom_mib"] == 768
     assert new.resident_transformer_mib == FREE_8G - 1024 - 644 - 768 - WINDOW == 4421
     assert new.resident_transformer_mib > _old_room() == 2885
-    # the whole-render reserve is unchanged (request pricing, encode room)
+    # Request pricing and encode room keep the whole-render reserve.
     assert new.estimates["measured_runtime_headroom_mib"] == 2304
     assert (
         new.estimates["encode_resident_transformer_mib"]
@@ -129,7 +123,7 @@ def test_8gib_sizes_resident_blocks_from_the_denoise_phase(pipe):
 
 @pytest.mark.parametrize("top, resident", [(3000, 4421), (4421, 4421), (4422, None)])
 def test_a_streamed_top_level_group_is_charged_beside_the_window(pipe, monkeypatch, top, resident):
-    """The top-level group goes resident first; one larger than the room is onloaded whole every forward."""
+    """Top-level group is resident first; a larger one is onloaded every forward."""
     monkeypatch.setattr(dm, "_top_level_group_mib", lambda pipe: top)
     new = _refine(pipe, _flat_plan(FREE_8G, 8192))
     if resident is None:
@@ -155,7 +149,6 @@ def test_untiled_decode_reads_the_untiled_seed(pipe, monkeypatch):
 
 
 def test_learned_phases_charge_the_window_once(pipe):
-    # what the 8 GiB render recorded: pre-decode 1189 (window included), decode 1739
     _record(
         1739,
         {
@@ -166,14 +159,14 @@ def test_learned_phases_charge_the_window_once(pipe):
         },
     )
     new = _refine(pipe, _flat_plan(FREE_8G, 8192))
-    # 1189 x 1.15 = 1368 less the depth-1 window the sample surely holds (2 of 3 blocks: 416) = 952 -> 1024
+    # Pre-decode peak x 1.15, less the window the sample holds, rounded up.
     assert new.estimates["measured_denoise_phase_headroom_mib"] == 1024
     assert new.resident_transformer_mib == FREE_8G - 1024 - 644 - 1024 - WINDOW == 4165
     assert dm.decode_lend_from_plan(new) == (4165, 1739, 1024 * 1024, False)
 
 
 def test_a_deeper_prefetch_never_credits_more_window_than_the_sample_held(pipe, monkeypatch):
-    """A sample recorded at depth 2 read under depth 8: only the depth-1 share of the current window is credited."""
+    """A depth-2 sample read under depth 8 credits only the depth-1 share of the window."""
     import core.inference.diffusion_offload_prefetch as pf
 
     _record(
@@ -185,11 +178,10 @@ def test_a_deeper_prefetch_never_credits_more_window_than_the_sample_held(pipe, 
             mp.PHASE_UNPADDED: 1739,
         },
     )
-    window = 208 * 9  # the same blocks at depth 8
+    window = 208 * 9
     monkeypatch.setattr(dm, "_stream_window_mib", lambda pipe: window)
     monkeypatch.setenv(pf.PREFETCH_DEPTH_ENV, "8")
     new = _refine(pipe, _flat_plan(FREE_8G, 8192))
-    # credited 1872 x 2 // 9 = 416 MiB, not the whole 1872 MiB window
     assert new.estimates["measured_denoise_phase_headroom_mib"] == 1024
     assert new.resident_transformer_mib == FREE_8G - 1024 - 644 - 1024 - window
 
@@ -205,7 +197,6 @@ def test_a_larger_learned_pre_decode_peak_raises_the_reserve(pipe):
         },
     )
     new = _refine(pipe, _flat_plan(FREE_8G, 8192))
-    # ceil(2400 x 1.15) - 416 = 2344, rounded up to 2560, against a 3584 MiB whole-render reserve (3000 x 1.15)
     assert new.estimates["measured_runtime_headroom_mib"] == 3584
     assert new.estimates["measured_denoise_phase_headroom_mib"] == 2560
     assert new.resident_transformer_mib == FREE_8G - 1024 - 644 - 2560 - WINDOW
@@ -275,7 +266,6 @@ def test_a_larger_request_first_returns_the_phase_blocks(store):
     assert old == 8704 - 2304
     new = dm.measured_request_extra_mib(_reserved_pipe(768), width = 2048, height = 2048)
     assert new == old + (2304 - 768)
-    # a reserve tuple written by an older load prices as before
     short = _reserved_pipe(None)
     short._unsloth_measured_reserve = short._unsloth_measured_reserve[:13]
     assert dm.measured_request_extra_mib(short, width = 2048, height = 2048) == old
@@ -309,8 +299,7 @@ def test_another_workflow_is_priced_against_the_denoise_reserve(store):
 
 
 def test_the_flat_fallback_is_priced_against_the_denoise_reserve(store):
-    """Placed from a CFG-off sample, a CFG request takes the flat estimate: it must clear the denoise reserve, not the
-    whole-render one the phase sizing no longer holds during the steps."""
+    """A CFG request takes the flat estimate and must clear the denoise reserve."""
     flat = dm.estimate_image_runtime_mib(width = 1024, height = 1024, family = "qwen-image-2.1")
     old = dm.measured_request_extra_mib(
         _reserved_pipe(None, learned = 1739, cfg_off = True), width = 1024, height = 1024, cfg = True
@@ -339,12 +328,11 @@ def test_an_oversized_request_holds_its_restore_until_a_request_needs_the_blocks
     pipe = _deferring_pipe(768)
     assert dm.defer_resident_restore(pipe, _held(calls, "edit", 4631))
     assert calls == []
-    # the next edit releases about as much: the groups stay streamed, nothing re-pinned or released
     carried, extra = dm.take_deferred_restore(pipe, 4550)
     assert carried is not None and extra == 0 and calls == []
     assert getattr(pipe, dm.DEFERRED_RESTORE_ATTR) is None
     assert dm.defer_resident_restore(pipe, carried)
-    # a text-to-image request the placement was sized for pins them back before it runs
+    # A text-to-image request pins the groups back before it runs.
     carried, extra = dm.take_deferred_restore(pipe, 0)
     assert carried is None and extra == 0 and calls == ["edit"]
     assert dm.take_deferred_restore(pipe, 0) == (None, 0) and calls == ["edit"]
@@ -386,9 +374,7 @@ def test_whole_render_placements_restore_at_once(store, monkeypatch, phase, env)
 
 
 def test_a_request_counts_the_room_whole_groups_left_unused(store, monkeypatch):
-    """The L4 8 GiB edit: room 4718 MiB, 24 groups kept 4631 MiB. Priced at 4550 MiB against the room, the request
-    needs 4463 MiB of groups streamed out, which leaves the top-level group resident (as the whole-render placement
-    did), not 4550, which reached into it."""
+    """Streaming moves whole groups, so the top-level group stays resident."""
     mib = 1024 * 1024
     groups = [types.SimpleNamespace(_unsloth_resident_bytes = 131 * mib)] + [
         types.SimpleNamespace(_unsloth_resident_bytes = 4500 * mib // 23) for _ in range(23)
@@ -399,7 +385,6 @@ def test_a_request_counts_the_room_whole_groups_left_unused(store, monkeypatch):
     pipe.components = {"transformer": dit}
     assert dm._unused_room_mib(pipe) == 4718 - (131 + 4499)
     assert dm.take_deferred_restore(pipe, 4550) == (None, 4550 - 88)
-    # the whole-render placement prices as before
     pipe = _reserved_pipe(None)
     pipe.components = {"transformer": dit}
     assert dm.take_deferred_restore(pipe, 4550) == (None, 4550)

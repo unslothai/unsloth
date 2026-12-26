@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One session (one browser, Unsloth, pacer, N cells) is the unit every comparison must stay within."""
-
 from __future__ import annotations
 
 import contextlib
@@ -35,7 +33,6 @@ from .readiness import (
 from .seeder import Seeder, SeededThread, compare_signatures, dom_signature, measure_chars_per_token
 from .types import BenchContext, Cell, Paths, Recorder, Window, make_cell_id, new_session_id
 
-# A 1x1 PNG generated at runtime: the zipapp artifact has no fixture directory.
 _PNG_1X1 = bytes.fromhex(
     "89504e470d0a1a0a0000000d494844520000000100000001080600000"
     "01f15c4890000000d49444154789c6360000002000100ffff03000006"
@@ -51,29 +48,24 @@ def ensure_probe_image(paths: Paths) -> Path:
 
 
 IDLE_CALIBRATION_MS = 1500
-# 10K is the only rung where both seeding and streaming are affordable.
 EQUIVALENCE_RUNG = "10K"
 MOUNT_TIMEOUT_S = 180
 
-# 0.95, not 1.0: the sampler ticks at 4 Hz and a legitimate pin can land a tick late.
+# The 4 Hz sampler can see a legitimate pin a tick late.
 FOLLOW_PINNED_MIN = 0.95
 
-# Minimum stream-time coverage before `pinned_fraction` counts, else an early verdict reads 100%.
+# Below this stream coverage, `pinned_fraction` can read 100% on an early verdict.
 FOLLOW_MIN_STREAM_COVERAGE = 0.50
 
 
 def follow_verdict(follow: Mapping[str, Any]) -> tuple[bool, dict[str, Any]]:
-    """Pinned and fell-behind are fatal; low stream coverage is set by the schedule, not the build."""
-
     pinned = follow.get("pinned_fraction")
     coverage = follow.get("attached_fraction_of_stream")
     pinned_ok = pinned is not None and pinned >= FOLLOW_PINNED_MIN
     fell_behind = bool(follow.get("ever_fell_behind"))
     coverage_short = coverage is None or coverage < FOLLOW_MIN_STREAM_COVERAGE
-    # Only a re-attachment proves detachment came from the film: a build that never re-pins
-    # keeps `pinned_fraction` at 1.0 while coverage collapses.
+    # Require a re-attach: a never-re-pinning build keeps `pinned_fraction` at 1.0.
     reattached = bool(follow.get("reattachments"))
-    # Record coverage beside its floor whatever the verdict, so the number is visible.
     recorded: dict[str, Any] = {
         "stream_coverage": coverage,
         "stream_coverage_floor": FOLLOW_MIN_STREAM_COVERAGE,
@@ -91,7 +83,7 @@ def follow_verdict(follow: Mapping[str, Any]) -> tuple[bool, dict[str, Any]]:
     return bool(pinned_ok and not coverage_short and not fell_behind), recorded
 
 
-# Not a performance budget: just long enough that the cell survives and the number is recorded.
+# Not a performance budget: long enough that the cell survives to record it.
 COMPOSER_CLICK_TIMEOUT_S = 90
 SLOW_COMPOSER_CLICK_MS = 1_000
 
@@ -101,7 +93,6 @@ class WindowInUse(RuntimeError):
 
 
 def record_completeness_gate(recorder: Recorder, cell: Cell, completeness: dict) -> bool:
-    """Gate row must carry cell_id so lost messages name their arm; unmeasured coverage must not pass."""
     coverage = completeness.get("ordinal_coverage_complete")
     state = completeness.get("ordinal_coverage_state")
     passed = (
@@ -134,7 +125,6 @@ class Session:
         name: str,
         kind: str = "action",
     ):
-        """Open a measurement window. Windows do NOT nest and do NOT overlap."""
         if self._open is not None:
             raise WindowInUse(
                 f"cannot open window {name!r}: {self._open.name!r} is still open. Overlapping "
@@ -148,7 +138,7 @@ class Session:
             yield w
         finally:
             w.t_close_ms = self._now_ms()
-            # Reverse order, so an instrument that wrapped another's state unwinds after it.
+            # Reverse order, so an instrument wrapping another's state unwinds after it.
             for inst in sorted(self.instruments, key = lambda i: i.name, reverse = True):
                 got = self._safe(inst, "close", w)
                 if got is not None:
@@ -157,7 +147,6 @@ class Session:
             self.ctx.recorder.emit(w.row())
 
     def each_instrument(self, method: str, *args) -> dict:
-        """Iterate a snapshot: _safe can drop a failing one, skipping its neighbour's hook."""
         out: dict = {}
         for inst in list(self.instruments):
             got = self._safe(inst, method, *args)
@@ -166,7 +155,6 @@ class Session:
         return out
 
     def _safe(self, inst, method: str, *args):
-        """One broken instrument never costs the window."""
         fn = getattr(inst, method, None)
         if fn is None:
             return None
@@ -186,8 +174,6 @@ class Session:
 
 @dataclass
 class CellRunner:
-    """Runs one cell end to end and always emits a `cell` row, completed or not."""
-
     session: Session
     pacer: Pacer
     seeder: Seeder
@@ -199,18 +185,13 @@ class CellRunner:
     log: Callable[[str], None] = print
     image_path: Optional[Path] = None
     cadence: str = "field"
-    # Off by default: the text is megabytes per capture and only `parity_null_control --hunt` uses it.
     parity_raw: bool = False
     parity_shots: Optional[str] = None
-    # Burned into filenames: both arms share fixture and film, so images cannot tell sides apart.
     arm_label: str = "base"
-    # Set when the 10K check fails; labels every larger (mostly seeded) rung.
     equivalence_failed: bool = False
-    # Off by default: costly at large rungs and makes timings incomparable with cells that skip it.
+    # Off by default: costly, and timings are not comparable with unprobed cells.
     click_probe: bool = False
-    # Per target, so a base-vs-virtualised A/B keeps the base arm on the strict gate. See readiness.py.
     readiness_mode: str = MODE_FULL
-    # Proves a windowed arm still holds the thread head; costs a full traversal, so off for `full`.
     completeness_probe: Optional[bool] = None
 
     def run(self, cell: Cell, plan: RungPlan) -> dict:
@@ -236,7 +217,7 @@ class CellRunner:
             "target_tokens": plan.target_tokens,
             "instruments": {},
         }
-        # Cleared here so the `finally` below cannot attach the previous cell's attribution.
+        # Reset so `finally` cannot attach the previous cell's attribution.
         self._click_attribution_result = None
         try:
             self._run_inner(cell, plan, row)
@@ -262,14 +243,11 @@ class CellRunner:
                 dump_diagnostics(page, self.paths.logs, f"fail_{cell.cell_id}", self.log)
         finally:
             row["instruments"].update(s.each_instrument("end_cell", cell))
-            # A failed cell is a first-class result with its failure mode and RSS at death.
             rss = row["instruments"].get("rss") or {}
             row["rss_at_death_mb"] = rss.get("rss_peak_mb") if not row["completed"] else None
-            # Keep a click probe that already ran: the cell may die later in `_press_send`.
             if self._click_attribution_result is not None:
                 row["click_attribution"] = self._click_attribution_result
             rec.emit(row)
-            # Terminal marker so forward readers can discard window rows of a cell that did not finish.
             if not row["completed"]:
                 rec.emit(
                     {
@@ -311,7 +289,7 @@ class CellRunner:
             cell_id = cell.cell_id,
         )
 
-        # Completeness probe runs before the idle window: it dirties the page by mounting rows.
+        # Probe before the idle window: it dirties the page by mounting rows.
         do_probe = (
             self.completeness_probe
             if self.completeness_probe is not None
@@ -338,7 +316,6 @@ class CellRunner:
             w.note("clamp", clamp)
         row["clamp"] = clamp
         if clamp.get("clampMs") is None:
-            # Not fatal: without the clamp floor busy_pct is null with a reason; other columns stand.
             self.log(f"  timer clamp NOT established: {clamp.get('reason')}")
             rec.gate("timer_clamp", False, clamp, cell_id = cell.cell_id)
         else:
@@ -391,15 +368,13 @@ class CellRunner:
             f"content chars, cadence {self.cadence}, {expected_ms / 1000:.0f}s expected"
         )
 
-        # Reset per cell: sampler counters survive navigation via sessionStorage.
+        # Sampler counters survive navigation via sessionStorage.
         with contextlib.suppress(Exception):
             page.evaluate("() => window.__sb.follow && window.__sb.follow.reset()")
 
         before_metrics = cdp_metrics(s.ctx.cdp)
         self._composer_click_ms = None
-        # `click_attribution` is filed in `run`'s `finally` so a cell dying after the probe keeps it.
         t0 = self._press_send(page)
-        # On the cell, not in `actions`: it happens before the first slot and is not a slot reading.
         row["composer_click_ms"] = self._composer_click_ms
 
         scene = scene_schedule.SCENES.get(self.tier, scene_schedule.QUICK)
@@ -425,7 +400,6 @@ class CellRunner:
                     {"reasoning": u.reasoning, "content": u.content, "kind": u.kind}
                     for u in (plan.follow_up_units or [])
                 ],
-                # Shared and mutable so consecutive sends advance through the queue. See send_turn.
                 "_stream_cursor": {"i": 0},
                 "_input_instrument": next((i for i in s.instruments if i.name == "input"), None),
             },
@@ -441,7 +415,7 @@ class CellRunner:
             drained = self._drain_stream(page, expected_ms)
             w.note("drained", drained)
         row["stream"] = drained
-        # A gate, not a column: a thread that stops following unmounts the stream and fakes a fast frame rate.
+        # Gated: a thread that stops following unmounts the stream and fakes fast frames.
         follow = self._read_follow(page)
         row["follow"] = follow
         pinned = follow.get("pinned_fraction")
@@ -449,9 +423,9 @@ class CellRunner:
         passed, recorded = follow_verdict(follow)
         follow.update(recorded)
         rec.gate("follows_the_stream", passed, follow, cell_id = cell.cell_id)
-        # Recorded but not gated: run-starting actions legitimately re-pin, so compare it between arms.
+        # Not gated: run-starting actions legitimately re-pin.
         row["scroll_intent"] = {
-            # Attestation for the bare-zero ban in scoring/schema.py; False rather than absent on purpose.
+            # scoring/schema.py's bare-zero ban needs False here, not an absent key.
             "follow_attempted": bool(follow.get("follow_attempted")),
             "detached_samples": follow.get("detached_samples"),
             "yanked_back_samples": follow.get("yanked_back_samples"),
@@ -481,7 +455,7 @@ class CellRunner:
                 f"after the user scrolled away"
                 + (" -- THE USER WAS YANKED DOWN" if follow.get("yanked_after_scroll") else "")
             )
-        # Every stream, not `last_stats()`; kept under `pacer`, which is exempt from the bare-zero rule.
+        # `pacer` is exempt from the bare-zero rule.
         streams = self.pacer.all_stats()
         planned = self._planned_streams(cell, plan, row)
         row["pacer"] = {
@@ -489,18 +463,17 @@ class CellRunner:
             "streams": streams,
             "check": check_planned_streams(streams, planned),
         }
-        # An unfinished reply fails the cell; raised after the drain stats are on the row.
+        # Raise only after the drain stats are on the row.
         if not drained.get("finished"):
             raise RuntimeError(
                 f"the reply never finished: {drained.get('reason') or 'the run was still going'} "
                 f"({drained.get('drain_ms')}ms waited, {drained.get('expected_ms')}ms expected)"
             )
-        # A later finished turn can satisfy the drain check for an earlier disconnected one.
+        # A later finished turn can pass the drain check for a disconnected earlier one.
         check = row["pacer"]["check"]
         if check["checked"] and not check["ok"]:
             self.log(f"  the cell did not stream what it planned: {check['reason']}")
             raise RuntimeError(f"the cell did not stream what it planned: {check['reason']}")
-        # Only `send_turn` failures change the workload the rest of the cell measured.
         missed_turns = [
             a
             for a in (row["actions"] or [])
@@ -517,14 +490,13 @@ class CellRunner:
         row["census_after"] = dom_signature(page)
         row["cdp"] = cdp_counters(before_metrics, cdp_metrics(s.ctx.cdp))
 
-        # Peak over all window censuses: the film ends by deleting messages, so the final census is empty.
+        # Peak census: the film ends by deleting messages, so the final one is empty.
         censuses = [w.get("census") for w in row["actions"] if isinstance(w.get("census"), dict)]
         censuses = [c for c in censuses if c.get("elements")]
         peak = max(censuses, key = lambda c: c.get("elements", 0)) if censuses else {}
         row["census_peak"] = peak
         row["census_peak_attempted"] = bool(censuses)
 
-        # Diagnostic only, never compare across arms: which action wins the max() races and differs by arm.
         peak_from = next(
             (
                 w.get("action")
@@ -549,7 +521,6 @@ class CellRunner:
         if chars is None:
             chars = page.evaluate("() => window.__sb.dom.assistantChars()")
         row["assistant_chars_in_dom"] = chars
-        # Measured span density; the field capture ran 5.6 characters per span.
         row["chars_per_span"] = round(chars / spans, 2) if spans else None
         row["chars_per_span_target"] = 5.6
         self.log(
@@ -585,7 +556,6 @@ class CellRunner:
                     "  seeded and streamed agree on CONTENT at the 10K rung within "
                     f"{eq['tolerance']:.0%}"
                 )
-                # Passing the content gate does not mean identical: seeded rungs mount materially less DOM.
                 fields = eq.get("fields") or {}
                 for key in ("reasoning_spans", "highlight_spans", "assistant_chars"):
                     field = fields.get(key) or {}
@@ -601,7 +571,7 @@ class CellRunner:
 
     @staticmethod
     def _planned_streams(cell: Cell, plan: RungPlan, row: dict) -> list[dict]:
-        """A send_turn that ran but got no reply is a planned turn that did not stream; it must fail."""
+        """A send_turn that ran without a reply stays planned, so the check fails."""
         planned: list[dict] = []
         unit = plan.streamed_unit
         if unit is not None:
@@ -632,7 +602,6 @@ class CellRunner:
 
     @staticmethod
     def _streamed_follow_ups(plan: RungPlan, row: dict) -> list:
-        """Counts streamed follow-ups from action rows, so the mirror seeds only what landed."""
         streamed = 0
         for action in row.get("actions") or []:
             if action.get("action") != "send_turn":
@@ -642,10 +611,8 @@ class CellRunner:
         return list(plan.follow_up_units or [])[:streamed]
 
     def _check_equivalence(self, plan: RungPlan, row: dict) -> dict:
-        """Seeds the same text as a full thread and compares the DOM the app built from both paths."""
         s = self.session
         page = s.ctx.page
-        # The streamed peak is racy vs the stable seeded read; it widens the tolerance, not the direction.
         streamed = row.get("census_peak") or row.get("census_after") or {}
         streamed_from = "census_peak" if row.get("census_peak") else "census_after"
         follow_ups = self._streamed_follow_ups(plan, row)
@@ -665,7 +632,7 @@ class CellRunner:
                 timeout = 120_000,
             )
             self._wait_for_thread(page, seeded_thread)
-            # Let the highlighter finish, or the span count is a race rather than a comparison.
+            # Let the highlighter finish, or the span count is a race.
             page.wait_for_timeout(4000)
             seeded_sig = dom_signature(page)
         except Exception as exc:  # noqa: BLE001
@@ -682,7 +649,6 @@ class CellRunner:
         out["seeded_census_settled"] = True
         out["readiness_mode"] = self.readiness_mode
         if self.readiness_mode == MODE_WINDOWED:
-            # Under a windowed arm both censuses count only the mounted window.
             out["scope"] = "the mounted window only, not the whole thread"
             out["caveat"] = (
                 "this arm mounts a window, so `assistant_messages`, `content_spans` and "
@@ -694,8 +660,6 @@ class CellRunner:
         return out
 
     def _read_follow(self, page) -> dict:
-        """Drain the page-side follow sampler. Never raises: a missing sampler is a reason, not
-        a lost cell, and it must not read as a thread that followed."""
         try:
             got = page.evaluate("() => window.__sb.follow && window.__sb.follow.read()")
         except Exception as exc:  # noqa: BLE001
@@ -705,7 +669,6 @@ class CellRunner:
         return got
 
     def _wait_for_thread(self, page, seeded: SeededThread) -> Readiness:
-        """The mode is the cell runner's, so a thread cannot pass the gate by looking virtualised."""
         return wait_for_thread_ready(
             page,
             seeded.messages,
@@ -716,30 +679,26 @@ class CellRunner:
         )
 
     def _click_attribution(self, page, selector: str) -> dict:
-        """page.click adds O(DOM) driver work a user never pays; the other paths isolate the user's cost."""
-
         def blur() -> None:
             page.evaluate("() => document.activeElement && document.activeElement.blur()")
             page.wait_for_timeout(250)
 
         def settled(fn) -> float:
-            """Times fn and a page round trip, since fn returns before the page processes it."""
+            """fn returns before the page processes it, so time a round trip too."""
             started = time.monotonic()
             fn()
             page.evaluate("() => document.body.offsetHeight")
             return (time.monotonic() - started) * 1000.0
 
-        # First, before anything else touches the page: the first touch after mount absorbs a one-time cost.
+        # Must run first: the first touch after mount absorbs a one-time cost.
         decay = [settled(lambda: None) for _ in range(5)]
         out: dict[str, Any] = {
-            # Required by `scoring/schema._walk_for_bare_zeros`: this block has legitimate zeros
-            # (performance.now() is coarsened to 100 us), and without the flag `--report` refuses it.
+            # `scoring/schema._walk_for_bare_zeros` rejects legitimate zeros without this flag.
             "click_attribution_attempted": True,
             "first_touch_ms": decay[0],
             "settled_touch_ms": min(decay[1:]),
             "touch_decay_ms": [round(v, 1) for v in decay],
         }
-        # Inner `blur_inpage_ms` vs outer timing tells a 10 s driver timeout apart from page cost.
         out["blur_outer_ms"] = settled(
             lambda: page.evaluate("() => document.activeElement && document.activeElement.blur()")
         )
@@ -767,10 +726,9 @@ class CellRunner:
         page.mouse.move(2, 2)
         page.wait_for_timeout(250)
         out["hover_thread_ms"] = settled(lambda: page.mouse.move(x, 300))
-        # Near zero means a one-time layout cost; expensive again means every interaction pays it.
         blur()
         out["roundtrip_again_ms"] = settled(lambda: None)
-        # Measured in-page; `offsetHeight` follows a layout-dirtying write so it cannot hit a clean tree.
+        # Dirty the layout so `offsetHeight` cannot hit a clean tree.
         out["forced_layout_ms"] = page.evaluate(
             "() => { const t = performance.now();"
             " document.body.style.minHeight = (1 + Math.random()) + 'px';"
@@ -795,15 +753,12 @@ class CellRunner:
         return out
 
     def _press_send(self, page) -> float:
-        """Bounded by COMPOSER_CLICK_TIMEOUT_S; composer_click_ms is harness health, not what a user
-        pays."""
         selector = 'textarea[aria-label="Message input"]'
         page.wait_for_selector(selector, timeout = 60_000)
         if self.click_probe:
             self._click_attribution_result = self._click_attribution(page, selector)
-        # Kind `setup`, not `action`: this is mostly Playwright driver stall and would peg frame metrics.
+        # Kind `setup`: mostly Playwright driver stall that would peg frame metrics.
         with self.session.window("setup:composer_click", kind = "setup"):
-            # Timed inside the window: instrument open/close cost grows with the instrument level.
             clicked_at = time.monotonic()
             page.click(selector, timeout = COMPOSER_CLICK_TIMEOUT_S * 1000)
             self._composer_click_ms = (time.monotonic() - clicked_at) * 1000.0
@@ -819,12 +774,10 @@ class CellRunner:
             raise RuntimeError("the send button is not on the page, so no reply can be started")
         t0 = time.monotonic()
         send.click()
-        # The composer must stay empty, or Stop becomes Queue; the stop action clears it again itself.
+        # The composer must stay empty, or Stop becomes Queue.
         return t0
 
     def _drain_stream(self, page, expected_ms: float) -> dict:
-        """Wait for the run to end, or say plainly that it did not."""
-        # Deficit scheduling makes stream duration machine-independent; overrun is a renderer finding.
         deadline = time.monotonic() + (expected_ms / 1000) * 3 + 120
         started = time.monotonic()
         while time.monotonic() < deadline:
@@ -854,7 +807,6 @@ def make_context(
     out_lock = None,
 ) -> tuple[BenchContext, Session]:
     session_id = new_session_id()
-    # Adopt the caller's output-directory lock; without one the Recorder takes its own.
     recorder = Recorder(paths.payload_jsonl, session_id, lock = out_lock)
     ctx = BenchContext(
         browser = browser_bundle.browser,
@@ -887,12 +839,11 @@ def make_context(
     return ctx, Session(ctx = ctx, instruments = instruments)
 
 
-# Whitespace estimates misread dense code (6.7 vs 3.3 chars/token), so they may not size rungs.
+# Whitespace estimates misread dense code, so they may not size rungs.
 LADDER_RATIO_SOURCES = ("tiktoken/cl100k", "studio /api/inference/chat/count_tokens")
 
 
 def _corpus_sample(corpus: Corpus, chars: int = 200_000) -> str:
-    """A prefix of the frozen corpus, in the order a thread receives it."""
     out: list[str] = []
     size = 0
     for entry in corpus.manifest["units"]:
@@ -911,7 +862,6 @@ def ladder_chars_per_token(
     model_id: str = "",
     log: Callable[[str], None] = lambda _m: None,
 ) -> dict:
-    """Measured once on the corpus before planning, not per rung, since one unit's ratio swings."""
     got = measure_chars_per_token(_corpus_sample(corpus), base_url, auth, model_id)
     measured = got.get("chars_per_token")
     source = got.get("source")
@@ -952,7 +902,6 @@ def build_cells(
     stream_tail_chars: Optional[int] = None,
     corpus_dollars: bool = False,
 ) -> list[tuple[Cell, RungPlan]]:
-    """chars_per_token None measures the corpus first; the ratio used is recorded in each cell's meta."""
     if chars_per_token is None:
         ratio = ladder_chars_per_token(corpus, base_url, auth, model_id, log)
     else:
@@ -965,7 +914,7 @@ def build_cells(
         }
     out: list[tuple[Cell, RungPlan]] = []
     for rung in rungs:
-        # Size from `ratio`, the measured value the payload reports, not the possibly-None argument.
+        # Use `ratio`: the chars_per_token argument may be None.
         plan = plan_rung(
             corpus,
             rung,

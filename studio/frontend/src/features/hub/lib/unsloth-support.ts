@@ -61,8 +61,6 @@ const UNSUPPORTED_LIBRARY_TAGS: ReadonlySet<string> = new Set([
   "flux",
   "controlnet",
   "lora-diffusers",
-  // Checked AFTER the pipeline tag: only taskless single-file mirrors land here, else they would
-  // read as chat models.
   "diffusion-single-file",
 ]);
 
@@ -111,7 +109,6 @@ const UNSUPPORTED_QUANT_METHODS: Record<string, string> = {
   sinq: "SINQ quantization",
   torchao: "torchao quantization",
   quanto: "optimum-quanto quantization",
-  // transformers writes "auto-round"; the other spellings are older AutoRound exports.
   "auto-round": "AutoRound quantization",
   auto_round: "AutoRound quantization",
   autoround: "AutoRound quantization",
@@ -125,7 +122,7 @@ export type UnslothSupportStatus = "supported" | "unsupported";
 export interface UnslothSupport {
   status: UnslothSupportStatus;
   reason: string | null;
-  /** Set when Unsloth runs this model on a dedicated page rather than in chat. The status stays "unsupported" because the chat pickers gate on it, but the UI must not call it unsupported: the Images and Video pages load it. "vllm": only the optional vLLM engine can (#11728). */
+  /** Images/Video or vLLM may load it; don't call it unsupported. */
   supportedIn?: "images" | "video" | "vllm";
 }
 
@@ -141,10 +138,9 @@ const VLLM_ROCM_REFUSED_QUANT_METHODS: ReadonlySet<string> = new Set([
   "fbgemm_fp8",
 ]);
 const VLLM_FORMAT_KEYS: ReadonlySet<string> = new Set(["awq", "gptq"]);
-// Chat only: vLLM refuses audio (_reject_unsupported_managed_kind); untagged repos count as chat.
 const VLLM_CHAT_TASKS: ReadonlySet<string> = new Set(["text-generation", "image-text-to-text"]);
 
-// Generation tasks the Images / Video pages handle. Mirrors IMAGE_GEN_TASKS and the video picker's tasks; image-to-video is included for LTX-2.3.
+// Mirrors IMAGE_GEN_TASKS and the video picker's tasks.
 const IMAGE_PAGE_TASKS: ReadonlySet<string> = new Set([
   "text-to-image",
   "image-to-image",
@@ -156,16 +152,13 @@ const VIDEO_PAGE_TASKS: ReadonlySet<string> = new Set([
   "image-text-to-video",
 ]);
 
-// Video page repos whose Hub card names no pipeline task.
 const VIDEO_PAGE_REPOS: ReadonlySet<string> = new Set([
   "nvidia/cosmos3-nano",
   "nvidia/cosmos3-edge",
-  // NVIDIA's ModelOpt FP8 builds of the same pipelines.
   "nvidia/cosmos3-nano-fp8",
   "nvidia/cosmos3-edge-fp8",
 ]);
 
-/** Which Unsloth page runs this pipeline task, if any. */
 export function studioPageForTask(
   pipelineTag?: string | null,
 ): "images" | "video" | undefined {
@@ -195,7 +188,7 @@ function repoLeaf(modelId: string): string {
   return parts.at(-1) ?? modelId;
 }
 
-// Export-format tags alone must not hide a repo: native checkpoints often ship ONNX/TFLite exports too.
+// Export tags alone must not hide a repo; native checkpoints often ship them.
 const EXPORT_FORMAT_TAGS: ReadonlySet<string> = new Set([
   "onnx",
   "openvino",
@@ -219,7 +212,7 @@ function detectUnsupportedFormatKey(
     if (alias && excludedFormats.has(alias)) return alias;
   }
   if (modelId) {
-    // Mirrors the backend's looks_like_mlx_repo heuristic.
+    // Mirrors the backend's looks_like_mlx_repo.
     if (excludedFormats.has("mlx") && modelId.trim().toLowerCase().startsWith("mlx-community/")) return "mlx";
     const name = repoLeaf(modelId);
     for (const { key, pattern } of FORMAT_NAME_PATTERNS) {
@@ -257,7 +250,7 @@ export function classifyUnslothSupport({
   const normalizedQuant = normalizeQuantMethod(quantMethod);
   const vllmRuns = vllmAvailable && (!pipeline || VLLM_CHAT_TASKS.has(pipeline));
 
-  // GGUF runs through llama.cpp, so the HF quant_method must not disqualify it.
+  // GGUF runs through llama.cpp, so quant_method must not disqualify it.
   const isGguf =
     lowerTags.has("gguf") ||
     library === "gguf" ||
@@ -266,7 +259,7 @@ export function classifyUnslothSupport({
   if (normalizedQuant && !isGguf) {
     if (Object.hasOwn(UNSUPPORTED_QUANT_METHODS, normalizedQuant)) {
       const reason = `Detected ${UNSUPPORTED_QUANT_METHODS[normalizedQuant]}.`;
-      // vLLM excuses only the quantization; any other rejection keeps the old answer.
+      // vLLM excuses only the quantization, not other rejections.
       if (
         vllmRuns &&
         VLLM_QUANT_METHODS.has(normalizedQuant) &&
@@ -312,7 +305,7 @@ export function classifyUnslothSupport({
   if (formatKey) {
     const label = FORMAT_TAG_LABEL[formatKey] ?? `${formatKey.toUpperCase()} weights`;
     const reason = `Detected ${label}.`;
-    // AWQ / GPTQ must be the only format objection, else tag order would decide.
+    // AWQ/GPTQ must be the only format objection, else tag order decides.
     if (
       vllmRuns &&
       !isGguf &&

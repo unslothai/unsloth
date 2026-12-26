@@ -21,7 +21,7 @@ export interface ModelsSearch {
   tab?: "discover" | "downloaded";
   model?: string;
   file?: string;
-  /** The NPU catalog's selected model id; separate from model, which names a Hub repo. */
+  /** NPU catalog model id; model names a Hub repo. */
   npu?: string;
 
   intent?: number;
@@ -68,7 +68,7 @@ export const Route = createRoute({
     if (kind === "models" || kind === "datasets") {
       next.kind = kind;
     }
-    // "diffusion" is the single image/video filter older links carry.
+    // Older links carry "diffusion" for image/video.
     const capability = search.capability === "diffusion" ? "image-gen" : search.capability;
     if (HUB_CAPABILITY_FILTERS.includes(capability as HubCapabilityFilter)) {
       next.capability = capability as HubCapabilityFilter;

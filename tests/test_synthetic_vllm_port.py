@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""vLLM port is no longer fixed at 8000, where Studio listens in the Unsloth Docker image."""
-
 import socket
 
 import pytest
@@ -14,8 +12,7 @@ from unsloth.dataprep.synthetic import SyntheticDataKit
 @pytest.fixture
 def busy_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        # All interfaces, as Studio binds in the Docker image: BSD lets a wildcard bind share a port with a
-        # loopback-only listener, so a 127.0.0.1 listener would not read as taken on macOS.
+        # Bind all interfaces: on BSD/macOS a wildcard bind can share a port with a loopback listener.
         s.bind(("", 0))
         s.listen()
         yield s.getsockname()[1]
@@ -67,7 +64,6 @@ _REAL_AWAIT_METRICS = SyntheticDataKit._await_metrics_endpoint
 
 
 def _built_kit(monkeypatch, tmp_path, **kwargs):
-    """Run __init__ with the model download, vLLM and the waits stubbed out."""
     import transformers
 
     class _Loaded:
@@ -122,7 +118,7 @@ def test_server_and_config_follow_a_moved_default(monkeypatch, tmp_path, busy_po
 
 def test_server_binds_loopback_by_default(monkeypatch, tmp_path):
     _kit, argv, _config = _built_kit(monkeypatch, tmp_path, port = 8123)
-    # vLLM's own default is every interface, and the server runs with no API key.
+    # vLLM defaults to every interface, and the server runs with no API key.
     assert argv[argv.index("--host") + 1] == "127.0.0.1"
 
 

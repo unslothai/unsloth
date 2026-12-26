@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""UNSLOTH_INKLING2_PACKED_EXPERTS=1: Inkling 2's released stacked NVFP4 / MXFP8 experts (``mlp.experts.w13_weight``
-interleaved gate / up rows, ``w2_weight``, ``_weight_scale``, ``_weight_amax``, ``_weight_outer_scale_denominator``)
-load as unsloth_zoo's packed stacks.
-
-One process: every stack decodes bitwise to what transformers' own dequantizing converter loads, and the flag off
-leaves transformers' path as it is. Expert parallel (gloo CPU, 2 ranks): each rank reads only its own experts'
-slices of every stack from the checkpoint, its stacks are bitwise the full packed load's rows, marked, logical
-shape whole, and one LoRA step after apply_expert_parallel matches the full load's (loss and every gradient)."""
+"""UNSLOTH_INKLING2_PACKED_EXPERTS=1 loads the released expert stacks as unsloth_zoo packed stacks."""
 
 import multiprocessing
 import os
@@ -50,8 +43,6 @@ def _requirements():
 
 
 def _write_checkpoint(path):
-    """A tiny Inkling-2-Mini (inkling2_loop) saved by transformers, its experts replaced by packed stacks in the
-    released layout: NVFP4 on even layers, MXFP8 on odd ones (random codes, finite scales)."""
     from safetensors.torch import load_file, save_file
 
     model = ink.build(loop = True, lora = False)
@@ -97,7 +88,6 @@ def _loader():
 
 
 def _zoo_backend():
-    """unsloth_zoo's MoE backend on the Inkling 2 experts (its softcapped SwiGLU), as Unsloth installs it."""
     from transformers.models.inkling2_loop import modeling_inkling2_loop as mod
     from unsloth_zoo.temporary_patches import moe_utils as mu
     from unsloth_zoo.temporary_patches import mxfp4 as mx
@@ -131,7 +121,6 @@ def test_packed_inkling2_experts_decode_like_transformers(tmp_path, monkeypatch)
     assert kinds == {"Nvfp4ExpertParam", "Mxfp8ExpertParam"}, kinds
     for k, p in got.items():
         assert torch.equal(p.dequantize(torch.float32), dense_stacks[k]), k
-    # Everything else loads exactly as before.
     other = {k: p for k, p in dense.named_parameters() if not k.endswith(STACKS)}
     for k, p in packed.named_parameters():
         if k in other:
@@ -346,7 +335,6 @@ def test_ep_packed_inkling2_reads_only_local_experts_and_matches_full_load():
 
 
 def test_packed_stacks_follow_the_device_map():
-    """Each experts module's stacks go where the device map puts that module, not where the first parameter is."""
     pytest.importorskip("transformers.integrations.accelerate")
     loader = _loader()
     device_map = {"model.language_model.layers.0": 0, "model.language_model.layers.1": 1, "": "cpu"}

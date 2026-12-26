@@ -4,6 +4,7 @@
 import { useT } from "@/i18n";
 import { PlusSignIcon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import type { ReactNode } from "react";
 import type { ConnectorEntry } from "./api";
 import { AppIcon, UNSLOTH_APP_ID } from "./connector-layout";
 import { buildConnectorGallery, googleAppTiles, googleWorkspaceMatches } from "./connector-model";
@@ -13,15 +14,18 @@ import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 export const APP_ROW_CLASS =
   "group/tile flex min-w-0 items-center gap-4 rounded-xl px-3 py-[calc(15px*var(--ui-space-scale,1))] text-start transition-colors hover:bg-muted/70 focus-visible:bg-muted/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]";
 
-function Tile({ id, label, description, onClick }: {
+export interface GalleryTile {
   id: string;
   label: string;
   description: string;
+  icon?: ReactNode;
   onClick: () => void;
-}) {
+}
+
+function Tile({ id, label, description, icon, onClick }: GalleryTile) {
   return (
     <button type="button" onClick={onClick} data-connector-tile={id} className={APP_ROW_CLASS}>
-      <AppIcon connectorId={id} name={label} />
+      {icon ?? <AppIcon connectorId={id} name={label} />}
       <span className="flex min-w-0 flex-1 flex-col gap-[calc(2px*var(--ui-space-scale,1))]">
         <span className="truncate text-ui-15 leading-ui-20 font-medium text-foreground">{label}</span>
         <span className="truncate text-sm leading-ui-20 text-muted-foreground">{description}</span>
@@ -38,6 +42,19 @@ function Tile({ id, label, description, onClick }: {
 
 export function AppSectionHeading({ title }: { title: string }) {
   return <h2 className="font-heading text-lg font-medium text-foreground">{title}</h2>;
+}
+
+export function TileSection({ title, tiles }: { title: string; tiles: readonly GalleryTile[] }) {
+  return (
+    <section data-settings-label={title} className="flex flex-col gap-3 pt-3">
+      <AppSectionHeading title={title} />
+      <div className="-mx-3 grid grid-cols-1 gap-x-6 @min-[570px]:grid-cols-2">
+        {tiles.map((tile) => (
+          <Tile key={tile.id} {...tile} />
+        ))}
+      </div>
+    </section>
+  );
 }
 
 const UNSLOTH_APP = {
@@ -88,7 +105,7 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
   return groups.map((group) => {
     const title =
       group.id === "popular" ? t("settings.connectors.popular") : t("settings.connectors.work");
-    const tiles = [
+    const tiles: GalleryTile[] = [
       ...(group.id === "popular" ? workspace : []),
       ...(group.id === "popular"
         ? google.map((entry) => ({ id: entry.id, label: entry.name, description: entry.description, onClick: onGoogle }))
@@ -100,15 +117,6 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
     if (group.id === "popular" && unsloth.length > 0) {
       tiles.splice(tiles.findIndex((tile) => tile.id === "gmail") + 1, 0, ...unsloth);
     }
-    return (
-      <section key={group.id} data-settings-label={title} className="flex flex-col gap-3 pt-3">
-        <AppSectionHeading title={title} />
-        <div className="-mx-3 grid grid-cols-1 gap-x-6 @min-[570px]:grid-cols-2">
-          {tiles.map((tile) => (
-            <Tile key={tile.id} {...tile} />
-          ))}
-        </div>
-      </section>
-    );
+    return <TileSection key={group.id} title={title} tiles={tiles} />;
   });
 }

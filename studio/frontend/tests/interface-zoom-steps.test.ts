@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-// The store pulls in zustand persist and Tauri, so the stepping is lifted out and run on its own.
+// The store pulls in zustand persist and Tauri, so stepping is run on its own.
 const STORE = readSrc("features/settings/stores/interface-scale-store.ts");
 const steps = JSON.parse(STORE.match(/INTERFACE_ZOOM_STEPS = (\[[^\]]+\])/)![1]) as number[];
 const range = STORE.match(/min: (\d+),\s*max: (\d+),\s*default: (\d+)/)!.slice(1).map(Number);

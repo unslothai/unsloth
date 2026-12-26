@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""ORPO / CPO hidden-state scoring traces as one graph (no data-dependent branch, no boolean slice assignment) and
-matches TRL's math in fp64, eager and compiled. CPU only: the helper is lifted from source via ast and the zoo
-kernels are replaced by dense references, so no package import, model or GPU is needed."""
+"""CPU only: the helper is lifted from source via ast, with dense stand-ins for zoo kernels."""
 
 from __future__ import annotations
 
@@ -114,12 +112,12 @@ def _batch(split):
     rows = 2 * PAIRS
     input_ids = torch.randint(1, VOCAB, (rows, SEQ), generator = g)
     attention_mask = torch.ones(rows, SEQ, dtype = torch.long)
-    attention_mask[0, -2:] = 0  # right padding on a chosen row
-    attention_mask[PAIRS + 1, -1:] = 0  # and on a rejected row
+    attention_mask[0, -2:] = 0
+    attention_mask[PAIRS + 1, -1:] = 0
     labels = torch.where(attention_mask == 1, input_ids, -100)
-    labels[:, :3] = -100  # prompt
+    labels[:, :3] = -100
     if split:
-        # A completion token scored against a label other than its input id: ORPO needs a second NLL pass.
+        # A label differing from its input id makes ORPO need a second NLL pass.
         labels[0, 4] = (input_ids[0, 4] + 1) % VOCAB
     states = torch.randn(rows, SEQ, HIDDEN, generator = g, dtype = torch.float64, requires_grad = True)
     head = torch.nn.Linear(HIDDEN, VOCAB, bias = True).double()
@@ -135,7 +133,6 @@ def _batch(split):
 
 
 def _oracle(kind, trainer, head, batch, states):
-    """TRL's ORPO / CPO concatenated_forward math on dense logits."""
     logits = _logits(states, head.weight, head.bias, *TRANSFORMS)
     labels = batch["concatenated_labels"]
     shifted, scored = labels[:, 1:], logits[:, :-1]

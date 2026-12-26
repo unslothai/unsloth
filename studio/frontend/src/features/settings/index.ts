@@ -80,6 +80,7 @@ export { useEmbeddingPinsStore } from "./stores/embedding-pins-store";
 export {
   type EmbeddingSwitchResult,
   ejectEmbeddingModel,
+  MULTILINGUAL_EMBEDDING_MODEL,
   embeddingModelName,
   embeddingModelOwner,
   switchEmbeddingModel,
@@ -134,6 +135,7 @@ export { requestSttDownload } from "./stores/stt-download-prompt-store";
 export {
   applyDictationDictionary,
   recordRecentDictation,
+  resolveModelDictationLanguage,
   sttModelName,
   sttModelVariant,
   useVoiceSettingsStore,

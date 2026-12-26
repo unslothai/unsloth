@@ -3,6 +3,8 @@
 
 """A draft belongs to one request, and only a complete submit_lines call can commit it."""
 
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -10,22 +12,6 @@ import stat
 from dataclasses import dataclass, replace
 
 _MAX_DRAFT_BYTES = 1 << 20
-
-
-def pending_call_note(calls, enabled):
-    from .tool_loop_controller import redact_studio_credentials
-
-    if len(calls) > 4:
-        return None
-    rows = []
-    for call in calls:
-        fn = call["function"]
-        name = fn["name"]
-        if name not in enabled or name == "edit_file":
-            return None
-        rows.append([str(call.get("id") or "")[:128], name, fn.get("arguments", "")[:192]])
-    text = redact_studio_credentials(json.dumps(rows, ensure_ascii = False))
-    return "Interrupted calls. None ran. Argument prefixes only:\n" + text[:768]
 
 
 SUBMIT_LINES = {
@@ -135,6 +121,7 @@ class EditDraft:
     ):
         from fastapi import HTTPException
 
+        from .cut_calls import before_it_repeated
         from .tools import (
             _EDIT_FILE_MAX_BYTES,
             _edit_file_parse_edits,
@@ -152,12 +139,14 @@ class EditDraft:
             if pending is not None:
                 if function.get("name") != "submit_lines" or not pending.current():
                     return None
+                if before_it_repeated(raw):
+                    return pending
                 added = _saved_lines(raw)
                 prefix = pending.prefix + added
                 if added and len(prefix.encode()) <= limit:
                     return replace(pending, prefix = prefix)
                 return None
-            if function.get("name") != "edit_file":
+            if function.get("name") != "edit_file" or before_it_repeated(raw):
                 return None
             end = re.search(r"\\(?:u[0-9a-fA-F]{0,3})?\Z", raw)
             if end and (end.start() - len(raw[: end.start()].rstrip("\\"))) % 2 == 0:

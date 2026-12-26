@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF dense cache tests. Runs on CPU."""
-
 from __future__ import annotations
 
 import pytest
@@ -64,7 +62,6 @@ class _Net(torch.nn.Module):
 
 @pytest.fixture
 def counted(monkeypatch):
-    """Counts the class forward (the per-step dequant + matmul) each GGUFLinear call reaches."""
     calls = {"n": 0}
     inner = gguf_utils.GGUFLinear.forward_native
 
@@ -139,7 +136,7 @@ def test_reserve_stops_the_fill_and_the_rest_stay_per_step(monkeypatch, counted)
     one = 48 * 512 * 2
     net = _Net(*layers)
 
-    def free():  # unified memory: what the kept weights take is gone
+    def free():
         return 2 * one - dc.kept_bytes(net)
 
     assert dc.install(net, device = "cpu", free = free, reserve = one) == 3
@@ -149,7 +146,7 @@ def test_reserve_stops_the_fill_and_the_rest_stay_per_step(monkeypatch, counted)
     for x, w in zip(xs, want):
         got = net(x)
         assert all(torch.equal(a, b) for a, b in zip(got, w))
-    # layer 0 kept; layer 1 would leave less than the reserve, so the fill stops for every layer
+    # Layer 1 would break the reserve, so the fill stops for every layer.
     assert dc.kept_bytes(net) == dc.kept_bytes(layers[0]) > 0
     assert counted["n"] == 3 + 2 * 2
 
@@ -231,7 +228,7 @@ def test_autograd_inputs_take_the_per_step_path(monkeypatch, counted):
 
 
 def test_a_dequant_path_installed_later_is_recaptured(monkeypatch):
-    # The kept tensor came from the stock forward; once the exact forward is installed, its bits must be served.
+    # The kept tensor came from the stock forward; after the exact install, its bits must be served.
     monkeypatch.setenv(dc.ENV, "1")
     monkeypatch.delenv(ex.EXACT_ENV, raising = False)
     ex.uninstall_exact_dequant()
@@ -247,8 +244,6 @@ def test_a_dequant_path_installed_later_is_recaptured(monkeypatch):
     finally:
         ex.uninstall_exact_dequant()
 
-
-# ---- footprint pricing: on MPS the fill pooled about one more kept-size of dequant scratch (task 0042)
 
 GB = 10**9
 GIB = 1024**3
@@ -298,13 +293,11 @@ def test_auto_fills_when_the_priced_fill_fits(monkeypatch):
     dense = dc.dense_bytes(layers)
     assert dc.install(net, device = "mps", free = lambda: 3 * dense, reserve = 0) == 3
     net(_inputs(torch.bfloat16, (1,))[0])
-    assert (
-        dc.kept_bytes(net) == dense - 3 * 48 * 2 and dc.STATUS["state"] == "on"
-    )  # weights; biases tiny
+    assert dc.kept_bytes(net) == dense - 3 * 48 * 2 and dc.STATUS["state"] == "on"
 
 
 def test_each_layer_admit_prices_the_multiplier(monkeypatch):
-    # forced on, constant free = reserve + 1.5 layers: at 2x none fit
+    # Free is the reserve plus 1.5 layers: at 2x none fit.
     _no_footprint_env(monkeypatch)
     monkeypatch.setenv(dc.ENV, "1")
     monkeypatch.setenv(dc.FOOTPRINT_ENV, "2")
@@ -355,7 +348,7 @@ def test_mps_budget_honours_a_watermark_below_one():
 
 
 def test_plan_prices_available_memory_and_keeps_the_total_ram_reserve():
-    # reserve from total RAM (small-host logic), headroom from available memory
+    # The reserve comes from total RAM, the headroom from available memory.
     p = dc.plan_fill(10 * GIB, available = 40 * GIB, total = 64 * GIB, multiplier = 2.0)
     assert p["reserve_bytes"] == 16 * GIB and p["left_bytes"] == 20 * GIB and p["on"]
     p = dc.plan_fill(10 * GIB, available = 30 * GIB, total = 64 * GIB, multiplier = 2.0)
@@ -368,14 +361,14 @@ def test_plan_prices_available_memory_and_keeps_the_total_ram_reserve():
     ]
 
 
-# M5 Max task 0042: kept bytes and the base arm's peak footprint per model and torch version.
+# M5 Max, task 0042: (kept bytes, base arm's peak footprint).
 _MEASURED = {
     ("klein", "2.10.0"): (7.361 * GB, 21.4 * GB),
     ("klein", "2.14.1"): (7.361 * GB, 16.6 * GB),
     ("zimage", "2.10.0"): (12.304 * GB, 24.6 * GB),
     ("zimage", "2.14.1"): (12.304 * GB, 19.7 * GB),
 }
-# Emulated Mac: available at the fill = RAM - the base arm's peak - 4 GiB for macOS and other apps.
+# Emulated Mac: available at the fill = RAM - base peak - 4 GiB for macOS and other apps.
 _EXPECTED_ON = {
     ("klein", "2.10.0"): {
         16: False,
@@ -419,11 +412,8 @@ def test_emulated_smaller_macs(monkeypatch, key):
             int(kept), available = int(total - base_peak - 4 * GIB), total = total, multiplier = mult
         )
         assert plan["on"] is want, (key, ram_gib, plan)
-        if plan["on"]:  # the priced fill never eats into the reserve
+        if plan["on"]:
             assert total - base_peak - kept * mult >= dc.reserve_bytes(total)
-
-
-# ---- device gate, kill switch, offload, counters / status, trim, stale-entry accounting
 
 
 def _snapshot(net):
@@ -432,7 +422,6 @@ def _snapshot(net):
 
 @pytest.mark.parametrize("device", ["cpu", "cuda", "cuda:1", torch.device("cpu"), None])
 def test_auto_leaves_non_mps_devices_untouched(monkeypatch, device):
-    # CUDA / ROCm (reported as cuda) / CPU: no layer is patched and outputs are the stock ones
     _no_footprint_env(monkeypatch)
     monkeypatch.delenv(dc.ENV, raising = False)
     net = _Net(_layer("Q4_K", torch.bfloat16), _layer("Q8_0", torch.bfloat16, seed = 1))
@@ -463,7 +452,7 @@ def test_offloaded_transformer_declines_in_auto(monkeypatch):
     assert dc.install(net, device = "mps", offloaded = True, free = lambda: _HUGE, reserve = 0) == 0
     assert "forward_native" not in net.layers[0].__dict__
     assert dc.STATUS["state"] == "off" and "offloaded" in dc.STATUS["reason"]
-    monkeypatch.setenv(dc.ENV, "1")  # forcing on still installs
+    monkeypatch.setenv(dc.ENV, "1")
     assert dc.install(net, device = "mps", offloaded = True, free = lambda: _HUGE, reserve = 0) == 1
 
 
@@ -479,7 +468,6 @@ def test_load_passes_the_offload_plan():
 
 
 def test_auto_counters_and_status_on_mps(monkeypatch):
-    # N = 1 and N = 4: the first forward (the fill) is already bit-identical, later ones are hits
     _no_footprint_env(monkeypatch)
     monkeypatch.delenv(dc.ENV, raising = False)
     monkeypatch.setattr(dc, "footprint_multiplier", lambda device, torch_version = None: 2.5)
@@ -536,7 +524,6 @@ def test_trim_counts_and_switch(monkeypatch):
 
 
 def test_a_dropped_stale_weight_frees_its_cap_bytes(monkeypatch):
-    # cap = one layer: after a weight swap the stale weight is dropped, so the new one still fits under the cap
     _no_footprint_env(monkeypatch)
     monkeypatch.setenv(dc.ENV, "1")
     layer = _layer("Q4_K", torch.bfloat16, seed = 1)
@@ -553,7 +540,7 @@ def test_a_dropped_stale_weight_frees_its_cap_bytes(monkeypatch):
 
 
 def test_rebound_storage_is_recaptured(monkeypatch):
-    # recheck #20170: ``weight.data = ...`` keeps the object and version, so the key must also read the storage
+    # recheck #20170: weight.data = ... keeps object and version, so the key must read the storage.
     monkeypatch.setenv(dc.ENV, "1")
     layer = _layer("Q8_0", torch.bfloat16, seed = 1)
     assert dc.install(layer, device = "cpu", free = lambda: _HUGE, reserve = 0) == 1
@@ -569,7 +556,7 @@ def test_rebound_storage_is_recaptured(monkeypatch):
 
 
 def test_untracked_in_place_rewrite_is_dropped_by_invalidate(monkeypatch, counted):
-    # ``.data.copy_`` moves neither version nor storage: an in-place rewrite path must call invalidate()
+    # .data.copy_ moves neither version nor storage, so such rewrites must call invalidate().
     monkeypatch.setenv(dc.ENV, "1")
     net = _Net(*[_layer("Q8_0", torch.bfloat16, seed = s) for s in range(3)])
     assert dc.install(net, device = "cpu", free = lambda: _HUGE, reserve = 0) == 3
@@ -606,7 +593,7 @@ def test_invalidate_reopens_a_fill_stopped_at_its_cap(monkeypatch, counted):
 
 
 def test_inference_created_weight_first_cached_forward(monkeypatch):
-    # recheck #20170: an inference tensor has no version counter; reading it raised on cache admission
+    # recheck #20170: inference tensors have no version counter, and reading it raised.
     monkeypatch.setenv(dc.ENV, "1")
     with torch.inference_mode():
         layer, ref = _layer("Q8_0", torch.bfloat16, seed = 5), _layer("Q8_0", torch.bfloat16, seed = 5)
@@ -651,3 +638,405 @@ def test_force_on_discrete_device_admits_against_its_own_free_memory(monkeypatch
     assert dc.install(roomy, device = "cuda") == 1
     roomy(_inputs(torch.bfloat16, (1,))[0])
     assert dc.kept_bytes(roomy) > 0
+
+
+def test_partial_auto_keeps_layers_until_the_reserve(monkeypatch):
+    _no_footprint_env(monkeypatch)
+    monkeypatch.delenv(dc.ENV, raising = False)
+    monkeypatch.setattr(dc, "footprint_multiplier", lambda device, torch_version = None: 2.5)
+    monkeypatch.setattr(dc, "_release_pool", lambda device: None)
+    refs = [_layer("Q4_K", torch.bfloat16, seed = s) for s in range(4)]
+    layers = [_layer("Q4_K", torch.bfloat16, seed = s) for s in range(4)]
+    net, ref = _Net(*layers), _Net(*refs)
+    one = 48 * 512 * 2
+    reserve = 10 * one
+
+    def free():
+        # unified memory: every kept byte comes out of what is available
+        return reserve + int(5.5 * one) - int(2.5 * dc.kept_bytes(net))
+
+    assert dc.install(net, device = "mps", free = free, reserve = reserve, partial = True) == 4
+    xs = _inputs(torch.bfloat16, (1, 2))
+    for x in xs:
+        assert all(torch.equal(a, b) for a, b in zip(net(x), ref(x)))
+    kept = [bool(layer.__dict__.get(dc._ENTRY)) for layer in layers]
+    assert kept == [True, True, False, False]
+    assert dc.STATUS["state"] == "partial"
+    assert free() >= reserve
+
+
+def test_video_load_keeps_gguf_dense_weights_on_mps(monkeypatch, counted):
+    import inspect
+    import types as _types
+
+    from core.inference import video
+
+    _no_footprint_env(monkeypatch)
+    monkeypatch.delenv(dc.ENV, raising = False)
+    monkeypatch.delenv(video.VIDEO_GGUF_DENSE_CACHE_ENV, raising = False)
+    monkeypatch.setattr(dc, "_total_ram_bytes", lambda: 128 * dc._GIB)
+    monkeypatch.setattr(dc, "_release_pool", lambda device: None)
+    monkeypatch.setattr(dc, "free_bytes", lambda device = None, **_: _HUGE)
+    layers = [_layer("Q4_K", torch.bfloat16, seed = s) for s in range(2)]
+    refs = [_layer("Q4_K", torch.bfloat16, seed = s) for s in range(2)]
+    expert = _Net(_layer("Q8_0", torch.bfloat16, seed = 7))
+    net, ref = _Net(*layers), _Net(*refs)
+    views = [
+        _types.SimpleNamespace(transformer = net, transformer_2 = expert),
+        _types.SimpleNamespace(transformer = net),
+    ]
+    assert video._install_video_gguf_dense_cache(views, "mps", offloaded = False) == 3
+    xs = _inputs(torch.bfloat16, (1, 2, 3))
+    want = [ref(x) for x in xs]
+    counted["n"] = 0
+    got = [net(x) for x in xs]
+    assert counted["n"] == 2, "each linear dequantises on its first forward only"
+    for g, w in zip(got, want):
+        assert all(torch.equal(a, b) for a, b in zip(g, w))
+    assert dc.kept_bytes(net) >= 2 * 48 * 512 * 2
+
+    fresh = _Net(_layer("Q4_K", torch.bfloat16, seed = 9))
+    one = [_types.SimpleNamespace(transformer = fresh)]
+    assert video._install_video_gguf_dense_cache(one, "cuda", offloaded = False) == 0
+    assert video._install_video_gguf_dense_cache(one, "cpu", offloaded = False) == 0
+    assert video._install_video_gguf_dense_cache(one, "mps", offloaded = True) == 0
+    monkeypatch.setenv(dc.ENV, "1")
+    for device in ("cuda", "xpu", "cpu"):
+        assert video._install_video_gguf_dense_cache(one, device, offloaded = False) == 0
+    monkeypatch.delenv(dc.ENV)
+    monkeypatch.setenv(video.VIDEO_GGUF_DENSE_CACHE_ENV, "0")
+    assert video._install_video_gguf_dense_cache(one, "mps", offloaded = False) == 0
+    monkeypatch.delenv(video.VIDEO_GGUF_DENSE_CACHE_ENV)
+    monkeypatch.setenv(dc.ENV, "0")
+    assert video._install_video_gguf_dense_cache(one, "mps", offloaded = False) == 0
+    assert "forward_native" not in fresh.layers[0].__dict__
+
+    src = inspect.getsource(video.VideoBackend)
+    at = src.index("_install_video_gguf_dense_cache(")
+    assert src.rfind('if kind == "gguf" and transformer_quant_engaged is None:', 0, at) > 0
+    call = src[at : src.index("logger = logger", at)]
+    assert 'offloaded = plan.offload_policy != "none" or bool(split_expected)' in call
+
+
+class _Mac:
+    """Fake Mac memory in GiB: base in use, kept weights at 1.4x, plus other."""
+
+    def __init__(
+        self,
+        monkeypatch,
+        total,
+        base = 0.0,
+        layers = 8,
+        gib_per_layer = 1.0,
+    ):
+        self.total, self.base, self.other = total, base, 0.0
+        _no_footprint_env(monkeypatch)
+        for name in (dc.ENV, dc.CAP_ENV):
+            monkeypatch.delenv(name, raising = False)
+        monkeypatch.setenv(
+            video_env(), "1"
+        )  # the memory rules, below the default's minimum RAM too
+        monkeypatch.setattr(dc, "footprint_multiplier", lambda device, torch_version = None: 1.4)
+        monkeypatch.setattr(dc, "_release_pool", lambda device: None)
+        monkeypatch.setattr(dc, "_total_ram_bytes", lambda: int(total * dc._GIB))
+        monkeypatch.setattr(dc, "free_bytes", lambda device = None, **_: self.free())
+        # each small test layer stands for ``gib_per_layer`` GiB of kept weight
+        self.scale = gib_per_layer * dc._GIB / (48 * 512 * 2)
+        real = dc._storage_bytes
+        monkeypatch.setattr(dc, "_storage_bytes", lambda t: int(real(t) * self.scale))
+        self.net = _Net(*(_layer("Q4_K", torch.bfloat16, seed = s) for s in range(layers)))
+        self.ref = _Net(*(_layer("Q4_K", torch.bfloat16, seed = s) for s in range(layers)))
+
+    def free(self):
+        used = self.base + self.other + 1.4 * self.kept()
+        return int((self.total - used) * dc._GIB)
+
+    def kept(self):
+        return dc.kept_bytes(self.net) / dc._GIB
+
+    def load(self):
+        import types as _types
+
+        from core.inference import video
+
+        pipe = _types.SimpleNamespace(transformer = self.net)
+        assert video._install_video_gguf_dense_cache([pipe], "mps", offloaded = False)
+        return pipe
+
+    def step(self, seed = 1):
+        x = _inputs(torch.bfloat16, (seed,))[0]
+        assert all(torch.equal(a, b) for a, b in zip(self.net(x), self.ref(x)))
+
+
+def video_env():
+    from core.inference import video
+    return video.VIDEO_GGUF_DENSE_CACHE_ENV
+
+
+@pytest.mark.parametrize(
+    "total, env, marked", [(128, "", 8), (96, "", 0), (64, "", 0), (64, "1", 8), (128, "0", 0)]
+)
+def test_video_keeps_weights_by_default_only_on_a_128_gb_mac(monkeypatch, total, env, marked):
+    from types import SimpleNamespace
+
+    from core.inference import video
+
+    mac = _Mac(monkeypatch, total)
+    monkeypatch.setenv(video_env(), env)
+    pipe = SimpleNamespace(transformer = mac.net)
+    assert video._install_video_gguf_dense_cache([pipe], "mps", offloaded = False) == marked
+
+
+def _due(monkeypatch):
+    # every forward may look at free memory, not one a second
+    monkeypatch.setattr(dc, "_GUARD_INTERVAL_S", 0.0, raising = False)
+
+
+@pytest.mark.parametrize(
+    "total, base, layers_kept",
+    [(16, 9, 0), (24, 14, 1), (36, 20, 5), (64, 30, 12), (128, 40, 40)],
+)
+def test_video_fill_leaves_every_mac_its_reserve(monkeypatch, total, base, layers_kept):
+    mac = _Mac(monkeypatch, total, base = base, layers = 40)
+    mac.load()
+    mac.step()
+    assert mac.kept() == pytest.approx(layers_kept, abs = 1e-3)
+    assert not mac.kept() or mac.free() / dc._GIB >= max(8, total / 4)
+
+
+@pytest.mark.parametrize("partial", [True, False], ids = ["video", "image"])
+def test_a_fill_beside_chat_models_does_not_start_subprocesses_per_layer(monkeypatch, partial):
+    # The reading beside chat runs sysctl and ioreg, too slow to repeat before each layer.
+    from core.inference import gpu_residency
+
+    mac = _Mac(monkeypatch, 128, base = 40, layers = 30)
+    clock, reads = [100.0], []
+    monkeypatch.setattr(dc.time, "monotonic", lambda: clock[0])
+
+    def shared():
+        reads.append(1)
+        clock[0] += 0.05
+        return mac.free()
+
+    monkeypatch.setattr(gpu_residency, "shared_metal_headroom_bytes", shared)
+    assert dc.install(mac.net, device = "mps", partial = partial) == 30
+    mac.step()
+    assert mac.kept() == pytest.approx(30, abs = 1e-3) and len(reads) == 1
+    clock[0] += 2
+    dc.invalidate(mac.net)
+    mac.step()
+    assert len(reads) == 2
+
+
+def test_a_fill_beside_chat_models_still_stops_at_their_headroom(monkeypatch):
+    from core.inference import gpu_residency
+
+    mac = _Mac(monkeypatch, 128, base = 40, layers = 30)
+    monkeypatch.setattr(dc.time, "monotonic", lambda: 100.0)
+    reading = [int(50 * dc._GIB)]
+    monkeypatch.setattr(gpu_residency, "shared_metal_headroom_bytes", lambda: reading[0])
+    dc.install(mac.net, device = "mps", partial = True)
+    mac.step()
+    assert mac.kept() == pytest.approx(12, abs = 1e-3)  # 50 - 12 * 1.4 = 33.2; a 13th leaves 31.8
+
+
+def test_video_kept_weights_go_when_free_memory_falls_mid_clip(monkeypatch):
+    mac = _Mac(monkeypatch, 64, base = 30, layers = 16)
+    _due(monkeypatch)
+    mac.load()
+    mac.step()
+    kept = mac.kept()
+    assert kept > 10
+    mac.other = 6
+    mac.step(2)
+    assert mac.kept() == kept, "above half the reserve the fill stays"
+    mac.other = 12
+    mac.step(3)
+    assert mac.kept() == 0
+    mac.other = 0
+    mac.step(4)
+    assert mac.kept() == 0, "no refill until the model is reloaded"
+
+
+def test_a_release_frees_the_kept_weights_without_a_garbage_collection(monkeypatch):
+    # gc is disabled because the first forward's capture must not hold a weight in a cycle.
+    import gc
+    import weakref
+
+    mac = _Mac(monkeypatch, 128, base = 40, layers = 2)
+    mac.load()
+    gc.collect()
+    gc.disable()
+    try:
+        mac.step()
+        kept = [weakref.ref(layer.__dict__[dc._ENTRY][1]) for layer in mac.net.layers]
+        assert dc.release_kept("test") > 0
+        assert [ref() for ref in kept] == [None, None]
+    finally:
+        gc.enable()
+
+
+def test_video_kept_weights_go_when_free_memory_falls_between_clips(monkeypatch):
+    import asyncio
+
+    from core.inference import media_keepwarm as mk
+
+    monkeypatch.setattr(mk, "_effective_ttl", lambda: 0.0)
+    mac = _Mac(monkeypatch, 64, base = 30, layers = 16)
+    mac.load()
+    mac.step()
+    kept = mac.kept()
+    asyncio.run(mk.idle_unload_step())
+    assert mac.kept() == kept > 0
+    mac.other = 12
+    asyncio.run(mk.idle_unload_step())
+    assert mac.kept() == 0
+    mac.other = 0
+    mac.step(2)
+    assert mac.kept() == kept, "the next clip fills again"
+
+
+class _Vae(torch.nn.Module):
+    spatial_compression_ratio = 32
+    temporal_compression_ratio = 8
+
+    def __init__(self, on_decode):
+        super().__init__()
+        self.on_decode = on_decode
+
+    def decode(self, z):
+        return self.on_decode()
+
+
+def _mps_latent(
+    width = 40,
+    height = 22,
+    frames = 16,
+):
+    import types as _types
+    return _types.SimpleNamespace(shape = (1, 128, frames, height, width), device = torch.device("mps"))
+
+
+@pytest.mark.parametrize(
+    "total, clip, stays", [(64, {}, False), (128, {}, True), (128, {"width": 80}, False)]
+)
+def test_video_decode_gets_its_room_back(monkeypatch, total, clip, stays):
+    from core.inference import diffusion_vae_oom as vo
+
+    mac = _Mac(monkeypatch, total, base = total / 2 - 5, layers = 40)
+    mac.load()
+    mac.step()
+    kept = mac.kept()
+    assert kept > 10
+    seen = []
+    vae = _Vae(lambda: seen.append(mac.kept()))
+    assert vo._install_scope(vae)
+    vae.decode(_mps_latent(**clip))
+    assert seen == [kept if stays else 0]
+
+
+def test_video_decode_out_of_memory_frees_the_kept_weights_first(monkeypatch):
+    from core.inference import diffusion_vae_oom as vo
+
+    mac = _Mac(monkeypatch, 128, base = 40, layers = 8)
+    mac.load()
+    mac.step()
+    seen = []
+
+    def decode():
+        seen.append(mac.kept())
+        if mac.kept():
+            raise RuntimeError("MPS backend out of memory (MPS allocated: 90.00 GiB)")
+        return "clip"
+
+    vae = _Vae(decode)
+    assert vo._install_scope(vae)
+    assert vae.decode(_mps_latent()) == "clip"
+    assert len(seen) == 2 and seen[0] > 0 and seen[1] == 0
+
+
+def test_untiled_wan_decode_is_not_lost_to_the_kept_weights(monkeypatch):
+    import types as _types
+
+    from core.inference import video_vae_seamfree_tiles as sf
+
+    mac = _Mac(monkeypatch, 64, base = 30, layers = 16)
+    mac.load()
+    mac.step()
+    assert mac.kept() > 0
+    monkeypatch.setattr(sf, "_device_type", lambda z: "mps")
+    monkeypatch.setattr(sf, "_hv15", lambda vae: False)
+    monkeypatch.setattr(sf, "_ratio", lambda vae: 8)
+    monkeypatch.setattr(sf, "_mps_margin", lambda: 1.0)
+    monkeypatch.setitem(sf._MPS_UNTILED_BYTES_PER_LATENT_PIXEL, 8, 25 * dc._GIB / (60 * 104) * 2)
+    monkeypatch.setattr(sf, "_mps_free_bytes", mac.free)
+    z = _types.SimpleNamespace(shape = (1, 16, 2, 60, 104), dim = lambda: 5, element_size = lambda: 2)
+    assert sf._mps_untiled_fits(torch.nn.Module(), z)
+    assert mac.kept() == 0
+
+
+@pytest.mark.parametrize("rendering", [False, True])
+def test_another_model_loading_beside_a_video_is_fitted_without_the_kept_weights(
+    monkeypatch, rendering
+):
+    from core.inference import gpu_arbiter as arb
+    from core.inference import gpu_residency as gr
+
+    mac = _Mac(monkeypatch, 64, base = 30, layers = 16)
+    mac.load()
+    mac.step()
+    kept = mac.kept()
+    assert kept > 0
+    monkeypatch.setattr(arb, "_view", lambda: {arb.VIDEO: None}, raising = False)
+    monkeypatch.setattr(gr, "_media_records", lambda: {arb.VIDEO: {0: 1}})
+    monkeypatch.setattr(gr, "_media_busy", lambda owner: (False, rendering))
+    seen = []
+
+    def fits(owner, need):
+        seen.append(mac.kept())
+        return True, {}
+
+    monkeypatch.setattr(gr, "can_load_alongside", fits)
+    gr.coreside_locked(
+        arb.CHAT,
+        policy = "fit",
+        need_mib = gr.ChatNeed({0: 8192}),
+        gpu_ids = None,
+        allow_evict = True,
+        evict_first = False,
+        acting = None,
+        evicted = None,
+    )
+    assert seen == [0]
+    mac.step(2)
+    assert mac.kept() == (0 if rendering else kept)
+
+
+def test_video_unload_drops_the_kept_weights(monkeypatch):
+    import types as _types
+
+    from core.inference import video
+
+    mac = _Mac(monkeypatch, 128, base = 40, layers = 4)
+    pipe = mac.load()
+    mac.step()
+    assert mac.kept() > 0
+    at_clear = []
+    monkeypatch.setattr(video, "clear_gpu_cache", lambda: at_clear.append(mac.kept()))
+    backend = video.VideoBackend()
+    backend._state = _types.SimpleNamespace(pipe = pipe, backend_flags = None, family = None)
+    monkeypatch.setattr(video, "restore_backend_flags", lambda flags: None)
+    with backend._generate_lock, backend._lock:
+        backend._teardown_state_locked()
+    assert at_clear == [0]
+    assert "forward_native" not in mac.net.layers[0].__dict__
+
+
+def test_image_fill_is_left_alone_by_the_video_release(monkeypatch):
+    mac = _Mac(monkeypatch, 128, base = 40, layers = 4)
+    assert dc.install(mac.net, device = "mps") == 4
+    mac.step()
+    kept = mac.kept()
+    assert kept > 0
+    assert dc.release_kept("test") == 0
+    assert mac.kept() == kept

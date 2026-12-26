@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A confirmed projector startup failure retries NemoChonk text-only with the vision attempt's env. When that env
-carries the slim MTP drafter's LLAMA_SHARE_COMPUTE_BUFFERS=1, the retry argv must keep --spec-draft-n-ubatch 256,
-and the drafter-less relaunch after that retry must drop it with the drafter."""
-
 from __future__ import annotations
 
 import json
@@ -15,7 +11,10 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness"),
+    pytest.mark.xdist_group("nemochonk_slim_textonly_retry"),
+]
 
 HERE = Path(__file__).resolve().parent
 for _p in (str(HERE), str(HERE.parent)):

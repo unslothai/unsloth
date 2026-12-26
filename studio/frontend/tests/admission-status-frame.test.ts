@@ -36,7 +36,7 @@ test("the live stream routes admission status off the transcript", () => {
   const src = readSrc("features/chat/api/chat-api.ts");
   assert.match(
     src,
-    /parsed\.type === "admission_status"\) \{\s*yield \{ _admissionStatus: parsed \}/,
+    /chunk = normalizeChatGenerationChunkPayload\(parsed\);\s*if \(chunk !== parsed\) \{\s*yield chunk as OpenAIChatChunk;\s*continue;/,
   );
 });
 

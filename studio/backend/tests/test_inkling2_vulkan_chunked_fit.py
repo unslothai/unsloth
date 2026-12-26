@@ -24,6 +24,8 @@ from core.inference.llama_cpp import (  # noqa: E402
 )
 from test_inkling2_banded_quant_kv import _inkling2_mini  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("inkling2_vulkan_chunked_fit")
+
 MIB = 1 << 20
 CTX, SLOTS, UB = 180224, 2, 512
 # Reporter's startup log (bundled b13171-mix-b01aa90, Vulkan0).
@@ -188,8 +190,7 @@ def _fit(
 
 
 def test_context_search_finds_a_fit_past_a_chunk_step(monkeypatch):
-    # The chunk drops from 128 to 64 rows past 174,592 cells, so 180K is cheaper than 174K; a plain
-    # bisection over 300,032 gave up at 146,432 though 185,344 fits.
+    # Price drops at chunk steps defeat plain bisection.
     b = _inkling2_mini(VULKAN_B13171)
     assert _fit(b, 9000, requested = 300032)[0] == 185344
     monkeypatch.setattr(b, "_ctx_price_drops", lambda *a, **k: ())

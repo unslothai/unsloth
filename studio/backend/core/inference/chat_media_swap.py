@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in chat image swap: save chat KV, evict chat, load and render an image, unload, reload chat
-and KV; runs between two rounds of a turn, so nothing streams from llama-server meanwhile, and
-any failure after the eviction still restores chat."""
-
 from __future__ import annotations
 
 import asyncio
@@ -242,8 +238,7 @@ class RoundTrip:
     render_started: Optional[float] = None
     # Keep new requests out through swap cleanup and Transformers restore.
     hold_requests: Optional[Callable[[], Any]] = None
-    # True while this turn is the only generation; re-read under the gate, which stops new admissions but does not
-    # drain a chat admitted before it.
+    # True while this turn is the only generation; re-read under the gate, which does not drain earlier chats.
     still_alone: Optional[Callable[[], bool]] = None
     # True while an image or video load or render is running: the swap never evicts around one.
     media_busy: Optional[Callable[[], bool]] = None
@@ -516,8 +511,8 @@ class StudioChat:
             if kv:
                 from core.inference.llama_keepwarm import _set_kv_resume
 
-                # No identity: an identity would hold a Process.
-                _set_kv_resume({**kv, "origin": "swap"})
+                # Only the model's name: the whole identity would hold a Process.
+                _set_kv_resume({**kv, "origin": "swap", "identity": snap.identity[:1]})
             launch = snap.launch
             if snap.credential is not None:
                 account_id, token = snap.credential
@@ -610,11 +605,14 @@ class StudioImage:
     async def prepare(self, name: str) -> None:
         from core.inference.gpu_arbiter import DIFFUSION
         from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
+        from core.inference.chat_image_models import resolve_chat_image_model
         from core.inference.media_locality import is_edit_only
         from core.inference.media_model_index import IMAGE_TASK
         from utils.paths.path_utils import is_network_or_device_path
 
         pick = await asyncio.to_thread(_resolve_pick, DIFFUSION, name, IMAGE_TASK)
+        if pick is None:
+            pick = await asyncio.to_thread(resolve_chat_image_model, name)
         # A UNC / device path is never probed: on Windows the probe alone authenticates over SMB.
         if (
             pick is None
@@ -654,7 +652,7 @@ class StudioImage:
                 status = await asyncio.to_thread(backend.status)
                 if resident_is_pick(status, name, pick):
                     if not request_image_model.get():
-                        remember_image_model(pick.model_id)
+                        remember_image_model(name)
                     return
                 raise RuntimeError(f"'{pick.model_id}' was replaced by another load")
             if time.monotonic() >= deadline:
@@ -785,8 +783,7 @@ def run_in_tool(
         load_policy = LoadPolicy(getattr(account, "load_policy", LoadPolicy.NEVER))
     except ValueError:
         load_policy = LoadPolicy.NEVER
-    # Only a credential allowed any load: a torch "cpu" device does not prove the image load stays off
-    # the GPU (MLX, a Vulkan / CUDA sd.cpp build), so a beside-only key could still evict chat.
+    # Needs any-load rights: a torch "cpu" device does not prove the load stays off the GPU (MLX, sd.cpp).
     if load_policy is not LoadPolicy.ANY:
         return ERR_LOAD_POLICY
     # Keyless API access (no key row) may be barred from loading models; it never swaps.
