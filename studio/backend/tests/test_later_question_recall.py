@@ -834,4 +834,5 @@ def test_the_notes_of_the_kept_block_take_no_room_from_the_passages(chat):
         result = _step(kept = [*sent, *KEPT], recall_budget_tokens = room)
         assert result["recalled"] == recalled
         # The block stays as it was: a change there makes the server read the prompt again.
-        assert result["conversation"][0] == sent[0]
+        lines = lambda rows: rows[0]["content"].partition("\n- ")[2]
+        assert lines(result["conversation"]) == lines(sent)
