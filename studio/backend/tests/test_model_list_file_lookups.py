@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import struct
 import sys
 from collections import Counter
@@ -124,6 +125,30 @@ def test_each_weight_file_is_looked_up_once_or_twice(folders, tmp_path, monkeypa
     }
     assert weights and max(weights.values()) <= 2, Counter(weights).most_common(3)
     assert not [key for key in weights if key[0] == "lstat"]
+
+
+def test_programs_are_searched_once_per_request(folders, tmp_path, monkeypatch):
+    from core.inference import audio_cpp_server
+
+    hub, _custom = folders
+    for index in range(4):
+        _repo(hub, f"Quants{index}-GGUF", {f"m-{quant}.gguf": _gguf() for quant in QUANTS})
+        _repo(hub, f"Shards{index}", _sharded((0, 1, 2)))
+    searched: Counter = Counter()
+    real_which = shutil.which
+
+    def which(name, *args, **kwargs):
+        searched[name] += 1
+        return real_which(name, *args, **kwargs)
+
+    monkeypatch.setattr(audio_cpp_server, "managed_audio_cpp_dir", lambda: tmp_path / "none")
+    for name in ("AUDIOCPP_SERVER_PATH", "UNSLOTH_AUDIO_CPP_PATH"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(shutil, "which", which)
+    assert len(_list(tmp_path)) == 8
+    assert set(searched.values()) == {1}, searched
+    _list(tmp_path)
+    assert searched[audio_cpp_server.BINARY_NAME] == 2
 
 
 def test_changes_between_two_requests_show_at_once(folders, tmp_path):
