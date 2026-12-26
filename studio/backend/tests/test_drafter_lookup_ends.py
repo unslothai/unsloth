@@ -6,9 +6,13 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -319,3 +323,56 @@ def test_only_an_answered_listing_proves_there_is_no_mtp(silent_hub, monkeypatch
     backend = LlamaCppBackend()
     assert backend._download_mtp(hf_repo = "org/Plain-30B-GGUF") is None
     assert _forced_mtp_reason(backend) == reason
+
+
+def test_an_outdated_binary_is_still_named_when_mtp_ngram_has_neither(monkeypatch):
+    backend = LlamaCppBackend()
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls, binary = None: {"supports_ngram_mod": False, "mtp_token": "mtp"}),
+    )
+    backend._build_speculative_flags(
+        speculative_type = "mtp+ngram",
+        spec_draft_n_max = None,
+        extra_args = None,
+        model_identifier = "org/Plain-30B-GGUF",
+        model_path = None,
+        gpus = True,
+        binary = None,
+    )
+    assert backend.spec_fallback_reason == "binary_outdated"
+
+
+_WORKER_PROBE = """
+import queue, sys
+import core.inference.worker as worker
+import utils.hub_http_timeout as bound
+import utils.transformers_version as versions
+
+seen = []
+versions._remote_lora_base = lambda *a, **k: None
+worker._activate_transformers_version = lambda *a: seen.append("huggingface_hub" in sys.modules)
+bound.install = lambda: seen.append("bounded")
+worker._native_audio_security_targets_or_error = lambda *a: None
+worker.run_inference_process(
+    cmd_queue = queue.Queue(), resp_queue = queue.Queue(), cancel_event = None,
+    config = {"model_name": sys.argv[1], "resolved_gpu_ids": None},
+)
+print("SEEN", seen)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason = "the MLX path activates earlier")
+def test_the_worker_imports_the_hub_only_after_the_transformers_sidecar(tmp_path):
+    """Activation only prepends a path, so an earlier import would keep the wrong huggingface_hub."""
+    (tmp_path / "config.json").write_text('{"model_type": "llama"}', encoding = "utf-8")
+    ran = subprocess.run(
+        [sys.executable, "-c", _WORKER_PROBE, str(tmp_path)],
+        cwd = Path(__file__).resolve().parents[1],
+        env = {**os.environ, "HF_HUB_OFFLINE": "1"},
+        capture_output = True,
+        text = True,
+        timeout = 300,
+    )
+    assert "SEEN [False, 'bounded']" in ran.stdout, ran.stdout + ran.stderr[-4000:]

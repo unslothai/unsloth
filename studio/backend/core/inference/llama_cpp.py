@@ -19726,8 +19726,8 @@ def _load_probe_memo_scope():
         ) = prev
 
 
-# In all, for one companion's lookup: huggingface_hub alone may retry a silent Hub for minutes.
-_COMPANION_LISTING_DEADLINE_S = 45.0
+# In all, for one lookup, as long as a slow link gets for the main listing (_GGUF_LISTING_TIMEOUTS).
+_COMPANION_LISTING_DEADLINE_S = 60.0
 _COMPANION_SIZE_TIMEOUT_S = 15.0
 
 
@@ -40244,7 +40244,7 @@ class LlamaCppBackend:
                 lambda: call_hub_with_anonymous_retry(
                     model_info, hf_token, hf_repo, files_metadata = True
                 ),
-                _COMPANION_SIZE_TIMEOUT_S,
+                _COMPANION_LISTING_DEADLINE_S,
             )
             return {
                 name: int(getattr(sibling, "size", 0) or 0)
@@ -64939,7 +64939,10 @@ class LlamaCppBackend:
                     )
                     flags.append("--spec-default")
                     self._speculative_type = "default"
-                if not getattr(self, "_mtp_absence_unproven", False):
+                # "binary_outdated" from the ngram fallback stays: an update repairs that one.
+                if self._spec_fallback_reason is None and not getattr(
+                    self, "_mtp_absence_unproven", False
+                ):
                     self._spec_fallback_reason = "mtp_not_in_model"
                 return flags
             if _mtp_drafter_missing:
