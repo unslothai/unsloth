@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The omni resolver runs only if the chosen auto class has no mapping, leaving other branches as-is."""
-
 import pytest
 
 transformers = pytest.importorskip("transformers")
@@ -30,7 +28,6 @@ def _omni_config():
 
 
 def test_the_defect_is_real_on_this_transformers():
-    """Without this, the test below would prove nothing on a build that maps it."""
     config = _omni_config()
     assert resolve_model_class(IMAGE_TEXT_CLASS, config) is None
 
@@ -44,8 +41,6 @@ def test_omni_resolves_to_the_class_its_family_registered():
 
 @pytest.mark.parametrize("config_name", ["Gemma3Config", "Qwen2VLConfig", "LlavaConfig"])
 def test_ordinary_vlms_are_never_rerouted(config_name):
-    """The resolver is behind `resolve_model_class(...) is None`, so a model
-    that resolves today must never reach it."""
     config_class = getattr(transformers, config_name, None)
     if config_class is None:
         pytest.skip(f"this transformers has no {config_name}")
@@ -59,9 +54,7 @@ def test_nothing_matching_returns_None_rather_than_a_concrete_class():
 
 
 def test_every_class_the_resolver_can_return_takes_a_processor():
-    """Every class the resolver can return must be in the set that selects AutoProcessor."""
     import unsloth.models.loader as loader
-
     processor_classes = _multimodal_auto_classes()
     for name in loader._OMNI_AUTO_CLASS_NAMES:
         auto_class = getattr(transformers, name, None)
@@ -71,9 +64,7 @@ def test_every_class_the_resolver_can_return_takes_a_processor():
 
 
 def test_speech_seq2seq_is_not_treated_as_a_vision_model():
-    """Including it made loading Whisper call
-    _construct_vlm_processor_fallback("openai/whisper-tiny", "whisper"): an image
-    processor build for an audio model, whose WhisperProcessor has none."""
+    """SpeechSeq2Seq in this set built an image processor for Whisper, an audio model."""
     speech = getattr(transformers, "AutoModelForSpeechSeq2Seq", None)
     if speech is None:
         pytest.skip("this transformers has no AutoModelForSpeechSeq2Seq")
@@ -109,13 +100,10 @@ class _Normal:
     ],
 )
 def test_embeddings_or_none(model, expected):
-    """`hasattr` does not answer the question; only calling does."""
     assert _embeddings_or_none(model, "get_input_embeddings") == expected
 
 
 class _NoEmbeddings:
-    """A model that cannot answer for its embeddings, like Qwen3-Omni."""
-
     def get_input_embeddings(self):
         raise NotImplementedError("composite model, no single embedding")
 
@@ -125,9 +113,6 @@ class _NoEmbeddings:
 
 @pytest.mark.parametrize("requested", [True, "auto"])
 def test_offload_embedding_declines_a_model_it_cannot_inspect(requested, capsys):
-    """Returning the explicit True is WRONG: the caller then calls
-    get_input_embeddings() unguarded, failing the load over a VRAM optimisation
-    that cannot be applied anyway."""
     from unsloth.models.vision import _resolve_offload_embedding
 
     assert _resolve_offload_embedding(_NoEmbeddings(), requested) is False
@@ -139,8 +124,6 @@ def test_offload_embedding_declines_a_model_it_cannot_inspect(requested, capsys)
 
 
 def test_omni_reaches_the_vllm_guard_rather_than_the_language_model_path():
-    """Without needs_processor, is_vlm_config is False for omni checkpoints (vision config sits
-    under thinker_config), so the guard is skipped and load_vllm gets is_vision_model=False."""
     from unsloth.models.vision import VLLM_SUPPORTED_VLM
 
     config = _omni_config()
@@ -182,7 +165,6 @@ def _pretrained_base():
 
 
 def test_a_getter_that_fails_internally_is_not_read_as_a_bad_signature():
-    """Skipping it loses the input-grad hook: PEFT with checkpointing fails or trains nothing."""
     Base = _pretrained_base()
 
     class RaisesInside(Base):
@@ -194,7 +176,6 @@ def test_a_getter_that_fails_internally_is_not_read_as_a_bad_signature():
 
 
 def test_a_getter_that_cannot_take_zero_arguments_is_skipped():
-    """stepfun-ai/Step-3.7-Flash declares get_input_embeddings(self, input_ids)."""
     Base = _pretrained_base()
 
     class WrongSignature(Base):
@@ -205,7 +186,6 @@ def test_a_getter_that_cannot_take_zero_arguments_is_skipped():
 
 
 def test_a_normal_model_still_gets_its_hook():
-    """The negative control: neither guard may swallow the ordinary case."""
     Base = _pretrained_base()
 
     class Normal(Base):
@@ -233,9 +213,7 @@ def _route(tmp_path, monkeypatch, config):
     monkeypatch.setattr(loader.FastBaseModel, "from_pretrained", staticmethod(capture))
     # Its pinned host buffer needs an accelerator; CPU CI has none.
     monkeypatch.setattr(loader, "apply_unsloth_gradient_checkpointing", lambda value, *args: value)
-    # The load repoints transformers' LOSS_MAPPING at Unsloth's Triton loss for the whole process
-    # before the route is captured. Routing needs none of it, and left behind it sends every later
-    # CPU forward with labels in this worker into Triton (test_omni_text_only_load failed that way).
+    # Unpatched, Unsloth's Triton loss stays in LOSS_MAPPING process-wide.
     monkeypatch.setattr(loader, "patch_loss_functions", lambda *args, **kwargs: None)
     with pytest.raises(_Routed) as routed:
         loader.FastModel.from_pretrained(str(tmp_path), load_in_4bit = False)
@@ -246,7 +224,6 @@ def _route(tmp_path, monkeypatch, config):
     "architecture", ["Qwen2_5OmniModel", "Qwen2_5OmniForConditionalGeneration"]
 )
 def test_qwen2_5_omni_routes_to_a_multimodal_class(tmp_path, monkeypatch, architecture):
-    """Qwen/Qwen2.5-Omni-3B / -7B name `Qwen2_5OmniModel` and nest vision under thinker_config (#2325)."""
     config_class = getattr(transformers, "Qwen2_5OmniConfig", None)
     if config_class is None:
         pytest.skip("this transformers has no Qwen2.5-Omni")

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Optional launchd user agent for Studio on macOS (CLI installs; the launchd twin of the systemd unit).
-
-Runs on Linux too: `uname`, `id` and `launchctl` are faked on PATH.
-"""
-
 from __future__ import annotations
 
 import os
@@ -157,8 +152,7 @@ def test_agent_runs_inside_the_studio_home(tmp_path):
 
 
 def test_agent_leaves_logging_to_studio(tmp_path):
-    # Studio tees both streams to logs/server (0600, rotated); a launchd copy would never rotate
-    # and would hold the startup API key in a world-readable file.
+    # Studio rotates its own 0600 logs; a launchd copy would leave the startup API key world-readable.
     agent = _write_agent(tmp_path)
     assert agent["StandardOutPath"] == "/dev/null"
     assert agent["StandardErrorPath"] == "/dev/null"

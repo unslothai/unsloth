@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pp2 over the Qwen3.5-MoE / Qwen4Exp / Qwen4-MoE ConditionalGeneration wrappers (text only): router aux loss with
-num_experts / top-k / coef from text_config, vs gradient accumulation in one process (gloo, fp32)."""
-
 import multiprocessing
 import os
 
@@ -169,7 +166,6 @@ def _reference(model, ids, labels, mask, n_mb, steps):
 
 
 def _accumulate(model, ids, labels, mask, n_mb, steps):
-    """The wrapper's forward per micro-batch (lm loss + text_config coef x its load-balancing loss)."""
     opt = torch.optim.AdamW(
         [p for p in model.parameters() if p.requires_grad], lr = 1e-2, foreach = False
     )
@@ -213,7 +209,6 @@ def _case_parity(
     ref = _reference(build(family, **build_kw), ids, labels, mask, n_mb, steps)
     out = {"ref": {k: ref[k] for k in ("losses", "aux")}}
     if build_kw.get("aux", True):
-        # The router gradients differ by far more than the tolerance without the auxiliary term.
         dropped = _reference(
             build(family, **{**build_kw, "aux": False}), ids, labels, mask, n_mb, 1
         )["grads"]

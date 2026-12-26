@@ -2884,8 +2884,7 @@ _MAMBA_LIMIT_LINE = (
 
 
 def _scripted_engine(isolated, monkeypatch, outcomes):
-    """A vLLM ManagedEngine whose launches follow ``outcomes`` in order: "mamba" prints the
-    Mamba limit and exits, "crash" exits without it, "serve" answers /health."""
+    """Launches follow outcomes: mamba, crash or serve."""
     import sys
     from types import SimpleNamespace
     from core.inference import managed_engine

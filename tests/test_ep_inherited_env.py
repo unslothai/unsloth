@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PARALLEL="ep=N" with inherited legacy variables (UNSLOTH_FSDP2 / TP / PP / CP), and native FSDP2
-taking an expert parallel model, without a process group."""
-
 import pytest
 import torch.nn as nn
 
@@ -26,7 +23,7 @@ def test_ep_refuses_inherited_parallel_variables(name, value):
 
 
 def test_ep_refuses_an_inherited_cp_the_flag_does_not_give():
-    # ep x cp composes, but only as the flag gives it ("ep=2,cp=2"): a disagreeing UNSLOTH_CP_SIZE is refused.
+    # ep x cp composes only as the flag gives it ("ep=2,cp=2").
     with pytest.raises(ValueError, match = "UNSLOTH_CP_SIZE=2 asks for something else"):
         pe.translate(pe.parse_parallel_spec("ep=2"), {"WORLD_SIZE": "2", "UNSLOTH_CP_SIZE": "2"})
 

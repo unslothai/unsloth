@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""SASS trimming for the prebuilt CUDA wheels: patch_cuda_targets.py, cuda_archs, targets-gate."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -31,8 +29,7 @@ def _load(name: str, path: Path):
 prebuilt_wheels = _load("prebuilt_wheels", SCRIPTS / "prebuilt_wheels.py")
 sys.modules["patch_cuda_targets"] = _load("patch_cuda_targets", SCRIPTS / "patch_cuda_targets.py")
 
-# The gencode block and nvcc list of causal-conv1d's setup.py at the pinned commit (mamba-ssm's is
-# the same shape).
+# Copied from causal-conv1d's setup.py at the pinned commit; mamba-ssm's has the same shape.
 SSM_SETUP = """
 def build():
     cc_flag = []
@@ -249,13 +246,12 @@ class TestCudaArchs:
         assert prebuilt_wheels.cuda_archs("flash-attn", "linux_x86_64") == env
 
     def test_the_ccache_tag_changed_with_the_targets(self):
-        """ccache would miss on the changed command lines anyway; a new tag keeps the cache key
-        from restoring objects built for the old target list at all."""
+        """A new tag keeps the cache key from restoring objects built for the old target list."""
         assert prebuilt_wheels.CCACHE_TAG != "fatbin-size"
 
 
 def _fatbin(*entries: tuple[int, int]) -> bytes:
-    """A fatbin container holding (kind, arch) entries, kind 1 PTX / 2 ELF, laid out like nvcc's."""
+    """Entries are (kind, arch), kind 1 PTX / 2 ELF, laid out like nvcc's."""
     body = b""
     for kind, arch in entries:
         payload = bytes(16)
@@ -279,7 +275,6 @@ X86 = (75, 80, 90, 100, 120)
 
 
 def _so(*entries: tuple[int, int], containers: int = 2) -> bytes:
-    """Host bytes around the fatbin, split over several containers as a real extension is."""
     pieces = [b"\x7fELF" + bytes(100)]
     for i in range(containers):
         pieces.append(_fatbin(*entries[i::containers]) + bytes(37))

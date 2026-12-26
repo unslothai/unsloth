@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Generation with the native DeepSeek-V4.1's cache must equal recomputing the whole prefix for every token."""
 
 import collections
 import contextlib
@@ -167,7 +166,7 @@ def test_new_tokens_build_no_graph_of_their_own(monkeypatch, flag, new_graphs):
     from torch._dynamo.utils import counters
 
     monkeypatch.setenv("UNSLOTH_DSV41_COMPILE_NEW_TOKENS", flag)
-    torch._dynamo.reset()  # no graph of an earlier test
+    torch._dynamo.reset()
     counters.clear()
     model = _model()
     norm = model.model.layers[0].post_attention_layernorm
@@ -179,7 +178,6 @@ def test_new_tokens_build_no_graph_of_their_own(monkeypatch, flag, new_graphs):
         assert before > 0
         model(input_ids = ids[:, -1:], past_key_values = cache, use_cache = True)
     assert (counters["stats"]["unique_graphs"] > before) is new_graphs
-    # The stance is back: other lengths still compile.
     before = counters["stats"]["unique_graphs"]
     torch.compile(lambda x: x * 2, backend = "eager")(torch.ones(3))
     assert counters["stats"]["unique_graphs"] > before
@@ -202,12 +200,11 @@ def test_overlapping_steps_restore_the_compile_stance():
 
 
 class _HostRecorder:
-    """CUDA graphs on the CPU: the step's tensor operations are traced once and run again without Python, so a length
-    or a branch read on the host stays what it was when recorded, as on a card."""
+    """CPU stand-in for CUDA graphs: a replay keeps what was read on the host while recording."""
 
     def __init__(self):
         self.graphs, self.recorded_on = [], []
-        self.error = 0.0  # added to what a replay returns
+        self.error = 0.0
         self.card = 0
 
     def current_device(self):
@@ -262,8 +259,7 @@ class _HostRecorder:
 
 
 def _experts_without_host_reads(monkeypatch):
-    """The usual CPU loop over the experts (transformers 4) splits the rows by counts it reads on the host. No recording
-    can take that, on a card such a step is refused; the kernels a card uses read nothing."""
+    """The usual CPU expert loop (transformers 4) reads counts on the host, which no recording can take."""
     from unsloth.models.deepseek_v41 import modeling
 
     def forward(self, x, picks, weights):
@@ -290,7 +286,6 @@ def _recording(monkeypatch):
 
 @pytest.mark.parametrize("lengths", [(5,), (4, 11), (1, 2, 9, 17)])
 def test_a_recorded_token_gives_the_same_text(monkeypatch, lengths):
-    """Groups of the ratio 2 layers complete on different tokens per row, the ring of 8 wraps, rows keep growing."""
     _experts_without_host_reads(monkeypatch)
     model = _model(index_n_heads = 16)
     ids, mask = _batch(lengths)
@@ -327,8 +322,7 @@ def test_expert_parallel_is_not_recorded(monkeypatch):
 
 
 def test_a_recording_never_outlives_its_generate_call(monkeypatch):
-    """Weight addresses and LoRA scales are fixed in a recording. A caller who continues the cache may have changed
-    them: a later generate call records again, and the caller's own loop runs the usual step."""
+    """Recordings fix weight addresses and LoRA scales, so a later generate call records again."""
     _experts_without_host_reads(monkeypatch)
     model = _model()
     ids, mask = _batch((9, 9))

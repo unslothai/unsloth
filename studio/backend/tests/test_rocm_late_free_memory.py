@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Radeon's driver counts memory that PyTorch gave back as used for a moment more. A size check that reads the card in
-that moment must not refuse a clip or a picture that fits (LTX-2.5's sixth clip on an RX 9060 XT 16 GB)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -38,7 +35,7 @@ LATE_S = 0.3
 
 @pytest.fixture
 def card(monkeypatch):
-    """The RX 9060 XT before that clip: 7.1 GiB of the model, 7.2 GiB of PyTorch's cache."""
+    """7.1 GiB of model, 7.2 GiB of PyTorch cache."""
     card = _Card(monkeypatch)
     card.total, card.used, card.cached, card.native = 16_304, 7_232, 7_388, 1_203
     card.late_s = LATE_S
@@ -55,7 +52,6 @@ def card(monkeypatch):
 
 
 def _error(backend, monkeypatch, card, floor_mib, **state):
-    """The error of one clip of a streamed load whose residency fit has just emptied the cache."""
     monkeypatch.setattr(video_stream_residency, "arm_request", lambda *a, **k: None)
     monkeypatch.setattr(video_stream_residency, "applies", lambda *a, **k: True)
     monkeypatch.setattr(video_stream_residency, "fit_for_request", lambda *a, **k: card._empty())

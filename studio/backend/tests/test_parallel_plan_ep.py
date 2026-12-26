@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""parallel_plan.py follows Core on Automatic expert parallel and one expert per rank."""
-
 from __future__ import annotations
 
 import os
@@ -103,11 +101,8 @@ def _moe(
     )
 
 
-# ------------------------------------------------------------------ (b) Automatic expert parallel
-
-
 def test_auto_picks_expert_parallel_when_only_an_expert_shard_fits():
-    # 20 GB does not fit a T4 whole nor as FSDP2's 15 GB shard; ep=2 leaves 20 - 16 / 2 = 12 GB per rank.
+    # 20 GB exceeds a T4 and FSDP2's 15 GB shard; ep=2 leaves 20 - 16 / 2 = 12 GB per rank.
     plan = pp.plan({"parallel_mode": "auto"}, _host(), _moe(20.0, shard = 15.0))
     assert plan["mode"] == "ep" and plan["spec"] == "ep=2", plan
     assert (
@@ -159,9 +154,6 @@ def test_auto_with_offload_never_picks_expert_parallel():
     # Expert parallel refuses block swap (Core's "ep x memory" rule).
     plan = pp.plan({"parallel_mode": "auto", "offload_layers": 4}, _host(), _moe(20.0, shard = 15.0))
     assert plan["mode"] != "ep", plan
-
-
-# ------------------------------------------------------------------ (c) one expert per rank
 
 
 def test_ep_size_takes_one_expert_per_rank_when_core_shards_it():
@@ -255,7 +247,6 @@ def test_model_facts_carry_experts_and_prequantization(monkeypatch):
     assert fp8["prequantized"] and fp8["quant_method"] == "fp8", fp8
     config.quantization_config = {"quant_method": "bitsandbytes", "load_in_4bit": True}
     bnb = pp.model_facts("unsloth/Qwen3-30B-A3B-bnb-4bit", load_in_4bit = False)
-    # A 4-bit checkpoint's experts are charged at their 4-bit size even on a 16-bit request.
     assert (
         bnb["quant_method"] == "bitsandbytes" and 0 < bnb["expert_gb"] < lora["expert_gb"] / 3
     ), bnb
@@ -319,9 +310,6 @@ def test_has_safetensors_reads_a_local_checkpoint(tmp_path):
     assert pp._has_safetensors(str(tmp_path), None) is False
     (tmp_path / "model-00001-of-00002.safetensors").write_bytes(b"")
     assert pp._has_safetensors(str(tmp_path), None) is True
-
-
-# ------------------------------------------------------------------ custom ep spec vs the GPU count
 
 
 @pytest.mark.parametrize("spec, gpus", [("ep=4", 2), ("ep=2", 3), ("ep=4", 6)])

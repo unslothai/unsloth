@@ -1,19 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""apply_tensor_parallel on a model whose Linear layers train in fp8 (torchao Float8Linear from
-float8_training, or fp8 LoRA frozen bases from enable_fp8_lora), gloo world of 2 on the CPU. Tensor parallel
-runs every projection through its own local-shard GEMM, so the fp8 path would never run (the model would
-silently train in 16 bit) and per-shard scales would differ from one process: it is refused before any weight
-is sharded, and the fp8 layers are left as they were."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402

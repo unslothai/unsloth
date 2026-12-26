@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fresh-process upgrade simulation; main is deliberately imported after seeding."""
-
 import importlib
 import json
 import os
@@ -69,7 +67,7 @@ def main() -> None:
         assert login.json()["access_token"]
     finally:
         client.close()
-    # auth.db and studio.db gain columns when opened by a current build, so compare content.
+    # auth.db and studio.db gain columns on open, so compare their content.
     for name, payload in original.items():
         if name not in ("auth/auth.db", "studio.db"):
             assert (home / name).read_bytes() == payload, f"Owner read changed {name}"

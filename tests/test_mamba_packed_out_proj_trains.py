@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A Mamba layer whose projection is stored packed must train without the fused kernel, which reads `.weight` as a matrix."""
 
 import importlib
 
@@ -16,7 +15,7 @@ KERNEL = "mamba2_split_conv1d_scan_combined"
 
 
 class PackedLinear(torch.nn.Linear):
-    """A Linear that keeps 4-bit codes, two per byte, in `weight`."""
+    """`weight` holds 4-bit codes, two per byte."""
 
     def __init__(self, dense):
         super().__init__(dense.in_features, dense.out_features, bias = False, device = "meta")
@@ -109,7 +108,7 @@ def test_dense_out_proj_keeps_the_fused_kernel(monkeypatch):
 
 @pytest.mark.parametrize("leaf", ["x_proj", "out_proj"])
 def test_only_the_packed_mamba_layer_leaves_the_fused_kernel(monkeypatch, leaf):
-    # Also covers transformers 4.x, which has no Nemotron-H.
+    # transformers 4.x has no Nemotron-H.
     transformers = pytest.importorskip("transformers")
     modeling = importlib.import_module("transformers.models.mamba.modeling_mamba")
     mixer_cls = modeling.MambaMixer
