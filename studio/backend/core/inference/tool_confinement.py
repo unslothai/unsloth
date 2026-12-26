@@ -223,7 +223,7 @@ def _interpreter_roots() -> list[str]:
 
 
 def project_home_overlaps_tool_read_roots(path: Path) -> bool:
-    """A running child keeps its read grants, so new private projects must stay outside shared software directories."""
+    """A running child keeps its read grants, so new private projects must avoid shared software directories."""
     from core.inference.tools import _SANDBOX_SITE_DIR
     from utils.paths.path_utils import macos_volume_ignores_case
 
@@ -269,7 +269,7 @@ def _ensure_dirs(paths) -> list[str]:
 
 
 def _readable_account_roots() -> list[str]:
-    """Account workspace: readable, never writable, else a tool could rewrite its own grants."""
+    """Account workspace: readable, never writable, or a tool could rewrite its own grants."""
     from utils.paths.storage_roots import workspace_root
     return _ensure_dirs((workspace_root(),))
 
@@ -307,7 +307,7 @@ def _protected_roots() -> list[str]:
             *_hf_cache_roots(),
         ),
     )
-    # Keep absent owner locations too: one recreated later under a granted ancestor would be exposed.
+    # Keep absent owner locations too: one recreated under a granted ancestor would be exposed.
     return list(
         dict.fromkeys(
             (*roots, *(os.path.realpath(root) for root in owner_project_workspaces_roots()))
@@ -330,7 +330,7 @@ def _with_shared_bases(roots: list[str], bases) -> list[str]:
 def _grant_excluding(
     path: str, access: int, protected: list[str], rules: list[tuple[str, int]]
 ) -> None:
-    """Landlock has no deny rule, so grant an ancestor child by child."""
+    """Landlock has no deny rule: grant an ancestor child by child."""
     inside = [p for p in protected if _contains(path, p)]
     if not inside:
         # A plain-file rule may not carry directory rights.
@@ -443,7 +443,7 @@ def _handled_mask(abi: int) -> int:
 
 
 def _writable_access(handled: int) -> int:
-    """The server follows links, so a tool must not plant one, nor mknod a disk."""
+    """The server follows links, so a tool must not plant one or mknod a disk."""
     return handled & ~(_FS_MAKE_SYM | _FS_MAKE_CHAR | _FS_MAKE_BLOCK | _FS_IOCTL_DEV)
 
 
@@ -459,7 +459,7 @@ def _landlock_rules(abi: int, sandbox_site_dir: str) -> list[tuple[str, int]]:
     rules: list[tuple[str, int]] = []
     writable_roots = _writable_roots()
     protected = _protected_roots()
-    # /dev is protected too, so a system-root link such as /run/shm cannot grant a device tree.
+    # Protect /dev too, so a system-root link like /run/shm cannot grant a device tree.
     system_protected = _with_shared_bases(
         protected, (*_PRIVATE_RUNTIME_ROOTS, "/dev", *_private_system_paths())
     )
@@ -513,7 +513,7 @@ def _unix_socket_filter():
         return None
     instructions = (_SockFilter * len(code))(*(_SockFilter(*item) for item in code))
     prog = _SockFprog(len(code), ctypes.cast(instructions, ctypes.POINTER(_SockFilter)))
-    # The program references the array, so keep both alive in the partial.
+    # The program references the array: keep both alive in the partial.
     return (prog, instructions)
 
 
@@ -571,7 +571,7 @@ def _landlock_preexec(
             try:
                 parent_fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
             except FileNotFoundError:
-                # The path can vanish after the walk; Landlock denies by default, so skipping only narrows.
+                # A path can vanish after the walk; Landlock denies by default, so skipping only narrows.
                 continue
             try:
                 beneath = _PathBeneathAttr(access & handled, parent_fd)
@@ -603,7 +603,7 @@ def _landlock_preexec(
         os.close(ruleset_fd)
 
 
-# Only ABI 6+ (Linux 6.12) scopes signals; below it a child can kill the server over the shared UID.
+# Only ABI 6+ (Linux 6.12) scopes signals; below it a child can kill the server via the shared UID.
 _MIN_LANDLOCK_ABI = 6
 
 
@@ -642,7 +642,7 @@ def _darwin_user_cache_dirs() -> tuple[str, ...]:
 
 
 def _macos_system_rules(writable_roots) -> list[str]:
-    """An unfiltered network grant would let a tool connect to any host socket such as docker.sock."""
+    """An unfiltered network grant would let a tool reach any host socket like docker.sock."""
     from core.inference.sandbox_macos import (
         _MACH_SERVICES,
         _MDNSRESPONDER_SOCKET,
@@ -710,7 +710,7 @@ def macos_profile(
         "(allow signal (target same-sandbox))",
         *_macos_system_rules(writable_roots),
         "(allow file-read-metadata)",
-        # dyld reads the root directory at launch and aborts the child if denied.
+        # dyld reads the root dir at launch and aborts the child if denied.
         '(allow file-read-data (literal "/"))',
         '(allow file-read* file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random")'
         ' (literal "/dev/urandom") (literal "/dev/tty") (literal "/dev/dtracehelper"))',
@@ -736,7 +736,7 @@ def macos_profile(
         lines.append(f"(allow file-read* (subpath {_sbpl(path)}))")
     for path in writable_roots:
         lines.append(f"(allow file-read* file-write* (subpath {_sbpl(path)}))")
-    # Deny last, since later rules win.
+    # Deny last: later rules win.
     lines.append("(deny file-write-create (vnode-type SYMLINK))")
     return "\n".join(lines) + "\n"
 
@@ -772,7 +772,7 @@ def _macos_confinement(sandbox_site_dir: str) -> Optional[Confinement]:
             *_hf_cache_roots(),
         ),
     )
-    # Interpreter read grants follow the home deny, so owner projects inside them are denied again.
+    # Interpreter read grants follow the home deny, so re-deny owner projects inside them.
     hidden_roots = list(
         dict.fromkeys(
             (

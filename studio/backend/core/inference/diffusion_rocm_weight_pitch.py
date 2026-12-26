@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Padding Linear weights to [N, K + P] avoids power-of-two strides that alias on Strix Halo memory channels."""
+"""Pads Linear weights to [N, K + P]: power-of-two strides alias on Strix Halo memory channels."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ TABLE_STEM_TOKENS = {
 ROW_FREE_FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
 ROW_FREE_BLOCKS = "transformer_blocks."
 ROW_FREE_ENV = "UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH_ROW_FREE"
-# Release replaced weights in steps, else a second denoiser copy piles up in system RAM.
+# Release replaced weights in steps, else RAM holds a second denoiser copy.
 RELEASE_EVERY_BYTES = 2 << 30
 STATS = {"padded": 0, "bytes": 0, "skipped_table": 0, "skipped_other": 0, "calls": 0, "oom": 0}
 _HOOK_ATTR = "_unsloth_weight_pitch_hook"
@@ -121,7 +121,7 @@ def _table_family(family: Optional[str], arch: Optional[str]) -> bool:
         if tunableop.tuning_requested():
             return True
         if not tunableop.is_active() and _user_tunableop(torch):
-            # User-managed rows are tuned for lda = K whatever the family: never pad over them.
+            # User-managed rows are tuned for lda = K in any family: never pad over them.
             return True
         return bool(arch) and tunableop.results_file(arch).exists()
     except Exception:  # noqa: BLE001
@@ -194,7 +194,7 @@ def _child_hook(root_ref: Any, mod: Any, args: Any) -> None:
 
 
 def _must_defer(torch: Any) -> bool:
-    """Weights must not be re-stored while tracing or capturing a CUDA / HIP graph."""
+    """Never re-store weights while tracing or capturing a CUDA / HIP graph."""
     if _thread_compiling():
         return True
     try:
@@ -212,7 +212,7 @@ def _release_old_storage(torch: Any) -> None:
 
 
 def _host_buffer(torch: Any, buf: Any, size: int, dtype: Any) -> Any:
-    """One page-locked buffer for every copy: Windows HIP keeps the host pages of each pageable upload (~4 GiB)."""
+    """One page-locked buffer for every copy: Windows HIP keeps each pageable upload's host pages (~4 GiB)."""
     if buf is not None and buf.dtype == dtype and buf.numel() >= size:
         return buf
     try:

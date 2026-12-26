@@ -15,7 +15,7 @@ export function dropViewportStyle(code: string): string | null {
   return code.replace(style[0], "null");
 }
 
-/** Radix Select mounts a <style> per open menu, and WebKit rebuilds the page's styles when it goes. */
+/** Each open Radix Select mounts a <style>; WebKit rebuilds page styles when it goes. */
 export function selectViewportStyle(): Plugin {
   return {
     name: "select-viewport-style",

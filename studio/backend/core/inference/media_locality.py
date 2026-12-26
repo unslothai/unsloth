@@ -24,7 +24,7 @@ _REPO_ID_RE = re.compile(r"\w[\w.-]{0,99}/\w[\w.-]{0,99}")
 
 _EXTERNAL_ENCODER_FAMILIES = frozenset({"hidream-i1"})
 
-# encoder repos that always ship sharded, where a missing index means an interrupted download
+# Encoder repos that always ship sharded: a missing index means an interrupted download
 _SHARDED_ENCODER_REPOS = frozenset({"unsloth/Meta-Llama-3.1-8B-Instruct"})
 
 _ENCODER_METADATA_FILES = ("config.json", "tokenizer.json", "tokenizer_config.json")

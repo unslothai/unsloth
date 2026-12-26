@@ -256,7 +256,7 @@ _NETWORK_FILES = (
     "/var/lib/ca-certificates",
 )
 _MODEL_CACHE_RELPATH = os.path.join(".cache", "huggingface")
-# Excludes $HF_HOME/token; datasets/ is out since Studio mmaps Arrow files that tools could rewrite.
+# Excludes $HF_HOME/token, and datasets/ since Studio mmaps Arrow files that tools could rewrite.
 _MODEL_CACHE_SUBDIRS = ("hub", "xet", "assets")
 _NIX_STORE = "/nix/store"
 _NIXOS_CURRENT_SYSTEM = "/run/current-system"
@@ -328,7 +328,7 @@ def _too_broad_for_a_cache(path: str) -> bool:
         return True
     if real in ("/home", "/Users", "/root", "/etc", "/var", "/usr", "/opt", "/tmp"):
         return True
-    # A directory that already holds credentials is not a cache.
+    # A directory already holding credentials is not a cache.
     return any(os.path.exists(os.path.join(real, child)) for child in _CACHE_FORBIDDEN_CHILDREN)
 
 
@@ -579,7 +579,7 @@ def limitations() -> tuple[str, ...]:
 
 
 def _host_mount_points() -> tuple[str, ...]:
-    """Host mount points, left unresolved because realpath blocks on stale NFS."""
+    """Host mount points, unresolved: realpath blocks on stale NFS."""
     points: list[str] = []
     try:
         with open("/proc/self/mountinfo", encoding = "utf-8") as stream:
@@ -1007,7 +1007,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             bwrap,
             "--die-with-parent",
             "--new-session",
-            # Every namespace except the network one: tool calls download models.
+            # Every namespace except network: tool calls download models.
             "--unshare-user",
             "--unshare-pid",
             "--unshare-ipc",
@@ -1078,7 +1078,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         argv += ["--bind", workdir, inner]
         if inner != workdir:
             argv += ["--bind", workdir, workdir]
-        # These must come after both writable binds.
+        # Must come after both writable binds.
         for path in workdir_runtime_paths:
             argv += ["--ro-bind", path, path]
             if inner != workdir:

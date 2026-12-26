@@ -25,7 +25,7 @@ from test_fsdp2_native_dcp_resume_gloo import (  # noqa: E402
     _step,
 )
 
-_MIN_8BIT = 256  # the 16 x 16 attention projections and the MLP get 8-bit state too
+_MIN_8BIT = 256  # 16 x 16 attention projections and MLP get 8-bit state too
 
 
 def _bnb(model):
@@ -63,8 +63,9 @@ def _decoded(state, key):
 
 
 def _same_values(a, b, key):
-    """Unsloth's stand-in for bitsandbytes writes another code than it reads back for a block of zeros. Any code times
-    the block's scale of 0 is 0, so there the values have to be equal, bit for bit."""
+    """For zero blocks, Unsloth's bitsandbytes stand-in writes other codes than it reads back. Any
+    code times scale 0 is 0, so values there must be bitwise equal.
+    """
     import bitsandbytes as bnb
     return (
         getattr(bnb, "__unsloth_shim__", False)
@@ -147,7 +148,7 @@ def _case_same_world(native, dist, rank, tmp):
             got["losses"] = [_step(m, o, step, rank).item() for step in (3, 4)]
             got["want"] = want
             got["after_diff"] = _diff_models(want_after, _full_model(m))
-        except BaseException as exc:  # CheckpointException is a BaseException
+        except BaseException as exc:  # CheckpointException: a BaseException
             got = {"error": f"{type(exc).__name__}: {str(exc)[:400]}"}
         res[arm] = got
     return res
@@ -173,7 +174,7 @@ def _case_cross(native, dist, rank, tmp, saver, loader):
             arms[arm]["max_rel"] = _max_rel(saved, _full_optim(m, o)["state"])
             arms[arm]["losses"] = [_step(m, o, step, rank).item() for step in (3, 4)]
             arms[arm]["after"] = _full_model(m)
-        except BaseException as exc:  # CheckpointException is a BaseException
+        except BaseException as exc:  # CheckpointException: a BaseException
             res[f"{arm}_error"] = f"{type(exc).__name__}: {str(exc)[:400]}"
     if len(arms) == 2:
         res["uint8"] = arms["dcp"]["uint8"]
@@ -190,7 +191,7 @@ def _case_cross(native, dist, rank, tmp, saver, loader):
 
 
 def _case_reshard(native, dist, rank, tmp, phase):
-    """The 8-bit blocks follow each rank's shard, so resharded state is compared dequantized."""
+    """8-bit blocks follow each rank's shard: compare resharded state dequantized."""
     ckpt = os.path.join(tmp, "ckpt")
     ref = os.path.join(tmp, "ref.pt")
     if phase == "save":
@@ -208,7 +209,7 @@ def _case_reshard(native, dist, rank, tmp, phase):
     res = {"world": dist.get_world_size()}
     try:
         native.native_load_optimizer(model, opt, os.path.join(ckpt, "optimizer_dcp"))
-    except BaseException as exc:  # CheckpointException is a BaseException
+    except BaseException as exc:  # CheckpointException: a BaseException
         res["error"] = f"{type(exc).__name__}: {str(exc)[:400]}"
         return res
     want = torch.load(ref, weights_only = False)
@@ -298,7 +299,7 @@ def _worker(rank, world, port, out, case, tmp):
                 native, dist, rank, tmp
             )
         out.put((rank, res))
-    except BaseException as exc:  # CheckpointException is a BaseException
+    except BaseException as exc:  # CheckpointException: a BaseException
         import traceback
         out.put((rank, {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"}))
     finally:
@@ -361,7 +362,7 @@ def _skip_without_cpu_8bit():
 def test_sharded_bnb_8bit_resume_is_bitwise(tmp_path):
     _skip_without_cpu_8bit()
     for rank, r in _run("same_world", str(tmp_path)).items():
-        assert len(r["uint8"]) > 2, r  # embedding, lm_head and the projections hold 8-bit state
+        assert len(r["uint8"]) > 2, r  # embedding, lm_head, projections hold 8-bit state
         for arm in ("dcp", "pt"):
             assert "error" not in r[arm], (arm, r[arm])
             assert r[arm]["raw_diff"] == [], (arm, r[arm]["raw_diff"])
@@ -383,7 +384,7 @@ def test_sharded_checkpoint_resumes_across_torch_adamw_and_bnb_8bit(case, tmp_pa
             assert "exp_avg" in r["keys"] and "state1" not in r["keys"], r
             assert "amsgrad" in r["group_keys"][1] and "alpha" not in r["group_keys"][1], r
         assert r["steps"] == [2.0], r
-        # The moments carried over: exactly into torch's float32 state, within 8-bit error into bnb.
+        # Moments carried over: exact into torch's float32 state, within 8-bit error into bnb.
         assert r["max_rel"] == 0.0 if case == "bnb_to_torch" else r["max_rel"] < 2e-2, r
         assert r["raw_diff"] == [], r["raw_diff"]
         assert r["losses"][0] == r["losses"][1], r
@@ -407,6 +408,6 @@ def test_sharded_bnb_8bit_resume_on_another_world_size(save_world, load_world, t
         assert r["world"] == load_world and "error" not in r, r
         assert r["model_diff"] == [] and r["missing"] == [], r
         assert r["steps"] == [(2, 2)], r
-        # Re-quantized on the new world's blocks: within 8-bit blockwise error, not bitwise.
+        # Re-quantized on new world's blocks: within 8-bit blockwise error, not bitwise.
         assert r["max_rel"] < 2e-2, r
         assert r["loss"] == r["loss"], r

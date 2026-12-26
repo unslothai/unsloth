@@ -1,4 +1,4 @@
-# sync-allow-scripts-pins depends on autofix_prs.
+# sync-allow-scripts-pins needs autofix_prs.
 ci:
   autofix_prs: true
   autoupdate_schedule: monthly
@@ -18,13 +18,13 @@ repos:
     hooks:
       - id: ruff-format-with-kwargs
         name: Ruff format with kwarg spacing
-        # Via python: autofix commits can drop the +x bit.
+        # Via python: autofix commits can drop +x.
         entry: python scripts/run_ruff_format.py
         language: python
         types: [python]
         # Mirror ruff extend-exclude; this hook ignores ruff config.
         exclude: '(chat_templates|ollama_template_mappers|_auto_install|mapper)\.py$|^studio/backend/vendor/|^unsloth/_vendor/|^\.github/scripts/diffusion_mini/'
-        # Alpine needs the musllinux wheel by hand: no marker tells musl from glibc.
+        # Alpine needs a manual musllinux wheel: no marker tells musl from glibc.
         additional_dependencies:
           - "ruff-unsloth @ https://github.com/unslothai/ruff/releases/download/v0.6.9-unsloth.1/ruff_unsloth-0.6.9.post1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl#sha256=866eb6575a00bc6ddeb37dc67ed4cd469e7250a3d118c2e4533b1d99be48fb9a ; sys_platform == 'linux' and platform_machine == 'x86_64'"
           - "ruff-unsloth @ https://github.com/unslothai/ruff/releases/download/v0.6.9-unsloth.1/ruff_unsloth-0.6.9.post1-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl#sha256=b375c841533dc0a5f8974915995970cb101ed9ce7af414c672a17c183310e3cc ; sys_platform == 'linux' and platform_machine == 'aarch64'"
