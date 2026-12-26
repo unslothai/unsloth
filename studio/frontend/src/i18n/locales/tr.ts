@@ -190,6 +190,7 @@ export const tr = {
     alreadyShape: "Bu görsel zaten {shape}",
     alreadyClear: "Bu görselde kaldırılacak bir arka plan yok",
     cutoutFailed: "Model kesilecek temiz bir arka plan bırakmadı. Yeniden deneyin veya başka bir model seçin.",
+    redrawn: "Model resmin tamamını yeniden çizdi, bu yüzden resmin tümü modelin boyutunda kaydedildi.",
     unfinished: "Tamamlanmadı",
     unfinishedHint: "Sayfa, bu düzenlemenin son adımından önce kapatıldı",
     holdOriginal: "Orijinali görmek için basılı tutun",

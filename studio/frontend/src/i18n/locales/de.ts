@@ -190,6 +190,7 @@ export const de = {
     alreadyShape: "Dieses Bild hat bereits das Format {shape}",
     alreadyClear: "Dieses Bild hat keinen Hintergrund, der entfernt werden kann",
     cutoutFailed: "Das Modell hat keinen sauberen Hintergrund zum Ausschneiden geliefert. Versuche es erneut oder wähle ein anderes Modell.",
+    redrawn: "Das Modell hat das ganze Bild neu gezeichnet. Es wurde daher vollständig und in der Größe des Modells gespeichert.",
     unfinished: "Nicht fertig",
     unfinishedHint: "Die Seite wurde vor dem letzten Schritt dieser Bearbeitung geschlossen",
     holdOriginal: "Gedrückt halten, um das Original zu sehen",

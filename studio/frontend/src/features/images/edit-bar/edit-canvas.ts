@@ -201,21 +201,27 @@ export function clearedFrom(picture: HTMLCanvasElement, strokes: readonly Stroke
   return canvas;
 }
 
+export interface Finished {
+  picture: HTMLCanvasElement;
+  /** The model's picture did not line up with the original, so all of it was taken, at the model's size. */
+  redrawn: boolean;
+}
+
 export function erasedFrom(
   picture: HTMLCanvasElement,
   edited: HTMLCanvasElement,
   strokes: readonly Stroke[],
-): HTMLCanvasElement {
+): Finished {
   const canvas = onWhite(picture);
   const made = resized(edited, picture);
   const seen = resized(resized(canvas, edited), picture);
   const own = pixels(canvas);
   const cover = areaOf(picture, strokes, ERASE_SPREAD * 1.15);
   const ring = areaOf(picture, strokes, ERASE_SPREAD * 2);
-  if (!patchIn(own.data, pixelsOf(made), cover, ring, picture.width, pixelsOf(seen))) return edited;
+  if (!patchIn(own.data, pixelsOf(made), cover, ring, picture.width, pixelsOf(seen))) return { picture: edited, redrawn: true };
   keepClear(own.data, pixelsOf(picture), cover);
   context(canvas).putImageData(own, 0, 0);
-  return canvas;
+  return { picture: canvas, redrawn: false };
 }
 
 export function grown(picture: HTMLCanvasElement, box: Box): HTMLCanvasElement {
@@ -254,7 +260,7 @@ export function cutKeyBackground(
   picture: HTMLCanvasElement,
   edited: HTMLCanvasElement,
   key: KeyColor,
-): HTMLCanvasElement | null {
+): Finished | null {
   const { width, height } = edited;
   const [canvas, ctx] = copyOf(edited);
   const cut = pixels(canvas);
@@ -265,7 +271,7 @@ export function cutKeyBackground(
   const smallCtx = context(small);
   smallCtx.imageSmoothingQuality = "high";
   smallCtx.drawImage(picture, 0, 0, width, height);
-  if (!linesUp(cut.data, pixels(small).data)) return canvas;
+  if (!linesUp(cut.data, pixels(small).data)) return { picture: canvas, redrawn: true };
 
   const full = blankCanvas(picture.width, picture.height);
   const fullCtx = context(full);
@@ -281,5 +287,5 @@ export function cutKeyBackground(
     out.data[i + 2] = own[i + 2];
   }
   fullCtx.putImageData(out, 0, 0);
-  return full;
+  return { picture: full, redrawn: false };
 }

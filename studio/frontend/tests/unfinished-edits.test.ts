@@ -88,6 +88,7 @@ test("the page that comes back finishes the picture, also one that arrives later
         {
           "@/i18n": { translate: (key: string) => key },
           "@/lib/gallery-flags": { notifyGalleryChanged: (kind: string) => calls.push(["changed", kind]) },
+          "@/lib/toast": { toast: { info: (text: string) => calls.push(["said", text]) } },
           "../api": {
             getUnfinishedImages: async () => images(),
             fetchGalleryBlob: async (url: string) => url,
@@ -95,7 +96,7 @@ test("the page that comes back finishes the picture, also one that arrives later
           },
           "./edit-canvas": {
             openPicture: async (blob: unknown) => blob,
-            cutKeyBackground: (from: unknown, drawn: unknown, key: { name: string }) => `${from} ${drawn} ${key.name}`,
+            cutKeyBackground: (from: unknown, drawn: unknown, key: { name: string }) => ({ picture: `${from} ${drawn} ${key.name}`, redrawn: true }),
             toPng: (canvas: unknown) => canvas,
           },
           "./edit-geometry": geometry,
@@ -123,6 +124,7 @@ test("the page that comes back finishes the picture, also one that arrives later
         },
       ],
       ["deleted", "raw"],
+      ["said", "imageEdit.redrawn"],
       ["changed", "images"],
       ["delivered", "image:original", "done"],
     ]);

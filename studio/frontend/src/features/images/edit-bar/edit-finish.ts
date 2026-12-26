@@ -3,6 +3,7 @@
 
 import { translate } from "@/i18n";
 import { notifyGalleryChanged } from "@/lib/gallery-flags";
+import { toast } from "@/lib/toast";
 import { type GalleryImage, deleteGalleryImage, fetchGalleryBlob, getUnfinishedImages } from "../api";
 import { cutKeyBackground, erasedFrom, openPicture, originalUrl, toPng } from "./edit-canvas";
 import { KEY_COLORS } from "./edit-geometry";
@@ -24,10 +25,11 @@ export async function lastStep(
       ? erasedFrom(source, drawn, step.strokes)
       : cutKeyBackground(source, drawn, KEY_COLORS[step.color]);
   if (!done) throw new Error(translate("imageEdit.cutoutFailed"));
-  const image = toPng(done);
+  const image = toPng(done.picture);
   await goOn();
   const kept = await saveCopy({ image, workflow: step.tool, prompt: name, from });
   await deleteGalleryImage(made.id).catch(() => undefined);
+  if (done.redrawn) toast.info(translate("imageEdit.redrawn"));
   return kept;
 }
 
