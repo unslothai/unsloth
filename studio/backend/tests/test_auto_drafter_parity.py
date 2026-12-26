@@ -32,7 +32,8 @@ ALLOWED: dict[tuple[str, str, int, int], str] = {
         8,
         32,
     ): "MTP with a small expert cache: Radeon run due 2026-12-31",
-    # 2 drafts beside a small expert cache write 4% slower on ROCm: 113,920 tokens, only 13% of experts fit.
+    # 2 drafts beside a small expert cache: with ROCm they write 4% slower at this size, since Studio keeps 113,920 tokens
+    # there and only 13% of the experts fit (R9700 held to a 10 GB card). Vulkan is being measured.
     (
         "rocm-linux",
         "qwen4_35b_a3b_q4kxl",
