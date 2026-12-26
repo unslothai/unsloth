@@ -302,6 +302,7 @@ studio-windows-limits = [
 ]
 # PyPI's Windows torch is CPU-only; for CUDA use a cuXXX-torchYYY extra:
 #     pip install --index-url https://download.pytorch.org/whl/cu130 "unsloth[cu130-torch2100]"
+#     pip install --index-url https://download.pytorch.org/whl/cu128 "unsloth[cu128-torch2100]"
 windows = [
     "unsloth[huggingface]",
     # bitsandbytes ships a win_arm64 wheel from 0.50.0, so this row covers it.
