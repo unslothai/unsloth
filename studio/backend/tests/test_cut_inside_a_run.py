@@ -333,6 +333,33 @@ def test_the_run_never_leaves_only_its_thoughts(chat, monkeypatch, calls):
     assert report["checkpoint_started"]
 
 
+@pytest.mark.parametrize("fits", [True, False])
+def test_a_message_that_compacts_in_its_middle_is_read_once(chat, fits):
+    chat = chat()
+    if fits:
+        # The first run fits the window, the second message goes over the line.
+        chat.say("Read a few files.", calls = 14)
+    else:
+        chat.say("Read all files.", calls = CALLS)
+    for index in range(20):
+        sent, report = chat.say(f"Look at part {index}.", calls = 3)
+        if report.get("checkpoint_started"):
+            break
+    assert len(sent[0]) > len(sent[-1])
+    saved = report["boundary_messages"], report["boundary_exchanges"]
+    for text in ("Make a commit.", "Thanks."):
+        before = [*sent[-1], ("assistant", "Done.", [])]
+        sent, report = chat.say(text)
+        assert sent[0] == [*before, ("user", text, [])]
+        assert (report["boundary_messages"], report["boundary_exchanges"]) == saved
+    # Without the memory of this process the same part of the chat stays.
+    turn_record._SENT.clear()
+    llama_cpp._LIVE_TOOL_TURNS.clear()
+    _, report = chat.say("One more.")
+    assert not report["checkpoint_started"]
+    assert (report["boundary_messages"], report["boundary_exchanges"]) == saved
+
+
 def test_after_a_restart_the_chat_compacts_as_before(chat):
     chat = chat()
     _, report = chat.say("Read all files.", calls = CALLS)

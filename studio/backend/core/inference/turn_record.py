@@ -1111,9 +1111,11 @@ def _named(call: dict) -> tuple:
 
 def rows_after_cut(rows: list[dict], cut: Optional[dict]) -> Optional[list[dict]]:
     """What stands in ``rows`` after the call ``cut`` and its results; None when it is not clear which call that is."""
+    if cut is None:
+        return rows or None
     found = [
         (at, call)
-        for at, row in enumerate(rows if cut else ())
+        for at, row in enumerate(rows)
         for call in row.get("tool_calls") or ()
         if isinstance(call, dict) and call.get("id") == cut["id"]
     ]
@@ -1134,12 +1136,14 @@ def _said(messages: list[dict]) -> list[tuple]:
 
 
 class _Sent(NamedTuple):
-    """How the prompt of a run began after its newest cut."""
+    """How the prompt of a run began after its newest cut; ``cut`` is the last call that went, if the run lost one."""
 
-    cut: dict
+    cut: Optional[dict]
     said: list[tuple]
     before: list[dict]
     between: list[dict]
+    # Of the turn before it, as the reset saved it.
+    exchanges: int
 
 
 # By account and chat. In memory: without this process the server's prompt cache is gone too.
@@ -1160,6 +1164,8 @@ class TurnRecord:
         self._chat = chat
         self._extends = extends
         self._sent: Optional[_Sent] = None
+        self._request: Optional[dict] = None
+        self.exchanges = 0
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
         # Each compaction goes through all the removed results again: what a passage says stays.
@@ -1178,9 +1184,14 @@ class TurnRecord:
         return id(message) in self._made
 
     def remember(
-        self, messages: list[dict], kept: list[dict], sent: list[dict], source: Optional[list[dict]]
+        self,
+        messages: list[dict],
+        kept: list[dict],
+        sent: list[dict],
+        source: Optional[list[dict]],
+        exchanges: int = 0,
     ) -> None:
-        """Notes a cut of ``messages`` down to ``kept`` that went through the running turn."""
+        """Notes a cut of ``messages`` down to ``kept`` that was made while a turn ran."""
         self._sent = None
         asked, start = _followup_index(messages, source), _followup_index(sent, source)
         alive = {id(message) for message in kept}
@@ -1190,10 +1201,10 @@ class TurnRecord:
                 left.add(id(message))
             elif message.get("tool_calls"):
                 cut, left = message["tool_calls"][-1], set()
-        if cut and cut.get("id") and source and start is not None:
-            end = next((i for i, message in enumerate(sent) if id(message) in left), len(sent))
-            if end > start + 1:
-                self._sent = _Sent(cut, _said(source), sent[:start], sent[start + 1 : end])
+        end = next((i for i, message in enumerate(sent) if id(message) in left), len(sent))
+        if source and start is not None and (cut.get("id") and end > start + 1 if cut else left):
+            self._request = sent[start]
+            self._sent = _Sent(cut, _said(source), sent[:start], sent[start + 1 : end], exchanges)
         if self._chat is None:
             return
         with _SENT_LOCK:
@@ -1205,8 +1216,8 @@ class TurnRecord:
 
     def after_cut(self, prompt: list[dict]) -> tuple[Optional[dict], list[dict]]:
         """The last call the cut took, and what the running turn was sent with after it."""
-        between = {id(message) for message in self._sent.between} if self._sent else ()
-        place = max((i for i, message in enumerate(prompt) if id(message) in between), default = None)
+        front = {id(m) for m in (self._request, *self._sent.between)} if self._sent else ()
+        place = max((i for i, message in enumerate(prompt) if id(message) in front), default = None)
         if place is None or not self._stays(prompt[place + 1 :]):
             return None, []
         return self._sent.cut, prompt[place + 1 :]
@@ -1233,6 +1244,7 @@ class TurnRecord:
         run = rows_after_cut(messages[asked + 1 :], sent.cut)
         if run is None or not self._stays(run):
             return None
+        self.exchanges = sent.exchanges
         before, between = (
             [SentAgain(message) for message in part] for part in (sent.before, sent.between)
         )
@@ -1490,6 +1502,7 @@ def fit_as_sent(
         "prompt_tokens_after": after,
         "context_length": context_length,
         "fits": True,
+        "boundary_exchanges": turn_record.exchanges,
         **({"checkpoint": True, "checkpoint_started": False} if checkpoint else {}),
     }
 

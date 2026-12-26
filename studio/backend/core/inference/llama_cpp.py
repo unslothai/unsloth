@@ -3571,7 +3571,7 @@ def _live_tool_turn_tail(turn: dict) -> Optional[list]:
     if not sent or len(sent) <= len(start):
         return None
     tail = sent[len(start) :]
-    if turn.get("cut"):
+    if turn.get("after_cut"):
         tail = turn["after_cut"]
     elif tuple(_message_digest(message) for message in sent[: len(start)]) != start:
         return None  # compacted or fitted: the sent prompt no longer extends the request
@@ -3636,7 +3636,7 @@ def _splice_live_tool_turns(
         tail = _live_tool_turn_tail(turn)
         if tail is None:
             continue
-        if turn.get("cut"):
+        if turn.get("after_cut"):
             left = rows_after_cut(messages[start:user_at], turn["cut"])
             if left is None:
                 continue
