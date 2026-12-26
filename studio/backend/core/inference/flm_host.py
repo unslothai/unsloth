@@ -466,7 +466,7 @@ def make_handler(
                     if client.get(
                         f"http://127.0.0.1:{port}/v1/models",
                         # Windows retries a refused loopback connect every 0.5 s: ask again sooner.
-                        timeout = httpx.Timeout(2.0, connect = 0.25),
+                        timeout = httpx.Timeout(2.0, connect = 0.1),
                     ).status_code == 200 and _is_ours(process, port):
                         sharer = _port_sharer(process, port)
                         if sharer is None:
