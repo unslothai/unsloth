@@ -3442,6 +3442,8 @@ function ThreadAutoSwitch({
     }
     newThreadSwitchStateRef.current.activeNonce = null;
     if (mainThreadId !== threadId) {
+      // Back still opens the nonce's own chat; the next new chat ends that one.
+      if (newThreadSwitchStateRef.current.nonceThread?.threadId !== mainThreadId) void endTemporaryChat(mainThreadId);
       // Bumped, not read, so any newer switch supersedes this one.
       const attemptAtStart = (newThreadSwitchStateRef.current.attempt += 1);
       newThreadSwitchStateRef.current.draftAttempt = attemptAtStart;
@@ -3605,8 +3607,8 @@ function ThreadNewChatSwitch({
       recorded && recordedRemoteId && !isChatThreadDeleted(recordedRemoteId),
     );
     if (!returningToOwnChat) {
-      // Until here the Back button still opened it.
-      void endTemporaryChat(switchState.nonceThread?.threadId ?? aui.threads().getState().mainThreadId);
+      void endTemporaryChat(switchState.nonceThread?.threadId);
+      void endTemporaryChat(aui.threads().getState().mainThreadId);
       switchState.nonceThread = null;
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
       useChatRuntimeStore.getState().resetDraftChatSettings();

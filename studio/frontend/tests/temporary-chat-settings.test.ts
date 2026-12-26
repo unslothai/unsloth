@@ -353,14 +353,41 @@ test("Back from another chat gives a temporary chat its settings back", async ()
 test("a chat ends when another new chat replaces it, not while Back can still open it", async () => {
   const chat = await open("temporary-ends");
   const store = Object.assign(() => undefined, { getState: chat.state });
-  const ended: unknown[] = [];
-  const shown = { nonce: "n1", threadId: "t12" };
-  newChatSwitch(store, null, shown, ended)("n1");
-  assert.deepEqual(ended, []);
-  newChatSwitch(store, "n1", shown, ended)("n2");
-  // Opened from a saved chat: the temporary one before it goes.
-  newChatSwitch(store, null, { ...shown, threadId: "t13" }, ended)("n3");
-  // A chat at /chat has no nonce.
-  newChatSwitch(store, null, null, ended)("n4");
-  assert.deepEqual(ended, ["t12", "t13", "local"]);
+  const own = { nonce: "n1", threadId: "t12" };
+  const ends = (from: string | null, nonceThread: typeof own | null, to: string) => {
+    const ended: unknown[] = [];
+    newChatSwitch(store, from, nonceThread, ended)(to);
+    return ended.filter(Boolean);
+  };
+  assert.deepEqual(ends(null, own, "n1"), [], "Back");
+  // "local" is the chat on screen.
+  assert.deepEqual(ends("n1", own, "n2"), ["t12", "local"]);
+  assert.deepEqual(ends(null, null, "n3"), ["local"]);
+});
+
+test("opening a saved chat ends the temporary one, unless Back can still open it", () => {
+  const from = provider.indexOf("function ThreadAutoSwitch({");
+  const source = stripTypeScriptTypes(provider.slice(from, provider.indexOf("\n}\n", from) + 2));
+  const ends = (nonceThread: object | null) => {
+    const ended: unknown[] = [];
+    const scope = {
+      useAui: () => ({ threads: () => ({ switchToThread: () => undefined }) }),
+      useAuiState: (select: (state: object) => unknown) =>
+        select({ threads: { isLoading: false, mainThreadId: "t14" } }),
+      useChatActive: () => false,
+      useEffect: (effect: () => void) => effect(),
+      requestTemporaryPromptQueueStop: () => {},
+      endTemporaryChat: (id: unknown) => ended.push(id),
+      MAX_PENDING_SAVED_THREAD_SWITCHES: 8,
+    };
+    const Switch = new Function(...Object.keys(scope), `${source}\nreturn ThreadAutoSwitch;`)(...Object.values(scope));
+    Switch({
+      threadId: "saved",
+      paused: false,
+      newThreadSwitchStateRef: { current: { attempt: 1, pendingSavedThreadIds: [], nonceThread } },
+    });
+    return ended;
+  };
+  assert.deepEqual(ends(null), ["t14"]);
+  assert.deepEqual(ends({ nonce: "n1", threadId: "t14" }), []);
 });

@@ -223,9 +223,13 @@ test("only a chat that Back can no longer open is ended, and side chats are not 
   const provider = readSrc("features/chat/runtime-provider.tsx");
   assert.match(
     provider,
-    /if \(!returningToOwnChat\) \{\s*\/\/[^\n]*\n\s*void endTemporaryChat\(switchState\.nonceThread\?\.threadId \?\? aui\.threads\(\)\.getState\(\)\.mainThreadId\);\s*switchState\.nonceThread = null;/,
+    /if \(!returningToOwnChat\) \{\s*void endTemporaryChat\(switchState\.nonceThread\?\.threadId\);\s*void endTemporaryChat\(aui\.threads\(\)\.getState\(\)\.mainThreadId\);\s*switchState\.nonceThread = null;/,
   );
-  assert.equal(provider.match(/endTemporaryChat\(/g)?.length, 1);
+  assert.match(
+    provider,
+    /if \(newThreadSwitchStateRef\.current\.nonceThread\?\.threadId !== mainThreadId\) void endTemporaryChat\(mainThreadId\);/,
+  );
+  assert.equal(provider.match(/endTemporaryChat\(/g)?.length, 3);
   assert.match(provider, /await syncStoredChatMessages\(threadId, records, \{ pruneMissing: false \}\);\s*temporaryThreadCreation\.delete\(threadId\);\s*keepTemporaryChat\(threadId\);/);
   assert.match(provider, /useEffect\(endLeftTemporaryChats, \[\]\);/);
   assert.match(
