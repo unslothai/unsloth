@@ -61,7 +61,7 @@ class Studio:
             UV_OFFLINE = "1",
             UV_PYTHON = sys.executable,
         )
-        for name in ("alpha", "beta"):
+        for name in ("unsloth", "torch"):
             for version in ("1.0", "2.0", "3.0"):
                 _wheel(self.wheels, name, version)
         self.uv("venv", str(self.venv))
@@ -105,11 +105,11 @@ class Studio:
 def studio(tmp_path, request):
     """copy: no second link to a file, as with the clones of macOS, XFS and Btrfs."""
     made = Studio(tmp_path, request.param)
-    made.install("alpha==1.0", "beta==1.0")
-    made.install("beta==1.0", into = made.side)
-    made.install("beta==2.0", into = made.engine)
-    made.install("alpha==2.0", "beta==3.0")
-    assert made.cached() == ["alpha-1.0", "alpha-2.0", "beta-1.0", "beta-2.0", "beta-3.0"]
+    made.install("unsloth==1.0", "torch==1.0")
+    made.install("torch==1.0", into = made.side)
+    made.install("torch==2.0", into = made.engine)
+    made.install("unsloth==2.0", "torch==3.0")
+    assert made.cached() == ["torch-1.0", "torch-2.0", "torch-3.0", "unsloth-1.0", "unsloth-2.0"]
     return made
 
 
@@ -117,7 +117,7 @@ def studio(tmp_path, request):
 def test_only_the_version_that_nothing_has_goes(studio):
     assert "No unused entries found" in studio.uv("cache", "prune"), "uv itself keeps old versions"
     assert "removed 1 old packages" in studio.clean()
-    kept = ["alpha-2.0", "beta-1.0", "beta-2.0", "beta-3.0"]
+    kept = ["torch-1.0", "torch-2.0", "torch-3.0", "unsloth-2.0"]
     assert studio.cached() == kept
     assert not [
         p for p in studio.cache.glob("files-v*/**/*") if p.is_file() and p.stat().st_nlink == 1
@@ -125,23 +125,37 @@ def test_only_the_version_that_nothing_has_goes(studio):
     assert studio.clean() == ""
     studio.uv("cache", "prune")
     assert studio.cached() == kept
-    studio.install("alpha==1.0")
-    assert studio.cached() == ["alpha-1.0", *kept]
+    studio.install("unsloth==1.0")
+    assert studio.cached() == sorted(["unsloth-1.0", *kept])
 
 
 @needs_uv
 def test_installed_packages_are_not_fetched_again(studio):
     studio.clean()
     before = {p.name for p in studio.cache.glob("archive-v*/*")}
-    studio.install("--reinstall", "alpha==2.0", "beta==3.0")
+    studio.install("--reinstall", "unsloth==2.0", "torch==3.0")
     assert {p.name for p in studio.cache.glob("archive-v*/*")} == before
+
+
+@needs_uv
+def test_an_update_that_changes_nothing_downloads_nothing(studio):
+    """As the installer does: the newest version first, then the one that Studio wants."""
+    for _ in range(2):
+        for wanted in (("unsloth==3.0", "torch==3.0"), ("unsloth==2.0", "torch==2.0")):
+            studio.install(*wanted)
+        first = studio.cached()
+        studio.clean()
+    assert "unsloth-3.0" in first and "torch-3.0" in first and studio.cached() == first
+    assert "unsloth-1.0" not in first
 
 
 @needs_uv
 def test_a_file_linked_from_anywhere_is_kept(studio, tmp_path):
     """Windows replaces a loaded .pyd only while the cache holds a second link to it."""
-    (old,) = [p for p in studio.cache.glob("archive-v*/*") if (p / "alpha-1.0.dist-info").exists()]
-    os.link(old / "alpha" / "native.pyd", tmp_path / "loaded.pyd")
+    (old,) = [
+        p for p in studio.cache.glob("archive-v*/*") if (p / "unsloth-1.0.dist-info").exists()
+    ]
+    os.link(old / "unsloth" / "native.pyd", tmp_path / "loaded.pyd")
     assert studio.clean() == ""
     assert old.is_dir()
 
@@ -157,7 +171,7 @@ def test_nothing_happens_while_uv_works(studio):
             import fcntl
             fcntl.flock(handle, fcntl.LOCK_SH)
         assert studio.clean() == ""
-    assert "alpha-1.0" in studio.cached()
+    assert "unsloth-1.0" in studio.cached()
 
 
 @needs_uv
@@ -176,13 +190,13 @@ def test_a_cache_that_is_not_ours_to_clean(studio, env):
         shutil.copytree(studio.cache, studio.home.parent / "elsewhere", symlinks = True)
         env = {"UV_CACHE_DIR": str(studio.home.parent / "elsewhere")}
     assert studio.clean(**env) == ""
-    assert "alpha-1.0" in studio.cached()
+    assert "unsloth-1.0" in studio.cached()
 
 
 @needs_uv
 def test_dry_run_removes_nothing(studio):
     assert "would remove 1 old" in studio.clean("--dry-run")
-    assert "alpha-1.0" in studio.cached()
+    assert "unsloth-1.0" in studio.cached()
 
 
 @needs_uv
@@ -190,7 +204,7 @@ def test_a_removal_that_stops_half_way_is_finished_next_time(studio, cleaner, mo
     real = cleaner.shutil.rmtree
 
     def busy(path, *rest, **more):
-        if Path(path).name == "alpha":
+        if Path(path).name == "unsloth":
             raise PermissionError(13, "in use")
         real(path, *rest, **more)
 
@@ -198,31 +212,115 @@ def test_a_removal_that_stops_half_way_is_finished_next_time(studio, cleaner, mo
     assert cleaner.clean(studio.cache, [studio.home]) == (0, 0)
     monkeypatch.undo()
     assert cleaner.clean(studio.cache, [studio.home])[0] == 1
-    assert "alpha-1.0" not in studio.cached()
+    assert "unsloth-1.0" not in studio.cached()
 
 
-def _archive(cache: Path, name: str, size: int) -> None:
-    folder = cache / "archive-v0" / name
-    (folder / f"{name}-1.0.dist-info").mkdir(parents = True)
-    with open(folder / "data", "wb") as handle:
-        handle.truncate(size)
+def _archive(
+    cache: Path,
+    name: str,
+    version: str,
+    pointer: str = "",
+) -> None:
+    folder = cache / "archive-v0" / f"{name}-{version}"
+    (folder / f"{name}-{version}.dist-info").mkdir(parents = True)
+    (folder / "data").write_bytes(b"x" * 1000)
+    if pointer:
+        link = cache / pointer / name / f"{version}-py3-none-any"
+        link.parent.mkdir(parents = True, exist_ok = True)
+        if os.name == "nt":
+            link.write_text(f"archive-v0/{folder.name}", encoding = "utf-8")
+        else:
+            link.symlink_to(folder)
 
 
-def test_small_build_tools_and_a_missing_environment(cleaner, tmp_path):
+def _install(
+    home: Path,
+    *packages: str,
+    environment = "unsloth_studio",
+) -> Path:
+    site = home / environment / "lib"
+    for package in packages:
+        (site / f"{package}.dist-info").mkdir(parents = True)
+    return site
+
+
+@pytest.mark.parametrize(
+    "installed, cached, goes",
+    [
+        ("torch-2.11.0+cu130", "torch-2.10.0+cu130", True),
+        ("torch-2.11.0+cu130", "torch-2.13.0", False),
+        ("torch-2.11.0+cu130", "torch-2.11.0", False),
+        ("torch-2.11.0+cu130", "torch-2.11+cu128", False),
+        ("unsloth-2026.12.14", "unsloth-2026.12.9", True),
+        ("unsloth-2026.12.14.post2", "unsloth-2026.12.14.post1", True),
+        ("unsloth_zoo-2026.12.9", "unsloth_zoo-2026.12.8", True),
+        ("nvidia_cublas-13.1.1.3", "nvidia_cublas-13.0.0.19", True),
+        ("nvidia_cublas-13.1.1.3", "nvidia_cublas-13.4.3.11", False),
+        # The installer takes these for a moment, or they are not PyTorch.
+        ("torchao-0.17.0", "torchao-0.16.0", False),
+        ("transformers-5.5.4", "transformers-5.17.0", False),
+        ("transformers-5.5.4", "transformers-5.3.0", False),
+        ("numpy-2.4.0", "setuptools-84.2.1", False),
+        # Intel: the installer takes triton and then removes it for triton-xpu.
+        ("triton_xpu-3.6.0", "triton-3.9.0", False),
+    ],
+)
+def test_what_an_update_replaced(cleaner, tmp_path, installed, cached, goes):
     cache = tmp_path / "cache" / "uv"
-    _archive(cache, "setuptools", 1000)
-    _archive(cache, "nvidia_cublas_cu12", cleaner.SMALL_BYTES)
+    for package in (installed, cached):
+        _archive(cache, *package.split("-"))
     assert cleaner.clean(cache, [tmp_path]) == (0, 0), "no environment was found: remove nothing"
-    (tmp_path / "unsloth_studio" / "lib" / "x-1.0.dist-info").mkdir(parents = True)
+    _install(tmp_path, installed)
     assert cleaner.clean(cache, [tmp_path], budget = -1) == (0, 0)
-    assert cleaner.clean(cache, [tmp_path]) == (1, cleaner.SMALL_BYTES)
-    assert os.listdir(cache / "archive-v0") == ["setuptools"]
+    assert cleaner.clean(cache, [tmp_path]) == ((1, 1000) if goes else (0, 0))
+    assert (cache / "archive-v0" / cached).exists() != goes
+    assert (cache / "archive-v0" / installed).exists()
+
+
+def test_older_than_every_environment(cleaner, tmp_path):
+    """The torch of an engine can be newer than the one that the installer takes for a moment."""
+    cache = tmp_path / "cache" / "uv"
+    for version in ("2.10.0", "2.12.0"):
+        _archive(cache, "torch", version)
+    _install(tmp_path, "torch-2.11.0")
+    _install(tmp_path, "torch-2.13.0", environment = "engine")
+    assert cleaner.clean(cache, [tmp_path])[0] == 1
+    assert os.listdir(cache / "archive-v0") == ["torch-2.12.0"]
+
+
+def test_the_runtime_of_the_old_torch_goes_with_it(cleaner, tmp_path):
+    cache = tmp_path / "cache" / "uv"
+    for name in ("nvidia_cublas_cu12", "cuda_toolkit", "rocm_sdk_core", "mkl"):
+        _archive(cache, name, "12.8")
+    assert cleaner.clean(cache, [tmp_path]) == (0, 0)
+    _install(tmp_path, "torch-2.11.0+cu130")
+    _archive(cache, "torch", "2.11.0+cu128")
+    assert cleaner.clean(cache, [tmp_path]) == (0, 0), "a torch that stays may need it"
+    shutil.rmtree(cache / "archive-v0" / "torch-2.11.0+cu128")
+    _archive(cache, "torch", "2.10.0+cu128")
+    assert cleaner.clean(cache, [tmp_path]) == (5, 5000)
+
+
+@pytest.mark.parametrize("checkout", ["2026.12.14", "2026.12.17"])
+def test_a_checkout_over_the_newest_release(cleaner, tmp_path, checkout):
+    """`install.sh --local` takes that release each time, also when the checkout is newer."""
+    cache = tmp_path / "cache" / "uv"
+    site = _install(tmp_path, f"unsloth-{checkout}", f"unsloth_zoo-{checkout}")
+    for name in ("unsloth", "unsloth_zoo"):
+        (site / f"{name}-{checkout}.dist-info" / "direct_url.json").write_text("{}")
+        _archive(cache, name, "2026.12.3", "wheels-v6/pypi")
+        _archive(cache, name, "2026.12.14", "wheels-v6/pypi")
+    if checkout != "2026.12.14":
+        _archive(cache, "unsloth_zoo", checkout, "sdists-v9/git/a")
+    assert cleaner.clean(cache, [tmp_path]) == (2, 2000)
+    assert not list(cache.glob("archive-v0/*2026.12.3"))
+    assert cleaner.clean(cache, [tmp_path]) == (0, 0)
 
 
 def test_a_slow_search_does_not_use_up_the_time_to_remove(cleaner, tmp_path, monkeypatch):
     cache, clock = tmp_path / "cache" / "uv", [0.0]
-    _archive(cache, "nvidia_cublas_cu12", cleaner.SMALL_BYTES)
-    (tmp_path / "unsloth_studio" / "lib" / "x-1.0.dist-info").mkdir(parents = True)
+    _archive(cache, "torch", "1.0")
+    _install(tmp_path, "torch-2.0")
     real = cleaner._files
 
     def slow(archive):
@@ -231,7 +329,7 @@ def test_a_slow_search_does_not_use_up_the_time_to_remove(cleaner, tmp_path, mon
 
     monkeypatch.setattr(cleaner, "_files", slow)
     monkeypatch.setattr(cleaner.time, "monotonic", lambda: clock[0])
-    assert cleaner.clean(cache, [tmp_path]) == (1, cleaner.SMALL_BYTES)
+    assert cleaner.clean(cache, [tmp_path]) == (1, 1000)
 
 
 def test_the_file_store_of_uv_0_14(cleaner, tmp_path):
@@ -239,11 +337,11 @@ def test_the_file_store_of_uv_0_14(cleaner, tmp_path):
     cache, site = tmp_path / "cache" / "uv", tmp_path / "unsloth_studio" / "lib"
     store = cache / "files-v0" / "ab"
     store.mkdir(parents = True)
-    (site / "pkg-2.0.dist-info").mkdir(parents = True)
+    (site / "torch-2.0.dist-info").mkdir(parents = True)
     versions = {}
     for version in ("1.0", "2.0"):
         versions[version] = archive = cache / "archive-v0" / version
-        (archive / f"pkg-{version}.dist-info").mkdir(parents = True)
+        (archive / f"torch-{version}.dist-info").mkdir(parents = True)
         (store / f"own-{version}").write_bytes(b"x" * 2000)
         os.link(store / f"own-{version}", archive / "own.pyd")
     (store / "shared").write_bytes(b"y" * 3000)
@@ -277,10 +375,10 @@ def test_a_stop_at_any_moment_leaves_nothing_in_the_file_store(cleaner, tmp_path
         cache, site = home / "cache" / "uv", home / "unsloth_studio" / "lib"
         store = cache / "files-v0"
         store.mkdir(parents = True)
-        (site / "pkg-3.0.dist-info").mkdir(parents = True)
+        (site / "torch-3.0.dist-info").mkdir(parents = True)
         for version in ("1.0", "2.0"):
             archive = cache / "archive-v0" / version
-            (archive / f"pkg-{version}.dist-info").mkdir(parents = True)
+            (archive / f"torch-{version}.dist-info").mkdir(parents = True)
             (store / version).write_bytes(b"x" * 2000)
             for name in ("one.pyd", "same.pyd"):
                 os.link(store / version, archive / name)
@@ -337,7 +435,7 @@ def test_the_step_of_the_setup_script_runs(studio, tmp_path):
     done = subprocess.run(command, env = studio.env, capture_output = True, text = True)
     assert done.returncode == 0 and "done" in done.stdout, done.stdout + done.stderr
     assert "removed 1 old packages" in done.stdout
-    assert "alpha-1.0" not in studio.cached()
+    assert "unsloth-1.0" not in studio.cached()
 
 
 def test_both_setup_scripts_run_it_last():

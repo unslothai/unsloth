@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Remove old packages from Studio's own uv cache after an update.
+"""Remove the versions of Unsloth and PyTorch that an update replaced from Studio's own uv cache.
 
-uv keeps every version it ever unpacked, and `uv cache prune` calls none of them unused. A package goes only if
-no environment under the Studio home has that version, and each file that is linked outside the cache keeps
-another link in it: Windows can replace a loaded .pyd only while the cache holds a second hard link to it.
+uv keeps every version it ever unpacked, and `uv cache prune` calls none of them unused. The rest of the cache
+stays: the installer first takes the newest version of many packages and then an older one, so a version that no
+environment has is downloaded again by the next update. Each file that is linked outside the cache keeps another
+link in it: Windows can replace a loaded .pyd only while the cache holds a second hard link to it.
 Standard library only.
 """
 
@@ -24,8 +25,14 @@ from collections import Counter
 from pathlib import Path
 
 KEEP_ENV = "UNSLOTH_STUDIO_KEEP_OLD_DOWNLOADS"
-# A build tool that no environment has is wanted again at the next update, so small ones stay.
-SMALL_BYTES = 10_000_000
+# Not torchao: the installer takes the newest one and then the one for this torch.
+_UNSLOTH_AND_TORCH = re.compile(
+    r"unsloth(-zoo)?|torch(vision|audio|codec)?|triton(-windows|-rocm|-xpu)?|pytorch-triton-xpu"
+)
+# What torch brings for CUDA, ROCm and oneAPI.
+_TORCH_RUNTIME = re.compile(
+    r"(nvidia|cuda|cupti|rocm|amd-torch|amd-torchvision|intel|dpcpp|impi|onemkl|oneccl)(-.*)?|mkl|tbb|tcmlib|umf"
+)
 BUDGET_SECONDS = 60.0
 _ENVIRONMENT_DEPTH = 8
 _NEVER_ENVIRONMENTS = {
@@ -57,27 +64,95 @@ def _names(folder: Path) -> list[str]:
         return []
 
 
-def installed_packages(roots: list[Path]) -> set[tuple[str, str]]:
-    """Every environment under the roots, also `uv pip install --target` folders."""
-    found: set[tuple[str, str]] = set()
+def _release(version: str) -> tuple[list[int], int] | None:
+    """Without +cu130: PyPI's torch 2.11.0 is not older than the 2.11.0+cu130 that replaces it in the same run."""
+    match = re.match(r"(\d+(?:\.\d+)*)(?:\.post(\d+))?", version)
+    if not match or "!" in version:
+        return None
+    numbers = [int(number) for number in match[1].split(".")]
+    while numbers and not numbers[-1]:
+        numbers.pop()
+    return numbers, int(match[2] or 0)
+
+
+def _older(version: str, others: set[str]) -> bool:
+    releases = [_release(other) for other in others]
+    release = _release(version)
+    return release is not None and None not in releases and release < min(releases)
+
+
+def installed_packages(roots: list[Path]) -> tuple[dict[str, set[str]], set[str]]:
+    """name -> versions in every environment under the roots, and the names that came from a folder, git or a URL."""
+    found: dict[str, set[str]] = {}
+    overlaid: set[str] = set()
 
     def look(folder: Path, depth: int) -> None:
         try:
             entries = [entry for entry in os.scandir(folder) if entry.is_dir(follow_symlinks = False)]
         except OSError:
             return
-        packages = {package for entry in entries if (package := _package(entry.name))}
-        if packages:
-            found.update(packages)
-            return
-        if depth < _ENVIRONMENT_DEPTH:
+        packages = [(entry, package) for entry in entries if (package := _package(entry.name))]
+        for entry, (name, version) in packages:
+            found.setdefault(name, set()).add(version)
+            if os.path.exists(os.path.join(entry.path, "direct_url.json")):
+                overlaid.add(name)
+        if not packages and depth < _ENVIRONMENT_DEPTH:
             for entry in entries:
                 if entry.name not in _NEVER_ENVIRONMENTS and entry.name != "__pycache__":
                     look(Path(entry.path), depth + 1)
 
     for root in roots:
         look(root, 0)
-    return found
+    return found, overlaid
+
+
+def _replaced(
+    cached: list[tuple[str, str, Path]],
+    installed: dict[str, set[str]],
+    overlaid: set[str],
+    pointers: dict[str, list[Path]],
+) -> set[Path]:
+    """The archives an update replaced. A newer version stays: the installer went back from it and will again."""
+    old = {
+        archive
+        for name, version, archive in cached
+        if (_UNSLOTH_AND_TORCH.fullmatch(name) or _TORCH_RUNTIME.fullmatch(name))
+        and name in installed
+        and _older(version, installed[name])
+    }
+    # `install.sh --local` takes the newest release and puts the checkout over it, each time.
+    for wanted in overlaid:
+        released = [
+            (release, archive)
+            for name, version, archive in cached
+            if name == wanted
+            and (release := _release(version))
+            and any(
+                "pypi" == pointer.parts[-3] or "index" == pointer.parts[-4]
+                for pointer in pointers.get(_key(archive), [])
+            )
+        ]
+        if released:
+            newest = max(release for release, _ in released)
+            old -= {archive for release, archive in released if release == newest}
+    # The runtime changes its names (-cu12, -cu13), so there is no newer one to compare with. It may belong to a
+    # torch that stays in the cache without being installed.
+    torch = installed.get("torch")
+    if torch and all(
+        version in torch
+        for name, version, archive in cached
+        if name == "torch" and archive not in old
+    ):
+        old |= {
+            archive
+            for name, _, archive in cached
+            if name not in installed and _TORCH_RUNTIME.fullmatch(name)
+        }
+    return old
+
+
+def _key(archive: Path) -> str:
+    return f"{archive.parent.name}/{archive.name}"
 
 
 def _files(archive: Path) -> list[tuple[int, int, int]]:
@@ -188,27 +263,17 @@ def clean(
     with _uv_stays_away(cache) as alone:
         if not alone:
             return 0, 0
-        installed = installed_packages(environments)
-        if not installed:
-            return 0, 0
-        names = {name for name, _ in installed}
-        old: dict[Path, list[tuple[int, int, int]]] = {}
-        kept: dict[str, list[Path]] = {}
-        old_names = set()
+        installed, overlaid = installed_packages(environments)
+        cached = []
         for bucket in cache.glob("archive-v*"):
             for entry in _names(bucket):
                 archive = bucket / entry
                 packages = [package for name in _names(archive) if (package := _package(name))]
-                if len(packages) != 1 or archive.is_symlink():
-                    continue
-                name = packages[0][0]
-                if packages[0] not in installed:
-                    files = _files(archive)
-                    if name in names or sum(size for _, _, size in files) >= SMALL_BYTES:
-                        old[archive] = files
-                        old_names.add(name)
-                        continue
-                kept.setdefault(name, []).append(archive)
+                if len(packages) == 1 and not archive.is_symlink():
+                    cached.append((*packages[0], archive))
+        pointers = _pointers(cache)
+        replaced = _replaced(cached, installed, overlaid, pointers)
+        old = {archive: _files(archive) for archive in replaced}
         # From uv 0.14 on, files-v0 holds one more link to each file, and equal files of several archives are one.
         linked = {
             inode: size for files in old.values() for inode, links, size in files if links > 1
@@ -225,12 +290,13 @@ def clean(
         }
         if elsewhere:
             # Keep an archive whose file is linked from outside unless a kept one holds it (Windows needs that second link).
-            same, others = [], []
-            for name, archives in kept.items():
-                (same if name in old_names else others).extend(archives)
-            for archives in (same, others):
-                for inode in _find_inodes(archives, elsewhere):
-                    del elsewhere[inode]
+            old_names = {name for name, _, archive in cached if archive in old}
+            # The search starts at the end: with the new version, which most likely has it.
+            kept = sorted(
+                (name in old_names, archive) for name, _, archive in cached if archive not in old
+            )
+            for inode in _find_inodes([archive for _, archive in kept], elsewhere):
+                del elsewhere[inode]
             old = {
                 archive: files
                 for archive, files in old.items()
@@ -238,7 +304,6 @@ def clean(
             }
         if not old:
             return 0, 0
-        pointers = _pointers(cache)
         left = {inode: links for files in old.values() for inode, links, _ in files}
         count = total = 0
         # Not from the start: a slow disk with a long history would use it all to look, and never remove.
@@ -253,7 +318,7 @@ def clean(
                 try:
                     _remove(
                         archive,
-                        pointers.get(f"{archive.parent.name}/{archive.name}", []),
+                        pointers.get(_key(archive), []),
                         Counter(inode for inode, _, _ in files),
                         objects,
                     )
