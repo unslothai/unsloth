@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import gc
 import math
 import os
@@ -3972,7 +3973,7 @@ _COMPILE_FELL_BACK: list[bool] = []
 
 
 class _TrainingCompileGuard:
-    """The first block whose compile fails sends every block back to eager: suppress_errors does nothing with fullgraph=True."""
+    """After the first failed compile no further block tries one: suppress_errors does nothing with fullgraph=True."""
 
     def __init__(self, on_event) -> None:
         self.on_event = on_event
@@ -3980,26 +3981,25 @@ class _TrainingCompileGuard:
         _COMPILE_FELL_BACK.clear()
 
     def wrap(self, compiled, eager):
+        from core._triton_guard import is_refusal
         from core.inference.diffusion_speed import is_compile_failure
+
+        # A block that ran compiled stays so: checkpointing fails if its recompute saves other tensors than its forward.
+        ran = False
+
+        @functools.wraps(eager)
         def guarded(*args, **kwargs):
-            if not self.failed:
+            nonlocal ran
+            if ran or not self.failed:
                 try:
-                    return compiled(*args, **kwargs)
+                    out = compiled(*args, **kwargs)
+                    ran = True
+                    return out
                 except Exception as exc:  # noqa: BLE001 -- reraised unless the build itself failed
-                    if not is_compile_failure(exc):
+                    if not (is_compile_failure(exc) or is_refusal(exc)):
                         raise
-                    self.failed = True
-                    _COMPILE_FELL_BACK.append(True)
-                    cause = getattr(exc, "inner_exception", None) or exc
-                    first = (str(cause).strip().splitlines() or [""])[0]
-                    _emit(
-                        self.on_event,
-                        "warning",
-                        message = (
-                            f"torch.compile failed on the first step ({type(cause).__name__}: {first[:200]}). "
-                            "Training continues without it, only slower."
-                        ),
-                    )
+                    ran = False
+                    self._report(exc)
                     from core.inference.diffusion_vae_oom import drop_tracebacks
 
                     # These hold the traced tensors through the eager retry.
@@ -4007,6 +4007,22 @@ class _TrainingCompileGuard:
             return eager(*args, **kwargs)
 
         return guarded
+
+    def _report(self, exc) -> None:
+        if self.failed:
+            return
+        self.failed = True
+        _COMPILE_FELL_BACK.append(True)
+        cause = getattr(exc, "inner_exception", None) or exc
+        first = (str(cause).strip().splitlines() or [""])[0]
+        _emit(
+            self.on_event,
+            "warning",
+            message = (
+                f"torch.compile failed ({type(cause).__name__}: {first[:200]}). "
+                "Training continues without it, only slower."
+            ),
+        )
 
     def watch(self, transformer) -> None:
         modules = getattr(transformer, "modules", None)

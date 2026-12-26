@@ -145,6 +145,68 @@ def test_a_compile_that_fails_on_the_first_step_goes_on_eager(monkeypatch, mode,
     assert dit._compile_engagement_warning(before, dit._dynamo_compile_counters()) is None
 
 
+class _OtherBlock(_Block):
+    def forward(self, x):
+        return torch.cat([self.linear(x), x], 0).tanh()[: x.shape[0]] * x
+
+
+@pytest.mark.parametrize("broken", [_Block, _OtherBlock])
+def test_one_block_kind_that_fails_trains_with_checkpointing(broken):
+    """FLUX has two block kinds: the kind that did compile must recompute as it ran."""
+    from torch.utils.checkpoint import checkpoint
+
+    def blocked(gm, example_inputs):
+        raise ImportError("DLL load failed: An Application Control policy has blocked this file")
+
+    class Mixed(_Denoiser):
+        def __init__(self):
+            super().__init__()
+            self.blocks = torch.nn.ModuleList([_Block(), _Block(), _OtherBlock(), _Block()])
+
+        def compile_repeated_blocks(self, fullgraph, dynamic, **_kwargs):
+            for block in self.blocks:
+                backend = blocked if type(block) is broken else "aot_eager_decomp_partition"
+                block.compile(fullgraph = fullgraph, dynamic = dynamic, backend = backend)
+
+        def forward(self, x):
+            for block in self.blocks:
+                x = checkpoint(block.__call__, x, use_reentrant = False)
+            return x
+
+    events = []
+    model, plain = Mixed(), Mixed()
+    plain.load_state_dict(model.state_dict())
+    dit._maybe_compile_transformer(
+        model, _config("auto"), False, "cuda", events.append, base_precision = "bf16"
+    )
+    for rows in (2, 3):
+        x = torch.randn(rows, 4)
+        model(x).square().sum().backward()
+        plain(x).square().sum().backward()
+    for got, want in zip(model.parameters(), plain.parameters()):
+        torch.testing.assert_close(got.grad, want.grad)
+    assert len(events) == 1
+
+
+def test_a_triton_file_refused_when_its_kernel_starts_goes_on_eager():
+    def backend(gm, example_inputs):
+        def run(*_args):
+            raise ImportError(
+                "DLL load failed: An Application Control policy has blocked this file"
+            )
+
+        return run
+
+    events = []
+    model = _Denoiser(backend)
+    dit._maybe_compile_transformer(
+        model, _config("auto"), False, "cuda", events.append, base_precision = "bf16"
+    )
+    _train_step(model)
+    (warning,) = events
+    assert "has blocked this file" in warning["message"]
+
+
 def test_a_working_compile_is_kept():
     graphs = []
 
