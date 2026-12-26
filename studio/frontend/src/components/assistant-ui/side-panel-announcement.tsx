@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import cardDark from "@/assets/side-panel-card-dark.webp?inline";
+import cardLight from "@/assets/side-panel-card-light.webp?inline";
+import introDark from "@/assets/side-panel-intro-dark.webp?inline";
+import introLight from "@/assets/side-panel-intro-light.webp?inline";
 import "@/i18n/en/surfaces";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
 import { usePlusMenuHintOnScreen } from "@/components/assistant-ui/plus-menu-hint";
@@ -32,26 +36,26 @@ import { Folder02Icon, FolderOpenIcon } from "@/lib/folder-icons";
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import {
-  Activity01Icon,
+  ArrowTurnBackwardIcon,
+  ArrowUp02Icon,
   Cancel01Icon,
   CheckListIcon,
-  CheckmarkCircle02Icon,
-  CircleIcon,
   ComputerTerminal01Icon,
-  Edit03Icon,
+  Layers01Icon,
   File02Icon,
-  FilterIcon,
   FolderLibraryIcon,
   GitBranchIcon,
+  GitCommitHorizontalIcon,
+  GitPullRequestIcon,
   InternetIcon,
   LayoutAlignLeftIcon,
   LayoutAlignRightIcon,
-  LayoutTwoColumnIcon,
   ListIcon,
   MessageCirclePlusIcon,
   PlusMinusSquare01Icon,
   PlusSignIcon,
   Search01Icon,
+  SparklesIcon,
   ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -117,21 +121,32 @@ const CLOSE =
 const INSET =
   "bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]";
 
-const Backdrop: FC<{ className?: string }> = ({ className }) => (
+/** Pictures: live blurs held 190 MB of video memory in WebKitGTK while on screen. */
+const ARTWORK = {
+  card: [cardLight, cardDark],
+  intro: [introLight, introDark],
+};
+
+const Backdrop: FC<{ art: keyof typeof ARTWORK; className?: string }> = ({
+  art,
+  className,
+}) => (
   <span
     className={cn(
       "absolute inset-0 block overflow-hidden bg-[#97e8ca] dark:bg-[#1f3f35]",
       className,
     )}
   >
-    <span className="absolute inset-0 block blur-[14px]">
-      <span className="absolute -top-[10%] -left-[10%] h-[45%] w-[55%] rounded-full bg-[#82e4b8] dark:bg-[#25513f] blur-[18px]" />
-      <span className="absolute -bottom-[15%] -left-[10%] h-[75%] w-[50%] rounded-full bg-[#abecdf] dark:bg-[#234a43] blur-[22px]" />
-      <span className="absolute -top-[45%] -right-[12%] h-[88%] w-[72%] rotate-[8deg] rounded-[50%] bg-[#e0f8e8] dark:bg-[#39695a] blur-[14px]" />
-      <span className="absolute top-[22%] left-[33%] h-[115%] w-[17%] -rotate-[34deg] rounded-[50%] bg-[#d9f6e2] dark:bg-[#335f50] blur-[12px]" />
-      <span className="absolute -top-[18%] left-[27%] h-[62%] w-[4%] -rotate-[38deg] rounded-[50%] bg-[#b5efbf] dark:bg-[#3f6d50] blur-[4px]" />
-      <span className="absolute top-[42%] left-[58%] h-[70%] w-[30%] rounded-full bg-[#89e3c6] dark:bg-[#1b3a32] blur-[20px]" />
-    </span>
+    {ARTWORK[art].map((picture, dark) => (
+      <span
+        key={picture}
+        className={cn(
+          "absolute inset-0 bg-[length:100%_100%] forced-colors:hidden",
+          dark ? "not-dark:hidden" : "dark:hidden",
+        )}
+        style={{ backgroundImage: `url("${picture}")` }}
+      />
+    ))}
   </span>
 );
 
@@ -169,9 +184,9 @@ const PanelIcon: FC<{ className?: string }> = ({ className }) => {
 };
 
 const TILES: readonly { icon: IconSvgElement; label: TranslationKey }[] = [
-  { icon: Activity01Icon, label: "browser.surfaces.activity" },
+  { icon: Layers01Icon, label: "browser.surfaces.activity" },
   { icon: FolderLibraryIcon, label: "browser.surfaces.files" },
-  { icon: PlusMinusSquare01Icon, label: "browser.surfaces.edits" },
+  { icon: PlusMinusSquare01Icon, label: "browser.file.changes" },
   { icon: MessageCirclePlusIcon, label: "browser.surfaces.side" },
 ];
 
@@ -244,65 +259,69 @@ const PanelScene: FC = () => {
   );
 };
 
-const TODO_WIDTHS = ["w-2/5", "w-3/5", "w-1/2"];
-
-const StepsScene: FC = () => {
+const ActivityScene: FC = () => {
   const t = useT();
-  const steps = [
+  const sections = [
     {
-      icon: InternetIcon,
-      text: t("chatExtras.activity.search.done", { subject: "pandas" }),
+      title: t("browser.file.changes"),
+      rows: [
+        [
+          PlusMinusSquare01Icon,
+          t("chatExtras.edits.uncommitted"),
+          <Counts key="counts" added={15} removed={1} />,
+        ],
+        [GitCommitHorizontalIcon, HISTORY[0].subject, null],
+      ],
     },
     {
-      icon: Edit03Icon,
-      text: t("chatExtras.activity.edit.done", { subject: "sales.py" }),
+      title: t("browser.surfaces.activity"),
+      rows: [
+        [ComputerTerminal01Icon, "pytest", "1m 41s"],
+        [Layers01Icon, t("browser.surfaces.activityFinished", { count: 14 }), null],
+      ],
     },
-    {
-      icon: ComputerTerminal01Icon,
-      text: t("chatExtras.activity.terminal.running", { subject: "pytest" }),
-      running: true,
-    },
-  ];
+  ] as const;
   return (
     <div
       className={cn(
         SHEET,
-        "absolute inset-x-16 top-9 -bottom-4 flex flex-col overflow-hidden rounded-xl p-4 text-ui-12",
+        "absolute inset-x-12 top-9 -bottom-4 flex overflow-hidden rounded-xl",
       )}
     >
-      <div className="flex items-center justify-between">
-        <span className="font-medium text-foreground">
-          {t("browser.surfaces.plan")}
-        </span>
-        <span className="text-muted-foreground text-ui-11">
-          {t("browser.surfaces.tasksProgress", { done: 2, total: 3 })}
-        </span>
-      </div>
-      <div className="mt-2.5 flex flex-col gap-2 border-border/60 border-b pb-3.5">
-        {TODO_WIDTHS.map((width, index) => (
-          <span key={width} className="flex items-center gap-2.5">
-            <Icon
-              icon={index < 2 ? CheckmarkCircle02Icon : CircleIcon}
-              className={
-                index < 2 ? "text-foreground" : "text-muted-foreground"
-              }
-            />
-            <Bar className={width} />
+      <div className="flex min-w-0 flex-1 flex-col gap-2.5 p-4">
+        <span className="-mt-1.5 -me-1.5 mb-1 flex h-6 items-center gap-2 text-foreground">
+          <Bar className="me-auto w-1/5" />
+          <span className="flex size-6 items-center justify-center rounded-full bg-primary text-primary-foreground">
+            <Icon icon={ListIcon} />
           </span>
-        ))}
+          <Icon icon={FilterHorizontalCircleIcon} />
+          <PanelIcon />
+        </span>
+        <Bubble className="mb-1 w-3/5" />
+        <Bar className="w-11/12" />
+        <Bar className="w-full" />
+        <Bar className="w-3/5" />
+        <Bubble className="my-1 w-2/5" />
+        <Bar className="w-4/5" />
+        <Bar className="w-11/12" />
       </div>
-      <div className="flex flex-col gap-2.5 pt-3.5">
-        {steps.map(({ icon, text, running }) => (
-          <span
-            key={text}
-            className="flex min-w-0 items-center gap-2.5 text-foreground"
-          >
-            <Icon icon={icon} className="text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate">{text}</span>
-            {running ? (
-              <span className="size-1.5 shrink-0 rounded-full bg-primary" />
-            ) : null}
-          </span>
+      <div className="flex w-[56%] shrink-0 flex-col border-border/60 border-s px-3.5 pt-3 text-foreground text-ui-12">
+        <span className="font-medium text-ui-13">
+          {t("chatFiles.summary.title")}
+        </span>
+        {sections.map(({ title, rows }) => (
+          <div key={title} className="flex flex-col gap-2 pt-2.5">
+            <span className="text-muted-foreground text-ui-11">{title}</span>
+            {rows.map(([icon, label, meta]) => (
+              <span key={label} className="flex min-w-0 items-center gap-2">
+                <Icon icon={icon} className="text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate">{label}</span>
+                <span className="shrink-0 text-muted-foreground text-ui-11 tabular-nums">
+                  {meta}
+                </span>
+              </span>
+            ))}
+          </div>
         ))}
       </div>
     </div>
@@ -320,9 +339,6 @@ const DIFF: readonly DiffRow[] = [
   { mark: " ", at: 4, text: "def load(path):" },
   { mark: "-", at: 5, text: "    return pd.read_csv(", word: "path" },
   { mark: "+", at: 5, text: "    return pd.read_csv(", word: "path, dates" },
-  { mark: " ", at: 6, text: "" },
-  { mark: "+", at: 7, text: "def monthly(rows):" },
-  { mark: "+", at: 8, text: "    return rows.sum()" },
 ];
 
 const DIFF_ROW = {
@@ -341,57 +357,149 @@ const Counts: FC<{ added: number; removed: number }> = ({ added, removed }) => (
   </span>
 );
 
-const EditsScene: FC = () => (
-  <div
-    dir="ltr"
-    className={cn(
-      SHEET,
-      "absolute inset-x-12 top-9 -bottom-4 overflow-hidden rounded-xl text-ui-12",
-    )}
-  >
-    <div className="flex items-center gap-2 px-3.5 py-2.5">
-      <Icon
-        icon={ChevronDownStandardIcon}
-        className="size-3 text-muted-foreground"
-      />
-      <span className="flex-1 font-medium text-foreground">sales.py</span>
-      <Counts added={3} removed={1} />
-    </div>
-    <div className="font-[ui-monospace,SFMono-Regular,Menlo,Consolas,monospace] text-foreground text-ui-11 leading-ui-21">
-      {DIFF.map(({ mark, at, text, word }, index) => (
-        <div
-          // biome-ignore lint/suspicious/noArrayIndexKey: fixed rows
-          key={index}
-          className={cn(
-            "flex gap-4 whitespace-pre border-s-2 px-3.5",
-            DIFF_ROW[mark].row,
-          )}
-        >
-          <span className="w-2 text-end text-muted-foreground">{at}</span>
-          <span>
-            {text}
-            {word ? (
-              <>
-                <span className={cn("rounded-[3px]", DIFF_ROW[mark].word)}>
-                  {word}
-                </span>
-                )
-              </>
-            ) : null}
-          </span>
+const EditsScene: FC = () => {
+  const t = useT();
+  return (
+    <div
+      dir="ltr"
+      className={cn(
+        SHEET,
+        "absolute inset-x-12 top-9 -bottom-4 overflow-hidden rounded-xl text-ui-12",
+      )}
+    >
+      <div className="flex items-center gap-2 px-3.5 py-2.5">
+        <Icon
+          icon={ChevronDownStandardIcon}
+          className="size-3 text-muted-foreground"
+        />
+        <span className="flex-1 font-medium text-foreground">sales.py</span>
+        <Counts added={1} removed={1} />
+      </div>
+      <div className="font-[ui-monospace,SFMono-Regular,Menlo,Consolas,monospace] text-foreground text-ui-11 leading-ui-21">
+        {DIFF.map(({ mark, at, text, word }, index) => (
+          <div
+            // biome-ignore lint/suspicious/noArrayIndexKey: fixed rows
+            key={index}
+            className={cn(
+              "flex gap-4 whitespace-pre border-s-2 px-3.5",
+              DIFF_ROW[mark].row,
+            )}
+          >
+            <span className="w-2 text-end text-muted-foreground">{at}</span>
+            <span>
+              {text}
+              {word ? (
+                <>
+                  <span className={cn("rounded-[3px]", DIFF_ROW[mark].word)}>
+                    {word}
+                  </span>
+                  )
+                </>
+              ) : null}
+            </span>
+          </div>
+        ))}
+      </div>
+      <div className="mt-2 flex items-center gap-2 border-border/60 border-t px-3.5 py-2.5">
+        <Icon
+          icon={ChevronRightStandardIcon}
+          className="size-3 text-muted-foreground"
+        />
+        <span className="flex-1 font-medium text-foreground">notes.md</span>
+        <Counts added={14} removed={0} />
+      </div>
+      <div className={cn(EDGE, "mx-2.5 rounded-xl p-1.5")}>
+        <div className="flex items-center gap-2 px-1.5 pt-1 pb-2.5 text-foreground">
+          <span className="min-w-0 flex-1 truncate">{HISTORY[0].subject}</span>
+          <Icon icon={SparklesIcon} className="text-muted-foreground" />
         </div>
-      ))}
+        <span className="flex justify-end">
+          <span className="flex items-center gap-1.5 rounded-full bg-foreground px-3 py-1 text-background text-ui-11">
+            {t("chatExtras.git.commitPush")}
+            <Icon icon={ArrowUp02Icon} className="size-3" />
+          </span>
+        </span>
+      </div>
     </div>
-    <div className="mt-2 flex items-center gap-2 border-border/60 border-t px-3.5 py-2.5">
-      <Icon
-        icon={ChevronRightStandardIcon}
-        className="size-3 text-muted-foreground"
-      />
-      <span className="flex-1 font-medium text-foreground">notes.md</span>
-      <Counts added={12} removed={0} />
+  );
+};
+
+const HISTORY = [
+  {
+    subject: "Read dates from the file",
+    by: "A",
+    at: 0,
+    ref: "monthly-totals",
+  },
+  { subject: "Merge main into monthly-totals", by: "G", at: 0 },
+  { subject: "Fix the total for refunds", by: "L", at: 1, ref: "main" },
+  { subject: "Skip empty rows", by: "A", at: 0 },
+  { subject: "Load sales files faster", by: "G", at: 0 },
+  { subject: "First version", by: "A", at: 0 },
+] as const;
+
+const HistoryScene: FC = () => {
+  const t = useT();
+  return (
+    <div
+      className={cn(
+        SHEET,
+        "absolute inset-x-12 top-9 -bottom-4 flex flex-col overflow-hidden rounded-xl px-2.5 pt-3 text-foreground text-ui-12",
+      )}
+    >
+      <span
+        className={cn(
+          EDGE,
+          "mx-1 mb-2 flex items-center gap-2 rounded-full px-3 py-1.5 text-muted-foreground text-ui-11",
+        )}
+      >
+        <Icon icon={Search01Icon} className="size-3" />
+        <span className="truncate">{t("chatExtras.git.searchCommits")}</span>
+      </span>
+      <div dir="ltr" className="relative flex flex-col">
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 28 168"
+          fill="none"
+          strokeWidth={1.5}
+          className="absolute inset-y-0 left-1.5 h-full"
+        >
+          <path d="M8 14V168" className="stroke-violet-500" />
+          <path
+            d="M8 42C8 56 20 56 20 70C20 84 8 84 8 98"
+            className="stroke-sky-500"
+          />
+          {HISTORY.map(({ subject, at }, index) => (
+            <circle
+              key={subject}
+              cx={at ? 20 : 8}
+              cy={14 + index * 28}
+              r={3.5}
+              className={at ? "fill-sky-500" : "fill-violet-500"}
+            />
+          ))}
+        </svg>
+        {HISTORY.map((commit) => (
+          <span
+            key={commit.subject}
+            className="flex h-7 items-center gap-2 ps-10 pe-2"
+          >
+            <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
+            {"ref" in commit ? (
+              <span className="flex shrink-0 items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-muted-foreground text-ui-11">
+                <Icon icon={GitBranchIcon} className="size-3" />
+                {commit.ref}
+              </span>
+            ) : null}
+            <span className="flex size-4.5 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground text-ui-10">
+              {commit.by}
+            </span>
+          </span>
+        ))}
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 const TREE: readonly {
   name: string;
@@ -426,6 +534,7 @@ const FolderScene: FC = () => {
         >
           <Icon icon={GitBranchIcon} className="size-3" />
           main
+          <Icon icon={ChevronDownStandardIcon} className="size-3" />
         </span>
       </div>
       <span
@@ -472,91 +581,71 @@ const FolderScene: FC = () => {
   );
 };
 
-type Feature = { icon: IconSvgElement | null; label: TranslationKey };
+type Text = Extract<
+  TranslationKey,
+  `composerModelPicker.announcement.${string}`
+> extends `composerModelPicker.announcement.${infer Key}`
+  ? Key
+  : never;
 
 type Page = {
-  title: TranslationKey;
-  description: TranslationKey;
-  features: readonly Feature[];
+  title: Text;
+  description: Text;
+  /** No icon: the panel's own, which follows the side it is on. */
+  features: readonly (readonly [IconSvgElement | null, Text])[];
   scene: ReactNode;
 };
 
 const PAGES: readonly Page[] = [
   {
-    title: "composerModelPicker.announcement.title",
-    description: "composerModelPicker.announcement.description",
+    title: "title",
+    description: "description",
     features: [
-      {
-        icon: null,
-        label: "composerModelPicker.announcement.features.toggle",
-      },
-      {
-        icon: FilterHorizontalCircleIcon,
-        label: "composerModelPicker.announcement.features.runSettings",
-      },
-      {
-        icon: MessageCirclePlusIcon,
-        label: "composerModelPicker.announcement.features.sideQuestion",
-      },
+      [null, "features.toggle"],
+      [FilterHorizontalCircleIcon, "features.runSettings"],
+      [MessageCirclePlusIcon, "features.sideQuestion"],
     ],
     scene: <PanelScene />,
   },
   {
-    title: "composerModelPicker.announcement.folderTitle",
-    description: "composerModelPicker.announcement.folderDescription",
+    title: "folderTitle",
+    description: "folderDescription",
     features: [
-      {
-        icon: Folder02Icon,
-        label: "composerModelPicker.announcement.features.chooseFolder",
-      },
-      {
-        icon: Search01Icon,
-        label: "composerModelPicker.announcement.features.projectFiles",
-      },
-      {
-        icon: GitBranchIcon,
-        label: "composerModelPicker.announcement.features.gitChanges",
-      },
+      [Folder02Icon, "features.chooseFolder"],
+      [Search01Icon, "features.projectFiles"],
+      [GitBranchIcon, "features.branches"],
     ],
     scene: <FolderScene />,
   },
   {
-    title: "composerModelPicker.announcement.stepsTitle",
-    description: "composerModelPicker.announcement.stepsDescription",
+    title: "stepsTitle",
+    description: "stepsDescription",
     features: [
-      {
-        icon: CheckListIcon,
-        label: "composerModelPicker.announcement.features.todos",
-      },
-      {
-        icon: ViewIcon,
-        label: "composerModelPicker.announcement.features.openStep",
-      },
-      {
-        icon: ListIcon,
-        label: "composerModelPicker.announcement.features.summary",
-      },
+      [ListIcon, "features.openActivity"],
+      [CheckListIcon, "features.summary"],
+      [ViewIcon, "features.openStep"],
     ],
-    scene: <StepsScene />,
+    scene: <ActivityScene />,
   },
   {
-    title: "composerModelPicker.announcement.editsTitle",
-    description: "composerModelPicker.announcement.editsDescription",
+    title: "editsTitle",
+    description: "editsDescription",
     features: [
-      {
-        icon: GitBranchIcon,
-        label: "composerModelPicker.announcement.features.compare",
-      },
-      {
-        icon: LayoutTwoColumnIcon,
-        label: "composerModelPicker.announcement.features.sideBySide",
-      },
-      {
-        icon: FilterIcon,
-        label: "composerModelPicker.announcement.features.jumpToFile",
-      },
+      [PlusMinusSquare01Icon, "features.compare"],
+      [SparklesIcon, "features.commitMessage"],
+      [GitPullRequestIcon, "features.push"],
     ],
     scene: <EditsScene />,
+  },
+  {
+    title: "historyTitle",
+    description: "historyDescription",
+    features: [
+      [GitBranchIcon, "features.graph"],
+      [GitCommitHorizontalIcon, "features.openCommit"],
+      [ArrowTurnBackwardIcon, "features.undo"],
+    ],
+    scene: <HistoryScene />,
   },
 ];
 
@@ -573,20 +662,20 @@ const PageText: FC<{ page: Page; shown: boolean }> = ({ page, shown }) => {
       )}
     >
       <Title className="text-balance font-heading font-semibold text-[1.35rem] leading-tight tracking-[-0.02em]">
-        {t(page.title)}
+        {t(`composerModelPicker.announcement.${page.title}`)}
       </Title>
       <Description className="text-pretty text-ui-14 leading-relaxed">
-        {t(page.description)}
+        {t(`composerModelPicker.announcement.${page.description}`)}
       </Description>
       <ul className="mt-2.5 flex flex-col gap-2.5 text-foreground text-ui-13">
-        {page.features.map(({ icon, label }) => (
-          <li key={label} className="flex items-start gap-3">
+        {page.features.map(([icon, text]) => (
+          <li key={text} className="flex items-start gap-3">
             {icon ? (
               <Icon icon={icon} className="mt-0.5 size-4 text-primary" />
             ) : (
               <PanelIcon className="mt-0.5 size-4 text-primary" />
             )}
-            {t(label)}
+            {t(`composerModelPicker.announcement.${text}`)}
           </li>
         ))}
       </ul>
@@ -605,7 +694,7 @@ const CardArt: FC = () => (
     aria-hidden="true"
     className="absolute inset-y-0 end-0 block w-[calc(196px*var(--ui-space-scale,1))]"
   >
-    <Backdrop className="[mask-image:linear-gradient(to_right,transparent,black_60%)]" />
+    <Backdrop art="card" className="[mask-image:linear-gradient(to_right,transparent,black_60%)]" />
     <span
       className={cn(
         SHEET,
@@ -673,6 +762,7 @@ export const SidePanelAnnouncement: FC<{ className?: string }> = ({
         <div
           className={cn(
             "flex justify-center px-2 fade-in slide-in-from-bottom-2 animate-in duration-500",
+            "[@media(max-height:34rem)]:hidden",
             className,
           )}
           data-composer-announcement=""
@@ -708,11 +798,7 @@ export const SidePanelAnnouncement: FC<{ className?: string }> = ({
               aria-label={t("composerModelPicker.announcement.hideCard")}
               className={cn(CLOSE, "absolute end-2.5 top-2.5 size-6")}
             >
-              <HugeiconsIcon
-                icon={Cancel01Icon}
-                strokeWidth={1.75}
-                className="size-3"
-              />
+              <Icon icon={Cancel01Icon} className="size-3" />
             </button>
           </div>
         </div>
@@ -739,18 +825,14 @@ export const SidePanelAnnouncement: FC<{ className?: string }> = ({
                 "absolute end-3 top-3 z-10 size-7 max-sm:fixed max-sm:top-[calc(0.75rem+var(--studio-window-chrome-top,0px))]",
               )}
             >
-              <HugeiconsIcon
-                icon={Cancel01Icon}
-                strokeWidth={1.75}
-                className="size-3.5"
-              />
+              <Icon icon={Cancel01Icon} />
             </button>
           </DialogClose>
           <div
             aria-hidden="true"
             className="relative h-[calc(248px*var(--ui-space-scale,1))] select-none overflow-hidden"
           >
-            <Backdrop />
+            <Backdrop art="intro" />
             <div
               key={at}
               className="absolute inset-0 motion-safe:fade-in motion-safe:slide-in-from-bottom-2 motion-safe:animate-in motion-safe:duration-300"

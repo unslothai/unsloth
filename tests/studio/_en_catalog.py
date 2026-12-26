@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reads English UI strings by dotted key from en.ts, so tests track the key, not retyped wording."""
-
 from __future__ import annotations
 
 import functools
@@ -23,7 +21,7 @@ EN_LOCALE_TS = (
 
 _QUOTED = r"""(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)"""
 
-# A block comment stops at its own `*/`; a lazy `.*?` would swallow code to a later close.
+# A lazy `.*?` in the block comment pattern could swallow code up to a later `*/`.
 _TRIVIA = r"(?:\s|//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)*"
 
 _TOKEN = re.compile(
@@ -53,7 +51,6 @@ class _Expression(str):
 
 
 def _decode(literal: str) -> str:
-    """Decodes a JS string literal in any quote style, since English with double quotes uses single."""
     body = literal[1:-1]
     out = []
     interpolated = False
@@ -96,7 +93,6 @@ def _decode(literal: str) -> str:
             continue
         out.append(char)
         index += 1
-    # Join valid UTF-16 surrogate pairs (`\uD83D\uDE00`) into one code point.
     value = "".join(out).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
     if interpolated:
         return _Interpolated(value)
@@ -140,7 +136,6 @@ def _flatten(source: str) -> dict[str, str]:
             if pending is not None:
                 dotted = ".".join(p for p in [*path, pending] if p is not None)
                 value = _decode(match.group("string"))
-                # A plain value must be followed by the property terminator; anything else is an expression.
                 if not _ENDS_PROPERTY.match(source, match.end()):
                     value = _Expression(value)
                 strings[dotted] = value
@@ -149,7 +144,6 @@ def _flatten(source: str) -> dict[str, str]:
 
 
 def en_source() -> str:
-    """Source text of the English catalog, for checks that read text rather than one key."""
     return EN_LOCALE_TS.read_text(encoding = "utf-8")
 
 
@@ -159,7 +153,7 @@ def _catalog(path: str) -> dict[str, str]:
 
 
 def en_string(key: str, catalog: Path = EN_LOCALE_TS) -> str:
-    """Returns English for a dotted key; a missing key raises, as an empty string matches any locator."""
+    """A missing key raises because an empty string matches any locator."""
     strings = _catalog(str(catalog))
     if key not in strings:
         raise KeyError(f"the en catalog no longer defines {key!r} ({catalog})")
@@ -174,7 +168,6 @@ def en_string(key: str, catalog: Path = EN_LOCALE_TS) -> str:
 
 
 def aria_label_selector(label: str) -> str:
-    """Quotes the label as a CSS string so catalog text cannot end it early or match another control."""
     if any("\ud800" <= char <= "\udfff" for char in label):
         raise ValueError(f"a CSS selector cannot match a label with a lone surrogate: {label!r}")
     if "\0" in label:
@@ -182,7 +175,7 @@ def aria_label_selector(label: str) -> str:
     quoted = "".join(
         "\\" + char
         if char in '\\"'
-        # CSS reads CR, LF and FF as line breaks, which end a string; write controls as code points.
+        # CSS reads CR, LF and FF as line breaks that end a string.
         else f"\\{ord(char):x} "
         if ord(char) < 0x20 or char == "\x7f"
         else char

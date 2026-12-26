@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-#
-# Tests for Q-GaLore integration (unsloth/optimizers/).
 
 import inspect
 import pytest
@@ -58,7 +45,7 @@ _BNB_OPTIMIZER_BACKEND = {}
 
 
 def requires_bnb_optimizer(device):
-    """Probes a real optimizer step: supported_torch_devices lists cpu before its kernels landed in 0.50."""
+    """Probe a real step: bitsandbytes lists cpu as supported before its kernels landed in 0.50."""
     available = _BNB_OPTIMIZER_BACKEND.get(device)
     if available is None:
         try:
@@ -77,8 +64,7 @@ def requires_bnb_optimizer(device):
 
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
 def test_optimizer_constructs_against_the_installed_bitsandbytes():
-    """Construction needs no kernels, so it also runs in the 0.45.x-0.49.x jobs; it must assert
-    bound arguments, since 0.50.x misbinding kept the arity and raised nothing."""
+    """Assert bound arguments: 0.50.x misbinding kept the arity and raised nothing."""
     signature = inspect.signature(_adamw_mod.Optimizer2State.__init__)
     captured = {}
     original = _adamw_mod.Optimizer2State.__init__
@@ -119,7 +105,7 @@ def test_default_optimizer_updates_match_adamw(projected, initial_value, weight_
     if projected:
         group.update(rank = 2, scale = 1.0, quant = False)
     optimizer = _adamw_mod.QGaLoreAdamW8bit([group], lr = 0.1, weight_decay = weight_decay)
-    # Unprojected steps delegate to bitsandbytes, whose CUDA kernel decays after the update.
+    # Unprojected steps use bitsandbytes, whose CUDA kernel decays after the update.
     reference_cls = torch.optim.AdamW if projected else bnb.optim.AdamW8bit
     reference_optimizer = reference_cls([reference], lr = 0.1, weight_decay = weight_decay)
     # A diagonal gradient keeps full-rank projection aligned with AdamW.
@@ -235,7 +221,7 @@ def test_resume_from_weights_only_checkpoint_matches_uninterrupted(quant):
         step(weight2, bias2, resumed, i)
     assert torch.equal(weight, weight2)
     assert torch.equal(bias, bias2)
-    # The adaptive schedule widened the gap after resume, so its saved queue was used.
+    # The gap widening after resume shows the saved queue was used.
     assert projector.update_proj_gap == optimizer.state[weight]["projector"].update_proj_gap == 4
 
 
@@ -248,7 +234,6 @@ def _projected_optimizer(weight, quant, weight_decay):
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
 @pytest.mark.parametrize("quant", [True, False])
 def test_projected_step_keeps_the_weight_storage_instead_of_a_copy(quant):
-    """The low-rank swap holds the original weight by reference, not a clone."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     requires_bnb_optimizer(device)
     torch.manual_seed(0)
@@ -274,7 +259,6 @@ def test_projected_step_keeps_the_weight_storage_instead_of_a_copy(quant):
 
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
 def test_failed_projected_step_restores_the_untouched_weight_then_retries_exactly():
-    """An OOM in the 8-bit update (auto_find_batch_size) leaves state intact; the retry matches bitwise."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     requires_bnb_optimizer(device)
     torch.manual_seed(0)
@@ -312,16 +296,8 @@ def test_failed_projected_step_restores_the_untouched_weight_then_retries_exactl
     assert torch.equal(run(fail_at = 2), run(fail_at = 0))
 
 
-# ======================================================================
-# Projector tests
-# ======================================================================
-
-
 class TestGaLoreProjector:
-    """Tests for the GaLore low-rank gradient projector."""
-
     def test_project_and_back_tall(self):
-        """Project → project_back preserves shape for tall matrices."""
         proj = GaLoreProjector(rank = 4, update_proj_gap = 1)
         grad = torch.randn(16, 8)
         low = proj.project(grad, step = 0)
@@ -331,7 +307,6 @@ class TestGaLoreProjector:
         assert full.shape == grad.shape
 
     def test_project_and_back_wide(self):
-        """Project → project_back preserves shape for wide matrices."""
         proj = GaLoreProjector(rank = 4, update_proj_gap = 1)
         grad = torch.randn(8, 16)
         low = proj.project(grad, step = 0)
@@ -341,7 +316,6 @@ class TestGaLoreProjector:
         assert full.shape == grad.shape
 
     def test_project_reuses_cached_svd(self):
-        """SVD is not recomputed when step is not a multiple of update_proj_gap."""
         proj = GaLoreProjector(rank = 4, update_proj_gap = 100)
         grad = torch.randn(16, 8)
         proj.project(grad, step = 0)
@@ -354,7 +328,6 @@ class TestGaLoreProjector:
         assert proj.svd_count == 2
 
     def test_quantized_projection(self):
-        """Quantized projection matrix stores and restores with bounded error."""
         proj = GaLoreProjector(rank = 4, update_proj_gap = 1, quant = True, n_bit = 8)
         grad = torch.randn(16, 8)
         low = proj.project(grad, step = 0)
@@ -363,7 +336,6 @@ class TestGaLoreProjector:
         assert proj.ortho_matrix.dtype == torch.uint8
 
     def test_quantized_projection_int4(self):
-        """INT4 quantized projection stores correctly."""
         proj = GaLoreProjector(rank = 4, update_proj_gap = 1, quant = True, n_bit = 4)
         grad = torch.randn(16, 8)
         proj.project(grad, step = 0)
@@ -378,7 +350,6 @@ class TestGaLoreProjector:
         torch.testing.assert_close(restored, grad)
 
     def test_adaptive_scheduling(self):
-        """update_proj_gap increases when cosine similarity exceeds threshold."""
         proj = GaLoreProjector(
             rank = 4,
             update_proj_gap = 10,
@@ -395,7 +366,6 @@ class TestGaLoreProjector:
 
     @staticmethod
     def _scheduled_gap(monkeypatch, bases, cos_threshold):
-        """Drive the schedule with a fixed sequence of orthogonal bases, one per SVD."""
         sequence = iter(bases)
         monkeypatch.setattr(
             GaLoreProjector,
@@ -423,7 +393,6 @@ class TestGaLoreProjector:
         )
 
     def test_scale_applied(self):
-        """project_back applies the scale factor."""
         proj = GaLoreProjector(rank = 4, update_proj_gap = 1, scale = 0.5)
         grad = torch.randn(16, 8)
         low = proj.project(grad, step = 0)
@@ -434,14 +403,11 @@ class TestGaLoreProjector:
         full_half = proj.project_back(low)
         full_one = proj2.project_back(low2)
 
-        # SVD is deterministic on the same input, so the ratio is exactly 0.5.
         ratio = full_half.norm() / full_one.norm()
         assert abs(ratio - 0.5) < 1e-5, f"Expected ratio ~0.5, got {ratio:.8f}"
 
 
 class TestQuantizationUtils:
-    """Tests for _quantize, _dequantize, _quantize_stochastic."""
-
     @pytest.mark.parametrize("quantize", [_quantize, _quantize_stochastic])
     @pytest.mark.parametrize("n_bit", [4, 8])
     @pytest.mark.parametrize("group_size", [-1, 2])
@@ -464,7 +430,6 @@ class TestQuantizationUtils:
         assert torch.all(error <= scales + 1e-6)
 
     def test_quantize_dequantize_roundtrip(self):
-        """Quantize → dequantize has bounded error."""
         w = torch.randn(32, 64)
         q, scales, zeros, shape = _quantize(w, n_bit = 8)
         w_hat = _dequantize(q, scales, zeros, shape)
@@ -473,7 +438,6 @@ class TestQuantizationUtils:
         assert error < 0.1, f"Max error {error} exceeds threshold"
 
     def test_quantize_group_roundtrip(self):
-        """Grouped quantization → dequantization has bounded error."""
         w = torch.randn(32, 64)
         q, scales, zeros, shape = _quantize(w, q_group_size = 32, n_bit = 8)
         w_hat = _dequantize(q, scales, zeros, shape)
@@ -481,20 +445,17 @@ class TestQuantizationUtils:
         assert error < 0.1
 
     def test_quantize_dtype(self):
-        """Quantized output should be uint8."""
         w = torch.randn(16, 16)
         q, _, _, _ = _quantize(w, n_bit = 8)
         assert q.dtype == torch.uint8
 
     def test_quantize_int4_range(self):
-        """INT4 values should be in [0, 15]."""
         w = torch.randn(16, 16)
         q, _, _, _ = _quantize(w, n_bit = 4)
         assert q.max() <= 15
         assert q.min() >= 0
 
     def test_stochastic_rounding_unbiased(self):
-        """Stochastic rounding should be approximately unbiased."""
         torch.manual_seed(42)
         w = torch.randn(64, 64)
         errors = []
@@ -508,11 +469,7 @@ class TestQuantizationUtils:
 
 
 class TestParamGroupHelper:
-    """Tests for make_q_galore_param_groups."""
-
     def test_param_group_separation(self):
-        """GaLore vs non-GaLore params are correctly separated."""
-
         model = nn.Module()
         model.q_proj = nn.Linear(64, 64, bias = False)
         model.k_proj = nn.Linear(64, 64, bias = False)
@@ -530,8 +487,6 @@ class TestParamGroupHelper:
         assert len(non_galore_group["params"]) == 3
 
     def test_custom_target_modules(self):
-        """Custom target_modules narrows GaLore scope."""
-
         model = nn.Module()
         model.q_proj = nn.Linear(64, 64, bias = False)
         model.k_proj = nn.Linear(64, 64, bias = False)
@@ -549,7 +504,6 @@ class TestParamGroupHelper:
         assert len(galore_group["params"]) == 1
 
     def test_bias_excluded_from_galore(self):
-        """1-D bias params matching target names must be excluded (project needs 2-D grads)."""
         model = nn.Module()
         model.q_proj = nn.Linear(64, 64, bias = True)
         model.embed = nn.Embedding(100, 64)
@@ -565,11 +519,9 @@ class TestParamGroupHelper:
         assert any(p.dim() == 1 for p in non_galore_group["params"])
 
     def test_empty_target_modules_no_galore(self):
-        """target_modules=[] should result in no GaLore params."""
         model = nn.Module()
         model.q_proj = nn.Linear(64, 64, bias = False)
 
-        # Empty list must not fall back to defaults.
         groups = make_q_galore_param_groups(
             model,
             rank = 8,
@@ -599,10 +551,7 @@ def test_optimizer_bias_correction_matches_adamw():
 
 
 class TestQGaLoreIntegration:
-    """Integration tests that work without bitsandbytes on CPU."""
-
     def test_projector_training_loop(self):
-        """A simple training loop using manual GaLore projection converges."""
         torch.manual_seed(42)
 
         model = nn.Linear(32, 16, bias = False)
@@ -634,7 +583,6 @@ class TestQGaLoreIntegration:
         assert losses[-1] < losses[0], f"Loss did not decrease: {losses[0]:.4f} → {losses[-1]:.4f}"
 
     def test_full_projector_roundtrip_quality(self):
-        """project → project_back captures the dominant gradient directions."""
         torch.manual_seed(42)
         u = torch.randn(32, 4)
         v = torch.randn(4, 16)
@@ -644,12 +592,10 @@ class TestQGaLoreIntegration:
         low = proj.project(grad, step = 0)
         reconstructed = proj.project_back(low)
 
-        # Rank-4 grad with rank-4 projection reconstructs near-exactly.
         relative_error = (grad - reconstructed).norm() / grad.norm()
         assert relative_error < 0.05, f"Reconstruction error too high: {relative_error:.4f}"
 
     def test_weight_quant_activates_on_first_step(self):
-        """_has_weight_quant returns True even when _q_scales is None (first step)."""
         _adamw_mod_local = sys.modules["unsloth.optimizers.q_galore_adamw"]
         QGaLoreAdamW8bit = _adamw_mod_local.QGaLoreAdamW8bit
 
@@ -660,14 +606,12 @@ class TestQGaLoreIntegration:
 
         group = {"weight_quant": True}
 
-        # Must be True even on the first step, when _q_scales is None.
         assert QGaLoreAdamW8bit._has_weight_quant(p, group) is True
 
         p2 = torch.nn.Parameter(torch.randn(16, 16))
         assert QGaLoreAdamW8bit._has_weight_quant(p2, group) is False
 
     def test_embedding_lr_param_group_split(self):
-        """Embedding params can be split into a separate group with custom LR."""
         model = nn.Module()
         model.q_proj = nn.Linear(64, 64, bias = False)
         model.embed = nn.Embedding(100, 64)
@@ -702,8 +646,6 @@ class TestQGaLoreIntegration:
         assert embed_groups[0]["lr"] == embed_lr
 
     def test_optimizer_hyperparams_forwarded(self):
-        """QGaLoreAdamW8bit accepts betas and eps keyword arguments."""
-        # Cannot instantiate without bitsandbytes; check the signature.
         import inspect
 
         _adamw_mod_local = sys.modules["unsloth.optimizers.q_galore_adamw"]
@@ -715,7 +657,6 @@ class TestQGaLoreIntegration:
         assert "eps" in param_names, "eps not in QGaLoreAdamW8bit.__init__ params"
 
     def test_params_float_after_weight_quant_step(self):
-        """After a step with weight_quant=True, parameters must remain floating point."""
         _adamw_mod_local = sys.modules["unsloth.optimizers.q_galore_adamw"]
         _projector_mod_local = sys.modules["unsloth.optimizers.q_galore_projector"]
 
@@ -740,7 +681,6 @@ class TestQGaLoreIntegration:
         assert p._q_data.dtype == torch.uint8, "_q_data should be uint8!"
 
     def test_weight_quant_hook_restores_float(self):
-        """Forward pre-hook should dequantize INT8 weights before forward pass."""
         _adamw_mod_local = sys.modules["unsloth.optimizers.q_galore_adamw"]
         _projector_mod_local = sys.modules["unsloth.optimizers.q_galore_projector"]
         install_hook = _adamw_mod_local.install_weight_quant_hooks
@@ -842,7 +782,7 @@ def test_weight_quant_state_dict_after_step_holds_full_weights():
 
 
 class _HookBypassingBlock(_TinyBlock):
-    # Calls forward directly, like a torch.compile'd parent that never runs submodule pre-hooks.
+    # Calls forward directly, like a torch.compile'd parent that skips submodule pre-hooks.
     def forward(self, x):
         return torch.einsum("bh,eho->bo", self.q_proj.forward(x), self.down_proj)
 
@@ -858,7 +798,7 @@ def test_weight_quant_root_hook_restores_weights_for_bypassed_submodules():
     expected = _dequantize(weight._q_data, weight._q_scales, weight._q_zeros, weight._q_shape)
     model(torch.randn(2, 32, device = device))
     torch.testing.assert_close(weight.data, expected)
-    # Already materialized: checkpointing reuses the live tensor instead of a second dense copy.
+    # Checkpointing must reuse the materialized tensor, not make a second dense copy.
     assert model.state_dict()["q_proj.weight"].data_ptr() == weight.data_ptr()
 
 
@@ -874,12 +814,12 @@ class _TwoBranchBlock(nn.Module):
 
 
 def test_keep_grid_ignores_rounding_at_the_end_codes():
-    # (0 - z) * s / s + z is -1.9e-6 in float32 here: still the grid, so a requant must keep it.
+    # (0 - z) * s / s + z is slightly below 0 in float32: still on the grid, so keep it.
     s = torch.tensor([[0.0007148456643335521]])
     z = torch.tensor([[22.0]])
     w = torch.cat([(0 - z) * s, (255 - z) * s, (100 - z) * s], dim = 1)
     assert float((w.amin() / s + z).item()) < 0
-    # Candidates within _GRID_SLACK but not equal to (s, z), so only a kept grid returns (s, z).
+    # The candidates differ from (s, z), so only a kept grid returns (s, z).
     candidate_s, candidate_z = s * (1 + 2**-10), z - 1
     scales, zeros = _projector_mod._keep_grid(w, candidate_s, candidate_z, s, z, 255)
     assert torch.equal(scales, s) and torch.equal(zeros, z)
@@ -892,7 +832,7 @@ def test_keep_grid_ignores_rounding_at_the_end_codes():
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
 @pytest.mark.parametrize("threads", [1, 4, 16])
 def test_weight_quant_unrouted_weights_return_to_placeholders(threads):
-    # Trained values, and so their grids, depend on the intra-op thread count (4 on CI runners).
+    # Trained values and their grids depend on the intra-op thread count.
     previous = torch.get_num_threads()
     torch.set_num_threads(threads)
     try:
@@ -925,8 +865,7 @@ def _unrouted_weights_return_to_placeholders():
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
 @pytest.mark.parametrize("where", ["update_step", "project_back"])
 def test_failed_projected_step_restores_weight_grad_and_decay(monkeypatch, where):
-    """auto_find_batch_size catches an OOM from optimizer.step() and retries: the retry must see the
-    real weight, the full-rank gradient and the configured weight decay, not the zeroed low-rank swap."""
+    """An OOM retry must see the real weight, full-rank gradient and configured weight decay."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     requires_bnb_optimizer(device)
     param = nn.Parameter(torch.full((2, 2), 1.0, device = device))

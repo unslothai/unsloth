@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The remote MoE eval shim's grouped GEMM probe records no verdict when it runs out of memory: that call keeps the
-per-expert loop and the next one probes again, instead of caching the loop on the block for the process."""
-
 import types
 
 import torch
@@ -12,7 +9,7 @@ from unsloth.models import remote_moe_shims as R
 
 
 class _CudaLike:
-    """A CPU weight that reports itself as CUDA, so the probe runs on CPU."""
+    """A CPU weight that reports CUDA."""
 
     def __init__(self, tensor):
         self.tensor = tensor
@@ -48,7 +45,7 @@ def test_probe_out_of_memory_is_no_verdict(monkeypatch):
     other = _matmul_grouped_mm(failures = 0)
     monkeypatch.setattr(R, "_grouped_mm_candidates", lambda weight: [grouped_mm, other])
     weights = _weights()
-    # The next candidate is not tried: it would be cached in place of the better one.
+    # Trying the next candidate would cache it over the better one.
     assert R._grouped_mm_for(weights) is R._NO_VERDICT
     assert other.calls == []
     assert R._grouped_mm_for(weights) is grouped_mm

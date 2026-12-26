@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Chromium re-uploads every unaccelerated <canvas> on each main-frame commit, drawn or not: with the window-wide
-// snow or ember canvas up, every frame of the page (an animation's follow-up frame, a pending reply's spinner,
-// typing) copied its whole bitmap. A canvas handed to an OffscreenCanvas sends a frame only when it is drawn.
+import { softwareCompositing } from "../chat-background/software-compositing.ts";
 
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
-/** Where a canvas engine sets its pixel size and draws: the canvas itself, or the OffscreenCanvas it hands off to. */
 export type Surface2D = {
   ctx: Ctx2D;
   buffer: { width: number; height: number };
@@ -16,17 +13,19 @@ export type Surface2D = {
 
 const BLINK_UA = /Chrom(e|ium)\//;
 
+export function isBlink(userAgent: string): boolean {
+  return BLINK_UA.test(userAgent);
+}
+
 export function blinkOffscreen(
   userAgent: string,
   hasTransfer: boolean,
   hasOffscreen2D: boolean,
 ): boolean {
-  // WebKit (Safari, WebKitGTK, WKWebView) composites canvases differently; only Blink has the per-commit copy.
-  return hasTransfer && hasOffscreen2D && BLINK_UA.test(userAgent);
+  return hasTransfer && hasOffscreen2D && isBlink(userAgent);
 }
 
-// A canvas transfers once; a later engine on the same element (an effect re-run, StrictMode's double mount) must
-// reuse that surface, since the transferred element itself can no longer give a context.
+// A canvas transfers only once, so a later engine must reuse its surface.
 const surfaces = new WeakMap<HTMLCanvasElement, Surface2D>();
 
 export function surface2D(canvas: HTMLCanvasElement): Surface2D | null {
@@ -42,11 +41,13 @@ export function surface2D(canvas: HTMLCanvasElement): Surface2D | null {
 }
 
 function createSurface2D(canvas: HTMLCanvasElement): Surface2D | null {
-  const offscreen = blinkOffscreen(
-    typeof navigator === "undefined" ? "" : navigator.userAgent,
-    typeof canvas.transferControlToOffscreen === "function",
-    typeof OffscreenCanvasRenderingContext2D !== "undefined",
-  );
+  // softwareCompositing() last: it creates a WebGL context.
+  const offscreen =
+    blinkOffscreen(
+      typeof navigator === "undefined" ? "" : navigator.userAgent,
+      typeof canvas.transferControlToOffscreen === "function",
+      typeof OffscreenCanvasRenderingContext2D !== "undefined",
+    ) && softwareCompositing();
   if (offscreen) {
     try {
       const buffer = canvas.transferControlToOffscreen();

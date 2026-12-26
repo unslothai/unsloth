@@ -9,13 +9,13 @@ import { useNpuStatus } from "@/features/npu";
 import { openOnboarding } from "@/features/onboarding/store";
 import { removeTrainingUnloadGuard } from "@/features/training";
 import { hardwareGpuMemoryGb } from "@/hooks/gpu-vram";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { type HardwareInfo, useHardwareInfo } from "@/hooks/use-hardware-info";
 import type { LlamaUpdateStatus } from "@/hooks/use-llama-update-check";
 import { useSystemInfo } from "@/hooks/use-system";
 import { type TranslationKey, useT } from "@/i18n";
 import { apiUrl, isTauri } from "@/lib/api-base";
 import { Copy01Icon } from "@/lib/copy-icon";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
 import {
@@ -52,6 +52,10 @@ type ApiObject = Record<string, unknown>;
 const INSTALL_SOURCE_KEY = "install_source";
 const DOCKER_IMAGE_KEY = "docker_image";
 const DOCKER_UPDATER_KEY = "docker_updater";
+const DOCKER_EPHEMERAL_HOME_KEY = "docker_ephemeral_home";
+const DOCKER_EPHEMERAL_PROJECTS_KEY = "docker_ephemeral_projects";
+const DOCKER_EPHEMERAL_SKILLS_KEY = "docker_ephemeral_skills";
+const DOCKER_MODEL_VOLUMES_KEY = "docker_model_volumes";
 
 const UPDATE_INSTALL_SOURCES = new Set<UpdateInstallSource>([
   "pypi",
@@ -100,13 +104,28 @@ async function fetchInstallSource(): Promise<InstallSourceInfo> {
     const data = (await res.json()) as ApiObject;
     const installSource = data[INSTALL_SOURCE_KEY];
     const dockerImage = data[DOCKER_IMAGE_KEY];
+    const folder = (key: string) => {
+      const path = data[key];
+      return typeof path === "string" ? path : undefined;
+    };
+    const strings = (key: string) => {
+      const values = data[key];
+      return Array.isArray(values) ? values : undefined;
+    };
     return {
       installSource: isUpdateInstallSource(installSource)
         ? installSource
         : "unknown",
       docker:
         typeof dockerImage === "string"
-          ? { image: dockerImage, updater: data[DOCKER_UPDATER_KEY] === true }
+          ? {
+              image: dockerImage,
+              updater: data[DOCKER_UPDATER_KEY] === true,
+              ephemeralHome: folder(DOCKER_EPHEMERAL_HOME_KEY),
+              ephemeralProjects: strings(DOCKER_EPHEMERAL_PROJECTS_KEY),
+              ephemeralSkills: folder(DOCKER_EPHEMERAL_SKILLS_KEY),
+              modelVolumes: strings(DOCKER_MODEL_VOLUMES_KEY),
+            }
           : null,
     };
   } catch {
@@ -114,8 +133,7 @@ async function fetchInstallSource(): Promise<InstallSourceInfo> {
   }
 }
 
-// Every reported runtime: a dual CUDA+XPU build reports both. Module scope keeps AboutTab under
-// the complexity limit.
+// Every reported runtime: a dual CUDA+XPU build reports both.
 type RuntimeRow = { labelKey: TranslationKey; version: string };
 
 function acceleratorRuntimes(hw: HardwareInfo): RuntimeRow[] {
@@ -173,8 +191,7 @@ export function AboutTab() {
     packageVersion: null,
     studioVersion: null,
   });
-  const [copied, setCopied] = useState(false);
-  const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { copied, copy } = useCopyFeedback(2000);
 
   useEffect(() => {
     let canceled = false;
@@ -193,14 +210,6 @@ export function AboutTab() {
 
     return () => {
       canceled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (copiedTimeoutRef.current) {
-        clearTimeout(copiedTimeoutRef.current);
-      }
     };
   }, []);
 
@@ -228,19 +237,8 @@ export function AboutTab() {
       npuStatus,
       system: systemInfo,
     });
-    void copyToClipboard(text).then((ok) => {
-      if (!ok) {
-        toast.error(t("linkMenu.copyFailed"));
-        return;
-      }
-      setCopied(true);
-      if (copiedTimeoutRef.current) {
-        clearTimeout(copiedTimeoutRef.current);
-      }
-      copiedTimeoutRef.current = setTimeout(() => {
-        setCopied(false);
-        copiedTimeoutRef.current = null;
-      }, 2000);
+    void copy(text).then((ok) => {
+      if (!ok) toast.error(t("linkMenu.copyFailed"));
     });
   }
 

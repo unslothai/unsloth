@@ -30,8 +30,7 @@ def _lora_forwards():
 
 @pytest.fixture(autouse = True)
 def _undo_process_wide_load_patches():
-    """FastModel.from_pretrained swaps PEFT's LoRA forwards and sets UNSLOTH_* variables for the whole process. Put
-    both back, or a later test in the same xdist worker runs on Unsloth's LoRA forward without asking for it."""
+    """Loading patches PEFT forwards and UNSLOTH_* env process-wide; undo both."""
     env = {k: v for k, v in os.environ.items() if k.startswith("UNSLOTH_")}
     forwards = _lora_forwards()
     yield
@@ -55,10 +54,16 @@ class _ReachedWeights(Exception):
     pass
 
 
+def _unbound(owner, name):
+    """`owner.name` as f(cls, ...), also after a GGUF load replaced the classmethod with a plain function."""
+    method = getattr(owner, name)
+    return getattr(method, "__func__", None) or (lambda _cls, *a, **k: method(*a, **k))
+
+
 def _count_probes(monkeypatch):
     calls = {"autoconfig": [], "peftconfig": []}
-    autoconfig = transformers.AutoConfig.from_pretrained.__func__
-    peftconfig = peft.config.PeftConfigMixin.from_pretrained.__func__
+    autoconfig = _unbound(transformers.AutoConfig, "from_pretrained")
+    peftconfig = _unbound(peft.config.PeftConfigMixin, "from_pretrained")
 
     def _autoconfig(cls, name, *args, **kwargs):
         calls["autoconfig"].append(str(name))

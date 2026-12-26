@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each action asserts a positive consequence and reports ran = False when it did not happen."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,7 @@ from . import register_action
 
 SETTLE_TIMEOUT_MS = 8000
 
-# Fixed 1,500 ms, not ctx.budget_ms; waited before the timed op so `menu_open_ms` is unaffected.
+# Waited before the timed op, so menu_open_ms is unaffected.
 ACTION_BAR_WAIT_MS = 1500
 
 
@@ -30,7 +28,6 @@ def _ev(
     script: str,
     arg: Any = None,
 ) -> Any:
-    """Evaluate, and turn a thrown page error into `ran = False` rather than a lost cell."""
     try:
         return ctx.page.evaluate(script, arg) if arg is not None else ctx.page.evaluate(script)
     except Exception as exc:  # noqa: BLE001
@@ -42,7 +39,6 @@ _EXC_CHARS = 160
 
 
 def _why(exc: BaseException) -> str:
-    """Class and first line only: Playwright's class is just Error, so the message carries the cause."""
     first = str(exc).strip().splitlines()
     head = first[0][:_EXC_CHARS] if first else ""
     return f"{type(exc).__name__}: {head}" if head else type(exc).__name__
@@ -55,8 +51,6 @@ def _failed(raw: Any) -> str | None:
         return raw["__error"]
     return None
 
-
-# Double-rAF timing has a ~33ms floor at 60Hz; measured per cell so readers can subtract it.
 
 PAINT_FLOOR_JS = """
 async (samples) => {
@@ -80,14 +74,14 @@ def paint_floor_ms(page, samples: int = 9) -> float | None:
         return None
 
 
-# Bound that stops a wedged renderer; hitting it is a lost sample the coverage check fails.
+# Bounds a wedged renderer; a sample lost here fails the coverage check.
 
 KEYSTROKE_SETTLE_TIMEOUT_MS = 3000
 KEYSTROKE_SETTLE_POLL_MS = 25
 
 
 def _settle_keystrokes(ctx: ActionContext, inst: Any) -> None:
-    """Waits on the paint work itself, not a fixed clock, since a fixed wait drops the slowest sample."""
+    """Wait on paint work, since a fixed wait drops the slowest sample."""
     deadline = time.monotonic() + KEYSTROKE_SETTLE_TIMEOUT_MS / 1000
     settled = getattr(inst, "settled", None)
     if settled is None:
@@ -104,14 +98,7 @@ def _settle_keystrokes(ctx: ActionContext, inst: Any) -> None:
 
 @register_action(name = "keystroke", default_budget_ms = 6000)
 def keystroke(ctx: ActionContext) -> ActionResult:
-    """Type with REAL key events and measure keystroke-to-paint from the page side.
-
-    `page.keyboard.type` goes in through CDP as a real input event: it is hit-tested, routed and
-    queued like a user's keypress, and it is the only kind that carries `latencyInfo` in a trace.
-    The salvaged KEYSTROKE_JS instead called the native value setter and dispatched a synthetic
-    `input` event, which reaches React but enters the pipeline after the queue -- so it cannot
-    show input queueing delay at all, and reads cleanest exactly when a user is waiting longest.
-    """
+    """Use real key events: a synthetic input event skips input queueing delay."""
     count = int(ctx.args.get("count", 12))
     selector = 'textarea[aria-label="Message input"]'
     if ctx.page.query_selector(selector) is None:
@@ -128,7 +115,7 @@ def keystroke(ctx: ActionContext) -> ActionResult:
 
     ctx.page.click(selector)
     started = time.monotonic()
-    # delay=0 sends one CDP message that the renderer coalesces into a single input and paint.
+    # delay=0 lets the renderer coalesce all keys into one input and paint.
     ctx.page.keyboard.type("a" * count, delay = 60)
     _settle_keystrokes(ctx, inst)
     got = inst.collect(count)
@@ -148,7 +135,7 @@ def keystroke(ctx: ActionContext) -> ActionResult:
         "composer_grew_by": grew,
         "composer_text_length": got.get("text_length"),
     }
-    # Valid only when samples + coalesced cover every keystroke; the missing one is the slowest.
+    # Valid only if samples plus coalesced cover every keystroke; a missing one is the slowest.
     covered = (
         seen is not None
         and seen >= count
@@ -242,12 +229,11 @@ def _scroll(ctx: ActionContext, label: str) -> ActionResult:
     steps = int(ctx.args.get("steps", 14))
     step_px = int(ctx.args.get("step_px", 420))
     settle_ms = int(ctx.args.get("settle_ms", 200))
-    # Suspend the follow sampler: this gesture deliberately drags the viewport off the bottom.
+    # This gesture deliberately leaves the bottom, so suspend the follow sampler.
     _ev(ctx, "() => window.__sb.follow && window.__sb.follow.suspend()")
     try:
         raw = _ev(ctx, SCROLL_JS, [steps, step_px, settle_ms])
     finally:
-        # Resumed even when the gesture raised, or one failed scroll silences the sampler for the rest of the cell.
         _ev(ctx, "() => window.__sb.follow && window.__sb.follow.resume()")
     err = _failed(raw)
     if err:
@@ -256,7 +242,7 @@ def _scroll(ctx: ActionContext, label: str) -> ActionResult:
         return not_run(raw.get("reason", "the scroll did not run"))
     commanded = raw["commandedPx"]
     travelled = raw["travelledPx"]
-    # 90% of commanded: Unsloth's autoscroll snaps programmatic moves back to the bottom.
+    # 90%: Unsloth's autoscroll snaps programmatic moves back to the bottom.
     ok = commanded > 0 and travelled >= 0.9 * commanded
     return ActionResult(
         ran = True,
@@ -292,7 +278,7 @@ def scroll_after(ctx: ActionContext) -> ActionResult:
     return _scroll(ctx, "after")
 
 
-# Settle on a quiet DOM, not `data-state`: the attribute flips before content mounts.
+# Settle on a quiet DOM: data-state flips before content mounts.
 
 SETTLE_QUIET_FRAMES = 4
 
@@ -481,7 +467,6 @@ def reasoning_toggle(ctx: ActionContext) -> ActionResult:
         failures.append(f"close_ms is censored: {raw.get('closeCensoredReason')}")
     ok = not failures
 
-    # A censored timing is absent, not zero, and recorded in its own field so scoring can refuse it.
     timings = {}
     if raw["openMs"] is not None:
         timings["open_ms"] = raw["openMs"]
@@ -492,12 +477,10 @@ def reasoning_toggle(ctx: ActionContext) -> ActionResult:
         ran = True,
         expect_ok = ok,
         expect = {
-            # On a windowed mount the cost scales with window size, so the pane count must ride along.
             "panes": raw["panes"],
             "panes_scope": "mounted",
             "open_after_expand": raw["openCount"],
             "open_after_collapse": raw["afterClose"],
-            # Present only when the span census went quiet (see the note above REASONING_JS).
             "highlight_spans_while_open": raw["spansOpen"],
             "highlight_spans_while_open_reason": raw.get("spansOpenReason"),
             "settled": raw["spansOpen"] is not None,
@@ -514,7 +497,7 @@ def reasoning_toggle(ctx: ActionContext) -> ActionResult:
     )
 
 
-# Opens one pane like a user does. Not in the standard film: a new slot voids comparability.
+# Not in the standard film: a new slot voids comparability.
 REASONING_ONE_JS = """
 async (timeoutMs) => {
   const D = window.__sb.dom;
@@ -578,7 +561,6 @@ def reasoning_toggle_one(ctx: ActionContext) -> ActionResult:
         expect = {
             "panes": raw["panes"],
             "panes_scope": "mounted",
-            # Exactly one pane whatever the thread holds; asserted by test_studiobench_reasoning_one_live.
             "panes_opened": 1,
             "open_after_expand": raw["openCount"],
             "open_after_collapse": raw["afterClose"],
@@ -593,33 +575,23 @@ def reasoning_toggle_one(ctx: ActionContext) -> ActionResult:
     )
 
 
-# Fixed sleeps reserved out of the drain wait, or the overrun lands in `scroll_after`'s window.
+# Fixed sleeps are reserved from the drain wait, or they overrun the next window.
 
 OWN_TURN_FIXED_AFTER_SEND_MS = 600 + 400 + 200
 OWN_TURN_FIXED_MS = 80 + OWN_TURN_FIXED_AFTER_SEND_MS
 
-# Cost beyond the sleeps, measured 60-424 ms after them; 500 ms covers it.
 OWN_TURN_STOP_POLL_MS = 500
 OWN_TURN_START_POLL_MS = 200
 OWN_TURN_POLL_MS = OWN_TURN_START_POLL_MS + OWN_TURN_STOP_POLL_MS
 
-# Total reserved out of the drain wait. The drain loop tests its deadline at the top, so
-# `stop_generation` also re-checks the clock before committing to a turn.
 OWN_TURN_RESERVE_MS = OWN_TURN_FIXED_MS + OWN_TURN_POLL_MS
 
-# Enter is already pressed, so wait long enough to stop and delete the turn, not just the slot.
+# Enter is already pressed, so wait long enough to stop and delete the turn.
 TURN_START_TIMEOUT_MS = 8000
 
-# A composer still holding this text means the app refused the send.
 OWN_TURN_TEXT = "one more"
 
-#: Remove the throwaway turn: assistant first, then the user turn, because deleting the user
-#: message can take the reply with it and leave the count ambiguous. Reports rather than asserts.
-#: The cleanup waits for the reply's Delete button (on the action bar since #13615) to mount after
-#: the hover. A paint or two in practice; the bound matters only when the bar is slow or never
-#: comes. `stop_generation` passes what is left of its slot after the settle, clamped to these, so a
-#: slow menu cannot carry the turn into the next action's window. The floor is a few paints, so a
-#: slot already spent still tries once rather than leaving the turn in the thread.
+# Delete assistant before user: deleting the user message can take the reply with it.
 CLEANUP_MENU_MAX_MS = 1000
 CLEANUP_MENU_MIN_MS = 100
 CLEANUP_AFTER_MENU_MS = 300
@@ -658,7 +630,7 @@ async (opts) => {
 
 
 def _own_turn_was_accepted(ctx: ActionContext, messages_before: Any) -> bool:
-    """Anything not clearly refused counts as sent, since a live turn left in the thread is worse."""
+    """Count anything not clearly refused as sent; a live turn left behind is worse."""
     if _ev(ctx, "() => window.__sb.dom.composerText()") != OWN_TURN_TEXT:
         return True
     after = _ev(ctx, "() => window.__sb.dom.threadTotal()")
@@ -670,7 +642,6 @@ def _own_turn_was_accepted(ctx: ActionContext, messages_before: Any) -> bool:
 def _reclaim_pending_turn(
     ctx: ActionContext, messages_before: Any, reason: str, deadline: float
 ) -> ActionResult:
-    """After Enter has submitted, polls on past the slot and deletes the turn only if the thread grew."""
     if not _own_turn_was_accepted(ctx, messages_before):
         return not_run(f"{reason}, and the composer still held it, so nothing was sent")
 
@@ -710,7 +681,6 @@ def _reclaim_pending_turn(
     if removed is not None:
         ctx.page.wait_for_timeout(200)
 
-    # Reported separately: deleted-but-not-stopped and stopped-but-not-deleted leave different states.
     if running is not True:
         state = f"never started within the {TURN_START_TIMEOUT_MS}ms it was worth waiting for"
     elif stopped:
@@ -730,14 +700,7 @@ def _reclaim_pending_turn(
 
 @register_action(name = "stop_generation", default_budget_ms = 8000)
 def stop_generation(ctx: ActionContext) -> ActionResult:
-    """Press stop mid-stream and time until the run is really over.
-
-    THE COMPOSER MUST BE EMPTY. `queueDisabled` in thread.tsx depends on
-    `composerText.trim().length > 0`, so with text in the box the Stop control is replaced by a
-    Queue control at the same position with the same class. Pressing it queues a message and the
-    stream carries on, and the action reports a fast, precise, entirely wrong number.
-    """
-    # `ctx.budget_ms` is what the slot had at entry, so anchor the deadline on the action's own clock.
+    """The composer must be empty, or Queue replaces Stop and pressing it never stops the stream."""
     slot_deadline = time.monotonic() + ctx.budget_ms / 1000.0
 
     def remaining_ms() -> float:
@@ -765,7 +728,8 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
                 f"the {OWN_TURN_RESERVE_MS}ms it then takes to start, stop and remove a turn of "
                 "our own. Stopping it would permanently truncate the reply the rest of the film "
                 "and the final census measure, so nothing was stopped. Lower --stream-tail-chars "
-                "or move this slot past the drain"
+                "or move this slot past the drain",
+                slot_missed = drain_ms <= 0,
             )
         # Re-check the reserve: once Enter is pressed the turn cannot be abandoned.
         if remaining_ms() < OWN_TURN_RESERVE_MS:
@@ -778,14 +742,22 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
                 "--stream-tail-chars or move this slot past the drain"
             )
 
-    # Read before Enter; threadTotal, since a windowed mount reports after == before.
+    # threadTotal, since a windowed mount reports after == before.
     messages_before = _ev(ctx, "() => window.__sb.dom.threadTotal()")
     ctx.page.fill('textarea[aria-label="Message input"]', OWN_TURN_TEXT)
     ctx.page.wait_for_timeout(80)
+    needed_ms = OWN_TURN_FIXED_AFTER_SEND_MS + OWN_TURN_POLL_MS
+    left_ms = remaining_ms()
+    if left_ms < needed_ms:
+        ctx.page.fill('textarea[aria-label="Message input"]', "")
+        return not_run(
+            f"this machine reached the send with {max(0.0, left_ms):.0f}ms of the slot left, and "
+            f"starting, stopping and removing a turn takes at least {needed_ms}ms, so nothing was sent",
+            slot_missed = True,
+        )
     ctx.page.keyboard.press("Enter")
     own_generation = True
     sent_at = time.monotonic()
-    # Bounded by the slot too; reserve the full remaining turn cost, not only its sleeps.
     start_wait_ms = max(
         0.0,
         min(
@@ -794,7 +766,7 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
         ),
     )
     deadline = time.monotonic() + start_wait_ms / 1000.0
-    # Not bounded by the slot. See `_reclaim_pending_turn`.
+    # Deliberately not bounded by the slot.
     reclaim_deadline = sent_at + TURN_START_TIMEOUT_MS / 1000.0
     started_late = (
         f"nothing was generating and a new turn did not start within {start_wait_ms:.0f}ms"
@@ -829,7 +801,6 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
     chars_after = _ev(ctx, "() => window.__sb.dom.assistantChars()")
     ok = stopped_ms is not None
 
-    # Remove the throwaway turn, or later census and equivalence checks measure it.
     removed = None
     if own_generation:
         menu_wait_ms = min(
@@ -850,7 +821,6 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
             "chars_after": chars_after,
             "still_running": not ok,
             "own_generation": own_generation,
-            # Reported, not asserted: a failed cleanup leaves an extra turn later censuses must account for.
             "scaffold_removed": (None if removed is None else bool(removed.get("removed"))),
             "scaffold_note": (None if removed is None else removed.get("reason")),
             "chars_added_after_stop": (
@@ -866,12 +836,6 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
 
 @register_action(name = "settings", default_budget_ms = 12000)
 def settings(ctx: ActionContext) -> ActionResult:
-    """Open the Settings dialog, scroll its body, close it.
-
-    Opened by navigating to `/settings`, which the app's own route does by calling
-    `openDialog()`. Deterministic in a way that clicking a sidebar cog is not: the sidebar can be
-    collapsed, and the same aria-label appears on more than one control.
-    """
     trigger = ctx.page.query_selector('button[aria-label="Settings"]')
     started = time.monotonic()
     if trigger is not None:
@@ -947,7 +911,6 @@ def settings(ctx: ActionContext) -> ActionResult:
 
 @register_action(name = "model_change", default_budget_ms = 10000)
 def model_change(ctx: ActionContext) -> ActionResult:
-    """Open the model picker and select a row marked with data-model-picker-option."""
     trigger = ctx.page.query_selector(
         'button[data-tour="chat-model-selector"], button.unsloth-model-selector-trigger'
     )
@@ -955,7 +918,7 @@ def model_change(ctx: ActionContext) -> ActionResult:
         return not_run("no model selector trigger on the page")
     before = _ev(ctx, "() => window.__sb.dom.currentModelLabel()")
     started = time.monotonic()
-    # Click the name: the composer chip's logo (left) and the header trigger's right edge eject.
+    # Click the name: the chip's logo and the header trigger's right edge eject.
     name = trigger.query_selector(".composer-model-chip-name")
     if name is not None:
         name.click()
@@ -992,7 +955,6 @@ def model_change(ctx: ActionContext) -> ActionResult:
     ctx.page.wait_for_timeout(300)
     select_ms = (time.monotonic() - select_started) * 1000
     after = _ev(ctx, "() => window.__sb.dom.currentModelLabel()")
-    # The composer picker stays open on its reasoning controls after a pick; Escape closes it.
     if _ev(ctx, "() => Boolean(document.querySelector('[data-composer-model-picker]'))"):
         ctx.page.keyboard.press("Escape")
         ctx.page.wait_for_timeout(200)
@@ -1016,12 +978,6 @@ def model_change(ctx: ActionContext) -> ActionResult:
 
 @register_action(name = "composer_fill", default_budget_ms = 10000)
 def composer_fill(ctx: ActionContext) -> ActionResult:
-    """Short, medium and very long text into the composer, timing each paint.
-
-    A very long paste is its own axis: the composer is an autosizing textarea capped at 12 rows,
-    so a 20,000-character paste re-lays-out the whole composer AND the thread beneath it, and the
-    app's paste path scans it for attachment-worthy content.
-    """
     lengths = ctx.args.get("lengths") or [40, 2000, 20000]
     selector = 'textarea[aria-label="Message input"]'
     if ctx.page.query_selector(selector) is None:
@@ -1077,13 +1033,8 @@ def composer_fill(ctx: ActionContext) -> ActionResult:
 
 @register_action(name = "copy_markdown", default_budget_ms = 6000)
 def copy_markdown(ctx: ActionContext) -> ActionResult:
-    """The message action bar's Copy, which copies `getCopyText()` for the whole message.
-
-    NOT the More menu: Copy is a top-level icon button and "Export as markdown" in the More menu
-    triggers a file download rather than a clipboard write. The action bar has `autohide`, so it
-    is hovered first or the button is not in the tree to click.
-    """
-    # Wait for the bar: it is `hideWhenRunning`, and the follow-up may still be streaming.
+    """Copy is a top-level button; hover first, since the autohide action bar is not in the tree."""
+    # Wait for the bar: it is hideWhenRunning, and the follow-up may still be streaming.
     found = _ev(
         ctx,
         """
@@ -1120,7 +1071,6 @@ def copy_markdown(ctx: ActionContext) -> ActionResult:
         return not_run("no Copy button on the last assistant message")
     ctx.page.wait_for_timeout(200)
     elapsed = (time.monotonic() - started) * 1000
-    # Headless Chromium allows clipboard-read only with the permission the browser factory requests.
     clip = None
     reason = None
     try:
@@ -1140,8 +1090,6 @@ def copy_markdown(ctx: ActionContext) -> ActionResult:
 
 @register_action(name = "select_text", default_budget_ms = 6000)
 def select_text(ctx: ActionContext) -> ActionResult:
-    """Select a range inside the last assistant message. Selection over a large thread forces the
-    engine to walk and paint selection geometry across whatever is mounted."""
     raw = _ev(
         ctx,
         """
@@ -1175,7 +1123,7 @@ def select_text(ctx: ActionContext) -> ActionResult:
     if not raw.get("ran"):
         return not_run(raw.get("reason", "selection did not run"))
     visible = raw.get("visibleChars") or 0
-    # Coverage fraction is evidence, not a gate: innerText and Selection.toString normalise differently.
+    # Coverage is not a gate: innerText and Selection.toString normalise differently.
     ok = raw["chars"] > 0
     return ActionResult(
         ran = True,
@@ -1193,8 +1141,6 @@ def select_text(ctx: ActionContext) -> ActionResult:
 
 @register_action(name = "select_all_copy", default_budget_ms = 10000)
 def select_all_copy(ctx: ActionContext) -> ActionResult:
-    """Ctrl+A then Ctrl+C over the WHOLE thread. The heaviest selection there is, and a real
-    keyboard path so the app's own key handlers run."""
     ctx.page.evaluate("""() => {
         const v = window.__sb.dom.viewport();
         if (v) v.focus({ preventScroll: true });
@@ -1220,8 +1166,7 @@ def select_all_copy(ctx: ActionContext) -> ActionResult:
     err = _failed(raw)
     if err:
         return not_run(err)
-    # Write a sentinel first so the copy is observed: WebKit never copies on Control+C.
-    # If the write fails, snapshot the clipboard; if that fails too, the action is NOT RUN.
+    # Write a sentinel so the copy is observed: WebKit never copies on Control+C.
     sentinel = f"__sb_clipboard_sentinel_{int(time.monotonic() * 1000)}__"
     sentinel_written = False
     pre_copy: Optional[str] = None
@@ -1254,7 +1199,7 @@ def select_all_copy(ctx: ActionContext) -> ActionResult:
     ctx.page.keyboard.press("Control+C")
     ctx.page.wait_for_timeout(250)
     copy_ms = (time.monotonic() - copy_started) * 1000
-    # Score the clipboard, not the selection: a copy-from-store handler copies unmounted messages.
+    # Score the clipboard: a copy-from-store handler copies unmounted messages.
     clip = None
     clip_reason = None
     try:
@@ -1264,7 +1209,7 @@ def select_all_copy(ctx: ActionContext) -> ActionResult:
     clipboard_chars = len(clip) if isinstance(clip, str) else None
     ctx.page.evaluate("() => window.getSelection().removeAllRanges()")
 
-    # No confirmed copy, no timing: failing engines are consistent enough to look like data.
+    # No confirmed copy, no timing.
     if pre_copy is not None and clip == pre_copy:
         held = (
             "it still holds the sentinel written before the keystroke"
@@ -1300,7 +1245,6 @@ def select_all_copy(ctx: ActionContext) -> ActionResult:
             "clipboard_chars": clipboard_chars,
             "clipboard_readable": clip_reason is None,
             "clipboard_note": clip_reason,
-            # Sentinel this action wrote, or a weaker snapshot taken when the write was refused.
             "copy_confirmed_against": pre_copy_source,
             "messages_total": total,
             "messages_mounted": mounted,
@@ -1315,7 +1259,6 @@ def select_all_copy(ctx: ActionContext) -> ActionResult:
             "copy_ms": round(copy_ms, 1),
             "total_ms": round((time.monotonic() - started) * 1000, 1),
         },
-        # `expect_ok` stays `chars > 0`: an absolute floor would need per-rung calibration.
         counts = {
             "clipboard_chars": clipboard_chars,
             "selected_chars": raw["chars"],
@@ -1326,21 +1269,9 @@ def select_all_copy(ctx: ActionContext) -> ActionResult:
 
 @register_action(name = "send_turn", default_budget_ms = 10000)
 def send_turn(ctx: ActionContext) -> ActionResult:
-    """Send another prompt mid-film and let the next reply stream in.
-
-    ONE STREAMED TURN IS NOT A CONVERSATION. Everything above this action measured a thread that
-    was seeded in bulk and then streamed exactly once, at the end. A real session streams
-    repeatedly into a thread that is already large, and the interesting cost -- what a chunk
-    costs given what is already on screen -- is only sampled once per cell that way.
-
-    The extra turns come out of the SAME fixed streaming budget as the first, split between them,
-    so adding turns costs no wall clock. The corpus alternates reasoning-heavy and code-heavy
-    units, so consecutive sends exercise the `<think>` re-parse and the Streamdown/Shiki path
-    rather than repeating one of them.
-    """
     pacer = ctx.args.get("_pacer")
     queue = ctx.args.get("_stream_queue") or []
-    # Shared mutable cursor: the runner rebuilds args each action, so a scalar write-back is lost.
+    # Shared mutable cursor: the runner rebuilds args each action, so a scalar write is lost.
     cursor = ctx.args.get("_stream_cursor")
     if not isinstance(cursor, dict):
         return not_run("no shared stream cursor was passed to the action")
@@ -1354,7 +1285,7 @@ def send_turn(ctx: ActionContext) -> ActionResult:
 
     unit = queue[index]
     cursor["i"] = index + 1
-    # No `pacer.reset()`: it would discard earlier turns' StreamStats. Turns are tagged instead.
+    # No pacer.reset(): it would discard earlier turns' StreamStats.
     tag = f"{ctx.args.get('cell_id', 'cell')}#turn{index + 1}"
     pacer.load(
         unit["reasoning"],
@@ -1368,7 +1299,7 @@ def send_turn(ctx: ActionContext) -> ActionResult:
         return not_run("no composer on the page")
     ctx.page.fill(selector, f"studiobench follow-up {index + 1}")
     ctx.page.wait_for_timeout(80)
-    # Thread length, not mounted count: a windowed mount reports after == before on success.
+    # Thread length: a windowed mount reports an unchanged mounted count on success.
     before = _ev(ctx, "() => window.__sb.dom.threadTotal()")
     mounted_before = _ev(ctx, "() => window.__sb.dom.messageCount()")
     started = time.monotonic()
@@ -1438,8 +1369,7 @@ IMAGE_BUTTON_DIAGNOSTIC = """() => {
 }"""
 
 
-# Two composers with no shared markup: assistant-ui in chat, SharedComposer in compare.
-# Pinned by selftest/test_studiobench_composer_attachment_selector.py.
+# Chat and compare composers share no markup; a selftest pins these selectors.
 _COMPOSER_ATTACHMENT_CONTAINERS = (".aui-composer-attachments", "[data-composer-attachments]")
 _COMPOSER_ATTACHMENT_TILES = (".aui-attachment-root", "[data-composer-attachment]")
 
@@ -1459,7 +1389,6 @@ _COUNT_COMPOSER_ATTACHMENT_CONTAINERS_JS = (
 )
 
 
-# The attachments menu is a modal Radix dropdown; menus are told apart by identity, not presence.
 _MARK_MENUS_BEFORE_JS = """() => {
   window.__sbMenusBefore = new WeakSet(document.querySelectorAll('[role="menu"]'));
 }"""
@@ -1470,7 +1399,7 @@ _NEW_MENU_OPEN_JS = """() => {
 
 
 def _close_open_menu(ctx: ActionContext) -> Optional[bool]:
-    """Closes only a menu this attempt opened; a pre-existing menu belongs to whoever opened it."""
+    """Close only a menu this attempt opened."""
     if _ev(ctx, _NEW_MENU_OPEN_JS) is not True:
         return False
     for _ in range(3):
@@ -1489,25 +1418,16 @@ def _left_menu_note(closed: Optional[bool]) -> str:
 
 @register_action(name = "image_upload", default_budget_ms = 12000)
 def image_upload(ctx: ActionContext) -> ActionResult:
-    """Attach an image through the composer's file chooser.
-
-    THERE IS NO PERSISTENT `<input type=file>` in the composer. thread.tsx creates one
-    imperatively on click, appends it to `<body>` hidden, clicks it and removes it, and its
-    `accept` is derived at runtime from the selected model's vision capability. So the only
-    reliable path is Playwright's file chooser event around the menu item, and any hard-coded
-    `accept` assertion would be unsafe.
-    """
+    """No persistent file input exists, so use the file chooser event around the menu item."""
     png = ctx.args.get("image_path")
     if not png:
         return not_run("no image path was supplied to the action")
-    # First `:visible` match: the composer exists more than once in the tree.
     locator = ctx.page.locator('button[aria-label="Tools and attachments"]:visible').first
     try:
         plus = locator.element_handle(timeout = 2000)
     except Exception:  # noqa: BLE001
         plus = None
     if plus is None:
-        # Carry the probe diagnostic into the row: a bare "not visible" conflates several causes.
         return not_run(
             "no visible attachments button on the composer: "
             + json.dumps(_ev(ctx, IMAGE_BUTTON_DIAGNOSTIC) or {})
@@ -1515,18 +1435,15 @@ def image_upload(ctx: ActionContext) -> ActionResult:
     before = _ev(ctx, _COUNT_COMPOSER_ATTACHMENTS_JS)
     _ev(ctx, _MARK_MENUS_BEFORE_JS)
     started = time.monotonic()
-    # Bounded by what is left of the slot, never by Playwright's 30s default.
     click_overran = False
     try:
         plus.click(timeout = max(500, min(ctx.budget_ms // 3, 5000)))
     except Exception as exc:  # noqa: BLE001
-        # Radix opens the menu on pointerdown, so the click can time out after its open took effect
-        # (the open grows with DOM size); an open menu is the click's effect, so carry on.
+        # Radix opens on pointerdown, so the click can time out after the menu opened.
         if _ev(ctx, _NEW_MENU_OPEN_JS) is True:
             click_overran = True
         else:
-            # Left open, a menu blocked the next action's New chat button (thread_reopen NOT RUN, "no
-            # point on the control hit-tests to it") on a run that allowed only this action not to run.
+            # A menu left open blocks the next action's clicks.
             closed = _close_open_menu(ctx)
             return not_run(
                 f"the attachments button could not be clicked: {type(exc).__name__}"
@@ -1552,7 +1469,6 @@ def image_upload(ctx: ActionContext) -> ActionResult:
     containers = None
     reason = None
     if not ok:
-        # Probe the container first: a stale selector and a failed upload both count zero.
         containers = _ev(ctx, _COUNT_COMPOSER_ATTACHMENT_CONTAINERS_JS)
         if not containers:
             reason = (
@@ -1569,15 +1485,12 @@ def image_upload(ctx: ActionContext) -> ActionResult:
             "attachments_before": before,
             "attachments_after": after,
             "attachment_containers": containers,
-            # The click opened the menu but Playwright's bounded click timed out on the open.
             "click_overran": click_overran,
         },
         timings = {"upload_ms": round(elapsed, 1)},
         reason = reason,
     )
 
-
-# Not the seeder's `last_marker`: send_turn appends turns. Raw prefix, as readiness.PROBE_JS.
 
 _LAST_USER_TEXT_JS = """
 () => {
@@ -1589,42 +1502,31 @@ _LAST_USER_TEXT_JS = """
 }
 """
 
-# Slot-bounded, floored at 10s: `delete_message` is the last slot and cannot absorb overrun.
+# `delete_message` is the last slot and cannot absorb overrun.
 _REOPEN_READY_FLOOR_S = 10.0
 _REOPEN_READY_CEILING_S = 60.0
 
 
 @register_action(name = "thread_reopen", default_budget_ms = 30000)
 def thread_reopen(ctx: ActionContext) -> ActionResult:
-    """Leave the thread and come back.
-
-    The runtime keeps the messages; the Thread subtree is torn down and rebuilt, so every markdown
-    block, every Shiki fence and every action bar is mounted again from nothing. This is the
-    action users describe as "it hangs when I click back into the conversation" and it is the one
-    with no incremental path at all.
-    """
     thread_id = ctx.args.get("thread_id")
     if not thread_id:
         return not_run("no thread id was supplied to the action")
-    # Thread length, not mounted count: a windowed arm may reopen at a different scroll anchor.
     before = _ev(ctx, "() => window.__sb.dom.threadTotal()")
     mounted_before = _ev(ctx, "() => window.__sb.dom.messageCount()")
-    # `_ev` returns an `{"__error": ...}` dict on page errors, so require an int.
     if not isinstance(before, int) or before <= 0:
         return not_run("the thread has no messages to rebuild")
-    # Read the mode from the page, not a session flag, so both arms are judged by one rule.
     mode = (
         MODE_WINDOWED if isinstance(mounted_before, int) and mounted_before < before else MODE_FULL
     )
     marker = _ev(ctx, _LAST_USER_TEXT_JS)
     if not isinstance(marker, str) or not marker:
-        # Refused before anything is touched, so an unverifiable thread is also undisturbed.
         return not_run(
             "the last user turn carried no text to identify the end of the thread with, so a "
             "finished rebuild could not have been told from a partial one"
         )
     started = time.monotonic()
-    # No navigation fallback on the way out: a full page load is not the client-side rebuild measured.
+    # No navigation fallback: a full page load is not the client-side rebuild measured.
     leave = _click_or_navigate(
         ctx,
         'button[aria-label="New chat"]',
@@ -1643,7 +1545,6 @@ def thread_reopen(ctx: ActionContext) -> ActionResult:
             "page navigation; a document reload is not a thread rebuild, so the action was not run "
             f"and no navigation was performed ({leave.reason})"
         )
-    # Clocks start at the click that worked; Playwright retry time goes to the *_click_retry_ms fields.
     click_left_at = leave.started_at if leave.started_at is not None else started
     # Unmount FIRST, or "already back" is indistinguishable from "never left".
     closed_ms = None
@@ -1657,7 +1558,7 @@ def thread_reopen(ctx: ActionContext) -> ActionResult:
         return not_run("the thread never unmounted, so the rebuild could not be timed")
 
     reopen_started = time.monotonic()
-    # Fallback allowed on the way back to restore the scene, but no timing is reported for it.
+    # Navigation fallback restores the scene, but its rebuild is not timed.
     back = _click_or_navigate(
         ctx, f'[data-thread-id="{thread_id}"]', f"{ctx.args['base_url']}/chat?thread={thread_id}"
     )
@@ -1675,7 +1576,7 @@ def thread_reopen(ctx: ActionContext) -> ActionResult:
             "the thread's sidebar row could not be clicked and a full page navigation was "
             f"substituted, so the rebuild was never timed ({back.reason})"
         )
-    # The rebuild is over when readiness.py's gate passes, not when `threadTotal()` matches.
+    # The rebuild ends when readiness.py's gate passes, not when threadTotal() matches.
     left_ms = ctx.budget_ms - (time.monotonic() - started) * 1000
     timeout_s = min(_REOPEN_READY_CEILING_S, max(_REOPEN_READY_FLOOR_S, left_ms / 1000))
     reopen_ms = None
@@ -1691,7 +1592,6 @@ def thread_reopen(ctx: ActionContext) -> ActionResult:
         reopen_ms = (time.monotonic() - click_back_at) * 1000
         readiness = ready.as_dict()
     except ThreadNotReady as exc:
-        # `reopen_ms` stays null so scoring does not read a failed gate as a fast rebuild.
         readiness = exc.detail
     except Exception as exc:  # noqa: BLE001
         ctx.log(f"    the readiness probe failed during the reopen: {type(exc).__name__}: {exc}")
@@ -1713,7 +1613,6 @@ def thread_reopen(ctx: ActionContext) -> ActionResult:
             "highlight_spans_after": spans,
             "left_via": leave.path,
             "reopened_via": back.path,
-            # Harness cost kept out of the timings: mostly Playwright's 2,000 ms hit-target retry.
             "left_click_retry_ms": round((click_left_at - started) * 1000, 1),
             "reopen_click_retry_ms": round((click_back_at - reopen_started) * 1000, 1),
             "reopen_ready_mode": mode,
@@ -1735,12 +1634,9 @@ def thread_reopen(ctx: ActionContext) -> ActionResult:
 
 @dataclass
 class Transition:
-    """Records which route a state change took, so a navigation substitute is never read as a click."""
-
     ok: bool
-    path: str  # "click", "navigate" or "failed"
+    path: str
     reason: str = ""
-    # Instant the successful interaction was issued, so timing excludes failed attempts.
     started_at: Optional[float] = None
 
     @property
@@ -1759,7 +1655,7 @@ _HIT_POINTS = (
     (0.5, 0.25),
 )
 
-# Every match: "New chat" renders twice and a collapsed sidebar's zero-size button comes first.
+# Check every match: a collapsed sidebar's zero-size "New chat" button comes first.
 _HIT_TEST_JS = """
 ([selector, points]) => {
   for (const el of document.querySelectorAll(selector)) {
@@ -1781,18 +1677,16 @@ _HIT_TEST_JS = """
 
 
 def _reachable_point(ctx: ActionContext, selector: str) -> tuple[float, float] | None:
-    """A viewport point that hit-tests to `selector`, or None if no instance of it is reachable."""
     got = _ev(ctx, _HIT_TEST_JS, [selector, [list(p) for p in _HIT_POINTS]])
     if isinstance(got, dict) and "x" in got:
         return got["x"], got["y"]
     return None
 
 
-# Opacity transitions over 150ms, so the hit test is retried instead of one fixed-sleep sample.
 _REVEAL_SETTLE_MS = 120
 _REVEAL_ATTEMPTS = 5
 
-# Mid-transition `getComputedStyle` reports stale opacity, so use the control's own box.
+# Mid-transition getComputedStyle reports stale opacity, so use the control's own box.
 _HOVER_TARGET_JS = """
 (selector) => {
   for (const el of document.querySelectorAll(selector)) {
@@ -1808,7 +1702,6 @@ _HOVER_TARGET_JS = """
 
 
 def _reveal_by_hover(ctx: ActionContext, selector: str) -> tuple[float, float] | None:
-    """Hovers the control's own centre to reveal it; called only after the ordinary hit test has failed."""
     target = _ev(ctx, _HOVER_TARGET_JS, selector)
     if not isinstance(target, dict) or "x" not in target:
         return None
@@ -1832,7 +1725,6 @@ def _click_or_navigate(
     *,
     allow_navigate: bool = True,
 ) -> Transition:
-    """Clicks the control; a navigation substitute needs allow_navigate and is reported as one."""
     handle = ctx.page.query_selector(selector)
     click_error = f"no element matched {selector}"
     if handle is not None:
@@ -1842,7 +1734,7 @@ def _click_or_navigate(
             return Transition(ok = True, path = "click", started_at = attempt_at)
         except Exception as exc:  # noqa: BLE001
             click_error = f"{selector} was not clickable: {type(exc).__name__}"
-        # Playwright clicks the centre, which a sticky header can cover; hit-test several points instead.
+        # Playwright clicks the centre, which a sticky header can cover.
         point = _reachable_point(ctx, selector) or _reveal_by_hover(ctx, selector)
         if point is not None:
             try:
@@ -1953,13 +1845,11 @@ async (opts) => {
 """
 
 
-# Unsloth hides the action bar while generating; waited before the timed op, slot-bounded.
 _ACTION_BAR_WAIT_FRACTION = 0.6
 _ACTION_BAR_POLL_MS = 100
 
 
 def _wait_for_the_reply_to_land(ctx: ActionContext) -> bool:
-    """True once no reply is generating, False if one still is when the budget runs out."""
     budget_ms = max(0.0, float(ctx.budget_ms or 0)) * _ACTION_BAR_WAIT_FRACTION
     deadline = time.monotonic() + budget_ms / 1000.0
     running = bool(_ev(ctx, "() => window.__sb.dom.isRunning()"))
@@ -1975,7 +1865,6 @@ def _wait_for_the_reply_to_land(ctx: ActionContext) -> bool:
 
 @register_action(name = "message_menu", default_budget_ms = 12000)
 def message_menu(ctx: ActionContext) -> ActionResult:
-    # Waits for the stream to stop; `waitForButtonMs` separately waits for the bar to mount.
     if not _wait_for_the_reply_to_land(ctx):
         return not_run(
             "a reply was still generating when the slot's budget ran out, and Unsloth hides the "
@@ -1994,14 +1883,12 @@ def message_menu(ctx: ActionContext) -> ActionResult:
     waited_ms = raw.get("waitedMs")
     if waited_ms:
         ctx.log(f"    message_menu waited {waited_ms}ms for the action bar to be mounted")
-    # All three, since any one alone is satisfied by a menu that never rendered its items.
     ok = raw["openMs"] is not None and raw["closeMs"] is not None and raw["items"] > 0
     return ActionResult(
         ran = True,
         expect_ok = ok,
         expect = {
             "items_while_open": raw["items"],
-            # Radix puts body on the modal layer while open; this proves the open took that path.
             "body_pointer_events_open": raw["bodyPointerEvents"],
             "body_pointer_events_closed": raw["bodyPointerEventsAfterClose"],
             "action_bar_wait_ms": waited_ms,
@@ -2089,7 +1976,6 @@ def delete_message(ctx: ActionContext) -> ActionResult:
         return not_run(err)
     if not raw.get("ran"):
         return not_run(raw.get("reason", "the delete action did not run"))
-    # A detached node with an unchanged thread length is a different bug, or a recycled row.
     ok = raw["ms"] is not None and raw["after"] < raw["before"]
     return ActionResult(
         ran = True,

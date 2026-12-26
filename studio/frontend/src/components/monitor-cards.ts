@@ -31,13 +31,13 @@ export function shortCardName(name: string | undefined): string {
 export interface VramCards {
   cards: GpuDevice[];
   totalGb: number;
-  /** null = unknown: one card without a reading must not read as 0. */
+  /** null = unknown, not 0. */
   usedGb: number | null;
   rows: CardUsage[];
   showTotal: boolean;
 }
 
-// A carve-out APU's shared part is system RAM, which the RAM row already shows.
+// A carve-out APU's shared part is in the RAM row.
 function vramTotalGb(cards: GpuDevice[]): number {
   return (
     carveOutVramGb(cards, null, null)?.totalGb ??
@@ -45,7 +45,7 @@ function vramTotalGb(cards: GpuDevice[]): number {
   );
 }
 
-/** Dedicated cards only: an iGPU borrows system RAM, and its missing reading would blank the total. */
+/** An iGPU's missing reading would blank the total. */
 export function vramCards(
   devices: GpuDevice[],
   usageGpu: VramReportingGpu | null | undefined,
@@ -60,7 +60,7 @@ export function vramCards(
     cards.length > 1
       ? cards.map((card, position) => ({
           key: `${card.index ?? position}`,
-          // The ordinal the detail rows and Settings use, so a masked device keeps one name.
+          // Same ordinal as detail rows and Settings.
           label: `GPU ${card.visible_ordinal ?? card.index ?? position}`,
           name: shortCardName(card.name),
           title: card.name ?? "GPU",
@@ -85,8 +85,6 @@ export interface NpuCard {
   loadPercent: number | null;
 }
 
-/** null hides the card. The NPU's model lives in system RAM. */
-/** An AMD NPU with FastFlowLM installed; every NPU surface stays hidden otherwise, NVIDIA included. */
 export function npuActive(
   status: Pick<NpuStatus, "hardware" | "ready"> | null | undefined,
 ): boolean {
@@ -100,7 +98,6 @@ export function npuCard(
 ): NpuCard | null {
   if (!npuActive(status)) return null;
   const hardware = status!.hardware;
-  // describeInferenceStatus leads an NPU row's detail with its runtime.
   const row = entries.find(
     (entry) => !entry.loading && entry.detail.split(" · ")[0] === "NPU",
   );

@@ -1,4 +1,4 @@
-"""Install fixes: tokenizers in no-torch-runtime.txt, and TORCH_CONSTRAINT in install.sh."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ def _read(path: pathlib.Path) -> str:
 
 
 def _lines(path: pathlib.Path) -> list[str]:
-    """Return non-comment, non-blank lines stripped."""
     return [
         ln.strip()
         for ln in _read(path).splitlines()
@@ -32,16 +31,12 @@ def _lines(path: pathlib.Path) -> list[str]:
 
 
 class TestStructuralTokenizers:
-    """Verify tokenizers presence and ordering in no-torch-runtime.txt."""
-
     def test_tokenizers_present(self):
-        """tokenizers must be a standalone package line."""
         pkgs = _lines(_NO_TORCH_RT)
         bare_names = [p.split(">")[0].split("<")[0].split("!")[0].split("=")[0] for p in pkgs]
         assert "tokenizers" in bare_names
 
     def test_tokenizers_before_transformers(self):
-        """tokenizers should appear before transformers (install order intent)."""
         pkgs = _lines(_NO_TORCH_RT)
         bare_names = [p.split(">")[0].split("<")[0].split("!")[0].split("=")[0] for p in pkgs]
         idx_tok = bare_names.index("tokenizers")
@@ -51,20 +46,15 @@ class TestStructuralTokenizers:
         )
 
     def test_torch_not_in_no_torch_file(self):
-        """torch itself must NOT be listed in the no-torch requirements."""
         pkgs = _lines(_NO_TORCH_RT)
         bare_names = [p.split(">")[0].split("<")[0].split("!")[0].split("=")[0] for p in pkgs]
         assert "torch" not in bare_names
 
 
 class TestStructuralTorchConstraint:
-    """Verify TORCH_CONSTRAINT wiring in install.sh."""
-
     _sh = _read(_INSTALL_SH)
 
     def test_default_assignment_exists(self):
-        """The default range composes the per-file ceiling variable, so the
-        supported line (torch 2.11 today) is bumped in one place."""
         assert '_TORCH_CEILING="2.12.0"' in self._sh
         assert 'TORCH_CONSTRAINT="torch>=2.4,<${_TORCH_CEILING}"' in self._sh
 
@@ -72,19 +62,15 @@ class TestStructuralTorchConstraint:
         assert 'TORCH_CONSTRAINT="torch>=2.6,<${_TORCH_CEILING}"' in self._sh
 
     def test_companion_ceilings_composed(self):
-        """Companions bound to the same window via their own ceiling vars."""
         assert '_TORCHVISION_CEILING="0.27.0"' in self._sh
         assert '_TORCHAUDIO_CEILING="2.12.0"' in self._sh
         assert 'TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"' in self._sh
         assert 'TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"' in self._sh
 
     def test_variable_used_in_pip_install(self):
-        """$TORCH_CONSTRAINT must appear in a uv pip install line."""
         assert '"$TORCH_CONSTRAINT"' in self._sh
 
     def test_hardcoded_torch_constraint_only_on_assignments(self):
-        """Hard-coded torch ranges belong only in curated TORCH_CONSTRAINT overrides, never on
-        pip/uv lines."""
         for literal in ('"torch>=2.4,<2.11.0"', '"torch>=2.4,<2.12.0"'):
             for ln in self._sh.splitlines():
                 if literal not in ln:
@@ -101,7 +87,6 @@ class TestStructuralTorchConstraint:
         assert self._sh.count('TORCH_CONSTRAINT="torch>=2.4,<2.11.0"') == 1
 
     def test_tightening_guarded_by_skip_torch(self):
-        """The block must check SKIP_TORCH=false."""
         m = re.search(
             r"if\s.*SKIP_TORCH.*=\s*false.*&&.*OS.*=.*macos.*&&.*_ARCH.*=.*arm64",
             self._sh,
@@ -118,8 +103,6 @@ class TestStructuralTorchConstraint:
 
 
 class TestStructuralInstallPs1Unchanged:
-    """install.ps1 should NOT have TORCH_CONSTRAINT variable."""
-
     _ps1 = _read(_INSTALL_PS1)
 
     def test_no_torch_constraint_variable(self):
@@ -131,8 +114,6 @@ class TestStructuralInstallPs1Unchanged:
 
 
 class TestInstallPs1UvDefaultIndex:
-    """Installer-managed torch indexes must override inherited uv defaults."""
-
     _ps1 = _read(_INSTALL_PS1)
 
     def test_torch_installs_use_default_index(self):
@@ -151,8 +132,6 @@ class TestInstallPs1UvDefaultIndex:
 
 
 class TestSetupPs1FastInstallIndex:
-    """setup.ps1 Fast-Install must neutralize inherited uv indexes when pinning."""
-
     _ps1 = _read(_SETUP_PS1)
 
     def test_fast_install_clears_all_uv_index_env_vars(self):
@@ -172,8 +151,7 @@ def test_setup_sh_sidecar_installs_isolate_uv_override():
     result = subprocess.run(["bash", "-c", script], capture_output = True, text = True)
     assert result.returncode == 0 and result.stdout.splitlines() == ["child=unset", "parent=base"]
     sidecars = source.split("# ── 6b.", 1)[1].split("# ── GPU detection", 1)[0]
-    # 4 = transformers, the $_SIDECAR_COMMON_PINS loop, tiktoken, and the top-up reinstall.
-    # Every sidecar install must go through the UV_OVERRIDE-clearing wrapper.
+    # 4 = transformers, $_SIDECAR_COMMON_PINS loop, tiktoken and the top-up reinstall.
     assert sidecars.count("fast_install_sidecar --target") == 4
     assert sidecars.count('_install_sidecar "$VENV_T5_') == 3
     assert sidecars.count('_sidecar_top_up_tiktoken "$VENV_T5_') == 3
@@ -181,8 +159,6 @@ def test_setup_sh_sidecar_installs_isolate_uv_override():
 
 
 class TestInstallShUvDefaultIndex:
-    """Linux/Mac installer torch indexes must override inherited uv defaults."""
-
     _sh = _read(_INSTALL_SH)
 
     def test_torch_installs_use_default_index(self):
@@ -205,8 +181,6 @@ class TestInstallShUvDefaultIndex:
 
 
 class TestTorchConstraintShell:
-    """Test the TORCH_CONSTRAINT block via bash with mocked python minor versions."""
-
     _SNIPPET_TEMPLATE = textwrap.dedent(r"""
         #!/bin/bash
         set -e
@@ -228,7 +202,6 @@ class TestTorchConstraintShell:
 
     @staticmethod
     def _make_mock_python(tmp_path: pathlib.Path, minor: int) -> pathlib.Path:
-        """Create a mock python that prints a controlled minor version."""
         venv = tmp_path / "venv"
         bin_dir = venv / "bin"
         bin_dir.mkdir(parents = True, exist_ok = True)
@@ -324,7 +297,6 @@ class TestTorchConstraintShell:
         assert out == "torch>=2.4,<2.11.0"
 
     def test_mock_uv_receives_correct_constraint(self, tmp_path):
-        """A mock uv receives the tightened constraint on py3.13 arm64 macOS."""
         venv = self._make_mock_python(tmp_path, minor = 13)
 
         mock_uv = tmp_path / "mock_uv"
@@ -371,7 +343,6 @@ class TestTorchConstraintShell:
         assert "torch>=2.6,<2.11.0" in logged, f"uv log: {logged}"
 
     def test_mock_uv_receives_default_constraint(self, tmp_path):
-        """On py3.12 arm64 macOS, uv should receive the default constraint."""
         venv = self._make_mock_python(tmp_path, minor = 12)
         mock_uv = tmp_path / "mock_uv"
         log_file = tmp_path / "uv_log.txt"
@@ -489,8 +460,6 @@ class TestTorchConstraintShell:
 
 @pytest.mark.e2e
 class TestE2ETokenizersFix:
-    """Real uv venvs verify tokenizers + transformers work without torch installed."""
-
     @staticmethod
     def _create_venv(tmp_path: pathlib.Path, name: str, py: str) -> pathlib.Path:
         venv = tmp_path / name
@@ -522,7 +491,6 @@ class TestE2ETokenizersFix:
 
     @pytest.mark.parametrize("py_version", ["3.12", "3.13"])
     def test_autoconfig_works_with_no_torch_runtime(self, tmp_path, py_version):
-        """Install no-torch-runtime.txt with --no-deps, then AutoConfig must import."""
         venv = self._create_venv(tmp_path, f"tok-{py_version}", py_version)
         r = self._pip_install(venv, "--no-deps", "-r", str(_NO_TORCH_RT))
         assert r.returncode == 0, f"Install failed: {r.stderr}"
@@ -543,7 +511,6 @@ class TestE2ETokenizersFix:
 
     @pytest.mark.parametrize("py_version", ["3.12", "3.13"])
     def test_torch_not_importable(self, tmp_path, py_version):
-        """In the no-torch scenario, torch should not be available."""
         venv = self._create_venv(tmp_path, f"no-torch-{py_version}", py_version)
         r = self._pip_install(venv, "--no-deps", "-r", str(_NO_TORCH_RT))
         assert r.returncode == 0, f"Install failed: {r.stderr}"
@@ -551,7 +518,7 @@ class TestE2ETokenizersFix:
         assert result.returncode != 0, "torch should NOT be importable"
 
     def test_negative_control_no_tokenizers(self, tmp_path):
-        """Drops tokenizers by package name, since an exact-line match misses any version-bounded entry."""
+        """An exact-line match would miss a version-bounded tokenizers entry."""
         venv = self._create_venv(tmp_path, "neg-ctrl", "3.12")
         req_no_tokenizers = tmp_path / "no-tokenizers.txt"
         req_no_tokenizers.write_text(
@@ -570,24 +537,19 @@ class TestE2ETokenizersFix:
 
 
 class TestInstallShNoTorchIntegration:
-    """Verify install.sh has the correct no-torch-runtime.txt wiring."""
-
     _sh = _read(_INSTALL_SH)
 
     def test_find_no_torch_runtime_exists(self):
         assert "_find_no_torch_runtime()" in self._sh
 
     def test_no_deps_invocation_for_migrated(self):
-        """Migrated path should use --no-deps -r."""
         assert '--no-deps -r "$_NO_TORCH_RT"' in self._sh
 
     def test_no_deps_invocation_for_fresh(self):
-        """Fresh install path should also use --no-deps -r."""
         count = self._sh.count('--no-deps -r "$_NO_TORCH_RT"')
         assert count >= 2, f"Expected >=2 no-deps -r invocations, found {count}"
 
     def test_mock_uv_skip_torch_reads_requirements(self, tmp_path):
-        """SKIP_TORCH=true blocks must call _find_no_torch_runtime."""
         skip_blocks = re.findall(
             r'if \[ "\$SKIP_TORCH" = true \].*?(?=\n    (?:else|elif|fi))',
             self._sh,
@@ -599,8 +561,6 @@ class TestInstallShNoTorchIntegration:
 
 @pytest.mark.e2e
 class TestE2EFullNoTorchSandbox:
-    """Creates venvs and installs the actual no-torch-runtime.txt."""
-
     @staticmethod
     def _create_venv(tmp_path: pathlib.Path, name: str) -> pathlib.Path:
         venv = tmp_path / name
@@ -631,7 +591,6 @@ class TestE2EFullNoTorchSandbox:
         )
 
     def test_autoconfig_succeeds(self, tmp_path):
-        """Install with --no-deps and verify AutoConfig imports (the bug fix)."""
         venv = self._create_venv(tmp_path, "full-no-torch")
         r = self._pip_install(venv, "--no-deps", "-r", str(_NO_TORCH_RT))
         assert r.returncode == 0, f"Install failed: {r.stderr}"
@@ -641,7 +600,6 @@ class TestE2EFullNoTorchSandbox:
         ), f"AutoConfig failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
 
     def test_torch_not_importable(self, tmp_path):
-        """With --no-deps, torch must not be pulled in."""
         venv = self._create_venv(tmp_path, "no-torch-check")
         r = self._pip_install(venv, "--no-deps", "-r", str(_NO_TORCH_RT))
         assert r.returncode == 0, f"Install failed: {r.stderr}"

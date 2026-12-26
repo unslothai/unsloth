@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** desktop web pages use per-tab native views for bot checks. macOS puts each page under the app's webview, so
- *  overlays draw over the live page; elsewhere native views cover the DOM, so overlays use snapshots. */
-
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { getLocale, translate } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
@@ -36,13 +33,9 @@ export { clearNativeBrowsingData, useNativeBrowser } from "./native-support";
 const EVENT = "unsloth-browser";
 const MAX_VIEWS = 4;
 const DOCK_GAP = 8;
-// keep the page visible during capture, but hide it without a snapshot after this timeout.
 const SNAPSHOT_WAIT_MS = 250;
-// Sonner toast width plus edge offsets, reserving a column beside the page.
 const TOAST_COLUMN = 380;
-// catch layout shifts that do not trigger resize observers.
 const RECHECK_MS = 300;
-// cap clickless tab creation across all pages, then require user confirmation.
 const NEW_TABS_PER_WINDOW = 3;
 const NEW_TAB_WINDOW_MS = 60_000;
 
@@ -54,7 +47,6 @@ type NativeEvent =
   | { kind: "newTab"; tabId: string; url: string }
   | { kind: "refused"; tabId: string; url: string }
   | { kind: "external"; tabId: string; url: string }
-  /** No `url`: the view was closed before it loaded. */
   | { kind: "failed"; tabId: string; url?: string | null; error: string }
   | { kind: "stopped"; tabId: string }
   | {
@@ -67,9 +59,8 @@ type NativeEvent =
       done: boolean;
       success: boolean;
       downloadId: string | null;
-      /** False when the file couldn't be marked as downloaded from the internet; null where nothing marks. */
+      /** False: not marked as from the internet; null: nothing marks. */
       marked?: boolean | null;
-      /** The downloadPrompt `id` it was asked under; null when refused before asking. */
       promptId?: string | null;
     }
   | { kind: "downloadPrompt"; tabId: string; url: string; site: string; name: string; id: string; saveAs: boolean }
@@ -80,23 +71,17 @@ type Bounds = { x: number; y: number; width: number; height: number; viewportWid
 const t = (key: TranslationKey, values?: InterpolationValues) => translate(key, values, getLocale());
 
 const views = new Map<string, number>();
-// Tabs this page has opened a view for. A download from any other tab started under the account
-// signed in before the last reload (an account switch reloads), so it isn't this account's to list.
+// Downloads from tabs not opened here belong to the pre-reload account; don't list them.
 const openedTabs = new Set<string>();
 let recency: string[] = [];
 const zooms = new Map<string, number>();
 const icons = new Map<string, string>();
-// What each view really shows, to return to after a refused address.
 const pages = new Map<string, { url: string; title: string; favicon: string | null }>();
-// Where a closed view's page had got to, so it reopens there rather than at the entry's address.
 const resume = new Map<string, { entry: number; url: string }>();
-// The entry each tab last failed to load.
 const failedLoads = new Map<string, number>();
 let newTabTimes: number[] = [];
-// The view on screen, as last shown; menus and dialogs over the page hide it.
 let shownView: string | null = null;
 const shownWaiters = new Set<() => void>();
-// Bumped when the panel unmounts, so a call still in flight leaves the closed views alone.
 let generation = 0;
 
 function page(tabId: string) {
@@ -116,7 +101,6 @@ function nativeErrorText(message: string): string {
   return message;
 }
 
-// The view's history closes with it: keep the page it reached as a tab entry, for Back.
 function keepReachedPage(tabId: string): void {
   const store = useBrowserStore.getState();
   const tab = store.tabs.find((candidate) => candidate.id === tabId);
@@ -134,7 +118,6 @@ function keepReachedPage(tabId: string): void {
   store.updateTab(tabId, { loading: false, nativeError: tab.nativeError });
 }
 
-// A view pruned while its tab is still on the granted origin keeps the grant, to reopen.
 function onLocalOrigin(tabId: string): boolean {
   const tab = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tabId);
   const entry = tab && currentEntry(tab);
@@ -170,14 +153,12 @@ function listenOnce(): void {
   );
 }
 
-// Prompts asked for beside a temporary chat: their downloads land later, often after the chat is gone.
 const temporaryDownloads = new Set<string>();
 
-// Per tab, whether its page began loading beside a temporary chat: in-page navigation makes no new entry.
-// A page's first load is its entry's, which may start long after the entry was made (a background tab).
+// Per tab: did the page start loading beside a temporary chat? First loads can lag their entry (background tab).
 const temporaryPages = new Map<string, boolean>();
 const pageEntries = new Map<string, BrowserEntry>();
-// Tabs mid-load: a redirect starts again within the same navigation, which keeps its state.
+// A redirect starts again within the same navigation and keeps its state.
 const loadingPages = new Set<string>();
 
 function notePageStart(tabId: string, entry: Extract<BrowserEntry, { kind: "web" }>): void {
@@ -186,7 +167,7 @@ function notePageStart(tabId: string, entry: Extract<BrowserEntry, { kind: "web"
   const store = useBrowserStore.getState();
   const tab = store.tabs.find((candidate) => candidate.id === tabId);
   if (tab && tab.chat !== store.chat) {
-    // Off-screen chat: a self-navigation keeps the page's own flag, not the shown chat's incognito.
+    // Off-screen chat: keep the page's own temporary flag, not the shown chat's.
     const own = entry.temporary === true;
     temporaryPages.set(tabId, fresh ? own : (temporaryPages.get(tabId) ?? own));
     return;
@@ -199,17 +180,15 @@ function pageTemporary(tabId: string, entry: BrowserEntry): boolean {
   return temporaryPages.get(tabId) ?? (entry.kind === "web" && entry.temporary === true);
 }
 
-/** One running download in the Downloads button, from approval until it ends. */
 const downloadKey = (promptId: string) => `native:${promptId}`;
 
-/** Always answered: an unanswered download would sit in staging until the app quits. */
+/** Always answer: an unanswered download sits in staging until the app quits. */
 function onDownloadPrompt(event: Extract<NativeEvent, { kind: "downloadPrompt" }>, tab: BrowserTab | undefined): void {
   const { id, url, site, name, saveAs } = event;
   const entry = tab ? currentEntry(tab) : null;
   if (useChatRuntimeStore.getState().incognito || (tab && entry && pageTemporary(tab.id, entry))) temporaryDownloads.add(id);
-  // The site asking is the page that started it, taken then (a later site's answer must not cover it); blob: counts as its creator. With no web origin yet, the opener or the address asked for.
+  // Take the starting page's site now, so a later site's answer can't cover it.
   const asking = downloadSiteOf(site) ? site : entry?.kind === "web" ? entry.from || entry.url : "";
-  // Picked from the context menu: the save dialog is the prompt, whatever the site's remembered answer.
   const decided =
     entry?.kind !== "web"
       ? Promise.resolve(false)
@@ -220,10 +199,9 @@ function onDownloadPrompt(event: Extract<NativeEvent, { kind: "downloadPrompt" }
   void decided
     .then(async (allow) => {
       if (!allow) temporaryDownloads.delete(id);
-      // Begun before deciding: a file that finished while the prompt was open lands at once.
+      // Begin before deciding, so a file finishing during the prompt lands at once.
       if (allow) beginDownload(key, name);
       await decideNativeDownload(id, allow, saveAs || useBrowserPrefsStore.getState().askWhereToSave);
-      // Still running: one that landed during the decide call has already said so.
       const { active, buttons } = useDownloadActivity.getState();
       if (allow && buttons === 0 && key in active) toast(t("browser.native.downloading", { name }));
     })
@@ -246,14 +224,14 @@ function onNativeEvent(event: NativeEvent): void {
     abandonDownload(downloadKey(event.promptId));
     return;
   }
-  // A download outlives its page: it often lands after the tab closed or moved on, and still belongs in history.
+  // A download still belongs in history after the tab closed.
   if (event.kind === "download") {
     if (openedTabs.has(event.tabId)) onDownload(event);
     return;
   }
   if (!tab) return;
   if (event.kind === "failed" && !event.url) {
-    // It never reached a page: what `pages` holds is the view it replaced.
+    // `pages` still holds the replaced view's page.
     pages.delete(tab.id);
     closeView(tab.id);
     store.updateTab(tab.id, { loading: false, nativeError: event.error });
@@ -280,7 +258,6 @@ function onNativeEvent(event: NativeEvent): void {
       page(tab.id).url = event.url;
       remember(tab.id, event.url);
       if (!event.loading) history.recordVisit(event.url, tab.title, temporary);
-      // A page that loads while parked would otherwise show its first (blank) frame.
       if (!event.loading) refreshCoveredPage(tab.id);
       break;
     case "title":
@@ -347,11 +324,10 @@ function onLoadFailed(tab: BrowserTab, entry: BrowserEntry, url: string, message
   });
 }
 
-// A page at work in a chat off screen opens its popups there, not over this chat's tabs.
 function openPopup(tab: BrowserTab, url: string): void {
   const store = useBrowserStore.getState();
   if (tab.chat !== store.chat) {
-    // The opener's temporary flag, not the shown chat's: a temporary page's popups stay out of history.
+    // Keeps a temporary page's popups out of history.
     const temporary = pageTemporary(tab.id, currentEntry(tab));
     store.openTabIn(tab.chat, url, { from: shownUrl(tab), background: true, temporary });
   } else store.openUrl(url, { newTab: true, from: shownUrl(tab) });
@@ -364,9 +340,7 @@ function promptPopup(tab: BrowserTab, url: string): void {
   });
 }
 
-/** Shown on the toolbar's Downloads button; toasts only when none is on screen. */
 function onDownload(event: Extract<NativeEvent, { kind: "download" }>): void {
-  // Refused before asking, it never ran: there's nothing to end, only a result to show.
   const key = event.promptId ? downloadKey(event.promptId) : `native:${event.tabId}:${event.url}`;
   if (!event.done) return;
   const temporary = event.promptId ? temporaryDownloads.delete(event.promptId) : false;
@@ -386,7 +360,6 @@ function onDownload(event: Extract<NativeEvent, { kind: "download" }>): void {
   else if (!shown) toast.error(t("browser.native.downloadFailed", { name: event.name }));
 }
 
-// Pages can ask in a loop: one prompt on screen, replaced at most once a second.
 const PROMPT_ID = "browser-native-prompt";
 const PROMPT_INTERVAL_MS = 1000;
 let lastPrompt = Number.NEGATIVE_INFINITY;
@@ -398,13 +371,12 @@ function prompt(message: string, action: { label: string; onClick: () => void })
   toast(message, { id: PROMPT_ID, action });
 }
 
-/** Keyed by the entry the view holds; blob: and data: pages are not remembered. */
 function remember(tabId: string, url: string): void {
   const entry = views.get(tabId);
   if (entry !== undefined && /^https?:/i.test(url)) resume.set(tabId, { entry, url });
 }
 
-// Past URL_POLL (browser_webview.rs): a router's title can precede its address, and would rename the page it left.
+// Exceeds URL_POLL (browser_webview.rs): a router's title can precede its address.
 const TITLE_SETTLE_MS = 1000;
 const titleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -450,7 +422,6 @@ export function focusPage(tabId: string): void {
   void call("browser_view_action", { tabId, action: "focus" }).catch(() => undefined);
 }
 
-/** Gives key focus back to the panel's webview. */
 export function focusPanel(tabId: string): Promise<void> {
   if (!views.has(tabId)) return Promise.resolve();
   return call("browser_view_action", { tabId, action: "blur" }).catch(() => undefined);
@@ -473,7 +444,6 @@ export function hasNativeView(tabId: string): boolean {
   return views.has(tabId);
 }
 
-/** Last shown bounds of `tabId`'s view, in window coordinates. */
 export function nativeViewBounds(tabId: string): Bounds | null {
   return viewBounds.get(tabId) ?? null;
 }
@@ -483,20 +453,15 @@ export async function nativeFind(tabId: string, query: string, backwards: boolea
   return call<boolean>("browser_view_find", { tabId, query, backwards }).catch(() => false);
 }
 
-// Snapshot mode: any of these over the page covers it.
-// `data-native-cover`: panel UI over the page, e.g. an annotation comment.
 const OVERLAY_SELECTOR =
   '[data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], [data-slot$="-overlay"], [data-sonner-toast], [data-native-cover], .find-bar-surface';
-// Layered mode: menus and dialogs take all page input, so an outside click closes them.
 const BLOCKING_SELECTOR =
   '[data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], [data-slot$="-overlay"], [data-native-cover]';
 const MENU_SELECTOR = "[data-radix-popper-content-wrapper]";
-// Layered mode: these take input only within their own rect. Lasting panels and rail cards stay out of
-// snapshot mode, which would freeze the page while they show.
 const CLICKABLE_SELECTOR =
   "[data-sonner-toast], .find-bar-surface, [data-native-clickable], [data-native-rail] > *";
 
-// Whether pages sit under the app's webview (macOS); null until the backend answers.
+// macOS puts pages under the app webview; null until the backend answers.
 let layered: boolean | null = null;
 let layeredAsked: Promise<boolean> | null = null;
 
@@ -512,15 +477,12 @@ function intersects(a: DOMRect, b: DOMRect): boolean {
 }
 
 const TOOLTIP = '[role="tooltip"]';
-// Hover cards close on their own once the pointer leaves, like tooltips.
 const HOVER_ONLY = '[role="tooltip"], [data-slot="hover-card-content"]';
 
-/** Boxes of `selector` over `rect` (anywhere when null), minus those holding `skip`. */
 function overlays(selector: string, rect: DOMRect | null, skip: string | null = TOOLTIP): DOMRect[] {
   const boxes: DOMRect[] = [];
   for (const element of outsideThread(selector)) {
     if (element.closest("[data-native-page]")) continue;
-    // The dialog the browser opens in over compare, projects and phones holds the page, not covers it.
     if (element.querySelector("[data-native-page]")) continue;
     if (skip && element.querySelector(skip)) continue;
     const box = element.getBoundingClientRect();
@@ -531,7 +493,6 @@ function overlays(selector: string, rect: DOMRect | null, skip: string | null = 
 
 const BACKDROP_SELECTOR = '[data-slot$="-overlay"]';
 
-/** Dimming backdrops only: under a clear one (a panel drag, chat search) an early park shows blank. */
 function behindBackdrop(rect: DOMRect): boolean {
   return outsideThread(OVERLAY_SELECTOR).some(
     (element) =>
@@ -548,8 +509,7 @@ function covering(rect: DOMRect): "none" | "tooltip" | "other" {
   return overlays(OVERLAY_SELECTOR, rect, null).length > 0 ? "tooltip" : "none";
 }
 
-// A page covered only by a tooltip stays parked this long after it closes (or until the pointer
-// reaches the page), so hovering along the toolbar captures once, not per button.
+// Hold a tooltip-covered page parked briefly, so toolbar hovering captures once.
 const TOOLTIP_HOLD_MS = 250;
 let tooltipHold = 0;
 
@@ -565,7 +525,6 @@ type Input = { blocked: boolean; exclude: Bounds[] };
 const NO_INPUT: Input = { blocked: false, exclude: [] };
 
 function panelInput(rect: DOMRect, area: DOMRect | null): Input {
-  // A menu away from the page owns it too, so a click on the page closes the menu, as anywhere else.
   if (overlays(BLOCKING_SELECTOR, rect).length > 0 || overlays(MENU_SELECTOR, null, HOVER_ONLY).length > 0) {
     return { blocked: true, exclude: [] };
   }
@@ -576,8 +535,6 @@ function panelInput(rect: DOMRect, area: DOMRect | null): Input {
     height: Math.ceil(box.height) + 1,
     viewportWidth: window.innerWidth,
   }));
-  // The page view past the panel's edge, painted over by the app (holeClip): after a split drag it
-  // keeps its old frame until the resize lands, and input there belongs to the chat it sits under.
   const frame = shownBounds ?? { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
   const left = Math.max(rect.left, area?.left ?? rect.left);
   const right = Math.min(rect.right, area?.right ?? rect.right);
@@ -595,7 +552,7 @@ function panelInput(rect: DOMRect, area: DOMRect | null): Input {
   return { blocked: false, exclude };
 }
 
-// Empty, so the first sync after a reload clears a menu's block the backend kept.
+// Starts empty so a reload clears a block the backend kept.
 let sentInput = "";
 
 // Sent directly, not queued, so a menu owns the page as soon as it opens.
@@ -608,7 +565,6 @@ function sendInput(input: Input): void {
   if (input.blocked !== wasBlocked) lendKeys(input.blocked);
 }
 
-// A menu or dialog opened while the page holds the keys takes them, and returns them on close.
 let lentFrom: { tabId: string; active: Element | null } | null = null;
 
 function lendKeys(blocked: boolean): void {
@@ -623,7 +579,6 @@ function lendKeys(blocked: boolean): void {
   if (!lent) return;
   requestAnimationFrame(() => {
     const active = document.activeElement;
-    // Not to a tab switched away from meanwhile: its view is hidden.
     if (lent.tabId !== shownView) return;
     if (active === null || active === document.body || active === lent.active) focusPage(lent.tabId);
   });
@@ -632,18 +587,15 @@ function lendKeys(blocked: boolean): void {
 const HOLE_ATTRIBUTE = "data-native-hole";
 const HOLE_VARS = ["--native-hole-x", "--native-hole-y", "--native-hole-w", "--native-hole-h"] as const;
 let holed: HTMLElement[] = [];
-// In the floating window a fixed background misses the page: cut in the node's own box, backgrounds only.
+// In a floating window a fixed background misses the page, so cut in the node's box.
 const LOCAL_ATTRIBUTE = "data-native-hole-local";
 let local: HTMLElement[] = [];
-// The wallpaper is no ancestor of the page, so it is masked instead.
 const MASK_ATTRIBUTE = "data-native-hole-mask";
 let masked: HTMLElement[] = [];
 let holeSignature = "";
 let holeTab: string | null = null;
 let holeBounds: Bounds | null = null;
-// A split drag pins the page at its old width, so as the panel shrinks the view overflows the
-// handle; resizing it every frame would relayout the page, so on a layered page the app draws over
-// it, cutting the hole no wider than the panel.
+// While a split drag pins the page wider, the app paints over the overflow on a layered page.
 let holeClip: DOMRect | null = null;
 
 function paints(computed: CSSStyleDeclaration): boolean {
@@ -663,9 +615,7 @@ function openHole(tabId: string, bounds: Bounds): void {
   if (!markHole() && moved) placeHole();
 }
 
-// Set per holed node, not the root, since the vars do not inherit. Under the app's interface zoom WebKit
-// scales registered <length> vars by that zoom twice, so the vars are divided by it; the plain lengths
-// cutAt writes (which win) are scaled once, so dividing them too cut a zoomed-out page's left and top.
+// WebKit scales registered <length> vars by app zoom twice, but plain lengths once.
 function placeHole(): void {
   if (!holeBounds) return;
   const zoom = getAppliedInterfaceZoom() || 1;
@@ -678,10 +628,9 @@ function placeHole(): void {
     HOLE_VARS.forEach((name, index) => node.style.setProperty(name, `${values[index]}px`));
     cutAt(node, "background", rect[0], rect[1], rect[2], rect[3]);
   }
-  // No zoom correction: neither a mask nor a box-local cut is a fixed background.
   for (const node of [...local, ...masked]) {
     const box = node.getBoundingClientRect();
-    // Untrimmed: a node that grows later (the chat as its panel floats) kept the old edge.
+    // Untrimmed: a node that grows later would keep the old edge.
     const x = rect[0] - box.left;
     const y = rect[1] - box.top;
     const [width, height] = [rect[2], rect[3]];
@@ -700,7 +649,7 @@ const CUT_PROPERTIES = [
   "-webkit-mask-size",
 ] as const;
 
-/** Also as lengths: WebKit doesn't repaint a background or mask when only registered vars change. */
+/** WebKit doesn't repaint backgrounds or masks when only registered vars change. */
 function cutAt(node: HTMLElement, kind: "background" | "mask", x: number, y: number, width: number, height: number): void {
   const right = x + width;
   const bottom = y + height;
@@ -713,22 +662,19 @@ function cutAt(node: HTMLElement, kind: "background" | "mask", x: number, y: num
   }
 }
 
-/** Re-reads background colors when the chain, its classes or the theme change; true if it did. */
 function markHole(): boolean {
   const element = holeTab ? placeholder(holeTab) : null;
   if (!element) return false;
   const chain: HTMLElement[] = [];
   for (let node: HTMLElement | null = element; node; node = node.parentElement) chain.push(node);
-  // Theme: html classes, palette and inline color vars, minus our own.
   const root = document.documentElement;
   const theme = (root.style.cssText ?? "").replace(/--native-hole-[^;]*;?/g, "");
-  // Ancestors only, no document scan: this runs on every recheck.
   const layers = chain
     .filter((node) => node.hasAttribute?.("data-wallpaper-workspace") || node.hasAttribute?.("data-chat-content-root"))
     .flatMap((node) => [...(node.children ?? [])].filter((child): child is HTMLElement => child.classList.contains("chat-wallpaper")));
   layers.push(...floatingUnderlay(chain), ...modalUnderlay(chain));
   const signature = `${root.dataset.palette}|${theme}|${chain.map((node) => node.className).join("|")}|${layers.length}`;
-  // A node can start painting later with no class change (just floated): uncut, the page stayed white.
+  // A node can start painting with no class change; uncut, the page stays white.
   const missed = chain.some((node) => !node.hasAttribute?.(HOLE_ATTRIBUTE) && paints(getComputedStyle(node)));
   if (signature === holeSignature && !missed && [...holed, ...masked].every((node) => node.isConnected)) return false;
   unmarkHole();
@@ -747,12 +693,11 @@ function markHole(): boolean {
   for (const node of holed) node.setAttribute(HOLE_ATTRIBUTE, "");
   for (const node of local) node.setAttribute(LOCAL_ATTRIBUTE, "");
   for (const node of masked) node.setAttribute(MASK_ATTRIBUTE, "");
-  // Mid theme switch everything can read transparent: retry next sync.
+  // Mid theme switch all can read transparent: retry next sync.
   if (holed.length === 0) holeSignature = "";
   return true;
 }
 
-/** The chat under a floating page is no ancestor of it, so its boxes are masked too. */
 function floatingUnderlay(chain: HTMLElement[]): HTMLElement[] {
   const floating = chain.findIndex((node) => node.hasAttribute?.(FLOATING_ATTRIBUTE));
   if (floating < 0) return [];
@@ -773,7 +718,7 @@ function modalUnderlay(chain: HTMLElement[]): HTMLElement[] {
   let level = 0;
   for (const node of chain.slice(modal)) {
     level = stackLevel(getComputedStyle(node)) ?? level;
-    // Earlier siblings paint below it unless raised over it (rail, monitor); later ones draw over the page.
+    // Earlier siblings paint below unless z-raised; later ones draw over the page.
     for (let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
       if (zIndex(getComputedStyle(sibling)) <= level) under.push(sibling as HTMLElement);
     }
@@ -786,7 +731,6 @@ function zIndex(computed: CSSStyleDeclaration): number {
   return computed.position && computed.position !== "static" && Number.isFinite(z) ? z : 0;
 }
 
-// null: the node starts no stacking context.
 function stackLevel(computed: CSSStyleDeclaration): number | null {
   if (computed.position && computed.position !== "static" && computed.zIndex !== "auto") return zIndex(computed);
   if (computed.position === "fixed" || computed.position === "sticky") return 0;
@@ -817,7 +761,7 @@ function closeHole(): void {
   unmarkHole();
 }
 
-/** The panel body: the parent of the outermost page box (two nested boxes carry the attribute). */
+/** Nested boxes carry data-browser-page, so take the outermost's parent. */
 function panelArea(element: HTMLElement): HTMLElement | null {
   let page = element.closest("[data-browser-page]");
   for (let outer = page?.parentElement?.closest("[data-browser-page]"); outer; outer = outer.parentElement?.closest("[data-browser-page]")) {
@@ -826,9 +770,7 @@ function panelArea(element: HTMLElement): HTMLElement | null {
   return page?.parentElement ?? null;
 }
 
-/** Re-cuts the hole when the panel's edges move; cheap, so it runs every frame of a drag. */
 function clipHole(element: HTMLElement | null): void {
-  // Docked only: in a floating window this chopped the cut at a stale panel edge.
   const docked = element && layered && !element.closest?.(`[${FLOATING_ATTRIBUTE}]`);
   const area = docked ? panelArea(element)?.getBoundingClientRect() ?? null : null;
   const same = area && holeClip ? area.left === holeClip.left && area.right === holeClip.right : area === holeClip;
@@ -839,13 +781,12 @@ function clipHole(element: HTMLElement | null): void {
 
 function visibleRect(element: HTMLElement): DOMRect | null {
   let rect = element.getBoundingClientRect();
-  // A native view isn't clipped by the DOM: trim it to the page area (overflowed while pinned).
+  // A native view isn't clipped by the DOM, so trim it to the page area.
   const area = element.closest("[data-browser-page]")?.parentElement?.getBoundingClientRect();
   if (area) {
     const left = Math.max(rect.left, area.left);
     rect = new DOMRect(left, rect.top, Math.min(rect.right, area.right) - left, rect.height);
   }
-  // A native page above the app would intercept drags on the sidebar's resize handle.
   if (!layered && !floats(element)) {
     const handle = outsideThread('[data-slot="sidebar-resize-handle"]')[0]?.getBoundingClientRect();
     if (handle && handle.left <= rect.left && intersects(handle, rect)) {
@@ -855,7 +796,6 @@ function visibleRect(element: HTMLElement): DOMRect | null {
   }
   if (rect.width < 2 || rect.height < 2) return null;
   let bottom = rect.bottom;
-  // `data-native-inset`: panel UI below the page, e.g. the annotate bar.
   for (const dock of outsideThread(
     ".chat-full-view-dock, .chat-full-view-dock-minimized, [data-native-inset]",
   )) {
@@ -875,10 +815,8 @@ function placeholder(tabId: string): HTMLElement | null {
 
 let toastInset: string | null = null;
 
-// native views cover DOM toasts, so reserve a left column when the page reaches the right edge or Run settings.
 function insetToasts(rect: DOMRect | null): void {
   const style = cornerInsets.style;
-  // read the inline value set by watchChatSettingsInset; it is absent when the panel is closed or the row is narrow.
   const settings = Number.parseFloat(style.getPropertyValue(CHAT_SETTINGS_INSET_VAR)) || 0;
   const room = rect && rect.right >= window.innerWidth - settings - 2 && rect.left >= TOAST_COLUMN;
   const next = room ? `${Math.round(window.innerWidth - rect.left)}px` : null;
@@ -955,7 +893,6 @@ function pruneViews(shown: string | null): void {
   }
 }
 
-/** A page view on screen has the keys: the app's document lost focus to it, not to another window. */
 export function nativePageHasKeys(): boolean {
   return shownView !== null && !document.hasFocus();
 }
@@ -965,7 +902,6 @@ function setShownView(tabId: string | null): void {
   for (const wake of [...shownWaiters]) wake();
 }
 
-/** Resolves true once `tabId`'s view is on screen (a menu over it has closed), false on timeout. */
 export function whenNativeViewShown(tabId: string, timeoutMs = 1500): Promise<boolean> {
   if (shownView === tabId) return Promise.resolve(true);
   return new Promise((resolve) => {
@@ -980,21 +916,16 @@ export function whenNativeViewShown(tabId: string, timeoutMs = 1500): Promise<bo
   });
 }
 
-// keep the last frame on the placeholder so overlays do not leave the panel blank.
 let snapshot: { tabId: string; element: HTMLElement; url: string } | null = null;
 let shownBounds: Bounds | null = null;
 const viewBounds = new Map<string, Bounds>();
 
-// Pages kept open while their chat is off screen: the agent at work in another chat. Newest last;
-// past the cap the oldest closes (and reopens where it got to, like any pruned view).
 const MAX_BACKGROUND = 3;
 let background: string[] = [];
 const openingInBackground = new Set<string>();
 let watchingBackground = false;
-// A panel is mounted (startNativeViews running), which prunes and closes hidden pages itself.
 let panelUp = false;
 
-/** Keeps `tabId`'s page open, and following its tab, while the panel shows another chat or none. */
 export function keepInBackground(tabId: string): void {
   background = [...background.filter((id) => id !== tabId), tabId];
   while (background.length > MAX_BACKGROUND) {
@@ -1009,13 +940,11 @@ export function keepInBackground(tabId: string): void {
   syncBackground();
 }
 
-/** The page can close with the panel again; with no panel up, it closes now. */
 export function releaseBackground(tabId: string): void {
   background = background.filter((id) => id !== tabId);
   if (!panelUp && tabId !== shownView && views.has(tabId)) closeView(tabId);
 }
 
-/** Opens or moves each kept page its tab no longer matches; the panel owns the one it shows. */
 function syncBackground(): void {
   if (background.length === 0) return;
   const tabs = new Map(useBrowserStore.getState().tabs.map((tab) => [tab.id, tab]));
@@ -1069,23 +998,19 @@ async function openInBackground(tabId: string, url: string, key: number): Promis
       recency = [...recency.filter((id) => id !== tabId), tabId];
     }
     views.set(tabId, key);
-    // The load can fail before the call returns.
     if (failedLoads.get(tabId) !== key && useBrowserStore.getState().tabs.find((tab) => tab.id === tabId)?.nativeError) {
       useBrowserStore.getState().updateTab(tabId, { nativeError: null });
     }
   } catch (cause) {
     useBrowserStore.getState().updateTab(tabId, { loading: false, nativeError: error(cause) });
-    // Not retried here: the agent's next action asks again.
     background = background.filter((id) => id !== tabId);
   } finally {
     openingInBackground.delete(tabId);
   }
-  // Let go (run over, tab closed, cap) while it opened: nothing owns it now.
   if (!background.includes(tabId) && !panelUp && tabId !== shownView && views.has(tabId)) closeView(tabId);
   syncBackground();
 }
 
-/** True once `tabId`'s page is open (a kept page reopening after the cap closed it), false after `timeoutMs`. */
 export async function whenViewOpen(tabId: string, timeoutMs = 5000): Promise<boolean> {
   const until = Date.now() + timeoutMs;
   while (!views.has(tabId) || openingInBackground.has(tabId)) {
@@ -1107,7 +1032,6 @@ function clearSnapshot(): void {
 
 let paintToken = 0;
 
-/** True when the placeholder shows a snapshot of `tabId` (a fresh one if `fresh`); only the newest call paints. */
 async function paintSnapshot(tabId: string, fresh = false): Promise<boolean> {
   const shows = () => !fresh && snapshot?.tabId === tabId;
   const bounds = shownBounds;
@@ -1122,14 +1046,12 @@ async function paintSnapshot(tabId: string, fresh = false): Promise<boolean> {
   ]);
   if (!png?.byteLength || !current()) return shows();
   const url = URL.createObjectURL(new Blob([png], { type: "image/png" }));
-  // Decode before hiding the view, or the placeholder flashes blank.
   const image = new Image();
   image.src = url;
   if (!(await image.decode().then(() => true, () => false)) || !current()) {
     URL.revokeObjectURL(url);
     return shows();
   }
-  // align snapshots to the visible native bounds because the chat dock can shorten the view.
   const box = element.getBoundingClientRect();
   element.style.backgroundImage = `url(${url})`;
   element.style.backgroundPosition = `${bounds.x - box.left}px ${bounds.y - box.top}px`;
@@ -1140,19 +1062,17 @@ async function paintSnapshot(tabId: string, fresh = false): Promise<boolean> {
   return true;
 }
 
-// Covered views are parked off-window instead of hidden: a hidden view stops painting and returns blank.
+// Covered views park off-window: a hidden view stops painting and returns blank.
 let parkedView: string | null = null;
 
 function parkable(tabId: string): boolean {
   return views.has(tabId) && shownBounds !== null && (shownView === tabId || parkedView === tabId);
 }
 
-// Failed captures retry on later syncs; past this the page parks blank, or a busy one stays over the menu.
 const COVER_TRIES = 3;
 let coverFails = 0;
 let coverRetry = 0;
 
-// A parked page whose snapshot missed a change (a zoom), until a capture lands.
 let staleSnapshot: string | null = null;
 
 function retryCover(): void {
@@ -1171,12 +1091,10 @@ async function coverView(tabId: string, zoom: number, bounds: Bounds, modal: boo
     }
     await call("browser_view_show", { tabId, bounds: shownBounds, parked: true });
     parkedView = tabId;
-    // A parked page still paints: capture it again below.
     staleSnapshot = painted ? null : tabId;
     coverFails = 0;
     setShownView(null);
   }
-  // A resize while covered: park at the new size and capture again, or the snapshot keeps the old frame.
   if (JSON.stringify(bounds) !== JSON.stringify(shownBounds)) {
     shownBounds = bounds;
     viewBounds.set(tabId, bounds);
@@ -1195,7 +1113,6 @@ async function coverView(tabId: string, zoom: number, bounds: Bounds, modal: boo
   } else retryCover();
 }
 
-/** Re-snapshots a covered page after it changes, e.g. a find step. */
 export function refreshCoveredPage(tabId: string): void {
   if (parkedView !== tabId) return;
   staleSnapshot = tabId;
@@ -1208,7 +1125,7 @@ export function refreshCoveredPage(tabId: string): void {
   });
 }
 
-// The page's picture while its floating window moves: a child, as the placeholder's background is the cut's fill.
+// The drag picture is a child because the placeholder's background is the cut's fill.
 let dragShot: {
   tabId: string;
   url: string;
@@ -1239,21 +1156,18 @@ async function captureForDrag(tabId: string): Promise<void> {
   if (wasShown || parkedView === tabId) showDragShot();
 }
 
-// The box is fractional, so its rounded size moves by a pixel with the window.
 function sameSize(a: Bounds | null, b: Bounds | null): boolean {
   return !!a && !!b && Math.abs(a.width - b.width) <= 2 && Math.abs(a.height - b.height) <= 2;
 }
 
 function showDragShot(): void {
   const page = dragShot ? placeholder(dragShot.tabId) : null;
-  // Taken at another size (before it floated): stretched, it flickered.
   if (!dragShot || !page || dragShot.shown || !sameSize(dragShot.size, shownBounds)) return;
-  // The decoded image, not a CSS background: WebKit re-decoded that while the window moved.
+  // An img, since WebKit re-decodes a CSS background while the window moves.
   Object.assign(dragShot.image.style, {
     position: "absolute",
     left: "0",
     top: "0",
-    // Its own proportions: scales with the window like the page, cropped, never stretched.
     width: dragShot.layoutWidth ? `${dragShot.layoutWidth}px` : "100%",
     height: "auto",
     pointerEvents: "none",
@@ -1284,7 +1198,6 @@ function floats(element: HTMLElement): boolean {
   return element.closest?.(`[${FLOATING_ATTRIBUTE}]`) != null;
 }
 
-/** Kept marked, so the app isn't restyled (a flash). */
 function shutHole(): void {
   if (holeBounds && (holeBounds.width > 0 || holeBounds.height > 0)) {
     holeBounds = { ...holeBounds, width: 0, height: 0 };
@@ -1297,7 +1210,6 @@ function coverForDrag(tabId: string): void {
   if (dragShot?.tabId === tabId) showDragShot();
 }
 
-// A dropped page redraws a moment after it lands (its off-window tiles may be gone): the picture stays till then.
 const DROP_HOLD_MS = 400;
 let dropTimer = 0;
 
@@ -1306,13 +1218,12 @@ function clearDragShotAfterDrop(): void {
   dropTimer = window.setTimeout(() => {
     if (parkedView !== null || movingWindow()) return;
     hideDragShot();
-    // No hover capture comes before the next drag, and a page that just floated has none at its size.
     const page = shownView ? placeholder(shownView) : null;
     if (shownView && page && floats(page)) void captureForDrag(shownView);
   }, DROP_HOLD_MS);
 }
 
-// Started outside the apply pump: applyView waits for it, or it could undo a quick drop's restore.
+// applyView must await this, or it could undo a quick drop's restore.
 let parking: { tabId: string; done: Promise<void> } | null = null;
 
 function parkForDrag(tabId: string): Promise<void> {
@@ -1342,9 +1253,7 @@ async function applyView(desired: Desired): Promise<void> {
   }
   if (!desired || "covered" in desired) {
     closeHole();
-    // keep the snapshot if an overlay reopens during capture.
     if (snapshot?.tabId !== desired?.tabId) clearSnapshot();
-    // Another tab under a lasting cover (the find bar): show it first so it can be captured, not left blank.
     if (desired && !parkable(desired.tabId)) {
       const { tabId, url, entry, zoom, bounds } = desired;
       await applyView({ tabId, url, entry, zoom, bounds });
@@ -1370,7 +1279,7 @@ async function applyView(desired: Desired): Promise<void> {
   };
   try {
     openedTabs.add(tabId);
-    // Zoomed while hidden, so the page isn't seen at the old scale (on top: parked here; layered: cut shut).
+    // Zoom while hidden or cut shut, so the page isn't seen at the old scale.
     const rezoom = existed && loaded === entry && (zooms.get(tabId) ?? 1) !== zoom;
     const resized = JSON.stringify(bounds) !== JSON.stringify(shownBounds);
     if (rezoom && !layered && shownView === tabId && resized) {
@@ -1399,12 +1308,10 @@ async function applyView(desired: Desired): Promise<void> {
       await call("browser_view_zoom", { tabId, zoom });
       if (stale()) return;
     }
-    // After the move, so hole and page update together.
     if (layered) openHole(tabId, bounds);
     shownBounds = bounds;
     viewBounds.set(tabId, bounds);
     setShownView(tabId);
-    // record the entry after navigation succeeds so failures remain retryable.
     if (existed && (loaded !== entry || retries(tabId, entry))) {
       await navigateView(tabId, url, entry);
       if (stale()) return;
@@ -1425,7 +1332,7 @@ async function applyView(desired: Desired): Promise<void> {
   recency = [...recency.filter((id) => id !== tabId), tabId];
 }
 
-// One call in flight; only the newest state waits, so a drag cannot queue stale bounds.
+// One call in flight, newest state waits, so drags can't queue stale bounds.
 let running = false;
 let pending: { desired: Desired } | null = null;
 
@@ -1447,7 +1354,6 @@ function apply(desired: Desired): void {
   pump();
 }
 
-// A clear closed every page: forget them, keeping where each tab got to, and show them again.
 let epoch = 0;
 onNativeViewsClosed(() => {
   for (const tabId of [...views.keys()]) keepReachedPage(tabId);
@@ -1469,7 +1375,6 @@ onNativeViewsClosed(() => {
 });
 
 const MOTION_EVENTS = ["transitionrun", "transitionend", "animationstart", "animationend"] as const;
-// Past Sonner's 400 ms slide.
 const MOTION_MS = 500;
 let motionUntil = 0;
 
@@ -1480,7 +1385,6 @@ export function startNativeViews(): () => void {
   let sent = "";
   let resized: HTMLElement | null = null;
   let resizedArea: HTMLElement | null = null;
-  // The panel resizing (a split drag) only re-cuts the hole: no full sync, no call to the view.
   const areaObserver = new ResizeObserver(() => clipHole(resized));
   const resizeObserver = new ResizeObserver(() => schedule());
 
@@ -1493,10 +1397,8 @@ export function startNativeViews(): () => void {
     if (desired && movingWindow() && desired.tabId === shownView) coverForDrag(desired.tabId);
     pruneViews(desired?.tabId ?? null);
     const element = desired ? placeholder(desired.tabId) : null;
-    // Docked <-> floating: the old cut showed the page through the chat until it moved.
     if (layered !== null && element && resized && element !== resized && desired?.tabId === shownView && floats(element) !== floats(resized)) {
       if (layered) shutHole();
-      // The chat's panels animate and the window's backgrounds paint late: re-cut every frame.
       motionUntil = performance.now() + MOTION_MS;
     }
     if (element !== resized) {
@@ -1508,7 +1410,6 @@ export function startNativeViews(): () => void {
       resized = element;
     }
     clipHole(element);
-    // Boxes under the cut resize on their own (the chat as its panel floats).
     placeHole();
     if (performance.now() < motionUntil) schedule();
     const key = JSON.stringify([epoch, coverRetry, desired]);
@@ -1521,7 +1422,6 @@ export function startNativeViews(): () => void {
   };
 
   const unsubscribe = useBrowserStore.subscribe(schedule);
-  // The zoom lands after the resize it causes is measured, so the hole is placed again then.
   const unzoom = subscribeAppliedInterfaceZoom(() => {
     placeHole();
     schedule();
@@ -1530,7 +1430,7 @@ export function startNativeViews(): () => void {
   overlays.observe(document.body, { childList: true });
   overlays.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-palette"] });
   window.addEventListener("resize", schedule);
-  // Clickable overlays and covers slide in without a body mutation: measure them every frame while they move.
+  // Clickable overlays and covers can slide in without a body mutation; measure every frame while they move.
   const moved = (event: Event) => {
     if (!(event.target as Element | null)?.closest?.(`${CLICKABLE_SELECTOR}, [data-native-cover]`)) return;
     motionUntil = performance.now() + MOTION_MS;
@@ -1544,15 +1444,12 @@ export function startNativeViews(): () => void {
     }
   };
   document.addEventListener("pointerover", reachedPage, true);
-  // A dragged or resized panel ends where the pointer lets go.
   document.addEventListener("pointerup", schedule, true);
-  // A layered page follows the floating window; one on top waits for the drop (see sync).
   const floatingMoved = () => {
-    // In the move's own frame (a sync is a frame late); on top of the app nothing syncs mid-gesture.
     if (shownView && movingWindow()) {
       const tabId = shownView;
       coverForDrag(tabId);
-      // Outside apply: forgotten, or a gesture ending where it started never shows the page again.
+      // Reset, or a gesture ending where it started never shows the page again.
       sent = "";
       if (!layered && parkable(tabId)) void parkForDrag(tabId);
     }
@@ -1583,8 +1480,7 @@ export function startNativeViews(): () => void {
     window.clearInterval(interval);
     panelUp = false;
     tooltipHold = 0;
-    // close pages because hidden native views keep scripts and media running; a page at work
-    // in the background is only hidden.
+    // Close pages, as hidden native views keep running scripts and media; a page at work is only hidden.
     generation += 1;
     pending = null;
     parkedView = null;

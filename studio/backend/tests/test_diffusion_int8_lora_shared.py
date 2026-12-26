@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A baked LoRA on an int8 load keeps the shared rotation + act quant paths: ``shared_rotq_linears`` takes PEFT LoRA
-layers (base GEMM on the shared quant, then the adapters exactly as PEFT adds them), and the Z-Image QKV / MLP
-gates look through the wrapper. CPU: PEFT layers on plain Linears, the GPU GEMM stubbed."""
-
 from __future__ import annotations
 
 import pytest
@@ -65,24 +61,31 @@ def test_lora_split_refuses_a_hooked_wrapper():
     assert gemm.lora_split(root.a) is None
 
 
+@pytest.mark.parametrize("epilogue", [False, True])
 @pytest.mark.parametrize("adapters", [("one",), ("one", "two")])
-def test_lora_output_is_the_wrapper_forward_bit_for_bit(adapters):
+def test_lora_output_is_the_wrapper_forward_bit_for_bit(monkeypatch, adapters, epilogue):
+    from core.inference import diffusion_lora_addmm as addmm
+    from peft.tuners.lora.layer import Linear
+
+    # An earlier test may have left Studio's epilogue installed on PEFT's forward.
+    monkeypatch.setattr(
+        Linear, "forward", getattr(Linear.forward, "_unsloth_original", Linear.forward)
+    )
+    if epilogue:
+        assert addmm.install()
     root = _wrapped(adapters = adapters)
     x = torch.randn(3, 5, 16)
     for m in (root.a, root.b):
         base, names = gemm.lora_split(m)
         assert names == adapters
-        # PEFT's own forward, even if diffusion_lora_addmm.install() patched the class earlier in this process.
-        forward = type(m).forward
-        forward = getattr(forward, "_unsloth_original", forward)
         with torch.no_grad():
-            want = forward(m, x)
+            want = m(x)
+            before = addmm.CALLS[0]
             got = gemm.lora_output(m, names, x, base(x))
-        assert torch.equal(want, got)
+        assert torch.equal(want, got) and addmm.CALLS[0] - before == epilogue
 
 
 def _stub_shared(monkeypatch, root):
-    """Bases count as swapped rotated int8 Linears whose shared GEMM is their own forward."""
     bases = {id(root.a.base_layer), id(root.b.base_layer)}
     calls = []
 
@@ -96,7 +99,7 @@ def _stub_shared(monkeypatch, root):
         calls.append(linears)
         return [m(x) for m in linears]
 
-    # the inner (bases) call reaches the stub; the outer one is the code under test
+    # The inner (bases) call reaches the stub; the outer one is under test.
     real = gemm.shared_rotq_linears
 
     def dispatch(

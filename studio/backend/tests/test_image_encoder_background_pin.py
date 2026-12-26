@@ -18,6 +18,12 @@ _BACKEND = pathlib.Path(__file__).resolve().parents[1]
 _CUDA = torch.cuda.is_available()
 
 
+@pytest.fixture(autouse = True)
+def _no_windows_slabs(monkeypatch):
+    """The slabs need a card; the tests about them switch them on."""
+    monkeypatch.setenv(dm.BACKGROUND_PIN_SLABS_ENV, "0")
+
+
 @pytest.fixture
 def budget(monkeypatch):
     for name in (
@@ -102,6 +108,79 @@ def test_no_deferral_without_the_registered_pin_or_on_an_integrated_gpu(wanted, 
     monkeypatch.setattr(dm, "_fast_pin_supported", lambda *_a, **_k: True)
     monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: False)
     assert not dm._encoder_background_pin_wanted(wanted)
+
+
+def test_native_windows_defers_into_slabs_and_its_kill_switches_restore_the_up_front_pin(
+    wanted, monkeypatch
+):
+    monkeypatch.setattr(dm, "_fast_pin_supported", lambda *_a, **_k: False)
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
+    monkeypatch.setattr(dm.sys, "platform", "win32")
+    monkeypatch.delenv(dm.BACKGROUND_PIN_SLABS_ENV, raising = False)
+    assert dm._encoder_background_pin_wanted(wanted)
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: True)  # Windows ROCm, or switched off
+    assert not dm._encoder_background_pin_wanted(wanted)
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
+    monkeypatch.setenv(dm.BACKGROUND_PIN_SLABS_ENV, "0")
+    assert not dm._encoder_background_pin_wanted(wanted)
+    monkeypatch.delenv(dm.BACKGROUND_PIN_SLABS_ENV)
+    monkeypatch.setattr(dm.sys, "platform", "linux")
+    assert not dm._encoder_background_pin_wanted(wanted)
+
+
+@pytest.mark.parametrize("fits", [True, False])
+@pytest.mark.parametrize("streaming_tier", [False, True])
+def test_windows_queues_the_whole_encoder_or_nothing_at_the_up_front_price(
+    budget, monkeypatch, fits, streaming_tier
+):
+    pytest.importorskip("diffusers")
+    for name in (dm.BACKGROUND_PIN_ENV, dm.BACKGROUND_PIN_SLABS_ENV):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(dm, "_fast_pin_supported", lambda *_a, **_k: False)
+    monkeypatch.setattr(dm, "_background_slab_pins", lambda: True)
+    asked = []
+
+    def plan(transformer, encoders, *_a, **_k):
+        asked.append(encoders)
+        return True, fits
+
+    queued = []
+    monkeypatch.setattr(dm, "_streamed_pin_plan", plan)
+    monkeypatch.setattr(dm, "_defer_pinning", lambda *a, **k: queued.append((a[1], k)) or True)
+    applied = []
+    import diffusers.hooks as hooks
+
+    def apply_group_offloading(
+        module,
+        onload_device,
+        offload_device = None,
+        offload_type = "",
+        num_blocks_per_group = None,
+        non_blocking = False,
+        use_stream = False,
+        record_stream = False,
+        low_cpu_mem_usage = False,
+    ):
+        applied.append((module, low_cpu_mem_usage))
+
+    monkeypatch.setattr(hooks, "apply_group_offloading", apply_group_offloading)
+    for name in ("_pin_top_level_group", "_skip_top_level_copy_back", "_keep_token_table_on_host"):
+        monkeypatch.setattr(dm, name, lambda *a, **k: True)
+    pipe = _tiny_pipe()
+    monkeypatch.setattr(torch.nn.Module, "to", lambda self, *a, **k: self)
+    dm.request_background_encoder_pins(pipe)
+    if streaming_tier:
+        dm._apply_streaming_offload(pipe, "cuda", None)
+    else:
+        dm._apply_group_offload(
+            pipe, "cuda", None, stream_text_encoders = True, stream_transformer = False
+        )
+    encoder = [low for module, low in applied if module is pipe.text_encoder]
+    assert asked == [dm._module_pin_mib(pipe.text_encoder)]
+    assert encoder == [True]
+    assert [m for m, _k in queued] == ([pipe.text_encoder] if fits else [])
+    if fits:
+        assert queued[0][1]["byte_cap"] is None
 
 
 def test_a_registered_pin_is_priced_at_page_rounded_bytes_not_powers_of_two():

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# transformers 5.x passes model positionally when optimizer creation is delayed (FSDP); 4.x
-# passes nothing. The override must satisfy both.
+# transformers 5.x passes model positionally under FSDP; 4.x passes nothing.
 
 import inspect
 
@@ -38,7 +37,7 @@ def test_create_optimizer_is_compatible_with_the_installed_transformers():
 
 
 def test_create_optimizer_does_not_raise_typeerror_on_a_positional_model():
-    """A bare object() suffices: the arity TypeError fired before self was ever touched."""
+    """object() suffices: an arity TypeError fires before self is touched."""
     try:
         UnslothTrainer.create_optimizer(object(), "prepared-model")
     except TypeError as error:
@@ -46,11 +45,10 @@ def test_create_optimizer_does_not_raise_typeerror_on_a_positional_model():
         if "positional argument" in message and "create_optimizer" in message:
             pytest.fail(f"create_optimizer rejected a positional model: {message}")
     except Exception:
-        pass  # reached the body and failed on the fake self: expected
+        pass  # Expected: the body fails on the fake self.
 
 
 def test_q_galore_refuses_a_model_with_no_projectable_parameters():
-    """FSDP1 hands back 1-D views matching nothing, so the run must not quietly drop to AdamW."""
     import torch
     import torch.nn as nn
     from types import SimpleNamespace
@@ -100,7 +98,6 @@ def test_q_galore_refusal_does_not_point_at_native_fsdp2():
 
 
 def test_q_galore_still_builds_when_parameters_are_projectable():
-    """The guard must not fire on an ordinary unwrapped model."""
     import torch
     import torch.nn as nn
     from types import SimpleNamespace
@@ -125,7 +122,6 @@ def test_q_galore_still_builds_when_parameters_are_projectable():
 
 
 def test_embedding_lr_is_rejected_when_wrapping_hid_the_embeddings():
-    """FSDP renames them, so modules_to_save matches nothing and embedding LR is silently lost."""
     import torch
     import torch.nn as nn
     from unsloth.trainer import _create_unsloth_optimizer
@@ -146,7 +142,6 @@ def test_embedding_lr_is_rejected_when_wrapping_hid_the_embeddings():
 
 
 def test_embedding_lr_without_embeddings_is_still_fine_off_the_delayed_path():
-    """A model that does not train its embeddings is ordinary and must not start raising."""
     import torch
     import torch.nn as nn
     from unsloth.trainer import _create_unsloth_optimizer

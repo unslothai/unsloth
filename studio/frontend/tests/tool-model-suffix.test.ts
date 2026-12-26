@@ -35,7 +35,6 @@ test("suffixes accumulate in order and keep the rest of the provenance", () => {
     round_id: 3,
     model_suffix: "\n\nfirst\n\nsecond",
   });
-  // A reconnect that replays the same note keeps it once.
   assert.deepEqual(withToolModelSuffix(twice, "\n\nsecond"), twice);
 });
 
@@ -55,6 +54,6 @@ test("the adapter publishes a model note as soon as it lands", () => {
   const start = src.indexOf('toolEvent.type === "tool_model_note"');
   assert.notEqual(start, -1);
   const branch = src.slice(start, src.indexOf("continue;", start));
-  // A stop before the next chunk saves only the last yield, so the note must reach one.
+  // A stop before the next chunk saves only the last yield.
   assert.match(branch, /yield \{\s*content: liveAssistantContent\(\)/);
 });
