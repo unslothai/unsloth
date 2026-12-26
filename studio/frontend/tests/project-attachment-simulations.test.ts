@@ -219,7 +219,6 @@ const settle = async () => {
   for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
 };
 
-/** One linked folder with a running pass whose progress the test moves. */
 function stubPass(lastSyncedAt: string | null, jobId: string) {
   const job: Record<string, unknown> = {
     id: jobId, linkedFolderId: "folder", status: "running", background: true, discoveredFiles: 0, syncedFiles: 0,
@@ -443,7 +442,6 @@ test("sources a quiet look finds already indexed are visible to the next send", 
     assert.equal(rag.projectWorkCount("p-early"), 0, "nothing is left to wait for");
     assert.equal(await rag.projectHasSources("p-early"), true);
     assert.equal(lists, 2);
-    // The same counts again are not news, so the lists are not refetched every poll.
     t.mock.timers.tick(3000);
     await settle();
     await rag.projectHasSources("p-early");
@@ -473,7 +471,6 @@ test("an older backend that does not say who started a job still holds a running
   }
 });
 
-// A job may scan before writing rows, so the gate must cover the first lookup itself.
 test("the first look for folder jobs gates the composer while it runs, a repeat does not", async () => {
   let release!: () => void;
   const answered = new Promise<void>((done) => { release = done; });

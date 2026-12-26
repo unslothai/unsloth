@@ -143,7 +143,6 @@ export interface FolderSyncJob {
   id: string;
   linkedFolderId: string;
   mode: FolderSyncMode;
-  /** Timed rescan nobody asked for; absent on older backends. */
   background?: boolean;
   status: JobStatus;
   stage?: string | null;
@@ -192,7 +191,6 @@ export function jobChangedSources(job: FolderSyncJob): boolean {
 }
 
 export function folderJobHasWorkLeft(job: FolderSyncJob): boolean {
-  // Older backends omit the counts.
   if (job.discoveredFiles === undefined || job.syncedFiles === undefined) return true;
   return job.syncedFiles < job.discoveredFiles;
 }

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Files a linked folder cannot copy are not opened, or not logged, again on every pass (#26520)."""
-
 from __future__ import annotations
 
 import json
@@ -91,7 +89,6 @@ def test_an_oversized_file_is_indexed_once_it_fits(linked, opened, monkeypatch):
     big.write_text("word " * LIMIT, encoding = "utf-8")
     assert _periodic(folder)["failed"] == 1
 
-    # The file is unchanged, so only the current limit can say it fits now.
     monkeypatch.setattr(config, "MAX_UPLOAD_BYTES", LIMIT * 100)
     job = _periodic(folder)
     assert job["status"] == "completed" and job["added"] == 1
@@ -122,7 +119,6 @@ def test_only_oversized_files_left_do_not_wait_for_the_embedding_model(linked, m
 
 
 def test_a_locked_file_is_retried_every_pass_but_logged_once(linked, monkeypatch, caplog):
-    """Closing the program that holds a file changes neither its size nor its mtime."""
     source, folder = linked
     (source / "open.docx.txt").write_text("words to index", encoding = "utf-8")
     real = folder_sync._snapshot
@@ -140,7 +136,6 @@ def test_a_locked_file_is_retried_every_pass_but_logged_once(linked, monkeypatch
     records = _warnings(caplog)
     assert len(records) == 1 and records[0].exc_info
 
-    # A failure that lasts is worth a line again once its entry has expired.
     caplog.clear()
     with monkeypatch.context() as clock, caplog.at_level(logging.WARNING):
         clock.setattr(folder_sync, "_FAILED_RETRY_S", 0)
@@ -173,7 +168,6 @@ def test_a_document_that_cannot_be_recorded_is_retried_but_logged_once(linked, m
 
 
 def test_a_file_remembered_as_failed_leaves_no_work(linked, monkeypatch):
-    """The composer holds a message while a pass has files left, so skipped ones must not count."""
     source, folder = linked
     (source / "blank.txt").write_text("   ", encoding = "utf-8")
     assert _periodic(folder)["failed"] == 1
@@ -194,7 +188,6 @@ def test_a_file_remembered_as_failed_leaves_no_work(linked, monkeypatch):
 
 
 def test_listing_folders_does_not_sort_the_failure_lists_per_file(linked, monkeypatch):
-    """With 7,173 files and 280 failures each read copied 600 MB and took 1.8 s."""
     source, folder = linked
     for index in range(3):
         (source / f"note{index}.txt").write_text(f"words {index}", encoding = "utf-8")
@@ -233,14 +226,12 @@ def test_a_job_says_whether_only_the_timer_wants_it(linked):
     timed = active()
     assert timed["background"] is True
 
-    # A user's request joins the queued rescan, which is then theirs to wait for.
     assert folder_sync.request_sync(folder["id"]) == timed["id"]
     assert active()["background"] is False
     folder_sync._enqueue_periodic()
     assert active()["background"] is False
     folder_sync.reconcile_folder(timed["id"])
 
-    # Joining a running rescan also queues a follow-up; both are the user's.
     folder_sync._enqueue_periodic()
     running = active()["id"]
     with rag_db.get_connection() as conn:
@@ -253,7 +244,6 @@ def test_a_job_says_whether_only_the_timer_wants_it(linked):
 
 
 def test_a_follow_up_folded_into_a_timed_rescan_is_still_the_users(linked):
-    """Another process can queue its rescan between a job's end and its follow-up."""
     _, folder = linked
     finished = folder_sync.request_sync(folder["id"])
     with rag_db.get_connection() as conn:

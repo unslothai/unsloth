@@ -558,7 +558,6 @@ const MAX_FOLDER_JOB_READ_FAILURES = 20;
 interface WatchedFolderJob {
   projectId: string;
   read: boolean;
-  /** A user's sync or the folder's first: hold sends until it ends. */
   awaited: boolean;
   holding: boolean;
   changes: number;
@@ -574,11 +573,7 @@ function holdSends(projectId: string, watched: WatchedFolderJob, hold: boolean):
   noteProjectWork(projectId, hold ? 1 : -1);
 }
 
-/**
- * Tied to the backend job, not its starter: leaving the Sources tab does not stop the sync.
- * A `background` (timed) pass holds sends only while it has files left to index;
- * `holdUntilRead` also holds until the first read says whether it has any.
- */
+/** A `background` (timed) pass holds sends only while files are left; `holdUntilRead` also holds until the first read. */
 export function watchProjectFolderJob(
   projectId: string,
   jobId: string,
@@ -614,12 +609,10 @@ export function watchProjectFolderJob(
             break;
           }
           watched.read = true;
-          // A user's sync may have joined it since.
           if (!job.background) watched.awaited = true;
           const hold = watched.awaited || folderJobHasWorkLeft(job);
           const changes =
             (job.indexedFiles ?? 0) + (job.removedFiles ?? 0) + (job.renamedFiles ?? 0);
-          // No hold, so no release that would announce these.
           if (!hold && !watched.holding && changes !== watched.changes) {
             announceProjectSourcesUpdated(projectId);
           }
@@ -655,7 +648,6 @@ interface FolderLookup {
 
 const folderLookups = new Map<string, FolderLookup>();
 
-/** A first look that arrives behind a quiet one holds for what that one has yet to learn. */
 async function joinFolderLookup(projectId: string): Promise<void> {
   for (const watched of watchedFolderJobs.values()) {
     if (watched.projectId === projectId && !watched.read) holdSends(projectId, watched, true);
@@ -668,10 +660,7 @@ async function joinFolderLookup(projectId: string): Promise<void> {
   noteProjectWork(projectId, -1);
 }
 
-/**
- * Pick up folder syncs already running. The first look holds sends until answered;
- * a `quiet` repeat does not, or a slow backend would hold them most of the time.
- */
+/** A `quiet` repeat does not hold sends, or a slow backend would hold them most of the time. */
 export async function reconcileProjectFolderJobs(
   projectId: string,
   { quiet = false }: { quiet?: boolean } = {},

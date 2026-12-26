@@ -1927,7 +1927,6 @@ def _reconcile_folder(job_id: str) -> None:
     failure_errors: dict[str, str] = {
         rel: entry.get("error") or "Indexing failed" for rel, entry in skipped_failures.items()
     }
-    # A failed file may be a rename or copy of a vanished path, so grant one pass.
     withheld: set[str] = missing - already_withheld if skipped_failures else set()
     processed = len(skipped_failures)
     stop_event = getattr(_worker_state, "stop_event", _stop)
@@ -1966,7 +1965,6 @@ def _reconcile_folder(job_id: str) -> None:
             )
 
     def note_recheck_failure(rel: str, exc: Exception) -> None:
-        """Retried every pass, so only the first failure gets a traceback."""
         failures.append(rel)
         failure_errors[rel] = _error_text(exc, folder["path"])
         ingest_failed[rel], reported = _recheck_entry(
