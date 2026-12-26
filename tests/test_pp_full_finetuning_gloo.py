@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Full finetuning over two pipeline stages (UNSLOTH_PARALLEL=pp=2) with SFTTrainer and DPOTrainer: losses, every
-gradient and the weights equal one process, a checkpoint resumes, and the saved model loads in one process. CPU
-gloo, fp32, tiny random checkpoints."""
-
 import os
 
 import pytest
@@ -23,7 +19,7 @@ def test_pp2_full_finetuning_matches_one_process_and_saves_one_model(family, tra
     path = str(tmp_path / "model")
     args = dict(router_aux_loss_coef = 0.0, learning_rate = 1e-3)
     if trainer == "dpo":
-        args["precompute_ref_log_probs"] = True  # no second copy of the model for the reference
+        args["precompute_ref_log_probs"] = True
     kw = dict(trainer = trainer, args = args, full = True, save = True, loaded = family == "qwen3")
     [one] = train(str(tmp_path), "one", path, **kw)
     two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
@@ -87,7 +83,6 @@ def test_pp2_model_save_pretrained_writes_one_model(freeze, env, tmp_path):
 @pytest.mark.parametrize("keep", ["1", "0"])
 @pytest.mark.parametrize("family,freeze", [("qwen3_5", []), ("gemma4_e2b", ["embed_tokens"])])
 def test_pp2_saves_the_parts_no_stage_holds(family, freeze, keep, tmp_path, monkeypatch):
-    """Vision towers and Gemma 4's per-layer table, also when each rank drops the other stages."""
     pytest.importorskip("trl")
     pytest.importorskip("transformers.models." + family.removesuffix("_e2b"))
     from safetensors.torch import load_file

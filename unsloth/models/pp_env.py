@@ -615,7 +615,6 @@ def pp_save_adapter(
 
 
 def pp_saves_whole(model):
-    """A fully finetuned pipeline model whose save gathers the stages' own weights (PipelineParallel.save_model)."""
     stage = _stage_of(model)
     return stage is not None and stage.dp_mesh is None and stage.full_finetuning
 

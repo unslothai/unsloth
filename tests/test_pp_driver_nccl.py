@@ -84,7 +84,6 @@ def test_pp2_multimodal_checkpoint_on_text_matches_one_gpu(trainer, family, tmp_
 @pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo"])
 @pytest.mark.parametrize("layout", ["pp=4", "pp=2,tp=2"], ids = ["pp4", "pp2_tp2"])
 def test_four_ranks_match_one_gpu(layout, trainer, tmp_path):
-    """Two ranks per card where there are two cards: NCCL allows it for ranks that ask for it."""
     pytest.importorskip("trl")
     path = str(tmp_path / "model")
     # Wide enough that a tensor parallel half still holds whole heads.
@@ -123,7 +122,7 @@ def test_full_finetuning_matches_one_gpu_and_saves_one_model(layout, trainer, tm
     checkpoint("qwen3", path, hidden_size = 128, intermediate_size = 128, head_dim = 32)
     args = dict(learning_rate = 1e-3)
     if trainer == "dpo":
-        args["precompute_ref_log_probs"] = True  # no second copy of the model for the reference
+        args["precompute_ref_log_probs"] = True
     kw = dict(trainer = trainer, args = args, rows = 40, gc = "default", full = True, save = True)
     [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
     ranks = 4 if "tp" in layout else 2

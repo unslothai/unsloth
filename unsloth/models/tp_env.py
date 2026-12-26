@@ -134,7 +134,6 @@ _REFUSED_PIPELINE_LOAD_FLAGS = (
     ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
     ("qat_scheme", "QAT (qat_scheme)"),
 )
-# A stage sharded by FSDP2 cannot be gathered into the saved model yet.
 _REFUSED_SHARDED_PIPELINE_LOAD_FLAGS = (
     (
         "full_finetuning",
@@ -273,7 +272,7 @@ def tensor_parallel_env_load(fn):
             refused.append(
                 "INT8 full finetuning (float8_training = 'int8'; use float8_training = True, or INT8 with LoRA)"
             )
-        if layout.pp > 1:  # tensor parallel alone trains these
+        if layout.pp > 1:
             flags = _REFUSED_PIPELINE_LOAD_FLAGS
             if layout.fsdp2 and layout.dp > 1:
                 flags += _REFUSED_SHARDED_PIPELINE_LOAD_FLAGS

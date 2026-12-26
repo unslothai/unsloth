@@ -6886,8 +6886,7 @@ def tp_full_state_dict(
     adapters_only = False,
     to_cpu = False,
 ):
-    """State dict with DTensors gathered (collective); 4-bit shards stay local. to_cpu: one tensor at a time, each
-    moved to the CPU before the next, so the GPU never holds the whole model."""
+    """DTensors gathered (collective); 4-bit shards stay local. to_cpu: one tensor at a time to bound GPU memory."""
     state = model.state_dict(keep_vars = True)
     # PEFT picks embedding weights out of the given state dict (save_embedding_layers, resized vocab).
     embeddings = set()

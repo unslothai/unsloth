@@ -224,7 +224,6 @@ def test_pp2_x_ddp2_dpo_replicas_match_the_mean_of_two_batches(tmp_path):
     ],
 )
 def test_pp2_x_tp2_matches_one_process(trainer, family, tmp_path):
-    # Both tensor parallel ranks of the last stage run the trainer's step, over the pipeline of their shards.
     pytest.importorskip("trl")
     checkpoint(family, str(tmp_path / "model"))
     path = str(tmp_path / "model")

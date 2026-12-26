@@ -2987,8 +2987,8 @@ class PipelineParallel:
         self.full_finetuning = not hasattr(model, "peft_config") and any(
             p.requires_grad for p in model.parameters()
         )
-        self._unsplit = []  # pp rank 0, full finetuning: [(prefix, module)] no stage holds whole
-        self._tied_keys = ()  # pp rank 0, full finetuning: the state dict names of one frozen tied weight
+        self._unsplit = []
+        self._tied_keys = ()
         self._tower_adapter = None  # pp rank 0: the CPU copy save_adapter writes
         self._tower_live = None  # keep_replica: the kept towers' own parameters, on every rank
         self._tower_trainables = []
@@ -3885,8 +3885,7 @@ class PipelineParallel:
                     state[key].data.copy_(value)
 
     def whole_state_dict(self):
-        """The one-process state dict of a fully finetuned model on the CPU of global rank 0 (collective), None on
-        the other ranks. Tensors travel one at a time, so no rank needs GPU memory for more than its own stage."""
+        """Collective: the one-process state dict on global rank 0's CPU, None on the other ranks."""
         import torch.distributed as dist
 
         from .tp_replica import _comm_device
@@ -3908,7 +3907,7 @@ class PipelineParallel:
         dist.all_gather_object(plans, _tensor_plan(own), group = self.group)
         device = _comm_device(self.group, self.device)
         if self.composed and self._global_ranks[0] != 0:
-            return None  # only the pp group holding global rank 0 writes
+            return None
         whole = {}
         if self.stage_index == 0:
             whole.update({name: tensor.cpu() for name, tensor in own.items()})
@@ -3928,7 +3927,6 @@ class PipelineParallel:
         return whole if self.stage_index == 0 else None
 
     def save_model(self, save_directory, **kwargs):
-        """Write the whole model as one process would, from global rank 0 (collective over all ranks)."""
         from .tp_native import _agree_write
 
         whole = self.whole_state_dict()

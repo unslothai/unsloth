@@ -1223,7 +1223,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     with pytest.raises(NotImplementedError, match = r"^Unsloth: pp x schedule"):
         caps.check(_q(pp = 2, pp_schedule = "interleaved", **moe_q))
     full = {**moe_q, "mode": "full", "expert_lora": False}
-    caps.check(_q(pp = 2, pp_schedule = "gpipe", **full))  # test_pp_full_finetuning_gloo.py
+    caps.check(_q(pp = 2, pp_schedule = "gpipe", **full))
     with pytest.raises(NotImplementedError, match = r"Qwen3-MoE only"):
         caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**full, "family": "mixtral"}))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
