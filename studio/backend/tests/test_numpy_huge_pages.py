@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""numpy stops asking for huge pages while little RAM is available: each request made the kernel compact locked memory."""
+"""Each huge page request made the kernel compact locked memory when RAM was low."""
 
 import ast
 import os
@@ -32,7 +32,7 @@ def _numpy_setting() -> bool:
 
 @pytest.fixture
 def ram(monkeypatch):
-    """Sets the available RAM (GiB of 52); numpy starts with huge pages on and gets its own setting back."""
+    """Available RAM is in GiB of 52; numpy gets its own setting back."""
     monkeypatch.delenv(nhp._NUMPY_ENV, raising = False)
     monkeypatch.delenv(nhp.NUMPY_HUGE_PAGES_ENV, raising = False)
     monkeypatch.setattr(nhp, "_previous", None)
@@ -175,7 +175,7 @@ def test_two_renders_refreshing_at_once_keep_numpys_own_setting(ram):
 
 
 def test_only_this_process_changes(ram):
-    """A second server keeps its own setting, and the kernel's system-wide one is not written."""
+    """The kernel's system-wide setting must not be written."""
     kernel = Path("/sys/kernel/mm/transparent_hugepage/enabled")
     before = kernel.read_text(encoding = "utf-8") if kernel.exists() else None
     ask = (

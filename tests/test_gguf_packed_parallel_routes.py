@@ -5,8 +5,8 @@
 
 * pipeline parallel splits layers by their logical weight elements, so packed GGUF blocks (uint8, about half a
   byte per element for Q4_K) cost what the dense layer costs and the split matches the dequantized model;
-* tensor parallel refuses packed GGUF Linears by name (not as MXFP4 or a weightless GPTQ layer), and
-  UNSLOTH_TP_SIZE refuses a `gguf_packed = True` load before loading anything;
+* tensor parallel takes packed GGUF Linears whose blocks divide over the ranks and refuses the rest by name, and
+  UNSLOTH_TP_SIZE takes a `gguf_packed = True` load whose blocks divide over the ranks;
 * every sharded loader (native FSDP2, pipeline, tensor parallel) names the gguf_file it cannot read and says
   what to do, and the size-triggered (auto) sharded load always loads a GGUF whole;
 * UNSLOTH_PARALLEL=auto never picks a route that refuses the load: a gguf_file is not sized from safetensors
@@ -119,19 +119,51 @@ def test_pp_layer_cost_counts_packed_gguf_expert_stacks_by_logical_elements():
 # ------------------------------------------------------------------------------------------ tensor parallel
 
 
-def test_tp_refuses_packed_gguf_linears_by_name():
+@pytest.mark.parametrize(
+    "in_features, tp, style, problem",
+    [
+        (256, 2, "colwise", None),
+        (512, 2, "rowwise", None),
+        (256, 2, "rowwise", "row sharding would split blocks"),
+        (256, 2, "kv_replicated", None),
+    ],
+)
+def test_tp_takes_packed_gguf_linears_whose_blocks_divide(in_features, tp, style, problem):
     from unsloth.models import tp_native
 
-    module = _packed_linear(nn.Linear(256, 64, bias = False))
+    module = _packed_linear(nn.Linear(in_features, 64, bias = False))
     weight, base = tp_native._weight(module)
+    style = getattr(tp_native, style.upper())
+    args = ("model.layers.0.self_attn.q_proj", module, weight, base, style, tp)
+    if problem is None:
+        tp_native._refuse_base(*args)
+        return
     with pytest.raises(ValueError) as info:
-        tp_native._refuse_base(
-            "model.layers.0.self_attn.q_proj", module, weight, base, "colwise", 2
-        )
+        tp_native._refuse_base(*args)
     message = str(info.value)
-    assert "packed GGUF weights (gguf_packed = True" in message, message
-    assert "without gguf_packed" in message and "UNSLOTH_FSDP2=1" in message, message
+    assert problem in message and "without gguf_packed" in message, message
     assert "MXFP4" not in message and "GPTQ" not in message, message
+
+
+def test_tp_refuses_preloaded_gguf_slices_of_another_plan_or_mesh():
+    from types import SimpleNamespace
+
+    from unsloth.models import tp_native
+
+    weight, base = tp_native._weight(_packed_linear(nn.Linear(256, 64, bias = False)))
+    setattr(base.weight_packed, tp_native._PRELOADED, (tp_native.COLWISE, (64,), 2))
+    base.weight_packed._unsloth_tp_preload_ranks = [0, 1]
+
+    def check(parts, ranks):
+        proj = SimpleNamespace(style = tp_native.COLWISE, parts = parts)
+        mesh = SimpleNamespace(size = lambda: 2, mesh = torch.tensor(ranks))
+        tp_native._check_preloaded("q_proj", proj, weight, base, mesh)
+
+    check((64,), [0, 1])
+    with pytest.raises(ValueError, match = "pass the same plan and tp mesh"):
+        check((32, 32), [0, 1])
+    with pytest.raises(ValueError, match = "over ranks"):
+        check((64,), [2, 3])
 
 
 @pytest.fixture
@@ -149,38 +181,38 @@ def tp_layout(monkeypatch):
 
 
 @pytest.mark.parametrize("via_env", [False, True])
-def test_tp_env_refuses_a_gguf_packed_load_before_loading(tp_layout, via_env):
+def test_tp_env_takes_a_gguf_packed_load(tp_layout, via_env):
     monkeypatch, tp_env = tp_layout
-    calls = []
+    kwargs = {"gguf_file": "model-Q4_K_M.gguf"}
+    if via_env:
+        monkeypatch.setenv("UNSLOTH_GGUF_PACKED", "1")
+    else:
+        kwargs["gguf_packed"] = True
 
     def from_pretrained(
         model_name = None,
         gguf_file = None,
         **kwargs,
     ):
-        calls.append(model_name)
+        raise AssertionError("no process group in this test")
 
-    kwargs = {"gguf_file": "model-Q4_K_M.gguf"}
-    if via_env:
-        monkeypatch.setenv("UNSLOTH_GGUF_PACKED", "1")
-    else:
-        kwargs["gguf_packed"] = True
-    if via_env:
-        # The loader keeps a GGUF packed only for the keyword; the variable alone loads it dense, which works
-        # (past the refusal; this test has no process group for the tensor parallel setup that follows).
-        try:
-            tp_env.tensor_parallel_env_load(from_pretrained)("org/model-GGUF", **kwargs)
-        except Exception as error:
-            assert "gguf_packed" not in str(error), error
-        return
-    with pytest.raises(NotImplementedError) as info:
+    # Past the load flags' refusal: this test has no process group for the tensor parallel setup that follows.
+    try:
         tp_env.tensor_parallel_env_load(from_pretrained)("org/model-GGUF", **kwargs)
-    message = str(info.value)
-    assert message.startswith(
-        "Unsloth: UNSLOTH_TP_SIZE=2 (tensor parallel) does not support"
-    ), message
-    assert "gguf_packed = True" in message and "without gguf_packed" in message, message
-    assert "UNSLOTH_FSDP2=1" in message and not calls, message
+    except Exception as error:
+        assert "does not support" not in str(error), error
+
+
+def test_ep_with_tp_still_refuses_a_gguf_packed_load():
+    from unsloth.models import tp_env
+
+    def from_pretrained(**kwargs):
+        raise AssertionError("refused before the load")
+
+    values = {"gguf_file": "model-Q4_K_M.gguf", "gguf_packed": True}
+    layout = types.SimpleNamespace(env_vars = "UNSLOTH_TP_SIZE=2 UNSLOTH_EP_SIZE=2")
+    with pytest.raises(NotImplementedError, match = "packed GGUF weights"):
+        tp_env._ep_tp_load(from_pretrained, (), {}, values, layout)
 
 
 # ------------------------------------------------------------------------------------------ sharded loading

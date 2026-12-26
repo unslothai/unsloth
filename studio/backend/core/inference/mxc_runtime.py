@@ -23,7 +23,7 @@ _DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org/"
 _SECOND_NPM_REGISTRY = "https://registry.yarnpkg.com/"
 PUBLIC_NPM_REGISTRIES = (_DEFAULT_NPM_REGISTRY, _SECOND_NPM_REGISTRY)
 _NPM_TARBALL_PATH = "@microsoft/mxc-sdk/-/mxc-sdk-{version}.tgz"
-# Unlike the frontend build, npm's own variable counts: the archive is pinned by size and sha256.
+# Unlike the frontend build, npm's own variable counts: size and sha256 pin the archive.
 _NPM_REGISTRY_ENVS = ("UNSLOTH_NPM_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry")
 
 
@@ -37,8 +37,6 @@ def _npm_registry() -> str:
 
 @dataclass(frozen = True, eq = False)
 class MxcPin:
-    """One pinned @microsoft/mxc-sdk npm release: the archive and each approved (architecture, kind) member."""
-
     version: str
     revision: str
     archive_size: int
@@ -98,7 +96,7 @@ PRIMARY_PIN = MxcPin(
         ),
     },
 )
-# Older BaseContainer releases: what UNSLOTH_MXC_PIN can force, and an install of one keeps running until replaced.
+# Older BaseContainer releases: UNSLOTH_MXC_PIN can force one, and an installed one runs until replaced.
 MXC_1_2_0_PIN = MxcPin(
     version = "1.2.0",
     revision = "d666552e8d88074f337ac522973341221f5f15cb",
@@ -179,13 +177,7 @@ RETIRED_DACL_EXEC_SHA256 = {
     "6049c64723af1173c3739dc6cd6b2f33f6c021bb2832c4216233cba7f71aee9a",  # 0.8.0 x64
     "dde1c592270e9a659b01dccad70362da7b99fec114885fa4d625507aa775a503",  # 0.8.0 arm64
 }
-# The pinned compatibility table, newest first: (pin, needs Windows' built-in container). Every pin runs
-# on Windows x64 and ARM64 from build MIN_WINDOWS_BUILD. 1.1.0, 1.2.0 and 1.3.0 run only on the built-in
-# container (BaseContainer, "PSEC"), and all three decide that with the same check: the
-# SECURITY_ENVIRONMENT_API_SET below (BaseContainerRunner::is_base_container_api_present). Their documented
-# OS floors (docs/backends/process-container/os-version-support.md) are identical at v1.0.1 through v1.3.0.
-# So a Windows that cannot run the newest BaseContainer pin cannot run an older one either: the
-# selector picks the newest pin, or 1.0.1, never a release in between.
+# (pin, needs built-in container), newest first; all BaseContainer pins share one OS requirement.
 COMPATIBILITY = (
     (PRIMARY_PIN, True),
     (MXC_1_2_0_PIN, True),
@@ -196,20 +188,17 @@ BASE_CONTAINER_PINS = tuple(pin for pin, builtin in COMPATIBILITY if builtin)
 PINS = tuple(pin for pin, _builtin in COMPATIBILITY)
 _BASE_CONTAINER_VERSIONS = frozenset(pin.version for pin in BASE_CONTAINER_PINS)
 PIN_ENV = "UNSLOTH_MXC_PIN"
-# What every MXC release asks Windows (IsApiSetImplemented) before it reports the base-container tier.
 SECURITY_ENVIRONMENT_API_SET = "api-win-appmodel-processmodel~securityenvironment"
-# First UBR with BaseContainer per release (MXC docs/backends/process-container/os-version-support.md).
-# Used only when the API set cannot be asked.
+# First UBR with BaseContainer per build (MXC os-version-support.md), for when the API set cannot be asked.
 BUILTIN_CONTAINER_MIN_UBR = {26100: 9278, 26200: 9278, 26300: 9550, 28000: 2804}
 _DEMOTED_MARKER = "pin-demoted.json"
 _ARCHITECTURES = ("x86_64", "arm64")
 HOST_PREP_STEPS = ("prepare-system-drive", "prepare-null-device")
-# Studio never opens a UAC prompt for wxc-host-prep on its own; "1" restores the old one-click prompt.
+# "1" lets Studio open a UAC prompt for wxc-host-prep; it never does so by default.
 HOST_PREP_UAC_ENV = "UNSLOTH_MXC_HOST_PREP_UAC"
 HOST_PREP_PROBE_SECONDS = 10.0
 DACL_RECOVERY_SECONDS = 60.0
-# mxc_probe never uses MXC below this build, and some of those (Server 2019) cannot load wxc-exec: the
-# loader shows a modal "System Error" dialog instead of returning an exit code (#16169).
+# Some older builds (Server 2019) show a modal error dialog when wxc-exec fails to load (#16169).
 MIN_WINDOWS_BUILD = 26100
 
 _WXC_EXEC_NAME = "wxc-exec.exe"
@@ -282,7 +271,7 @@ def user_package_root(root: Path) -> Path:
 
 
 def usable_package_root(root: Path) -> Path:
-    """``root``, or the folder beside it when this account is denied its wxc-exec.exe (#24860)."""
+    """The folder beside root is used when this account is denied its wxc-exec.exe (#24860)."""
     if sys.platform != "win32":
         return root
     try:
@@ -303,8 +292,8 @@ def _installed_package_root() -> Path:
 
 
 def dacl_state_path() -> Path:
-    """WXC's DACL restore journal: one fixed place, so every start (probe included) reaps the same orphans."""
-    # Absolute: wxc-exec runs with the runtime dir as its cwd, so a relative home would split the journal.
+    """One fixed place, so every start (probe included) reaps the same orphans."""
+    # Absolute: wxc-exec runs in the runtime dir, so a relative home would split the journal.
     return Path(os.path.abspath(_studio_root() / "mxc-runtime" / "dacl-restore"))
 
 
@@ -325,8 +314,7 @@ class _CngFailure(Exception):
 
 
 class _Cng:
-    """Windows CNG SHA-256. Python's hashlib on Windows ARM64 lacks the SHA instructions (~320 MB/s), and
-    Studio hashes wxc-exec.exe on every launch; CNG uses them."""
+    """Python's hashlib on Windows ARM64 lacks the SHA instructions; CNG uses them."""
 
     def __init__(self) -> None:
         import ctypes
@@ -359,7 +347,7 @@ class _Cng:
         for name, argtypes in signatures.items():
             function = getattr(bcrypt, name)
             function.argtypes = argtypes
-            function.restype = ctypes.c_long  # NTSTATUS; 0 is success
+            function.restype = ctypes.c_long
         self._ctypes = ctypes
         self._bcrypt = bcrypt
         self._algorithm = ctypes.c_void_p()
@@ -409,7 +397,6 @@ def _native_sha256() -> _Cng | None:
 
 
 def _sha256_file(path: Path) -> str:
-    """SHA-256 of every byte of ``path``: CNG on Windows, hashlib otherwise or if CNG fails."""
     native = _native_sha256()
     try:
         with path.open("rb", buffering = 0) as stream:
@@ -449,7 +436,7 @@ def _expected_architecture() -> str:
     global _machine_cache
     from . import wsl_host
 
-    # Once per process (it loads kernel32 through ctypes); keyed on the function so a replacement is asked.
+    # Cached per process, keyed on the function so a replaced native_machine is asked.
     if _machine_cache[0] is not wsl_host.native_machine:
         _machine_cache = (wsl_host.native_machine, wsl_host.native_machine())
     machine = _machine_cache[1]
@@ -462,7 +449,7 @@ def _expected_architecture() -> str:
 
 @functools.lru_cache(maxsize = 1)  # a Windows update applies at reboot, so once per process
 def _windows_release() -> tuple[int, int, int] | None:
-    """(product type, build, UBR) of this Windows; UBR is -1 when only it is unreadable, None when nothing is."""
+    """(product type, build, UBR); UBR is -1 when only it is unreadable, None when nothing is readable."""
     try:
         version = sys.getwindowsversion()
         product_type, build = int(version.product_type), int(version.build)
@@ -480,7 +467,6 @@ def _windows_release() -> tuple[int, int, int] | None:
 
 
 def process_elevated() -> bool:
-    """Whether this process already has administrator rights, so an elevated step prompts nothing."""
     if sys.platform != "win32":
         return False
     try:
@@ -495,21 +481,18 @@ def host_prep_uac_allowed() -> bool:
 
 
 def host_prep_runs_here() -> bool:
-    """Whether Studio may run wxc-host-prep itself: already elevated, or UAC prompts opted back in."""
     return process_elevated() or host_prep_uac_allowed()
 
 
 @functools.lru_cache(maxsize = 1)  # Windows adds the API set at an update, which applies at reboot
 def builtin_container_api_present() -> bool | None:
-    """Whether Windows implements the built-in container API set every MXC release checks; None when unknown.
-
-    The same IsApiSetImplemented call `wxc-exec --probe` makes, without installing or starting MXC."""
+    """The check `wxc-exec --probe` makes, without starting MXC; None when unknown."""
     if sys.platform != "win32":
         return None
     try:
         import ctypes
 
-        # System32 only (LOAD_LIBRARY_SEARCH_SYSTEM32); the API set contract, then the DLL behind it.
+        # System32 only (LOAD_LIBRARY_SEARCH_SYSTEM32).
         for name in ("api-ms-win-core-apiquery-l2-1-0.dll", "kernelbase.dll"):
             try:
                 function = ctypes.WinDLL(name, winmode = 0x00000800).IsApiSetImplemented
@@ -526,7 +509,6 @@ def builtin_container_api_present() -> bool | None:
 
 
 def builtin_container_supported(release: tuple[int, int, int] | None) -> bool | None:
-    """Whether this Windows has the built-in container the primary pin needs; None when it cannot tell."""
     if release is None:
         return None
     product_type, build, ubr = release
@@ -534,7 +516,7 @@ def builtin_container_supported(release: tuple[int, int, int] | None) -> bool | 
         return False
     if build in BUILTIN_CONTAINER_MIN_UBR:
         if ubr < 0:
-            return None  # the update revision decides, and it is unreadable: the installer's probe does
+            return None  # The update revision decides here but is unreadable, so the installer's probe has to decide.
         return ubr >= BUILTIN_CONTAINER_MIN_UBR[build]
     if build < min(BUILTIN_CONTAINER_MIN_UBR):
         return False
@@ -552,7 +534,6 @@ def _release_label(release: tuple[int, int, int] | None) -> str:
 
 
 def demoted_versions(release: tuple[int, int, int] | None = None) -> frozenset[str]:
-    """The BaseContainer pins the installer saw fail on this exact Windows release."""
     label = _release_label(_windows_release() if release is None else release)
     try:
         recorded = json.loads(_demoted_marker_path().read_text(encoding = "utf-8"))
@@ -568,9 +549,7 @@ def demoted_versions(release: tuple[int, int, int] | None = None) -> frozenset[s
 
 
 def demoted_by_probe(release: tuple[int, int, int] | None = None) -> bool:
-    """The installer saw a built-in container pin fail on this exact Windows release.
-
-    One verdict covers them all: they share one OS requirement (see COMPATIBILITY)."""
+    """An installer probe failure on this Windows release demotes every BaseContainer pin (same OS requirement)."""
     return bool(demoted_versions(release) & _BASE_CONTAINER_VERSIONS)
 
 
@@ -591,11 +570,10 @@ def record_probe_demotion(reason: str, versions: tuple[str, ...] | None = None) 
         ),
         encoding = "utf-8",
     )
-    os.replace(temporary, path)  # a reader never sees half a marker
+    os.replace(temporary, path)
 
 
 def forced_pin() -> MxcPin | None:
-    """The pin UNSLOTH_MXC_PIN names, if it names one of PINS; anything else is ignored."""
     override = (os.environ.get(PIN_ENV) or "").strip()
     return next((pin for pin in PINS if override == pin.version), None)
 
@@ -613,16 +591,10 @@ def choose_pin(
     api_present: bool | None,
     demoted: frozenset[str] = frozenset(),
 ) -> tuple[MxcPin, str]:
-    """The single newest pin in COMPATIBILITY this Windows runs, and why. Pure: OS facts in, one pin out.
-
-    ``release`` is (product type, build, UBR); ``api_present`` is builtin_container_api_present();
-    ``demoted`` the pins the installer's probe saw fail on this exact release."""
     where = _release_text(release)
     if release is not None and release[1] < MIN_WINDOWS_BUILD:
-        # Studio keeps the software sandbox here (mxc_probe); the pin only names what setup would fetch.
         return LEGACY_PIN, f"{where} is older than build {MIN_WINDOWS_BUILD}"
     if demoted & _BASE_CONTAINER_VERSIONS:
-        # The installer records every pin that shares the requirement, though only one was probed.
         return LEGACY_PIN, f"the built-in container failed its probe on {where}"
     if api_present is not None:
         builtin = api_present
@@ -630,8 +602,7 @@ def choose_pin(
             f"the built-in container API set is {'present' if api_present else 'absent'} on {where}"
         )
     else:
-        # The API set could not be asked: the documented build floors decide, and unknown
-        # (a build between rows, an unreadable UBR) tries the newest pin; its probe has the last word.
+        # Unknown builds try the newest pin; its probe has the last word.
         builtin = builtin_container_supported(release)
         verdict = {False: "is below", True: "meets"}.get(builtin, "has no entry for")
         source = f"{where} {verdict} the documented built-in container floor"
@@ -643,7 +614,6 @@ def choose_pin(
 
 
 def selection() -> tuple[MxcPin, str]:
-    """(pin, reason): UNSLOTH_MXC_PIN when it names a pin, else choose_pin() on this Windows' facts."""
     forced = forced_pin()
     if forced is not None:
         return forced, f"{PIN_ENV}={forced.version}"
@@ -658,7 +628,7 @@ def target_pin() -> MxcPin:
 
 
 def _installed_pin() -> MxcPin | None:
-    """The pin whose files are in the managed folder, by size alone; every launch still verifies the bytes."""
+    """Checks size alone; every launch still verifies the bytes."""
     try:
         architecture = _expected_architecture()
         root = _installed_package_root()
@@ -678,11 +648,6 @@ def _installed_pin() -> MxcPin | None:
     return None
 
 
-def _legacy_still_installed() -> bool:
-    """MXC 1.0.1's files, by size alone, in the managed folder; every launch still verifies the bytes."""
-    return _installed_pin() is LEGACY_PIN
-
-
 try:
     from utils.scan_memo import memoized as _per_launch
 except ImportError:  # installer / probe children lack the backend's utils
@@ -692,9 +657,7 @@ except ImportError:  # installer / probe children lack the backend's utils
 
 
 def selected_pin() -> MxcPin:
-    """target_pin(), but another installed pin (1.0.1 also uses the built-in container) runs until replaced.
-
-    Memoized per tool launch; acquire_runtime runs outside that scope, so it always checks a fresh pick."""
+    """Memoized per tool launch; acquire_runtime runs outside that scope, so it always checks a fresh pick."""
     key = ("mxc_runtime.selected_pin", os.environ.get(PIN_ENV), str(_studio_root()))
     return _per_launch(key, _selected_pin_uncached)
 
@@ -702,8 +665,7 @@ def selected_pin() -> MxcPin:
 def _selected_pin_uncached() -> MxcPin:
     target = target_pin()
     if target in BASE_CONTAINER_PINS and forced_pin() is None and sys.platform == "win32":
-        # Another approved pin already installed (1.0.1, or an older BaseContainer pin) runs until the
-        # installer replaces it.
+        # An approved pin already installed runs until the installer replaces it.
         installed = _installed_pin()
         if installed is LEGACY_PIN or installed in BASE_CONTAINER_PINS:
             return installed
@@ -806,7 +768,6 @@ def _file_stamp(path: Path) -> tuple:
 
 
 def verified_installation_identity() -> str:
-    """A full verification: what status, setup and repair decide on."""
     try:
         return selected_runtime().identity
     except Exception:
@@ -815,8 +776,7 @@ def verified_installation_identity() -> str:
 
 
 def installation_identity() -> str:
-    """For the per-call fingerprints: rehashed only when the file's stamp changes. Never authorizes a
-    launch (acquire_runtime verifies the bytes) nor reports the runtime healthy (verified_installation_identity)."""
+    """Cached by file stamp: never authorizes a launch or reports the runtime healthy."""
     if sys.platform != "win32":
         raise MxcRuntimeUnavailable("the MXC runtime is Windows-only")
     architecture = _expected_architecture()
@@ -848,7 +808,7 @@ def installation_identity() -> str:
 
 
 def forget_verified_runtime() -> None:
-    """Drop cached identities, e.g. after the installer swaps the runtime folder."""
+    """Call after the installer swaps the runtime folder."""
     with _lock:
         _identity_cache.clear()
 
@@ -907,7 +867,7 @@ def _acquire(select, package_root: Path | None, name: str) -> RuntimeLease:
         raise MxcRuntimeUnavailable("the MXC runtime is Windows-only")
     _expected_architecture()
     with _lock:
-        # One digest, under the guard: it denies write, rename and delete for the whole lease.
+        # The guard denies write, rename and delete for the whole lease.
         root = _require_plain_directory(package_root or _installed_package_root())
         candidate = root / name
         try:
@@ -937,7 +897,6 @@ def acquire_runtime(*, package_root: Path | None = None, pin: MxcPin | None = No
 
 
 def acquire_host_prep(*, package_root: Path | None = None) -> RuntimeLease:
-    """Pinned wxc-host-prep held deny-write, so the elevated launch runs the verified bytes."""
     return _acquire(selected_host_prep, package_root, _WXC_HOST_PREP_NAME)
 
 
@@ -945,7 +904,6 @@ _ffi_libraries: dict[tuple, object] = {}
 
 
 def load_ffi_library(runtime: RuntimeInfo):
-    """Load a pinned DLL once, retaining its deny-write/delete guard for its lifetime."""
     import ctypes
 
     architecture = runtime.architecture
@@ -966,7 +924,7 @@ def load_ffi_library(runtime: RuntimeInfo):
 
         lease = _acquire(select, runtime.path.parent, _MXC_FFI_NAME)
         try:
-            # Dependencies may come only from the verified directory or System32.
+            # Dependencies load only from the verified directory or System32.
             library = ctypes.CDLL(str(lease.info.path), winmode = 0x900)
         except OSError as exc:
             lease.release()
@@ -984,7 +942,7 @@ def _run_wxc_probe(
     timeout: float = HOST_PREP_PROBE_SECONDS,
     pin: MxcPin | None = None,
 ):
-    # --probe reaps orphaned ACEs first: point it at Studio's journal, not %LOCALAPPDATA%'s.
+    # --probe reaps orphaned ACEs first, by default from %LOCALAPPDATA%'s journal.
     env = dict(os.environ if env is None else env)
     with tempfile.TemporaryDirectory(prefix = "unsloth-mxc-empty-journal-") as empty:
         # An elevated probe must not replay a user-writable journal: it names the ACLs to rewrite.
@@ -1006,11 +964,10 @@ def _run_wxc_probe(
 
 
 def dacl_recovery_clean(completed) -> bool:
-    """Whether a `wxc-exec --probe` run replayed the DACL journal without a restore error."""
     stderr = completed.stderr or ""
-    # main.rs prints "DACL recovery: ... N error(s)" only when there was work, or "DACL recovery failed".
+    # main.rs prints the error count only when there was work.
     report = re.search(r"DACL recovery: .*?(\d+) error\(s\)", stderr)
-    # Deleting a journal that is already gone is not a restore error: a concurrent run finished it.
+    # A journal already gone is no restore error: a concurrent run finished it.
     already_gone = len(re.findall(r"^\s*remove .*\(os error 2\)\s*$", stderr, re.MULTILINE))
     return (
         completed.returncode == 0
@@ -1020,9 +977,7 @@ def dacl_recovery_clean(completed) -> bool:
 
 
 def recover_dacl_state(env: dict[str, str] | None = None) -> bool:
-    """Replay the DACL journal now; True only when wxc-exec reports no recovery error."""
     try:
-        # Longer than the advice probe: it runs right after a kill, often beside other DACL launches.
         completed = _run_wxc_probe(None, env, timeout = DACL_RECOVERY_SECONDS)
     except Exception as exc:  # noqa: BLE001 - an unknown outcome is not a clean one
         logger.warning("MXC DACL recovery did not run: %s", exc)
@@ -1041,9 +996,8 @@ def probe_host_prep_steps(
     env: dict[str, str] | None = None,
     replay_journal: bool = True,
 ) -> tuple[str, ...] | None:
-    """Host preparation `wxc-exec --probe` reports missing; None when it cannot tell."""
     if not selected_pin().has_host_prep:
-        return ()  # MXC 1.1.0 and newer have no AppContainer + DACL tier, so nothing to prepare
+        return ()  # MXC 1.1.0 and newer have no AppContainer + DACL tier.
     try:
         completed = _run_wxc_probe(package_root, env, replay_journal = replay_journal)
         warnings = json.loads(completed.stdout).get("warnings")
@@ -1051,7 +1005,7 @@ def probe_host_prep_steps(
         return None
     if completed.returncode != 0 or not isinstance(warnings, list):
         return None
-    # MXC names the verb in each Tier 3 warning (fallback_detector.rs push_host_prep_warnings).
+    # MXC names the verb in each Tier 3 warning (fallback_detector.rs).
     return tuple(
         step
         for step in HOST_PREP_STEPS
@@ -1065,8 +1019,7 @@ def probe_tier(
     *,
     pin: MxcPin | None = None,
 ) -> str | None:
-    """The tier `wxc-exec --probe` names, or None; raises MxcRuntimeUnavailable when it prints no report."""
-    # The installer may run elevated, and the tier needs no journal: never replay Studio's here.
+    # The installer may run elevated: never replay Studio's journal here.
     completed = _run_wxc_probe(
         package_root, env, replay_journal = False, timeout = DACL_RECOVERY_SECONDS, pin = pin
     )

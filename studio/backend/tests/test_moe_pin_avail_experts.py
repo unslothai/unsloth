@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Spilled MoE --moe-cache-mib pinning prices all routed experts against available RAM and
-recovers Studio's managed --load-mode none on a system-memory fit refusal (row 172)."""
-
 from __future__ import annotations
 
 import sys
@@ -114,7 +111,7 @@ def _qwen4_24g_plan(
 def test_c2_22_6_gib_host_keeps_mmap_when_20_4_gib_experts_exceed_avail_ram(
     tmp_path, _moe_cache_host, monkeypatch, n_ctx, spec
 ):
-    # 20.4 GiB pinned experts + server + headroom exceed 22.6 GiB available: stay on mmap.
+    # Pinned experts + server + headroom exceed the available RAM, so stay on mmap.
     _backend, cmd = _qwen4_24g_plan(
         tmp_path,
         monkeypatch,
@@ -154,7 +151,7 @@ def test_32gb_desktop_with_27_5_gib_avail_keeps_pin_and_caps_prompt_cache_to_rea
     assert _flag(cmd, "--load-mode") == "none", cmd
     assert _flag(cmd, "--moe-cache-mib") == "auto", cmd
     cram = int(_flag(cmd, "--cache-ram"))
-    # 20.4 GiB pinned experts + cram + 1 GiB server + 2 GiB headroom must stay <= 27.5 GiB.
+    # Pinned experts + cram + 1 GiB server + 2 GiB headroom must fit in available RAM.
     assert 20.4 * 1024 + cram + 1024 + 2048 <= 27.5 * 1024 + 64, cmd
 
 

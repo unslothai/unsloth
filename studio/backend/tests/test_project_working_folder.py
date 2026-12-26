@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A project can run its tools in an existing folder of the user's (#10873, #9321).
-
-The folder is only ever pointed at: the managed workspace stays where it was, a project delete
-removes that and nothing else, and a folder that moved or was replaced is never followed.
-"""
-
 import asyncio
 import os
 import base64
@@ -1435,9 +1429,6 @@ def test_agents_md_is_read_from_the_users_folder(env, monkeypatch):
 
 
 def test_the_prompt_names_the_users_folder_exactly_when_the_tools_run_there(env, monkeypatch):
-    """The nudge says the cwd is the user's project, where a model otherwise answered "What
-    project/files?"; it must not say so for the managed folder, a replaced folder, another
-    account or a plain chat."""
     runs_there = env.tools.session_runs_in_user_folder
     assert not runs_there("project-p1")
     assert not runs_there("thread-1")

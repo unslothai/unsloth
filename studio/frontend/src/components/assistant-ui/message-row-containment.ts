@@ -10,7 +10,7 @@ const webKitGTK = (): boolean =>
   typeof navigator !== "undefined"
   && isWebKitGTK(navigator.platform, navigator.userAgent);
 
-/** Rows mounted while off are not observed, so a runtime switch on applies to threads opened after it. */
+/** A runtime switch on applies only to threads opened after it. */
 export const {
   apply: applyMessageRowContainment,
   watch: watchMessageRowContainmentOverride,

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-family sigma schedules follow ComfyUI's at every resolution: Qwen-Image-2.1 and FLUX.1
-dev / Krea-dev / Kontext sample at ComfyUI's fixed ModelSamplingFlux mu instead of the shipped
-token-count mu (+ terminal stretch on 2.1). UNSLOTH_DIFFUSION_COMFY_SIGMAS=0 keeps the shipped one."""
-
 from __future__ import annotations
 
 import math
@@ -20,7 +16,6 @@ from core.inference.diffusion_flow_shift import (
     flux_mu_shift,
 )
 
-# (width, height) the schedules are pinned at: off-square and both sides of 1024.
 _SIZES = ((512, 512), (1024, 1024), (1536, 1536), (2048, 2048), (1664, 928))
 
 
@@ -37,7 +32,6 @@ class _FakeScheduler:
         return cls(**{**config, **overrides})
 
 
-# Shipped scheduler configs (the fields that matter).
 _Q21 = dict(
     shift = 1.0,
     use_dynamic_shifting = True,
@@ -62,14 +56,11 @@ _FLUX1_SCHNELL = dict(_FLUX1_DEV, shift = 1.0, use_dynamic_shifting = False)
 
 
 def _comfy_flux_sigmas(mu, steps):
-    """ComfyUI ModelSamplingFlux + 'simple' scheduler at a fixed mu (no image-size input)."""
     ts = [1.0 - i / steps for i in range(steps)]
     return [math.exp(mu) / (math.exp(mu) + (1 / t - 1)) for t in ts] + [0.0]
 
 
 def _diffusers_sigmas(config, width, height, steps):
-    """FlowMatchEulerDiscreteScheduler.set_timesteps for the Flux / Qwen pipelines' default sigmas:
-    linspace(1, 1/N, N), token-count mu when dynamic, terminal stretch, then a trailing 0."""
     sig = [1.0 - i * (1.0 - 1.0 / steps) / (steps - 1) for i in range(steps)]
     if config.get("use_dynamic_shifting"):
         seq = (width // 16) * (height // 16)
@@ -103,7 +94,6 @@ def _close(
 
 
 def test_flux_mu_shift_equals_comfy_flux_time_shift():
-    # e^mu / (e^mu + 1/t - 1) == s*t / (1 + (s - 1)*t) with s = e^mu.
     for mu in (0.69, 1.15):
         s = flux_mu_shift(mu)
         for t in (0.05, 0.3, 0.5, 0.77, 1.0):
@@ -121,9 +111,7 @@ def test_qwen_image_21_uses_comfy_fixed_mu_at_every_size(monkeypatch):
     comfy = _comfy_flux_sigmas(0.69, 25)
     for w, h in _SIZES:
         assert _close(_studio_sigmas(_Q21, shift, w, h, 25), comfy), (w, h)
-    # No terminal stretch: the last nonzero sigma is ComfyUI's 0.0767, not 0.02.
     assert _studio_sigmas(_Q21, shift, 2048, 2048, 25)[-2] == pytest.approx(0.0767, abs = 1e-4)
-    # The shipped schedule moves with size (mu 1.31 at 2048) and stretches to 0.02.
     shipped = _diffusers_sigmas(_Q21, 2048, 2048, 25)
     assert shipped[-2] == pytest.approx(0.02)
     assert max(abs(a - b) for a, b in zip(shipped, comfy)) > 0.1
@@ -145,14 +133,14 @@ def test_qwen_image_21_gguf_and_prequant_ids_resolve_the_same_shift():
         (None, "unsloth/FLUX.1-dev", "unsloth/FLUX.1-dev"),
         (None, "black-forest-labs/FLUX.1-Krea-dev", "black-forest-labs/FLUX.1-Krea-dev"),
         (None, "unsloth/FLUX.1-Krea-dev-FP8", "black-forest-labs/FLUX.1-Krea-dev"),
-        # A dev GGUF whose base fell back to the family's schnell repo: the file name decides.
+        # The dev GGUF's base fell back to the schnell repo, so the file name must decide.
         ("flux1-dev-Q4_K_M.gguf", "unsloth/FLUX.1-dev-GGUF", "black-forest-labs/FLUX.1-schnell"),
         (
             "flux1-krea-dev-Q8_0.gguf",
             "unsloth/FLUX.1-Krea-dev-GGUF",
             "black-forest-labs/FLUX.1-schnell",
         ),
-        # The family's flux-1 alias, also as flux_1 (normalised to -).
+        # flux_1 is normalised to the family's flux-1 alias.
         ("flux_1_dev-Q4_K_M.gguf", "someone/flux-1-models", "black-forest-labs/FLUX.1-schnell"),
         ("flux-1-krea-dev-Q8_0.gguf", "someone/flux-1-models", "black-forest-labs/FLUX.1-schnell"),
     ],
@@ -169,7 +157,6 @@ def test_flux1_dev_variants_use_comfy_fixed_mu(ids, monkeypatch):
 
 
 def test_flux1_dev_1024_is_unchanged():
-    # The shipped token-count mu is exactly 1.15 at 1024x1024 (4096 tokens): same schedule as before.
     fam = detect_family("black-forest-labs/FLUX.1-dev")
     shift = comfy_flow_shift_for(fam, None, "black-forest-labs/FLUX.1-dev")
     assert _close(
@@ -177,7 +164,6 @@ def test_flux1_dev_1024_is_unchanged():
         _diffusers_sigmas(_FLUX1_DEV, 1024, 1024, 20),
         tol = 1e-12,
     )
-    # ...and differs off 1024, where diffusers' mu follows the token count (3.23 at 2048).
     assert not _close(
         _studio_sigmas(_FLUX1_DEV, shift, 2048, 2048, 20),
         _diffusers_sigmas(_FLUX1_DEV, 2048, 2048, 20),
@@ -222,7 +208,6 @@ def test_flux1_schnell_keeps_its_shipped_static_schedule(ids):
     assert comfy_flow_shift_for(fam, *ids) is None
     pipe = types.SimpleNamespace(scheduler = _FakeScheduler(**_FLUX1_SCHNELL))
     assert apply_comfy_flow_shift(pipe, None) is False
-    # ComfyUI FluxSchnell: ModelSamplingDiscreteFlow shift 1.0 = linear, same as shipped.
     assert _close(_diffusers_sigmas(_FLUX1_SCHNELL, 2048, 2048, 4), [1.0, 0.75, 0.5, 0.25, 0.0])
 
 
@@ -246,7 +231,7 @@ def test_families_already_matching_comfy_are_unchanged():
         comfy_flow_shift_for(detect_family("Tongyi-MAI/Z-Image-Turbo"), "Tongyi-MAI/Z-Image-Turbo")
         == 3.0
     )
-    # FLUX.2: Flux2Scheduler matches diffusers' token-count mu, so the shipped one stays.
+    # FLUX.2 keeps the shipped scheduler: its token-count mu already matches ComfyUI.
     for repo in ("black-forest-labs/FLUX.2-dev", "black-forest-labs/FLUX.2-klein-4B"):
         assert comfy_flow_shift_for(detect_family(repo), repo) is None
 

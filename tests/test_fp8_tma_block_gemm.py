@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block FP8 GEMM: the TMA descriptor kernel (datacenter Blackwell) must match the pointer kernel bit for bit."""
-
 import pytest
 import torch
 
@@ -39,10 +37,10 @@ def _pointer(qa, Wq, sa, Ws, dtype, monkeypatch):
 
 
 def _blackwell():
-    return torch.cuda.get_device_capability()[0] == 10
+    return torch.cuda.get_device_capability()[0] in (10, 12)
 
 
-@pytest.mark.skipif(not _blackwell(), reason = "TMA block FP8 GEMM only routes on sm_100")
+@pytest.mark.skipif(not _blackwell(), reason = "TMA block FP8 GEMM only routes on sm_100 and sm_120")
 @pytest.mark.parametrize(
     "M, N, K",
     [
@@ -72,7 +70,7 @@ def test_tma_matches_pointer_kernel_bitwise(M, N, K, dtype, monkeypatch):
     assert torch.equal(out.view(bits), ref.view(bits))
 
 
-@pytest.mark.skipif(not _blackwell(), reason = "TMA block FP8 GEMM only routes on sm_100")
+@pytest.mark.skipif(not _blackwell(), reason = "TMA block FP8 GEMM only routes on sm_100 and sm_120")
 def test_kill_switch_and_small_m_use_the_pointer_kernel(monkeypatch):
     _, Wq, Ws, qa, sa = _inputs(256, 256, 256)
     calls = []
@@ -85,7 +83,7 @@ def test_kill_switch_and_small_m_use_the_pointer_kernel(monkeypatch):
     assert calls == []
 
 
-@pytest.mark.parametrize("capability", [(7, 5), (8, 0), (8, 9), (9, 0), (12, 0)])
+@pytest.mark.parametrize("capability", [(7, 5), (8, 0), (8, 9), (9, 0)])
 def test_other_archs_never_route_to_tma(capability, monkeypatch):
     fp8_mod._fp8_tma_gemm_arch_at.cache_clear()
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: capability)

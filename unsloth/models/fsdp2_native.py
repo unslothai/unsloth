@@ -1703,6 +1703,34 @@ register_shard_context("bnb_qlora", _qlora_context)
 
 
 def _fully_shard(fully_shard, module, **kwargs):
+    """fully_shard, placing FSDP<cls> in the model's own module so lookups by class still find its helpers."""
+    modules = module if isinstance(module, (list, tuple)) else (module,)
+    _forget_outdated_fsdp_classes(modules)
+    sharded = _fully_shard_class(fully_shard, module, **kwargs)
+    for m in modules:
+        cls = type(m)
+        if cls.__name__.startswith("FSDP") and len(cls.__bases__) == 2:  # (FSDPModule, <cls>)
+            own = cls.__bases__[1].__module__
+            # A name under torch.nn would pass a sharded layer off to torch.compile as torch's own.
+            if not own.startswith("torch."):
+                cls.__module__ = own
+    return sharded
+
+
+def _forget_outdated_fsdp_classes(modules):
+    """torch keeps one FSDP<cls> per class, and transformers >= 5.23 fixes the forward that class runs when it is made.
+    A later model can swap cls.forward (full finetuning runs transformers' own, LoRA runs ours): make a new one then."""
+    made = getattr(_fsdp_private("_fully_shard"), "cls_to_fsdp_cls", None)
+    if not made:
+        return
+    for cls in {type(m) for m in modules}:
+        forward = vars(made.get(cls, object)).get("forward")
+        fixed = getattr(forward, "__wrapped__", None)
+        if fixed is not None and fixed is not cls.forward:
+            del made[cls]
+
+
+def _fully_shard_class(fully_shard, module, **kwargs):
     """fully_shard, retrying with an ABC-compatible FSDPModule for ABC-derived models on torch builds where the
     dynamic `FSDP<cls>` subclass hits a metaclass conflict (verl `maybe_patch_fsdp_module`)."""
     try:
@@ -1793,9 +1821,9 @@ def _enroll_block_cudagraphs(
 
 
 def _block_never_graphed(module):
-    """MoE and 8-bit blocks never record graphs; keeping their gathered weights would hold them unsharded."""
+    """MoE, 8-bit and packed DoRA blocks never record graphs; keeping their gathered weights would hold them unsharded."""
     block_compile = sys.modules.get(f"{__package__}._block_compile") if __package__ else None
-    for name in ("_graphs_unsafe_moe", "_graphs_unsafe_int8"):
+    for name in ("_graphs_unsafe_moe", "_graphs_unsafe_int8", "_graphs_unsafe_dora"):
         check = getattr(block_compile, name, None)
         if not callable(check):
             continue
@@ -9134,8 +9162,10 @@ def wrap_native_fsdp2_shard_reference(trainer_cls):
 
     init._unsloth_fsdp2_shard_ref = True
     trainer_cls.__init__ = init
+    from ._method_to_wrap import method_to_wrap
+
     for name in _REF_SCORING_METHODS:
-        function = getattr(trainer_cls, name, None)
+        function = method_to_wrap(trainer_cls, name)
         if callable(function) and not getattr(function, "_unsloth_fsdp2_shard_ref", False):
             setattr(trainer_cls, name, _hold_reference_root(function))
     return trainer_cls

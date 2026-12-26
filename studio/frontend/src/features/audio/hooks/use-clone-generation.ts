@@ -80,7 +80,7 @@ export function useCloneGeneration({
     onText: (next, source) =>
       useAudioCloneStore.getState().applyTranscript(source, next),
   });
-  // Holds the page busy like the Transcribe page does, so Generate and model swaps wait for the STT run.
+  // Marks the page busy so Generate and model swaps wait for STT.
   const transcribeReference = useCallback(
     async (source: AudioSourceSelection | null) => {
       if (!source || busyRef.current) return;
@@ -158,7 +158,6 @@ export function useCloneGeneration({
     [audioOptionSpecs, claimedOptions],
   );
   const transcriptField = referenceTextField(toolContext, toolRequest.patch);
-  // Strict models that read no language (F5, CosyVoice3) get none.
   const languageShown = readsRequestInput(toolContext, "language");
 
   const [now, setNow] = useState(() => Date.now());
@@ -175,14 +174,13 @@ export function useCloneGeneration({
   const referenceBusy =
     referenceStatus.phase === "uploading" ||
     referenceStatus.phase === "recording";
-  // A model that needs the clip's words transcribes each new reference once by itself.
   const autoTranscribed = useRef<string | null>(null);
   const transcribeOnce = transcriber.transcribe;
   useEffect(() => {
     if (
       !onClonePage ||
       !reference ||
-      // A busy page would refuse the run; try again once it settles.
+      // A busy page would refuse the run; retry once it settles.
       busy !== null ||
       !shouldAutoTranscribeReference({
         mode: transcriptField,
@@ -225,7 +223,7 @@ export function useCloneGeneration({
     label: "Add reference audio",
     onClick: () => referenceHandle.current?.focus(),
   };
-  // Model blockers (none loaded, cannot clone) are the host's and come first.
+  // Model blockers are the host's and come first.
   const blockerActions: Record<string, GenerateBlocker["actions"]> = {
     reference: [addReference],
     "reference-error": [addReference],
@@ -297,7 +295,7 @@ export function useCloneGeneration({
           error instanceof AudioApiError &&
           error.status === 404 &&
           spoken.kind === "input" &&
-          // With an emotion clip too, the 404 may be that clip's: keep the server's message.
+          // With an emotion clip, the 404 may be for that clip.
           !patch.inputs?.emotion;
         if (!gone) return null;
         setExpiredReferenceId(spoken.id);

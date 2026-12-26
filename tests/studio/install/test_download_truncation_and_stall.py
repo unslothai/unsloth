@@ -1,10 +1,5 @@
-"""Installer downloads retry a body cut short or trickling, instead of hashing or waiting on it.
-
-http.client's read(amt) returns b"" when the server closes before Content-Length, so the copy loop
-used to accept a truncated archive and report it as a checksum mismatch (or, with no published
-digest, hand it to the extractor). A real local server is used because that EOF behaviour is what
-is under test; a BytesIO double cannot reproduce it.
-"""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""A real server is needed: http.client's early-EOF b"" cannot be reproduced with BytesIO."""
 
 import importlib.util
 import http.server
@@ -32,12 +27,10 @@ NODE = _load("studio_install_node_prebuilt_truncation", "install_node_prebuilt.p
 LLAMA = _load("studio_install_llama_prebuilt_truncation", "install_llama_prebuilt.py")
 CORE = sys.modules["prebuilt_core"]
 
-PAYLOAD = bytes(range(256)) * 4096  # 1 MiB
+PAYLOAD = bytes(range(256)) * 4096
 
 
 class _Server:
-    """Serves PAYLOAD with its full Content-Length, closing early for the first `short` requests."""
-
     def __init__(self, short: int) -> None:
         self.short = short
         self.requests = 0
@@ -109,7 +102,6 @@ def test_download_bytes_reconnects_after_a_truncated_body():
 
 
 def test_a_body_that_never_finishes_short_is_still_refused(tmp_path):
-    """Every attempt truncated: the error surfaces, and no partial file is left behind."""
     with _Server(short = 99) as srv:
         destination = tmp_path / "node.tar.gz"
         with pytest.raises(CORE.TruncatedDownload):
@@ -120,7 +112,7 @@ def test_a_body_that_never_finishes_short_is_still_refused(tmp_path):
 
 
 class _Trickle:
-    """A response that keeps sending tiny chunks, so no single read ever times out."""
+    """Tiny chunks keep coming, so no single read ever times out."""
 
     def __init__(self, chunks: int, delay: float) -> None:
         self.left = chunks
@@ -151,16 +143,12 @@ def test_a_slow_but_moving_body_is_not_abandoned(monkeypatch):
 
 
 def test_the_last_bytes_arriving_slowly_do_not_count_as_a_stall(monkeypatch):
-    """A window that closes on the final byte has nothing left to wait for."""
     monkeypatch.setattr(CORE, "DOWNLOAD_STALL_WINDOW_SECONDS", 0.0)
     n = CORE.copy_response_body(_Trickle(1, 0.0), lambda _b: None, total_bytes = 1)
     assert n == 1
 
 
 class _TrickleServer:
-    """The first `slow` requests get the full Content-Length but one byte every 50 ms, for at most
-    ten seconds; later requests get the whole body at once."""
-
     def __init__(self, slow: int) -> None:
         self.slow = slow
         self.requests = 0
@@ -182,7 +170,7 @@ class _TrickleServer:
                         self.wfile.write(PAYLOAD)
                         self.wfile.flush()
                 except OSError:
-                    pass  # the client gave up on the trickle
+                    pass
                 self.close_connection = True
 
             def log_message(self, *args):
@@ -231,7 +219,7 @@ def test_download_file_reconnects_after_a_real_trickle(monkeypatch, tmp_path, wh
 
 
 def test_progress_on_a_real_response_lands_on_whole_chunks():
-    """read1 gives receive-sized pieces; progress still fires at each 1 MiB, as before."""
+    """read1 gives receive-sized pieces; progress must still fire at each 1 MiB."""
     import urllib.request
 
     class Recorder:

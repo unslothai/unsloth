@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An explicit padding_free = True that the trainer turns off names its blocker, like packing = True."""
-
 import logging
 from types import SimpleNamespace
 

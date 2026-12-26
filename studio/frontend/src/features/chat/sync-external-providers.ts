@@ -72,7 +72,7 @@ import {
 } from "./stores/external-providers-store";
 
 const OPENAI_DEPRECATED_MODELS = new Set(["gpt-5.3"]);
-// Rejected for every ChatGPT account, so drop it from selections saved earlier.
+// Rejected for every ChatGPT account, so drop it from saved selections.
 const OPENAI_CODEX_UNSUPPORTED_MODELS = new Set(["gpt-5.3-codex-spark"]);
 const OPENROUTER_EXCLUDED_MODELS = new Set([
   "google/chirp-3",
@@ -141,7 +141,7 @@ export function resolveUiProviderTypeFromConfig(
   if (matchingCustomPreset) {
     return matchingCustomPreset.providerType;
   }
-  // A non-OpenAI host may proxy OpenAI, so without a legacy label we cannot infer custom.
+  // A non-OpenAI host may proxy OpenAI: never infer custom without a legacy label.
   return configProviderType;
 }
 
@@ -153,7 +153,7 @@ export function mergeLearnedModelCapabilities(
   supportsStudioTools: boolean | undefined,
 ): Record<string, PlanModelCapability> {
   const fromRegistry = registryCapabilities ?? {};
-  // Plan-listed slugs are learned at runtime, so the map cannot be rebuilt from the registry alone.
+  // Plan-listed slugs are learned at runtime; the registry alone cannot rebuild the map.
   const capabilities: Record<string, PlanModelCapability> = {};
   for (const [modelId, capability] of Object.entries(stored ?? {})) {
     if (modelId !== PROVIDER_CAPABILITY_WILDCARD && !(modelId in fromRegistry)) {
@@ -175,7 +175,7 @@ export function pruneProviderModelIds(
   providerType: string,
   modelIds: string[],
 ): string[] {
-  // Anthropic has no entry: a -YYYYMMDD id is the canonical pre-4.6 name, not a snapshot.
+  // Anthropic is unpruned: a -YYYYMMDD id is the canonical pre-4.6 name, not a snapshot.
   if (providerType === "openai") {
     return modelIds.filter((id) => !OPENAI_DEPRECATED_MODELS.has(id));
   }
@@ -188,7 +188,6 @@ export function pruneProviderModelIds(
   return modelIds;
 }
 
-/** Prunes the saved list before the emptiness test so all-retired selections fall through. */
 export function resolveSyncedModelIds(
   providerType: string,
   serverModels: string[],
@@ -236,7 +235,6 @@ export function mergeLocalProviderOptions(
 
 
 
-/** Claude Agent's saved connections stay unlisted while it is off or not offered. */
 export function connectionTypeListed(providerType: string, registryTypes: ReadonlySet<string>): boolean {
   return providerType !== CLAUDE_AGENT_PROVIDER_TYPE || registryTypes.has(providerType);
 }
@@ -247,7 +245,7 @@ export function usableRegistryTypes(rows: readonly ProviderRegistryEntry[]): Set
 
 let claudeAgentNamesRequested = false;
 
-// Once per page load: the status starts the CLI, so focus re-syncs must not repeat it.
+// Once per page load: the status call starts the CLI.
 function learnClaudeAgentModelNames(providers: readonly ExternalProviderConfig[]): void {
   if (claudeAgentNamesRequested) return;
   if (!providers.some((provider) => provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE)) return;
@@ -290,8 +288,7 @@ export async function syncExternalProvidersFromBackend(
 
   if (isCurrent && !isCurrent()) return existingProviders;
   pruneExternalProviderApiKeys(loadedConfigRows.map((config) => config.id));
-  // Check the full server list, including switched-off connections. The selection can
-  // outlive the provider in local storage if it was deleted before this tab opened.
+  // Check the full server list, including switched-off connections.
   if (selected && !loadedConfigRows.some((config) => config.id === selected.providerId)) {
     clearDeletedProviderSelection(selected.providerId);
   }
@@ -356,7 +353,6 @@ export async function syncExternalProvidersFromBackend(
         serverModels.length === 0 && savedModels.length > 0;
       const needsAvailableBackfill =
         serverAvailableModels.length === 0 && savedAvailableModels.length > 0;
-      // Suggestions, not a listing.
       const defaultSet = new Set(defaultModels);
       if (
         serverAvailableModels.length === 0 ||
@@ -419,7 +415,6 @@ export async function syncExternalProvidersFromBackend(
   return syncedProviders;
 }
 
-/** Stored list is only the suggestions: adopt the next listing, tick nothing. */
 export const suggestedBaselines = new Set<string>();
 
 type NewlyListed = { models: string[]; availableModels: string[]; added: string[] };
@@ -439,10 +434,9 @@ export function withNewlyListedModels(
   if (added.length === 0) return null;
   const known = options.knownIds ? new Set(options.knownIds) : null;
   const stillKnown = (ids: string[]) => (known ? ids.filter((id) => known.has(id)) : ids);
-  // Keep ids seen before, or one unticked while briefly unlisted would come back ticked.
+  // Keep seen ids, or one unticked while briefly unlisted would come back ticked.
   const seen = stillKnown(previouslyListed);
   if (options.maxAdded !== undefined && added.length > options.maxAdded) {
-    // Baseline was the suggestions: adopt the listing, tick nothing.
     return {
       models: savedModels,
       availableModels: [...new Set([...listedIds, ...seen])],
@@ -472,7 +466,7 @@ export function autoTickLimit(providerId: string, limit?: number): number | unde
   return suggestedBaselines.has(providerId) ? 0 : limit;
 }
 
-// Gateways list new third-party models every week; ticking each would flood the picker.
+// Gateways add models weekly; ticking each would flood the picker.
 const NO_AUTO_TICK_PROVIDER_TYPES = new Set([
   "openrouter",
   "huggingface",
@@ -498,7 +492,6 @@ const NEW_MODEL_CHECK_PERIOD_MS: Partial<Record<NewModelCheckInterval, number>> 
   weekly: 7 * 24 * 60 * 60 * 1000,
 };
 
-/** Every focus re-syncs, so listings are rate-limited per connection. */
 export function newModelCheckDue(
   interval: NewModelCheckInterval,
   checkedThisLaunch: boolean,
@@ -513,7 +506,6 @@ export function newModelCheckDue(
 
 const checkedThisLaunch = new Set<string>();
 const ticksInFlight = new Set<string>();
-// Failed or skipped checks retry after this, not on every focus.
 const RETRY_AFTER_MS = 10 * 60 * 1000;
 const lastAttemptAt = new Map<string, number>();
 
@@ -587,17 +579,16 @@ export function codexCapabilitiesWithPlanModels(
   stored: Record<string, PlanModelCapability> | undefined,
 ): Record<string, PlanModelCapability> | null {
   if (!listed || listed.source !== "subscription") return null;
-  // Without the registry row every model reads as unlisted and persisted capabilities go wrong.
   if (!entry) return null;
   const registryCapabilities = entry.model_capabilities ?? {};
-  // Keyed by provider type, so merge into what is learned or a second connection drops the first's.
+  // Keyed by provider type: merge, or a second connection drops what the first one learned.
   const capabilities = mergeLearnedModelCapabilities(
     stored,
     registryCapabilities,
     entry?.supports_studio_tools,
   );
   for (const model of listed.known ?? listed.models) {
-    // Only the plan describes unlisted slugs; mirror the backend bool(vision) gate as false, not null.
+    // Unlisted slugs: mirror the backend bool(vision) gate as false, not null.
     if (!(model.id in registryCapabilities)) {
       capabilities[model.id] = {
         ...capabilities[model.id],
@@ -632,7 +623,6 @@ async function tickNewlyListedModels(
       const updateFor = await listForNewModels(provider, codexEntry);
       if (isCurrent && !isCurrent()) return;
       if (!updateFor || providerSavesInFlight.has(provider.id)) continue;
-      // A save may have landed during the listing.
       const latest = currentRow(provider.id);
       if (newModelCheckOf(latest ?? provider) === "off") continue;
       const update = updateFor(latest ?? provider);
@@ -678,7 +668,6 @@ export async function refreshModelsDevCatalog(isCurrent?: () => boolean): Promis
     setModelsDevCatalog(catalog);
     return true;
   } catch {
-    // Offline: the bundled snapshot answers until the next sync.
     return false;
   }
 }
@@ -689,7 +678,7 @@ export async function refreshProviderModelCatalogs(
 ): Promise<void> {
   if (providers.length > 0) await refreshModelsDevCatalog(isCurrent);
   if (isCurrent && !isCurrent()) return;
-  // Not in the loop below, where an unreachable server would hold up the rest until it times out.
+  // Outside the loop, where an unreachable server would stall the rest until timeout.
   const served = Promise.all(
     providers
       .filter(reportsServedControls)

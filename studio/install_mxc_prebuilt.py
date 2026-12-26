@@ -63,8 +63,7 @@ def _redacted(text: str, url: str) -> str:
     return text
 
 
-# A mirror with the public registry behind it gets less time per socket operation: a mirror
-# that drops packets must not stall setup for long before the fallback.
+# A mirror that drops packets must not stall setup for long before the fallback.
 _MIRROR_TIMEOUT_S = 20
 _PUBLIC_TIMEOUT_S = 60
 _RETRY_PAUSE_S = 2
@@ -240,7 +239,7 @@ def _replay_retiring_journal(install_dir: Path, incoming: mxc_runtime.MxcPin | N
         if kind == "exec"
     )
     if digest not in known:
-        return  # not a runtime Studio approved: nothing here may run it, and it could not replay anyway
+        return  # not a runtime Studio approved: nothing here may run it
     if _is_elevated():
         # The journal is user-writable and names the ACLs to rewrite: never replay it as administrator.
         unfinished(
@@ -363,10 +362,7 @@ def _require_builtin_container(
     install_dir: Path | None = None,
     pin: mxc_runtime.MxcPin | None = None,
 ) -> None:
-    """Raise NoBuiltinContainer when ``pin`` (default: the primary) at ``root`` reports another tier, or none.
-
-    No verdict never demotes; it keeps another approved runtime at ``install_dir`` instead of replacing it unproven.
-    """
+    """A failed probe never demotes; it keeps another approved runtime already at ``install_dir``."""
     pin = pin or mxc_runtime.PRIMARY_PIN
     try:
         tier = _when_released(lambda: mxc_runtime.probe_tier(root, pin = pin))
@@ -393,11 +389,7 @@ def _require_builtin_container(
 def _install_selected(
     install_dir: Path, pin: mxc_runtime.MxcPin
 ) -> tuple[bool, mxc_runtime.MxcPin]:
-    """Install the one BaseContainer ``pin`` the selector chose, qualified by its own `wxc-exec --probe`.
-
-    Only when that probe reports another tier does it fall back one step, to MXC 1.0.1 (AppContainer +
-    DACL), and record that for this Windows release. The BaseContainer pins share one OS requirement,
-    so no older one is tried. (changed, installed pin)."""
+    """Falls back to LEGACY_PIN only on NoBuiltinContainer; BaseContainer pins share one OS need. Gives (changed, pin)."""
     qualify = functools.partial(_require_builtin_container, install_dir = install_dir, pin = pin)
     try:
         return install_mxc_release(install_dir, pin, qualify = qualify), pin
@@ -420,7 +412,7 @@ def install_mxc_release(
     *,
     qualify: Callable[[Path], None] | None = None,
 ) -> bool:
-    """Install ``pin``'s approved binaries; True only when files changed. ``qualify`` vets a candidate before the swap."""
+    """True only when files changed; ``qualify`` vets a candidate before the swap."""
     if sys.platform != "win32":
         raise MxcInstallError("the MXC runtime installer is Windows-only")
     mxc_runtime._expected_architecture()
@@ -473,7 +465,7 @@ def _is_elevated() -> bool:
 
 
 def _run_elevated(executable: Path, arguments: list[str], directory: str) -> int:
-    """UAC prompt via ShellExecuteExW("runas"): CreateProcess cannot start this exe unelevated."""
+    """Uses ShellExecuteExW("runas"): CreateProcess cannot start this exe unelevated."""
     import ctypes
     from ctypes import wintypes
 
@@ -514,7 +506,7 @@ def _run_elevated(executable: Path, arguments: list[str], directory: str) -> int
     info.lpFile = str(executable)
     info.lpParameters = subprocess.list2cmdline(arguments)
     info.lpDirectory = directory
-    info.nShow = 1  # its console shows the progress of a multi-minute run
+    info.nShow = 1  # SW_SHOWNORMAL: its console shows progress
     if not shell32.ShellExecuteExW(ctypes.byref(info)):
         error = ctypes.get_last_error()
         if error == 1223:
@@ -537,7 +529,7 @@ def _run_elevated(executable: Path, arguments: list[str], directory: str) -> int
 
 
 def _system_directory() -> str:
-    """System32 from the API: SystemRoot is a user-settable variable, and this path runs elevated."""
+    """Asks the API, not SystemRoot: that is a user-settable variable, and this path runs elevated."""
     import ctypes
 
     buffer = ctypes.create_unicode_buffer(260)
@@ -547,19 +539,14 @@ def _system_directory() -> str:
 
 
 def _host_prep_script(executable: Path, arguments: list[str]) -> str:
-    """Elevated: copy the pinned exe into a fresh admin-only dir, re-hash it, run it from there.
-
-    The install dir is user-writable, so running host-prep in place would let a planted DLL
-    (it LoadLibrary's dbghelp.dll) execute as administrator.
-    """
+    """Runs a copy from an admin-only dir: a DLL planted in the user-writable install dir would run elevated."""
 
     def quote(value: str) -> str:
         return "'" + value.replace("'", "''") + "'"
 
     lines = (
         "$ErrorActionPreference = 'Stop'",
-        # .NET only: cmdlets such as Get-FileHash fail to load when PSModulePath is pwsh 7's.
-        # Known folder, not $env:ProgramData: user variables can shadow it.
+        # .NET only: cmdlets may fail to load under pwsh 7's PSModulePath, and user variables can shadow $env:ProgramData.
         "$root = [Environment]::GetFolderPath('CommonApplicationData')",
         "$dir = [IO.Path]::Combine($root, 'unsloth-mxc-host-prep-' + [guid]::NewGuid().ToString('N'))",
         "if ([IO.Directory]::Exists($dir)) { exit 92 }",
@@ -621,7 +608,7 @@ def _run_host_prep(executable: Path, step: str) -> int:
 
 
 def prepare_host(install_dir: Path) -> tuple[str, ...]:
-    """Run the host preparation MXC's Tier 3 reports missing; both steps when it cannot tell."""
+    """Runs both steps when the probe cannot tell which are missing."""
     if sys.platform != "win32":
         raise MxcInstallError("MXC host preparation is Windows-only")
     install_dir = install_dir.expanduser().resolve()
@@ -655,7 +642,7 @@ def prepare_host(install_dir: Path) -> tuple[str, ...]:
 
 
 def _align_studio_home(install_dir: Path) -> None:
-    """Keep the demotion marker and DACL journal beside ``install_dir`` (setup.ps1 also honours UNSLOTH_HOME)."""
+    """Keep the demotion marker and DACL journal beside ``install_dir``."""
     if install_dir.parent.name != "mxc-runtime":
         return
     if not (os.environ.get("UNSLOTH_STUDIO_HOME") or os.environ.get("STUDIO_HOME") or "").strip():

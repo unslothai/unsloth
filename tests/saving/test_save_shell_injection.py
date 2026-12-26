@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 from __future__ import annotations
 
 import ast
@@ -39,8 +40,6 @@ def _list_assignments(node: ast.AST, target: str) -> list[ast.List]:
 
 
 def test_lora_gguf_conversion_does_not_use_shell() -> None:
-    """The LoRA -> GGUF conversion must pass argv as a list (no shell=True), so a crafted
-    save path cannot inject shell commands. The conversion lives in the shared helper now."""
     helper = _get_function(SAVE_PY.read_text(encoding = "utf-8"), "_unsloth_save_lora_gguf")
     popen_calls = _popen_calls(helper)
     assert popen_calls, "Expected at least one subprocess.Popen call in _unsloth_save_lora_gguf"
@@ -71,8 +70,6 @@ def test_lora_gguf_conversion_does_not_use_shell() -> None:
 
 
 def test_legacy_ggml_wrappers_delegate_safely() -> None:
-    """The legacy ggml entry points must delegate to the shared helper and not build their
-    own subprocess invocation."""
     source = SAVE_PY.read_text(encoding = "utf-8")
     for function_name in (
         "unsloth_convert_lora_to_ggml_and_push_to_hub",
