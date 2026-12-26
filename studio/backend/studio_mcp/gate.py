@@ -37,7 +37,7 @@ INFERENCE_ONLY_KEY = "Inference only API keys cannot use Unsloth Studio MCP; use
 RETIRED_TOKEN = (
     "The MCP static token is no longer supported; use an Unsloth Studio API key (sk-unsloth-…)"
 )
-# Only valid full-access keys see this; others get the bare 404.
+# Only valid full-access keys see this; others get bare 404.
 OFF_HINT = (
     "Unsloth Studio MCP is off. The owner turns it on in Settings > Agents > Allow agent connections, "
     "or starts Unsloth Studio with UNSLOTH_STUDIO_ENABLE_MCP=1."

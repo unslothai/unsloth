@@ -192,6 +192,7 @@ def _generation_padding_side(config):
 from ..kernels import (
     post_patch_loss_function,
 )
+from ..kernels import gguf_generic_decode
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rocm_patch_conv import install_patch_conv_matmul
 from ..kernels.rope_embedding import register_split_model
@@ -1906,7 +1907,7 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
     def _forward(self, *args, **kwargs):
         # zoo picks its graph-safe decode kernels in this scope, so warm-up, capture and eager steps agree.
         if _zoo_graph_decode_step is not None and _one_token_step(kwargs):
-            with _zoo_graph_decode_step():
+            with _zoo_graph_decode_step(), gguf_generic_decode.recorded_step(self.model):
                 return self._graph_forward(*args, **kwargs)
         return self._graph_forward(*args, **kwargs)
 
@@ -1933,6 +1934,7 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         return self.forward(*args, **kwargs)
 
     def __enter__(self):
+        gguf_generic_decode.prepare(self.model)
         _generic_decode_graphs.begin(self.model, self.caller_mask, self.attentions)
         try:
             if self.rows is not None:

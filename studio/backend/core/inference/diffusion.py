@@ -842,10 +842,22 @@ def _remerge_quant_loras(state: Any, pipe: Any, updated: tuple) -> bool:
     return True
 
 
-def _refuse_weight_change_on_streamed_graph(state: Any) -> None:
+def _refuse_weight_change_on_streamed_graph(state: Any, weights: Optional[dict] = None) -> None:
     """Recapturing a block-streamed graph after a LoRA weight change fails, and so does every later generate."""
     handles = getattr(state, "cuda_graphs", ()) or ()
     if any(getattr(getattr(h, "placement", None), "mode", None) == "group" for h in handles):
+        # Scales on the card are read by the replay. Bypassing the layers, or ending a bypass, records again.
+        pipe = getattr(state, "pipe", None)
+        if (
+            any((weights or {}).values())
+            and _pinned_lora_scales_ready(pipe)
+            and not lora_files.kron_names(pipe)
+            and not any(
+                m.__dict__.get("_disable_adapters")
+                for m, _a, _base in getattr(pipe, _PINNED_LORA_SCALES_ATTR)
+            )
+        ):
+            return
         raise LoraReloadRequiredError(
             "This load streams the transformer through GPU memory, so its LoRA weights are fixed until the "
             "model is reloaded. " + LORA_RELOAD_REMEDY
@@ -1484,19 +1496,44 @@ def _side_lora_layers(pipe: Any) -> list:
     return out
 
 
+def _group_stream_card(pipe: Any) -> Any:
+    """The card every block of a group-offloaded denoiser runs on; None: other hooks, or more than one card."""
+    import torch
+    from .diffusion_autoopt.targets import hooked_denoisers
+
+    cards = set()
+    for module in hooked_denoisers(pipe):
+        groups = _offload_groups(module)
+        if not groups or any(getattr(m, "_hf_hook", None) is not None for m in module.modules()):
+            return None
+        for group in groups:
+            onload = getattr(group, "onload_device", None)
+            if onload is None:
+                return None
+            # An empty tensor names the index a bare "cuda" stands for.
+            cards.add(torch.empty(0, device = onload).device)
+    return cards.pop() if len(cards) == 1 else None
+
+
 def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
     """Call before compile and graph capture: a float scale is baked into both, so each new weight would recompile."""
     if not getattr(pipe, "_unsloth_loras_baked", False) or getattr(
         pipe, _PINNED_LORA_SCALES_ATTR, None
     ):
         return 0
+    want = str(target_device).split(":", 1)[0]
+    card = None
     if _denoiser_hooked(pipe):
-        return 0
+        if os.environ.get("UNSLOTH_DIFFUSION_STREAMED_LORA_SCALES", "1").strip() == "0":
+            return 0
+        # The hooks move the LoRA weights, not the scales: those stay on the card the blocks run on.
+        card = _group_stream_card(pipe)
+        if card is None or card.type != want or lora_files.kron_names(pipe):
+            return 0
     import math
 
     import torch
 
-    want = str(target_device).split(":", 1)[0]
     found = []
     for _attr, root in denoiser_modules(pipe):
         modules = getattr(root, "modules", None)
@@ -1513,14 +1550,14 @@ def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
                 if adapter not in lora_b:
                     # A PEFT Embedding has no lora_B; pinning the rest would leave it at its bake-time weight.
                     return 0
-                weight = lora_b[adapter].weight
-                if weight.device.type != want:
+                device = card or lora_b[adapter].weight.device
+                if device.type != want:
                     return 0
                 r = module.r[adapter]
                 alpha = module.lora_alpha[adapter]
                 rslora = bool(getattr(module, "use_rslora", {}).get(adapter, False))
                 base = alpha / (math.sqrt(r) if rslora else r)
-                found.append((module, adapter, base, float(value), weight.device))
+                found.append((module, adapter, base, float(value), device))
     if not found:
         return 0
     pinned = []
@@ -1532,6 +1569,19 @@ def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
     setattr(pipe, _PINNED_LORA_SIDE_ATTR, tuple(_side_lora_layers(pipe)))
     setattr(pipe, _PINNED_LORA_SCALES_ATTR, tuple(pinned))
     return len(pinned)
+
+
+def _pinned_lora_scales_ready(pipe: Any) -> bool:
+    """Every pinned scale is still a tensor on the card its layer runs on."""
+    import torch
+
+    pinned = getattr(pipe, _PINNED_LORA_SCALES_ATTR, None)
+    card = _group_stream_card(pipe) if pinned and _denoiser_hooked(pipe) else None
+    return bool(pinned) and all(
+        isinstance(m.scaling.get(a), torch.Tensor)
+        and m.scaling[a].device == (card or m.lora_B[a].weight.device)
+        for m, a, _base in pinned
+    )
 
 
 def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
@@ -1548,14 +1598,9 @@ def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
 
     lora_files.set_kron_weights(pipe, weights)
 
-    for module, adapter, _base in pinned:
-        value = module.scaling.get(adapter)
-        if (
-            not isinstance(value, torch.Tensor)
-            or value.device != module.lora_B[adapter].weight.device
-        ):
-            setattr(pipe, _PINNED_LORA_SCALES_ATTR, None)
-            return False
+    if not _pinned_lora_scales_ready(pipe):
+        setattr(pipe, _PINNED_LORA_SCALES_ATTR, None)
+        return False
     with torch.no_grad():
         for module, adapter, base in pinned:
             module.scaling[adapter].fill_(float(weights.get(adapter, 0.0)) * base)
@@ -2128,7 +2173,7 @@ def _with_supplied_components(load: Callable[..., dict]) -> Callable[..., dict]:
 FLUX3_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL"
 # "0": a multi-image Z-Image request on one card goes back to one batched call of all its rows.
 ZIMAGE_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL"
-# "0": a multi-image Qwen-Image-2.1 request under tensor parallel goes back to one batched call of all its rows.
+# "0": a multi-image Qwen-Image-2.1 request (tensor parallel, or INT8 on one card) goes back to one batched call.
 QWEN21_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL"
 
 
@@ -6154,6 +6199,23 @@ def _qwen21_rows_tp(pipe: Any) -> bool:
         return transformer is not None and bool(is_installed(transformer))
     except Exception:  # noqa: BLE001
         return False
+
+
+def _qwen21_int8_one_card(state: Any) -> bool:
+    """Four 1024 px pictures in one call are no faster than four calls: RTX 3060 (streamed), RTX 4090 (resident)."""
+    return (
+        getattr(state, "transformer_quant", None) == TQ_INT8
+        and getattr(state, "kind", None) != "gguf"
+        and not _zimage_rows_spread(getattr(state, "pipe", None))
+    )
+
+
+def _race_found_groups_faster(state: Any) -> bool:
+    from . import diffusion_batch_race
+    from .diffusion_batch_quality import any_bit_exact, any_quality_ok
+    return diffusion_batch_race.any_promoted(state) and (
+        any_quality_ok(state) or any_bit_exact(state)
+    )
 
 
 def _qwen21_rows_pairable(
@@ -16412,7 +16474,7 @@ class DiffusionBackend:
                         or getattr(plan, "layer_split", None) is not None
                     ):
                         engage_pinned_denoisers(pipe, speed_applied, logger)
-                    if pinned_scales:
+                    if pinned_scales and not _denoiser_hooked(pipe):
                         from .diffusion_int8_lora_columns import install as _lora_columns
 
                         # needs the pinned scales, the final placement and the merged Q / K / V; before any trace
@@ -20063,10 +20125,10 @@ class DiffusionBackend:
             )
         if updated == current:
             return
-        _refuse_weight_change_on_streamed_graph(state)
+        weights = {n: w for (n, _p, w) in updated}
+        _refuse_weight_change_on_streamed_graph(state, weights)
         if _remerge_quant_loras(state, pipe, updated):
             return
-        weights = {n: w for (n, _p, w) in updated}
         if _set_pinned_lora_scales(pipe, weights):
             pipe._unsloth_loras = updated
             if _bypass_zero_baked_loras(pipe, weights):
@@ -21227,6 +21289,8 @@ class DiffusionBackend:
                     from . import diffusion_tp2_rows
 
                     plain = workflow == "txt2img" and _hires_pass is None
+                    # Several edits in one call are not measured on one card.
+                    rows_alone = rows_alone and (plain or _qwen21_rows_tp(state.pipe))
                     rows_pairs = (
                         rows_alone
                         and plain
@@ -22804,9 +22868,10 @@ class DiffusionBackend:
             or _zimage_rows_spread(pipe, _rows_guided(family, guidance))
         ):
             return False
+        one_card = qwen21 and not _qwen21_rows_tp(pipe) and _qwen21_int8_one_card(state)
         if qwen21 and (
             not _zimage_rows_nvidia(pipe)
-            or not _qwen21_rows_tp(pipe)
+            or not (one_card or _qwen21_rows_tp(pipe))
             or _rows_guided(family, guidance)
         ):
             return False
@@ -22816,6 +22881,9 @@ class DiffusionBackend:
             policy = self.request_batching() or {}
         except Exception:  # noqa: BLE001 - unreadable: today's batched call
             return False
+        if one_card and policy.get("mode") == "compiled_sizes":
+            # A LoRA load records no graphs and lands here: measured the same. Races are adapter-free.
+            return _race_adapters_active(pipe) or not _race_found_groups_faster(state)
         return policy.get("mode") == "serial"
 
     def _flux3_rows_pairs(self, state: Any, guidance: Any) -> bool:
@@ -22894,11 +22962,7 @@ class DiffusionBackend:
             }
         policy = _default_request_batching(state)
         if policy["mode"] == "serial" and policy.get("measurable"):
-            from . import diffusion_batch_race
-            from .diffusion_batch_quality import any_bit_exact, any_quality_ok
-            if diffusion_batch_race.any_promoted(state) and (
-                any_quality_ok(state) or any_bit_exact(state)
-            ):
+            if _race_found_groups_faster(state):
                 policy = {
                     "mode": "measured",
                     "reason": "an idle race on this card measured a faster shared call: concurrent requests share "
@@ -22948,6 +23012,11 @@ class DiffusionBackend:
                 return None
             from .image_request_batching import batch_max
             return frozenset(range(2, batch_max() + 1)) - losers
+        if getattr(
+            getattr(state, "family", None), "name", None
+        ) == "qwen-image-2.1" and self._flux3_rows_alone(state, guidance):
+            # The shared call would render one by one and hold the first picture back.
+            return frozenset()
         dims = (int(width), int(height))
         shapes = getattr(state.compile_cache_ctx, "shapes", None) or ()
         compiled = frozenset(int(shape[2]) for shape in list(shapes) if tuple(shape[:2]) == dims)

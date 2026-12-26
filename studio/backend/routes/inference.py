@@ -195,6 +195,7 @@ from core.inference.tool_stream_exec import TOOL_APPROVAL_FLUSH_DELAY_S
 from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
+from core.inference.sd_cpp_args import LOW_VRAM_BUDGET_HINT
 from core.inference.video_vae_multigpu import CARD_LOST_DETAIL, CARD_LOST_NEEDLES
 from core.inference import model_slots
 from core.inference.model_capabilities import describe_capabilities
@@ -6843,10 +6844,11 @@ def _build_tool_action_nudge(
 
 _RAG_GROUNDING_NUDGE = (
     "The user has attached documents to this conversation. Relevant "
-    "passages are retrieved and provided to you automatically; base "
-    "your answer on them and cite them. You can also call "
-    "search_knowledge_base to look for more. Do not answer from "
-    "memory when the attached documents are relevant."
+    "passages are retrieved and provided to you automatically when there "
+    "are any; base your answer on them. Right after each sentence that "
+    "uses a passage, write that passage's chunk id in square brackets, "
+    "like [3]. You can also call search_knowledge_base to look for more. "
+    "Do not answer from memory when the attached documents are relevant."
 )
 
 _RAG_ROSTER_MAX_NAMES = 40
@@ -6916,10 +6918,11 @@ _ROSTER_COUNT_SQL = (
 def _roster_scopes(rag_scope: dict) -> list[str]:
     """The picked scope precedes project so a just-attached file survives truncation."""
     from core.rag.store import kb_scope, project_scope, thread_scope
+    from core.rag.document_query import picked_kb_ids
 
     scopes = []
-    if rag_scope.get("kb_id"):
-        scopes.append(kb_scope(rag_scope["kb_id"]))
+    if kb_ids := picked_kb_ids(rag_scope):
+        scopes.extend(kb_scope(kb_id) for kb_id in kb_ids)
     elif rag_scope.get("thread_id"):
         scopes.append(thread_scope(rag_scope["thread_id"]))
     if rag_scope.get("project_id"):
@@ -58589,6 +58592,7 @@ _GENERATE_OOM_NEEDLES = (
 # Fixed text only: the engine's message can embed local paths and argv.
 _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
     (CARD_LOST_NEEDLES, CARD_LOST_DETAIL),
+    ((LOW_VRAM_BUDGET_HINT.lower(),), LOW_VRAM_BUDGET_HINT),
     (_GENERATE_OOM_NEEDLES, _GENERATE_OOM_DETAIL),
     (
         # MiniMax-H3-Image with part of the model in system memory: input images or a larger size move more of it there.

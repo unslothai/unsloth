@@ -66,7 +66,7 @@ export function rememberSdxlCheckpoints(repoId: string, files: ImageCheckpointFi
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
-    // Storage full or disabled: online discovery still works.
+    // Full or disabled storage: online discovery works.
   }
 }
 

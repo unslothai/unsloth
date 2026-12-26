@@ -3117,12 +3117,22 @@ def _quantized_from(source, original):
         )
 
 
+_16BIT_ORIGINALS = {
+    "danielhanchen/qwen4-35b-a3b-unsloth-bnb-4bit-fp8ngram": "unsloth/Qwen4-35B-A3B",
+    "danielhanchen/qwen4-35b-a3b-unsloth-bnb-4bit": "unsloth/Qwen4-35B-A3B",
+}
+
+
 def get_16bit_model_name(model_name, snapshot = None):
     """Hub id of the 16-bit weights, else the name; `snapshot` is the folder in use, verified in place of the repo."""
     name = get_model_name(model_name, load_in_4bit = False)
-    if not isinstance(name, str) or not name.lower().startswith("unsloth/") or os.path.isdir(name):
+    if not isinstance(name, str) or os.path.isdir(name):
         return name
-    original = _PREQUANTIZED_SUFFIX.sub("", name)
+    original = _16BIT_ORIGINALS.get(name.lower())
+    if original is None:
+        if not name.lower().startswith("unsloth/"):
+            return name
+        original = _PREQUANTIZED_SUFFIX.sub("", name)
     if original == name:
         return name
     try:
