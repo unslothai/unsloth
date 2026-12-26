@@ -16634,7 +16634,6 @@ def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 _GEMMA_SMALL_CARD_CACHE_ENV = "UNSLOTH_GEMMA_8GB_CACHE"
-_GEMMA_KEEP_LENDING_ENV = "UNSLOTH_GEMMA_KEEP_LENDING"
 # Resident expert share with the KV priced at _KV_LEND_CELLS, not the smaller 8192 start.
 _GEMMA_SMALL_CARD_MIN_SHARE = 0.15
 # PCIe 3 x16 / 4 x8: the slowest link measured.
@@ -50880,7 +50879,6 @@ class LlamaCppBackend:
                             gpu_indices, _detected_gpus, _shared_gpu_ids
                         )
                     )
-                    _protect_lending = False
                     # Before the micro-batch raise and the cache gate price it: see _GEMMA_SPILL_MTP_CACHE_ENV.
                     if (
                         _mtp_will_engage
@@ -50970,30 +50968,6 @@ class LlamaCppBackend:
                         )
                     ):
                         _gm_with = _moe_resident_share_now()
-                        # A chosen Q8 cache misses the Auto KV step's context protection. Priced with the drafter.
-                        _protect_lending = (
-                            _requested_kv == "q8_0"
-                            and _moe_switch(_GEMMA_KEEP_LENDING_ENV) != "off"
-                            and self._architecture == "gemma4"
-                            and getattr(self, "_n_experts", None) == 128
-                            and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
-                            and not _user_named_batch
-                            and n_parallel == 1
-                            and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
-                            and planned_flash_attn
-                            and _gm_with is not None
-                            and _gm_with < _MOE_CACHE_MIN_RESIDENT_SHARE
-                            and (self._host_ram_budget_mib() or 0) >= 48 * 1024
-                            and _gemma_small_card_lends(
-                                self._architecture,
-                                binary,
-                                [free for _, free in _detected_gpus or ()],
-                                effective_ctx,
-                                lambda: self._planned_gpus_host_link(_detected_gpus),
-                            )
-                            and (_moe_resident_share_now(_KV_LEND_CELLS) or 0.0)
-                            >= _GEMMA_SMALL_CARD_MIN_SHARE
-                        )
                         _gm_held = (mtp_overhead_fn, model_size_fit, _soft_overhead)
                         _mtp_will_engage = False
                         mtp_overhead_fn = None
@@ -51723,15 +51697,6 @@ class LlamaCppBackend:
                                         _full_fits,
                                         _all_moe_raise_ok,
                                     ) = _flashnext_q8_gates
-                            # As for an Auto Q8 step: no larger micro-batch at the cost of context.
-                            _keeps_lending = (
-                                _protect_lending
-                                and _mtp_will_engage
-                                and _kept_ctx is not None
-                                and _kept_ctx < _searched_ctx
-                            )
-                            if _keeps_lending:
-                                _kept_ctx = None
                             if _kept_ctx is not None and _kept_ctx >= _searched_ctx:
                                 effective_ctx = _kept_ctx
                                 logger.info(
@@ -51770,14 +51735,7 @@ class LlamaCppBackend:
                                     _compute_buffer_pipeline,
                                     _compute_buffer_tensor,
                                 ) = _pre_raise
-                                if _keeps_lending:
-                                    logger.info(
-                                        "Gemma 4: keeping %d tokens at micro-batch %d so the "
-                                        "expert cache can borrow unused KV memory.",
-                                        effective_ctx,
-                                        _effective_ubatch,
-                                    )
-                                elif _floor_declined:
+                                if _floor_declined:
                                     logger.info(
                                         "MoE experts: keeping the default --ubatch-size; a larger "
                                         "one would cap this reasoning model's context under %d "
