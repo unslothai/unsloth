@@ -136,8 +136,9 @@ const CAMERA: PartGroup = {
     },
   ],
 };
-const CHANGES: PartGroup = {
-  label: "Common changes",
+/** Edit has these alone; Create leads to them. */
+export const CHANGES: PartGroup = {
+  label: "Changes",
   many: true,
   parts: [
     { label: "No background", words: "Remove the background", tile: [0, 3] },

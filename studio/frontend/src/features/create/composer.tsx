@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ImageAdd01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
 import {
@@ -42,7 +43,7 @@ import "./create.css";
 export const COMPOSER_CARD =
   "create-composer unsloth-composer-surface @container/composer";
 export const COMPOSER_INPUT =
-  "block max-h-[min(16rem,34dvh)] min-h-12 w-full resize-none overflow-y-auto rounded-none border-0 bg-transparent px-1.5 py-[calc(11px*var(--ui-space-scale,1))] text-ui-16 leading-[1.6] shadow-none md:text-ui-16 outline-none placeholder:text-muted-foreground/80 focus-visible:border-0 focus-visible:ring-0 field-sizing-content focus:!bg-transparent dark:bg-transparent dark:focus:!bg-transparent";
+  "peer block max-h-[min(16rem,34dvh)] min-h-12 w-full resize-none overflow-y-auto rounded-none border-0 bg-transparent px-1.5 py-[calc(11px*var(--ui-space-scale,1))] text-ui-16 leading-[1.6] shadow-none md:text-ui-16 outline-none placeholder:text-muted-foreground/80 focus-visible:border-0 focus-visible:ring-0 field-sizing-content focus:!bg-transparent dark:bg-transparent dark:focus:!bg-transparent";
 export const COMPOSER_ROW =
   "flex min-w-0 items-center justify-end gap-1.5 pt-2 @max-[44rem]/composer:flex-wrap";
 export const COMPOSER_RUN = "flex shrink-0 items-center gap-1.5";
@@ -127,7 +128,7 @@ export function ComposerPrompt({
     <>
       {pictures}
       <div className="flex min-w-0 items-start gap-2 pl-1.5">
-        <div className="min-w-0 flex-1">{children}</div>
+        <div className="relative min-w-0 flex-1">{children}</div>
         {(hint || typed) && (
           <span className="flex h-[calc(48px*var(--ui-space-scale,1))] shrink-0 items-center">
             {hint && (
@@ -142,6 +143,32 @@ export function ComposerPrompt({
         )}
       </div>
     </>
+  );
+}
+
+/** Example words in an empty box, around the picture they need. Follows the input; its placeholder is a space. */
+export function ComposerSlot({
+  before,
+  after,
+  onClick,
+}: { before: string; after?: string; onClick: () => void }) {
+  return (
+    <div className="create-rise pointer-events-none invisible absolute inset-0 flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap px-1.5 text-ui-16 text-muted-foreground/80 peer-placeholder-shown:visible">
+      {before}
+      <button
+        type="button"
+        onClick={onClick}
+        className="pointer-events-auto inline-flex h-[calc(30px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5 rounded-lg border border-dashed border-muted-foreground/50 px-2 text-ui-14 text-foreground/85 outline-none transition-colors hover:border-muted-foreground hover:bg-wash-5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <HugeiconsIcon
+          icon={ImageAdd01Icon}
+          strokeWidth={1.75}
+          className="size-4"
+        />
+        add picture
+      </button>
+      {after && <span className="truncate">{after}</span>}
+    </div>
   );
 }
 

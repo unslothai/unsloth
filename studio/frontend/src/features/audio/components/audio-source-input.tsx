@@ -47,6 +47,7 @@ import {
 } from "../hooks/audio-source-state";
 import { recordingSupported, useAudioSource } from "../hooks/use-audio-source";
 import { clipWorkflow } from "../workflows";
+import { useAddedRecording } from "../stores/added-recording";
 import { VoicePicker } from "./voice-picker";
 import { Waveform } from "./waveform";
 import { formatSeconds } from "./waveform-peaks";
@@ -58,7 +59,7 @@ const AudioActiveContext = createContext(true);
 export const AudioActiveProvider = AudioActiveContext.Provider;
 
 const AUDIO_EXTS = "wav mp3 flac ogg oga opus m4a aac webm mp4".split(" ");
-const AUDIO_ACCEPT = `audio/*,${AUDIO_EXTS.map((ext) => `.${ext}`).join(",")}`;
+export const AUDIO_ACCEPT = `audio/*,${AUDIO_EXTS.map((ext) => `.${ext}`).join(",")}`;
 
 const SOURCE_LABEL: Record<AudioSourceSelection["kind"], string> = {
   input: "Upload",
@@ -199,6 +200,13 @@ export function AudioSourceInput({
     browse: () => fileRef.current?.click(),
     markExpired: source.expire,
   }));
+
+  const added = useAddedRecording((s) => s.pending);
+  useEffect(() => {
+    if (!active || disabled || added?.card !== id) return;
+    useAddedRecording.setState({ pending: null });
+    void source.pickFile(added.file);
+  }, [active, disabled, added, id, source.pickFile]);
 
   // Tauri hands drops over as paths.
   const nativeDropRef = useNativeDropTarget({

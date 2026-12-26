@@ -9,6 +9,8 @@ import {
   COMPOSER_MODEL,
   COMPOSER_MODEL_CHOOSE,
   ComposerModel,
+  type AddChoice,
+  AddMenu,
   TRAIN_TOOL,
   IdeasButton,
   IdeasLine,
@@ -95,7 +97,7 @@ import {
   settledDeleteMarkers,
 } from "./audio-page-policy";
 import { type AudioSourceSelection, clipReference } from "./audio-run-request";
-import { AudioActiveProvider } from "./components/audio-source-input";
+import { AUDIO_ACCEPT, AudioActiveProvider } from "./components/audio-source-input";
 import {
   audioModelLabel,
   type CreateMode,
@@ -154,6 +156,7 @@ import type { AudioSourceInputHandle } from "./components/audio-source-input";
 import type { AudioSourceStatus } from "./hooks/audio-source-state";
 import { useAlignerDownload } from "./hooks/use-aligner-download";
 import { useTranscribeCapabilities } from "./hooks/use-transcribe-capabilities";
+import { useAddedRecording } from "./stores/added-recording";
 import { useAudioTranscribeStore } from "./stores/audio-transcribe-store";
 import {
   SPEAKERS_MODEL_NAME,
@@ -1997,6 +2000,25 @@ export function AudioPage({
       icon,
     })),
   };
+  const addRecording = (tool: AudioWorkflowId, card: string, label: string): AddChoice => ({
+    id: tool,
+    label,
+    icon: audioWorkflowTab(tool).icon,
+    file: {
+      accept: AUDIO_ACCEPT,
+      onFile: (file) => {
+        if (runBusy() || (tool !== pageWorkflow && !transitionWorkflow(tool))) return;
+        useAddedRecording.setState({ pending: { card, file } });
+      },
+    },
+  });
+  const addChoices = [
+    addRecording("clone", "clone-reference", "Clone its voice"),
+    addRecording("edit", "edit-recording", "Edit what it says"),
+    addRecording("convert", "convert-source", "Change its voice"),
+    addRecording("separate", "separate-source", "Separate its sounds"),
+    addRecording("transcribe", "transcribe-source", "Transcribe it"),
+  ];
   const wallPending: WallPending[] =
     busy === "generating" && generationPresentation
       ? [{ id: "pending-audio", ratio: 2.3, label: generationPresentation.status, progress: null }]
@@ -2352,6 +2374,7 @@ export function AudioPage({
               </div>
               <div className={COMPOSER_ROW}>
                 <div className={COMPOSER_CHIPS}>
+                  <AddMenu active={active} title="Open a recording to" choices={addChoices} />
                   <div ref={setChipsSlot} className="contents" />
                   {mode === "speak" && TYPED.has(ttsWorkflow) && <IdeasButton ideas={ideas} again={!described && isSpoken} />}
                 </div>

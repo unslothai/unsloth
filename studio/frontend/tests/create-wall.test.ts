@@ -321,7 +321,7 @@ test("prompt bar settings open over the bar, never on top of it", () => {
   const composer = readSrc("features/create/composer.tsx");
   assert.match(composer, /<PopoverAnchor virtualRef=\{spot\} \/>/);
   for (const file of [
-    "features/create/composer-pictures.tsx",
+    "features/create/add-menu.tsx",
     "features/audio/components/audio-source-input.tsx",
   ])
     assert.doesNotMatch(readSrc(file), /<PopoverContent/, file);
@@ -339,4 +339,34 @@ test("the settings panel sits beside the results, or over them, by the room ther
   assert.match(layout, /"@max-\[56rem\]:absolute [^"]*@max-\[56rem\]:right-0/);
   assert.match(layout, /"@max-\[44rem\]:w-\[min\([^"]*90%\)\]/);
   assert.match(layout, /aria-label="Close settings"[\s\S]{0,200}@max-\[56rem\]:block/);
+});
+
+test("one plus adds pictures, clips and recordings on every page", () => {
+  const files = ["images/images-page", "video/video-page", "audio/audio-page"];
+  for (const file of files) {
+    const page = readSrc(`features/${file}.tsx`);
+    assert.equal(page.match(/<AddMenu/g)?.length, 1, file);
+  }
+  const video = readSrc("features/video/video-page.tsx");
+  // What the model cannot take says so instead of leaving.
+  assert.match(video, /blocked: supportsLastFrame \? undefined : otherModel/);
+  // Each recording goes to a card that exists.
+  const audio = readSrc("features/audio/audio-page.tsx");
+  const cards = [...audio.matchAll(/addRecording\("(\w+)", "([\w-]+)"/g)];
+  assert.equal(cards.length, 5);
+  for (const [, tool, card] of cards)
+    assert.match(
+      readSrc(`features/audio/pages/${tool}-page.tsx`),
+      new RegExp(`id="${card}"`),
+    );
+});
+
+test("an empty prompt shows where the picture it needs goes", () => {
+  const images = readSrc("features/images/images-page.tsx");
+  assert.match(images, /<ComposerSlot \{\.\.\.WORKFLOW_SLOTS\[workflow\]\}/);
+  // The slot follows the box it sits over, which a space as placeholder leaves empty.
+  assert.match(images, /placeholder=\{missingPicture \? " " :/);
+  const composer = readSrc("features/create/composer.tsx");
+  assert.match(composer, /COMPOSER_INPUT =\s+"peer /);
+  assert.match(composer, /peer-placeholder-shown:visible/);
 });

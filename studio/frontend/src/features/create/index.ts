@@ -19,6 +19,7 @@ export {
   ComposerPopover,
   ComposerPrompt,
   ComposerSelect,
+  ComposerSlot,
   ComposerToggle,
   RunArrow,
   StopRing,
@@ -35,8 +36,8 @@ export {
   TOOL_STRIP_PANE,
   WallControls,
 } from "./create-layout";
+export { type AddChoice, AddMenu } from "./add-menu";
 export {
-  AddPictureButton,
   ComposerPictures,
   readPicture,
 } from "./composer-pictures";

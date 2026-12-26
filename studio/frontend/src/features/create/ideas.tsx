@@ -49,6 +49,7 @@ import { COMPOSER_CHIP, ComposerPopover } from "./composer";
 import tiles from "./idea-tiles.webp";
 import { PictureGrid, useNearThumbnail } from "./picture-thumbs";
 import {
+  CHANGES,
   type IdeaKind,
   PART_GROUPS,
   type PartGroup,
@@ -333,11 +334,18 @@ function PartTile({
 function PromptParts({
   ideas,
   groups,
-}: { ideas: Ideas; groups: readonly PartGroup[] }) {
+  onChange,
+}: {
+  ideas: Ideas;
+  groups: readonly PartGroup[];
+  onChange?: (words: string) => void;
+}) {
   const { prompt, setPrompt } = ideas;
   const [shown, setShown] = useState(groups[0].label);
-  const group = groups.find(({ label }) => label === shown) ?? groups[0];
-  const tabs = groups.map(({ label, parts }) => ({
+  const offered = onChange ? [...groups, CHANGES] : groups;
+  const group = offered.find(({ label }) => label === shown) ?? groups[0];
+  const leaves = onChange && group === CHANGES;
+  const tabs = offered.map(({ label, parts }) => ({
     value: label,
     label: (
       <span className="flex items-center gap-1.5">
@@ -359,7 +367,14 @@ function PromptParts({
             onValueChange={setShown}
           />
         ) : (
-          <p className="px-1 text-ui-13 text-muted-foreground">{group.label}</p>
+          <p className="px-1 text-ui-13 text-muted-foreground">
+            Common changes
+          </p>
+        )}
+        {leaves && (
+          <p className="shrink-0 px-1 text-ui-12 text-muted-foreground max-sm:hidden">
+            Opens Edit
+          </p>
         )}
         {!group.many && (
           <Button
@@ -383,8 +398,12 @@ function PromptParts({
           <PartTile
             key={part.label}
             part={part}
-            on={hasPart(prompt, part)}
-            onClick={() => setPrompt(togglePart(prompt, part, group))}
+            on={!leaves && hasPart(prompt, part)}
+            onClick={() =>
+              leaves
+                ? onChange(part.words)
+                : setPrompt(togglePart(prompt, part, group))
+            }
           />
         ))}
       </div>
@@ -714,8 +733,11 @@ export function IdeasButton({
   onFile,
   onItem,
   again,
+  onChange,
 }: {
   ideas: Ideas;
+  /** Takes a change to the tool that makes it, off where the box takes changes itself. */
+  onChange?: (words: string) => void;
   /** Off where a picture has nothing to say, as for a change to one. */
   onFile?: (file: File) => void;
   onItem?: (item: LibraryItem) => void;
@@ -802,7 +824,19 @@ export function IdeasButton({
             onClick={() => setView("saved")}
           />
         </div>
-        {groups && <PromptParts ideas={ideas} groups={groups} />}
+        {groups && (
+          <PromptParts
+            ideas={ideas}
+            groups={groups}
+            onChange={
+              onChange &&
+              ((words) => {
+                setView(null);
+                onChange(words);
+              })
+            }
+          />
+        )}
         {/* Nothing to say while one model on this computer does it. */}
         {onFile &&
           typed &&

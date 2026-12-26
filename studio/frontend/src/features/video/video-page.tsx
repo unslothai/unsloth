@@ -25,18 +25,20 @@ import {
   Clock01Icon,
   Cancel01Icon,
   FlimSlateIcon,
-  ImageAdd02Icon,
+  ImageAdd01Icon,
   ImageCropIcon,
   ImageIcon,
   InformationCircleIcon,
   MagicWand01Icon,
   Refresh01Icon,
   ScanImageIcon,
+  MusicThreeIcon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 
 import {
-  AddPictureButton,
+  type AddChoice,
+  AddMenu,
   AdvancedSettings,
   COMPOSER_CARD,
   COMPOSER_CHIPS,
@@ -94,6 +96,7 @@ import {
   useModelSettings,
   CREATE_PANEL_BODY,
   ComposerPrompt,
+  ComposerSlot,
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
 import { useLibraryStore } from "@/features/library/store";
@@ -317,6 +320,7 @@ import { useStagedDownload } from "@/features/hub/download-manager";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
+import { classifiedAttachmentFile } from "@/lib/video-utils";
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
@@ -376,7 +380,7 @@ import {
   matchedCanvas,
   requestCanvas,
 } from "./keyframe-canvas";
-import { hasReferenceCapacity } from "./reference-budget";
+import { REFERENCE_PICKER_ACCEPT, hasReferenceCapacity, readReferenceFile } from "./reference-budget";
 import {
   applyReferenceImageCrop,
   referenceImageDataUrls,
@@ -4393,7 +4397,7 @@ function VideoGenerator({
       },
     ],
   };
-  const [addingPicture, setAddingPicture] = useState(false);
+  const [adding, setAdding] = useState<string | null>(null);
   const withVideo = (item: LibraryItem, use: (video: GalleryVideo) => unknown) =>
     void videoRecord(item.id.slice("video:".length))
       .then(use)
@@ -4420,25 +4424,88 @@ function VideoGenerator({
     const dataUrl = await readPicture(file, MAX_UPLOAD_IMAGE_SIDE);
     if (dataUrl) addStart(dataUrl);
   };
-  const addStart = (dataUrl: string) => {
-    if (picking !== "animate" && supportsReferences) setReferenceImages((prev) => (prev.length < 9 && hasReferenceRoom ? [...prev, stageReferenceImage(dataUrl)] : prev));
-    else if (picking !== "animate" && wantsEnd) {
-      setLastFrame(dataUrl);
-      dropContinuationClip("an end frame replaces it");
-    } else if (supportsFirstFrame) {
-      setStartFrom("animate");
-      setFirstFrame(dataUrl);
-      dropContinuationClip("a start frame replaces it");
-    } else holdStart({ dataUrl });
+  const startOn = (dataUrl: string) => {
+    if (!supportsFirstFrame) return holdStart({ dataUrl });
+    setStartFrom("animate");
+    setFirstFrame(dataUrl);
+    dropContinuationClip("a start frame replaces it");
   };
-  const wantsEnd = supportsLastFrame && Boolean(firstFrame) && !lastFrame;
-  const addLabel = supportsReferences
-    ? "Add picture"
-    : wantsEnd
-      ? "End picture"
-      : hasStart
-        ? "Replace picture"
-        : "Start picture";
+  const endOn = (dataUrl: string) => {
+    setLastFrame(dataUrl);
+    dropContinuationClip("an end frame replaces it");
+  };
+  const addReference = (dataUrl: string) =>
+    setReferenceImages((prev) => (prev.length < 9 && hasReferenceRoom ? [...prev, stageReferenceImage(dataUrl)] : prev));
+  const addStart = supportsReferences
+    ? addReference
+    : supportsLastFrame && firstFrame && !lastFrame
+      ? endOn
+      : startOn;
+  const addSound = async (picked: File) => {
+    const file = await classifiedAttachmentFile(picked);
+    readReferenceFile("audio", file, {
+      onLoaded: (dataUrl) =>
+        dataUrl && setReferenceAudios((prev) => (prev.length < 3 ? [...prev, { name: file.name, dataUrl }] : prev)),
+      onError: (message) => toast.error(message),
+    });
+  };
+  const pictureChoice = (id: string, label: string, icon: IconSvgElement, title: string, use: (dataUrl: string) => void) => ({
+    id,
+    label,
+    icon,
+    grid: {
+      title,
+      onFile: (file: File) =>
+        void readPicture(file, MAX_UPLOAD_IMAGE_SIDE).then((dataUrl) => dataUrl && use(dataUrl)),
+      onItem: (item: LibraryItem) => void openLibraryImage(item, use),
+    },
+  });
+  const missingReference = supportsReferences && referenceImages.length + referenceVideos.length === 0;
+  const otherModel = modelKnown ? "Not with this model" : "Needs a model that takes one";
+  const addChoices: AddChoice[] = [
+    ...(supportsReferences
+      ? [
+          {
+            ...pictureChoice("picture", "Picture", ImageAdd01Icon, "Add a picture", addReference),
+            note: "Something to show in the video",
+            blocked: hasReferenceRoom && referenceImages.length < 9 ? undefined : "No room for another one",
+          },
+        ]
+      : [
+          {
+            ...pictureChoice("start", "Start picture", ImageIcon, "Pick a picture to start from", startOn),
+            note: "The video begins on it",
+            blocked: modelKnown && !supportsFirstFrame ? otherModel : undefined,
+          },
+          {
+            ...pictureChoice("end", "End picture", ArrowRight02Icon, "Pick a picture to end on", endOn),
+            note: "The video ends on it",
+            blocked: supportsLastFrame ? undefined : otherModel,
+          },
+        ]),
+    {
+      id: "clip",
+      label: "Clip to continue",
+      icon: FlimSlateIcon,
+      note: "Picks up where it stops",
+      grid: { title: "Pick a clip to continue", kind: "video", onItem: (item) => withVideo(item, continueClip) },
+    },
+    {
+      id: "sound",
+      label: "Sound",
+      icon: MusicThreeIcon,
+      note: "For the video to follow",
+      apart: true,
+      blocked: !supportsReferences
+        ? otherModel
+        : missingReference
+          ? "Add a picture first"
+          : referenceAudios.length < 3 && hasReferenceRoom
+            ? undefined
+            : "No room for another one",
+      file: { accept: REFERENCE_PICKER_ACCEPT.audio, onFile: (file) => void addSound(file) },
+    },
+  ];
   const frames = [
     {
       src: supportsFirstFrame ? firstFrame : (heldStart?.dataUrl ?? null),
@@ -4451,20 +4518,29 @@ function VideoGenerator({
     },
     { src: supportsLastFrame ? lastFrame : null, label: "End frame", badge: "End", clear: () => setLastFrame(null) },
     ...(supportsReferences
-      ? referenceImages.map((picture, index) => ({
-          src: picture.dataUrl as string | null,
-          label: `Picture ${index + 1}`,
-          badge: String(index + 1),
-          clear: () => setReferenceImages((prev) => prev.filter((_, i) => i !== index)),
-        }))
+      ? [
+          ...referenceImages.map((picture, index) => ({
+            src: picture.dataUrl as string | null,
+            label: `Picture ${index + 1}`,
+            badge: String(index + 1),
+            clear: () => setReferenceImages((prev) => prev.filter((_, i) => i !== index)),
+          })),
+          ...referenceAudios.map(({ name }, index) => ({
+            src: null,
+            icon: MusicThreeIcon,
+            label: `Sound ${index + 1}: ${name}`,
+            badge: "Sound",
+            clear: () => setReferenceAudios((prev) => prev.filter((_, i) => i !== index)),
+          })),
+        ]
       : []),
-  ].filter((frame) => frame.src);
+  ].filter((frame) => frame.src || "icon" in frame);
   const recallPrompt = usePromptHistory("video", setPrompt);
   const ideas = usePromptIdeas({ kind: "video", active, generating, prompt, setPrompt });
   const describe = (picture: string) => void ideas.write({ picture });
   const describeTarget: DropTarget = { id: "describe", label: "Write its prompt", icon: ScanImageIcon };
   const dropTargets: DropTarget[] = supportsReferences
-    ? [{ id: "add", label: "Add this picture", icon: ImageAdd02Icon }, describeTarget]
+    ? [{ id: "add", label: "Add this picture", icon: ImageAdd01Icon }, describeTarget]
     : [
         { id: "start", label: "Start from it", icon: ImageIcon },
         ...(supportsLastFrame ? [{ id: "end", label: "End on it", icon: ArrowRight02Icon }] : []),
@@ -4474,14 +4550,8 @@ function VideoGenerator({
     const use = (dataUrl: string) => {
       if (target === "describe") describe(dataUrl);
       else if (target === "add") addStart(dataUrl);
-      else if (target === "end") {
-        setLastFrame(dataUrl);
-        dropContinuationClip("an end frame replaces it");
-      } else if (supportsFirstFrame) {
-        setStartFrom("animate");
-        setFirstFrame(dataUrl);
-        dropContinuationClip("a start frame replaces it");
-      } else holdStart({ dataUrl });
+      else if (target === "end") endOn(dataUrl);
+      else startOn(dataUrl);
     };
     const item = galleryId && useLibraryStore.getState().items.find(({ id }) => id === `image:${galleryId}`);
     if (item) void openLibraryImage(item, use);
@@ -4830,7 +4900,7 @@ function VideoGenerator({
                     <>
                       <IdeasLine ideas={ideas} />
                       <ComposerPictures
-                        pictures={frames.map(({ src, label, badge }) => ({ src: src ?? "", label, badge }))}
+                        pictures={frames}
                         onRemove={(index) => frames[index]?.clear()}
                       />
                     </>
@@ -4842,7 +4912,9 @@ function VideoGenerator({
                     aria-label="Prompt"
                     className={COMPOSER_INPUT}
                     placeholder={
-                      !hasStart
+                      missingReference
+                        ? " "
+                        : !hasStart
                         ? "Describe your video"
                         : startFrom === "continue"
                           ? "Describe what happens next"
@@ -4866,29 +4938,21 @@ function VideoGenerator({
                       void addPicture(picture);
                     }}
                   />
+                  {missingReference && (
+                    <ComposerSlot before="Make a video from" onClick={() => setAdding("picture")} />
+                  )}
                 </ComposerPrompt>
                 <div className={COMPOSER_ROW}>
                   <div className={COMPOSER_CHIPS}>
-                    <AddPictureButton
+                    <AddMenu
                       active={active}
-                      label={addLabel}
-                      title={
-                        picking === "continue"
-                          ? "Pick a clip to continue"
-                          : picking === "animate"
-                            ? "Pick a picture to animate"
-                            : addLabel
-                      }
-                      kind={picking === "continue" ? "video" : "image"}
-                      open={picking !== null || addingPicture}
-                      onOpenChange={(open) => {
-                        setAddingPicture(open);
-                        if (!open) setPicking(null);
+                      choices={addChoices}
+                      picking={picking === "animate" ? "start" : picking === "continue" ? "clip" : adding}
+                      onPicking={(id) => {
+                        setAdding(id);
+                        setPicking(null);
                       }}
-                      onFile={picking === "continue" ? undefined : (file) => void addPicture(file)}
-                      onItem={(item) =>
-                        picking === "continue" ? withVideo(item, continueClip) : void openLibraryImage(item, addStart)
-                      }
+                      needs={missingReference && prompt.trim() ? { id: "picture", label: "Add picture" } : undefined}
                     />
                     {!hosted && (
                       <>

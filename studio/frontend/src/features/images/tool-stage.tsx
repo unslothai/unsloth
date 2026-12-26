@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  ImageAdd02Icon,
+  ImageAdd01Icon,
   PlusSignIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
@@ -70,7 +70,7 @@ export function ToolStart({
         onClick={() => input.current?.click()}
       >
         <HugeiconsIcon
-          icon={ImageAdd02Icon}
+          icon={ImageAdd01Icon}
           strokeWidth={1.75}
           className="size-4"
         />

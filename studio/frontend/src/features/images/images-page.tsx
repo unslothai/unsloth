@@ -34,7 +34,8 @@ import {
   ScanImageIcon,
   Edit03Icon,
   FlimSlateIcon,
-  ImageAdd02Icon,
+  ImageAdd01Icon,
+  SlidersHorizontalIcon,
   ImageCropIcon,
   InformationCircleIcon,
   Layers01Icon,
@@ -148,7 +149,8 @@ import type {
   ModelSelectorChangeMeta,
 } from "@/features/model-picker/components/model-selector/types";
 import {
-  AddPictureButton,
+  type AddChoice,
+  AddMenu,
   AdvancedSettings,
   COMPOSER_CARD,
   COMPOSER_CHIPS,
@@ -208,6 +210,7 @@ import {
   useModelSettings,
   CREATE_PANEL_BODY,
   ComposerPrompt,
+  ComposerSlot,
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
@@ -233,6 +236,7 @@ import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
   offeredWorkflows,
   WORKFLOW_PLACEHOLDERS,
+  WORKFLOW_SLOTS,
   WORKFLOW_TABS,
   madeByHand,
   recipeWorkflowLabel,
@@ -6282,7 +6286,8 @@ export function ImagesPage({
     computerProblem,
     missing:
       workflow !== "create" && !initImage
-        ? noModel || openingPicture ? "" : "Pick a picture first."
+        ? // The prompt bar shows where it goes.
+          ""
         : workflow === "inpaint" && !maskImage
           ? "Paint over the part to change."
           : prompt.trim()
@@ -6983,7 +6988,6 @@ export function ImagesPage({
   const composerImages = workflow === "create" || !initImage ? [] : [initImage, ...referenceImages.filter(Boolean)];
   // The stage already shows what a one-picture tool works on, so the prompt bar need not repeat it.
   const shownSources = composerImages.length > 1 || !sourceOnStage ? composerImages : [];
-  const offersPicture = workflow === "create" || !initImage || takesMoreImages || !sourceOnStage;
   const ideas = usePromptIdeas({
     kind: workflow === "edit" ? "edit" : "image",
     active,
@@ -6992,12 +6996,41 @@ export function ImagesPage({
     setPrompt,
   });
   const describe = (picture: string) => void ideas.write({ picture });
-  const [addingPicture, setAddingPicture] = useState(false);
+  const [adding, setAdding] = useState<string | null>(null);
+  const missingPicture = workflow !== "create" && !initImage && !openingPicture;
+  const replaces = workflow !== "create" && initImage && !takesMoreImages ? "Replaces the one you have" : undefined;
+  const addChoices: AddChoice[] = [
+    {
+      id: "upload",
+      label: "Upload a picture",
+      icon: ImageAdd01Icon,
+      note: replaces,
+      file: { accept: "image/*", onFile: (file) => void addPicture(file) },
+    },
+    {
+      id: "picture",
+      label: "Choose from your pictures",
+      icon: ImagesIcon,
+      grid: {
+        title: workflow === "create" ? "Start from a picture" : "Add a picture",
+        onFile: (file) => void addPicture(file),
+        onItem: (item) => readItem(item, addSource),
+      },
+    },
+    {
+      id: "settings",
+      label: "Use a picture's settings",
+      icon: SlidersHorizontalIcon,
+      note: "Its prompt, size and seed",
+      apart: true,
+      file: { accept: "image/png,image/jpeg,image/webp", onFile: (file) => void importSettingsFromFile(file) },
+    },
+  ];
   const recallPrompt = usePromptHistory("image", setPrompt);
   const canUse = (id: WorkflowId) => isWorkflowEnabled(id, supported);
   const dropTargets: DropTarget[] =
     workflow !== "create"
-      ? [{ id: "add", label: takesMoreImages && initImage ? "Add this picture" : "Work on this picture", icon: ImageAdd02Icon }]
+      ? [{ id: "add", label: takesMoreImages && initImage ? "Add this picture" : "Work on this picture", icon: ImageAdd01Icon }]
       : [
           ...(canUse("edit") ? [{ id: "edit", label: "Edit it", icon: Edit03Icon }] : []),
           ...(canUse("reference") ? [{ id: "reference", label: "Use as reference", icon: ImagesIcon }] : []),
@@ -7617,7 +7650,7 @@ export function ImagesPage({
                     rows={1}
                     aria-label={workflow === "edit" ? "Instruction" : "Prompt"}
                     className={COMPOSER_INPUT}
-                    placeholder={WORKFLOW_PLACEHOLDERS[workflow]}
+                    placeholder={missingPicture ? " " : WORKFLOW_PLACEHOLDERS[workflow]}
                     readOnly={ideas.writing}
                     value={prompt}
                     onValueChange={setPrompt}
@@ -7644,20 +7677,19 @@ export function ImagesPage({
                       }
                     }}
                   />
+                  {missingPicture && (
+                    <ComposerSlot {...WORKFLOW_SLOTS[workflow]} onClick={() => setAdding("picture")} />
+                  )}
                 </ComposerPrompt>
                 <div className={COMPOSER_ROW}>
                   <div className={COMPOSER_CHIPS}>
-                    {offersPicture && (
-                      <AddPictureButton
-                        active={active}
-                        open={addingPicture}
-                        onOpenChange={setAddingPicture}
-                        label={composerImages.length > 0 && !takesMoreImages ? "Replace picture" : "Add picture"}
-                        title={workflow === "create" ? "Start from a picture" : "Add a picture"}
-                        onFile={(file) => void addPicture(file)}
-                        onItem={(item) => readItem(item, addSource)}
-                      />
-                    )}
+                    <AddMenu
+                      active={active}
+                      choices={addChoices}
+                      picking={adding}
+                      onPicking={setAdding}
+                      needs={missingPicture && prompt.trim() ? { id: "picture", label: "Add picture" } : undefined}
+                    />
                     {workflow === "transform" ? (
                       <ComposerChip icon={<HugeiconsIcon icon={MagicWand01Icon} strokeWidth={1.75} className="size-4" />} label="Strength" popover={strengthControls}>
                         Strength {Math.round(strength * 100)}%
@@ -7691,6 +7723,14 @@ export function ImagesPage({
                       ideas={ideas}
                       onFile={workflow === "edit" ? undefined : (file) => void readFile(file, describe)}
                       onItem={(item) => readItem(item, describe)}
+                      onChange={
+                        workflow === "create" && canUse("edit")
+                          ? (words) => {
+                              setPromptFor("edit", words);
+                              pickTool("edit");
+                            }
+                          : undefined
+                      }
                     />
                   </div>
                   {generateButton.notice ? (
@@ -7892,7 +7932,7 @@ export function ImagesPage({
                           className="flex-1"
                           onClick={() => handleInitChange(null)}
                         >
-                          <HugeiconsIcon icon={ImageAdd02Icon} className="size-3.5" />
+                          <HugeiconsIcon icon={ImageAdd01Icon} className="size-3.5" />
                           Replace image
                         </Button>
                       </div>
