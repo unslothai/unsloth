@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import calendar
+import json
 import logging
 import os
 import re
@@ -817,22 +818,18 @@ def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
     return fitted
 
 
+def earlier_thoughts_fit(line: int, prompt, count: Callable[[], int]) -> bool:
+    """Whether a prompt with its earlier thoughts stays within ``line``; no if it cannot be counted.
+    No token is shorter than a character of ``prompt``, so a short one is not counted."""
+    try:
+        return bool(prompt) and len(json.dumps(prompt, default = str)) <= line or count() <= line
+    except Exception:  # noqa: BLE001 -- the prompt without them is the one that always worked
+        logger.debug("Counting a prompt with its earlier thoughts failed", exc_info = True)
+        return False
+
+
 # "<think></think>" and its line breaks: 4 where they are tokens of their own, 12 with the tokenizer of Llama 2.
 _EMPTY_TAGS_TOKENS = 12
-
-
-def _past(rows: list[dict]) -> list[dict]:
-    """The rows whose thoughts a template hides with the switch off: all up to the last user message,
-    a notice included, or the last answer without a call."""
-    border = max(
-        (
-            i
-            for i, m in enumerate(rows, 1)
-            if m.get("role") == "user" or (m.get("role") == "assistant" and not m.get("tool_calls"))
-        ),
-        default = 0,
-    )
-    return rows[:border]
 
 
 def fit_old_thoughts_first(
@@ -850,7 +847,6 @@ def fit_old_thoughts_first(
     target = prompt_budget(window, kwargs.get("max_tokens"))
     protected = kwargs.get("protected_message_ids")
     estimate = kwargs.get("estimate_message", estimate_message_tokens)
-    stays = (protected or set()) | (kwargs.get("recalled_message_ids") or set())
     before = None
     if not (
         sticky_thoughts
@@ -862,40 +858,37 @@ def fit_old_thoughts_first(
         if before <= target:
             return messages, None
 
-    # Where a thought stands, by its message: what this request left out before stays out.
-    rows, places, turns = [], {}, []
-    for message in messages:
-        rows.append(message.whole if isinstance(message, WithoutThought) else message)
-        if rows[-1] is not message:
-            places[id(message.source)] = 0, message
-    asked = _followup_index(rows, kwargs.get("checkpoint_source"))
-    seen, pending = 0, False
-    for row in rows[: 0 if asked is None else asked + 1]:
-        if row.get("role") == "user" and pending:
-            turns.append(seen)
-            pending = False
-        seen += row.get("role") not in ("system", "developer")
-        if (
+    # The end of its turn for each thought that may leave; what this request left out before stays out.
+    ends = {id(m.source): 0 for m in messages if isinstance(m, WithoutThought)}
+    stays = (protected or set()) | (kwargs.get("recalled_message_ids") or set())
+    asked = _followup_index(messages, kwargs.get("checkpoint_source"))
+    turns = messages[: 0 if asked is None else asked + 1]
+    turns = [m for m in turns if m.get("role") not in ("system", "developer")]
+    end = 0
+    for at, row in reversed(list(enumerate(turns))):
+        if row.get("role") == "user":
+            end = at
+        elif (
             row.get("role") == "assistant"
             and row.get("reasoning_content")
             # An answer cut in its thought is nothing without it: some templates refuse the empty one.
             and (row.get("tool_calls") or _text_of(row).strip())
             and id(row) not in stays
-            and id(source_of(row)) not in places
         ):
-            places[id(source_of(row))] = seen, WithoutThought(row)
-            pending = True
+            # A saved cut may fall inside a turn: what stands before it stays out.
+            ends.setdefault(id(source_of(row)), at + 1 if at < sticky_thoughts else end)
 
-    def leaving_out(given: list[dict], upto: int = len(messages)) -> list[dict]:
-        """``given`` with the thoughts up to that place left out and the later ones in."""
-        shown = []
-        for row in given:
-            place, without = places.get(id(source_of(row)), (upto + 1, None))
-            whole = row.whole if isinstance(row, WithoutThought) else row
-            if place <= upto:
-                whole = without if without.whole is whole else WithoutThought(whole)
-            shown.append(whole)
-        return shown
+    whole = lambda row: getattr(row, "whole", row)
+
+    def leaving_out(given: list[dict], upto: int) -> list[dict]:
+        return [
+            whole(row)
+            if ends.get(id(source_of(row)), upto + 1) > upto
+            else row
+            if isinstance(row, WithoutThought)
+            else WithoutThought(row)
+            for row in given
+        ]
 
     def count_off(given: list[dict]) -> int:
         token = counted_without_thoughts.set(True)
@@ -905,70 +898,74 @@ def fit_old_thoughts_first(
             counted_without_thoughts.reset(token)
 
     def fit_off(given: list[dict]):
-        as_whole = lambda row: estimate(row.whole if isinstance(row, WithoutThought) else row)
+        as_whole = lambda row: estimate(whole(row))
         options = {**kwargs, "count_tokens": count_off, "estimate_message": as_whole}
         return fit(given, **options) or (given, None)
 
-    bare = leaving_out(rows)
+    bare = leaving_out(messages, len(messages))
     fitted, truncation = fit_off(bare)
     if truncation and not truncation["fits"]:
         return (messages if fitted is bare else fitted), truncation
 
-    best, thoughts_off = None, {}
-    if kwargs.get("can_reset") and not (truncation and truncation.get("checkpoint_started", True)):
-        kept = leaving_out(fitted, sticky_thoughts)
-        if any(place > sticky_thoughts for place, _ in places.values()):
-            size = count_tokens(kept)
-            before = size if before is None else before
-            if size <= target:
-                best = kept, size
-            else:
-                ratio = clamp_compaction_headroom_ratio(kwargs.get("headroom_ratio"))
-                ratio = _COMPACTION_HEADROOM_RATIO if ratio is None else ratio
-                cuts = [turn for turn in turns if turn > sticky_thoughts]
-                low, high = 0, len(cuts)
-                while low < high:
-                    middle = (low + high) // 2
-                    kept = leaving_out(fitted, cuts[middle])
-                    size = count_tokens(kept)
-                    if size <= target - int(target * ratio):
-                        best, high = (kept, size), middle
-                    else:
-                        low = middle + 1
-    if best is None:
+    shown, off = None, {}
+    steps = [sticky_thoughts, *sorted({end for end in ends.values() if end > sticky_thoughts})]
+    started = truncation and truncation.get("checkpoint_started", True)
+    if len(steps) > 1 and kwargs.get("can_reset") and not started:
+        shown = leaving_out(fitted, sticky_thoughts)
+        size = count_tokens(shown)
+        before = size if before is None else before
+        if size > target:
+            line = _with_headroom(target, kwargs.get("headroom_ratio"))
+            shown, low, high = None, 1, len(steps)
+            while low < high:
+                middle = (low + high) // 2
+                kept = leaving_out(fitted, steps[middle])
+                tokens = count_tokens(kept)
+                if tokens <= line:
+                    shown, size, high = kept, tokens, middle
+                else:
+                    low = middle + 1
+    if shown is None:
         shown, line = fitted, target + (window - target) // 4
-        # What the switch may still add: empty tags, thoughts of the running turn or inside the text.
-        past = _past(shown)
-        tags = _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in past)
+        # What the switch may still add before the running turn's steps: empty tags, thoughts in the text.
+        past = list(shown)
+        while past and (
+            past[-1].get("tool_calls") or past[-1].get("role") not in ("user", "assistant")
+        ):
+            past.pop()
         size = truncation["prompt_tokens_after"] if truncation else line
+        tags = _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in past)
         if size + tags > line or any(
             m.get("reasoning_content") or "</think>" in _text_of(m) for m in past
         ):
             size = count_tokens(shown)
         if size > line:
-            thoughts_off = {"thoughts_off": True}
+            off = {"thoughts_off": True}
             shown = leaving_out(fitted, -1)
             size = count_off(shown)
             if size > line:
                 # A template that shows earlier thoughts with the switch off too.
-                shown, truncation = fit_off(rows)
+                shown, truncation = fit_off(leaving_out(messages, -1))
                 size = count_off(shown)
-        best = shown, size
-    shown, tokens = best
     if truncation:
-        return shown, {**truncation, "prompt_tokens_after": tokens, **thoughts_off}
-    if not thoughts_off and all(message is given for message, given in zip(shown, messages)):
+        return shown, {**truncation, "prompt_tokens_after": size, **off}
+    if not off and all(message is given for message, given in zip(shown, messages)):
         return messages, None
     return shown, {
-        **thoughts_off,
+        **off,
         "dropped_messages": 0,
-        "prompt_tokens_before": tokens if before is None else before,
-        "prompt_tokens_after": tokens,
+        "prompt_tokens_before": size if before is None else before,
+        "prompt_tokens_after": size,
         "context_length": window,
         "fits": True,
         "checkpoint": True,
         "checkpoint_started": False,
     }
+
+
+def _with_headroom(target: int, ratio: Optional[float]) -> int:
+    ratio = clamp_compaction_headroom_ratio(ratio)
+    return target - int(target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio))
 
 
 def fit_checkpoint_context(
@@ -1022,9 +1019,7 @@ def fit_checkpoint_context(
 
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
     ratio = clamp_compaction_headroom_ratio(headroom_ratio)
-    hold_target = prompt_target - int(
-        prompt_target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio)
-    )
+    hold_target = _with_headroom(prompt_target, ratio)
 
     # Adding or stripping a block would rewrite a pinned instruction.
     pinned_instruction = (

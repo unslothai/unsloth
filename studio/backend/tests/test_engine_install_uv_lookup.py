@@ -9,6 +9,7 @@ import stat
 import threading
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 from core.inference import engine_install as install
 from core.inference import wsl_host
@@ -66,7 +67,7 @@ def test_uv_on_path_still_wins(isolated, monkeypatch, tmp_path):
 
 def test_each_attempt_records_when_it_ended(isolated, monkeypatch):
     clock = iter([1000.0, 1007.0])
-    monkeypatch.setattr(install.time, "time", lambda: next(clock))
+    patch_own_clock(monkeypatch, install.time, "time", lambda: next(clock))
     message = "uv is unavailable. Repair the Unsloth installation and retry."
 
     install._update("vllm", state = "running", phase = "queued", message = "Preparing installation")

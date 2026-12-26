@@ -153,7 +153,16 @@ def test_python_children_are_told_to_emit_utf8() -> None:
         if any(p in ("tests", "node_modules", "plugins", "__pycache__") for p in parts):
             continue
         source = path.read_text(encoding = "utf-8")
-        for node in ast.walk(ast.parse(source, filename = str(path))):
+        tree = ast.parse(source, filename = str(path))
+        told = ["utf8_child_env", "PYTHONIOENCODING"]
+        if "utf8_child_env(" in source and "sys.executable" in source:
+            lines = source.splitlines()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef):
+                    body = "\n".join(lines[node.lineno - 1 : node.end_lineno])
+                    if "utf8_child_env(" in body and "return " in body and "Popen(" not in body:
+                        told.append(f"env = {node.name}(")
+        for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
@@ -162,7 +171,7 @@ def test_python_children_are_told_to_emit_utf8() -> None:
             segment = ast.get_source_segment(source, node) or ""
             if "sys.executable" not in segment or 'encoding = "utf-8"' not in segment:
                 continue
-            if "utf8_child_env" in segment or "PYTHONIOENCODING" in segment:
+            if any(name in segment for name in told):
                 continue
             offenders.append(f"{path.name}:{node.lineno}")
 

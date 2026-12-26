@@ -499,6 +499,10 @@ async def list_local_models(
     except Exception:
         pass
 
+    from utils.paths.storage_roots import share_outside_account
+
+    if share_outside_account(models_dir, *allowed_roots):
+        raise HTTPException(status_code = 403, detail = "Directory not allowed")
     requested = os.path.realpath(os.path.expanduser(models_dir))
     models_root = None
     for root in allowed_roots:

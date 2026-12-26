@@ -55,6 +55,7 @@ from utils.paths.scan_folder_health import (
     record_scan_slow,
     refresh_failed_scan_folders,
 )
+from utils.paths.storage_roots import share_outside_account
 
 logger = get_logger(__name__)
 _MAX_MODELS_PER_CUSTOM_FOLDER = 200
@@ -1151,6 +1152,8 @@ def _resolve_allowed_models_dir(models_dir: str, allowed_roots: list[Path]) -> P
     if not models_dir or not models_dir.strip():
         raise ValueError("Directory not allowed")
 
+    if share_outside_account(models_dir, *allowed_roots):
+        raise ValueError("Directory not allowed")
     requested = Path(os.path.realpath(os.path.expanduser(normalize_path(models_dir.strip()))))
     if any(path_is_same_or_child(requested, root) for root in allowed_roots):
         return requested
@@ -1160,6 +1163,8 @@ def _resolve_allowed_models_dir(models_dir: str, allowed_roots: list[Path]) -> P
 
 def _inventory_path_identity(raw_path: str) -> str:
     raw = raw_path.strip()
+    if share_outside_account(raw):
+        return os.path.normcase(raw)
     try:
         normalized = normalize_path(raw)
         return os.path.normcase(os.path.realpath(os.path.expanduser(normalized)))

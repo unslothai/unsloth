@@ -162,6 +162,16 @@ export function createReasoningDurationTracker(
     finishGroup() {
       finishGroupAt(now());
     },
+    /** Groups an earlier pass already finished; this pass numbers its own after them. */
+    seedFinishedGroups(count: number, known: readonly unknown[]) {
+      for (let index = 0; index < count; index += 1) {
+        const duration = asDuration(known[index]);
+        if (duration !== undefined) {
+          setDuration(index, duration);
+        }
+      }
+      groupCount = count;
+    },
     seedThought({
       duration,
       open,
@@ -172,14 +182,15 @@ export function createReasoningDurationTracker(
       textLength: number;
     }) {
       const known = asDuration(duration);
+      const index = groupCount;
       if (known !== undefined) {
-        setDuration(0, known);
+        setDuration(index, known);
       }
-      reasoningLength[0] = textLength;
-      groupCount = 1;
+      reasoningLength[index] = textLength;
+      groupCount = index + 1;
       if (open) {
-        startedAt[0] = now() - (known ?? 0) * 1000;
-        activeIndex = 0;
+        startedAt[index] = now() - (known ?? 0) * 1000;
+        activeIndex = index;
       }
     },
     recordServerDuration(reasoningMs: unknown): boolean {

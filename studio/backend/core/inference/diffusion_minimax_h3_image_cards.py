@@ -391,7 +391,7 @@ def record(pipe: Any, plan: Any) -> None:
         )
     if card is not None:
         parts.append(
-            f"large images, or several made together, share each denoiser step with cuda:{card}"
+            f"large images, or several made together, share each denoiser step with cuda:{card} where that is faster"
         )
     mg._record_decision(
         pipe,

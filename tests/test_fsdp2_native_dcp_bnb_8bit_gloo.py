@@ -57,6 +57,22 @@ def _raw(model, opt):
     return out
 
 
+def _decoded(state, key):
+    codes, absmax = state[key].reshape(-1).long(), state[f"absmax{key[-1]}"].reshape(-1)
+    return state[f"qmap{key[-1]}"][codes] * absmax.repeat_interleave(256)[: codes.numel()]
+
+
+def _same_values(a, b, key):
+    """Unsloth's stand-in for bitsandbytes writes another code than it reads back for a block of zeros. Any code times
+    the block's scale of 0 is 0, so there the values have to be equal, bit for bit."""
+    import bitsandbytes as bnb
+    return (
+        getattr(bnb, "__unsloth_shim__", False)
+        and a[key].dtype == b[key].dtype == torch.uint8
+        and torch.equal(_decoded(a, key), _decoded(b, key))
+    )
+
+
 def _diff_raw(a, b):
     out = sorted(set(a) ^ set(b))
     for n in a:
@@ -72,7 +88,7 @@ def _diff_raw(a, b):
                 if torch.is_tensor(v)
                 else v == w
             )
-            if not same:
+            if not same and not (k in ("state1", "state2") and _same_values(a[n], b[n], k)):
                 out.append((n, k))
     return out
 

@@ -3763,7 +3763,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                 if callback is not None:
                     callback(self, i, t, self._step_payload(job, callback_inputs))
         finally:
-            transformer.__dict__.pop(h3_split.SPLIT_ATTR, None)
+            h3_split.disarm(transformer)
             self._release_denoise_keep([job])
             self._leave("transformer")
         return self._render_finish(job, height, width, output_type)
@@ -4219,7 +4219,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     callback(self, i, t, self._step_payload(jobs[0], callback_inputs))
         finally:
             transformer.__dict__.pop(LOCKSTEP_GATE_ATTR, None)
-            transformer.__dict__.pop(h3_split.SPLIT_ATTR, None)
+            h3_split.disarm(transformer)
             if gate is not None:
                 gate.remove()
             self._release_denoise_keep(jobs)

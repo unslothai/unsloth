@@ -7,6 +7,7 @@ import functools
 
 import torch
 
+from .. import functional as F
 from .optimizer import (
     _KERNELS,
     Optimizer1State,
@@ -36,8 +37,7 @@ def kernels_for(p):
         return None
     if _KERNELS.get("one_state_lamb") is None:
         try:
-            from unsloth.kernels import one_state_lamb_8bit
-            _KERNELS["one_state_lamb"] = one_state_lamb_8bit
+            _KERNELS["one_state_lamb"] = F._Q.kernel_module("one_state_lamb_8bit")
         except Exception as error:
             _triton_failed(error)
             return None

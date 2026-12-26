@@ -481,9 +481,15 @@ class EncoderResidency:
 
     def before_encode(self, need_mib: Optional[int]) -> Optional[dict]:
         with self._lock:
-            if not self.streamed:
+            if not self.streamed and self.kind != KIND_GROUPS:
                 return None
             live = live_free_mib(self.device)
+            if not self.streamed:
+                from .diffusion_memory import _ENCODE_SLACK_MIB
+                if live is not None and live[0] < _ENCODE_SLACK_MIB:
+                    # too little even for the encode itself: what the render needs leaves now, not after it
+                    return self.after_encode(need_mib)
+                return None
             if live is None or need_mib is None:
                 return self._record(
                     action = "stay_streamed", why = "free memory or render peak unknown"
