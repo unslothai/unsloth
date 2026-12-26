@@ -19,6 +19,7 @@ export const CACHE_KEYS = [
   "vllm",
   "unsloth_compiled",
   "mlx_diffusion",
+  "unsloth_fp8",
   "hf_xet",
   "hf_assets",
   "hf_datasets",
