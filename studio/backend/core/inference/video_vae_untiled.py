@@ -363,10 +363,14 @@ def _free_bytes(device: Any) -> Optional[int]:
         return _mps_free_bytes()
     try:
         import torch
+        from utils.hardware import rocm_windows_apu_own_memory
 
         from .diffusion_memory import cuda_reusable_cache_bytes, user_budget_reserve_bytes
 
         free, total = torch.cuda.mem_get_info(device)
+        own = rocm_windows_apu_own_memory(device)
+        if own is not None:
+            free, total = min(free, own[0]), own[1]
         cached = cuda_reusable_cache_bytes(device)
         return max(0, int(free) + cached - user_budget_reserve_bytes(device, total))
     except Exception:  # noqa: BLE001

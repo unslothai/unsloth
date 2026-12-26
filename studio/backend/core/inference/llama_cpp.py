@@ -17859,6 +17859,19 @@ _PIN_OPT_INS = (
         host = _x86_64_linux_or_windows,
         value = "25",
     ),
+    # Strix Halo: the question behind a 48K prompt starts after 3 s, not 82 s. Other Radeon cards: not measured.
+    _PinOptIn(
+        "LLAMA_SERVER_PROMPT_SHARE",
+        "UNSLOTH_SERVER_PROMPT_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        backends = frozenset({"rocm", "unified", "vulkan"}),
+        single_gpu = False,
+        when = _several_slots,
+        host = _x86_64_linux,
+        hip_archs = frozenset({"gfx1151"}),
+        value = "25",
+    ),
     _PinOptIn(
         "LLAMA_SERVER_PROMPT_SHARE",
         "UNSLOTH_SERVER_PROMPT_SHARE",
