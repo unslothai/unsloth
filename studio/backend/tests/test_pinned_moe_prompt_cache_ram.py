@@ -107,3 +107,32 @@ def test_ram_promised_to_another_loaded_model_is_not_used():
     kwargs = {"model_size": 5000 * 1024**2, "host_only_bytes": 1000 * 1024**2}
     capped = _backend(12304, other_mib = 1500)._pinned_moe_cache_ram_mib(kwargs, None, 2000 * 1024**2)
     assert capped == 4000 - 1500
+
+
+MAPPED = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|"
+PLAIN = "vulkan-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|"
+
+
+def test_a_second_model_leaves_the_first_one_its_prompt_cache(tmp_path):
+    if sys.platform != "linux":
+        pytest.skip("Linux launch harness")
+    ram = {"avail_mib": 27000}
+    profiles = {
+        "alone": ram,
+        "some": {**ram, "other_cache_mib": 4096},
+        "held": {**ram, "other_cache_mib": 8192},
+        "named": {**ram, "other_cache_mib": 8192, "extra_args": ["--cache-ram", "2048"]},
+        "short": {"avail_mib": 12000},
+    }
+    cells = [prefix + key for prefix in (MAPPED, PLAIN) for key in profiles]
+    plans = H.plan_variants(tmp_path, [(cells, {})], profiles)[0]
+    for prefix in (MAPPED, PLAIN):
+        argv = {key: plans[prefix + key][2] for key in profiles}
+        # Nothing is left for the second model; it used to get up to llama.cpp's 8 GB default here.
+        assert int(H.flag(argv["alone"], "--cache-ram")) > 0
+        assert H.flag(argv["held"], "--cache-ram") == "0"
+        assert H.flag(argv["named"], "--cache-ram") == "2048"
+        assert _without_cache_ram(argv["held"]) == _without_cache_ram(argv["alone"])
+        assert int(H.flag(argv["some"], "--cache-ram")) < 8192
+    # A model that does not fit even without another one pages anyway and keeps the default.
+    assert H.flag(plans[PLAIN + "short"][2], "--cache-ram") is None
