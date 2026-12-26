@@ -229,9 +229,22 @@ _CODEX_AUTO_ROUTE_FLAGS = [
 ]
 _PI_SUBAGENT_EXTENSION = Path(__file__).parent.parent / "pi_subagent.ts"
 _PI_USER_RESOURCE_DIRS = ("extensions", "skills", "prompts", "themes", "npm", "git")
+# Pi reads these from getAgentDir(), and PI_CODING_AGENT_DIR points that at the session.
+# Context names are loadContextFileFromDir's first-match order; the prompt files sit beside them.
+_PI_USER_RESOURCE_FILES = (
+    "mcp.json",
+    "AGENTS.override.md",
+    "AGENTS.md",
+    "AGENTS.MD",
+    "CLAUDE.md",
+    "CLAUDE.MD",
+    "SYSTEM.md",
+    "APPEND_SYSTEM.md",
+)
 _PI_USER_RESOURCE_SETTINGS = ("packages", "extensions", "skills", "prompts", "themes")
 _PI_USER_VERBATIM_SETTINGS = ("npmCommand",)
 _PI_USER_RESOURCES_MANIFEST = ".unsloth-user-resources.json"
+_PI_USER_RESOURCE_FILES_MANIFEST = ".unsloth-user-resource-files.json"
 _PI_USER_PROVIDER_FILES = ("auth.json", "models-store.json")
 _PI_USER_PROVIDERS_MANIFEST = ".unsloth-user-providers.json"
 # A dedicated id avoids colliding with a user's own providers.
@@ -8187,6 +8200,70 @@ def _link_user_dir(source: Path, target: Path) -> bool:
     return True
 
 
+def _hardlink_mark(path: Path) -> Optional[tuple]:
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _hardlink_record(source: Path, target: Path) -> Optional[dict]:
+    mark = _hardlink_mark(target)
+    if mark is None:
+        return None
+    return {"mode": "hardlink", "source": str(source), "dev": mark[0], "ino": mark[1]}
+
+
+def _is_recorded_hardlink(target: Path, previous) -> bool:
+    # A hard link looks like a regular file. The inode says this launch created it.
+    if not isinstance(previous, dict) or previous.get("mode") != "hardlink":
+        return False
+    if target.is_symlink() or _is_junction(target) or not target.is_file():
+        return False
+    return _hardlink_mark(target) == (previous.get("dev"), previous.get("ino"))
+
+
+def _link_user_file(
+    source: Path,
+    target: Path,
+    previous = None,
+) -> Optional[dict]:
+    """Expose a user file at target. Returns the hard-link record when this launch owns one."""
+    previous = previous if isinstance(previous, dict) else {}
+    # Refresh links, but preserve a real file the session created.
+    if target.is_symlink() or _is_junction(target):
+        with contextlib.suppress(OSError):
+            if source.is_file() and os.path.samefile(source, target):
+                return None
+        _remove_overlay_entry(target)
+    elif _is_recorded_hardlink(target, previous):
+        if source.is_file():
+            with contextlib.suppress(OSError):
+                if os.path.samefile(source, target):
+                    return _hardlink_record(source, target)
+        # The user replaced or deleted the source; this inode is the stale link.
+        with contextlib.suppress(OSError):
+            target.unlink()
+    elif source.is_file() and target.is_file():
+        with contextlib.suppress(OSError):
+            if os.path.samefile(source, target):
+                # A hard link from an earlier launch, before the manifest existed.
+                return _hardlink_record(source, target)
+    # No dangling link: Pi would create the user's file through it.
+    if target.exists() or not source.is_file():
+        return None
+    target.parent.mkdir(parents = True, exist_ok = True, mode = 0o700)
+    mode = _link_pi_user_file(source, target)
+    if mode == "hardlink":
+        return _hardlink_record(source, target)
+    if mode:
+        return None
+    # A copy would snapshot credentials from mcp.json and then hide later edits.
+    typer.echo(f"Warning: couldn't link {source} into the Pi session.", err = True)
+    return None
+
+
 def _pi_local_entry(entry: str, source: Path, home: Path, linked: frozenset) -> str:
     value = entry.strip()
     if not value or value == "." or value.startswith("file:"):
@@ -8242,9 +8319,19 @@ def _pi_settings_entries(key: str, entries, source: Path, home: Path, linked: fr
 
 
 def _clear_pi_user_resources(agent_dir: Path) -> None:
-    for target in (agent_dir / name for name in _PI_USER_RESOURCE_DIRS):
+    files_manifest = agent_dir / _PI_USER_RESOURCE_FILES_MANIFEST
+    previous_files = _read_json_object(files_manifest) or {}
+    names = (*_PI_USER_RESOURCE_DIRS, *_PI_USER_RESOURCE_FILES)
+    for name in names:
+        target = agent_dir / name
         if target.is_symlink() or _is_junction(target):
             _remove_overlay_entry(target)
+        elif name in _PI_USER_RESOURCE_FILES and _is_recorded_hardlink(
+            target, previous_files.get(name)
+        ):
+            with contextlib.suppress(OSError):
+                target.unlink()
+    files_manifest.unlink(missing_ok = True)
     manifest_path = agent_dir / _PI_USER_RESOURCES_MANIFEST
     previous = _read_json_object(manifest_path)
     if not previous:
@@ -8305,6 +8392,24 @@ def write_pi_user_resources(agent_dir: Path) -> None:
     linked = frozenset(
         name for name in _PI_USER_RESOURCE_DIRS if _link_user_dir(source / name, agent_dir / name)
     )
+    files_manifest = agent_dir / _PI_USER_RESOURCE_FILES_MANIFEST
+    previous_files = _read_json_object(files_manifest)
+    if previous_files is None:
+        typer.echo(
+            f"Warning: couldn't parse {files_manifest}; Pi files linked by an earlier "
+            "launch stay in this session even if you replaced them since.",
+            err = True,
+        )
+        previous_files = {}
+    linked_files = {}
+    for name in _PI_USER_RESOURCE_FILES:
+        record = _link_user_file(source / name, agent_dir / name, previous_files.get(name))
+        if record:
+            linked_files[name] = record
+    if linked_files:
+        _write_private_json(files_manifest, linked_files)
+    else:
+        files_manifest.unlink(missing_ok = True)
 
     user_settings_path = source / "settings.json"
     user_settings = _read_json_object(user_settings_path)
