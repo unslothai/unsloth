@@ -3500,6 +3500,9 @@ def _read_apple_gpu_stats_uncached() -> Dict[str, Any]:
     out = {"utilization_pct": stats.get("Device Utilization %", 0)}
     if "In use system memory" in stats:
         out["vram_used_bytes"] = stats["In use system memory"]
+    # Still counts what an idle process keeps allocated but no longer resident.
+    if "Alloc system memory" in stats:
+        out["vram_alloc_bytes"] = stats["Alloc system memory"]
     return out
 
 

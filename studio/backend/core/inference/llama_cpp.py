@@ -829,6 +829,31 @@ class GpuMemoryShortError(RuntimeError):
         self.host = host
 
 
+# After 3 idle minutes a server stops asking for its memory to stay resident; macOS then reports none of
+# it as in use and most of it as available RAM, until its next reply takes it back.
+_METAL_COUNTS_IDLE_ENV = "UNSLOTH_METAL_COUNTS_IDLE_MODELS"
+# Below this it is the drift between two readings, not a model.
+_METAL_IDLE_MIN_BYTES = 1024**3
+
+
+def _apple_idle_models_bytes(stats: Optional[dict] = None) -> int:
+    """What our loaded servers allocated on Metal beyond everything macOS reports as in use. A lower
+    bound: other programs' use hides part of it, but never adds to it."""
+    if _env_switch_off(_METAL_COUNTS_IDLE_ENV):
+        return 0
+    held = sum(b.metal_footprint_bytes() for b in _serving_backends_snapshot())
+    if held < _METAL_IDLE_MIN_BYTES:
+        return 0
+    if stats is None:
+        from utils.hardware.hardware import _read_apple_gpu_stats
+        stats = _read_apple_gpu_stats()
+    in_use = stats.get("vram_used_bytes")
+    if in_use is None:
+        return 0
+    gone = min(held, stats.get("vram_alloc_bytes", held)) - in_use
+    return gone if gone >= _METAL_IDLE_MIN_BYTES else 0
+
+
 def _apple_wired_headroom_bytes() -> Optional[int]:
     from utils.hardware import is_apple_silicon
 
@@ -854,9 +879,11 @@ def _apple_wired_headroom_bytes() -> Optional[int]:
         return None
     from utils.hardware.hardware import _read_apple_gpu_stats
 
-    in_use = _read_apple_gpu_stats().get("vram_used_bytes")
+    stats = _read_apple_gpu_stats()
+    in_use = stats.get("vram_used_bytes")
     if in_use is None:
         return None
+    in_use += _apple_idle_models_bytes(stats)
     return max(0, int((cap_bytes - in_use) * _APPLE_WIRED_CEILING_FRACTION))
 
 
@@ -869,7 +896,7 @@ def _apple_budget_beside_media_mib(held_mib: int, unallocated_mib: int) -> int:
     available = int(psutil.virtual_memory().available)
     left = working_set // mib - held_mib
     if available > 0:
-        left = min(left, available // mib - unallocated_mib)
+        left = min(left, (available - _apple_idle_models_bytes()) // mib - unallocated_mib)
     return max(0, int(left * _APPLE_UNIFIED_MEMORY_FRACTION))
 
 
@@ -1428,6 +1455,10 @@ _GPU_BUFFER_RE = re.compile(
 # Vulkan<i> is the ordinal --device Vulkan<i> selects, kept under a pin; Vulkan_Host is host RAM.
 _VULKAN_BUFFER_RE = re.compile(
     r"\bVulkan(\d+)\s+([A-Za-z0-9_ ]+?)\s+buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
+)
+# ggml-metal's MTL0, and its MTL0_Mapped / MTL0_Private weight buffers.
+_METAL_BUFFER_RE = re.compile(
+    r"\bMTL\d+(?:_[A-Za-z]+)?\s+([A-Za-z0-9_ ]+?)\s+buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
 )
 _DEVICE_ROW_RE = re.compile(
     # MTL: ggml-metal names its devices MTL0, MTL1 (GGML_METAL_NAME), never "Metal".
@@ -20292,6 +20323,25 @@ class LlamaCppBackend:
             self._vulkan_footprint_cache = (process, dict(total or {}))
         return dict(total) if total else None
 
+    def metal_footprint_bytes(self) -> int:
+        """Metal memory a loaded llama-server logged; 0 without one. Compute buffers are logged again on
+        each reserve, so only the largest counts: never more than it holds."""
+        process = self._process
+        if process is None or not self._healthy or process.poll() is not None:
+            return 0
+        cached = getattr(self, "_metal_footprint_cache", None)
+        if cached is None or cached[0] is not process:
+            total = compute = 0.0
+            for match in filter(None, map(_METAL_BUFFER_RE.search, list(self._stdout_lines))):
+                mib = float(match.group(2))
+                if match.group(1) == "compute":
+                    compute = max(compute, mib)
+                else:
+                    total += mib
+            cached = (process, int((total + compute) * 1024**2))
+            self._metal_footprint_cache = cached
+        return cached[1]
+
     def _scan_gpu_buffers(
         self,
         physical_ids: Optional[list],
@@ -27395,7 +27445,8 @@ class LlamaCppBackend:
         except Exception:
             available = 0
         if available > 0 and not ignore_available:
-            rec_bytes = min(rec_bytes, available)
+            # Never 0, which would mean "not Apple Silicon".
+            rec_bytes = min(rec_bytes, max(64 * 1024**2, available - _apple_idle_models_bytes()))
         return int(rec_bytes * _APPLE_UNIFIED_MEMORY_FRACTION)
 
     def _apple_spilled_moe_ctx(
