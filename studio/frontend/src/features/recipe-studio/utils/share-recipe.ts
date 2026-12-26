@@ -40,8 +40,18 @@ function isSecretName(name: string): boolean {
   return SECRET_NAME.test(plain) && !VOCABULARY_TOKEN.test(plain);
 }
 
+// Hosted tool servers often carry the key as a path segment. Slugs and UUIDs stay.
+function redactPath(url: string): string {
+  return url.replace(/\/([\w~%=-]+)(?=[/?#]|$)/g, (match, segment: string) =>
+    /(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{20,}/i.test(segment)
+      ? `/${PLACEHOLDER}`
+      : match,
+  );
+}
+
 function redactText(text: string): string {
   return text
+    .replace(/\bhttps?:\/\/[^\s"']+/gi, redactPath)
     .replace(
       /([a-z][a-z0-9+.-]*):\/\/([^\s/?#"']+)@/gi,
       (match, scheme: string, login: string) =>
@@ -89,29 +99,42 @@ function redactBody(value: unknown, name = ""): unknown {
   );
 }
 
+function redactArg(arg: string, flag: string): string {
+  if (flag === "--header" || flag === "-H") {
+    const [, name, value] = arg.match(/^([^:]+):\s*(.*)$/s) ?? [];
+    if (name && !HARMLESS_HEADERS.has(name.trim().toLowerCase())) {
+      // mcp-remote reads ${NAME} from env, so a reference holds no secret.
+      return /^(Bearer\s+)?\$\{\w+\}$/i.test(value)
+        ? arg
+        : `${name}: ${PLACEHOLDER}`;
+    }
+  }
+  if (/^--?[\w.-]+$/.test(flag) && isSecretName(flag) && !arg.startsWith("-")) {
+    return PLACEHOLDER;
+  }
+  const [, name, value] = arg.match(/^(-{0,2}[\w.-]+)=(.*)$/s) ?? [];
+  if (name && isSecretName(name)) {
+    return `${name}=${PLACEHOLDER}`;
+  }
+  if (name?.startsWith("-")) {
+    return `${name}=${redactArg(value, name)}`;
+  }
+  if (/^\s*[{[]/.test(arg)) {
+    try {
+      const parsed: unknown = JSON.parse(arg);
+      const redacted = JSON.stringify(redactBody(parsed, flag));
+      return redacted === JSON.stringify(parsed) ? arg : redacted;
+    } catch {
+      // Not JSON, so it is plain text.
+    }
+  }
+  return redactText(arg);
+}
+
 function redactArgs(args: unknown[]): unknown[] {
-  return args.map((arg, index) => {
-    if (typeof arg !== "string") {
-      return arg;
-    }
-    const flag = String(args[index - 1] ?? "");
-    if (flag === "--header" || flag === "-H") {
-      const [, name, value] = arg.match(/^([^:]+):\s*(.*)$/s) ?? [];
-      if (name && !HARMLESS_HEADERS.has(name.trim().toLowerCase())) {
-        // mcp-remote reads ${NAME} from env, so a reference holds no secret.
-        return /^(Bearer\s+)?\$\{\w+\}$/i.test(value)
-          ? arg
-          : `${name}: ${PLACEHOLDER}`;
-      }
-    }
-    if (/^--?[\w.-]+$/.test(flag) && isSecretName(flag) && !arg.startsWith("-")) {
-      return PLACEHOLDER;
-    }
-    const assigned = arg.match(/^(-{0,2}[\w.-]+)=/);
-    return assigned && isSecretName(assigned[1])
-      ? `${assigned[1]}=${PLACEHOLDER}`
-      : redactText(arg);
-  });
+  return args.map((arg, index) =>
+    typeof arg === "string" ? redactArg(arg, String(args[index - 1] ?? "")) : arg,
+  );
 }
 
 function redactConnection(value: unknown): unknown {

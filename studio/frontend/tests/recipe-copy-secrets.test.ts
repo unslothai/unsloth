@@ -173,7 +173,8 @@ test("addresses lose logins and key parameters", () => {
       mcp: [
         web("search", "https://mcp.example/mcp/?searchApiKey=S3CRET&profile=a"),
         web("functions", "https://fn.example/mcp?code=S3CRET"),
-        web("plain", "https://mcp.example/mcp?profile=a"),
+        web("path", "https://mcp.example/fc-S3CRET0a1b2c3d4e5f6a7b8/v2/mcp"),
+        web("plain", "https://mcp.example/llama-3-1-8b-instruct-awq-int4/mcp?profile=a"),
       ],
       source: {
         seed_type: "hf",
@@ -192,7 +193,8 @@ test("addresses lose logins and key parameters", () => {
     [
       "https://mcp.example/mcp/?searchApiKey=YOUR_VALUE&profile=a",
       "https://fn.example/mcp?code=YOUR_VALUE",
-      "https://mcp.example/mcp?profile=a",
+      "https://mcp.example/YOUR_VALUE/v2/mcp",
+      "https://mcp.example/llama-3-1-8b-instruct-awq-int4/mcp?profile=a",
     ],
   );
   const { source } = recipe.seed_config;
@@ -207,6 +209,10 @@ test("local server arguments lose credentials and still paste as a command", () 
     [["-e", "API_TOKEN=S3CRET"], ["-e", "API_TOKEN=YOUR_VALUE"]],
     [["postgresql://me:S3CRET@localhost/app"], ["postgresql://YOUR_VALUE@localhost/app"]],
     [["--header", "X-Team: S3CRET"], ["--header", "X-Team: YOUR_VALUE"]],
+    [["--header=X-Team: S3CRET"], ["--header=X-Team: YOUR_VALUE"]],
+    [["--env=API_TOKEN=S3CRET"], ["--env=API_TOKEN=YOUR_VALUE"]],
+    [["--config", '{"apiKey":"S3CRET","n":1}'], ["--config", '{"apiKey":"","n":1}']],
+    [["--headers", '{"X-Any":"S3CRET"}'], ["--headers", '{"X-Any":""}']],
     [["sk-S3CRETS3CRETS3CRET"], ["YOUR_VALUE"]],
   ];
   const kept = [
@@ -214,6 +220,7 @@ test("local server arguments lose credentials and still paste as a command", () 
     ["--from", "git+ssh://git@github.com/org/repo", "server"],
     ["mcp-remote", "https://a.example/mcp", "--header", "Authorization:${AUTH}"],
     ["run", "-i", "-e", "API_TOKEN", "image"],
+    ["--config", '{ "path": "/tmp", "port": 3 }', "--env=MODE=fast"],
   ];
   const { recipe } = share(
     studioPayload({
