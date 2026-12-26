@@ -3088,8 +3088,31 @@ def rocm_windows_free_is_untrusted() -> bool:
     )
 
 
+# A desktop alone keeps CUDA's own reading (llama_cpp._CUDA_FIT_OTHERS_MIN_GAP_MIB).
+_WDDM_OTHERS_MIN_GAP_BYTES = 512 * 1024 * 1024
+
+
+def _without_other_programs(mod: Any, device: Any, free_bytes: int, total_bytes: int) -> int:
+    """WDDM CUDA only: free_bytes less what other processes hold on the card."""
+    if IS_ROCM or getattr(mod, "__name__", "torch.cuda") != "torch.cuda":
+        return free_bytes
+    try:
+        props = mod.get_device_properties(mod.current_device() if device is None else device)
+        if getattr(props, "is_integrated", False) or getattr(props, "integrated", False):
+            return free_bytes
+        from .nvidia import wddm_free_bytes
+
+        whole_card = wddm_free_bytes(getattr(props, "uuid", None), total_bytes)
+    except Exception as e:
+        logger.debug("whole-card free VRAM probe failed: %s", e)
+        return free_bytes
+    if whole_card is None or free_bytes - whole_card <= _WDDM_OTHERS_MIN_GAP_BYTES:
+        return free_bytes
+    return whole_card
+
+
 def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int, int]:
-    """Caps ROCm free over-report; on Windows the cap is an upper bound blind to other process use."""
+    """Caps ROCm free over-report; blind to other processes on Windows ROCm."""
     import torch
 
     mod = module if module is not None else torch.cuda
@@ -3099,7 +3122,7 @@ def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int
     if kernel_free_mib is not None:
         free_bytes = min(free_bytes, kernel_free_mib * 1024 * 1024)
     if not rocm_windows_free_is_untrusted():
-        return free_bytes, total_bytes
+        return _without_other_programs(mod, device, free_bytes, total_bytes), total_bytes
     try:
         reserved = int(mod.memory_reserved() if device is None else mod.memory_reserved(device))
     except Exception as e:

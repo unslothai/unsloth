@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import ctypes
 import os
 import platform
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from typing import Any, Optional
@@ -918,6 +920,59 @@ def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
     if memory is None:
         return None
     return [None if card is None else card[0] // (1024 * 1024) for card in memory]
+
+
+_WDDM_COUNTS_OTHERS_ENV = "UNSLOTH_WDDM_CUDA_COUNTS_OTHERS"
+_nvml_lock = threading.Lock()
+_nvml_cards: dict[str, Any] = {}
+
+
+class _NvmlMemory(ctypes.Structure):
+    # nvmlMemory_t (v1) field order.
+    _fields_ = [(name, ctypes.c_ulonglong) for name in ("total", "free", "used")]
+
+
+def _wddm_card(uuid: str) -> Any:
+    """(library, handle) for a card, opened once; None when NVML does not know it."""
+    with _nvml_lock:
+        if uuid not in _nvml_cards:
+            _nvml_cards[uuid] = None
+            if sys.platform == "win32":
+                root = os.environ.get("SystemRoot", r"C:\Windows")
+                lib = ctypes.CDLL(os.path.join(root, "System32", "nvml.dll"))
+            else:
+                lib = ctypes.CDLL("libnvidia-ml.so.1")
+            handle = ctypes.c_void_p()
+            if (
+                lib.nvmlInit_v2() == 0
+                and lib.nvmlDeviceGetHandleByUUID(uuid.encode(), ctypes.byref(handle)) == 0
+            ):
+                _nvml_cards[uuid] = (lib, handle)
+        return _nvml_cards[uuid]
+
+
+def wddm_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
+    """Free bytes on the whole card under WDDM (Windows, WSL2), where cuMemGetInfo misses other processes."""
+    from utils.paths.path_utils import _is_wsl
+
+    if not uuid or not (sys.platform == "win32" or _is_wsl()):
+        return None
+    if os.environ.get(_WDDM_COUNTS_OTHERS_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    try:
+        card = _wddm_card(f"GPU-{str(uuid).removeprefix('GPU-')}")
+        if card is None:
+            return None
+        lib, handle = card
+        memory = _NvmlMemory()
+        if lib.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(memory)) != 0:
+            return None
+    except Exception as exc:  # noqa: BLE001 - no NVML: CUDA's own reading stands
+        logger.debug("NVML free memory probe failed: %s", exc)
+        return None
+    if abs(int(memory.total) - total_bytes) > max(total_bytes // 10, 1024**3):
+        return None
+    return int(memory.free)
 
 
 _CUDA_DEVICE_INFO_RETRY_S = 60.0
