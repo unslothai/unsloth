@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Non-128 block sizes must survive torch.compile: torch 2.10 drops the weight / weight_scale block_size tags."""
+"""torch.compile in torch 2.10 drops the weight / weight_scale block_size tags."""
 
 import pytest
 import torch
@@ -77,8 +77,7 @@ def test_fbgemm_block_linear_keeps_a_non_128_block(rows, block):
 
 
 def test_non_power_of_two_block_takes_the_dequant_route(monkeypatch):
-    # A 96-row block does not compile in the Triton block GEMM: route it to dequant + matmul even where the
-    # fp8 kernels are otherwise usable.
+    # A 96-row block does not compile in the Triton block GEMM, so it must dequantize.
     monkeypatch.setattr(F8, "_fp8_kernel_unsupported", lambda *a, **k: False)
     monkeypatch.setattr(F8, "_fp8_device_lacks_mma", lambda *a, **k: False)
 

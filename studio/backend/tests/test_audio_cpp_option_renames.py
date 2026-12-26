@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Options audio.cpp v0.9.2 renamed: one control under the legacy name, one name on the wire, and
-the spec each runtime checks deciding which."""
-
 import sys
 from pathlib import Path
 
@@ -43,7 +40,6 @@ def _spec(
     return {**spec, "schema_version": 1} if strict else spec
 
 
-# Request options trimmed from model_specs/ at v0.9.1 and v0.9.2.
 _STEPS = {
     "name": "num_inference_steps",
     "type": "int",
@@ -85,8 +81,6 @@ def _resolve(
     runtime = None,
     tag = None,
 ):
-    """``family``'s umbrella folder with ``embedded`` in its GGUF, ``runtime`` as its model_specs/
-    entry, and an install record for ``tag`` (None: a custom build)."""
     folder, files = FOLDERS[family]
     snap = _snapshot(hub)
     for rel in files:
@@ -148,7 +142,6 @@ def test_strict_refreshed_seed_vc_sends_the_canonical_name(hub, monkeypatch, tmp
     assert "duration_scale" in model.request_keys and "length_adjust" in _names(model)
     out = acm.filled_options(model, "convert", {"length_adjust": 1.5})
     assert out["duration_scale"] == 1.5 and "length_adjust" not in out
-    # Left unset, the default is still filled, under the name the contract declares.
     out = acm.filled_options(model, "convert", {})
     assert out["duration_scale"] == 1.0 and "length_adjust" not in out
 
@@ -254,5 +247,4 @@ def test_generation_keeps_a_renamed_option_under_either_name(
     backend = _backend(model, started)
     request = _convert(backend, options = {**values, "bogus": 1})
     assert request["options"][wire] == value
-    # A genuinely unsupported option is still dropped and reported.
     assert backend.last_generation_stats["ignored_options"] == ["bogus"]

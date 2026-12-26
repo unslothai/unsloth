@@ -942,8 +942,7 @@ def test_a_clef_worker_that_never_reports_ready_is_stopped(monkeypatch):
             self.child = kwargs["args"][1]
 
         def start(self):
-            # A live child keeps its pipe end open, so the parent sees no EOF; the no-op close also
-            # works on Windows, where os.dup cannot copy a pipe handle.
+            # The no-op close keeps the pipe open like a live child; Windows cannot os.dup a pipe handle.
             held.append(self.child)
             self.child.close = lambda: None
 
@@ -981,8 +980,6 @@ def test_a_training_run_stops_a_clef_worker_still_loading(monkeypatch):
             self.child = kwargs["args"][1]
 
         def start(self):
-            # A live child keeps its pipe end open, so the parent sees no EOF; the no-op close also
-            # works on Windows, where os.dup cannot copy a pipe handle.
             held.append(self.child)
             self.child.close = lambda: None
 

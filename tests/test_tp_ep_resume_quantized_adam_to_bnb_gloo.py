@@ -1,21 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Resume a real SFTTrainer run (save at step 2, resume to step 4) on 2 Gloo CPU ranks (TP / EP)
-with another quantized AdamW backend or from a one-process save:
-
-* TP: Unsloth AdamW4bit (embedding_bits 4 / 8) -> bitsandbytes AdamW8bit loaded the replicated
-  embedding / lm_head 4-bit or 8-bit codes as if they were moments (max 0 or 255 instead of ~0.01),
-  silently
-* TP: torchao AdamW4bit / AdamW8bit -> bitsandbytes AdamW8bit: "OptimState4bit only supports
-  .view()" / OptimState8bit aten.clamp (the torchao moments reached bitsandbytes undecoded)
-* TP: a one-process torchao AdamW4bit / AdamW8bit save resumed with the same optimizer: "Attempted
-  to access the data pointer on an invalid python storage" (the mmap span check read the subclass)
-* EP: a one-process AdamW4bit save (LoRA with trained embed_tokens / lm_head) resumed on EP2 with
-  another embedding_bits: refused (positional groups [4, 2] vs [6, 0]); TP already names them
-
-Each resumed moment must equal the receiving optimizer's own encoding of the writer's decoded
-step-2 moment on every rank; a same-optimizer bitsandbytes TP resume must end on the uninterrupted
-run's weights."""
+"""Resume real SFTTrainer runs on 2 Gloo CPU ranks (TP / EP) across quantized AdamW backends."""
 
 from __future__ import annotations
 
@@ -322,7 +307,7 @@ def _check(
             # the replicated embedding / lm_head (and large shards) really hold 8-bit codes
             assert tag not in codes or r["codes"] >= 4, (rank, tag, r)
         for tag, writer in controls.items():
-            # same optimizer: the resumed run ends on the uninterrupted run's weights, bit for bit
+            # same optimizer: the resumed run ends bit for bit on the uninterrupted run's weights
             assert res[tag]["end"] == res[writer]["end"], (rank, tag, res[tag], res[writer])
 
 
@@ -345,7 +330,6 @@ def test_tp_ep_resume_quantized_adam_into_bnb_and_adamw4bit(tmp_path):
         ["b8", "a8", "tp"],
         ["b8", "b8", "tp"],
         ["u8", "u8", "tp"],
-        # one-process torchao saves resharded into TP with the same optimizer
         ["a4", "a4", "one"],
         ["a8", "a8", "one"],
     ]
@@ -365,7 +349,7 @@ def test_tp_ep_resume_quantized_adam_into_bnb_and_adamw4bit(tmp_path):
         "ep",
         [["u8", "u32", "one"], ["u32", "u8", "one"], ["u32", "u32", "one"], ["u8", "u8", "one"]],
     )
-    # 1 layer x (q_proj, v_proj) x (lora_A, lora_B) + embed_tokens + lm_head = 6 trainable tensors, 12 moments
+    # 1 layer x (q_proj, v_proj) x (lora_A, lora_B) + embed_tokens + lm_head = 6 tensors, 12 moments
     _check(
         ep,
         [],

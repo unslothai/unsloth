@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""--batch-size 3072 for single-GPU CUDA pinned Auto expert-cache launches at -ub 1536, so layer-major prompt groups
-engage. Default on for Qwen4 UD-Q4_K_XL MTP / DFlash plans on Linux (12 GB MTP, 24 GB DFlash); other models, plans
-and Windows only with UNSLOTH_MOE_PROMPT_GROUP_BATCH=1."""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +23,6 @@ import _launch_plan_harness as H  # noqa: E402
 
 _PAIR = ["--batch-size", "3072"]
 
-# RTX 4070 12 GB Qwen4-35B-A3B UD-Q4_K_XL Auto MTP plan (lm=0 without -b 3072).
 _CMD_4070_Q4_MTP = [
     "--parallel",
     "1",
@@ -52,7 +47,6 @@ _CMD_4070_Q4_MTP = [
     "auto",
 ]
 
-# RTX 3090 / 4090 24 GB Qwen4-35B-A3B UD-Q4_K_XL Auto DFlash plan (lm=0 without -b 3072).
 _CMD_4090_Q4_DFLASH = [
     "--parallel",
     "4",
@@ -81,7 +75,6 @@ _CMD_4090_Q4_DFLASH = [
     "1763",
 ]
 
-# Golden 10 GB Linux CUDA Gemma-4-26B-A4B UD-Q4_K_XL Auto plan at -ub 1536 with mmproj.
 _CMD_10GB_GEMMA = [
     "--parallel",
     "1",
@@ -174,7 +167,6 @@ def test_windows_cuda_stays_opt_in(monkeypatch):
 
 
 def test_iq3_rule_and_its_kill_switch_unchanged():
-    # The 12 GB IQ3 plan (np 1, F16 KV, no projector) keeps its own switch; the new default does not reach it.
     kw = dict(qwen4_iq3 = True, qwen4_q4 = False, gpu_backend = "cuda", single_gpu = True)
     assert lc._qwen4_prompt_group_batch(_CMD_4070_Q4_MTP, {}, switch_env = {}, **kw) == _PAIR
     off = {"UNSLOTH_QWEN4_PROMPT_GROUPS": "0"}
@@ -228,7 +220,6 @@ def test_golden_moved_cells_are_exactly_the_measured_scope():
 
 
 def test_kill_switch_restores_previous_plans_end_to_end(tmp_path):
-    """UNSLOTH_MOE_PROMPT_GROUP_BATCH=0 relaunches each moved cell with the default batch and nothing else changed."""
     H.needs_fork()
     golden = _golden()
     out = tmp_path / "plan.json"

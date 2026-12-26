@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The shared torch probe must classify exactly as the five probes it replaced, checked side by side."""
-
 from __future__ import annotations
 
 import ast
@@ -29,7 +27,7 @@ _SOURCE = _STACK_PATH.read_text(encoding = "utf-8")
 _TREE = ast.parse(_SOURCE, str(_STACK_PATH))
 
 
-# Torch states the classifier must agree on, each (__version__, hip, cuda) from the probe.
+# Each state is (__version__, hip, cuda) as the probe reports them.
 _TORCH_STATES = [
     ("2.9.1+cu128", "", "12.8"),
     ("2.7.1+cu118", "", "11.8"),
@@ -52,7 +50,7 @@ _TORCH_STATES = [
     ("2.10.0", "", ""),
     ("2.9.1", "", ""),
     ("", "", ""),
-    ("2.9.1", "7.1", "12.8"),  # both set: hip must win
+    ("2.9.1", "7.1", "12.8"),
     ("2.9.1+ROCM6.4", "", ""),
     ("2.10.0+XPU", "", ""),
     ("2.9.1+CU128", "", ""),
@@ -68,7 +66,7 @@ def _fn(name):
 
 
 def _run_assignments(fn_name, wanted, env):
-    """Runs live assignments outside their guards; only faithful if env binds the guard variables."""
+    """Runs assignments outside their guards; env must bind the guard variables."""
     found = set()
     for node in ast.walk(_fn(fn_name)):
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
@@ -90,7 +88,6 @@ def _run_assignments(fn_name, wanted, env):
 
 
 def _if_test_containing(fn_name, needle, env):
-    """Evaluate the live `if` condition that contains `needle`."""
     for node in ast.walk(_fn(fn_name)):
         if isinstance(node, ast.If) and needle in ast.unparse(node.test):
             return eval(compile(ast.Expression(node.test), "<live>", "eval"), env)  # noqa: S307
@@ -99,7 +96,6 @@ def _if_test_containing(fn_name, needle, env):
 
 # The merge-base probe expressions, verbatim.
 def _old_cuda_fields(ver, hip, cuda):
-    """merge base studio/install_python_stack.py:2339-2346 (_ensure_cuda_torch)."""
     ver = ver.lower()
     m = re.search(r"\+(cu\d+)", ver)
     marker = "hip" if (hip or "rocm" in ver) else ("cuda" if cuda else "cpu")
@@ -112,7 +108,6 @@ def _old_cuda_fields(ver, hip, cuda):
 
 
 def _old_cpu_is_gpu(ver, hip, cuda):
-    """merge base :2773-2780 (_ensure_cpu_torch)."""
     ver = ver.lower()
     return (
         bool(hip)
@@ -124,7 +119,6 @@ def _old_cpu_is_gpu(ver, hip, cuda):
 
 
 def _old_xpu_ok(ver, hip, cuda):
-    """merge base :2442-2447 (_ensure_xpu_torch)."""
     ver = ver.lower()
     rel = ver.split("+")[0].split(".")
     n = tuple(int(x) for x in rel[:2] if x.isdigit())
@@ -132,13 +126,11 @@ def _old_xpu_ok(ver, hip, cuda):
 
 
 def _old_rocm_marker(ver, hip, cuda):
-    """merge base :3023-3027 (_ensure_rocm_torch)."""
     ver = ver.lower()
     return hip if hip else ("rocm" if "rocm" in ver else "")
 
 
 def _old_windows_rocm_yes(ver, hip, cuda):
-    """merge base :382-385 (_installed_torch_is_windows_rocm)."""
     ver = ver.lower()
     return bool(hip or "rocm" in ver or "rocmsdk" in ver)
 
@@ -158,13 +150,13 @@ class TestClassificationIsAFaithfulTranslation:
         assert new == _old_cuda_fields(ver, hip, cuda)
 
     def test_cpu_gpu_predicate(self, ver, hip, cuda):
-        # The merge-base predicate had no _TORCH_RUNTIME_XPU, so equivalence is claimed with it empty.
+        # The merge-base predicate had no XPU marker, so leave it empty.
         env = {"re": re, "_version": ver, "_hip": hip, "_cuda": cuda, "_TORCH_RUNTIME_XPU": ""}
         _run_assignments("_ensure_cpu_torch", {"_ver", "_is_gpu_build"}, env)
         assert env["_is_gpu_build"] == _old_cpu_is_gpu(ver, hip, cuda)
 
     def test_the_xpu_runtime_marker_is_the_one_deliberate_divergence(self, ver, hip, cuda):
-        """Untagged XPU wheels keep runtime only in torch.version.xpu; the old check missed it."""
+        """Untagged XPU wheels mark XPU only in torch.version.xpu."""
         env = {
             "re": re,
             "_version": ver,
@@ -205,7 +197,6 @@ class TestClassificationIsAFaithfulTranslation:
 
 
 def test_the_extraction_actually_reads_the_live_source():
-    """If extraction silently found nothing, every parity test above would be vacuous."""
     env = {"re": re, "_version": "2.9.1+cu128", "_hip": "", "_cuda": "12.8"}
     _run_assignments(
         "_ensure_cuda_torch",
@@ -218,7 +209,7 @@ def test_the_extraction_actually_reads_the_live_source():
 
 
 def test_probe_survives_undecodable_import_chatter():
-    """Undecodable chatter must not escape: text=True decodes strictly, so pass errors="replace"."""
+    """text=True decodes strictly, so the probe needs errors="replace"."""
     emit = (
         "import sys\n"
         "sys.stdout.buffer.write(b'chatter \\xff\\xfe\\n')\n"
@@ -240,7 +231,6 @@ def test_probe_survives_undecodable_import_chatter():
 
 
 def test_no_unreachable_code_in_the_shared_probe():
-    """The hardening pass replaced the parser in place; the old one must not linger."""
     body = _fn("_probe_torch_runtime").body
     returns = [i for i, node in enumerate(body) if isinstance(node, ast.Return)]
     assert not returns or returns[0] == len(body) - 1, (

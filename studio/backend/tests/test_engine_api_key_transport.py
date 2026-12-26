@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The engine key stays out of argv (readable by any local user via the process list), and
-vLLM's key guards every route, not only /v1, /v2 and /inference."""
+"""The engine key stays out of argv, which any local user can read."""
 
 import importlib.util
 import runpy

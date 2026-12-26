@@ -1,22 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA with trained bfloat16 weights (modules_to_save embed_tokens / lm_head): the trainer hook rounds them
-stochastically; a LoRA run with only float32 adapters is left untouched. CPU, tiny random Llama."""
-
 import importlib.util
 from pathlib import Path
 
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 pytest.importorskip("peft")
 pytest.importorskip("transformers")
 
 STEPS = 12
-LR = 5e-6  # embedding-sized: far below bfloat16's spacing at these weights
+LR = 5e-6  # Far below bfloat16's spacing at these weights.
 
 
 @pytest.fixture
@@ -73,7 +70,7 @@ def _lora(
         ),
     )
     if master == torch.float32:
-        # float32 master copies computing in bfloat16: the expected value of the bfloat16 update.
+        # float32 masters computing in bfloat16 give the expected bfloat16 update.
         for name, module in model.named_modules():
             if name.endswith("modules_to_save.default"):
                 module.weight.data = module.weight.data.float()
@@ -125,7 +122,6 @@ def _kept(
     device = "cpu",
     optimizer = torch.optim.AdamW,
 ):
-    """Fraction of the float32-master update each trained bfloat16 copy keeps, and the optimizer."""
     ref_model = _lora(["embed_tokens", "lm_head"], master = torch.float32, device = device)
     ref_start = _saved(ref_model)
     _train(sr, ref_model, optimizer = optimizer)
@@ -147,9 +143,8 @@ def _kept(
 
 def test_lora_modules_to_save_keep_the_float32_update(sr):
     kept, optimizer = _kept(sr)
-    # Round to nearest keeps under 40% of these updates (embed_tokens: almost none).
+    # Round to nearest would lose most of these updates.
     assert all(abs(k - 1) < 0.15 for k in kept.values()), kept
-    # Only the two trained bfloat16 copies are covered, never the float32 adapters.
     assert getattr(optimizer, "_unsloth_bf16_stochastic_rounding", 0) == 2
 
 
@@ -157,7 +152,6 @@ def test_lora_modules_to_save_keep_the_float32_update(sr):
 @pytest.mark.skipif(not has_real_cuda(), reason = "requires CUDA")
 @pytest.mark.parametrize("name", ["torch", "AdamW8bit"])
 def test_lora_modules_to_save_keep_the_float32_update_cuda(sr, name):
-    """CUDA: torch AdamW takes the one-pass kernel, bitsandbytes 8-bit AdamW its fused kernel."""
     if name == "torch":
         optimizer, counter = torch.optim.AdamW, "_unsloth_sr_fused_steps"
     else:
@@ -175,19 +169,17 @@ def test_lora_float32_adapters_only_is_untouched(sr):
     assert {p.dtype for p in model.parameters() if p.requires_grad} == {torch.float32}
     optimizer = _train(sr, model, steps = 1)
     assert getattr(optimizer, "_unsloth_bf16_stochastic_rounding", None) is None
-    assert "_unsloth_sr_index" not in vars(optimizer)  # no step wrapper installed
+    assert "_unsloth_sr_index" not in vars(optimizer)
 
 
 def test_lora_kill_switch(sr, monkeypatch):
     monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "0")
     optimizer = _train(sr, _lora(["embed_tokens", "lm_head"]), steps = 1)
     assert getattr(optimizer, "_unsloth_bf16_stochastic_rounding", None) is None
-    assert "_unsloth_sr_index" not in vars(optimizer)  # no step wrapper installed
+    assert "_unsloth_sr_index" not in vars(optimizer)
 
 
 def test_lora_adapters_step_bitwise_as_without_rounding(sr, monkeypatch):
-    """The float32 adapters beside the covered weights take torch's own step, unchanged."""
-
     def adapters(env):
         monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", env)
         model = _lora(["embed_tokens", "lm_head"])
