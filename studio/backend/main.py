@@ -1629,6 +1629,7 @@ _SWAGGER_INIT_TAG = _re.compile(r"<script>(?=\s*const ui = SwaggerUIBundle)")
 _OAUTH2_REDIRECT_TAG = _re.compile(r"<script>")
 
 
+# Only the page's own inline script gets the nonce, never an injected one.
 def _nonced_docs_response(html: str, *, tag: "_re.Pattern[str]") -> HTMLResponse:
     nonce = _secrets_for_docs.token_urlsafe(16)
     nonced, replaced = tag.subn(f'<script nonce="{nonce}">', html, count = 1)
@@ -3847,6 +3848,7 @@ def _host_header_is_colab_proxy(host_header: Optional[str]) -> bool:
     return host.endswith(_COLAB_PROXY_HOST_SUFFIXES)
 
 
+# Bootstrap injection is allowed only through Colab's single-user notebook proxy.
 def _is_colab_notebook_request(request: Request) -> bool:
     for header in _PROXIED_CLIENT_HEADERS:
         if header in _COLAB_TOLERATED_PROXY_HEADERS:
