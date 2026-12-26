@@ -236,6 +236,27 @@ def test_a_clip_on_such_a_windows_pc_stays_inside_the_gpus_share(
     assert fractions == [6 / 16, 1.0]  # 2 GB held and 4 free, although 23 GB of RAM could go
 
 
+@pytest.mark.parametrize(
+    "share, free_gib",
+    [((10 * GIB, 31 * GIB), 30), ((2 * GIB, 31 * GIB), 23), (None, 23)],
+    ids = ["windows_counts_once", "other_programs_hold_the_rest", "no_reading"],
+)
+def test_a_clip_counts_the_loaded_model_once(monkeypatch, share, free_gib):
+    """The Windows driver takes 20 GiB of weights twice from a 43 GiB pool: 3 GiB free, 10 by Windows' own counter."""
+    cuda = types.SimpleNamespace(
+        mem_get_info = lambda *_a: (3 * GIB << 20, 43 * GIB << 20),
+        memory_reserved = lambda *_a: 20 * GIB << 20,
+    )
+    monkeypatch.setattr(
+        "utils.hardware.trusted_mem_get_info", lambda *_a, **_k: cuda.mem_get_info()
+    )
+    monkeypatch.setattr("utils.hardware.rocm_windows_apu_own_memory", lambda *_a: None)
+    monkeypatch.setattr(dm, "windows_apu_share_mib", lambda *_a, **_k: share)
+    monkeypatch.setattr(V, "_user_reserve_bytes", lambda *_a: 0)
+    available = V._request_available_bytes(types.SimpleNamespace(type = "cuda", index = 0), cuda)
+    assert available == free_gib * GIB << 20
+
+
 def test_the_switch_restores_the_refusal(fake_runtime, monkeypatch, tmp_path):
     _pc(monkeypatch, ram_gib = 32)
     monkeypatch.setenv(SWITCH, "0")

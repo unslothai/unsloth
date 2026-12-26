@@ -4822,6 +4822,12 @@ def _request_available_bytes(device_obj: Any, module: Any) -> int:
     own = rocm_windows_apu_own_memory(device_obj)
     if own is not None:
         free_bytes, total_bytes = min(free_bytes, own[0]), own[1]
+    from .diffusion_memory import windows_apu_share_mib
+
+    share = windows_apu_share_mib(getattr(device_obj, "index", None))
+    if share is not None:
+        # A Radeon that shares the RAM: the Windows driver counts every allocation twice, Windows itself once.
+        free_bytes = max(int(free_bytes), share[0] << 20)
     reserved_bytes = module.memory_reserved(device_obj) if hasattr(module, "memory_reserved") else 0
     return int(free_bytes) + int(reserved_bytes) - _user_reserve_bytes(device_obj, total_bytes)
 
