@@ -1339,7 +1339,6 @@ class DecisionTrainer(Trainer):
             [len(item["input_ids"]) for item in dataset], self.args.train_batch_size, self.args.seed
         )
 
-    # Questions and score rows of the running optimizer step, per micro-batch and rank.
     _step_normalizers = None
 
     def get_batch_samples(self, epoch_iterator, num_batches, device):
@@ -1349,8 +1348,6 @@ class DecisionTrainer(Trainer):
             world = 1
         self._step_normalizers = None
         if batches and (len(batches) > 1 or world > 1):
-            # Means over the step's questions and score rows, as records differ in how many they hold:
-            # Trainer and DDP each average, so cancel both (#21279).
             counts = torch.zeros(2, dtype = torch.long, device = device)
             for batch in batches:
                 counts[0] += len(batch["target"])
@@ -1358,6 +1355,7 @@ class DecisionTrainer(Trainer):
                     counts[1] += batch["ordinal"].to(device).sum()
             if world > 1:
                 counts = self.accelerator.gather(counts[None]).sum(0)
+            # Trainer and DDP each average, so cancel both (#21279).
             self._step_normalizers = counts.clamp_min(1) / (len(batches) * world)
         return batches, num_items
 
@@ -1372,7 +1370,6 @@ class DecisionTrainer(Trainer):
         ordinal = inputs.pop("ordinal", None)
         share, ordinal_normalizer = 1.0, None
         if model.training and self._step_normalizers is not None:
-            # Turns this micro-batch's means into its part of the step's.
             share = len(target) / self._step_normalizers[0]
             ordinal_normalizer = self._step_normalizers[1] * share
         inputs = pad_length(model, inputs)

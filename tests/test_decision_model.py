@@ -1608,7 +1608,6 @@ def test_normalizers_count_score_rows_and_questions_on_every_rank(
     )
     batches, _ = trainer.get_batch_samples(iter(()), 2, torch.device("cpu"))
     assert trainer._step_normalizers.tolist() == pytest.approx([questions, scores])
-    # A subclass with its own compute_loss passes what is left in a batch to the model.
     assert [set(batch) for batch in batches] == [{"target", "ordinal"}] * 2
 
 
