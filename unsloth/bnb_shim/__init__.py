@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""4-bit QLoRA without bitsandbytes: registers Unsloth's stand-in package (./bitsandbytes) under the
-name `bitsandbytes` when the real one is not installed, or is installed but cannot load its native
-library on a CUDA / ROCm GPU. A working bitsandbytes is never shadowed.
-
-The stand-in is found by a meta path finder that also serves its distribution metadata, so
-transformers', accelerate's and PEFT's availability and version checks pass and pre-quantized
-bnb-4bit checkpoints load through their usual code paths. NF4 runs on Unsloth's Triton kernels.
-
-UNSLOTH_BNB_SHIM: unset / "auto" as above, "0" never, "1" always (even over a working install).
-UNSLOTH_BNB_SHIM_CACHE=0: probe an installed bitsandbytes every run instead of reusing an earlier run's
-"cannot load" verdict for the same install, torch, driver and GPUs (UNSLOTH_BNB_SHIM_CACHE_DIR, default
-~/.cache/unsloth/bnb_shim).
-Stdlib only at import: unsloth/__init__.py installs this before transformers is imported.
-"""
+"""Stand-in for a missing or unloadable bitsandbytes. Stdlib only at import: installed before transformers."""
 
 import contextlib
 import importlib.abc
@@ -28,7 +15,7 @@ __all__ = ["SHIM_VERSION", "install", "is_active", "is_shim", "refuse_int8", "vl
 SHIM_VERSION = "0.49.2"
 _ROOT = os.path.dirname(os.path.abspath(__file__))
 _NAME = "bitsandbytes"
-# unusable: the probe verdict for an installed bitsandbytes (None = not probed); probe: "import" or "disk".
+# unusable: None = not probed; probe: "import" or "disk".
 _STATE = {"active": False, "reason": None, "unusable": None, "probe": None}
 
 
@@ -83,7 +70,6 @@ class _ShimFinder(importlib.abc.MetaPathFinder):
 
 
 def is_shim(module = None):
-    """True if `module` (default: the imported `bitsandbytes`) is the stand-in."""
     if module is None:
         module = sys.modules.get(_NAME)
         if module is None:
@@ -109,8 +95,7 @@ def _has_gpu():
 
 
 def _is_rocm_torch(torch):
-    # Inlined, not imported: tests load this file standalone. The +rocm version tag backs up a build that leaves
-    # torch.version.hip unset.
+    # Inlined, not imported: tests load this file standalone, and a ROCm build may leave version.hip unset.
     if getattr(torch.version, "hip", None):
         return True
     version = getattr(torch, "__version__", None)
@@ -121,7 +106,7 @@ def _is_rocm_torch(torch):
     return "rocm" in version.lower()
 
 
-# Errors a later run may not repeat: never remembered as "unusable", in this process or on disk.
+# Errors a later run may not repeat: never remembered as unusable.
 _TRANSIENT_ERRORS = (
     "out of memory",
     "cuda_error_out_of_memory",
@@ -130,7 +115,7 @@ _TRANSIENT_ERRORS = (
     "resource temporarily",
     "timed out",
     "interrupted",
-    # Windows policy refusals (winerror.h); Smart App Control may allow the file on the next load.
+    # Windows policy refusals; Smart App Control may allow the file on the next load.
     "winerror 577]",
     "winerror 1260]",
     "winerror 4551]",
@@ -150,7 +135,6 @@ def _transient(error):
 
 
 def _probe_cache_dir():
-    """Directory of the cross-process probe cache, or None (UNSLOTH_BNB_SHIM_CACHE=0)."""
     if os.environ.get("UNSLOTH_BNB_SHIM_CACHE", "1").strip().lower() in ("0", "false", "no", "off"):
         return None
     root = os.environ.get("UNSLOTH_BNB_SHIM_CACHE_DIR")
@@ -170,8 +154,7 @@ def _mapped_libraries(prefix):
 
 
 def _driver_identity(rocm):
-    """API version plus driver build, or None: an API version alone misses upgrades that keep it, so a stale
-    verdict would outlive the fix. torch has no driver API."""
+    """None if no driver build is found: an API version alone misses upgrades that keep it."""
     import ctypes
 
     mode = ctypes.DEFAULT_MODE
@@ -219,9 +202,7 @@ def _driver_identity(rocm):
 
 
 def _probe_key(torch):
-    """What the probe's verdict depends on, or None (probe, and cache nothing): the installed bitsandbytes
-    (version, package directory, its files' mtimes), torch and its CUDA / HIP runtime, the driver, every
-    visible GPU's capability, and the environment that picks the native library."""
+    """What the probe's verdict depends on, or None: then the probe runs and its verdict is not cached."""
     try:
         import importlib.util
 
@@ -233,8 +214,7 @@ def _probe_key(torch):
         files = {}
         with os.scandir(package) as entries:
             for entry in entries:
-                # Not the directory's own mtime: __pycache__ appears in it on the first import of an install
-                # without compiled bytecode (uv's default), which would change the key after the first probe.
+                # The first import may create __pycache__, so the directory's own mtime would change the key.
                 if entry.name != "__pycache__":
                     files[entry.name] = entry.stat().st_mtime_ns
         try:
@@ -253,7 +233,7 @@ def _probe_key(torch):
             "python": sys.version,
             "torch": str(torch.__version__),
             "cuda": torch.version.cuda,
-            # torch.__version__ above carries the +rocm tag; the guarded-file lint keeps hip reads in _is_rocm_torch.
+            # The guarded-file lint keeps hip reads in _is_rocm_torch.
             "rocm": _is_rocm_torch(torch),
             "driver": driver,
             "capability": [
@@ -277,7 +257,6 @@ def _probe_cache_path(key):
 
 
 def _probe_cache_read(key):
-    """True when an earlier process found this exact install unusable."""
     import json
 
     path = _probe_cache_path(key)
@@ -292,7 +271,7 @@ def _probe_cache_read(key):
 
 
 def _probe_cache_write(key):
-    """Atomic: a reader sees the whole entry or none. Failures (read-only home, full disk) are ignored."""
+    """Atomic: a reader sees the whole entry or none."""
     import json
     import tempfile
 
@@ -334,7 +313,7 @@ def _no_loader_box():
 
 
 def _probe_real(device_type):
-    """(unusable, deterministic) for the installed bitsandbytes on this GPU."""
+    """Returns (unusable, deterministic)."""
     try:
         with _no_loader_box():
             import bitsandbytes
@@ -372,8 +351,7 @@ def _real_unusable():
     except Exception:
         return False
     try:
-        # Pin BNB_ROCM_VERSION first (Windows ROCm wheels whose DLL suffix differs from
-        # torch.version.hip), as _gpu_init does, or a working install would probe as broken.
+        # Pin BNB_ROCM_VERSION first, or a working install on Windows ROCm may probe as broken.
         from unsloth.import_fixes import maybe_set_windows_rocm_bnb_version
         maybe_set_windows_rocm_bnb_version()
     except Exception:
@@ -405,8 +383,7 @@ def _refresh_availability_caches():
             pass
     integration = sys.modules.get("transformers.integrations.bitsandbytes")
     if integration is not None and getattr(integration, "bnb", None) is None:
-        # Imported while bitsandbytes was missing, so its module-level `import bitsandbytes as bnb`
-        # never ran; bind the stand-in its functions read.
+        # transformers skipped its module-level bitsandbytes import, so bind the stand-in its functions read.
         try:
             import bitsandbytes
             integration.bnb = bitsandbytes
@@ -430,7 +407,6 @@ def _refresh_availability_caches():
 
 
 def install():
-    """Register the stand-in if wanted; returns True when `import bitsandbytes` gives the stand-in."""
     if _STATE["active"]:
         return True
     mode = _mode()
@@ -500,8 +476,7 @@ def refuse_int8(load_in_8bit):
 def vllm_blocked(
     model_name, load_in_4bit, load_in_8bit, load_in_16bit, full_finetuning, quantization_config
 ):
-    """True when fast_inference would hand vLLM a bitsandbytes model while the stand-in is active:
-    vLLM's bitsandbytes loader needs the native library. 16-bit loads keep vLLM."""
+    """vLLM's bitsandbytes loader needs the native library."""
     if not is_shim():
         return False
     if load_in_8bit:

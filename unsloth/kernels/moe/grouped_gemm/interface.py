@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GNU Affero General Public License v3.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved.
 
 import copy
@@ -137,9 +137,7 @@ def _autotune_cache():
 def _fit_tiles_to_operand_device(
     kind, operand, weight_dtype, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages
 ):
-    """Caller-supplied tiles were fitted to the current card's shared memory when the caller passed no device
-    (unsloth_zoo <= 2026.10.7). If the operands sit on a different GPU model, shrink a copy to fit their card.
-    One GPU, or the same model as the current card: returned unchanged."""
+    """Caller tiles may be fitted to the current card; shrink them if the operands sit on another GPU model."""
     tiles = (BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages)
     device = operand.device
     try:
@@ -191,9 +189,7 @@ def _fit_tiles_to_operand_device(
 
 
 def _autotuner_for(kernel, device):
-    """Triton's autotune key omits the device, so each card gets a copy; same-model copies share one
-    results cache; nargs stays per card (one autograd thread per device); no lock, since a cached
-    launch never waits on another card's tuning."""
+    """Triton's autotune key omits the device, so each card gets a copy; same-model copies share results."""
     if torch.cuda.device_count() <= 1 or not hasattr(kernel, "cache"):
         return kernel
     key = (id(kernel), _device_index(device))
@@ -218,7 +214,7 @@ def supports_tma():
 
 
 def _is_tracing(*tensors):
-    """True if tensors are fake tensors used during torch.compile tracing (Triton cannot run). Not torch.compiler.is_compiling(): that is True during both tracing AND execution, and only tracing must skip the kernels."""
+    """Not torch.compiler.is_compiling(): that is also True during execution, when the kernels must run."""
     for t in tensors:
         name = type(t).__name__
         if name in ("FakeTensor", "FunctionalTensor", "FunctionalTensorWrapper"):
@@ -284,16 +280,7 @@ def _grouped_gemm_forward_impl(
     flatten: bool = True,
     debug: bool = False,
 ) -> torch.Tensor:
-    """Grouped GEMM forward pass for MoE MLPs.
-
-    X is (num_tokens, K) when permute_x, else (num_tokens * topk, K) already sorted into expert-grouped order; W is (E, N, K); m_sizes is the token count per expert; gather_indices is (total_tokens,) token indices per expert; topk_weights is (total_tokens,); returns y (total_tokens, N).
-
-    permute_x fuses the token-order to expert-order permutation (first GEMM of an MoE MLP); permute_y fuses the reverse (second GEMM).
-    fuse_mul_pre is a performance regression since it interrupts the GEMM mainloop: do not use it.
-    fuse_mul_post requires permute_y and is inference-only, never training.
-    use_tma_load_x is incompatible with permute_x and use_tma_store with permute_y (no TMA gather / scatter before Blackwell+); use_tma_load_w should always be on where TMA is supported, being faster than a global memory load.
-    use_fast_accum is currently unused.
-    """
+    """X is (num_tokens, K) if permute_x, else (num_tokens * topk, K) in expert order; fuse_mul_post is inference-only."""
 
     assert X.device.type == "cuda", "X and W must be on CUDA"
     assert m_sizes.device.type == "cuda", "m_sizes must be on CUDA"
@@ -463,12 +450,7 @@ def _grouped_gemm_dX_impl(
     fuse_mul_post: bool = False,
     autotune: bool = False,
 ) -> torch.Tensor:
-    """Backward dX kernel. grad_output is (M, N); m_sizes is the token count per expert; gather_indices (total_tokens,) holds the token index per expert slot and may be None unless permute_x or permute_y.
-
-    permute_x and permute_y describe what the forward pass did, and the backward is its mirror: a forward permute on load becomes a permute on store, a forward permute on store becomes a permute on load. dX stays [NUM_TOKENS * TOPK, K] because the gradients of every expert a token chose are accumulated in a later step.
-    fuse_mul_pre and fuse_mul_post must stay False here, being inference-only.
-    use_tma_load_dy is incompatible with permute_y and use_tma_store with permute_x (no TMA gather / scatter before Blackwell+); use_tma_load_w should always be on where TMA is supported.
-    """
+    """permute_x / permute_y describe the forward pass; dX stays [NUM_TOKENS * TOPK, K], accumulated in a later step."""
     assert not fuse_mul_pre, "fuse_mul_pre should only be used for inference, not for training"
     assert not fuse_mul_post, "fuse_mul_post should only be used for inference, not for training"
     assert dY.is_contiguous()
@@ -588,9 +570,7 @@ def _grouped_gemm_dX_impl(
 
 
 def _use_per_expert_dW_kernel():
-    """Per-expert dW grid (one program per (expert, n, k) tile); UNSLOTH_MOE_DW_KERNEL=legacy restores the
-    kernel that walks every expert inside each (n, k) program. Measured faster on every shape, dtype and GPU
-    tried (A100, L4, RTX PRO 6000, B200), so there is no shape routing."""
+    """UNSLOTH_MOE_DW_KERNEL=legacy restores the kernel that walks every expert inside each (n, k) program."""
     return os.environ.get("UNSLOTH_MOE_DW_KERNEL", "").strip().lower() != "legacy"
 
 
@@ -615,9 +595,7 @@ def _per_expert_dW_stages(
     num_stages,
     pipelined = False,
 ):
-    """Largest num_stages <= the requested one at which the per-expert dW kernel fits ``device`` shared memory, or
-    None (use the legacy kernel). Unpermuted operands (``pipelined``) multi-buffer X per stage, so 4 stages of the
-    heuristic 64x64x256 tile need 106,496 B: only the stage count drops, the tile (and so the bits) stay."""
+    """Largest num_stages <= the requested one that fits the per-expert dW kernel in shared memory, else None (legacy)."""
     index = _device_index(device)
     key = (index, act_bytes, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages, pipelined)
     if key in _PER_EXPERT_DW_FITS:
@@ -668,9 +646,6 @@ def _per_expert_dW_fits(
     num_stages,
     pipelined = False,
 ):
-    """False when this tile overflows ``device`` shared memory in the per-expert dW kernel at every stage count.
-
-    A caller-supplied tile the legacy kernel launched can raise OutOfResources there (gathered loads double buffer)."""
     return (
         _per_expert_dW_stages(
             device, act_bytes, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages, pipelined
@@ -682,9 +657,7 @@ def _per_expert_dW_fits(
 def _fit_dW_tiles_to_card(
     device, act_bytes, pipelined, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages
 ):
-    """Shrunk copy of a dW tile that raised OutOfResources on ``device`` (an explicit tile sized for a bigger card,
-    e.g. 128x256x256 on a 64 KiB T4, where the legacy kernel overflows too). Only called after a launch failed, so a
-    tile the estimate over-counts but that launches is never touched."""
+    """Call only after a launch raised OutOfResources: the estimate may over-count tiles that do launch."""
     tiles = (BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages)
     key = (_device_index(device), act_bytes, pipelined, tiles)
     fitted = _DW_CARD_FITS.get(key)
@@ -739,11 +712,7 @@ def _launch_grouped_gemm_dW(
     autotune: bool = False,
     debug: bool = False,
 ) -> torch.Tensor:
-    """Backward dW kernel. X is (num_tokens, K) when permute_x, else (num_tokens * topk, K); dY is (M, N); m_sizes is the token count per expert; gather_indices is (total_tokens,) token indices per expert.
-
-    permute_x and permute_y describe what the forward pass did; the backward permutes on LOAD to bring X and dy into the same expert-grouped order, and never on store since it writes dW.
-    use_tma_load_dy is incompatible with permute_y and use_tma_load_x with permute_x (no TMA gather / scatter before Blackwell+); use_tma_store should always be on where TMA is supported, being faster than a global memory store.
-    """
+    """permute_x / permute_y describe the forward pass; the backward permutes on load, never on store."""
     assert not fuse_mul_pre, "fuse_mul_pre not supported"
     assert not fuse_mul_post, "fuse_mul_post not supported"
     NUM_SMS = _num_sms(X.device) if not debug else 1
@@ -827,8 +796,7 @@ def _launch_grouped_gemm_dW(
             (num_experts, N, K), device = X.device, dtype = X.dtype if dW_dtype is None else dW_dtype
         )
     if use_tma_store and (dW.element_size() > X.element_size() or dW.data_ptr() % 16 != 0):
-        # TMA needs a 16 byte aligned base (a DDP bucket view may not be), and the tuned tile
-        # sizes assume an output no wider than X.
+        # TMA needs a 16 byte aligned base (a DDP bucket view may not be), and tiles assume an output no wider than X.
         use_tma_store = False
 
     def grid(META):
@@ -882,9 +850,7 @@ def _launch_grouped_gemm_dW(
         if is_rocm_torch(torch):
             kernel_args["SCALAR_ROW_RANGE"] = True
         if X.element_size() >= 4:
-            # fp32 operands (fp32 RMSNorm outputs in a bf16 full finetune): the tf32 dot reads both tiles
-            # M-major, and a multi-stage pipeline doubles shared memory and halves occupancy; one stage is
-            # faster for every tile measured. The legacy kernel never pipelines this loop either.
+            # With fp32 operands a multi-stage pipeline doubles shared memory and is slower than one stage.
             num_stages = 1
 
     if not autotune:
@@ -937,9 +903,7 @@ def _launch_grouped_gemm_dW(
                 if fitted == tiles:
                     if not per_expert:
                         raise
-                    # No smaller tile known for this card (ROCm has no shared memory model here: the
-                    # heuristic 64x64x256 4-stage tile needs ~80 KiB of LDS on gfx1151's 64 KiB): run the
-                    # legacy kernel, which launched this tile before the per-expert kernel, and remember.
+                    # No smaller tile is known for this card (ROCm has no shared memory model here): run the legacy kernel.
                     logger.info(
                         f"Unsloth: MoE per-expert dW tile (M, N, K, stages) {tiles} is over the shared "
                         f"memory of {X.device}; using the legacy dW kernel."
@@ -1032,8 +996,7 @@ def _grouped_gemm_dW_accumulate_impl(
     _launch_grouped_gemm_dW(dW_out = dW_out, accumulate = True, **kwargs)
 
 
-# Opaque ops: allow_in_graph let AOT trace the body on fake tensors, keeping torch.empty and dropping the launch.
-# Not triton_op: torch.compile rejects prune_configs_by on triton.autotune.
+# Not allow_in_graph: AOT would trace the body on fake tensors and drop the kernel launch.
 def _fwd_fake(X, W, topk, m_sizes, gather_indices, topk_weights, permute_x, permute_y, *args):
     N = W.shape[1] if W.ndim == 3 else W.shape[0] // m_sizes.shape[0]
     total_tokens = gather_indices.shape[0] if (permute_x or permute_y) else X.numel() // X.shape[-1]
@@ -1167,10 +1130,7 @@ def _dW_accumulate_enabled():
 
 
 def _dW_accumulate_target(ctx, X, autotune):
-    """Leaf param whose .grad the dW kernel may add into, else None; any case where AccumulateGrad
-    would do more than param.grad += dW (e.g. prehooks on W's AccumulateGrad or post hooks on
-    this GroupedGemmBackward) falls back to returning dW; AccumulateGrad post hooks only observe,
-    seeing None."""
+    """Leaf param whose .grad dW may be added into; None if AccumulateGrad would do more than param.grad += dW."""
     if torch.compiler.is_compiling() or _is_tracing(X) or torch.is_grad_enabled():
         return None
     # Anomaly mode checks the returned gradients for NaN; an in-place add returns None for W.
@@ -1222,9 +1182,7 @@ def _node_hook_probe(*args):
 
 
 def _node_has_python_hooks(register):
-    """True if the Node behind register (register_hook or register_prehook) already holds a Python
-    hook; Nodes cannot list hooks, so a no-op is registered and its handle's shared dict counted,
-    then removed."""
+    """Nodes cannot list hooks, so register a no-op, count its handle's shared dict, then remove it."""
     try:
         handle = register(_node_hook_probe)
     except Exception:
@@ -1272,8 +1230,7 @@ class GroupedGemm(torch.autograd.Function):
         ctx.save_for_backward(X, W, m_sizes, gather_indices)
         if W.requires_grad and X.is_cuda and not torch.compiler.is_compiling():
             if torch.cuda.current_stream(X.device) != torch.cuda.default_stream(X.device):
-                # A use on a side stream may run its backward concurrently with another use of W:
-                # in-place accumulation would race, so this weight keeps the returned-gradient path.
+                # Backward on a side stream may run concurrently with another use of W, so in-place accumulation would race.
                 W._unsloth_dw_side_stream = True
 
         fwd_config = {}
@@ -1507,15 +1464,7 @@ def grouped_gemm(
     dX_only: bool = False,
     dW_only: bool = False,
 ):
-    """Grouped GEMM for MoE MLPs.
-
-    X is (num_tokens, K) when permute_x, else (num_tokens * topk, K) already sorted into expert-grouped order; W is (E, N, K); m_sizes is the token count per expert; gather_indices (total_tokens,) is required when either permutation is on; topk_weights is used only with fuse_mul.
-
-    permute_x fuses the token-order to expert-order permutation (first GEMM of an MoE MLP); permute_y fuses the reverse (second GEMM).
-    fuse_mul requires permute_y and is inference-only, never training.
-    autotune ignores kernel_config_fwd, kernel_config_bwd_dX and kernel_config_bwd_dW.
-    is_first_gemm gates config validation: permute_x belongs to the first GEMM and permute_y to the second, which also decides where TMA load and store may be used.
-    """
+    """permute_x is for the first GEMM, permute_y for the second; fuse_mul is inference-only; autotune ignores configs."""
     if not autotune:
         assert (
             kernel_config_fwd is not None

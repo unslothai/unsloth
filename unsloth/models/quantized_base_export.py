@@ -57,8 +57,7 @@ def _method(quant):
 
 
 def _bnb_weights(model):
-    """(name, param, scale) of every weight bitsandbytes holds as codes, also after merge_and_unload(). `scale` is the
-    row scale of an 8-bit weight, which its first forward moves from the weight to the module's state; None in 4-bit."""
+    """The first forward moves an 8-bit weight's SCB to the module's state."""
     if _method(_quantization_config(model)) != "bitsandbytes":
         return
     # Every alias: the state dict names each of them.
@@ -361,8 +360,7 @@ def dense_state_dict(
 
 
 def _release_conversions(model):
-    """The load's weight conversions without the quantizer's decode step, which save_pretrained cannot undo, and with
-    the expert merge packed_expert_loader took out: experts are written one by one, as the checkpoint stores them."""
+    """Load conversions without the expert merge or the quantizer's decode, which save_pretrained cannot undo."""
     conversions = vars(model).get("_weight_conversions")
 
     def targets(conversion):

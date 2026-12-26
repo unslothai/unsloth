@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Diffusion weighted CE in fixed-size chunks, no [N, V] fp32 logits; fixed shapes avoid recompiles."""
+"""Diffusion weighted CE in fixed-size chunks: no [N, V] fp32 logits, no recompiles."""
 
 import os
 
@@ -48,7 +48,7 @@ def compile_loss(
     device,
     auto = True,
 ):
-    """`auto` = False keeps "auto" eager for objectives where compiled chunks measured no faster."""
+    """auto = False keeps "auto" eager for objectives where compiled chunks are no faster."""
     mode = diffusion_compile_mode(args)
     return mode in ("loss", "full") or (
         auto and mode == "auto" and torch.device(device).type == "cuda"
@@ -58,7 +58,7 @@ def compile_loss(
 def _rows_per_chunk(n, vocab):
     rows = max(_MIN_ROWS, _CHUNK_BYTES // (4 * max(vocab, 1)))
     rows = 1 << (rows.bit_length() - 1)
-    # Small inputs use the next power of two, so short batches neither pad to a huge chunk nor recompile per length.
+    # Short batches neither pad to a huge chunk nor recompile per length.
     return min(rows, max(_MIN_ROWS, 1 << max(n - 1, 0).bit_length()))
 
 
@@ -76,7 +76,7 @@ def _chunk_forward(h, weight, bias, targets, token_weights, softcap):
     label = targets.clamp_min(0)[:, None]
     picked = z.gather(1, label).squeeze(1)
     is_label = torch.arange(z.shape[1], device = z.device) == label
-    # Label excluded from the normaliser: logsumexp(z) - x rounds to 0 for confident tokens (softmax collapse).
+    # Label excluded from the normaliser: logsumexp(z) - x rounds to 0 for confident tokens.
     others = torch.logsumexp(torch.where(is_label, torch.finfo(z.dtype).min, z), dim = -1)
     ce = torch.where(valid, F.softplus(others - picked), 0.0)
     return (ce * token_weights).sum(), ce.sum(), torch.logaddexp(others, picked), ce
@@ -131,8 +131,7 @@ class _ChunkedCrossEntropy(torch.autograd.Function):
             torch.is_autocast_enabled(device_type),
             torch.get_autocast_dtype(device_type),
         )
-        # Casts made here carry no autograd history, so they must not land in the enclosing autocast cache,
-        # where a later projection of the same weight would reuse them and lose its weight gradient.
+        # Casts made here have no autograd history; cached, they would lose a later projection's weight gradient.
         with torch.autocast(
             device_type = device_type,
             dtype = ctx.autocast[2],
@@ -234,8 +233,7 @@ def chunked_cross_entropy(
     softcap = None,
     compiled = False,
 ):
-    """Returns (weighted sum, CE sum, count) over targets not equal to -100; logits computed in
-    input dtype and upcast like head(h).float(); the CE sum has no gradient (metrics only)"""
+    """Weighted sum, CE sum (metrics only, no gradient) and count over targets not equal to -100."""
     width = hidden.shape[-1]
     hidden = hidden.reshape(-1, width)
     targets = targets.reshape(-1)
@@ -265,8 +263,7 @@ def is_distributed_wrapper(model):
 
 
 def is_plain_linear(module):
-    """An nn.Linear whose output is exactly F.linear(x, weight, bias): no subclass (LoRA / quantized), no
-    accelerate offload hook, no instance-level forward and no forward hooks."""
+    """Whether the output is exactly F.linear(x, weight, bias): no LoRA, quantization, offload or hooks."""
     return (
         type(module) is torch.nn.Linear
         and not hasattr(module, "_hf_hook")
@@ -286,8 +283,7 @@ def _frozen_under_ddp(model, head):
 
 
 def fusable_head(model, base):
-    """Plain nn.Linear head whose input can replace logits, else None; LoRA, quantized, offloaded,
-    tied, post-scaled, FSDP / DeepSpeed-wrapped or trainable DDP-wrapped heads stay dense"""
+    """Plain nn.Linear head whose input can replace the logits, else None."""
     head = base.get_output_embeddings() if hasattr(base, "get_output_embeddings") else None
     if is_distributed_wrapper(model) and not _frozen_under_ddp(model, head):
         return None
@@ -354,7 +350,7 @@ def _warm_rotary_caches(model):
 
 
 def compile_backbone_layers(model, dynamic = None):
-    """Compile every decoder layer in place (regional compile); idempotent. Returns the layer count."""
+    """Idempotent; returns how many layers were newly compiled."""
     _warm_rotary_caches(model)
     compiled = 0
     for _, layers in _decoder_layer_lists(model):

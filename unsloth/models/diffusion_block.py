@@ -59,10 +59,6 @@ _is_distributed_wrapper = is_distributed_wrapper
 
 
 class BlockDiffusionProfile(DiffusionProfile):
-    # defaults keys: diffusion_block_size, noise_low, noise_high (mask probability range), time_weighting
-    # ("none" | "inverse_t"), normalize ("masked" | "supervised"), eos_fill, key_padding, ensure_masked,
-    # mask_token_id, mask_token_names, mask_format ("additive" | "bool").
-
     def prepare_model(self, model, tokenizer):
         mask_id = self._mask_token_from_tokenizer(tokenizer)
         if mask_id is not None:
@@ -146,8 +142,7 @@ class BlockDiffusionProfile(DiffusionProfile):
                 raise ValueError("Unsloth: block-diffusion training expects right padding.")
             if padded:
                 base.__dict__["_unsloth_right_padding_checked"] = True
-        # Turns end with a terminator, not EOS, so stopping is learnt only from a supervised EOS tail (as the
-        # reference's max-length EOS padding); pad to the next block past the longest row.
+        # Turns end with a terminator, not EOS, so stopping is learnt only from a supervised EOS tail.
         block = self.block_size(model, args)
         batch, length = input_ids.shape
         new_length = -(-(length + 1) // block) * block
@@ -186,8 +181,7 @@ class BlockDiffusionProfile(DiffusionProfile):
             p = low + (high - low) * rand(batch)
             masked = (rand(batch, length) < p[:, None]) & maskable
         else:
-            # SDAR redraws (p, mask) jointly up to ten times, then forces a token with the last p. All ten
-            # draws at once (fixed shape, no host sync); each row keeps its first non-empty one.
+            # SDAR redraws (p, mask) up to ten times, then forces a token with the last p.
             tries = 10
             ps = low + (high - low) * rand(tries, batch)
             draws = (rand(tries, batch, length) < ps[..., None]) & maskable
@@ -205,8 +199,7 @@ class BlockDiffusionProfile(DiffusionProfile):
         mask = block_diffusion_attention_mask(length, block_size, device)[None, None]
         batch = valid.shape[0]
         if self.defaults.get("key_padding", False):
-            # Unconditional: with no padding `keys` is all True and the diagonal is already allowed, so a
-            # padding-free batch gets the same mask without a host sync.
+            # Unconditional, so a padding-free batch needs no host sync.
             keys = torch.cat([valid, valid], dim = 1)[:, None, None, :]
             # Padding is its own segment in the reference; a padding query keeps its diagonal so no row is empty.
             mask = (mask & keys) | torch.eye(2 * length, dtype = torch.bool, device = device)[
@@ -389,8 +382,7 @@ def _module(name, **attributes):
 
 @contextlib.contextmanager
 def _sdar_remote_code_imports():
-    """SDAR's modeling file imports flash-attn's RMSNorm, 4.x `LossKwargs` and `SlidingWindowCache` at
-    module level. Provide stand-ins only while it imports; the module keeps its references."""
+    """Stand-ins for flash-attn's RMSNorm, LossKwargs and SlidingWindowCache while SDAR's modeling file imports."""
     import transformers.cache_utils as cache_utils
     import transformers.utils as transformers_utils
 
@@ -464,8 +456,7 @@ def _sdar_flash_attn_stubs():
 
 
 def _accept_cache_objects(model):
-    """SDAR's attention reads `past_key_value[layer]` (4.x tuple API); transformers 5 caches have no
-    __getitem__. Hand it a read view while `update` / `len` still reach the real cache."""
+    """SDAR's attention reads `past_key_value[layer]`; transformers 5 caches have no __getitem__."""
     from .remote_code_shims import _LegacyCacheView, _needs_legacy_view
 
     wrapped = 0
@@ -520,8 +511,7 @@ class _SDARProfile(BlockDiffusionProfile):
         return _Loader
 
 
-# Reference: JetAstra/SDAR training/model/SDAR-8B-Chat/modeling_sdar.py (forward_add_noise_packed,
-# block_attn_mask, FusedLinearDiffusionCrossEntropyLoss); block length 4 from the model card.
+# Reference: JetAstra/SDAR training/model/SDAR-8B-Chat/modeling_sdar.py
 SDAR_PROFILE = register_diffusion_profile(
     _SDARProfile(
         name = "sdar",

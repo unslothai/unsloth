@@ -188,20 +188,33 @@ def test_the_env_becomes_accelerates_fsdp2_plugin(monkeypatch, launch):
     assert "FULL_STATE_DICT" in str(plugin.state_dict_type)
 
 
+def _imports_transformers(node):
+    """Whole module names: `._import_transformers_index` mentions transformers but is stdlib-only."""
+    if isinstance(node, ast.Import):
+        modules = [alias.name for alias in node.names]
+    elif isinstance(node, ast.ImportFrom) and node.level:
+        modules = [f".{node.module}"] if node.module else [f".{a.name}" for a in node.names]
+    elif isinstance(node, ast.ImportFrom):
+        modules = [node.module]
+    else:
+        return False
+    heavy = ("transformers", "accelerate", "unsloth_zoo", ".models")
+    return any(name == x or name.startswith(f"{x}.") for name in modules for x in heavy)
+
+
+def _import_time_nodes(node):
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            yield child
+            yield from _import_time_nodes(child)
+
+
 def test_unsloth_init_applies_the_env_before_transformers():
     source = (_ROOT / "unsloth" / "__init__.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
-    call_line = None
-    first_heavy = None
-    for node in tree.body:
-        text = ast.unparse(node)
-        if call_line is None and "_apply_fsdp2_env()" in text:
-            call_line = node.lineno
-        if first_heavy is None and isinstance(node, (ast.Import, ast.ImportFrom)):
-            if any(x in text for x in ("transformers", "accelerate", "unsloth_zoo", ".models")):
-                first_heavy = node.lineno
-    assert call_line is not None
-    assert first_heavy is None or call_line < first_heavy
+    call_line = next(n.lineno for n in tree.body if "_apply_fsdp2_env()" in ast.unparse(n))
+    first_heavy = min(n.lineno for n in _import_time_nodes(tree) if _imports_transformers(n))
+    assert call_line < first_heavy
 
 
 def test_loader_utils_versions(monkeypatch):

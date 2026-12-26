@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""gradient_checkpointing_enable(every_n_layers, offload) for both import routes (GPU _utils.py, CPU _cpu_init.py).
-Imports transformers lazily so the CPU route avoids the GPU model stack."""
+"""Imports transformers lazily so the CPU import route avoids the GPU model stack."""
 
 import functools
 import inspect

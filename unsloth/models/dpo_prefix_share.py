@@ -1,26 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Prefix-shared preference forward (DPO / ORPO / CPO / SimPO).
-
-The preference trainers score ``[chosen_0 .. chosen_{B-1}, rejected_0 .. rejected_{B-1}]`` rows, and
-row ``i`` and row ``i + B`` start with the same prompt. Inside those trainers' forward methods the
-decoder backbone is hooked: each pair's common prefix runs once, both completions attend to it via
-the PrefixGrouper FlexAttention mask, and hidden states are gathered back to ``[2B, L, H]``.
-Everything after the backbone is unchanged.
-
-Env ``UNSLOTH_DPO_PREFIX_SHARE``: ``auto`` (default: on for CUDA sm80+ when the forward applies
-``prefix_seg_info``), ``1`` (also below sm80), ``0`` (off). A batch is shared only when
-``unshared / shared`` tokens is at least ``_TOKR`` (default 1.3) and it saves at least ``_MIN_SAVED``
-prompt tokens: when unset, the larger of 2048 and the cost gate (the saved GEMM time per decoder layer
-reaches ``_LAYER_US``, default 500 us, on this model and GPU; 0 turns the cost gate off); when set, exactly
-that many. ``_VERIFY`` (default 1) compares the first shared forward of each backbone with the unshared
-one and turns the feature off for that backbone if they disagree. ``ENGAGED_COUNT`` counts shared
-forwards, ``COST_DECLINED_COUNT`` the ones the cost gate alone kept unshared.
-
-Active dropout (p > 0) or NEFTune keeps a training forward unshared: one shared prompt dropout mask
-for both rows changes the expected DPO gradient, and NEFTune noise scales with sequence length.
-"""
+"""DPO / ORPO / CPO / SimPO: run each pair's common prompt through the backbone once if it saves enough tokens."""
 
 from __future__ import annotations
 
@@ -93,17 +74,13 @@ def _min_saved() -> int:
     return _env_number("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "2048", int)
 
 
-# A shared forward pays a roughly fixed host cost per layer (flex attention, and the layer runs outside
-# the compiled block), so it wins only once the GEMM time it saves per layer is larger. Qwen3-0.6B LoRA
-# C = 256, 2160 tokens saved: A100 +21% step time (+18% with UNSLOTH_BLOCK_COMPILE=0), L4 -25%.
-# _LAYER_US is that break-even: saved tokens x 2 x layer params / measured matmul FLOP/s.
+# A shared forward pays a fixed host cost per layer; this is the GEMM time (us) it must save to win.
 def _layer_us_threshold() -> float:
     return _env_number("UNSLOTH_DPO_PREFIX_SHARE_LAYER_US", "500")
 
 
 _MATMUL_FLOPS = {}
-# One 4096 x 4096 operand squared into a preallocated product: 64 MiB live (the operand pair plus a
-# fresh product held 96 MiB). The size the cost gate was tuned at.
+# The cost gate's threshold was tuned at this size.
 _PROBE_N = 4096
 
 
@@ -113,8 +90,7 @@ def _is_oom(exc) -> bool:
 
 
 def _matmul_flops(device) -> Optional[float]:
-    """Dense 16-bit GEMM FLOP/s of ``device``, measured once per device; None when it cannot be read.
-    Out of memory is no answer: nothing is cached and the next call probes again."""
+    """Out of memory returns None uncached, so the next call probes again."""
     key = str(device)
     if key in _MATMUL_FLOPS:
         return _MATMUL_FLOPS[key]
@@ -165,8 +141,7 @@ def _layer_params(causal_lm) -> Optional[int]:
 
 
 def _cost_min_saved(causal_lm, device) -> int:
-    """Fewest saved prompt tokens that win on this model and GPU (``_LAYER_US`` of GEMM time per layer);
-    0 when the model or GPU cannot be sized, leaving only the token gates. Cached per model."""
+    """0 when the model or GPU cannot be sized, leaving only the token gates."""
     threshold_us = _layer_us_threshold()
     cache = getattr(causal_lm, "_unsloth_dpo_prefix_share_cost_min", None)
     if cache is not None and cache[:2] == (str(device), threshold_us):
@@ -186,8 +161,7 @@ def _cost_min_saved(causal_lm, device) -> int:
 
 
 def _effective_min_saved(causal_lm, device) -> int:
-    """UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED when set (0 shares every eligible batch), else the larger of
-    its default and the cost gate."""
+    """An explicit UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED turns the cost gate off."""
     if os.environ.get("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED") is not None:
         return _min_saved()
     return max(_min_saved(), _cost_min_saved(causal_lm, device))
@@ -231,9 +205,7 @@ def build_pair_layout(
     cost_min_saved = None,
     count_padding = False,
 ):
-    """PairLayout for input_ids [2B, L] (right padded, row i paired with row i + B), or None. Each
-    row keeps at least one own token; positions stay the column index. ``cost_min_saved`` (a callable
-    giving a further saved-token floor) runs last: it may probe the GPU."""
+    """Expects right-padded [2B, L], row i paired with row i + B; cost_min_saved runs last: it may probe the GPU."""
     from ..utils.prefix_grouper_kernel import build_seg_info_multigroup
 
     if not (isinstance(input_ids, torch.Tensor) and isinstance(attention_mask, torch.Tensor)):
@@ -402,8 +374,7 @@ _LENGTH_DEPENDENT_ROPE = ("longrope", "su", "dynamic")
 
 
 def _length_dependent_rope(config):
-    """LongRoPE / dynamic NTK pick their frequencies from the sequence length, and the shared stream is
-    longer than either row, so the shared forward could cross the switch the unshared one does not."""
+    """LongRoPE / dynamic NTK pick frequencies from sequence length; the shared stream is longer than either row."""
     for name in ("rope_scaling", "rope_parameters"):
         params = getattr(config, name, None)
         if not isinstance(params, dict):
@@ -483,9 +454,7 @@ def _distributed_world():
 
 
 def _forwards_are_collective(causal_lm):
-    """ZeRO-3 / FSDP2: every forward all-gathers. A rank whose flex compile check fails reruns its
-    forward unshared, so its collectives no longer line up with the other ranks' (hang or wrong
-    gathers). Read live: the DeepSpeed config can go live after the first call."""
+    """Under ZeRO-3 / FSDP2 a rank that reruns its forward unshared desyncs its all-gathers from other ranks."""
     if _distributed_world() <= 1:
         return False
     try:

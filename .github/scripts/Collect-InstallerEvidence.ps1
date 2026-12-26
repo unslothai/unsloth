@@ -29,13 +29,14 @@
 param(
     [Parameter(Mandatory = $true)][string]$StudioHome,
 
-    # Unsloth Studio
+    # Normally %LOCALAPPDATA%\Unsloth Studio, outside $StudioHome; launch-studio.ps1 lives here.
     [string]$StudioDataDir,
 
     [Parameter(Mandatory = $true)][string]$OutDir,
 
     [string[]]$ShortcutRoot,
 
+    # Second install of the same commit: compare against the first run's manifest.
     [string]$CompareAgainst
 )
 

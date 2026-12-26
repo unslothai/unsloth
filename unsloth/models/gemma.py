@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .llama import *
 from .llama import (
@@ -147,9 +139,7 @@ def GemmaDecoderLayer_fast_forward(
         hidden_states = fast_rms_layernorm(
             self.post_attention_layernorm, hidden_states, gemma = True, save_output = True
         )
-        # residual + mlp(x) is this layer's output (no post-MLP norm, unlike Gemma 2), so a checkpoint
-        # replay of it can skip the down projection.
-        # A compiled block replay of exactly this layer passes _unsloth_skip_down (block_skip_down_eligible).
+        # No post-MLP norm, so a checkpoint replay can skip the down projection.
         if _unsloth_skip_down:
             hidden_states = self.mlp(hidden_states, _unsloth_skip_down = True)
         else:
@@ -294,9 +284,7 @@ class GemmaFixedRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
                 dim = int((config.hidden_size // config.num_attention_heads))
             device = "cuda"
             max_position_embeddings = config.max_position_embeddings
-            # Since transformers 4.48 GemmaModel builds this rotary from the config, so
-            # patch_linear_scaling never installs the scaled subclass: read linear scaling here,
-            # before _init_rope_cache_state copies it for the compiled path.
+            # transformers 4.48+ builds this from config, bypassing patch_linear_scaling.
             scaling = _rope_scaling_as_dict(
                 getattr(config, "rope_scaling", None)
                 or getattr(config, "rope_parameters", None)

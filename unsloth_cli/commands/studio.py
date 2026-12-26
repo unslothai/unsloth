@@ -51,8 +51,7 @@ def _enable_verbose_access_logs() -> None:
     os.environ["LOG_LEVEL"] = "DEBUG"
 
 
-# Root order: UNSLOTH_STUDIO_HOME, STUDIO_HOME, UNSLOTH_HOME/studio, sys.prefix, legacy
-# ~/.unsloth/studio; keep aligned with storage_roots.studio_root(). Markers mirror install.ps1.
+# Root order must stay aligned with storage_roots.studio_root(); shim markers mirror install.ps1.
 _CMD_SHIM_MARKERS = (b"unsloth-studio-managed-launcher", b"from unsloth_cli import app")
 _CMD_SHIM_MAX_BYTES = 8192
 
@@ -89,7 +88,7 @@ def _resolve_studio_home() -> tuple[Path, bool]:
             return Path(override).expanduser().resolve(), True
         except (OSError, ValueError):
             return Path(override).expanduser(), True
-    # Keeps the CLI on the same root as storage_roots.py; see test_unsloth_home_root_agreement.py.
+    # Keeps the CLI on the same root as storage_roots.py.
     master = (os.environ.get("UNSLOTH_HOME") or "").strip()
     if master:
         try:
@@ -123,23 +122,7 @@ MASTER_ROOT_NOTE = ".unsloth-master-root"
 
 
 def _recorded_master_root() -> Optional[Path]:
-    """The master root setup recorded in this Studio tree, or None.
-
-    Keep this aligned with storage_roots._recorded_master_root(); see
-    test_unsloth_home_root_agreement.py. `UNSLOTH_HOME=/mnt/portable unsloth studio update` puts
-    node, llama.cpp and whisper.cpp BESIDE studio/ and leaves nothing in a later environment. The
-    backend recovers that from the note, so a `unsloth studio update` that did not would hand
-    setup a plain Studio root, have it refresh the runtimes one level down at <master>/studio/,
-    and leave the backend still launching the stale trees at <master>/.
-
-    The recorded root must exist and THIS Studio directory must lie inside it, so a tree copied
-    from one master root to another does not send the update, or a removal, into the original
-    install. Containment, not an exact <root>/studio match: the flat layout names one directory
-    for both, and UNSLOTH_HOME=/root with UNSLOTH_STUDIO_HOME=/root/custom/studio is a root that
-    genuinely contains its Studio somewhere other than the default child. The backend and both
-    uninstallers apply exactly this rule, and a stricter one here would have the CLI decline a
-    note the backend accepts, which is the same split this function exists to close.
-    """
+    """Master root recorded in this Studio tree, or None. Keep aligned with storage_roots._recorded_master_root()."""
     try:
         recorded = (STUDIO_HOME / "share" / MASTER_ROOT_NOTE).read_text(encoding = "utf-8").strip()
     except (OSError, ValueError, UnicodeDecodeError):
@@ -151,7 +134,7 @@ def _recorded_master_root() -> Optional[Path]:
         here = STUDIO_HOME.resolve()
         if not (master.is_dir() and (here == master or master in here.parents)):
             return None
-        # Decline a legacy-rooted note, keyed on the tree so a note naming $HOME or an ancestor goes too, like storage_roots._is_legacy_studio_tree.
+        # Decline a note in the legacy tree whatever root it names, like storage_roots._is_legacy_studio_tree.
         try:
             if here == (Path.home() / ".unsloth" / "studio").resolve():
                 return None
@@ -164,16 +147,7 @@ def _recorded_master_root() -> Optional[Path]:
 
 
 def _master_root_llama_dir() -> Optional[Path]:
-    """``<master>/llama.cpp`` when this install has a master root, else None.
-
-    Under UNSLOTH_HOME the runtimes are siblings of studio/, so the answer cannot be
-    derived from the studio home: <studio home>/llama.cpp is one level too deep. Both
-    the export below and the grading in _managed_llama_dir_ignoring_the_override read
-    this, so the rule exists once rather than twice.
-
-    Environment only, because the command callback recovers a recorded master root
-    into UNSLOTH_HOME before anything here runs.
-    """
+    """Under UNSLOTH_HOME the runtimes are siblings of studio/, so <studio home>/llama.cpp is one level too deep."""
     master = (os.environ.get("UNSLOTH_HOME") or "").strip()
     if not master:
         return None
@@ -184,11 +158,8 @@ def _master_root_llama_dir() -> Optional[Path]:
 
 
 def _ensure_studio_env_exported() -> None:
-    """Re-export UNSLOTH_STUDIO_HOME / UNSLOTH_LLAMA_CPP_PATH for custom roots, and for a master
-    root the resolver above declined, per subcommand rather than at import, so unrelated
-    importers see no env changes."""
-    # storage_roots.studio_root() honours UNSLOTH_HOME unconditionally, so export the root this CLI chose,
-    # or the backend and setup subprocess write elsewhere.
+    """Called per subcommand rather than at import, so unrelated importers see no env changes."""
+    # storage_roots.studio_root() honours UNSLOTH_HOME, so export our root or the backend writes elsewhere.
     if not (os.environ.get("UNSLOTH_HOME") or "").strip():
         _recorded = _recorded_master_root()
         if _recorded is not None:
@@ -203,7 +174,7 @@ def _ensure_studio_env_exported() -> None:
         _is_legacy = STUDIO_HOME.resolve() == _legacy_studio
     except (OSError, ValueError):
         _is_legacy = STUDIO_HOME == (Path.home() / ".unsloth" / "studio")
-    # Runtimes are siblings of studio/; run.py keeps a non-blank value, so a wrong export wins everywhere.
+    # run.py keeps a non-blank UNSLOTH_LLAMA_CPP_PATH, so a wrong export wins everywhere.
     _llama_dir = _master_root_llama_dir()
     if _llama_dir is None:
         _llama_dir = (
@@ -279,22 +250,22 @@ def _windows_hidden_subprocess_kwargs() -> dict[str, object]:
     return kwargs
 
 
-# Application Control denies the unsigned unsloth.exe, so managed invocations go through the interpreter (#8490). Byte-identical to process.rs and install.ps1.
+# App Control denies unsloth.exe, so run via python (#8490). Byte-identical to process.rs and install.ps1.
 _WINDOWS_CLI_ENTRYPOINT = (
     "import sys, os; sys.path[:1] = [x for x in sys.path[:1] if getattr(sys.flags, 'safe_path', False) or x not in ('', os.getcwd())]; "
     "sys.argv[0] = 'unsloth'; from unsloth_cli import app; sys.exit(app())"
 )
 
-# The trampoline's exact import (find_spec passes for an empty unsloth_cli), with the sys.path[0] scrub a parity test literal_evals.
+# Must match the trampoline's import and sys.path scrub; find_spec passes for an empty unsloth_cli.
 _MANAGED_CLI_IMPORT_PROBE = (
     "import sys, os; sys.path[:1] = [x for x in sys.path[:1] if getattr(sys.flags, 'safe_path', False) or x not in ('', os.getcwd())]; "
     "from unsloth_cli import app; sys.exit(0)"
 )
 
-# Generous: cold interpreter start plus package import. A timeout means "no verdict", not failure.
+# Seconds; covers a cold interpreter start. A timeout means "no verdict", not failure.
 _MANAGED_CLI_IMPORT_PROBE_TIMEOUT = 60
 
-# Policy refusals: AppLocker 1260, App Control / Smart App Control 4551. Not 577: a bad hash can be a damaged file.
+# AppLocker 1260, App Control / Smart App Control 4551. Not 577: a bad hash can be a damaged file.
 _APPLICATION_CONTROL_WINERRORS = frozenset({1260, 4551})
 
 
@@ -303,13 +274,12 @@ def _managed_cli_argv(
     *args: str,
     isolated: bool = False,
 ) -> List[str]:
-    """-X utf8 precedes -I (implies -E); isolated mirrors process.rs, the default inherits."""
+    """-X utf8 must be explicit because -I implies -E; isolated mirrors process.rs."""
     flags = ["-X", "utf8", "-I"] if isolated else ["-X", "utf8"]
     return [str(python), *flags, "-c", _WINDOWS_CLI_ENTRYPOINT, *args]
 
 
 def _is_application_control_block(error: OSError) -> bool:
-    """True when Windows refused to start a program by policy: nothing ran."""
     return getattr(error, "winerror", None) in _APPLICATION_CONTROL_WINERRORS
 
 
@@ -386,7 +356,7 @@ _SSL_KEYFILE_ENV = "UNSLOTH_STUDIO_SSL_KEYFILE"
 def _tls_pair_from_env(
     ssl_certfile: Optional[Path], ssl_keyfile: Optional[Path]
 ) -> tuple[Optional[Path], Optional[Path], bool]:
-    """The env pair, only when neither flag is given. Never for the Desktop backend: its shell talks plain HTTP to it."""
+    """Env pair only when neither flag is given; never for the Desktop backend, whose shell talks plain HTTP."""
     if ssl_certfile is not None or ssl_keyfile is not None:
         return ssl_certfile, ssl_keyfile, False
     if os.environ.get("UNSLOTH_STUDIO_DESKTOP_OWNER_KIND", "") == "tauri":
@@ -404,8 +374,7 @@ def _require_valid_tls_flags(
     cloudflare: Optional[bool],
     from_env: bool = False,
 ) -> None:
-    """Fail on a bad --ssl-certfile/--ssl-keyfile launch before the password gate can change or strip credentials.
-    run_server re-checks the same rules (utils/studio_tls.py) for direct `run.py` callers."""
+    """Must run before the password gate can change or strip credentials; run_server re-checks the same rules."""
     if ssl_certfile is None and ssl_keyfile is None:
         return
     cert_name, key_name = (
@@ -509,8 +478,7 @@ def _resolved_or_self(path: Path) -> Path:
 
 
 def _running_in_studio_venv(venv_dir: Path) -> bool:
-    """Compare resolved path components: console-script shebangs hold the resolved venv path,
-    so a string prefix check against a symlinked venv_dir never matched and looped forever."""
+    """Compare resolved paths too: shebangs hold the resolved path, so a symlinked venv_dir looped forever."""
     prefix = Path(sys.prefix)
     for a, b in (
         (prefix, venv_dir),
@@ -535,8 +503,7 @@ def _managed_cli_site_packages_layout(python: Path) -> bool:
 
 
 def _managed_cli_package_present(python: Path) -> bool:
-    """Whether the venv holding *python* can still import the package the CLI runs. Windows only,
-    and asked of the interpreter, since this gate fronts the .bootstrap_password strip."""
+    """Windows only. Asks the interpreter itself, since this gate fronts the .bootstrap_password strip."""
     if platform.system() != "Windows":
         return False
     try:
@@ -548,7 +515,7 @@ def _managed_cli_package_present(python: Path) -> bool:
             **_windows_hidden_subprocess_kwargs(),
         )
     except subprocess.TimeoutExpired:
-        # Timeout is not failure: the untimed re-exec would still come up, so fall back to the on-disk layout.
+        # Timeout is not failure: the untimed re-exec could still come up, so check the on-disk layout.
         return _managed_cli_site_packages_layout(python)
     except (OSError, subprocess.SubprocessError):
         # The re-exec runs that same interpreter. Fail closed: the caller strips .bootstrap_password first.
@@ -557,8 +524,7 @@ def _managed_cli_package_present(python: Path) -> bool:
 
 
 def _hsa_override_gfx_arch(value: Optional[str]) -> Optional[str]:
-    """gfx arch named by an HSA_OVERRIDE_GFX_VERSION value, or None if unreadable. Kept in sync
-    with _hsa_override_gfx_arch in studio/install_python_stack.py and install.sh."""
+    """Keep in sync with _hsa_override_gfx_arch in studio/install_python_stack.py and install.sh."""
     if not value:
         return None
     # [0-9] rather than str.isdigit()/\d, both of which accept non-ASCII digits.
@@ -588,23 +554,20 @@ def _torch_requires_rocm_metapackage(venv_dir: Path) -> bool:
                 for line in text.splitlines():
                     if not line.lower().startswith("requires-dist:"):
                         continue
-                    # Plain `rocm` and `rocm[libraries,devel]` both count; `rocm-sdk-core` is a component, not the arbiter.
+                    # Plain `rocm` and `rocm[libraries,devel]` both count; `rocm-sdk-core` is only a component.
                     if re.search(r"requires-dist:\s*rocm(?![-_a-z0-9])", line, re.IGNORECASE):
                         return True
                 return False
     return False
 
 
-# Read by studio/backend/utils/desktop_shell_env.py, which imports the login shell's ROCm variables
-# (where the #7331 override lives), so it needs this arbiter.
+# Read by studio/backend/utils/desktop_shell_env.py, which imports the login shell's ROCm variables.
 ROCM_INSTALLED_ARCH_ENV = "UNSLOTH_ROCM_INSTALLED_ARCH"
 
 
 def _installed_rocm_single_arch(venv_dir: Path) -> Optional[str]:
-    """gfx arch the ROCm runtime in *venv_dir* ACTIVELY carries kernels for, or None. Read from the
-    `rocm` meta-package: globbing for rocm_sdk_libraries_gfx* would read an ORPHAN. None also
-    covers a MULTI-arch family such as gfx120x-all, which contradicts no override."""
-    # Only a LIVE install while torch resolves through it: the generic pytorch.org wheels orphan `rocm`, which would then name the OLD family.
+    """Reads the `rocm` meta-package, because globbing rocm_sdk_libraries_gfx* could match an orphan."""
+    # Generic pytorch.org torch wheels orphan `rocm`, which would then name the old family.
     if not _torch_requires_rocm_metapackage(venv_dir):
         return None
     _metadata: Optional[Path] = None
@@ -639,9 +602,7 @@ def _installed_rocm_single_arch(venv_dir: Path) -> Optional[str]:
 
 
 def _clear_hsa_override_contradicting_install(venv_dir: Path) -> Optional[str]:
-    """Drop an HSA_OVERRIDE_GFX_VERSION no installed kernel can satisfy (#7331): against per-gfx
-    wheels it fails every launch, and install.sh's unset dies with the installer, so this is the
-    chokepoint every path shares. Keyed on the INSTALL, never a hardware probe."""
+    """Drop an HSA_OVERRIDE_GFX_VERSION no installed kernel can satisfy (#7331); keyed on the install, not hardware."""
     raw = os.environ.get("HSA_OVERRIDE_GFX_VERSION")
     if not raw or platform.system() == "Windows":
         return None
@@ -656,7 +617,6 @@ def _clear_hsa_override_contradicting_install(venv_dir: Path) -> Optional[str]:
 
 
 def _clear_hsa_override_before_launch(silent: bool = False) -> Optional[str]:
-    """Run the #7331 spoof clear for whichever entry point is about to launch. Idempotent."""
     _venv = STUDIO_HOME / "unsloth_studio"
     _root = Path(sys.prefix) if _running_in_studio_venv(_venv) else _venv
     _arch = _clear_hsa_override_contradicting_install(_root)
@@ -688,8 +648,7 @@ def _find_run_py() -> Optional[Path]:
 
 
 def _install_state(deep: bool = False) -> dict:
-    """verify_install() result for this root; STUDIO_HOME is an extra search root so a CLI outside
-    the managed venv still inspects the venv the desktop app launches."""
+    """STUDIO_HOME is an extra root so a CLI outside the managed venv still inspects that venv."""
     return _studio_deps.install_state(
         extra_roots = (STUDIO_HOME / "unsloth_studio",),
         deep = deep,
@@ -700,8 +659,7 @@ _RUN_MODULE = None
 
 
 def _load_run_module():
-    """Import studio.backend.run by file path: `studio update` can leave a partial
-    site-packages/studio/backend/ tree that shadows an editable install."""
+    """Import by file path: `studio update` can leave a partial site-packages tree that shadows an editable install."""
     global _RUN_MODULE
     if _RUN_MODULE is not None:
         return _RUN_MODULE
@@ -732,10 +690,9 @@ def _load_run_module():
 
 
 def _find_setup_script(repo_root: Optional[Path] = None) -> Optional[Path]:
-    """Find studio/setup.sh or studio/setup.ps1, from any CWD. *repo_root* is the --local checkout
-    and its script must win, since the editable install removes the tree the installed one builds into."""
+    """*repo_root* is the --local checkout, and its script must win over the installed one."""
     name = "setup.ps1" if platform.system() == "Windows" else "setup.sh"
-    # No fallback: reaching for the installed copy's script is what this branch prevents.
+    # No fallback: the installed copy's script must not run for a --local checkout.
     if repo_root is not None:
         s = repo_root / "studio" / name
         return s if s.is_file() else None
@@ -760,8 +717,7 @@ _PARALLEL_DEFAULT_PLAIN = 4
 
 
 def _resolve_secure(secure: bool, not_secure: bool) -> bool:
-    """Reconcile the deprecated --not-secure alias with --secure/--no-secure. Typer parses them as
-    independent options, so last-wins ordering is restored from argv to match the backend."""
+    """Typer parses the deprecated --not-secure alias independently, so last-wins order is restored from argv."""
     if not not_secure:
         return secure
     last_secure = max(
@@ -776,8 +732,7 @@ def _resolve_secure(secure: bool, not_secure: bool) -> bool:
 
 
 def _iter_editable_studio_source_roots(venv_dir: Path):
-    """Yield repo roots from setuptools `__editable___*_finder.py` MAPPINGs naming `studio`, as the
-    parent of the mapped package."""
+    """Yield repo roots from setuptools `__editable___*_finder.py` MAPPINGs that name `studio`."""
     import ast
     import re
 
@@ -788,7 +743,7 @@ def _iter_editable_studio_source_roots(venv_dir: Path):
                     src = finder.read_text(encoding = "utf-8")
                 except (OSError, UnicodeDecodeError):
                     continue
-                # [^}]* still rejects nested dicts, which the setuptools template never emits.
+                # [^}]* rejects nested dicts, which the setuptools template never emits.
                 m = re.search(r"^MAPPING\s*(?::[^=]*)?=\s*(\{[^}]*\})", src, re.M | re.S)
                 if not m:
                     continue
@@ -796,7 +751,7 @@ def _iter_editable_studio_source_roots(venv_dir: Path):
                     mapping = ast.literal_eval(m.group(1))
                 except (SyntaxError, ValueError):
                     continue
-                # literal_eval can return a set / list / None: the regex only captures `{...}`.
+                # literal_eval can return a set here, since the regex only captures `{...}`.
                 if not isinstance(mapping, dict):
                     continue
                 studio_pkg = mapping.get("studio")
@@ -805,8 +760,7 @@ def _iter_editable_studio_source_roots(venv_dir: Path):
 
 
 def _find_frontend_dist() -> Optional[Path]:
-    """Locate a built `studio/frontend/dist`, or None so callers can fall back to --api-only.
-    Editable source roots are probed too, so a shadowing `unsloth` on PATH cannot win."""
+    """Editable source roots are probed too, so a shadowing `unsloth` on PATH cannot win."""
     candidates: List[Path] = [_PACKAGE_ROOT / "studio" / "frontend" / "dist"]
     venv_dir = STUDIO_HOME / "unsloth_studio"
     for pattern in (
@@ -891,10 +845,7 @@ def _read_cli_api_key_secret(name: str) -> str:
 
 
 def _create_api_key_inprocess(name: str) -> str:
-    """Return a raw API key for *name*, minting only when the cached one is dead.
-
-    Uses a direct storage call, bypassing the ``must_change_password`` gate that
-    blocks HTTP POST /api/auth/api-keys on fresh installs."""
+    """Direct storage call: must_change_password blocks HTTP POST /api/auth/api-keys on fresh installs."""
     storage = _load_backend_auth_storage()
     cached = _read_cli_api_key_secret(name)
     if cached and storage.validate_api_key_with_credential(cached, touch = False):
@@ -1144,9 +1095,7 @@ def _create_desktop_secret_in_cli() -> str:
 def _launch_publishes_tunnel(
     *, cloudflare: Optional[bool], host: str, secure: bool, api_only: bool
 ) -> bool:
-    """Whether this launch will publish Unsloth through the Cloudflare tunnel. Kept separate from
-    the wider _should_prompt_password_change, whose guards exist because a headless tunnel launch
-    strips .bootstrap_password."""
+    """Kept separate from _should_prompt_password_change, which also covers raw non-tunnel binds."""
     if secure:
         return True
     if cloudflare is not True:
@@ -1164,10 +1113,7 @@ def _bind_is_wildcard(host: str) -> bool:
 def _should_prompt_password_change(
     *, cloudflare: Optional[bool], host: str, secure: bool, api_only: bool
 ) -> bool:
-    """Whether this launch puts Unsloth where someone else can reach it. is_external_host, NOT
-    is_wildcard_host: the narrower test let an ordinary LAN bind reach an older child that served
-    the seeded password. A raw bind counts only with a terminal attached, since downstream deletes
-    .bootstrap_password and would break -H 0.0.0.0 containers."""
+    """is_external_host, not is_wildcard_host: a LAN bind can reach an older child serving the seeded password."""
     if secure:
         return True
     if not host or api_only:
@@ -1187,12 +1133,12 @@ def _prompt_streams_interactive() -> bool:
         return False
 
 
-# Wait for the FIRST keystroke only. 30s stays inside a default Docker HEALTHCHECK start period.
+# Covers the first keystroke only; 30s stays inside a default Docker HEALTHCHECK start period.
 _UNATTENDED_PROMPT_SECONDS = 30.0
 
 
 def _prompt_owns_the_terminal() -> bool:
-    """Can this process drive the terminal? Backgrounded jobs get SIGTTOU; True on any doubt."""
+    """Whether this process can drive the terminal: backgrounded jobs get SIGTTOU; True on any doubt."""
     try:
         return os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp()
     except (AttributeError, OSError, ValueError):
@@ -1200,8 +1146,7 @@ def _prompt_owns_the_terminal() -> bool:
 
 
 def _bootstrap_deadline_active() -> bool:
-    """Whether the backend's bootstrap shutdown deadline will arm. Mirror of
-    studio/backend/auth/bootstrap_timeout.py: malformed falls back to the 1h default, 0 disables."""
+    """Mirror of studio/backend/auth/bootstrap_timeout.py: malformed falls back to the 1h default, 0 disables."""
     raw = os.environ.get("UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT", "").strip()
     if not raw:
         return True
@@ -1216,7 +1161,6 @@ _UNATTENDED_PROMPT_DONE_ENV = "UNSLOTH_STUDIO_UNATTENDED_PROMPT_DONE"
 
 
 def _deadline_sentence() -> str:
-    """Say only what happens: BOOTSTRAP_TIMEOUT=0 arms no deadline, so promising one misleads."""
     if _bootstrap_deadline_active():
         return (
             "Unsloth shuts down after the bootstrap deadline "
@@ -1247,11 +1191,10 @@ def _cli_update_password(
     *,
     revoke_api_keys: bool = False,
 ) -> None:
-    """CLI mirror of backend update_password + change-password effects, in one transaction. File
-    cleanup runs after commit, so it cannot roll back."""
+    """Mirrors the backend's update_password and change-password effects; file cleanup runs after commit."""
     password_salt, password_hash = _hash_password(new_password)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(auth_user)")}
-    # Managed credentials live in the account_* columns behind the downgrade fence; the owner's row keeps the legacy columns.
+    # Managed accounts keep credentials in account_* columns; the owner's row keeps the legacy columns.
     managed = False
     if "account_jwt_secret" in columns:
         row = conn.execute("SELECT role FROM auth_user WHERE username = ?", (username,)).fetchone()
@@ -1306,7 +1249,7 @@ def _cli_update_password(
         try:
             stale_path.unlink(missing_ok = True)
         except OSError as exc:
-            # The hash is committed, so a failed unlink must not roll back, but a locked-yet-writable file must be truncated or its plaintext re-validates the credential.
+            # The hash is committed, so truncate a file that cannot be unlinked or its plaintext could be reused.
             try:
                 stale_path.write_text("", encoding = "utf-8")
                 cleared = True
@@ -1375,7 +1318,6 @@ def _apply_supplied_password_before_launch(supplied_password: "str | None") -> N
         _cli_update_password(conn, DEFAULT_ADMIN_USERNAME, supplied_password)
         typer.echo(f"Password updated for '{DEFAULT_ADMIN_USERNAME}'.", err = True)
     except (OSError, sqlite3.Error) as exc:
-        # Fail closed on any DB failure (typer.Exit from the branches above propagates).
         typer.echo(
             f"Error: --password could not update the Unsloth auth database ({exc}); not starting.",
             err = True,
@@ -1386,8 +1328,7 @@ def _apply_supplied_password_before_launch(supplied_password: "str | None") -> N
 
 
 def _strip_seeded_bootstrap_password_or_exit(*, context: str) -> None:
-    """Remove the seeded plaintext bootstrap password before a public re-exec, so a child of ANY
-    version reads None. Removal IS the protection, so a failed removal fails closed."""
+    """Removal is the protection: a child of any version then reads None, so a failed removal fails closed."""
     bootstrap_file = STUDIO_HOME / "auth" / BOOTSTRAP_PASSWORD_FILE
     try:
         bootstrap_file.unlink(missing_ok = True)
@@ -1407,8 +1348,7 @@ def _strip_seeded_bootstrap_password_or_exit(*, context: str) -> None:
 def _require_servable_frontend_or_exit(
     *, frontend: Optional[Path], api_only: bool, cloudflare: Optional[bool], host: str, secure: bool
 ) -> Optional[Path]:
-    """Fail closed BEFORE the pre-exposure gate if a public UI launch has no login page: the gate
-    strips .bootstrap_password, and the login page is the only in-band way to change it."""
+    """Must run before the gate strips .bootstrap_password: changing it in-band needs a login page."""
     if api_only or not _launch_publishes_tunnel(
         cloudflare = cloudflare, host = host, secure = secure, api_only = api_only
     ):
@@ -1440,8 +1380,7 @@ def _require_servable_frontend_or_exit(
 def _validate_inproc_backend_before_strip(
     *, cloudflare: Optional[bool], host: str, secure: bool, api_only: bool
 ) -> None:
-    """In-venv analogue of the re-exec launcher check: import the backend before the gate strips
-    .bootstrap_password. Headless only, so no prompt waits on the import."""
+    """Import the backend before the gate strips .bootstrap_password; headless only, so no prompt waits on it."""
     if not _launch_publishes_tunnel(
         cloudflare = cloudflare, host = host, secure = secure, api_only = api_only
     ):
@@ -1469,7 +1408,7 @@ def _tunnel_binary_confirmed_unavailable() -> bool:
     tunnel_py = backend_dir / "cloudflare_tunnel.py"
     if not tunnel_py.is_file():
         return False
-    # ensure_cloudflared() imports utils.paths lazily; without studio/backend on sys.path it returns a false "unavailable" that wrongly refuses --secure.
+    # ensure_cloudflared() lazily imports utils.paths; without this path it wrongly reports unavailable.
     added_backend_path = False
     try:
         if str(backend_dir) not in sys.path:
@@ -1512,31 +1451,28 @@ def _enforce_password_change_before_exposure(
     api_only: bool,
     child_self_suppresses: bool = False,
 ) -> None:
-    """Force a terminal password change before the first public (tunnel) exposure. Committing in the
-    parent keeps it off argv/env; without a terminal, fall back to the bootstrap shutdown timer."""
+    """Force a password change before network exposure; committing it in the parent keeps it off argv and env."""
     if not _should_prompt_password_change(
         cloudflare = cloudflare, host = host, secure = secure, api_only = api_only
     ):
         return
-    # Use the real predicate, not `cloudflare is True`: a non-secure tunnel only starts for a wildcard host.
+    # A non-secure tunnel only starts for a wildcard host, so `cloudflare is True` is not enough.
     tunnel_will_start = _launch_publishes_tunnel(
         cloudflare = cloudflare, host = host, secure = secure, api_only = api_only
     )
     if not tunnel_will_start and os.environ.get(_UNATTENDED_PROMPT_DONE_ENV):
-        # The outer CLI already waited out this terminal. Peeked, never popped (run.py consumes it); never for a tunnel, which fails closed.
+        # Peek, never pop: run.py consumes it. A tunnel never skips here because it must fail closed.
         return
     if tunnel_will_start:
         exposure = "on a public Cloudflare URL"
     elif _bind_is_wildcard(host):
         exposure = "on every network interface"
     else:
-        # A concrete bind listens on that address only, so "every network interface" is untrue.
         exposure = f"at {host}, which other machines on the network can reach"
-    # Before public exposure we must PROVE the password is not the seeded default; an old child could regenerate one. Unprovable fails closed.
+    # Prove the password is not the seeded default; an old child could regenerate one. Unprovable fails closed.
     try:
         conn = _connect_auth_db()
     except (OSError, sqlite3.Error) as exc:
-        # Cannot confirm a committed admin exists; a transient lock clears on retry.
         typer.echo(
             f"Error: refusing to expose Unsloth {exposure}: could "
             f"not open the Unsloth auth database ({exc}) to confirm the admin "
@@ -1549,10 +1485,9 @@ def _enforce_password_change_before_exposure(
     try:
         try:
             _ensure_cli_default_admin(conn)
-            # Persist a freshly seeded admin before any re-exec: uncommitted it rolls back on close and an OLD child would regenerate its own.
+            # Commit before any re-exec: an uncommitted seed rolls back and an old child would regenerate its own.
             conn.commit()
         except (OSError, sqlite3.Error) as exc:
-            # Best-effort remove any half-written seed file; the launch is refused regardless.
             try:
                 (STUDIO_HOME / "auth" / BOOTSTRAP_PASSWORD_FILE).unlink(missing_ok = True)
             except OSError:
@@ -1588,7 +1523,7 @@ def _enforce_password_change_before_exposure(
         if not row or not row[2]:
             return
         if not _prompt_streams_interactive():
-            # Only proceed headless if the bootstrap deadline protects the launch: it never arms for api-only, and TIMEOUT=0 disables it.
+            # The bootstrap deadline never arms for api-only, and TIMEOUT=0 disables it.
             if api_only or not _bootstrap_deadline_active():
                 typer.echo(
                     "Error: refusing to publish Unsloth on a public Cloudflare "
@@ -1602,7 +1537,7 @@ def _enforce_password_change_before_exposure(
                 )
                 raise typer.Exit(1)
             if child_self_suppresses:
-                # The child is this install's own backend and never serves the seeded credential publicly, so skip the strip and keep the file for LOCAL recovery.
+                # This install's own backend never serves the seeded credential publicly; keep the file for local recovery.
                 typer.echo(
                     "Warning: Unsloth is being exposed publicly while the admin "
                     "account still uses its auto-generated bootstrap password. The "
@@ -1614,7 +1549,7 @@ def _enforce_password_change_before_exposure(
                     err = True,
                 )
                 return
-            # On --secure the bind is loopback, so with cloudflared provably unavailable stripping the only recovery credential would just lock the user out.
+            # With no cloudflared, --secure is loopback only, so stripping the credential just locks the user out.
             if secure and _tunnel_binary_confirmed_unavailable():
                 typer.echo(
                     "Error: refusing to expose Unsloth: the Cloudflare tunnel binary "
@@ -1626,7 +1561,7 @@ def _enforce_password_change_before_exposure(
                     err = True,
                 )
                 raise typer.Exit(1)
-            # An OLD studio-venv child would serve the seeded credential from disk, so delete it here in the parent; must_change_password stays set.
+            # An old studio-venv child would serve the seeded credential from disk, so delete it in the parent.
             _strip_seeded_bootstrap_password_or_exit(context = "no terminal to change it")
             typer.echo(
                 "Warning: Unsloth is being exposed publicly while the admin account "
@@ -1653,7 +1588,7 @@ def _enforce_password_change_before_exposure(
         try:
             new_password = _password_prompt.prompt_new_password(
                 _is_current_password,
-                # A raw bind must never block a launch that used to start: a detached pty passes every isatty test yet nobody types. A tunnel fails closed.
+                # A detached pty passes isatty but nobody types; a raw bind must not block, while a tunnel fails closed.
                 first_key_timeout = None if tunnel_will_start else _UNATTENDED_PROMPT_SECONDS,
             )
         except _password_prompt.PromptUnattended:
@@ -1664,11 +1599,10 @@ def _enforce_password_change_before_exposure(
                 "with `unsloth studio reset-password`.",
                 err = True,
             )
-            # Tell the child the terminal has been tried, or it waits its own deadline on the same pty and can trip a startup watchdog.
+            # Tell the child this terminal was already tried, or it waits again on the same pty and can trip a watchdog.
             os.environ[_UNATTENDED_PROMPT_DONE_ENV] = "1"
             return
         except (KeyboardInterrupt, EOFError):
-            # An abort needs the non-interactive hatch more than the old warn did.
             typer.echo(
                 "\nError: password change aborted; refusing to expose Unsloth "
                 "with the default admin password. Re-run and set a password, or "
@@ -1802,7 +1736,6 @@ def _load_model_via_http(
 
 
 def _ensure_engine_installed(engine: str, yes: bool, silent: bool) -> None:
-    """Install an optional serving engine on first use, only after the owner agrees."""
     import time
 
     from core.inference import engine_install
@@ -1885,7 +1818,7 @@ _MODELS_DIRS_ENV = "UNSLOTH_STUDIO_MODELS_DIRS"
 
 
 def _export_models_dirs(models_dir: Optional[List[Path]]) -> None:
-    """Hand --models-dir to the backend through the env, which both launch paths keep; the backend adds each as a Custom Folder."""
+    """Pass --models-dir to the backend through the env, which both launch paths keep; it adds each as a Custom Folder."""
     if not models_dir:
         return
     resolved = []
@@ -2106,7 +2039,6 @@ def studio_default(
     runtime_gate_acquire = _studio_runtime_gate.consume_runtime_gate_acquire()
     _preserve_cloudflare_intent(cloudflare, secure)
 
-    # --secure requires the tunnel; force a loopback bind.
     if secure:
         if cloudflare is False:
             typer.echo(
@@ -2134,10 +2066,10 @@ def studio_default(
     else:
         os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DNS_PINNING", "0")
 
-    # Resolve the child launcher BEFORE the gate: a headless gate strips the seeded password, so aborting afterwards leaves no way to log in.
+    # Resolve the launcher before the headless gate strips the seeded password; a later abort would block login.
     studio_venv_dir = STUDIO_HOME / "unsloth_studio"
     in_studio_venv = _running_in_studio_venv(studio_venv_dir)
-    # Before the env reaches a child: an override contradicting single-arch wheels fails every kernel launch, and install.sh's unset cannot reach here (#7331).
+    # An HSA override that contradicts single-arch wheels fails every kernel launch (#7331).
     _clear_hsa_override_before_launch(silent = silent)
     studio_python = run_py = None
     resolved_frontend = frontend
@@ -2147,7 +2079,6 @@ def studio_default(
         if not (studio_python and run_py):
             typer.echo("Unsloth Studio not set up. Run install.sh first.")
             raise typer.Exit(1)
-        # A public UI launch needs a servable login page before the gate strips the seeded password.
         resolved_frontend = _require_servable_frontend_or_exit(
             frontend = resolved_frontend,
             api_only = api_only,
@@ -2159,7 +2090,7 @@ def studio_default(
         if resolved_frontend is None and not api_only:
             resolved_frontend = _find_frontend_dist()
     else:
-        # In the studio venv there is no re-exec: validate frontend and backend BEFORE the headless gate strips the seeded password.
+        # No re-exec here: validate frontend and backend before the headless gate strips the seeded password.
         resolved_frontend = _require_servable_frontend_or_exit(
             frontend = resolved_frontend,
             api_only = api_only,
@@ -2204,7 +2135,7 @@ def studio_default(
                 args.append("--silent")
             if api_only:
                 args.append("--api-only")
-            # Explicit polarity: an older run.py defaults --cloudflare on, so an unset default must not re-enable the tunnel on a mixed install.
+            # An older run.py defaults --cloudflare on, so an unset default must be passed as --no-cloudflare.
             if cloudflare is True:
                 args.append("--cloudflare")
             elif not secure:
@@ -2222,7 +2153,7 @@ def studio_default(
             if sys.platform == "win32":
                 import subprocess as _sp
 
-                # Without our std handles, CREATE_NO_WINDOW gives the backend a hidden console and `unsloth studio > log` captures nothing.
+                # Without our std handles, CREATE_NO_WINDOW hides the console and `unsloth studio > log` captures nothing.
                 with _studio_runtime_launch_guard(inherited = runtime_gate_handoff):
                     proc = _sp.Popen(
                         args,
@@ -2302,8 +2233,7 @@ def studio_default(
 
 
 def _split_repo_variant(model_arg: str) -> tuple[str, Optional[str]]:
-    """Split ``org/name:variant`` into ``(repo, variant)``; mirrors llama.cpp's
-    ``-hf <repo>:<quant>``. Local paths, Windows drives and ids without ``:`` pass through."""
+    """Split `org/name:variant` like llama.cpp's `-hf`; local paths and Windows drives pass through."""
     s = model_arg.strip()
     if not s:
         return s, None
@@ -2326,8 +2256,7 @@ def _split_repo_variant(model_arg: str) -> tuple[str, Optional[str]]:
 def _consume_legacy_short_aliases(
     args: List[str], aliases: tuple[str, ...], current: Optional[str], canonical: str
 ) -> tuple[Optional[str], List[str]]:
-    """Pop exact-match legacy shorts (`-m`/`-hfr`/`-f`) from args, leaving clusters
-    (`-mg`/`-fa`) for the llama-server tail. Inline `-x=value` accepted."""
+    """Pop exact legacy shorts only; clusters like `-mg`/`-fa` stay for llama-server."""
     out: List[str] = []
     value = current
     i, n = 0, len(args)
@@ -2361,8 +2290,7 @@ def _consume_legacy_short_aliases(
 
 
 class _LlamaPassthroughCommand(TyperCommand):
-    """Pass unknown short tokens to llama-server whole: Click split `-dev` into `-de` + our -v,
-    and `-ctxcp 8` into --port 8. Tokens starting with our own letter (`-p8888`) still cluster."""
+    """Pass unknown short tokens to llama-server whole; Click would split `-dev` into `-de` plus our -v."""
 
     def make_parser(self, ctx):
         parser = super().make_parser(ctx)
@@ -2714,14 +2642,14 @@ def run(
     start_api_key_marker = start_api_key_marker or inherited_start_api_key_marker
     start_tools_default = os.environ.pop(_START_TOOLS_DEFAULT_ENV, None) == "1"
     runtime_gate_handoff = _studio_runtime_gate.consume_runtime_gate_handoff()
-    # The group callback returns before its own clear once a subcommand is named, so this path must clear the override itself (#7331).
+    # The group callback skips its own clear when a subcommand is named, so clear it here (#7331).
     _clear_hsa_override_before_launch(silent = bool(silent))
 
     secure = _resolve_secure(secure, not_secure)
     _preserve_cloudflare_intent(cloudflare, secure)
     extra_llama_args: List[str] = list(ctx.args) if ctx.args else []
 
-    # Read from the env at backend import, so resolve before any re-exec; an omitted flag keeps a value the parent forwarded.
+    # The backend reads this from the env at import, so set it before any re-exec.
     _healing_disabled = (
         os.environ.get("UNSLOTH_DISABLE_TOOL_CALL_HEALING") == "1"
         if tool_call_healing is None
@@ -2733,7 +2661,7 @@ def run(
     elif "UNSLOTH_TOOL_CALL_NUDGE" not in os.environ:
         os.environ["UNSLOTH_TOOL_CALL_NUDGE"] = "1"
 
-    # UNSLOTH_SAMPLING_* hard-pins a field over client and per-model recommendation, so only write flags set explicitly.
+    # UNSLOTH_SAMPLING_* overrides client and per-model values, so write only explicitly set flags.
     for _sampling_env, _sampling_value in (
         ("UNSLOTH_SAMPLING_TEMPERATURE", temperature),
         ("UNSLOTH_SAMPLING_TOP_P", top_p),
@@ -2759,7 +2687,6 @@ def run(
     else:
         os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DNS_PINNING", "0")
 
-    # Promote legacy exact `-m`/`-hfr`/`-f` back into typer params; clusters stay in extras.
     model, extra_llama_args = _consume_legacy_short_aliases(
         extra_llama_args,
         ("-m", "-hfr"),
@@ -2798,7 +2725,6 @@ def run(
             )
             raise typer.Exit(2)
         model = npu_path
-    # Parse llama.cpp `repo:variant`; error if it disagrees with --gguf-variant.
     parsed_repo, embedded_variant = (model, None) if npu_path else _split_repo_variant(model)
     if embedded_variant:
         if gguf_variant and gguf_variant != embedded_variant:
@@ -2869,7 +2795,7 @@ def run(
     host = _normalize_wildcard_bind_host(host)
     _require_unambiguous_ephemeral_bind(host, port)
 
-    # Tool policy does not depend on the bind. None applies the default without becoming an override, so a request's enable_tools: false is honored.
+    # None applies the default without an override, so a request's enable_tools: false is honored.
     from unsloth_cli._tool_policy import is_external_host, resolve_tool_policy
 
     enable_tools = resolve_tool_policy(
@@ -2898,7 +2824,7 @@ def run(
         if not studio_python:
             typer.echo("Unsloth Studio not set up. Run install.sh first.")
             raise typer.Exit(1)
-        # Re-exec via the studio venv's console script. On Windows quarantine deletes the stub from a working venv, so the package answers for it.
+        # Windows quarantine can delete the stub from a working venv, so the package check also counts.
         studio_bin = studio_python.parent / (
             "unsloth.exe" if platform.system() == "Windows" else "unsloth"
         )
@@ -2927,7 +2853,7 @@ def run(
     _apply_supplied_password_before_launch(_password_prompt.resolve_supplied_password(password))
     os.environ.pop(_password_prompt.SUPPLIED_PASSWORD_ENV, None)
 
-    # Before any re-exec or server exists. This re-exec runs a possibly-OLD console script, so it is NOT provably self-suppressing.
+    # This re-exec may run an older console script, so it is not provably self-suppressing.
     _enforce_password_change_before_exposure(
         cloudflare = cloudflare,
         host = host,
@@ -2939,7 +2865,7 @@ def run(
     )
 
     if not in_studio_venv:
-        # Application Control blocks the generated unsloth.exe on some machines but not the signed python.exe beside it.
+        # Application Control may block the generated unsloth.exe but not the signed python.exe.
         if sys.platform == "win32":
             launch_head = _managed_cli_argv(studio_python)
         elif _resolved_or_self(studio_venv_dir) != studio_venv_dir:
@@ -2974,7 +2900,7 @@ def run(
             args.extend(["--spec-draft-n-max", str(spec_draft_n_max)])
         # Explicit polarity: a future default flip on one layer must not invert the other.
         args.append("--load-in-4bit" if load_in_4bit else "--no-load-in-4bit")
-        # Not just a user-supplied dist: the parent may have found a build the shadowed child cannot, and the child would abort (lockout).
+        # Pass an auto-found frontend too, not just a user-supplied one: the child may not find it and would abort.
         if resolved_frontend is not None:
             args.extend(["--frontend", str(resolved_frontend)])
         if api_only:
@@ -2989,7 +2915,7 @@ def run(
             args.append("--yes")
         # Typer claims --parallel outside ctx.args; without this the child reverts to its default.
         args.extend(["--parallel", str(parallel)])
-        # Explicit polarity: a mixed-version studio venv whose old default was cloudflare-on must not re-enable the tunnel.
+        # Explicit polarity: an older studio venv that defaults to cloudflare-on must not enable the tunnel.
         if cloudflare is True:
             args.append("--cloudflare")
         elif not secure:
@@ -3036,7 +2962,7 @@ def run(
         run_mod = _load_run_module()
     run_server = run_mod.run_server
 
-    # Match the route handlers' import path and set it before uvicorn binds; run_server() applies the same pair, idempotently.
+    # Must be set before uvicorn binds, through the import path the route handlers use.
     from state.tool_policy import set_tool_policy, set_tool_policy_default
 
     set_tool_policy_default(None if tools_off_by_default else True)
@@ -3251,7 +3177,7 @@ PID_FILE_GLOB = "studio-*.pid"
 
 
 def _pid_alive(pid: int) -> bool:
-    """True if pid exists; os.kill(pid, 0) raises WinError 87 on Windows, so psutil (else tasklist) decides there."""
+    """os.kill(pid, 0) raises WinError 87 on Windows, so psutil or tasklist decides there."""
     if sys.platform == "win32":
         try:
             import psutil
@@ -3311,7 +3237,7 @@ def _read_pid_record(path: Path) -> "tuple[int, RecordedStart, str | None] | Non
 
 
 def _unlink_quietly(path: Path) -> None:
-    """Unlink quietly: an undeletable record must not stop us reaching the other servers."""
+    """An undeletable record must not stop us reaching the other servers."""
     try:
         path.unlink(missing_ok = True)
     except OSError as e:
@@ -3345,7 +3271,7 @@ def _pid_file_entries(
         try:
             text = path.read_text(encoding = "utf-8")
         except (OSError, UnicodeDecodeError) as e:
-            # Unreadable is not invalid: a root-owned or mid-write record still belongs to a live server.
+            # Unreadable is not invalid: a root-owned or mid-write record may belong to a live server.
             typer.echo(f"Cannot read PID file {path.name}: {e}", err = True)
             if unreadable is not None:
                 unreadable.append(path)
@@ -3367,8 +3293,7 @@ def _pid_is_studio_server(pid: int, created_times: "Sequence[RecordedStart]" = (
 
 
 def _graceful_shutdown_on_sigterm() -> None:
-    """Route SIGTERM (docker stop, `unsloth studio stop`) into the wait loop's Ctrl+C path,
-    which stops and saves a running training job before anything is killed."""
+    """Route SIGTERM into the Ctrl+C path, which saves a running training job before anything is killed."""
     import signal as _signal
 
     def _handler(signum, frame):
@@ -3407,7 +3332,7 @@ def stop():
     entries = _pid_file_entries(unreadable)
     if not entries:
         if unreadable:
-            # Reporting success would be a lie: the servers behind the unreadable records are still serving.
+            # The servers behind unreadable records may still be running, so do not report success.
             _report_unreadable(unreadable)
             raise typer.Exit(1)
         typer.echo("No running Unsloth server found (no PID file).")
@@ -3448,7 +3373,6 @@ def stop():
         raise typer.Exit(0)
 
     pending = list(signalled)
-    # 5 s budget; POSIX checks are one kill(pid, 0), Windows checks may spawn tasklist.
     step = 0.5 if sys.platform == "win32" else 0.05
     for attempt in range(round(5 / step) + 1):
         if not pending:
@@ -3503,18 +3427,18 @@ def _wait_for_windows_setup_process(process) -> int:
         raise
 
 
-# -NoProfile drops $PSDefaultParameterValues, which may hold the only proxy out of a corporate host; a standalone update has no installer to hand it over.
+# -NoProfile drops $PSDefaultParameterValues, which may hold the only proxy out of a corporate host.
 _PROXY_PROBE_BEGIN = "<<UNSLOTH_PROXY_DEFAULTS>>"
 _PROXY_PROBE_END = "<</UNSLOTH_PROXY_DEFAULTS>>"
 
 _PS_PROXY_PROBE = (
     "$ErrorActionPreference = 'SilentlyContinue'; "
-    # PowerShell 5.1 writes redirected output in the console code page, so a non-ASCII proxy value came back mangled but still parsed as JSON.
+    # PowerShell 5.1 writes redirected output in the console code page, which mangles non-ASCII proxies.
     "try { [Console]::OutputEncoding = "
     "New-Object System.Text.UTF8Encoding $false } catch { }; "
     "try { $OutputEncoding = [Console]::OutputEncoding } catch { }; "
     "$PSModuleAutoLoadingPreference = 'All'; "
-    # Dot-sourced by name, or this process loads the CONSOLEHOST profile. $PROFILE is populated under -NoProfile.
+    # Use the caller's host profile name, or this process loads the ConsoleHost profile.
     "$__unslothHostProfileName = $env:_UNSLOTH_PS_HOST_PROFILE; "
     # All-users first, PowerShell's own startup order, so a user profile overrides it by running last.
     "try { $__unslothProfiles = @($PROFILE.AllUsersAllHosts); "
@@ -3524,7 +3448,7 @@ _PS_PROXY_PROBE = (
     "$__unslothHostProfileName) }; "
     "$__unslothProfiles += $PROFILE.AllUsersCurrentHost; "
     "$__unslothProfiles += $PROFILE.CurrentUserAllHosts; "
-    # ADDED, never substituted: TERM_PROGRAM=vscode is set by every VS Code terminal, so substitution missed a plain pwsh terminal's proxy.
+    # Added, not substituted: VS Code sets TERM_PROGRAM=vscode for plain pwsh terminals too.
     "if ($__unslothHostProfileName) { "
     "$__unslothProfiles += (Join-Path (Split-Path -Parent $PROFILE.CurrentUserCurrentHost) "
     "$__unslothHostProfileName) }; "
@@ -3543,13 +3467,13 @@ _PS_PROXY_PROBE = (
     "$v = $PSDefaultParameterValues[$k]; "
     "if ($v -is [uri]) { $out[$k] = $v.AbsoluteUri } "
     "elseif ($v -is [string] -or $v -is [bool]) { $out[$k] = $v } "
-    # A script block is the supported DYNAMIC default; serialize the RESULT, since executable code must not cross the handoff.
+    # Serialize a script block's result: executable code must not cross the handoff.
     "elseif ($v -is [scriptblock]) { try { $r = & $v; "
     "if ($r -is [uri]) { $out[$k] = $r.AbsoluteUri } "
     "elseif ($r -is [string] -or $r -is [bool]) { $out[$k] = $r } } catch { } } } }; "
     # $out holds copies, and ConvertTo-Json:AsArray = $true would make this record an array.
     "$PSDefaultParameterValues = @{}; "
-    # FRAMED and module-qualified: a profile banner made the parse throw, and an alias could reshape the frame.
+    # Frame the output so profile banners cannot break the parse; module-qualify cmdlets so aliases cannot.
     f"if ($out.Count -gt 0) {{ "
     f"Microsoft.PowerShell.Utility\\Write-Output '{_PROXY_PROBE_BEGIN}'; "
     f"$out | Microsoft.PowerShell.Utility\\ConvertTo-Json -Compress; "
@@ -3575,8 +3499,7 @@ def _fold_module_entry(entry: str) -> str:
 
 
 def _windows_powershell_module_path(current: str) -> Optional[str]:
-    """``current`` with Windows PowerShell's own module directory first, or None to leave it be: a
-    5.1 child started from Python would otherwise resolve its modules to the PowerShell 7 copies."""
+    """Put Windows PowerShell's modules first, or a 5.1 child may load the PowerShell 7 copies."""
     root = os.environ.get("SystemRoot")
     if not root:
         return None
@@ -3589,8 +3512,6 @@ def _windows_powershell_module_path(current: str) -> Optional[str]:
 
 
 def _profile_probe_env(host: str = "") -> dict:
-    """The probe child's environment: the caller's host profile when it is known, and the probed
-    host's own module precedence."""
     env = dict(os.environ)
     name = _caller_host_profile_name()
     if name:
@@ -3600,7 +3521,7 @@ def _profile_probe_env(host: str = "") -> dict:
     if platform.system() == "Windows" and _fold_module_entry(host).rsplit("\\", 1)[-1] in (
         _WINDOWS_PS_HOSTS
     ):
-        # os.environ upper-cases keys on Windows, so read PSMODULEPATH or a second, case-differing entry appears.
+        # os.environ upper-cases keys on Windows; a hardcoded PSModulePath would add a second entry.
         key = next((k for k in env if k.upper() == "PSMODULEPATH"), "PSModulePath")
         reordered = _windows_powershell_module_path(env.get(key, ""))
         if reordered:
@@ -3620,8 +3541,7 @@ def _framed_probe_record(stdout: str) -> Optional[str]:
 
 
 def _profile_probe_hosts() -> list[str]:
-    r"""The PowerShell hosts whose profile to ask, caller first. Inferred from PSModulePath by
-    ORDER, not absence, since both trees can be present; ambiguous keeps the default order."""
+    r"""Caller's host first, inferred from PSModulePath order since both trees can be present."""
     hosts = ["pwsh.exe", "powershell.exe"]
     module_path = os.environ.get("PSModulePath", "").lower()
     windows_at = module_path.find("windowspowershell")
@@ -3637,7 +3557,7 @@ _PROFILE_PROBE_TIMEOUT_SECONDS = 20.0
 
 
 def _probe_profile_proxy_defaults(powershell: "str | list[str]") -> Optional[str]:
-    """Caller's profile proxy defaults as JSON or None; earlier hosts win per key; best effort."""
+    """Merged profile proxy defaults as JSON, or None; earlier hosts win."""
     hosts = [powershell] if isinstance(powershell, str) else list(powershell)
     # ONE budget for the whole probe: two hung profiles must not double the stated cost.
     deadline = time.monotonic() + _PROFILE_PROBE_TIMEOUT_SECONDS
@@ -3648,8 +3568,7 @@ def _probe_profile_proxy_defaults(powershell: "str | list[str]") -> Optional[str
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        # A file, not a pipe: on Windows run() waits for pipe EOF without a timeout once it kills the
-        # child, so a process the profile started that holds the pipe hung the update forever.
+        # A file, not a pipe: on Windows run() can hang on pipe EOF after its timeout kills the child.
         try:
             with tempfile.TemporaryFile() as sink:
                 probe = subprocess.run(
@@ -3665,7 +3584,6 @@ def _probe_profile_proxy_defaults(powershell: "str | list[str]") -> Optional[str
                     env = _profile_probe_env(host),
                     stdout = sink,
                     stderr = subprocess.DEVNULL,
-                    # Applied below to the file's bytes; a strict locale decode raised before the framing was read.
                     encoding = "utf-8",
                     errors = "replace",
                     timeout = remaining,
@@ -3688,7 +3606,7 @@ def _probe_profile_proxy_defaults(powershell: "str | list[str]") -> Optional[str
             continue
         if not isinstance(parsed, dict) or not parsed:
             continue
-        # Per CMDLET, not per key: pairing one host's Proxy with another's ProxyUseDefaultCredentials would offer Windows credentials to a proxy that never asked.
+        # Per cmdlet: mixing hosts could offer Windows credentials to a proxy that never asked.
         for key, value in parsed.items():
             if not isinstance(key, str):
                 continue
@@ -3708,7 +3626,6 @@ def _probe_profile_proxy_defaults(powershell: "str | list[str]") -> Optional[str
 
 
 def _cmdlet_claimed_elsewhere(cmdlet: str, claimed: dict, source: object) -> bool:
-    """Whether another host already owns the cmdlet family ``cmdlet`` belongs to. The command"""
     for owned, owner in claimed.items():
         if owner is source:
             continue
@@ -3719,7 +3636,7 @@ def _cmdlet_claimed_elsewhere(cmdlet: str, claimed: dict, source: object) -> boo
 
 @functools.lru_cache(maxsize = 512)
 def _patterns_can_overlap(left: str, right: str) -> bool:
-    """Whether two wildcard patterns overlap; checked by intersecting their languages."""
+    """Whether two wildcard patterns can match one string; any '[' counts as overlap."""
     if "[" in left or "[" in right:
         return True
 
@@ -3753,8 +3670,7 @@ _PS_PROXY_DEFAULTS_PRELUDE = (
 
 
 _UV_CACHE_BUCKETS = ("archive", "builds", "built-wheels", "wheels", "sdists")
-# Only the stores `uv pip install` creates (setup.sh runs nothing else); probing others discards
-# warm caches. Re-measure on a uv pin bump.
+# Only the stores `uv pip install` creates; re-check on a uv pin bump.
 _UV_PIP_STORES = (
     "archive",
     "builds",
@@ -3769,22 +3685,14 @@ _UV_CACHE_METADATA_SUFFIXES = (".lock", ".msgpack", ".http", ".rev")
 
 
 def _uv_is_bucket_name(name: str) -> bool:
-    """A name uv itself creates: <kind>-v<N>, whole suffix numeric, kind from the LAST `-v`.
-    Same shape rule as _uv_is_bucket_name in install.sh and Test-StudioUvBucketName in
-    install.ps1, over the narrower kind list: this one only answers whether a bucket holds
-    package BYTES, where the installers also probe the kinds uv merely writes."""
+    """Keep the shape rule in sync with install.sh and install.ps1; kinds here hold package bytes only."""
     kind, marker, version = name.rpartition("-v")
     # isascii too: isdigit() accepts non-ASCII digits, which the sh and PowerShell checks reject.
     return bool(marker) and version.isascii() and version.isdigit() and kind in _UV_CACHE_BUCKETS
 
 
 def _uv_bucket_entry_name(cache_dir: Path, entry: Path) -> Optional[str]:
-    """The name uv opens this entry as, or None if uv does not own it.
-
-    On APFS or NTFS `Archive-V0` IS the directory uv writes at `archive-v0`, so a case-sensitive
-    match called a full cache cold while studio/setup.sh, which folds, called it warm, and the
-    two then chose different caches. samefile rather than a write probe: only existing entries
-    matter here, so the filesystem can be asked without creating anything."""
+    """On APFS or NTFS `Archive-V0` is uv's `archive-v0`; samefile asks without creating anything."""
     if _uv_is_bucket_name(entry.name):
         return entry.name
     lowered = entry.name.lower()
@@ -3797,10 +3705,7 @@ def _uv_bucket_entry_name(cache_dir: Path, entry: Path) -> Optional[str]:
 
 
 def _uv_cache_has_packages(cache_dir: Path) -> bool:
-    """wheels-* is metadata only on uv 0.10, so counting any file reads a merely-resolved cache
-    as warm. Same rule as install.sh:_configure_uv_cache, the WHOLE `-v` suffix included: a
-    prefix match also takes `archive-v0.backup` and `archive-backup-v0`, whose bytes uv cannot
-    reuse, so an update could prefer a cache that is cold in practice and redownload."""
+    """Metadata alone does not make a cache warm; same rule as install.sh:_configure_uv_cache."""
     try:
         buckets = [
             entry
@@ -3836,14 +3741,12 @@ _UV_TRUE = ("1", "y", "yes", "t", "true", "on")
 
 
 def _uv_no_cache_requested() -> bool:
-    """uv --no-cache outranks --cache-dir, so recording it aims at a missing cache; UV_NO_CACHE is
-    not stripped, so padded values leave uv cache on and must not stand the selection down."""
+    """uv --no-cache outranks --cache-dir; UV_NO_CACHE is not stripped because uv ignores padded values."""
     return (os.environ.get("UV_NO_CACHE") or "").lower() in _UV_TRUE
 
 
 def _uv_default_cache_dir(cwd: Optional[Path] = None) -> Optional[Path]:
-    """Asked of uv, not reconstructed, so uv.toml and UV_CONFIG_FILE count, and asked from where
-    setup will ask it, since uv discovers uv.toml from its working directory."""
+    """Ask uv from setup's working directory, so uv.toml and UV_CONFIG_FILE count."""
     uv = shutil.which("uv")
     if not uv:
         return _uv_platform_cache_dir()
@@ -3868,7 +3771,7 @@ def _uv_default_cache_dir(cwd: Optional[Path] = None) -> Optional[Path]:
     lines = [line for line in (result.stdout or "").splitlines() if line.strip()]
     if not lines:
         return _uv_platform_cache_dir()
-    # uv answers a relative cache-dir against its own working directory. No expanduser: uv makes a literal "~" directory.
+    # uv resolves a relative cache-dir against its working directory and does not expand "~".
     probe_cwd = str(cwd) if cwd is not None else os.getcwd()
     working = os.environ.get("UV_WORKING_DIR")
     base = os.path.join(probe_cwd, working) if working else probe_cwd
@@ -3883,7 +3786,7 @@ def _recorded_install_uv_cache() -> Optional[Path]:
         )
     except OSError:
         return None
-    # One record, one trailing delimiter, path before it: splitting on lines would break a path containing a newline.
+    # Strip one trailing delimiter only: the path itself may contain a newline.
     if recorded.endswith("\n"):
         recorded = recorded[:-1]
     if recorded.endswith("\r"):
@@ -3907,7 +3810,7 @@ def _backfill_uv_cache_marker(env: Optional[dict]) -> None:
         return
     stage_root = (os.environ.get(_studio_stage.STAGE_ROOT_ENV) or "").strip()
     if stage_root:
-        # A 805-807 desktop shell ran the OLD CLI with --stage and it is running this setup inside its stage, so park the choice for its stage() to promote.
+        # Desktop shells 805-807 run this setup inside a stage, so leave the marker for stage() to promote.
         marker = Path(stage_root) / _studio_stage.UV_CACHE_MARKER
     else:
         marker = STUDIO_HOME / "cache" / "uv-cache-dir"
@@ -3921,9 +3824,7 @@ def _backfill_uv_cache_marker(env: Optional[dict]) -> None:
 
 
 def _uv_is_store_name(name: str) -> bool:
-    """The kinds `uv pip install` writes: _uv_is_bucket_name answers warmth, this answers what a
-    write probe has to cover. Narrower than install.sh's list on purpose, since install.sh also
-    runs uv venv and uv python; re-read uv-cache/src/lib.rs on a pin bump."""
+    """Stores a write probe must cover; narrower than install.sh's list, re-check on a uv pin bump."""
     kind, marker, version = name.rpartition("-v")
     return bool(marker) and version.isascii() and version.isdigit() and kind in _UV_PIP_STORES
 
@@ -3945,11 +3846,7 @@ def _uv_cache_folds_case(cache_dir: Path) -> bool:
 
 
 def _uv_cache_is_writable(cache_dir: Path) -> bool:
-    """A real create, as install.sh's write probe does: mode bits do not answer for a network mount, and uv aborts on a cache it
-    cannot write rather than falling back.
-
-    The stores too, not just the root: uv writes into them, so a root-only probe passes on a
-    cache uv then aborts on. Mirrors install.sh's _uv_cache_is_writable."""
+    """Create files for real: mode bits mislead on network mounts. Mirrors install.sh's _uv_cache_is_writable."""
     probes = [cache_dir]
     folds = _uv_cache_folds_case(cache_dir)
     try:
@@ -3959,20 +3856,18 @@ def _uv_cache_is_writable(cache_dir: Path) -> bool:
                 if not (folds and _uv_is_store_name(entry.name.lower())):
                     continue
             if not entry.is_dir():
-                # A file or any symlink is an existing path uv cannot mkdir.
+                # A non-directory here is an existing path uv cannot mkdir.
                 return False
             probes.append(entry)
-            # One level inside the index stores: uv rewrites this metadata every resolve, so a foreign-owned
-            # shard aborts it (measured on uv 0.12.1 and 0.10.7). Bounded on purpose.
+            # uv rewrites index metadata on every resolve, so an unwritable shard aborts it.
             if entry.name.lower().startswith(("simple-", "wheels-")):
-                # `index/<hash>` holds custom-index metadata (Studio's torch index); a read-only one aborts uv.
+                # `index/<hash>` holds custom-index metadata; a read-only one aborts uv.
                 shards = list(entry.iterdir())
                 index_dir = entry / "index"
                 if index_dir.is_dir():
                     shards.extend(index_dir.iterdir())
                 for shard in shards:
                     if not shard.is_dir():
-                        # A file or any symlink here aborts uv too.
                         return False
                     probes.append(shard)
     except OSError:
@@ -3988,7 +3883,6 @@ def _uv_cache_is_writable(cache_dir: Path) -> bool:
         if target == cache_dir:
             names = (".lock",)
         elif target.name.lower().startswith("sdists-"):
-            # The one store measured to abort on a read-only .git; rejecting a cache uv accepts loses the warm cache this path exists to find.
             names = (".git",)
         else:
             continue
@@ -4003,11 +3897,11 @@ def _uv_cache_is_writable(cache_dir: Path) -> bool:
 
 
 def _with_studio_uv_cache(env: Optional[dict], cwd: Optional[Path] = None) -> Optional[dict]:
-    """Without the installer or _setup_cache_env, uv re-downloads what the install fetched."""
+    """Point setup at an already warm uv cache; otherwise uv may re-download what the install fetched."""
     if (os.environ.get("UV_CACHE_DIR") or "").strip():
         return env
     if _uv_no_cache_requested():
-        # Removed: uv reads an exported EMPTY value as `--cache-dir ''` and exits 2, even with --no-cache.
+        # uv reads an exported empty value as `--cache-dir ''` and exits 2, even with --no-cache.
         no_cache = {**(env or os.environ)}
         no_cache.pop("UV_CACHE_DIR", None)
         return no_cache
@@ -4018,9 +3912,9 @@ def _with_studio_uv_cache(env: Optional[dict], cwd: Optional[Path] = None) -> Op
         and _uv_cache_has_packages(recorded)
         and _uv_cache_is_writable(recorded)
     ):
-        # Only while non-empty and writable: setup treats this as the caller's choice, so a read-only one would abort every uv command.
+        # setup treats this as the caller's choice, so an unwritable cache would abort every uv command.
         return {**(env or os.environ), "UV_CACHE_DIR": str(recorded)}
-    # Order by location, not content: one wheel warms the Studio cache even in shared mode, so uv's default goes first, then a warm Studio cache.
+    # uv's default goes first: one wheel warms the Studio cache even in shared mode.
     default_cache = _uv_default_cache_dir(cwd)
     if (
         default_cache is not None
@@ -4028,7 +3922,7 @@ def _with_studio_uv_cache(env: Optional[dict], cwd: Optional[Path] = None) -> Op
         and _uv_cache_is_writable(default_cache)
     ):
         return {**(env or os.environ), "UV_CACHE_DIR": str(default_cache)}
-    # setup.sh skips its probe for inherited UV_CACHE_DIR, so probe here; never create the root, or setup's fail-fast on a typo is defeated.
+    # setup.sh skips its probe for an inherited UV_CACHE_DIR; creating STUDIO_HOME would hide a typo.
     if STUDIO_HOME.is_dir():
         try:
             studio_cache.mkdir(parents = True, exist_ok = True)
@@ -4043,10 +3937,7 @@ def _with_studio_uv_cache(env: Optional[dict], cwd: Optional[Path] = None) -> Op
 
 
 def _with_studio_uv(env: Optional[dict]) -> Optional[dict]:
-    """An install with a custom UNSLOTH_STUDIO_HOME keeps its uv-managed Python in <home>/python
-    and its own uv in <home>/uv; only that installer creates <home>/python. Without this, setup
-    would put a missing or stale uv, and any managed Python, in the profile. setup version-checks
-    the uv it finds there and replaces it in place; a uv already on PATH is used as before."""
+    """A custom STUDIO_HOME with <home>/python keeps uv and its Python there, not in the profile."""
     try:
         if (
             not _STUDIO_HOME_IS_CUSTOM
@@ -4132,30 +4023,26 @@ def _run_setup_script(*, verbose: bool = False, repo_root: Optional[Path] = None
     setup_cwd = None if platform.system() == "Windows" else script.parent
     env = _with_studio_uv_cache(env, cwd = setup_cwd)
     env = _with_studio_uv(env)
-    # Saves setup.ps1 the process walk. A HINT, not a promise: only the desktop spawn guarantees
-    # the managed venv's python, while a pip install, a checkout or a staged run puts an
-    # interpreter here that is nowhere near $VenvDir. Get-SetupHostInterpreterInVenv tests
-    # containment itself, so presence of this name is never proof setup runs from the venv.
+    # A hint only: this interpreter may lie outside the managed venv, so setup.ps1 checks containment.
     env = {**(env or os.environ), "UNSLOTH_SETUP_HOST_PYTHON": sys.executable}
 
-    # The desktop waits for EOF on our pipes, and setup's children inherit them: relay, so a process
-    # setup leaves behind holds our pipe, not the desktop's (#23086).
+    # The desktop waits for EOF, so a process setup leaves behind must hold our pipe, not the desktop's (#23086).
     relay = os.environ.get("UNSLOTH_TAURI_UPDATE") == "1"
     if platform.system() == "Windows":
         # Resolved, not bare: PATH is not trusted here (#9440) and the Popen below has no OSError handler.
         powershell = _studio_runtime_gate.resolve_windows_powershell()
         powershell_args = [powershell]
-        # PRESENCE, not truthiness: install.ps1 sets this to "{}" when it found no proxy, and reloading the profiles it discarded would undo that.
+        # Test presence, not truthiness: install.ps1 sets "{}" when it found no proxy.
         if os.environ.get("_UNSLOTH_PS_PROXY_DEFAULTS") is None:
             probed = _probe_profile_proxy_defaults(_profile_probe_hosts() or [powershell])
             if probed:
                 env = {**(env or os.environ), "_UNSLOTH_PS_PROXY_DEFAULTS": probed}
-        # -NoProfile unconditionally: install.ps1 hands off from a tty console, and a profile aliasing uv or python would break setup.ps1.
+        # Always -NoProfile: a profile aliasing uv or python would break setup.ps1.
         powershell_args.append("-NoProfile")
         if _should_hide_windows_subprocesses():
-            # Match install.rs: avoid the Hidden/Bypass detection pair; CREATE_NO_WINDOW below already hides the console.
+            # Avoid the Hidden/Bypass detection pair, as install.rs does; CREATE_NO_WINDOW hides the console.
             powershell_args.extend(["-NoLogo", "-NonInteractive"])
-        # -Command + `*>&1` (not -File) so setup.ps1's Write-Host output merges into stdout; -File drops it when stdout is a pipe. Single quotes are doubled for paths with apostrophes.
+        # -Command with `*>&1`: -File drops setup.ps1's Write-Host output when stdout is a pipe.
         script_pwsh_literal = str(script).replace("'", "''")
         powershell_args.extend(
             [
@@ -4165,7 +4052,7 @@ def _run_setup_script(*, verbose: bool = False, repo_root: Optional[Path] = None
                 f"{_PS_PROXY_DEFAULTS_PRELUDE}& '{script_pwsh_literal}' *>&1",
             ]
         )
-        # Popen defaults to close_fds=True on Windows, so with CREATE_NO_WINDOW the child has no console and Write-Host writes to nothing.
+        # Explicit streams: under CREATE_NO_WINDOW the child has no console and Write-Host output is lost.
         process = subprocess.Popen(
             powershell_args,
             env = env,
@@ -4204,7 +4091,7 @@ _INSTALLER_URL_PWSH = "https://unsloth.ai/install.ps1"
 _INSTALLER_FETCH_HOSTS = frozenset({"unsloth.ai", "raw.githubusercontent.com"})
 _INSTALLER_FETCH_TIMEOUT = 30
 _INSTALLER_MAX_BYTES = 8 * 1024 * 1024
-# The flag this code passes: internal names would be tighter but can be renamed, and a false negative skips every refresh.
+# Match the flag this code passes: internal names can be renamed, and a false negative skips every refresh.
 _INSTALLER_MARKERS = {
     "install.sh": (b"--shortcuts-only",),
     "install.ps1": (b"--shortcuts-only",),
@@ -4224,7 +4111,7 @@ class _InstallerRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _build_installer_opener() -> urllib.request.OpenerDirector:
-    """Private opener for redirect checks; reusing the installed one repoints handler.parent."""
+    """Private opener: reusing the installed one repoints handler.parent."""
     return urllib.request.build_opener(_InstallerRedirectHandler)
 
 
@@ -4244,7 +4131,6 @@ def _looks_like_installer(body: Optional[bytes], installer_name: str) -> bool:
 
 
 def _fetch_installer(installer_name: str, *, verbose: bool = False) -> Optional[bytes]:
-    """Fetch install.sh / install.ps1, or None if nothing usable came back."""
     url = _INSTALLER_URL_PWSH if installer_name == "install.ps1" else _INSTALLER_URL_BASH
     if not _is_allowed_installer_url(url):
         typer.echo(f"  refresh-launcher  refusing to fetch {installer_name} from {url}")
@@ -4254,12 +4140,12 @@ def _fetch_installer(installer_name: str, *, verbose: bool = False) -> Optional[
         request = urllib.request.Request(url, headers = {"User-Agent": "unsloth-studio-update"})
         with opener.open(request, timeout = _INSTALLER_FETCH_TIMEOUT) as response:
             body = response.read(_INSTALLER_MAX_BYTES + 1)
-            # read(amt) does not check Content-Length; only a further read() raises IncompleteRead on a truncated transfer.
+            # read(amt) does not detect truncation; only a further read() raises IncompleteRead.
             if len(body) <= _INSTALLER_MAX_BYTES:
                 body += response.read()
     except (
         urllib.error.URLError,
-        # Raised at the HTTP framing layer, which is neither URLError nor OSError.
+        # HTTP framing errors are neither URLError nor OSError.
         http.client.HTTPException,
         TimeoutError,
         OSError,
@@ -4280,8 +4166,7 @@ def _fetch_installer(installer_name: str, *, verbose: bool = False) -> Optional[
 
 
 def _installer_script_candidates(installer_name: str) -> List[Path]:
-    """Source-tree installers, which outrank the network because `update --local` is testing
-    its own installer."""
+    """Source-tree installers outrank the network: `update --local` is testing its own installer."""
     candidates: List[Path] = []
     local_repo = (os.environ.get("STUDIO_LOCAL_REPO") or "").strip()
     if local_repo:
@@ -4294,7 +4179,6 @@ def _installer_script_candidates(installer_name: str) -> List[Path]:
 
 
 def _installers_on_disk(candidates: Sequence[Path]) -> List[Path]:
-    """All existing candidates, so an unlaunchable one still leaves the next before any fetch."""
     found: List[Path] = []
     for candidate in candidates:
         try:
@@ -4306,7 +4190,6 @@ def _installers_on_disk(candidates: Sequence[Path]) -> List[Path]:
 
 
 def _refresh_desktop_shortcuts(*, verbose: bool = False) -> None:
-    """Re-run installer with --shortcuts-only to refresh launchers post-update."""
     env = {**os.environ}
     if verbose:
         env["UNSLOTH_VERBOSE"] = "1"
@@ -4322,10 +4205,10 @@ def _refresh_desktop_shortcuts(*, verbose: bool = False) -> None:
 
     if is_windows:
         ps_argv: List[str] = [_studio_runtime_gate.resolve_windows_powershell()]
-        # -NoProfile unconditionally, as in _run_setup_script: the visible console path loads a profile.
+        # Always pass -NoProfile, as in _run_setup_script: otherwise the visible console path would load a profile.
         ps_argv.append("-NoProfile")
         if _should_hide_windows_subprocesses():
-            # Avoid the Hidden/Bypass detection pair, as in setup above.
+            # Avoid the Hidden/Bypass detection pair, as in _run_setup_script.
             ps_argv.extend(["-NoLogo", "-NonInteractive"])
 
         # Stops at the first candidate that launched; only an unlaunchable one moves on.
@@ -4344,8 +4227,7 @@ def _refresh_desktop_shortcuts(*, verbose: bool = False) -> None:
 
 
 def _run_installer_bash(script: Path, args: Sequence[str], env: dict) -> bool:
-    """False when the interpreter could not be launched, so the caller can fall back to the
-    next candidate and then the network instead of ending the refresh early."""
+    """False only when bash could not be launched, so the caller can try the next candidate."""
     try:
         result = subprocess.run(["bash", str(script), *args], env = env, check = False)
     except OSError:
@@ -4368,7 +4250,7 @@ def _run_fetched_installer_bash(installer: bytes, args: Sequence[str], env: dict
 def _run_installer_ps1(
     script: Path, args: Sequence[str], ps_argv: Sequence[str], env: dict
 ) -> bool:
-    """False when powershell.exe could not be launched. See _run_installer_bash."""
+    """False only when PowerShell could not be launched."""
     quoted = str(script).replace("'", "''")
     argv = list(ps_argv)
     argv.extend(["-ExecutionPolicy", "Bypass", "-Command", f"& '{quoted}' {' '.join(args)} *>&1"])
@@ -4384,9 +4266,7 @@ def _run_installer_ps1(
 def _run_fetched_installer_ps1(
     installer: bytes, args: Sequence[str], ps_argv: Sequence[str], env: dict
 ) -> None:
-    """Run a fetched install.ps1 from a tempfile. -File rather than `-Command -`: stdin decoding
-    mangles install.ps1's box-drawing chars, and args go after the path so `Install-UnslothStudio
-    @args` receives them. A tempfile that cannot be written is reported and skipped."""
+    """Uses -File, not `-Command -`: stdin decoding mangles install.ps1's box-drawing chars."""
     try:
         ps1_fd, ps1_path = tempfile.mkstemp(prefix = "unsloth-studio-refresh-", suffix = ".ps1")
     except OSError as exc:
@@ -4430,14 +4310,14 @@ def setup(
     runtime_gate_handoff = _studio_runtime_gate.consume_runtime_gate_handoff()
     with _studio_runtime_launch_guard(inherited = runtime_gate_handoff):
         _studio_runtime_gate.ensure_managed_environment_is_idle(STUDIO_HOME)
-        # Duplicate-metadata repair can reinstall unsloth even under SKIP_STUDIO_BASE, so free the running Windows launcher.
+        # Duplicate-metadata repair can reinstall unsloth even under SKIP_STUDIO_BASE, so free the Windows launcher.
         with _WindowsLauncherUpdateTransaction() as launcher_update:
             _run_setup_script(verbose = verbose)
             launcher_update.validate_launcher()
 
 
 def _fail_if_install_damaged(package_name: str = "unsloth") -> None:
-    """Fail on damage: pip sees intact metadata as satisfied, so it exits 0 yet fails at boot."""
+    """pip sees intact metadata as satisfied, so it exits 0 on a damaged install."""
     managed_venv = _studio_stage.runtime_root(STUDIO_HOME) / "unsloth_studio"
     if _studio_deps.running_outside_managed_venv((managed_venv,)):
         # This CLI is not in the venv the update wrote, so its file list describes the wrong tree.
@@ -4483,7 +4363,7 @@ def _fail_if_install_damaged(package_name: str = "unsloth") -> None:
     typer.echo("An update cannot repair these. pip sees intact package metadata and", err = True)
     typer.echo("reinstalls nothing, so Unsloth will keep failing to start. Reinstall", err = True)
     typer.echo("over the top:", err = True)
-    # Carry the custom root and the recorded install mode, or the reinstall builds a fresh ~/.unsloth/studio and pulls the whole PyTorch stack. No root argument: recorded_no_torch reads the VENV.
+    # Carry the custom root and install mode, or the reinstall builds a fresh default install with PyTorch.
     no_torch = False
     rocm_requested = False
     try:
@@ -4505,7 +4385,7 @@ def _fail_if_install_damaged(package_name: str = "unsloth") -> None:
             prefix += "$env:UNSLOTH_FORCE_ROCM_TORCH = '1'; "
         typer.echo(f"  {prefix}irm https://unsloth.ai/install.ps1 | iex", err = True)
     else:
-        # The assignments go before `sh`, not before `curl`: that is the form install.sh documents.
+        # The assignments go before `sh`, not before `curl`, so the installer sees them.
         env = ""
         if _STUDIO_HOME_IS_CUSTOM:
             env = f"UNSLOTH_STUDIO_HOME={shlex.quote(str(STUDIO_HOME))} "
@@ -4515,10 +4395,9 @@ def _fail_if_install_damaged(package_name: str = "unsloth") -> None:
             env += "UNSLOTH_FORCE_ROCM_TORCH=1 "
         typer.echo(f"  curl -fsSL https://unsloth.ai/install.sh | {env}sh", err = True)
     typer.echo("", err = True)
-    # The installer installs only the current requirement sets, so a leftover package is not repaired by the command above.
     typer.echo("If a package above is still listed after that, the installer does not", err = True)
     typer.echo("manage it. Repair it directly, or remove it if nothing needs it:", err = True)
-    # --no-deps, or --force-reinstall could swap the installed CUDA/ROCm torch build; <package>==<version>, or it upgrades the orphan its consumers pinned.
+    # Without --no-deps, pip could swap the CUDA/ROCm torch build; without a version pin, it upgrades the package.
     _spec = "<package>==<installed version>"
     if platform.system() == "Windows":
         _py = str(Path(sys.executable)).replace("'", "''")
@@ -4583,7 +4462,7 @@ def update(
     ),
 ):
     """Update Unsloth Studio dependencies and rebuild."""
-    # Re-export UNSLOTH_STUDIO_HOME so the refresh subprocess resolves the same install root.
+    # The refresh subprocess must resolve the same install root.
     _ensure_studio_env_exported()
     # `is True`, not truthiness: an in-process caller that omits it gets a truthy OptionInfo sentinel.
     if stage is True:
@@ -4598,7 +4477,7 @@ def update(
     repo_root: Optional[Path] = None
     if local:
         os.environ["STUDIO_LOCAL_INSTALL"] = "1"
-        # Explicit repo root: __file__ holds only from a checkout, and once unsloth is installed non-editably parents[2] IS site-packages, which uv rejects.
+        # In a non-editable install, parents[2] of __file__ is site-packages, which uv rejects.
         _explicit = (os.environ.get("STUDIO_LOCAL_REPO") or "").strip()
         repo_root = (
             Path(_explicit).expanduser().resolve()
@@ -4612,7 +4491,7 @@ def update(
             typer.echo("", err = True)
             typer.echo("  Point at a checkout:", err = True)
             if platform.system() == "Windows":
-                # PowerShell has no `VAR=value command` prefix form, and this guard fires on the Windows path.
+                # PowerShell has no `VAR=value command` prefix form.
                 typer.echo(
                     "    $env:STUDIO_LOCAL_REPO='C:\\path\\to\\unsloth'; "
                     "unsloth studio update --local",
@@ -4630,7 +4509,7 @@ def update(
     else:
         os.environ["STUDIO_LOCAL_INSTALL"] = "0"
         os.environ.pop("STUDIO_LOCAL_REPO", None)
-    # The gate keeps a second Unsloth process off the venv; the transaction keeps the launcher recoverable across setup.
+    # The gate keeps a second Unsloth process off the venv during setup.
     runtime_gate_handoff = _studio_runtime_gate.consume_runtime_gate_handoff()
     with _studio_runtime_launch_guard(inherited = runtime_gate_handoff or staging):
         if not staging:
@@ -4654,8 +4533,7 @@ def update(
 
 
 def _discard_orphaned_stage() -> None:
-    """Take a leftover `.update-stage` out of an 805-807 shell's way: they map any stage directory
-    to `stage` and re-spawn `--stage` forever. Renamed before deleting."""
+    """805-807 desktop shells map any leftover stage directory to `stage` and re-spawn `--stage` forever."""
     stage = STUDIO_HOME / _studio_stage.STAGE_DIR_NAME
     if not os.path.lexists(stage):
         return
@@ -4669,12 +4547,7 @@ def _discard_orphaned_stage() -> None:
 
 
 def _refuse_staged_update() -> None:
-    """Fail fast for a 805-807 desktop shell asking this wheel to stage.
-
-    The `.update-failed.json` marker is what makes their reconciler skip the same version.
-    backend_version is a plain String there, so a failed lookup is spelled out rather than null;
-    shell_version is an Option<String> and stays null. Nothing here touches the environment.
-    """
+    """The .update-failed.json marker makes 805-807 desktop shells skip this version; backend_version must not be null."""
     from importlib.metadata import version as package_version
 
     try:
@@ -4707,9 +4580,9 @@ class _WindowsLauncherUpdateTransaction:
     """Keep the managed Windows launcher recoverable during a Python update."""
 
     _VERSION_TIMEOUT_SECONDS = 10
-    # Sentinel rather than a message: _launcher_health_error matches on identity, and it never reaches a user.
+    # Sentinel: matched by identity.
     _POLICY_BLOCKED = "an Application Control policy blocked the launcher"
-    # Absence is not corruption: quarantine leaves a healthy environment, so keep it apart from the PE-shape failure.
+    # Sentinel: absence is not corruption, since quarantine can leave a healthy environment.
     _LAUNCHER_ABSENT = "the updated launcher is not on disk"
     _RESTORE_ATTEMPTS = 3
 
@@ -4736,7 +4609,6 @@ class _WindowsLauncherUpdateTransaction:
 
     @staticmethod
     def _atomic_copy(source: Path, destination: Path) -> None:
-        """Publish a sibling copy without exposing a partial destination."""
         fd, temporary_name = tempfile.mkstemp(
             prefix = f".{destination.name}.",
             suffix = ".tmp",
@@ -4802,7 +4674,7 @@ class _WindowsLauncherUpdateTransaction:
 
     def _recover_missing_launcher(self) -> None:
         assert self.launcher is not None
-        # Validity, not existence: a truncated or quarantined launcher is just as unusable.
+        # Validity, not existence: a truncated launcher is just as unusable.
         if self._is_valid_pe(self.launcher):
             return
         last_error: Optional[Tuple[Path, OSError]] = None
@@ -4811,7 +4683,7 @@ class _WindowsLauncherUpdateTransaction:
                 try:
                     self._atomic_copy(recovery, self.launcher)
                 except OSError as exc:
-                    # Try the next copy: the header check and the copy open the file separately, so one candidate lost to antivirus must not fail the install.
+                    # Antivirus can take a candidate between the header check and the copy, so try the next one.
                     last_error = (recovery, exc)
                     continue
                 return
@@ -4840,14 +4712,14 @@ class _WindowsLauncherUpdateTransaction:
             return False
 
     def _move_launcher_aside(self) -> None:
-        """Frees launcher path: uv deletes third-party scripts, hard-errors in use; non-fatal."""
+        """Free the launcher path: uv hard-errors when the script it replaces is in use."""
         assert self.launcher is not None and self.stale is not None
         if not self._is_valid_pe(self.launcher):
             return
         try:
             os.replace(self.launcher, self.stale)
         except OSError as exc:
-            # Not fatal, but say what it costs: the pip fallback drops --upgrade-package, leaving unsloth at its old version.
+            # Not fatal, but the pip fallback drops --upgrade-package, leaving unsloth at its old version.
             typer.echo(f"Warning: could not move the Unsloth launcher aside: {exc}", err = True)
             typer.echo(
                 "  unsloth itself may not be upgraded. Close anything holding "
@@ -4856,7 +4728,6 @@ class _WindowsLauncherUpdateTransaction:
             )
 
     def _retained_backup(self) -> Optional[Path]:
-        """The backup, when it exists and is usable. Nothing to point users at otherwise."""
         if self.backup is not None and self._is_valid_pe(self.backup):
             return self.backup
         return None
@@ -4873,7 +4744,7 @@ class _WindowsLauncherUpdateTransaction:
 
     def _restore_from(self, source: Path) -> bool:
         assert self.launcher is not None
-        # The common setup-failure case leaves the original in place; do not replace a running Windows file with a byte-identical source.
+        # Do not replace a possibly running Windows file with a byte-identical source.
         if self._is_valid_pe(self.launcher) and self._files_match(self.launcher, source):
             return True
         last_error: Optional[OSError] = None
@@ -4893,8 +4764,7 @@ class _WindowsLauncherUpdateTransaction:
         return self._restore_failure_reason() is None
 
     def _restore_failure_reason(self) -> Optional[str]:
-        """Restore the first runnable copy, or return why the CLI still cannot run; under
-        Application Control --version dies in CreateProcess, so only shape is checked."""
+        """Restore the first runnable copy, or return why the CLI still cannot run."""
         if self._launcher_health_error() is None:
             return None
         candidates = self._recovery_candidates()
@@ -4904,11 +4774,11 @@ class _WindowsLauncherUpdateTransaction:
         # Nothing ran; leave the best candidate rather than whichever was tried last.
         if candidates:
             self._restore_from(candidates[0])
-        # Gone, or denied by policy, is still not a broken CLI. Asked only after every candidate.
+        # A launcher that is gone or denied by policy does not prove the CLI is broken.
         return self._recovered_cli_health_error()
 
     def _launcher_runs_error(self) -> Optional[str]:
-        """This file alone answers --version; the only check catching a PE-shaped corrupt stub."""
+        """Runs --version because a corrupt stub can still have a valid PE header."""
         assert self.launcher is not None
         if not self.launcher.exists():
             return self._LAUNCHER_ABSENT
@@ -4943,16 +4813,14 @@ class _WindowsLauncherUpdateTransaction:
         return error
 
     def _recovered_cli_health_error(self) -> Optional[str]:
-        """_launcher_health_error, once recovery has been ruled out: a missing launcher IS worth
-        restoring, but once every candidate failed, quarantine says as little as a denial (#8490)."""
+        """Use only after recovery failed: a missing or policy-blocked launcher does not prove the CLI broken (#8490)."""
         error = self._launcher_runs_error()
         if error is self._POLICY_BLOCKED or error is self._LAUNCHER_ABSENT:
             return self._interpreter_health_error(error)
         return error
 
     def _interpreter_health_error(self, reason: str) -> Optional[str]:
-        """Health of the managed CLI when the launcher cannot be started. Isolated alone among this
-        module's managed invocations, mirroring build_update_command's Isolation::Isolated."""
+        """Runs the managed Python in isolated mode, mirroring build_update_command's Isolation::Isolated."""
         assert self.launcher is not None
         python = self.launcher.parent / "python.exe"
         if not python.is_file():
@@ -4967,7 +4835,7 @@ class _WindowsLauncherUpdateTransaction:
                 _managed_cli_argv(python, "--version", isolated = True),
                 check = False,
                 capture_output = True,
-                # The import probe's ceiling, not the launcher's: this is an interpreter start plus the whole CLI import.
+                # Not the launcher's timeout: this is an interpreter start plus the whole CLI import.
                 timeout = _MANAGED_CLI_IMPORT_PROBE_TIMEOUT,
                 **_windows_hidden_subprocess_kwargs(),
             )
@@ -4984,8 +4852,7 @@ class _WindowsLauncherUpdateTransaction:
 
     @staticmethod
     def _managed_scripts_dir() -> Path:
-        """Scripts dir of the venv setup actually updates: STUDIO_HOME/unsloth_studio, which is not
-        this interpreter when a pip-installed or checkout CLI drives the update."""
+        """Scripts dir of the venv that setup updates; a pip-installed or checkout CLI runs from a different one."""
         managed = STUDIO_HOME / "unsloth_studio"
         if (managed / "pyvenv.cfg").is_file():
             try:
@@ -5007,16 +4874,16 @@ class _WindowsLauncherUpdateTransaction:
         self.launcher = scripts / "unsloth.exe"
         self.backup = scripts / "unsloth.exe.update-backup"
         self.legacy_backup = scripts / "unsloth.exe.deleteme"
-        # Under the Unsloth home, not the venv: setup.ps1 removes the whole $VenvDir, which Windows refuses while a handle inside is open.
+        # Outside the venv: setup.ps1 removes $VenvDir, which Windows refuses while a handle inside is open.
         self.lock_path = STUDIO_HOME / "unsloth.exe.update-lock"
-        # install.ps1 hardlinks this to the launcher, so it survives the old updater and is a valid recovery source.
+        # install.ps1 hardlinks this to the launcher, so it is a valid recovery source.
         self.shim = STUDIO_HOME / "bin" / "unsloth.exe"
         self.stale = scripts / "unsloth.exe.update-stale"
         self._acquire_lock()
         try:
             self._recover_missing_launcher()
             if not self._is_valid_pe(self.launcher):
-                # Warn, do not exit: the previous updater could leave no launcher and no .deleteme, and refusing would strand those users.
+                # Warn, do not exit: the previous updater could leave no launcher, and refusing would strand those users.
                 typer.echo(
                     f"Warning: the managed Unsloth launcher is missing or invalid: {self.launcher}",
                     err = True,
@@ -5025,7 +4892,7 @@ class _WindowsLauncherUpdateTransaction:
                 if self._retained_backup() is None:
                     self.backup = None
             elif self._retained_backup() is None:
-                # Only when there is no usable backup: a surviving one holds the last launcher known to run.
+                # Never overwrite a usable backup: it holds the last launcher known to run.
                 try:
                     self._atomic_copy(self.launcher, self.backup)
                 except OSError as exc:
@@ -5041,15 +4908,15 @@ class _WindowsLauncherUpdateTransaction:
     def validate_launcher(self) -> None:
         if not self.enabled:
             return
-        # Sampled before any restore, since whether setup published anything decides how a bad result reads.
+        # Sample before any restore: whether setup published a launcher decides how a bad result reads.
         published = self.launcher.exists()
         error = self._launcher_health_error()
         if error is not None:
             reason = self._restore_failure_reason()
             restored = reason is None
-            # Setup publishing nothing is the case this exists for, so restoring is success; a launcher setup DID write that cannot run is a failure.
+            # If setup published nothing, restoring is success; a published launcher that cannot run is a failure.
             if published or not restored:
-                # Absence names no cause (#9804); any other error is the published launcher's own and must win over the restored copy's.
+                # Absence names no cause (#9804); any other error is the published launcher's own and must win.
                 cause = reason if error is self._LAUNCHER_ABSENT else None
                 typer.echo(
                     f"Error: Unsloth Studio update failed because {cause or error}.",
@@ -5061,7 +4928,7 @@ class _WindowsLauncherUpdateTransaction:
                     typer.echo(f"Manual recovery copy retained at: {self.backup}", err = True)
                 raise typer.Exit(1)
         self._validated = True
-        # Only once the launcher is back: a quarantined stub can be judged healthy while every restore failed, and the copies are the only recovery material.
+        # Keep the copies until the launcher is back: they are the only recovery material.
         if not self._is_valid_pe(self.launcher):
             return
         orphans = [self.stale, self.backup, self.legacy_backup]
@@ -5087,41 +4954,24 @@ class _WindowsLauncherUpdateTransaction:
 
 
 def _managed_llama_runtime_is_the_active_one() -> bool:
-    """Whether preflight has a managed tree to grade at all.
-
-    Kept as the yes/no question the name asks; ``_llama_runtime_to_grade`` answers
-    which tree, and the two cannot disagree.
-    """
     return _llama_runtime_to_grade() is not None
 
 
 def _llama_runtime_to_grade() -> Optional[Path]:
-    """The llama.cpp tree preflight should grade, or None when the runtime the
-    backend would load is one the user chose and this PR does not grade.
-
-    ``_find_llama_server_binary`` prefers ``LLAMA_SERVER_PATH``, then
-    ``UNSLOTH_LLAMA_CPP_PATH``, then Studio's settings folder, and only then the
-    managed install. Grading the managed tree regardless would send a user who
-    runs their own build into repair over a leftover install their backend never
-    opens, and offline that repair cannot even succeed.
-
-    ``UNSLOTH_LLAMA_CPP_PATH`` needs no skip: it moves the managed root itself, so
-    ``default_managed_llama_dir`` already grades the tree it names.
-    """
+    """The llama.cpp tree to grade, or None when the backend would load a runtime the user chose."""
     pinned = os.environ.get("LLAMA_SERVER_PATH", "").strip()
-    # Use the finder's own _file_status: an absent pin (including a dangling symlink) falls through to the
-    # managed tree, which must then be graded.
+    # A pin to a missing file falls through to the managed tree, which must then be graded.
     if pinned:
         try:
             stops_the_finder = Path(pinned).is_file()
         except PermissionError:
-            # is_file raises for a locked file on Windows; _file_status calls it "denied", halting the finder.
+            # is_file can raise for a locked file on Windows; the finder treats it as denied and stops.
             stops_the_finder = True
         except OSError:
             stops_the_finder = False
         if stops_the_finder:
             return None
-    # Put studio/backend first on sys.path: else llama_cpp_path_settings swallows a failed storage.studio_db import and selection reads absent.
+    # Without this path, llama_cpp_path_settings swallows a failed storage.studio_db import and reads no selection.
     backend_dir = _PACKAGE_ROOT / "studio" / "backend"
     if backend_dir.is_dir() and str(backend_dir) not in sys.path:
         sys.path.insert(0, str(backend_dir))
@@ -5133,21 +4983,20 @@ def _llama_runtime_to_grade() -> Optional[Path]:
         )
         from studio.install_llama_prebuilt import default_managed_llama_dir
     except Exception:
-        # Without a settings module there is no stored selection and no way to check for a server, so use the managed root.
+        # Without the settings module no stored selection can be read, so use the managed root.
         from studio.install_llama_prebuilt import default_managed_llama_dir
         return default_managed_llama_dir()
     # UNSLOTH_LLAMA_CPP_PATH outranks the stored folder, unless the desktop set it (managed marker).
     override = (os.environ.get("UNSLOTH_LLAMA_CPP_PATH") or "").strip()
-    # Classify the override rather than trust the marker: a custom STUDIO_HOME export equals the managed tree yet sets no marker.
+    # A custom STUDIO_HOME export can name the managed tree without setting the marker.
     managed_override = os.environ.get("UNSLOTH_STUDIO_MANAGED_LLAMA_CPP_PATH") == "1"
     if override and not managed_override:
-        # Compare against STUDIO_ROOT/llama.cpp, never default_managed_llama_dir(), which reads the override first and would call every pin managed.
+        # Not default_managed_llama_dir(): it reads the override first and would call every pin managed.
         managed_override = _same_runtime_tree(
             expanded_user_path(override), _managed_llama_dir_ignoring_the_override()
         )
     if override and not managed_override:
-        # Only a folder holding a server stops discovery. Not graded: setup.sh / setup.ps1 never read
-        # UNSLOTH_LLAMA_CPP_PATH, so a repair would loop. expanded_user_path: expanduser can raise.
+        # Not graded: setup.sh / setup.ps1 never read UNSLOTH_LLAMA_CPP_PATH, so a repair would loop.
         if _layout_stops_discovery(llama_server_candidates(expanded_user_path(override))):
             return None
     if get_stored_custom_llama_cpp_path() is not None:
@@ -5155,17 +5004,12 @@ def _llama_runtime_to_grade() -> Optional[Path]:
     if managed_override:
         # The finder skips an override naming the managed tree, which is still ours.
         return default_managed_llama_dir()
-    # Read with the override out of the way, or it names the folder just ruled out.
+    # Ignore the override, or it names the folder just ruled out.
     return _managed_llama_dir_ignoring_the_override()
 
 
 def _same_runtime_tree(left: Path, right: Path) -> bool:
-    """Whether two runtime paths name one tree, the way the backend compares them.
-
-    ``mark_managed_llama_cpp_path`` resolves both sides non-strictly and swallows
-    the same errors, so a path that has not been created yet still compares, and
-    an unreadable one answers "different" rather than raising out of the doctor.
-    """
+    """Compares like mark_managed_llama_cpp_path: non-strict, and unreadable paths count as different."""
     try:
         return left.resolve(strict = False) == right.resolve(strict = False)
     except (OSError, RuntimeError, ValueError):
@@ -5173,15 +5017,7 @@ def _same_runtime_tree(left: Path, right: Path) -> bool:
 
 
 def _layout_stops_discovery(candidates) -> bool:
-    """Whether a pinned folder ends ``_find_llama_server_binary``'s search.
-
-    Presence, not usability: ``_scan_pinned`` returns a hit for an executable
-    candidate, and for one that is merely present it returns the path as
-    ``non_executable`` or ``denied``, which the caller turns into ``_unavailable``
-    and a refusal to fall back. Only a layout holding no server at all is walked
-    past. Asking for the execute bit here would send preflight off to grade a
-    different tree in exactly the case where the pinned one needs repair.
-    """
+    """Presence, not usability: the finder refuses to fall back past a non-executable or denied server."""
     for candidate in candidates:
         try:
             if candidate.is_file():
@@ -5194,21 +5030,7 @@ def _layout_stops_discovery(candidates) -> bool:
 
 
 def _managed_llama_dir_ignoring_the_override() -> Path:
-    """default_managed_llama_dir with UNSLOTH_LLAMA_CPP_PATH out of the way, and the
-    inferred studio home put back.
-
-    The desktop scrubs UNSLOTH_STUDIO_HOME and STUDIO_HOME before it spawns this
-    (MANAGED_CHILD_SCRUBBED_ENV), so default_managed_llama_dir reads an empty
-    environment and answers the legacy ~/.unsloth/llama.cpp. _resolve_studio_home has
-    already recovered the real root off sys.prefix by then, and preflight::managed's
-    inferred_studio_llama_root fingerprints <root>/llama.cpp on the strength of the
-    same inference, so reading only the environment here graded the legacy tree while
-    the cache watched the custom one: quarantine in the runtime actually in use
-    reported Ready and failed at model load.
-
-    Exported rather than computed, because _ensure_studio_env_exported writes exactly
-    this value and there should be one rule for it, not two that can drift.
-    """
+    """The desktop scrubs the studio home variables, so restore the inferred root or the legacy tree is graded."""
     from studio.install_llama_prebuilt import default_managed_llama_dir
 
     # Master root first: runtimes sit beside studio/, which default_managed_llama_dir does not see.
@@ -5219,7 +5041,7 @@ def _managed_llama_dir_ignoring_the_override() -> Path:
     saved = os.environ.pop("UNSLOTH_LLAMA_CPP_PATH", None)
     had_home = "UNSLOTH_STUDIO_HOME" in os.environ
     saved_home = os.environ.get("UNSLOTH_STUDIO_HOME")
-    # Truthy-check: a blank UNSLOTH_STUDIO_HOME= is not a root either.
+    # A blank UNSLOTH_STUDIO_HOME= counts as unset.
     if _STUDIO_HOME_IS_CUSTOM and not (saved_home or "").strip():
         os.environ["UNSLOTH_STUDIO_HOME"] = str(STUDIO_HOME)
     try:
@@ -5249,7 +5071,6 @@ def desktop_capabilities(
         "supports_provision_desktop_auth": True,
         "supports_api_only": True,
         "supports_desktop_backend_ownership": True,
-        # Did the install finish and are the backend boot deps still there.
         "studio_install_ok": bool(state["ok"]),
         "studio_install_reason": state["reason"],
         # Null when nothing is installed yet. Older desktops ignore both keys.

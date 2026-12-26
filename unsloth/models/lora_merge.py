@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Densify FP8 bases for merge (PEFT's add raises on float8); round final merges so that they keep the LoRA: 16-bit weights
-as merged_16bit does, bitsandbytes weights on the grid they already have."""
-
 import contextvars
 import functools
 import math
@@ -124,8 +121,7 @@ def _densify_fp8_stack(experts, name, dtype):
 
 
 def _float32_stack(experts, name):
-    """In a final merge that keeps a light LoRA: replace a 16-bit or packed expert stack by its float32 weight.
-    Returns (what was there, the 16-bit dtype to round to), or None for any other parameter."""
+    """Returns (what was there, the 16-bit dtype to round to), or None if not replaced."""
     from ._qat_lora_merged_experts import is_lora_merged_expert_stack
     from .lora_rounding import keep_lora_enabled
 
@@ -217,8 +213,7 @@ def _peft_rounding_keeps_lora(layer, weight, adapters, safe_merge):
 
 
 def _bnb_merge(layer, merge_weight, adapters):
-    """Whether `layer`'s bitsandbytes base took the plain LoRA of `adapters`. `merge_weight(base, delta_rows,
-    key)` returns the merged packed weight, or None where PEFT has to merge."""
+    """`merge_weight(base, delta_rows, key)` returns the packed weight, or None where PEFT has to merge."""
     from .gguf_stream_merge import _float32_math, _lora_delta
     from .lora_rounding import keep_lora_enabled
 
@@ -258,8 +253,7 @@ def _merge_nf4(base, delta_rows, key):
 
 
 def merge_nf4_stack(weight, delta, layer):
-    """For unsloth_zoo's bitsandbytes expert stacks: new packed NF4 data of `weight` + `delta` [experts, rows, columns] in a
-    final merge of the PEFT layer `layer`, or None where the caller has to quantize the sum again."""
+    """None means the caller has to quantize the sum again; `delta` is [experts, rows, columns]."""
     from .lora_rounding import keep_lora_enabled, merge_bnb_4bit
 
     names, state = _FINAL_MERGE.get(), getattr(weight, "quant_state", None)
@@ -374,8 +368,6 @@ def _mark_dense_in_quant_config(model, names):
 
 
 def _patch_param_wrapper():
-    """LoRA on expert stacks merges in float32 and is rounded once. FP8 stacks become dense, `unmerge` puts the codes
-    back."""
     try:
         from peft.tuners.lora.layer import ParamWrapper
     except ImportError:  # PEFT before 0.17

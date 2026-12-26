@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Reuse `importlib.metadata.packages_distributions()` while `import unsloth` runs.
-
-transformers >= 5 and TRL >= 1 both scan every distribution at import. A repeat call returns a copy
-of the first result while sys.path, each entry's mtime and the distribution finders are unchanged:
-the same mtimes key importlib.metadata's own FastPath.lookup cache, so installs are still seen.
-Stdlib only: Studio loads this file by path, without running unsloth/__init__.py.
-"""
+"""Reuse packages_distributions() while `import unsloth` runs. Stdlib only: Studio loads this file by path."""
 
 import importlib.metadata as _metadata
 import os
@@ -64,7 +58,6 @@ def _close(wrapper):
 
 
 def install(owner = None):
-    """Returns a token for `uninstall`, else None. If `owner`'s import raises, the wrapper closes itself."""
     with _lock:
         original = getattr(_metadata, "packages_distributions", None)
         # Left by an earlier import that raised: never stack on it.

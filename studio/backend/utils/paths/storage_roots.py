@@ -231,6 +231,11 @@ def llama_slot_cache_root() -> Path:
     return cache_root() / "llama-slots"
 
 
+def vulkan_kernel_cache_root() -> Path:
+    """Dir llama-server keeps its translated Vulkan shaders in, for the next start."""
+    return cache_root() / "vulkan-kernels"
+
+
 def mlx_prompt_cache_root() -> Path:
     return cache_root() / "mlx-prompt-cache"
 

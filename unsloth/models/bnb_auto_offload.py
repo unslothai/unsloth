@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""A bitsandbytes 4-bit load that does not fit on the GPU loads again with offload_layers = "auto", as packed GGUF does."""
+"""Retries a bitsandbytes 4-bit load that does not fit on the GPU with offload_layers = "auto"."""
 
 import contextvars
 import functools
@@ -23,7 +23,6 @@ class BnbDoesNotFit(ValueError):
 
 
 def _may_offload(options):
-    """Whether this load is one offload_layers = "auto" takes, and the caller left the placement to Unsloth."""
     get = options.get
     if (
         get("load_in_4bit") is not True
@@ -41,7 +40,7 @@ def _may_offload(options):
         )
     ):
         return False
-    # offload_layers = 0 is a choice too. A config object may have been changed by the first try.
+    # offload_layers = 0 is a choice too; the first try may have changed a config object.
     taken = (
         "offload_layers",
         "block_swap_layers",
@@ -82,7 +81,6 @@ def _options(signature, args, kwargs):
 
 
 def offload_4bit_that_does_not_fit(load):
-    """Decorates from_pretrained: only a load that failed is looked at and repeated, every other one runs as before."""
     signature = inspect.signature(load)
 
     @functools.wraps(load)

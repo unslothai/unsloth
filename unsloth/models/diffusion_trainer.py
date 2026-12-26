@@ -93,8 +93,7 @@ class DiffusionTrainer(UnslothTrainer):
         if args is None:
             args = DiffusionConfig(output_dir = "outputs")
         elif not isinstance(args, DiffusionConfig):
-            # Not to_dict(): it masks every *_token field (eos_token "<EOS_TOKEN>", which SFTTrainer
-            # rejects) and serialises objects such as parallelism_config, which then get dropped.
+            # Not to_dict(): it masks *_token fields (eos_token becomes "<EOS_TOKEN>"), and SFTTrainer rejects the mask.
             args = DiffusionConfig(
                 **{
                     f.name: getattr(args, f.name)
@@ -195,8 +194,7 @@ class DiffusionTrainer(UnslothTrainer):
         return (loss, outputs) if return_outputs else loss
 
     def evaluation_loop(self, *args, **kwargs):
-        # A new noise draw moves the loss more than training does between two evaluations, so always score the same one.
-        # manual_seed reseeds every card: fork each one the model uses, or training's own noise changes.
+        # manual_seed reseeds every card, so fork each one the model uses.
         devices = {self.args.device, *(p.device for p in self.model.parameters())}
         if self.args.n_gpu > 1:  # DataParallel replicas draw their dropout on their own cards
             devices.update(torch.device(self.args.device.type, i) for i in range(self.args.n_gpu))

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# Public datasets as FastDecisionModel.build_dataset rows {state, questions, gold}, schema augmentation
-# and a mixture builder. Converters take plain dict rows, so they run offline.
-
 __all__ = [
     "DecisionSource",
     "SOURCES",

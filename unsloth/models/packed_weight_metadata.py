@@ -1,16 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 
 import functools
@@ -29,10 +18,8 @@ def weight_metadata(
     dtype,
     device = None,
 ):
-    """One-element stand-in (values are not real) while PEFT only reads metadata, else None: a real read decodes the
-    matrix. `device`: layer's card when blocks sit in host RAM. Sharded weights decode: PEFT needs their DTensor type."""
-    # A compiled layer must not read _READING: Dynamo guards on it, and a checkpoint recompute runs in autograd's thread,
-    # where it is unset. The recompute then compiled and ran another graph than its forward (CheckpointError).
+    """Values are not real: for PEFT metadata reads only."""
+    # Dynamo guards on _READING, unset in autograd's thread: a checkpoint recompute would run another graph.
     if torch.compiler.is_compiling():
         return None
     if not getattr(_READING, "depth", 0) or hasattr(packed, "device_mesh"):
@@ -57,7 +44,7 @@ def _metadata_only(original):
 
 
 def patch_peft_weight_metadata_reads():
-    """Only readers that never use a value: DoRA and the inits that factor the base weight run outside them."""
+    """Only readers that never use a value: DoRA and inits that factor the base weight run outside them."""
     try:
         from peft.tuners.lora import layer, model
         from peft.tuners.tuners_utils import BaseTunerLayer

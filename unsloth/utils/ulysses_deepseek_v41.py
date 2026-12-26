@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Context parallelism for Unsloth's DeepSeek-V4.1 (models/deepseek_v41).
-
-Its attention has one key / value head, so every rank keeps its own queries with all their heads and gets what they
-read: the keys and values of the window before its shard, and the compressed keys and values of every earlier token.
-Compression pools groups of tokens, so a shard holds whole groups (the manager's `align`)."""
+"""Each rank keeps its queries and gets earlier keys / values; a shard must hold whole compression groups."""
 
 import functools
 import math

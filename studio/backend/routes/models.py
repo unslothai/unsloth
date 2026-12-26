@@ -5131,11 +5131,18 @@ async def get_export_size(
     Returns nulls with HTTP 200 when the size can't be determined. The HF token
     (for gated repos) comes from the X-HF-Token header so it never hits URLs/logs.
     """
+    from hub.utils.host_paths import restore_inventory_handles
+    from models.inference import resolve_inventory_handle
+
+    model = resolve_inventory_handle(model)
     await _require_model_access_or_caller_token(model, _normalize_hf_token(hf_token))
     if is_local_path(model):
         if not _is_sizable_local_path(model):
             return ExportSizeResponse(
-                model = model, fp16_bytes = None, total_params = None, source = "unavailable"
+                model = restore_inventory_handles(model),
+                fp16_bytes = None,
+                total_params = None,
+                source = "unavailable",
             )
         resolved = model
     else:
@@ -5144,7 +5151,7 @@ async def get_export_size(
         _export_size_cached, resolved, hf_token
     )
     return ExportSizeResponse(
-        model = resolved,
+        model = restore_inventory_handles(resolved),
         fp16_bytes = fp16_bytes,
         total_params = total_params,
         source = source,
