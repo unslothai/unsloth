@@ -9148,6 +9148,19 @@ if [ "$_SETUP_EXIT" -ne 0 ]; then
     exit "$_SETUP_EXIT"
 fi
 
+# ── Opt-in: the other vendor's torch in its own venv (mixed NVIDIA+AMD hosts, #12248) ──
+# Last, so neither a failure nor Ctrl-C here can undo the main install.
+if [ "$SKIP_TORCH" = false ] && { [ "$OS" = "linux" ] || [ "$OS" = "wsl" ]; }; then
+    case "$(printf '%s' "${UNSLOTH_SECOND_VENDOR_TORCH:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+        1|true|yes|on)
+            step "torch" "second venv for the other GPU vendor"
+            _ensure_rocm_probe_env
+            "$VENV_DIR/bin/python" "$(dirname "$SETUP_SH")/install_second_torch.py" "$STUDIO_HOME" </dev/null \
+                || substep "[WARN] no second venv; the main install is unaffected." "$C_WARN"
+            ;;
+    esac
+fi
+
 # ── Tauri mode: done, skip shortcuts and auto-launch ──
 if [ "$TAURI_MODE" = true ]; then
     tauri_log "DONE" ""
