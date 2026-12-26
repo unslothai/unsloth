@@ -6860,6 +6860,7 @@ function Assert-VenvActivated {
 }
 
 # A version bump must update all 3 hashes and each Wheel/WheelSha256, as in install.ps1.
+# Hashes: https://github.com/astral-sh/uv/releases/download/<ver>/uv-<arch>-pc-windows-msvc.zip.sha256
 $UvPinnedVersion = "0.13.5"
 $UvPinnedAssets = @{
     "x86_64" = @{ Asset = "uv-x86_64-pc-windows-msvc.zip";  Sha256 = "A38B8D1902B7CFBC76B423BA1BB456F623F42064CDC72628B6075B89AFD1019A"
