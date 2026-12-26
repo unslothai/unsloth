@@ -324,6 +324,16 @@ def test_strix_halo_moe_switches(tmp_path, monkeypatch, arch):
     assert _moe(tmp_path, arch) == {}
 
 
+def test_strix_halo_moe_on_windows_as_shipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _moe(tmp_path, "lfm2moe") == MOE["lfm2moe"][1]
+    assert _moe(tmp_path, "lfm2moe", ["--fit", "on"]) == {}
+    assert _moe(tmp_path, "lfm2moe", backend = "vulkan") == {}
+    assert _moe(tmp_path, "qwen35moe") == {}
+    monkeypatch.setenv(GROUP, "off")
+    assert _moe(tmp_path, "lfm2moe") == {}
+
+
 def test_the_gfx11_switch_leaves_the_rdna4_cards_as_they_are(tmp_path):
     binary = _build(tmp_path, hip = (*STRIX_HIP, *FUSE))
     assert _run(binary) == ALL
