@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { stubFrames } from "./helpers/paced-frames.ts";
+import { page, stubFrames } from "./helpers/paced-frames.ts";
 
 type Draft = {
   draft: number | null;
@@ -19,12 +19,6 @@ type Draft = {
   };
 };
 
-const documentEvents = new EventTarget();
-Object.defineProperty(globalThis, "document", {
-  value: documentEvents,
-  configurable: true,
-  writable: true,
-});
 const teardown: (() => void)[] = [];
 test.afterEach(() => {
   for (const cleanup of teardown.splice(0)) cleanup();
@@ -307,13 +301,13 @@ test("a removed capture target releases its pointer through the document", () =>
   const held = mountDraft(0.5);
   held.render().sliderProps.onPointerDown(FINGER);
   held.render().sliderProps.onValueChange([0.7]);
-  documentEvents.dispatchEvent(Object.assign(new Event("lostpointercapture"), FINGER));
+  page.dispatchEvent(Object.assign(new Event("lostpointercapture"), FINGER));
   assert.deepEqual(held.commits, [0.7]);
   held.setOwned(0.7);
   held.render().sliderProps.onValueCommit([0.8]);
   assert.deepEqual(held.commits, [0.7, 0.8]);
   held.unmount();
-  documentEvents.dispatchEvent(Object.assign(new Event("lostpointercapture"), FINGER));
+  page.dispatchEvent(Object.assign(new Event("lostpointercapture"), FINGER));
   assert.deepEqual(held.commits, [0.7, 0.8]);
 });
 
@@ -391,6 +385,29 @@ test("a previewed drag keeps its last value with two pointers and when its row g
   held.unmount();
   assert.deepEqual(held.commits, [50, 60]);
 });
+
+for (const leave of ["pagehide", "visibilitychange"]) {
+  test(`a previewed drag stores its last value on ${leave} and goes on after it`, (t) => {
+    stubFrames(t);
+    const held = mountDraft(20, undefined, { preview: true });
+    const move = (next: number) => {
+      held.render().sliderProps.onValueChange([next]);
+      const stored = held.commits.at(-1);
+      if (stored !== undefined) held.setOwned(stored);
+    };
+    held.render().sliderProps.onPointerDown(FINGER);
+    move(50);
+    move(60);
+    assert.deepEqual(held.commits, [50]);
+    page.dispatchEvent(new Event(leave));
+    assert.deepEqual(held.commits, [50, 60], "main stored each move, so closing the tab kept the last one");
+    held.setOwned(60);
+    move(70);
+    move(80);
+    held.render().sliderProps.onLostPointerCapture(FINGER);
+    assert.deepEqual(held.commits, [50, 60, 70, 80]);
+  });
+}
 
 test("an unset value shown at its stand-in is stored once the user picks it", () => {
   const held = mountDraft(12, undefined, { stored: null });

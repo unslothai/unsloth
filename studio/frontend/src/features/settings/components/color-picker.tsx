@@ -12,7 +12,7 @@ import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ColorPickerIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /* ------------------------- HSV ↔ hex conversions ------------------------- */
 
@@ -95,7 +95,6 @@ export function ColorPickerSwatch({
 
   // Each colour restyles the whole page, so a drag moves its own thumb and paces the page.
   const paced = usePacedCommit();
-  useLayoutEffect(() => paced.end, [paced]);
 
   const emit = (next: Hsv) => {
     setHsv(next);

@@ -24,7 +24,8 @@ function RadixRoot({ asChild, children, onValueChange, onValueCommit, ...props }
 
 let scrolled: (event: Props) => void = () => {};
 Object.assign(globalThis, {
-  document: { addEventListener: (_type: string, listener: typeof scrolled) => (scrolled = listener) },
+  window: new EventTarget(),
+  document: { addEventListener: (type: string, listener: typeof scrolled) => type === "scroll" && (scrolled = listener) },
   requestAnimationFrame: () => 0,
 });
 

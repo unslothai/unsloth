@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadWithStubs, type StubElement } from "./helpers/module-stubs.ts";
-import { stubFrames } from "./helpers/paced-frames.ts";
+import { page, stubFrames } from "./helpers/paced-frames.ts";
 
 type Props = Record<string, (event: object) => void>;
 
@@ -133,6 +133,16 @@ test("hue, keys and closing the page keep the last colour", (t) => {
   held.area().onPointerMove(held.at(100, 50));
   held.unmount();
   assert.deepEqual(held.colors.slice(4), ["#0000ff", "#000080"]);
+});
+
+test("leaving the page during a colour drag keeps the last colour", (t) => {
+  stubFrames(t);
+  const { colors, area, at } = mountPicker();
+  area().onPointerDown(at(100, 0));
+  area().onPointerMove(at(100, 50));
+  assert.deepEqual(colors, ["#ff0000"]);
+  page.dispatchEvent(new Event("pagehide"));
+  assert.deepEqual(colors, ["#ff0000", "#800000"]);
 });
 
 test("a finger on the hue commits when it lifts, a scroll does not", (t) => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 // Up to here a drag still changes the page 10 times a second, so an ordinary computer keeps its live preview.
 export const LIVE_COST_MS = 100;
@@ -63,5 +63,16 @@ export function createPacedCommit() {
 }
 
 export function usePacedCommit() {
-  return useState(createPacedCommit)[0];
+  const [paced] = useState(createPacedCommit);
+  // Leaving the page runs no cleanup and stops the timers.
+  useLayoutEffect(() => {
+    window.addEventListener("pagehide", paced.end);
+    document.addEventListener("visibilitychange", paced.end);
+    return () => {
+      window.removeEventListener("pagehide", paced.end);
+      document.removeEventListener("visibilitychange", paced.end);
+      paced.end();
+    };
+  }, [paced]);
+  return paced;
 }
