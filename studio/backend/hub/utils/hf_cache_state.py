@@ -730,14 +730,17 @@ def purge_repo_cache_dirs(
 
 def scoped_delete_root(repo_type: str, repo_id: str, cache_path: Optional[str]) -> Optional[Path]:
     """None means cache_path is outside every known cache; the caller should reject."""
+    from utils.account_context import is_owner_context
     from utils.hf_cache_settings import get_hf_cache_paths
     from utils.paths.path_utils import is_network_or_device_path
     from utils.paths.storage_roots import share_outside_account
 
     if not cache_path:
         return Path(get_hf_cache_paths().hub_cache).resolve(strict = False)
-    if is_network_or_device_path(cache_path) and share_outside_account(
-        cache_path, *hf_cache_roots()
+    if (
+        not is_owner_context()
+        and is_network_or_device_path(cache_path)
+        and share_outside_account(cache_path, *hf_cache_roots())
     ):
         return None
     try:

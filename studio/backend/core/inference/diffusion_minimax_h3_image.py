@@ -33,6 +33,7 @@ from .windows_free_pages import make_room_for_load
 from . import diffusion_minimax_h3_image_split as h3_split
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_fast_load import mapped_upload
+from .diffusion_load_stop import raise_if_load_stopped
 from .stop_pacing import image_stop_enabled, stop_before_calls
 
 logger = get_logger(__name__)
@@ -5780,6 +5781,7 @@ def load_hosted_prequant_transformer(
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
     except Exception as exc:  # noqa: BLE001 - a hosted artifact is an optimisation: quantize on the fly instead
+        raise_if_load_stopped()
         if _is_download_cancelled(exc, cancel_event):
             raise
         if isinstance(exc, HostMemoryLoadError):

@@ -9,6 +9,7 @@ import os
 from typing import Any, Optional
 
 from .diffusion_families import IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME
+from .diffusion_load_stop import raise_if_load_stopped
 
 # Planner declined: the loader must not re-decide and fetch the artifact inline.
 PIPELINE_SEED_DECLINED = "__declined__"
@@ -276,6 +277,7 @@ def _denoiser_prequant_pipe_kwargs(
             )
         return {DENOISER_COMPONENT: module}
     except Exception as exc:  # noqa: BLE001 -- seeding is an optimisation, never a blocker
+        raise_if_load_stopped()
         from .diffusion_batched import HostMemoryLoadError, is_host_memory_error
 
         if isinstance(exc, HostMemoryLoadError):

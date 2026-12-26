@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from .diffusion_batched import host_memory_load_error, raise_if_host_memory_error
+from .diffusion_load_stop import raise_if_load_stopped
 
 MOE_SECOND_DENOISER = "transformer_2"
 
@@ -185,6 +186,7 @@ def denoiser_prequant_pipe_kwargs(
             )
         return seeded
     except Exception as exc:  # noqa: BLE001 -- seeding is an optimisation, never a blocker
+        raise_if_load_stopped()
         raise_if_host_memory_error(exc, fam, "denoiser")
         _warn(logger, "pipe_kwargs", exc)
         return {}

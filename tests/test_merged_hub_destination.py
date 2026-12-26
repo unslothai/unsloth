@@ -172,6 +172,7 @@ def saving(monkeypatch, tmp_path):
         _prewarm_base_model_hub_cache = lambda *args, **kwargs: None,
         get_model_name = lambda name: name,
         _merge_base_model_name = lambda name, load_in_4bit = True: name,
+        _gpt_oss_mxfp4_method = lambda model, method, token: None,
         _normalize_compressed_method = lambda method: None,
         _normalize_torchao_method = lambda method: None,
         _is_qwen3_5_vlm = lambda model: False,

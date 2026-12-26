@@ -56,6 +56,9 @@ _CONFIG_OVERRIDES: dict[str, Any] = {
 
 # The freed port can be taken before lemond binds it.
 _START_ATTEMPTS = 3
+_READY_POLL_S = 0.05
+# Windows retries a refused loopback connect every 0.5 s: asking again finds a new listener sooner.
+_CONNECT_WAIT_S = 0.05
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
     # Never a bare 10048, which can be a port. 10013: the holder has the wildcard address on Windows.
@@ -483,11 +486,11 @@ class LemonadeServer:
                 return False
             # The port was free until lemond bound it: send the key only to our own listener.
             owned = owned or (
-                _port_accepts(self.base_url)
+                _port_accepts(self.base_url, timeout = _CONNECT_WAIT_S)
                 and LlamaCppBackend._health_listener_is_ours(self._process, self.port)
             )
             if not owned:
-                time.sleep(0.25)
+                time.sleep(_READY_POLL_S)
                 continue
             try:
                 response = self._client.get(
@@ -497,7 +500,7 @@ class LemonadeServer:
                     return True
             except (*_TRANSPORT_ERRORS, httpx.TimeoutException):
                 pass
-            time.sleep(0.25)
+            time.sleep(_READY_POLL_S)
         return False
 
     def request(

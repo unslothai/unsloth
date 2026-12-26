@@ -340,7 +340,7 @@ from .diffusion_batched import (
     raise_if_host_memory_error,
 )
 from .diffusion_block_graph import compile_pipe_below_offload_hooks
-from .diffusion_load_stop import stops_between_layers
+from .diffusion_load_stop import raise_if_load_stopped, stops_between_layers
 from .diffusion_offload_prefetch import (
     cross_forward_render,
     cross_forward_step,
@@ -6467,7 +6467,7 @@ def _read_native_quant_from_hosted(
     local_files_only: bool = False,
     compute_dtype: Any = None,
 ) -> dict[str, Any]:
-    """All or nothing. Raises only HostMemoryLoadError, as the dense shards need more memory."""
+    """All or nothing. Raises only a cancel or HostMemoryLoadError, as the dense shards need more memory."""
     if spec is None:
         return {}
     try:
@@ -6516,6 +6516,7 @@ def _read_native_quant_from_hosted(
             out[component] = module
         return out
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the dense build
+        raise_if_load_stopped()
         raise_if_host_memory_error(exc, fam, "denoiser")
         logger.warning("video.native_hosted: hosted read skipped (%s)", exc)
         return {}
@@ -7063,10 +7064,12 @@ def _stage_denoiser_for_quant(
                 size = _module_dense_bytes(unit)
                 if size == 0 or moved_bytes + size > budget:
                     continue
+                raise_if_load_stopped()
                 unit.to(device)
                 staged.append(unit)
                 moved_bytes += size
         except Exception:
+            raise_if_load_stopped()
             # Put every moved unit, and a half-moved one, back on the host before the CPU fallback.
             transformer.to("cpu")
             clear_gpu_cache()
@@ -7080,6 +7083,7 @@ def _stage_denoiser_for_quant(
             )
         return staged
     except Exception as exc:  # noqa: BLE001 -- quantising on the host is slower, never wrong
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning("video.transformer_quant: staging on the card failed (%s)", exc)
         return []
@@ -7101,6 +7105,7 @@ def _host_quant_device(target: Any) -> Any:
 
 def _unstage_modules(modules: list) -> None:
     for module in modules:
+        raise_if_load_stopped()
         module.to("cpu")
     clear_gpu_cache()
 
