@@ -236,13 +236,13 @@ class CutReplies:
         text: str,
         stats: dict,
         *,
-        calls_in: Callable[[str], list[dict]],
+        calls_in: Callable[..., list[dict]],
         schemas: dict,
         ends: Container[str] = (),
         runs: Optional[int] = None,
     ) -> bool:
         """True if the next request resumes text (with thought: only after notes); tools in ends may run ended at a restart;
-        runs is how many calls of one reply run."""
+        runs is how many calls of one reply run; with it, calls_in takes whole = True to leave out a half-written call."""
         self.drops_last = False
         if self._refused:
             stats["finish_reason"], self._refused, self._per_token = "length", False, 0.0
@@ -300,13 +300,21 @@ class CutReplies:
                     stats.update(truncated = False, finish_reason = "tool_calls")
                     self.was_cut, self.stopped = True, 0
                     return self._ended(spent)
-        # A list whose rest cannot run (the calls ahead are all a reply may run) or only repeats calls ends here.
-        if has_room and runs and len(calls) > runs:
-            different = len({json.dumps(call["function"]) for call in calls[:-1]})
-            again = len(calls) - 1 - different >= runs and ends_in_cycle(said, len(said) // 2)
+        # A list whose rest cannot run (the whole calls are all a reply may run) or only repeats calls ends here.
+        if has_room and runs and len(calls) >= runs:
+            # Some formats read only the first call unless the last may be open.
+            whole = max(calls[:-1], self._typed(calls_in(said, whole = True)), key = len)
+            different, half = len({json.dumps(call["function"]) for call in whole}), len(said) // 2
+            again = (
+                len(whole) - different >= runs
+                and ends_in_cycle(said, half)
+                # The calls repeat, not the text of one long call.
+                and len(whole) - len(calls_in(said[:half])) > 1
+            )
             if different >= runs or again:
                 stats.update(truncated = False, finish_reason = "tool_calls")
-                self.was_cut, self.stopped, self.drops_last = True, 0, True
+                self.was_cut, self.stopped = True, 0
+                self.drops_last = len(whole) < len(calls)
                 return self._ended(spent)
         if not has_room:
             self._per_token = 0.0

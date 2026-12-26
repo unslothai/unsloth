@@ -1287,9 +1287,9 @@ def run_safetensors_tool_loop(
         ) and cut_replies.goes_on(
             content_accum,
             turn_stats,
-            calls_in = lambda text: parse_tool_calls_from_text(
+            calls_in = lambda text, whole = False: parse_tool_calls_from_text(
                 text,
-                allow_incomplete = auto_heal_tool_calls,
+                allow_incomplete = auto_heal_tool_calls and not whole,
                 enabled_tool_names = _enabled_names_gate,
             )
             if tool_protocol_active

@@ -929,3 +929,65 @@ def test_one_call_a_reply_ends_with_the_second(monkeypatch):
 
     ran, _ = writer.run(monkeypatch, reply = reply, disable_parallel_tool_use = True)
     assert [call["content"] for call in ran] == ["page 0"] and len(writer.prompts) == 2
+
+
+# Without an open last call the parser reads one call of a list in the format left out.
+_LISTED = [style for style in _WRITES if style != "fullwidth"]
+
+
+def _read(text, whole = False):
+    return parse_tool_calls_from_text(
+        text, allow_incomplete = not whole, enabled_tool_names = {"save_page"}
+    )
+
+
+def _answers_next(writer):
+    whole = writer.reply
+
+    def reply(**kwargs):
+        if kwargs["messages"][-1]["role"] in ("user", "tool") and len(writer.prompts) == 1:
+            writer.replies.pop(0)
+        return whole(**kwargs)
+
+    return reply
+
+
+@pytest.mark.parametrize("style", _LISTED)
+@pytest.mark.parametrize("before", [7, 8])
+def test_a_long_call_behind_all_that_run_is_not_written_on(monkeypatch, style, before):
+    last = [_call(style, _story(30))] * (8 - before) + [_call(style, _story(3000))]
+    writer = _Writer(["; ".join([_list_of_calls(style, before), *last]), "Done."], 4096)
+    ran, shown = writer.run(monkeypatch, reply = _answers_next(writer))
+    texts = [call["content"].strip() for call in ran]
+    assert texts == [*(f"page {n}" for n in range(before)), _story(30)][:8]
+    assert len(writer.prompts) == 2 and shown[-1] == "Done."
+
+
+@pytest.mark.parametrize("style", _WRITES)
+def test_a_whole_call_ahead_of_one_that_repeats_its_own_text_is_kept(monkeypatch, style):
+    calls = [_call(style, "page 0")] * 10 + [_call(style, "page 1")]
+    text = "; ".join([*calls, _call(style, "<tr><td>0</td></tr>\n" * 3000)])
+    cut = CutReplies(4096)
+    stats = {"truncated": True, "usage": {"prompt_tokens": 1000, "completion_tokens": 3096}}
+    cut.goes_on(
+        text[:12000],
+        stats,
+        calls_in = _read,
+        schemas = {},
+        runs = 8,
+    )
+    assert stats.get("finish_reason") != "tool_calls" and not cut.drops_last
+
+
+@pytest.mark.parametrize("style", _LISTED)
+def test_a_list_cut_behind_its_last_call_that_runs_loses_none(style):
+    cut = CutReplies(4096)
+    stats = {"truncated": True, "usage": {"prompt_tokens": 1000, "completion_tokens": 3096}}
+    assert not cut.goes_on(
+        _list_of_calls(style, 8),
+        stats,
+        calls_in = _read,
+        schemas = {},
+        runs = 8,
+    )
+    assert stats["finish_reason"] == "tool_calls" and not cut.drops_last
