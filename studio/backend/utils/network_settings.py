@@ -265,14 +265,17 @@ def apply_network_settings(settings: Optional[NetworkSettings] = None) -> None:
         _capture_inherited_env()
         settings = settings or get_network_settings()
         if _write_env(_proxy_env(settings)):
-            _refresh_clients()
+            _refresh_clients(settings.proxy_mode)
 
 
-def _refresh_clients() -> None:
+def _refresh_clients(mode: str) -> None:
+    from utils.auth_safe import CurrentProxyHandler
     global _refresh_failed
     for refresh in (
         _keep_modelscope_direct,
-        lambda: urllib.request.install_opener(None),
+        lambda: urllib.request.install_opener(
+            urllib.request.build_opener(CurrentProxyHandler()) if mode == CUSTOM else None
+        ),
         _drop_hub_client,
         _drop_relay_clients,
         _rebuild_provider_clients,

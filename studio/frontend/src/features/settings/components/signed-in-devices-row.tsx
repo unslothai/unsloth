@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
+import { refreshSession } from "@/features/auth";
 import { useLocale, useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { type ReactElement, useCallback, useEffect, useState } from "react";
@@ -26,10 +27,15 @@ export function SignedInDevicesRow(): ReactElement {
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
-    const { sessions } = await settingsRequest<{ sessions: SignedInDevice[] }>(
-      "/api/auth/sessions",
-      t("settings.general.devices.loadError"),
-    );
+    const list = () =>
+      settingsRequest<{ sessions: SignedInDevice[] }>(
+        "/api/auth/sessions",
+        t("settings.general.devices.loadError"),
+      );
+    let { sessions } = await list();
+    if (sessions.length && !sessions.some((d) => d.current) && await refreshSession()) {
+      ({ sessions } = await list());
+    }
     setDevices(sessions.sort((a, b) => Number(b.current) - Number(a.current)));
   }, [t]);
 
@@ -67,6 +73,7 @@ export function SignedInDevicesRow(): ReactElement {
     return device.browser ?? device.system ?? t("settings.general.devices.unknown");
   };
 
+  const identified = devices?.some((device) => device.current);
   const others = devices?.filter((device) => !device.current && !device.desktop) ?? [];
 
   return (
@@ -76,7 +83,7 @@ export function SignedInDevicesRow(): ReactElement {
         description={t("settings.general.devices.description")}
         disclosure={{ open, onToggle: () => setOpen((shown) => !shown) }}
       >
-        {open && others.length > 1 && devices?.some((device) => device.current) ? (
+        {open && identified && others.length > 1 ? (
           <Button
             variant="outline"
             size="sm"
@@ -106,7 +113,7 @@ export function SignedInDevicesRow(): ReactElement {
                       : null}
                 </span>
               </div>
-              {device.current || device.desktop ? null : (
+              {!identified || device.current || device.desktop ? null : (
                 <Button
                   variant="outline"
                   size="sm"

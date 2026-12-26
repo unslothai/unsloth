@@ -169,7 +169,7 @@ export function NetworkSection(): ReactElement | null {
               setDraft={setAddress}
               placeholder="http://proxy.example.com:8080"
               disabled={disabled}
-              onSave={(url) => save({ proxy_mode: "custom", proxy_url: url })}
+              onSave={(url) => save({ proxy_mode: url ? "custom" : "system", proxy_url: url })}
             />
           </SettingsRow>
           <SettingsRow

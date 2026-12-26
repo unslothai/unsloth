@@ -29,12 +29,12 @@ from typing import Any, Callable, Iterable, Iterator
 
 # An importlib spec load prepares no path, so put studio/ on sys.path.
 if __package__:
-    from .backend.utils.auth_safe import AuthSafeRedirectHandler
+    from .backend.utils.auth_safe import AuthSafeRedirectHandler, CurrentProxyHandler
 else:
     _STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
     if _STUDIO_DIR not in sys.path:
         sys.path.insert(0, _STUDIO_DIR)
-    from backend.utils.auth_safe import AuthSafeRedirectHandler
+    from backend.utils.auth_safe import AuthSafeRedirectHandler, CurrentProxyHandler
 
 _FILELOCK_CLASSES: tuple[Any, Any] | None = None
 
@@ -348,21 +348,8 @@ def auth_headers(ops: ModuleOps, url: str | None = None) -> dict[str, str]:
     return headers
 
 
-class _CurrentProxyHandler(urllib.request.ProxyHandler):
-    """Reads the proxies per request: the backend imports this module and can change them later."""
-
-    def __init__(self) -> None:
-        super().__init__({})
-
-    def _open(self, req: urllib.request.Request) -> Any:
-        proxy = urllib.request.getproxies().get(req.type)
-        return self.proxy_open(req, proxy, req.type) if proxy else None
-
-    http_open = https_open = _open
-
-
 _CrossHostAuthStrippingRedirectHandler = AuthSafeRedirectHandler
-_URL_OPENER = urllib.request.build_opener(_CurrentProxyHandler(), AuthSafeRedirectHandler())
+_URL_OPENER = urllib.request.build_opener(CurrentProxyHandler(), AuthSafeRedirectHandler())
 
 
 def github_api_headers(ops: ModuleOps, url: str | None = None) -> dict[str, str]:

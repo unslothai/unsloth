@@ -189,6 +189,30 @@ def test_requests_follow_the_proxy_and_none_does_not(serve, name):
     assert len(second.seen) == 1 and not proxy.seen
 
 
+@pytest.mark.parametrize("name", ["urllib", "engines", "downloads"])
+def test_ipv6_bypass_uses_the_destination_host(monkeypatch, name):
+    from utils.auth_safe import auth_safe_open
+
+    custom("http://proxy.example:3128", ["[2001:db8::1]"])
+    fetch = (
+        (lambda url: auth_safe_open(url, timeout = 5)) if name == "downloads" else _fetchers()[name]
+    )
+
+    def record(_self, request):
+        raise RuntimeError(request.host)
+
+    monkeypatch.setattr(urllib.request.HTTPHandler, "http_open", record)
+    for host, expected in (
+        ("[::1]", "[::1]:8080"),
+        ("[2001:db8::1]", "[2001:db8::1]:8080"),
+        ("[2001:db8::2]", "proxy.example:3128"),
+    ):
+        url = f"http://{host}:8080/"
+        with pytest.raises(RuntimeError) as error:
+            fetch(url)
+        assert str(error.value) == expected
+
+
 def test_the_password_is_sealed_masked_and_never_logged(caplog):
     from storage.studio_db import get_app_setting
 

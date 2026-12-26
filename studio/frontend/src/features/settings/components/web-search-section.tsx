@@ -121,7 +121,10 @@ export function WebSearchSection({
                 disabled={busy || sites === null || sites.trim() === savedSites}
                 onClick={() =>
                   void save({
-                    blocked_sites: (sites ?? "").split(/[\s,]+/).filter(Boolean),
+                    blocked_sites: (sites ?? "")
+                      .split(/\s+/)
+                      .flatMap((site) => site.includes("://") ? [site] : site.split(","))
+                      .filter(Boolean),
                   }).then((saved) => saved && setSites(null))
                 }
               >
