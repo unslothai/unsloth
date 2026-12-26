@@ -6,7 +6,6 @@ from __future__ import annotations
 import functools
 import json
 import math
-import re
 import subprocess
 import tempfile
 import threading
@@ -460,34 +459,18 @@ def _same_placement(on_cpu: bool, entry: AudioCppModel, force_cpu: bool) -> bool
 
 
 _CPU_RETRY_CODES = frozenset({"out_of_memory", "gpu_unavailable"})
-_EXPERT_TENSOR = re.compile(r"^blk\.(\d+)\..*_exps\.")
 
 
-def _moe_layers(entry: AudioCppModel, model_path: str) -> int:
-    """The runtime rejects a CPU layer count above the model's own; count them from the file."""
-    from gguf import GGUFReader
-
-    path = Path(model_path)
-    if path.is_dir():
-        path = next(path.rglob(Path(entry.variant.main_file).name))
-    names = (tensor.name for tensor in GGUFReader(path, "r").tensors)
-    return len({match.group(1) for match in map(_EXPERT_TENSOR.match, names) if match})
-
-
-def _with_experts_in_ram(
-    entry: AudioCppModel, served: AudioCppModel, model_path: str
-) -> Optional[AudioCppModel]:
-    if not offload_options(entry):
-        return None
-    try:
-        layers = _moe_layers(entry, model_path)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("audio.cpp: could not count the MoE layers of %s: %s", entry.id, exc)
-        return None
-    if not layers:
+def _with_experts_on_disk(entry: AudioCppModel, served: AudioCppModel) -> Optional[AudioCppModel]:
+    """The GPU keeps a small cache of experts and reads the rest from the model file."""
+    if "disk_experts" not in offload_options(entry):
         return None
     options = dict(served.model_options or {})
-    session = {**dict(options.get("session_options") or {}), "moe_cpu_expert_layers": layers}
+    # Older runtimes know only the family-prefixed name, not ``moe_disk_experts``.
+    session = {
+        **dict(options.get("session_options") or {}),
+        f"{entry.family}.disk_experts": True,
+    }
     return replace(served, model_options = {**options, "session_options": session})
 
 
@@ -517,17 +500,17 @@ def _start_server(
         ):
             raise
     if failure.code == "out_of_memory" and not _training_active():
-        offloaded = _with_experts_in_ram(entry, served, model_path)
+        offloaded = _with_experts_on_disk(entry, served)
         if offloaded is not None:
             logger.warning(
-                "audio.cpp: %s does not fit on the GPU; moving its experts to RAM", entry.id
+                "audio.cpp: %s does not fit on the GPU; reading its experts from disk", entry.id
             )
             try:
                 return start(offloaded, False)
             except AudioCppUnavailableError as exc:
                 if cancel_event.is_set():
                     raise
-                logger.warning("audio.cpp: %s failed with its experts in RAM: %s", entry.id, exc)
+                logger.warning("audio.cpp: %s failed with its experts on disk: %s", entry.id, exc)
     logger.warning("audio.cpp: %s could not start on the GPU; retrying on the CPU", entry.id)
     return start(served, True)
 
