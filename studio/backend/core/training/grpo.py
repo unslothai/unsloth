@@ -344,10 +344,11 @@ def _root_or_pi_number(text: str):
     if not any(mark in text for mark in markers):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
-    lines = reversed(text.replace("\N{MINUS SIGN}", "-").splitlines())
-    line = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
-    answer = _without_unit_exponents(line)
-    removed_unit = answer != line
+    text = text.replace("\N{MINUS SIGN}", "-")
+    plain = _without_unit_exponents(text)
+    lines = reversed(plain.splitlines())
+    answer = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
+    removed_unit = plain != text
     if removed_unit:
         answer = _re.sub(_UNIT_SPACE, " ", answer)
     answer = answer.strip().rstrip(".,").strip()
