@@ -237,7 +237,6 @@ test("a legacy run's reasoning rows still close without phase brackets", async (
   assert.equal(planning.state, "complete");
 });
 
-// The released loop writes no event between the audit and synthesis calls.
 test("consecutive legacy calls close each other, leaving one spinner", async () => {
   reset();
   ingest(run({ status: "running" }));
@@ -314,7 +313,7 @@ test("the header summary never reads 0 sources or 0 actions", () => {
       ],
       sources: [],
     }),
-    // Names the step actually running; run.steps is not the plan, so there is no denominator.
+    // run.steps is not the plan, so there is no denominator.
     "12s · step 2",
   );
   assert.equal(
@@ -471,7 +470,6 @@ test("an aborted watcher ends without yielding again", async () => {
 });
 
 test("a dropped phase.ended does not leave the previous row spinning", () => {
-  // _note_phase writes phase.ended best-effort, so a new phase has to close the old row too.
   reset();
   ingest(run());
   ingest(

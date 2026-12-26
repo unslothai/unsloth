@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""packed_block_mask: same additive mask as the old build, with ~3 bytes per element at peak, not ~14."""
 
 import weakref
 
@@ -20,7 +19,7 @@ def _reference_block_mask(
     sliding_window = None,
     is_causal = True,
 ):
-    """The pre-change build (fp32 ones + triu, int64 distances, two masked_fill copies)."""
+    """The old mask build, used as the reference."""
     block = torch.zeros((length, length), dtype = dtype, device = device)
     if is_causal:
         upper = torch.triu(torch.ones((length, length), device = device), diagonal = 1).bool()
@@ -33,7 +32,7 @@ def _reference_block_mask(
 
 
 class _PeakBytes(TorchDispatchMode):
-    """Peak live bytes of storages created inside the mode (freed on last tensor reference)."""
+    """Peak live bytes of storages created inside the mode."""
 
     def __init__(self):
         super().__init__()
@@ -140,6 +139,6 @@ def test_windowed_mask_transient_bytes(is_causal):
             mask = build(length, **kwargs)
             del mask
         peaks[name] = mode.peak / length**2
-    # Result (2 bytes) + one bool band (1 byte); the old build peaked near 13 bytes per element.
+    # 2-byte result + 1-byte bool band.
     assert peaks["head"] <= 3.01, peaks
     assert peaks["base"] >= 3 * peaks["head"], peaks

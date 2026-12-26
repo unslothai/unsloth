@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGML_CUDA_MMQ_FEW_MULTI reaches the llama-server child that load_model spawns for Muse Glimmer + DFlash2 on one
-CUDA GPU (the vision launch and its text-only retry), and nothing else changes in that plan."""
-
 from __future__ import annotations
 
 import json
@@ -104,7 +101,13 @@ def test_only_env_changes(plans):
     on = {
         k: v
         for k, v in (plans["m32"]["env_added"] or {}).items()
-        if k not in (KEY, "LLAMA_DEV_TOPK_NUCLEUS", "LLAMA_SERVER_LM_TAIL_MERGE")
+        if k
+        not in (
+            KEY,
+            "LLAMA_DEV_TOPK_NUCLEUS",
+            "LLAMA_SERVER_LM_TAIL_MERGE",
+            "LLAMA_SERVER_PROMPT_SHARE",
+        )
     }
     assert on == dict(plans["m32_stock"]["env_added"] or {})
     assert H.summary({**plans["m32"], "env_added": {}}) == H.summary(

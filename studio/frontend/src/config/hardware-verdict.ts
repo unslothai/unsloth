@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Import-free so it is testable: env.ts reaches import.meta.env, which only vite can load.
+// Keep import-free for tests.
 
 export type HealthVerdict = {
   chat_only?: boolean;
   chat_only_reason?: string | null;
   chat_only_detail?: string | null;
-  /** The repair a closed AMD device node needs, when it fully explains the verdict. */
   chat_only_hint?: string | null;
   hardware_detecting?: boolean;
   hardware_detection_deferred?: boolean;
@@ -24,7 +23,6 @@ export function isProvisionalVerdict(data: HealthVerdict): boolean {
   return data.hardware_detecting === true;
 }
 
-/** A deferred probe has not started; an explicit hardware-dependent operation can request it. */
 export function isDetectionDeferred(data: HealthVerdict): boolean {
   return data.hardware_detection_deferred === true;
 }
@@ -35,17 +33,15 @@ export function trainsOnCpu(chatOnlyReason: string | null, cpuTraining: boolean)
   return chatOnlyReason === "no_gpu" && cpuTraining;
 }
 
-/** A provisional reply keeps the previous values: its chat_only would tell a GPU host it has none. */
+/** A provisional chat_only would tell a GPU host it has none. */
 export function resolveVerdict(
   data: HealthVerdict,
   previous: ResolvedVerdict,
 ): ResolvedVerdict {
   if (isDetectionDeferred(data)) {
-    // Keep a conservative value, but detectionDeferred marks it unmeasured for feature gates.
     return {
       chatOnly: data.chat_only ?? true,
       chatOnlyReason: data.chat_only_reason ?? previous.chatOnlyReason,
-      // The detail belongs to its reason; never keep a stale one beside a new reason.
       chatOnlyDetail:
         data.chat_only_reason === undefined
           ? previous.chatOnlyDetail
@@ -65,7 +61,6 @@ export function resolveVerdict(
   };
 }
 
-/** These pages gate entry on hardware, so an actual visit must start a deferred probe. */
 export function routeNeedsHardware(pathname: string): boolean {
   return ["/studio", "/export", "/video"].some(
     (base) => pathname === base || pathname.startsWith(base + "/"),
@@ -75,7 +70,6 @@ export function routeNeedsHardware(pathname: string): boolean {
 const HARDWARE_PAGE_KEY = "unsloth_hardware_page_opened_at";
 const LATELY_MS = 3 * 24 * 60 * 60 * 1000;
 
-/** Notes that a page that needs the hardware was opened. */
 export function noteHardwarePageOpened(now: number = Date.now()): void {
   try {
     localStorage.setItem(HARDWARE_PAGE_KEY, String(now));
@@ -84,7 +78,6 @@ export function noteHardwarePageOpened(now: number = Date.now()): void {
   }
 }
 
-/** Whether such a page was opened in the last days, so its next first click should find the check done. */
 export function hardwarePageOpenedLately(now: number = Date.now()): boolean {
   try {
     const age = now - Number(localStorage.getItem(HARDWARE_PAGE_KEY) ?? Number.NaN);

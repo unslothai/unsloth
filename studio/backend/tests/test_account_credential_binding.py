@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An API key binds the account it was validated for; a deactivated account keeps the host closed until deleted."""
-
 import asyncio
 import secrets
 
@@ -139,7 +137,7 @@ def test_status_reports_full_access_with_a_deactivated_account(auth_db):
 
 
 def test_the_owner_login_id_needs_no_account_lookup(auth_db, monkeypatch):
-    """The owner's username is reserved, so its id is constant; a managed name must be resolved because it can be reused."""
+    """The owner's username is reserved, so its id is fixed; managed names can be reused."""
     from routes import auth as auth_routes
 
     alice = _managed("alice")
@@ -155,7 +153,7 @@ def test_the_owner_login_id_needs_no_account_lookup(auth_db, monkeypatch):
 
 
 def test_a_token_that_fails_to_verify_binds_nothing(auth_db):
-    """Publishing the unverified ``sub`` claim into the request ContextVar before the signature check binds an account the caller never proved."""
+    """Binding the unverified sub before the signature check binds an account the caller never proved."""
     alice = _managed("alice")
     forged = jwt.encode({"sub": alice["username"]}, secrets.token_urlsafe(48), algorithm = "HS256")
 

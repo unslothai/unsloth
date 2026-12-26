@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An explicit ``fast`` LTX-2.3 single-file load stays resident when it fits, whatever the speed mode."""
-
 import json
 import struct
 import sys
@@ -79,7 +77,6 @@ def test_fast_still_offloads_when_resident_would_not_fit():
 
 
 def test_fast_reserve_never_drops_below_two_gib():
-    """Half the reserve on a small card would be 1 GiB; the floor keeps the old 2 GiB."""
     small = DeviceMemory("cuda", "cuda", "discrete_vram", 12_000, 12_000)
     fits = plan_diffusion_memory(
         target = _target(),
@@ -131,7 +128,6 @@ class _Planned(Exception):
 
 
 def _plan_inputs_for_single_file_load(monkeypatch, tmp_path, speed_mode, free_mib):
-    """Drive ``load_pipeline`` for the LTX-2.3 single file up to its first memory plan; return that plan's inputs."""
     import core.inference.diffusion_te_prequant as te_prequant
     import core.inference.video as vid
 
@@ -236,7 +232,6 @@ def test_fast_that_offloaded_is_recorded_as_a_fallback_naming_the_policy():
 
 
 def test_resident_proof_uses_the_budget_fast_was_placed_with(monkeypatch):
-    """Auto precision keeps bf16 only on a proven fit; a fast plan placed resident under its own budget is one."""
     import core.inference.diffusion_memory as dm
     from core.inference.diffusion import _plan_proves_resident
 

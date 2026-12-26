@@ -22,6 +22,7 @@ import { CodeToggleIcon } from "@/components/assistant-ui/code-toggle-icon";
 import {
   type AttachmentVideoPart,
 } from "@/components/assistant-ui/attachment-selection";
+import { keepsOriginal, sentFile, sentText } from "@/components/assistant-ui/sent-attachment-file";
 import {
   type AttachmentSource,
   useAttachmentSource,
@@ -36,7 +37,6 @@ import {
   type AttachmentText,
   ArtifactHtmlFrame,
   attachmentAudioSrc,
-  attachmentBodyText,
   attachmentTextLanguage,
   countAttachmentTextLines,
   parseAttachmentText,
@@ -250,9 +250,20 @@ const ViewButton: FC<{
   </Tooltip>
 );
 
-const AttachmentTextDialog: FC<
-  PropsWithChildren<{ source: AttachmentSource; redactFromReload?: boolean }>
-> = ({ children, source, redactFromReload = false }) => {
+type TextDialogProps = PropsWithChildren<{ source: AttachmentSource; redactFromReload?: boolean }>;
+
+const SentTextDialog: FC<TextDialogProps> = (props) => {
+  const messageId = useAuiState(({ message }) => message.id);
+  const attachmentId = useAuiState(({ attachment }) => attachment.id);
+  return <AttachmentTextDialog {...props} asFile={() => sentFile(props.source, messageId, attachmentId)} />;
+};
+
+const AttachmentTextDialog: FC<TextDialogProps & { asFile?: () => Promise<File> }> = ({
+  children,
+  source,
+  redactFromReload = false,
+  asFile = () => Promise.resolve(source.file ?? sentText(source)),
+}) => {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [opened, setOpened] = useState(false);
@@ -290,15 +301,6 @@ const AttachmentTextDialog: FC<
       truncated && "preview truncated",
     );
   }, [state.status, ready, preview, source, truncated]);
-  const { file, text: sentText } = source;
-  const load = file
-    ? () => Promise.resolve<Blob>(file)
-    : ready && !ready.label && sentText !== undefined
-      ? () =>
-          Promise.resolve(
-            new Blob([attachmentBodyText(sentText)], { type: source.contentType || "text/plain" }),
-          )
-      : undefined;
 
   let body: ReactNode;
   if (!ready) {
@@ -350,7 +352,7 @@ const AttachmentTextDialog: FC<
       media={false}
       noun="file"
       redactFromReload={redactFromReload}
-      load={load}
+      asFile={asFile}
       extra={
         <>
           <ScaleMenu
@@ -545,9 +547,10 @@ const AttachmentPreviewBody: FC<PropsWithChildren<{ source: AttachmentSource; re
     return children;
   }
 
+  const TextDialog = keepsOriginal(source) ? SentTextDialog : AttachmentTextDialog;
   return (
-    <AttachmentTextDialog source={source} redactFromReload={redactFromReload}>
+    <TextDialog source={source} redactFromReload={redactFromReload}>
       {children}
-    </AttachmentTextDialog>
+    </TextDialog>
   );
 };

@@ -347,6 +347,19 @@ def test_a_refused_run_says_why(studios, change, asked, code, said):
     assert "fail" in change or all(request.method == "GET" for request in studios.sent)
 
 
+def test_a_model_swapped_while_the_request_uploads_draws_nothing(studios, monkeypatch):
+    send = remote_unsloth_images.RemoteImageRun._send
+
+    async def swapped(run):
+        studios.engine.model = {**LOADED, "gguf_filename": "z-image-base-Q4_K_M.gguf"}
+        return await send(run)
+
+    monkeypatch.setattr(remote_unsloth_images.RemoteImageRun, "_send", swapped)
+    response = _generate(studios)
+    assert response.status_code == 400 and "image model changed" in response.json()["detail"]
+    assert studios.engine.calls == [] and not _files(studios, False)
+
+
 def test_a_silent_computer_never_delays_the_list(studios):
     async def silent(request):
         await asyncio.sleep(1.5)

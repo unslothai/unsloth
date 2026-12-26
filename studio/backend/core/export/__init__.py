@@ -5,7 +5,6 @@
 
 from .orchestrator import ExportOrchestrator, get_export_backend
 
-# Expose ExportOrchestrator as ExportBackend for backward compat
 ExportBackend = ExportOrchestrator
 
 __all__ = [

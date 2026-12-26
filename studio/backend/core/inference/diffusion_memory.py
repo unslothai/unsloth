@@ -26,6 +26,7 @@ import threading
 import weakref
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional
+from . import card_room_ahead
 from .host_pinning import consume_cuda_error, host_pinning_allowed
 from .diffusion_te_embed_host import merge_tied_token_tables
 from .rocm_bf16 import is_rocm_torch
@@ -121,6 +122,7 @@ def _resolve_host_memory_reclaimer() -> Optional[Callable[[], None]]:
 
 OFFLOAD_KEEP_CPU_ENV = "UNSLOTH_DIFFUSION_OFFLOAD_KEEP_CPU"
 _KEEP_ATTR = "_unsloth_offload_keep_cpu"
+_EVICTS_ATTR = "_unsloth_offload_evicts"
 # diffusion_vae_upcast.DTYPE_ONLY_TO_ATTR
 _DTYPE_ONLY_TO_ATTR = "_unsloth_dtype_only_to"
 
@@ -278,6 +280,17 @@ def _wrap_cpu_offload_hooks(
                     type(module).__name__,
                     exc,
                 )
+    vae = components.get("vae")
+    vae_hook = getattr(vae, "_hf_hook", None)
+    if getattr(vae_hook, _KEEP_ATTR, False):
+        # The stock hook offloads the denoiser only: an edit's encode ran beside the text encoder, which leaves before
+        # the denoise anyway.
+        others = [
+            h
+            for h in getattr(pipe, "_all_hooks", None) or ()
+            if h.model is not vae and h is not vae_hook.prev_module_hook
+        ]
+        setattr(vae_hook, _EVICTS_ATTR, others)
     return wrapped
 
 
@@ -1145,6 +1158,13 @@ def _wrap_cpu_offload_hook(
         return out
 
     def _pre_forward(mod: Any, *args: Any, **kwargs: Any) -> Any:
+        evicted = [other for other in getattr(hook, _EVICTS_ATTR, ()) if _on_device(other.model)]
+        for other in evicted:
+            other.offload()
+        if evicted:
+            # the VAE and its latents must not settle in the encoder's chunks: the denoiser needs those whole
+            from accelerate.utils.memory import clear_device_cache
+            clear_device_cache()
         # `host` gate: an all-subclass module (torchao) never fills `version`, so would rescan every forward.
         onload = not version and not buffer_version and bool(host or buffer_host)
         if onload:
@@ -1868,9 +1888,12 @@ def _cuda_memory_reading(
         import torch
 
         # Not torch.cuda.mem_get_info: ROCm over-reports free memory on Linux and Windows.
-        from utils.hardware import trusted_mem_get_info
+        from utils.hardware import rocm_windows_apu_own_memory, trusted_mem_get_info
 
         free, total = trusted_mem_get_info() if ordinal is None else trusted_mem_get_info(ordinal)
+        own = rocm_windows_apu_own_memory(None if ordinal is None else f"cuda:{ordinal}")
+        if own is not None:
+            free, total = min(free, own[0]), own[1]
         kind = "discrete_vram"
         try:
             # Current device, not 0: mem_get_info reports the current one.
@@ -1881,6 +1904,8 @@ def _cuda_memory_reading(
                 kind = "unified_memory"  # e.g. Jetson / integrated SoC
         except Exception:
             pass
+        # Taken early for the load that asks: it fills it itself.
+        free = min(total, free + card_room_ahead.held_bytes())
         free_mib, total_mib = int(free // (1024 * 1024)), int(total // (1024 * 1024))
         # ROCm APUs over-report free (free == total on Windows HIP): never credit host memory.
         if kind == "unified_memory" and not _torch_is_rocm(torch):
@@ -1889,10 +1914,41 @@ def _cuda_memory_reading(
                 return commit[0], commit[1], kind, WINDOWS_COMMIT_CREDIT
             free_mib, total_mib = _unified_reclaimable_memory_mib(free_mib, total_mib)
         if kind == "unified_memory" and apu_pool_is_card():
+            free_mib, total_mib = _windows_apu_share_or_no_room(free_mib, total_mib, ordinal)
             kind = "discrete_vram"
         return free_mib, total_mib, kind, None
     except Exception:
         return None, None, "discrete_vram", None
+
+
+def windows_apu_share_mib(ordinal: Optional[int] = None) -> Optional[tuple[int, int]]:
+    """(free, usable size) in MiB of the memory a Radeon that shares the RAM can really use under Windows. The driver
+    names more: past this limit it hands memory out, and the first use of it ends the process (#24653). None elsewhere."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from core.inference.llama_cpp import _windows_hip_shared_cap_share
+        from utils.hardware import rocm_windows_apu_card_bytes, rocm_windows_apu_own_memory
+
+        device = None if ordinal is None else f"cuda:{ordinal}"
+        card = rocm_windows_apu_card_bytes(_windows_hip_shared_cap_share(), device)
+        own = rocm_windows_apu_own_memory(device)
+        if card is not None and own is not None:
+            card = (min(card[0], own[0]), min(card[1], own[1]))
+    except Exception:  # noqa: BLE001 - an optional reading
+        return None
+    return None if card is None else (card[0] >> 20, card[1] >> 20)
+
+
+def _windows_apu_share_or_no_room(
+    free_mib: Optional[int],
+    total_mib: Optional[int],
+    ordinal: Optional[int] = None,
+) -> tuple[Optional[int], Optional[int]]:
+    """``windows_apu_share_mib`` of a load that relies on it: unreadable means no room, not the driver's larger number."""
+    if sys.platform != "win32":
+        return free_mib, total_mib
+    return windows_apu_share_mib(ordinal) or (0, total_mib)
 
 
 WINDOWS_COMMIT_CREDIT = "windows_commit"
@@ -2903,6 +2959,33 @@ def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
     return budget is not None and 0 <= denoiser <= budget
 
 
+def dense_denoiser_exceeds_host_ram(
+    plan: Any,
+    int8_mib: int,
+    reclaimable_host_mib: int = 0,
+) -> bool:
+    """Whether the 16-bit denoiser of ``plan`` leaves the card and is larger than the free host RAM (parts of it are
+    then read from the disk in every step), while its int8 build of ``int8_mib`` can be page-locked. Encoders that also
+    leave the card count when they can be locked. RAM that holds the weights unlocked is no reason: 16 bits is as fast
+    as int8 there. An unsized plan answers False."""
+    if plan is None or plan_keeps_transformer_resident(plan):
+        return False
+    try:
+        if plan.device_memory.is_unified or _model_offload_fits_quantised(plan):
+            return False
+        est = plan.estimates
+        companions = int(est["companion_dense_mib"])
+        denoiser = int(est["model_dense_mib"]) - companions
+        lockable = _pin_budget_after_unload_mib(reclaimable_host_mib)
+        free = _pin_available_mib(int(_available_system_memory_mib())) + int(reclaimable_host_mib)
+    except Exception:  # noqa: BLE001 - unsized: nothing shows that the disk is read
+        return False
+    if denoiser <= 0 or lockable is None or int8_mib > lockable:
+        return False
+    beside = companions if plan.offload_policy != OFFLOAD_GROUP and companions <= lockable else 0
+    return denoiser + beside > free
+
+
 def _torchao_stream_stageable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
     """``torchao_stream_staged``, and the pageable host copy fits the same share of free host RAM a pin has to fit."""
     if not torchao_stream_staged():
@@ -3699,8 +3782,9 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
 
 # "0" refuses such a load, as on every other unified-memory device.
 APU_POOL_OFFLOAD_ENV = "UNSLOTH_DIFFUSION_APU_POOL_OFFLOAD"
-# None outside a load, False in its first run, True in the second one, which plans the GPU's pool as a card.
-_APU_POOL_CARD: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
+# None outside a load, False in its first run, True in the second one, which plans the GPU's pool as a card ("video"
+# for a video model).
+_APU_POOL_CARD: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "unsloth_diffusion_apu_pool_card", default = None
 )
 
@@ -3713,7 +3797,7 @@ def apu_pool_is_card() -> bool:
     return bool(_APU_POOL_CARD.get())
 
 
-def replans_on_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
+def replans_on_apu_pool(fn: Callable[..., Any], as_pool: Any = True) -> Callable[..., Any]:
     """Run a refused load or download plan once more with the GPU's pool as a card, when ``apu_pool_offload_fits``.
     The outermost wrapped call does it; a load that is not refused runs once, as before."""
 
@@ -3721,7 +3805,7 @@ def replans_on_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
     def _wrapper(*args: Any, **kwargs: Any) -> Any:
         if _APU_POOL_CARD.get() is not None:
             return fn(*args, **kwargs)
-        for as_card in (False, True):
+        for as_card in (False, as_pool):
             token = _APU_POOL_CARD.set(as_card)
             try:
                 return fn(*args, **kwargs)
@@ -3733,17 +3817,79 @@ def replans_on_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
     return _wrapper
 
 
+def replans_on_linux_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """``replans_on_apu_pool`` for video loads, measured under Linux only: elsewhere their refusal stands."""
+    replanned = replans_on_apu_pool(fn, "video")
+
+    @functools.wraps(fn)
+    def _wrapper(*args: Any, **kwargs: Any) -> Any:
+        return (replanned if sys.platform.startswith("linux") else fn)(*args, **kwargs)
+
+    return _wrapper
+
+
+# Set by the planner in the second run: the denoiser streams because it does not fit the GPU's pool in one piece.
+_POOL_STREAMS_DENOISER = "apu_pool_streams_denoiser"
+
+
+def _pool_too_small_for_denoiser(
+    model_dense_mib: Optional[int],
+    companion_dense_mib: Optional[int],
+    base_overhead_mib: int,
+    budget_mib: Optional[int],
+) -> bool:
+    """Whether whole-module offload, which copies the denoiser to the GPU in one piece, leaves no room for the steps.
+    FLUX.2 klein 4B in 16-bit (7,393 MiB) on a 32 GB PC under Windows: pictures of 1536 and 2048 px ran out of memory.
+    Not for video, where the size given here can be two denoisers that go to the GPU one at a time."""
+    if _APU_POOL_CARD.get() is not True or None in (
+        model_dense_mib,
+        companion_dense_mib,
+        budget_mib,
+    ):
+        return False
+    denoiser = int(model_dense_mib) - int(companion_dense_mib)
+    return denoiser > 0 and denoiser + int(base_overhead_mib) > int(budget_mib)
+
+
 def system_ram_reserve_mib(available_mib: int) -> int:
     """RAM that such a load and its pictures leave to the desktop and other programs."""
     return max(4096, int(available_mib * 0.10))
 
 
-def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
-    """Whether the RAM of a Linux Ryzen AI PC holds a load that its GPU's pool does not.
+# What a PC may lose while a model downloads (the server's growth, a browser).
+_WINDOWS_BEFORE_DOWNLOAD_MARGIN_MIB = 2048
 
-    The GPU may use half of the RAM by default (ttm.pages_limit). Ordinary memory does not count against that pool,
-    so weights kept there free room for the GPU, as on a discrete card."""
-    if _env_off(APU_POOL_OFFLOAD_ENV):
+
+def _windows_ram_for_download_mib() -> Optional[int]:
+    """RAM a load can count on after its download: what is free, and everything this server holds now. Not the PC's
+    size as on Linux: Windows itself needs more, and Z-Image-Turbo was refused only after its 20 GB were there."""
+    available = _available_system_memory_mib()
+    if available is None:
+        return None
+    return int(available) + _process_rss_mib() - _WINDOWS_BEFORE_DOWNLOAD_MARGIN_MIB
+
+
+def _process_rss_mib() -> int:
+    import psutil
+    return psutil.Process().memory_info().rss // (1024 * 1024)
+
+
+def _server_ram_mib() -> int:
+    """Ordinary RAM this server holds. Windows counts the GPU memory it uses there too."""
+    if sys.platform != "win32":
+        return int(_rss_anon_mib() or 0)
+    import torch
+
+    return max(0, _process_rss_mib() - torch.cuda.memory_reserved() // (1024 * 1024))
+
+
+def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
+    """Whether the RAM of a Ryzen AI PC holds a load that its GPU's pool does not.
+
+    The GPU may use half of the RAM by default (Linux: ttm.pages_limit; Windows: ``windows_apu_share_mib``). Ordinary
+    memory does not count against that pool, so weights kept there free room for the GPU, as on a discrete card."""
+    # MiniMax-H3 has its own offload and RAM checks.
+    if _env_off(APU_POOL_OFFLOAD_ENV) or family == "minimax-h3":
         return False
     try:
         memory = plan.device_memory
@@ -3751,11 +3897,20 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
         if weights is None or memory.total_mib is None:
             return False
         # free unset: the check before a download, which asks what the PC can hold, not what is free now.
-        ram = (
-            _host_ram_capacity_mib() if memory.free_mib is None else _available_system_memory_mib()
-        )
-        if ram is None or not _rocm_linux_apu_os_room_outside_pool(
-            replace(memory, free_mib = memory.total_mib) if memory.free_mib is None else memory, ram
+        before_download = memory.free_mib is None
+        on_windows = windows_apu_share_mib() is not None
+        if not before_download:
+            ram = _available_system_memory_mib()
+        elif on_windows:
+            ram = _windows_ram_for_download_mib()
+        else:
+            ram = _host_ram_capacity_mib()
+        if ram is None or not (
+            _rocm_linux_apu_os_room_outside_pool(
+                replace(memory, free_mib = memory.total_mib) if memory.free_mib is None else memory,
+                ram,
+            )
+            or on_windows
         ):
             return False
         # The measured need with a tiled decode where the family has one; the flat estimate starts at 8 GiB.
@@ -3766,11 +3921,28 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
             else plan.estimates.get("runtime_headroom_mib")
         )
         # What the server itself grows by; after a first model it holds that already, and ``ram`` is lower by it.
-        overhead = int(plan.estimates.get("base_overhead_mib") or 0) - int(_rss_anon_mib() or 0)
+        overhead = int(plan.estimates.get("base_overhead_mib") or 0)
+        if not (before_download and on_windows):  # that reading counts it as free
+            overhead -= _server_ram_mib()
         needed = int(weights) + int(working or 0) + max(0, overhead)
+        if (
+            on_windows
+        ):  # a page file too small for the weights fails the load, however much RAM is free
+            commit = _windows_commit_headroom_mib()
+            if commit is None or needed > commit + (_process_rss_mib() if before_download else 0):
+                return False
         return needed + system_ram_reserve_mib(ram) <= int(ram)
     except Exception:  # noqa: BLE001 - unreadable: the refusal stands
         return False
+
+
+def apu_pool_replans(plan: Any, family: Optional[str] = None) -> bool:
+    """Whether a refusal of ``plan`` in the first run would start the second one."""
+    return (
+        _APU_POOL_CARD.get() is False
+        and not _unified_oversize_override()
+        and apu_pool_offload_fits(plan, family)
+    )
 
 
 def apu_pool_takes(
@@ -3806,6 +3978,13 @@ def shared_pool_memory(memory: DeviceMemory) -> DeviceMemory:
 def request_device_memory(memory: DeviceMemory, offload_policy: Optional[str]) -> DeviceMemory:
     """``memory`` as the loaded model was planned: only the second run offloads on unified memory."""
     if memory.memory_kind == "unified_memory" and offload_policy not in (None, OFFLOAD_NONE):
+        torch = sys.modules.get("torch")
+        if sys.platform == "win32" and torch is not None and _torch_is_rocm(torch):
+            free, total = _windows_apu_share_or_no_room(memory.free_mib, memory.total_mib)
+            free += max(0, cuda_reclaimable_bytes() or 0) // (1024 * 1024)
+            memory = replace(
+                memory, free_mib = free if total is None else min(free, total), total_mib = total
+            )
         return replace(memory, memory_kind = "discrete_vram")
     return memory
 
@@ -4119,6 +4298,15 @@ def _plan_diffusion_memory_one(
         policy = OFFLOAD_GROUP
         stream_text_encoders = True
         reasons.append(_STREAMED_TE_REASON)
+    elif _pool_too_small_for_denoiser(
+        model_dense_mib, companion_dense_mib, base_overhead_mib, budget
+    ):
+        policy = OFFLOAD_GROUP
+        stream_text_encoders = True
+        estimates[_POOL_STREAMS_DENOISER] = 1
+        reasons.append(
+            "the GPU's pool cannot hold the whole transformer and room to work; it streams, and so do the text encoders"
+        )
     else:
         policy = OFFLOAD_MODEL
         # An UNKNOWN companion split fails the group tiers too; don't report it as 'exceeds budget'.
@@ -6266,6 +6454,8 @@ def prefer_whole_module_offload(
         ):
             return refined
         est = refined.estimates
+        if est.get(_POOL_STREAMS_DENOISER):
+            return refined
         calibrated = bool(
             str(family or "") in _CALIBRATED_KEEPS_WHOLE_MODULE
             and est.get("calibrated_over_streamed_transformer")
@@ -12769,7 +12959,18 @@ def install_group_offload_buffer_restore() -> bool:
         @contextlib.contextmanager
         def _pinned_memory_tensors(self) -> Iterator[dict]:
             # diffusers' own (each onload of an unpinned group), minus the failure where WSL2 refuses a pin
-            yield {param: _pin_or_pageable(cpu) for param, cpu in self.cpu_param_dict.items()}
+            ahead = getattr(self, "_unsloth_read_ahead", None)
+            if ahead is None:
+                yield {param: _pin_or_pageable(cpu) for param, cpu in self.cpu_param_dict.items()}
+                return
+            staged = {}
+            for param, cpu in self.cpu_param_dict.items():
+                moved = ahead.copy(cpu)
+                staged[param] = _pin_or_pageable(cpu) if moved is None else moved
+            if not self.non_blocking:
+                # diffusers' first forward relies on blocking copies, the read-ahead's never are
+                self.stream.synchronize()
+            yield staged
 
         group_cls._pinned_memory_tensors = _pinned_memory_tensors
     return True

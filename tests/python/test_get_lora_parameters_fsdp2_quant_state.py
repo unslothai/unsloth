@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 all-gathers a bitsandbytes 4-bit weight into a plain Parameter without `quant_state`. The fused
-LoRA kernels must then read the Linear4bit module's own QuantState, not treat the packed (N, 1) bytes as
-a dense weight."""
-
 import torch
 
 from tests.python._kernel_utils_functions import load_function
@@ -24,7 +20,7 @@ class _Obj:
 
 
 class Linear4bit(torch.nn.Module):
-    # Stands in for bitsandbytes.nn.Linear4bit, matched by class name.
+    # Matched by class name as bitsandbytes.nn.Linear4bit.
     pass
 
 
@@ -47,7 +43,7 @@ def _fsdp2_unsharded_4bit(base_cls = Linear4bit):
     state = _Obj()
     state.dtype = torch.float16
     base_layer.quant_state = state
-    # The all-gathered packed bytes: (32 * 64 / 4, 1) in fp16 storage, a plain Parameter with no quant_state.
+    # The all-gathered packed bytes are (32 * 64 / 4, 1) in fp16.
     base_layer.weight = torch.nn.Parameter(
         torch.zeros(512, 1, dtype = torch.float16), requires_grad = False
     )
@@ -79,17 +75,14 @@ def test_weight_quant_state_still_wins():
 
 def test_no_fallback_for_dense_or_non_bnb_weights():
     get_lora_parameters = _load_function("get_lora_parameters")
-    # A dense weight is never paired with a stray module quant_state.
     proj, _ = _fsdp2_unsharded_4bit()
     proj.base_layer.weight = torch.nn.Parameter(torch.zeros(32, 64), requires_grad = False)
     assert get_lora_parameters(proj)[1] is None
-    # Nor is a module that is not a bitsandbytes Linear4bit.
     proj, _ = _fsdp2_unsharded_4bit(base_cls = torch.nn.Module)
     assert get_lora_parameters(proj)[1] is None
 
 
 def test_dense_weight_never_takes_the_module_getattr_path():
-    # 16-bit LoRA forwards ask for quant state; dense weights must skip nn.Module.__getattr__.
     get_lora_parameters = _load_function("get_lora_parameters")
     lookups = []
 
@@ -106,8 +99,7 @@ def test_dense_weight_never_takes_the_module_getattr_path():
 
 
 def test_fallback_reads_no_process_global():
-    # Gate the fallback per weight on the packed (N, 1) shape, not a module global: a global read in
-    # a compiled forward is a dynamo guard, recompiling dense LoRA forwards (#13880 review).
+    # A global read in a compiled forward is a dynamo guard that forces recompiles (#13880).
     for name in ("get_lora_parameters", "get_lora_parameters_bias"):
         fn = _load_function(name)
         assert "_FSDP2_QLORA_PREPARED" not in fn.__code__.co_names, name
@@ -116,7 +108,6 @@ def test_fallback_reads_no_process_global():
 
 
 def test_compiled_dense_lookup_does_not_recompile_when_flag_flips():
-    # The review's repro: compile a dense LoRA lookup, flip the old global, call again: one graph.
     import torch._dynamo
 
     get_lora_parameters = _load_function("get_lora_parameters", fsdp2_qlora_prepared = False)

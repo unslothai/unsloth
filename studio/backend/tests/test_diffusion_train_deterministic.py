@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: UNSLOTH_DIFFUSION_TRAIN_DETERMINISTIC=1 turns on strict deterministic algorithms (plus the cuBLAS
-workspace it needs) for the training run only; off by default; the previous state comes back on exit."""
-
 from __future__ import annotations
 
 import os

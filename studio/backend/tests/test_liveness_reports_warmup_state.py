@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""torch_warm_in_progress covers the whole warm, not only detection, so the startup grace stays open."""
-
 from __future__ import annotations
 
 import json
@@ -158,7 +156,7 @@ def test_an_unsettled_verdict_is_published_as_still_warming_up():
 
 
 def test_a_late_warm_stage_still_holds_the_startup_grace_open():
-    """Detection is only the first warm stage, so hardware_detecting alone would end the grace too early."""
+    """Detection is only the first warm stage, so hardware_detecting alone ends the grace too early."""
     result = _probe(settled = True, warm = "running")
 
     assert not result["has_detecting_key"], (
@@ -173,8 +171,6 @@ def test_a_late_warm_stage_still_holds_the_startup_grace_open():
 
 
 def test_a_settled_verdict_carries_no_warming_up_marker():
-    """The markers are the whole signal, so they have to disappear once the warm is done, or
-    the watchdog never counts a real failure until the grace period expires."""
     result = _probe(settled = True, warm = "finished")
 
     assert result["status"] == "alive"
@@ -189,8 +185,7 @@ def test_a_settled_verdict_carries_no_warming_up_marker():
 
 
 def test_a_deferred_warm_says_so_instead_of_looking_like_a_slow_start():
-    """With UNSLOTH_STUDIO_DISABLE_TORCH_WARM=1 nothing will settle the verdict, so a bare
-    hardware_detecting would be indistinguishable from a backend still importing torch."""
+    """With UNSLOTH_STUDIO_DISABLE_TORCH_WARM=1 nothing will settle the verdict."""
     result = _probe(settled = False, deferred = True, warm = "never")
 
     assert result["hardware_detecting"] is True
@@ -212,7 +207,6 @@ def test_a_warm_retired_mid_stage_is_not_reported_as_warming_forever():
 
 
 def _watchdog_probe_budget_s() -> float:
-    """Reads HEALTH_PROBE_TIMEOUT from the Rust launcher so the liveness ceiling cannot drift past it."""
     assert _COMMANDS_RS.is_file(), f"{_COMMANDS_RS} moved; update this guard"
     match = re.search(
         r"const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs\((\d+)\)",
@@ -223,8 +217,6 @@ def _watchdog_probe_budget_s() -> float:
 
 
 def test_liveness_answers_immediately_and_never_starts_detection():
-    """The route exists because health's detection wait is too expensive to probe every
-    15s. The stub raises if detection is started, so returning at all proves it was not."""
     result = _probe(settled = False)
 
     relative = max(result["control"] * 40, 0.05)
@@ -242,7 +234,6 @@ def test_liveness_answers_immediately_and_never_starts_detection():
 
 
 def test_the_desktop_watchdog_still_reads_these_fields():
-    """Guard: commands.rs reads this marker, and either side can change without the other."""
     assert _COMMANDS_RS.is_file(), f"{_COMMANDS_RS} moved; update this guard"
     rust = _COMMANDS_RS.read_text(encoding = "utf-8")
     probe = rust[rust.index("async fn check_health_inner") :]

@@ -228,9 +228,8 @@ export function MediaZoomStage({
                     : (stage.height - box.height) / 2,
                 transform: translate(pan),
               }
-            : // Until measured, the clear area: a contained picture there already sits where fit
-              // puts it, so nothing moves once it loads. Longhands, not `inset`: React clears a
-              // removed shorthand after setting `left`, which put the picture at the left edge.
+            : // Until measured, the clear area already matches fit, so nothing moves on load.
+              // Longhands, not `inset`: React clears a removed shorthand after setting `left`.
               {
                 left: inset.left,
                 top: inset.top,

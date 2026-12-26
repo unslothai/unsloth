@@ -10,10 +10,9 @@ export type ViewerImage = {
   title: string;
   fileName: string | ((contentType: string) => string);
   load: () => Promise<Blob>;
-  /** Shown as is when `load` fails, e.g. a remote image whose host doesn't allow CORS reads. */
+  /** Shown when load fails, e.g. for a remote host that blocks CORS reads. */
   fallbackUrl?: string;
   source?: string;
-  /** At fit size a click on the picture closes the viewer, as for a portrait; zoomed in, it stays. */
   closeOnClick?: boolean;
   libraryId?: string | (() => Promise<string>);
   remove?: {
@@ -48,7 +47,6 @@ export const useImageViewerStore = create<ImageViewerState>((set, get) => ({
       index: Math.min(Math.max(index, 0), images.length - 1),
       open: true,
     }),
-  // The body unmounts on close, so the images (and the blobs their loaders hold) can go too.
   close: () => set({ images: [], index: 0, open: false }),
   step: (delta) => {
     const { images, index } = get();
@@ -75,7 +73,7 @@ export const useImageViewerStore = create<ImageViewerState>((set, get) => ({
   },
 }));
 
-// A sign-out leaves the app mounted: the viewer must not keep showing, or holding, the last account's images.
+// Sign-out leaves the app mounted, so drop the last account's images.
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () =>
     useImageViewerStore.setState({ images: [], index: 0, open: false }),

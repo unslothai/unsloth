@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 prompt pins with unchanged numerics: unslothai/llama.cpp#675 (GGML_CUDA_HC_PROMPT_FUSE, fused
-hyper-connection post + RMS norm + q8_1 quantize) and #688 (GGML_CUDA_MMQ_FIXUP_FAST). Each is set only for
-a single-GPU CUDA Qwen4 launch whose ggml CUDA library reads the switch, and each has its own kill switch."""
+"""Pins for unslothai/llama.cpp#675 and #688, each with its own kill switch."""
 
 from __future__ import annotations
 
@@ -34,7 +32,6 @@ def _cmd(model, *extra):
     return ["llama-server", "-m", model, "--parallel", "2", "--fit", "on", *extra]
 
 
-# Studio's 16 GB spilled argv shape and a resident 32 GB one
 QWEN4_SPILLED = _cmd(
     "Qwen4-35B-A3B-UD-Q4_K_XL.gguf", "-c", "65536", "-ub", "1024", "--moe-cache-mib", "auto"
 )
@@ -98,7 +95,7 @@ def test_each_waits_for_its_own_marker(tmp_path):
     assert _pin(QWEN4_SPILLED, lib_dir = hc_only) == HC
     fix_only = _build(tmp_path / "b", {"libggml-cuda.so": tuple(FIX)})
     assert _pin(QWEN4_SPILLED, lib_dir = fix_only) == FIX
-    # the marker must sit in the CUDA library, not in libllama
+    # The marker must sit in the CUDA library, not libllama.
     wrong = _build(tmp_path / "c", {"libllama.so": tuple(KEYS)})
     assert _pin(QWEN4_SPILLED, lib_dir = wrong) is None
     assert _pin(QWEN4_SPILLED, lib_dir = None) is None
@@ -136,9 +133,9 @@ def test_other_models_backends_and_multi_gpu_get_nothing(pinned):
     assert _pin(QWEN4_SPILLED, lib_dir = pinned, single = False) is None
 
 
-def test_golden_cells_wait_for_the_prebuilt():
-    # the launch-plan harness ships fake libraries without these names, so no golden row changes
-    text = GOLDEN.read_text(encoding = "utf-8")
-    assert "|qwen4_" in text
+def test_golden_cells_carry_the_pins():
+    rows = GOLDEN.read_text(encoding = "utf-8").splitlines()
     for key in KEYS:
-        assert key not in text
+        got = [r for r in rows if f"{key}=1" in r]
+        assert got, key
+        assert all(r.startswith("cuda-") and "|qwen4_" in r for r in got), key

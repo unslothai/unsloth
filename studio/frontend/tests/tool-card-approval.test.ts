@@ -44,6 +44,8 @@ const { ToolFallbackTrigger } = loadWithStubs<
   "@/components/assistant-ui/sandbox-files": {},
   "@/components/assistant-ui/sandbox-files-view": {},
   "@/components/assistant-ui/citation-utils": {},
+  "@/components/assistant-ui/tool-pictures": {},
+  "@/components/assistant-ui/use-message-memo": {},
   "@/components/assistant-ui/session-images": {},
   "@/features/browser/download-safety": {},
   "@/features/chat/chat-project-scope": {},

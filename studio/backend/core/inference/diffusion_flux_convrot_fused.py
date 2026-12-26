@@ -23,6 +23,7 @@ buffer (the weights become row slices of it, so memory is unchanged; bit-identic
 from __future__ import annotations
 
 import functools
+import logging
 import os
 import threading
 from typing import Any, Optional
@@ -162,7 +163,7 @@ def fused_qkv_disabled() -> bool:
 
 
 def _merged_qkv(attn: Any) -> Any:
-    """Merged Q / K / V rows while the projections are still the merged modules (LoRA / replaced: three GEMMs)."""
+    """Merged Q / K / V rows while the projections are still the merged modules (replaced: three GEMMs)."""
     rec = attn.__dict__.get(_QKV_ATTR)
     if rec is None:
         return None
@@ -208,7 +209,8 @@ def merge_qkv(transformer: Any, logger: Any = None) -> int:
             count += 1
             continue
         parts = (m.to_q, m.to_k, m.to_v)
-        merged = _gemm.merge_payloads(parts, logger)
+        bases = tuple(_gemm.lora_base(p) for p in parts)
+        merged = None if None in bases else _gemm.merge_payloads(bases, logger)
         if merged is not None:
             m.__dict__[_QKV_ATTR] = (*parts, merged)
             count += 1
@@ -290,8 +292,11 @@ def _has(fn: Any, key: str) -> bool:
 
 
 def _rotated(lin: Any) -> bool:
-    """``lin`` is a swapped rotated int8 Linear whose act quant the fused rotation covers, or a native int8 Linear on
-    the ROCm RDNA or eager NVIDIA W8A8 kernels (``shared_rotq_linears`` shares its rotation + act quant)."""
+    """``lin`` (a LoRA layer: its base) is a swapped rotated int8 Linear whose act quant the fused rotation covers, or a
+    native int8 Linear on the ROCm RDNA or eager NVIDIA W8A8 kernels (``shared_rotq_linears`` shares its quant)."""
+    lin = _gemm.lora_base(lin)
+    if lin is None:
+        return False
     if _gemm.rdna_native_rotated(lin):
         return True
     if (
@@ -1198,23 +1203,52 @@ def _rotated_linears(transformer: Any) -> int:
     )
 
 
+def _onload_cards(transformer: Any) -> tuple:
+    if type(transformer).__name__ != "Flux3Transformer2DModel":
+        return ()
+    try:
+        from .rocm_bf16 import is_rocm_torch
+
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
+            return ()
+        from .diffusion_memory import _offload_groups
+
+        devices = [getattr(g, "onload_device", None) for g in _offload_groups(transformer) or ()]
+        cards = {torch.device(d) for d in devices if d is not None}
+        return tuple(
+            sorted(
+                {
+                    torch.cuda.current_device() if d.index is None else d.index
+                    for d in cards
+                    if d.type == "cuda"
+                }
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger(__name__).debug("diffusion.flux_convrot_fused: no onload card (%r)", exc)
+        return ()
+
+
 def _arm_cards(transformer: Any, logger: Any = None) -> list:
-    """``rotq_h16x`` on every card the denoiser sits on (outside any trace / capture)."""
+    """Arm the rotation kernels on resident cards and a streamed FLUX.3's compute card (outside any trace / capture); ``merge_qkv`` rewrites the weights, so it stays resident only."""
     from .diffusion_convrot_quant import _arm_gelu, _arm_producer
     from .diffusion_int8_fused import resident_cuda_cards
 
+    onload: tuple = ()
     if type(transformer).__name__ == "FluxTransformer2DModel":
         cards = [
             index for index in resident_cuda_cards(transformer) or () if _arm_gelu(index, logger)
         ]
     else:
-        cards = [index for index in resident_cuda_cards(transformer) or () if _arm_producer(index)]
+        resident = resident_cuda_cards(transformer)
+        onload = () if resident else _onload_cards(transformer)
+        cards = [index for index in resident or onload if _arm_producer(index)]
     try:
         merge_qkv(transformer, logger)
     except Exception as exc:  # noqa: BLE001 - optimisation only: three GEMMs stay
         if logger is not None:
             logger.info("diffusion.flux_convrot_fused: Q / K / V kept as three GEMMs (%s)", exc)
-    _step.try_install(transformer, logger)
+    _step.try_install(transformer, logger, onload)
     if logger is not None:
         logger.info(
             "diffusion.flux_convrot_fused: %d swapped rotated int8 Linears; producer-fused rotation on cards %s",
@@ -1254,6 +1288,7 @@ def install(transformer: Any, logger: Any = None) -> dict:
     ):
         return result
     try:
+        _gemm.resolve_peft_forward()  # before any trace: the gates look through LoRA layers
         result["rotated"] = _rotated_linears(transformer)
         if not result["rotated"]:
             if type(transformer).__name__ == "Flux3Transformer2DModel" and _merged_candidates(

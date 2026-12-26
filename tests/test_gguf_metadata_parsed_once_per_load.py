@@ -127,3 +127,106 @@ def test_names_transformers_bound_at_import_are_wrapped(monkeypatch):
     gp._install_gguf_metadata_memo()
     assert module.load_gguf_checkpoint is not original
     assert bound.load_gguf_checkpoint is module.load_gguf_checkpoint
+
+
+@pytest.fixture
+def no_stock_vocabulary(monkeypatch):
+    """The stock reader's parse of an array field fails on a vocabulary, so a load that uses it is found out."""
+    from gguf.gguf_reader import GGUFReader
+
+    stock = GGUFReader._get_field_parts
+
+    def guarded(self, offs, raw_type):
+        if raw_type == gguf.GGUFValueType.ARRAY:
+            count = int(self._get(offs + 4, np.uint64)[0])
+            assert count < 64, f"the stock reader parses an array of {count} entries"
+        return stock(self, offs, raw_type)
+
+    monkeypatch.setattr(GGUFReader, "_get_field_parts", guarded)
+
+
+def _write_rope_gguf(path, factors):
+    writer = gguf.GGUFWriter(str(path), arch = "llama")
+    writer.add_array("tokenizer.ggml.tokens", [f"t{i}" for i in range(300)])
+    writer.add_array("tokenizer.ggml.token_type", [1] * 300)
+    if factors is not None:
+        writer.add_tensor("rope_freqs.weight", np.array(factors, dtype = np.float32))
+    writer.add_tensor("token_embd.weight", np.zeros((300, 64), dtype = np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+
+@pytest.mark.parametrize("factors", [None, [1.0, 2.5, 8.0]])
+def test_rope_factors_are_read_without_the_vocabulary(no_stock_vocabulary, tmp_path, factors):
+    path = tmp_path / "rope.gguf"
+    _write_rope_gguf(path, factors)
+    found = gp._read_gguf_rope_freqs(str(path))
+    assert (None if found is None else found.tolist()) == factors
+
+
+def test_the_tokenizer_scope_shares_one_parse(counted, no_stock_vocabulary, monkeypatch, tmp_path):
+    from unsloth import _gguf_load
+
+    module, path, parses = counted
+    monkeypatch.setattr(gguf, "GGUFReader", gguf.gguf_reader.GGUFReader)
+    with _gguf_load._gguf_tokenizer_scope(str(tmp_path), None, True):
+        first = module.load_gguf_checkpoint(path, return_tensors = False)
+        memo = gp._GGUF_METADATA_MEMO.get()
+        assert len(memo) == 1
+        # The model load around a tokenizer load, or a load handed on to another class, keeps what was parsed.
+        with gp._gguf_metadata_memo():
+            assert gp._GGUF_METADATA_MEMO.get() is memo
+            assert module.load_gguf_checkpoint(path, return_tensors = False) == first
+        assert gp._GGUF_METADATA_MEMO.get() is memo
+    assert gp._GGUF_METADATA_MEMO.get() is None
+
+
+def test_the_cpu_loader_parses_the_metadata_once(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    path = tmp_path / "tiny.gguf"
+    _write_gguf(path)
+    script = """
+import sys
+import gguf.gguf_reader as reader
+import unsloth
+from unsloth import _cpu_init
+import transformers.modeling_gguf_pytorch_utils as module
+
+opened, init = [], reader.GGUFReader.__init__
+def counting(self, *args, **kwargs):
+    opened.append(type(self).__name__)
+    init(self, *args, **kwargs)
+reader.GGUFReader.__init__ = counting
+
+def load(*args, **kwargs):
+    for _ in range(3):
+        module.load_gguf_checkpoint(sys.argv[1], return_tensors = False)
+    return "model", "tokenizer"
+_cpu_init._cpu_from_pretrained = load
+for packed in (False, True):
+    assert _cpu_init._cpu_load("folder", gguf_file = "tiny.gguf", gguf_packed = packed) == ("model", "tokenizer")
+print("OPENED", opened)
+"""
+    env = {k: v for k, v in os.environ.items() if k != "UNSLOTH_ALLOW_CPU"}
+    env.update(
+        CUDA_VISIBLE_DEVICES = "",
+        UNSLOTH_FORCE_GPU_PATH = "1",
+        UNSLOTH_FORCE_CPU = "1",
+        HF_HUB_OFFLINE = "1",
+    )
+    root = str(Path(gp.__file__).resolve().parents[2])
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [root, env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [sys.executable, "-c", script, str(path)],
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 600,
+    )
+    assert out.returncode == 0, out.stderr[-3000:]
+    assert "OPENED ['FastGGUFReader', 'FastGGUFReader']" in out.stdout, out.stdout[-2000:]

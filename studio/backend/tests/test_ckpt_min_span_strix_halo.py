@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LLAMA_SERVER_CKPT_MIN_SPAN=64: fewer prompt passes per chat turn, set on Linux for the measured models whole on a Strix Halo."""
 
 from __future__ import annotations
 
@@ -36,10 +35,11 @@ def _build(
     path,
     name = "libllama-server-impl.so",
     keys = (ENV,),
+    hip = "libggml-hip.so",
 ):
     path.mkdir(parents = True, exist_ok = True)
     (path / "llama-server").write_bytes(b"\x7fELF" + b"\0" * 64)
-    for lib in ("libggml-hip.so", "libllama.so"):
+    for lib in (hip, "libllama.so"):
         (path / lib).write_bytes(b"x\0")
     (path / name).write_bytes(b"\x7fELF\0" + b"".join(k.encode() + b"\0" for k in keys))
     return str(path / "llama-server")
@@ -100,11 +100,28 @@ def test_what_was_not_measured_keeps_the_library_default(tmp_path, kw):
     assert _span(_build(tmp_path), **kw) is None
 
 
-def test_windows_and_older_builds(tmp_path, monkeypatch):
-    assert _span(_build(tmp_path / "old", keys = ("LLAMA_SERVER_LM_TAIL_MERGE",))) is None
-    binary = _build(tmp_path / "new")
+def test_older_builds(tmp_path):
+    assert _span(_build(tmp_path, keys = ("LLAMA_SERVER_LM_TAIL_MERGE",))) is None
+
+
+@pytest.mark.parametrize(
+    "arch, value",
+    [
+        ("inkling2", "64"),
+        ("inkling2_loop", "64"),
+        ("qwen35", "64"),
+        ("qwen4exp", None),
+        ("gemma4", None),
+    ],
+)
+def test_windows(tmp_path, monkeypatch, arch, value):
     monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert _span(binary) is None
+    assert _span(_build(tmp_path, "llama-server-impl.dll", hip = "ggml-hip.dll"), arch) == value
+
+
+def test_macos(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
+    assert _span(_build(tmp_path)) is None
 
 
 def test_turning_it_off_and_a_value_of_the_user(tmp_path, monkeypatch):
@@ -113,3 +130,26 @@ def test_turning_it_off_and_a_value_of_the_user(tmp_path, monkeypatch):
     assert _span(binary, env = {ENV: "128,8"}) == "128,8"
     monkeypatch.setenv(SWITCH, "off")
     assert _span(binary) is None
+
+
+SPILLED = ["--parallel", "2", "--fit", "on", "--moe-cache-mib", "auto"]
+
+
+@pytest.mark.parametrize(
+    "arch, args, value",
+    [
+        ("inkling2", SPILLED, "64"),
+        ("inkling2_loop", SPILLED, "64"),
+        ("inkling2", WHOLE, None),
+        ("inkling2", ["--fit", "on", "--moe-cache-mib", "0"], None),
+        ("qwen35", SPILLED, None),
+        ("qwen4exp", SPILLED, None),
+    ],
+)
+def test_nvidia_on_linux_sets_it_for_a_spilled_inkling_only(
+    tmp_path, monkeypatch, arch, args, value
+):
+    binary = _build(tmp_path)
+    assert _span(binary, arch, args = args, backend = "cuda", gfx = None) == value
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _span(binary, arch, args = args, backend = "cuda", gfx = None) is None

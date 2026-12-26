@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A CPU-only host trains on the CPU backend (/api/health cpu_training) while chat stays GGUF-only.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -18,7 +16,7 @@ const { en } = await import("../src/i18n/locales/en.ts");
 test("only a no_gpu verdict with cpu_training trains on the CPU", () => {
   assert.equal(trainsOnCpu("no_gpu", true), true);
   assert.equal(trainsOnCpu("no_gpu", false), false);
-  // no_torch with cpu_training is a Chat only install: the full install trains on CPU, this one cannot.
+  // no_torch is a Chat only install, which cannot train on CPU.
   for (const reason of [
     "no_torch",
     "torch_cpu_build",

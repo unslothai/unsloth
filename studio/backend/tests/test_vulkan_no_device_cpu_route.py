@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An auto-selected Vulkan bundle on a host whose driver cannot answer (#142).
-
-Two paths reach the staged CPU runtime without a crash: the Vulkan probe completed
-and listed no device, or the probe could not enumerate (timed out or faulted) and the
-first Vulkan child then did no loading work for the whole stall window. A stall after
-a probe that listed a device fails with advice instead: it does not prove the GPU
-unusable. Nothing is remembered across loads.
-"""
-
 from __future__ import annotations
 
 import subprocess
@@ -31,7 +22,7 @@ def _probe_dir(tmp_path):
     bindir.mkdir()
     binary = bindir / "llama-server"
     binary.write_bytes(b"binary")
-    # The name _lib_dir_has_ggml_backend looks for on this platform.
+    # The name _lib_dir_has_ggml_backend looks for.
     (bindir / ("ggml-vulkan.dll" if sys.platform == "win32" else "libggml-vulkan.so")).write_bytes(
         b"vulkan"
     )
@@ -84,7 +75,6 @@ def test_unparseable_output_is_not_zero_devices(monkeypatch, tmp_path):
 
 
 def test_outcome_outside_a_load_never_claims_no_device(monkeypatch, tmp_path):
-    """Unarmed memo: nothing recorded, so nothing acts on it."""
     binary = _probe_dir(tmp_path)
     monkeypatch.setattr(llama_cpp.subprocess, "run", _completed(0, ""))
     assert LlamaCppBackend._run_vulkan_probe(binary) == []
@@ -115,14 +105,12 @@ def test_no_usable_device_starts_on_the_cpu_runtime(monkeypatch, tmp_path):
     assert len(fallback_sources) == 1
     assert backend._cpu_fallback_reason == "vulkan_no_device"
     assert backend._gpu_memory_mode == "manual" and backend._gpu_layers == 0
-    # The CPU child keeps the ordinary progress rule.
     assert sink["health_kwargs"][0].get("cpu_counts_as_progress", True) is True
 
 
 @pytest.mark.parametrize("outcome", ["devices", "error", "timeout", "crashed"])
 def test_a_listed_device_or_unproven_probe_keeps_vulkan(monkeypatch, tmp_path, outcome):
-    """A timed-out probe is not proof: a healthy discrete card can be that slow, and a
-    driver can fault on exit after listing a working device."""
+    """A timeout is not proof, and a driver can fault on exit after listing a working device."""
     _route_env(monkeypatch, outcome)
     sink = {}
     backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
@@ -132,7 +120,7 @@ def test_a_listed_device_or_unproven_probe_keeps_vulkan(monkeypatch, tmp_path, o
     assert launches[0][0][0] == "/fake/llama-server"
     assert fallback_sources == []
     assert backend._cpu_fallback_reason is None
-    # Suspect after a timeout, a fault or a failed probe: the shorter stall window.
+    # A timeout, fault or failed probe gets the shorter stall window.
     expected = (
         min(
             LlamaCppBackend._HEALTH_STALL_TIMEOUT_S,
@@ -142,14 +130,13 @@ def test_a_listed_device_or_unproven_probe_keeps_vulkan(monkeypatch, tmp_path, o
         else LlamaCppBackend._HEALTH_STALL_TIMEOUT_S
     )
     assert sink["health_timeouts"][0] == expected
-    # Every Vulkan launch of an eligible load is capped, renewals included.
     assert sink["health_kwargs"][0]["max_total_s"] >= expected
     # Only a suspect probe stops CPU work from renewing the stall window.
     assert sink["health_kwargs"][0]["cpu_counts_as_progress"] is (
         outcome not in ("timeout", "crashed", "error")
     )
     if outcome not in ("timeout", "crashed", "error"):
-        # That stall only ever fails with advice: a slow disk gets three times the room.
+        # A listed-device stall only fails with advice, so slow disks get 3x the room.
         assert sink["health_kwargs"][0]["max_total_s"] >= (
             expected * LlamaCppBackend._LISTED_VULKAN_CEILING_FACTOR
         )
@@ -178,7 +165,6 @@ def test_a_hung_suspect_launch_replays_on_cpu(monkeypatch, tmp_path, outcome):
 
 
 def test_a_user_chosen_vulkan_install_is_not_routed(monkeypatch, tmp_path):
-    """A user-chosen Vulkan bundle is not auto-selected, so it is ineligible for the CPU fallback."""
     _route_env(monkeypatch, "none")
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -233,8 +219,6 @@ def test_a_reload_keeps_the_no_device_reason(monkeypatch, tmp_path):
 
 
 def test_a_stall_after_a_listed_device_fails_without_a_cpu_replay(monkeypatch, tmp_path):
-    """The probe saw a working device, so a slow start is not proof of a broken driver:
-    no CPU replay, no relaunch into the same hang, and the error points at Settings."""
     _route_env(monkeypatch, "devices")
     sink = {}
     with pytest.raises(
@@ -249,12 +233,12 @@ def test_a_stall_after_a_listed_device_fails_without_a_cpu_replay(monkeypatch, t
         )
     assert [argv[0] for argv, _env in sink["launches"]] == ["/fake/llama-server"]
     assert sink["fallback_sources"] == []
-    # A listed device counts CPU work (a first shader compile); the ceiling ends a spinning driver.
+    # A listed device counts CPU work, such as a first shader compile.
     assert sink["health_kwargs"][0]["cpu_counts_as_progress"] is True
 
 
 def test_a_suspect_launch_cut_off_by_the_ceiling_fails_without_a_cpu_replay(monkeypatch, tmp_path):
-    """Still loading when the ceiling hit: that is progress, not a dead driver."""
+    """Still loading at the ceiling is progress, not a dead driver."""
     _route_env(monkeypatch, "timeout")
     sink = {}
     with pytest.raises(
@@ -273,7 +257,6 @@ def test_a_suspect_launch_cut_off_by_the_ceiling_fails_without_a_cpu_replay(monk
 
 
 def test_a_recovered_stall_is_not_remembered(monkeypatch, tmp_path):
-    """Re-probing on the next load means one bad start never pins a build to CPU."""
     _route_env(monkeypatch, "timeout")
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
@@ -304,7 +287,6 @@ def test_a_stalled_cpu_replay_is_terminal(monkeypatch, tmp_path):
             stall_launches = tuple(range(6)),
             sink = sink,
         )
-    # One Vulkan launch, one CPU replay, nothing after.
     assert [argv[0] for argv, _env in sink["launches"]] == [
         "/fake/llama-server",
         "/staged/llama-server",
@@ -313,7 +295,7 @@ def test_a_stalled_cpu_replay_is_terminal(monkeypatch, tmp_path):
 
 
 def test_the_text_only_retry_is_bounded_too(monkeypatch, tmp_path):
-    """The projector recovery starts its text-only child outside _spawn_and_wait."""
+    """Projector recovery starts its text-only child outside _spawn_and_wait."""
     _route_env(monkeypatch, "devices")
     sink = {}
     backend, loaded, launches, _ = _run_cpu_fallback_load(
@@ -337,7 +319,7 @@ def test_a_stall_on_a_non_vulkan_runtime_keeps_cpu_progress(monkeypatch, tmp_pat
         _run_cpu_fallback_load(
             monkeypatch,
             tmp_path,
-            # Whatever rungs a stall reaches on another backend respawn and fail.
+            # Rungs a stall reaches on another backend respawn and fail.
             returncodes = [None] + [1] * 8,
             stall_launches = (0,),
             vulkan = False,
@@ -395,7 +377,6 @@ def _wait(
     max_total_s = None,
     healthy_at = None,
 ):
-    """Live child that burns CPU (optionally allocating); returns whether the wait gave up."""
     clock = _Clock()
     monkeypatch.setattr(llama_cpp.time, "monotonic", clock.monotonic)
 
@@ -415,7 +396,7 @@ def _wait(
     cpu = {"t": 0.0}
 
     def _sample(cls, _process):
-        # Half a core of CPU per second, RSS growing by ``rss_growth`` per second.
+        # Half a core of CPU per second; RSS grows rss_growth per second.
         cpu["t"] = clock.now * 0.5
         return (cpu["t"], (100 << 20) + int(clock.now * rss_growth), 0, 0)
 
@@ -450,7 +431,7 @@ def test_cpu_only_activity_still_renews_the_default_wait(monkeypatch):
 
 
 def test_a_driver_that_keeps_allocating_still_hits_the_ceiling(monkeypatch):
-    """Shader work touches new pages so RSS renews the stall window; only the ceiling ends it."""
+    """Shader work grows RSS, renewing the stall window; only the ceiling ends it."""
     healthy, elapsed, backend = _wait(
         monkeypatch, cpu_counts = False, rss_growth = 1 << 20, max_total_s = 120.0
     )
@@ -463,7 +444,7 @@ def test_a_driver_that_keeps_allocating_still_hits_the_ceiling(monkeypatch):
 
 @pytest.mark.parametrize("max_total_s", [None, 30.0, 120.0])
 def test_a_child_doing_no_loading_work_reads_no_progress(monkeypatch, max_total_s):
-    """A ceiling no longer than the window: nothing renewed, so it never cut anything off."""
+    """A ceiling no longer than the window never cut anything off."""
     healthy, elapsed, backend = _wait(monkeypatch, cpu_counts = False, max_total_s = max_total_s)
     assert healthy is False
     assert backend._health_wait_stalled is True
@@ -471,7 +452,6 @@ def test_a_child_doing_no_loading_work_reads_no_progress(monkeypatch, max_total_
 
 
 def test_a_slow_but_loading_child_comes_up_on_its_device(monkeypatch):
-    """Loading work renews the window well past it, so a slow healthy start is not a stall."""
     healthy, elapsed, backend = _wait(
         monkeypatch, cpu_counts = False, rss_growth = 1 << 20, max_total_s = 600.0, healthy_at = 200
     )
@@ -511,7 +491,7 @@ def test_response_accepts_the_new_reasons(reason):
 
 
 def test_a_child_exiting_at_the_deadline_is_a_crash_not_a_stall(monkeypatch):
-    """Exited during the last probe: the crash recovery decides, the stall branch must not."""
+    """A child that exited is a crash for crash recovery, not a stall."""
     clock = _Clock()
     monkeypatch.setattr(llama_cpp.time, "monotonic", clock.monotonic)
     polls = {"n": 0}
@@ -552,7 +532,6 @@ def test_a_child_exiting_at_the_deadline_is_a_crash_not_a_stall(monkeypatch):
 def test_a_reload_after_a_vulkan_cpu_route_leaves_the_decision_to_its_own_probe(
     monkeypatch, tmp_path, reason
 ):
-    """Only the load's probe decides: a hung driver costs one timeout; a new device is seen."""
     from core.inference.llama_cpp import GgufLoadIntent
 
     gguf = tmp_path / "model.gguf"
@@ -583,13 +562,11 @@ def test_a_reload_after_a_vulkan_cpu_route_leaves_the_decision_to_its_own_probe(
     )
     assert backend._preserve_cpu_fallback_intent(intent).cpu_fallback is False
     assert probes == []
-    # A crash recovery is still sticky for the same source.
     backend._cpu_fallback_reason = "vulkan_startup_crash"
     assert backend._preserve_cpu_fallback_intent(intent).cpu_fallback is True
 
 
 def test_a_stalled_text_only_retry_after_a_timed_out_probe_replays_on_cpu(monkeypatch, tmp_path):
-    """The stall rule follows every bounded retry, not only the first launch."""
     _route_env(monkeypatch, "timeout")
     sink = {}
     backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
@@ -627,7 +604,6 @@ def test_a_stalled_text_only_retry_after_a_listed_device_fails_with_advice(monke
 def test_a_reload_after_a_stall_is_routed_by_the_loads_one_probe(
     monkeypatch, tmp_path, outcome, cpu_route
 ):
-    """Same-source reload after a stall replay: one probe, and only a conclusive none goes to CPU."""
     _route_env(monkeypatch, outcome)
     calls = []
     real = LlamaCppBackend._vulkan_probe_outcome
@@ -654,7 +630,6 @@ def test_a_reload_after_a_stall_is_routed_by_the_loads_one_probe(
 
 
 def test_one_vulkan_probe_per_load(monkeypatch, tmp_path):
-    """Placement and the launch's outcome read share one answer (a hung probe costs one timeout)."""
     probes = []
 
     def _probe(binary):
@@ -698,8 +673,6 @@ def test_one_vulkan_probe_per_load(monkeypatch, tmp_path):
 
 
 def test_a_stall_replay_with_the_vision_argv_clears_the_text_only_diagnosis(monkeypatch, tmp_path):
-    """A guessed projector fault, then a stalled text-only retry after a timed-out probe: the CPU
-    replay runs with the original projector, so vision is back and the text-only reason must go."""
     _route_env(monkeypatch, "timeout")
     sink = {}
     backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
