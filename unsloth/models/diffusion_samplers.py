@@ -9,6 +9,7 @@ import math
 import torch
 import torch.nn.functional as F
 
+from ._compute_device import compute_device
 from .diffusion_infer import (
     BlockHead,
     DiffusionGenerationCancelled,
@@ -109,10 +110,7 @@ def _turn_end_ids(tokenizer):
 
 
 def _device(base):
-    try:
-        return next(base.parameters()).device
-    except StopIteration:
-        return torch.device("cpu")
+    return compute_device(base) or torch.device("cpu")
 
 
 def _encode(tokenizer, prompt, messages, device):

@@ -650,11 +650,12 @@ def score_completion_logps(
     empty = B == 0 or C == 0
     if empty and not sync_chunks:
         return out
-    # A teacher on another device than the rollout: run it where its embeddings live.
+    # A teacher on another device than the rollout: run it on its own GPU.
     device = input_ids.device
     get_embed = getattr(model, "get_input_embeddings", None)
     try:
-        device = get_embed().weight.device if callable(get_embed) else device
+        from ._compute_device import compute_device
+        device = compute_device(get_embed(), model) if callable(get_embed) else device
     except Exception:
         pass
     if empty:
