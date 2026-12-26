@@ -486,6 +486,7 @@ def test_a_refused_clip_says_so(studio, provider_type):
         (429, {}, "limit was reached. Try again later.$"),
         (400, {"code": 1210, "message": "bad size"}, "bad size"),
         (500, {}, "HTTP 500.*not sent again.*may still charge"),
+        (500, {"error": {"message": "internal"}}, r"^internal\. The clip was not sent again"),
     ],
 )
 def test_a_refused_submit_is_reported_and_never_sent_again(studio, status, body, says):
