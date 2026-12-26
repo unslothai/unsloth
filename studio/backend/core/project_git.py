@@ -546,8 +546,6 @@ def _status(repo: Repo) -> _Status:
 
 
 def untracked_folders(root: str, folders: list[str]) -> list[str]:
-    """The *folders* of the repository at *root* that hold nothing Git tracks."""
-    # Any case: on Windows and macOS pip/cache and pip/Cache are one folder.
     options = ("--no-literal-pathspecs", "--icase-pathspecs")
     listed = _run(open_repo(root), *options, "ls-files", "-z", "--", *folders)
     tracked = listed.text.casefold().split("\0")

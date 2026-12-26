@@ -1188,7 +1188,6 @@ def test_caches_and_packages_of_a_call_stay_out_of_the_users_commit(env, kind, f
     _git_repo(env)
     _write_from_a_tool(env, kind, "chart.png", *_TOOL_LEFTOVERS, disable_sandbox = full_access)
     assert _uncommitted(env) == ["chart.png"]
-    # A second call finds them there.
     _write_from_a_tool(env, kind, ".npm/_logs/y", ".cache/pip/y", disable_sandbox = full_access)
     assert _uncommitted(env) == ["chart.png"]
 

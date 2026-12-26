@@ -24865,8 +24865,7 @@ def _git_ignore_dir(directory: str) -> None:
         return
 
 
-# What package managers and chart libraries leave in HOME, the project folder here. Named down to the part that is
-# theirs alone: .cache, npm-cache and pip can be the project's own.
+# Name only the subfolders tools own: .cache, npm-cache and pip can hold the project's own files.
 _TOOL_CACHE_DIRS = (
     os_sandbox.SESSION_PACKAGES_RELPATH,
     ".bun/install",
@@ -24910,7 +24909,7 @@ def _git_ignore_untracked(workdir: str, names: "tuple[str, ...]") -> None:
         return
     try:
         untracked = project_git.untracked_folders(root, found)
-    except Exception:  # noqa: BLE001 - not a repository, or one Git refuses; the call's result matters more.
+    except Exception:  # noqa: BLE001
         return
     for name in untracked:
         _git_ignore_dir(os.path.join(root, *name.split("/")))
