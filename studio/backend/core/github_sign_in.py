@@ -36,7 +36,7 @@ class _SignIn:
     code: Optional[str] = None
     error: Optional[str] = None
     waiting: bool = True
-    answered: threading.Event = field(default_factory=threading.Event)
+    answered: threading.Event = field(default_factory = threading.Event)
 
 
 _current: Optional[_SignIn] = None
@@ -48,22 +48,22 @@ def _start(gh: str, command: str, *args: str) -> subprocess.Popen:
     env = {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1"}
     return subprocess.Popen(
         [gh, "auth", command, "--hostname", "github.com", *args],
-        cwd=cwd,
-        env=project_git._env(cwd, env),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        encoding="utf-8",
-        errors="replace",
-        start_new_session=os.name != "nt",
-        creationflags=project_files._CREATE_NO_WINDOW if os.name == "nt" else 0,
+        cwd = cwd,
+        env = project_git._env(cwd, env),
+        stdin = subprocess.DEVNULL,
+        stdout = subprocess.PIPE,
+        stderr = subprocess.STDOUT,
+        encoding = "utf-8",
+        errors = "replace",
+        start_new_session = os.name != "nt",
+        creationflags = project_files._CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
 
 
 def _tool(gh: str, command: str, *args: str) -> bool:
     with _start(gh, command, *args) as process:
         try:
-            said = process.communicate(timeout=CHECK_SECONDS)[0]
+            said = process.communicate(timeout = CHECK_SECONDS)[0]
         except subprocess.TimeoutExpired:
             project_git._stop(process)
             raise GitRefused("timeout") from None
@@ -85,13 +85,13 @@ def _helpers(repo: Repo) -> list[str]:
 
 
 def _github_url(repo: Repo, read: bool) -> Optional[str]:
-    branch = project_git._run(repo, "symbolic-ref", "-q", "--short", "HEAD", check=False).text
+    branch = project_git._run(repo, "symbolic-ref", "-q", "--short", "HEAD", check = False).text
     push = project_git._push_remote(repo, branch)
     remotes = (repo.settings.get(f"branch.{branch}.remote"), push) if read else (push,)
     flags = () if read else ("--push",)
     for name in dict.fromkeys(remotes):
         if name and project_git._REMOTE_NAME.fullmatch(name):
-            urls = project_git._run(repo, "remote", "get-url", *flags, "--all", name, check=False)
+            urls = project_git._run(repo, "remote", "get-url", *flags, "--all", name, check = False)
             if url := next(filter(_URL.match, urls.text.splitlines()), None):
                 return url
     return None
@@ -104,10 +104,10 @@ def _signed_in(repo: Repo, url: str) -> bool:
         repo,
         "credential",
         "fill",
-        data=f"url={url}\n\n".encode(),
-        env={"GCM_INTERACTIVE": "never"},
-        timeout=CHECK_SECONDS,
-        check=False,
+        data = f"url={url}\n\n".encode(),
+        env = {"GCM_INTERACTIVE": "never"},
+        timeout = CHECK_SECONDS,
+        check = False,
     )
     return result.code == 0 and re.search(rb"^password=.", result.out, re.MULTILINE) is not None
 
@@ -190,7 +190,7 @@ def sign_in(root: str, read: bool = False) -> dict:
                 _use_for_git(gh)
                 return {**account(root, read), "completed": True}
             flow = _current = _SignIn(_start(gh, "login", "--web", "--scopes", "workflow"), root)
-            threading.Thread(target=_follow, args=(flow, gh), daemon=True).start()
+            threading.Thread(target = _follow, args = (flow, gh), daemon = True).start()
     if not flow.answered.wait(CODE_SECONDS):
         with _guard:
             if _current is flow and not flow.answered.is_set():

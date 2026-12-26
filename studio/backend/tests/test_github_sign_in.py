@@ -45,7 +45,7 @@ else:
 
 @pytest.fixture
 def github(repo, tmp_path, monkeypatch):  # noqa: F811
-    (tmp_path / "auth").write_text(FAKE_GH, encoding="utf-8")
+    (tmp_path / "auth").write_text(FAKE_GH, encoding = "utf-8")
     monkeypatch.setattr(github_sign_in, "_find", {"gh": sys.executable}.get)
     repo.git("config --global credential.helper ''", "remote add origin https://github.com/o/r")
     yield repo
@@ -53,7 +53,7 @@ def github(repo, tmp_path, monkeypatch):  # noqa: F811
 
 
 def test_signing_in_shows_a_code_and_signs_git_in(github, tmp_path):
-    def seen(act=github_sign_in.account):
+    def seen(act = github_sign_in.account):
         found = act(github.path)
         return found["signedIn"], found["code"], found["error"]
 
@@ -68,7 +68,7 @@ def test_signing_in_shows_a_code_and_signs_git_in(github, tmp_path):
         flow = github_sign_in._current
         assert seen(start) == code and github_sign_in._current is flow
         pending = tmp_path / "pending"
-        pending.write_text(said, encoding="utf-8")
+        pending.write_text(said, encoding = "utf-8")
         pending.replace(tmp_path / "answer")
         deadline = time.monotonic() + 10
         while flow.waiting:
@@ -102,7 +102,7 @@ def test_only_the_refused_read_uses_the_fetch_url(github):
     github.git("remote set-url --push origin git@github.com:o/r")
     assert github_sign_in.sign_in(github.path) == {"github": False}
     assert github_sign_in._current is None
-    assert github_sign_in.sign_in(github.path, read=True)["code"] == "AB12-CD34"
+    assert github_sign_in.sign_in(github.path, read = True)["code"] == "AB12-CD34"
 
 
 def test_only_a_github_web_address_asks_for_a_sign_in(github, monkeypatch):
@@ -119,5 +119,5 @@ def test_only_a_github_web_address_asks_for_a_sign_in(github, monkeypatch):
 def test_only_the_owner_in_the_app_signs_in(project):  # noqa: F811
     assert run_as(OWNER, lambda: routes.account("p1")) == {"github": False}
     for call in (routes.account, routes.sign_in, routes.cancel_sign_in):
-        with pytest.raises(HTTPException, match="403"):
+        with pytest.raises(HTTPException, match = "403"):
             run_as(as_api_caller(OWNER), lambda: call("p1"))
