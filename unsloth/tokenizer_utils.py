@@ -478,8 +478,9 @@ def _mark_inline_reasoning_split(tokenizer):
         if isinstance(template, str) and _turns_with_a_second_think_block(template, render):
             obj._unsloth_inline_reasoning_split = True
         if isinstance(template, str) and any(
-            _text_block_format(template, render, role, "text") == "silent"
+            _text_block_format(template, render, role, key) in ("silent", "text")
             for role in ("system", "user", "assistant")
+            for key in ("text", "value")
         ):
             obj._unsloth_text_blocks = True
     return tokenizer

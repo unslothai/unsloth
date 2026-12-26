@@ -98,10 +98,19 @@ def test_a_chat_with_a_picture_stays_as_it_is():
     assert _render(STRINGS_ONLY["qwen3"], [picture, _turn("assistant", "A")]) == "u:|a:|"
 
 
-def test_rows_prepared_with_empty_turns_are_prepared_again():
-    marked = {
-        name: "_unsloth_text_blocks" in vars(_tokenizer(b)) for name, b in STRINGS_ONLY.items()
-    }
+def test_rows_prepared_with_lost_text_are_prepared_again():
+    both = NATIVE.replace("b.text or ''", "b.text or b.value")
+    bodies = {**STRINGS_ONLY, "loses value": NATIVE, "reads both": both}
+    marked = {name for name, b in bodies.items() if "_unsloth_text_blocks" in vars(_tokenizer(b))}
     # Qwen2.5 stopped, so there is nothing to prepare again.
-    assert marked == {"qwen3": True, "llama 3": True, "qwen2.5": False}
-    assert "_unsloth_text_blocks" not in vars(_tokenizer(NATIVE))
+    assert marked == {"qwen3", "llama 3", "loses value"}
+
+
+def test_the_mark_changes_the_key_of_cached_rows():
+    from datasets.fingerprint import Hasher
+
+    marked = _tokenizer(NATIVE)
+    before = copy.deepcopy(marked)
+    del before._unsloth_text_blocks
+    assert Hasher.hash(marked) != Hasher.hash(before)
+    assert Hasher.hash(marked) == Hasher.hash(_tokenizer(NATIVE))
