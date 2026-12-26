@@ -4903,6 +4903,7 @@ async def start_diffusion_training(
     # Reserve BEFORE the dataset preflight so concurrent upload/delete is fenced.
     reserved = False
     try:
+        await asyncio.to_thread(service.wait_for_stop)
         service.reserve()
         reserved = True
         # Refuse clips only for IMAGE-trained families, or MiniMax-H3 gets refused.
@@ -4973,8 +4974,9 @@ async def stop_diffusion_training(
     from core.training.diffusion_training_service import get_diffusion_training_service
 
     save = body.save if body is not None else True
-    # Offloaded: while the base model loads, stop waits seconds for the child to end.
-    stopped = await asyncio.to_thread(get_diffusion_training_service().stop, save = save)
+    service = get_diffusion_training_service()
+    # Offloaded: while the base model loads, stop waits seconds for the child to end. job_id: a run started meanwhile stays.
+    stopped = await asyncio.to_thread(service.stop, save = save, job_id = service.job_id)
     return {"status": "stopping" if stopped else "idle"}
 
 

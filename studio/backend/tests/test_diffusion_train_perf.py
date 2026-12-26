@@ -265,7 +265,13 @@ class _FakeService:
         self._running = True
         self.stopped_with_save = None
 
-    def stop(self, save = True):
+    job_id = None
+
+    def stop(
+        self,
+        save = True,
+        job_id = None,
+    ):
         self.stopped_with_save = save
         was = self._running
         self._running = False
@@ -305,7 +311,7 @@ def test_a_stop_that_waits_for_the_child_does_not_hold_up_other_requests(monkeyp
     service = DiffusionTrainingService(ctx = object(), target = lambda **_: None)
     stopping, child_ended = threading.Event(), threading.Event()
 
-    def stop(save = True):
+    def stop(save = True, job_id = None):
         with service._lock:
             stopping.set()
             return child_ended.wait(20)
@@ -321,6 +327,7 @@ def test_a_stop_that_waits_for_the_child_does_not_hold_up_other_requests(monkeyp
             await asyncio.sleep(0.01)
         status = asyncio.create_task(tr.diffusion_training_status(current_subject = "u"))
         await asyncio.sleep(0.05)
+        service.is_active()  # model loads ask this on the event loop
         served_meanwhile = not child_ended.is_set() and not status.done() and not stopped.done()
         child_ended.set()
         return served_meanwhile, await stopped, (await status).status

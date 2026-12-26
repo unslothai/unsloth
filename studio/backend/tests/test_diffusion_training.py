@@ -459,6 +459,11 @@ class _FakeService:
         self.calls: list = []
         self.status_extra: dict = {}
 
+    job_id = None
+
+    def wait_for_stop(self):
+        pass
+
     def reserve(self):
         self._reserved = True
         self.calls.append("reserve")
@@ -487,7 +492,11 @@ class _FakeService:
         self.calls.append("start")
         return "job-123"
 
-    def stop(self, save = True):
+    def stop(
+        self,
+        save = True,
+        job_id = None,
+    ):
         self.stopped_with_save = save
         was = self._running
         self._running = False

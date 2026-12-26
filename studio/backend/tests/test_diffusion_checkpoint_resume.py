@@ -713,6 +713,9 @@ class _FakeService:
         self.calls: list[str] = []
         self.started_with: dict | None = None
 
+    def wait_for_stop(self):
+        pass
+
     def reserve(self):
         self.calls.append("reserve")
 
