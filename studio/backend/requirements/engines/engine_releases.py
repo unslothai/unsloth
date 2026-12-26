@@ -157,6 +157,7 @@ def excluded(path: Path) -> tuple[str, ...]:
 
 
 def carried_overrides(template: Path) -> list[str]:
+    """The template's overrides of other packages than torch, which is overridden per release."""
     path = template.with_suffix(".overrides")
     lines = path.read_text(encoding = "utf-8").splitlines() if path.is_file() else []
     return [
