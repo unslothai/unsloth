@@ -3,7 +3,11 @@
 
 // Must run under node --test, which cannot resolve the "@/" alias.
 
-import type { ApiMonitorEntry, ApiMonitorResponse } from "../chat/types/api.ts";
+import type {
+  ApiMonitorEntry,
+  ApiMonitorQueue,
+  ApiMonitorResponse,
+} from "../chat/types/api.ts";
 
 export interface LiveCounters {
   sampled_at: number;
@@ -58,6 +62,11 @@ export interface GpuSample {
   powerW: number | null;
 }
 
+interface ModelRates {
+  decode: number;
+  prefill: number;
+}
+
 export interface MonitorSample {
   t: number;
   cpu: number | null;
@@ -66,6 +75,7 @@ export interface MonitorSample {
   gpus: GpuSample[];
   decode: number | null;
   prefill: number | null;
+  byModel?: ReadonlyMap<string, ModelRates>;
   diskRead: number | null;
   diskWrite: number | null;
   netRecv: number | null;
@@ -125,21 +135,58 @@ function maxOf(values: readonly (number | null)[]): number | null {
   return best;
 }
 
+// A sample can arrive before the server identifies its quantization. Combine
+// aliases within each poll before taking peaks across different polls.
+function resolveSample(
+  sample: MonitorSample,
+  aliases: ReadonlyMap<string, string>,
+): MonitorSample {
+  if (!sample.byModel) return sample;
+  let merged: Map<string, ModelRates> | undefined;
+  for (const [bare, model] of aliases) {
+    const rates = sample.byModel.get(bare);
+    if (!rates) continue;
+    merged ??= new Map(sample.byModel);
+    const other = merged.get(model);
+    merged.delete(bare);
+    merged.set(model, {
+      decode: rates.decode + (other?.decode ?? 0),
+      prefill: rates.prefill + (other?.prefill ?? 0),
+    });
+  }
+  return merged ? { ...sample, byModel: merged } : sample;
+}
+
 /** Buckets keep peak token rates so a short reply still shows. */
 export function thinSamples(
-  samples: readonly MonitorSample[],
+  history: readonly MonitorSample[],
   limit: number,
+  api: ApiMonitorResponse | null = null,
 ): MonitorSample[] {
+  const aliases = modelAliases(api);
+  const samples = history.map((sample) => resolveSample(sample, aliases));
   if (samples.length <= limit) {
-    return [...samples];
+    return samples;
   }
   const size = Math.ceil(samples.length / limit);
   const thinned: MonitorSample[] = [];
   for (let end = samples.length; end > 0; end -= size) {
     const bucket = samples.slice(Math.max(0, end - size), end);
     const last = bucket[bucket.length - 1];
+    // Keep each model's peak independently. Summing these peaks would inflate the total.
+    const byModel = new Map<string, ModelRates>();
+    for (const sample of bucket) {
+      sample.byModel?.forEach(({ decode, prefill }, model) => {
+        const prior = byModel.get(model);
+        byModel.set(model, {
+          decode: Math.max(prior?.decode ?? 0, decode),
+          prefill: Math.max(prior?.prefill ?? 0, prefill),
+        });
+      });
+    }
     thinned.push({
       ...last,
+      byModel,
       decode: maxOf(bucket.map((sample) => sample.decode)),
       prefill: maxOf(bucket.map((sample) => sample.prefill)),
     });
@@ -179,23 +226,24 @@ function phasesSeen(
 export function throughputAt(
   response: ApiMonitorResponse | null,
   previous: ApiMonitorResponse | null,
-): { decode: number | null; prefill: number | null } {
+): Pick<MonitorSample, "decode" | "prefill" | "byModel"> {
   if (!response) {
     return { decode: null, prefill: null };
   }
   const previousServerTime = previous?.server_time ?? null;
   const seen = phasesSeen(previous);
-  let decode = 0;
-  let prefill = 0;
-  for (const entry of response.entries) {
+  const byModel = new Map<string, ModelRates>();
+  for (const entry of monitorEntries(response)) {
     if (!isRequest(entry)) {
       continue;
     }
+    const rates = byModel.get(entry.model) ?? { decode: 0, prefill: 0 };
     if (entry.status === "running") {
+      byModel.set(entry.model, rates);
       if (entry.running_phase === "token_generation") {
-        decode += entry.live_tok_per_sec ?? 0;
+        rates.decode += entry.live_tok_per_sec ?? 0;
       } else if (entry.running_phase === "prompt_processing") {
-        prefill += prefillRate(entry) ?? 0;
+        rates.prefill += prefillRate(entry) ?? 0;
       }
       continue;
     }
@@ -209,12 +257,158 @@ export function throughputAt(
       continue;
     }
     // tok_per_sec is the engine's final rate; a mid-decode poll saw only a running average.
-    decode += entry.tok_per_sec ?? 0;
+    byModel.set(entry.model, rates);
+    rates.decode += entry.tok_per_sec ?? 0;
     if (seen.get(entry.id) == null) {
-      prefill += entry.prompt_tok_per_sec ?? 0;
+      rates.prefill += entry.prompt_tok_per_sec ?? 0;
     }
   }
-  return { decode, prefill };
+  let decode = 0;
+  let prefill = 0;
+  for (const rates of byModel.values()) {
+    decode += rates.decode;
+    prefill += rates.prefill;
+  }
+  return { decode, prefill, byModel };
+}
+
+function monitorServers(api: ApiMonitorResponse | null) {
+  const servers = [...(api?.additional_models ?? [])];
+  if (api?.active_model) {
+    servers.push({
+      model: api.active_model,
+      queue: api.queue,
+      context_length: api.context_length,
+    });
+  }
+  return servers;
+}
+
+function serverFor(api: ApiMonitorResponse, model: string) {
+  const servers = monitorServers(api);
+  const exact = servers.filter((row) => row.model === model);
+  const matches = exact.length
+    ? exact
+    : servers.filter((row) => row.model.startsWith(`${model}:`));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+// Chat and API traffic can name the same server with and without its GGUF
+// variant. Keep the full serving id unless the bare id is itself a server or
+// could refer to more than one loaded variant.
+function modelAliases(api: ApiMonitorResponse | null) {
+  const aliases = new Map<string, string>();
+  if (!api) return aliases;
+  for (const { model } of monitorServers(api)) {
+    const bare = model.split(":")[0];
+    if (bare && bare !== model && serverFor(api, bare)?.model === model) {
+      aliases.set(bare, model);
+    }
+  }
+  return aliases;
+}
+
+function monitorEntries(api: ApiMonitorResponse) {
+  const aliases = modelAliases(api);
+  if (!aliases.size) return api.entries;
+  return api.entries.map((entry) => {
+    const model = aliases.get(entry.model);
+    return model && isRequest(entry) ? { ...entry, model } : entry;
+  });
+}
+
+/** Queue snapshots are per resident server, not per request ID. Never
+ * present a partial total as the capacity of the entire selection. */
+export function monitorSlots(
+  api: ApiMonitorResponse | null,
+  model: string | null = null,
+) {
+  if (!api) return null;
+  if (model !== null) return serverFor(api, model)?.queue ?? null;
+  const servers = monitorServers(api);
+  if (!servers.length) return null;
+  let active = 0;
+  let capacity = 0;
+  let queued = 0;
+  for (const { queue } of servers) {
+    if (!queue) return null;
+    active += queue.active;
+    capacity += queue.capacity;
+    queued += queue.queued;
+  }
+  return { active, capacity, queued };
+}
+
+/** Remove redundant GGUF packaging from chart labels, never a distinguishing variant. */
+export function modelLabel(name: string, names: readonly string[]): string {
+  const short = (id: string) =>
+    id
+      .split("/")
+      .at(-1)
+      ?.replace(/-GGUF(?=:|$)/i, "") || id;
+  const base = (id: string) =>
+    /-GGUF:/i.test(id) ? short(id).split(":")[0] : short(id);
+  const others = names.filter((other) => other !== name);
+  if (!others.some((other) => base(other) === base(name))) return base(name);
+  return others.some((other) => short(other) === short(name))
+    ? name
+    : short(name);
+}
+
+/** Keep names in the chart window even after their requests leave the API's recent rows. */
+export function monitorModels(
+  api: ApiMonitorResponse | null,
+  samples: readonly MonitorSample[],
+): string[] {
+  const names = new Set<string>();
+  for (const row of api?.entries ?? []) {
+    if (isRequest(row)) names.add(row.model);
+  }
+  for (const sample of samples) {
+    sample.byModel?.forEach((_, model) => names.add(model));
+  }
+  for (const { model } of monitorServers(api)) names.add(model);
+  for (const bare of modelAliases(api).keys()) names.delete(bare);
+  return [...names].sort();
+}
+
+export function modelRate(
+  sample: MonitorSample,
+  model: string | null,
+  metric: keyof ModelRates,
+): number | null {
+  if (model === null || sample[metric] == null) return sample[metric];
+  return sample.byModel?.get(model)?.[metric] ?? 0;
+}
+
+/** Filter the rows and their server metadata together. A historical id may have no server. */
+export function scopeMonitor(
+  api: ApiMonitorResponse | null,
+  model: string | null,
+): ApiMonitorResponse | null {
+  if (!api || model === null) return api;
+  const server = serverFor(api, model);
+  const selected = server?.model ?? model;
+  const entries = monitorEntries(api).filter((row) => row.model === selected);
+  const active = entries.filter(
+    (row) => isRequest(row) && row.status === "running",
+  ).length;
+  const queue = server?.queue;
+  return {
+    ...api,
+    entries,
+    active_requests: active,
+    active_model: server?.model ?? null,
+    additional_models: [],
+    context_length: server?.context_length,
+    queue,
+    status:
+      active || queue?.active || queue?.queued
+        ? "generating"
+        : server
+          ? "ready"
+          : "idle",
+  };
 }
 
 export type ModelPhase =
@@ -244,6 +438,35 @@ export function partialRateCoverage(phase: ModelPhase): string | null {
     phase.reporting < phase.inFlight
     ? `${phase.reporting}/${phase.inFlight}`
     : null;
+}
+
+/** Only the tile falls back to a reply. Chart samples describe current activity. */
+export function generationReading(
+  phase: ModelPhase,
+  entries: readonly ApiMonitorEntry[],
+): { rate: number; live: boolean } | null {
+  if (phase.kind === "generating" && phase.rate != null) {
+    return { rate: phase.rate, live: true };
+  }
+
+  // Concurrent requests can finish in a different order than they started.
+  let latest = Number.NEGATIVE_INFINITY;
+  let rate: number | null = null;
+  for (const entry of entries) {
+    if (
+      !isRequest(entry) ||
+      entry.status !== "completed" ||
+      entry.tok_per_sec == null
+    ) {
+      continue;
+    }
+    const finished = entry.finished_at ?? entry.updated_at;
+    if (finished > latest) {
+      latest = finished;
+      rate = entry.tok_per_sec;
+    }
+  }
+  return rate == null ? null : { rate, live: false };
 }
 
 export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
@@ -309,7 +532,9 @@ export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
   ) {
     return { kind: "busy" };
   }
-  return response.active_model ? { kind: "ready" } : { kind: "offline" };
+  return response.active_model || response.additional_models?.length
+    ? { kind: "ready" }
+    : { kind: "offline" };
 }
 
 export function recentRequests(
@@ -319,7 +544,7 @@ export function recentRequests(
   if (!response) {
     return [];
   }
-  return response.entries
+  return monitorEntries(response)
     .filter(isRequest)
     .sort((a, b) => b.started_at - a.started_at)
     .slice(0, limit);
@@ -538,6 +763,8 @@ export function requestTotals(
 
 export interface ModelRow {
   model: string;
+  contextLength: number | null;
+  queue: ApiMonitorQueue | null;
   running: number;
   unknownPhase: number;
   requests: number;
@@ -546,15 +773,19 @@ export interface ModelRow {
 }
 
 export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
+  if (!response) return [];
+  // Include loaded models before their first request. Use the same identifiers
+  // as the picker so a bare GGUF request doesn't create a second server row.
   const byModel = new Map<string, ApiMonitorEntry[]>();
+  for (const model of monitorModels(response, [])) {
+    if (model) byModel.set(model, []);
+  }
   for (const entry of recentRequests(response, Number.POSITIVE_INFINITY)) {
-    if (!entry.model) {
-      continue;
-    }
-    byModel.set(entry.model, [...(byModel.get(entry.model) ?? []), entry]);
+    byModel.get(entry.model)?.push(entry);
   }
   return [...byModel.entries()]
     .map(([model, entries]) => {
+      const server = serverFor(response, model);
       const running = entries.filter((entry) => entry.status === "running");
       const lastDone = entries.find(
         (entry) => entry.status === "completed" && entry.tok_per_sec != null,
@@ -562,6 +793,11 @@ export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
       const live = running.find((entry) => entry.live_tok_per_sec != null);
       return {
         model,
+        contextLength:
+          server?.context_length && server.context_length > 0
+            ? server.context_length
+            : null,
+        queue: server?.queue ?? null,
         running: running.length,
         // A non-streaming request can hold a slot without reporting a phase.
         unknownPhase: running.filter((entry) => entry.running_phase == null)

@@ -32,6 +32,7 @@ import {
   CardChart,
   DIVIDER,
   MetricCard,
+  ModelSwatch,
   SURFACE,
   formatTokPerSec,
 } from "./monitor-parts";
@@ -162,7 +163,9 @@ export function sensorWidgets({
                   { label: "Temperature", color: COLORS.warm, values: temps },
                 ]}
                 formatValue={(value) =>
-                  value == null ? "–" : formatTemperature(value, temperatureUnit)
+                  value == null
+                    ? "–"
+                    : formatTemperature(value, temperatureUnit)
                 }
               />
             }
@@ -347,14 +350,21 @@ export function SessionStrip({
 
 export function ModelsTable({
   rows,
-}: { rows: readonly ModelRow[] }): ReactElement {
+  colors,
+}: {
+  rows: readonly ModelRow[];
+  colors: ReadonlyMap<string, string>;
+}): ReactElement {
+  const showSlots = rows.some((row) => row.queue);
   const headers = [
     "Model",
+    "Context length",
+    ...(showSlots ? ["Busy slots"] : []),
     "In flight",
     "Unknown phase",
     "Requests",
     "Latest tok/s",
-    "Average tok/s",
+    "Avg. reply tok/s",
     "Prompt tok/s",
     "Reused",
   ];
@@ -370,12 +380,17 @@ export function ModelsTable({
         <table className="w-full min-w-[calc(640px*var(--ui-space-scale,1))] border-collapse text-ui-12">
           <thead>
             <tr className="text-left text-ui-11 text-muted-foreground">
+              {colors.size > 0 && (
+                <th scope="col" className="w-px pb-2 pl-5">
+                  <span className="sr-only">Chart color</span>
+                </th>
+              )}
               {headers.map((header, index) => (
                 <th
                   key={header}
                   scope="col"
                   className={cn(
-                    "px-3 pb-2 font-normal first:pl-5 last:pr-5",
+                    "px-2 pb-2 font-normal whitespace-nowrap first:pl-5 last:pr-5",
                     index > 0 && "text-right",
                   )}
                 >
@@ -390,28 +405,50 @@ export function ModelsTable({
                 key={row.model}
                 className={cn("border-t tabular-nums", DIVIDER)}
               >
-                <td
-                  className="max-w-0 truncate py-2 pr-3 pl-5 font-mono text-ui-11 text-foreground"
+                {colors.size > 0 && (
+                  <td className="w-px pl-5 align-middle">
+                    <ModelSwatch color={colors.get(row.model)} />
+                  </td>
+                )}
+                <th
+                  scope="row"
+                  className="min-w-48 max-w-96 px-2 py-2 text-left font-mono text-ui-11 font-normal text-foreground first:pl-5 [overflow-wrap:anywhere]"
                   title={row.model}
                 >
                   {row.model}
+                </th>
+                <td
+                  className="px-2 py-2 text-right whitespace-nowrap text-foreground"
+                  title="Configured context length in tokens"
+                >
+                  {row.contextLength?.toLocaleString() ?? "–"}
                 </td>
-                <td className="px-3 py-2 text-right text-foreground">
+                {showSlots && (
+                  <td
+                    className="px-2 py-2 text-right text-foreground"
+                    title={row.queue ? `${row.queue.queued} queued` : undefined}
+                  >
+                    {row.queue
+                      ? `${row.queue.active}/${row.queue.capacity}`
+                      : "–"}
+                  </td>
+                )}
+                <td className="px-2 py-2 text-right text-foreground">
                   {row.running}
                 </td>
-                <td className="px-3 py-2 text-right text-muted-foreground">
+                <td className="px-2 py-2 text-right text-muted-foreground">
                   {row.unknownPhase}
                 </td>
-                <td className="px-3 py-2 text-right text-foreground">
+                <td className="px-2 py-2 text-right text-foreground">
                   {row.requests}
                 </td>
-                <td className="px-3 py-2 text-right text-foreground">
+                <td className="px-2 py-2 text-right text-foreground">
                   {formatTokPerSec(row.lastRate)}
                 </td>
-                <td className="px-3 py-2 text-right text-foreground">
+                <td className="px-2 py-2 text-right text-foreground">
                   {formatTokPerSec(row.totals.outputRate)}
                 </td>
-                <td className="px-3 py-2 text-right text-muted-foreground">
+                <td className="px-2 py-2 text-right text-muted-foreground">
                   {formatTokPerSec(row.totals.promptRate, 0)}
                 </td>
                 <td className="py-2 pr-5 pl-3 text-right text-muted-foreground">
