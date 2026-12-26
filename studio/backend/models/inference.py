@@ -7111,6 +7111,11 @@ class DiffusionStatusResponse(BaseModel):
         "size an edit should default to, or null) and localized_edit_modes. "
         "Null when nothing is loaded.",
     )
+    default_size: Optional[Dict[str, int]] = Field(
+        None,
+        description = "The width and height text-to-image starts at on this load when it is not the family's usual "
+        "size: 512x512 for a load that renders on the CPU. Null = the usual size.",
+    )
     engine: Optional[str] = Field(
         None,
         description = "Active diffusion engine: diffusers | sd_cpp | mlx (opt-in, Apple Silicon)",

@@ -869,7 +869,9 @@ class TestEmbedLlamaServerPinsTheGatedGpus:
 
         env = LlamaServerBackend()._build_env("/fake/llama-server", use_gpu = False)
         assert calls == []
-        assert env["CUDA_VISIBLE_DEVICES"] == ""
+        from utils.hidden_cuda import hidden_cuda
+
+        assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda()
         assert env["HIP_VISIBLE_DEVICES"] == "-1"
         # ROCR hides agents below HIP; clearing it would expose the uncovered arch.
         assert env["ROCR_VISIBLE_DEVICES"] == "0"
@@ -967,7 +969,9 @@ class TestCpuSentinelDropsAnInheritedDevicePick:
         env = backend._build_env(str(tmp_path / "llama-server"), use_gpu = False)
         assert "LLAMA_ARG_DEVICE" not in env
         assert "LLAMA_ARG_MAIN_GPU" not in env
-        assert env["CUDA_VISIBLE_DEVICES"] == ""
+        from utils.hidden_cuda import hidden_cuda
+
+        assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda()
         assert env["HIP_VISIBLE_DEVICES"] == "-1"
 
     def test_the_embedding_gpu_launch_keeps_it(self, tmp_path, monkeypatch):
