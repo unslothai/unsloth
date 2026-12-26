@@ -55,7 +55,9 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
       try {
         const entries = await listPromptEntries();
         if (asked === turn) set({ entries, loaded: true });
-      } catch {}
+      } catch {
+        // The next open of the list asks again.
+      }
     },
     save: (text, kind, itemId) => {
       const now = Date.now();
