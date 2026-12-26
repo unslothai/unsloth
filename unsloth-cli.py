@@ -136,6 +136,26 @@ def _group_quantization_methods(quantization, model):
     ]
 
 
+def _push_gguf(model, tokenizer, args, quantization_method):
+    try:
+        model.push_to_hub_gguf(
+            args.hub_path,
+            tokenizer,
+            quantization_method = quantization_method,
+            token = args.hub_token,
+        )
+    except RuntimeError as error:
+        methods = _iter_quantization_methods(quantization_method)
+        if len(methods) == 1 or "Not enough disk space" not in str(error):
+            raise
+        # One push at a time needs less disk: each deletes its files before the next.
+        print(
+            "Warning: not enough disk space for these types together, pushing them one at a time."
+        )
+        for method in methods:
+            _push_gguf(model, tokenizer, args, method)
+
+
 def _save_or_push_model(model, tokenizer, args, is_mlx):
     if not (args.save_model or args.save_gguf or args.push_model or args.push_gguf):
         print("Warning: The model is not saved!")
@@ -155,12 +175,7 @@ def _save_or_push_model(model, tokenizer, args, is_mlx):
                     quantization_method = quantization_method,
                 )
             if args.push_model or args.push_gguf:
-                model.push_to_hub_gguf(
-                    args.hub_path,
-                    tokenizer,
-                    quantization_method = quantization_method,
-                    token = args.hub_token,
-                )
+                _push_gguf(model, tokenizer, args, quantization_method)
         return
 
     if is_mlx:

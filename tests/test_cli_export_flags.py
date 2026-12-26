@@ -4,6 +4,7 @@
 """unsloth-cli.py: --save_gguf, --push_gguf and --push_model export without --save_model."""
 
 import argparse
+import contextlib
 import importlib.util
 from pathlib import Path
 
@@ -96,6 +97,22 @@ def test_a_packed_gguf_base_keeps_one_export_per_type():
     assert cli._group_quantization_methods(types, model) == types
     model.config.unsloth_gguf_packed = False
     assert cli._group_quantization_methods(types, model) == [types]
+
+
+@pytest.mark.parametrize("message, split", [("Not enough disk space", True), ("401", False)])
+def test_a_group_too_big_for_the_disk_is_pushed_one_type_at_a_time(message, split):
+    pushed = []
+
+    class Model:
+        def push_to_hub_gguf(self, *args, quantization_method, token):
+            if isinstance(quantization_method, list):
+                raise RuntimeError(f"Failed to convert model to GGUF: RuntimeError: {message}")
+            pushed.append(quantization_method)
+
+    args = argparse.Namespace(hub_path = "hf/model", hub_token = "tok")
+    with contextlib.nullcontext() if split else pytest.raises(RuntimeError, match = message):
+        cli._push_gguf(Model(), "tokenizer", args, ["q4_k_m", "q5_k_m"])
+    assert pushed == (["q4_k_m", "q5_k_m"] if split else [])
 
 
 def test_push_only_routes_hub_path_token_and_method():
