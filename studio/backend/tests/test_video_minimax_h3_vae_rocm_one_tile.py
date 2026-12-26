@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video decode on Strix Halo: one tile per call, the bias added by the next kernel, INT8 attention."""
+"""MiniMax-H3 video decode on Strix Halo (Linux): one tile per call, late bias, INT8 attention."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ NEW = {"late_bias", "int8_attention"}
 
 @pytest.fixture
 def card(monkeypatch):
-    """``card(arch)``: a ROCm card of that arch with 90 GB free; ``card(None)``: an NVIDIA card."""
+    """``card(arch)``: a ROCm card of that arch with 90 GB free, on Linux; ``card(None)``: an NVIDIA card."""
     for name in (
         LATE_BIAS_ENV,
         INT8_ATTENTION_ENV,
@@ -37,9 +37,11 @@ def card(monkeypatch):
     ):
         monkeypatch.delenv(name, raising = False)
 
-    def make(arch):
+    def make(arch, platform = "linux"):
         from core.inference import diffusion_memory, rocm_bf16, rocm_card_room
 
+        # H's own sys: the real one also steers pathlib and subprocess
+        monkeypatch.setattr(H, "sys", types.SimpleNamespace(platform = platform))
         monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
         monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
         monkeypatch.setattr(H, "is_rocm_torch", lambda _torch: arch is not None)
@@ -101,6 +103,26 @@ def test_strix_halo_engages_both_levers(card, monkeypatch):
     assert got == NEW
     assert decoder._unsloth_late_bias and decoder._unsloth_int8_attention
     assert checks == [((torch.bfloat16, 4, 64), False)]
+
+
+def test_strix_halo_keeps_its_decode_on_windows(card, monkeypatch):
+    card("gfx1151", "win32")
+    assert H._tile_batch_size(_latent()) == 4
+    decoder, got, checks = _apply(monkeypatch)
+    assert not got and not checks
+    assert not hasattr(decoder, "_unsloth_late_bias")
+    assert not hasattr(decoder, "_unsloth_int8_attention")
+    seen, linear = [], torch.nn.functional.linear
+    monkeypatch.setattr(
+        torch.nn.functional,
+        "linear",
+        lambda x, w, b = None: seen.append(b is not None) or linear(x, w, b),
+    )
+    _stack(decoder.float())
+    assert seen == [True] * 18  # every multiply adds its own bias
+    monkeypatch.setenv(LATE_BIAS_ENV, "1")
+    monkeypatch.setenv(INT8_ATTENTION_ENV, "1")
+    assert _apply(monkeypatch)[1] == NEW
 
 
 @pytest.mark.parametrize("arch", ["gfx1100", "gfx1201", None])

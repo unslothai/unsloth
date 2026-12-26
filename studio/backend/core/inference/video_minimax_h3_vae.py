@@ -25,8 +25,8 @@ H3_VAE_INT8_ENV = "UNSLOTH_H3_VAE_INT8"
 H3_VAE_TILE_BATCH_ENV = "UNSLOTH_H3_VAE_TILE_BATCH"
 H3_VAE_INT8_FUSED_ENV = "UNSLOTH_H3_VAE_INT8_FUSED"
 H3_VAE_INT8_SWIGLU_ENV = "UNSLOTH_H3_VAE_INT8_SWIGLU"
-# The decoder's late bias and INT8 attention: "0" off, "1" on for any card with the fused decoder, unset = the measured
-# cards below.
+# The decoder's late bias and INT8 attention: "0" off, "1" on for any card with the fused decoder, unset = on for the
+# measured cards below.
 H3_VAE_LATE_BIAS_ENV = "UNSLOTH_H3_VAE_LATE_BIAS"
 H3_VAE_INT8_ATTENTION_ENV = "UNSLOTH_H3_VAE_INT8_ATTENTION"
 # "0": a host-resident (offloaded / streamed) decoder is quantized on the host at load, not on the CUDA card.
@@ -47,8 +47,9 @@ LEVER_TILE_BATCH = "tile_batch"
 LEVER_CANVAS = "canvas"
 LEVER_INT8_DECODER = "int8_decoder"
 LEVER_FP16_ACCUM = "fp16_accum"
-# Strix Halo only (measured there, one tile = 1797 tokens): hipBLASLt multiplies one tile faster than several, and
-# writes its output twice to add a bias, so the fused kernel that reads the output adds it instead.
+# Strix Halo on Linux only (measured there, one tile = 1797 tokens): hipBLASLt multiplies one tile faster than several,
+# and writes its output twice to add a bias, so the fused kernel that reads the output adds it instead. On Windows the
+# decoder weights stay unpadded and the three together are slower (a clip decodes in 88 s, not 77 s).
 _ONE_TILE_ARCHS = frozenset({"gfx1151"})
 LEVER_LATE_BIAS = "late_bias"
 _LATE_BIAS_ARCHS = frozenset({"gfx1151"})
@@ -550,6 +551,10 @@ def _rocm_arch(index: Optional[int] = None) -> str:
         return _device_gfx_arch(torch, index)
     except Exception:  # noqa: BLE001
         return ""
+
+
+def _measured_card(archs: frozenset, index: Optional[int] = None) -> bool:
+    return sys.platform == "linux" and _rocm_arch(index) in archs
 
 
 def _no_fp_fusion() -> dict:
@@ -1340,7 +1345,7 @@ def _tile_batch_size(z: Any) -> int:
     env = _env(H3_VAE_TILE_BATCH_ENV)
     if env.isdigit() and int(env) > 0:
         return int(env)
-    if z.is_cuda and _rocm_arch(z.device.index) in _ONE_TILE_ARCHS:
+    if z.is_cuda and _measured_card(_ONE_TILE_ARCHS, z.device.index):
         return 1
     try:
         from .diffusion_memory import user_budget_reserve_bytes
@@ -1908,7 +1913,7 @@ def _int8_linear_class():
 
 def _switched_on(env: str, archs: frozenset) -> bool:
     value = _env(env)
-    return value in _TRUE or (value not in _FALSE and _rocm_arch() in archs)
+    return value in _TRUE or (value not in _FALSE and _measured_card(archs))
 
 
 def _install_late_bias(vae: Any) -> bool:
