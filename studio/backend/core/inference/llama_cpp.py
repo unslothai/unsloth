@@ -17016,6 +17016,18 @@ def _prompt_free_floor_argv(
     return None
 
 
+def _qwen4_whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """UD-Q4_K_XL and its picture encoder, both fully on the card. The encoder and the text model never compute at the same time."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
+        and _last_flag_value(cmd, frozenset({"--mmproj", "-mm"})) is not None
+        and "--no-mmproj-offload" not in cmd
+        and not _moe_cache_on(cmd, env)
+    )
+
+
 # Untimed on Windows. On an RTX 3090 with DFlash, 32K prompts were 5% slower with these and LLAMA_DFLASH2_P_CUM.
 # The switch below turns all of these off.
 _QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
@@ -18188,6 +18200,18 @@ _PIN_OPT_INS = (
                 None,
             ),
         )
+    ),
+    # About 100 MiB less free memory made short replies up to twice as slow: no room for CUDA graphs.
+    _PinOptIn(
+        "LLAMA_SHARE_ENCODER_BUFFERS",
+        "UNSLOTH_SHARE_ENCODER_BUFFERS",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_whole_with_pictures,
+        host = _x86_64_linux_or_windows,
+        gpu_only = True,
+        free_mib = (28 * 1024, 33 * 1024),
+        cuda_sms = frozenset({120}),
     ),
 )
 

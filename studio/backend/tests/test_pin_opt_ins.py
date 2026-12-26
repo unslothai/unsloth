@@ -163,6 +163,7 @@ ALL = (
     "GGML_CUDA_HC_PRE_FINE",
     "LLAMA_MOE_CACHE_IDS_IN_PLACE",
     "GGML_CUDA_CACHE_ASSIGN_QUICK",
+    "LLAMA_SHARE_ENCODER_BUFFERS",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -3286,3 +3287,43 @@ def test_qwen4_step_kernels_under_24_gb_need_room(tmp_path, linux, x86, free, ar
         want = {*STEP, *EXPERTS_CUDA[:3]} if on else set()
         assert got & {*STEP, *EXPERTS_CUDA} == want
         assert not _step(binary, [*args, *drafter], env = dict(env), free = (free,), sm = 86) & STEP
+
+
+def test_qwen4_pictures_share_the_text_buffer_with_the_whole_model_on_rtx50(
+    tmp_path, x86, monkeypatch
+):
+    name = "LLAMA_SHARE_ENCODER_BUFFERS"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (name,), "llama.dll": (name,)})
+    q4 = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
+    whole = [*q4, "--fit", "off", "--mmproj", "mmproj-F16.gguf", *MTP]
+
+    def on(args = whole, **kw):
+        return name in _step(binary, args, **{"sm": 120, "free": (31837,), **kw})
+
+    assert on() and on(free = (31175,))
+    for args in (
+        [*q4, "--fit", "off", *MTP],
+        [*q4, "--fit", "on", "--mmproj", "mmproj-F16.gguf", *MTP],
+        [*whole, "--no-mmproj-offload"],
+        [*whole, *CACHE],
+        [*whole, "-m", "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"],
+    ):
+        assert not on(args), args
+    for other in (
+        {"sm": 89},
+        {"sm": 121},
+        {"free": (24100,)},
+        {"free": None},
+        {"arch": "gemma4"},
+        {"n_gpus": 2},
+        {"backend": "rocm"},
+        {"env": {name: "0"}},
+    ):
+        assert not on(**other), other
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert on()
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
+    assert not on()
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setenv("UNSLOTH_SHARE_ENCODER_BUFFERS", "0")
+    assert not on()
