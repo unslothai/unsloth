@@ -40,11 +40,12 @@ def _models():
 
 def _template(names):
     from huggingface_hub import HfApi, hf_hub_download
+    from huggingface_hub.utils import RepositoryNotFoundError
 
     for name in names:
         try:
             files = {f.rfilename for f in HfApi().model_info(name).siblings}
-        except Exception:
+        except RepositoryNotFoundError:
             continue
         config = {}
         template = None
@@ -73,7 +74,8 @@ def _lines(template):
 def main():
     parser = argparse.ArgumentParser(description = __doc__)
     parser.add_argument("--known", action = "store_true", help = "only rewrite the known losses")
-    if not parser.parse_args().known:
+    known = parser.parse_args().known
+    if not known:
         models = _models()
         with ThreadPoolExecutor(8) as pool:
             found = list(pool.map(lambda m: _template([m, *models[m]]), sorted(models)))
@@ -88,11 +90,12 @@ def main():
         text = json.dumps(data, indent = 1, ensure_ascii = False) + "\n"
         FIXTURE.write_text(text, encoding = "utf-8", newline = "\n")
         print(f"{len(data)} templates of {sum(len(e['models']) for e in data)} models, {len(text):,} characters")
-    sys.path.insert(0, str(ROOT / "tests"))
-    from test_chat_templates_keep_text import all_losses
+    else:
+        sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+        from test_chat_templates_keep_text import all_losses
 
-    if parser.parse_args().known:
-        KNOWN.write_text(json.dumps(all_losses(), indent = 1, sort_keys = True) + "\n", encoding = "utf-8")
+        text = json.dumps(all_losses(), indent = 1, sort_keys = True) + "\n"
+        KNOWN.write_text(text, encoding = "utf-8", newline = "\n")
         print(f"wrote {KNOWN.name}: read the diff before you commit it")
 
 
