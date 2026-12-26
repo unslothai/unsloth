@@ -102,9 +102,8 @@ def adapters_on_execution_device(model):
 
 
 def keep_loaded_adapters_on_execution_device():
-    """When a device_map leaves base layers on the CPU or disk, PEFT's load_adapter dispatches the whole model again:
-    the LoRA of those layers becomes placeholders that no save can read and no optimizer trains. Trainer calls it to
-    resume and for load_best_model_at_end. add_adapter (DPO's reference) loses its LoRA to the base's meta device."""
+    """On an offloaded model, PEFT's load_adapter (also Trainer's resume and load_best_model_at_end) and add_adapter
+    leave the LoRA of the offloaded layers on meta: it neither trains nor saves."""
     from peft import PeftModel
 
     if getattr(PeftModel.load_adapter, "_unsloth_keeps_adapters", False):
@@ -158,8 +157,8 @@ def keep_loaded_adapters_on_execution_device():
 
 
 def call_tuned_model_with_its_hooks():
-    """PEFT before 0.21 calls model.forward, which skips the hook that onloads the final norm and lm_head: the fused
-    kernels then read meta weights (illegal memory access at the first step)."""
+    """PEFT before 0.21 calls model.forward, skipping the hook that onloads the final norm and lm_head for the fused
+    kernels (illegal memory access)."""
     from peft.tuners.tuners_utils import BaseTuner
 
     original = BaseTuner.forward
