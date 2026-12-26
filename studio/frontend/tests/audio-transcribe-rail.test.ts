@@ -48,7 +48,7 @@ test("the footer says why Transcribe is off, Stop replaces it, Mod+Enter runs it
   );
   assert.match(
     host,
-    /generateShortcut\.current = \(\) => \{\s*if \(canTranscribe\) handleTranscribe\(\);\s*else if \(canGenerate\)/,
+    /generateShortcut\.current = \(\) => \{\s*if \(canTranscribe\) handleTranscribe\(\);\s*else if \(canGenerate && /,
   );
   assert.match(
     host,

@@ -54,7 +54,7 @@ export function LanguageSelect({
         <SelectTrigger id={id} size="sm" className="w-full">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className="create-menu">
           <SelectItem value={AUTO_LANGUAGE}>{emptyLabel}</SelectItem>
           {names.map((name) => (
             <SelectItem key={name} value={name}>

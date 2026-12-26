@@ -1629,7 +1629,7 @@ export function DiffusionTrainPanel({
           >
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="create-menu">
             <SelectItem value="steps">Steps</SelectItem>
             <SelectItem value="epochs">Epochs</SelectItem>
           </SelectContent>
@@ -1736,7 +1736,7 @@ export function DiffusionTrainPanel({
             <SelectTrigger className={selectClass} aria-label="LR schedule">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="create-menu">
               <SelectItem value="constant">Constant</SelectItem>
               <SelectItem value="constant_with_warmup">Constant + warmup</SelectItem>
               <SelectItem value="cosine">Cosine decay</SelectItem>
@@ -1766,7 +1766,7 @@ export function DiffusionTrainPanel({
             <SelectTrigger className={selectClass} aria-label="Gradient checkpointing">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="create-menu">
               <SelectItem value="on">On (less VRAM)</SelectItem>
               <SelectItem value="off">Off (faster steps)</SelectItem>
             </SelectContent>
@@ -1785,7 +1785,7 @@ export function DiffusionTrainPanel({
               <SelectTrigger className={selectClass} aria-label="Aspect ratio buckets">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="on">On (keep aspect)</SelectItem>
                 <SelectItem value="off">Off (square crop)</SelectItem>
               </SelectContent>
@@ -1804,7 +1804,7 @@ export function DiffusionTrainPanel({
               <SelectTrigger className={selectClass} aria-label="Random flip">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="off">Off</SelectItem>
                 <SelectItem value="on">On (mirror images)</SelectItem>
               </SelectContent>
@@ -1836,7 +1836,7 @@ export function DiffusionTrainPanel({
               <SelectTrigger className={selectClass} aria-label="Timestep shift">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="default">Default</SelectItem>
                 <SelectItem value="custom">Custom</SelectItem>
               </SelectContent>
@@ -1868,7 +1868,7 @@ export function DiffusionTrainPanel({
               <SelectTrigger className={selectClass} aria-label="Base precision">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 {precisionModes.map((m) => (
                   <SelectItem
                     key={m}
@@ -1901,7 +1901,7 @@ export function DiffusionTrainPanel({
               <SelectTrigger className={selectClass} aria-label="Precision">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="bf16">bf16 (default)</SelectItem>
                 <SelectItem value="fp16">fp16 (older GPUs)</SelectItem>
                 <SelectItem value="no">fp32 (no mixed)</SelectItem>
@@ -1923,7 +1923,7 @@ export function DiffusionTrainPanel({
               <SelectTrigger className={selectClass} aria-label="Compile transformer">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="auto">Auto</SelectItem>
                 <SelectItem value="on">On (faster after warmup)</SelectItem>
                 <SelectItem value="off">Off</SelectItem>
@@ -1943,7 +1943,7 @@ export function DiffusionTrainPanel({
               <SelectTrigger className={selectClass} aria-label="Block swap">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="off">Off</SelectItem>
                 <SelectItem value="auto">Auto (as few as fit)</SelectItem>
                 <SelectItem value="count">Fixed number of blocks</SelectItem>
@@ -2022,7 +2022,7 @@ export function DiffusionTrainPanel({
               <SelectTrigger className={selectClass} aria-label="Model family">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 {families.map((f) => (
                   <SelectItem key={f.name} value={f.name}>
                     {f.label}
@@ -2048,7 +2048,7 @@ export function DiffusionTrainPanel({
               <SelectTrigger className={selectClass} aria-label="Base model">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 {(family?.base_repos ?? []).map((repo) => (
                   <SelectItem key={repo} value={repo}>
                     {repo}
@@ -2120,7 +2120,7 @@ export function DiffusionTrainPanel({
                 <SelectTrigger className={cn(selectClass, "flex-1")} aria-label="Training images">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="create-menu">
                   {(info?.datasets ?? []).map((d) => (
                     <SelectItem key={d.name} value={d.name}>
                       {d.name} - {datasetItemLabel(d)}

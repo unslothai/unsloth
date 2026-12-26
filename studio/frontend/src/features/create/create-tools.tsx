@@ -4,7 +4,6 @@
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useLayoutEffect, useRef } from "react";
 
-import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
@@ -14,19 +13,7 @@ export interface CreateTool {
   icon: IconSvgElement;
   /** Why it cannot run now; the button stays visible, greyed, and says so. */
   blocked?: string;
-  /** Marked in the accent: it leads to a page of its own. */
-  accent?: boolean;
-  dataTour?: string;
 }
-
-/** Last among the tools: one more thing to do with pictures or sound, on a page of its own. */
-export const TRAIN_TOOL: CreateTool = {
-  id: "train",
-  label: "Train",
-  icon: TestTubeOutlineIcon,
-  accent: true,
-  dataTour: "create-train",
-};
 
 interface ToolList {
   label: string;
@@ -38,11 +25,11 @@ interface ToolList {
 }
 
 const SURFACE =
-  "bg-card shadow-[var(--composer-shadow)] [scrollbar-width:none]";
+  "bg-card shadow-[var(--composer-shadow)] [scrollbar-width:none]!";
 
-/** Goes on the pane that holds a ToolRail: the room its wall or picture leaves beside it. */
+/** Goes on the pane that holds a ToolRail: under the top bar, with the room its wall or picture leaves beside it. */
 export const TOOL_RAIL_PANE =
-  "@[44rem]:tool-rail:[--tool-rail:calc(68px*var(--ui-space-scale,1))]";
+  "-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(68px*var(--ui-space-scale,1))]";
 
 function ToolButtons({
   tools,
@@ -57,7 +44,6 @@ function ToolButtons({
       <button
         key={tool.id}
         type="button"
-        data-tour={tool.dataTour}
         aria-pressed={on}
         aria-disabled={tool.blocked ? true : undefined}
         title={tool.blocked}
@@ -82,7 +68,6 @@ function ToolButtons({
           className={cn(
             "grid shrink-0 place-items-center",
             rail && "size-[calc(40px*var(--ui-space-scale,1))]",
-            tool.accent && "text-control-accent",
           )}
         >
           <HugeiconsIcon
@@ -104,7 +89,7 @@ const RAIL_NAME =
 /** What the page can do, down its left side. A narrow pane, or a finger with nothing to hover, gets a ToolBar instead. */
 export function ToolRail({ label, dataTour, ...list }: ToolList) {
   return (
-    <div className="pointer-events-none absolute inset-y-0 left-4 z-30 hidden items-center py-2 @[44rem]:tool-rail:flex">
+    <div className="pointer-events-none absolute top-(--create-top) bottom-0 left-4 z-30 hidden items-center py-2 @[44rem]:tool-rail:flex">
       <div
         role="toolbar"
         aria-orientation="vertical"

@@ -20,8 +20,9 @@ const NONE: WallStack[] = [];
 export function useWallStacks(active: boolean, page: WallMedia): WallStack[] {
   const items = useLibraryStore((s) => s.items);
   const favorites = useLibraryFavoritesStore((s) => s.ids);
-  const kind = useCreateView((s) => (s.everything ? null : page));
-  const starred = useCreateView((s) => s.starred);
+  const tab = useCreateView((s) => s.favorites) && page === "image";
+  const kind = useCreateView((s) => (s.everything && !tab ? null : page));
+  const starred = useCreateView((s) => s.starred) || tab;
   const asked = useCreateView((s) => s.origin);
   const stacked = useCreateView((s) => s.stacked);
   const origin = kind === null || kind === "image" ? asked : "all";

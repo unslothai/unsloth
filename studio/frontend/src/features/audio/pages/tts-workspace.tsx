@@ -18,12 +18,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { ParamSlider } from "@/features/chat";
 import {
   COMPOSER_CHOOSE,
-  COMPOSER_GO,
   COMPOSER_INPUT,
   COMPOSER_NOTE,
   COMPOSER_RUN,
   PanelGroup,
   COMPOSER_STOP,
+  RunArrow,
   ComposerPrompt,
   StopRing,
 } from "@/features/create";
@@ -191,10 +191,10 @@ export function RunButton({
   if (instead) {
     const others = blocker?.actions?.filter((action) => !action.primary) ?? [];
     return (
-      <span className="flex shrink-0 items-center gap-px @max-[34rem]/composer:flex-1">
+      <span className="flex shrink-0 items-center gap-px">
         <Button
           type="button"
-          className={cn(COMPOSER_CHOOSE, others.length > 0 && "rounded-r-none pr-4")}
+          className={cn(COMPOSER_CHOOSE, others.length > 0 && "rounded-r-none")}
           aria-describedby={describedBy}
           onClick={instead.onClick}
         >
@@ -205,7 +205,7 @@ export function RunButton({
             <DropdownMenuTrigger asChild={true}>
               <Button
                 type="button"
-                className={cn(COMPOSER_CHOOSE, "@max-[34rem]/composer:flex-none rounded-l-none pl-2.5 pr-3.5 has-[>svg:last-child]:pl-2.5 has-[>svg:last-child]:pr-3.5")}
+                className={cn(COMPOSER_CHOOSE, "rounded-l-none px-2 has-[>svg]:px-2")}
                 aria-label="Suggested models"
                 title="Suggested models"
               >
@@ -233,18 +233,14 @@ export function RunButton({
     );
   }
   return (
-    <Button
-      type="button"
-      variant="primary"
-      className={COMPOSER_GO}
+    <RunArrow
+      label={label}
+      hint={`${label} (${shortcutLabel})`}
       onClick={onRun}
       disabled={disabled}
       aria-describedby={describedBy}
       aria-keyshortcuts="Control+Enter Meta+Enter"
-      title={`${label} (${shortcutLabel})`}
-    >
-      {label}
-    </Button>
+    />
   );
 }
 
@@ -321,7 +317,6 @@ export function TtsRailFields({
               ? "Lyrics may use sections such as [verse] and [chorus]."
               : undefined
           }
-          onClear={prompt ? () => setPrompt("") : undefined}
         >
           <Textarea
             data-type-to-activate="prompt"

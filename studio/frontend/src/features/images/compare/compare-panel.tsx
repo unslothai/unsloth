@@ -273,7 +273,7 @@ export default function ComparePanel(props: ComparePanelProps) {
                   <SelectTrigger className="h-8 w-32 shrink-0 text-xs" aria-label={`${AXIS_NAMES[i]} type`}>
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent className="create-menu">
                     {defs.map((d) => (
                       <SelectItem key={d.id} value={d.id}>
                         {d.label}

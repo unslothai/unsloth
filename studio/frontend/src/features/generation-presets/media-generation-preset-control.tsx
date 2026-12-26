@@ -22,6 +22,10 @@ import { DEFAULT_PRESET_NAME } from "./preset-policy";
 import type { MediaGenerationKind } from "./types";
 import { Tick02Icon } from "@/lib/tick-icon";
 
+// Reads as the app's menus do: an icon, then what it does.
+const ACTION =
+  "flex h-9 w-full items-center gap-2.5 rounded-full px-3 text-left text-ui-13 transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50";
+
 interface MediaGenerationPresetControlProps {
   kind: MediaGenerationKind;
   presets: readonly { name: string }[];
@@ -160,9 +164,9 @@ export function MediaGenerationPresetControl({
           wide && "w-(--radix-popover-trigger-width) rounded-3xl",
         )}
       >
-        <div className="shrink-0 border-b border-border/60 px-4 py-3.5">
+        <div className="shrink-0 px-5 pb-1 pt-4">
           <div className="flex items-center justify-between gap-3">
-            <p className="font-heading text-sm font-medium">
+            <p className="text-ui-12 font-medium text-muted-foreground">
               {kind === "training" ? "Training presets" : "Generation presets"}
             </p>
             {hasUnsavedChanges ? (
@@ -190,18 +194,18 @@ export function MediaGenerationPresetControl({
                     changeOpen(false);
                   }}
                   className={cn(
-                    "flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-xs transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                    "flex h-9 w-full items-center gap-2 rounded-full px-3 text-left text-ui-13 transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
                     isActive && "bg-muted font-medium",
                   )}
                 >
                   <span className="min-w-0 flex-1 truncate">{preset.name}</span>
                   {preset.name === DEFAULT_PRESET_NAME ? (
-                    <span className="text-ui-10 font-normal text-muted-foreground">
+                    <span className="text-ui-12 font-normal text-muted-foreground">
                       Built-in
                     </span>
                   ) : null}
                   {isActive ? (
-                    <HugeiconsIcon icon={Tick02Icon} className="size-3.5 shrink-0 text-primary" />
+                    <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-4 shrink-0" />
                   ) : null}
                 </button>
               </Fragment>
@@ -244,6 +248,8 @@ export function MediaGenerationPresetControl({
               {saveLabel}
             </Button>
           </div>
+        </div>
+        <div className="shrink-0 border-t border-border/60 p-2">
           {hasUnsavedChanges || activePreset !== DEFAULT_PRESET_NAME ? (
             <button
               type="button"
@@ -252,9 +258,9 @@ export function MediaGenerationPresetControl({
                 onSelect(DEFAULT_PRESET_NAME);
                 changeOpen(false);
               }}
-              className="mt-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-full text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className={ACTION}
             >
-              <HugeiconsIcon icon={UndoIcon} strokeWidth={1.75} className="size-3.5" />
+              <HugeiconsIcon icon={UndoIcon} strokeWidth={1.75} className="size-icon shrink-0" />
               Reset to recommended
             </button>
           ) : null}
@@ -266,9 +272,9 @@ export function MediaGenerationPresetControl({
                 changeOpen(false);
                 onImportFromFile();
               }}
-              className="mt-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-full text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className={ACTION}
             >
-              <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.75} className="size-3.5" />
+              <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.75} className="size-icon shrink-0" />
               {importLabel}
             </button>
           ) : null}
@@ -280,9 +286,9 @@ export function MediaGenerationPresetControl({
                 changeOpen(false);
                 onPasteParameters();
               }}
-              className="mt-1 flex h-8 w-full items-center justify-center gap-1.5 rounded-full text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className={ACTION}
             >
-              <HugeiconsIcon icon={ClipboardPasteIcon} strokeWidth={1.75} className="size-3.5" />
+              <HugeiconsIcon icon={ClipboardPasteIcon} strokeWidth={1.75} className="size-icon shrink-0" />
               Paste generation parameters
             </button>
           ) : null}
@@ -291,9 +297,9 @@ export function MediaGenerationPresetControl({
               type="button"
               disabled={saving}
               onClick={() => remove().catch(() => undefined)}
-              className="mt-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-full text-xs text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className={cn(ACTION, "text-destructive hover:bg-destructive/10")}
             >
-              <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-3.5" />
+              <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-icon shrink-0" />
               Delete preset
             </button>
           ) : null}

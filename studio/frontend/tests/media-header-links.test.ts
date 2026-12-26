@@ -33,7 +33,7 @@ test("one header for every mode: the model, what to make, then its controls", ()
     [VIDEO, "video"],
   ]) {
     assert.equal(page.match(/<CreateHeader$/gm)?.length, 1, kind);
-    assert.match(page, /TRAIN_TOOL/);
+    assert.match(page, /<WallControls kind="[a-z]+"[^\n]*train=\{/);
     // Training leaves the results, so the way back is a button of its own.
     assert.match(page, /onHome=\{pageMode === [\s\S]{0,160}back=\{pageMode [!=]== "/);
   }
@@ -42,10 +42,9 @@ test("one header for every mode: the model, what to make, then its controls", ()
     assert.equal(page.match(/<WallControls\b/g)?.length, 1);
   }
   assert.match(layout, /<MediaSwitch kind=\{kind\} onHome=\{onHome\} \/>/);
-  assert.match(
-    layout,
-    /"var\(--thread-scrollbar-gutter,10px\) \+ 0\.5rem\*var\(--ui-space-scale,1\) \+ var\(--studio-chat-header-right-inset,var\(--studio-window-control-inset,0px\)\)"/,
-  );
+  // The header, the pictures and the prompt bar end on one line.
+  assert.match(layout, /const HEADER_RIGHT =\s*"var\(--create-edge\) \+ /);
+  assert.match(readSrc("features/create/create.css"), /--create-edge: calc\(1\.5rem/);
   assert.match(
     LINK,
     /icon=\{to === "\/images" \? ImageIcon : FlimSlateIcon\}/,
@@ -70,8 +69,7 @@ test("filter and settings are two circles in the top bar, and an open panel hold
 });
 
 test("Video has Create and Train, Train being Images' trainer", () => {
-  assert.match(VIDEO, /\.\.\.\(canTrain \? \[TRAIN_TOOL\] : \[\]\)/);
-  assert.match(VIDEO, /id === TRAIN_TOOL\.id\) setPageMode\(/);
+  assert.match(VIDEO, /train=\{canTrain \? \{ onOpen: \(\) => setPageMode\("train"\) \} : undefined\}/);
   assert.match(VIDEO, /\{trainMounted && \(\s*<div className=\{pageMode === "train" \? "contents" : "hidden"\}[^>]*>\s*<DiffusionTrainPanel/);
   assert.match(VIDEO, /pageMode === "train" \? \(\s*<TrainBaseSelector/);
   assert.match(

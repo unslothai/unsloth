@@ -43,7 +43,6 @@ import {
   COMPOSER_CARD,
   COMPOSER_CHIPS,
   COMPOSER_CHOOSE,
-  COMPOSER_GO,
   COMPOSER_INPUT,
   COMPOSER_MODEL,
   COMPOSER_NOTE,
@@ -67,7 +66,8 @@ import {
   ToolBar,
   ToolRail,
   WallControls,
-  TRAIN_TOOL,
+  DictateButton,
+  RunArrow,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -4358,7 +4358,7 @@ function VideoGenerator({
     label: "Tools",
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
     onPick: (id: string) => {
-      if (id === "restyle" || id === TRAIN_TOOL.id) setPageMode(id as "restyle" | "train");
+      if (id === "restyle") setPageMode(id);
       else if (id === "animate" || id === "continue") setPicking(id);
       else {
         setPicking(null);
@@ -4382,7 +4382,6 @@ function VideoGenerator({
             ? "Restyling a video is not available here."
             : undefined,
       },
-      ...(canTrain ? [TRAIN_TOOL] : []),
     ],
   };
   const [addingPicture, setAddingPicture] = useState(false);
@@ -4494,6 +4493,7 @@ function VideoGenerator({
       return;
     }
     if (recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate) return;
+    if (useCreateView.getState().dictating) return;
     void handleGenerate();
   };
   // Enter flushes the typed prompt first; the run starts from the render that has it.
@@ -4694,7 +4694,7 @@ function VideoGenerator({
         back={pageMode !== "create"}
       >
         {pageMode === "create" && status?.loaded && !hosted && <LoadedModelDetails status={status} />}
-        {pageMode === "create" && <WallControls kind="video" />}
+        {pageMode === "create" && <WallControls kind="video" train={canTrain ? { onOpen: () => setPageMode("train") } : undefined} />}
       </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
@@ -4834,7 +4834,6 @@ function VideoGenerator({
                       />
                     </>
                   }
-                  onClear={prompt && !ideas.writing ? () => setPrompt("") : undefined}
                 >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
@@ -4920,6 +4919,7 @@ function VideoGenerator({
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
                   )}
                   <div className={COMPOSER_RUN}>
+                    <DictateButton active={active && pageMode === "create"} />
                     {generating ? (
                       <>
                         <Button
@@ -4931,18 +4931,15 @@ function VideoGenerator({
                           <StopRing progress={counting && genStep ? genStep.step / genStep.total : null} />
                           {stopButtonLabel({ stopping, done: null, count: 1, idle: "Cancel" })}
                         </Button>
-                        <Button
-                          type="button"
-                          className={COMPOSER_GO}
+                        <RunArrow
+                          label={runs > 1 ? `Queue ${runs} more` : "Queue"}
                           disabled={recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || ideas.writing || !readyToGenerate}
                           onClick={() => void handleGenerate()}
-                        >
-                          {runs > 1 ? `Queue ${runs} more` : "Queue"}
-                        </Button>
+                        />
                       </>
                     ) : needsModel ? (
                       <Button type="button" className={COMPOSER_CHOOSE} onClick={() => setSelectorOpen(true)}>
-                        Choose a model
+                        Select model
                       </Button>
                     ) : (
                       <>
@@ -4964,14 +4961,11 @@ function VideoGenerator({
                             <TooltipContent>Reload the current model with the advanced options</TooltipContent>
                           </Tooltip>
                         )}
-                        <Button
-                          variant="primary"
+                        <RunArrow
                           type="submit"
-                          className={COMPOSER_GO}
+                          label="Generate"
                           disabled={recoveringVideo || (!hosted && busy !== null) || !prompt.trim() || ideas.writing || !readyToGenerate}
-                        >
-                          Generate
-                        </Button>
+                        />
                       </>
                     )}
                   </div>
@@ -5338,7 +5332,7 @@ function VideoGenerator({
                         <SelectTrigger>
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="create-menu">
                           <SelectItem value="match">Match the clip</SelectItem>
                           <SelectItem value="max">Max (2048px, slower)</SelectItem>
                         </SelectContent>
@@ -5401,7 +5395,7 @@ function VideoGenerator({
                           <SelectTrigger aria-label="Which end of the clip to continue from">
                             <SelectValue />
                           </SelectTrigger>
-                          <SelectContent>
+                          <SelectContent className="create-menu">
                             {CONTINUATION_KEEP_OPTIONS.map((option) => (
                               <SelectItem key={option.value} value={option.value}>
                                 {option.label}

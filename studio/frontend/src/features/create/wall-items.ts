@@ -23,8 +23,29 @@ export function wallRatio(item: LibraryItem): number {
   return kind === "video" ? 16 / 9 : 1;
 }
 
+const withoutExtension = (name: string) =>
+  name.replace(/\.[a-z0-9]{2,4}$/i, "");
+
 export const wallPrompt = (item: LibraryItem): string =>
-  item.media?.prompt || item.name.replace(/\.[a-z0-9]{2,4}$/i, "");
+  item.media?.prompt || withoutExtension(item.fileName ?? item.name);
+
+/** The name it was given, or the prompt that stands in for one. */
+export function wallName(item: LibraryItem): string {
+  const own = item.fileName ?? item.name;
+  if (item.name === own) return wallPrompt(item);
+  const dot = own.lastIndexOf(".");
+  const extension = dot > 0 ? own.slice(dot).toLowerCase() : "";
+  return extension && item.name.toLowerCase().endsWith(extension)
+    ? item.name.slice(0, -extension.length)
+    : item.name;
+}
+
+export const hasFavoriteImages = (
+  items: readonly LibraryItem[],
+  favorites: ReadonlySet<string>,
+): boolean =>
+  favorites.size > 0 &&
+  wallItems(items, { kind: "image", starred: favorites }).length > 0;
 
 /** What was made here, newest first, each prompt once. */
 export function pastPromptItems(

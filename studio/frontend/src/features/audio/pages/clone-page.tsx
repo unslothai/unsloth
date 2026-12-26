@@ -137,9 +137,7 @@ function CloneInputs({
       )}
 
       <div data-tour="audio-clone-text">
-        <ComposerPrompt
-          onClear={clone.text ? () => setText("") : undefined}
-        >
+        <ComposerPrompt>
           <Textarea
             data-type-to-activate="prompt"
             id={CLONE_TEXT_FIELD_ID}

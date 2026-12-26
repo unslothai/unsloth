@@ -26,6 +26,9 @@ interface CreateView {
   setStarred: (starred: boolean) => void;
   origin: WallOrigin;
   setOrigin: (origin: WallOrigin) => void;
+  /** The Favorites tab: the Images page showing its starred pictures. */
+  favorites: boolean;
+  setFavorites: (favorites: boolean) => void;
   stacked: boolean;
   setStacked: (stacked: boolean) => void;
   /** Drops whatever could hide a new result. */
@@ -35,6 +38,12 @@ interface CreateView {
   /** Library id of the result open in the viewer. */
   viewing: string | null;
   setViewing: (viewing: string | null) => void;
+  /** Library id of the result whose name is being changed. */
+  renaming: string | null;
+  setRenaming: (renaming: string | null) => void;
+  /** Speech is on its way into the prompt, so nothing runs yet. */
+  dictating: boolean;
+  setDictating: (dictating: boolean) => void;
 }
 
 export const useCreateView = create<CreateView>()(
@@ -52,13 +61,20 @@ export const useCreateView = create<CreateView>()(
       setStarred: (starred) => set({ starred }),
       origin: "all",
       setOrigin: (origin) => set({ origin }),
+      favorites: false,
+      setFavorites: (favorites) =>
+        set({ favorites, starred: false, origin: "all" }),
       stacked: true,
       setStacked: (stacked) => set({ stacked }),
-      showNew: () => set({ starred: false, origin: "all" }),
+      showNew: () => set({ starred: false, origin: "all", favorites: false }),
       picked: NO_SELECTION,
       setPicked: (picked) => set({ picked }),
       viewing: null,
       setViewing: (viewing) => set({ viewing }),
+      renaming: null,
+      setRenaming: (renaming) => set({ renaming }),
+      dictating: false,
+      setDictating: (dictating) => set({ dictating }),
     }),
     {
       name: CREATE_VIEW_STORAGE_KEY,

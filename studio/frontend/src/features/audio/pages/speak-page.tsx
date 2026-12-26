@@ -49,7 +49,7 @@ export function SpeakConnectionRail({
 }) {
   return (
     <>
-      <ComposerPrompt onClear={prompt ? () => setPrompt("") : undefined}>
+      <ComposerPrompt>
         <Textarea
           data-type-to-activate="prompt"
           id="audio-prompt"

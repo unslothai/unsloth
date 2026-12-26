@@ -97,6 +97,13 @@ export function LibraryItemViewer({
       run={run}
       pictures={pictures}
       onOpenItem={onOpenItem}
+      onRename={(shown, name) =>
+        void patchItem(shown.id, { name }).catch((error) =>
+          toast.error(translate("library.toast.renameFailed"), {
+            description: errorMessage(error),
+          }),
+        )
+      }
       onDownloadRun={(clips) => void downloadLibraryItems(clips)}
       {...slots}
     />

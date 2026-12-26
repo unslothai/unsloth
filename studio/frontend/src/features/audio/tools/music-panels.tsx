@@ -56,7 +56,7 @@ function AutoSelect({
       <SelectTrigger id={id} size="sm" className="w-full">
         <SelectValue />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent className="create-menu">
         <SelectItem value={AUTO}>Auto</SelectItem>
         {options.map((option) => (
           <SelectItem key={option.value} value={option.value}>

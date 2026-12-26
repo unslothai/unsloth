@@ -6,7 +6,7 @@ export {
   COMPOSER_CHIP,
   COMPOSER_CHIPS,
   COMPOSER_CHOOSE,
-  COMPOSER_GO,
+  COMPOSER_ESTIMATE,
   COMPOSER_INPUT,
   COMPOSER_NOTE,
   COMPOSER_QUEUE,
@@ -19,6 +19,7 @@ export {
   ComposerPrompt,
   ComposerSelect,
   ComposerToggle,
+  RunArrow,
   StopRing,
 } from "./composer";
 export {
@@ -47,11 +48,11 @@ export {
 export {
   type CreateTool,
   TOOL_RAIL_PANE,
-  TRAIN_TOOL,
   ToolBar,
   ToolRail,
 } from "./create-tools";
 export { IdeasButton, IdeasLine, usePromptIdeas } from "./ideas";
+export { DictateButton } from "./dictate-button";
 export { usePromptHistory } from "./prompt-history";
 export { useCreateView } from "./create-store";
 export { PictureGrid, PictureStrip } from "./picture-thumbs";
@@ -68,7 +69,7 @@ export {
 } from "./model-settings";
 export { MediaWall, type WallAction, type WallPending } from "./media-wall";
 export { fileIdOf } from "./wall-actions";
-export { type WallMedia, wallMedia, wallPrompt } from "./wall-items";
+export { type WallMedia, wallMedia, wallName, wallPrompt } from "./wall-items";
 export { WallViewer } from "./wall-viewer";
 export {
   AdvancedSettings,

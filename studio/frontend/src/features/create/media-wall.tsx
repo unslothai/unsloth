@@ -26,7 +26,13 @@ import {
 
 import { GalleryPinBadge } from "@/components/gallery-item-menu";
 import { StripSelectionBar, TileTick } from "@/components/gallery-strip-parts";
+import { typedName } from "@/components/typed-name";
 import { Button } from "@/components/ui/button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { stackMoves } from "@/features/images/lib/edit-stacks";
 import {
   downloadLibraryItems,
@@ -50,6 +56,7 @@ import {
   useLibraryThumbnail,
 } from "@/features/library/hooks";
 import { useLibraryStore } from "@/features/library/store";
+import { NameDialog } from "@/features/library/components/library-dialogs";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useGalleryKeys } from "@/hooks/use-gallery-keys";
 import { GALLERY_ITEM_DRAG_TYPE } from "@/hooks/use-strip-reorder";
@@ -72,13 +79,14 @@ import {
   deleteFromWall,
   fileIdOf,
   moveOnWall,
+  renameOnWall,
   pinOnWall,
 } from "./wall-actions";
 import {
   type WallMedia,
   tileMembers,
   wallMedia,
-  wallPrompt,
+  wallName,
   wallRatio,
 } from "./wall-items";
 import { gridRows, justifiedRows, visibleRows, wideScale } from "./wall-layout";
@@ -209,7 +217,7 @@ function AudioFace({ item }: { item: LibraryItem }) {
         </button>
         <span className="min-w-0">
           <span className="block truncate text-sm font-medium">
-            {wallPrompt(item)}
+            {wallName(item)}
           </span>
           {item.audio?.model && (
             <span className="block truncate text-ui-12 text-muted-foreground">
@@ -271,7 +279,7 @@ const WallTile = memo(function WallTile({
   const { url, failed } = useLibraryThumbnail(item, visual);
   const [hovered, setHovered] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const prompt = wallPrompt(item);
+  const name = wallName(item);
   const seconds = item.media?.durationS;
   const pinned = Boolean(item.media?.pinnedAt);
   const action = tileAction(item);
@@ -279,7 +287,9 @@ const WallTile = memo(function WallTile({
     <button
       type="button"
       data-open=""
-      aria-label={`${picking ? "Select" : "Open"}: ${prompt || media}`}
+      aria-label={`${picking ? "Select" : "Open"}: ${name || media}`}
+      // A prompt is a paragraph; a given name fits a hint.
+      title={item.name === (item.fileName ?? item.name) ? undefined : name}
       aria-pressed={picking ? ticked : undefined}
       onClick={(event) => onPress(item, event)}
       className={cn(
@@ -391,22 +401,29 @@ const WallTile = memo(function WallTile({
                 />
               </button>
               {action && (
-                <button
-                  type="button"
-                  onClick={() => action.run(item)}
-                  className={cn(
-                    TILE_BUTTON,
-                    "absolute bottom-2.5 right-2.5 px-3 pointer-coarse:hidden",
-                    ON_HOVER,
-                  )}
-                >
-                  <HugeiconsIcon
-                    icon={action.icon}
-                    strokeWidth={1.75}
-                    className="size-4"
-                  />
-                  {action.label}
-                </button>
+                <Tooltip>
+                  <TooltipTrigger asChild={true}>
+                    <button
+                      type="button"
+                      aria-label={action.label}
+                      onClick={() => action.run(item)}
+                      className={cn(
+                        TILE_BUTTON,
+                        "absolute bottom-2.5 right-2.5 w-8 justify-center pointer-coarse:hidden",
+                        ON_HOVER,
+                      )}
+                    >
+                      <HugeiconsIcon
+                        icon={action.icon}
+                        strokeWidth={1.75}
+                        className="size-4"
+                      />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" className="tooltip-compact">
+                    {action.label}
+                  </TooltipContent>
+                </Tooltip>
               )}
             </>
           )}
@@ -462,7 +479,9 @@ export function MediaWall({
   const refresh = useLibraryStore((s) => s.refresh);
   const favorites = useLibraryFavoritesStore((s) => s.ids);
   const origin = useCreateView((s) => s.origin);
-  const starred = useCreateView((s) => s.starred);
+  const tab = useCreateView((s) => s.favorites) && kind === "image";
+  const starred = useCreateView((s) => s.starred) || tab;
+  const openFavorites = useCreateView((s) => s.setFavorites);
   const showNew = useCreateView((s) => s.showNew);
   const tileHeight = useCreateView((s) => s.tileHeight);
   const picked = useCreateView((s) => s.picked);
@@ -486,6 +505,12 @@ export function MediaWall({
     };
   }, [active, refresh]);
 
+  // Left for a tool or another page, the tab is closed: coming back starts from all the images.
+  useEffect(
+    () => (active && kind === "image" ? () => openFavorites(false) : undefined),
+    [active, kind, openFavorites],
+  );
+
   // A finished tile keeps its place until the result it stands for has loaded.
   const [settling, setSettling] = useState<readonly WallPending[]>([]);
   const lastRunning = useRef(running);
@@ -507,11 +532,17 @@ export function MediaWall({
   );
 
   const scrollTop = useRef(0);
+  const [scrolled, setScrolled] = useState(false);
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element || !active) return;
     element.scrollTop = scrollTop.current;
     const measure = () => {
+      // The pictures end level with the prompt bar whether or not a scrollbar takes room.
+      element.style.setProperty(
+        "--scrollbar",
+        `${element.offsetWidth - element.clientWidth}px`,
+      );
       const style = getComputedStyle(element);
       const width =
         element.clientWidth -
@@ -545,6 +576,9 @@ export function MediaWall({
     () => (active ? () => setPicked(NO_SELECTION) : undefined),
     [active, setPicked],
   );
+  const renaming = useCreateView((s) => s.renaming);
+  const setRenaming = useCreateView((s) => s.setRenaming);
+  const renamed = renaming && all.find(({ id }) => id === renaming);
   const navigate = useNavigate();
   const page = useRef({ action, onEnhance });
   page.current = { action, onEnhance };
@@ -700,16 +734,22 @@ export function MediaWall({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-gallery-pane="">
       <div
+        aria-hidden="true"
+        data-shown={scrolled || undefined}
+        className="create-top-fade pointer-events-none absolute left-0 right-[var(--classic-scrollbar-width,0px)] top-0 z-10"
+      />
+      <div
         ref={scroller}
         data-testid="media-wall"
         onScroll={(event) => {
           const top = event.currentTarget.scrollTop;
           scrollTop.current = top;
+          setScrolled(top > 0);
           setView((prev) =>
             Math.abs(prev.top - top) < 40 ? prev : { ...prev, top },
           );
         }}
-        className="hover-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden pl-[calc(var(--tool-rail,0px)+1.5rem)] pr-6 pt-1 pb-[calc(var(--create-dock-height,180px)+2.5rem)] max-sm:px-3"
+        className="hover-scrollbar isolate min-h-0 flex-1 overflow-y-auto overflow-x-hidden pl-[calc(var(--tool-rail,0px)+var(--create-edge))] pr-[calc(var(--create-edge)-var(--scrollbar,0px))] pt-[calc(var(--create-top)+4px)] scroll-pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+2.5rem)]"
       >
         {nothing ? (
           status === "loading" ? null : narrowed && all.length > 0 ? (
@@ -776,6 +816,19 @@ export function MediaWall({
           </ul>
         )}
       </div>
+      {active && renamed && (
+        <NameDialog
+          open={true}
+          title={`Rename ${wallMedia(renamed.id) === "audio" ? "clip" : wallMedia(renamed.id)}`}
+          submitLabel="Rename"
+          initialValue={renamed.name}
+          onOpenChange={(open) => !open && setRenaming(null)}
+          onSubmit={async (value) => {
+            const name = typedName(value, renamed.name);
+            if (name) await renameOnWall(renamed, name);
+          }}
+        />
+      )}
       {picked.on && (
         // The bar sits 6rem up from its frame; this one ends just inside the prompt bar.
         <div className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--create-dock-height,180px)-4.75rem)]">

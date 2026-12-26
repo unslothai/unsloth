@@ -21,6 +21,7 @@ import {
   type ReactNode,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -38,6 +39,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
+import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
 import {
   MEDIA_RAIL_ROOT_ATTR,
@@ -53,13 +56,16 @@ import {
   AiSpeechIcon,
   FilterHorizontalCircleIcon,
   StarPointedIcon,
+  TestTubeOutlineIcon,
 } from "@/lib/hugeicons-derived";
 import { NO_SELECTION } from "@/lib/strip-selection";
+import { toast } from "@/lib/toast";
 import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
 import { EVEN_LABELS } from "./composer";
 import { TILE_HEIGHT, useCreateView } from "./create-store";
+import { hasFavoriteImages } from "./wall-items";
 
 const ORIGINS = [
   { value: "all", label: "Created and edited", icon: ImageIcon },
@@ -107,6 +113,11 @@ const MEDIA: {
     to: "/audio",
   },
 ];
+const FAVORITES = {
+  value: "favorites",
+  label: "Favorites",
+  icon: StarPointedIcon,
+} as const;
 const SHELF: Record<MediaRailKind, GalleryKind> = {
   images: "images",
   video: "videos",
@@ -119,22 +130,40 @@ function MediaSwitch({
   onHome,
 }: { kind: MediaRailKind; onHome?: () => void }) {
   const navigate = useNavigate();
+  const items = useLibraryStore((s) => s.items);
+  const starred = useLibraryFavoritesStore((s) => s.ids);
+  const any = useMemo(
+    () => hasFavoriteImages(items, starred),
+    [items, starred],
+  );
+  const favorites = useCreateView((s) => s.favorites);
+  const setFavorites = useCreateView((s) => s.setFavorites);
+  useEffect(() => {
+    if (favorites && !any) setFavorites(false);
+  }, [favorites, any, setFavorites]);
+  const current = kind === "images" && favorites ? "favorites" : kind;
+  const open = (value: MediaRailKind | "favorites") => {
+    setFavorites(value === "favorites");
+    const page = MEDIA.find((entry) => entry.value === value) ?? MEDIA[0];
+    if (page.value === kind) onHome?.();
+    else void navigate({ to: page.to });
+  };
   return (
     <nav
       aria-label="What to make"
-      className="hub-tab-toggle pointer-events-auto relative isolate flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-stretch rounded-full"
+      className="hub-tab-toggle [html:not([data-glass])_&]:bg-[color-mix(in_oklab,var(--foreground)_6%,var(--background))]! pointer-events-auto relative isolate flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-stretch rounded-full"
     >
-      {MEDIA.map(({ value, label, icon, to }) => {
-        const on = value === kind;
+      {[...(any ? [FAVORITES] : []), ...MEDIA].map(({ value, label, icon }) => {
+        const on = value === current;
         return (
           <button
             key={value}
             type="button"
             aria-label={label}
             aria-current={on ? "page" : undefined}
-            onClick={() => (on ? onHome?.() : void navigate({ to }))}
+            onClick={() => open(value)}
             className={cn(
-              "relative flex shrink-0 items-center gap-1.5 rounded-full px-4 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring @max-[44rem]:px-3",
+              "relative flex shrink-0 items-center gap-1.5 rounded-full px-4 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring @max-[52rem]/header:px-3 @max-[23rem]/header:px-2",
               on
                 ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground",
@@ -143,7 +172,9 @@ function MediaSwitch({
             {on && <SegmentedPill group="create-media" />}
             <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
             <span
-              className={on ? "@max-[30rem]:hidden" : "@max-[44rem]:hidden"}
+              className={
+                on ? "@max-[34rem]/header:hidden" : "@max-[52rem]/header:hidden"
+              }
             >
               {label}
             </span>
@@ -211,7 +242,7 @@ function WallFilter() {
 }
 
 const HEADER_CIRCLE =
-  "grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full border border-border text-nav-fg outline-none transition-colors hover:bg-nav-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-foreground aria-pressed:bg-nav-surface-hover aria-pressed:text-foreground dark:border-transparent dark:bg-wash-5";
+  "grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full border border-border bg-background text-muted-foreground outline-none transition-colors hover:bg-nav-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-foreground aria-pressed:bg-nav-surface-hover aria-pressed:text-foreground dark:border-transparent dark:bg-[color-mix(in_oklab,var(--foreground)_6%,var(--background))]";
 
 function WallMenu({ kind }: { kind: MediaRailKind }) {
   const {
@@ -224,26 +255,33 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     everything,
     setEverything,
     setPicked,
+    favorites,
   } = useCreateView();
+  const tab = favorites && kind === "images";
   const shelf = SHELF[kind];
   const page = MEDIA.find(({ value }) => value === kind);
   return (
     <StripMenu
       active={true}
-      noun={everything ? "media" : (page?.all ?? "media")}
+      noun={everything && !tab ? "media" : (page?.all ?? "media")}
       narrowed={starred || origin !== "all"}
       shelf={shelf}
       filter={origin}
       filters={kind === "images" || everything ? ORIGINS : []}
       onFilter={setOrigin}
       toggles={[
-        {
-          label: "Favorites only",
-          icon: StarPointedIcon,
-          checked: starred,
-          onChange: setStarred,
-        },
-        ...(kind === "images" || everything
+        // On Images the Favorites tab does this, unless other media is mixed in.
+        ...(kind !== "images" || (everything && !tab)
+          ? [
+              {
+                label: "Favorites only",
+                icon: StarPointedIcon,
+                checked: starred,
+                onChange: setStarred,
+              },
+            ]
+          : []),
+        ...(!tab && (kind === "images" || everything)
           ? [
               {
                 label: "Group edits",
@@ -253,12 +291,16 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
               },
             ]
           : []),
-        {
-          label: `Include ${page?.others}`,
-          icon: Album02Icon,
-          checked: everything,
-          onChange: setEverything,
-        },
+        ...(tab
+          ? []
+          : [
+              {
+                label: `Include ${page?.others}`,
+                icon: Album02Icon,
+                checked: everything,
+                onChange: setEverything,
+              },
+            ]),
       ]}
       onSelect={() => setPicked({ ...NO_SELECTION, on: true })}
       onOpenArchive={() =>
@@ -300,26 +342,65 @@ function SettingsButton() {
   );
 }
 
-/** At the end of the top bar: what the results show, then the settings, which take their button with them when open. */
+export interface TrainLink {
+  onOpen: () => void;
+  /** Why it cannot run now; the button stays, greyed, and says so. */
+  blocked?: string;
+}
+
+/** A page of its own rather than something to do with the result in hand, so it is not among the tools. */
+function TrainButton({ onOpen, blocked }: TrainLink) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label="Train"
+          aria-disabled={blocked ? true : undefined}
+          data-tour="create-train"
+          onClick={() =>
+            blocked ? toast.info(blocked, { id: "create-train" }) : onOpen()
+          }
+          className={cn(
+            HEADER_CIRCLE,
+            "flex w-auto items-center gap-1.5 px-3 text-ui-13 font-medium @max-[52rem]/header:grid @max-[52rem]/header:w-[calc(34px*var(--ui-space-scale,1))] @max-[52rem]/header:px-0",
+            blocked && "opacity-50",
+          )}
+        >
+          <HugeiconsIcon
+            icon={TestTubeOutlineIcon}
+            strokeWidth={1.75}
+            className="size-icon"
+          />
+          <span className="@max-[52rem]/header:hidden">Train</span>
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+        {blocked ?? "Train a model on your own files"}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** At the end of the top bar: training, what the results show, then the settings, which take their button with them when open. */
 export function WallControls({
   kind,
   wall = true,
   settings = true,
+  train,
 }: {
   kind: MediaRailKind;
   /** Off while a tool covers the results. */
   wall?: boolean;
   settings?: boolean;
+  train?: TrainLink;
 }) {
   const open = useCreateView((s) => s.panelOpen);
   return (
     <>
-      {wall && (
-        <>
-          <WallFilter />
-          <WallMenu kind={kind} />
-        </>
-      )}
+      {wall && <WallFilter />}
+      {train && <TrainButton {...train} />}
+      {wall && <WallMenu kind={kind} />}
       {settings && !open && <SettingsButton />}
     </>
   );
@@ -329,7 +410,7 @@ export function WallControls({
 const HEADER_TOP = "var(--studio-chat-header-padding-top,11px)";
 const HEADER_HEIGHT = "var(--studio-chat-header-height,48px)";
 const HEADER_RIGHT =
-  "var(--thread-scrollbar-gutter,10px) + 0.5rem*var(--ui-space-scale,1) + var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px))";
+  "var(--create-edge) + var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px))";
 
 /** The model, what to make, then the page's own controls. `onHome` is set while something else covers the results. */
 export function CreateHeader({
@@ -452,7 +533,7 @@ export function CreateDock({
       <div
         ref={ref}
         className={cn(
-          "pointer-events-none absolute bottom-0 left-[calc(var(--tool-rail,0px)+1.5rem)] right-[calc(var(--tool-strip,0px)+1.5rem)] z-20 mx-auto flex max-w-[calc(820px*var(--ui-space-scale,1))] flex-col items-center gap-2.5 pb-5 max-sm:inset-x-2 max-sm:pb-2 [&>*]:pointer-events-auto",
+          "pointer-events-none absolute bottom-0 left-[calc(var(--tool-rail,0px)+var(--create-edge))] right-[calc(var(--tool-strip,0px)+var(--create-edge))] z-20 mx-auto flex max-w-[calc(820px*var(--ui-space-scale,1))] flex-col items-center gap-2.5 pb-5 max-sm:pb-2 [&>*]:pointer-events-auto",
           className,
         )}
       >
@@ -541,7 +622,7 @@ export const TOOL_STRIP_PANE =
   "@[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1))]";
 
 /** What the panel's sections sit in. The first needs no line over it. */
-export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden px-[calc(18px*var(--ui-space-scale,1))] pb-6 [&>:first-child]:border-t-0`;
+export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-[calc(18px*var(--ui-space-scale,1))] pr-[calc(max(var(--create-edge),18px)-var(--classic-scrollbar-width,0px))] pb-6 [&>:first-child]:border-t-0`;
 
 const MAIN_MIN = 440;
 

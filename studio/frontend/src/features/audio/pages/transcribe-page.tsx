@@ -378,7 +378,7 @@ export function TranscribeOutput({
                     <HugeiconsIcon icon={Download01Icon} className="size-4" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent align="end" className="create-menu">
                   <TranscriptExportItems
                     timed={transcriptDetails.segments.length > 0}
                     label={(format) => <span>{FORMAT_LABELS[format]}</span>}
@@ -399,7 +399,7 @@ export function TranscribeOutput({
                       <ArrowUpIcon className="size-4" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
+                  <DropdownMenuContent align="end" className="create-menu">
                     <SendToItems handlers={sendHandlers} />
                   </DropdownMenuContent>
                 </DropdownMenu>

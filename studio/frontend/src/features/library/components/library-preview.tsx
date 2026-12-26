@@ -502,6 +502,7 @@ export function LibraryPreview({
   run = [],
   pictures = NO_PICTURES,
   onOpenItem,
+  onRename,
   onDownloadRun,
   tools,
   extra,
@@ -520,6 +521,7 @@ export function LibraryPreview({
   run?: LibraryItem[];
   pictures?: readonly LibraryItem[];
   onOpenItem: (id: string) => void;
+  onRename: (item: LibraryItem, name: string) => void;
   onDownloadRun: (items: LibraryItem[]) => void;
   tools?: ReactNode;
   extra?: ReactNode;
@@ -694,6 +696,7 @@ export function LibraryPreview({
       open={item !== null}
       onOpenChange={(open) => void handleOpenChange(open)}
       title={item?.name ?? ""}
+      onRename={item ? (name) => onRename(item, name) : undefined}
       meta={meta.join(" · ")}
       media={media}
       variant={wanted}

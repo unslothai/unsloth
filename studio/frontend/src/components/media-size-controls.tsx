@@ -3,14 +3,16 @@
 
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
 
 /** Output size controls shared by the Images and Video Create panels. */
 
@@ -57,6 +59,21 @@ export function DimensionSelect({
   // Its own, never the page's: the panel and the prompt bar both show these boxes, and a menu opened by the hidden
   // one lands in the screen's corner and closes the popover.
   const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const chevron = useRef<HTMLButtonElement>(null);
+  // The menu hangs from the whole box, though only its chevron opens it.
+  const [place, setPlace] = useState({ width: 0, below: 0, beside: 0 });
+  const changeOpen = (next: boolean) => {
+    const whole = box.current?.getBoundingClientRect();
+    const own = chevron.current?.getBoundingClientRect();
+    if (next && whole && own)
+      setPlace({
+        width: whole.width,
+        below: whole.bottom - own.bottom + 6,
+        beside: own.right - whole.right,
+      });
+    setOpen(next);
+  };
   // Typing is held in a draft so a half-entered number is not snapped mid-keystroke.
   const [draft, setDraft] = useState(String(value));
   const [lastValue, setLastValue] = useState(value);
@@ -77,7 +94,10 @@ export function DimensionSelect({
     onChange(n);
   };
   return (
-    <div className="flex h-9 flex-1 items-center gap-2 rounded-full border border-border bg-background px-3.5 transition-colors focus-within:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:focus-within:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]">
+    <div
+      ref={box}
+      className="flex h-9 flex-1 items-center gap-2 rounded-full border border-border bg-background px-3.5 transition-colors focus-within:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:focus-within:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]"
+    >
       <HugeiconsIcon
         icon={icon}
         strokeWidth={1.75}
@@ -97,22 +117,43 @@ export function DimensionSelect({
         }}
         className="w-full min-w-0 bg-transparent text-sm tabular-nums outline-none"
       />
-      <DropdownMenu open={active && open} onOpenChange={setOpen}>
+      <DropdownMenu open={active && open} onOpenChange={changeOpen}>
         <DropdownMenuTrigger
+          ref={chevron}
           aria-label={`${label} presets`}
           className="-mr-1 shrink-0 cursor-pointer rounded-full p-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-4" />
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            className={cn("size-4 transition-transform", open && "rotate-180")}
+          />
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="end"
-          className="max-h-[min(--spacing(72),var(--radix-dropdown-menu-content-available-height))] overflow-y-auto"
+          sideOffset={place.below}
+          alignOffset={place.beside}
+          style={{ width: place.width }}
+          className="create-menu create-menu-long !m-0 min-w-32 max-h-[min(--spacing(72),var(--radix-dropdown-menu-content-available-height))]"
         >
-          {options.map((n) => (
-            <DropdownMenuItem key={n} onSelect={() => pick(n)}>
-              <span className="tabular-nums">{n}</span>
-            </DropdownMenuItem>
-          ))}
+          <DropdownMenuRadioGroup
+            // Opens on the size in use, not at the far end of the list; a frame on, once the menu has its height.
+            ref={(list) => {
+              if (list)
+                requestAnimationFrame(() =>
+                  list
+                    .querySelector("[data-state=checked]")
+                    ?.scrollIntoView({ block: "center" }),
+                );
+            }}
+            value={String(value)}
+            onValueChange={(next) => pick(Number(next))}
+          >
+            {options.map((n) => (
+              <DropdownMenuRadioItem key={n} value={String(n)}>
+                <span className="tabular-nums">{n}</span>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

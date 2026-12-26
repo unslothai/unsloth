@@ -194,7 +194,7 @@ export function StemMixer({
                   <ArrowUpIcon strokeWidth={1.75} className="size-4" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+              <DropdownMenuContent align="end" className="create-menu">
                 {stems.map((stem) => (
                   <DropdownMenuSub key={stem.clipId}>
                     <DropdownMenuSubTrigger disabled={!stem.src}>

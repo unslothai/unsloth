@@ -101,9 +101,9 @@ test("history is per page, and Clear all clears only that page", () => {
   assert.match(host, /\(\) => handleClearGallery\(ttsWorkflow\)/);
 });
 
-test("Train is listed with the tools, and only navigates where the tool trains", () => {
-  assert.match(host, /\.\.\.TRAIN_TOOL,\s*blocked: cannotTrain \?/);
-  assert.match(host, /id === TRAIN_TOOL\.id \? openTraining\(\)/);
+test("Train sits beside the filter button, and only navigates where the tool trains", () => {
+  assert.match(host, /onOpen: openTraining,\s*blocked: cannotTrain \?/);
+  assert.match(host, /<WallControls kind="audio"[^>]*train=\{train\}/);
   assert.match(
     host,
     /if \(!workflowTab\.createTrain\) \{\s*toast\.info\([\s\S]*?\);\s*return;\s*\}/,
@@ -112,15 +112,14 @@ test("Train is listed with the tools, and only navigates where the tool trains",
 
 test("Generate says why it is off and runs from Mod+Enter anywhere on the page", () => {
   assert.match(host, /: "Type the text to speak\."/);
-  assert.match(host, /const chooseModelAction = \{ label: "Choose a model", onClick: openSelector, primary: true \};/);
-  assert.match(host, /\{ label: "Choose a music model", onClick: openSelector, primary: true \}/);
+  assert.match(host, /const chooseModelAction = \{ label: "Select model", onClick: openSelector, primary: true \};/);
   assert.match(host, /if \(busy === "generating"\) setGenerationError\(null\);/);
   assert.match(host, /!pageRootRef\.current\?\.contains\(event\.target\)/);
   assert.match(
     host,
     /const handlePageGenerate =\s*ttsWorkflow === "separate" \? separate\.handleGenerate :\s*ttsWorkflow === "clone" \? clone\.handleGenerate :\s*ttsWorkflow === "edit" \? edit\.handleGenerate :\s*ttsWorkflow === "convert" \? convert\.handleGenerate : handleGenerate;/,
   );
-  assert.match(host, /if \(canGenerate\) void handlePageGenerate\(\);/);
+  assert.match(host, /if \(canGenerate && !useCreateView\.getState\(\)\.dictating\) void handlePageGenerate\(\);/);
 });
 
 test("each page tours its own model and settings", () => {

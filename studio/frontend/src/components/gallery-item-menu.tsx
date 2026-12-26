@@ -4,6 +4,7 @@
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
+  CursorTextIcon,
   Download01Icon,
   MoreHorizontalIcon,
   PinIcon,
@@ -34,6 +35,7 @@ export function GalleryItemMenu({
   archived,
   favorite,
   onToggleFavorite,
+  onRename,
   onTogglePin,
   onToggleArchive,
   onDelete,
@@ -51,6 +53,7 @@ export function GalleryItemMenu({
   archived: boolean;
   favorite?: boolean;
   onToggleFavorite?: () => void;
+  onRename?: () => void;
   onTogglePin: () => void;
   onToggleArchive: () => void;
   onDelete: () => void;
@@ -118,6 +121,12 @@ export function GalleryItemMenu({
             <DropdownMenuSeparator />
           </>
         ) : null}
+        {onRename && (
+          <DropdownMenuItem onClick={onRename}>
+            <HugeiconsIcon icon={CursorTextIcon} strokeWidth={1.75} className="size-icon" />
+            {t("common.rename")}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem onClick={onTogglePin}>
           <HugeiconsIcon icon={pinned ? PinOffIcon : PinIcon} strokeWidth={1.75} className="size-icon" />
           {pinned ? "Unpin" : "Pin"}

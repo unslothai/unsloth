@@ -171,7 +171,7 @@ export function HiresControls({
               <SelectTrigger className="h-8 w-44 text-xs" aria-label="Hires upscaler">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 {capability.upscalers.map((u) => (
                   <SelectItem key={u.id} value={u.id}>
                     {u.label}
@@ -224,7 +224,7 @@ export function UpscaleModelField({
         <SelectTrigger className="h-8 w-44 text-xs" aria-label="Upscaler">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className="create-menu">
           <SelectItem value="lanczos">Lanczos</SelectItem>
           {models.map((m) => (
             <SelectItem key={m.id} value={m.id}>

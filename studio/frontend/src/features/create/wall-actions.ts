@@ -66,6 +66,21 @@ function announce(ids: readonly string[], archive = false) {
   }
 }
 
+/** The Library's own rename: the name lives beside the file, so its recipe and prompt stay as they were. */
+export async function renameOnWall(
+  item: LibraryItem,
+  name: string,
+): Promise<void> {
+  try {
+    await useLibraryStore.getState().patchItem(item.id, { name });
+  } catch (error) {
+    toast.error("Could not rename it", {
+      description: error instanceof Error ? error.message : undefined,
+    });
+    throw error;
+  }
+}
+
 /** Returns the ids that went through; a failure says so and the rest stand. */
 async function change(
   ids: readonly string[],

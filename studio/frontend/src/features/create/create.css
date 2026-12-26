@@ -2,8 +2,13 @@
 /* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
 
 /* Rows as round as they are tall, in a menu whose corner follows them. */
-.create-menu.create-menu[data-slot] {
-  border-radius: calc(24px * var(--ui-space-scale, 1)) !important;
+/* In the layer of the rule it outranks: an important rule outside every layer loses to one inside. */
+@layer utilities {
+  .create-menu.create-menu.create-menu[data-slot] {
+    border-radius: calc(22px * var(--ui-space-scale, 1)) !important;
+  }
+}
+.create-menu[data-slot] {
   padding: calc(7px * var(--ui-space-scale, 1));
 }
 .create-menu.create-menu
@@ -17,7 +22,45 @@
   border-radius: 9999px !important;
 }
 
+/* Clear of the control it came from, which the app's selects otherwise touch. */
+.create-menu[data-slot="select-content"][data-side="bottom"] {
+  margin-top: calc(5px * var(--ui-space-scale, 1));
+}
+.create-menu[data-slot="select-content"][data-side="top"] {
+  margin-bottom: calc(5px * var(--ui-space-scale, 1));
+}
+
 /* Its own surface: the bar behind it has the same grey. */
+/* The prompt bar, the pictures and the top bar's buttons all end this far in. */
+[data-media-rail-root] {
+  --create-edge: calc(1.5rem * var(--ui-space-scale, 1));
+  --create-top: var(--studio-chat-header-height, 48px);
+}
+@media (width < 40rem) {
+  [data-media-rail-root] {
+    --create-edge: 0.5rem;
+  }
+}
+
+/* The fade under Chat's title, stop for stop (.chat-header-fade): shown once something has scrolled under the bar. */
+.create-top-fade {
+  height: calc(var(--create-top) + 28px * var(--ui-space-scale, 1));
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+  background: linear-gradient(
+    to bottom in oklab,
+    var(--background) 24%,
+    color-mix(in oklab, var(--background) 95%, transparent) 38%,
+    color-mix(in oklab, var(--background) 75%, transparent) 52%,
+    color-mix(in oklab, var(--background) 22%, transparent) 75%,
+    color-mix(in oklab, var(--background) 4%, transparent) 90%,
+    transparent
+  );
+}
+.create-top-fade[data-shown] {
+  opacity: 1;
+}
+
 .create-popover {
   box-shadow: inset 0 0 0 1px
     color-mix(in srgb, var(--foreground) 10%, transparent), 0 16px 44px -10px
@@ -29,6 +72,20 @@
   box-shadow: inset 0 0 0 1px
     color-mix(in srgb, var(--foreground) 10%, transparent), 0 20px 50px -10px
     rgb(0 0 0 / 0.8);
+}
+
+/* A list too long to show at once fades at both ends; the padding keeps its first and last rows clear of that. */
+.create-menu-long[data-slot] > [data-slot="dropdown-menu-viewport"] {
+  padding-block: 10px;
+  margin-block: calc(-7px * var(--ui-space-scale, 1));
+  scrollbar-width: none;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 18px,
+    #000 calc(100% - 18px),
+    transparent
+  );
 }
 
 /* The dark segment is the popover's own grey. */

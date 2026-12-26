@@ -11,6 +11,7 @@ import {
   FlimSlateIcon,
   ImageIcon,
   MoreHorizontalIcon,
+  CursorTextIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -22,7 +23,6 @@ import {
   DialogClose,
   DialogContent,
   DialogDescription,
-  DialogTitle,
 } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -41,6 +41,7 @@ import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { type MediaInset, type MediaZoom, MediaZoomStage } from "./media-zoom";
 import { MediaRail, type MediaRailItem } from "./media-rail";
+import { MediaTitle } from "./media-title";
 import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
 
 export interface MediaViewerActions {
@@ -235,6 +236,7 @@ export function MediaViewer({
   open,
   onOpenChange,
   title,
+  onRename,
   meta,
   media,
   noun,
@@ -256,6 +258,7 @@ export function MediaViewer({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
+  onRename?: (name: string) => void;
   meta?: ReactNode;
   media: boolean;
   noun: MediaNoun;
@@ -279,6 +282,10 @@ export function MediaViewer({
   const [menuOpen, setMenuOpen] = useState(false);
   const [zoom, setZoom] = useState<MediaZoom>("fit");
   const [fitScale, setFitScale] = useState<number | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  // Rename was picked: the box opens once the menu has given focus back.
+  const renameNext = useRef(false);
+  const pressedRenaming = useRef(false);
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
@@ -287,6 +294,7 @@ export function MediaViewer({
   const [shownKey, setShownKey] = useState(itemKey);
   if (itemKey !== shownKey) {
     setShownKey(itemKey);
+    setRenaming(false);
     setZoom("fit");
   }
   const returnFocus = useRef<{ element: HTMLElement; ring: boolean } | null>(null);
@@ -300,6 +308,7 @@ export function MediaViewer({
     : "flex size-9 shrink-0 items-center justify-center rounded-full outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted";
   const hasMenu = Boolean(
     moreItems ||
+      onRename ||
       actions.copy ||
       actions.viewOriginal ||
       actions.reveal ||
@@ -382,6 +391,12 @@ export function MediaViewer({
           <DropdownMenuContent
             align="end"
             sideOffset={lightbox ? 6 : undefined}
+            onCloseAutoFocus={(event) => {
+              if (!renameNext.current) return;
+              renameNext.current = false;
+              event.preventDefault();
+              setRenaming(true);
+            }}
             className="unsloth-plus-menu sidebar-row-menu menu-flat-destructive w-56"
           >
             {moreItems && (
@@ -412,6 +427,16 @@ export function MediaViewer({
               </DropdownMenuItem>
             )}
             {(actions.viewOriginal || actions.reveal) && <DropdownMenuSeparator />}
+            {onRename && (
+              <DropdownMenuItem
+                onClick={() => {
+                  renameNext.current = true;
+                }}
+              >
+                <HugeiconsIcon icon={CursorTextIcon} strokeWidth={1.75} className="size-icon" />
+                {t("common.rename")}
+              </DropdownMenuItem>
+            )}
             {actions.onToggleFavorite && (
               <DropdownMenuItem onClick={actions.onToggleFavorite}>
                 <HugeiconsIcon
@@ -489,7 +514,15 @@ export function MediaViewer({
           event.preventDefault();
           step();
         }}
+        onPointerDownCapture={() => {
+          pressedRenaming.current = renaming;
+        }}
         onEscapeKeyDown={(event) => {
+          if (renaming) {
+            event.preventDefault();
+            setRenaming(false);
+            return;
+          }
           if (!tool) return;
           event.preventDefault();
           useEditSession.getState().set({ mode: null, openPin: null });
@@ -534,6 +567,8 @@ export function MediaViewer({
             <div
               className="absolute inset-0 flex"
               onClick={(event) => {
+                // That click only put the new name down.
+                if (pressedRenaming.current) return;
                 const target = event.target;
                 const picture = target instanceof HTMLImageElement || target instanceof HTMLVideoElement;
                 if (tool || (target instanceof Element && target.closest("[data-edit-layer]"))) return;
@@ -595,7 +630,7 @@ export function MediaViewer({
                 title={typeof meta === "string" && meta ? `${title}\n${meta}` : title}
               >
                 <HugeiconsIcon icon={noun === "video" ? FlimSlateIcon : ImageIcon} strokeWidth={1.75} className="size-4.5 shrink-0" />
-                <DialogTitle className="truncate text-sm font-medium">{title}</DialogTitle>
+                <MediaTitle title={title} editing={renaming} onEditing={setRenaming} onRename={onRename} className="text-sm font-medium" />
                 <DialogDescription className="sr-only">{meta}</DialogDescription>
               </div>
               <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-2">
@@ -616,7 +651,7 @@ export function MediaViewer({
           <>
             <div className={cn("flex items-center gap-2 py-3 pl-6 pr-4", compact && "max-sm:flex-wrap max-sm:pl-4")}>
               <div className={cn("min-w-0 flex-1", compact && "max-sm:basis-full")}>
-                <DialogTitle className="truncate text-ui-15 font-medium">{title}</DialogTitle>
+                <MediaTitle title={title} editing={renaming} onEditing={setRenaming} onRename={onRename} className="text-ui-15 font-medium" />
                 <DialogDescription className="mt-0.5 truncate text-ui-13">
                   {meta}
                 </DialogDescription>

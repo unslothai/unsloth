@@ -158,9 +158,7 @@ function SongInputs({
   const [writing, setWriting] = useState(false);
   return (
     <>
-      <ComposerPrompt
-        onClear={description ? () => setDescription("") : undefined}
-      >
+      <ComposerPrompt>
         <Textarea
           data-type-to-activate="prompt"
           id={MUSIC_DESCRIPTION_FIELD_ID}
@@ -241,9 +239,7 @@ function SfxInputs({
   const { prompt } = music.sfx;
   return (
     <>
-      <ComposerPrompt
-        onClear={prompt ? () => patch("sfx", { prompt: "" }) : undefined}
-      >
+      <ComposerPrompt>
         <Textarea
           id={MUSIC_SFX_FIELD_ID}
           aria-label="Sound"

@@ -19,7 +19,7 @@ import {
   ToolBar,
   ToolRail,
   WallControls,
-  TRAIN_TOOL,
+  DictateButton,
   type WallPending,
   fileIdOf,
   useCreateView,
@@ -281,6 +281,9 @@ function reuseConvertInputs(clip: AudioGalleryClip) {
     store.setBuiltinVoice(clip.target_builtin);
   }
 }
+
+/** Tools with a box to type in, so there is somewhere for speech to go. */
+const SPOKEN: ReadonlySet<string> = new Set(["speak", "clone", "music", "edit"]);
 
 export function AudioPage({
   active = true,
@@ -1191,7 +1194,7 @@ export function AudioPage({
       selectCpuDevice: () => setAudioDeviceState("cpu"),
     });
   });
-  const chooseModelAction = { label: "Choose a model", onClick: openSelector, primary: true };
+  const chooseModelAction = { label: "Select model", onClick: openSelector, primary: true };
   const handlePickRecommended = useCallback(
     (id: string) => void pickRecommendedModel(id),
     [pickRecommendedModel],
@@ -1255,7 +1258,7 @@ export function AudioPage({
             ? {
                 reason: "The loaded model cannot edit speech.",
                 actions: [
-                  { label: "Choose a model", onClick: openSelector, primary: true },
+                  { label: "Select model", onClick: openSelector, primary: true },
                   ...recommendedEditActions,
                   openLoadedModelHome,
                 ],
@@ -1264,7 +1267,7 @@ export function AudioPage({
             ? {
                 reason: "The loaded model cannot separate audio.",
                 actions: [
-                  { label: "Choose a model", onClick: openSelector, primary: true },
+                  { label: "Select model", onClick: openSelector, primary: true },
                   ...recommendedSeparateActions,
                 ],
               }
@@ -1272,7 +1275,7 @@ export function AudioPage({
             ? {
                 reason: "The loaded model separates audio.",
                 actions: [
-                  { label: "Choose a different model", onClick: openSelector, primary: true },
+                  { label: "Select model", onClick: openSelector, primary: true },
                   {
                     label: "open Separate",
                     onClick: () => transitionWorkflow("separate"),
@@ -1283,7 +1286,7 @@ export function AudioPage({
             ? {
                 reason: "The loaded model cannot clone a voice.",
                 actions: [
-                  { label: "Choose a model", onClick: openSelector, primary: true },
+                  { label: "Select model", onClick: openSelector, primary: true },
                   ...recommendedCloneActions,
                   openLoadedModelHome,
                 ],
@@ -1292,7 +1295,7 @@ export function AudioPage({
               ? {
                   reason: "The loaded model cannot convert a voice.",
                   actions: [
-                    { label: "Choose a model", onClick: openSelector, primary: true },
+                    { label: "Select model", onClick: openSelector, primary: true },
                     ...recommendedConvertActions,
                   ],
                 }
@@ -1301,7 +1304,7 @@ export function AudioPage({
               ? {
                   reason: "The loaded model makes music.",
                   actions: [
-                    { label: "Choose a speech model", onClick: openSelector, primary: true },
+                    { label: "Select model", onClick: openSelector, primary: true },
                     {
                       label: "open Music",
                       onClick: () => transitionWorkflow("music"),
@@ -1312,7 +1315,7 @@ export function AudioPage({
                 ? {
                     reason: "The loaded model converts recordings.",
                     actions: [
-                      { label: "Choose a speech model", onClick: openSelector, primary: true },
+                      { label: "Select model", onClick: openSelector, primary: true },
                       {
                         label: "open Convert",
                         onClick: () => transitionWorkflow("convert"),
@@ -1323,7 +1326,7 @@ export function AudioPage({
                 ? {
                     reason: "The loaded model needs a voice to clone.",
                     actions: [
-                      { label: "Choose a speech model", onClick: openSelector, primary: true },
+                      { label: "Select model", onClick: openSelector, primary: true },
                       {
                         label: "open Clone",
                         onClick: () => transitionWorkflow("clone"),
@@ -1333,7 +1336,7 @@ export function AudioPage({
                 : {
                     reason: "The loaded model makes speech.",
                     actions: [
-                      { label: "Choose a music model", onClick: openSelector, primary: true },
+                      { label: "Select model", onClick: openSelector, primary: true },
                       ...recommendedMusicActions,
                       openLoadedModelHome,
                     ],
@@ -1700,7 +1703,7 @@ export function AudioPage({
     ttsWorkflow === "convert" ? convert.handleGenerate : handleGenerate;
   generateShortcut.current = () => {
     if (canTranscribe) handleTranscribe();
-    else if (canGenerate) void handlePageGenerate();
+    else if (canGenerate && !useCreateView.getState().dictating) void handlePageGenerate();
   };
   useEffect(() => {
     if (!active) return;
@@ -1957,18 +1960,16 @@ export function AudioPage({
   const tools = {
     label: "Tools",
     value: pageWorkflow,
-    onPick: (id: string) => (id === TRAIN_TOOL.id ? openTraining() : transitionWorkflow(id as AudioWorkflowId)),
-    tools: [
-      ...AUDIO_WORKFLOWS.map(({ id, label, icon }) => ({
-        id,
-        label: id === "speak" ? "Speech" : label,
-        icon,
-      })),
-      {
-        ...TRAIN_TOOL,
-        blocked: cannotTrain ? "This install cannot train. Point at Train in the main sidebar to see why." : undefined,
-      },
-    ],
+    onPick: (id: string) => transitionWorkflow(id as AudioWorkflowId),
+    tools: AUDIO_WORKFLOWS.map(({ id, label, icon }) => ({
+      id,
+      label: id === "speak" ? "Speech" : label,
+      icon,
+    })),
+  };
+  const train = {
+    onOpen: openTraining,
+    blocked: cannotTrain ? "This install cannot train. Point at Train in the main sidebar to see why." : undefined,
   };
   const wallPending: WallPending[] =
     busy === "generating" && generationPresentation
@@ -2007,7 +2008,7 @@ export function AudioPage({
       <CreateHeader kind="audio" model={modelPicker} onHome={stageShown ? showWall : undefined}
       >
         {/* Transcribe keeps all it offers in the prompt bar. */}
-        <WallControls kind="audio" wall={!stageShown} settings={mode !== "transcribe"} />
+        <WallControls kind="audio" wall={!stageShown} settings={mode !== "transcribe"} train={train} />
       </CreateHeader>
       <RailAdvancedSlot.Provider value={advancedSlot}>
       <ComposerChipsSlot.Provider value={chipsSlot}>
@@ -2067,7 +2068,7 @@ export function AudioPage({
           </div>
           <div
             className={cn(
-              "flex min-h-0 flex-1 flex-col overflow-y-auto pb-[var(--create-dock-height,180px)] pl-[var(--tool-rail,0px)]",
+              "flex min-h-0 flex-1 flex-col overflow-y-auto pt-(--create-top) pb-[var(--create-dock-height,180px)] pl-[var(--tool-rail,0px)]",
               !stageShown && "hidden",
             )}
           >
@@ -2328,6 +2329,7 @@ export function AudioPage({
                   {isMobile && modelPicker}
                   <div ref={setChipsSlot} className="contents" />
                 </div>
+                  {mode === "speak" && SPOKEN.has(ttsWorkflow) && <DictateButton active={active} className="order-2" />}
                   {mode === "speak" ? (
                     <>
                       {ttsWorkflow === "edit" ? (

@@ -235,7 +235,7 @@ const supertonicLanguagePanel: AudioToolPanel<string> = {
         <SelectTrigger id="supertonic-language" size="sm" className="w-full">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className="create-menu">
           <SelectItem value={DEFAULT_LANGUAGE}>English (default)</SelectItem>
           {SUPERTONIC_LANGUAGES.filter((code) => code !== "en").map((code) => (
             <SelectItem key={code} value={code}>

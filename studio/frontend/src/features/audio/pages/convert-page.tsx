@@ -118,7 +118,7 @@ function ConvertInputs({
               >
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 {caps.builtin_voices.map((voice) => (
                   <SelectItem key={voice.id} value={voice.id}>
                     {voice.label}

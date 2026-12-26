@@ -155,7 +155,7 @@ import {
   COMPOSER_CARD,
   COMPOSER_CHIPS,
   COMPOSER_CHOOSE,
-  COMPOSER_GO,
+  COMPOSER_ESTIMATE,
   COMPOSER_INPUT,
   COMPOSER_MODEL,
   COMPOSER_NOTE,
@@ -183,7 +183,8 @@ import {
   ToolBar,
   ToolRail,
   WallControls,
-  TRAIN_TOOL,
+  DictateButton,
+  RunArrow,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -5588,7 +5589,7 @@ export function ImagesPage({
           <SelectTrigger aria-label="Reference detail">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="create-menu">
             {referenceResolutions.map((r) => (
               <SelectItem key={r} value={String(r)}>
                 {REFERENCE_DETAIL_LABELS[r] ?? String(r)}
@@ -6915,7 +6916,6 @@ export function ImagesPage({
     icon,
     blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
   })),
-    TRAIN_TOOL,
   ];
   const takePicture = (picture: StagePicture) => {
     const claimed = ++editRequest.current;
@@ -6935,10 +6935,6 @@ export function ImagesPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stagePicture]);
   const pickTool = (id: string) => {
-    if (id === TRAIN_TOOL.id) {
-      setPageMode("train");
-      return;
-    }
     const next = id as WorkflowId;
     setWorkflow(next);
     pictureAwaited.current = next !== "create" && !stagePicture;
@@ -6950,7 +6946,7 @@ export function ImagesPage({
     tools: toolList,
     value: workflow,
     onPick: pickTool,
-    fix: { label: "Choose a model", onClick: () => setSelectorOpen(true) },
+    fix: { label: "Select model", onClick: () => setSelectorOpen(true) },
   };
   const workOn = (dataUrl: string, galleryId?: string) => {
     handleInitChange(dataUrl, galleryId);
@@ -7037,6 +7033,10 @@ export function ImagesPage({
   };
   const extending =
     workflow === "extend" && initImage && sourceDims && sourceOnStage && busy !== "generating" ? sourceDims : null;
+  const runLabel =
+    drafting && generateButton.action !== "queue" && generateButton.label === "Generate"
+      ? batchSize * count > 1 ? "Generate drafts" : "Generate draft"
+      : generateButton.label;
   const shownEstimate = busy === null && !generateButton.disabled && !ideas.writing ? estimate : null;
   const generateNow = () => {
     if (ideas.writing) return;
@@ -7044,7 +7044,7 @@ export function ImagesPage({
       setSelectorOpen(true);
       return;
     }
-    if (generateButton.disabled) return;
+    if (generateButton.disabled || useCreateView.getState().dictating) return;
     if (busy === "generating") {
       if (canQueue && compareRun === null) handleQueue();
     } else if (generateButton.action === "queue") handleQueue();
@@ -7278,7 +7278,7 @@ export function ImagesPage({
         onHome={pageMode === "train" ? () => setPageMode("create") : stageShown ? showWall : undefined}
         back={pageMode === "train"}
       >
-        {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} />}
+        {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} train={{ onOpen: () => setPageMode("train") }} />}
       </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
@@ -7402,7 +7402,7 @@ export function ImagesPage({
             </div>
             <div
               className={cn(
-                "flex min-h-0 flex-1 pb-[calc(var(--create-dock-height,180px)+0.25rem)] pl-[var(--tool-rail,0px)] pr-[var(--tool-strip,0px)]",
+                "flex min-h-0 flex-1 pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+0.25rem)] pl-[var(--tool-rail,0px)] pr-[var(--tool-strip,0px)]",
                 !stageShown && "hidden",
               )}
             >
@@ -7634,7 +7634,6 @@ export function ImagesPage({
                     />
                     </>
                   }
-                  onClear={prompt && !ideas.writing ? () => setPrompt("") : undefined}
                 >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
@@ -7723,7 +7722,17 @@ export function ImagesPage({
                       {generateButton.notice}
                     </p>
                   ) : null}
+                  {(shownEstimate !== null || (drafting && busy === null)) && !generateButton.notice && (
+                    <span
+                      data-testid="images-time-estimate"
+                      title={shownEstimate === null ? undefined : `Takes ${estimateLabel(shownEstimate).toLowerCase()}, going by your earlier images with this model`}
+                      className={COMPOSER_ESTIMATE}
+                    >
+                      {[drafting && "Draft", shownEstimate !== null && estimateLabel(shownEstimate).replace("About ", "~")].filter(Boolean).join(", ")}
+                    </span>
+                  )}
                   <div className={COMPOSER_RUN}>
+                    <DictateButton active={active} />
                     {busy === "generating" ? (
                       /* Replaces Generate while a run is in flight. Every workflow funnels through the same
                          handler, so one control stops all of them. */
@@ -7738,14 +7747,12 @@ export function ImagesPage({
                           {stopButtonLabel({ stopping, done: genDone, count })}
                         </Button>
                         {canQueue && compareRun === null && (
-                          <Button type="button" className={COMPOSER_GO} onClick={handleQueue} disabled={!imagePresets.hydrated || !prompt.trim()}>
-                            Queue
-                          </Button>
+                          <RunArrow label="Queue" onClick={handleQueue} disabled={!imagePresets.hydrated || !prompt.trim()} />
                         )}
                       </>
                     ) : noModel && !pickInFlight ? (
                       <Button type="button" className={COMPOSER_CHOOSE} onClick={() => setSelectorOpen(true)}>
-                        Choose a model
+                        Select model
                       </Button>
                     ) : (
                       <>
@@ -7767,20 +7774,13 @@ export function ImagesPage({
                             <TooltipContent>Reload the current model with the advanced options</TooltipContent>
                           </Tooltip>
                         )}
-                        <Button variant="primary"
-                          type="submit" className={COMPOSER_GO}
+                        <RunArrow
+                          type="submit"
                           // Jobs still waiting: a new one lines up behind them instead of jumping the queue.
                           onClick={generateButton.action === "queue" ? handleQueue : handleGenerateWithRecall}
                           disabled={generateButton.disabled || ideas.writing}
-                          title={shownEstimate === null ? undefined : `Takes ${estimateLabel(shownEstimate).toLowerCase()}, going by your earlier images with this model`}
-                        >
-                          {drafting && generateButton.action !== "queue" && generateButton.label === "Generate" ? (batchSize * count > 1 ? "Generate drafts" : "Generate draft") : generateButton.label}
-                          {shownEstimate !== null && (
-                            <span data-testid="images-time-estimate" className="-mr-1.5 border-l border-current/25 pl-2.5 text-ui-13 font-medium tabular-nums opacity-80">
-                              {estimateLabel(shownEstimate).replace("About ", "")}
-                            </span>
-                          )}
-                        </Button>
+                          label={runLabel}
+                        />
                       </>
                     )}
                   </div>
@@ -8099,7 +8099,7 @@ export function ImagesPage({
                         <SelectTrigger aria-label="Localize">
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="create-menu">
                           <SelectItem value="off">Off (whole image)</SelectItem>
                           {conditioning.localized_edit_modes.includes("annotate") && (
                             <SelectItem value="annotate">Colour annotations</SelectItem>
@@ -8144,7 +8144,7 @@ export function ImagesPage({
                         <SelectTrigger aria-label="Output size" className="flex-1">
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="create-menu">
                           <SelectItem value="source">Match Image 1</SelectItem>
                           <SelectItem value="custom">Custom</SelectItem>
                         </SelectContent>
@@ -8157,7 +8157,7 @@ export function ImagesPage({
                           <SelectTrigger aria-label="Match size" className="w-[calc(120px*var(--ui-space-scale,1))]">
                             <SelectValue />
                           </SelectTrigger>
-                          <SelectContent>
+                          <SelectContent className="create-menu">
                             {[512, 768, 1024, 1536, 2048]
                               .filter((r) => r <= sizeLimits.maxSide)
                               .map((r) => (
@@ -8473,7 +8473,7 @@ export function ImagesPage({
                         <SelectTrigger className="h-8 w-full text-xs">
                           <SelectValue placeholder="Select a ControlNet" />
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="create-menu">
                           {availableControlNets.map((c) => (
                             <SelectItem key={c.id} value={c.id}>
                               {c.display_name}
@@ -8492,7 +8492,7 @@ export function ImagesPage({
                               <SelectTrigger className="h-8 flex-1 text-xs">
                                 <SelectValue />
                               </SelectTrigger>
-                              <SelectContent>
+                              <SelectContent className="create-menu">
                                 {controlTypeOptions.map((t) => (
                                   <SelectItem key={t} value={t}>
                                     {CONTROL_TYPE_LABELS[t] ??
@@ -8533,7 +8533,7 @@ export function ImagesPage({
                         <SelectTrigger className="h-8 flex-1 text-xs" aria-label="Sampler">
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="create-menu">
                           {samplerOptions.map((o) => (
                             <SelectItem key={o.id} value={o.id}>
                               {o.label}
@@ -8548,7 +8548,7 @@ export function ImagesPage({
                         <SelectTrigger className="h-8 w-32 text-xs" aria-label="Schedule type">
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="create-menu">
                           {(
                             samplerOptions.find((o) => o.id === samplerChoice.sampler)
                               ?.schedule_types ?? [AUTOMATIC_SCHEDULE]

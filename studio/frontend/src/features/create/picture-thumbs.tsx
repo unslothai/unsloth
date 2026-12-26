@@ -16,7 +16,7 @@ import { useLibraryStore } from "@/features/library/store";
 import { cn } from "@/lib/utils";
 
 import { usePictures } from "./use-wall-stacks";
-import { wallPrompt } from "./wall-items";
+import { wallName } from "./wall-items";
 
 /** Loads the thumbnail once what holds it is near the screen. */
 export function useNearThumbnail<T extends HTMLElement>(item: LibraryItem) {
@@ -52,9 +52,9 @@ function Thumb({
     <button
       ref={ref}
       type="button"
-      aria-label={wallPrompt(item) || item.name}
+      aria-label={wallName(item) || item.name}
       aria-pressed={current}
-      title={wallPrompt(item)}
+      title={wallName(item)}
       onClick={() => onPick(item)}
       className={cn(
         "relative aspect-square shrink-0 overflow-hidden rounded-lg bg-muted outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring",
@@ -191,7 +191,7 @@ export function PictureStrip({
   }, [active, current]);
   if (stacks.length === 0) return null;
   return (
-    <div className="pointer-events-none absolute inset-y-0 right-4 z-20 hidden items-center py-2 @[44rem]:flex">
+    <div className="pointer-events-none absolute top-(--create-top) bottom-0 right-(--create-edge) z-20 hidden items-center py-2 @[44rem]:flex">
       <div
         ref={ref}
         role="toolbar"
@@ -202,7 +202,7 @@ export function PictureStrip({
           shown < stacks.length &&
           setShown(shown + PAGE)
         }
-        className="pointer-events-auto flex max-h-[min(100%,calc(600px*var(--ui-space-scale,1)))] w-[calc(68px*var(--ui-space-scale,1))] flex-col gap-2 overflow-y-auto rounded-3xl bg-card p-2 shadow-[var(--composer-shadow)] [scrollbar-width:none]"
+        className="pointer-events-auto flex max-h-[min(100%,calc(600px*var(--ui-space-scale,1)))] w-[calc(68px*var(--ui-space-scale,1))] flex-col gap-2 overflow-y-auto rounded-3xl bg-card p-2 shadow-[var(--composer-shadow)] [scrollbar-width:none]!"
       >
         <UploadTile onFile={onFile} />
         {stacks
