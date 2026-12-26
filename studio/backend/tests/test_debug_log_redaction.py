@@ -49,6 +49,7 @@ SECRETS = [
     ("GET http://:pa@ss77word@gpu.local/v1", "ss77word"),
     ("GET http://key88value:@gpu.local/v1", "key88value"),
     ("GET http://user:raw#secret42@host/v1", "secret42"),
+    ("GET http://user:it's@private42@host/v1", "private42"),
     ("password: hunter2hunter2", "hunter2hunter2"),
     # An underscore is a word character, so \b never fires inside an env-style name.
     ("OPENAI_API_KEY=opaquevalue123456", "opaquevalue123456"),
@@ -83,6 +84,7 @@ KEEP = [
     "http://gpu.local:8000?contact=a@b",
     "http://[::1]:8000#me@example.org",
     '{"url":"http://host:8000","email":"me@example.org"}',
+    "{'url':'http://host:8000','email':'me@example.org'}",
     "unsloth/Llama-3.2-3B-Instruct-unsloth-bnb-4bit",
     "blk.31.attn_q.weight  q4_K  [ 3072,  3072 ]",
     "/home/dan/.unsloth/studio/cache/models/models--unsloth--gemma-3-4b-it/snapshots/9a2f1c8b7e6d5c4b3a2918f7e6d5c4b3a2918f7e",
