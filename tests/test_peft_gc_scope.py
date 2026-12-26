@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""get_peft_model collects garbage several times: only the first pass may go over everything imported before."""
 
 import json
 import os
@@ -46,7 +45,7 @@ def test_the_import_heap_is_left_out(case, seed):
     on, off = case[f"seed={seed} switch=None"], case[f"seed={seed} switch=0"]
     assert on["total"] > 0 and off["total"] > 0
     assert on["whole"] == 0
-    assert off["whole"] == off["total"]  # the switch keeps the old behaviour
+    assert off["whole"] == off["total"]
     assert not on["frozen"] and not off["frozen"]
 
 

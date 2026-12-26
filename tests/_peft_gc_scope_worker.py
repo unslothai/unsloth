@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""get_peft_model on tiny models, CPU: prints as JSON what each garbage collection had to look at."""
 
 import gc
 import hashlib
@@ -68,7 +67,7 @@ def save(kind):
     return folder
 
 
-looked_at_all = []  # one entry per gc.collect(): was the heap from before the call in it?
+looked_at_all = []
 real_collect = gc.collect
 
 
@@ -87,7 +86,6 @@ def added(
     in_use = False,
     **kwargs,
 ):
-    """The model with adapters, and how many collections went over the whole heap."""
     lora_init_seed.reset_default_lora_seed_counter()
     scope._accelerator_memory_in_use = lambda: in_use
     if switch is not None:
@@ -136,7 +134,6 @@ def case(cls, folder):
                 whole = whole, total = total, weights = weights(model), frozen = scope._heap_frozen()
             )
 
-    # A second call on the same model: the text class keeps the adapters, the other one refuses.
     before = weights(model)
     looked_at_all.clear()
     out["second call"] = dict(

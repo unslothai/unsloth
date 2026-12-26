@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Freeze the import heap during from_pretrained and get_peft_model: their gc.collect() calls would rescan it."""
 
 import contextlib
 import functools
@@ -163,7 +162,7 @@ def gc_freeze_during_peft(function):
         from peft import PeftModel
         from ._utils import _is_full_finetuning
 
-        # These calls add no adapter and collect nothing: entering the scope would cost them a full collection.
+        # These calls add no adapter and collect nothing: entering the scope could cost them a full collection.
         if isinstance(model, PeftModel) or _is_full_finetuning(model):
             return function(model, *args, **kwargs)
         with unsloth_gc_load_scope():
