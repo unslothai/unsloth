@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Blockwise 4-bit (NF4 / FP4) and 8-bit dynamic quantization, byte-identical to the bitsandbytes
-CUDA kernels, plus pure torch quantize / dequantize used where Triton is unavailable.
-
-bitsandbytes builds its CUDA library with --use_fast_math, so kQuantizeBlockwise computes
-    absmax = max(|x|) (subnormals flushed),  r = rcp.approx.ftz(absmax),  q = code(x *ftz r)
-and NF4 / FP4 code the scaled value with a fixed comparison tree (`>` on the thresholds below, so
-NaN, from an all zero block, codes 0). The Triton kernels issue the same PTX (rcp.approx.ftz,
-mul.ftz) and read the thresholds as the exact float32 bit patterns of the compiled library, so the
-packed bytes and absmax match bitsandbytes byte for byte on NVIDIA GPUs. The torch path uses an
-IEEE reciprocal, which can differ from the approximate one in the last bit, so a value sitting on
-a threshold can code to the neighbouring level there; dequantization is exact on both paths.
-"""
+"""Triton on NVIDIA matches bitsandbytes byte for byte; torch's IEEE reciprocal may differ in the last bit."""
 
 import importlib
 import math
@@ -86,8 +75,7 @@ FP4_CODE = tuple(
     )
 )
 
-# dQuantizeNF4 thresholds as compiled (the CUDA literals round differently from Python's parser in
-# four places), ascending. A sorted comparison tree codes x as the number of thresholds below it.
+# dQuantizeNF4 thresholds as compiled, ascending: CUDA literals round differently from Python's parser.
 _NF4_THRESHOLDS = tuple(
     _f32(b)
     for b in (
@@ -123,7 +111,7 @@ def create_dynamic_map(
     max_exponent_bits = 7,
     total_bits = 8,
 ):
-    """The 8-bit dynamic tree code bitsandbytes quantizes double-quant absmax with (same float32s)."""
+    """bitsandbytes' 8-bit code for double-quant absmax; must give the same float32s."""
     data = []
     non_sign_bits = total_bits - 1
     additional_items = 2 ** (non_sign_bits - max_exponent_bits) - 1
@@ -152,12 +140,7 @@ def create_dynamic_map(
     return torch.tensor(data, dtype = torch.float32)
 
 
-# ---------------------------------------------------------------------------------------------
-# Pure torch (any device). Same algorithm, IEEE reciprocal. No gradient, as in bitsandbytes: a weight that still
-# requires one may be quantized.
-# ---------------------------------------------------------------------------------------------
-
-
+# No gradient, as in bitsandbytes: a weight that still requires one may be quantized.
 def _ftz(x):
     return torch.where(x.abs() < _FLT_MIN, torch.zeros((), dtype = x.dtype, device = x.device), x)
 
@@ -187,8 +170,7 @@ def _scaled(A, blocksize):
 
 
 def _code_4bit(scaled, quant_type):
-    # A sorted comparison tree codes x as the count of thresholds below it (bucketize, left);
-    # NaN compares false everywhere, so it codes as 0 there.
+    # Code = count of thresholds below x (bucketize, left); NaN compares false everywhere, so it codes as 0.
     nan = torch.isnan(scaled)
     if quant_type == "nf4":
         t = torch.tensor(_NF4_THRESHOLDS, dtype = torch.float32, device = scaled.device)
@@ -201,7 +183,7 @@ def _code_4bit(scaled, quant_type):
     return table[bucket] | sign
 
 
-# Blocks per chunk on the torch path, bounding its float32 temporaries (about 16M elements).
+# Elements per chunk on the torch path, bounding its float32 temporaries.
 _TORCH_CHUNK = 1 << 24
 
 
@@ -219,8 +201,7 @@ def quantize_4bit_torch(
     for start in range(0, max(n, 1), step):
         chunk = flat[start : start + step]
         scaled, chunk_absmax, m = _scaled(chunk, blocksize)
-        # bitsandbytes codes the zero it pads the last block with (NaN in an all zero block),
-        # so an odd count keeps one padded code for the low nibble of the last byte.
+        # bitsandbytes codes the zero padding (NaN in an all zero block), so an odd count keeps one padded code.
         q = _code_4bit(scaled.reshape(-1)[: m + (m % 2)], quant_type).view(-1, 2)
         packed.append((q[:, 0] << 4) | q[:, 1])
         absmax.append(chunk_absmax)
@@ -230,7 +211,7 @@ def quantize_4bit_torch(
 
 
 def _dynamic_search(code, x):
-    # dQuantize<0>: the bitsandbytes binary search over the 256-entry code, then nearest by midpoint.
+    # dQuantize<0>: bitsandbytes' binary search over the 256-entry code, then nearest by midpoint.
     pivot = torch.full_like(x, 127, dtype = torch.long)
     upper_pivot = torch.full_like(pivot, 255)
     lower_pivot = torch.zeros_like(pivot)
@@ -414,10 +395,6 @@ def dequantize_4bit_blockwise(
     return (code[q.long()] * scale).to(dtype).view(shape)
 
 
-# ---------------------------------------------------------------------------------------------
-# Triton (NVIDIA: exact PTX; ROCm: same algorithm, IEEE reciprocal).
-# ---------------------------------------------------------------------------------------------
-
 # UNSLOTH_BNB_SHIM_TRITON=0 forces the torch path; read once, not inside traced code.
 _SHIM_TRITON = os.environ.get("UNSLOTH_BNB_SHIM_TRITON", "1") != "0"
 _KERNELS = None
@@ -453,8 +430,7 @@ _LIGHT = "_unsloth_bnb_shim_light"
 
 
 def triton_quantize_available(device = None):
-    """Unsloth's Triton quantize kernels (unsloth/kernels/nf4_quantize.py) are usable here. Decided
-    once, eagerly: under tracing an undecided process takes the torch path rather than probing."""
+    """Decided once, eagerly: under tracing an undecided process takes the torch path rather than probing."""
     global _TRITON, _KERNELS, LIGHT_NF4
     if not _SHIM_TRITON:
         return False
@@ -464,8 +440,7 @@ def triton_quantize_available(device = None):
         if torch.compiler.is_compiling():
             return False
         try:
-            # Real Triton (an importable stub without a backend fails here) and Volta or newer
-            # on every visible card (the PTX needs sm70); ROCm runs the IEEE variant.
+            # The PTX needs sm70 (Volta) on every visible card; ROCm runs the IEEE variant.
             _KERNELS = kernel_module("nf4_quantize")
             if light():
                 LIGHT_NF4 = kernel_module("nf4")
@@ -482,7 +457,7 @@ def triton_quantize_available(device = None):
 
 
 def triton_failed(error):
-    """A Triton compile / launch failure switches the stand-in to torch for good (not for OOM)."""
+    """Switches to torch for good after a Triton failure, except for OOM or while compiling."""
     global _TRITON
     if isinstance(error, torch.cuda.OutOfMemoryError) or torch.compiler.is_compiling():
         return False
@@ -511,7 +486,7 @@ def quantize_4bit_blockwise(
     blocksize = 64,
     quant_type = "nf4",
 ):
-    """bitsandbytes quantize_4bit core: (packed uint8 [(n + 1) // 2], fp32 absmax [blocks])."""
+    """Returns (packed uint8 [(n + 1) // 2], fp32 absmax [blocks]); high nibble first."""
     if quant_type not in ("nf4", "fp4"):
         raise ValueError(f"quant_type must be 'nf4' or 'fp4', got {quant_type!r}")
     A = A.contiguous()
@@ -535,7 +510,7 @@ def quantize_8bit_blockwise(
     code,
     blocksize = 256,
 ):
-    """bitsandbytes quantize_blockwise core: (uint8 codes like A, fp32 absmax [blocks])."""
+    """Returns (uint8 codes shaped like A, fp32 absmax [blocks])."""
     A = A.contiguous()
     code = code.to(device = A.device, dtype = torch.float32).contiguous()
     pow2 = blocksize > 1 and blocksize & (blocksize - 1) == 0

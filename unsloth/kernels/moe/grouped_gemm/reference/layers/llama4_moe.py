@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GNU Affero General Public License v3.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved.
 
 from dataclasses import dataclass
@@ -166,8 +166,7 @@ class Llama4GroupedGemmTextMoe(Llama4TextMoe):
 
         if self.overlap_router_shared:
             with torch.cuda.stream(self.shared_expert_stream):
-                # Ensure prior kernels on the default stream complete, that hidden states stay valid on this stream,
-                # and that the shared expert stays valid on the default stream.
+                # Prior kernels on the default stream must finish first.
                 self.default_event.wait()
 
                 shared_expert_out = self.shared_expert(hidden_states)
@@ -339,8 +338,7 @@ class Llama4TritonTextMoe(Llama4GroupedGemmTextMoe):
 
         if self.overlap_router_shared:
             with torch.cuda.stream(self.shared_expert_stream):
-                # Ensure prior kernels on the default stream complete, that hidden states stay valid on this stream,
-                # and that the shared expert stays valid on the default stream.
+                # Prior kernels on the default stream must finish first.
                 self.default_event.wait()
 
                 shared_expert_out = self.shared_expert(hidden_states)

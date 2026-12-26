@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""4-bit and 8-bit matmul for Unsloth's bitsandbytes stand-in. The weight stays packed: forward and backward
-each dequantize it (4-bit: Triton on GPUs), so only the packed bytes are kept for the backward pass."""
-
 import functools
 import threading
 import time
@@ -314,8 +311,7 @@ class MatMul4Bit(torch.autograd.Function):
         req_A, _, _, req_bias, _ = ctx.needs_input_grad
         grad_A = grad_bias = None
         if req_bias:
-            # Sum over the batch dims only: an unbatched (1-D) input's bias grad is grad_output itself
-            # (sum(dim = ()) would reduce everything to a scalar).
+            # Sum over batch dims only: sum(dim = ()) would reduce an unbatched input's bias grad to a scalar.
             grad_bias = grad_output
             if grad_output.dim() > 1:
                 grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
@@ -409,8 +405,7 @@ def _radeon_rows(A, B, quant_state, bias):
 
 
 def _decode_rows(A, B, quant_state, bias):
-    """Inference with up to 16 rows on Unsloth's NF4 GEMV / small batch kernels, where bitsandbytes runs its
-    gemv_4bit (1 row) or fused gemm_4bit; None = dequantize the whole weight."""
+    """Inference with up to 16 rows on Unsloth's NF4 kernels; None = dequantize the whole weight."""
     if _is_rocm_torch(torch):
         return _radeon_rows(A, B, quant_state, bias)
     if (
