@@ -6477,18 +6477,24 @@ def patch_enable_input_require_grads():
             )
         return handles
 
+    def _set_input_grad_hooks(model, hooks):
+        # TRL re-enables checkpointing per rollout; without removing old hooks, transformers 5 stacks them.
+        previous = vars(model).get("_require_grads_hooks")
+        model._require_grads_hooks = hooks + register_inputs_embeds_hooks(model)
+        if hooks:
+            model._require_grads_hook = hooks[0]
+        if previous and os.environ.get("UNSLOTH_DEDUP_INPUT_GRAD_HOOKS", "1") != "0":
+            for handle in previous:
+                handle.remove()
+
     # functools.wraps keeps inspect.getsource on transformers' source for later source checks.
     original = PreTrainedModel.enable_input_require_grads
     if "for module in self.modules()" not in original_source:
 
         @functools.wraps(original)
         def _patched_single_enable_input_require_grads(self):
-            self._require_grads_hook = self.get_input_embeddings().register_forward_hook(
-                make_inputs_require_grads
-            )
-            self._require_grads_hooks = [self._require_grads_hook] + register_inputs_embeds_hooks(
-                self
-            )
+            handle = self.get_input_embeddings().register_forward_hook(make_inputs_require_grads)
+            _set_input_grad_hooks(self, [handle])
 
         original_disable = PreTrainedModel.disable_input_require_grads
 
@@ -6583,9 +6589,7 @@ def patch_enable_input_require_grads():
 
         if owners:
             hooks.append(self.register_forward_pre_hook(_refresh_tower_trains(owners)))
-        self._require_grads_hooks = hooks + register_inputs_embeds_hooks(self)
-        if hooks:
-            self._require_grads_hook = hooks[0]
+        _set_input_grad_hooks(self, hooks)
 
     PreTrainedModel.enable_input_require_grads = _patched_enable_input_require_grads
 
