@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Routes GGUF image picks PyTorch cannot hold on this Mac or Ryzen PC to the native engine."""
-
 from __future__ import annotations
 
 import logging
@@ -43,7 +41,7 @@ _HOSTED_COMPANIONS_MIB = {
 }
 _TABLE_ROUNDING_MIB = 64
 
-# The engine's text encoder files: Q4_K_M where a small Windows PC takes that, else the usual one.
+# (Q4_K_M, the usual quant): a small Windows PC takes the first; a lone figure is the only one.
 _ENGINE_ENCODER_MIB = {
     "flux.2-klein": (2382, 7678),
     "flux.2-klein-9b": (4795, 15629),
@@ -53,7 +51,6 @@ _ENGINE_ENCODER_MIB = {
     "z-image": (2382, 7678),
 }
 
-# Curated image GGUFs, for the page's marks.
 _LISTED_GGUFS = (
     "unsloth/FLUX.2-klein-4B-GGUF",
     "unsloth/FLUX.2-klein-9B-GGUF",
@@ -142,7 +139,6 @@ def _outgrows(
 
 
 def _windows_encoder_mib(fam: DiffusionFamily, base: str) -> Optional[int]:
-    """MiB of the encoder files the native engine loads under Windows; None for a family without a measured load."""
     name = "flux.2-klein-9b" if fam.name == "flux.2-klein" and "9b" in base.lower() else fam.name
     sizes = _ENGINE_ENCODER_MIB.get(name)
     if sizes is None:
@@ -238,12 +234,10 @@ def gguf_outgrows_torch(
         return False
 
 
-# The status route asks every few seconds.
 _LARGEST: dict[int, dict[str, float]] = {}
 
 
 def largest_gguf_gib() -> dict[str, float]:
-    """The largest file of each listed GGUF repo that loads on a PC whose Radeon shares 16 GB of RAM; {} elsewhere."""
     from core.inference import diffusion_memory as dm
     from core.inference.diffusion_families import detect_family
 

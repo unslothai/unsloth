@@ -1150,7 +1150,6 @@ function curatedPerfSuffix(
   );
 }
 
-/** PCs without a graphics card, and those whose GPU shares 16 GB of RAM. */
 const SMALL_PC_PINNED_IMAGE_GROUPS: readonly string[] = [
   "unsloth/FLUX.2-klein-4B",
   "unsloth/Z-Image-Turbo",
@@ -1158,7 +1157,7 @@ const SMALL_PC_PINNED_IMAGE_GROUPS: readonly string[] = [
   "black-forest-labs/flux-3-image-klein",
 ];
 
-/** The GPU's part of 16 GB of RAM is at most half; Macs report about two thirds and 32 GB PCs 12 GB or more. */
+/** A 16 GB PC's shared GPU reports at most 8 GB; Macs and 32 GB PCs report more. */
 const SMALL_SHARED_GPU_GB = 9;
 
 export function isSmallSharedGpu(gpu: {
@@ -1172,7 +1171,6 @@ export function isSmallSharedGpu(gpu: {
   );
 }
 
-/** There the 16-bit and INT8 rows do not fit, so each model's GGUF leads. */
 export function ggufFirst<T>(rows: readonly T[], isGguf: (row: T) => boolean): T[] {
   return [...rows.filter(isGguf), ...rows.filter((row) => !isGguf(row))];
 }
@@ -1404,7 +1402,6 @@ export function classifyMediaGgufFit(
   sizeBytes: number,
   gpuGb: number,
   systemRamGb: number,
-  /** The server's own answer for this repo, where it has one. */
   largestGb?: number,
 ): GgufFitClass {
   if (largestGb !== undefined && sizeBytes > 0) {

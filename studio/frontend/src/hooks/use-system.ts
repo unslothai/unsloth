@@ -66,7 +66,6 @@ export interface SystemInfoResponse {
   dense_quant_supported?: boolean;
   dense_quant_schemes?: string[];
   slow_media_rows?: Record<string, boolean>;
-  /** GiB of the largest file per GGUF repo that loads; only from PCs whose Radeon shares 16 GB of RAM. */
   media_gguf_max_gb?: Record<string, number>;
   media_cards?: Record<
     string,

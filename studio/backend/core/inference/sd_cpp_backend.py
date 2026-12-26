@@ -3537,9 +3537,8 @@ def _settled_host_spare_mib(
     return spare
 
 
-# What sd.cpp computes in beside the weights.
 _SHARED_GPU_COMPUTE_MIB = 3072
-# --params-backend ends auto-fit, which reads an encoder larger than the free RAM into memory instead of mapping it.
+# --params-backend ends auto-fit, which would read an encoder larger than free RAM into memory.
 _SHARED_GPU_FLAGS = ("--clip-on-cpu", "--params-backend", "te=cpu")
 
 
@@ -3550,9 +3549,6 @@ def _shared_gpu_flags(
     cancel_event: threading.Event,
     family: Optional[str] = None,
 ) -> tuple[str, ...]:
-    """A Radeon that shares the RAM: sd.cpp's auto-fit counts its memory and the RAM apart and fills both. When they do
-    not hold everything, the text encoder runs on the processor and the picture is decoded in tiles that fit beside the
-    image model."""
     from core.inference.diffusion_memory import free_apu_dedicated_mib, small_windows_radeon_pc
     from core.inference.host_pinning import rocm_is_integrated
 
@@ -3560,11 +3556,11 @@ def _shared_gpu_flags(
         return ()
     if not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend"):
         return ()
-    # On Vulkan sd.cpp times flash attention at each start and may turn it off, which takes 4 GB more at 1024 px.
+    # On Vulkan sd.cpp may turn flash attention off at each start, which costs 4 GB more at 1024 px.
     vulkan = binary_accelerator(binary) == "vulkan"
     attention = (sd_cpp_args_mod.LEGACY_DIFFUSION_FA,) if vulkan else ()
     if small_windows_radeon_pc():
-        # The GPU's part never holds everything there, and a mapped file counts beside the copy the GPU holds.
+        # The GPU never holds all the weights here, and a mapped file counts beside the copy it holds.
         logger.info(
             "sd_cpp.placement: the GPU shares 16 GB of RAM; the text encoder runs on the processor"
         )
@@ -3601,7 +3597,7 @@ def _shared_gpu_vae_tile(
         tile = sd_cpp_args_mod.gpu_vae_tile_size(
             room, vae, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "vulkan", binary)
         )
-    except Exception as exc:  # noqa: BLE001 -- unread: sd.cpp retries a refused decode in tiles
+    except Exception as exc:  # noqa: BLE001 -- sd.cpp retries a refused decode in tiles
         logger.debug("sd_cpp.vae_tile: shared memory unreadable: %s", exc)
         return ()
     return ("--vae-tiling", "--vae-tile-size", str(tile or sd_cpp_args_mod.VAE_SMALL_TILE))

@@ -58,7 +58,6 @@ test("a PC whose GPU shares 16 GB of RAM starts with the same models", () => {
     loadDeviceMemoryGb,
     loadDeviceSharesHostMemory,
   });
-  // Linux and Windows name 7.6 and 6.1 GB there; 32 GB PCs 15.6 and 12.2.
   assert.deepEqual([7.6, 6.1, 15.6, 12.2, 0].map((gb) => isSmallSharedGpu(gpu(gb))), [true, true, false, false, false]);
   assert.equal(isSmallSharedGpu(gpu(8, false)), false);
   assert.deepEqual(listedFor("accelerated", true).slice(0, CPU_FIRST.length), CPU_FIRST);
@@ -83,7 +82,6 @@ test("both image lists take their order from pinnedGroupsFor", () => {
 
 test("the server's size limit marks the files that do not load there, and clears the ones that do", () => {
   const gib = 1024 ** 3;
-  // A 16 GB Windows PC: 6.1 GB for the GPU, FLUX.2 klein 4B up to 3.7 GB.
   assert.equal(classifyMediaGgufFit(4.0 * gib, 6.1, 0), "fits");
   assert.equal(classifyMediaGgufFit(4.0 * gib, 6.1, 0, 3.7), "oom");
   assert.equal(classifyMediaGgufFit(2.4 * gib, 6.1, 0, 3.7), "fits");

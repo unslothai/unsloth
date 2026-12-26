@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ryzen PCs whose memory PyTorch cannot fit a GGUF image model into: the native engine loads it."""
-
 from __future__ import annotations
 
 import threading
@@ -55,7 +53,6 @@ def ryzen(monkeypatch):
         integrated = True,
         pool = None,
     ):
-        # The GPU's part: half of the RAM; HIP under Windows names three quarters of that.
         pool = pool or ram_gib * (0.375 if windows else 0.5)
         _pc(
             monkeypatch,
@@ -105,13 +102,12 @@ def _outgrows(pick, **kwargs):
     [
         (16, KLEIN, True),
         (16, KLEIN3, True),
-        (16, Z, None),  # Windows: 3,672 + 2,048 + 512 MiB are more than its 6,144
-        (16, QWEN21, None),  # Windows: its encoder does not fit beside it
+        (16, Z, None),
+        (16, QWEN21, None),
         (32, KLEIN, False),
         (32, KLEIN3, False),
         (32, Z, False),
         (64, QWEN, False),
-        # The engine would read the image model from the disk in every step.
         (8, KLEIN, False),
         (16, KLEIN_BF16, False),
         (16, Z_Q8, False),
@@ -190,7 +186,7 @@ def test_a_failed_engine_download_is_named_instead_of_pytorchs_refusal(ryzen, mo
 
 
 def test_what_keeps_pytorch(ryzen, monkeypatch):
-    ryzen(16, integrated = False)  # an 8 GB card
+    ryzen(16, integrated = False)
     assert _outgrows(KLEIN) is False
     ryzen(16)
     assert _outgrows(KLEIN, load_blocker = "a picked precision") is False
@@ -251,7 +247,6 @@ def _tile(px):
 def test_the_decode_takes_tiles_that_fit_beside_the_image_model(engine_host, monkeypatch):
     assert engine_host(11000, gpu_mib = 5200) == SHARED + _tile(768)
     assert engine_host(7000) == SHARED + _tile(768)
-    # Shorter still: the smallest tiles, not one whole decode.
     assert engine_host(4000) == SHARED + _tile(256)
 
 
@@ -261,7 +256,6 @@ def test_windows_counts_a_mapped_file_as_used(engine_host, monkeypatch, ram_gb):
     monkeypatch.setattr(dm, "_system_memory_mib", lambda: (ram_gb * 1024, None))
     monkeypatch.setattr(dm, "windows_apu_share_mib", lambda *_a, whole = False: (7500, 7800))
     if ram_gb == 16:
-        # Never auto-fit, however much is free; the encoder takes RAM beside the picture.
         assert engine_host(13000) == WINDOWS + _tile(256)
         assert engine_host(16466) == WINDOWS + _tile(1024)
     else:
@@ -271,7 +265,6 @@ def test_windows_counts_a_mapped_file_as_used(engine_host, monkeypatch, ram_gb):
 
 def test_a_shared_gpu_short_of_ram_reads_the_text_encoder_from_its_file(engine_host):
     assert engine_host(11000) == SHARED + _tile(1024)
-    # 10,322 of weights + 3,072 for the system + 3,072 to compute in
     assert engine_host(16466) == ()
     assert engine_host(16465) == SHARED + _tile(1024)
     assert engine_host(None) == ()
@@ -295,13 +288,12 @@ def test_cards_and_picked_memory_modes_are_unchanged(engine_host):
 
 
 def test_memory_the_firmware_gives_the_gpu_counts_beside_the_ram(ryzen, monkeypatch):
-    # 16 GB with 4 GB set aside: Windows reports 12.
     ryzen(12, pool = 9, windows = True)
     assert _outgrows(KLEIN) is False
     monkeypatch.setattr(dm, "_apu_dedicated_mib", 4096)
     assert _outgrows(KLEIN) is True
     assert dm.small_windows_radeon_pc() is True
-    monkeypatch.setattr(dm, "_apu_dedicated_mib", 16 * 1024)  # half of a 32 GB PC
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", 16 * 1024)
     assert dm.small_windows_radeon_pc() is False
 
 
@@ -326,7 +318,6 @@ def test_16_gb_windows_pcs_take_the_vulkan_build_with_the_hip_sdk_too(
 
 @pytest.mark.parametrize("windows", [False, True])
 def test_a_pc_that_gives_the_gpu_most_of_its_memory_keeps_pytorch(ryzen, monkeypatch, windows):
-    # 128 GB with 96 GB set aside for the GPU: the system sees 32.
     ryzen(32, pool = 96, windows = windows)
     monkeypatch.setattr(dm, "_apu_dedicated_mib", 96 * 1024)
     for pick in (QWEN, QWEN_Q8, KLEIN_BF16):
@@ -337,7 +328,6 @@ def test_memory_set_aside_for_the_gpu_holds_a_native_load(engine_host, monkeypat
     assert engine_host(12000, gpu_mib = 90000) != ()
     monkeypatch.setattr(dm, "_apu_dedicated_mib", 96 * 1024)
     assert engine_host(12000, gpu_mib = 90000) == ()
-    # Another model fills it.
     assert engine_host(12000, gpu_mib = 2000) != ()
 
 

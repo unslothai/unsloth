@@ -1558,13 +1558,12 @@ def mac_memory_at_best(target: Any) -> Optional[DeviceMemory]:
 
 
 def apu_memory_at_best(target: Any) -> Optional[tuple[DeviceMemory, int]]:
-    """``mac_memory_at_best`` for a Radeon that shares the RAM: (the GPU's pool, the RAM a load finds)."""
     total, _free = _system_memory_mib()
     _pool_free, pool, kind, _basis = _cuda_memory_reading(target.backend)
     if total is None or pool is None or kind != "unified_memory":
         return None
     if sys.platform == "win32":
-        # The engine takes Vulkan there, so all of the shared part, not only what HIP can use of it.
+        # The engine takes Vulkan there, so the whole shared part counts, not just what HIP can use.
         share = windows_apu_share_mib(whole = True)
         if share is None:
             return None
@@ -1574,9 +1573,7 @@ def apu_memory_at_best(target: Any) -> Optional[tuple[DeviceMemory, int]]:
     return DeviceMemory(target.backend, target.device, "unified_memory", free, int(pool)), ram
 
 
-# What a 16 GB PC keeps for the desktop while a picture is made there.
 SHARED_GPU_KEEP_FREE_MIB = 1536
-# Under Windows the pages of a mapped file count as used while the engine reads them, so the encoder takes RAM there.
 _SMALL_WINDOWS_PC_MIB = 20480
 
 
@@ -1584,7 +1581,6 @@ _apu_dedicated_mib: Optional[int] = None
 
 
 def apu_dedicated_mib() -> int:
-    """What the firmware gives a Radeon alone and the RAM is reported without. On Linux only where PyTorch uses it."""
     global _apu_dedicated_mib
     if _apu_dedicated_mib is not None:
         return _apu_dedicated_mib
@@ -1602,7 +1598,7 @@ def apu_dedicated_mib() -> int:
             # The kernel offers the larger of this and the GTT, by default half of the RAM.
             if size is not None and (total is None or size >> 20 <= total // 2):
                 size = 0
-    except Exception:  # noqa: BLE001 - an optional reading
+    except Exception:  # noqa: BLE001
         size = None
     if size is not None:
         _apu_dedicated_mib = size >> 20
@@ -1615,7 +1611,6 @@ def free_apu_dedicated_mib() -> int:
 
 
 def small_windows_radeon_pc() -> bool:
-    """A Windows PC with 16 GB of RAM shared with a Radeon. False before PyTorch is loaded, which polled routes avoid."""
     if sys.platform != "win32" or "torch" not in sys.modules:
         return False
     from core.inference.host_pinning import rocm_is_integrated
@@ -1627,7 +1622,6 @@ def small_windows_radeon_pc() -> bool:
 
 
 def shared_gpu_room_mib(resident_mib: int, encoder_mib: int) -> Optional[int]:
-    """MiB the GPU can take now beside ``resident_mib`` of weights, on a Radeon that shares the RAM."""
     free = _cuda_memory_reading("rocm")[0]
     ram = _available_system_memory_mib()
     if free is None or ram is None:
@@ -3770,8 +3764,6 @@ def apu_pool_offload_fits(
     family: Optional[str] = None,
     ram_mib: Optional[int] = None,
 ) -> bool:
-    """Weights kept in ordinary RAM do not count against the GPU's pool, so offload frees room there.
-    ``ram_mib``: judge by this much RAM (``apu_memory_at_best``) instead of what is free now."""
     # MiniMax-H3 has its own offload and RAM checks.
     if _env_off(APU_POOL_OFFLOAD_ENV) or family == "minimax-h3":
         return False
