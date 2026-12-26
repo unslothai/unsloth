@@ -336,7 +336,6 @@ def _select_items(
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
 ) -> list[str]:
     from core.claw.tools import owner_text
-
     def _entry(group: list[dict]) -> Optional[tuple[str, int]]:
         head = group[0]
         if not is_substantive(head, min_chars = min_chars):
