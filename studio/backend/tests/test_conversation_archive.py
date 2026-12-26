@@ -5883,3 +5883,78 @@ def test_a_turn_found_only_by_its_meaning_comes_before_matches_on_common_words(c
 
     monkeypatch.setattr(retrieval, "retrieve_dense", no_model)
     assert order(query)
+
+
+def _meaning(monkeypatch, *groups):
+    """Texts that hold a word of the same group get the same vector, all others a vector far from it."""
+    from core.rag import embeddings
+
+    def encode(texts, **_kwargs):
+        out = []
+        for text in texts:
+            vector = [0.0] * 32
+            low = text.lower()
+            at = next((i for i, g in enumerate(groups) if any(w in low for w in g)), 31)
+            vector[at] = 1.0
+            out.append(vector)
+        return out
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda *_a: True)
+    return embeddings
+
+
+def _talk(n):
+    for index in range(n):
+        _archive(_turn(f"What does a bridge cost in town {index}?", f"Town {index} paid a lot."))
+
+
+def test_a_fact_in_other_words_gets_a_place_beside_turns_that_share_a_word(conn, monkeypatch):
+    _meaning(monkeypatch, ("dentist", "teeth"))
+    _archive(_turn("My dentist wants 340 euros for the crown.", "Noted."))
+    _talk(30)
+
+    found = conversation_archive.recall(THREAD, "How much does repairing my teeth cost?", top_k = 4)
+
+    assert "340 euros" in found[0]
+    assert "What does a bridge cost" in found[0]
+
+
+def test_the_later_statement_about_the_same_thing_comes_with_the_older_one(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ("dentist", "teeth", "drill"))
+    real = embeddings.encode
+
+    def encode(texts, **kwargs):
+        out = real(texts, **kwargs)
+        for text, vector in zip(texts, out):
+            # Like the first statement, but further from the question than other turns are.
+            if "drill" in text:
+                vector[:3] = [0.6, 0.8, 0.0]
+            elif "teeth" in text:
+                vector[:3] = [0.9, 0.0, 0.43]
+            elif "gums" in text:
+                vector[:3] = [0.7, 0.0, 0.71]
+        return out
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    _archive(_turn("My dentist wants 340 euros for the crown.", "Noted."))
+    for index in range(4):
+        _archive(_turn(f"Leaflet {index} about gums.", "Read."))
+    _talk(30)
+    _archive(_turn("The drill man wrote again: 410 euros it is.", "Changed."))
+    asked = "How much does repairing my teeth cost?"
+
+    text, sources = conversation_archive.recall(THREAD, asked, top_k = 4)
+    assert "340 euros" in text and "410 euros" in text
+    assert len(sources) == 5
+    # With little room it stays at the best matches.
+    assert len(conversation_archive.recall(THREAD, asked, top_k = 2)[1]) == 2
+
+
+def test_a_look_up_that_words_can_fill_does_not_wait_for_the_embedder_to_load(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ("dentist", "teeth"))
+    _talk(30)
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda *_a: False)
+    monkeypatch.setattr(embeddings, "encode", lambda *_a, **_k: pytest.fail("the embedder ran"))
+
+    assert conversation_archive.recall(THREAD, "What does a bridge cost?", top_k = 4) is not None
