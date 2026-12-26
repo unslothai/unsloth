@@ -12837,6 +12837,38 @@ def remove_session_sandbox(session_id: str, delete_files: bool = False) -> bool:
             _sessions_free.notify_all()
 
 
+def remove_tool_outputs(session_id: str) -> bool:
+    if _spill_scope(session_id, None) is None:
+        return True
+    workdir = resolve_sandbox_workdir(session_id)
+    key = _session_key(session_id)
+    with _sessions_free:
+        if key in _removing_sessions or _active_sessions.get(key, 0) > 0:
+            return False
+        # A tool that starts now waits, or its output would lose its record.
+        _removing_sessions.add(key)
+    try:
+        if not _owned_by_session(workdir, session_id):
+            return True
+        root = os.path.join(workdir, _SPILL_DIR)
+        with _spill_lock(root):
+            identity, owned = _spill_record(root)
+            if identity is not None and identity == _spill_identity(root):
+                for path in _spill_files(root, root, owned):
+                    _unlink_verified_spill(root, path, owned)
+                if _spill_files(root, root, owned):
+                    return False
+                with contextlib.suppress(OSError):
+                    os.rmdir(root)
+                    _forget_spill_record(_spill_record_path(root))
+    finally:
+        with _sessions_free:
+            _removing_sessions.discard(key)
+            _sessions_free.notify_all()
+    remove_session_sandbox(session_id)
+    return True
+
+
 def session_sandbox_has_files(session_id: str) -> bool:
     if not session_id:
         return False
