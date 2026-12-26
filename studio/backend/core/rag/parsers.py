@@ -1090,6 +1090,14 @@ class _PdfLine:
     kind: str = ""
 
 
+def _extent(lines: list[_PdfLine]) -> tuple[float, float]:
+    return min(l.left for l in lines), max(l.right for l in lines)
+
+
+def _meets(line: _PdfLine, extent: tuple[float, float]) -> bool:
+    return line.left < extent[1] and line.right > extent[0]
+
+
 def _amounts_beside_names(blocks: list[dict], is_read) -> dict[tuple[int, int], list[_PdfLine]]:
     """The amounts that a page draws as a list of their own, by the line of the name each is printed beside.
     The rules are those of amountsBesideNames in the chat's attachment-content.ts."""
@@ -1201,15 +1209,17 @@ def _amounts_beside_names(blocks: list[dict], is_read) -> dict[tuple[int, int], 
         leads = ends_in_name = prose = 0
         for l, name in zip(amounts, names):
             _, next_, last = places[l]
+            if [other.kind for other in last] == ["amount", "name"]:
+                before, end = last
+                ends_in_name += first >= 0 or end.left - before.right < before.left - name.right
             # A number close to the words on its right can be theirs: a form number and its title.
             if re.fullmatch("[0-9]+", l.text) and next_ and next_.kind == "name":
                 leads += next_.left - l.right < l.em * 4
-            ends_in_name += [other.kind for other in last] == ["amount", "name"]
             # Lines of running text beside a column of numbers start in lower case.
             prose += next(filter(str.isalnum, name.text)).islower()
         return (
             leads * 2 < len(amounts)
-            and (first < 0 or ends_in_name * 2 < len(amounts))
+            and ends_in_name * 2 < len(amounts)
             and prose * 3 < len(amounts)
         )
 
@@ -1229,6 +1239,23 @@ def _amounts_beside_names(blocks: list[dict], is_read) -> dict[tuple[int, int], 
         for name in names_before(l, row_of(l, 0.8))
         if abs(name.y - l.y) < name.em * 0.8
     ]
+    # An empty cell draws nothing, so beside a column that has one the other price of its row could be of either.
+    for amounts in kept.values():
+        x, names_x = _extent(amounts), _extent([places[l][0] for l in amounts])
+        steps = sorted(below.y - l.y for l, below in zip(amounts, amounts[1:]))
+        # Rows further away than that are another part of the page.
+        reach = steps[len(steps) // 2] * 1.9
+        top, bottom, em = amounts[0].y - reach, amounts[-1].y + reach, amounts[0].em
+        near = by_height[bisect_right(heights, top - em) : bisect_right(heights, bottom + em)]
+        near = [l for l in near if l in places and places[l][0]]
+        priced = {places[l][0] for l in near if _meets(l, x)}
+        alone = [
+            places[l][0]
+            for l in near
+            if top < l.y < bottom and places[l][0] not in priced and _meets(places[l][0], names_x)
+        ]
+        if alone:
+            unsure += [*alone, *(places[l][0] for l in amounts)]
     while unsure:
         for amounts in lists_of.get(unsure.pop(), ()):
             if kept.pop(id(amounts), None):

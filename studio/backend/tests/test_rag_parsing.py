@@ -612,6 +612,7 @@ _NAILS = ["Manicure", "Luxury Manicure", "Pedicure", "Luxury Pedicure"]
 _NAIL_PRICES = ["$9", "$14", "$10", "$12"]
 _FACE = ["Facial", "Hot stone massage", "Waxing", "Eyebrow tint"]
 _FACE_PRICES = ["$35", "$60", "$22", "$8"]
+_HAIR = ["Cut and wash", "Perm", "Colour", "Blow dry"]
 
 
 def _page_of_lists(tmp_path, monkeypatch, *columns):
@@ -628,7 +629,8 @@ def _page_of_lists(tmp_path, monkeypatch, *columns):
     for x, texts, *place in columns:
         top, step = place or (100, 15)
         for i, text in enumerate(texts):
-            page.insert_text((x, top + step * i), text, fontsize = 10)
+            if text:
+                page.insert_text((x, top + step * i), text, fontsize = 10)
     doc.save(str(tmp_path / "prices.pdf"))
     doc.close()
     text = parsers.parse(str(tmp_path / "prices.pdf"))[0].text
@@ -669,6 +671,39 @@ def _page_of_lists(tmp_path, monkeypatch, *columns):
                 *["Facial $35", "Hot stone massage $60", "Waxing $22", "Eyebrow tint $8"],
             ],
         ),
+        (
+            [
+                *[(40, _FACE), (230, _FACE_PRICES), (255, _HAIR)],
+                *[(40, _NAILS, 300, 15), (300, _NAIL_PRICES, 300, 15)],
+            ],
+            [
+                *[*_FACE, "Manicure $9", "Luxury Manicure $14", "Pedicure $10"],
+                *["Luxury Pedicure $12", *_FACE_PRICES, *_HAIR],
+            ],
+        ),
+        (
+            [
+                *[(40, _FACE), (180, _FACE_PRICES), (400, _HAIR)],
+                *[(40, _NAILS, 300, 15), (300, _NAIL_PRICES, 300, 15)],
+            ],
+            [
+                *["Facial $35", "Hot stone massage $60", "Waxing $22", "Eyebrow tint $8"],
+                *["Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"],
+                *_HAIR,
+            ],
+        ),
+        (
+            [
+                (40, [*_NAILS, "", "", "", *_FACE]),
+                (300, [*_NAIL_PRICES, "", "", "", *_FACE_PRICES]),
+                (400, ["$12", "$18", "$15", "$16"]),
+            ],
+            [
+                *["Manicure $9 $12", "Luxury Manicure $14 $18", "Pedicure $10 $15"],
+                *["Luxury Pedicure $12 $16", "Facial $35", "Hot stone massage $60"],
+                *["Waxing $22", "Eyebrow tint $8"],
+            ],
+        ),
     ],
 )
 def test_pdf_markdown_keeps_prices_behind_their_names(tmp_path, monkeypatch, columns, expected):
@@ -690,6 +725,14 @@ def test_pdf_markdown_keeps_prices_behind_their_names(tmp_path, monkeypatch, col
         [(40, _NAILS, 100, 30), (40, _FACE, 107, 30), (400, _NAIL_PRICES, 104, 30)],
         [(40, _NAILS), (330, _NAIL_PRICES), (450, ["$8 - $11"], 130, 15)],
         [(40, _NAILS), (330, ["$9", "$14", "$10", "N/A"]), (450, _FACE_PRICES)],
+        [(40, _NAILS), (330, _NAIL_PRICES), (450, _FACE_PRICES[:3])],
+        [(40, _NAILS), (330, _NAIL_PRICES[:3]), (450, _FACE_PRICES)],
+        [(40, _NAILS), (330, _NAIL_PRICES[:3]), (450, ["", "", "", "$8"])],
+        [
+            (40, [*_NAILS, *_FACE]),
+            (330, ["$9", "", "$14", "", "$10", "", "$12"]),
+            (450, ["", "$35", "", "$60", "", "$22", "", "$8"]),
+        ],
         [(40, _NAILS), (400, ["$9", "$14"])],
     ],
     ids = [
@@ -702,6 +745,10 @@ def test_pdf_markdown_keeps_prices_behind_their_names(tmp_path, monkeypatch, col
         "between two lines",
         "a price range in one row",
         "a price not given",
+        "no last price in the second column",
+        "no last price in the first column",
+        "a second column with only the price the first lacks",
+        "money out and money in",
         "two prices alone",
     ],
 )

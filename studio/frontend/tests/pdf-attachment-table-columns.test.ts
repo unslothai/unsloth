@@ -619,11 +619,12 @@ test("sticky notes follow the text, with their page; links and hidden notes do n
 });
 
 const column = (x: number, texts: string[], top = 300, step = 15): Placed[] =>
-  texts.map((text, i) => [x, top - step * i, text]);
+  texts.flatMap((text, i): Placed[] => (text ? [[x, top - step * i, text]] : []));
 const NAILS = ["Manicure", "Luxury Manicure", "Pedicure", "Luxury Pedicure"];
 const NAIL_PRICES = ["$9", "$14", "$10", "$12"];
 const FACE = ["Facial", "Hot stone massage", "Waxing", "Eyebrow tint"];
 const FACE_PRICES = ["$35", "$60", "$22", "$8"];
+const HAIR = ["Cut and wash", "Perm", "Colour", "Blow dry"];
 const PRICE_LISTS: [what: string, placed: Placed[], expected: string[]][] = [
   [
     "after the names",
@@ -652,6 +653,27 @@ const PRICE_LISTS: [what: string, placed: Placed[], expected: string[]][] = [
     ],
     ["Soup 6 8", "of the day", "Burger 12 15.50", "beef and cheese", "Salad 9.50 11"],
   ],
+  [
+    "after the names, on a page with other prices right before their names,",
+    [...column(40, FACE), ...column(200, FACE_PRICES), ...column(225, HAIR), ...column(40, NAILS, 200), ...column(300, NAIL_PRICES, 200)],
+    [...FACE, ...FACE_PRICES, ...HAIR, "Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"],
+  ],
+  [
+    "after the names, with words far to the right of some,",
+    [...column(40, FACE), ...column(160, FACE_PRICES), ...column(400, HAIR), ...column(40, NAILS, 200), ...column(300, NAIL_PRICES, 200)],
+    [
+      "Facial $35", "Hot stone massage $60", "Waxing $22", "Eyebrow tint $8", ...HAIR,
+      "Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12",
+    ],
+  ],
+  [
+    "in two columns, above a part of the page with one price each",
+    [...column(40, [...NAILS, "", "", "", ...FACE]), ...column(200, [...NAIL_PRICES, "", "", "", ...FACE_PRICES]), ...column(260, ["$12", "$18", "$15", "$16"])],
+    [
+      "Manicure $9 $12", "Luxury Manicure $14 $18", "Pedicure $10 $15", "Luxury Pedicure $12 $16",
+      "Facial $35", "Hot stone massage $60", "Waxing $22", "Eyebrow tint $8",
+    ],
+  ],
 ];
 for (const [what, placed, expected] of PRICE_LISTS) {
   test(`prices drawn ${what} stand behind the names on their printed lines`, async () => {
@@ -677,6 +699,10 @@ const LEFT_ALONE: [what: string, placed: Placed[]][] = [
   ["prices between two lines that could both be theirs", [...column(40, NAILS, 300, 30), ...column(40, FACE, 293, 30), ...column(200, NAIL_PRICES, 296, 30)]],
   ["a list in which one row has a price range as well", [...column(40, NAILS), ...column(200, NAIL_PRICES), [260, 270, "$8 - $11"]]],
   ["a list in which one price is not given", [...column(40, NAILS), ...column(200, ["$9", "$14", "$10", "N/A"]), ...column(260, FACE_PRICES)]],
+  ["two columns of prices, the second without its last", [...column(40, NAILS), ...column(200, NAIL_PRICES), ...column(260, FACE_PRICES.slice(0, 3))]],
+  ["two columns of prices, the first without its last", [...column(40, NAILS), ...column(200, NAIL_PRICES.slice(0, 3)), ...column(260, FACE_PRICES)]],
+  ["two columns of prices, the second with only the one that the first lacks", [...column(40, NAILS), ...column(200, NAIL_PRICES.slice(0, 3)), ...column(260, ["", "", "", "$8"])]],
+  ["money out and money in, one of them per row", [...column(40, [...NAILS, ...FACE]), ...column(200, ["$9", "", "$14", "", "$10", "", "$12"]), ...column(260, ["", "$35", "", "$60", "", "$22", "", "$8"])]],
   ["two prices alone", [...column(40, NAILS), ...column(200, ["$9", "$14"])]],
   ["two prices on a page with a longer list of numbers", [...column(40, NAILS), ...column(200, ["$9", "$14"]), ...column(40, ["7", "2", "5"], 200)]],
 ];

@@ -413,6 +413,13 @@ const VALUE = new RegExp(`[\\p{N}\\p{Pd}]|${NOT_GIVEN.source}`, "iu");
 
 type PdfLine = { items: PdfTextItem[]; text: string; left: number; right: number; y: number; em: number; kind?: "amount" | "name" };
 
+type Extent = { left: number; right: number };
+const extent = (lines: Extent[]): Extent => ({
+  left: Math.min(...lines.map(({ left }) => left)),
+  right: Math.max(...lines.map(({ right }) => right)),
+});
+const meets = (a: Extent, b: Extent) => a.left < b.right && a.right > b.left;
+
 /** Canva and others draw the names of a list as one block of text and its prices as another, so the prices follow as
  *  a bare list. Each goes behind the name on its printed line; a list that leaves any doubt stays as it is drawn. */
 function amountsBesideNames(page: PdfTextItem[]): PdfTextItem[] {
@@ -503,12 +510,13 @@ function amountsBesideNames(page: PdfTextItem[]): PdfTextItem[] {
       return /^\d+$/.test(l.text.trim()) && next?.kind === "name" && next.left - l.right < l.em * 4;
     };
     const endsInName = (l: PdfLine) => {
-      const [before, end] = places.get(l)!.last;
-      return before?.kind === "amount" && end?.kind === "name";
+      const { name, last: [before, end] } = places.get(l)!;
+      if (before?.kind !== "amount" || end?.kind !== "name") return false;
+      return first >= 0 || end.left - before.right < before.left - name!.right;
     };
     // Lines of running text beside a column of numbers start in lower case.
     const isProse = (_: PdfLine, i: number) => /^[^\p{L}\p{N}]*\p{Ll}/u.test(names[i]!.text);
-    return share(leads) < 0.5 && (first < 0 || share(endsInName) < 0.5) && share(isProse) < 1 / 3;
+    return share(leads) < 0.5 && share(endsInName) < 0.5 && share(isProse) < 1 / 3;
   };
   const kept = new Set(lists.filter(isListOfNames));
   const listed = new Set([...kept].flat());
@@ -519,6 +527,18 @@ function amountsBesideNames(page: PdfTextItem[]): PdfTextItem[] {
   for (const l of kept.size ? words : []) {
     if (l.kind === "name" || listed.has(l) || !VALUE.test(l.text)) continue;
     unsure.push(...namesBefore(l, rowOf(l, 0.8)).filter((name) => Math.abs(name.y - l.y) < name.em * 0.8));
+  }
+  // An empty cell draws nothing, so beside a column that has one the other price of its row could be of either.
+  for (const list of kept) {
+    const [x, namesX] = [extent(list), extent(list.map(nameOf))];
+    const steps = list.slice(1).map((l, i) => list[i]!.y - l.y).sort((a, b) => a - b);
+    // Rows further away than that are another part of the page.
+    const reach = steps[steps.length >> 1]! * 1.9;
+    const [top, bottom, em] = [list[0]!.y + reach, list.at(-1)!.y - reach, list[0]!.em];
+    const near = byHeight.slice(firstFrom(bottom - em), firstFrom(top + em)).filter((l) => places.get(l)?.name);
+    const priced = new Set(near.filter((l) => meets(l, x)).map(nameOf));
+    const alone = near.filter((l) => l.y > bottom && l.y < top && !priced.has(nameOf(l)) && meets(nameOf(l), namesX));
+    if (alone.length) for (const l of [...list, ...alone]) unsure.push(nameOf(l));
   }
   for (let name = unsure.pop(); name; name = unsure.pop()) {
     for (const list of listsOf.get(name) ?? []) if (kept.delete(list)) unsure.push(...list.map(nameOf));
