@@ -2316,13 +2316,16 @@ def _is_gguf_filename(filename: str) -> bool:
 
 
 def _iter_gguf_files(directory: Path, recursive: bool = False):
-    if not directory.is_dir():
+    if not scan_is_dir(directory):
         return
 
-    iterator = directory.rglob("*") if recursive else directory.iterdir()
-    for f in iterator:
-        if f.is_file() and _is_gguf_filename(f.name) and not is_appledouble_metadata(f):
-            yield f
+    for entry in tree_entries(directory) if recursive else folder_entries(directory):
+        if (
+            _is_gguf_filename(entry.name)
+            and entry.is_file()
+            and not is_appledouble_metadata(entry.path)
+        ):
+            yield entry.path
 
 
 _GGUF_SPLIT_FILE_RE = re.compile(
@@ -2639,6 +2642,7 @@ from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.scan_listing import folder_entries, relative_name, scan_is_dir, scan_stat, tree_entries  # noqa: E402
 
 
 def dspark_preference_key(name: str) -> Tuple[int, int, str]:
@@ -2915,7 +2919,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             is_dir = False
         if not is_dir:
             return str(_local_gguf_load_path(p))
-    if p.is_dir():
+    if scan_is_dir(p):
         gguf_files = []
         for f in _iter_gguf_files(p):
             context_rel = f"{f.parent.name}/{f.name}"
@@ -2928,7 +2932,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             ):
                 continue
             gguf_files.append(f)
-        gguf_files.sort(key = lambda f: f.stat().st_size, reverse = True)
+        gguf_files.sort(key = lambda f: scan_stat(f).st_size, reverse = True)
 
         # A torn split's lone shard can sort largest but cannot load.
         def _split_is_whole(f: Path) -> bool:
@@ -3555,7 +3559,7 @@ def _detect_gguf_from_hf_cache(repo_id: str) -> Optional[str]:
 def _main_gguf_rel_files(folder: Path) -> list[str]:
     rel_files = []
     for f in _iter_gguf_files(folder, recursive = True):
-        rel = f.relative_to(folder).as_posix()
+        rel = relative_name(f, folder)
         if (
             _is_mmproj(f.name)
             or _is_mtp_drafter(rel)

@@ -265,6 +265,7 @@ class _Verdict:
         self.reason = "flagged pickle"
         self.model_name = "acme/evil"
         self.max_severity = "CRITICAL"
+        self.code_files = ()
 
     def blocked_message(self, _subject = "Model"):
         return "flagged CRITICAL"

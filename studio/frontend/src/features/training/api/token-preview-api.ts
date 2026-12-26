@@ -12,7 +12,7 @@ export type PreviewToken = [number, string, boolean];
 
 export type TokenPreviewSample = {
   tokens: PreviewToken[];
-  /** Includes IDs past the shown tokens. */
+  /** Includes IDs past shown tokens. */
   input_ids: number[];
   num_tokens: number;
   num_trained: number;

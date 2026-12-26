@@ -44,7 +44,7 @@ export interface DiffusionStatus {
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
   precision_options_card?: number | null;
-  // False: another account's model; the response carries nothing else.
+  // False: another account's model; nothing else is sent.
   yours?: boolean;
   repo_id: string | null;
   display_repo_id?: string | null;
@@ -56,13 +56,13 @@ export interface DiffusionStatus {
   device: string | null;
   dtype: string | null;
   model_kind?: string | null;
-  // Text-to-image start size for this load when unusual (512x512 on CPU).
+  // This load's text-to-image start size if unusual (512x512 on CPU).
   default_size?: { width: number; height: number } | null;
   gguf_filename?: string | null;
   component_files?: Record<string, string> | null;
   gguf_variant?: string | null;
   cpu_offload: boolean;
-  // ENGAGED runtime build, not the load request. null = the GGUF ran as-is.
+  // Engaged runtime build, not the request; null = GGUF ran as-is.
   transformer_quant?: string | null;
   transformer_quant_backend?: string | null;
   transformer_quant_backend_reason?: string | null;
@@ -188,7 +188,7 @@ export interface DiffusionLoadRequest {
   planned_te_bf16_auto?: boolean;
   speed_mode?: "off" | "eager" | "default" | "max";
   transformer_quant?: "auto" | "none" | "off" | "int8" | "fp8" | "nvfp4" | "mxfp8";
-  // "none"/"off" pin bf16; omitted lets the family choose; 409 if the host cannot run it.
+  // "none"/"off" pin bf16; omitted: family chooses; 409 if the host can't run it.
   text_encoder_quant?:
     | "auto"
     | "none"
@@ -228,7 +228,7 @@ export interface DiffusionGenerateRequest {
   steps?: number;
   guidance?: number;
   seed?: number;
-  // The seed was drawn here, so the server may batch this request with others.
+  // Seed was drawn here, so server may batch this request with others.
   seed_is_random?: boolean;
   batch_size?: number;
   init_image?: string;
@@ -471,7 +471,7 @@ export class VramBudgetSaveError extends Error {
   }
 }
 
-/** Settles a VRAM budget edit first: the backend snapshots the budget for a load and its download plan. */
+/** Settle VRAM budget edits first: a load and its download plan snapshot it. */
 export async function withSettledVramBudget<T>(run: () => Promise<T>): Promise<T> {
   const budgetSave = settleVramBudgetSave();
   if (!budgetSave) return run();
@@ -567,7 +567,7 @@ export function endSequenceWithPage(id: string): (complete: boolean) => void {
   };
 }
 
-/** On GenerateResponseLostError settle the run, don't retry. `more`: server holds the next job for the next run. */
+/** On GenerateResponseLostError settle the run, don't retry. `more`: server holds next job for next run. */
 export async function generateDiffusionImage(
   body: DiffusionGenerateRequest,
   sequence?: { id: string; more: boolean },
@@ -803,7 +803,7 @@ export interface DiffusionTrainingStartRequest {
   save_total_limit?: number;
   sample_every?: number;
   sample_prompts?: string[];
-  // Resumes from output_dir or one checkpoint-<N> dir; train_steps is then the target total.
+  // Resumes from output_dir or a checkpoint-<N> dir; train_steps becomes total.
   resume_from_checkpoint?: string | null;
   resumed_from_job_id?: string | null;
   hf_token?: string | null;

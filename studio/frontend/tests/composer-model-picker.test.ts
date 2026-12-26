@@ -1142,7 +1142,7 @@ test("Compare panes pick through the composer picker, each with its own thinking
   );
   assert.match(
     picker,
-    /const ownsReasoning = !pane \|\| pane\.reasoningPane !== undefined;[\s\S]*const reasoningChip = ownsReasoning \? reasoning\.chipLabel : null;/,
+    /const ownsReasoning = !pane \|\| pane\.reasoningPane !== undefined;[\s\S]*const reasoningChip = ownsReasoning && !ownModel \? reasoning\.chipLabel : null;/,
   );
   assert.match(picker, /const chosenLoaded = pane\s*\? pane\.loaded === true/);
   // Reopened Run settings start from the pane's own config, not the saved one.
@@ -1174,7 +1174,7 @@ test("Compare and the API page always show the picker's dropdown chevron", () =>
   );
   assert.equal(
     picker.match(
-      /\{\(chosenName \|\| modelLoading \|\| pending\) && !pane \? null : \(\s*<HugeiconsIcon\s*icon=\{ChevronDownStandardIcon\}/g,
+      /\{\(chipName \|\| modelLoading \|\| pending\) && !pane \? null : \(\s*<HugeiconsIcon\s*icon=\{ChevronDownStandardIcon\}/g,
     )?.length,
     1,
   );

@@ -1860,8 +1860,7 @@ def _start_studio_server(
 
     launch_head = _managed_cli_argv(Path(sys.executable))
     parsed = urlparse(base)
-    # Mirrors .github/scripts/serve-unsloth-run.sh.
-    # Healing and nudging travel via env: an older run could mistake new flags for llama-server args.
+    # Mirrors .github/scripts/serve-unsloth-run.sh. Env, not flags: an older run may pass them to llama-server.
     command = [
         *launch_head,
         "run",
@@ -8973,15 +8972,18 @@ def _revoke_app_key(
 def _app_api_key(target: _AppTarget, base: str, explicit: Optional[str], state: dict) -> tuple:
     if explicit:
         return explicit, None
+    # The saved key was minted here, so like a new one it only goes to a verified server.
+    verified = verify_studio_identity(base)
     previous = state.get("key")
     if (
-        previous
+        verified
+        and previous
         and state.get("key_id") is not None
         and state.get("base") == base
         and _key_accepted(base, previous)
     ):
         return previous, state["key_id"]
-    token = _studio_token() if verify_studio_identity(base) else None
+    token = _studio_token() if verified else None
     if token is None:
         _fail(
             f"Couldn't create an API key for the {target.label} automatically. Create one "

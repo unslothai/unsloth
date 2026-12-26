@@ -34,7 +34,7 @@ _PLAIN_GQA = {
     "attention.value_length": 128,
 }
 
-# With FA off, narrow SWA V is padded to model max, so f16 moves too.
+# With FA off, narrow SWA V pads to model max, so f16 moves too.
 _RAGGED_SWA = {
     "context_length": 131072,
     "block_count": 30,
@@ -152,7 +152,7 @@ class TestFlashAttention:
 
 class TestTheOtherTwoLayoutKnobs:
     def test_swa_full_collapses_the_two_cache_sizes(self, monkeypatch, ragged):
-        # --swa-full zeroes the checkpoint share, so totals can drop as the cache grows.
+        # --swa-full zeroes the checkpoint share, so totals can drop.
         compact = _call_route(monkeypatch, path = ragged)
         full = _call_route(monkeypatch, path = ragged, swa_full = True)
         compact_attn = compact["kv_bytes"] - (compact["kv_checkpoint_bytes"] or 0)

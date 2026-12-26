@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Builds the PyPI wheel and checks it ships the frontend dist without the pre-build tree,
-# and that the backend imports from the installed wheel.
-
 name: Wheel CI
 
 on:
@@ -32,8 +29,6 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Superseded runs are cancelled off main only; on main a running run is never killed, so a merge
-  # burst runs the executing commit plus the tip (see studio-backend-ci.yml).
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -257,7 +252,6 @@ jobs:
 
       - name: No test suites in wheel or sdist
         # tests/security/fixtures embeds a real IOC literal that got the sdist flagged by AV.
-        # Check both artifacts: the wheel is built from the sdist.
         run: |
           python - <<'PY'
           import glob, sys, tarfile, zipfile

@@ -112,7 +112,7 @@ const STATUS_REASON: Record<
   length: "length",
   interrupted: "error",
   context_window: "length",
-  // Not `cancelled` (reload drops the stamped reason) nor `error` (red box over the bar).
+  // Not `cancelled` (reload drops stamped reason) or `error` (red box over bar).
   empty: "length",
   quote_cut: "length",
   repeating: "length",
@@ -136,9 +136,7 @@ export function isInterruptedGeneration(
   return (
     status?.type === "incomplete" &&
     status.reason === "error" &&
-    status.error == null &&
-    custom?.generationStatus === "failed" &&
-    custom.generationInterrupted === true &&
+    custom?.generationInterrupted === true &&
     readIncompleteInfo(metadata)?.reason === "interrupted"
   );
 }
@@ -191,7 +189,7 @@ export function stripContinuationOverlap(
   if (partial.length === 0 || continuation.length === 0) {
     return continuation;
   }
-  // The seed may carry literal-tag marks the replay lacks; marks keep lengths, so cut the original.
+  // The seed may have literal-tag marks the replay lacks; they keep length, so cut the original.
   const seed = unmarkLiteralThinkTags(partial);
   const replay = unmarkLiteralThinkTags(continuation);
   const limit = Math.min(partial.length, continuation.length, MAX_OVERLAP);
@@ -225,7 +223,7 @@ export function joinContinuation(
   return `${partial}${stripContinuationOverlap(partial, continuation)}`;
 }
 
-/** Never run isRestart per arrival: Stop would persist the continuation alone. */
+/** Per-arrival isRestart would let Stop persist only the continuation. */
 export function createContinuationMerger(
   partial: string,
   repair: boolean,
@@ -240,7 +238,6 @@ export function createContinuationMerger(
   };
 }
 
-/** Infers a cut from the token budget when no finish_reason came; a turn's count sums all its requests. */
 export function budgetImpliesTruncation({
   isMlx,
   maxTokens,
@@ -293,6 +290,29 @@ export function isContinuableContent(
   return hasText || (thought && hasReasoning) || replay;
 }
 
+export type CarriedTurn = { content: unknown[]; metadata?: unknown };
+
+/** Drops calls cut off without results, so the model remakes them. */
+export function splitInterruptedToolTurn(
+  content: readonly unknown[] | undefined,
+): { finished: unknown[]; tail: unknown[] } | null {
+  const typeOf = (part: unknown) => (part as { type?: string })?.type;
+  if (!content?.some((part) => typeOf(part) === "tool-call")) {
+    return null;
+  }
+  const kept = content.filter(
+    (part) =>
+      typeOf(part) !== "source" &&
+      (typeOf(part) !== "tool-call" ||
+        (part as { result?: unknown }).result != null),
+  );
+  let end = kept.length;
+  while (end > 0 && ["text", "reasoning"].includes(typeOf(kept[end - 1]) ?? "")) {
+    end -= 1;
+  }
+  return { finished: kept.slice(0, end), tail: kept.slice(end) };
+}
+
 export type ContinueBlocker = "tools" | "sources";
 
 export function continueBlocker(
@@ -303,7 +323,7 @@ export function continueBlocker(
   if (has("tool-call")) {
     return "tools";
   }
-  // A continuation carries no citations and restarts their [N] numbering.
+  // Continuations carry no citations and restart their [N] numbering.
   return has("source") ? "sources" : null;
 }
 
@@ -427,6 +447,7 @@ export type ContinuationRequest = {
   providerCompactionModelId?: string;
   providerCompactionConnectionKey?: string;
   priorTiming?: PriorPassTiming;
+  carried?: CarriedTurn;
 };
 
 type ProviderCompactionContinuationFields = Pick<
@@ -505,8 +526,14 @@ export function readContinuationRequest(
         providerCompactionModelId?: unknown;
         providerCompactionConnectionKey?: unknown;
         priorTiming?: unknown;
+        carried?: { content?: unknown; metadata?: unknown };
       }
     | undefined;
+  const carriedContent = request?.carried?.content;
+  const carried =
+    Array.isArray(carriedContent) && carriedContent.length > 0
+      ? { content: carriedContent, metadata: request?.carried?.metadata }
+      : null;
   const partial = typeof request?.partial === "string" ? request.partial : "";
   const reasoning =
     typeof request?.reasoning === "string" && request.reasoning.trim()
@@ -524,7 +551,7 @@ export function readContinuationRequest(
       answerParts.length > 0 ||
       geminiReplayTurns.length > 0,
   );
-  if (!partial && !reasoning && !hasGeminiReplay) {
+  if (!partial && !reasoning && !hasGeminiReplay && !carried) {
     return null;
   }
   const duration = request?.reasoningDuration;
@@ -547,12 +574,13 @@ export function readContinuationRequest(
     ...(geminiReplayTurns.length > 0 ? { geminiReplayTurns } : {}),
     ...providerCompactionFields(request),
     ...(priorTiming ? { priorTiming } : {}),
+    ...(carried ? { carried } : {}),
   };
 }
 
 export const AUTO_CONTINUE_LIMIT = 3;
 
-/** Keyed by parent: a sibling run would reset a per-message counter. */
+/** Keyed by parent: sibling runs would reset a per-message counter. */
 const spent = new Map<string, number>();
 
 export function shouldAutoContinue(
@@ -592,7 +620,7 @@ export function shouldAutoContinue(
   return (spent.get(key) ?? 0) < limit;
 }
 
-/** Call before the run starts, so a failed run still spends budget. */
+/** Call before the run so failures spend budget. */
 export function recordAutoContinue(key: string): void {
   spent.set(key, (spent.get(key) ?? 0) + 1);
 }
@@ -601,12 +629,11 @@ export function autoContinueCount(key: string | null | undefined): number {
   return key ? (spent.get(key) ?? 0) : 0;
 }
 
-/** A lease, so a crashed tab cannot block forever; hidden tabs tick about once a minute. */
+/** A lease: crashed tabs can't block forever; hidden tabs tick about once a minute. */
 export const AUTO_CONTINUE_LEASE_TTL_MS = 180_000;
 
 export const AUTO_CONTINUE_LEASE_RENEW_MS = 30_000;
 
-/** Finished records stop a stale second tab from continuing again. */
 export const AUTO_CONTINUE_CONTINUED_TTL_MS = 86_400_000;
 
 export const AUTO_CONTINUE_LEASE_KEY = "unsloth_chat_auto_continue_leases";
@@ -897,7 +924,7 @@ export function createAutoContinueTab({
           ),
         false,
       );
-      // Marked done, not released: only a lapsing lease hands the message on.
+      // Marked done, not released: only lease lapse hands the message on.
       ownTokens.delete(messageId);
     },
     forget(messageId) {
@@ -923,7 +950,7 @@ export function createAutoContinueTab({
         }
         store.setItem(AUTO_CONTINUE_LEASE_KEY, JSON.stringify(leases));
       } catch {
-        // Nothing to undo: unwritable storage held no lease of ours either.
+        // Nothing to undo: unwritable storage held none of our leases.
       }
       ownTokens.clear();
     },
@@ -947,13 +974,13 @@ export function forgetAutoContinue(messageId: string | null | undefined): void {
   tab.forget(messageId);
 }
 
-/** A run keeps streaming after the user opens another chat. */
+/** Runs keep streaming after the user opens another chat. */
 export type AutoContinueRunSignal = {
   isRunning(threadId: string): boolean;
   subscribe(onChange: () => void): () => void;
 };
 
-/** Must be the run's own promise: the next round is claimed while it winds down. */
+/** Must be the run's own promise: next round is claimed as it winds down. */
 export type AutoContinueIssuedRun = {
   whenSettled(onSettled: () => void): void;
 };
@@ -999,7 +1026,7 @@ export function createAutoContinueLeaseKeeper({
     const at = now();
     for (const [id, hold] of [...holds]) {
       if (hold.settled && !hold.armed && hold.ownsTheKey) {
-        // Discard, not release, so Stop during preflight writes no `done` marker.
+        // No release: Stop in preflight must not write `done`.
         holds.delete(id);
         continue;
       }
@@ -1013,7 +1040,7 @@ export function createAutoContinueLeaseKeeper({
         release(hold.messageId, hold.threadId, at);
         continue;
       }
-      // Unarmed and unsettled means unbounded preflight: never time out.
+      // Unarmed, unsettled means unbounded preflight: never time out.
     }
     if (holds.size === 0 && unsubscribe) {
       unsubscribe();
@@ -1048,7 +1075,7 @@ export function createAutoContinueLeaseKeeper({
         return;
       }
       issued.whenSettled(() => {
-        // Use the captured hold: the key may be reclaimed by the next round.
+        // Use the captured hold: the next round may reclaim the key.
         hold.settled = true;
         observe();
       });
@@ -1102,7 +1129,7 @@ export function runStartedThisSession(
   return Boolean(messageId) && startedThisSession.has(messageId as string);
 }
 
-/** The budget is per turn but the claim is per message; check both or a spinner never resolves. */
+/** Claim is per message, budget per turn; check both or a spinner sticks. */
 export function shouldAutoContinueMessage(
   messageId: string | null | undefined,
   reason: IncompleteReason | null | undefined,

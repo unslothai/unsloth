@@ -18,7 +18,7 @@ import test_grpo_packed_raw_logits_nograd as harness  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _exact_verified_shape():
-    # Trust only the exact verified shape; own MonkeyPatch survives monkeypatch.undo().
+    # Trust only the exact shape; own MonkeyPatch survives monkeypatch.undo().
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("UNSLOTH_GRPO_SEQ_PACKING_VERIFY_GROWTH", "1")
         yield

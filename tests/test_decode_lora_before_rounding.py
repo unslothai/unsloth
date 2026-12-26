@@ -90,7 +90,7 @@ def test_the_callers_buffers_are_filled(layer, rows):
 
 
 def test_the_mlps_buffer(layer):
-    """The MLP's input and output are two halves of one block, with gaps between the rows."""
+    """MLP input and output: two halves of one block, gaps between rows."""
     call, _ = layer
     X = _inputs(4, 1)[0]
     block = torch.empty((4, 1, 1024), device = DEVICE, dtype = torch.bfloat16)

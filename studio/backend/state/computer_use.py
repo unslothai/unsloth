@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-chat computer use state is held in memory only, so a restart asks for permission again."""
-
 from __future__ import annotations
 
 import contextlib
@@ -134,7 +132,7 @@ def stopped_count(account_id: str) -> int:
 
 
 def resume_account(account_id: str) -> int:
-    """Stopped chats may use the computer again, but their go-ahead stays withdrawn."""
+    """Resumes stopped chats; go-ahead stays withdrawn."""
     with _lock:
         count = 0
         for (account, _session), found in _sessions.items():

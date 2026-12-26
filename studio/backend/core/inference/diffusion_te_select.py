@@ -14,7 +14,7 @@ _CALLS = [0]
 
 
 class SelectionError(RuntimeError):
-    """The selective encode could not answer what the caller read: re-run stock."""
+    """The selective encode lacks what the caller read: re-run stock."""
 
 
 def enabled() -> bool:
@@ -172,9 +172,9 @@ def selected_hidden_states(
         states, state["states"] = state["states"], {}
         want = set(p["layers"]) | ({p["n"]} if p["norm"] is not None else set())
         if set(states) != want or getattr(output, "hidden_states", None) is not None:
-            # A recorder did not fire, or the forward still built the full tuple.
+            # A recorder did not fire, or the forward built the full tuple.
             raise SelectionError("the selective encode did not record exactly the requested states")
-        # install_boundary already moved the output home; the recorded states are still on the encoder's card
+        # install_boundary moved the output home; the recorded states are still on the encoder's card
         home = _output_device(output)
         if home is not None:
             states = {

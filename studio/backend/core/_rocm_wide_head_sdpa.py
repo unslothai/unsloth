@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Heads over 256 use SDPA math on Windows ROCm and on Linux gfx11 if torch accepts them (pytorch#189849)."""
+"""Heads over 256 use SDPA math on Windows ROCm and Linux gfx11 if torch accepts them (pytorch#189849)."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ def _torch_refuses_wide_heads(device: Any) -> Any:
 
 
 def _card_untrusted(device: Any) -> bool:
-    """Judged by architecture, since a probe can pass by luck."""
+    """Judged by architecture: a probe can pass by luck."""
     if sys.platform == "win32" or getattr(device, "type", None) != "cuda":
         return True
     try:
@@ -114,7 +114,7 @@ def linux_wide_heads_untrusted(device: Any = None) -> bool:
         return False
 
 
-# Backend flags are process-wide: the first call in flight saves them and pins math, the last restores them.
+# Backend flags are process-wide: first call in flight saves them and pins math, last restores.
 _HELD = [0, None]
 _LOCK = threading.Lock()
 
@@ -124,7 +124,7 @@ def _math_on() -> None:
     with _LOCK:
         if _HELD[0] == 0:
             _HELD[1] = _cur_sdpa_kernel_backends()
-        # Re-pin: another thread's sdpa_kernel may have changed the flags.
+        # Re-pin: another thread's sdpa_kernel may have changed flags.
         _sdpa_kernel([SDPBackend.MATH])
         _HELD[0] += 1
 
@@ -139,7 +139,7 @@ def _math_off() -> None:
 
 
 def _wide_cuda_head(query: Any) -> bool:
-    # Strided NestedTensor .shape raises, so use size(-1).
+    # Strided NestedTensor .shape raises: use size(-1).
     if getattr(getattr(query, "device", None), "type", None) != "cuda":
         return False
     if getattr(query, "is_nested", False):
@@ -173,7 +173,7 @@ def guard_sdpa(sdpa: Any) -> Any:
         torch._dynamo.allow_in_graph(_math_only)
     except Exception:  # noqa: BLE001 -- eager calls still take the math backend
         pass
-    token = f"sdpa_{len(_ORIGINALS)}"  # a str: Dynamo may make an int symbolic
+    token = f"sdpa_{len(_ORIGINALS)}"  # str: Dynamo may make an int symbolic
     _ORIGINALS[token] = sdpa
 
     @functools.wraps(sdpa)

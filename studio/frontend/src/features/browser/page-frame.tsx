@@ -141,7 +141,7 @@ export function sendFrameCommand(tabId: string, command: FrameCommand): boolean 
   return true;
 }
 
-/** Without the userActivation API, focus opens a tab but never the system browser. */
+/** Without userActivation, focus opens a tab but never the system browser. */
 function userActive(frame: HTMLIFrameElement, message: FrameMessage): boolean {
   if (document.activeElement !== frame) return false;
   const active = navigator.userActivation?.isActive;

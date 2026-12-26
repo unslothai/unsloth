@@ -47,7 +47,7 @@ _CONFIG_OVERRIDES: dict[str, Any] = {
     "auto_check_model_updates": False,
     "auto_update_models": False,
     "log_file": "disabled",
-    # backend_output() persists debug through /internal/set; a crash must not leave it on.
+    # backend_output() persists debug via /internal/set; a crash must not leave it on.
     "log_level": "info",
     "host": "127.0.0.1",
     "max_loaded_models": 1,
@@ -56,15 +56,18 @@ _CONFIG_OVERRIDES: dict[str, Any] = {
 
 # The freed port can be taken before lemond binds it.
 _START_ATTEMPTS = 3
+_READY_POLL_S = 0.05
+# Windows retries a refused loopback connect every 0.5 s: re-asking finds a new listener sooner.
+_CONNECT_WAIT_S = 0.05
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
-    # Never a bare 10048, which can be a port.
-    r"|(?:winerror|errno|error)\s*:?\s*10048\b",
+    # Never a bare 10048: it can be a port. 10013: the holder has the wildcard address on Windows.
+    r"|(?:winerror|errno|error)\s*:?\s*100(?:48|13)\b",
     re.IGNORECASE,
 )
 
 
-# Anchored: chat content can carry the same text further in.
+# Anchored: chat content can hold this text further in.
 _LEMOND_LINE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ \[(\w+)\] \(([^)]*)\) ")
 _BACK_AT_INFO = re.compile(r"Logging configuration updated \(level=info\b")
 _ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
@@ -75,7 +78,7 @@ class LemonadeUnavailable(RuntimeError):
 
 
 def _kill_with_the_parent() -> None:
-    """prctl 1 is PR_SET_PDEATHSIG; SIGTERM left the NPU device held for seconds."""
+    """prctl 1 is PR_SET_PDEATHSIG; SIGTERM left the NPU held for seconds."""
     import ctypes
     import signal
 
@@ -111,7 +114,6 @@ class LemonadeServer:
         self.cache_dir = Path(cache_dir)
         self.config_dir = Path(config_dir)
         self.flm_model_dir = Path(flm_model_dir)
-        # None keeps FastFlowLM's own model_list.json.
         self.flm_config_path = Path(flm_config_path) if flm_config_path else None
         self.flm_binary = flm_binary
         self.port: Optional[int] = None
@@ -119,7 +121,7 @@ class LemonadeServer:
         self._process: Optional[subprocess.Popen] = None
         self.last_returncode: Optional[int] = None
         self._tail: deque[str] = deque(maxlen = 200)
-        # Never reset, so a mark taken before a restart still counts the new lines.
+        # Never reset, so a pre-restart mark still counts new lines.
         self._lines_seen = 0
         self._tail_lock = threading.Lock()
         self._windows: weakref.WeakSet[OutputWindow] = weakref.WeakSet()
@@ -128,7 +130,7 @@ class LemonadeServer:
         self._filter_until: Optional[float] = None
         self._drain_thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
-        # stop() sets it without the lock, which start() holds while waiting for readiness.
+        # stop() sets it without the lock, which start() holds while awaiting readiness.
         self._stop_requested = threading.Event()
         self._client = httpx.Client(timeout = 30.0, trust_env = False)
 
@@ -151,7 +153,7 @@ class LemonadeServer:
             return self._lines_seen
 
     def open_window(self) -> "OutputWindow":
-        """lemond's lines carry no request id, so overlapping windows are shared and pinned on neither."""
+        """lemond's lines have no request id, so overlapping windows are shared, pinned on neither."""
         with self._tail_lock:
             window = OutputWindow(self, self._lines_seen)
             others = list(self._windows)
@@ -176,7 +178,7 @@ class LemonadeServer:
         lines: int = 40,
         settle: float = 0.5,
     ) -> list[str]:
-        """lemond logs a failure just before answering, so wait up to settle seconds for the drain."""
+        """lemond logs a failure just before answering, so give the drain up to settle seconds."""
         now = time.monotonic()
         deadline = now + settle
         quiet_for = min(0.2, settle)
@@ -189,7 +191,7 @@ class LemonadeServer:
                 changed = time.monotonic()
             elif seen > mark and time.monotonic() - changed >= quiet_for:
                 break
-        # One snapshot: a line drained between the two reads would shift the window.
+        # One snapshot: a line drained between two reads would shift the window.
         with self._tail_lock:
             tail = list(self._tail)
             count = min(self._lines_seen - mark, lines)
@@ -197,18 +199,18 @@ class LemonadeServer:
 
     @contextmanager
     def backend_output(self, window: OutputWindow):
-        """Debug keeps a failed load's cause but also logs chat content and prompts, so it is on only for a load."""
+        """Debug keeps a failed load's cause but also logs chat content and prompts, so only loads use it."""
         if window.shared:
             yield
             return
-        # Up before debug, down after it: a chat during either level change is already filtered.
+        # Up before debug, down after: a chat during either level change is filtered.
         self._filter_until = None
         self._load_window = window
         self._set_log_level("debug")
         try:
             yield
         finally:
-            # A dead lemond's pipe may still hold flm's reason, so keep capturing.
+            # A dead lemond's pipe may still hold flm's reason: keep capturing.
             if self.is_alive():
                 # No deadline until the request is back: lemond may still be at debug.
                 self._filter_until = float("inf")
@@ -222,7 +224,7 @@ class LemonadeServer:
             severity, tag = match.groups()
             own = self._record_kept = tag != "Process" and severity not in ("Trace", "Debug")
         else:
-            # A request preview can continue across unprefixed lines: they follow their record.
+            # A request preview can span unprefixed lines: they follow their record.
             own = self._record_kept
         window = self._load_window
         if window is not None and not window.shared:
@@ -230,7 +232,7 @@ class LemonadeServer:
         until = self._filter_until
         if window is None and until is None:
             return own
-        # Debug output runs onto untagged lines, so keep only lemond's own info+ lines.
+        # Debug output runs onto untagged lines: keep only lemond's own info+ lines.
         back = bool(match) and own and _BACK_AT_INFO.search(line)
         if until is not None and (back or time.monotonic() > until):
             self._filter_until = None
@@ -321,12 +323,10 @@ class LemonadeServer:
         env = child_env_without_native_path_secret()
         try:
             from utils.hf_cache_settings import get_hf_cache_paths
-
-            # HF_HUB_CACHE may have changed since startup.
             env = get_hf_cache_paths().child_env(env)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not read the Hugging Face cache setting for lemond: %s", exc)
-        # Lemonade CI mode forces debug even when config.json specifies info.
+        # Lemonade CI mode forces debug over config.json.
         env.pop("LEMONADE_CI_MODE", None)
         env["LEMONADE_API_KEY"] = api_key
         env["FLM_MODEL_PATH"] = str(self.flm_model_dir)
@@ -407,14 +407,14 @@ class LemonadeServer:
         try:
             self.log_dir.mkdir(parents = True, exist_ok = True)
             path = self.log_dir / f"lemonade-{int(time.time())}-port-{port}.log"
-            # Append: a restart in the same second on the same port reuses the name.
+            # Append: a same-second restart on the same port reuses the name.
             handle = open(path, "a", encoding = "utf-8", buffering = 1)
         except OSError as exc:
             logger.warning("Could not open a Lemonade log file: %s", exc)
             with self._log_lock:
                 self.log_path = None
             return None
-        # After the open, so the cap counts this file and can never delete it.
+        # After opening, so the cap counts this file and never deletes it.
         prune_log_dir(self.log_dir, "lemonade-*.log", protect = path)
         logger.info("Lemonade output -> %s", path)
         with self._log_lock:
@@ -467,16 +467,28 @@ class LemonadeServer:
         if log_file is None:
             return
         with self._log_lock:
-            # A restart may already have opened the next file.
+            # A restart may have opened the next file.
             if self._log_file is log_file:
                 self._log_file = None
             log_file.close()
 
     def _wait_ready(self, timeout: float) -> bool:
+        from core.inference.llama_cpp import LlamaCppBackend
+        from core.inference.managed_engine import _port_accepts
+
         deadline = time.monotonic() + timeout
+        owned = False
         while time.monotonic() < deadline:
             if not self.is_alive() or self._stop_requested.is_set():
                 return False
+            # The port was free until lemond bound it: send the key only to our listener.
+            owned = owned or (
+                _port_accepts(self.base_url, timeout = _CONNECT_WAIT_S)
+                and LlamaCppBackend._health_listener_is_ours(self._process, self.port)
+            )
+            if not owned:
+                time.sleep(_READY_POLL_S)
+                continue
             try:
                 response = self._client.get(
                     f"{self.base_url}/v1/health", headers = self.headers(), timeout = 2.0
@@ -485,7 +497,7 @@ class LemonadeServer:
                     return True
             except (*_TRANSPORT_ERRORS, httpx.TimeoutException):
                 pass
-            time.sleep(0.25)
+            time.sleep(_READY_POLL_S)
         return False
 
     def request(
@@ -499,7 +511,7 @@ class LemonadeServer:
         if not self.is_alive():
             raise LemonadeUnavailable("The NPU runtime is not running.")
         try:
-            # The load has its own window; among reads, only a catalog listing makes lemond print.
+            # A load has its own window; of reads, only catalog listings make lemond print.
             other = path != "/v1/load" and (
                 method == "POST" or path.partition("?")[0] == "/v1/models"
             )
@@ -557,7 +569,7 @@ class LemonadeServer:
         if proc is None:
             return
         try:
-            # Kill descendants too: flm.exe survives its parent on Windows.
+            # flm.exe survives its parent on Windows.
             terminate_pid(proc.pid, timeout = 10.0, owner_verified = True)
             proc.wait(timeout = 10)
         except Exception as exc:  # noqa: BLE001 -- best-effort teardown

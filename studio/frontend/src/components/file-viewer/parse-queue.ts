@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A started parse is uncancellable.
+// A running parse can't stop.
 export const MAX_QUEUED_PARSES = 2;
 
 let active = 0;

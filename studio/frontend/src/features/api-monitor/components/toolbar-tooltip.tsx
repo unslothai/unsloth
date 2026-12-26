@@ -8,7 +8,6 @@ import {
 } from "@/components/ui/tooltip";
 import type { ReactElement, ReactNode } from "react";
 
-// Disabled buttons can't hover.
 export function ToolbarTooltip({
   label,
   children,

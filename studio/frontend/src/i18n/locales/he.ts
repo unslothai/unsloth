@@ -3165,6 +3165,7 @@ export const he = {
         moreModels: "מודלים נוספים",
         pinMoreModels: "הצמדת מודלים נוספים",
         defaultTag: "ברירת מחדל",
+        multilingualTag: "רב-לשוני · מדויק יותר",
         localModel: "מודל מקומי",
         switched: "מודל ההטמעה הוגדר ל-{model}",
         switchedNeedsDownload: "{model} עדיין לא הורד",
@@ -3182,6 +3183,19 @@ export const he = {
         deviceGpu: "GPU",
         deviceLocked: "מוגדר על ידי {name}.",
         deviceSaveError: "לא ניתן היה לשנות את התקן ההטמעה",
+        rerank: {
+          label: "דירוג מחדש של תוצאות",
+          description:
+            "מודל קטן נוסף מציב את ההתאמות הטובות ביותר ראשונות לפני שהצ'אט קורא אותן.",
+          hint:
+            "עוזר בעיקר כשהקבצים אינם באנגלית או כשקטעים רבים אומרים כמעט אותו דבר. מוסיף כשנייה לכל שאלה ב-GPU וכ-10 שניות ב-CPU. הוא נטען בעת חיפוש במסמכים ומשתחרר מהזיכרון אחרי כמה דקות ללא שימוש.",
+          downloadSize: "מוריד {size} בעת ההפעלה",
+          downloading: "מוריד: {done} מתוך {total}",
+          unfinished: "ההורדה לא הושלמה.",
+          retry: "ניסיון חוזר",
+          loadError: "לא ניתן היה לטעון את הגדרת הדירוג מחדש",
+          saveError: "לא ניתן היה לשמור את הגדרת הדירוג מחדש",
+        },
       },
       storage: {
         sectionTitle: "אחסון",
@@ -3919,6 +3933,7 @@ export const he = {
             vllm: "מטמון vLLM",
             unslothCompiled: "מודולים מהודרים של Unsloth",
             mlxDiffusion: "מודלי תמונה שהומרו עבור Mac",
+            unslothFp8: "מודלים שהומרו ל-FP8",
             hfXet: "מטמון ההעברות של Hugging Face",
             hfAssets: "מטמון הנכסים של Hugging Face",
             hfDatasets: "מטמון מערכי הנתונים של Hugging Face",

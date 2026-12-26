@@ -3,7 +3,7 @@
 
 import { MTMD_STT_MODELS } from "./stt-model-catalog.ts";
 
-/** 0 lets the backend fit the context. */
+/** 0 lets the backend fit context. */
 export const DEFAULT_STT_CONTEXT_LENGTH = 0;
 export const STT_CONTEXT_LENGTHS = [
   1024, 2048, 4096, 8192, 16384, 32768, 65536,
