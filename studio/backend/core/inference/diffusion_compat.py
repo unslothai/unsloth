@@ -25,6 +25,7 @@ checked like its upstream.)
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import threading
 import time
@@ -527,6 +528,96 @@ def assert_flux2_pick_compatible(
         raise ValueError(reason)
 
 
+_SAFETENSORS_HEADER_CACHE: dict[tuple, tuple[tuple[dict, dict], float]] = {}
+
+
+def _safetensors_header_for_pick(
+    repo_id: str, filename: str, hf_token: Optional[str], allow_network: bool
+) -> tuple[dict[str, tuple[str, tuple]], dict]:
+    token = normalize_token(hf_token)
+    local = _local_gguf_path(repo_id, filename)
+    key = (repo_id, filename, _token_fingerprint(token), _file_identity(local))
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        memo = _SAFETENSORS_HEADER_CACHE.get(key)
+        if memo is not None and now < memo[1]:
+            return memo[0]
+    try:
+        if local is not None:
+            from .diffusion_comfy_quant import _read_header
+
+            header = _read_header(str(local))[0]
+            metadata = header.pop("__metadata__", None) or {}
+            tensors = {
+                name: (str(v.get("dtype")), tuple(v.get("shape") or ()))
+                for name, v in header.items()
+            }
+        elif allow_network:
+            from huggingface_hub import HfApi
+
+            meta = HfApi().parse_safetensors_file_metadata(repo_id, filename, token = token)
+            metadata = getattr(meta, "metadata", None) or {}
+            tensors = {name: (str(v.dtype), tuple(v.shape)) for name, v in meta.tensors.items()}
+        else:
+            return {}, {}
+    except Exception:  # noqa: BLE001 -- fails open; cached so later checks do not wait again
+        tensors, metadata = {}, {}
+    found = (tensors, metadata)
+    with _CACHE_LOCK:
+        if len(_SAFETENSORS_HEADER_CACHE) >= _HEADER_PREFIX_CACHE_MAX:
+            _SAFETENSORS_HEADER_CACHE.clear()
+        _SAFETENSORS_HEADER_CACHE[key] = (found, now + _SPEECH_REMOTE_TTL_SECONDS)
+    return found
+
+
+_FP8_DTYPES = ("F8_E4M3", "F8_E5M2", "F8_E4M3FNUZ", "F8_E5M2FNUZ")
+
+
+def _plain_fp8_ram_refusal(name: str, header: dict[str, tuple[str, tuple]]) -> Optional[str]:
+    from .diffusion_small_host import HOST_RAM_CHECK_ENV, host_ram_check_disabled, host_ram_mib
+
+    if any(k.endswith((".weight_scale", ".scale_weight", ".comfy_quant")) for k in header):
+        return None
+    prefix = "model.diffusion_model."
+    if not any(k.startswith(prefix) for k in header):
+        prefix = ""
+    widened = sum(
+        2 * math.prod(shape)
+        for k, (dtype, shape) in header.items()
+        if dtype in _FP8_DTYPES and k.startswith(prefix)
+    )
+    if not widened or host_ram_check_disabled():
+        return None
+    total_mib = host_ram_mib()[0]
+    if total_mib is None or widened <= total_mib * 1024 * 1024:
+        return None
+    return (
+        f"{name} needs {widened / 1024**3:.0f} GB of system RAM, because its FP8 weights are widened to 16 bits "
+        f"while it loads, and this computer has {total_mib / 1024:.0f} GB. Pick a GGUF, a scaled FP8 or an INT8 "
+        f"file of this model instead, or set {HOST_RAM_CHECK_ENV}=0 to try anyway."
+    )
+
+
+def single_file_pick_refusal(
+    repo_id: str,
+    filename: Optional[str],
+    hf_token: Optional[str] = None,
+    allow_network: bool = True,
+    *,
+    widens_plain_fp8: bool = False,
+) -> Optional[str]:
+    if not repo_id or not str(filename or "").lower().endswith(".safetensors"):
+        return None
+    from .diffusion_comfy_quant import foreign_quant_error
+
+    header, metadata = _safetensors_header_for_pick(repo_id, filename, hf_token, allow_network)
+    name = Path(str(filename)).name
+    reason = foreign_quant_error(header, name, metadata)
+    if reason is None and widens_plain_fp8:
+        reason = _plain_fp8_ram_refusal(name, header)
+    return reason
+
+
 def _flux3_pipeline_index(
     repo_id: str, token: Optional[str], allow_network: bool
 ) -> Optional[dict]:
@@ -631,6 +722,7 @@ def assert_flux3_pick_compatible(
 
 def _reset_inner_dim_cache() -> None:
     with _CACHE_LOCK:
+        _SAFETENSORS_HEADER_CACHE.clear()
         _INNER_DIM_CACHE.clear()
         _SPEECH_ARCH_CACHE.clear()
         _HEADER_PREFIX_CACHE.clear()

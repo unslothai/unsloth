@@ -172,7 +172,6 @@ def _args(**kw):
         ("dpo_trainer", {"padding_free": True}, "padding_free"),
         ("dpo_trainer", {"precompute_ref_log_probs": True}, "precompute_ref_log_probs"),
         ("dpo_trainer", {"generate_during_eval": True}, "generate_during_eval"),
-        ("grpo_trainer", {"use_vllm": True}, "vLLM"),
         ("grpo_trainer", {"per_device_train_batch_size": 3}, "multiples of num_generations"),
         ("grpo_trainer", {"scale_rewards": "batch"}, "per-group reward scaling"),
         ("grpo_trainer", {"multi_objective_aggregation": "normalize_then_sum"}, "per-group"),
@@ -182,6 +181,36 @@ def test_unsupported_rl_configs_are_refused(kind, attrs, message):
     trainer = types.SimpleNamespace(args = _args(**attrs), _generate = None, eval_dataset = None)
     with pytest.raises(NotImplementedError, match = message):
         cp._check_rl_config(trainer, kind)
+
+
+@pytest.mark.parametrize(
+    "engine",
+    [{"vllm_mode": "colocate"}, {"vllm_mode": "server"}, {"vllm_tensor_parallel_size": 2}],
+    ids = ["own", "server", "tensor_parallel_size"],
+)
+def test_grpo_with_vllm_splits_the_rows_over_the_peers(engine):
+    args = _args(use_vllm = True, **engine)
+    trainer = types.SimpleNamespace(args = args, _generate = None, eval_dataset = None, use_vllm = True)
+    cp._check_rl_config(trainer, "grpo_trainer")
+    prompts = [f"p{i // 4}" for i in range(8)]
+    assert cp._generation_share(trainer, prompts, (), {}, _manager(1)) == slice(4, 8)
+    trainer.model = types.SimpleNamespace(
+        vllm_engine = types.SimpleNamespace(_unsloth_tensor_parallel = 2), training = True
+    )
+    assert cp._generation_share(trainer, prompts, (), {}, _manager(1)) is None
+    with pytest.raises(NotImplementedError, match = "cp alone or with dp"):
+        cp._check_rl_config(trainer, "grpo_trainer")
+
+
+@pytest.mark.parametrize("axis", ["UNSLOTH_TP_SIZE", "UNSLOTH_EP_SIZE"])
+def test_grpo_with_vllm_beside_model_shards_is_refused(axis, monkeypatch):
+    monkeypatch.setenv(axis, "2")
+    args = _args(use_vllm = True, vllm_mode = "server")
+    trainer = types.SimpleNamespace(args = args, _generate = None, eval_dataset = None)
+    with pytest.raises(NotImplementedError, match = "cp alone or with dp"):
+        cp._check_rl_config(trainer, "grpo_trainer")
+    args.use_vllm = False
+    cp._check_rl_config(trainer, "grpo_trainer")
 
 
 def test_grpo_without_generate_hook_is_refused():
