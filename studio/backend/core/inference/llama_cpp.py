@@ -6669,6 +6669,23 @@ def _windows_sysmem_fit_margin_mib(total_mib: Optional[float], moe: bool = True)
     return _WINDOWS_SYSMEM_FIT_MARGIN_MIB
 
 
+# WDDM hides other processes' GPU memory from a new CUDA process, so --fit-target has to count it.
+_CUDA_FIT_COUNTS_OTHERS_ENV = "UNSLOTH_CUDA_FIT_COUNTS_OTHERS"
+# Half of llama.cpp's 1024 MiB: a desktop alone must not change the launch.
+_CUDA_FIT_OTHERS_MIN_GAP_MIB = 512
+# Reserve a new CUDA context (431 MiB) that nvidia-smi misses, or the model loaded first runs at half speed.
+_CUDA_FIT_OWN_CONTEXT_MIB = 512
+
+
+def _cuda_fit_counts_others() -> bool:
+    return not _env_switch_off(_CUDA_FIT_COUNTS_OTHERS_ENV)
+
+
+def _cuda_own_context_room_mib(device_free_mib: int, pending_mib: float) -> int:
+    room = device_free_mib - _LLAMA_FIT_TARGET_DEFAULT_MIB - pending_mib
+    return int(min(_CUDA_FIT_OWN_CONTEXT_MIB, max(0, room - _VRAM_FLOOR_RESERVE_MIB)))
+
+
 def _windows_cuda_fit_extra_mib(
     total_mib: int,
     device_free_mib: int,
@@ -6677,10 +6694,14 @@ def _windows_cuda_fit_extra_mib(
     pending_mib: float = 0,
 ) -> float:
     """Additional --fit-target MiB for a single Windows CUDA card under WDDM."""
+    min_gap_mib = 0
+    if total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB:
+        if not _cuda_fit_counts_others():
+            return 0.0
+        min_gap_mib = _CUDA_FIT_OTHERS_MIN_GAP_MIB
     if (
-        total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB
         # Even a fully free CUDA view cannot raise the existing margin.
-        or not 0 < device_free_mib < total_mib - reserved_delta_mib
+        not 0 < device_free_mib < total_mib - max(reserved_delta_mib, min_gap_mib)
         or _placement_is_fitter_proof(extra_args, env = os.environ)
         or os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip()
         or _user_fit_disabled(extra_args)
@@ -6707,6 +6728,8 @@ def _windows_cuda_fit_extra_mib(
         return 0.0
     # Leave llama.cpp's default 1024 MiB free in the device-wide view. The
     # Windows floor or a lower VRAM slider may already cover part of the gap.
+    if min_gap_mib and free[0] - device_free_mib <= min_gap_mib:
+        return 0.0
     gap = free[0] - device_free_mib - reserved_delta_mib
     # At extreme pressure the full gap would ask for more than CUDA has free.
     # Preserve existing reservations and leave at least the floor for placement.
@@ -11252,6 +11275,20 @@ def _draft_file_may_infer_mtp(extra_args: Optional[Iterable[str]]) -> bool:
     )
 
 
+def _cuda_own_context_argv(cmd: Sequence[str], own_mib: int) -> list[str]:
+    return _fit_target_lowered_argv(cmd, -own_mib if _argv_moe_cache_enabled(cmd) else 0)
+
+
+def _fit_target_lowered_argv(cmd: Sequence[str], by_mib: float) -> list[str]:
+    target = _single_device_fit_margin(cmd, None)
+    if not by_mib or target is None:
+        return list(cmd)
+    out = _single_fit_target_argv(cmd)
+    at = next(k for k, a in enumerate(out) if a in ("--fit-target", "-fitt"))
+    out[at + 1] = str(max(0, int(target - by_mib)))
+    return out
+
+
 def _single_device_fit_margin(
     args: Iterable[str], env: Optional[Mapping[str, str]]
 ) -> Optional[float]:
@@ -13124,6 +13161,31 @@ _VULKAN_NVIDIA_SPARE_MIB = 1024
 _VULKAN_DISABLE_COOPMAT2_ENV = "GGML_VK_DISABLE_COOPMAT2"
 _VULKAN_COOPMAT2_SWITCH_ENV = "UNSLOTH_VULKAN_COOPMAT2"
 _NVIDIA_GPU_NAME_RE = re.compile(r"\b(?:nvidia|geforce|quadro|tesla)\b", re.IGNORECASE)
+
+
+# llama.cpp translates the Vulkan shaders when a step first needs them, again in each start: about 1.4 s in the load and 0.8 s in
+# the first answer (Radeon 8060S). A build with this variable keeps the result in one file per build (64 MiB at most).
+_VULKAN_KERNEL_CACHE_DIR_ENV = "GGML_VK_KERNEL_CACHE_DIR"
+_VULKAN_KERNEL_CACHE_SWITCH_ENV = "UNSLOTH_VULKAN_KERNEL_CACHE"
+_GGML_VULKAN_LIB_GLOBS = ("libggml-vulkan.so*", "ggml-vulkan.dll")
+
+
+def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> Optional[str]:
+    """The folder for this launch's translated Vulkan shaders, None to leave the environment as it is."""
+    try:
+        if (
+            not binary
+            or _VULKAN_KERNEL_CACHE_DIR_ENV in env
+            or not _env_switch(env, _VULKAN_KERNEL_CACHE_SWITCH_ENV, True)
+            or not _lib_reads_env(
+                _llama_lib_dir(binary), _GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_ENV
+            )
+        ):
+            return None
+        from utils.paths.storage_roots import vulkan_kernel_cache_root
+        return str(vulkan_kernel_cache_root())
+    except Exception:
+        return None
 
 
 # A lookup table that stays on disk: read the rows of a prompt ahead of it, and the whole table once while the
@@ -15539,8 +15601,8 @@ def _vk_pin_env(
     iq3: bool = False,
 ) -> Optional[dict]:
     """``env`` plus the Vulkan Qwen4 pin switches for a one-slot launch on one R9700, or None. Any
-    inherited Vulkan control (other than device visibility) leaves the whole group to the user, and a
-    build whose libraries lack any of the base switches gets none of them. ``iq3`` (UD-IQ3_XXS) is the
+    other Vulkan control in ``env`` (not device visibility or the shader folder) leaves the whole group to
+    the user, and a build whose libraries lack any of the base switches gets none of them. ``iq3`` (UD-IQ3_XXS) is the
     measured MTP2 launch only, keeps to the five measured switches and has its own kill switch."""
     name = str(_vk_launch_card(cmd, devices).get("name") or "").upper()
     if (
@@ -15556,7 +15618,11 @@ def _vk_pin_env(
         # Server options inherited outside argv can change KV, placement or speculation.
         or any(k.startswith("LLAMA_ARG_") for k in env)
         or "GGML_BACKEND_PATH" in env
-        or any(k.startswith("GGML_VK_") and k != "GGML_VK_VISIBLE_DEVICES" for k in env)
+        or any(
+            k.startswith("GGML_VK_")
+            and k not in ("GGML_VK_VISIBLE_DEVICES", _VULKAN_KERNEL_CACHE_DIR_ENV)
+            for k in env
+        )
     ):
         return None
     kinds = _accumulated_spec_types(cmd, env)
@@ -27005,6 +27071,24 @@ class LlamaCppBackend:
         LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB[idx] = max(
             0, int(driver_free_mib) - int(commit[0])
         ) // max(1, shared_count)
+
+    @staticmethod
+    def _lone_cuda_fit_probe(
+        row: Optional[tuple[int, int, int]], delta_mib: float
+    ) -> Optional[tuple[int, int, float]]:
+        """(total, device-wide free, margin delta) for the fit; None unless lone and not commit-capped."""
+        if (
+            row is not None
+            and row[0] == 0
+            and LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES is True
+            and LlamaCppBackend._SMI_MIG_INDICES == frozenset()
+            and 0 not in LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB
+            and len(LlamaCppBackend._SMI_UUID_ROWS) == 1
+            and LlamaCppBackend._SMI_UUID_ROWS[0][0] == 0
+            and os.environ.get("CUDA_VISIBLE_DEVICES", "0").strip() == "0"
+        ):
+            return row[2], row[1], delta_mib
+        return None
 
     @staticmethod
     def _live_commit_fit_headroom_mib(gaps: dict[int, int]) -> dict[int, int]:
@@ -43934,6 +44018,9 @@ class LlamaCppBackend:
             # Resolved once under the lock so ranking, fitting and the duplicate check agree.
             _vram_frac = _active_vram_fraction()
             _windows_fit_probe: Optional[tuple[int, int, float]] = None
+            _cuda_own_context_mib = 0
+            _cuda_fit_raise_mib = 0.0
+            _cuda_fit_withdrawn_mib = 0.0
             _fit_target_delta_mib = 0.0
             # Context the spilled-MoE search started from (None: it did not raise the context).
             _spilled_ctx_floor: Optional[int] = None
@@ -46062,24 +46149,9 @@ class LlamaCppBackend:
                             ):
                                 _fit_target_delta_by_idx = dict(_raised_by_idx)
 
-                        # CUDA ordinal 0 and the SMI row must describe the same single card.
-                        # A commit-capped row already has a separate correction below.
-                        if (
-                            gpu_memory_mode == "auto"
-                            and server_caps.get("supports_fit_target")
-                            and _single_gpu_row is not None
-                            and _single_gpu_row[0] == 0
-                            and self._GPU_IDS_ARE_PCI_INDICES is True
-                            and self._SMI_MIG_INDICES == frozenset()
-                            and 0 not in self._WINDOWS_COMMIT_FREE_MIB
-                            and len(self._SMI_UUID_ROWS) == 1
-                            and self._SMI_UUID_ROWS[0][0] == 0
-                            and os.environ.get("CUDA_VISIBLE_DEVICES", "0").strip() == "0"
-                        ):
-                            _windows_fit_probe = (
-                                _single_gpu_row[2],
-                                _single_gpu_row[1],
-                                _raised_by_idx[0],
+                        if gpu_memory_mode == "auto" and server_caps.get("supports_fit_target"):
+                            _windows_fit_probe = self._lone_cuda_fit_probe(
+                                _single_gpu_row, _raised_by_idx.get(0, 0.0)
                             )
 
                     # Each card keeps its own margin plus the headroom a mid-session OOM earned.
@@ -56733,13 +56805,17 @@ class LlamaCppBackend:
                     and _windows_fit_probe is not None
                     and not _sidecar_fit_reserve_eligible_mib
                 ):
+                    _pending_mib = max(0, _fit_target_delta_mib - _windows_fit_probe[2])
                     _extra_mib = _windows_cuda_fit_extra_mib(
-                        *_windows_fit_probe,
-                        extra_args,
-                        pending_mib = max(0, _fit_target_delta_mib - _windows_fit_probe[2]),
+                        *_windows_fit_probe, extra_args, pending_mib = _pending_mib
                     )
                     if _extra_mib:
                         _fit_target_delta_mib += _extra_mib
+                        if _cuda_fit_counts_others():
+                            _cuda_fit_raise_mib = _extra_mib
+                            _cuda_own_context_mib = _cuda_own_context_room_mib(
+                                _windows_fit_probe[1], _pending_mib
+                            )
                         if _fit_target_delta_by_idx:
                             _fit_target_delta_by_idx[0] += _extra_mib
                         logger.info(
@@ -59924,6 +60000,14 @@ class LlamaCppBackend:
                         _QSA_VIEW_ENV,
                     )
 
+                if is_vulkan_backend and (_vk_kernel_dir := _vulkan_kernel_cache_dir(env, binary)):
+                    env[_VULKAN_KERNEL_CACHE_DIR_ENV] = _vk_kernel_dir
+                    logger.info(
+                        "Vulkan: translated shaders are kept in %s for the next start (%s=0 turns it off).",
+                        _vk_kernel_dir,
+                        _VULKAN_KERNEL_CACHE_SWITCH_ENV,
+                    )
+
                 if is_vulkan_backend and self._vulkan_nvidia_card_is_full(
                     cmd,
                     env,
@@ -60143,6 +60227,7 @@ class LlamaCppBackend:
                     nonlocal _sched_abort_seen, _sidecar_fit_reserve_mib, effective_ctx
                     nonlocal _fit_retry_pool, _prompt_group_pair, _kv_resident_pair
                     nonlocal _spill_chain_batch_pair
+                    nonlocal _cuda_own_context_mib, _cuda_fit_raise_mib, _cuda_fit_withdrawn_mib
                     # Single revocation point for the tensor-spill plan; label is empty only on the first spawn.
                     if label:
                         run_cmd = _without_subsequence(run_cmd, _image_detail_flags)
@@ -60169,7 +60254,10 @@ class LlamaCppBackend:
                     _did_keep_tail_retry = False
                     _ctx_halvings = 0
                     for _spawn_attempt in range(
-                        5 + _CTX_HALVE_MAX + int(_plain_window or bool(_long_ctx))
+                        5
+                        + _CTX_HALVE_MAX
+                        + bool(_cuda_fit_raise_mib)
+                        + int(_plain_window or bool(_long_ctx))
                     ):
                         if _spawn_attempt:
                             run_cmd = self._drop_managed_lazy_mode(run_cmd, "startup")
@@ -61174,7 +61262,10 @@ class LlamaCppBackend:
                         run_cmd = self._reconcile_kv_parking(run_cmd, _attempt_env)
                         # Spawn-only: retries rebuild from run_cmd, so the reserve and OOM margin never stack.
                         _spawn_argv = self._device_fit_target_argv(
-                            list(run_cmd), _attempt_env, _child_gpu_physical_ids, extra_args
+                            _fit_target_lowered_argv(run_cmd, _cuda_fit_withdrawn_mib),
+                            _attempt_env,
+                            _child_gpu_physical_ids,
+                            extra_args,
                         )
                         if (
                             sys.platform.startswith("linux")
@@ -61293,6 +61384,7 @@ class LlamaCppBackend:
                                 _child_gpu_physical_ids or _detected_gpus,
                                 extra_args,
                             )
+                            _spawn_argv = _cuda_own_context_argv(_spawn_argv, _cuda_own_context_mib)
                         _tsb_env = _tensor_split_share_buffers_env(_spawn_argv, _attempt_env)
                         if _tsb_env is not None:
                             _attempt_env = _tsb_env
@@ -61435,6 +61527,27 @@ class LlamaCppBackend:
                                 "The launch with the grown context failed. Retrying the stock plan. Crash log: %s",
                                 self._llama_log_path,
                             )
+                            continue
+                        # Slow beats refused: llama.cpp loads nothing it cannot place within the margin.
+                        if (
+                            _cuda_fit_raise_mib
+                            and _startup_crashed
+                            and any(
+                                marker in line
+                                for line in self._stdout_lines[-200:]
+                                for marker in (_FIT_REFUSED_AT_CTX_MARKER, _FIT_REFUSED_LOAD_MARKER)
+                            )
+                            and not _load_cancelled()
+                        ):
+                            logger.warning(
+                                "llama-server refused to load beside the programs that use this card; "
+                                "retrying with --fit-target %.0f MiB lower. Crash log: %s",
+                                _cuda_fit_raise_mib + _cuda_own_context_mib,
+                                self._llama_log_path,
+                            )
+                            _cuda_fit_withdrawn_mib = _cuda_fit_raise_mib
+                            _cuda_fit_raise_mib = 0.0
+                            _cuda_own_context_mib = 0
                             continue
                         # Split-axis aborts and old builds refusing tensor-mode quantized KV are not
                         # fit problems.
@@ -63500,7 +63613,10 @@ class LlamaCppBackend:
                                 else None
                             )
                             if not self._start_llama_process(
-                                cmd,
+                                _cuda_own_context_argv(
+                                    _fit_target_lowered_argv(cmd, _cuda_fit_withdrawn_mib),
+                                    _cuda_own_context_mib,
+                                ),
                                 _retry_env if _textonly_env is None else _textonly_env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
                                 user_args = extra_args,
@@ -76532,6 +76648,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
 _binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker("GGML_CUDA_GRAPH_RESERVE_MIB"))
+_binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _env_marker(_VULKAN_KERNEL_CACHE_DIR_ENV))
 _binary_scan.register(
     ("libggml-vulkan.so",),
     *(
