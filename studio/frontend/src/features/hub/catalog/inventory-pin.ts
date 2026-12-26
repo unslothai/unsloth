@@ -9,6 +9,6 @@ export function inventoryPinId(
   if (row.kind === "cache" || row.source === "hf_cache") {
     return row.repoId;
   }
-  // "::" marks a quant.
+  // "::" = quant.
   return row.loadId.includes("::") ? null : row.loadId;
 }

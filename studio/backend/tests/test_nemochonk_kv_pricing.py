@@ -84,7 +84,7 @@ def test_nemochonk_mtp_sidecar_prices_only_the_nextn_block(models):
     draft = b._mtp_draft_kv_bytes(
         32768, drafter_path = str(models / NC_MTP), n_parallel = 1, kv_unified = True
     )
-    # MTP SIGSEGVs without the indexer key priced (unslothai/llama.cpp 38eddb31).
+    # Unpriced indexer key SIGSEGVs MTP (unslothai/llama.cpp 38eddb31).
     assert draft == 32768 * (1024 + 256)
 
 

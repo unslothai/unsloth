@@ -36,7 +36,7 @@ def _restore_accelerate_mixed_precision():
 
 
 def _stock_trl_module():
-    """Loaded afresh because Unsloth's patch rebinds SDFTTrainer in the imported module."""
+    """Fresh load: Unsloth's patch rebinds SDFTTrainer in the imported module."""
     spec = importlib.util.spec_from_file_location(
         "trl.experimental.sdft._unsloth_test_stock_sdft_trainer", sdft_module.__file__
     )
@@ -145,7 +145,7 @@ def test_unclipped_sdft_skips_old_logp_forward_with_identical_training(tmp_path)
     patched, _ = _patched_trainer_class()
     stock = _train(STOCK.SDFTTrainer, tmp_path / "stock", None)
     head = _train(patched, tmp_path / "head", None)
-    # num_iterations=2 gives 2 generation batches, so 2 old-logp forwards are dropped.
+    # num_iterations=2 gives 2 generation batches: 2 old-logp forwards drop.
     assert stock[2] - head[2] == 2, (stock[2], head[2])
     _same(stock, head)
 

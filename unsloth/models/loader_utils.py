@@ -4585,9 +4585,7 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
     forward = _unsloth_compressed_tensors_nvfp4_forward
 
     def _unsloth_lora_add(self, x):
-        """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
-        once; None when it cannot or for few rows. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA
-        term as delta."""
+        """Returns fn(delta [M, N]) = delta + bias-free output, rounded once; None if it cannot or for few rows."""
         from unsloth.kernels.nvfp4 import LORA_ADD_FEW_ROWS, nvfp4_linear_add
 
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)

@@ -65,7 +65,7 @@ def plan_batch(
 def assert_equal_scene_duration(
     scene_durations_ms: Mapping[str, float], *, tolerance_ms: float = 1.0
 ) -> None:
-    """Unequal scene durations confound the treatment with how much streaming each arm saw."""
+    """Unequal scene durations confound treatment with streaming seen."""
 
     if not scene_durations_ms:
         raise BatchPlanError("no scene durations were supplied, so equality was never checked")
@@ -136,7 +136,7 @@ def judge_batch(
     dose: DoseFit | None = None,
     recovery: RecoveryResult | None = None,
 ) -> BatchResult:
-    """The detection floor applies to every difference, so a step below it prints as a bound."""
+    """Every difference has the detection floor; a step below prints as a bound."""
 
     result = BatchResult(
         rung_tokens = int(rung_tokens),

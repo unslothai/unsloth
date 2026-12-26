@@ -289,6 +289,40 @@ def test_opencode_reads_the_2x_tables_first(opencode_db):
     assert [p.get("text") or p.get("result") for m in rows for p in m["content"]] == expected
 
 
+@pytest.mark.parametrize("partial", ["", "partial output"])
+def test_opencode_imports_current_structured_tool_errors(opencode_db, partial):
+    _sql(opencode_db, OPENCODE_V2)
+    state = {
+        "status": "error",
+        "input": {"cmd": "ls"},
+        "error": {"type": "PermissionDenied", "message": "Permission denied"},
+    }
+    if partial:
+        state["content"] = _text(partial)
+    part = {"type": "tool", "id": "c1", "name": "bash", "state": state}
+    with sqlite3.connect(opencode_db) as conn:
+        conn.execute(
+            "UPDATE session_part SET data = ? WHERE message_id = 'msg_b' AND ordinal = 0",
+            (json.dumps(part),),
+        )
+    conn.close()
+    run_import(opencode.SOURCE)
+    assistant = _messages(opencode.SOURCE, "ses_1")[1]
+    call, reply = assistant["content"]
+    assert call["result"] == (
+        "partial output\n\nPermission denied" if partial else "Permission denied"
+    )
+
+    tid = thread_id_for(opencode.SOURCE, "ses_1")
+    for result, writes in [("edited", 0), (partial, 1)]:
+        old = {**assistant, "content": [{**call, "result": result}, reply]}
+        studio_db.sync_chat_messages(tid, [old], prune_missing = False)
+        assert run_import(opencode.SOURCE).messages == writes
+        saved = _messages(opencode.SOURCE, "ses_1")[1]
+        assert saved["content"] == (assistant if writes else old)["content"]
+        assert run_import(opencode.SOURCE).messages == 0
+
+
 def _msg(tid, n, parent, role, content, **extra):
     msg = {"id": f"{tid}-m{n}", "threadId": tid, "parentId": parent, "role": role}
     return {**msg, "content": content, "createdAt": 10 + n, **extra}

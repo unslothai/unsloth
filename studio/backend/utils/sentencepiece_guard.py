@@ -21,7 +21,7 @@ def sentencepiece_should_be_disabled():
 
 
 def disable_sentencepiece_on_windows():
-    """Must run before transformers is imported."""
+    """Run before transformers is imported."""
     if not sentencepiece_should_be_disabled():
         return False
     if "sentencepiece" in sys.modules:

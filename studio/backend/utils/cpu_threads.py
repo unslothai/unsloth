@@ -84,7 +84,7 @@ _CUDA_BUILD_THREADS_MAX = 8
 
 
 def seed_cuda_build_threads(environ: Optional[MutableMapping[str, str]] = None) -> Optional[int]:
-    """Building with one thread left RTX 50 (driver 620) a partial GPU-code cache, slowing the first three starts."""
+    """One-thread builds left RTX 50 (driver 620) a partial GPU-code cache, slowing early starts."""
     environ = os.environ if environ is None else environ
     if sys.platform == "darwin" or environ.get(CUDA_BUILD_THREADS_ENV, "").strip():
         return None
@@ -587,7 +587,7 @@ class _TorchLoader(importlib.abc.Loader):
         try:
             self._loader.exec_module(module)
         finally:
-            # pkg_resources dispatches on the loader's type, and a reload would wrap this wrapper again.
+            # Unwrap: pkg_resources checks the loader type, and a reload would wrap it again.
             spec = getattr(module, "__spec__", None)
             if spec is not None and spec.loader is self:
                 spec.loader = self._loader

@@ -293,7 +293,7 @@ def make_room_for_load(
     logger: Any = None,
     check: Optional[Callable[[], None]] = None,
 ) -> Optional[dict]:
-    """For a Radeon sharing PC memory. need_mib: MiB on card, or memory plan. check raises once load is stopped."""
+    """For a Radeon sharing PC memory. need_mib: MiB on card or memory plan; check raises once stopped."""
     if sys.platform != "win32" or not enabled():
         return None
 

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Full finetuning of an embedding model must not train float16 weights: on a card without bfloat16
-(T4, V100, RTX 20) fp16 = True stopped with "Attempting to unscale FP16 gradients"."""
+"""Full finetuning must not train float16 weights: fp16 = True cannot unscale them."""
 
 import pytest
 import torch
@@ -12,7 +11,6 @@ class _Loaded(Exception):
 
 
 def _load_dtype(monkeypatch, tmp_path, bf16, **kwargs):
-    """The dtype FastSentenceTransformer asks for; stops before any weight is read."""
     sentence_transformers = pytest.importorskip("sentence_transformers")
     pytest.importorskip("unsloth")
     from transformers import BertConfig

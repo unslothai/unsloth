@@ -11,7 +11,6 @@ import { parseLoadJson } from "@/lib/multi-model-refusal";
 import { withAllowOversizedLoad } from "@/lib/unified-memory-load-refusal";
 import type { RestyleStatusLike } from "./restyle-setup";
 
-// A null requested means it was left to the backend.
 export interface VideoResolvedControl {
   value: string | boolean | null;
   requested?: string | boolean | null;
@@ -33,7 +32,7 @@ export interface VideoGenerationDefaults {
   fps_choices?: number[];
   min_num_frames?: number | null;
   max_num_frames?: number | null;
-  // Valid frame counts are k * frame_step + frame_offset.
+  // Frame counts are k*frame_step+frame_offset.
   frame_step: number;
   frame_offset: number;
   duration_presets: number[];
@@ -168,7 +167,7 @@ export interface VideoLoadRequest {
   transformer_quant?: "none" | "fp8" | "int8" | "nvfp4" | "mxfp8";
   h3_task?: "fl2va" | "ref2va";
   gpu_ids?: number[];
-  // Omit for the family default; "none" keeps dense bf16; a scheme the host can't run gets a 409.
+  // Omit for family default; "none" is bf16; unrunnable schemes 409.
   text_encoder_quant?: "none" | "fp8" | "fp8_dynamic" | "int8" | "nvfp4";
   allow_oversized_load?: boolean;
   loras?: LoraSpecInput[];
@@ -177,7 +176,6 @@ export interface VideoLoadRequest {
 export interface VideoReferenceVideo {
   // Base64/data-URL video file, 2 to 15 seconds.
   video: string;
-  // Omitted takes the file's embedded soundtrack.
   audio?: string;
   // Both endpoints are required together; duration must be 2 to 15s.
   trim_start_seconds?: number;
@@ -186,7 +184,6 @@ export interface VideoReferenceVideo {
 
 export interface VideoGenerateRequest {
   prompt: string;
-  // Omitted means on.
   live_preview?: boolean;
   negative_prompt?: string;
   // If sent, num_frames is k*frame_step+1; size is a preset or fits custom_size and resolution_multiple, else 422.
@@ -197,7 +194,7 @@ export interface VideoGenerateRequest {
   steps?: number;
   guidance?: number;
   seed?: number;
-  // Omit both dimensions to match the source aspect.
+  // Omit both sizes to keep source aspect.
   first_frame?: string;
   last_frame?: string;
   reference_images?: string[];
@@ -230,7 +227,6 @@ export interface GalleryVideo {
   flow_shift?: number | null;
   audio_flow_shift?: number | null;
   model?: string | null;
-  // Values that engaged at load, not the requested ones; absent on older sidecars.
   model_kind?: string | null;
   gguf_filename?: string | null;
   transformer_quant?: string | null;
@@ -248,7 +244,6 @@ export interface VideoGenerateResponse {
   status: "started" | "queued";
   video?: GalleryVideo | null;
   video_id?: string;
-  // 1-based, 1 = next to start.
   queue_position?: number | null;
   // Seconds until it STARTS.
   eta_seconds?: number | null;
@@ -286,7 +281,6 @@ export async function getVideoLoadProgress(
   );
 }
 
-/** Adds preview=1 only from a visible page, so the server skips unwatched preview work. */
 function withPreviewWatch(url: string): string {
   if (globalThis.document?.visibilityState !== "visible") return url;
   return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
@@ -451,7 +445,7 @@ export async function fetchGalleryVideoThumbnail(
   );
   if (!res.ok) throw new Error(await readFastApiError(res));
   const blob = await res.blob();
-  // An empty 200 would cache a card that never renders and end every retry.
+  // An empty 200 would be cached and never retried.
   if (blob.size === 0) throw new Error("The thumbnail response was empty.");
   return { url: URL.createObjectURL(blob), bytes: blob.size };
 }
