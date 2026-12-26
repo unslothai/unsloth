@@ -4001,9 +4001,9 @@ const Composer: FC<{
   // A parked send must not fire on a failed drop; assigned below.
   const cancelQueuedSendRef = useRef<(() => void) | null>(null);
   const composerIdentityRef = useRef("");
-  const nativeAttachmentOwner = nativeAttachmentOwnerScope
-    ? JSON.stringify([nativeAttachmentOwnerScope, threadListItemId ?? ""])
-    : threadListItemId ?? "";
+  // Unsent chats share one thread id.
+  const draftEpoch = useChatRuntimeStore((s) => s.draftEpoch);
+  const nativeAttachmentOwner = JSON.stringify([nativeAttachmentOwnerScope, threadListItemId ?? "", draftEpoch]);
   const nativeDrop = {
     targetKey: nativeAttachmentTargetKey,
     owner: nativeAttachmentOwner,
@@ -4076,7 +4076,7 @@ const Composer: FC<{
     threadId == null || threadId === threadListItemRemoteId ? composerIdentity : threadId;
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
-    owner: composerIdentity,
+    owner: draftEmpty && !inSideChat ? `${composerIdentity}:${draftEpoch}` : composerIdentity,
     chatId: referenceThreadId,
     disabled: dictationEntryDisabled || isDictating,
     readDraft: readAudioUploadDraft,
@@ -4244,6 +4244,19 @@ const Composer: FC<{
       writePasteDraft(previousPasteKey, []);
       void keepDraftFiles(previousKey, []);
     }
+    const next = composer.getState();
+    // Saved to history, a temporary chat keeps its next message.
+    if (
+      previous.incognito &&
+      !incognito &&
+      !shareDraft &&
+      previous.draftThreadId === threadListItemRemoteId &&
+      !isThreadIncognito(threadListItemRemoteId) &&
+      (next.text || next.attachments.length > 0)
+    ) {
+      writeComposerDraft(draftKey, next.text);
+      pasteKeyShownRef.current = draftKey;
+    }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
       if (threadListItemRemoteId && isSentTemporaryChat(newChatNonce)) {
         pasteKeyShownRef.current = null;
@@ -4393,7 +4406,8 @@ const Composer: FC<{
       void composer.attachment({ id }).remove();
     }
   }, [incognito, aui]);
-  const restoreDraftFiles = useDraftFiles(composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId));
+  // Not while a saved chat is about to show: they would be added there.
+  const restoreDraftFiles = useDraftFiles(requestedThread !== composerIdentity || composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId));
   useEffect(() => {
     const choice = submittedChoice.current;
     if (choice && composerText === aui.composer().getState().text) {
@@ -7902,9 +7916,11 @@ const ComposerToolsMenu: FC<{
         <PlusFileRows
           files={projectFiles.files}
           onPick={(path) => {
-            const chat = aui.threadListItem().getState().id;
+            const { id: chat, remoteId } = aui.threadListItem().getState();
+            const { draftEpoch } = useChatRuntimeStore.getState();
+            const sameDraft = () => detached || Boolean(remoteId) || useChatRuntimeStore.getState().draftEpoch === draftEpoch;
             const attach = (file: File) => aui.composer().addAttachment(file).then(() => true, () => false);
-            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat);
+            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat && sameDraft());
           }}
         />
       </PlusMenuGroup>

@@ -51,6 +51,7 @@ type Destination = {
   draft: string;
   project: string | null;
   runtimeId: string;
+  epoch?: number;
 };
 const original: Destination = {
   key: "project:project-a:draft-one",
@@ -69,6 +70,7 @@ function ownerFor(destination: Destination): string {
     `const ${declaration.getText(source)}; return nativeAttachmentOwner;`,
     {
       threadListItemId: destination.runtimeId,
+      draftEpoch: destination.epoch ?? 0,
       nativeAttachmentOwnerScope: destination.project
         ? `project:${destination.project}:${destination.draft}`
         : null,
@@ -182,7 +184,7 @@ function harness(
   let incognito = temporary;
   let saved = false;
   const aui = {
-    threadListItem: () => ({ getState: () => ({ remoteId: temporary ? "thread" : undefined }) }),
+    threadListItem: () => ({ getState: () => ({ remoteId: temporary && destination === original ? "thread" : undefined }) }),
     composer: () => ({
       addAttachment: async (file: File) => {
         cancelledAdds.delete(file);
@@ -351,6 +353,11 @@ for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
       [
         "a new draft in the same project",
         { ...original, key: "project:project-a:draft-two", draft: "draft-two" },
+        false,
+      ],
+      [
+        "the chat after a temporary one",
+        { ...original, key: "single:next", epoch: 1 },
         false,
       ],
     ] as const) {
@@ -551,6 +558,21 @@ for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
       h.saveToHistory();
       await h.finishRead();
       assert.deepEqual([h.attached.map(({ key }) => key), h.cancelled], [[original.key], []]);
+    } finally {
+      h.cleanup();
+    }
+  });
+  test(`${kind} dropped on a temporary chat that was saved waits for it while New chat is open`, async () => {
+    const h = harness(kind, "native read", { temporary: true });
+    try {
+      await h.suspended;
+      h.saveToHistory();
+      h.mount({ key: "single:next", draft: "next", project: null, runtimeId: "next" });
+      await h.finishRead();
+      assert.deepEqual(h.attached, []);
+      h.mount(original);
+      await settle();
+      assert.deepEqual(h.attached.map(({ key }) => key), [original.key]);
     } finally {
       h.cleanup();
     }

@@ -363,6 +363,7 @@ function newChatSwitch(
   const scope = {
     useAui: () => ({
       composer: () => ({ clearAttachments: async () => undefined }),
+      threadListItem: () => ({ getState: () => ({}) }),
       threads: () => ({
         getState: () => threads,
         switchToNewThread: arrives,
@@ -374,11 +375,18 @@ function newChatSwitch(
     }),
     useAuiState: (select: (state: object) => unknown) => select({ threads }),
     useChatRuntimeStore: store,
+    useChatActive: () => true,
     useEffect: (effect: () => void) => effect(),
     requestTemporaryPromptQueueStop: () => {},
     endTemporaryChat: (id: unknown) => ended.push(id),
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
+    isCarriedDraftChat: () => false,
+    isQueryDraftId: () => false,
+    awaitsTemporaryCharacterChat: () => false,
+    NEW_CHAT_DRAFT_ID: "__new__",
+    composerDraftKey: String,
+    keepDraftFiles: async () => {},
     openTemporaryCharacterChat: async () => {},
     refreshContextUsage: async () => {},
     MAX_PENDING_SAVED_THREAD_SWITCHES: 8,

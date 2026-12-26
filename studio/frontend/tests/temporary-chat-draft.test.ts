@@ -87,6 +87,7 @@ const thread = readSrc("components/assistant-ui/thread.tsx");
 const composerStart = thread.lastIndexOf("  const detached = useInDetachedChat();", thread.indexOf("  const draftThreadId ="));
 const composerCode = compiled(`return function render(props) {
   const {runtimeId: threadListItemId, remoteId: threadListItemRemoteId, text: composerText} = props;
+  const composerIdentity = threadListItemId, requestedThread = props.search.thread ?? threadListItemId;
   const composerAttachmentSignature = props.attachments.map(({id}) => id).join(',');
   const useChatRuntimeStore = (select) => select({incognito: props.incognito});
   useChatRuntimeStore.getState = () => ({incognitoKeepsChat: props.keepsChat});
@@ -218,6 +219,7 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
     clearTemporaryQueryDraft() {},
     flushResourcesSync: (run: () => unknown) => run(),
     toast: { error: (notice: string) => void notices.push(notice) },
+    isThreadIncognito: (id: string) => temporaryThreads.has(id),
     setTimeout: (run: () => void) => (timers.set((ids += 1), run), ids),
     clearTimeout: (id: number) => void timers.delete(id),
   };
@@ -763,6 +765,7 @@ test("a follow-up typed while the first temporary message is sent stays, and New
   written.length = 0;
   await tab.send();
   await tab.type("private follow-up");
+  tab.sent("local-new");
   await tab.update({ remoteId: "local-new" });
   assert.deepEqual(tab.shown(), ["private follow-up"]);
   await tab.rebuild();

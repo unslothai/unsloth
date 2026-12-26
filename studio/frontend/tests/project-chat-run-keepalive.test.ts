@@ -108,7 +108,7 @@ test("a switch that never opens releases its nonce", () => {
   );
   assert.match(
     switchSource,
-    /if \(\s*switchStateNow\.attempt === attempt &&\s*switchStateNow\.activeNonce === nonce\s*\) \{\s*switchStateNow\.activeNonce = null;\s*\}/,
+    /if \(\s*switchStateNow\.attempt === attempt &&\s*switchStateNow\.activeNonce === nonce\s*\) \{\s*switchStateNow\.activeNonce = null;[^}]*\}/,
   );
   assert.match(switchSource, /const attempt = switchState\.attempt \+ 1;/);
   assert.match(
@@ -130,14 +130,14 @@ test("compare preserves a materialized project chat", () => {
   );
 });
 
-test("a staged attachment does not follow the user into the next view", () => {
+test("a staged attachment does not follow the user into another project", () => {
   assert.match(
     provider,
-    /const switchState = newThreadSwitchStateRef\.current;\s*if \(switchState\.activeNonce === nonce\) \{\s*return;\s*\}/,
+    /if \(switchState\.activeNonce === nonce\) \{[\s\S]{0,1200}?switchState\.plainDraft = plainDraft\(\);\s*return;\s*\}/,
   );
   assert.match(
     provider,
-    /const clearAfterSwitch =[\s\S]{0,160}?switchState\.activeNonce === null;/,
+    /const clearAfterSwitch =[\s\S]{0,160}?switchState\.activeNonce === null \|\| afterSaved\);/,
   );
   const switchSource = componentSource(
     provider,
@@ -154,11 +154,11 @@ test("a staged attachment does not follow the user into the next view", () => {
   );
   assert.match(
     runtimeProvider,
-    /const newThreadSwitchStateRef = useRef<NewThreadSwitchState>\(\{\s*activeNonce: null,\s*hasSwitched: false,\s*attempt: 0,\s*draftAttempt: 0,\s*pendingSavedThreadIds: \[\],\s*nonceThread: null,\s*landedAttempt: 0,\s*\}\);/,
+    /const newThreadSwitchStateRef = useRef<NewThreadSwitchState>\(\{\s*activeNonce: null,\s*hasSwitched: false,\s*attempt: 0,\s*draftAttempt: 0,\s*plainDraft: null,\s*pendingSavedThreadIds: \[\],\s*nonceThread: null,\s*landedAttempt: 0,\s*\}\);/,
   );
   assert.match(
     runtimeProvider,
-    /if \(!initialThreadId && !newThreadNonce\) \{\s*newThreadSwitchStateRef\.current\.hasSwitched = true;\s*\}/,
+    /if \(!initialThreadId && !newThreadNonce\) \{\s*[^}]*\} = useChatRuntimeStore\.getState\(\);[^}]*\} = newThreadSwitchStateRef\.current;[^}]*newThreadSwitchStateRef\.current\.hasSwitched = true;[^}]*\}/,
   );
   assert.match(
     runtimeProvider,

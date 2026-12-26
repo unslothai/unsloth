@@ -3384,6 +3384,12 @@ export function ChatPage({
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(
     search.project ?? null,
   );
+  // Set with the new chat, not after it, or its draft first counts as the last chat's project.
+  const [shownDraft, setShownDraft] = useState(search.new);
+  if (search.new !== shownDraft) {
+    setShownDraft(search.new);
+    if (search.new) setCurrentProjectId(search.project ?? null);
+  }
   const {
     projects,
     isLoading: projectsLoading,
@@ -4285,11 +4291,13 @@ export function ChatPage({
       nativeAttachmentTargetKey,
     );
   }
+  // Before it gets its address too, or a drop still being read changes owner then.
+  if (newChatShownId) nativeAttachmentScopesByThread.current.set(newChatShownId, nativeAttachmentTargetKey);
   const baseAttachmentOwnerScope =
     baseView?.mode === "project"
       ? baseAttachmentTargetKey
       : nativeAttachmentScopesByThread.current.get(
-          baseView?.mode === "single" ? baseView.threadId ?? "" : "",
+          baseView?.mode === "single" ? baseView.threadId ?? newChatShownId ?? "" : "",
         ) ?? null;
   const shownChatKey =
     view.mode === "single"
