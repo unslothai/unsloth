@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""A packed GGUF base under PEFT's LoRA forward (FastModel): base + LoRA is rounded once, as on FastLanguageModel."""
+
+import numpy as np
+import pytest
+import torch
+import unsloth  # noqa: F401
+from unsloth.kernels import gguf_reference as ref
+from unsloth.models import gguf_packed as gp
+
+BF16 = torch.bfloat16
+N, K, M = 192, 256, 2048
+
+
+def _gguf(
+    name,
+    permute = False,
+    bias = False,
+):
+    t = ref.GGML_TYPE_IDS[name]
+    elems, size = ref.GGML_BLOCK[t]
+    raw = np.random.default_rng(0).integers(0, 256, size = (N * K // elems, size), dtype = np.uint8)
+    scale = np.array([0.01], dtype = np.float16).view(np.uint8)
+    for offset in {"Q4_K": (0, 2), "Q6_K": (208,)}[name]:
+        raw[:, offset : offset + 2] = scale
+    packed = torch.from_numpy(raw.reshape(N, ref.row_bytes(t, K)).copy())
+    g = torch.Generator().manual_seed(3)
+    return gp.UnslothGGUFLinear.from_packed(
+        packed,
+        t,
+        K,
+        N,
+        bias = torch.randn(N, generator = g).to(BF16) if bias else None,
+        input_permutation = torch.randperm(K, generator = g) if permute else None,
+        compute_dtype = BF16,
+    ).train()
+
+
+def _tensors(layer):
+    g = torch.Generator().manual_seed(1)
+    w = layer.dequantize_weight(BF16)
+    x = torch.randn(M, K, generator = g).to(BF16)
+    exact = x.float() @ w.float().t()
+    # Under half a bf16 step of the base output.
+    delta = (torch.randn(M, N, generator = g) * exact.abs().mean() * 4e-4).to(BF16)
+    return w, x, delta, exact, torch.randn(M, N, generator = g).to(BF16)
+
+
+def _kept(y, exact, delta):
+    """Share of the LoRA term that is left in y."""
+    term = delta.float()
+    return float(((y.float() - exact.to(BF16).float()) * term).sum() / term.square().sum())
+
+
+def _check(call, w, x, delta, exact, dy):
+    x, start = x.clone().requires_grad_(True), delta.clone().requires_grad_(True)
+    y = call(x, start * 1)
+    dx, dd = torch.autograd.grad(y, (x, start), dy)
+    assert 0.8 < _kept(y.detach(), exact, delta) < 1.2
+    assert _kept(exact.to(BF16) + delta, exact, delta) < 0.6  # the order it replaces
+    assert torch.equal(dd, dy)
+    assert (dx.float() - dy.float() @ w.float()).norm() < 0.01 * dx.float().norm()
+    # A frozen input: no gradient for it, the LoRA term still gets its own.
+    y = call(x.detach(), start * 1)
+    assert torch.equal(torch.autograd.grad(y, start, dy)[0], dy)
+
+
+@pytest.mark.parametrize("recompute", [False, True])
+@pytest.mark.parametrize("name, permute", [("Q4_K", False), ("Q6_K", False), ("Q4_K", True)])
+def test_the_lora_term_is_added_before_the_rounding(name, permute, recompute, monkeypatch):
+    monkeypatch.setattr(gp, "_IN_CHECKPOINT_RECOMPUTE", [recompute])
+    layer = _gguf(name, permute, bias = True)
+    # The caller puts the bias into delta: it is not added again.
+    _check(lambda x, delta: layer._unsloth_lora_add(x)(delta), *_tensors(layer))
+
+
+@pytest.mark.parametrize("recompute", [False, True])
+def test_compiled(recompute, monkeypatch):
+    monkeypatch.setattr(gp, "_IN_CHECKPOINT_RECOMPUTE", [recompute])
+    layer = _gguf("Q4_K")
+    add = torch.compile(
+        lambda x, delta: layer._unsloth_lora_add(x)(delta), backend = "aot_eager", fullgraph = True
+    )
+    _check(add, *_tensors(layer))
+
+
+def test_int8_codes(monkeypatch):
+    layer = _gguf("Q4_K")
+    w, x, delta, exact, dy = _tensors(layer)
+    layer.__dict__["_unsloth_gguf_int8_ok"] = True
+    monkeypatch.setattr(gp.GgufInt8PackedState, "_int8", lambda self, X: True)
+    monkeypatch.setattr(gp.GgufInt8PackedState, "_codes", lambda self: (w, w[:, 0]))
+    kernels, calls = gp._int8_kernels(), []
+    monkeypatch.setattr(
+        kernels,
+        "int8_lora_fwd",
+        lambda x, wq, ws, delta = None: calls.append(1) or torch.addmm(delta, x, w.t()),
+    )
+    monkeypatch.setattr(kernels, "int8_lora_dgrad", lambda dy, *rest: dy @ w)
+    _check(lambda x, delta: layer._unsloth_lora_add(x)(delta), w, x, delta, exact, dy)
+    assert len(calls) == 2
+
+
+def test_declines_what_it_cannot_do():
+    layer = _gguf("Q4_K")
+    assert layer._unsloth_lora_add(torch.zeros(4, K // 2, dtype = BF16)) is None
+    assert layer._unsloth_lora_add(torch.zeros(4, K, dtype = BF16, device = "meta")) is None
+    # Evaluation and generation keep the packed kernels for few rows, which take no delta.
+    assert layer.eval()._unsloth_lora_add(torch.zeros(4, K, dtype = BF16)) is None
+
+
+def test_peft_forward_uses_it(tmp_path, monkeypatch):
+    peft = pytest.importorskip("peft")
+    from unsloth_zoo import compiler
+
+    monkeypatch.chdir(tmp_path)
+    saved = [(cls, cls.__dict__.get("forward")) for cls, _, _ in compiler.get_lora_layer_modules()]
+    compiler.patch_lora_forwards({})
+    calls, real = [], gp.UnslothGGUFLinear._unsloth_lora_add
+    monkeypatch.setattr(
+        gp.UnslothGGUFLinear, "_unsloth_lora_add", lambda self, x: calls.append(1) or real(self, x)
+    )
+    try:
+        torch.manual_seed(0)
+        layer = _gguf("Q4_K", bias = True)
+        w, x, _, exact, dy = _tensors(layer)
+        model = peft.get_peft_model(
+            torch.nn.Sequential(layer),
+            peft.LoraConfig(r = 8, lora_alpha = 8, target_modules = ["0"], lora_dropout = 0.0),
+        ).train()
+        lora = model.base_model.model[0]
+        a, b = (getattr(lora, n)["default"].weight for n in ("lora_A", "lora_B"))
+        with torch.no_grad():
+            b.normal_()
+            b.mul_(3e-4 * w.float().norm() / (b @ a).norm())
+        x = x.unsqueeze(0).requires_grad_(True)
+        with torch.autocast("cpu", dtype = BF16):
+            y = model(x)
+        y.backward(dy.unsqueeze(0))
+        full = exact + layer.bias.float()
+        term = (x.detach()[0].to(BF16).float() @ a.detach().to(BF16).float().t()) @ b.detach().to(
+            BF16
+        ).float().t()
+        assert calls and 0.8 < _kept(y.detach()[0], full, term) < 1.2
+        assert (
+            all(p.grad is not None and p.grad.abs().sum() > 0 for p in (a, b))
+            and x.grad is not None
+        )
+    finally:
+        for cls, forward in saved:
+            if forward is not None:
+                cls.forward = forward

@@ -207,7 +207,7 @@ needs_probe = pytest.mark.skipif(CACHE_PROBE is None, reason = "tree without the
 
 @needs_probe
 def test_cache_probe_detects_the_reuse_cache_under_any_name():
-    """The probe keys on behaviour: zoo's class has no importable symbol, and a rename must not matter."""
+    """Probe by behaviour: zoo's class has no importable symbol, and a rename must not matter."""
 
     class RenamedTomorrow(_ReuseBestCache):
         pass

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Newlines follow https://ollama.com/library/granite3.2 (blob 3e7ca51acd6e)."""
+"""https://ollama.com/library/granite3.2 blob 3e7ca51acd6e"""
 
 import os
 import re

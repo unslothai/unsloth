@@ -4084,6 +4084,7 @@ export const tr = {
             vllm: "vLLM önbelleği",
             unslothCompiled: "Unsloth derlenmiş modülleri",
             mlxDiffusion: "Mac için dönüştürülmüş görüntü modelleri",
+            unslothFp8: "FP8'e dönüştürülen modeller",
             hfXet: "Hugging Face aktarım önbelleği",
             hfAssets: "Hugging Face varlık önbelleği",
             hfDatasets: "Hugging Face veri kümesi önbelleği",
@@ -10156,6 +10157,13 @@ export const tr = {
     failed: "Kurulum tamamlanmadı. Ayrıntılar sunucu günlüğünde.",
     retry: "Tekrar dene",
     notInstalled: "Data Recipes paketleri henüz kurulu değil.",
+  },
+  recipeCommand: {
+    title: "Bu tarifin komutu çalıştırılsın mı?",
+    body: "Bu tarif içe aktarıldı ve yerel bir MCP sunucusu başlatıyor: Aşağıdaki komut, Unsloth’un çalıştığı bilgisayarda, korumalı alanın dışında çalışır. Yalnızca tarifin kaynağına güveniyorsanız çalıştırın.",
+    env: "Ortam değişkenleri: {names}",
+    run: "Çalıştır",
+    refused: "İçe aktarılan tarifteki komut onaylanmadı.",
   },
   projectDialog: {
     removeItem: "{name} öğesini kaldır",

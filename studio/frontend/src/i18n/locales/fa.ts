@@ -4071,6 +4071,7 @@ export const fa = {
             vllm: "کش vLLM",
             unslothCompiled: "ماژول‌های کامپایل‌شدهٔ Unsloth",
             mlxDiffusion: "مدل‌های تصویر تبدیل‌شده برای Mac",
+            unslothFp8: "مدل‌های تبدیل‌شده به FP8",
             hfXet: "کش انتقال Hugging Face",
             hfAssets: "کش دارایی‌های Hugging Face",
             hfDatasets: "کش مجموعه‌دادهٔ Hugging Face",
@@ -10128,6 +10129,13 @@ export const fa = {
     failed: "نصب کامل نشد. جزئیات در گزارش سرور است.",
     retry: "تلاش دوباره",
     notInstalled: "بسته‌های Data Recipes هنوز نصب نشده‌اند.",
+  },
+  recipeCommand: {
+    title: "فرمان این دستور اجرا شود؟",
+    body: "این دستور وارد شده است و یک سرور MCP محلی را راه‌اندازی می‌کند: فرمان زیر روی رایانه‌ای که Unsloth را اجرا می‌کند و بیرون از محیط ایزوله اجرا می‌شود. فقط در صورتی آن را اجرا کنید که به منبع دستور اعتماد دارید.",
+    env: "متغیرهای محیطی: {names}",
+    run: "اجرا",
+    refused: "فرمان دستور واردشده تأیید نشد.",
   },
   projectDialog: {
     removeItem: "حذف {name}",

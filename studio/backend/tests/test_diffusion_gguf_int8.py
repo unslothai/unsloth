@@ -68,7 +68,7 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
         # the download plan asks before the base is known
         ("flux.2-klein", None, "flux-2-klein-9b-Q4_K_M.gguf", True),
         ("flux.2-klein", None, "flux-2-klein-base-9b-Q4_K_M.gguf", False),
-        # the KV model takes the 9B's text encoder and VAE, so only its own name tells it apart
+        # the KV model takes the 9B's text encoder and VAE; only its name tells it apart
         (
             "flux.2-klein",
             "black-forest-labs/FLUX.2-klein-9B",

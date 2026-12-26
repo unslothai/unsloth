@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# HTTP-level integration tests for the FastAPI surface (tests/studio/studio_api_smoke.py).
-
 name: Unsloth API CI
 
 on:
@@ -10,7 +8,6 @@ on:
     paths:
       # Covers backend, installer and CLI only: --no-torch install, frontend never served.
       - 'studio/backend/**'
-      # Backend unit tests are not part of the running Studio this workflow drives.
       - '!studio/backend/tests/**'
       - 'studio/setup.sh'
       - 'studio/install_*.py'
@@ -22,14 +19,12 @@ on:
       - 'pyproject.toml'
       # Named, not globbed: the rest of tests/studio is Playwright drivers.
       - 'tests/studio/studio_api_smoke.py'
-      # Reached by the installers this workflow triggers on.
       - 'studio/nvidia_probe.py'
       - '.github/workflows/studio-api-smoke.yml'
       - '.github/scripts/retry-with-apt-lock.sh'
       - '.github/scripts/boot-studio-api-only.sh'
       - '.github/scripts/wait-for-health.sh'
       - '.github/scripts/hf-download-with-retry.sh'
-      # The install step in this workflow is `uses:` on that composite action.
       - '.github/actions/install-unsloth-local/action.yml'
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
@@ -39,7 +34,6 @@ on:
     branches: [main]
     paths:
       - 'studio/backend/**'
-      # Backend unit tests are not part of the running Studio this workflow drives.
       - '!studio/backend/tests/**'
       - 'studio/setup.sh'
       - 'studio/install_*.py'
@@ -65,8 +59,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # On PR branches only the latest run survives; on main RUNNING runs are never killed and a newer
-  # push replaces only PENDING ones, so a merge burst runs the executing commit plus the tip.
+  # On main a running run is never killed; a newer push replaces only the pending one.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -76,7 +69,6 @@ jobs:
   api-smoke:
     name: Unsloth API & Auth Tests
     runs-on: ubuntu-latest
-    # Sized for the apt step's bounded worst case (13m) plus the smoke.
     timeout-minutes: 20
     env:
       GGUF_REPO: unsloth/gemma-3-270m-it-GGUF
@@ -90,8 +82,6 @@ jobs:
           persist-credentials: false
 
       - name: Linux deps
-        # Bounded and retried: a hung apt step is reported as `cancelled` with no reason.
-        # update + install retry as one unit; two long attempts, since slow mirrors are common.
         timeout-minutes: 15
         env:
           RETRY_ATTEMPTS: '2'
@@ -108,7 +98,6 @@ jobs:
         with:
           python-version: '3.12'
 
-      # Cross-OS key: the hf-cache tree is byte-identical on every OS.
       - name: Restore HF_HOME for ${{ env.GGUF_REPO }}
         id: cache-hf
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -143,7 +132,7 @@ jobs:
         uses: ./.github/actions/install-unsloth-local
         with:
           gh-token: ${{ secrets.GITHUB_TOKEN }}
-          # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
+          # Withheld on PR: this step runs checked-out PR code.
           hf-token: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
 
       - name: Install pyjwt for the JWT-expiry forge test
@@ -159,7 +148,6 @@ jobs:
           bash .github/scripts/wait-for-health.sh --port "$STUDIO_PORT"
 
       - name: Pass bootstrap password + rotated targets to the test
-        # Pre-mint the rotated passwords the test uses, masked.
         run: |
           OLD=$(cat ~/.unsloth/studio/auth/.bootstrap_password)
           NEW="ApiSmoke-$(python -c 'import secrets; print(secrets.token_urlsafe(16))')"
@@ -182,7 +170,6 @@ jobs:
         if: always()
         run: |
           kill "${STUDIO_PID}" 2>/dev/null || true
-          # Wait for it to actually exit (was a flat `sleep 2`); SIGKILL after 10 s.
           for _ in $(seq 1 100); do kill -0 "${STUDIO_PID}" 2>/dev/null || break; sleep 0.1; done
           kill -9 "${STUDIO_PID}" 2>/dev/null || true
 

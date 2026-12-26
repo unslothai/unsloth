@@ -252,7 +252,7 @@ function trackSttDownloadNow(
           translate("settings.voice.dictation.sttCancelDownloadFailed"),
           { description: error instanceof Error ? error.message : undefined },
         );
-        // Rethrow so the row leaves "cancelling"; progress never resets it.
+        // Rethrow so the row leaves "cancelling"; progress never resets it
         throw error;
       }
     },

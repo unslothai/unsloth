@@ -8,10 +8,7 @@ import {
 import { INotebookTracker, NotebookPanel } from '@jupyterlab/notebook';
 import { Cell } from '@jupyterlab/cells';
 
-/**
- * Colab "#@title" form cells: a clickable title bar that hides the input via a CSS
- * class, NOT source_hidden, so the notebook metadata is never mutated.
- */
+/** Hide "#@title" cell input with a CSS class, not source_hidden, so notebook metadata is never mutated. */
 
 const TITLE_RE = /^\s*#\s*@title\b[ \t]*(.*)$/;
 const STYLE_ID = 'unsloth-colab-title-style';

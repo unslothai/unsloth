@@ -42,7 +42,7 @@ export function resolveAddress(input: string, engine: SearchEngineId): string | 
 
 export function unwrapRedirect(url: string): string {
   const target = redirectTarget(url);
-  // The target is page-supplied; follow only web URLs.
+  // Page-supplied target: web URLs only.
   return target && isWebUrl(target) ? target : url;
 }
 
@@ -53,7 +53,7 @@ function redirectTarget(url: string): string | null {
     if ((host === "duckduckgo.com" || host.endsWith(".duckduckgo.com")) && parsed.pathname === "/l/") {
       return parsed.searchParams.get("uddg");
     }
-    // This Google host check must agree with core/inference/browser_agent.py.
+    // Google host check must match core/inference/browser_agent.py.
     if (/^google\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(host) && parsed.pathname === "/url") {
       return parsed.searchParams.get("q") ?? parsed.searchParams.get("url");
     }
@@ -72,7 +72,7 @@ export function isLoopbackUrl(url: string): boolean {
   }
 }
 
-/** IP literals only: DNS names never earn a grant. */
+/** DNS names never earn a grant. */
 export function isPrivateLanUrl(url: string): boolean {
   try {
     const { hostname, protocol, username, password } = new URL(url);
@@ -124,7 +124,7 @@ export function hostOf(url: string): string {
 
 const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
-// Shows the punycode host and drops credentials, so neither can pass for another site.
+// Punycode host, no credentials: no posing as another site.
 export function displayAddress(address: string, full: boolean): string {
   if (!/^https?:\/\//i.test(address)) return address;
   let shown: string;

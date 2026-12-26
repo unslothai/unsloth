@@ -3846,6 +3846,7 @@ export const hi = {
             vllm: "vLLM कैश",
             unslothCompiled: "Unsloth कंपाइल किए गए मॉड्यूल",
             mlxDiffusion: "Mac के लिए परिवर्तित इमेज मॉडल",
+            unslothFp8: "FP8 में बदले गए मॉडल",
             hfXet: "Hugging Face ट्रांसफ़र कैश",
             hfAssets: "Hugging Face एसेट कैश",
             hfDatasets: "Hugging Face डेटासेट कैश",
@@ -9769,6 +9770,13 @@ export const hi = {
     failed: "इंस्टॉलेशन पूरा नहीं हुआ। विवरण सर्वर लॉग में है।",
     retry: "फिर से कोशिश करें",
     notInstalled: "Data Recipes के पैकेज अभी इंस्टॉल नहीं हैं।",
+  },
+  recipeCommand: {
+    title: "इस रेसिपी का कमांड चलाएँ?",
+    body: "यह रेसिपी इम्पोर्ट की गई है और एक लोकल MCP सर्वर शुरू करती है: नीचे दिया गया कमांड Unsloth चलाने वाले कंप्यूटर पर, सैंडबॉक्स के बाहर चलता है। इसे तभी चलाएँ जब आपको रेसिपी के स्रोत पर भरोसा हो।",
+    env: "एनवायरनमेंट वेरिएबल: {names}",
+    run: "चलाएँ",
+    refused: "इम्पोर्ट की गई रेसिपी के कमांड को मंज़ूरी नहीं दी गई।",
   },
   projectDialog: {
     removeItem: "{name} हटाएँ",

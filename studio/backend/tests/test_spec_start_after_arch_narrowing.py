@@ -94,7 +94,7 @@ def test_no_token_is_lost_by_any_narrowing():
 def test_the_block_is_found_even_if_it_moved_right():
     padded = ["--threads", "8", *_CMD]
     fb = _fallback(padded)
-    # Compare the whole list: a slice cut early would eat --split-mode.
+    # Compare the whole list: an early cut would eat --split-mode.
     assert [t for t in fb if t != "--spec-default"] == [t for t in padded if t not in _SPEC_FLAGS]
     assert fb.count("--spec-default") == 1
     assert fb[fb.index("--api-key") + 1] == "SECRET"

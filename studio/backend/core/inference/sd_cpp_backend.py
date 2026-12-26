@@ -1030,6 +1030,18 @@ def sd_cpp_vulkan_device_is_uma(
     return uma.get(int(device_name[len(head) :]))
 
 
+_VULKAN_DEVICE_CORES_RE = re.compile(
+    r"^ggml_vulkan: (\d+) = .*\| matrix cores: (\S+)", re.MULTILINE
+)
+
+
+def sd_cpp_vulkan_lacks_matrix_cores(binary: Optional[str], device_name: Optional[str]) -> bool:
+    match = re.fullmatch(r"vulkan(\d+)", device_name or "Vulkan0", re.IGNORECASE)
+    text = _cached_device_listing(binary) if binary and match else None
+    cores = {int(m.group(1)): m.group(2) for m in _VULKAN_DEVICE_CORES_RE.finditer(text or "")}
+    return bool(match) and cores.get(int(match.group(1))) == "none"
+
+
 _GGML_DEVICE_PREFIXES: tuple[str, ...] = ("CUDA", "ROCM", "VULKAN", "SYCL", "METAL", "OPENCL")
 
 
@@ -2457,9 +2469,13 @@ def windows_rocm_build_skipped() -> bool:
     mode = windows_rocm_build_mode()
     if mode == "force":
         return False
-    if mode == "off":
-        return True
-    return bool(windows_hip_runtime_missing_dlls())
+    return mode == "off" or _rocm_build_crashes_here() or bool(windows_hip_runtime_missing_dlls())
+
+
+def _rocm_build_crashes_here() -> bool:
+    """Windows ROCm crashed making pictures on a 16 GB PC (gfx1151); Vulkan did not."""
+    from core.inference.diffusion_memory import small_windows_radeon_pc
+    return small_windows_radeon_pc()
 
 
 def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None) -> str:
@@ -2470,13 +2486,20 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
     if klass == "rocm" and windows_rocm_build_skipped():
         if not _windows_rocm_skip_logged:
             _windows_rocm_skip_logged = True
-            logger.info(
-                "sd_cpp.windows_rocm_skipped: using the Vulkan stable-diffusion.cpp build; the ROCm "
-                "build needs the AMD HIP SDK 7.x or 10.x runtime (%s), found on neither PATH nor HIP_PATH. "
-                "Install it from %s to use the ROCm build (UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)",
-                ", ".join(windows_hip_runtime_missing_dlls() or _WINDOWS_ROCM_HOST_DLLS),
-                _hip_sdk_url(),
-            )
+            if _rocm_build_crashes_here():
+                logger.info(
+                    "sd_cpp.windows_rocm_skipped: using the Vulkan stable-diffusion.cpp build; the ROCm "
+                    "build is not stable on a PC with 16 GB of shared memory "
+                    "(UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)"
+                )
+            else:
+                logger.info(
+                    "sd_cpp.windows_rocm_skipped: using the Vulkan stable-diffusion.cpp build; the ROCm "
+                    "build needs the AMD HIP SDK 7.x or 10.x runtime (%s), found on neither PATH nor HIP_PATH. "
+                    "Install it from %s to use the ROCm build (UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)",
+                    ", ".join(windows_hip_runtime_missing_dlls() or _WINDOWS_ROCM_HOST_DLLS),
+                    _hip_sdk_url(),
+                )
         chosen = klass = "vulkan"
     seen: set[str] = set()
     while klass not in seen:
@@ -3511,15 +3534,86 @@ def _cpu_vae_conv_direct(binary: Optional[str]) -> bool:
 _RAM_SETTLE_S = 2.0
 
 
-def _settled_host_spare_mib(files: Any, cancel_event: threading.Event) -> Optional[int]:
+def _settled_host_spare_mib(
+    files: Any,
+    cancel_event: threading.Event,
+    need_mib: int = 0,
+) -> Optional[int]:
     """Re-read while short: an evicted model's memory is still being returned."""
     spare = _offload_host_spare_mib(files)
     deadline = time.monotonic() + _RAM_SETTLE_S
-    while spare is not None and spare < 0 and time.monotonic() < deadline:
+    while spare is not None and spare < need_mib and time.monotonic() < deadline:
         if cancel_event.wait(0.25):
             break
         spare = _offload_host_spare_mib(files)
     return spare
+
+
+_SHARED_GPU_COMPUTE_MIB = 3072
+# --params-backend ends auto-fit, which would load an encoder bigger than free RAM.
+_SHARED_GPU_FLAGS = ("--clip-on-cpu", "--params-backend", "te=cpu")
+
+
+def _shared_gpu_flags(
+    files: Any,
+    binary: Optional[str],
+    device: Optional[str],
+    cancel_event: threading.Event,
+    family: Optional[str] = None,
+    ordinal: Optional[int] = None,
+) -> tuple[str, ...]:
+    from core.inference.diffusion_memory import free_apu_dedicated_mib, small_windows_radeon_pc
+    from core.inference.host_pinning import rocm_is_integrated
+
+    if device != "cuda" or not rocm_is_integrated(ordinal):
+        return ()
+    if not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend"):
+        return ()
+    # sd.cpp may drop flash attention on Vulkan at each start: 4 GB more at 1024 px.
+    vulkan = binary_accelerator(binary) == "vulkan"
+    attention = (sd_cpp_args_mod.LEGACY_DIFFUSION_FA,) if vulkan else ()
+    if small_windows_radeon_pc():
+        # On Windows a mapped file counts beside the GPU's copy, so no --mmap.
+        logger.info(
+            "sd_cpp.placement: the GPU shares 16 GB of RAM; the text encoder runs on the processor"
+        )
+        return _SHARED_GPU_FLAGS + attention + _shared_gpu_vae_tile(files, binary, family, ordinal)
+    mapped = _SHARED_GPU_FLAGS + ("--mmap",)
+    if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, mapped):
+        return ()
+    own = free_apu_dedicated_mib(ordinal)
+    spare = _settled_host_spare_mib(files, cancel_event, _SHARED_GPU_COMPUTE_MIB - own)
+    if spare is not None:
+        spare += own
+    if spare is None or spare >= _SHARED_GPU_COMPUTE_MIB:
+        return ()
+    logger.info(
+        "sd_cpp.placement: the GPU shares the RAM and %s MiB are missing for all weights; the text encoder runs on "
+        "the processor from its file",
+        _SHARED_GPU_COMPUTE_MIB - spare,
+    )
+    return mapped + attention + _shared_gpu_vae_tile(files, binary, family, ordinal)
+
+
+def _shared_gpu_vae_tile(
+    files: Any, binary: Optional[str], family: Optional[str], ordinal: Optional[int]
+) -> tuple[str, ...]:
+    try:
+        from core.inference.diffusion_memory import shared_gpu_room_mib
+        from core.inference.sd_cpp_multigpu import TEXT_ENCODER_FIELDS, file_mib
+
+        encoders = sum(file_mib(getattr(files, f, None)) for f in TEXT_ENCODER_FIELDS)
+        vae = file_mib(getattr(files, "vae", None))
+        room = shared_gpu_room_mib(file_mib(files.diffusion_model) + vae, encoders, ordinal)
+        if room is None or not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
+            return ()
+        tile = sd_cpp_args_mod.gpu_vae_tile_size(
+            room, vae, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "vulkan", binary)
+        )
+    except Exception as exc:  # noqa: BLE001 -- sd.cpp retries a refused decode in tiles
+        logger.debug("sd_cpp.vae_tile: shared memory unreadable: %s", exc)
+        return ()
+    return ("--vae-tiling", "--vae-tile-size", str(tile or sd_cpp_args_mod.VAE_SMALL_TILE))
 
 
 def _with_mmap_when_ram_short(
@@ -3528,9 +3622,13 @@ def _with_mmap_when_ram_short(
     binary: Optional[str],
     device: Optional[str],
     cancel_event: threading.Event,
+    family: Optional[str] = None,
+    ordinal: Optional[int] = None,
 ) -> tuple[str, ...]:
     """Call once the old model is gone, so the RAM reading sees the memory it gave back."""
     flags = tuple(offload or ())
+    if not flags:
+        return _shared_gpu_flags(files, binary, device, cancel_event, family, ordinal)
     if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
         return flags
     if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
@@ -3695,6 +3793,8 @@ def _cpu_backend_offload(
     family: Optional[str] = None,
 ) -> list[str]:
     """A GPU VAE tile was sized from the card's free VRAM, so it is dropped and the VAE moves to the CPU."""
+    if tuple(flags or ())[: len(_SHARED_GPU_FLAGS)] == _SHARED_GPU_FLAGS:
+        return []
     flags = [f for f in without_device_backend_flags(flags) if f != "--mmap"]
     if "--offload-to-cpu" not in flags or "--vae-on-cpu" in flags or "--vae-tile-size" not in flags:
         return flags
@@ -4771,7 +4871,13 @@ class SdCppDiffusionBackend:
                     # A started server stays published until _state takes it, or installs overwrite the live binary.
                     started_ok = False
                     offload = _with_mmap_when_ram_short(
-                        offload, files, server_binary, device, cancel_event
+                        offload,
+                        files,
+                        server_binary,
+                        device,
+                        cancel_event,
+                        fam.name,
+                        _ordinal(),
                     )
                     try:
                         server_offload = _offload_with_device_pin_impl(
@@ -4851,7 +4957,13 @@ class SdCppDiffusionBackend:
                 if mode == "oneshot":
                     _refuse_off_torch_build_mismatch(off_torch, getattr(engine, "binary", None))
                     offload = _with_mmap_when_ram_short(
-                        offload, files, getattr(engine, "binary", None), device, cancel_event
+                        offload,
+                        files,
+                        getattr(engine, "binary", None),
+                        device,
+                        cancel_event,
+                        fam.name,
+                        _ordinal(),
                     )
                 committed_offload_flags = tuple(
                     _offload_with_device_pin_impl(
@@ -6292,7 +6404,12 @@ class SdCppDiffusionBackend:
             else:
                 # Free RAM may have changed since the load.
                 offload = _with_mmap_when_ram_short(
-                    state.offload_flags, state.files, old_server.binary, state.device, cancel
+                    state.offload_flags,
+                    state.files,
+                    old_server.binary,
+                    state.device,
+                    cancel,
+                    getattr(state.family, "name", None),
                 )
                 state = replace(state, offload_flags = offload)
             started = self._start_replacement(

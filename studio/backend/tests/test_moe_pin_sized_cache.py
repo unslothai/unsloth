@@ -28,7 +28,7 @@ ON_REQUEST = [
     "cuda-win|qwen4_35b_a3b_iq3xxs|v08|g4|r64|avail24",
 ]
 SAME = [
-    "cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|ink18",  # RAM for the mapped experts only
+    "cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|ink18",  # RAM for mapped experts only
     "cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|auto",
     "cuda-win|inkling2_mini_q4kxl|v08|g4|r64|ink24",
     "cuda-linux|gemma4_26b_a4b_q4kxl|v08|g4|r64|avail18",
