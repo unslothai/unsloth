@@ -152,17 +152,23 @@ function MediaSwitch({
             title="Favorites"
             aria-current={current === "favorites" ? "page" : undefined}
             onClick={() => open("favorites")}
-            className={cn(SWITCH_TAB, "create-pop")}
+            className={cn(
+              SWITCH_TAB,
+              "create-pop w-[calc(36px*var(--ui-space-scale,1))] justify-center !px-0",
+            )}
           >
             <HugeiconsIcon
               icon={StarPointedIcon}
               strokeWidth={1.75}
-              className="size-icon"
+              className={cn(
+                "size-icon",
+                current === "favorites" && "[&_path]:fill-current",
+              )}
             />
           </button>
           <span
             aria-hidden={true}
-            className="mr-1 h-4.5 w-px shrink-0 bg-border @max-[44rem]/header:mr-0"
+            className="ml-1 h-4.5 w-px shrink-0 bg-border @max-[44rem]/header:mr-1 @max-[44rem]/header:ml-0"
           />
         </>
       )}
@@ -225,7 +231,7 @@ function WallFilter() {
       type="button"
       title="Show all results"
       onClick={showNew}
-      className="create-pop flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 @max-[56rem]/header:hidden items-center gap-1.5 rounded-full bg-control-accent/15 pl-3.5 pr-3 text-ui-13 font-medium text-foreground outline-none hover:bg-control-accent/25 focus-visible:ring-2 focus-visible:ring-ring"
+      className="create-pop flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 @max-[56rem]/header:hidden items-center gap-1.5 rounded-full bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] pl-3.5 pr-3 text-ui-13 font-medium text-foreground outline-none transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_16%,var(--background))] focus-visible:ring-2 focus-visible:ring-ring"
     >
       {shown.join(", ")}
       <HugeiconsIcon
@@ -441,7 +447,7 @@ function WallSearch({
           }}
           onKeyDown={(event) => event.key === "Escape" && leave()}
           onBlur={() => query.trim() === "" && setOpen(false)}
-          className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+          className="min-w-0 flex-1 text-ellipsis bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
         />
         <button
           type="button"
@@ -504,7 +510,7 @@ export function CreateHeader({
       >
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
           {/* Wide enough for the longest name (Transcribe), so changing tools moves nothing beside it. */}
-          <div className="mr-2 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:w-[4.8em] @max-[52rem]/header:mr-0">
+          <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:w-[4.7em] @max-[38rem]/header:mr-0">
             {back && onHome && (
               <span className="-ml-2 flex">
                 <HeaderButton

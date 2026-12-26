@@ -34,7 +34,7 @@
 /* The prompt bar, the pictures and the top bar's buttons all end this far in. */
 [data-media-rail-root] {
   --create-edge: calc(1.5rem * var(--ui-space-scale, 1));
-  --create-air: calc(15px * var(--ui-space-scale, 1));
+  --create-air: calc(10px * var(--ui-space-scale, 1));
   --create-pad: calc(
     var(--studio-chat-header-padding-top, 11px) +
     var(--create-air)

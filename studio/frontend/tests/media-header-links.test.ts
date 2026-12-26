@@ -48,7 +48,7 @@ test("one header for every mode: what to make, then its controls, the model bein
   assert.match(layout, /tools\.tools\.find\(\(tool\) => tool\.id === tools\.value\)\?\.label/);
   assert.match(layout, /<h1[^>]*>\s*\{title\}\s*<\/h1>/);
   // In a slot of one width, so no tool moves the tabs or the search.
-  assert.match(layout, /shrink-0 items-center text-ui-25 @min-\[38rem\]\/header:w-\[4\.8em\]/);
+  assert.match(layout, /shrink-0 items-center text-ui-25 @min-\[38rem\]\/header:w-\[4\.7em\]/);
   // The header, the pictures and the prompt bar end on one line.
   assert.match(layout, /const HEADER_RIGHT =\s*"var\(--create-edge\) \+ /);
   assert.match(readSrc("features/create/create.css"), /--create-edge: calc\(1\.5rem/);
@@ -73,6 +73,15 @@ test("search follows the switch, filter and settings end the bar, and the panel 
   assert.match(readSrc("features/create/panel-parts.tsx"), /<CollapsibleSection/);
   assert.match(readSrc("features/chat/chat-settings-sheet.tsx"), /from "@\/components\/collapsible-section"/);
   assert.match(layout, /const label = open \? "Hide settings" : "Show settings";[\s\S]{0,300}aria-label=\{label\}/);
+});
+
+test("the star is round and fills when it is open, and a filter shows in grey like the open tab", () => {
+  const layout = readSrc("features/create/create-layout.tsx");
+  assert.match(layout, /current === "favorites" && "\[&_path\]:fill-current"/);
+  assert.match(layout, /"create-pop w-\[calc\(36px[^"]*justify-center !px-0"/);
+  const filter = layout.slice(layout.indexOf("function WallFilter("), layout.indexOf("const HEADER_CIRCLE"));
+  assert.doesNotMatch(filter, /control-accent/);
+  assert.doesNotMatch(readSrc("components/gallery-strip-parts.tsx"), /control-accent/);
 });
 
 test("Video has Create and Train, Train being Images' trainer", () => {

@@ -102,7 +102,7 @@ export function StripMenu<T extends string>({
             onKeyDown={() => {
               byKeyboard.current = true;
             }}
-            className={cn(buttonClassName, narrowed && "bg-control-accent/15 dark:bg-control-accent/15")}
+            className={cn(buttonClassName, narrowed && "bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] text-foreground")}
           >
             <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-icon" />
           </button>
