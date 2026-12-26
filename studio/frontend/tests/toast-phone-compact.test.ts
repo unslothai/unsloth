@@ -32,9 +32,10 @@ test("phone toasts cut a plain text description, warnings and errors keep two li
   );
 });
 
-test("a tap on the toast body toggles the whole text and moves the toasts below", () => {
+test("a tap on the toast body, or Enter on it, toggles the whole text and moves the toasts below", () => {
   assert.match(TOASTER, /toast\.dataset\.fullText = String\(toast\.dataset\.fullText !== "true"\)/);
   assert.match(TOASTER, /if \(target\.closest\("a,button"\)\) return;/);
+  assert.match(TOASTER, /event\.key === "Enter" && target\?\.matches\?\.\("\[data-sonner-toast\]"\)/);
   assert.match(TOASTER, /shiftToasts\(list\);/);
   assert.match(phoneBlock(), /\[data-sonner-toast\]\s*\{\s*margin-top: var\(--toast-shift, 0\);/);
 });

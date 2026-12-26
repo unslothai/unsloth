@@ -29,15 +29,22 @@ function shiftToasts(list: HTMLElement): void {
   }
 }
 
-// Phones shorten a toast's description (index.css); a tap shows it whole, a second tap shortens it.
+// Phones shorten a toast's description (index.css); a tap, or Enter on the focused toast, toggles it.
 function toggleFullTextOnTap(scope: HTMLElement): () => void {
+  const toggle = (toast: HTMLElement) => {
+    toast.dataset.fullText = String(toast.dataset.fullText !== "true");
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    const target = event.target as HTMLElement | null;
+    if (event.key === "Enter" && target?.matches?.("[data-sonner-toast]")) toggle(target);
+  };
   const onClick = (event: MouseEvent) => {
     const target = event.target as Element | null;
     const toast = target?.closest?.<HTMLElement>("[data-sonner-toast]");
     if (!(target && toast)) return;
     if (target.closest("a,button")) return;
     if (window.getSelection()?.toString()) return;
-    toast.dataset.fullText = String(toast.dataset.fullText !== "true");
+    toggle(toast);
   };
   const changed = new MutationObserver(() => {
     if (!scope.querySelector("[data-full-text]")) return;
@@ -52,9 +59,11 @@ function toggleFullTextOnTap(scope: HTMLElement): () => void {
     attributeFilter: ["style", "data-full-text"],
   });
   scope.addEventListener("click", onClick);
+  scope.addEventListener("keydown", onKeyDown);
   return () => {
     changed.disconnect();
     scope.removeEventListener("click", onClick);
+    scope.removeEventListener("keydown", onKeyDown);
   };
 }
 
