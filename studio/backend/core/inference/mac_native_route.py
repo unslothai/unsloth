@@ -41,7 +41,6 @@ _HOSTED_COMPANIONS_MIB = {
 }
 _TABLE_ROUNDING_MIB = 64
 
-# (Q4_K_M, the usual quant): a small Windows PC takes the first; a lone figure is the only one.
 _ENGINE_ENCODER_MIB = {
     "flux.2-klein": (2382, 7678),
     "flux.2-klein-9b": (4795, 15629),

@@ -2461,7 +2461,7 @@ def windows_rocm_build_skipped() -> bool:
 
 
 def _rocm_build_crashes_here() -> bool:
-    """With the memory of a 16 GB PC the Windows ROCm build crashed while making pictures (gfx1151); Vulkan did not."""
+    """Windows ROCm crashed making pictures on a 16 GB PC (gfx1151); Vulkan did not."""
     from core.inference.diffusion_memory import small_windows_radeon_pc
     return small_windows_radeon_pc()
 
@@ -3538,7 +3538,7 @@ def _settled_host_spare_mib(
 
 
 _SHARED_GPU_COMPUTE_MIB = 3072
-# --params-backend ends auto-fit, which would read an encoder larger than free RAM into memory.
+# --params-backend ends auto-fit, which would load an encoder bigger than free RAM.
 _SHARED_GPU_FLAGS = ("--clip-on-cpu", "--params-backend", "te=cpu")
 
 
@@ -3557,11 +3557,11 @@ def _shared_gpu_flags(
         return ()
     if not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend"):
         return ()
-    # On Vulkan sd.cpp may turn flash attention off at each start, which costs 4 GB more at 1024 px.
+    # sd.cpp may drop flash attention on Vulkan at each start: 4 GB more at 1024 px.
     vulkan = binary_accelerator(binary) == "vulkan"
     attention = (sd_cpp_args_mod.LEGACY_DIFFUSION_FA,) if vulkan else ()
     if small_windows_radeon_pc():
-        # The GPU never holds all the weights here, and a mapped file counts beside the copy it holds.
+        # On Windows a mapped file counts beside the GPU's copy, so no --mmap.
         logger.info(
             "sd_cpp.placement: the GPU shares 16 GB of RAM; the text encoder runs on the processor"
         )

@@ -1565,7 +1565,7 @@ def apu_memory_at_best(
     if total is None or pool is None or kind != "unified_memory":
         return None
     if sys.platform == "win32":
-        # The engine takes Vulkan there, so the whole shared part counts, not just what HIP can use.
+        # Vulkan on Windows: the whole shared part counts, not just the HIP share.
         share = windows_apu_share_mib(ordinal, whole = True)
         if share is None:
             return None
@@ -1597,7 +1597,7 @@ def apu_dedicated_mib() -> int:
 
             size = amdgpu_vram_reading()[1]
             total, _free = _system_memory_mib()
-            # The kernel offers the larger of this and the GTT, by default half of the RAM.
+            # Kernel offers max(VRAM, GTT); GTT defaults to half the RAM, so smaller VRAM adds nothing.
             if size is not None and (total is None or size >> 20 <= total // 2):
                 size = 0
     except Exception:  # noqa: BLE001
