@@ -26,6 +26,7 @@ import {
 import { useT } from "@/i18n";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { cn } from "@/lib/utils";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { Cancel01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
@@ -169,7 +170,7 @@ function PermissionsTable() {
             size="icon"
             className="size-8"
             aria-label={t("browser.agentSettings.removeSite", { site })}
-            onClick={() => setSiteRule(site, null)}
+            onClick={onceOnDoubleClick(() => setSiteRule(site, null))}
           >
             <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-4" />
           </Button>

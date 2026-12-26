@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Bare `unsloth start` only targets 127.0.0.1:8888.
-
 import { NOT_AUTO_PICKED_AGENTS } from "./coding-agent-list.ts";
 
 const DEFAULT_STUDIO_PORT = "8888";
@@ -27,7 +25,7 @@ export function normalizeHost(host: string): string {
   return lower.startsWith("[") && lower.endsWith("]") ? lower.slice(1, -1) : lower;
 }
 
-// localhost can resolve to ::1, which the CLI never probes.
+// localhost may be ::1, which the CLI skips.
 function isDefaultLocalHost(host: string): boolean {
   return host === "127.0.0.1";
 }
@@ -69,11 +67,11 @@ export function buildAgentCommand(
   const studioUrl = url.origin;
   const sentKey = loopback ? null : key;
   if (os === "windows") {
-    // $env: would outlive this command, and Windows hides arguments from other users.
+    // $env: persists; Windows hides args from other users.
     const cmd = sentKey ? `${bare} --api-key ${sentKey}` : bare;
     return `$env:UNSLOTH_STUDIO_URL="${studioUrl}"; ${cmd}`;
   }
-  // `ps` shows arguments to every user on the machine, but not the environment.
+  // `ps` shows every user a command's arguments, but not its environment.
   const keyEnv = sentKey ? `UNSLOTH_API_KEY=${sentKey} ` : "";
   return `UNSLOTH_STUDIO_URL=${studioUrl} ${keyEnv}${bare}`;
 }

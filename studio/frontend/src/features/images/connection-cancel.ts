@@ -4,7 +4,6 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-/** Kept out of startup api.ts. */
 export async function cancelConnectionImageGeneration(
   signal?: AbortSignal,
 ): Promise<{ cancelled: boolean }> {

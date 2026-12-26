@@ -30,7 +30,6 @@ export interface VerticalSpan {
   bottom: number;
 }
 
-/** Nested scrollers report full height; null if hidden. */
 export function clipSpan(
   span: VerticalSpan,
   clips: readonly VerticalSpan[],

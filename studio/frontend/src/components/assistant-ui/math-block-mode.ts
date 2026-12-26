@@ -8,7 +8,6 @@ export const SHIP_DEFAULT: ContainmentMode = "contain";
 /* Proxy for the Safari 26 find-in-page fix (webkit.org/b/283846). */
 export const FIND_IN_PAGE_PROBE = "anchor-name: --unsloth-probe";
 
-/** On documentElement so it is reachable before any thread mounts and flips without a render. */
 export const MATH_BLOCK_CONTAINMENT = defineContainmentFlag({
   attribute: "data-math-block-containment",
   global: "__UNSLOTH_MATH_BLOCK_CONTAINMENT__",

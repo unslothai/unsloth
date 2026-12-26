@@ -75,7 +75,7 @@ export function protectedBackendPath(url: string): string | null {
     : null
 }
 
-// Never allow routes that forward or act on the query (Hub relay).
+// Never allow routes that forward or act on the query.
 export function protectedBackendMediaPath(url: string): string | null {
   const path = protectedBackendPath(url)
   if (path === null) return null

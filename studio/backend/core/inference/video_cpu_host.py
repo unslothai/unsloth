@@ -13,7 +13,7 @@ from typing import Any, Optional
 LTX25_CPU_TE_INT8_HOST_GB = 8.5
 # Peak anonymous memory of a MiniMax-H3 GGUF render on the native engine on CPU.
 H3_CPU_NATIVE_HOST_GB = 5.1
-# Activations, GGUF dequant scratch and tiled VAE decode, rounded down to stay under the measured peak.
+# Activations, GGUF dequant scratch and tiled VAE decode, rounded down to stay under the peak.
 CPU_VIDEO_WORKING_SET_GB = 1.5
 CPU_VIDEO_WORKING_SET_GB_BY_FAMILY = {"wan2.1-t2v-1.3b": 3.0}
 # Float32 umT5 text_encoder/ reads as file-mapped views on CPU: no anonymous memory.
@@ -114,7 +114,7 @@ def cpu_video_host_need(
     gguf_copy_gb: Optional[float] = None,
     single_file_packed_gb: Optional[float] = None,
 ) -> Optional[CpuVideoHostNeed]:
-    """Returns the anonymous host-RAM floor, or None if unsizable; gguf_copy_gb=None means the GGUF is read mapped."""
+    """The anonymous host-RAM floor, or None if unsizable; gguf_copy_gb=None means the GGUF is read mapped."""
     if getattr(fam, "name", None) == "minimax-h3":
         if model_kind != "gguf":
             return None

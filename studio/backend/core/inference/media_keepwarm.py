@@ -24,7 +24,6 @@ class _Tracker:
         # Held across the idle check AND the unload, so a request cannot start in between.
         self.gate = threading.Lock()
         self._inflight = 0
-        # Requests blocked on the gate, not yet in _inflight.
         self._pending = 0
         self._last_active = time.monotonic()
         self.seen: Any = None
@@ -78,9 +77,8 @@ def _origin_key(
     variant: Optional[str],
     partition: Optional[str] = None,
 ) -> tuple[str, str, str]:
-    """A user Q4 and an API Q8 from one repo share a path, so the variant is in the key."""
+    """The variant is in the key: a user Q4 and an API Q8 from one repo share a path."""
     text = str(target or "").strip()
-    # A repo id folds case; a path does not.
     key = os.path.normcase(text) if os.path.isabs(text) else text.lower()
     return (key, str(variant or "").strip().lower(), str(partition or "").strip().lower())
 
@@ -108,7 +106,6 @@ def loaded_by_user_action(
     variant: Optional[str] = None,
     partition: Optional[str] = None,
 ) -> bool:
-    """Unrecognised records read as user-loaded, sparing the model."""
     with _LOAD_ORIGINS_GUARD:
         entry = _LOAD_ORIGINS.get(owner)
     if entry is None:
@@ -156,7 +153,7 @@ async def admission_gate(owner: str):
 
 @contextlib.asynccontextmanager
 async def _gate(tracker: _Tracker):
-    # Polled non-blocking acquire keeps the loop free and cancellation-safe.
+    # Polling keeps the loop free and cancellation-safe.
     while not tracker.gate.acquire(blocking = False):
         await asyncio.sleep(0.02)
     try:
@@ -184,7 +181,7 @@ def end_request(owner: str, *, counted: bool = True) -> None:
 
 
 def _diffusion_engine() -> Any:
-    # Skip when neither module is imported, to avoid importing torch.
+    # Avoids importing torch.
     if (
         "core.inference.diffusion" not in sys.modules
         and "core.inference.sd_cpp_backend" not in sys.modules
@@ -196,7 +193,7 @@ def _diffusion_engine() -> Any:
         get_active_diffusion_engine,
     )
 
-    # The router itself imports sd_cpp_backend, so ask for the selected engine's own module.
+    # The router imports sd_cpp_backend, so check the selected engine's module.
     if active_engine_name() == ENGINE_DIFFUSERS and "core.inference.diffusion" not in sys.modules:
         return None
     return get_active_diffusion_engine()

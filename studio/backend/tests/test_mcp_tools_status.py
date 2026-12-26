@@ -205,6 +205,7 @@ def test_every_slot_is_reported(monkeypatch):
                 "gpu_utilization_pct": 40.0,
                 "vram_used_gb": 3.5,
                 "vram_total_gb": 24.0,
+                "vram_free_gb": None,
                 "temperature_c": 51.0,
             }
         ],

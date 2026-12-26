@@ -23,7 +23,7 @@ def test_registry_entry():
     assert r.gate("rocm").status == "refused" and r.gate("rocm").reason
     for gpu in ("sm80", "sm120"):
         assert r.gate(gpu).status == "explicit" and r.gate(gpu).evidence
-    # Opt-in only: no GPU runs it by default or under float8_training = True.
+    # Opt-in only: not on by default or under float8_training = True.
     assert all(g.status != "named" for g in r.gates.values())
 
 
