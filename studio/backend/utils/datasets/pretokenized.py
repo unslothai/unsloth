@@ -426,7 +426,6 @@ def prepare_pretokenized_dataset(
             column = batch.column(c)
             if c == "seq_lengths":
                 import pyarrow as pa
-
                 sliced = pa.array(
                     [_slice_seq_lengths(row, 0, max_seq_length) for row in column.to_pylist()],
                     type = pa.list_(column.type.value_type),
