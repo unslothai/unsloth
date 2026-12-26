@@ -5081,9 +5081,9 @@ function sideContextTokens(
   // Tool results come in behind the main chat.
   if (run.usesTools) taken += trigger / 3;
   if (!external) {
-    // Replies running at once share the context, and one that does not fit waits for the other.
-    const running = Object.entries(useChatRuntimeStore.getState().runningByThreadId).filter(([, on]) => on);
-    if (running.some(([id]) => id !== mainChat.threadId)) return 0;
+    // Local replies running at once share the context, and one that does not fit waits for the other.
+    const running = Object.keys(useChatRuntimeStore.getState().localRunByThreadId);
+    if (running.some((id) => id !== mainChat.threadId)) return 0;
     if (running.length > 0)
       taken += sentTokens(mainChat.messages.map(({ content, attachments = [] }) => [content, attachments.map((file) => (file as { content?: unknown }).content)]));
   }

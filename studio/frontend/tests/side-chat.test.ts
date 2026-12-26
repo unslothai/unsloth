@@ -108,6 +108,25 @@ test("a file far too long for the room is never read to its end", () => {
   }
 });
 
+test("a file whose message the history only just reaches is lengthened too", () => {
+  const file = "The rent is due. ".repeat(2_800);
+  const typed = `${"cut away ".repeat(100)}What is the late fee?`;
+  const messages = [
+    say("user", typed, { attachments: [{ name: "lease.txt", content: [{ type: "text", text: file }] }] }),
+    say("assistant", "a".repeat(30_000)),
+    say("user", "And then?"),
+    say("assistant", "b".repeat(30_000)),
+  ];
+  const usual = sideChatHistory(messages);
+  assert.equal(usual[0].content.length, 200);
+  const [asked, ...rest] = withLongerFiles(usual, messages, 60_000);
+  assert.ok(asked.content.includes(file));
+  assert.equal(asked.content.split("cut away").length, usual[0].content.split("cut away").length);
+  assert.ok(asked.content.endsWith("What is the late fee?"));
+  assert.deepEqual(rest, usual.slice(1));
+  assert.deepEqual(withLongerFiles(usual, messages, 20_000), usual);
+});
+
 test("a longer file does not bring back typed text that was cut", () => {
   const typed = Array.from({ length: 2_500 }, (_, index) => `w${index}`.padEnd(8)).join("");
   const file = "The rent is due. ".repeat(3_000);

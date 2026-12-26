@@ -128,6 +128,10 @@ export function sideChatHistory(
   fileChars?: number,
 ): ChatMessage[] {
   const kept: ChatMessage[] = [];
+  const lengthened = (message: MessageLike, usual: string) =>
+    fileChars && message.attachments?.some((file) => !usual.includes(fileText(file)))
+      ? joined([filesText(message, fileChars), typedLeft(message, usual)])
+      : usual;
   const most = Math.floor(budget / 2);
   let left = budget;
   let index = messages.length - 1;
@@ -140,8 +144,7 @@ export function sideChatHistory(
     if (!fits && left < MIN_PIECE_CHARS) break;
     const usual = cutMiddle(whole, left);
     left -= usual.length;
-    const cut = message.attachments?.some((file) => !usual.includes(fileText(file)));
-    const text = fileChars && cut ? joined([filesText(message, fileChars), typedLeft(message, usual)]) : usual;
+    const text = lengthened(message, usual);
     const next = kept[0];
     // Strict chat templates want user and assistant to alternate.
     if (next?.role === message.role)
@@ -161,7 +164,7 @@ export function sideChatHistory(
     if (asked)
       kept.unshift({
         role: "user",
-        content: cutMiddle(messageText(asked), MIN_PIECE_CHARS),
+        content: lengthened(asked, cutMiddle(messageText(asked), MIN_PIECE_CHARS)),
       });
     else kept.shift();
   }

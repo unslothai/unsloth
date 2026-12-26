@@ -68,8 +68,9 @@ const lease = pages("flat one", 28_000);
 
 const defaults = {
   settingsHydrated: true, supportsTools: true, toolsEnabled: false, codeToolsEnabled: false, autoCompactPercent: 0,
-  externalContextWindows: {}, runningByThreadId: {}, loadedContextLength: 32_768,
+  externalContextWindows: {}, runningByThreadId: {}, localRunByThreadId: {}, loadedContextLength: 32_768,
 };
+const running = (id: string, local = true) => ({ runningByThreadId: { [id]: true }, localRunByThreadId: local ? { [id]: true } : {} });
 type Question = { chat?: object[]; state?: object; checkpoint?: string; systemPrompt?: string; earlier?: object[]; question?: object; carried?: object };
 async function ask({ chat = withFile("lease.pdf", lease), state = {}, checkpoint = "local", systemPrompt = "", earlier = [], question = {}, carried }: Question = {}) {
   sent = [];
@@ -117,12 +118,18 @@ test("a side chat sends what it always did when the context is small, unknown or
     { state: { autoCompactPercent: 20 } },
     { checkpoint: CONNECTED },
     { state: { loadedContextLength: 16_384 }, systemPrompt: "Be kind. ".repeat(2_000) },
-    { state: { loadedContextLength: 16_384, runningByThreadId: { main: true } } },
-    { state: { runningByThreadId: { another: true } } },
+    { state: { loadedContextLength: 16_384, ...running("main") } },
+    { state: running("another") },
     { earlier: talk },
   ])
     assert.ok((await ask(question)).asUsual, JSON.stringify(question).slice(0, 200));
-  assert.ok((await ask({ state: { runningByThreadId: { main: true } } })).text.includes(lease));
+  assert.ok((await ask({ state: running("main") })).text.includes(lease));
+});
+
+test("a connected model's reply takes no room from a local side chat", async () => {
+  const log = [say("user", "word ".repeat(20_000)), ...withFile("lease.pdf", lease)];
+  assert.ok((await ask({ state: running("another", false) })).text.includes(lease));
+  assert.ok((await ask({ chat: log, state: running("main", false) })).text.includes(lease));
 });
 
 test("everything else that is sent takes its room from the files", async () => {
@@ -131,7 +138,7 @@ test("everything else that is sent takes its room from the files", async () => {
   const photos = Array.from({ length: 5 }, () => ({ type: "image", image: "data:image/png;base64,AAAA" }));
   const sees = { models: [{ id: "local", isVision: true, hasAudioInput: true }], loadedIsMultimodal: true, loadedIsGguf: true };
   const audio = { type: "audio", audio: { data: "AAAA", format: "wav" } };
-  const main = { runningByThreadId: { main: true } };
+  const main = running("main");
   for (const [name, question] of Object.entries({
     "a partial answer": { carried: { partial: "word ".repeat(20_000) } },
     "a carried thought": { carried: { partial: "", reasoning: "word ".repeat(20_000) }, state: { loadedIsGguf: true } },
