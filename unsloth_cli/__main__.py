@@ -29,7 +29,7 @@ Output is identical to the console script, which takes three things:
   * argv[0] is rewritten, so anything reading it sees the name the console
     script would have given it.
   * _prepare_entry_point() applies the rest of the console-script behaviour
-    (UTF-8 streams, the `-np<N>` rewrite). The import-time gate in
+    (UTF-8 streams and the TLS keylog guard). The import-time gate in
     unsloth_cli/__init__ cannot do it here, because `-m` imports the package in
     order to locate this module: __init__ has already run, with argv[0] still
     "-m", before the first statement below executes.
