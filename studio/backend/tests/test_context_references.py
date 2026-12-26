@@ -80,7 +80,7 @@ def test_a_name_or_a_line_cannot_end_its_quote_or_the_block():
     assert [line.split(":")[0] for line in lines] == [
         "- The user wrote",
         "- Parts of a longer message of the user",
-        "- The user attached these files",
+        "- The user attached these files (search_conversation finds what they say)",
     ]
     assert _block_items(system) == ["See this."]
 
@@ -148,6 +148,8 @@ def test_a_chat_that_is_not_saved_keeps_the_names_too():
     )
     assert "\u201cfile_0.txt\u201d, \u201cfile_1.txt\u201d" in out[0]["content"]
     assert info["prompt_tokens_after"] == count(out)
+    # Nothing to search there.
+    assert "search_conversation" not in out[0]["content"]
 
 
 def test_a_smaller_window_drops_the_names_before_it_refuses():

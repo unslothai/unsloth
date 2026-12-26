@@ -794,8 +794,9 @@ def _with_block(
 
 
 # Two lines at the end of the block: the files the user attached, and the rules of a message too long to carry.
-_FILES, _PARTS = "- The user attached these files: ", "- Parts of a longer message of the user: "
-_MAX_FILES, _FILES_TOKENS, _PARTS_TOKENS = 8, 100, 200
+_FILES, _PARTS = "- The user attached these files", "- Parts of a longer message of the user: "
+_FIND = " (search_conversation finds what they say)"
+_MAX_FILES, _FILES_TOKENS, _PARTS_TOKENS = 8, 120, 200
 _NAME_CHARS, _SENTENCE_CHARS = 60, 240
 _OLDER_FILES = re.compile(r" and (\d+) older$")
 # One line of each marker the composer writes; the lengths are bounded, so a long line costs one pass.
@@ -891,7 +892,11 @@ def _parts(text: str, limit: int) -> str:
 
 
 def _notes(
-    messages: list[dict], kept: list[dict], budget: int, estimate_message: Callable[[dict], int]
+    messages: list[dict],
+    kept: list[dict],
+    budget: int,
+    estimate_message: Callable[[dict], int],
+    searchable = None,
 ) -> list[str]:
     """What the carried lines cannot hold of the dropped messages of the user."""
     alive = {id(message) for message in kept}
@@ -925,8 +930,11 @@ def _notes(
     newest = list(names)[-_MAX_FILES:]
     while newest:
         older_now = older + len(names) - len(newest)
-        line = _FILES + ", ".join(newest) + (f" and {older_now} older" if older_now else "")
-        if _tokens(line) <= min(_FILES_TOKENS, budget // 3):
+        find = _FIND if _resolved(searchable) else ""
+        line = f"{_FILES}{find}: {', '.join(newest)}" + (
+            f" and {older_now} older" if older_now else ""
+        )
+        if _tokens(line) <= min(_FILES_TOKENS, budget * 2 // 5):
             lines.append(line)
             break
         newest = newest[1:]
@@ -944,14 +952,18 @@ def _plain(block: str) -> str:
 
 
 def _without_notes(messages: list[dict]) -> list[dict]:
-    return [
-        {**message, "content": _BLOCK.sub(lambda block: _plain(block.group(0)), message["content"])}
-        if message.get("role") in ("system", "developer")
-        and any(line in str(message.get("content")) for line in (_FILES, _PARTS))
-        and isinstance(message["content"], str)
-        else message
-        for message in messages
-    ]
+    out = list(messages)
+    for index, message in enumerate(out):
+        if message.get("role") in ("system", "developer"):
+            text = _text_of(message)
+            bare = _BLOCK.sub(lambda block: _plain(block.group(0)), text)
+            if bare != text:
+                # A chat without a system message had none before the block.
+                out[index : index + 1] = (
+                    [{**message, "content": bare.rstrip()}] if bare.strip() else []
+                )
+            break
+    return out
 
 
 def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
@@ -1263,22 +1275,18 @@ def fit_checkpoint_context(
         # The most the notes can cost: a tokenizer may take each byte of an unusual letter.
         room = _tokens(added) * 5 // 4 + len(added.encode("utf-8", "replace")) - len(added)
 
-        def without_notes(
-            sized: tuple,
-            spans: list,
-            spare: int = 0,
-        ) -> tuple:
+        def without_notes(sized: tuple) -> tuple:
             """Notes rank last: they go where only they keep something out."""
             nonlocal notes
-            if notes and line - spare < sized[2] <= line + room:
-                bare = _project(kept, spans, with_block)
-                size = count_tokens(bare[0])
+            if notes and line < sized[2] <= line + room:
+                bare = _without_notes(sized[0])
+                size = count_tokens(bare)
                 if size <= line:
                     notes = ()
-                    return *bare, size
+                    return bare, _plain(sized[1]), size
             return sized
 
-        projected, block, tokens = without_notes((projected, block, tokens), [])
+        projected, block, tokens = without_notes((projected, block, tokens))
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []
         if recovering_thought and force_reset and not restate:
             users = (i for i in reversed(range(len(messages))) if messages[i].get("role") == "user")
@@ -1329,13 +1337,13 @@ def fit_checkpoint_context(
                     # A template may reject one form of the turn and not another.
                     continue
                 candidate, candidate_block, candidate_tokens = without_notes(
-                    (candidate, candidate_block, candidate_tokens), [*chosen, variant]
+                    (candidate, candidate_block, candidate_tokens)
                 )
                 if 0 < candidate_tokens <= line:
                     chosen.append(variant)
                     settled = (candidate, candidate_block, candidate_tokens, len(chosen))
                     break
-        retained, placed = 0, chosen
+        retained = 0
         if chosen and chosen[0] == spans[0] and exchanges != 0:
             span = chosen[0]
             starts = _older_exchanges(messages, span)
@@ -1347,32 +1355,28 @@ def fit_checkpoint_context(
                 limit = line
             while low < high:
                 mid = (low + high) // 2
-                grown = [(span[0], *range(starts[mid], span[-1] + 1)), *chosen[1:]]
-                candidate, text = _project(kept, grown, with_block, notes)
+                grown = (span[0], *range(starts[mid], span[-1] + 1))
+                candidate, text = _project(kept, [grown, *chosen[1:]], with_block, notes)
                 try:
                     cost = count_tokens(candidate)
                 except (RuntimeError, ValueError):
                     break
                 if limit == line:
-                    candidate, text, cost = without_notes((candidate, text, cost), grown)
+                    candidate, text, cost = without_notes((candidate, text, cost))
                 if 0 < cost <= limit:
                     settled = candidate, text, cost, len(chosen)
-                    placed = grown
                     retained = mid + 1
                     low = mid + 1
                 else:
                     high = mid
-        if (
-            retain_tool_receipts
-            and settled[2] <= line
-            and any(m.get("tool_calls") for m in messages)
-        ):
-            # Receipts take up to 256 tokens after this.
-            settled = *without_notes(settled[:3], placed, 256), settled[3]
         return *settled, retained
 
     def _notes_of(kept: list[dict]) -> list[str]:
-        return [] if pinned_instruction else _notes(messages, kept, budget, estimate_message)
+        return (
+            []
+            if pinned_instruction
+            else _notes(messages, kept, budget, estimate_message, searchable)
+        )
 
     def _attach_notes(
         projected: list[dict], block: str, tokens: int, line: int
@@ -1399,6 +1403,25 @@ def fit_checkpoint_context(
         except (RuntimeError, ValueError):
             return projected, block, tokens
         return (candidate, text, cost) if 0 < cost <= line else (projected, block, tokens)
+
+    def _with_receipts(
+        projected: list[dict], block: str, tokens: int, line: int
+    ) -> tuple[list[dict], str, int]:
+        from core.inference.completed_tools import with_tool_receipts
+
+        plain = _plain(block)
+        if plain != block:
+            # As much room as without the notes; if it takes that, they go.
+            room = _tokens(block[len(plain) :])
+            fitted, cost = with_tool_receipts(
+                messages, projected, tokens, line + room, count_tokens
+            )
+            if cost <= line:
+                return fitted, block, cost
+            projected, block = _without_notes(projected), plain
+            tokens = count_tokens(projected)
+        fitted, cost = with_tool_receipts(messages, projected, tokens, line, count_tokens)
+        return fitted, block, cost
 
     def _opening_overflows(kept: list[dict], block: str) -> bool:
         alive = {id(message) for message in kept}
@@ -1461,9 +1484,8 @@ def fit_checkpoint_context(
 
     if replay_only:
         if retain_tool_receipts and dropped and not sticky_manual:
-            from core.inference.completed_tools import with_tool_receipts
-            projected, current_tokens = with_tool_receipts(
-                messages, projected, current_tokens, prompt_target, count_tokens
+            projected, block, current_tokens = _with_receipts(
+                projected, block, current_tokens, prompt_target
             )
         return projected, {
             "dropped_messages": dropped,
@@ -1626,9 +1648,8 @@ def fit_checkpoint_context(
                 searchable = _resolved(searchable),
             )
     if retain_tool_receipts and dropped and not (force_reset or sticky_manual):
-        from core.inference.completed_tools import with_tool_receipts
-        projected, current_tokens = with_tool_receipts(
-            messages, projected, current_tokens, receipt_limit, count_tokens
+        projected, block, current_tokens = _with_receipts(
+            projected, block, current_tokens, receipt_limit
         )
     if is_new_epoch:
         projected, block, current_tokens = _attach_notes(
