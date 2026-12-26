@@ -9,24 +9,27 @@ import { type ReactElement, useState } from "react";
 export function SavedTextField({
   label,
   value,
+  draft,
+  setDraft,
   placeholder,
   disabled = false,
   onSave,
 }: {
   label: string;
   value: string;
+  draft: string | null;
+  setDraft: (value: string | null) => void;
   placeholder?: string;
   disabled?: boolean;
   onSave: (value: string) => Promise<boolean>;
 }): ReactElement {
   const t = useT();
-  const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const next = (draft ?? value).trim();
   const ready = next !== value;
 
   const save = async () => {
-    if (!ready || saving) return;
+    if (!ready || disabled || saving) return;
     setSaving(true);
     try {
       if (await onSave(next)) setDraft(null);

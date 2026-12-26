@@ -95,6 +95,8 @@ def test_result_count_and_blocked_sites_apply_to_a_search(monkeypatch):
     assert [line for line in result.splitlines() if line.startswith("URL: ")] == [
         f"URL: https://ok{i}.example/" for i in range(3)
     ]
+    assert "To open it" in tools._web_search("https://ok.example/guide")
+    assert "To open it" not in tools._web_search("https://a.blocked.example/guide")
 
 
 def test_unreadable_settings_stop_every_request(monkeypatch):

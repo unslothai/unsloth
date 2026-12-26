@@ -31,8 +31,9 @@ type NetworkSettings = {
 export function NetworkSection(): ReactElement | null {
   const t = useT();
   const [settings, setSettings] = useState<NetworkSettings | null>(null);
-  // Custom without an address is only picked: the saved mode stays in use until there is one.
   const [pickedCustom, setPickedCustom] = useState(false);
+  const [address, setAddress] = useState<string | null>(null);
+  const [bypass, setBypass] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
 
@@ -59,7 +60,13 @@ export function NetworkSection(): ReactElement | null {
           { method: "PUT", body },
         ),
       );
-      if ("proxy_mode" in body) setPickedCustom(false);
+      if ("proxy_mode" in body) {
+        setPickedCustom(false);
+        if (body.proxy_mode !== "custom") {
+          setAddress(null);
+          setBypass(null);
+        }
+      }
       return true;
     } catch (error) {
       toast.error(t("settings.general.network.saveError"), {
@@ -98,6 +105,11 @@ export function NetworkSection(): ReactElement | null {
   };
 
   const mode: ProxyMode = pickedCustom ? "custom" : settings.proxy_mode;
+  const savedBypass = settings.proxy_bypass.join(", ");
+  const dirty =
+    (address !== null && address.trim() !== settings.proxy_url) ||
+    (bypass !== null && bypass.trim() !== savedBypass);
+  const disabled = busy || testing;
   const pick = (next: ProxyMode) => {
     if (next === "custom" && !settings.proxy_url) setPickedCustom(true);
     else void save({ proxy_mode: next });
@@ -124,14 +136,14 @@ export function NetworkSection(): ReactElement | null {
           <Button
             variant="outline"
             size="sm"
-            disabled={busy || testing || pickedCustom}
+            disabled={disabled || pickedCustom || dirty}
             onClick={() => void test()}
           >
             {testing
               ? t("settings.general.network.testing")
               : t("settings.general.network.test")}
           </Button>
-          <Select value={mode} disabled={busy} onValueChange={(next) => pick(next as ProxyMode)}>
+          <Select value={mode} disabled={disabled} onValueChange={(next) => pick(next as ProxyMode)}>
             <SelectTrigger
               size="sm"
               className="w-32"
@@ -153,8 +165,10 @@ export function NetworkSection(): ReactElement | null {
             <SavedTextField
               label={t("settings.general.network.address")}
               value={settings.proxy_url}
+              draft={address}
+              setDraft={setAddress}
               placeholder="http://proxy.example.com:8080"
-              disabled={busy}
+              disabled={disabled}
               onSave={(url) => save({ proxy_mode: "custom", proxy_url: url })}
             />
           </SettingsRow>
@@ -164,9 +178,11 @@ export function NetworkSection(): ReactElement | null {
           >
             <SavedTextField
               label={t("settings.general.network.bypass")}
-              value={settings.proxy_bypass.join(", ")}
+              value={savedBypass}
+              draft={bypass}
+              setDraft={setBypass}
               placeholder="intranet.example.com"
-              disabled={busy}
+              disabled={disabled}
               onSave={(sites) =>
                 save({ proxy_bypass: sites.split(/[\s,]+/).filter(Boolean) })
               }

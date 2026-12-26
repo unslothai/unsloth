@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Saved proxy, applied as the environment variables that HTTP clients and child processes read."""
-
 from __future__ import annotations
 
 import ipaddress
@@ -103,7 +101,6 @@ def _parse_proxy(raw: str, saved: NetworkSettings) -> tuple[str, str]:
     if "://" not in value:
         value = "http://" + value
     scheme = value.partition("://")[0].lower()
-    # urllib speaks no SOCKS and requests needs PySocks, so only part of the traffic would use one.
     if scheme.startswith("socks"):
         raise NetworkSettingsError(
             "SOCKS proxies are not supported. Enter the address of an HTTP proxy."
@@ -123,7 +120,6 @@ def _parse_proxy(raw: str, saved: NetworkSettings) -> tuple[str, str]:
             "and # as %23."
         )
     if not parts.port:
-        # Without one curl picks 1080 and everything else 80.
         raise NetworkSettingsError(
             "The proxy address needs a port, for example http://proxy.example.com:8080."
         )
@@ -166,7 +162,6 @@ def _parse_bypass(entries: list[str]) -> tuple[str, ...]:
 
 
 def _is_bypass_host(host: str) -> bool:
-    # No CIDR ranges: requests honours them, httpx and urllib would still use the proxy.
     try:
         ipaddress.IPv6Address(host)
         return True
@@ -184,7 +179,7 @@ def _read_stored() -> dict:
     if "storage.studio_db" in sys.modules:
         from storage.studio_db import get_app_settings
         return run_as(OWNER, get_app_settings, [SETTINGS_KEY]).get(SETTINGS_KEY) or {}
-    # The startup read must not create or migrate studio.db, as in hub_settings.
+    # Startup must not create or migrate studio.db.
     from utils.paths.storage_roots import studio_db_path
 
     path = run_as(OWNER, studio_db_path)
@@ -370,7 +365,7 @@ def describe_network_settings(settings: Optional[NetworkSettings] = None) -> dic
 
 def update_network_settings(changes: Mapping[str, Any]) -> dict[str, Any]:
     with _update_lock:
-        # Unlike get_network_settings, a failed read raises: saving over it would lose the rest.
+        # Never overwrite unreadable settings.
         settings = _changed(_load(), dict(changes))
         _save(settings)
         apply_network_settings(settings)
@@ -423,7 +418,10 @@ def test_connection() -> dict[str, Any]:
     error = milliseconds = None
 
     def request() -> int:
-        with httpx.Client(proxy = proxy, timeout = TEST_TIMEOUT_S) as client:
+        # A bare proxy=None would let HTTPX choose again from the environment.
+        with httpx.Client(
+            transport = httpx.HTTPTransport(proxy = proxy), timeout = TEST_TIMEOUT_S
+        ) as client:
             with client.stream("GET", url) as response:
                 return response.status_code
 

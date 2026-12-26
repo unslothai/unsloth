@@ -27,7 +27,6 @@ def _valid_max_results(value: Any) -> bool:
 
 
 def load() -> WebSearchSettings:
-    """Raises when the store cannot be read, so a search never ignores the blocked sites."""
     from storage.studio_db import get_app_settings
     from utils.account_context import OWNER, run_as
 
@@ -45,7 +44,7 @@ def load() -> WebSearchSettings:
 def normalize_blocked_sites(values: Iterable[Any]) -> list[str]:
     from core.inference.web_access_policy import normalize_domain
 
-    sites: list[str] = []
+    sites: dict[str, None] = {}
     for value in values:
         raw = str(value or "").strip()
         if not raw:
@@ -57,15 +56,16 @@ def normalize_blocked_sites(values: Iterable[Any]) -> list[str]:
             raise ValueError(
                 f"{raw[:100]!r} is not a website. Use a name like example.com."
             ) from None
-        if site not in sites:
-            sites.append(site)
-    if len(sites) > MAX_BLOCKED_SITES:
-        raise ValueError(f"You can block up to {MAX_BLOCKED_SITES} websites.")
-    return sites
+        sites[site] = None
+        if len(sites) > MAX_BLOCKED_SITES:
+            raise ValueError(f"You can block up to {MAX_BLOCKED_SITES} websites.")
+    return list(sites)
 
 
 def blocked_site_reason(url: str, sites: tuple[str, ...]) -> str | None:
     """Matched in slices: a policy list over _MAX_DOMAINS_PER_LIST refuses every address."""
+    if not sites:
+        return None
     from core.inference.web_access_policy import _MAX_DOMAINS_PER_LIST, check_url_access
 
     for start in range(0, len(sites), _MAX_DOMAINS_PER_LIST):

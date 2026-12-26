@@ -18894,7 +18894,7 @@ def _pinned_netloc(ip: str, port: int | None) -> str:
     return f"{host}:{port}" if port else host
 
 
-def _redirect_hop(
+def _search_url_access(
     url: str,
     website_policy,
     blocked_sites = (),
@@ -19072,7 +19072,7 @@ def _fetch_url_raw(
                         )
                         if refused:
                             return refused, "", ""
-                    hop_error, current_host = _redirect_hop(
+                    hop_error, current_host = _search_url_access(
                         current_url, website_policy, blocked_sites
                     )
                     if hop_error is not None:
@@ -19149,7 +19149,7 @@ def _fetch_url_raw(
                 break
             current_url = refresh_url
             pending_post = None
-            hop_error, current_host = _redirect_hop(current_url, website_policy, blocked_sites)
+            hop_error, current_host = _search_url_access(current_url, website_policy, blocked_sites)
             if hop_error is not None:
                 return hop_error, "", ""
         else:
@@ -20548,13 +20548,13 @@ def _usable_search_results(
     website_policy,
     blocked_sites = (),
 ):
-    from .web_access_policy import check_url_access
     return [
         r
         for r in results
         if isinstance(r, dict)
-        and check_url_access(str(r.get("href") or "").strip(), website_policy)[0]
-        and not web_search_settings.blocked_site_reason(str(r["href"]).strip(), blocked_sites)
+        and not _search_url_access(str(r.get("href") or "").strip(), website_policy, blocked_sites)[
+            0
+        ]
     ]
 
 
@@ -20595,9 +20595,11 @@ _NOT_READ = " is a file in your working folder"
 _SEARCH_NOTE = re.compile(rf"{_NOT_OPENED}|\n\n\S+{_NOT_READ}")
 
 
-def _not_opened(query: str, website_policy) -> str:
-    from .web_access_policy import check_url_access
-
+def _not_opened(
+    query: str,
+    website_policy,
+    blocked_sites = (),
+) -> str:
     match = _ADDRESS_IN_QUERY.search(query)
     if match is None:
         return ""
@@ -20608,7 +20610,7 @@ def _not_opened(query: str, website_policy) -> str:
         address = address[:-1]
     if "://" not in address:
         address = f"https://{address}"
-    if not check_url_access(address, website_policy)[0]:
+    if _search_url_access(address, website_policy, blocked_sites)[0]:
         return ""
     return f'{_NOT_OPENED}{address}. To open it, call web_search with {{"url": "{address}"}}.'
 
@@ -20740,7 +20742,7 @@ def _web_search(
         max_results = settings.max_results
     blocked_sites = settings.blocked_sites
     sweep = None
-    not_opened = _not_opened(query, website_policy) or note
+    not_opened = _not_opened(query, website_policy, blocked_sites) or note
     try:
         from .web_access_policy import check_url_access, scope_search_query
 

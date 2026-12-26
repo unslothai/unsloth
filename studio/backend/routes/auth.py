@@ -536,19 +536,23 @@ async def login(payload: AuthLoginRequest, request: Request) -> Token:
 async def logout(
     request: Request,
     current_subject: str = Depends(get_current_subject_allow_password_change),
-    session_id: Optional[str] = Depends(current_session_id),
     _own_credential: None = Depends(_require_a_credential_of_its_own("Signing out")),
+    session_id: Optional[str] = Depends(current_session_id),
 ) -> Response:
     """Sign out this device. A token from before devices were tracked signs out all of them."""
-    others: list[dict] = []
-    try:
+    from starlette.concurrency import run_in_threadpool
+
+    def sign_out() -> bool:
         if session_id is None:
             storage.revoke_user_refresh_tokens(current_subject, account_id = _key_account_scope())
-        else:
-            storage.revoke_sessions(current_subject, [session_id], account_id = _key_account_scope())
-            others = storage.list_sessions(current_subject)
+            return False
+        storage.revoke_sessions(current_subject, [session_id], account_id = _key_account_scope())
+        return bool(storage.list_sessions(current_subject))
+
+    try:
+        others = await run_in_threadpool(sign_out)
     except Exception:
-        pass
+        others = False
     from state import resumable_streams
     from utils.account_context import current_account_id
 

@@ -49,7 +49,6 @@ def clean_env(monkeypatch):
     monkeypatch.setattr(net, "_stale_server", None)
     _forget_clients()
     yield
-    # The code under test writes os.environ itself; monkeypatch then puts the original values back.
     for name in net._CAPTURED_ENV:
         os.environ.pop(name, None)
     _forget_clients()
@@ -276,3 +275,20 @@ def test_the_connection_test_reports_the_route_it_took(serve, monkeypatch):
     custom("http://127.0.0.1:1")
     answer = client().post("/api/settings/network/test", json = {}).json()
     assert answer["error"] == "Could not connect to the proxy at 127.0.0.1."
+
+
+def test_connection_uses_the_reported_direct_route(monkeypatch):
+    import socket
+    from utils import hub_settings
+
+    destinations = []
+
+    def record(address, *args, **kwargs):
+        destinations.append(address)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(hub_settings, "hugging_face_endpoint", lambda: "https://hub.example")
+    custom("http://proxy.example:8080", ["*.hub.example"])
+    monkeypatch.setattr(socket, "create_connection", record)
+    assert net.test_connection()["via"] == "direct"
+    assert destinations == [("hub.example", 443)]
