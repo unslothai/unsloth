@@ -70,6 +70,27 @@ def test_each_role_is_looked_at():
     assert _render(body, [_turn("system", "S"), _turn("user", "Q")]) == "s:S|u:[text Q]|"
 
 
+def test_calls_and_chats_with_tools_are_looked_at_on_their_own():
+    # Llama 3.2 Vision reads lists, but not in the message that it writes the tools into. Kimi K2 not in calls.
+    body = "{%- if tools or m.tool_calls %}{{- m.content }}{%- else %}" + NATIVE + "{%- endif %}"
+    call = {"type": "function", "function": {"name": "f", "arguments": {}}}
+    row = [_turn("user", "Q"), {**_turn("assistant", "A"), "tool_calls": [call]}]
+    assert _render(body, row) == "u:[text Q]|a:A|"
+    tools = [{"type": "function", "function": {"name": "f", "description": "D", "parameters": {}}}]
+    text = _tokenizer(body).apply_chat_template(row, tools = tools, tokenize = False)
+    assert text == "u:Q|a:A|"
+
+
+def test_an_empty_text_is_text():
+    assert (
+        _render(
+            STRINGS_ONLY["qwen2.5"],
+            [_turn("user", "Q", key = "value"), _turn("assistant", "", key = "value")],
+        )
+        == "u:Q|a:|"
+    )
+
+
 def test_a_chat_with_a_picture_stays_as_it_is():
     picture = _turn("user", "Q")
     picture["content"].append({"type": "image"})
