@@ -243,6 +243,8 @@ export interface GgufVariantsResponse {
   engram_tables?: EngramTableDetail[];
   /** Whether this server's llama.cpp takes --ple; null when there are no tables or no probe. */
   engram_supported?: boolean | null;
+  /** Separate-file drafters the repo or cache has; null when the Hub's list was not available. */
+  drafter_kinds?: string[] | null;
 }
 
 async function parseJsonOrThrow<T>(

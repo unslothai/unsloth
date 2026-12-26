@@ -8198,6 +8198,10 @@ export const ptBR = {
         "Nenhum sidecar DFlash correspondente foi encontrado. Coloque o dflash-*.gguf dele ao lado do modelo e recarregue o modelo.",
       dflashNotFoundRemote:
         "Não foi possível baixar o sidecar DFlash, então este modelo está rodando sem decodificação especulativa. Verifique a rede ou o acesso ao Hugging Face e recarregue-o.",
+      drafterNotPublished:
+        "O repositório deste modelo não tem um drafter {drafter}, então ele está rodando sem decodificação especulativa. Escolha Auto ou outro método de decodificação especulativa.",
+      mtpNotInModel:
+        "Este modelo não tem cabeça MTP nem drafter MTP, então o MTP não é usado. Escolha Auto ou outro método de decodificação especulativa.",
       mtpNotFoundLocal:
         "Este modelo local é compatível com MTP, mas nenhum arquivo de drafter correspondente foi encontrado. Coloque o mtp-*.gguf dele ao lado do modelo ou na pasta MTP e recarregue o modelo.",
       mtpNotFoundRemote:
@@ -8755,6 +8759,7 @@ export const ptBR = {
       fastVerifyHint: "Acelera a decodificação especulativa com verificações mais rápidas dos tokens do drafter. As respostas podem mudar um pouco em relação à decodificação comum, da mesma forma em toda execução. Só vale quando um drafter é carregado; alterar recarrega o modelo.",
       ggufHint: "Geração mais rápida. Automático escolhe a melhor estratégia para o modelo e a plataforma, ou escolha uma para forçá-la. DSpark e DFlash baixam um sidecar de drafter (cerca de 11 GB e 1,5 GB) e trocam VRAM por velocidade; MTP e ngram não mudam a saída.",
       ggufDraftTokensHint: "Máximo de tokens de rascunho por etapa. Deixe em branco para o padrão (2 ou 3, conforme a estratégia e o dispositivo).",
+      noDrafter: "Este modelo não tem um drafter {drafter}.",
     },
     npu: {
       powerSaver: "Economia de energia",

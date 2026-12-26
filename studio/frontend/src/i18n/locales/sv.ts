@@ -8407,6 +8407,10 @@ export const sv = {
         "Ingen matchande DFlash-sidecar hittades. Lägg dess dflash-*.gguf bredvid modellen och läs sedan in modellen igen.",
       dflashNotFoundRemote:
         "DFlash-sidecaren kunde inte hämtas, så modellen körs utan spekulativ avkodning. Kontrollera nätverket eller åtkomsten till Hugging Face och läs sedan in den igen.",
+      drafterNotPublished:
+        "Modellens repository har ingen {drafter}-drafter, så den körs utan spekulativ avkodning. Välj Auto eller en annan metod för spekulativ avkodning.",
+      mtpNotInModel:
+        "Modellen har varken MTP-huvud eller MTP-drafter, så MTP används inte. Välj Auto eller en annan metod för spekulativ avkodning.",
       mtpNotFoundLocal:
         "Den här lokala modellen stöder MTP, men ingen matchande drafterfil hittades. Lägg dess mtp-*.gguf bredvid modellen eller i dess MTP-mapp och läs sedan in modellen igen.",
       mtpNotFoundRemote:
@@ -8963,6 +8967,7 @@ export const sv = {
       fastVerifyHint: "Snabbar upp spekulativ avkodning genom snabbare kontroller av utkastmodellens token. Svaren kan skilja sig något från vanlig avkodning, på samma sätt vid varje körning. Gäller endast när en utkastmodell läses in; en ändring läser in modellen igen.",
       ggufHint: "Snabbare generering. Auto väljer den bästa strategin för modellen och plattformen, eller välj en för att tvinga fram den. DSpark och DFlash laddar ned en separat utkastmodell (cirka 11 GB och 1,5 GB) och byter VRAM mot hastighet; MTP och ngram ändrar inte utdata.",
       ggufDraftTokensHint: "Max antal utkasttoken per steg. Lämna tomt för standard (2 eller 3, beroende på strategi och enhet).",
+      noDrafter: "Modellen har ingen {drafter}-drafter.",
     },
     npu: {
       powerSaver: "Energisparläge",

@@ -182,6 +182,13 @@ class GgufVariantsResponse(BaseModel):
         False,
         description = "Whether Hub metadata was available to resolve the variant's required companion files",
     )
+    drafter_kinds: Optional[List[str]] = Field(
+        None,
+        description = (
+            "Separate-file drafters ('dspark', 'dflash') published in the repo or cached beside "
+            "it; None when the Hub's file list was not available"
+        ),
+    )
     loadable_variants: Optional[List[str]] = Field(
         None,
         description = (

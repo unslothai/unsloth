@@ -8584,6 +8584,10 @@ export const cs = {
         "Nebyl nalezen odpovídající pomocný soubor DFlash. Umístěte soubor dflash-*.gguf vedle modelu a pak model načtěte znovu.",
       dflashNotFoundRemote:
         "Pomocný soubor DFlash se nepodařilo stáhnout, proto tento model běží bez spekulativního dekódování. Zkontrolujte síť nebo přístup k Hugging Face a pak model načtěte znovu.",
+      drafterNotPublished:
+        "Repozitář tohoto modelu neobsahuje drafter {drafter}, proto model běží bez spekulativního dekódování. Zvolte Auto nebo jinou metodu spekulativního dekódování.",
+      mtpNotInModel:
+        "Tento model nemá hlavu MTP ani drafter MTP, proto se MTP nepoužívá. Zvolte Auto nebo jinou metodu spekulativního dekódování.",
       mtpNotFoundLocal:
         "Tento místní model podporuje MTP, ale nebyl nalezen odpovídající soubor návrhového modelu. Umístěte soubor mtp-*.gguf vedle modelu nebo do jeho složky MTP a pak model načtěte znovu.",
       mtpNotFoundRemote:
@@ -9137,6 +9141,7 @@ export const cs = {
       fastVerifyHint: "Zrychlí spekulativní dekódování rychlejší kontrolou tokenů návrhového modelu. Odpovědi se mohou od běžného dekódování mírně lišit, při každém běhu stejně. Uplatní se jen při načtení návrhového modelu; změna vyvolá opětovné načtení.",
       ggufHint: "Rychlejší generování. Automaticky vybere nejlepší strategii pro model a platformu; chcete-li některou vynutit, vyberte ji. DSpark a DFlash stahují pomocný návrhový model (asi 11 GB a 1,5 GB) a vyměňují VRAM za rychlost; MTP a ngram výstup nemění.",
       ggufDraftTokensHint: "Max. počet návrhových tokenů na krok. Ponecháte-li prázdné, použije se výchozí hodnota (2 nebo 3 podle strategie a zařízení).",
+      noDrafter: "Tento model nemá drafter {drafter}.",
     },
     npu: {
       powerSaver: "Úspora energie",

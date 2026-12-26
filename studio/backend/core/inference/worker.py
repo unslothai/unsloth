@@ -2348,6 +2348,10 @@ def run_inference_process(
 
     # audio.cpp workers only proxy to audiocpp_server: never import torch or transformers.
     _audio_cpp_worker = bool(config.get("audio_cpp"))
+    if not _audio_cpp_worker:
+        _ensure_backend_on_path()
+        from utils.hub_http_timeout import install as bound_hub_reads
+        bound_hub_reads()
     apply_gpu_ids(
         config.get("resolved_gpu_ids"),
         backend = config.get("device_backend"),
