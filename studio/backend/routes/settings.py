@@ -4735,6 +4735,8 @@ class LanAccessResponse(BaseModel):
     state: Literal["off", "online", "error"]
     urls: list[str] = []
     public_urls: list[str] = []
+    silent_urls: list[str] = []
+    firewall_program: Optional[str] = None
     error: Optional[str] = None
     auto_start: bool
 
