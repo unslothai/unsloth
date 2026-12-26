@@ -519,6 +519,23 @@ def _load_local_preview_slice(*, dataset_path: Path, train_split: str, preview_s
             dates_as_written = True,
             **load_kwargs,
         )
+        if preview is None and not single_file:
+            from datasets.exceptions import DatasetGenerationError
+
+            # An empty first shard can still leave a usable dataset in the remaining files.
+            try:
+                dataset = load_dataset(
+                    "csv" if suffix == ".csv" else "json",
+                    data_files = [str(path) for path in files],
+                    split = "train",
+                    **csv_as_text_kwargs(files),
+                )
+            except (DatasetGenerationError, ValueError):
+                pass
+            else:
+                total_rows = len(dataset)
+                if total_rows:
+                    return dataset.select(range(min(preview_size, total_rows))), total_rows
         if preview is None:
             raise HTTPException(
                 status_code = 400,
