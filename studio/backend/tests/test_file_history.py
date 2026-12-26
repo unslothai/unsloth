@@ -495,6 +495,7 @@ def test_a_rewind_without_changes_in_an_earlier_wording_reads_no_history(chat, m
         "folder in its place",
         "link",
         "closed folder",
+        "unreadable folder",
         "copy lost",
         "old folder gone",
         "old folder linked",
@@ -526,6 +527,8 @@ def test_an_earlier_wording_that_cannot_go_back_holds_nothing_up(
         docs.symlink_to(tmp_path / "elsewhere", target_is_directory = True)
     elif problem == "closed folder":
         docs.chmod(0o555)
+    elif problem == "unreadable folder":
+        docs.chmod(0o333)
     elif problem == "copy lost":
         os.remove(history._blob_path(hashlib.sha256(b"plan\n").hexdigest()))
     elif problem == "old folder gone":
@@ -544,7 +547,20 @@ def test_an_earlier_wording_that_cannot_go_back_holds_nothing_up(
     assert report["conflicts"] == report["errors"] == []
     if problem != "folder in its place":
         talked = _route_rewind(monkeypatch, ["u2"], hidden_turn_ids = ["u1"], dry_run = True)
-        assert not talked["has_changes"] or problem == "closed folder"
+        assert not talked["has_changes"] or problem in ("closed folder", "unreadable folder")
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason = "needs permissions that bind")
+@pytest.mark.parametrize("locked", ["docs", "docs/deep"])
+def test_a_folder_that_cannot_be_opened_on_the_way_counts_as_locked(tmp_path, locked):
+    (tmp_path / "docs" / "deep").mkdir(parents = True)
+    file_history._require_writable(str(tmp_path), "docs/deep/plan.md")
+    (tmp_path / locked).chmod(0o333)
+    try:
+        with pytest.raises(OSError):
+            file_history._require_writable(str(tmp_path), "docs/deep/plan.md")
+    finally:
+        (tmp_path / locked).chmod(0o755)
 
 
 def test_an_earlier_wording_that_ran_beside_another_chat_stays_as_it_is(chat, monkeypatch):

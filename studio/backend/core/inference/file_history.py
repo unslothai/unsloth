@@ -1223,13 +1223,16 @@ def _require_plain_dir(
 def _require_writable(workdir: str, rel: str) -> None:
     """Fails where ``_safe_write`` would: a link or a locked folder on the way to *rel*."""
     _require_plain_dir(workdir, "the chat's folder")
-    folder = workdir
+    folders = [workdir]
     for part in rel.split("/")[:-1]:
-        if not os.path.lexists(os.path.join(folder, part)):
+        if not os.path.lexists(os.path.join(folders[-1], part)):
             break
-        folder = os.path.join(folder, part)
-        _require_plain_dir(folder, f"'{part}'")
-    if not os.access(folder, os.W_OK | os.X_OK):
+        folders.append(os.path.join(folders[-1], part))
+        _require_plain_dir(folders[-1], f"'{part}'")
+    # Each one is opened for reading on the way.
+    if not all(os.access(folder, os.R_OK | os.X_OK) for folder in folders) or not os.access(
+        folders[-1], os.W_OK
+    ):
         raise OSError(f"'{rel}' cannot be written")
 
 
