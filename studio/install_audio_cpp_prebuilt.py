@@ -1502,6 +1502,14 @@ def _slim_cuda_dlls(llama_bin: Path, major: Optional[int]) -> Optional[list[Path
     return [] if _linux_cuda_runtime_available(major, cufft = False) else None
 
 
+def _refusal_key(tag: str, accel: str) -> str:
+    """ROCm depends on which cards this account may open, so a refusal there ends when that changes."""
+    if accel != "hip":
+        return tag
+    nodes = (n for n in glob.glob("/dev/dri/renderD*") if os.access(n, os.R_OK | os.W_OK))
+    return " ".join([tag, accel, *sorted(nodes)])
+
+
 def _llama_name(accel: str) -> str:
     return "rocm" if accel == "hip" else accel
 
@@ -1543,7 +1551,7 @@ def _try_slim(
                 if server is not None:
                     print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
                     return server
-            if existing.get("slim_refused") == tag:
+            if existing.get("slim_refused") == _refusal_key(tag, accel):
                 return None
         release = _slim_release(repo, tag)
         if release is None:
@@ -1590,9 +1598,9 @@ def _try_slim(
         )
     except SlimSelfTestFailed as exc:
         log(f"the slim package failed its self test ({exc}); using the full package")
-        _REFUSED_SLIM[target] = tag
-        if existing and existing.get("install_kind") != "slim":
-            _write_record(target, {**existing, "slim_refused": tag})
+        _REFUSED_SLIM[target] = _refusal_key(tag, accel)
+        if existing:
+            _write_record(target, {**existing, "slim_refused": _REFUSED_SLIM[target]})
     except Exception as exc:  # noqa: BLE001 - offline, in use, disk full: the full package decides what to report
         log(f"the slim package was not installed ({exc}); using the full package")
     return None
@@ -1933,7 +1941,8 @@ def _install_locked(
         if slim:
             return slim
         existing = read_install_record(target)
-        if vulkan_state and existing.get("accelerator") == "hip" and not force:
+        on_rocm = existing.get("accelerator") == "hip" and not _full_package_requested()
+        if vulkan_state and on_rocm and not force:
             # The slim package of a new release comes a little later: stay on the card until then.
             server = _intact_install(target, existing)
             if server is not None:

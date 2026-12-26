@@ -773,9 +773,13 @@ class AudioCppServer:
     def _move_to_full_package(self, cancel_event: Optional[threading.Event]) -> None:
         """This object and its model id stay, the process changes."""
         slim = self.binary
+        # Before the stop: without the full package, a slim server that refused one request serves the others.
+        full = audio_cpp_full_runtime.full_binary(slim, cancel_event)
+        if self._stopped:
+            raise AudioCppUnavailableError("The audio runtime stopped while serving the request.")
         self._stop_process()
         server = self._start_on(
-            audio_cpp_full_runtime.full_binary(slim, cancel_event),
+            full,
             self.model,
             model_id = self.model_id,
             cancel_event = cancel_event,

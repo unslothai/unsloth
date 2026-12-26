@@ -348,16 +348,34 @@ def test_a_download_that_fails_says_so_and_never_asks_for_another_version(slim, 
     assert "another version" not in str(err.value)
 
 
-def test_a_model_unloaded_while_it_moves_leaves_no_server_behind(slim, monkeypatch):
+@pytest.mark.parametrize("when, started", [("download", 1), ("start", 2)])
+def test_a_model_unloaded_while_it_moves_leaves_no_server_behind(slim, monkeypatch, when, started):
     slim.does("refuse a request")
     server = srv.AudioCppServer.start(_model(), "/models/fake.gguf")
-    real = full_runtime.full_binary
+    owner, name = (
+        (full_runtime, "full_binary") if when == "download" else (srv.AudioCppServer, "_start_on")
+    )
+    real = getattr(owner, name)
 
-    def unload_meanwhile(*args):
+    def unload_meanwhile(*args, **kwargs):
         server.stop()
-        return real(*args)
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(full_runtime, "full_binary", unload_meanwhile)
+    monkeypatch.setattr(owner, name, staticmethod(unload_meanwhile))
     with pytest.raises(srv.AudioCppUnavailableError, match = "stopped"):
         _ask(server)
-    assert len(slim.processes) == 2 and all(p.poll() is not None for p in slim.processes)
+    assert len(slim.processes) == started
+    assert all(p.poll() is not None for p in slim.processes)
+
+
+def test_a_refused_request_without_internet_leaves_the_slim_server_running(slim, monkeypatch):
+    slim.does("refuse a request")
+    (slim.root / "full").rename(slim.root / "away")
+    monkeypatch.setattr(full_runtime, "_download", lambda *a: "network is unreachable")
+    server = srv.AudioCppServer.start(_model(), "/models/fake.gguf")
+    try:
+        with pytest.raises(srv.AudioCppUnavailableError, match = "Check the internet connection"):
+            _ask(server)
+        assert server.alive() and slim.remembered() == []
+    finally:
+        server.stop()

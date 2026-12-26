@@ -364,6 +364,32 @@ def test_a_new_release_before_its_slim_package_stays_on_rocm(rocm):
     assert _on(rocm) == ("slim", "hip", "hip") and rocm.record()["release_tag"] == newer
 
 
+def test_the_full_package_can_be_asked_for_on_rocm(rocm, monkeypatch):
+    rocm.publish_slim()
+    rocm.install("auto")
+    monkeypatch.setenv("UNSLOTH_AUDIO_CPP_PACKAGE", "full")
+    rocm.install("auto")
+    assert _on(rocm) == (None, "cpu", "cpu")
+
+
+def test_rocm_is_tried_again_once_the_account_may_open_the_card(rocm, monkeypatch):
+    nodes = []
+    real = M.glob.glob
+    monkeypatch.setattr(
+        M.glob, "glob", lambda p, **kw: nodes if p.startswith("/dev/dri/") else real(p, **kw)
+    )
+    access = M.os.access
+    monkeypatch.setattr(M.os, "access", lambda p, mode: p in nodes or access(p, mode))
+    rocm.publish_slim()
+    rocm.device = False
+    rocm.install("auto")
+    assert _on(rocm) == (None, "cpu", "cpu")
+    rocm.device = True
+    nodes.append("/dev/dri/renderD128")
+    rocm.install("auto")
+    assert _on(rocm) == ("slim", "hip", "hip")
+
+
 def test_an_nvidia_card_added_later_leaves_rocm(rocm, monkeypatch):
     rocm.publish_slim()
     rocm.install("auto")
@@ -437,6 +463,43 @@ def test_a_failed_self_test_leaves_the_full_package_and_is_not_repeated(host, an
     tag = host.publish_slim(tree = OTHER_TREE)
     host.install()
     assert host.record()["slim_release_tag"] == tag
+
+
+@pytest.mark.parametrize("step", ["the old folder", "the new folder"])
+def test_a_folder_windows_does_not_let_move_leaves_the_full_package(host, monkeypatch, step):
+    host.install()
+    before = _tree_digest(host.root)
+    host.publish_slim()
+    replace, refused = M.os.replace, []
+
+    def locked(src, dst):
+        moved = src if step == "the old folder" else dst
+        if M.Path(moved) == host.root and not refused:
+            refused.append(src)
+            raise PermissionError(13, "Access is denied")
+        return replace(src, dst)
+
+    monkeypatch.setattr(M.os, "replace", locked)
+    host.install()
+    assert refused and _tree_digest(host.root) == before
+    host.install()
+    assert host.record()["install_kind"] == "slim" and (host.root / "full").is_dir()
+
+
+def test_a_slim_install_does_not_download_a_refused_newer_one_again(host):
+    host.publish_slim()
+    host.install()
+    server = _tree_digest(host.root)
+    host.tree = OTHER_TREE
+    host.publish_slim(tree = OTHER_TREE)
+    host.version = RuntimeError("does not start")
+    host.install()
+    assert len(host.downloads) == 1 and host.record()["slim_release_tag"] == SLIM_TAG
+    host.install()
+    assert host.downloads == []
+    assert {k: v for k, v in _tree_digest(host.root).items() if "INFO" not in str(k)} == {
+        k: v for k, v in server.items() if "INFO" not in str(k)
+    }
 
 
 def test_a_running_server_is_never_replaced(host, monkeypatch):
