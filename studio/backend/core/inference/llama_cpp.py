@@ -17020,7 +17020,7 @@ def _x86_64_windows_or_wsl() -> bool:
     return _x86_64_windows() or (_is_wsl() and _x86_64_linux_or_windows())
 
 
-# In WSL2, 8,192 tokens more than this plans still wrote at 0.56 times the speed with shared picture buffers.
+# In WSL2, plans with 8,192 more tokens than this still wrote at 0.56x the speed with shared picture buffers.
 _QWEN4_WHOLE_WSL_HELD_MIB = 703
 
 
