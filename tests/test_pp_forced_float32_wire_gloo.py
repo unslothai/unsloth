@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PP over a forced float32 model: stages get back their sender's 16-bit dtype off the float32 wire (gpt-oss
-style upcasting layers keep float32). gloo world of 2 vs single-process grad accumulation."""
-
 import multiprocessing
 import os
 
@@ -79,7 +76,7 @@ def _case_forced(rank, world, tmp, arch, upcast, schedule):
     try:
         loss = float(pp.step(ids, labels))
         error = None
-    except Exception as exc:  # the failure on main: float32 input against bf16 weights
+    except Exception as exc:
         loss, error = None, f"{type(exc).__name__}: {exc}"[:400]
     grads = {n: p.grad.float() for n, p in model.named_parameters() if p.grad is not None}
     eval_loss = None
@@ -191,7 +188,6 @@ def test_pp2_forced_float32_matches_one_process(arch, upcast, schedule):
 
 
 def test_pp2_bf16_model_without_force_does_not_restore(monkeypatch):
-    """A 16-bit model that is not forced sends its own dtype: no store round trip, nothing to restore."""
     monkeypatch.delenv("UNSLOTH_FORCE_FLOAT32", raising = False)
     model = base.build(base.QWEN3, layers = 2).to(torch.bfloat16)
     parts = ppn._find_parts(model)

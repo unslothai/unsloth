@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Timers must not report 0.0s when unmeasured, double-count snapshot_download, or stay installed."""
-
 from __future__ import annotations
 
 import sys
@@ -21,7 +19,6 @@ from phase_timers import FetchTimer  # noqa: E402
 
 @pytest.fixture
 def hub(monkeypatch):
-    """A stand-in `huggingface_hub` with the two entry points the timer wraps."""
     module = types.ModuleType("huggingface_hub")
     module.hf_hub_download = lambda *a, **k: ""
     module.snapshot_download = lambda *a, **k: ""
@@ -30,7 +27,6 @@ def hub(monkeypatch):
 
 
 def test_an_unattached_timer_reports_none_not_zero(monkeypatch):
-    """Unattached timer reports None, not 0.0, which looks like a warm cache and hides a fault."""
     monkeypatch.setitem(sys.modules, "huggingface_hub", types.ModuleType("huggingface_hub"))
     monkeypatch.delitem(sys.modules, "transformers.utils.hub", raising = False)
     timer = FetchTimer().install()
@@ -65,9 +61,6 @@ def test_a_real_download_is_timed_and_sized(hub, tmp_path):
 
 
 def test_nested_calls_are_not_counted_twice(hub, tmp_path):
-    """`snapshot_download` calls `hf_hub_download` per file. Without the depth
-    counter the inner calls add their own seconds again, and the phase can
-    report more download time than it lasted."""
     blob = tmp_path / "f.bin"
     blob.write_bytes(b"y" * 10)
 
@@ -115,7 +108,6 @@ def test_a_raising_download_still_restores_the_module(hub):
 
 
 def test_the_split_never_reports_a_negative_weight_load(hub, tmp_path):
-    """Same clock; rounding can put the fetch a tenth past the phase; never report negative."""
     blob = tmp_path / "f.bin"
     blob.write_bytes(b"z")
 
@@ -132,11 +124,9 @@ def test_the_split_never_reports_a_negative_weight_load(hub, tmp_path):
 
 
 def test_no_alias_of_a_hub_download_is_left_unwrapped(monkeypatch):
-    """Every module alias of a hub download must be wrapped, or sharded fetches go untimed."""
     real_hub = types.ModuleType("huggingface_hub")
     real_hub.hf_hub_download = lambda *a, **k: ""
     real_hub.snapshot_download = lambda *a, **k: ""
-    # Exactly what `from huggingface_hub import snapshot_download` produces.
     alias = types.ModuleType("transformers.utils.hub")
     alias.hf_hub_download = real_hub.hf_hub_download
     alias.snapshot_download = real_hub.snapshot_download
@@ -167,7 +157,7 @@ def test_no_alias_of_a_hub_download_is_left_unwrapped(monkeypatch):
 
 
 def _render(report: dict) -> str:
-    """The real renderer, loaded by path: `.github/scripts` is not a package."""
+    """Loaded by path because `.github/scripts` is not a package."""
     import importlib.util
 
     path = ROOT / ".github" / "scripts" / "kaggle_t4_ci" / "report.py"
@@ -178,8 +168,6 @@ def _render(report: dict) -> str:
 
 
 def test_the_job_summary_shows_the_split_it_was_added_to_answer():
-    """A number that only reaches `launch_result.json` answers nobody: reading it
-    means downloading the evidence artifact, which is not where anyone looks."""
     rendered = _render(
         {
             "label": "control",
@@ -199,8 +187,6 @@ def test_the_job_summary_shows_the_split_it_was_added_to_answer():
 
 
 def test_an_unattached_timer_is_not_rendered_as_a_zero_second_fetch():
-    """The failure the instrument was built around, at the reporting layer: a
-    timer that never attached must not read as 'the download took no time'."""
     rendered = _render(
         {
             "label": "control",
@@ -218,7 +204,6 @@ def test_an_unattached_timer_is_not_rendered_as_a_zero_second_fetch():
 
 
 def test_every_leg_ships_the_module():
-    """Every leg must ship phase_timers.py or the timer measures nothing; LEGS covers new legs."""
     sys.path.insert(0, str(ROOT / ".github" / "scripts"))
     from kaggle_t4_ci.legs import LEGS
 
@@ -227,7 +212,6 @@ def test_every_leg_ships_the_module():
 
 
 def test_the_payload_actually_calls_the_timer():
-    """A module shipped and never used is coverage that does nothing."""
     src = (PAYLOAD / "run_t4_smoke.py").read_text(encoding = "utf-8")
     assert "from phase_timers import FetchTimer" in src
     assert "with FetchTimer() as fetch_timer:" in src

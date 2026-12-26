@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""merge_and_unload() on a 4-bit or 8-bit model leaves bitsandbytes codes, which 16-bit and GGUF exports must decode."""
+"""merge_and_unload() on 4/8-bit leaves bitsandbytes codes that 16-bit and GGUF exports must decode."""
 
 import glob
 import json

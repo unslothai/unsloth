@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma / Gemma2 inputs are scaled by sqrt(hidden_size) exactly once, on every transformers version."""
-
 import types
 
 import pytest
@@ -55,7 +53,7 @@ def test_detection_tracks_installed_transformers(arch):
 
 
 def _tiny_checkpoint(path, repo):
-    # The hub tiny Gemma uses head_dim 2, which no xformers kernel takes, so widen heads.
+    # The hub tiny Gemma's head_dim 2 fits no xformers kernel, so widen heads.
     from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
     config = AutoConfig.from_pretrained(repo)

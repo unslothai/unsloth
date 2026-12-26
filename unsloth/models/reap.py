@@ -106,7 +106,6 @@ def _moe_parts(module, num_experts):
 
 
 def _find_layers(model, num_experts):
-    """(owner, layers): the ModuleList of decoder layers holding the MoE blocks and its parent."""
     best, stacks = None, set()
     for name, module in model.named_modules():
         layers = getattr(module, "layers", None)
@@ -146,7 +145,7 @@ def _layer_moe(layer, num_experts):
 
 
 def _check_weights(experts, router, layer_name):
-    # The router recursively: HunYuan / AfMoE keep its Linear in a child module (bnb would quantize it).
+    # Recurse into the router: HunYuan / AfMoE keep its Linear in a child module.
     for owner, kind, recurse in ((experts, "experts", False), (router, "router", True)):
         for name, p in owner.named_parameters(recurse = recurse):
             if not p.is_floating_point() or p.element_size() < 2 or p.is_meta:
@@ -191,7 +190,6 @@ def _text_tokenizer(tokenizer):
 
 
 def _calibration_ids(dataset, tokenizer, num_samples, max_seq_length):
-    """Token id lists, truncated to ``max_seq_length`` like llm-compressor's tokenize step."""
     text_tokenizer = _text_tokenizer(tokenizer)
     chat = tokenizer if getattr(tokenizer, "chat_template", None) else text_tokenizer
     if dataset is None:
@@ -210,7 +208,7 @@ def _calibration_ids(dataset, tokenizer, num_samples, max_seq_length):
         if "input_ids" in row:
             sample = list(row["input_ids"])
             mask = row.get("attention_mask")
-            if mask is not None:  # padded pretokenized rows: keep the real tokens only
+            if mask is not None:
                 sample = [t for t, m in zip(sample, list(mask)) if m]
             sample = sample[:max_seq_length]
         else:
@@ -257,7 +255,7 @@ def _to(
     device,
     memo = None,
 ):
-    """Moves nested tensors; ``memo`` keeps tensors shared across layers (rotary tables) shared."""
+    """``memo`` keeps tensors shared across layers (rotary tables) shared."""
     if torch.is_tensor(obj):
         if memo is None:
             return obj.to(device, non_blocking = True)
@@ -274,7 +272,7 @@ def _to(
 
 
 def _tensor_bytes(obj, seen = None):
-    """Bytes of the distinct tensors nested in ``obj`` (masks shared by every layer count once)."""
+    """Tensors shared by several layers (masks) count once."""
     seen = set() if seen is None else seen
     if torch.is_tensor(obj):
         if id(obj) in seen:
@@ -338,9 +336,7 @@ def _hidden(out):
 
 
 def _collective_device():
-    """(device, accumulation dtype) for a collective on the current process group: CUDA for NCCL,
-    CPU for gloo, else the current accelerator (HCCL on Ascend, XCCL on Intel XPU). MPS, XPU and
-    NPU have no (or slow) float64, so they accumulate in float32 like ``_Saliency.add``."""
+    """(device, accumulation dtype) for a collective; float32 where float64 is missing or slow."""
     backend = str(torch.distributed.get_backend())
     if "nccl" in backend:
         device = torch.device("cuda", torch.cuda.current_device())
@@ -354,13 +350,11 @@ def _collective_device():
     return device, torch.float64 if device.type in ("cuda", "cpu") else torch.float32
 
 
-# Written next to a pruned checkpoint saved by reap_prune(..., save_directory).
 REAP_PROVENANCE_FILE = "unsloth_reap.json"
 
 
 def _stream_in(layer, device):
-    """``(device the layer runs on, whether it was moved)``: a CPU-resident layer (not under
-    accelerate hooks) is moved to ``device`` for its turn."""
+    """Moves a CPU-resident layer to ``device``, unless accelerate hooks manage it; returns (device, moved)."""
     layer_device = _layer_device(layer, device)
     if layer_device.type == "cpu" and device.type != "cpu" and not hasattr(layer, "_hf_hook"):
         layer.to(device)
@@ -369,8 +363,7 @@ def _stream_in(layer, device):
 
 
 def _ranks_agree(error, what):
-    """Every rank learns whether any rank failed ``what``, so all stop together instead of some
-    waiting in a later collective. Re-raises this rank's own error. No-op without a process group."""
+    """If any rank failed ``what``, all ranks raise together, so none waits in a later collective."""
     dist = torch.distributed
     if not (dist.is_available() and dist.is_initialized()) or dist.get_world_size() < 2:
         if error is not None:
@@ -386,7 +379,7 @@ def _ranks_agree(error, what):
 
 
 class _Saliency:
-    """Running sum of ``gate * ||expert output||`` and routed-token count per expert (float64)."""
+    """Running sum of ``gate * ||expert output||`` and routed-token count per expert."""
 
     def __init__(self, num_experts):
         self.num_experts = num_experts
@@ -451,8 +444,7 @@ def _retained(saliency, n_drop, n_drop_per_group, n_group):
 @torch.no_grad()
 def _prune_block(block, experts, router, retained, num_experts):
     index = torch.tensor(retained, dtype = torch.long)
-    # Experts on dim 0; anything per expert inside the router (HunYuan `gate.wg`, AfMoE `router.gate`,
-    # Ernie's [1, E] `moe_statics` bias); the block's own expert biases.
+    # Experts are on dim 0; router tensors may hold them on the last dim (Ernie's [1, E] `moe_statics` bias).
     targets = [(experts, None)] + [(m, None) for m in router.modules()]
     targets.append((block, ("e_score_correction_bias", "expert_bias")))
     for module, only in targets:
@@ -566,8 +558,7 @@ class _ExpertsTap:
 
 
 def _residual_split(layer, block):
-    """(norm, block) when the layer ends ``residual + block(norm(residual))`` so a pruned layer's
-    output can be rebuilt from the residual alone; verified bitwise per layer before use."""
+    """The norm when the layer may end ``residual + block(norm(residual))``; the caller must verify it."""
     norm = getattr(layer, "post_attention_layernorm", None)
     if (
         isinstance(norm, nn.Module)
@@ -579,8 +570,7 @@ def _residual_split(layer, block):
 
 
 def _resolve_dataset(dataset, tokenizer):
-    """The calibration rows to read: a DatasetDict's train (or only) split. Raises when text rows
-    come without a tokenizer. Data dependent, so it runs where every rank agrees on failures."""
+    """Raises on bad data, so call it where every rank agrees on failures."""
     if isinstance(dataset, dict):
         # load_dataset(...) without split= gives a DatasetDict, which iterates its split names.
         if "train" in dataset or len(dataset) == 1:
@@ -590,14 +580,13 @@ def _resolve_dataset(dataset, tokenizer):
                 f"Unsloth: REAP got a dataset with the splits {sorted(dataset)}; pass one of them, "
                 "e.g. `dataset['validation']`."
             )
-    # Text (name or None) is checked here; other rows as read, since streams have no columns.
+    # Only a missing or named dataset is checked here; other rows are checked as read, since streams have no columns.
     if (dataset is None or isinstance(dataset, str)) and tokenizer is None:
         raise ValueError("Unsloth: REAP needs a tokenizer unless the dataset has `input_ids`.")
     return dataset
 
 
 def _model_parallel_layout(model):
-    """Name of a model-parallel layout (expert / tensor / pipeline / FSDP / sequence), else None."""
     distributed = getattr(getattr(model, "config", None), "distributed_config", None)
 
     def field(name):
@@ -624,8 +613,7 @@ def _model_parallel_layout(model):
 
 
 def _has_unmerged_adapters(model):
-    # PEFT < 0.19 leaves `peft_config` on the model after `merge_and_unload`, so look for modules whose
-    # class (or a base, as for custom LoRA layers) comes from PEFT: PeftModel, tuners, adapter wrappers.
+    # PEFT < 0.19 leaves `peft_config` on the model after `merge_and_unload`, so look for PEFT classes.
     return any(
         (cls.__module__ or "").split(".", 1)[0] == "peft"
         for module in model.modules()
@@ -647,34 +635,7 @@ def reap_prune(
     offload_hidden_states = None,
     save_directory = None,
 ):
-    """Prune ``sparsity`` of the routed experts in every MoE layer with REAP, in place.
-
-    Mirrors llm-compressor's ``REAPPruningModifier`` (same saliency ``S_j = mean(g_j * ||f_j||)``,
-    selection and layer-by-layer calibration), on Unsloth's fused MoE kernels.
-
-    Args:
-        model: a 16-bit MoE model (e.g. from ``FastLanguageModel.from_pretrained(..., load_in_4bit = False)``),
-            before ``get_peft_model`` or after merging LoRA.
-        tokenizer: tokenizer or processor, used to format and tokenize calibration text.
-        sparsity: fraction of experts removed per MoE layer, in (0, 1).
-        dataset: Hugging Face dataset name, ``datasets`` dataset, or list of strings / token id lists.
-            Rows may carry ``input_ids``, ``text``, ``messages`` or ``conversations``.
-            Defaults to llm-compressor's REAP example dataset ``mlabonne/open-perfectblend``.
-        num_calibration_samples: number of calibration rows.
-        max_seq_length: truncation length per row.
-        max_batch_tokens: padded tokens per calibration batch.
-        report_path: optional ``.json`` file for ``{layer name: [kept expert ids]}``.
-        device: device layers run on; layers stored on the CPU are moved there one at a time.
-        offload_hidden_states: keep calibration activations on the CPU (default: only when they
-            would take more than a quarter of the free GPU memory).
-        save_directory: also save the pruned model (and tokenizer) here and load later merges from
-            it. Needed before ``get_peft_model`` when the LoRA model will be saved merged or to GGUF,
-            since those rebuild the base weights from the checkpoint on disk.
-
-    Returns:
-        The pruned model. ``model.config`` carries the new expert count, so ``save_pretrained``,
-        ``save_pretrained_merged`` and GGUF export write the smaller model.
-    """
+    """Prune ``sparsity`` of the experts per MoE layer in place; set ``save_directory`` if a LoRA will be saved merged."""
     if not 0.0 < float(sparsity) < 1.0:
         raise ValueError(f"Unsloth: REAP sparsity must be in (0, 1), got {sparsity}.")
     if _has_unmerged_adapters(model):
@@ -694,7 +655,7 @@ def reap_prune(
         )
     layout = _model_parallel_layout(model)
     if layout is not None:
-        # Each rank would hold a slice of the experts (or, pipelined, other layers); plain DP is fine.
+        # Each rank would hold a slice of the experts (or, pipelined, other layers).
         raise RuntimeError(
             f"Unsloth: REAP does not support {layout} models. Load the model on one device (or with "
             "`device_map`, or plain data parallel) to prune it."
@@ -709,8 +670,7 @@ def reap_prune(
     n_group = _first_attr(configs, ("n_group", "num_expert_group"))
     topk_group = _first_attr(configs, ("topk_group", "top_k_group"))
     if n_group is not None and n_group > 1 and topk_group is None:
-        # The router still splits experts into groups; pruning them globally would shift the
-        # group boundaries. A lone topk_group (or n_group 1) routes ungrouped.
+        # The router still splits experts into groups; pruning them globally would shift the group boundaries.
         raise ValueError(
             f"Unsloth: REAP found n_group = {n_group} but no topk_group in the config, so it cannot "
             "prune per router group."
@@ -718,7 +678,7 @@ def reap_prune(
     if n_group is None or n_group <= 1 or topk_group is None:
         n_group = topk_group = None
 
-    # Calibration runs each decoder stack alone on right padded text, which needs causal attention.
+    # Calibration runs on right padded text without a mask, which needs causal attention.
     if getattr(model, "_unsloth_slow_diffusion", False) or any(
         getattr(c, "use_bidirectional_attention", None) == "all"
         or str(getattr(c, "model_type", "")).startswith("diffusion")
@@ -932,8 +892,7 @@ def reap_prune(
                         tap = _ExpertsTap(
                             experts, saliency, post if isinstance(post, nn.Linear) else None
                         )
-                        # Pass 2 recomputes the layer output, so pass 1 stops right after the experts
-                        # (not under accelerate hooks, whose post-forward offload must run).
+                        # Pass 1 stops after the experts (pass 2 recomputes the output) unless accelerate's offload hooks must run.
                         tap.stop = not any(hasattr(m, "_hf_hook") for m in layer.modules())
                         hook = None
                         if norm is not None:
@@ -1013,9 +972,7 @@ def reap_prune(
             )
         raise
     finally:
-        # Through train(), not only the flag: Int4PackedLinear syncs its quant_state there and
-        # PreTrainedModel re-kernelizes under use_kernels. modules() is parent-first, so the children's
-        # own calls undo each recursion; the flags then cover a child shared by two parents.
+        # Call train(), not only set the flag: Int4PackedLinear syncs its quant_state there.
         for module, training in modes:
             module.train(training)
         for module, training in modes:

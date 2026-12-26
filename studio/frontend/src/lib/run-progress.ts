@@ -3,7 +3,6 @@
 
 import { useLayoutEffect, useState } from "react";
 
-/** A running job's progress, outside the page's state so a step redraws only the parts that show it. */
 export interface RunProgress<T> {
   get(): T | null;
   set(next: T | null | ((previous: T | null) => T | null)): void;
@@ -30,7 +29,7 @@ export function createRunProgress<T extends object>(): RunProgress<T> {
   };
 }
 
-/** `read` must be stable and return a primitive or the progress itself. */
+/** `read` must be stable; return primitives or the progress. */
 export function useRunProgress<T, R extends object | string | number | boolean | null>(
   progress: RunProgress<T>,
   read: (current: T | null) => R,

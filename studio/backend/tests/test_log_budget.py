@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Expected log counts come from a formula over poll period and dedup window, not from a recorded run."""
-
 from __future__ import annotations
 
 import sys
@@ -11,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-# Make the import work regardless of pytest's rootdir.
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -28,10 +25,7 @@ def _classes_present(paths) -> dict[str, list[str]]:
 
 
 class TestClassificationClosure:
-    """Guard B. The registry and the middleware's own sets must describe the same world."""
-
     def test_every_classified_path_is_in_a_scenario(self):
-        """Each classified poll path needs a scenario, or the budget never sees its volume."""
         classified = set()
         for attr in (
             "_QUIET_POLL_PATHS",
@@ -54,7 +48,7 @@ class TestClassificationClosure:
         )
 
     def test_every_polled_path_has_exactly_one_class(self):
-        """Unlisted paths default to NORMAL; each fast-polled path needs an explicit class."""
+        """Unlisted paths default to NORMAL; fast-polled ones need an explicit class."""
         offenders = {
             path
             for path, (period, _provenance) in session.ALL_POLLS.items()
@@ -88,8 +82,6 @@ class TestClassificationClosure:
 
 
 class TestVolumeEnvelope:
-    """Guard A. How much the app writes, and whether it honours its own windows."""
-
     @pytest.mark.parametrize(
         "label, polls, duration, envelope",
         [
@@ -136,7 +128,7 @@ class TestVolumeEnvelope:
         ],
     )
     def test_each_path_matches_its_class_formula(self, label, polls, duration, monkeypatch):
-        """Exact counts, not a ceiling: a broken suppression rule cannot pass by going quiet."""
+        """Exact counts, so broken suppression cannot pass by going quiet."""
         result = replay.replay(hmod, monkeypatch, polls, duration)
         counts = Counter(result.capture.paths())
 
@@ -159,7 +151,7 @@ class TestVolumeEnvelope:
         )
 
     def test_the_liveness_burst_collapses_to_one_bucket(self, monkeypatch):
-        """Five liveness paths share one line; assert the bucket total, not the winner."""
+        """Liveness paths share one line, so assert the bucket total, not the winner."""
         liveness = {
             path: value
             for path, value in session.IDLE_POLLS.items()

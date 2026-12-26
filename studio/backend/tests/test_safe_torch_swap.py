@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""safe_torch_swap drops what was first imported with the stand-in torch, and nothing else."""
-
 import sys
 import types
 
@@ -15,7 +13,7 @@ NAMES = ("transformers.swap_probe", "transformers.swap_probe_plain")
 
 @pytest.fixture
 def after_swap():
-    """Set up before safe_torch_swap, so its checks run after that fixture has cleaned up."""
+    """Set up before safe_torch_swap, so checks run after its cleanup."""
     package = types.ModuleType("transformers.swap_probe_package")
     package._class_to_module = {}
     sys.modules[package.__name__] = package

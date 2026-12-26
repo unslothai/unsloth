@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan VAE tiled decode with its spatial tiles split across two CUDA cards; bitwise the stock tiled decode.
-
-Only the stock ``AutoencoderKLWan.tiled_decode`` body is mirrored (AST fingerprint). Automatic placement lends only an
-idle same-model card. ``UNSLOTH_VIDEO_VAE_MULTIGPU=0`` disables (``force``: any selected card under Automatic)."""
+"""Mirrors the stock AutoencoderKLWan.tiled_decode across two CUDA cards, bitwise equal to it."""
 
 from __future__ import annotations
 
@@ -25,14 +22,13 @@ from .stop_pacing import StopRequested, stop_before_calls
 
 ENV = "UNSLOTH_VIDEO_VAE_MULTIGPU"
 _ATTR = "_unsloth_vae_multigpu"
-# ast.unparse of AutoencoderKLWan.tiled_decode's body without its docstring (diffusers 0.42.1 and 0.43.0).
+# Hash of AutoencoderKLWan.tiled_decode's body without docstring (diffusers 0.42.1 and 0.43.0).
 _KNOWN_BODIES = frozenset({"3b78672ea534d444"})
-# Partner reserved MiB = weights + fixed + per-tile-px, times a margin. Fitted on Kaggle 2x T4, Wan 2.2 TI2V 5B
-# fp16 1280x704x49: 256x256 tiles peaked 2656 MiB reserved, 704x496 6370 MiB.
+# Partner reserved MiB = weights + fixed + per-tile-px, times a margin; fitted on Wan 2.2 TI2V 5B fp16.
 _WORKING_FIXED_MIB = 169
 _WORKING_MIB_PER_TILE_PX = 3714 / 283648  # (6370 - 2656) MiB over (704 * 496 - 256 * 256) px
 _NEED_MARGIN = 1.25
-_FITTED_FRAMES = 49  # the clip length the line was fitted at
+_FITTED_FRAMES = 49
 
 
 def enabled() -> bool:
@@ -40,7 +36,7 @@ def enabled() -> bool:
 
 
 def body_fingerprint(fn: Any) -> Optional[str]:
-    """Hash of a function's statements (docstring, signature and annotations ignored); None when unreadable."""
+    """Docstring, signature and annotations are ignored; None when unreadable."""
     try:
         tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
     except Exception:  # noqa: BLE001
@@ -64,7 +60,6 @@ def _stock_tiled_decode(vae: Any) -> Any:
 
 
 def eligible(vae: Any) -> Optional[str]:
-    """None when the split can mirror this VAE's tiled decode, else why not."""
     if type(vae).__name__ != "AutoencoderKLWan":
         return f"{type(vae).__name__} is not the Wan VAE"
     stock = _stock_tiled_decode(vae)
@@ -77,7 +72,7 @@ def eligible(vae: Any) -> Optional[str]:
 
 
 def _hooked(vae: Any) -> Optional[str]:
-    """A VAE whose weights move under hooks (offload) cannot be copied as it is."""
+    """A VAE whose weights move under offload hooks cannot be copied as it is."""
     for name, sub in vae.named_modules():
         if (
             getattr(sub, "_hf_hook", None) is not None
@@ -88,7 +83,7 @@ def _hooked(vae: Any) -> Optional[str]:
 
 
 def _automatic_partner(vae: Any, partner: int) -> tuple[Optional[int], str]:
-    """Automatic (no gpu_ids) lends only an idle same-model card, sized via nvidia-smi so no CUDA context opens on it."""
+    """Automatic lends only an idle same-model card, sized via nvidia-smi so no CUDA context opens on it."""
     from .diffusion_multigpu import DeviceProbe, automatic_partner, current_selection, probe_devices
 
     selection = current_selection()
@@ -198,7 +193,7 @@ def stats(pipe: Any) -> Optional[dict]:
 
 @contextlib.contextmanager
 def stop_scope(vae: Any, check_cancel: Any):
-    """While open, a split decode of ``vae`` also stops on the partner card. The caller hooks ``vae.decoder`` itself."""
+    """While open, a split decode of vae also stops on the partner card; the caller hooks vae.decoder itself."""
     state = getattr(vae, "__dict__", {}).get(_ATTR)
     if state is None:
         yield
@@ -241,7 +236,7 @@ def _without_hooks(vae: Any):
 
 
 def _partner_free_mib(torch: Any, partner: int) -> int:
-    """Free MiB on the partner card, counting the caching allocator's reusable blocks (the CFG copy's activations)."""
+    """Counts the caching allocator's reusable blocks as free."""
     free, _total = torch.cuda.mem_get_info(partner)
     try:
         from .diffusion_memory import cuda_reusable_cache_bytes
@@ -252,8 +247,7 @@ def _partner_free_mib(torch: Any, partner: int) -> int:
 
 
 def _extra_frames_mib(vae: Any, z: Any, tile_px: int) -> float:
-    """Decoded frames the partner keeps beyond the fitted 49: every partner tile holds its whole clip (the per-frame
-    list plus its concatenation) until the blend."""
+    """Every partner tile holds its whole clip until the blend, so frames beyond the fitted 49 cost extra."""
     try:
         _, _, latent_frames, height, width = z.shape
         ratio = int(getattr(vae.config, "scale_factor_temporal", None) or 4)
@@ -279,7 +273,6 @@ def need_mib(vae: Any, z: Any = None) -> int:
 
 
 def _cuda_autocast_state() -> tuple:
-    """(enabled, dtype) of the calling thread's CUDA autocast."""
     import torch
     try:
         return torch.is_autocast_enabled("cuda"), torch.get_autocast_dtype("cuda")
@@ -302,7 +295,7 @@ def _source_map(src: Any, copy: Any) -> dict:
 
 
 def _rebound(value: Any, mapping: dict, seen: dict) -> Any:
-    """``value`` with captured source modules / tensors swapped for the copy's, recursively."""
+    """Swaps captured source modules and tensors for the copy's, recursively."""
     import functools as _ft
 
     key = id(value)
@@ -334,7 +327,7 @@ def _rebound(value: Any, mapping: dict, seen: dict) -> Any:
     elif isinstance(value, types.FunctionType):
         if not any(id(item) in mapping for item in _captured(value, set())):
             return value
-        # Built before rebinding captures, so self-referencing closures get the new function; shared cells stay shared.
+        # Built before rebinding captures, so self-referencing closures get the new function.
         cells = value.__closure__ or ()
         closure = []
         filled = []
@@ -369,7 +362,7 @@ def _rebound(value: Any, mapping: dict, seen: dict) -> Any:
 
 
 def _rebind_forwards(src: Any, copy: Any) -> int:
-    """Rebuild speed-path instance forwards (closures over source modules) against the copy's modules."""
+    """Speed-path instance forwards close over source modules, so the copy needs its own."""
     mapping = _source_map(src, copy)
     seen: dict = {}
     moved = 0
@@ -448,7 +441,7 @@ def _stray_tensors(module: Any, device: Any) -> list:
 
 
 def _partner_reserve_mib(torch: Any, partner: int, free_mib: int) -> int:
-    """Reserve kept free on the partner, re-read at decode time: headroom can shrink after the load."""
+    """Re-read at decode time: headroom can shrink after the load."""
     from .diffusion_multigpu import _replica_reserve_mib
 
     try:
@@ -470,9 +463,27 @@ _STICKY_CUDA_ERRORS = (
 )
 
 
+# As PyTorch names the errors that end CUDA for the process; the native engines' logs word them differently.
+CARD_LOST_NEEDLES = (
+    "cudaerrorillegaladdress",
+    "cudaerrorlaunchtimeout",
+    "cudaerrorassert",
+    "cudaerrorhardwarestackerror",
+    "cudaerrorillegalinstruction",
+    "cudaerrormisalignedaddress",
+    "cudaerrorinvalidaddressspace",
+    "cudaerrorinvalidpc",
+    "cudaerrorlaunchfailure",
+    "hiperrorlaunchfailure",
+)
+CARD_LOST_DETAIL = (
+    "The graphics driver stopped Studio's work on the card, and the card stays unusable until Studio is started "
+    "again. Restart Studio, then try again."
+)
+
+
 def sticky_cuda_error(exc: Optional[BaseException]) -> bool:
-    """True for a CUDA error that poisons the context (an illegal address, a device-side assert): every later call on
-    it fails too, so a one-card retry cannot succeed. Out-of-memory and ordinary failures are not sticky."""
+    """True for CUDA errors that poison the context, so a one-card retry cannot succeed; out-of-memory is not one."""
     seen = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
@@ -496,8 +507,7 @@ _PARTNER_TILE_MIN = 256
 
 
 def _selection_automatic() -> bool:
-    """Whether the load's selection is Automatic placement. Read at install (the load): the selection is a context
-    variable of the load and is not set on the render thread that runs the decode."""
+    """Read at install: the selection is a context variable that is not set on the render thread."""
     try:
         from .diffusion_multigpu import current_selection
         selection = current_selection()
@@ -507,9 +517,7 @@ def _selection_automatic() -> bool:
 
 
 def partner_tiles_enabled(automatic: bool) -> bool:
-    """Partner-sized tiles when the stock-size split does not fit the partner: on under Automatic placement (the
-    CFG copy leaves the partner too little for the stock tiles), ``UNSLOTH_VIDEO_VAE_PARTNER_TILES=1`` also for an
-    explicit card pick, ``=0`` off. Never used when the stock-size split fits."""
+    """Under Automatic placement the CFG copy leaves the partner too little memory for stock tiles."""
     raw = (os.environ.get(PARTNER_TILES_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no"):
         return False
@@ -519,8 +527,7 @@ def partner_tiles_enabled(automatic: bool) -> bool:
 
 
 def partner_sized_tiles(vae: Any, z: Any, usable_mib: int) -> Optional[tuple]:
-    """(min_h, stride_h, min_w, stride_w): the largest tiles (the larger side shrunk first, 32 px steps, the stock
-    64 px blend overlap, 256 px floor) whose split need fits ``usable_mib`` on the partner, or None."""
+    """(min_h, stride_h, min_w, stride_w) of the largest tiles whose split fits usable_mib, or None."""
     h = int(vae.tile_sample_min_height)
     w = int(vae.tile_sample_min_width)
     saved = tuple(getattr(vae, a) for a in _TILE_ATTRS)
@@ -585,7 +592,7 @@ def _try_split(vae: Any, z: Any, state: dict, logger: Any) -> tuple[Optional[Any
             resized = partner_sized_tiles(vae, z, free - reserve)
             limit = state.get("resized_oom_px")
             if resized is not None and limit is not None and resized[0] * resized[2] >= limit:
-                resized = None  # this size (or a larger one) ran out of memory before: one card
+                resized = None  # This size or a larger one ran out of memory before.
         if resized is None:
             return None, (
                 f"cuda:{partner} has {free} MiB free ({reserve} MiB kept free), the copy needs ~{need}"
@@ -603,7 +610,6 @@ def _try_split(vae: Any, z: Any, state: dict, logger: Any) -> tuple[Optional[Any
             raise  # the context is lost: a one-card retry would fail on its first kernel
         what = "split"
         if resized is not None:
-            # the stock-size split never fitted: the one-card stock decode is what ran before partner tiles
             what = f"partner-sized split {resized}"
             state["resized_failures"] = int(state.get("resized_failures") or 0) + 1
             if _is_oom(exc):
@@ -633,10 +639,7 @@ def _is_oom(exc: BaseException) -> bool:
 def _cleanup(
     torch: Any, on_cuda: bool, caller: Any, side: Any, partner: Any, decoded: dict, box: dict
 ) -> Optional[BaseException]:
-    """Every cleanup step runs even if an earlier one raised; returns the first error.
-
-    Both streams are waited for before freeing (Kaggle 2x T4: without it the next decode hit an illegal memory
-    access); after a failed wait nothing is released to the driver."""
+    """Both streams are waited for before freeing: without it the next decode hit an illegal memory access."""
     failures: list = []
 
     def step(fn: Any) -> bool:
@@ -656,7 +659,7 @@ def _cleanup(
     if on_cuda:
         import gc
 
-        # the copy sits in reference cycles; without collect ~2.7 GiB stays on the partner (Kaggle 2x T4)
+        # The copy sits in reference cycles; without collect its memory stays on the partner.
         step(gc.collect)
         if waited:
 
@@ -674,8 +677,7 @@ def split_tiled_decode(
     partner: Any,
     replica: Any = None,
 ) -> Any:
-    """Stock ``AutoencoderKLWan.tiled_decode`` (diffusers 0.42 / 0.43) with tiles alternating between ``vae`` and a copy
-    on ``partner`` (own stream); every cross-card copy is ordered by explicit stream waits."""
+    """AutoencoderKLWan.tiled_decode (diffusers 0.42 / 0.43) split over two cards; stream waits order the copies."""
     import torch
 
     from diffusers.models.autoencoders.autoencoder_kl_wan import unpatchify
@@ -740,7 +742,7 @@ def split_tiled_decode(
             cache = getattr(module, "_feat_map", None)
             module.clear_cache()
             if isinstance(cache, list):
-                cache.clear()  # the traceback of a Stop still holds the list (1.8 GiB per card at 1280x704)
+                cache.clear()  # The traceback of a Stop still holds the list.
 
     home = z.device
     partner = torch.device(partner) if not isinstance(partner, torch.device) else partner
@@ -784,7 +786,6 @@ def split_tiled_decode(
                         with _without_hooks(vae):
                             copy = build_replica(vae, partner)
                     _rebind_forwards(vae, copy)
-                    # checked before releasing the caller, so no source tiles are wasted
                     stray = _stray_tensors(copy, partner)
                     if stray:
                         raise RuntimeError(
@@ -811,7 +812,7 @@ def split_tiled_decode(
     worker = threading.Thread(
         target = partner_run, args = (coords[1::2],), name = "unsloth-vae-split", daemon = True
     )
-    # Source decode starts after the copy exists: otherwise the copy clones live causal caches (_feat_map).
+    # The source decode waits for the copy, which would otherwise clone live causal caches (_feat_map).
     copied = threading.Event()
     worker.start()
     raised: Optional[BaseException] = None

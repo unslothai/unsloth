@@ -240,6 +240,15 @@ test("a curated row takes its parameter count from whichever listing has it", ()
   assert.equal(map.get(id).meta, "2B · Safetensors");
 });
 
+test("a listing's parameter count wins over the catalog's", () => {
+  const id = "unsloth/whisper-small";
+  const map = rowData({
+    catalogSeedRows: [{ id, totalParams: 1e9 }],
+    results: [{ id, totalParams: 2e9 }],
+  });
+  assert.equal(map.get(id).meta, "2B · Safetensors");
+});
+
 test("a curated row found by typing keeps the size the Hub reports", () => {
   const id = "unsloth/whisper-small";
   const map = rowData({

@@ -29,8 +29,10 @@ import httpx
 import numpy as np
 
 from utils import gpu_stop
+from utils.hidden_cuda import hidden_cuda
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+from utils.windows_power import full_speed_without_window
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -482,15 +484,20 @@ class LlamaServerBackend:
         return None
 
     @staticmethod
+    def cached_model_path(model: str) -> str | None:
+        desired = config.effective_gguf_repo_for_embedding_model(model)
+        path = LlamaServerBackend._resolve_local_gguf(model)
+        path = path or LlamaServerBackend._planned_family_path(model, desired)
+        return path or LlamaServerBackend._resolve_cached_gguf(desired)
+
+    @staticmethod
     def cached_pooling(model: str) -> str | None:
         """Pooling of the cached GGUF, found offline; None until the file is known. Lookup follows
         the loader's local, planned, variant order so identity never reads another family."""
         try:
-            desired = config.effective_gguf_repo_for_embedding_model(model)
-            path = LlamaServerBackend._resolve_local_gguf(model)
-            path = path or LlamaServerBackend._planned_family_path(model, desired)
-            path = path or LlamaServerBackend._resolve_cached_gguf(desired)
+            path = LlamaServerBackend.cached_model_path(model)
             if path is None:
+                desired = config.effective_gguf_repo_for_embedding_model(model)
                 try:
                     from utils.embedding_model_settings import get_stored_download_pending
                     download_pending = get_stored_download_pending(model)
@@ -794,7 +801,7 @@ class LlamaServerBackend:
         # Not else: a macOS CPU start still has to blank the devices.
         if not use_gpu:
             # Blank devices so a CUDA build stays on CPU and reserves no VRAM.
-            env["CUDA_VISIBLE_DEVICES"] = ""
+            env["CUDA_VISIBLE_DEVICES"] = hidden_cuda()
             # HIP ignores CUDA_VISIBLE_DEVICES when HIP_VISIBLE_DEVICES is set; leave ROCR mask alone (#7624).
             env["HIP_VISIBLE_DEVICES"] = "-1"
             # A stale LLAMA_ARG_DEVICE/MAIN_GPU naming a hidden device makes llama.cpp exit, not fall back.
@@ -943,6 +950,7 @@ class LlamaServerBackend:
         )
         self._process = proc
         self._on_gpu = use_gpu
+        full_speed_without_window(proc)
         # macOS child_popen_kwargs() is empty: only the crash record reaps a force-quit child.
         adopt_pid(proc.pid)
         # Recheck after recording the pid: the latch may have been set after the gate above.

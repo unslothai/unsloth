@@ -1,23 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-export type GeminiThoughtReplayPart = {
+type ReplayPart = {
   text: string;
   thoughtSignature?: string;
 };
 
-export type PositionedGeminiThoughtReplayPart = GeminiThoughtReplayPart & {
+type PositionedReplayPart = ReplayPart & {
   afterToolCalls: number;
 };
 
-export type GeminiAnswerReplayPart = {
-  text: string;
-  thoughtSignature?: string;
-};
-
-export type PositionedGeminiAnswerReplayPart = GeminiAnswerReplayPart & {
-  afterToolCalls: number;
-};
+export type GeminiThoughtReplayPart = ReplayPart;
+export type PositionedGeminiThoughtReplayPart = PositionedReplayPart;
+export type GeminiAnswerReplayPart = ReplayPart;
+export type PositionedGeminiAnswerReplayPart = PositionedReplayPart;
 
 export type GeminiContinuationReplayTurn = {
   text: string;
@@ -50,20 +46,11 @@ export function appendGeminiThoughtReplayPart(
   thoughtSignature: string | undefined,
   afterToolCalls: number,
 ): void {
-  const latestPart = parts.at(-1);
-  if (
-    !thoughtSignature &&
-    !latestPart?.thoughtSignature &&
-    latestPart?.afterToolCalls === afterToolCalls
-  ) {
-    latestPart.text += text;
-    return;
-  }
-  parts.push({
-    text,
-    ...(thoughtSignature ? { thoughtSignature } : {}),
+  appendGeminiAnswerReplayPart(
+    parts,
+    { text, ...(thoughtSignature ? { thoughtSignature } : {}) },
     afterToolCalls,
-  });
+  );
 }
 
 export function pinGeminiTextThoughtSignature<T extends { type: string }>(
@@ -106,10 +93,10 @@ export function appendGeminiAnswerReplayPart(
 function replayPlacement<T extends { type: string }>(
   parts: T[],
   afterToolCalls: number,
+  targets: readonly string[],
 ): { targetIndex: number; insertIndex: number } {
   let toolCallsSeen = 0;
-  let reasoningIndex = -1;
-  let textIndex = -1;
+  const lastOf = targets.map(() => -1);
   let insertIndex = parts.length;
   for (let index = 0; index < parts.length; index += 1) {
     const type = parts[index].type;
@@ -119,95 +106,63 @@ function replayPlacement<T extends { type: string }>(
       }
       toolCallsSeen += 1;
     } else if (toolCallsSeen === afterToolCalls) {
-      if (type === "reasoning") {
-        reasoningIndex = index;
-      } else if (type === "text") {
-        textIndex = index;
-      }
+      const target = targets.indexOf(type);
+      if (target !== -1) lastOf[target] = index;
       insertIndex = index + 1;
     }
   }
   return {
-    targetIndex: reasoningIndex === -1 ? textIndex : reasoningIndex,
+    targetIndex: lastOf.find((index) => index !== -1) ?? -1,
     insertIndex,
   };
+}
+
+/** `targets` in order of preference; a round without one gets an empty part of the first. */
+function pinReplayParts<T extends { type: string }>(
+  parts: T[],
+  replayParts: PositionedReplayPart[],
+  key: "_google_thought_parts" | "_google_answer_parts",
+  targets: readonly string[],
+): T[] {
+  const byToolRound = new Map<number, ReplayPart[]>();
+  for (const { afterToolCalls, text, thoughtSignature } of replayParts) {
+    const round = byToolRound.get(afterToolCalls) ?? [];
+    round.push({ text, ...(thoughtSignature ? { thoughtSignature } : {}) });
+    byToolRound.set(afterToolCalls, round);
+  }
+  for (const [afterToolCalls, replayMetadata] of byToolRound) {
+    const { targetIndex, insertIndex } = replayPlacement(parts, afterToolCalls, targets);
+    if (targetIndex === -1) {
+      parts.splice(insertIndex, 0, {
+        type: targets[0],
+        text: "",
+        [key]: replayMetadata,
+      } as unknown as T);
+    } else {
+      parts[targetIndex] = {
+        ...parts[targetIndex],
+        [key]: replayMetadata,
+      } as T;
+    }
+  }
+  return parts;
 }
 
 export function pinGeminiThoughtReplayParts<T extends { type: string }>(
   parts: T[],
   thoughtParts: PositionedGeminiThoughtReplayPart[],
 ): T[] {
-  if (thoughtParts.length === 0) {
-    return parts;
-  }
-  const byToolRound = new Map<number, GeminiThoughtReplayPart[]>();
-  for (const { afterToolCalls, text, thoughtSignature } of thoughtParts) {
-    const round = byToolRound.get(afterToolCalls) ?? [];
-    round.push({ text, ...(thoughtSignature ? { thoughtSignature } : {}) });
-    byToolRound.set(afterToolCalls, round);
-  }
-  for (const [afterToolCalls, replayMetadata] of byToolRound) {
-    const { targetIndex, insertIndex } = replayPlacement(parts, afterToolCalls);
-    if (targetIndex === -1) {
-      parts.splice(insertIndex, 0, {
-        type: "reasoning",
-        text: "",
-        _google_thought_parts: replayMetadata,
-      } as unknown as T);
-    } else {
-      parts[targetIndex] = {
-        ...parts[targetIndex],
-        _google_thought_parts: replayMetadata,
-      } as T;
-    }
-  }
-  return parts;
+  return pinReplayParts(parts, thoughtParts, "_google_thought_parts", ["reasoning", "text"]);
 }
 
 export function pinGeminiAnswerReplayParts<T extends { type: string }>(
   parts: T[],
   answerParts: PositionedGeminiAnswerReplayPart[],
 ): T[] {
-  if (answerParts.length === 0) return parts;
-  const byToolRound = new Map<number, GeminiAnswerReplayPart[]>();
-  for (const { afterToolCalls, text, thoughtSignature } of answerParts) {
-    const round = byToolRound.get(afterToolCalls) ?? [];
-    round.push({ text, ...(thoughtSignature ? { thoughtSignature } : {}) });
-    byToolRound.set(afterToolCalls, round);
-  }
-  for (const [afterToolCalls, replayMetadata] of byToolRound) {
-    let toolCallsSeen = 0;
-    let targetIndex = -1;
-    let insertIndex = parts.length;
-    for (let index = 0; index < parts.length; index += 1) {
-      const type = parts[index].type;
-      if (type === "tool-call") {
-        if (toolCallsSeen === afterToolCalls) insertIndex = index;
-        toolCallsSeen += 1;
-      } else if (toolCallsSeen === afterToolCalls) {
-        if (type === "text") targetIndex = index;
-        insertIndex = index + 1;
-      }
-    }
-    if (targetIndex === -1) {
-      parts.splice(insertIndex, 0, {
-        type: "text",
-        text: "",
-        _google_answer_parts: replayMetadata,
-      } as unknown as T);
-    } else {
-      parts[targetIndex] = {
-        ...parts[targetIndex],
-        _google_answer_parts: replayMetadata,
-      } as T;
-    }
-  }
-  return parts;
+  return pinReplayParts(parts, answerParts, "_google_answer_parts", ["text"]);
 }
 
-export function parseGeminiThoughtReplayParts(
-  value: unknown,
-): GeminiThoughtReplayPart[] {
+function parseReplayParts(value: unknown): ReplayPart[] {
   if (!Array.isArray(value)) {
     return [];
   }
@@ -231,26 +186,27 @@ export function parseGeminiThoughtReplayParts(
   });
 }
 
+export function parseGeminiThoughtReplayParts(
+  value: unknown,
+): GeminiThoughtReplayPart[] {
+  return parseReplayParts(value);
+}
+
 export function parseGeminiAnswerReplayParts(
   value: unknown,
 ): GeminiAnswerReplayPart[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((entry) => {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
-    const record = entry as Record<string, unknown>;
-    if (typeof record.text !== "string") return [];
-    const thoughtSignature = record.thoughtSignature;
-    if (
-      thoughtSignature !== undefined &&
-      (typeof thoughtSignature !== "string" || !thoughtSignature)
-    ) {
-      return [];
-    }
-    return [{
-      text: record.text,
-      ...(typeof thoughtSignature === "string" ? { thoughtSignature } : {}),
-    }];
-  });
+  return parseReplayParts(value);
+}
+
+function collectReplayParts(
+  content: readonly unknown[] | undefined,
+  read: (part: ReplayableMessagePart) => ReplayPart[],
+): ReplayPart[] {
+  return (content ?? []).flatMap((part) =>
+    part && typeof part === "object" && !Array.isArray(part)
+      ? read(part as ReplayableMessagePart)
+      : [],
+  );
 }
 
 export function geminiThoughtReplayParts(
@@ -262,14 +218,7 @@ export function geminiThoughtReplayParts(
 export function collectGeminiThoughtReplayParts(
   content: readonly unknown[] | undefined,
 ): GeminiThoughtReplayPart[] {
-  if (!content) {
-    return [];
-  }
-  return content.flatMap((part) =>
-    part && typeof part === "object" && !Array.isArray(part)
-      ? geminiThoughtReplayParts(part as ReplayableMessagePart)
-      : [],
-  );
+  return collectReplayParts(content, geminiThoughtReplayParts);
 }
 
 export function geminiAnswerReplayParts(
@@ -281,12 +230,7 @@ export function geminiAnswerReplayParts(
 export function collectGeminiAnswerReplayParts(
   content: readonly unknown[] | undefined,
 ): GeminiAnswerReplayPart[] {
-  if (!content) return [];
-  return content.flatMap((part) =>
-    part && typeof part === "object" && !Array.isArray(part)
-      ? geminiAnswerReplayParts(part as ReplayableMessagePart)
-      : [],
-  );
+  return collectReplayParts(content, geminiAnswerReplayParts);
 }
 
 function parseGeminiContinuationReplayTurn(
@@ -401,11 +345,12 @@ export function geminiContinuationReplayEntries(
   ]);
 }
 
-export function withGeminiThoughtReplayParts(
+function withReplayParts(
   extraContent: unknown,
-  thoughtParts: GeminiThoughtReplayPart[],
+  key: "thought_parts" | "answer_parts",
+  parts: ReplayPart[],
 ): unknown {
-  if (thoughtParts.length === 0) {
+  if (parts.length === 0) {
     return extraContent;
   }
   const extra =
@@ -424,7 +369,7 @@ export function withGeminiThoughtReplayParts(
     ...extra,
     google: {
       ...google,
-      thought_parts: thoughtParts.map((part) => ({
+      [key]: parts.map((part) => ({
         text: part.text,
         ...(part.thoughtSignature ? { thought_signature: part.thoughtSignature } : {}),
       })),
@@ -432,27 +377,16 @@ export function withGeminiThoughtReplayParts(
   };
 }
 
+export function withGeminiThoughtReplayParts(
+  extraContent: unknown,
+  thoughtParts: GeminiThoughtReplayPart[],
+): unknown {
+  return withReplayParts(extraContent, "thought_parts", thoughtParts);
+}
+
 export function withGeminiAnswerReplayParts(
   extraContent: unknown,
   answerParts: GeminiAnswerReplayPart[],
 ): unknown {
-  if (answerParts.length === 0) return extraContent;
-  const extra =
-    extraContent && typeof extraContent === "object" && !Array.isArray(extraContent)
-      ? (extraContent as Record<string, unknown>)
-      : {};
-  const google =
-    extra.google && typeof extra.google === "object" && !Array.isArray(extra.google)
-      ? (extra.google as Record<string, unknown>)
-      : {};
-  return {
-    ...extra,
-    google: {
-      ...google,
-      answer_parts: answerParts.map((part) => ({
-        text: part.text,
-        ...(part.thoughtSignature ? { thought_signature: part.thoughtSignature } : {}),
-      })),
-    },
-  };
+  return withReplayParts(extraContent, "answer_parts", answerParts);
 }

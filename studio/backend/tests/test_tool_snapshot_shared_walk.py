@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A python or terminal call with file history on walks its folder once per boundary, and that one
-walk gives the files card and the history exactly what their own walks gave."""
-
 import os
 import random
 import sys
@@ -20,7 +17,6 @@ from core.inference.tools import execute_tool
 
 
 def _reference_walk(workdir, history = False):
-    """The single-view walk as it stood before views were shared, kept here as the oracle."""
     snapshot = {}
     if not workdir or not os.path.isdir(workdir):
         return snapshot
@@ -150,7 +146,7 @@ def test_a_call_with_history_lists_each_folder_once_per_boundary(chat, monkeypat
     real_walk, listed = os.walk, []
 
     def counting_walk(top, *args, **kwargs):
-        # tools.os is os: skip the sandbox's own pre-launch scan (seatbelt / bwrap), same on main.
+        # tools.os is os: count only walks from tools, not the sandbox's own pre-launch scan.
         counted = sys._getframe(1).f_globals.get("__name__") == tools.__name__
         return _counted(real_walk(top, *args, **kwargs), counted)
 
@@ -163,7 +159,7 @@ def test_a_call_with_history_lists_each_folder_once_per_boundary(chat, monkeypat
     monkeypatch.setattr(tools.os, "walk", counting_walk)
     file_history.set_turn("chat-1", "u1")
     code = "open('out.txt', 'w').write('x')"
-    # Forward slashes and quotes: the terminal tool runs bash on Windows too, which eats backslashes.
+    # The terminal tool runs bash, on Windows too, which eats backslashes.
     _exe = sys.executable.replace(os.sep, "/")
     args = {"code": code} if tool == "python" else {"command": f'"{_exe}" -c "{code}"'}
     result = execute_tool(tool, args, session_id = "s")

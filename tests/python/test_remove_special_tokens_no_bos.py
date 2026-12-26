@@ -1,9 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 import ast
 from pathlib import Path
 
 
 def _load_remove_special_tokens():
-    # Load without importing unsloth, which needs unsloth_zoo / a GPU.
+    # Avoid importing unsloth, which needs unsloth_zoo / a GPU.
     source = Path(__file__).parents[2] / "unsloth" / "chat_templates.py"
     tree = ast.parse(source.read_text(encoding = "utf-8"))
     funcs = [

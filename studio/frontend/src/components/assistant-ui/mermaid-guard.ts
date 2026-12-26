@@ -26,7 +26,6 @@ const CSS_FETCH = /url|image|cross-fade|element\s*\(|@import|\\|&/i;
 
 const COMMENT_LINE = /^[^\S\n]*%%(?!\{).*$/gm;
 
-// Sequence details can import unseen page-element JSON.
 const DETAILS_LINE = /^[^\S\n]*details\b[^:\n[({]*:.*$/gim;
 const SEQUENCE = /^[^\S\n]*sequenceDiagram\b/m;
 
@@ -40,7 +39,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// Lexer ambiguity requires scanning every overlapping opener.
 function shapeDataBlocks(source: string): { start: number; end: number; body: string }[] {
   const blocks: { start: number; end: number; body: string }[] = [];
   if (!source.includes("@{")) return blocks;
@@ -73,21 +71,18 @@ function shapeDataBlocks(source: string): { start: number; end: number; body: st
   return blocks;
 }
 
-// Mermaid displays this as @ without opening shape data.
 const INERT_OPENER = "#64;{";
 
-// Overlapping blocks can require quadratic parsing; cap total body bytes.
+// Overlapping blocks can parse quadratically; cap total body bytes.
 const PARSE_BUDGET = 1 << 20;
 
-// Mermaid deletes every %%{...}%% before parsing, so directives between "@" and "{" still open shape data.
-// One lazy body spans a whole row: a repeated group doubles the time per directive.
+// One lazy body per row: a repeated group doubles the time per directive.
 const DIRECTIVE_OPENER = /@[^\S\n]*%%\{[\s\S]*?\}%%[^\S\n]*(?=\{)/g;
 
 function withoutRemoteShapeImages(source: string): string {
   let current = source.replace(DIRECTIVE_OPENER, "@");
   let budget = PARSE_BUDGET;
   for (let pass = 0; pass < 8; pass++) {
-    // Preserve offsets and prevent comment quotes/openers from hiding later blocks.
     const scanned = current.replace(COMMENT_LINE, (line) => " ".repeat(line.length));
     const fetching: { start: number; end: number; replaced: string }[] = [];
     for (const block of shapeDataBlocks(scanned)) {
@@ -131,13 +126,10 @@ function parsedShapeData(text: string): unknown {
 }
 
 function withoutRemoteImage(rawBody: string): string | null {
-  // Mermaid replaces #code; references before parsing, so they can spell the key.
   const body = rawBody.replace(DIRECTIVE, "").replace(CHAR_REF, (_ref, code: string) => {
     const point = code[0].toLowerCase() === "x" ? parseInt(code.slice(1), 16) : Number(code);
     return point <= 0x10ffff ? String.fromCodePoint(point) : "";
   });
-  // Use Mermaid's YAML semantics so escaped keys are decoded. A newline inside a quoted value is folded
-  // into <br/>, which turns the block into a one-line flow mapping, so read it both ways.
   const readings = [
     body.includes("\n") ? parsedShapeData(`${body}\n`) : undefined,
     parsedShapeData(`{\n${body}\n}`),
@@ -147,7 +139,7 @@ function withoutRemoteImage(rawBody: string): string | null {
     (doc) => isRecord(doc) && "img" in doc && !(typeof doc.img === "string" && INLINE_IMAGE.test(doc.img)),
   );
   if (fetching === undefined) {
-    // Neither reading names a fetching img, but a quoted key or value may still hide one: fail closed.
+    // A quoted key or value may still hide a fetching img: fail closed.
     const keyed = readings.some((doc) => isRecord(doc) && "img" in doc);
     return !keyed && /["']\s*img\s*["']?\s*:|img\s*:\s*["']?\s*(?!data:)[a-z/\\]/i.test(body) ? "" : null;
   }
@@ -166,7 +158,6 @@ function withoutRemoteIcon(json: string): string | null {
   }
   if (!isRecord(properties) || typeof properties.icon !== "string") return null;
   const icon = properties.icon.trim();
-  // @id refers to an element already on the page.
   if (icon.startsWith("@") || INLINE_IMAGE.test(icon)) return null;
   const rest = Object.fromEntries(Object.entries(properties).filter(([key]) => key !== "icon"));
   return ` ${JSON.stringify(rest)}`;
@@ -201,7 +192,6 @@ export function stripRemoteDiagramImages(source: string): string {
   if (SEQUENCE.test(scanned)) out = out.replace(DETAILS_LINE, "");
   const midLine = MIDLINE_STYLE.test(scanned.replace(DIRECTIVE, ""));
   const stateLabels = STATE_DIAGRAM.test(scanned.replace(FRONT_MATTER, "").replace(DIRECTIVE, ""));
-  // Quotes, descriptions and unfinished CSS can carry lexer state across lines.
   let quoteFree = true;
   return out
     .replace(DIRECTIVE, (block) => (STYLE_FETCH.test(block) ? "" : block))
