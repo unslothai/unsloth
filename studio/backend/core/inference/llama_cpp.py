@@ -32491,7 +32491,15 @@ class LlamaCppBackend:
             self._last_fit_spill_bytes = None
             if not fits(0):
                 priced = self._last_fit_spill_bytes is not None
-                return 0 if cpu_build and priced else unfit
+                if cpu_build and priced:
+                    return 0
+                others = self._other_sized_cache_mib()
+                if others and avail is not None:
+                    # It pages only once the prompt caches of the other loaded models are full: no cache here.
+                    pools[0]["avail_mib"] = avail + others
+                    if fits(0):
+                        return 0
+                return unfit
             low, high = 0, _LLAMA_CACHE_RAM_DEFAULT_MIB - 1
             while low < high:
                 mid = (low + high + 1) // 2
@@ -55819,6 +55827,8 @@ class LlamaCppBackend:
                                     self._fit_derived_load_mode(
                                         **{
                                             **_fit_load_mode_kwargs,
+                                            # Not the RAM that the other loaded models' prompt caches may still take.
+                                            "avail_mib": self._host_ram_budget_mib(),
                                             "host_only_bytes": _fit_load_mode_kwargs[
                                                 "host_only_bytes"
                                             ]
