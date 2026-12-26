@@ -16,17 +16,18 @@ export function nameFor(text: string): string {
 }
 
 const TILE_LENGTH = 500;
+const inOneLine = (text: string) => text.trim().split(/\s+/).join(" ");
 const asListed = (text: string) =>
-  [...text.trim().split(/\s+/).join(" ")]
-    .slice(0, TILE_LENGTH)
-    .join("")
-    .trimEnd();
+  [...inOneLine(text)].slice(0, TILE_LENGTH).join("").trimEnd();
 
 export const savedAs = (entries: readonly PromptEntry[], text: string) => {
-  const wanted = asListed(text);
-  return wanted
-    ? entries.find((entry) => asListed(entry.text) === wanted)
-    : undefined;
+  const wanted = inOneLine(text);
+  if (!wanted) return undefined;
+  const same = entries.find((entry) => inOneLine(entry.text) === wanted);
+  // Only a text as long as a tile's (one less where the cut fell on a space) may be a shortened one.
+  const length = [...wanted].length;
+  if (same || length < TILE_LENGTH - 1 || length > TILE_LENGTH) return same;
+  return entries.find((entry) => asListed(entry.text) === wanted);
 };
 
 export function savedFor(

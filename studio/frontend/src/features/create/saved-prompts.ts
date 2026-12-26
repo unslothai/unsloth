@@ -130,10 +130,17 @@ export async function savePromptOf(item: LibraryItem) {
   if (!text || !kind) return;
   const store = useSavedPrompts.getState();
   if (!store.loaded) await store.load();
-  if (savedAs(useSavedPrompts.getState().entries, text)) {
+  let whole = text;
+  try {
+    if (item.media?.promptCut) whole = await fullPrompt(item);
+  } catch (error) {
+    failed("Could not save the prompt", error);
+    return;
+  }
+  if (savedAs(useSavedPrompts.getState().entries, whole)) {
     toast("Already in your saved prompts");
     return;
   }
-  if (await store.save(text, kind, item.id))
+  if (await store.save(whole, kind, item.id))
     toast("Prompt saved", { description: "Find it in Ideas, under Saved." });
 }

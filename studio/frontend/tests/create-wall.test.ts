@@ -18,7 +18,7 @@ import type { LibraryItem } from "../src/features/library/api.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 register("./bundler-resolver.mjs", import.meta.url);
-const { pastPromptItems, tileMembers, wallItems, wallPrompt, wallRatio, wallStacks } =
+const { pastPromptItems, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
   await import("../src/features/create/wall-items.ts");
 
 const item = (id: string, extra: Partial<LibraryItem> = {}) =>
@@ -207,6 +207,24 @@ test("a song's tile acts on every stem that is still there", () => {
     "audio:2",
   ]);
   assert.deepEqual(ids(tileMembers(library[3], library)), ["audio:x"]);
+});
+
+test("dragging a song down takes the stems it would leave in front", () => {
+  const stem = (id: string, createdAt: number) =>
+    item(id, { createdAt, audio: { groupId: "song" } as LibraryItem["audio"] });
+  const library = [
+    stem("audio:1", 5),
+    stem("audio:2", 4),
+    item("audio:x", { createdAt: 3 }),
+    item("audio:y", { createdAt: 2 }),
+    stem("audio:3", 1),
+  ];
+  const [song] = wallStacks(wallItems(library), true);
+  assert.deepEqual(tileMoves(song, "audio:y", library), [
+    ["audio:1", "audio:y"],
+    ["audio:2", "audio:1"],
+  ]);
+  assert.deepEqual(tileMoves(song, null, library), [["audio:1", null]]);
 });
 
 test("up in an empty prompt walks back through what was made, each prompt once", () => {

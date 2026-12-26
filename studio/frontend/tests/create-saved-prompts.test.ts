@@ -88,3 +88,10 @@ test("a saved prompt shows the picture it came from, or the latest made with it"
   );
   assert.equal(pictureOf(entry("b", { text: "a cat" }), items), undefined);
 });
+
+test("long prompts that only start the same are two prompts", () => {
+  const start = "word ".repeat(150);
+  const entries = [entry("one", { text: `${start}one` })];
+  assert.equal(savedAs(entries, `${start}two`), undefined);
+  assert.equal(savedAs(entries, `${start}one`)?.id, "one");
+});

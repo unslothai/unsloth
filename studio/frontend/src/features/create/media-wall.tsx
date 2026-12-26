@@ -32,7 +32,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { stackMoves } from "@/features/images/lib/edit-stacks";
 import {
   downloadLibraryItems,
   editLibraryImage,
@@ -96,6 +95,7 @@ import {
 import {
   type WallMedia,
   tileMembers,
+  tileMoves,
   wallMedia,
   wallName,
   wallRatio,
@@ -910,13 +910,7 @@ export function MediaWall({
       if (cue.id === from || order[at] === from) return;
       const stack = stacks.find(({ item }) => item.id === from);
       if (!stack) return;
-      void moveOnWall(
-        stackMoves(
-          { image: stack.item, versions: stack.versions } as never,
-          rest[at - 1] ?? null,
-          stacks.flatMap(({ versions }) => versions.map(({ id: v }) => v)),
-        ),
-      );
+      void moveOnWall(tileMoves(stack, rest[at - 1] ?? null, all));
     },
   });
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { editStacks } from "@/features/images/lib/edit-stacks";
+import { editStacks, stackMoves } from "@/features/images/lib/edit-stacks";
 import type { LibraryItem } from "@/features/library";
 import { matchesSearch, searchTerms } from "@/lib/search-match";
 
@@ -144,3 +144,33 @@ export const tileMembers = (
     ? items.filter((other) => other.audio?.groupId === group && !other.archived)
     : [item];
 };
+
+/** A tile's versions and stems that would be left in front of its new place go with it, or one would show there. */
+export function tileMoves(
+  { item, versions }: WallStack,
+  afterId: string | null,
+  items: readonly LibraryItem[],
+) {
+  const shelf = items
+    .filter(
+      ({ id, source, archived }) =>
+        wallMedia(id) === wallMedia(item.id) &&
+        source === "generated" &&
+        !archived,
+    )
+    .sort((a, b) => placeOf(b) - placeOf(a));
+  const mine = new Set(
+    versions.flatMap((version) =>
+      tileMembers(version, shelf).map(({ id }) => id),
+    ),
+  );
+  const rest = shelf.filter(({ id }) => mine.has(id) && id !== item.id);
+  return stackMoves(
+    {
+      image: { id: item.id, sources: null },
+      versions: [item, ...rest].map(({ id }) => ({ id, sources: null })),
+    },
+    afterId,
+    shelf.map(({ id }) => id),
+  );
+}
