@@ -1779,11 +1779,8 @@ def replica_need_mib(
     activations: bool = True,
 ) -> int:
     """Excludes _replica_reserve_mib; activations=False for user selections, priced later on the real shape."""
-    weights = sum(
-        t.numel() * t.element_size() for t in (*module.parameters(), *module.buffers())
-    ) // (1 << 20)
     return (
-        int(weights)
+        _module_mib(module)
         + (replica_activation_mib(module, tokens) if activations else 0)
         + max(0, replica_working_mib(module) - _REPLICA_BASE_RESERVE_MIB)
     )
@@ -3914,7 +3911,26 @@ def build_replica(module: Any, device: Any) -> Any:
     from .diffusion_attention import track_rocm_flash_replica
 
     track_rocm_flash_replica(module, replica, device)
+    _set_up_int8_kernels(replica, device)
     return replica
+
+
+def _set_up_int8_kernels(replica: Any, device: Any) -> None:
+    """INT8 kernels are chosen per card: not set up for its own card, the copy runs PyTorch's slower path."""
+    from loggers import get_logger
+
+    from . import diffusion_int8_gemm as gemm
+
+    marked = [m.__dict__ for m in replica.modules() if gemm._REC in m.__dict__]
+    if not marked or device.type != "cuda":
+        return
+    logger = get_logger(__name__)
+    try:
+        exact = any(d.get(gemm._EXACT) for d in marked)
+        with _device_context(device):
+            gemm.install(replica, logger, device = device, exact = exact)
+    except Exception as exc:  # noqa: BLE001 - the copy keeps the slower path
+        logger.warning("diffusion.multigpu: no INT8 kernels for the copy on %s (%s)", device, exc)
 
 
 def _copy_module(module: Any, device: Any) -> Any:
