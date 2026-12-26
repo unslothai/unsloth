@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""cleanup_memory clears the GPU cache only when something was loaded since the last clear."""
-
 from __future__ import annotations
 
 import sys
@@ -58,7 +56,7 @@ def test_fresh_backend_skips_the_clear_and_a_started_load_restores_it(backend, t
     assert clears == []
     ok, _ = b.load_checkpoint(str(tmp_path / "missing"))
     assert ok is False
-    assert clears == []  # load_checkpoint's own cleanup on a fresh backend
+    assert clears == []
     assert b.cleanup_memory() is True
     assert clears == [1]  # a load started (and failed) since the last clear
     assert b.cleanup_memory() is True

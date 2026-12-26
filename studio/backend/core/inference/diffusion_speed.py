@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in speed modes off/eager/default/max (off by default); TF32 and cudnn.benchmark are process-
-wide, restore at unload; torch imported lazily"""
+"""TF32 and cudnn.benchmark are process-wide: callers must restore them at unload."""
 
 from __future__ import annotations
 
@@ -69,7 +68,6 @@ def _write_fp16_accum(matmul: Any, value: Any) -> None:
 
 @contextmanager
 def fp16_accumulation_scope(value: bool) -> Iterator[None]:
-    """Hold ``allow_fp16_accumulation`` at ``value`` for the body, then restore the latest process value."""
     global _fp16_accum_base
     import torch
 
@@ -91,11 +89,7 @@ def fp16_accumulation_scope(value: bool) -> Iterator[None]:
 
 
 def fp32_out_gemm_scope(dtype: Any) -> Any:
-    """Scope for an fp16-input GEMM with an fp32 output (``out_dtype = torch.float32``): cuBLAS refuses that
-    pair while ``allow_fp16_accumulation`` is on, so hold the flag off for the body; any other dtype is a no-op.
-    Entered whatever the flag reads now (another thread's scope may be the one holding it off), and never while
-    this thread compiles: reading the flag there is untraceable, so the check precedes the flag read. Inside a
-    compiled graph the scope does not protect the GEMM. Per-thread check: torch 2.13's flag is process-wide."""
+    """cuBLAS refuses fp16-in/fp32-out GEMMs under allow_fp16_accumulation; no protection in a compiled graph."""
     try:
         import torch
 
@@ -133,7 +127,6 @@ def _write_cudnn_benchmark(cudnn: Any, value: Any) -> None:
 
 @contextmanager
 def cudnn_benchmark_scope(value: bool) -> Iterator[None]:
-    """Hold ``cudnn.benchmark`` at ``value`` for the body, then restore the latest process value."""
     global _cudnn_bench_base
     import torch
 
@@ -155,8 +148,7 @@ def cudnn_benchmark_scope(value: bool) -> Iterator[None]:
 
 
 def family_render_cudnn_scope(family: Any, device: Any) -> Any:
-    """Hold ``cudnn.benchmark`` off for a render of a family that opts out of it. The flag is process-wide, so a
-    co-resident or earlier load can have left it on, leaving the VAE convs on a per-process pick."""
+    """cudnn.benchmark is process-wide: another load can have left it on for a family that opts out."""
     if getattr(family, "cudnn_benchmark", True) or not str(device or "").startswith("cuda"):
         return nullcontext()
     try:
@@ -169,7 +161,6 @@ def family_render_cudnn_scope(family: Any, device: Any) -> Any:
 
 
 def snapshot_backend_flags() -> Optional[dict]:
-    """Snapshot process-wide torch flags for restore; None without torch; missing ones skipped."""
     try:
         import torch
     except Exception:  # noqa: BLE001 - no torch -> nothing to snapshot/restore
@@ -212,7 +203,7 @@ def snapshot_backend_flags() -> Optional[dict]:
 
 
 def release_rocm_tunableop(pipe: Any) -> None:
-    """Unload: drop this pipe's TunableOp and MIOpen db claims (process-global, so not in snapshot_backend_flags)."""
+    """TunableOp and MIOpen db claims are process-global and not in snapshot_backend_flags."""
     if pipe is None:
         return
     for name in ("diffusion_rocm_tunableop", "diffusion_rocm_miopen_db"):
@@ -226,8 +217,6 @@ def release_rocm_tunableop(pipe: Any) -> None:
 
 
 def restore_backend_flags(state: Optional[dict]) -> None:
-    """Restore the flags captured by ``snapshot_backend_flags``. No-op on None. Each flag is
-    restored independently so one failure can't leak the others."""
     if not state:
         return
     try:
@@ -301,11 +290,7 @@ def _gguf_dequant_compilable(
 
 
 def _pin_compile_defaults() -> None:
-    """torch's defaults for every diffusion compile, against Unsloth's training config, which sets both process-wide
-    on torch < 2.12 (#9897). ``memory_planning``: its pooled buffers come back from ``inductor::_alloc_from_pool`` as
-    views AOTAutograd's custom-op aliasing check rejects at the first call (every gfx1151 render under ``CI``, a
-    deprecation warning elsewhere). ``suppress_errors``: a failed compile would silently run eager; Studio's own
-    guards fall back with a warning instead, as on torch 2.12+ where the render thread never saw the training config."""
+    """Unsloth's training config sets memory_planning and suppress_errors process-wide on torch < 2.12 (#9897)."""
     inductor_cfg = _inductor_config()
     if inductor_cfg is not None and hasattr(inductor_cfg, "memory_planning"):
         compile_config.set_knob(_INDUCTOR_MODULE, "memory_planning", False)
@@ -323,8 +308,7 @@ def _dynamo_config() -> Any:
 
 
 def _inductor_config() -> Any:
-    """``torch._inductor.config`` or None. Read as attributes off the imported torch (not a
-    submodule import) so a stubbed/partial torch reports None instead of a stale sys.modules hit."""
+    """Read off the imported torch: a submodule import could return a stale sys.modules hit for a stubbed torch."""
     try:
         import torch
         return getattr(getattr(torch, "_inductor", None), "config", None)
@@ -333,7 +317,6 @@ def _inductor_config() -> Any:
 
 
 def normalize_speed_mode(value: Optional[str]) -> str:
-    """Lower/strip a requested speed mode (dashes ok); None / "" -> off."""
     if value is None:
         return SPEED_OFF
     normalized = str(value).strip().lower().replace("-", "_")
@@ -352,7 +335,6 @@ def resolve_speed_mode(
     is_gguf: bool,
     dense_default: str = SPEED_OFF,
 ) -> str:
-    """Unset resolves to default for GGUF and dense_default otherwise; an explicit value is honored."""
     if value is None:
         return SPEED_DEFAULT if is_gguf else dense_default
     return normalize_speed_mode(value)
@@ -361,13 +343,11 @@ def resolve_speed_mode(
 def int8_attention_speed_active(
     speed_mode: Optional[str], effective_speed: str, deferred: bool
 ) -> bool:
-    """INT8 attention races at load: on if speed active or unset-undeferred; off bit-identical."""
     return effective_speed != SPEED_OFF or (speed_mode is None and not deferred)
 
 
 @lru_cache(maxsize = 1)
 def torch_compile_runtime_available() -> bool:
-    """Triton has no Windows wheel; TORCHDYNAMO_DISABLE is honored on every platform."""
     if os.environ.get("TORCHDYNAMO_DISABLE", "").strip() not in ("", "0"):
         return False
     from .._triton_guard import note_refusal, triton_off_reason
@@ -395,8 +375,7 @@ def compile_eligible(
     family: Any,
     probe: bool = True,
 ) -> bool:
-    """Regional compile: bf16 CUDA/ROCm or fp16 NVIDIA sm_75+, compile-friendly family with
-    inductor; probe=False skips ROCm probing, unprobed counts eligible, recorded failures don't."""
+    """probe=False skips the ROCm probe: an unprobed device counts as eligible, a recorded failure does not."""
     del is_gguf
     if not torch_compile_runtime_available():
         return False
@@ -407,8 +386,7 @@ def compile_eligible(
     dtype = getattr(target, "dtype", None)
     if _is_bfloat16(dtype):
         return rocm_compile_probe_passes(target, probe = probe)
-    # fp16-incompatible families run in fp32 (unmeasured under compile) or in fp16 behind diffusion_fp16_guard, which
-    # must stay eager: the int8 fused MLP installed for compile replaces the guard's FFN forward.
+    # The int8 fused MLP installed for compile would replace diffusion_fp16_guard's FFN forward.
     if bool(getattr(family, "fp16_incompatible", False)):
         return False
     return (
@@ -431,13 +409,12 @@ def rocm_compile_probe_passes(target: Any, *, probe: bool = True) -> bool:
 
 
 def rocm_probe_load_scoped(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Wrap a load so a ROCm probe OOM is remembered for that load only (no re-probe within it, a retry in the next)."""
+    """A ROCm probe OOM is remembered for that load only, so the next load retries."""
     from .diffusion_rocm_compile import load_scoped
     return load_scoped(fn)
 
 
 def rocm_compile_switched_off(target: Any) -> bool:
-    """``UNSLOTH_DIFFUSION_ROCM_COMPILE=0`` on a ROCm target: no compile at all, the GGUF dequant one included."""
     if getattr(target, "backend", None) != "rocm":
         return False
     try:
@@ -448,17 +425,15 @@ def rocm_compile_switched_off(target: Any) -> bool:
 
 
 def fp16_compile_explicit_only(target: Any) -> bool:
-    """fp16 compiles only on an explicit tier, never the deferred profile (T4 SDXL-Turbo: ~245 s for ~0.1 s/image)."""
+    """fp16 compiles only on an explicit tier: the deferred profile would not earn back the compile time."""
     return _is_float16(getattr(target, "dtype", None))
 
 
-# 0 keeps an unset speed mode `off` on a ROCm load that will never compile (no ROCm eager levers).
 ROCM_AUTO_EAGER_ENV = "UNSLOTH_DIFFUSION_ROCM_AUTO_EAGER"
 
 
 def rocm_auto_eager(target: Any) -> bool:
-    """Unset speed on a dense never-compiling ROCm load runs `eager`, not `off`: `off` drops TunableOp, the MIOpen db
-    and the weight pitch. Only on TunableOp's ``TUNED_ARCHES``; never raises."""
+    """`off` would drop TunableOp, the MIOpen db and the weight pitch on a ROCm load that never compiles."""
     if getattr(target, "backend", None) != "rocm":
         return False
     if (os.environ.get(ROCM_AUTO_EAGER_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
@@ -473,7 +448,6 @@ def rocm_auto_eager(target: Any) -> bool:
 def unset_speed_on_rocm(
     speed_mode: Optional[str], effective_speed: str, target: Any, *, deferred: bool, quantized: bool
 ) -> str:
-    """Unset `off` with no deferred compile and no quantized denoiser becomes `eager` where ``rocm_auto_eager`` allows."""
     if (
         speed_mode is None
         and effective_speed == SPEED_OFF
@@ -491,8 +465,7 @@ FP16_CARD_AUTO_EAGER_ENV = "UNSLOTH_DIFFUSION_FP16_CARD_AUTO_EAGER"
 def unset_speed_on_fp16_card(
     speed_mode: Optional[str], effective_speed: str, *, deferred: bool, reason: Optional[str]
 ) -> str:
-    """Unset `off` with no deferred compile becomes `eager` for the int8 loads measured to gain by it
-    (``reason``: ``diffusion_transformer_quant.turing_int8_auto_eager_reason``)."""
+    """reason comes from diffusion_transformer_quant.turing_int8_auto_eager_reason."""
     if speed_mode is not None or effective_speed != SPEED_OFF or deferred or reason is None:
         return effective_speed
     if (os.environ.get(FP16_CARD_AUTO_EAGER_ENV) or "").strip().lower() in (
@@ -506,13 +479,13 @@ def unset_speed_on_fp16_card(
 
 
 def family_compiles_regionally(family: Any) -> bool:
-    """False only for an EMPTY ``_repeated_blocks`` Studio cannot supply; unknown reads True."""
+    """False only for an empty _repeated_blocks Studio cannot supply; unknown reads True."""
     if getattr(family, "denoiser_attr", "transformer") != "transformer":
         return True
     name = getattr(family, "transformer_class", None)
     if not isinstance(name, str) or not name:
         return True
-    # Called before load_pipeline's guard; `import diffusers` imports torch._dynamo, so wait for the torch warm.
+    # `import diffusers` imports torch._dynamo, so wait for the torch warm-up first.
     try:
         from loggers import get_logger
         from utils.torch_warmup import close_dynamo_import_window
@@ -570,7 +543,6 @@ def _fp16_compile_capable(target: Any) -> bool:
         return False
 
 
-# 1 keeps the step graph over an eager denoiser whose native int8 W8A8 linears run compiled outside a capture.
 STEP_GRAPH_NATIVE_W8A8_ENV = "UNSLOTH_DIFFUSION_STEP_GRAPH_NATIVE_W8A8"
 STEP_GRAPH_EAGER_W8A8_REASON = (
     "the uncompiled denoiser's native int8 linears run as compiled functions, which a captured step would replace "
@@ -579,11 +551,7 @@ STEP_GRAPH_EAGER_W8A8_REASON = (
 
 
 def step_graph_bakes_eager_w8a8(pipe: Any) -> bool:
-    """Whether a step CUDA graph over this (uncompiled) denoiser would capture its native int8 W8A8 linears as eager
-    kernels: the compiled W8A8 function never runs inside a capture (diffusion_native_quant._forward_fused). On a T4,
-    FLUX.3 Klein int8 at Speed default rendered 42.5 s per image with the graph and 34 s without (speed off, same
-    pixels): the step is compute-bound there, so the unfused rotate / quantise kernels cost more than graph replay
-    saves. ``UNSLOTH_DIFFUSION_STEP_GRAPH_NATIVE_W8A8=1`` keeps the graph. Never raises."""
+    """The compiled W8A8 function never runs inside a CUDA graph capture, so the graph would bake eager kernels."""
     if (os.environ.get(STEP_GRAPH_NATIVE_W8A8_ENV) or "").strip().lower() in (
         "1",
         "true",
@@ -637,7 +605,7 @@ def apply_speed_optims(
     stream_int8_gemm: bool = False,
     logger: Any = None,
 ) -> dict[str, bool]:
-    """Apply speed optims BEFORE placement/offload; offload hooks need compile without fullgraph."""
+    """Call before placement/offload: offload hooks need compile without fullgraph."""
     applied = {
         "channels_last": False,
         "vae_fp16_decode": False,
@@ -663,7 +631,7 @@ def apply_speed_optims(
         except Exception as exc:  # noqa: BLE001 - keep stock attention
             _warn(logger, "vae attention chunks", exc)
     if getattr(target, "backend", None) == "mps":
-        # Bit-identical (same fp32 math, no activation-sized fp32 tensor), so before the `off` return too.
+        # Bit-identical, so it runs before the `off` return.
         try:
             from .diffusion_vae_rms_mps import install as install_vae_rms_mps
             applied["vae_rms_mps"] = (
@@ -681,8 +649,7 @@ def apply_speed_optims(
             )
         except Exception as exc:  # noqa: BLE001 - PyTorch's own way stays
             _warn(logger, "rocm conv pieces", exc)
-        # A deferred Auto load (`off` until image 3 compiles) keeps the shipped ROCm tables + Windows conv warm-up;
-        # an explicit `off` (or UNSLOTH_DIFFUSION_ROCM_AUTO_EAGER=0) still uninstalls both.
+        # A deferred Auto load runs `off` until it compiles but keeps the ROCm tables; an explicit `off` drops them.
         keep_rocm_tables = mode != SPEED_OFF or (deferred and rocm_auto_eager(target))
         try:
             from . import diffusion_rocm_tunableop as rocm_tunableop
@@ -698,16 +665,14 @@ def apply_speed_optims(
                 rocm_miopen_db.uninstall(pipe)
             else:
                 rocm_miopen_db.install_for_pipe(pipe, getattr(target, "device", None), logger)
-            # Windows: the first conv's MIOpen library load runs on a background thread during the load
             rocm_miopen_db.start_conv_warmup(getattr(target, "device", None), logger)
         except Exception as exc:  # noqa: BLE001 - keep MIOpen's own solver pick
             _warn(logger, "rocm miopen db", exc)
-    # TF32 (max) and cudnn.benchmark (any non-off CUDA load) are process-global; the caller restores them so a later
-    # `off` load never inherits them.
+    # TF32 and cudnn.benchmark are process-global; the caller must restore them.
     if mode == SPEED_OFF:
         if getattr(target, "backend", None) == "rocm" and keep_rocm_tables:
             applied["rocm_weight_pitch"] = _pad_rocm_weights(pipe, family, logger)
-        # Bit-identical, so "off" keeps it: torchao's eager int8 Linear is ~3x a bf16 one on sm_120.
+        # Bit-identical, so `off` keeps it.
         if _install_eager_int8_gemm(
             pipe, logger, offload_active = offload_active, denoiser_offloaded = denoiser_offloaded
         ):
@@ -739,11 +704,10 @@ def apply_speed_optims(
             _warn(logger, "rocm triton conv3d", exc)
         applied["rocm_weight_pitch"] = _pad_rocm_weights(pipe, family, logger)
     applied["vae_single_frame"] = _vae_single_frame(pipe, logger)
-    # Lossless: a channels-last VAE speeds up its convs with no numeric change.
     applied["channels_last"] = _vae_channels_last(
         pipe, logger, fused = on_cuda and _fused_vae_planned(pipe)
     )
-    # Near-lossless, not bit-identical, so never on "off" (returned above).
+    # Near-lossless, not bit-identical, so never on `off`.
     applied["vae_fp16_decode"] = _video_vae_half_decode(pipe, target, family, logger)
     if on_cuda:
         applied["vae_fused"] = _install_fused_vae(
@@ -762,9 +726,8 @@ def apply_speed_optims(
             family, logger, dtype = getattr(target, "dtype", None), speed_mode = mode
         )
 
-    # default: GGUF compiles only the dequant chain, dense uses regional compile; max: autotune.
     if mode == SPEED_DEFAULT:
-        # Asked directly: this arm never reaches compile_eligible(), unlike the dense arm below.
+        # This arm never reaches compile_eligible(), so the dequant gate is asked directly.
         if _gguf_dequant_compilable(is_gguf, on_cuda, family_allows_compile, target):
             applied["compiled_dequant"] = gguf_compile.install_compiled_dequant(logger)
         elif compile_eligible(target, is_gguf = is_gguf, family = family) and not fp16_unet_offloaded(
@@ -774,7 +737,7 @@ def apply_speed_optims(
             if _denoiser_unet(pipe) is not None:
                 applied["fused_qkv"] = _fuse_qkv(pipe, logger)
                 if applied["fused_qkv"] and getattr(target, "backend", None) == "rocm":
-                    # A deferred load padded at picture 1; the fused projections are new, contiguous weights.
+                    # Fused projections are new, contiguous weights, so they need padding again.
                     _pad_rocm_weights(pipe, family, logger, rearm = True)
             applied["compiled"] = _compile_repeated_blocks(
                 pipe,
@@ -840,7 +803,6 @@ def apply_speed_optims(
             pass
 
     if not applied["compiled"] and on_cuda:
-        # Keyed only when engaged, so a load with no int8 Linear reports what it did before.
         if _install_eager_int8_gemm(
             pipe, logger, offload_active = offload_active, denoiser_offloaded = denoiser_offloaded
         ):
@@ -871,7 +833,7 @@ def apply_speed_optims(
                 logger = logger,
                 offloaded = after_placement,
             )
-            # fp16 cards only: measured there (T4, and the sm120 fp16 path); bf16 loads keep the graph unchanged.
+            # fp16 cards only, where it was measured; bf16 loads keep the graph.
             if (
                 ok
                 and not applied["compiled"]
@@ -880,7 +842,7 @@ def apply_speed_optims(
             ):
                 ok, reason = False, STEP_GRAPH_EAGER_W8A8_REASON
             if ok and after_placement:
-                # The slot and the recorded copies depend on the hooks placement installs: arm_graphs_after_placement.
+                # The graph depends on hooks that placement installs: arm_graphs_after_placement arms it later.
                 ok, reason = False, "armed after placement"
                 try:
                     pipe._unsloth_cuda_graph_after_placement = True
@@ -892,7 +854,7 @@ def apply_speed_optims(
                     pass
         except Exception as exc:  # noqa: BLE001 - an unimportable graph layer means eager, never a failed load
             _warn(logger, "cuda graph eligibility", exc)
-        # Stashed either way: status reports WHY graphs are off, not just that they are.
+        # Stashed either way: status reports why graphs are off.
         try:
             pipe._unsloth_cuda_graph_reason = reason
         except Exception:  # noqa: BLE001
@@ -913,7 +875,6 @@ def _install_eager_int8_gemm(
     offload_active: bool,
     denoiser_offloaded: Optional[bool],
 ) -> bool:
-    """``install_eager`` on every uncompiled, non-moved denoiser; True when any engaged."""
     if pipe is None:
         return False
     moved = offload_active if denoiser_offloaded is None else bool(denoiser_offloaded)
@@ -926,7 +887,6 @@ def _install_eager_int8_gemm(
         return False
     engaged = False
     for transformer in _denoiser_dits(pipe):
-        # a dense denoiser never imports the kernels
         if bool(getattr(transformer, "_unsloth_int8_gemm", 0)) or not candidates(transformer):
             continue
         try:
@@ -944,8 +904,7 @@ def install_streamed_eager_int8_gemm(
     device: Any,
     logger: Any = None,
 ) -> bool:
-    """After placement: ``install_streamed_eager`` on every uncompiled int8 denoiser the pinned prefetcher streams
-    (it copies into the same parameters, so the call-time device check sees each onload); True when any engaged."""
+    """Call after placement; the prefetcher copies into the same parameters, so the device check sees each onload."""
     if pipe is None or device is None:
         return False
     try:
@@ -960,7 +919,7 @@ def install_streamed_eager_int8_gemm(
         if (
             bool(getattr(transformer, "_unsloth_int8_gemm", 0))
             or module_prefetcher(transformer) is None
-            # a compiled block would trace the swapped forward (not the eager routes)
+            # A compiled block would trace the swapped forward.
             or compiled_denoiser(transformer) is not None
             or not candidates(transformer)
         ):
@@ -976,7 +935,6 @@ def install_streamed_eager_int8_gemm(
 
 
 def _prepare_lowbit_iq_tables(pipe: Any, target: Any) -> None:
-    """Low-bit IQ lookup tables on the execution device before compile, so a compiled block reads a device constant."""
     device = getattr(target, "torch_device", None)
     if not isinstance(device, str) or not device:
         return
@@ -994,7 +952,7 @@ def _prepare_lowbit_iq_tables(pipe: Any, target: Any) -> None:
 
 
 def _onload_device(target: Any) -> Optional[str]:
-    """Onload device of an offloaded denoiser, else None. NVIDIA only: ROCm runs int8 weight-only, never this GEMM."""
+    """NVIDIA only: ROCm runs int8 weight-only, never the int8 GEMM this device is for."""
     if getattr(target, "device", None) != "cuda" or getattr(target, "backend", "cuda") != "cuda":
         return None
     device = getattr(target, "torch_device", None)
@@ -1006,8 +964,7 @@ def arm_graphs_after_placement(
     applied: dict,
     logger: Any = None,
 ) -> dict:
-    """Arm the denoiser graphs for the placement that actually happened: replaces a resident-planned graph a hook now
-    wraps, and arms the one apply_speed_optims deferred for an offloaded denoiser (the copies are recorded in it)."""
+    """Re-arm for the actual placement: a hook may now wrap the denoiser, or arming was deferred for offload."""
     pending = bool(getattr(pipe, "_unsloth_cuda_graph_after_placement", False))
     hooked = bool(applied.get("cuda_graph")) and _denoiser_moves(pipe)
     if not (pending or hooked):
@@ -1038,7 +995,7 @@ def arm_graphs_after_placement(
         from .diffusion_memory import planned_graphs_off  # noqa: PLC0415 - import cycle
 
         if planned_graphs_off(pipe):
-            # placed from the graph-free peak: graph pools would sit above the reserve the placement kept
+            # Graph pools would sit above the reserve the graph-free placement kept.
             cuda_graph.uninstall_all(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
             pipe._unsloth_cuda_graphs = ()
             pipe._unsloth_cuda_graph_after_placement = False
@@ -1079,8 +1036,7 @@ def engage_pinned_denoisers(
     applied: dict,
     logger: Any = None,
 ) -> dict:
-    """Install the int8 GEMM the plan refused once every denoiser group is pinned (before the first forward). Graphs
-    stay off: an oversized request can still stream the groups, and the hooks' copy-stream wait breaks capture."""
+    """Call before the first forward. Graphs stay off: the offload hooks' copy-stream wait breaks capture."""
     if getattr(pipe, "_unsloth_cuda_graph_reason", None) == "offload active":
         try:
             pipe._unsloth_cuda_graph_reason = "denoiser pinned resident under offload hooks"
@@ -1107,7 +1063,7 @@ def engage_pinned_denoisers(
 
 
 def fp16_unet_offloaded(target: Any, pipe: Any, *, offload_active: bool) -> bool:
-    """An offloaded fp16 U-Net stays eager: fused QKV costs more transfer than compile saves (L4: 5.43 vs 4.86 s)."""
+    """An offloaded fp16 U-Net stays eager: fused QKV costs more transfer than compile saves."""
     return (
         bool(offload_active)
         and _is_float16(getattr(target, "dtype", None))
@@ -1124,11 +1080,11 @@ def _vae_single_frame(pipe: Any, logger: Any) -> bool:
         return False
 
 
-# channels_last: slower on the stock path (72.7 vs 89 ms), faster once the fused norms install (104.7 vs 121.0 ms).
+# channels_last is slower for these VAEs unless the fused norms are installed.
 _VAE_CHANNELS_LAST_DENY: frozenset[str] = frozenset({"AutoencoderKLQwenImage21"})
 
 
-# DiT-only VAEs: cudnn.benchmark saves ~3 ms per decode (fused, 1024) but re-tunes 0.7-2 s at every new resolution.
+# For DiT-only VAEs cudnn.benchmark saves little per decode but re-tunes at every new resolution.
 _CUDNN_BENCHMARK_DENY_VAES: frozenset[str] = frozenset({"AutoencoderKLQwenImage21"})
 
 
@@ -1174,8 +1130,7 @@ def _has_conv3d(vae: Any) -> bool:
 
 
 def _vae_channels_last_3d(vae: Any, logger: Any, *, fused: bool) -> bool:
-    """Per-rank channels_last(_3d) on post_quant_conv + decoder; ``Module.to(channels_last)`` raises at the first 5D
-    weight. Skipped without the fused passes (slower there); the encoder is kept (channels_last encoded slower)."""
+    """Converts per rank: Module.to(channels_last) raises on 5D weights. The encoder encodes slower in channels_last."""
     import torch
 
     name = type(vae).__name__
@@ -1216,7 +1171,7 @@ def _vae_channels_last_3d(vae: Any, logger: Any, *, fused: bool) -> bool:
 
 
 VIDEO_VAE_HALF_ENV = "UNSLOTH_VIDEO_VAE_HALF"
-# Kill switch: "0" reruns a non-finite fp16 decode in fp32 even when its latents are already non-finite (as before).
+# "0" reruns a non-finite fp16 decode in fp32 even when its latents are already non-finite.
 VIDEO_VAE_NONFINITE_INPUT_ENV = "UNSLOTH_VIDEO_VAE_NONFINITE_INPUT_KEEP_FP16"
 
 
@@ -1230,8 +1185,7 @@ def _vae_input_nonfinite_skips_fp32() -> bool:
 
 
 def _keep_attention_fp32(decoder: Any) -> Any:
-    """Metal multiplies queries and keys before it scales them, past fp16's 65504 in a VAE: these blocks run in fp32 as
-    before. Returns the call that puts their fp32 weights back after the decoder's cast."""
+    """Metal attention overflows fp16, so run it in fp32. Call the result after the decoder's cast to restore fp32."""
     import torch
 
     from .diffusion_vae_attn_chunked import _is_attention_module
@@ -1257,8 +1211,7 @@ def _keep_attention_fp32(decoder: Any) -> Any:
 
 
 def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> bool:
-    """fp16 decode where fp32 would run: Wan on NVIDIA and Apple, LTX-2.x on NVIDIA without bf16. bf16 is 9 dB further
-    from fp32."""
+    """fp16 decode where fp32 would run: Wan on NVIDIA and Apple, LTX-2.x on NVIDIA without bf16."""
     mps = getattr(target, "device", None) == "mps"
     if not mps and getattr(target, "device", None) != "cuda":
         return False
@@ -1325,7 +1278,7 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
             sample = out[0] if isinstance(out, tuple) else getattr(out, "sample", out)
             if not torch.is_tensor(sample) or bool(torch.isfinite(sample).all()):
                 return out
-            # Non-finite latents stay non-finite in fp32; the rerun only doubles memory (T4 OOM).
+            # Non-finite latents stay non-finite in fp32; the rerun only doubles memory.
             if _vae_input_nonfinite_skips_fp32() and not bool(torch.isfinite(z).all()):
                 if logger is not None:
                     logger.warning(
@@ -1363,14 +1316,11 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
         return False
 
 
-# U-Net denoisers ship no ``_repeated_blocks``, so the regional compile cannot reach them; these classes get a
-# WHOLE-module STATIC compile. SDXL (B200, 30 steps / 1024px): 26.9 vs 45.9 ms/step, 1.61x end-to-end at LPIPS 0.034.
-# Static means a recompile per (height, width, batch).
+# These U-Nets ship no _repeated_blocks; a static whole compile recompiles per (height, width, batch).
 _UNET_WHOLE_COMPILE: frozenset[str] = _targets.UNET_WHOLE_COMPILE
 
 
 def _denoiser_unet(pipe: Any) -> Any:
-    """The pipe's U-Net denoiser when its class is on the whole-compile list, else None."""
     unet = getattr(pipe, "unet", None)
     if unet is not None and type(unet).__name__ in _UNET_WHOLE_COMPILE:
         return unet
@@ -1378,9 +1328,7 @@ def _denoiser_unet(pipe: Any) -> Any:
 
 
 def fused_qkv_added_bytes(pipe: Any) -> int:
-    """Device bytes the default tier's U-Net QKV fuse adds. diffusers' ``fuse_projections`` builds ``to_qkv`` /
-    ``to_kv`` beside the ``to_q`` / ``to_k`` / ``to_v`` it keeps, so a U-Net that moves whole (model offload) or stays
-    resident carries both (SDXL: 4897 MiB grows to 6132 MiB). 0 when the tier would not fuse."""
+    """Fused QKV sits beside the kept to_q/to_k/to_v, so resident or model offload U-Nets carry both."""
     unet = _denoiser_unet(pipe)
     if unet is None:
         return 0
@@ -1415,10 +1363,10 @@ def fused_qkv_added_bytes(pipe: Any) -> int:
 
 
 def compiled_shapes_are_static(pipe: Any, speed_mode: Optional[str]) -> bool:
-    """Whether this load's compiled artifacts are per-(width, height, batch); the compile cache keys on it."""
+    """The compile cache keys on this."""
     mode = normalize_speed_mode(speed_mode)
     if mode == SPEED_MAX:
-        # Auto-dynamic DiT reuses its graph for new sizes; the Dynamo graph-count delta marks compiles.
+        # Auto-dynamic DiT reuses its graph for new sizes.
         return _denoiser_unet(pipe) is not None or not auto_dynamic_active(pipe)
     if mode != SPEED_DEFAULT:
         return False
@@ -1430,15 +1378,12 @@ def compiled_shapes_are_static(pipe: Any, speed_mode: Optional[str]) -> bool:
 
 
 def _denoiser_dits(pipe: Any) -> list:
-    """Every DiT the denoise loop runs: the primary ``transformer`` plus a second expert some
-    families carry (Ideogram's ``unconditional_transformer``, an MoE ``transformer_2``). Speed /
-    attention optims must reach ALL of them (mirroring the offload path), else the second DiT runs
-    eager / native while status over-reports the optim as engaged."""
+    """Includes a second expert DiT: optims must reach all of them, else it runs eager while status says engaged."""
     return _targets.denoiser_dits(pipe)
 
 
 def int8_gemm_live(pipe: Any, optims: Any) -> list:
-    """``speed_optims`` with ``int8_gemm`` dropped once a deferred install's first-forward probe swapped nothing."""
+    """Drops int8_gemm once a deferred install's first-forward probe swapped nothing."""
     optims = list(optims or ())
     live = any(bool(getattr(t, "_unsloth_int8_gemm", 0)) for t in _denoiser_dits(pipe))
     for key in ("int8_gemm", "int8_gemm_eager", "int8_gemm_streamed"):
@@ -1447,7 +1392,7 @@ def int8_gemm_live(pipe: Any, optims: Any) -> list:
     return optims
 
 
-# Blocks MEASURED to raise inductor CantSplit under dynamic = True; measure before adding.
+# Blocks measured to raise inductor CantSplit under dynamic=True; measure before adding.
 _STREAM_MERGING_BLOCKS: frozenset[str] = frozenset({"FluxSingleTransformerBlock"})
 
 _STREAM_MERGE_DETECT_ENV = "UNSLOTH_STATIC_STREAM_MERGE_DETECT"
@@ -1459,7 +1404,7 @@ _STREAM_MERGE_SOURCE = re.compile(
 
 @lru_cache(maxsize = None)
 def _class_merges_streams(cls: type, broad: bool = False) -> bool:
-    """Whether one repeated-block CLASS needs a static compile; ``broad`` is an argument so the memo keys on it."""
+    """broad is an argument so the memo keys on it."""
     if cls.__name__ in _STREAM_MERGING_BLOCKS:
         return True
     if not broad:
@@ -1473,7 +1418,7 @@ def _class_merges_streams(cls: type, broad: bool = False) -> bool:
 
 
 def _divisibility_proof_available() -> bool:
-    """Whether inductor proves ``(k*a + k*b) % (a + b) == 0`` (torch 2.14+, or the backport; see diffusion_inductor_backports)."""
+    """Whether inductor proves (k*a + k*b) % (a + b) == 0 (torch 2.14+, or our backport)."""
     try:
         from . import diffusion_inductor_backports  # noqa: PLC0415 - imports torch
         return diffusion_inductor_backports.proof_available()
@@ -1482,7 +1427,6 @@ def _divisibility_proof_available() -> bool:
 
 
 def _dits_merge_streams(dits: list) -> bool:
-    """Whether a stream-merging block must compile static: not once inductor can prove the CantSplit split."""
     if _divisibility_proof_available():
         return False
     broad = os.environ.get(_STREAM_MERGE_DETECT_ENV) == "1"
@@ -1507,7 +1451,7 @@ def _dits_merge_streams(dits: list) -> bool:
 
 @contextmanager
 def _once_per_prompt_blocks_eager(transformer: Any, logger: Any, *, offloaded: bool) -> Any:
-    """Leaves ``_once_per_prompt_blocks`` uncompiled, unless offloaded: those run every step, so they compile there."""
+    """Leaves _once_per_prompt_blocks uncompiled unless offloaded, where they run every step."""
     once = set(getattr(transformer, "_once_per_prompt_blocks", None) or ())
     names = list(getattr(transformer, "_repeated_blocks", None) or ())
     kept = [name for name in names if name not in once]
@@ -1555,8 +1499,7 @@ def _compile_repeated_blocks(
             ensure_repeated_blocks(transformer)
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "repeated block discovery", exc)
-    # dynamic=False recompiled per prompt length on text-token DiTs.
-    # Inductor cudagraph modes fail on regional blocks, so capture happens at the denoiser.
+    # dynamic=False recompiles per prompt length on text-token DiTs.
     static_shapes = (not max_autotune) and _dits_merge_streams(dits)
     if static_shapes and logger is not None:
         logger.info(
@@ -1574,17 +1517,14 @@ def _compile_repeated_blocks(
     try:
         import torch
 
-        # Via compile_config: the render thread on torch 2.12+ cannot see these writes.
-        # recompile_limit 64: heterogeneous-block DiTs exceed the default 8 under fullgraph.
-        # Not force_parameter_static_shapes=False: no win and ~6x slower.
+        # Via compile_config: the render thread on torch 2.12+ cannot see direct config writes.
         dynamo_cfg = getattr(getattr(torch, "_dynamo", None), "config", None)
         if dynamo_cfg is not None:
             for _limit_attr in ("recompile_limit", "cache_size_limit"):  # name varies by torch ver
                 if hasattr(dynamo_cfg, _limit_attr):
                     current = compile_config.get_knob(_DYNAMO_MODULE, _limit_attr) or 0
                     compile_config.set_knob(_DYNAMO_MODULE, _limit_attr, max(current, 64))
-        # Match eager bf16 rounding in fused pointwise kernels (multi-step denoise amplifies drift).
-        # Process-global: snapshot_backend_flags restores it on unload.
+        # Match eager bf16 rounding in fused kernels; process-global, snapshot_backend_flags restores it on unload.
         inductor_cfg = _inductor_config()
         if inductor_cfg is not None and hasattr(inductor_cfg, "emulate_precision_casts"):
             compile_config.set_knob(_INDUCTOR_MODULE, "emulate_precision_casts", True)
@@ -1610,12 +1550,10 @@ def _compile_repeated_blocks(
 
         diffusion_aot_cache.install(logger)
         diffusion_aot_cache.pin_autotune_key(logger)
-        # Local FX graph cache hits restore the same pickled paths, with or without a compile-cache bundle.
         diffusion_aot_cache.relocate_pickled_autotune_paths(logger)
     except Exception as exc:  # noqa: BLE001 - optimisation only
         _warn(logger, "sdpa aot cache", exc)
     if unet is not None:
-        # dynamic always False, so each new (height, width, batch) recompiles.
         unet_kwargs: dict[str, Any] = {"fullgraph": kwargs["fullgraph"], "dynamic": False}
         if max_autotune:
             unet_kwargs["mode"] = "max-autotune-no-cudagraphs"
@@ -1629,14 +1567,12 @@ def _compile_repeated_blocks(
             _warn(logger, "unet whole-module compile", exc)
             return False
         try:
-            # A static step skip in the forward slot decides in front of the compiled call: inside a fullgraph trace
-            # its dynamo-disabled frames leave no compiled frame (torch 2.13+ raises on the first render).
+            # The skip must run before the compiled call: torch 2.13+ raises if it is inside the fullgraph trace.
             from .diffusion_step_skip import front_compiled_call
             front_compiled_call(unet)
         except Exception as exc:  # noqa: BLE001 - the compile stands; only the skip placement failed
             _warn(logger, "static skip in front of the compiled unet", exc)
         return True
-    # Compile every denoiser DiT (dual-DiT families run both); a per-DiT failure degrades only that one to eager.
     engaged = False
     for transformer in dits:
         dit_kwargs = dict(kwargs)
@@ -1647,11 +1583,11 @@ def _compile_repeated_blocks(
             and _carries_torchao_weights(transformer)
             and _dits_merge_streams([transformer])
         ):
-            # Auto dynamic hits CantSplit on torchao stream-merging blocks and drops to eager; static recompiles.
+            # Auto dynamic hits CantSplit on torchao stream-merging blocks and drops to eager.
             dit_kwargs["dynamic"] = False
-        # Read by auto_dynamic_active: the generalising recompile on a new text length must reach the bundle.
+        # Read by auto_dynamic_active.
         transformer._unsloth_auto_dynamic = dit_kwargs["dynamic"] is None
-        # Registered per-denoiser patches (diffusion_autoopt.patches), class gated, before the int8 swaps.
+        # Must run before the int8 swaps.
         _install_compile_patches(
             "pre_int8",
             transformer,
@@ -1659,13 +1595,13 @@ def _compile_repeated_blocks(
             offload_active = offload_active,
             denoiser_offloaded = denoiser_offloaded,
         )
-        # Before the compile: the regional compile traces whatever forward the blocks carry at the first call.
+        # Before the compile, which traces whatever forward the blocks carry at the first call.
         try:
             from .diffusion_int8_fused import install as install_int8_fused
             install_int8_fused(transformer, logger, offload_active = offload_active)
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "int8 fused mlp", exc)
-        # After the fused MLP (its down projection calls the same GEMM), before the compile traces the Linears.
+        # After the fused MLP, whose down projection calls the same GEMM, and before the compile.
         try:
             from .diffusion_int8_gemm import install as install_int8_gemm
 
@@ -1681,8 +1617,7 @@ def _compile_repeated_blocks(
                 )
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "int8 fused-dequant gemm", exc)
-        # Native W8A8 ConvRot Linears (offloaded int8 DiTs read as native Linears): probe the fused rotation + act quant
-        # on the card the denoiser computes on, before the compile traces them.
+        # Probe the fused rotation + act quant on the denoiser's compute card, before the compile traces the Linears.
         try:
             from .diffusion_native_w8a8_cuda import install as install_native_rotq
             moved = offload_active if denoiser_offloaded is None else bool(denoiser_offloaded)
@@ -1700,7 +1635,7 @@ def _compile_repeated_blocks(
             )
         except Exception as exc:  # noqa: BLE001
             _warn(logger, "sm75 traced CUTLASS int8 GEMM", exc)
-        # Patches run after the int8 GEMM swap; ConvRot sharing reads the swap's leftovers.
+        # After the int8 GEMM swap: ConvRot sharing reads the Linears it left.
         _install_compile_patches(
             "pre_compile",
             transformer,
@@ -1717,7 +1652,7 @@ def _compile_repeated_blocks(
             if stages_uncompiled(transformer):
                 continue
             engaged = True
-            # Kept so a caller compiling below an offload hook (MiniMax-H3) uses these exact compile settings.
+            # For callers compiling below an offload hook (MiniMax-H3).
             try:
                 transformer._unsloth_regional_compile_kwargs = dict(dit_kwargs)
             except Exception:  # noqa: BLE001 - not a settable module (tests/fakes)
@@ -1731,15 +1666,15 @@ def _compile_repeated_blocks(
             diffusion_dynamic_text.install(transformer, logger, dynamic = dit_kwargs["dynamic"])
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "dynamic text dims", exc)
-        # Compile is lazy (first forward in generate()): guard blocks so failures drop to eager.
+        # Compile is lazy (first forward): guard blocks so failures drop to eager.
         guard_compiled_blocks(transformer, logger)
-        # After the guard (it wraps the guarded call): FLUX.1's first single block otherwise compiles a second graph.
+        # After the guard, whose call it wraps: FLUX.1's first single block otherwise compiles a second graph.
         try:
             from . import diffusion_block_restride
             diffusion_block_restride.install(transformer, logger)
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "block restride", exc)
-        # Inductor turns the prefix KV cache's clone into a view of the full K/V buffer, which pins it for the render.
+        # Inductor turns the prefix KV cache's clone into a view that pins the full K/V buffer for the render.
         try:
             from .diffusion_prefix_kv import install_prefix_kv_compaction
             install_prefix_kv_compaction(transformer, logger)
@@ -1775,7 +1710,7 @@ _UNET_RECOMPILE_LIMIT = 256
 
 
 def _compile_unet_blocks(unet: Any, unet_kwargs: dict[str, Any], logger: Any) -> bool:
-    """Compile each repeated U-Net block (guarded; the outer forward stays eager for the CUDA graph)."""
+    """The outer forward stays eager for the CUDA graph."""
     count = 0
     try:
         # One ResnetBlock2D forward serves ~14 graphs per (height, width, batch): 64 would stop at the 5th size.
@@ -1840,7 +1775,7 @@ def _install_compile_patches(
 
 
 def pin_reduction_configs(kwargs: dict[str, Any], logger: Any = None) -> bool:
-    """Pins one config per reduction via per-compile options, never the global knob; no benchmark pick."""
+    """Pins reductions via per-compile options, never the global knob."""
     if not compile_config.reduction_config_filter_available():
         return False
     try:
@@ -1850,7 +1785,7 @@ def pin_reduction_configs(kwargs: dict[str, Any], logger: Any = None) -> bool:
             from torch._inductor import list_mode_options
             options = {**list_mode_options(mode, kwargs.get("dynamic")), **options}
         options[REDUCTION_FILTER_OPTION] = True
-        # Max's coordinate descent retimes the filtered config in every process (its guard reads deterministic).
+        # Coordinate descent would retime the filtered config in every process.
         if options.get("coordinate_descent_tuning"):
             options["coordinate_descent_tuning"] = False
     except Exception as exc:  # noqa: BLE001 - optimisation only
@@ -1862,7 +1797,7 @@ def pin_reduction_configs(kwargs: dict[str, Any], logger: Any = None) -> bool:
 
 
 def _install_inductor_backports(logger: Any) -> bool:
-    """Probe-gated backport of torch 2.14's CantSplit divisibility proof for 2.12 / 2.13. Never fails a load."""
+    """Backport of torch 2.14's CantSplit divisibility proof for 2.12 / 2.13."""
     try:
         from . import diffusion_inductor_backports
         return diffusion_inductor_backports.install(logger)
@@ -1896,8 +1831,8 @@ def _auto_dynamic_dense(transformer: Any) -> bool:
 
 
 def compile_dynamic(transformer: Any, dynamic: Optional[bool]) -> Optional[bool]:
-    """dynamic=True breaks torchao's per-row quant fusion on torch 2.12/2.13 unpatched; None is faster."""
-    # Static kernels for video DiTs: dynamic shapes made LTX-2.3's QK-norm + RoPE ~3x slower.
+    """dynamic=True breaks torchao's per-row quant fusion on unpatched torch 2.12/2.13."""
+    # Static kernels for video DiTs: dynamic shapes slow LTX-2.3's QK-norm + RoPE.
     if transformer is not None and getattr(transformer, "_unsloth_compile_static", False):
         return False
     if dynamic and transformer is not None and _carries_torchao_weights(transformer):
@@ -1908,14 +1843,13 @@ def compile_dynamic(transformer: Any, dynamic: Optional[bool]) -> Optional[bool]
 
 
 def _carries_torchao_weights(module: Any) -> bool:
-    """Only torchao's own tensor types count; GGUF or bitsandbytes subclasses keep their compile policy."""
+    """GGUF and bitsandbytes subclasses do not count: they keep their compile policy."""
 
     return any(True for _ in torchao_weight_tensors(module))
 
 
 def torchao_weight_tensors(module: Any) -> Iterator[Any]:
-    """Each torchao tensor subclass holding a parameter of ``module``: the parameter itself, or its ``.data`` when a
-    plain ``nn.Parameter`` wraps the subclass. Yields nothing for a module that cannot be read (tests/fakes)."""
+    """A plain nn.Parameter may wrap the torchao subclass in its .data."""
 
     def _torchao(t: Any) -> bool:
         return t is not None and type(t).__module__.startswith("torchao")
@@ -1934,16 +1868,13 @@ def torchao_weight_tensors(module: Any) -> Iterator[Any]:
 
 
 def is_compile_failure(exc: BaseException) -> bool:
-    """True for an error torch.compile raises while BUILDING a graph (dynamo tracing, inductor lowering / codegen), as
-    opposed to one raised by kernels that already built. Only the former is safe to answer with an eager retry: nothing
-    ran yet. An OOM is never one, even when inductor wraps it (autotune ran out), so the OOM backoff still sees it."""
+    """Only build failures are safe to retry eagerly; an OOM never counts, even wrapped (autotune ran out)."""
     try:
         import torch
     except Exception:  # noqa: BLE001 - no torch, nothing compiled
         return False
     from .diffusion_batched import is_oom_error
 
-    # OOM anywhere in the cause chain goes to the batch backoff, not the eager retry.
     if is_oom_error(exc):
         return False
     kinds: list = []
@@ -1965,7 +1896,7 @@ def is_compile_failure(exc: BaseException) -> bool:
     except Exception:  # noqa: BLE001
         pass
     try:
-        # An AssertionError, which dynamo passes on unwrapped: its second trace of a frame took another path.
+        # Dynamo passes this AssertionError on unwrapped.
         from torch._dynamo.symbolic_convert import SpeculationLogDivergence
         kinds.append(SpeculationLogDivergence)
     except Exception:  # noqa: BLE001 - torch before 2.7
@@ -1979,8 +1910,7 @@ def _drop_tracebacks(exc: BaseException) -> None:
 
 
 class _CompileGuard:
-    """Per-DiT record of a compile that failed at runtime. The first failure flips every guarded block of that DiT to
-    eager (one shared decision: a half-compiled stack would retry the same broken lowering per block)."""
+    """The first failure flips every guarded block of the DiT to eager, so blocks do not each retry it."""
 
     def __init__(self, logger: Any) -> None:
         self.logger = logger
@@ -2028,9 +1958,6 @@ class _CompileGuard:
 
 
 def guard_compiled_blocks(transformer: Any, logger: Any = None) -> int:
-    """Wrap each ``Module.compile``d submodule's ``_compiled_call_impl`` so a compile-time failure on the first forward
-    (e.g. inductor ``CantSplit`` on a torchao-quantised Qwen-Image-2.1 block) falls back to that module's eager
-    ``_call_impl`` for this and every later call. Idempotent. Returns the number of modules guarded."""
     guard = getattr(transformer, "_unsloth_compile_guard", None)
     if guard is None:
         guard = _CompileGuard(logger)
@@ -2061,8 +1988,7 @@ def guard_compiled_blocks(transformer: Any, logger: Any = None) -> int:
 
 
 def _guarded_dits(pipe: Any) -> list:
-    """Every DiT a compile guard can sit on: the standard denoisers plus a modular workflow's named partition
-    (MiniMax-H3's ``transformer_ref`` compiles through a view, so the bare pipe's ``_denoiser_dits`` misses it)."""
+    """MiniMax-H3's transformer_ref compiles through a view, so _denoiser_dits misses it."""
     dits = _denoiser_dits(pipe)
     for attr in _targets.PARTITION_ATTRS:
         extra = getattr(pipe, attr, None)
@@ -2079,7 +2005,6 @@ def _guarded_dits(pipe: Any) -> list:
 
 
 def compiled_dits_active(pipe: Any) -> bool:
-    """True while at least one guarded DiT still runs its compiled blocks (dual-DiT pipelines fall back per DiT)."""
     for transformer in _guarded_dits(pipe):
         guard = getattr(transformer, "_unsloth_compile_guard", None)
         if guard is not None and not guard.error:
@@ -2092,7 +2017,6 @@ def settle_compile_fallback(
     pipe: Any,
     logger: Any = None,
 ) -> Optional[str]:
-    """Adds compile_fallback_eager once; drops compiled only when no guarded DiT still runs compiled."""
     dit_error = compile_fallback_error(pipe)
     vae_error = _vae_compile_error(getattr(pipe, "vae", None))
     dequant_error = gguf_compile.compile_error()
@@ -2112,18 +2036,16 @@ def settle_compile_fallback(
     if dequant_error and "compiled_dequant" in updated:
         updated.remove("compiled_dequant")
     if tuple(updated) != optims:
-        # The load states are frozen dataclasses; the status must still reflect what actually runs.
+        # The load states are frozen dataclasses.
         object.__setattr__(state, "speed_optims", tuple(updated))
     return fallback
 
 
 def auto_dynamic_active(pipe: Any) -> bool:
-    """Whether any denoiser DiT compiled with automatic dynamic (the max tier, or torchao weights on the default)."""
     return any(getattr(t, "_unsloth_auto_dynamic", False) for t in _guarded_dits(pipe))
 
 
 def dynamo_graph_count() -> int:
-    """Graphs dynamo has compiled in this process (0 when unavailable); a delta across a render means it compiled."""
     try:
         from torch._dynamo.utils import counters
         return int(counters["stats"]["unique_graphs"])
@@ -2132,7 +2054,7 @@ def dynamo_graph_count() -> int:
 
 
 def fresh_compile_count() -> int:
-    """FX graph cache misses. Not ``dynamo_graph_count``: it also grows on cache-served retraces, rewriting bundles."""
+    """dynamo_graph_count also grows on cache-served retraces, which would rewrite bundles."""
     try:
         from torch._dynamo.utils import counters
         return int(counters["inductor"]["fxgraph_cache_miss"])
@@ -2141,7 +2063,6 @@ def fresh_compile_count() -> int:
 
 
 def compile_fallback_error(pipe: Any) -> Optional[str]:
-    """The compile failure a guarded DiT fell back from, or None while every compiled DiT still runs compiled."""
     for transformer in _guarded_dits(pipe):
         guard = getattr(transformer, "_unsloth_compile_guard", None)
         if guard is not None and guard.error:
@@ -2154,10 +2075,10 @@ COMPILE_VAE_ENV = "UNSLOTH_DIFFUSION_COMPILE_VAE"
 _VAE_TRUE_TOKENS = ("1", "true", "yes", "on")
 _VAE_FALSE_TOKENS = ("0", "false", "no", "off")
 
-# Not worth compiling (Qwen-Image VAE). Keyed by class: the marker comes after fingerprinting.
+# Not worth compiling. Keyed by class: the marker comes after fingerprinting.
 _VAE_COMPILE_DENY: frozenset[str] = frozenset({"AutoencoderKLQwenImage", "AutoencoderKLWan"})
 
-# ``auto`` compiles only measured VAEs: video DiTs also pass through apply_speed_optims.
+# auto compiles only measured VAEs: video DiTs also pass through apply_speed_optims.
 _VAE_COMPILE_ALLOW: frozenset[str] = frozenset({"AutoencoderKL", "AutoencoderKLFlux2"})
 
 
@@ -2171,8 +2092,6 @@ def _install_fused_vae(
     logger: Any,
     encoder: bool = True,
 ) -> bool:
-    """Triton-fused VAE norm passes (diffusion_vae_fused), unless the env forces the VAE decode compile instead.
-    ``encoder=False`` leaves the VAE encoder stock (the family's ``vae_fused_encoder``)."""
     if os.environ.get(COMPILE_VAE_ENV, "").strip().lower() in _VAE_TRUE_TOKENS:
         return False
     try:
@@ -2194,7 +2113,7 @@ def _fused_vae_planned(pipe: Any) -> bool:
 
 
 def _rocm_fused_vae_planned(pipe: Any) -> bool:
-    """The ROCm layout-preserving RMS norm pass will patch this VAE (its Triton launches stay out of a compile)."""
+    """The ROCm fused norm's Triton launches must stay out of a compile."""
     if os.environ.get(COMPILE_VAE_ENV, "").strip().lower() in _VAE_TRUE_TOKENS:
         return False
     try:
@@ -2205,8 +2124,7 @@ def _rocm_fused_vae_planned(pipe: Any) -> bool:
 
 
 def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
-    """U-Nets always; DiTs only in max mode or when the env forces it; never for a VAE with an attention head wider
-    than 256 where ROCm computes it wrong: compiled decode skips the routing that keeps it off those fused kernels."""
+    """Compiled decode skips the routing that keeps wide heads off ROCm's wrong fused kernels."""
     if _fused_vae_planned(pipe) or _rocm_fused_vae_planned(pipe):
         return False
     from .diffusion_vae_attn_chunked import rocm_wide_heads_untrusted, vae_has_untrusted_head
@@ -2231,7 +2149,6 @@ def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
 
 
 def _vae_eager_when_tiled(pipe: Any) -> bool:
-    """A DiT decode not forced on by the env runs eager while tiled; U-Nets keep their measured recipe."""
     if pipe is not None and _denoiser_unet(pipe) is not None:
         return False
     return os.environ.get(COMPILE_VAE_ENV, "").strip().lower() not in _VAE_TRUE_TOKENS
@@ -2257,7 +2174,7 @@ def _channels_last_decode_wins(
     compiled_decode: bool,
     offload_active: bool = False,
 ) -> bool:
-    """NVIDIA-measured: eager 16-bit is faster contiguous (no NHWC GroupNorm) but offload keeps channels_last (lower peak); compiled 16-bit wins channels_last; fp32 wins contiguous."""
+    """On NVIDIA eager 16-bit and fp32 run faster contiguous; offloaded 16-bit keeps channels_last (lower peak)."""
     vae = getattr(pipe, "vae", None)
     if (
         getattr(target, "backend", "cuda") != "cuda"
@@ -2285,7 +2202,6 @@ def _guard_compiled_decode(
     eager_when_tiled: bool = False,
     owner: Any = None,
 ) -> Any:
-    """Lazy compile fails on first call; OOMs still raise; eager_when_tiled sends tiled decode eager."""
     owner = vae if owner is None else owner
     had_own = "decode" in getattr(owner, "__dict__", {})
     failed: list = []
@@ -2309,8 +2225,7 @@ def _guard_compiled_decode(
                 try:
                     vae._unsloth_compile_decode_error = error
                     vae._unsloth_compiled_decode = False
-                    # Only while the slot still holds this guard: a layer installed over it since (the OOM scope)
-                    # stays, and this guard (``failed``) runs eager under it from now on.
+                    # A layer installed over this guard since (the OOM scope) must stay.
                     if getattr(owner, "__dict__", {}).get("decode") is guarded:
                         if had_own:
                             owner.decode = eager
@@ -2329,20 +2244,18 @@ def _guard_compiled_decode(
                         "diffusion.speed: torch.compile failed on the VAE decode (%s); decoding eager",
                         error,
                     )
-                # The handled exception pins inductor's frames (and the traced fake tensors) through the retry.
+                # The handled exception pins inductor's frames through the retry.
                 _drop_tracebacks(exc)
         return eager(*args, **kwargs)
 
-    # diffusion_vae_oom reads these to retry a runtime OOM of the compiled decode on the eager path
+    # diffusion_vae_oom reads these to retry a compiled decode's OOM eagerly.
     guarded._unsloth_compiled_decode = True
     guarded._unsloth_eager_decode = eager
     return guarded
 
 
 def _decode_slot_owner(fn: Any) -> Any:
-    """Mutable slot an eager outer wrapper calls through, found under any later layer, or None."""
     from .decode_layers import next_layer  # noqa: PLC0415
-
     for _ in range(32):
         if fn is None:
             return None
@@ -2359,15 +2272,15 @@ def _compile_vae_decode(
     max_autotune: bool = False,
     eager_when_tiled: bool = False,
 ) -> bool:
-    """torch.compile the VAE ``decode`` in place; no cudagraphs, whose capture would pin decode activations."""
+    """No cudagraphs: their capture would pin decode activations."""
     vae = getattr(pipe, "vae", None)
-    # An outer wrapper that must stay eager (fp16 non-finite check) exposes the slot it calls through.
+    # An outer wrapper that must stay eager exposes the slot it calls through.
     outer = getattr(vae, "__dict__", {}).get("decode") if vae is not None else None
     owner = _decode_slot_owner(outer) or vae
     decode = getattr(owner, "decode", None) if vae is not None else None
     if not callable(decode):
         return False
-    # A regional block guard does not clear _unsloth_compiled_decode when it falls back, so the error is read first.
+    # A regional block guard's fallback does not clear _unsloth_compiled_decode, so read the error first.
     if _vae_compile_error(vae):
         return False
     # A dual-DiT family calls apply_speed_optims twice over the same pipe.
@@ -2381,7 +2294,7 @@ def _compile_vae_decode(
     try:
         import torch
 
-        # dynamic=True: automatic dynamic pays a second compile on the next resolution for no steady-state gain.
+        # Automatic dynamic would pay a second compile on the next resolution for no steady-state gain.
         kwargs: dict[str, Any] = {"fullgraph": False, "dynamic": True}
         if max_autotune:
             kwargs["mode"] = "max-autotune-no-cudagraphs"
@@ -2410,8 +2323,7 @@ def _compile_vae_regionally(
     logger: Any,
     max_autotune: bool = False,
 ) -> bool:
-    """Compile the VAE's repeated block, not ``decode``: a tiled decode unrolls its Python tile loop into one graph
-    (RecursionError static, CantSplit dynamic on MiniMax-H3); a block sees one fixed-shape tile."""
+    """Compiling decode would unroll the tiled loop into one graph (RecursionError or CantSplit on MiniMax-H3)."""
     try:
         kwargs: dict[str, Any] = {"fullgraph": False, "dynamic": False}
         if max_autotune:
@@ -2426,7 +2338,6 @@ def _compile_vae_regionally(
 
 
 def _vae_compile_error(vae: Any) -> Optional[str]:
-    """The decode-compile failure a VAE fell back from: the whole-decode wrapper's, or a regional block guard's."""
     error = getattr(vae, "_unsloth_compile_decode_error", None)
     if error:
         return error
@@ -2440,7 +2351,7 @@ def _enable_cudnn_benchmark(logger: Any) -> bool:
 
         from core._torchao_stub import _module_is_rocm
 
-        # On ROCm this is MIOpen's exhaustive search: a first VAE decode tuned for 10 to 23 minutes and crashed a gfx1030.
+        # On ROCm this is MIOpen's exhaustive search, which took minutes and crashed a gfx1030.
         if _module_is_rocm(torch):
             return False
         _write_cudnn_benchmark(torch.backends.cudnn, True)
@@ -2451,9 +2362,7 @@ def _enable_cudnn_benchmark(logger: Any) -> bool:
 
 
 def _enable_miopen_immediate(logger: Any) -> bool:
-    """ROCm: ask MIOpen for a conv solution instead of miopenFind*, whose trial launches on unseen shapes
-    are where #9130's uncatchable abort came from. MIOPEN_FIND_MODE / MIOPEN_FIND_ENFORCE keep Find. Not in
-    snapshot_backend_flags: an unload restoring it would reopen Find under a co-resident pipeline."""
+    """On ROCm, MIOpen Find's trial launches can abort (#9130); not in snapshot flags: a restore would reopen Find."""
     if os.environ.get("MIOPEN_FIND_MODE") or os.environ.get("MIOPEN_FIND_ENFORCE"):
         return False
     try:
@@ -2483,7 +2392,6 @@ def tf32_enabled() -> bool:
 
 
 def tf32_wanted(family: Any) -> bool:
-    """TF32 on the default tier: "0" / "1" force it; unset keeps it on unless the family declares ``strict_fp32``."""
     import os
 
     value = (os.environ.get(TF32_ENV) or "").strip().lower()
@@ -2521,8 +2429,7 @@ def _tf32_off() -> Iterator[None]:
 
 
 def family_render_tf32_scope(family: Any, device: Any) -> Any:
-    """Hold TF32 off for a render of a ``strict_fp32`` family: the flag is process-wide, so a co-resident load can
-    have turned it on. ``UNSLOTH_DIFFUSION_TF32=1`` opts out."""
+    """TF32 is process-wide, so a co-resident load can have turned it on."""
     if (
         not getattr(family, "strict_fp32", False)
         or tf32_wanted(family)
@@ -2544,7 +2451,7 @@ def _enable_tf32(logger: Any) -> bool:
         return False
 
 
-# Deny list of families that went non-finite under fp16 accumulation; empty, none of six overflowed.
+# Families that went non-finite under fp16 accumulation.
 _FP16_ACCUM_DENY: frozenset[str] = frozenset()
 
 
@@ -2555,7 +2462,7 @@ def _enable_fp16_accumulation(
     dtype: Any = None,
     speed_mode: Optional[str] = None,
 ) -> bool:
-    """Consumer GPUs only; fp16 compute (results change) needs the max tier; bf16 runs on any tier."""
+    """fp16 compute changes results, so it needs the max tier."""
     import os
 
     if os.environ.get("UNSLOTH_DISABLE_FP16_ACCUM", "").strip().lower() in (
@@ -2588,12 +2495,11 @@ def _enable_fp16_accumulation(
 
 
 def _quantised_projections(pipe: Any) -> bool:
-    """Denoiser keeps native int8/fp8 or packed Linears; fusing would add a dense to_qkv copy."""
     from .diffusion_grouped_int8 import is_grouped_linear
     from .diffusion_native_quant import is_native_linear
     from .diffusion_packed_block import is_packed_block_linear
 
-    # the pipe-level fuse reaches any U-Net, not only the whole-compile ones
+    # The pipe-level fuse reaches any U-Net.
     for model in (*_denoiser_dits(pipe), getattr(pipe, "unet", None)):
         if model is None or not callable(getattr(model, "modules", None)):
             continue
@@ -2609,7 +2515,7 @@ def _quantised_projections(pipe: Any) -> bool:
 
 
 def _layerwise_cast_projections(pipe: Any) -> bool:
-    """Denoiser Linear has layerwise-casting hook; fused to_qkv is a plain Linear without it."""
+    """A fused to_qkv is a plain Linear without the layerwise-casting hook."""
     import torch
 
     for model in (*_denoiser_dits(pipe), getattr(pipe, "unet", None)):
@@ -2630,7 +2536,7 @@ def _layerwise_cast_projections(pipe: Any) -> bool:
 
 
 def _fuse_qkv(pipe: Any, logger: Any) -> bool:
-    # Fusing reads each projection's .weight, which a quantised layer dequantises: a dense to_qkv beside its buffers.
+    # Fusing would dequantise quantised projections into a dense to_qkv beside their buffers.
     if _quantised_projections(pipe):
         if logger is not None:
             logger.info("diffusion.speed: fuse_qkv skipped (quantised projections stay unfused)")
@@ -2644,7 +2550,7 @@ def _fuse_qkv(pipe: Any, logger: Any) -> bool:
     from . import diffusion_lora_quant_merge as lora_quant_merge
     from .diffusion_manual_cast import manual_cast_info
 
-    # A fused to_qkv is a plain Linear at the stored dtype, which a manual-cast (float32) forward cannot feed.
+    # A fused to_qkv keeps the stored dtype, which a manual-cast forward cannot feed.
     if any(manual_cast_info(m) for m in _denoiser_dits(pipe)):
         if logger is not None:
             logger.info("diffusion.speed: fuse_qkv skipped (manual-cast weights stay unfused)")
@@ -2654,7 +2560,6 @@ def _fuse_qkv(pipe: Any, logger: Any) -> bool:
         if logger is not None:
             logger.info("diffusion.speed: fuse_qkv skipped (merged LoRA weights change in place)")
         return False
-    # Prefer pipe-level fuse (covers every component); else fuse each DiT so dual-DiT families fuse both.
     fn = getattr(pipe, "fuse_qkv_projections", None)
     if callable(fn):
         try:
@@ -2691,7 +2596,6 @@ _DROPPED_ATTR = "_unsloth_dropped_projections"
 
 
 def _fused_attention_drops(module: Any) -> tuple:
-    """Projections the fused processor never calls: to_q/to_k/to_v (self), to_k/to_v (cross)."""
     if not getattr(module, "fused_projections", False):
         return ()
     if getattr(module, "is_cross_attention", False):
@@ -2709,9 +2613,7 @@ def _drop_unfused_enabled() -> bool:
 
 
 def _droppable_projection(module: Any, name: str) -> bool:
-    """A projection the drop may delete: a plain Linear without hooks (quantised / wrapped ones are left alone)."""
     from torch import nn
-
     p = getattr(module, name, None)
     return type(p) is nn.Linear and not (
         p._forward_pre_hooks or p._forward_hooks or hasattr(p, "_hf_hook")
@@ -2719,8 +2621,7 @@ def _droppable_projection(module: Any, name: str) -> bool:
 
 
 def _drop_plan(unet: Any) -> list:
-    """``(module, names)`` the drop would delete on a fused ``unet``; empty when it is off, a PEFT adapter is attached
-    (it targets to_q / to_k / to_v) or any projection is not a plain hook-free Linear (all or nothing)."""
+    """Empty if a PEFT adapter (it targets to_q / to_k / to_v) or any projection that is not a plain Linear is found."""
     if unet is None or not _drop_unfused_enabled():
         return []
     if any(hasattr(m, "lora_A") for m in unet.modules()):
@@ -2737,7 +2638,6 @@ def _drop_plan(unet: Any) -> list:
 
 
 def unfused_projections_will_drop(unet: Any) -> bool:
-    """Whether unfused copies drop (drop on, no PEFT adapter, only plain hook-free Linears)."""
     if unet is None or not _drop_unfused_enabled():
         return False
     try:
@@ -2765,9 +2665,7 @@ def unfused_projections_will_drop(unet: Any) -> bool:
 
 
 def drop_unfused_projections(unet: Any, logger: Any = None) -> int:
-    """Delete the unfused projections a U-Net QKV fuse left beside ``to_qkv`` / ``to_kv`` (SDXL: 1235 MiB). Kept when
-    a PEFT adapter is attached (it targets them) or the modules carry hooks; ``restore_unfused_projections`` rebuilds
-    them bit-exactly from the fused weights. UNSLOTH_DIFFUSION_DROP_UNFUSED_QKV=0 keeps them."""
+    """restore_unfused_projections rebuilds the deleted projections bit-exactly from the fused weights."""
     try:
         import torch
 
@@ -2797,8 +2695,7 @@ def drop_unfused_projections(unet: Any, logger: Any = None) -> int:
 
 
 def restore_unfused_projections(unet: Any) -> int:
-    """Rebuild the projections ``drop_unfused_projections`` deleted, row slices of the fused weights (bit-exact: the
-    fuse concatenated them unchanged). Returns the modules restored."""
+    """Row slices are bit-exact: the fuse concatenated the weights unchanged."""
     if unet is None:
         return 0
     import torch

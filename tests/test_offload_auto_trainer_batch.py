@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers = "auto" knows the batch once the trainer is built: a load-time plan (about 2 rows) grows in place for
-more rows. A batch that cannot fit is refused before the first step, but only when the row lengths are known. No GPU
-needed."""
-
 import os
 import sys
 import types
@@ -25,8 +21,7 @@ def _loaded(
     per_row = GIB,
     host_budget = None,
 ):
-    """A model the loader left with `swapped` of `n` 1 GiB layers in host RAM and `free` bytes on the card. A step takes
-    `per_row` per 2048 tokens; the plan for a known batch keeps MARGIN more."""
+    """`swapped` of `n` 1 GiB layers are in host RAM, `free` bytes on the card; `per_row` is per 2048 tokens."""
     ns, state = _load(free = free, per_row = per_row, host_budget = host_budget)
     estimate, state.known = ns["estimate_training_reserve_bytes"], []
 
@@ -54,7 +49,6 @@ def _loaded(
         )
 
     ns["estimate_training_reserve_bytes"], ns["training_step_bytes"] = reserve, step
-    # Every layer the fake swap takes frees its 1 GiB.
     ns["_auto_offload_host_bytes"] = lambda layers, picks: len(picks) * GIB
     model = _Model(n)
     if swapped:
@@ -93,7 +87,7 @@ def test_a_larger_batch_moves_only_the_layers_it_is_short_of(capsys):
     swap = model._unsloth_block_swap
     model.layers[1]._unsloth_skip_checkpoint = True
     assert ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 7)) is swap
-    # 7.25 GiB wanted, 5 free: three more layers, and none of the swapped ones came back.
+    # 7.25 GiB wanted, 5 free: three more layers.
     assert state.extended == [[1, 2, 3]] and not state.removed and len(state.swaps) == 1
     assert not hasattr(model.layers[1], "_unsloth_skip_checkpoint")
     assert "3 -> 6 decoder layers" in capsys.readouterr().out
@@ -108,7 +102,7 @@ def test_nothing_happens_for_the_planned_batch_or_when_it_fits(batch, free, caps
     )
     assert not state.extended and not state.removed and capsys.readouterr().out == ""
     if batch <= 2:
-        assert not state.known  # not even an estimate
+        assert not state.known
 
 
 def _rows(*lengths, **columns):
@@ -132,7 +126,7 @@ def test_a_batch_that_never_fits_is_refused_before_anything_moves():
 
 @pytest.mark.parametrize("name, refused", [("SFTTrainer", 13), ("DPOTrainer", 7)])
 def test_a_dataset_shorter_than_the_batch_is_one_smaller_batch(name, refused):
-    # 11 GiB free with every layer that can move swapped: 0.85 of 12 rows fits, of 13 not.
+    # 11 GiB free with all movable layers swapped: 0.85 of 12 rows fits, of 13 not.
     for count in (refused - 1, refused):
         ns, state, model = _loaded(free = 3 * GIB, swapped = 3)
         data = _rows(*[2048] * count)
@@ -159,7 +153,6 @@ def _streamed(data):
 
 @pytest.mark.parametrize("kind", ["images", "streaming", "text", "absent", "slightly short"])
 def test_a_run_is_not_refused_on_a_guess(kind, capsys):
-    """Row lengths nobody knows, or a shortfall inside the estimate's error: every layer that can move does, one line."""
     datasets = pytest.importorskip("datasets")
     data = {
         "images": lambda: _rows(*[2048] * 20, images = [[0]] * 20),
@@ -196,7 +189,7 @@ def test_one_long_row_gets_room_but_refuses_nothing():
     known = ns["_known_row_tokens"]
     trainer = types.SimpleNamespace(train_dataset = data, args = None)
     assert known(trainer, 8, 2048) == (2048, 100)
-    # Half of the rows long: a padded batch is as wide as its longest, a padding-free one is its tokens.
+    # A padded batch is as wide as its longest row; a padding-free one counts its tokens.
     trainer.train_dataset = _rows(*[2048, 100] * 50)
     assert known(trainer, 8, 2048) == (2048, 2048)
     trainer.args = types.SimpleNamespace(padding_free = True)
@@ -298,7 +291,7 @@ def test_short_rows_are_planned_at_their_own_length():
         "rejected_ids": [[1] * 40, [1]],
     }
     assert lengths(datasets.Dataset.from_dict(dpo)).tolist() == [90, 39]
-    # ORPO / CPO / KTO: chosen and completion rows hold the prompt already, their labels too.
+    # ORPO / CPO / KTO chosen rows and labels already hold the prompt.
     whole = {
         "prompt_input_ids": [[1] * 50, [1] * 9],
         "chosen_input_ids": [[1] * 70, [1] * 39],
@@ -324,7 +317,7 @@ def test_short_rows_are_planned_at_their_own_length():
     ],
 )
 def test_rows_a_trainer_generates_are_not_bounded_by_its_dataset(name, setting, grown):
-    # TRL sets the teacher and generation config only after Trainer.__init__, where the plan is made.
+    # TRL sets teacher and generation config after Trainer.__init__, where the plan is made.
     ns, state, model = _loaded(free = 3 * GIB, swapped = 3)
     trainer = _named(name, model, batch_size = 16, train_dataset = _rows(*[300] * 40))
     vars(trainer.args).update(setting)
@@ -334,7 +327,6 @@ def test_rows_a_trainer_generates_are_not_bounded_by_its_dataset(name, setting, 
 
 def test_host_ram_that_cannot_hold_the_layers_is_not_filled(capsys):
     for data in (None, _rows(*[2048] * 9)):
-        # The step fits as it is, only the margin is missing: the plan stays.
         ns, state, model = _loaded(free = 7 * GIB, swapped = 3, host_budget = 0)
         ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 7, train_dataset = data))
         assert not state.extended and "the plan stays as it is" in capsys.readouterr().out
@@ -347,7 +339,6 @@ def test_host_ram_that_cannot_hold_the_layers_is_not_filled(capsys):
 
 @pytest.mark.parametrize("why", ["head", "optimizer", "experts"])
 def test_other_shortfalls_grow_the_swap_too_by_what_is_missing(why, monkeypatch):
-    # Two rows need 2 GiB and half of one is free. A rebuild would add its own choice of layers to the three swapped.
     ns, state, model = _loaded(free = GIB // 2, swapped = 3)
     trainer = _trainer(model, batch_size = 2)
     assert ns["replan_auto_offload_for_trainer"](trainer) is model._unsloth_block_swap
@@ -395,17 +386,15 @@ def test_a_load_that_swapped_nothing_is_refused_only_when_the_step_does_not_fit(
 
 def test_each_ddp_rank_grows_its_own_swap_and_none_refuses(capsys):
     full = _rows(*[2048] * 40)
-    # The ranks have different room: 7 rows want 7.25 GiB on each.
     for free, more in ((5 * GIB, 3), (6 * GIB, 2), (8 * GIB, 0)):
         ns, state, model = _loaded(free = free, swapped = 3)
         del model._unsloth_offload_layers_optim
         trainer = _trainer(model, batch_size = 7, world_size = 2, train_dataset = full)
-        # A layout that swaps nothing to host RAM of its own keeps its load plan.
         assert ns["replan_auto_offload_for_trainer"](trainer) is None and not state.extended
         model._unsloth_offload_layers_auto_ddp = True
         assert ns["replan_auto_offload_for_trainer"](trainer) is model._unsloth_block_swap
         assert sum(map(len, state.extended)) == more and not state.removed
-    # One GPU would refuse 16 rows. A rank that raised would leave the others waiting.
+    # A rank that raised would leave the others waiting.
     ns, state, model = _loaded(free = 5 * GIB, swapped = 3)
     model._unsloth_offload_layers_auto_ddp = True
     ns["_replan_auto_offload_safely"](
@@ -435,7 +424,7 @@ def test_a_context_parallel_rank_is_priced_for_its_share_of_a_row():
     trainer = _trainer(model, batch_size = 4, world_size = 2)
     trainer.args.context_parallel_size = 2
     ns["replan_auto_offload_for_trainer"](trainer)
-    assert not state.extended and not state.known  # 4 half rows: the 2 the load left room for
+    assert not state.extended and not state.known
     trainer.args.per_device_train_batch_size = 8
     ns["replan_auto_offload_for_trainer"](trainer)
     assert state.known[0] == (True, 8, 1024)

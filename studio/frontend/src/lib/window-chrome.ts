@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 type Side = "top" | "right" | "bottom" | "left";
 export type CollisionPadding = number | Partial<Record<Side, number>>;
 
-// Height of the desktop titlebar, which paints over body-portaled surfaces. 0 in a browser.
+// Desktop titlebar height; it paints over body-portaled surfaces. 0 in browser.
 let chromeTop: number | null = null;
 const listeners = new Set<() => void>();
 

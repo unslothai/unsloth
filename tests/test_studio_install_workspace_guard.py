@@ -1,4 +1,4 @@
-"""install.sh/install.ps1 must refuse to rm -rf an existing Unsloth venv in env-mode without a sentinel."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -20,8 +20,6 @@ SETUP_SH = REPO_ROOT / "studio" / "setup.sh"
 
 
 def _install_id_helpers() -> str:
-    """The shipped _css_install_id_is_valid / _css_read_valid_install_id bodies,
-    sliced out of install.sh so the shell tests below run the real validator."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     start = src.index("_css_install_id_is_valid() ")
     end = src.index("# ── Helper: create desktop shortcuts", start)
@@ -29,7 +27,7 @@ def _install_id_helpers() -> str:
 
 
 def _extract_create_studio_shortcuts() -> str:
-    """Heredocs carry their own column-0 brace, so sh -n is what picks the real closing brace."""
+    """Heredocs carry their own column-0 brace, so sh -n picks the real closing brace."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     lines = src.splitlines()
     start = next(i for i, l in enumerate(lines) if l.startswith("_css_install_id_is_valid() "))
@@ -53,7 +51,6 @@ _INSTALL_GUARD_STUBS = (
 
 
 def _extract_install_sh_function(name: str) -> str:
-    """Extract a top-level install.sh shell function, header line to closing brace."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     m = re.search(rf"^{re.escape(name)}\(\) \{{.*?\n\}}\n", src, re.DOTALL | re.MULTILINE)
     assert m, f"install.sh function {name} not found"
@@ -61,7 +58,6 @@ def _extract_install_sh_function(name: str) -> str:
 
 
 def _extract_install_sh_guard_block() -> str:
-    """Extract install.sh's venv guard block (up to the first elif) as a self-contained snippet."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     m = re.search(
         r'(if \[ -x "\$VENV_DIR/bin/python" \] \|\| _dir_has_entries "\$VENV_DIR"; then\n.*?)'
@@ -78,7 +74,6 @@ def _build_install_guard_script(
     redirect: str,
     block: str | None = None,
 ) -> str:
-    """Build a self-contained bash script exercising the extracted guard block (with helper stubs)."""
     if block is None:
         block = _extract_install_sh_guard_block()
     return (
@@ -183,7 +178,6 @@ def test_setup_ps1_has_writability_probe():
 
 
 def test_env_mode_blocks_when_bin_unsloth_is_a_directory(tmp_path):
-    """A bare directory at bin/unsloth must NOT pass the sentinel (regression: `-e` accepted any type)."""
     studio_home = tmp_path / "ws"
     venv = studio_home / "unsloth_studio"
     (venv / "bin").mkdir(parents = True)
@@ -207,7 +201,6 @@ def test_env_mode_blocks_when_bin_unsloth_is_a_directory(tmp_path):
 
 
 def test_env_mode_passes_when_bin_unsloth_is_a_symlink(tmp_path):
-    """A symlink at bin/unsloth (real installer artefact) must still satisfy the sentinel."""
     studio_home = tmp_path / "ws"
     venv = studio_home / "unsloth_studio"
     (venv / "bin").mkdir(parents = True)
@@ -232,7 +225,6 @@ def test_env_mode_passes_when_bin_unsloth_is_a_symlink(tmp_path):
 
 
 def test_install_ps1_sentinel_uses_pathtype_leaf():
-    """Remove-Item $VenvDir gate must use -PathType Leaf so a sentinel-path directory cannot satisfy it."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     block_start = src.index("# why: matching guard to the .venv branch below")
     block = src[block_start : block_start + 2000]
@@ -245,7 +237,6 @@ def test_install_ps1_sentinel_uses_pathtype_leaf():
 
 
 def test_setup_ps1_stale_venv_has_env_mode_guard():
-    """One custom-root sentinel gates both the venv rebuild and the sweep, since both are destructive."""
     src = SETUP_PS1.read_text(encoding = "utf-8")
     guard = src[src.index("$_studioRootIsOurs = (") : src.index("Stale venv detected")]
     assert (
@@ -275,7 +266,6 @@ def test_setup_ps1_stale_venv_has_env_mode_guard():
 
 
 def test_setup_ps1_stale_venv_is_moved_aside_not_deleted_in_place():
-    """Rename the venv aside; Remove-Item -Recurse stops at the first locked file and leaves it broken."""
     src = SETUP_PS1.read_text(encoding = "utf-8")
     idx = src.index("Stale venv detected")
     block = src[idx : src.index("if (-not (Test-Path -LiteralPath $VenvDir))", idx)]
@@ -285,14 +275,12 @@ def test_setup_ps1_stale_venv_is_moved_aside_not_deleted_in_place():
     rename = block.index("Rename-Item -LiteralPath $VenvDir")
     remove = block.index("Remove-Item -LiteralPath $_staleDir")
     assert rename < remove, "the moved copy is what gets deleted"
-    # Same message as before, so desktop update/repair reporting keys on nothing new.
+    # Desktop update/repair reporting must see no new message here.
     assert "Could not remove the stale environment at $VenvDir" in block
 
 
 def test_setup_ps1_direct_update_from_inside_the_venv_repairs_in_place():
-    """`unsloth studio update` runs setup.ps1 from the venv's own python.exe, which Windows will
-    not delete while it runs, so that run takes the installer's in-place reinstall route rather
-    than the wipe. A setup.ps1 run by hand from a checkout keeps the full rebuild."""
+    """`studio update` runs from the venv's python.exe, which Windows cannot delete while it runs."""
     src = SETUP_PS1.read_text(encoding = "utf-8")
     start = src.index(
         "if ($shouldRebuild -and -not $InstallerManagedSetup) {\n"
@@ -307,7 +295,7 @@ def test_setup_ps1_direct_update_from_inside_the_venv_repairs_in_place():
 
 
 def test_setup_ps1_direct_update_in_place_route_is_the_last_escape():
-    """The in-place route must be last, or it consumes $shouldRebuild before the narrower escapes run."""
+    """The in-place route must be last, or it consumes $shouldRebuild before narrower escapes run."""
     src = SETUP_PS1.read_text(encoding = "utf-8")
     in_place = src.index(
         "if ($shouldRebuild -and -not $InstallerManagedSetup) {\n"
@@ -329,8 +317,7 @@ def test_setup_ps1_direct_update_in_place_route_is_the_last_escape():
 
 
 def test_setup_ps1_stale_sweep_runs_outside_the_rebuild_branch():
-    """The stale-venv sweep must run outside the rebuild branch, since an install whose move-aside
-    delete failed always takes an in-place route and would never reach it."""
+    """An install whose move-aside delete failed always repairs in place, so sweep outside the rebuild."""
     src = SETUP_PS1.read_text(encoding = "utf-8")
     sweep = src.index("$_staleShape = ")
     rebuild = src.index("Stale venv detected ($reason) -- rebuilding")
@@ -346,7 +333,6 @@ def test_setup_ps1_stale_sweep_runs_outside_the_rebuild_branch():
     ), "the sweep must refuse a custom root that shows no sign of being ours"
     # A name is not authority for a recursive delete: it must look like an env we moved aside.
     assert 'foreach ($_sign in @("pyvenv.cfg", $StudioOwnedMarker, $StudioStaleMarker))' in block
-    # A second rebuild in the same second must not collide on the destination name.
     stale_leaf = src[src.index("$_staleLeaf = ") : src.index("\n", src.index("$_staleLeaf = "))]
     assert "$PID" in stale_leaf, f"stale destination needs a per-process suffix, got {stale_leaf!r}"
     retry = src[src.index("$_staleTry = 0") : src.index("Rename-Item -LiteralPath $VenvDir")]
@@ -358,9 +344,7 @@ def test_setup_ps1_stale_sweep_runs_outside_the_rebuild_branch():
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs pwsh")
 def test_setup_ps1_stale_sweep_only_removes_its_own_litter(tmp_path):
-    """Runs the shipped sweep, rather than reading it. The wildcard it enumerates under would
-    happily match a user's own `unsloth_studio.stale-backup`, and the sweep runs ahead of the
-    custom-root guard, so nothing downstream would stop it."""
+    """The wildcard also matches a user's stale-backup dir, and no later guard would stop the sweep."""
     src = SETUP_PS1.read_text(encoding = "utf-8")
     start = src.index("    $_venvParent = Split-Path -Parent $VenvDir")
     sweep = src[start : src.index("\n\n", start)]
@@ -368,7 +352,7 @@ def test_setup_ps1_stale_sweep_only_removes_its_own_litter(tmp_path):
     home = tmp_path / "studio"
     venv = home / "unsloth_studio"
     (venv / "Lib").mkdir(parents = True)
-    dead_pid = 999999  # no such process; this copy is ours and abandoned
+    dead_pid = 999999  # No such process.
     ours = home / f"unsloth_studio.stale-20260101000000-{dead_pid}"
     suffixed = home / f"unsloth_studio.stale-20260101000000-{dead_pid}-1"
     stamped = home / f"unsloth_studio.stale-20260101000001-{dead_pid}"
@@ -383,7 +367,7 @@ def test_setup_ps1_stale_sweep_only_removes_its_own_litter(tmp_path):
     (stamped / ".unsloth-studio-stale").write_text("", encoding = "utf-8")
     (shaped / "holiday-photos.txt").write_text("not unsloth", encoding = "utf-8")
     (live / "pyvenv.cfg").write_text("home = /usr\n", encoding = "utf-8")
-    # `live` names this live pytest process, standing in for a concurrent setup's rescue copy.
+    # `live` names this pytest process, standing in for a concurrent setup's rescue copy.
     preamble = (
         f'$VenvDir = "{venv.as_posix()}"\n'
         f'$StudioHome = "{home.as_posix()}"\n'
@@ -412,9 +396,6 @@ def test_setup_ps1_stale_sweep_only_removes_its_own_litter(tmp_path):
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs pwsh")
 def test_setup_ps1_stale_sweep_refuses_a_custom_root_it_cannot_claim(tmp_path):
-    """The sweep deletes directories the rebuild guard never sees, because it runs ahead of it and
-    on runs that never rebuild. Under a custom UNSLOTH_STUDIO_HOME with no Unsloth sentinel, the
-    rebuild refuses the venv -- so the sweep must refuse its siblings for the same reason."""
     src = SETUP_PS1.read_text(encoding = "utf-8")
     start = src.index("    $_venvParent = Split-Path -Parent $VenvDir")
     sweep = src[start : src.index("\n\n", start)]
@@ -440,7 +421,6 @@ def test_setup_ps1_stale_sweep_refuses_a_custom_root_it_cannot_claim(tmp_path):
     run_pwsh(["pwsh", "-NoProfile", "-File", str(script)], check = True, capture_output = True)
     assert litter.exists(), "an unclaimable custom root must be left entirely alone"
 
-    # Negative control: with the ownership marker present the same tree is swept.
     (venv / ".unsloth-studio-owned").write_text("", encoding = "utf-8")
     run_pwsh(["pwsh", "-NoProfile", "-File", str(script)], check = True, capture_output = True)
     assert not litter.exists(), "a custom root carrying the owned marker is ours to tidy"
@@ -455,9 +435,6 @@ def _extract_setup_ps1_function(name: str) -> str:
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs pwsh")
 class TestSetupHostInterpreterInVenv:
-    """The shipped helper, run for real: the CLI's hint, a foreign interpreter, and (on Windows)
-    the process walk that finds a venv python.exe above setup when no hint was passed."""
-
     @pytest.fixture
     def probe(self, tmp_path):
         venv = tmp_path / "unsloth_studio"
@@ -516,15 +493,11 @@ class TestSetupHostInterpreterInVenv:
         assert run() == "RESULT=<null>"
 
     def test_a_hint_naming_a_path_that_is_not_there_is_not_an_interpreter(self, probe):
-        """The hint is an inherited environment variable and can outlive what it names. Answering
-        with a path that does not exist would route a venv that genuinely needs rebuilding into an
-        in-place repair with no interpreter to perform it."""
         venv, run = probe
         gone = venv / "Scripts" / "python-that-was-deleted.exe"
         assert run(hint = str(gone)) == "RESULT=<null>"
         assert run(hint = str(venv)) == "RESULT=<null>"
         assert run(hint = str(self._venv_python(venv).parent)) == "RESULT=<null>"
-        # Negative control: the probe answers when the file exists, so refusals are not harness.
         assert run(hint = str(self._venv_python(venv))) == f"RESULT={self._venv_python(venv)}"
 
     @pytest.mark.skipif(os.name != "nt", reason = "the process walk reads Win32_Process")
@@ -535,7 +508,6 @@ class TestSetupHostInterpreterInVenv:
 
 
 def test_setup_sh_prebuilt_llama_cpp_has_ownership_guard():
-    """setup.sh prebuilt llama.cpp path must _assert_studio_owned_or_absent before install_llama_prebuilt.py."""
     src = SETUP_SH.read_text(encoding = "utf-8")
     idx = src.index("installing prebuilt llama.cpp...")
     block = src[idx : idx + 2000]
@@ -548,7 +520,6 @@ def test_setup_sh_prebuilt_llama_cpp_has_ownership_guard():
 
 
 def test_setup_ps1_prebuilt_llama_cpp_has_ownership_guard():
-    """setup.ps1 prebuilt llama.cpp path must Assert-StudioOwnedOrAbsent before install_llama_prebuilt.py."""
     src = SETUP_PS1.read_text(encoding = "utf-8")
     idx = src.index("installing prebuilt llama.cpp bundle (preferred path)")
     block = src[idx : idx + 2000]
@@ -571,7 +542,6 @@ def test_setup_ps1_adopts_existing_whisper_prebuilt_marker():
 
 
 def test_env_mode_passes_when_venv_marker_present(tmp_path):
-    """install.sh env-mode guard must accept the in-VENV .unsloth-studio-owned marker as a sentinel."""
     studio_home = tmp_path / "ws"
     res = _run_install_guard(studio_home, redirect = "env", create_venv_marker = True)
     assert (
@@ -582,7 +552,6 @@ def test_env_mode_passes_when_venv_marker_present(tmp_path):
 
 
 def test_env_mode_blocks_when_bin_unsloth_is_symlink_to_directory(tmp_path):
-    """install.sh guard must reject a symlink-to-directory at bin/unsloth; only -f (file/symlink-to-file) counts."""
     studio_home = tmp_path / "ws"
     venv = studio_home / "unsloth_studio"
     (venv / "bin").mkdir(parents = True)
@@ -609,7 +578,6 @@ def test_env_mode_blocks_when_bin_unsloth_is_symlink_to_directory(tmp_path):
 
 
 def test_env_mode_blocks_when_bin_unsloth_is_broken_symlink(tmp_path):
-    """install.sh guard must reject a broken symlink at bin/unsloth."""
     studio_home = tmp_path / "ws"
     venv = studio_home / "unsloth_studio"
     (venv / "bin").mkdir(parents = True)
@@ -633,7 +601,6 @@ def test_env_mode_blocks_when_bin_unsloth_is_broken_symlink(tmp_path):
 
 
 def test_install_sh_writes_venv_marker_after_uv_venv():
-    """install.sh must write .unsloth-studio-owned into $VENV_DIR right after `uv venv` succeeds."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     create_idx = src.index('_uv_venv_requested "create venv"')
     tail = src[create_idx : create_idx + 600]
@@ -643,7 +610,6 @@ def test_install_sh_writes_venv_marker_after_uv_venv():
 
 
 def test_install_ps1_writes_venv_marker_after_uv_venv():
-    """install.ps1 must write .unsloth-studio-owned into $VenvDir after `uv venv` succeeds."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     venv_create = src.index("venv $VenvDir --python")
     tail = src[venv_create : venv_create + 1500]
@@ -653,7 +619,6 @@ def test_install_ps1_writes_venv_marker_after_uv_venv():
 
 
 def test_install_ps1_guard_accepts_venv_marker():
-    """install.ps1 env-mode guard must accept the in-VENV .unsloth-studio-owned marker as a sentinel."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     block_start = src.index("# why: matching guard to the .venv branch below")
     block = src[block_start : block_start + 2000]
@@ -663,10 +628,9 @@ def test_install_ps1_guard_accepts_venv_marker():
 
 
 def test_setup_helpers_gate_on_canonical_custom_root():
-    """setup.sh/setup.ps1 ownership guards must gate on a canonical custom-vs-legacy root comparison."""
     sh_src = SETUP_SH.read_text(encoding = "utf-8")
     sh_idx = sh_src.index("_assert_studio_owned_or_absent() {")
-    # To the end of the function, not a fixed width that new lines would push assertions out of.
+    # Slice to the function's end; new lines would push assertions out of a fixed width.
     sh_func = sh_src[sh_idx:].split("\n}\n", 1)[0]
     # Callers may name the flag, but the default must stay the canonical one.
     assert (
@@ -696,7 +660,6 @@ def test_setup_helpers_gate_on_canonical_custom_root():
 
 
 def test_setup_ps1_inplace_git_sync_marks_studio_owned():
-    """setup.ps1 in-place git-sync branch must Mark-StudioOwned after a successful sync."""
     src = SETUP_PS1.read_text(encoding = "utf-8")
     inplace_idx = src.index('if ($llamaGitState -eq "Present") {')
     clone_idx = src.index("Cloning llama.cpp @", inplace_idx)
@@ -710,7 +673,6 @@ def test_setup_ps1_inplace_git_sync_marks_studio_owned():
 
 
 def test_setup_ps1_inplace_git_sync_asserts_studio_owned_before_mutation():
-    """setup.ps1 in-place git-sync must Assert-StudioOwnedOrAbsent before any destructive git op."""
     src = SETUP_PS1.read_text(encoding = "utf-8")
     # Three-state probe so an ACL-denied tree stops instead of cloning over it.
     inplace_idx = src.index('if ($llamaGitState -eq "Present") {')
@@ -754,7 +716,6 @@ def _run_check_health(expected_root_id: str, response_json: str) -> int:
 
 
 def test_check_health_accepts_matching_studio_root_id():
-    """Matching baked studio_root_id lets the launcher attach to its own backend."""
     expected_id = "a" * 64
     rc = _run_check_health(
         expected_id,
@@ -764,7 +725,6 @@ def test_check_health_accepts_matching_studio_root_id():
 
 
 def test_check_health_rejects_mismatched_studio_root_id():
-    """Mismatched studio_root_id rejects attach (workspace isolation across same-port Unsloth instances)."""
     expected_id = "a" * 64
     other_id = "b" * 64
     rc = _run_check_health(
@@ -775,7 +735,6 @@ def test_check_health_rejects_mismatched_studio_root_id():
 
 
 def test_check_health_rejects_missing_studio_root_id_field():
-    """A backend omitting studio_root_id must not be attached when an expected id is baked in."""
     expected_id = "a" * 64
     rc = _run_check_health(
         expected_id,
@@ -785,7 +744,6 @@ def test_check_health_rejects_missing_studio_root_id_field():
 
 
 def test_check_health_no_baked_id_accepts_any_healthy_backend():
-    """Empty _EXPECTED_STUDIO_ROOT_ID falls back to legacy contract: accept any healthy Unsloth backend."""
     rc = _run_check_health(
         "",
         '{"status":"healthy","service":"Unsloth UI Backend","studio_root_id":"deadbeef"}',
@@ -802,8 +760,7 @@ def test_check_health_rejects_non_unsloth_service():
 
 
 def test_check_health_handles_arbitrary_id_token():
-    """A fully arbitrary 64-char hex install id must round-trip cleanly (hex-only, no JSON escapes)."""
-    expected_id = "f0" + ("ed" * 31)  # 64 hex chars, not derived from any path
+    expected_id = "f0" + ("ed" * 31)
     rc = _run_check_health(
         expected_id,
         f'{{"status":"healthy","service":"Unsloth UI Backend","studio_root_id":"{expected_id}"}}',
@@ -812,7 +769,6 @@ def test_check_health_handles_arbitrary_id_token():
 
 
 def test_install_ps1_test_studio_health_verifies_studio_root_id():
-    """install.ps1 Test-StudioHealth must compare studio_root_id against baked $_ExpectedStudioRootId."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     fn_start = src.index("function Test-StudioHealth")
     fn_end = src.index("\n}\n", fn_start) + 2
@@ -824,7 +780,6 @@ def test_install_ps1_test_studio_health_verifies_studio_root_id():
 
 
 def test_install_ps1_bakes_studio_root_id_into_launcher():
-    """install.ps1 must persist a CSPRNG id at share/studio_install_id and bake it as $_ExpectedStudioRootId."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     assert "$_studioRootId" in src, "install.ps1 must compute $_studioRootId for the launcher"
     assert (
@@ -839,7 +794,7 @@ def test_install_ps1_bakes_studio_root_id_into_launcher():
 
 
 def test_health_endpoint_exposes_studio_root_id_not_raw_path():
-    """/api/health must expose studio_root_id (hex digest), NOT the raw path (info disclosure on -H 0.0.0.0)."""
+    """Exposing the raw path would disclose information on -H 0.0.0.0."""
     main_py = REPO_ROOT / "studio" / "backend" / "main.py"
     src = main_py.read_text(encoding = "utf-8")
     health_idx = src.index('@app.get("/api/health")')
@@ -855,7 +810,6 @@ def test_health_endpoint_exposes_studio_root_id_not_raw_path():
 
 
 def test_install_sh_bakes_studio_root_id_into_launcher():
-    """install.sh must persist the id at share/studio_install_id and bake it into the launcher for ALL modes."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     assert (
         "_css_studio_root_id" in src
@@ -875,7 +829,6 @@ def test_install_sh_bakes_studio_root_id_into_launcher():
 
 
 def test_tauri_preflight_scrubs_studio_home_env():
-    """Tauri CLI-spawn sites must env_remove UNSLOTH_STUDIO_HOME and STUDIO_HOME."""
     preflight_root = REPO_ROOT / "studio" / "src-tauri" / "src"
     preflight_paths = [
         preflight_root / "preflight.rs",
@@ -903,8 +856,7 @@ def test_tauri_preflight_scrubs_studio_home_env():
     ), "desktop_auth.rs provision_desktop_auth must build the managed context"
 
 
-# Resolvers that CHOOSE a data root; every env var they read moves desktop data, so scrub all.
-# Absent resolvers are skipped, not failed.
+# Every env var these resolvers read moves desktop data; absent resolvers are skipped.
 _ROOT_CHOOSING_RESOLVERS = (
     "unsloth_home",
     "_env_unsloth_home",
@@ -914,7 +866,7 @@ _ROOT_CHOOSING_RESOLVERS = (
 
 
 def _root_moving_env_names() -> set[str]:
-    """Root-moving env vars, read from storage_roots.py, so a new one fails on the commit that adds it."""
+    """Read from storage_roots.py so a new env var fails on the commit that adds it."""
     source = (REPO_ROOT / "studio" / "backend" / "utils" / "paths" / "storage_roots.py").read_text(
         encoding = "utf-8"
     )
@@ -934,13 +886,11 @@ def _root_moving_env_names() -> set[str]:
 
 
 def _rust_string_list(source: str, const_name: str) -> list[str]:
-    """The string literals in a `const NAME: &[&str] = &[...];` declaration."""
     start = source.index(f"const {const_name}:")
     return re.findall(r'"([^"]*)"', source[start : source.index(";", start)])
 
 
 def test_tauri_managed_children_scrub_every_root_moving_env():
-    """Tauri children must scrub root-moving env vars, else Rust reads the legacy ~/.unsloth root."""
     src_root = REPO_ROOT / "studio" / "src-tauri" / "src"
     process = (src_root / "process.rs").read_text(encoding = "utf-8")
     install = (src_root / "install.rs").read_text(encoding = "utf-8")
@@ -975,7 +925,7 @@ def test_tauri_managed_children_scrub_every_root_moving_env():
 
 
 def test_install_sh_shim_uses_atomic_replace():
-    """install.sh shim install must use ln -sfn for atomic replace (rm+ln left a missing-shim window)."""
+    """rm+ln left a window with no shim."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     shim_idx = src.index('_shim_path="$_LOCAL_BIN/unsloth"')
     block = src[shim_idx : shim_idx + 1500]
@@ -988,7 +938,6 @@ def test_install_sh_shim_uses_atomic_replace():
 
 
 def test_install_sh_create_shortcuts_seeds_id_from_csprng_with_python_fallback(tmp_path):
-    """_create_shortcuts seeds ids from /dev/urandom (python3 secrets fallback) and is re-run idempotent."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     fn_start = src.index('_css_data_dir="$DATA_DIR"')
     block = src[fn_start : fn_start + 4200]
@@ -997,7 +946,7 @@ def test_install_sh_create_shortcuts_seeds_id_from_csprng_with_python_fallback(t
     assert (
         urandom_idx < py_fallback_idx
     ), "/dev/urandom must be tried before the python3 secrets fallback"
-    # Reusing an id only when valid keeps re-runs idempotent and a pre-planted value out.
+    # Validating before reuse keeps re-runs idempotent and a pre-planted value out.
     assert (
         '_css_studio_root_id=$(_css_read_valid_install_id "$_css_id_file")' in block
     ), "install.sh must reuse an existing id only after validating it"
@@ -1036,7 +985,6 @@ def test_install_sh_create_shortcuts_seeds_id_from_csprng_with_python_fallback(t
 
 
 def test_install_sh_publishes_the_id_without_clobbering():
-    """install.sh must publish the id no-clobber, so it cannot replace one the desktop app minted."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     fn_start = src.index('_css_id_dir="$STUDIO_HOME/share"')
     block = src[fn_start : fn_start + 4200]
@@ -1059,7 +1007,6 @@ def test_install_sh_publishes_the_id_without_clobbering():
 
 
 def test_install_sh_bakes_the_id_that_is_actually_on_disk(tmp_path):
-    """The launcher must bake the id actually on disk, not the one it tried to write."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     fn_start = src.index('_css_id_dir="$STUDIO_HOME/share"')
     block = src[fn_start : fn_start + 4200]
@@ -1087,7 +1034,6 @@ def test_install_sh_bakes_the_id_that_is_actually_on_disk(tmp_path):
 
 
 def test_install_sh_id_publish_adopts_the_winner_of_a_race(tmp_path):
-    """A second writer must adopt the id already on disk, never replace it."""
     studio_home = tmp_path / "studio"
     (studio_home / "share").mkdir(parents = True)
     id_file = studio_home / "share" / "studio_install_id"
@@ -1116,7 +1062,7 @@ def test_install_sh_id_publish_adopts_the_winner_of_a_race(tmp_path):
 
 
 def test_install_sh_id_publish_replaces_a_blank_incumbent(tmp_path):
-    """A blank id is an interrupted write; replace it, since adopting it skips the ownership check."""
+    """A blank id is an interrupted write, and adopting it skips the ownership check."""
     studio_home = tmp_path / "studio"
     (studio_home / "share").mkdir(parents = True)
     id_file = studio_home / "share" / "studio_install_id"
@@ -1143,7 +1089,7 @@ def test_install_sh_id_publish_replaces_a_blank_incumbent(tmp_path):
 
 
 def test_install_sh_trims_only_surrounding_whitespace_in_an_existing_id(tmp_path):
-    """Interior whitespace must fail the check, not be deleted into an id the backend never reports."""
+    """Deleting interior whitespace would yield an id the backend never reports."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     assert (
         "tr -d ' \\t\\r\\n'" not in src
@@ -1175,7 +1121,7 @@ def test_install_sh_trims_only_surrounding_whitespace_in_an_existing_id(tmp_path
 
 
 def test_install_sh_rejects_an_id_holding_a_nul_byte(tmp_path):
-    """A NUL byte must be detected before the shell silently drops it during command substitution."""
+    """The shell silently drops NUL bytes during command substitution."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     assert (
         """tr -dc '\\000' < "$1" | tr '\\000' 'N'""" in src
@@ -1202,8 +1148,7 @@ def test_install_sh_rejects_an_id_holding_a_nul_byte(tmp_path):
 
 @pytest.mark.skipif(os.name != "posix", reason = "PATH-shadowed cat is a POSIX shape")
 def test_install_sh_reports_a_failed_read_instead_of_regenerating(tmp_path):
-    """A failed read is not a malformed id: -r can pass on NFS or FUSE roots while the read errors,
-    and treating that as no id let publish replace a valid incumbent a backend reports."""
+    """-r can pass on NFS or FUSE while the read errors, so a valid id could be replaced."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     assert (
         '_cvi_id=$({ cat "$1"; } 2>/dev/null) || return 1' in src
@@ -1240,8 +1185,7 @@ def test_install_sh_reports_a_failed_read_instead_of_regenerating(tmp_path):
     reason = "needs POSIX mode bits, and root reads regardless of them",
 )
 def test_install_sh_replaces_an_empty_id_even_when_it_cannot_read_it(tmp_path):
-    """An empty id file reads as no id, even when unreadable, since refusing would fail an install
-    that pre-validation completed; a real id is 64 bytes."""
+    """An empty id reads as none even if unreadable, or a pre-validated install would fail."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     assert '[ -s "$1" ] || return 0' in src, "an empty id file must read as no id"
 
@@ -1270,8 +1214,7 @@ def test_install_sh_replaces_an_empty_id_even_when_it_cannot_read_it(tmp_path):
     reason = "needs POSIX mode bits, and root reads regardless of them",
 )
 def test_install_sh_refuses_an_unreadable_existing_id(tmp_path):
-    """An unreadable id must not be treated as malformed and replaced: in a shared root it may be a
-    good id owned by someone else that a running backend reports, so refuse."""
+    """An unreadable id may be another owner's good one that a running backend reports."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     fn_start = src.index('_css_id_dir="$STUDIO_HOME/share"')
     block = src[fn_start : fn_start + 4200]
@@ -1305,8 +1248,7 @@ def test_install_sh_refuses_an_unreadable_existing_id(tmp_path):
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason = "no FIFOs on this platform")
 def test_install_sh_never_reads_a_non_regular_id_path(tmp_path):
-    """A FIFO at the id path must not hang the installer: cat blocks until a writer appears, so
-    install.sh reads the id only from a regular file."""
+    """cat on a FIFO blocks until a writer appears."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     assert '[ -f "$1" ] || return 0' in src, "install.sh must read the id only from a regular file"
 
@@ -1323,9 +1265,6 @@ def test_install_sh_never_reads_a_non_regular_id_path(tmp_path):
 
 @pytest.mark.skipif(os.name != "posix", reason = "runs the POSIX installer function")
 def test_create_studio_shortcuts_end_to_end_never_embeds_a_planted_id(tmp_path):
-    """Runs the real create_studio_shortcuts, since helper-level tests cannot catch a caller that
-    validates an id and then embeds something else; it inspects the launcher that function
-    writes."""
     home = tmp_path / "home"
     studio_home = tmp_path / "studio"
     data_dir = tmp_path / "data"
@@ -1375,7 +1314,6 @@ def test_create_studio_shortcuts_end_to_end_never_embeds_a_planted_id(tmp_path):
 
 
 def _generated_sh_launcher(tmp_path):
-    """Run the real create_studio_shortcuts; return (studio_home, data_dir, baked id)."""
     home, studio_home, data_dir = tmp_path / "home", tmp_path / "studio", tmp_path / "data"
     for d in (home, studio_home / "share", data_dir, tmp_path / "bin"):
         d.mkdir(parents = True)
@@ -1408,7 +1346,6 @@ def _run_sh_launcher_repair(
     baked: str,
     conf: Path | None = None,
 ):
-    """The generated launcher's prologue (studio.conf + the repair), under its own set -euo pipefail."""
     launcher = (data_dir / "launch-studio.sh").read_text(encoding = "utf-8")
     start = launcher.index("_repair_studio_install_id() (")
     end = launcher.index("\n_repair_studio_install_id\n", start) + len(
@@ -1425,8 +1362,7 @@ def _run_sh_launcher_repair(
 
 @pytest.mark.skipif(os.name != "posix", reason = "runs the POSIX installer function")
 def test_install_sh_launcher_restores_a_missing_or_malformed_install_id(tmp_path):
-    """Without the id the backend reports "", which the baked id never matches, so the launcher
-    would start a new Studio on every click and never open one."""
+    """Without the id the backend reports "", so every click would start a new Studio."""
     studio_home, data_dir, baked = _generated_sh_launcher(tmp_path)
     id_file = studio_home / "share" / "studio_install_id"
     launcher = (data_dir / "launch-studio.sh").read_text(encoding = "utf-8")
@@ -1460,7 +1396,6 @@ def test_install_sh_launcher_restores_a_missing_or_malformed_install_id(tmp_path
 
 @pytest.mark.skipif(os.name != "posix", reason = "runs the POSIX installer function")
 def test_install_sh_launcher_repair_is_a_no_op_without_the_id_path(tmp_path):
-    """A studio.conf from an older install names no id file, so there is nothing to repair."""
     studio_home, data_dir, baked = _generated_sh_launcher(tmp_path)
     id_file = studio_home / "share" / "studio_install_id"
     id_file.unlink()
@@ -1477,7 +1412,6 @@ def test_install_sh_launcher_repair_is_a_no_op_without_the_id_path(tmp_path):
 
 
 def _ps1_launcher_repair(id_file: Path, expected: str) -> str:
-    """Repair-StudioInstallId from install.ps1's launcher template, rendered as install.ps1 would."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     tpl = src[src.index('$launcherContent = @"') :]
     start = tpl.index("function Repair-StudioInstallId {")
@@ -1524,7 +1458,7 @@ def test_install_ps1_launcher_restores_a_missing_or_malformed_install_id(tmp_pat
 
 
 def test_install_sh_never_bakes_a_planted_id_into_the_launcher(tmp_path):
-    """A planted id file is untrusted: a quote in it would run as launcher code, so regenerate it."""
+    """A quote in a planted id would run as launcher code."""
     studio_home = tmp_path / "studio"
     (studio_home / "share").mkdir(parents = True)
     id_file = studio_home / "share" / "studio_install_id"
@@ -1557,7 +1491,7 @@ def test_install_sh_never_bakes_a_planted_id_into_the_launcher(tmp_path):
 
 
 def test_install_ps1_validates_an_existing_id_before_embedding_it():
-    """Reject a non-hex existing id: use -cnotmatch, as -match accepts uppercase the backend rejects."""
+    """PowerShell's -match accepts uppercase hex, which the backend rejects."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     idx = src.index('$_studioIdFile = Join-Path $_studioIdDir "studio_install_id"')
     block = src[idx : idx + 1200]
@@ -1570,14 +1504,14 @@ def test_install_ps1_validates_an_existing_id_before_embedding_it():
 
 
 def test_install_ps1_publishes_the_id_without_clobbering():
-    """install.ps1 must publish no-clobber and adopt the winner, since it never re-reads the file."""
+    """install.ps1 never re-reads the file, so it must adopt the winner when publishing."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     idx = src.index('$_studioIdFile = Join-Path $_studioIdDir "studio_install_id"')
     block = src[idx : idx + 3200]
     assert (
         "[System.IO.File]::Move($_idTmp, $_studioIdFile)" in block
     ), "install.ps1 must use the two-arg File.Move, which throws when the destination exists"
-    # -Force may only appear AFTER the no-clobber attempt, to replace a blank incumbent.
+    # -Force may only follow the no-clobber attempt, to replace a blank incumbent.
     _force = "Move-Item -LiteralPath $_idTmp -Destination $_studioIdFile -Force"
     assert block.index("[System.IO.File]::Move($_idTmp, $_studioIdFile)") < block.index(
         _force
@@ -1601,7 +1535,6 @@ def test_install_ps1_publishes_the_id_without_clobbering():
 
 
 def test_install_sh_create_shortcuts_fails_fast_when_no_entropy():
-    """With no entropy source, _create_shortcuts must `return 1` not bake an empty studio_root_id."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     fn_start = src.index('_css_data_dir="$DATA_DIR"')
     block = src[fn_start : fn_start + 5200]
@@ -1617,7 +1550,6 @@ def test_install_sh_create_shortcuts_fails_fast_when_no_entropy():
 
 
 def test_install_sh_bakes_installed_is_env_mode_flag_in_launcher():
-    """install.sh must bake the install-time mode into the launcher so a sourced studio.conf can't flip it."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     assert (
         "_INSTALLED_IS_ENV_MODE='@@INSTALLED_IS_ENV_MODE@@'" in src
@@ -1632,7 +1564,6 @@ def test_install_sh_bakes_installed_is_env_mode_flag_in_launcher():
 
 
 def test_install_sh_launcher_gates_port_file_on_baked_flag_not_runtime_env():
-    """Launcher PORT_FILE/LOCK_DIR must gate on baked $_INSTALLED_IS_ENV_MODE, not runtime $UNSLOTH_STUDIO_HOME."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     heredoc_start = src.index("cat > \"$_css_launcher\" << 'LAUNCHER_EOF'")
     heredoc_end = src.index("LAUNCHER_EOF\n", heredoc_start)
@@ -1677,7 +1608,6 @@ def test_install_sh_launcher_gates_port_file_on_baked_flag_not_runtime_env():
 
 
 def test_main_py_studio_root_id_caches_at_module_load():
-    """_studio_root_id() must read the id once at module load and reuse it (no per-poll FS/hash work)."""
     main_py = (REPO_ROOT / "studio" / "backend" / "main.py").read_text(encoding = "utf-8")
     assert (
         "_STUDIO_ROOT_ID_CACHE: str = _read_studio_install_id()" in main_py
@@ -1694,7 +1624,6 @@ def test_main_py_studio_root_id_caches_at_module_load():
 
 
 def test_main_py_read_studio_install_id_validates_hex_and_handles_missing(tmp_path, monkeypatch):
-    """_read_studio_install_id returns "" for absent/empty/non-hex/wrong-length ids, else the token."""
     import re
 
     pattern = re.compile(r"^[0-9a-f]{64}$")
@@ -1726,7 +1655,6 @@ def test_main_py_read_studio_install_id_validates_hex_and_handles_missing(tmp_pa
 
 
 def test_llama_cpp_search_roots_handles_studio_root_oserror():
-    """The shared _resolved_studio_root_and_is_legacy() handles studio_root() failures for both callers."""
     llama_cpp = (
         REPO_ROOT / "studio" / "backend" / "core" / "inference" / "llama_cpp.py"
     ).read_text(encoding = "utf-8")
@@ -1748,7 +1676,6 @@ def test_llama_cpp_search_roots_handles_studio_root_oserror():
 
 
 def test_install_sh_install_id_survives_symlinked_studio_home(tmp_path):
-    """Regression: install id read from a file (not sha256(canonical_path)) agrees under a symlinked $STUDIO_HOME."""
     real = tmp_path / "realhome"
     real.mkdir()
     link = tmp_path / "linkhome"
@@ -1769,7 +1696,6 @@ def test_install_sh_install_id_survives_symlinked_studio_home(tmp_path):
 
 
 def test_install_sh_substitutes_root_id_before_data_dir():
-    """sed must bake the non-user-controlled placeholders before @@DATA_DIR@@ so a crafted $DATA_DIR isn't mutated."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     root_id_idx = src.index("s|@@STUDIO_ROOT_ID@@|$_css_studio_root_id|g")
     env_mode_idx = src.index("s|@@INSTALLED_IS_ENV_MODE@@|$_css_is_env_mode|g")
@@ -1784,16 +1710,14 @@ def test_install_sh_substitutes_root_id_before_data_dir():
 
 
 def test_install_sh_root_id_pass_does_not_mutate_user_data_dir(tmp_path):
-    """A $DATA_DIR containing the literal @@STUDIO_ROOT_ID@@ must survive the placeholder-first sed passes."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     heredoc_start = src.index("cat > \"$_css_launcher\" << 'LAUNCHER_EOF'")
     heredoc_body_start = src.index("\n", heredoc_start) + 1
     heredoc_body_end = src.index("LAUNCHER_EOF\n", heredoc_start)
     template = src[heredoc_body_start:heredoc_body_end]
     launcher_path = tmp_path / "launch.sh"
-    # The template carries install.sh's non-ASCII, which cp1252 cannot encode.
+    # The template has non-ASCII from install.sh, which cp1252 cannot encode.
     launcher_path.write_text(template, encoding = "utf-8")
-    # sed order: root-id first, then data-dir.
     weird_data_dir = "/tmp/with-@@STUDIO_ROOT_ID@@/share"
     root_id = "deadbeef" * 8
     is_env = "true"
@@ -1817,7 +1741,6 @@ sed "s|@@DATA_DIR@@|$_sed_safe|g" "{launcher_path}" > "{launcher_path}.tmp" \\
 
 
 def test_install_ps1_install_id_file_layout_matches_backend_read_path():
-    """install.ps1 must write the id at share/studio_install_id where the backend reads it, idempotently."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     id_idx = src.index('$_studioIdDir = Join-Path $StudioHome "share"')
     context = src[id_idx : id_idx + 2400]
@@ -1836,7 +1759,7 @@ def test_install_ps1_install_id_file_layout_matches_backend_read_path():
 
 
 def _make_interpreterless_venv(studio_home):
-    """A venv whose uv-managed CPython was deleted: pyvenv.cfg intact, bin/python dangling."""
+    """A deleted uv-managed CPython leaves pyvenv.cfg intact and bin/python dangling."""
     venv = studio_home / "unsloth_studio"
     (venv / "bin").mkdir(parents = True)
     (venv / "pyvenv.cfg").write_text("home = /gone/bin\nversion_info = 3.13.14\n")
@@ -1854,7 +1777,7 @@ def _run_guard_block(studio_home, redirect):
 
 
 def test_install_sh_replaces_venv_whose_interpreter_is_gone(tmp_path):
-    """A venv with no usable bin/python must still be moved aside: uv 0.10 will not overwrite it."""
+    """uv 0.10 will not overwrite a venv with no usable bin/python."""
     studio_home = tmp_path / "ws"
     venv = _make_interpreterless_venv(studio_home)
     res = _run_guard_block(studio_home, "default")
@@ -1864,7 +1787,7 @@ def test_install_sh_replaces_venv_whose_interpreter_is_gone(tmp_path):
 
 
 def test_install_sh_replaces_venv_dir_holding_only_hidden_entries(tmp_path):
-    """uv refuses any non-empty target, so a leftover holding only dotfiles must be cleared too."""
+    """uv refuses any non-empty target, even one holding only dotfiles."""
     studio_home = tmp_path / "ws"
     venv = studio_home / "unsloth_studio"
     venv.mkdir(parents = True)
@@ -1875,7 +1798,6 @@ def test_install_sh_replaces_venv_dir_holding_only_hidden_entries(tmp_path):
 
 
 def test_install_sh_leaves_absent_and_empty_venv_dir_to_uv(tmp_path):
-    """uv creates into a missing or empty directory, so neither may trigger a rollback move."""
     studio_home = tmp_path / "ws"
     studio_home.mkdir()
     res = _run_guard_block(studio_home, "default")
@@ -1890,7 +1812,6 @@ def test_install_sh_leaves_absent_and_empty_venv_dir_to_uv(tmp_path):
 
 
 def test_env_mode_blocks_interpreterless_venv_without_sentinels(tmp_path):
-    """The env-mode ownership guard must cover the interpreter-less case, not just the healthy one."""
     studio_home = tmp_path / "ws"
     venv = _make_interpreterless_venv(studio_home)
     (venv / "important.txt").write_text("keep me")
@@ -1904,7 +1825,6 @@ def test_env_mode_blocks_interpreterless_venv_without_sentinels(tmp_path):
 
 
 def test_env_mode_replaces_interpreterless_venv_when_marker_present(tmp_path):
-    """A partial install that left the marker must be replaceable on the next run."""
     studio_home = tmp_path / "ws"
     venv = _make_interpreterless_venv(studio_home)
     (venv / ".unsloth-studio-owned").write_text("")
@@ -1914,7 +1834,6 @@ def test_env_mode_replaces_interpreterless_venv_when_marker_present(tmp_path):
 
 
 def test_install_ps1_replacement_branch_covers_an_occupied_venv_dir():
-    """install.ps1 must move a venv aside on directory content, not only on a present python.exe."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     assert (
         "if ((Test-Path -LiteralPath $VenvPython) -or (Test-DirectoryHasEntries -Path $VenvDir))"
@@ -1931,7 +1850,7 @@ def test_install_ps1_replacement_branch_covers_an_occupied_venv_dir():
 
 
 def _extract_install_sh_venv_chain() -> str:
-    """Reads the venv if/elif chain to its closing fi; the guard extractor stops at the first elif."""
+    """The guard extractor stops at the first elif, so this reads to the closing fi."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     m = re.search(
         r'^(if \[ -x "\$VENV_DIR/bin/python" \] \|\| _dir_has_entries "\$VENV_DIR"; then\n.*?^fi$)',
@@ -1943,7 +1862,6 @@ def _extract_install_sh_venv_chain() -> str:
 
 
 def _run_venv_chain(studio_home, redirect = "default"):
-    """Run the full chain, then report what `uv venv` would face at install.sh's create gate."""
     script = (
         _INSTALL_GUARD_STUBS
         + _extract_install_sh_function("_dir_has_entries")
@@ -1966,7 +1884,6 @@ def _run_venv_chain(studio_home, redirect = "default"):
 
 
 def _make_legacy_venv(studio_home):
-    """A healthy legacy ~/.unsloth/studio/.venv from before the unsloth_studio layout."""
     legacy = studio_home / ".venv"
     (legacy / "bin").mkdir(parents = True)
     py = legacy / "bin" / "python"
@@ -1977,7 +1894,7 @@ def _make_legacy_venv(studio_home):
 
 
 def test_legacy_migration_into_empty_venv_dir_does_not_nest(tmp_path):
-    """An empty $VENV_DIR must not make `mv` nest the legacy env inside it (uv then fails)."""
+    """mv into an existing empty $VENV_DIR would nest the legacy env inside it."""
     studio_home = tmp_path / "ws"
     studio_home.mkdir()
     _make_legacy_venv(studio_home)
@@ -1996,7 +1913,6 @@ def test_legacy_migration_into_empty_venv_dir_does_not_nest(tmp_path):
 
 
 def test_legacy_migration_with_absent_venv_dir_still_migrates(tmp_path):
-    """The ordinary migration must keep working once the empty-directory case is handled."""
     studio_home = tmp_path / "ws"
     studio_home.mkdir()
     _make_legacy_venv(studio_home)
@@ -2009,7 +1925,6 @@ def test_legacy_migration_with_absent_venv_dir_still_migrates(tmp_path):
 
 
 def test_legacy_migration_clears_a_symlinked_empty_venv_dir_without_touching_target(tmp_path):
-    """Unlinking $VENV_DIR must never remove the directory a symlink points at."""
     studio_home = tmp_path / "ws"
     studio_home.mkdir()
     _make_legacy_venv(studio_home)
@@ -2025,7 +1940,6 @@ def test_legacy_migration_clears_a_symlinked_empty_venv_dir_without_touching_tar
 
 
 def test_occupied_venv_dir_still_wins_over_legacy_migration(tmp_path):
-    """An occupied $VENV_DIR must be replaced rather than migrated into (the #9479 path)."""
     studio_home = tmp_path / "ws"
     studio_home.mkdir()
     legacy = _make_legacy_venv(studio_home)
@@ -2040,7 +1954,6 @@ def test_occupied_venv_dir_still_wins_over_legacy_migration(tmp_path):
 
 
 def test_install_sh_reports_a_failed_venv_move(tmp_path):
-    """A failed move must say so, matching install.ps1's Exit-InstallFailure on the same step."""
     src = INSTALL_SH.read_text(encoding = "utf-8")
     assert (
         'if ! _start_studio_venv_replacement "$VENV_DIR"; then' in src
@@ -2053,7 +1966,6 @@ def _dir_has_entries_says(
     target,
     pre = "",
 ):
-    """Run the real _dir_has_entries from install.sh against one directory."""
     script = (
         _extract_install_sh_function("_dir_has_entries")
         + f"{pre}\n"
@@ -2070,7 +1982,7 @@ def _dir_has_entries_says(
 
 
 def test_dir_has_entries_survives_noglob_in_the_caller(tmp_path):
-    """The check is pure globbing, so `set -f` must not make an occupied directory look empty."""
+    """The check is pure globbing, which `set -f` disables."""
     occupied = tmp_path / "occupied"
     occupied.mkdir()
     (occupied / "file.txt").write_text("x")
@@ -2086,7 +1998,7 @@ def test_dir_has_entries_survives_noglob_in_the_caller(tmp_path):
 
 
 def test_dir_has_entries_restores_the_callers_noglob_setting(tmp_path):
-    """Saving and restoring `-f` matters because _path_has_dir depends on the flag."""
+    """_path_has_dir depends on the `-f` flag."""
     empty = tmp_path / "empty"
     empty.mkdir()
     script = (
@@ -2110,7 +2022,7 @@ def test_dir_has_entries_restores_the_callers_noglob_setting(tmp_path):
 
 @pytest.mark.parametrize("mode", [0o000, 0o111, 0o444])
 def test_dir_has_entries_treats_an_unenumerable_directory_as_occupied(tmp_path, mode):
-    """An unenumerable directory counts as occupied: uv refuses it, so reporting it empty wedges repair."""
+    """uv refuses an unenumerable directory, so calling it empty wedges repair."""
     if os.geteuid() == 0:
         pytest.skip("root ignores directory permissions")
     blocked = tmp_path / f"blocked{mode:o}"
@@ -2118,14 +2030,13 @@ def test_dir_has_entries_treats_an_unenumerable_directory_as_occupied(tmp_path, 
     (blocked / "file.txt").write_text("x")
     blocked.chmod(mode)
     try:
-        # install.ps1's catch returns $true here; the two must not disagree.
+        # install.ps1's catch returns $true here; the two must agree.
         assert _dir_has_entries_says(tmp_path, blocked) == "yes"
     finally:
         blocked.chmod(0o700)
 
 
 def test_dir_has_entries_still_answers_no_for_a_searchable_empty_dir(tmp_path):
-    """The fail-closed rule must not swallow the empty case uv creates into."""
     empty = tmp_path / "empty"
     empty.mkdir()
     empty.chmod(0o555)
@@ -2135,7 +2046,7 @@ def test_dir_has_entries_still_answers_no_for_a_searchable_empty_dir(tmp_path):
         empty.chmod(0o700)
 
 
-# Per uv 0.12.1 (pinned in install.sh): uv creates only into an absent or empty dir, else EEXIST.
+# uv 0.12.1 (pinned in install.sh) creates only into an absent or empty dir.
 _UV_REFUSES = [
     ("occupied real dir", "fulldir", True),
     ("regular file", "plainfile", True),
@@ -2186,7 +2097,6 @@ def _make_uv_shape(root, shape):
     ids = [row[1] for row in _UV_REFUSES],
 )
 def test_dir_has_entries_matches_what_uv_refuses(tmp_path, label, shape, uv_refuses):
-    """The predicate must answer uv's question, not "is this a non-empty directory"."""
     target = _make_uv_shape(tmp_path, shape)
     answer = _dir_has_entries_says(tmp_path, target)
     assert answer == ("yes" if uv_refuses else "no"), (
@@ -2196,7 +2106,7 @@ def test_dir_has_entries_matches_what_uv_refuses(tmp_path, label, shape, uv_refu
 
 
 def test_install_ps1_helper_answers_on_the_link_itself():
-    """install.ps1 must match: -PathType Container follows a link and misses a dangling one."""
+    """-PathType Container follows a link and misses a dangling one."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     helper_start = src.index("function Test-DirectoryHasEntries")
     helper = src[helper_start : src.index("function Clear-MigrationTargetDirectory", helper_start)]
@@ -2206,7 +2116,6 @@ def test_install_ps1_helper_answers_on_the_link_itself():
 
 
 def _run_rollback_lifecycle(studio_home, shape):
-    """Move $VENV_DIR aside, half-create a new venv, then fail and restore."""
     fns = [
         "_start_studio_venv_replacement",
         "_restore_studio_venv_replacement",
@@ -2248,7 +2157,6 @@ def _run_rollback_lifecycle(studio_home, shape):
 
 @pytest.mark.parametrize("shape", ["realdir", "regularfile", "danglinglink"])
 def test_rollback_restores_every_shape_the_predicate_moves_aside(tmp_path, shape):
-    """Rollback must restore every shape _dir_has_entries moves aside, not just directories."""
     studio_home = tmp_path / "ws"
     studio_home.mkdir()
     res = _run_rollback_lifecycle(studio_home, shape)
@@ -2262,7 +2170,6 @@ def test_rollback_restores_every_shape_the_predicate_moves_aside(tmp_path, shape
 
 
 def test_install_ps1_rollback_tests_the_path_not_the_link_target():
-    """Test-Path follows a link, so a dangling backup would read as absent."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     assert "function Test-StudioPathPresent" in src
     for fn, nxt in (

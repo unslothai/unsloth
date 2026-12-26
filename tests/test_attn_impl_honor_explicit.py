@@ -1,4 +1,4 @@
-"""An explicit sdpa or flex_attention request must survive when flash attention is disabled."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import pytest
 
@@ -37,7 +37,6 @@ def test_explicit_flex_is_honored_when_supported():
 
 
 def test_explicit_flex_falls_back_when_not_supported():
-    # flex_attention is False for excluded configs (e.g. gpt_oss), so an explicit flex request falls back.
     config = {}
     result = _disable_flash_attention_if_needed(
         config,
@@ -51,7 +50,7 @@ def test_explicit_flex_falls_back_when_not_supported():
 
 
 def test_synthesized_config_sdpa_is_not_treated_as_explicit():
-    # The loader seeds attn_implementation="sdpa"; that synthesized value must not override the fallback.
+    # The loader seeds "sdpa" into config; it must not count as an explicit request.
     config = {"attn_implementation": "sdpa"}
     result = _disable_flash_attention_if_needed(
         config,
@@ -109,7 +108,7 @@ def test_resolver_downgrades_non_explicit_sdpa_when_not_supported():
 
 
 def test_resolver_downgrades_explicit_sdpa_for_sdpa_excluded_model():
-    # gpt_oss sdpa is known-broken: an explicit sdpa request must still downgrade to eager.
+    # gpt_oss sdpa is known-broken.
     config = {"model_type": "gpt_oss"}
     result = resolve_attention_implementation(
         model_class = None,
@@ -123,7 +122,7 @@ def test_resolver_downgrades_explicit_sdpa_for_sdpa_excluded_model():
 
 @pytest.mark.parametrize("model_type", ["gemma3", "gemma3_text"])
 def test_resolver_downgrades_explicit_sdpa_for_disable_sdpa_model(model_type):
-    # gemma3's bundled SDPA modules are wrong, so an explicit sdpa request downgrades to eager.
+    # gemma3's bundled SDPA modules are wrong.
     config = {"model_type": model_type, "head_dim": 512}
     result = resolve_attention_implementation(
         model_class = None,
@@ -136,7 +135,7 @@ def test_resolver_downgrades_explicit_sdpa_for_disable_sdpa_model(model_type):
 
 
 def test_resolver_does_not_overmatch_gemma3n_for_explicit_sdpa():
-    # The "gemma3," guard must not match gemma3n, which is not in DISABLE_SDPA_MODEL_NAMES.
+    # The "gemma3," guard must not match gemma3n.
     config = {"model_type": "gemma3n", "head_dim": 512}
     result = resolve_attention_implementation(
         model_class = None,

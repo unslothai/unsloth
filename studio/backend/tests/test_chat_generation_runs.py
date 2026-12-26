@@ -492,8 +492,7 @@ def test_explicit_edit_keeps_display_metadata_but_not_the_run_claim(chat_home):
 def test_finished_generation_whose_settle_was_refused_can_still_be_edited(
     chat_home, finish_reason, tab_reason
 ):
-    """#13938: a settle whose `incomplete` disagrees with the producer's is refused, so the row
-    never gets generationSettled; the run is finished, so an edit must still detach it."""
+    """#13938: a finished run must detach on edit even if its settle was refused."""
     _create()
     token = runs_db.get_worker_token("run-1")
     assert runs_db.mark_running("run-1", token)
@@ -537,9 +536,7 @@ def test_running_generation_still_cannot_be_explicitly_edited(chat_home):
 
 
 def test_refreshed_generation_can_be_edited_when_tab_created_at_differs(chat_home):
-    """#15004: Refresh/Reload lets create_run insert the assistant row with its own
-    created_at. The tab keeps the Date it minted for the bubble, so an edit must still
-    detach the finished run."""
+    """#15004: create_run's assistant created_at differs from the tab's; edits must still detach."""
     _create()
     token = runs_db.get_worker_token("run-1")
     assert runs_db.mark_running("run-1", token)
@@ -958,8 +955,7 @@ class TestEmbeddedImagesStayOffTheDurablePath:
         assert _messages_have_embedded_image(messages) is True
 
     def test_a_remote_image_url_is_not_treated_as_embedded(self):
-        """Deliberately narrower than 'has an image'. A remote URL is a short string and costs
-        nothing to persist, so it has no business forcing a turn off the durable path."""
+        """A remote URL is short, so it must not force a turn off the durable path."""
         from routes.inference import _messages_have_embedded_image
 
         messages = [
@@ -973,8 +969,6 @@ class TestEmbeddedImagesStayOffTheDurablePath:
         assert _messages_have_embedded_image(messages) is False
 
     def test_a_plain_text_thread_is_not_treated_as_media(self):
-        """Negative control: if this ever returns True the guard would push every text turn onto
-        the legacy path and the feature would silently stop working."""
         from routes.inference import _messages_have_embedded_image
 
         assert (
@@ -1151,8 +1145,6 @@ def test_an_image_on_the_latest_turn_stays_legacy():
 
 
 def test_a_remote_image_url_does_not_force_a_turn_off_the_durable_path():
-    """Narrower than 'has an image' on purpose: a remote URL is a short string, so persisting it
-    costs nothing and there is no reason to give up durability for it."""
     messages = [
         {
             "role": "user",
@@ -1166,8 +1158,6 @@ def test_a_remote_image_url_does_not_force_a_turn_off_the_durable_path():
 
 
 def test_an_ordinary_text_thread_is_still_admitted():
-    """Negative control. If the new guard over-matched, every text turn would fall back to the
-    legacy stream and the whole feature would quietly stop working while these tests stayed green."""
     messages = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
     assert _sanitize_request(_model(messages = messages))["stream"] is True
 

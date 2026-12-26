@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-chat file history: what python, terminal and edit_file change is recorded per turn, and
-/rewind puts back exactly this chat's changes."""
-
 import hashlib
 import importlib.util
 import itertools

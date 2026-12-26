@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every image and video request reads seed -1 as random (A1111, sd.cpp) and keeps the JSON-safe bound."""
+"""Seed -1 means random, as in A1111 and sd.cpp."""
 
 from __future__ import annotations
 

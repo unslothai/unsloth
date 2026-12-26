@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Runs the script as CI does: every pass must also print a measurement, not exit 0 silently. */
-
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -25,7 +23,7 @@ const SCRIPT = join(
   "check-bundle-budget.ts",
 );
 
-/** Reuse this process's TS loader flags; `--experimental-strip-types` varies across node versions. */
+/** Reuse this process's TS flags, since strip-types flags vary by node version. */
 const TS_FLAGS = process.execArgv.filter((flag) =>
   /^--(experimental-)?(strip-types|transform-types)/.test(flag),
 );
@@ -77,14 +75,13 @@ test("a passing run prints the measurement it passed on", () => {
 });
 
 test("running through a symlinked checkout still runs the check", () => {
-  // import.meta.url is the real path and argv[1] is as typed, so symlinked checkouts (macOS /tmp)
-  // must not be compared literally.
+  // argv[1] may be a symlinked path (macOS /tmp) while import.meta.url is real.
   const root = fixture();
   const link = `${root}-link`;
   try {
     symlinkSync(root, link, "junction");
   } catch {
-    return; // Unprivileged Windows without developer mode; nothing to assert.
+    return; // Windows may refuse symlinks without developer mode.
   }
   const { code, out } = runIn(root, link);
   assert.equal(code, 0);
@@ -133,7 +130,7 @@ test("a start split into many files exits 1 and names the plugin", () => {
 });
 
 test("the inlined-entry layout is measured, not rejected", () => {
-  // An imports-only entry makes Vite emit one module script per chunk with no preloads; that must pass.
+  // Vite may emit one module script per chunk without preloads; that must pass.
   const html = `<!doctype html><html><head>
 <script type="module" crossorigin src="/assets/index-aaa.js"></script>
 <script type="module" crossorigin src="/assets/react-bbb.js"></script>

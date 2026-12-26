@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Clears a saved microphone decision so the next request prompts again. Only WebView2 persists
-//! "Don't allow" with no UI to undo it; macOS and webkit2gtk are no-ops.
+//! Clears a saved mic decision: WebView2 persists "Don't allow" with no UI to undo it.
 
 use std::sync::mpsc;
 use std::time::Duration;
