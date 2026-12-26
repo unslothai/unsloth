@@ -1508,7 +1508,10 @@ def install_h3_image_forward(transformer: Any) -> bool:
 def _close_diffusers_import_window() -> None:
     """The download plan and load preflight import this module before any load closes the window."""
     try:
+        from utils.lean_media_imports import install_lean_media_imports
         from utils.torch_warmup import close_dynamo_import_window
+
+        install_lean_media_imports()
         close_dynamo_import_window(logger)
     except Exception:  # noqa: BLE001 - ordering only; the import still runs
         pass
@@ -5514,8 +5517,9 @@ def _int8_project_fp32(self: Any, shape: Any, dtype: Any, q: Any, scaled_matmul:
                 return out.reshape(*shape[:-1], out.shape[-1])
     y = scaled_matmul(codes, weight.qdata.contiguous().t(), x_scale)
     zero_point = getattr(q, "zero_point", None)
-    if zero_point is not None:
-        # asymmetric activation correction; all zeros for symmetric int8
+    mapping = getattr(getattr(weight, "act_quant_kwargs", None), "mapping_type", None)
+    if zero_point is not None and getattr(mapping, "name", "") != "SYMMETRIC":
+        # Symmetric zero points are all zero: skipping the correction saves its 1.2 GB weight sum (feed-forward).
         y = y - (zero_point.reshape(-1, 1).float() * x_scale) * weight.qdata.sum(dim = -1).float()
     y = y * weight.scale.flatten().float()
     if self.bias is not None:

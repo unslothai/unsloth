@@ -627,6 +627,14 @@
       "reason": "Target is a module path passed by Studio's own worker spawn code."
     },
     {
+      "file": "studio/backend/utils/rocm_blas_env.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "a7937a201d1696c7",
+      "count": 1,
+      "reason": "Loads the installed unsloth_zoo's own rocm_gemm_tables.py, located via find_spec, without importing the package; the file name is a literal."
+    },
+    {
       "file": "studio/backend/utils/rocm_pal_env.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
