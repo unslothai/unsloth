@@ -178,11 +178,11 @@ def _family(name):
             n_refiner_layers = 1,
             n_heads = 2,
             n_kv_heads = 2,
-            cap_feat_dim = 16,
+            cap_feat_dim = 64,
             axes_dims = [16, 16, 16],
             axes_lens = [512, 64, 64],
         )
-        return model, dict(x = [torch.randn(16, 1, 8, 8)], t = t, cap_feats = [torch.randn(5, 16)])
+        return model, dict(x = [torch.randn(16, 1, 8, 8)], t = t, cap_feats = [torch.randn(5, 64)])
     if name == "qwen-image-2.1":
         model = diffusers.QwenImage21Transformer2DModel(
             in_channels = 16,
@@ -350,3 +350,51 @@ def test_the_int8_swap_leaves_a_linear_with_its_own_offload_hook_alone(monkeypat
     monkeypatch.setattr(gemm, "_op", lambda: None)
     gemm._swap_on(model, None, 0)
     assert model.layers[0][0] in asked and embed not in asked
+
+
+@pytest.mark.parametrize("name", FAMILIES)
+def test_every_streamed_group_comes_back_for_a_larger_request(monkeypatch, name):
+    """Two RTX 3060, Z-Image: set up for a cut and placed whole, 1024 px pictures ran, then 2048 px met a weight that
+    nothing had brought to the card."""
+    from core.inference import diffusion_convrot_quant as crq
+    from core.inference import diffusion_int8_cutlass as cut
+    from core.inference import diffusion_int8_gemm as gemm
+
+    monkeypatch.setattr(cut, "paired_rows", lambda _i: 0)
+    monkeypatch.setattr(cut, "set_paired_rows", lambda _i, _t: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _i = 0: (8, 6))
+    monkeypatch.setattr(gemm, "_sm100_route", lambda *a: False)
+    monkeypatch.setattr(gemm, "_prewarm_probes", lambda *a: None)
+    monkeypatch.setattr(gemm, "device_config", lambda _i: {"on": True})
+    monkeypatch.setattr(gemm, "_plan_or_defer", lambda *a: {})
+    monkeypatch.setattr(gemm, "_v1_act_quant_matches", lambda _i: True)
+    monkeypatch.setattr(gemm, "_op", lambda: object())
+    monkeypatch.setattr(crq, "rotquant_device_config", lambda _i: None)
+
+    def half(value):
+        if isinstance(value, list):
+            return [half(v) for v in value]
+        return value.bfloat16() if torch.is_tensor(value) and value.is_floating_point() else value
+
+    model, inputs = _family(name)
+    _int8(model.eval().bfloat16())
+    inputs = {k: half(v) if "ids" not in k else v for k, v in inputs.items()}
+    if name == "z-image":
+        assert gemm._eligible(model.cap_embedder[1])  # the swap wants it, and it is hooked itself
+    groups = _offload(model)
+    if name == "z-image":
+        assert "_diffusers_hook" in model.cap_embedder[1].__dict__
+    # the late swap, as the first forward of a load that was set up for a cut runs it
+    i8f.run_on_first_call(model, "int8_gemm", lambda t: gemm._swap_on(t, None, 0))
+    pipe = types.SimpleNamespace(components = {"transformer": model}, transformer = model)
+    with torch.no_grad():
+        model(**inputs)
+        assert any(gemm._MARK in m.__dict__ for m in model.modules())
+        assert dm.release_resident_groups(pipe, 10_000) is not None
+        back = []
+        for g in groups:
+            g.onload_ = lambda _g = g: back.append(id(_g))  # the weights are on the CPU here
+        if name == "z-image":
+            inputs["x"] = [torch.randn(16, 1, 16, 16).bfloat16()]
+        model(**inputs)
+    assert set(back) == {id(g) for g in groups}
