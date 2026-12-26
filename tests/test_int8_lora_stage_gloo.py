@@ -222,20 +222,3 @@ def test_a_stage_stays_on_its_gpu_when_weights_wait_in_host_ram():
     device = PipelineParallel.device.fget
     assert device(where("meta", "cpu", "cuda:1")) == torch.device("cuda:1")
     assert device(where("meta", "cpu")) == device(where()) == torch.device("cpu")
-
-
-def test_batches_with_prompts_and_answers_apart_have_a_size():
-    import torch
-
-    from unsloth.models.int8_lora_stage import _as_batch
-
-    ids = lambda rows, length: torch.ones(rows, length, dtype = torch.long)
-    size = lambda **batch: tuple(_as_batch(batch)["input_ids"].shape)
-    dpo = dict(
-        prompt_input_ids = ids(4, 10), chosen_input_ids = ids(4, 7), rejected_input_ids = ids(4, 9)
-    )
-    assert size(**dpo) == (8, 19)
-    assert size(**dpo, chosen_labels = ids(4, 7)) == (8, 9)  # ORPO, CPO: the prompt is in the answers
-    assert size(completion_input_ids = ids(4, 20), prompt_input_ids = ids(4, 10)) == (4, 20)  # KTO
-    assert size(input_ids = ids(2, 5)) == (2, 5)
-    assert _as_batch({"labels": ids(2, 5)}).keys() == {"labels"}

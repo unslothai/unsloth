@@ -130,28 +130,6 @@ def _spike_layers(trainer, stage):
     return {id(m): names[id(m)] for k in spikes for m in writers.get(order[k], ())}
 
 
-def _as_batch(inputs):
-    """Stand-in `input_ids` of the size one forward sees: older TRL keeps DPO-style prompts and answers apart."""
-    from .float8_training import _micro_batch_tokens
-
-    if _micro_batch_tokens(inputs) is not None or not hasattr(inputs, "get"):
-        return inputs
-
-    def size(key):
-        ids = inputs.get(key)
-        return tuple(ids.shape) if isinstance(ids, torch.Tensor) and ids.dim() == 2 else (0, 0)
-
-    chosen, rejected = size("chosen_input_ids"), size("rejected_input_ids")
-    # With labels of their own the answers hold the prompt already.
-    prompt = 0 if "chosen_labels" in inputs else size("prompt_input_ids")[1]
-    rows, length = chosen[0] + rejected[0], prompt + max(chosen[1], rejected[1])
-    if not rows:
-        rows, length = size("completion_input_ids")
-    if not rows:
-        return inputs
-    return {"input_ids": torch.zeros((), dtype = torch.long).expand(rows, length)}
-
-
 def _tokens(stage, inputs):
     from .float8_training import _micro_batch_tokens
     from .pp_driver import _DRIVER
@@ -234,12 +212,12 @@ def settle(trainer, stage, inputs):
         return None
     if any(model.__dict__.get(_LAYERS, ())):
         return _note_layers(trainer, model.__dict__[_LAYERS])
-    inputs = _as_batch(inputs)
     import torch.distributed as dist
 
     from . import float8_training as f8t
     from .int8_lora_ddp import _recorded_layers
 
+    inputs = f8t._whole_batch(inputs)
     try:
         recorded = _recorded_layers(trainer, stage.stage_index, stage.num_stages)
         why, nf4, told = _refusal(trainer, stage, inputs, recorded)
