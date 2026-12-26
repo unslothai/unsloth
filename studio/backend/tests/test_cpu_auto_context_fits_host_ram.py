@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto context on a machine with no GPU fits host RAM instead of the model's native window."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -90,7 +88,6 @@ def _cpu_load(
 
 
 def test_auto_on_a_roomy_cpu_host_does_not_reserve_the_whole_native_window(tmp_path, monkeypatch):
-    # 36 GB of KV at the native 262144 against a 32 GB share of 64 GB: past the 65536 floor, short of native.
     backend, ctx = _cpu_load(tmp_path, monkeypatch, available_mib = 64 * 1024, n_ctx = 0)
     assert 65536 < ctx < NATIVE
     need = WEIGHTS + COMPUTE + backend._estimate_kv_cache_bytes(ctx)
@@ -98,7 +95,7 @@ def test_auto_on_a_roomy_cpu_host_does_not_reserve_the_whole_native_window(tmp_p
 
 
 def test_auto_on_a_16gb_cpu_host_keeps_the_65536_floor(tmp_path, monkeypatch):
-    # Weights + KV at 65536 (about 12 GB) already exceed half of 16 GB: no raise, the floor fitted to free RAM.
+    # The floor stays at 65536 even when weights plus KV exceed half of RAM.
     _backend, ctx = _cpu_load(
         tmp_path, monkeypatch, available_mib = 15 * 1024, total_mib = 16 * 1024, n_ctx = 0
     )
@@ -113,7 +110,7 @@ def test_auto_on_a_large_cpu_host_gets_the_native_window(tmp_path, monkeypatch):
 
 
 def test_the_raise_never_goes_below_the_old_floor_on_a_busy_host(tmp_path, monkeypatch):
-    # Little free RAM on a big box: the share is not the binding limit, free RAM is.
+    # On a busy host free RAM, not the share, is the binding limit.
     backend, ctx = _cpu_load(
         tmp_path, monkeypatch, available_mib = 20 * 1024, total_mib = 256 * 1024, n_ctx = 0
     )
@@ -445,9 +442,7 @@ def test_rpc_offload_is_not_sized_against_coordinator_ram(tmp_path, monkeypatch,
     assert ctx == NATIVE
 
 
-# #21554: a Chat only install (no torch) on a Radeon 780M host without amd-smi lists no GPU on its HIP
-# build. Auto launched the native 1048576 window with 4 slots; the GTT the HIP device reports as VRAM is
-# host RAM, so --fit placed 25 GB of KV there and the OOM killer took the desktop app with it.
+# HIP reports GTT as VRAM, which is host RAM; --fit must not size to it (#21554).
 QWEN4_NATIVE = 1048576
 
 
@@ -562,9 +557,7 @@ def test_a_blind_plan_with_rpc_is_not_sized_against_coordinator_ram(tmp_path, mo
     assert ctx == QWEN4_NATIVE
 
 
-# Intel macOS VMs (GitHub macos-15-intel): the paravirtual Metal pin turns Auto into manual/0, and the CPU-only
-# sizing was skipped for "manual", so Auto launched the native 262144 window (27B IQ2: 16.6 GB of KV on a 14 GB
-# runner, 657 s load, 0.6 tok/s).
+# A paravirtual Metal pin turns Auto into manual, which skipped CPU-only sizing.
 def _paravirtual(monkeypatch):
     import core.inference.llama_cpp as llama_cpp
     monkeypatch.setattr(llama_cpp, "_metal_device_is_paravirtual", lambda: True)
@@ -593,8 +586,7 @@ def test_an_explicit_context_on_a_paravirtual_mac_is_launched_as_asked(tmp_path,
     assert ctx == 131072
 
 
-# GitHub runners: the Vulkan build on a box with no GPU (or Mesa llvmpipe only) launched -c 262144 unsized,
-# where the CPU build of the same release launched 65536 fitted to RAM.
+# Software Vulkan (Mesa llvmpipe) counts as no GPU, so the host is sized as CPU-only.
 def test_a_vulkan_build_that_lists_no_hardware_gpu_is_sized_like_a_cpu_host(tmp_path, monkeypatch):
     _backend, ctx = _cpu_load(
         tmp_path,
@@ -697,3 +689,135 @@ def test_the_vulkan_no_gpu_probe_only_answers_for_a_vulkan_only_build(
         is False
     )
     assert calls == []
+
+
+@pytest.fixture
+def checkpoint_build(monkeypatch):
+    monkeypatch.delenv("LLAMA_ARG_CTX_CHECKPOINTS", raising = False)
+    monkeypatch.setattr(LlamaCppBackend, "_rollback_state_bytes", lambda self, n = 1: n * 160 * MIB)
+    real = LlamaCppBackend.probe_server_capabilities
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(
+            lambda cls, binary = None: {**real(binary), "ctx_checkpoints_flag": "--ctx-checkpoints"}
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("available_mib", "requested", "extra", "kept"),
+    [
+        (40 * 1024, None, None, 5),
+        (37_000, None, None, 4),
+        (12 * 1024, None, None, 2),
+        (2 * 1024, None, None, 5),
+        (12 * 1024, 5, None, 5),
+        (12 * 1024, None, ["--ctx-checkpoints", "4"], 4),
+        (12 * 1024, 32, None, 32),
+    ],
+)
+def test_a_cpu_plan_counts_the_checkpoints_of_every_slot(
+    tmp_path, monkeypatch, cache_ram_build, checkpoint_build, available_mib, requested, extra, kept
+):
+    backend, ctx = _cpu_load(
+        tmp_path,
+        monkeypatch,
+        available_mib = available_mib,
+        total_mib = 64 * 1024,
+        n_ctx = 0,
+        n_parallel = 4,
+        kv_unified = True,
+        ctx_checkpoints = requested,
+        extra_args = extra,
+    )
+    cmd = backend._blind_test_last_cmd
+    assert int(_flag(cmd, "--ctx-checkpoints")) == kept
+    assert _flag(cmd, "--parallel") == "4"
+    if available_mib > 2 * 1024:
+        need = backend._host_peak_estimate_bytes / MIB
+        spare = available_mib - need
+        assert ctx >= 32768
+        if ctx == 32768:
+            return
+        assert spare >= 512
+        if ctx < 200_000:
+            assert spare < 512 + 64
+
+
+@pytest.mark.parametrize(
+    ("available_mib", "from_default", "slots", "ctx_kept"),
+    [
+        (9_000, True, "4", True),
+        (8_000, True, "2", True),
+        (7_500, True, "1", True),
+        (6_000, True, "1", False),
+        (8_000, False, "4", False),
+    ],
+)
+def test_a_cpu_plan_gives_up_slots_before_its_context_falls_below_16384(
+    tmp_path,
+    monkeypatch,
+    cache_ram_build,
+    checkpoint_build,
+    available_mib,
+    from_default,
+    slots,
+    ctx_kept,
+):
+    backend, ctx = _cpu_load(
+        tmp_path,
+        monkeypatch,
+        available_mib = available_mib,
+        total_mib = 64 * 1024,
+        n_ctx = 0,
+        n_parallel = 4,
+        n_parallel_from_default = from_default,
+        kv_unified = True,
+    )
+    assert _flag(backend._blind_test_last_cmd, "--parallel") == slots
+    assert (ctx >= 16384) is ctx_kept
+    assert backend._slots_cut_for_host_ram is (slots != "4")
+
+
+@pytest.mark.parametrize("limit", [16 * 1024, 1024])
+def test_another_models_prompt_cache_is_counted_at_a_fair_share(
+    tmp_path, monkeypatch, cache_ram_build, checkpoint_build, limit
+):
+    """Another model's prompt cache at its full limit must not shrink this context drastically."""
+    load = dict(total_mib = 64 * 1024, n_ctx = 0, n_parallel = 4, kv_unified = True)
+    _backend, alone = _cpu_load(tmp_path, monkeypatch, available_mib = 20 * 1024, **load)
+    monkeypatch.setattr(LlamaCppBackend, "_other_sized_cache_mib", lambda self: limit)
+    backend, ctx = _cpu_load(tmp_path, monkeypatch, available_mib = 20 * 1024, **load)
+    left = 20 * 1024 - WEIGHTS / MIB
+    spare = 20 * 1024 - backend._host_peak_estimate_bytes / MIB
+    assert 32768 < ctx < alone
+    assert spare >= min(limit, left * 0.4)
+
+
+@pytest.mark.parametrize(
+    ("checkpoint_mib", "available_mib", "slots"),
+    [
+        (0, 9000, "4"),
+        (160, 6000, "1"),
+    ],
+)
+def test_slots_beside_another_models_prompt_cache(
+    tmp_path, monkeypatch, cache_ram_build, checkpoint_build, checkpoint_mib, available_mib, slots
+):
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rollback_state_bytes", lambda self, n = 1: n * checkpoint_mib * MIB
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_other_sized_cache_mib", lambda self: 16 * 1024)
+    backend, ctx = _cpu_load(
+        tmp_path,
+        monkeypatch,
+        available_mib = available_mib,
+        total_mib = 64 * 1024,
+        n_ctx = 0,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+        kv_unified = True,
+    )
+    assert ctx < 16384
+    assert _flag(backend._blind_test_last_cmd, "--parallel") == slots

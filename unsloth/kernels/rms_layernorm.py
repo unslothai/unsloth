@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 import functools
 import os
@@ -38,11 +30,7 @@ def _rms_layernorm_forward(
     LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
     BLOCK_SIZE: tl.constexpr,  # n_cols next pow2
 ):
-    """
-    Fast RMS Layernorm kernel
-    Inspiration from a Triton tutorial:
-    https://triton-lang.org/main/getting-started/tutorials/05-layer-norm.html
-    """
+    """After the Triton tutorial: https://triton-lang.org/main/getting-started/tutorials/05-layer-norm.html"""
     row_idx = tl.program_id(0)
     if LONG_INDEXING:
         row_idx = row_idx.to(tl.int64)
@@ -144,9 +132,7 @@ def _rms_layernorm_backward(
     TRAIN_W: tl.constexpr,  # weight grad partials
     FROM_Y: tl.constexpr,  # recompute normed from saved Y
 ):
-    """Fast RMS layernorm backward kernel, inspired by the Triton layer-norm tutorial; TRAIN_W
-    writes per-program fp32 dW partials, as in fla-org/flash-linear-attention
-    layer_norm_bwd_kernel_row."""
+    """TRAIN_W writes per-program fp32 dW partials, as flash-linear-attention's layer_norm_bwd_kernel_row."""
     pid = tl.program_id(0)
     if LONG_INDEXING:
         pid = pid.to(tl.int64)
@@ -263,8 +249,7 @@ def _fold_lanes(
     return tl.sum(tl.reshape(x, (ROWS, WARPS, 2, HALF)), axis = 2)
 
 
-# ROCm: Triton's tl.sum reduces each 16-lane row of a wavefront with DPP row_shr 8, 4, 2, 1,
-# then joins the rows (permlanex16 on RDNA, row_bcast 15 / 31 on CDNA), not CUDA's xor 16 .. 1.
+# ROCm's tl.sum reduces 16-lane rows by DPP row_shr 8, 4, 2, 1, then joins them; CUDA uses xor 16 .. 1.
 _HIP_ROW_ORDER = tl.constexpr(bool(is_rocm_torch(torch)))
 
 
@@ -532,11 +517,7 @@ def _cdiv(a, b):
     return (a + b - 1) // b
 
 
-# num_warps per (compute capability, n_cols), replacing calculate_settings' where a sweep (fp16 + bf16 on
-# sm_80+, fp16 on T4; 2k and 16k rows) found a width faster outside the run's A/A band in some cell and never
-# slower in any, at least 3% on the geometric mean, with max error vs fp64 no worse than the default's; every
-# entry then won again against main on torch 2.14.1 (same GPU tier, interleaved, outside A/A, never slower).
-# _NUM_WARPS: one-row forward + frozen-W backward; _DW_NUM_WARPS: the dW backward.
+# num_warps per (compute capability, n_cols) where a sweep beat calculate_settings; _DW is the dW backward.
 _NUM_WARPS = {
     ((7, 5), 1024): 8,
     ((7, 5), 2048): 16,
@@ -597,7 +578,7 @@ def _launch(wrap, kernel, grid, args, n_tensors, constexprs, device, **options):
     wrap(kernel)[grid](*args, **constexprs, **options)
 
 
-# Off before Triton 3.6 (slower backward). ROCm replays the DPP order; the self-check gates it per arch.
+# Multi-row kernels are off before Triton 3.6: their backward is slower.
 def _triton_at_least(major, minor):
     try:
         return tuple(int(v) for v in triton.__version__.split(".")[:2]) >= (major, minor)
@@ -624,7 +605,7 @@ def _hip_wavefront(index):
     return lanes if lanes in (32, 64) else None
 
 
-# gfx1152 at head_dim 128: 32 rows/program gives wrong rows; 16 is bit-exact and as fast as 32.
+# gfx1152 at head_dim 128: 32 rows per program gives wrong rows; 16 is bit-exact.
 _HIP_MULTIROW_MAX_ROWS = {("gfx1152", 128): 16}
 
 
@@ -775,7 +756,7 @@ def _rms_forward(
                     BLOCK_SIZE = BLOCK_SIZE,
                     ROWS = ROWS,
                     WARPS = WARPS,
-                    # int32 rows measured slower only for the Gemma multi-row forward: keep main's int64.
+                    # int32 rows are slower for the Gemma multi-row forward.
                     LONG_INDEXING = long or gemma,
                 ),
                 device,
@@ -841,7 +822,7 @@ def _dw_launch(units, device):
 
 @functools.lru_cache(maxsize = None)
 def _dw_row_config(device, n_cols):
-    # Cached (host bound). 64-warp SMs, <= 16 elems/lane: cap registers at 64 so all programs stay resident.
+    # 64-warp SMs, <= 16 elements per lane: cap registers at 64 so all programs stay resident.
     BLOCK_SIZE, num_warps = _settings(n_cols, device, dw = True)
     per_sm, options = _DW_PROGRAMS_PER_SM, {}
     if (
@@ -965,8 +946,7 @@ def _rms_sum_partials(partials, W, wrap):
 
 _eager_kernel = lambda kernel: kernel
 
-# Opt-in: save the output Y (which LoRA_QKV / LoRA_MLP already hold) instead of the input X and
-# recompute normed = Y / W in backward. Saves one T x D activation per norm; dX is no longer bitwise.
+# Opt-in: save Y and recompute normed = Y / W in backward; saves one activation, but dX is not bitwise.
 _SAVE_OUTPUT = os.environ.get("UNSLOTH_RMSNORM_SAVE_OUTPUT", "0") == "1"
 
 
@@ -974,7 +954,7 @@ _SAVE_OUTPUT_EPOCH = 0
 
 
 def invalidate_save_output_cache():
-    """Recheck cached save-output verdicts. Call after in-place norm-weight writes outside an optimizer step."""
+    """Call after in-place norm-weight writes outside an optimizer step."""
     global _SAVE_OUTPUT_EPOCH
     _SAVE_OUTPUT_EPOCH += 1
 
@@ -998,7 +978,7 @@ def _save_output_ok(W, gemma, dtype):
     if cached is not None and cached[0] == key:
         return cached[1]
     if W.device.type == "cuda" and torch.cuda.is_current_stream_capturing():
-        # .item() would sync inside CUDA graph capture: save X for this call, check eagerly later.
+        # .item() would sync inside CUDA graph capture: save X for this call.
         return False
     with torch.no_grad():
         w = W.float() + 1.0 if gemma else W.float()
@@ -1032,8 +1012,7 @@ class Fast_RMS_Layernorm(torch.autograd.Function):
         ctx.GEMMA = gemma
         ctx.reuse_grad = reuse_grad
         Y = Y.view(*shape)
-        # save_output: the caller guarantees nothing writes into Y (an untracked Triton write would
-        # corrupt dX silently). Only frozen W: a trained W changes every step.
+        # save_output: the caller guarantees nothing writes into Y, as an untracked write corrupts dX silently.
         ctx.FROM_Y = (
             save_output
             and _SAVE_OUTPUT
@@ -1058,9 +1037,7 @@ class Fast_RMS_Layernorm(torch.autograd.Function):
         if ctx.FROM_Y:
             # The saved Y keeps the caller's shape; a saved X is already 2D.
             X = X.view(-1, dim)
-        # Autograd may share dY with other nodes or the caller, so dX gets its own buffer.
-        # reuse_grad is for call sites whose output only feeds layers that return a fresh grad
-        # (pre-norm decoder norms): there dX overwrites dY and saves one activation.
+        # Autograd may share dY: reuse_grad is only for outputs feeding layers that return a fresh grad.
         dX = dY if ctx.reuse_grad and not ctx.GEMMA else torch.empty_like(dY)
         with torch_gpu_device(dY.device):
             dW = _rms_backward(
@@ -1079,7 +1056,6 @@ class Fast_RMS_Layernorm(torch.autograd.Function):
         return dX, dW, None, None, None, None
 
 
-# compiled graphs use these ops with the same kernels as the Function.
 _TRACEABLE = hasattr(torch.library, "triton_op") and hasattr(torch.library, "wrap_triton")
 
 

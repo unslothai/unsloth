@@ -1,68 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-// UI PARITY: a structural signature of the rendered thread taken at the close of every action
-// window on both arms. It sees DOM structure, non-volatile attributes and normalised text; it
-// does not see CSS, layout, anything outside the thread root, or focus/selection/JS state.
-// So a PARITY OK verdict means NO THREAD-STRUCTURE CHANGE WAS DETECTED. It does not mean the UI is unchanged.
-// styleProbe walks a fixed selector list, so a renamed class hashes empty on both arms:
-// compare_styles refuses a zero-element probe and `elements` travels with every reading.
-// Everything normalised below was observed to differ in a base-vs-base null control.
+// Structure and text only; normalisations come from a base-vs-base null control.
 
 (() => {
   if (window.__sb && window.__sb.parity) return;
   window.__sb = window.__sb || {};
 
   const VOLATILE_ATTRS = new Set([
-    "id",
-    "for",
-    "aria-controls",
-    "aria-labelledby",
-    "aria-describedby",
-    "aria-activedescendant",
-    "style",
-    "data-radix-scroll-area-viewport",
-    "data-testid-instance",
-    // Two arms are two installs with two databases.
-    "data-thread-id",
-    "data-message-id",
-    "data-attachment-id",
-    "data-part-id",
-    "data-run-id",
-    "data-tool-call-id",
-    "data-checkpoint-id",
+    "id", "for", "aria-controls", "aria-labelledby", "aria-describedby", "aria-activedescendant",
+    "style", "data-radix-scroll-area-viewport", "data-testid-instance",
+    "data-thread-id", "data-message-id", "data-attachment-id", "data-part-id", "data-run-id",
+    "data-tool-call-id", "data-checkpoint-id",
   ]);
 
-  // Other data-*-id names are volatile too (data-turn-id, #16300); presence is still compared.
   const ID_ATTR_RE = /^data-[a-z0-9-]+-id$/;
-  const isVolatile = (name) =>
-    VOLATILE_ATTRS.has(name) || ID_ATTR_RE.test(name);
+  const isVolatile = (name) => VOLATILE_ATTRS.has(name) || ID_ATTR_RE.test(name);
 
-  // data-reply-paint and data-row-distant are containment hints toggled by IntersectionObservers on
-  // messages far from the viewport: they carry no content and their presence depends on scroll
-  // position, so they are not thread structure.
-  const IGNORED_ATTRS = new Set([
-    "data-react-checksum",
-    "data-reactroot",
-    "data-reply-paint",
-    "data-row-distant",
-  ]);
+  // These containment hints depend on scroll position.
+  const IGNORED_ATTRS = new Set(["data-react-checksum", "data-reactroot", "data-reply-paint", "data-row-distant"]);
 
-  // Dropped only from the visible-region digest; see parityVisible.capture().
   const VIRTUALIZATION_ATTRS = new Set(["aria-posinset", "aria-setsize"]);
 
-  // Origin stripped, path kept, so a different asset still moves the digest but the port does not.
-  const URL_ATTRS = new Set([
-    "src",
-    "href",
-    "srcset",
-    "action",
-    "poster",
-    "data-src",
-    "formaction",
-  ]);
+  const URL_ATTRS = new Set(["src", "href", "srcset", "action", "poster", "data-src", "formaction"]);
 
-  const ID_RE =
-    /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{16,}\b/gi;
+  const ID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{16,}\b/gi;
 
   const normUrl = (s) =>
     (s || "")
@@ -71,22 +32,17 @@
       .replace(/\b[a-z]+:\/\/[^/\s]+/gi, "")
       .replace(ID_RE, "#ID");
 
-  // Token rates are wall-clock readings (#16506 badge flips 81.0/81.1 within one build); the unit is
-  // kept so a lost or reworded badge still moves the digest.
+  // Token rates are wall-clock; the unit is kept so a lost badge still shows.
   const normText = (s) =>
     (s || "")
       .replace(/\b\d+(?:[,.]\d+){0,4}\s?tok\/s\b/gi, "#R tok/s")
-      .replace(
-        /\b\d+(\.\d+)?\s?(ms|s|sec|secs|second|seconds|min|mins|minute|minutes|hour|hours|day|days)\b/gi,
-        "#T",
-      )
+      .replace(/\b\d+(\.\d+)?\s?(ms|s|sec|secs|second|seconds|min|mins|minute|minutes|hour|hours|day|days)\b/gi, "#T")
       .replace(/\b(just now|a few seconds ago|yesterday)\b/gi, "#T")
       .replace(/\b\d{1,2}:\d{2}(:\d{2})?\s?(am|pm)?\b/gi, "#T")
       .replace(ID_RE, "#ID")
       .replace(/\s+/g, " ")
       .trim();
 
-  // FNV-1a, 32 bit. Not cryptographic, only a change detector.
   const hash = (str) => {
     let h = 0x811c9dc5;
     for (let i = 0; i < str.length; i++) {
@@ -102,16 +58,12 @@
     return normText(raw);
   };
 
-  // Fence highlight is scroll history: code-fence-defer shows unreached fences as plain shell,
-  // upgraded once on approach; messages carry per-fence latch state and line-normalised digest so
-  // analysis/parity.fence_latch_residue compares one-arm latches by language and text.
   const FENCE_ATTR = "data-streamdown";
   const FENCE_ROOT = "code-block";
   const FENCE_BODY = "code-block-body";
   const FENCE_DEFERRED_ATTR = "data-unsloth-fence-deferred";
   const FENCE_MARKER = "<!fence>";
 
-  // One marker per line of a highlighted fence; the shell's <code> holds only text.
   const FENCE_LINE = "\u0001";
   const fenceText = (raw) => {
     const s = raw || "";
@@ -125,27 +77,17 @@
     return lines.join("\n").replace(/\n+$/, "");
   };
 
-  // dropAttrs: attributes not compared at all. elide: elements replaced by a tag/role marker.
-  // fences: optional output array; the returned parts are byte-identical either way.
   const walkParts = (root, dropAttrs, elide, fences) => {
     if (!root) return [];
     const parts = [];
-    // Nested fences belong to their outer fence's reading.
     let fence = null;
     let inBody = false;
     const walk = (el, depth) => {
-      // The depth-cap marker stays so deeper content reads as "not walked", not absent.
-      if (depth > 40) {
-        parts.push("<!depth-cap>");
-        return;
-      }
+      if (depth > 40) { parts.push("<!depth-cap>"); return; }
       if (elide && elide.has(el)) {
         parts.push(
-          "<!in-flight " +
-            el.tagName.toLowerCase() +
-            " role=" +
-            ((el.getAttribute && el.getAttribute("data-role")) || "?") +
-            ">",
+          "<!in-flight " + el.tagName.toLowerCase() +
+          " role=" + ((el.getAttribute && el.getAttribute("data-role")) || "?") + ">"
         );
         return;
       }
@@ -184,8 +126,7 @@
         }
       }
       parts.push(">");
-      // Adjacent text nodes are joined before normalising: React splits `Thought for {n} seconds`
-      // into three nodes and per-node normalisation would leak the wall-clock digit.
+      // Join adjacent text nodes first: React splits durations across them.
       let run = "";
       const flush = () => {
         if (!run) return;
@@ -195,7 +136,7 @@
       };
       for (const child of el.childNodes) {
         if (child.nodeType === 3) {
-          const v = child.nodeValue ?? "";
+          const v = child.nodeValue == null ? "" : child.nodeValue;
           run += v;
           if (fence !== null) {
             fence.all += v;
@@ -203,8 +144,7 @@
           }
         } else if (child.nodeType === 1) {
           flush();
-          if (fence !== null && inBody && el.tagName === "CODE")
-            fence.body += FENCE_LINE;
+          if (fence !== null && inBody && el.tagName === "CODE") fence.body += FENCE_LINE;
           walk(child, depth + 1);
         }
       }
@@ -212,7 +152,6 @@
       parts.push("</" + el.tagName.toLowerCase() + ">");
       if (bodyHere) inBody = false;
       if (opened) {
-        // A highlighted fence also mounts a copy/download bar the shell does not, so use the body text.
         fences.push({
           start: fence.start,
           end: parts.length,
@@ -227,10 +166,8 @@
     return parts;
   };
 
-  const signature = (root, dropAttrs, elide) =>
-    walkParts(root, dropAttrs, elide).join("");
+  const signature = (root, dropAttrs, elide) => walkParts(root, dropAttrs, elide).join("");
 
-  // fences is omitted when a message has none, keeping fence-free payloads byte-identical.
   const messageReading = (el) => {
     const marks = [];
     const parts = walkParts(el, undefined, undefined, marks);
@@ -258,19 +195,12 @@
     return out;
   };
 
-  // Style digested apart: getComputedStyle sees CSS and is likeliest to catch transitions.
   const STYLE_CAP = 64;
   const STYLE_PROPS = ["display", "visibility", "pointer-events"];
   const STYLE_SELECTORS = [
-    "[data-role]",
-    '[data-slot="reasoning-root"]',
-    '[data-slot="tool-group-root"]',
-    ".aui-thread-viewport",
-    ".aui-composer-root",
-    'button[aria-label="Send message"]',
-    'button[aria-label="Stop generating"]',
-    '[data-slot="dialog-content"]',
-    '[role="menu"]',
+    '[data-role]', '[data-slot="reasoning-root"]', '[data-slot="tool-group-root"]',
+    ".aui-thread-viewport", ".aui-composer-root", 'button[aria-label="Send message"]',
+    'button[aria-label="Stop generating"]', '[data-slot="dialog-content"]', '[role="menu"]',
     "[data-radix-popper-content-wrapper]",
   ];
 
@@ -283,49 +213,29 @@
       for (const el of document.querySelectorAll(sel)) {
         if (seen.has(el)) continue;
         seen.add(el);
-        if (n >= STYLE_CAP) {
-          capped = true;
-          continue;
-        }
+        if (n >= STYLE_CAP) { capped = true; continue; }
         n += 1;
         const cs = window.getComputedStyle(el);
         parts.push(sel + "#" + n);
-        for (const prop of STYLE_PROPS)
-          parts.push(":" + prop + "=" + cs.getPropertyValue(prop));
+        for (const prop of STYLE_PROPS) parts.push(":" + prop + "=" + cs.getPropertyValue(prop));
         parts.push(";");
       }
     }
     const sig = parts.join("");
-    return {
-      digest: hash(sig),
-      chars: sig.length,
-      elements: n,
-      capped,
-      props: STYLE_PROPS,
-      sig,
-    };
+    return { digest: hash(sig), chars: sig.length, elements: n, capped, props: STYLE_PROPS, sig };
   };
 
-  const D = () => window.__sb.dom || {};
+  const D = () => (window.__sb.dom || {});
 
-  // Visible-region parity: every message visible at any point during the action must match on
-  // both arms; differences off screen are allowed. Partial intersection counts as visible (false
-  // alarms, never false passes). No geometry calls here: getBoundingClientRect/getClientRects
-  // force Chromium to render content-visibility subtrees; IntersectionObserver does not.
+  // No getBoundingClientRect here: it forces content-visibility subtrees to render.
   const VIS = {
-    obs: null,
-    mut: null,
-    ever: new Set(),
-    watching: false,
-    // Only dedupes the diagnostic count; placement is re-read on every offer since rows recycle.
+    obs: null, mut: null, ever: new Set(), watching: false,
     unplacedSeen: new WeakSet(),
-    // Rows with no aria-posinset and not among mounted messages; absent from ever_visible, so counted.
     unplaced: 0,
     index: null,
   };
 
   const ordinalOf = (el, position) => {
-    // Position in the thread, not the mounted list; aria-posinset is the windowed arm's own claim.
     const owner = el.closest ? el.closest("[aria-posinset]") : null;
     if (owner) {
       const n = Number(owner.getAttribute("aria-posinset"));
@@ -334,8 +244,6 @@
     return position;
   };
 
-  // Fallback ordinal is DOM position at observe time, not a lifetime counter, since thread_reopen
-  // rebuilds rows; the index is built at most once per mutation batch, only when needed.
   const positionIndex = () => {
     if (VIS.index) return VIS.index;
     const nodes = (D().messages && D().messages()) || [];
@@ -349,17 +257,16 @@
     if (!VIS.obs) return;
     let ord = ordinalOf(el, typeof position === "number" ? position : null);
     if (ord === null) ord = positionIndex().get(el) || 0;
-    // Stamped on the node: at delivery time it may be unmounted and closest() returns nothing.
+    // Stamped on the node: at delivery it may be unmounted.
     if (ord > 0) {
-      // Re-read every time because a recycling virtualizer renumbers rows.
       const had = el.__sbOrdinal;
       el.__sbOrdinal = ord;
       if (typeof had === "number" && had !== ord) {
-        // IntersectionObserver only delivers on intersection change; re-observing forces an initial entry.
+        // Re-observe: IntersectionObserver only delivers on change.
         VIS.obs.unobserve(el);
       }
     } else {
-      // No ordinal rather than a guessed one, and not marked seen, so a recycled row is not dropped later.
+      // Never guess an ordinal, or a recycled row is dropped later.
       if (!VIS.unplacedSeen.has(el)) {
         VIS.unplacedSeen.add(el);
         VIS.unplaced += 1;
@@ -368,26 +275,22 @@
     VIS.obs.observe(el);
   };
 
-  // O(document), so it runs once, before the measured window opens.
   const observeAll = () => {
     if (!VIS.obs) return;
     const nodes = (D().messages && D().messages()) || [];
     for (let i = 0; i < nodes.length; i++) observeOne(nodes[i], i + 1);
   };
 
-  // Walks only added nodes: a full rescan per batch charged an O(document) walk to the measured action.
   const observeAdded = (records) => {
-    // Dropped after each batch so the next batch cannot read a stale position.
     VIS.index = null;
     for (const rec of records) {
-      // A renumbered row arrives as its own attribute-record target, not in addedNodes.
+      // A renumbered row arrives as an attribute record, not in addedNodes.
       if (rec.type === "attributes") {
         const t = rec.target;
         if (!t || t.nodeType !== 1) continue;
         if (t.hasAttribute && t.hasAttribute("data-role")) observeOne(t);
         if (t.querySelectorAll) {
-          for (const inner of t.querySelectorAll("[data-role]"))
-            observeOne(inner);
+          for (const inner of t.querySelectorAll("[data-role]")) observeOne(inner);
         }
         continue;
       }
@@ -412,25 +315,20 @@
     watch() {
       try {
         const vp = D().viewport && D().viewport();
-        if (!vp)
-          return { visible_attempted: false, reason: "no thread viewport" };
+        if (!vp) return { visible_attempted: false, reason: "no thread viewport" };
         if (VIS.watching) return { visible_attempted: true, already: true };
         VIS.ever = new Set();
         VIS.unplacedSeen = new WeakSet();
         VIS.unplaced = 0;
         VIS.index = null;
-        VIS.obs = new IntersectionObserver(
-          (entries) => {
-            for (const entry of entries) {
-              if (!entry.isIntersecting) continue;
-              const ord = entry.target.__sbOrdinal;
-              if (typeof ord === "number") VIS.ever.add(ord);
-            }
-          },
-          { root: vp, threshold: 0 },
-        );
+        VIS.obs = new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const ord = entry.target.__sbOrdinal;
+            if (typeof ord === "number") VIS.ever.add(ord);
+          }
+        }, { root: vp, threshold: 0 });
         observeAll();
-        // Streamed text is not watched; aria-posinset is, since renumbering skips childList.
         VIS.mut = new MutationObserver(observeAdded);
         VIS.mut.observe(vp, {
           childList: true,
@@ -448,45 +346,30 @@
     async capture() {
       try {
         if (!VIS.watching) {
-          return {
-            visible_attempted: false,
-            reason: "the visibility observer was never installed",
-          };
+          return { visible_attempted: false, reason: "the visibility observer was never installed" };
         }
-        // IntersectionObserver computes during rendering; with no frame in between takeRecords() is empty.
+        // IntersectionObserver computes during rendering.
         await new Promise((resolve) => {
           requestAnimationFrame(() => requestAnimationFrame(resolve));
         });
-        // Drain queued entries before teardown, or the action's last entries are lost.
         const records = VIS.obs.takeRecords();
         for (const entry of records) {
-          if (
-            entry.isIntersecting &&
-            typeof entry.target.__sbOrdinal === "number"
-          ) {
+          if (entry.isIntersecting && typeof entry.target.__sbOrdinal === "number") {
             VIS.ever.add(entry.target.__sbOrdinal);
           }
         }
         const dom = D();
         const nodes = (dom.messages && dom.messages()) || [];
-        // Same node set as the positive control below, read from one call so they cannot disagree.
-        const live = new Set(
-          (dom.streamingMessages && dom.streamingMessages()) || [],
-        );
+        const live = new Set((dom.streamingMessages && dom.streamingMessages()) || []);
         const byOrdinal = {};
         let mounted_ever_visible = 0;
-        // Counted directly: unmounted_at_capture can read 0 over a collision because errors cancel.
         let ordinal_collisions = 0;
         const collided = [];
         for (let i = 0; i < nodes.length; i++) {
           const el = nodes[i];
-          const ord =
-            typeof el.__sbOrdinal === "number"
-              ? el.__sbOrdinal
-              : ordinalOf(el, i + 1);
+          const ord = typeof el.__sbOrdinal === "number" ? el.__sbOrdinal : ordinalOf(el, i + 1);
           if (!VIS.ever.has(ord)) continue;
           mounted_ever_visible += 1;
-          // aria-posinset/aria-setsize dropped; else windowed and mounted arms differ.
           const sig = signature(el, VIRTUALIZATION_ATTRS);
           if (Object.prototype.hasOwnProperty.call(byOrdinal, String(ord))) {
             ordinal_collisions += 1;
@@ -496,31 +379,24 @@
             role: el.getAttribute("data-role") || "?",
             digest: hash(sig),
             chars: sig.length,
-            // Still streaming at capture time: residue, never a difference.
             in_flight: live.has(el),
           };
         }
         const ever = [...VIS.ever].sort((a, b) => a - b);
-        // Read globally, not over visible rows: a reply streaming below the fold must not refuse anything.
         const generating = dom.generating
           ? Boolean(dom.generating())
           : Boolean(dom.isRunning && dom.isRunning());
         const lastPublishes = dom.lastAssistantPublishesStatus
           ? Boolean(dom.lastAssistantPublishesStatus())
           : false;
-        const anyPublishes = dom.statusHookPresent
-          ? Boolean(dom.statusHookPresent())
-          : true;
+        const anyPublishes = dom.statusHookPresent ? Boolean(dom.statusHookPresent()) : true;
         const windowedArm = dom.isWindowed ? Boolean(dom.isWindowed()) : false;
         const probeBlind = lastPublishes ? !windowedArm : !anyPublishes;
         return {
           visible_attempted: true,
           streaming: generating,
           status_hook_present: anyPublishes,
-          // A windowed arm can unmount the streaming message, so live.size can be 0 with intact hooks.
-          in_flight_unplaced: Boolean(
-            generating && live.size === 0 && probeBlind,
-          ),
+          in_flight_unplaced: Boolean(generating && live.size === 0 && probeBlind),
           ever_visible: ever,
           ever_visible_count: ever.length,
           mounted_ever_visible,
@@ -539,9 +415,7 @@
       try {
         if (VIS.obs) VIS.obs.disconnect();
         if (VIS.mut) VIS.mut.disconnect();
-      } catch (e) {
-        /* nothing to do */
-      }
+      } catch (e) { /* nothing to do */ }
       VIS.obs = null;
       VIS.mut = null;
       VIS.watching = false;
@@ -549,45 +423,31 @@
   };
 
   window.__sb.parity = {
-    // Exposed so the offline unit tests drive the shipped regexes.
     normText,
     normUrl,
     signature,
     messageReading,
     hash,
 
-    // Per-message digests say which message moved. opts.raw returns the large signature text.
     capture(opts) {
       const want_raw = Boolean(opts && opts.raw);
       try {
         const dom = D();
         const rootFn = dom.threadRoot;
         const found = rootFn ? rootFn() : null;
-        // threadRoot() falls back to document.body; which root was digested must travel with the digest.
-        const isThread = Boolean(
-          found &&
-          found !== document.body &&
-          found.classList &&
-          found.classList.contains("aui-thread-root"),
-        );
+        const isThread = Boolean(found && found !== document.body &&
+                                 found.classList && found.classList.contains("aui-thread-root"));
         const root = found || document.body;
         const nodes = (dom.messages && dom.messages()) || [];
-        // The in-flight message has no defined moment (each arm samples a different point of the same
-        // reply, and remend/KaTeX/Shiki output is not monotonic), so it is elided into a marker. The
-        // scaffold elides every message, since in-flight status differs per arm.
-        const inFlightNodes =
-          (dom.streamingMessages && dom.streamingMessages()) || [];
+        // The in-flight message is elided: each arm samples a different point.
+        const inFlightNodes = (dom.streamingMessages && dom.streamingMessages()) || [];
         const inFlight = new Set(inFlightNodes);
         const running = Boolean(dom.isRunning && dom.isRunning());
-        // isRunning() is also true while a prompt is queued on an idle thread; generating() is narrower.
         const generating = dom.generating ? Boolean(dom.generating()) : running;
-        // A gone hook is a blind instrument; a present hook with nothing running is a settled thread.
         const lastPublishes = dom.lastAssistantPublishesStatus
           ? Boolean(dom.lastAssistantPublishesStatus())
           : false;
-        const anyPublishes = dom.statusHookPresent
-          ? Boolean(dom.statusHookPresent())
-          : true;
+        const anyPublishes = dom.statusHookPresent ? Boolean(dom.statusHookPresent()) : true;
         const windowedArm = dom.isWindowed ? Boolean(dom.isWindowed()) : false;
         const probeBlind = lastPublishes ? !windowedArm : !anyPublishes;
         const whole = signature(root);
@@ -614,15 +474,9 @@
           if (want_raw) row.raw = sig;
           messages.push(row);
         }
-        // Overlays outside the thread root (dialogs, menus, model picker) the digest above cannot see.
         const overlays = [];
-        for (const sel of [
-          '[data-slot="dialog-content"]',
-          '[role="menu"]',
-          '[role="dialog"]',
-          ".unsloth-model-selector-menu",
-          "[data-radix-popper-content-wrapper]",
-        ]) {
+        for (const sel of ['[data-slot="dialog-content"]', '[role="menu"]', '[role="dialog"]',
+                           ".unsloth-model-selector-menu", "[data-radix-popper-content-wrapper]"]) {
           for (const el of document.querySelectorAll(sel)) {
             const sig = signature(el);
             const row = { sel, digest: hash(sig), chars: sig.length };
@@ -637,43 +491,31 @@
           root_kind: isThread ? "thread" : "body",
           digest: hash(whole),
           chars: whole.length,
-          // digest = scaffold + per-message rows, so one message can be withheld without losing the rest.
           digest_scaffold: hash(scaffold),
           chars_scaffold: scaffold.length,
           in_flight,
           streaming: running,
-          // Positive control: a renamed data-status hook makes streamingMessages() silently empty, so a
-          // disagreement with generating() is carried out and analysis/parity.comparability refuses it.
           in_flight_unplaced: Boolean(
-            generating && inFlightNodes.length === 0 && probeBlind,
+            generating && inFlightNodes.length === 0 && probeBlind
           ),
           status_hook_present: anyPublishes,
-          // Includes the dispatched wait ("Stop queued message"), which isRunning() does not match.
           queued_idle: Boolean(
-            (running ||
-              (dom.stopQueuedButton
-                ? Boolean(dom.stopQueuedButton())
-                : false)) &&
-            !generating,
+            (running || (dom.stopQueuedButton ? Boolean(dom.stopQueuedButton()) : false)) &&
+              !generating
           ),
-          // Run-state token: separates a scaffold diff from different turn points from a rendering diff.
           composer_control: dom.runStateControl ? dom.runStateControl() : null,
           messages,
           overlays,
           styles,
-          // Rows are keyed by mounted index, which equals conversation position only when fully mounted.
+          // Mounted index is conversation position only when fully mounted.
           mounted_messages: messages.length,
-          thread_total:
-            (dom.threadTotal && dom.threadTotal()) || messages.length,
+          thread_total: (dom.threadTotal && dom.threadTotal()) || messages.length,
         };
         if (want_raw) out.raw = whole;
         return out;
       } catch (err) {
-        // An empty digest on error would read as "everything matched".
-        return {
-          parity_attempted: false,
-          reason: String(err && err.message ? err.message : err),
-        };
+        // An empty digest would read as a match.
+        return { parity_attempted: false, reason: String(err && err.message ? err.message : err) };
       }
     },
   };

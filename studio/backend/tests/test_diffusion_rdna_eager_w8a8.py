@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Explicit int8 on Windows ROCm RDNA with no compiled tier runs W8A8 on the eager RDNA Triton kernels.
-
-ROCm, the card's arch, the platform and the Triton kernel probe are monkeypatched: no GPU needed."""
-
 from __future__ import annotations
 
 import types
@@ -37,7 +33,6 @@ def _target(
 
 @pytest.fixture
 def win_rocm(monkeypatch):
-    """Windows ROCm gfx1151 whose RDNA Triton kernels pass their probe; records every probe and compile ask."""
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: True)
     monkeypatch.setattr(tq, "is_stubbed", lambda name: False)
     monkeypatch.setattr(tq._sys, "platform", "win32")
@@ -62,7 +57,7 @@ def win_rocm(monkeypatch):
 
     monkeypatch.setattr(rdna, "prepare", prepare)
     monkeypatch.setattr(rc, "rocm_block_compile_works", compile_probe)
-    # the compiled tier's readiness (Inductor / TORCHDYNAMO_DISABLE) says no: the eager tier must not read it
+    # The eager tier must not read the compiled tier's readiness, which says no here.
     monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", ready)
     return calls
 
@@ -70,7 +65,7 @@ def win_rocm(monkeypatch):
 @pytest.mark.parametrize("family", MEASURED)
 def test_measured_families_run_eager_w8a8_without_a_compiled_tier(win_rocm, family):
     target = _target()
-    assert tq.rdna_explicit_int8_reason(target, family) is None  # no compiled tier on this host
+    assert tq.rdna_explicit_int8_reason(target, family) is None
     assert tq.rdna_eager_w8a8_reason(target, family) == tq.RDNA_EAGER_W8A8_REASON
     assert tq.rdna_eager_w8a8_reason(target, family.upper() + " ") == tq.RDNA_EAGER_W8A8_REASON
     assert win_rocm["prepare"], "the pure-Triton kernel probe decides readiness"
@@ -135,7 +130,7 @@ def test_a_failed_or_raising_kernel_probe_keeps_weight_only(win_rocm, monkeypatc
 
 
 def test_rdna_triton_kill_switch_keeps_weight_only(monkeypatch):
-    # The real ``prepare``: its kill switch answers before any torch / GPU query.
+    # The real prepare: its kill switch answers before any torch or GPU query.
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: True)
     monkeypatch.setattr(tq, "is_stubbed", lambda name: False)
     monkeypatch.setattr(tq._sys, "platform", "win32")
@@ -150,8 +145,7 @@ def _load_src() -> str:
 
 
 def test_the_at_load_build_stays_weight_only():
-    # Only the hosted file serves the eager tier: quantising W8A8 at load costs ~40-60 s on gfx1151, so a load without
-    # the hosted file keeps today's weight-only build (never slower to its first image than before).
+    # Only the hosted file serves the eager tier: quantising W8A8 at load is too slow.
     src = _load_src()
     i = src.index('"act_int8": _native_build_act_int8(')
     assert "rdna_eager" not in src[i : src.index("if native_scheme is not None", i)]
@@ -160,8 +154,6 @@ def test_the_at_load_build_stays_weight_only():
     assert "rdna_eager" not in block
     assert "rdna_explicit_int8 is not None" in block and "rdna_explicit_w8a8_reason(" in block
 
-
-# --- the hosted int8 ConvRot read --------------------------------------------------------------------------------
 
 D = pytest.importorskip("core.inference.diffusion")
 RH = pytest.importorskip("core.inference.diffusion_rocm_hosted_int8")
@@ -182,7 +174,6 @@ ZIMAGE = ("Tongyi-MAI/Z-Image-Turbo", "z-image")
 
 @pytest.fixture
 def no_compiled_tier(win_rocm, monkeypatch):
-    """Windows gfx1151, RDNA Triton kernels ready, the compile probe failed: no compiled RDNA tier."""
     monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", lambda *a: True)
     monkeypatch.setattr(tq, "_rdna_compile_tier_proven", lambda target: False)
     monkeypatch.setattr(D, "compile_eligible", lambda *a, **k: False)
@@ -258,7 +249,7 @@ def test_route_without_the_eager_kernels_keeps_the_dense_shards(no_compiled_tier
 
 
 def test_route_speed_eager_with_a_working_compile_reads_the_file(no_compiled_tier, monkeypatch):
-    # speed_mode eager on a card whose compile probe passed: no compile, the hosted W8A8 build runs eager.
+    # speed_mode eager with a passing compile probe runs the hosted W8A8 build eager.
     monkeypatch.setattr(tq, "_rdna_compile_tier_proven", lambda target: True)
     monkeypatch.setattr(D, "compile_eligible", lambda *a, **k: True)
     assert _route(speed_mode = "eager") is not None

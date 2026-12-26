@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Does a chat template ever put tools in the prompt; errs toward yes, never by substring matching."""
-
 from functools import lru_cache
+from typing import Optional
 
-from jinja2 import nodes
+from jinja2 import meta, nodes
 from jinja2.ext import Extension
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
@@ -29,18 +28,16 @@ _REDUCING = frozenset({"length", "count"})
 
 
 def _names(node):
-    """Every name this expression reads. find_all skips the node, so add it by hand."""
+    """find_all skips the node itself."""
     found = {item.name for item in node.find_all(nodes.Name)}
     return found | ({node.name} if isinstance(node, nodes.Name) else set())
 
 
 def _field(node):
-    """The field a member access reads, for `a.b`, `a['b']` and `a.get('b')` alike."""
     if isinstance(node, nodes.Getattr):
         return node.attr
     if isinstance(node, nodes.Getitem) and isinstance(node.arg, nodes.Const):
         return node.arg.value
-    # `.get('tool_calls')` is the same read spelled as a call.
     if (
         isinstance(node, nodes.Call)
         and isinstance(node.node, nodes.Getattr)
@@ -62,10 +59,8 @@ def _reads_catalog(node, aliases):
 
 
 def _checks_tool_role(node):
-    """`message.role == 'tool'` - the branch that handles a tool result."""
     compares = list(node.find_all(nodes.Compare))
     if isinstance(node, nodes.Compare):
-        # `{% if m.role == 'tool' %}` IS the comparison, which find_all skips.
         compares.append(node)
     for compare in compares:
         if len(compare.ops) != 1 or compare.ops[0].op != "eq":
@@ -93,7 +88,6 @@ def _is_payload(node):
 def _bound_names(node):
     if isinstance(node, nodes.Tuple):
         return {name for item in node.items for name in _bound_names(item)}
-    # `{% set ns.catalog = ... %}` is an NSRef, already naming the container.
     while isinstance(node, (nodes.Getattr, nodes.Getitem)):
         node = node.node
     return {node.name} if isinstance(node, (nodes.Name, nodes.NSRef)) else set()
@@ -113,7 +107,6 @@ def _receiver_gaining_catalog(
     aliases,
     guarded = False,
 ):
-    """Names `catalog.append(tools)` fills, or any receiver written under a guard."""
     if not (isinstance(node, nodes.Call) and isinstance(node.node, nodes.Getattr)):
         return set()
     arguments = list(node.args) + [keyword.value for keyword in node.kwargs]
@@ -129,7 +122,7 @@ def _scan_maybe(
     bound = frozenset(),
     killed = frozenset(),
 ):
-    """Body that may not run: keep what it learns, drop what it unbinds; its names never leak."""
+    """The body may not run: keep what it learns, drop what it unbinds."""
     local = (set(aliases) | set(bound)) - set(killed)
     found = _scan(body, local, guarded)
     aliases |= local - (set(bound) - aliases)
@@ -137,7 +130,6 @@ def _scan_maybe(
 
 
 def _join(aliases, arms, exhaustive):
-    """Arms union: a name holds the catalog if any arm does; incoming set counts unless {% else %}."""
     merged = set() if exhaustive else set(aliases)
     for arm in arms:
         merged |= arm
@@ -146,27 +138,24 @@ def _join(aliases, arms, exhaustive):
 
 
 def _scan(body, aliases, guarded):
-    """Track catalog names; True on first emission; guarded: branch runs only when tools exist."""
+    """True on first emission; guarded means the branch runs only when tools exist."""
     for node in body:
         if isinstance(node, nodes.Output):
             for value in node.nodes:
-                # `{{ m.content if m.role == 'tool' else '' }}` keeps the check inline instead of an `{% if %}`.
                 if _is_payload(value) and (
                     guarded or _reads_catalog(value, aliases) or _checks_tool_role(value)
                 ):
                     return True
         elif isinstance(node, nodes.ExprStmt):
-            # `{% do catalog.append(tools) %}`
             aliases |= _receiver_gaining_catalog(node.node, aliases, guarded)
             continue
         elif isinstance(node, nodes.Assign):
-            # `{% set _ = catalog.append(tools) %}`: the same mutation without `do`.
             aliases |= _receiver_gaining_catalog(node.node, aliases, guarded)
             if _reads_catalog(node.node, aliases) or guarded or _checks_tool_role(node.node):
-                # Guarded statements count even for constants (LFM2 fills ns.system_prompt in its guard); a stored m.role == tool check renders like the inline test.
+                # Guarded constants count too: LFM2 fills ns.system_prompt in its guard.
                 aliases |= _bound_names(node.target)
             else:
-                # Plain names only: one field says nothing about the rest of its container; glm-4-9b-chat rebinds tools off a message.
+                # Plain names only: one field says nothing about the rest of its container.
                 aliases -= _rebound_names(node.target)
             continue
 
@@ -190,18 +179,15 @@ def _scan(body, aliases, guarded):
             _join(aliases, arms, exhaustive = bool(node.else_))
         elif isinstance(node, nodes.For):
             over_catalog = _reads_catalog(node.iter, aliases)
-            # `{% for m in messages if m.role == 'tool' %}`: the guard is the filter.
             filtered = node.test is not None and (
                 _reads_catalog(node.test, aliases) or _checks_tool_role(node.test)
             )
-            # Each item is catalog data, so the loop variable carries it too.
             bound = _bound_names(node.target) if over_catalog else frozenset()
             if _scan_maybe(node.body, aliases, guarded or over_catalog or filtered, bound):
                 return True
             if _scan_maybe(node.else_, aliases, guarded):
                 return True
         elif isinstance(node, nodes.With):
-            # `{% with catalog = tools %}` binds like a set, for the block only.
             bound = set()
             killed = set()
             for target, value in zip(node.targets, node.values):
@@ -212,15 +198,13 @@ def _scan(body, aliases, guarded):
             if _scan_maybe(node.body, aliases, guarded, bound, killed):
                 return True
         elif hasattr(node, "body"):
-            # Macros, blocks, filters, autoescape: the body can still render.
             if _scan_maybe(node.body, aliases, guarded):
                 return True
     return False
 
 
 def template_supports_tools(template) -> bool:
-    """Inspect syntax only; rendering and parser support remain backend checks."""
-    # Outside the cache: lru_cache hashes first, so a dict would raise past fail-closed branches.
+    # Outside the cache: lru_cache hashes first, so a dict would raise.
     if not isinstance(template, str):
         return False
     # `str.__str__`, not `str(...)`: an override would raise out here, unhandled.
@@ -246,3 +230,49 @@ def _analyse_template(template: str) -> bool:
 
 template_supports_tools.cache_clear = _analyse_template.cache_clear
 template_supports_tools.cache_info = _analyse_template.cache_info
+
+
+_PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "tool_shown_probe",
+        "description": "",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+
+def show_tools(template) -> Optional[str]:
+    return _show_tools(str.__str__(template)) if isinstance(template, str) else None
+
+
+@lru_cache(maxsize = 128)
+def _show_tools(template: str) -> Optional[str]:
+    if "tools" not in template:
+        return None
+    try:
+        from core.inference.chat_template_helpers import compile_runtime_chat_template
+
+        tree = _ENVIRONMENT.parse(template)
+        names = [node.name for node in tree.find_all(nodes.Name)]
+        if "tools" in names:
+            return None
+        unset = meta.find_undeclared_variables(tree)
+        for name in dict.fromkeys(names):
+            if name not in unset or "tools" not in name:
+                continue
+            # The empty print keeps a newline the template opens with.
+            shown = (
+                f"{{% if tools and {name} is not defined %}}{{% set {name} = tools %}}"
+                f'{{% endif %}}{{{{ "" }}}}{template}'
+            )
+            prompt = compile_runtime_chat_template(shown).render(
+                messages = [{"role": "user", "content": "x"}],
+                tools = [_PROBE_TOOL],
+                add_generation_prompt = True,
+            )
+            if _PROBE_TOOL["function"]["name"] in prompt:
+                return shown
+    except Exception:
+        pass
+    return None

@@ -51,6 +51,7 @@ type UiInput = {
 
 type ImportRecipePayloadOptions = {
   preserveUnstructuredUploads?: boolean;
+  saved?: boolean;
 };
 
 type UiMarkdownNoteNode = {
@@ -137,7 +138,10 @@ function parseSeedDropColumns(input: unknown): string[] {
   return Array.from(values);
 }
 
-function parseMcpProviders(input: unknown): Map<string, LlmMcpProviderConfig> {
+function parseMcpProviders(
+  input: unknown,
+  saved: boolean,
+): Map<string, LlmMcpProviderConfig> {
   const providers = new Map<string, LlmMcpProviderConfig>();
   if (!Array.isArray(input)) {
     return providers;
@@ -169,6 +173,9 @@ function parseMcpProviders(input: unknown): Map<string, LlmMcpProviderConfig> {
       name,
       // biome-ignore lint/style/useNamingConvention: ui schema
       provider_type: providerType,
+      ...(providerType === "stdio" && (!saved || item.imported === true)
+        ? { imported: true }
+        : {}),
       command: readString(item.command) ?? "",
       args,
       env: envPairs,
@@ -395,7 +402,10 @@ export function importRecipePayload(
   const errors: string[] = [];
   const configs: NodeConfig[] = [];
   const processors = parseProcessors(recipe.processors);
-  const mcpProvidersByName = parseMcpProviders(recipe.mcp_providers);
+  const mcpProvidersByName = parseMcpProviders(
+    recipe.mcp_providers,
+    options.saved === true,
+  );
   const toolConfigsByAlias = parseToolConfigs(recipe.tool_configs);
   const nameToId = new Map<string, string>();
 

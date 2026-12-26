@@ -391,8 +391,7 @@ export function ExportPage() {
     };
   }, []);
 
-  // Apply the ?run= deep link once its run appears in the checkpoint list: select the run and
-  // default to GGUF. The main checkpoint is auto-selected below, after the model-change effect.
+  // The main checkpoint is auto-selected below, after the model-change effect.
   const { run: preselectRun, imageLora: preselectImageLora } = useSearch({
     from: "/export",
   });
@@ -889,16 +888,13 @@ export function ExportPage() {
     customSaveDirectory,
     defaultSaveDirectory,
   );
-  // Each merged format uploads a full model to the repo root, so several to one repo would collide.
-  // GGUF method exporting an adapter checkpoint as a GGUF LoRA; reuses the LoRA export path.
   const ggufAsLora =
     exportMethod === "gguf" &&
     ggufTarget === "lora" &&
     effectiveIsAdapter &&
     !isMacHost;
 
-  // REAP prunes the full model before a merged or full-model GGUF export (torch backends only).
-  // REAP merges the adapter, which the trained QAT scheme export needs kept.
+  // REAP prunes before merged or full-model GGUF export; it merges the adapter, so not QAT.
   const qatSelected =
     exportMethod === "merged" && selectedFormats.includes("qat");
   const reapMethodApplies =
@@ -911,8 +907,7 @@ export function ExportPage() {
     (exportMethod === "merged" || (exportMethod === "gguf" && !ggufAsLora));
   const showReap =
     !!moeInfo && reapAllowedSparsities(moeInfo).length > 0 && reapMethodApplies;
-  // With REAP on, a merged / full-model GGUF export started before the new source's probe
-  // answers would go out unpruned. Other methods never send REAP, so they never wait.
+  // With REAP on, merged or full-model GGUF export must await the probe, or goes unpruned.
   const reapPending =
     reapMethodApplies &&
     reapProbePending(reapSettings, moeProbeKey, moeState?.key);
@@ -1255,11 +1250,11 @@ export function ExportPage() {
 
   return (
     <div data-wallpaper-page-canvas="" className="flex min-h-[calc(100dvh-var(--studio-titlebar-height,0px))] flex-col bg-background">
-      <main className="mx-auto flex w-full max-w-[calc(1180px*var(--ui-space-scale,1))] 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-7 px-5 pb-20 pt-8 max-sm:px-4 sm:px-9">
+      <main className="mx-auto flex w-full max-w-[calc(1180px*var(--ui-space-scale,1))] 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-7 page-top px-5 pb-20 max-sm:px-4 sm:px-9">
         <GuidedTour {...tour.tourProps} />
 
         <header className="font-heading flex flex-col gap-0.5">
-          <h1 className="text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+          <h1 className="page-title">
             Export
           </h1>
           <p className="text-sm text-muted-foreground">

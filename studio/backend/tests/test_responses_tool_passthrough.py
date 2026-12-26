@@ -181,11 +181,6 @@ def _namespaced_forecast_call_chunk():
     }
 
 
-# =====================================================================
-# Request model — tools / tool_choice / parallel_tool_calls
-# =====================================================================
-
-
 class TestResponsesRequestTools:
     def test_flat_function_tool_accepted(self):
         req = ResponsesRequest(
@@ -880,8 +875,7 @@ class TestNormaliseResponsesInputWithTools:
         assert msgs[1].role == "user"
 
     def test_developer_message_after_user_is_still_hoisted(self):
-        """Late developer messages are hoisted into one leading system message; strict templates
-        reject two."""
+        """Strict templates reject two system messages, so late developer messages are hoisted."""
         payload = ResponsesRequest(
             input = [
                 {"role": "user", "content": "Hello"},
@@ -1924,8 +1918,7 @@ class TestResponsesNonStreamingAdapter:
         *,
         observations = None,
     ):
-        """Drive the wrapper over an in-process chat completion: its own monitor row is
-        suppressed and a ``ChatCompletion`` has no ``timings`` field to carry them out."""
+        """The wrapper's own monitor row is suppressed, and ChatCompletion has no timings field."""
         import routes.inference as inf_mod
         from models.inference import (
             ChatCompletion,
@@ -1980,8 +1973,7 @@ class TestResponsesNonStreamingAdapter:
         return asyncio.run(run())
 
     def test_in_process_engine_timings_reach_the_monitor(self, monkeypatch):
-        """A local non-streamed /v1/responses never reached the Throughput tile: the
-        wrapper read decode_ms off the body, which a ChatCompletion cannot carry."""
+        """Asserted because pydantic drops undeclared fields such as timings."""
         from models.inference import ChatCompletion
 
         # Asserted, not assumed: pydantic drops undeclared fields, so a body lookup finds nothing.
@@ -2489,8 +2481,7 @@ class TestResponsesStreamAdapter:
         assert entry["context_length"] == 4096
 
     def test_final_chunk_timings_reach_the_monitor(self, monkeypatch):
-        """Responses recorded usage but never timings, so a local request never reached
-        the Throughput tile. The final chunk can carry timings with no usage of its own."""
+        """The final chunk can carry timings with no usage of its own."""
         import routes.inference as inf_mod
 
         chunks = [
@@ -3012,9 +3003,7 @@ class TestResponsesStreamAdapter:
         assert not plain.studio_tool_history
 
     def test_studio_tool_history_is_folded_on_the_direct_stream(self, monkeypatch):
-        """This half of /v1/responses builds the passthrough body itself, so it has to fold the
-        way openai_chat_completions does. Otherwise the same thread on the same model answers
-        non-streaming and ships role="tool" to a toolless template when streamed."""
+        """The direct stream builds its own passthrough body, so it must fold tool history too."""
         import routes.inference as inf_mod
 
         captured = {}
@@ -3548,8 +3537,6 @@ class TestCodexStyleRequestShapes:
         assert [c["id"] for c in msgs[3].tool_calls] == ["c2"]
 
     def test_unknown_content_part_type_accepted(self):
-        """Unknown content-part types (e.g. future input_audio) validate as
-        ResponsesUnknownContentPart so the request doesn't 422."""
         req = ResponsesRequest(
             input = [
                 {
@@ -3566,8 +3553,6 @@ class TestCodexStyleRequestShapes:
         assert parts[1].type == "input_audio"
 
     def test_codex_full_shape_roundtrip(self):
-        """End-to-end: developer + user + assistant(output_text) +
-        function_call + function_call_output + reasoning in one request."""
         payload = ResponsesRequest(
             instructions = "Base instructions.",
             input = [
@@ -3626,8 +3611,7 @@ class TestCodexStyleRequestShapes:
         assert msgs[4].content == "It's 20°C."
 
     def test_single_output_text_part_flattens_to_string(self):
-        """A single output_text part flattens to a string so legacy chat templates avoid multimodal
-        paths."""
+        """A flat string keeps legacy chat templates off multimodal paths."""
         payload = ResponsesRequest(
             input = [
                 {
@@ -3643,10 +3627,6 @@ class TestCodexStyleRequestShapes:
 
 
 class TestTranslatedMessagesValidate:
-    """Messages from _normalise_responses_input satisfy ChatMessage's
-    role-shape validator so the downstream /v1/chat/completions
-    pass-through doesn't reject them."""
-
     def test_round_trip_multi_turn(self):
         payload = ResponsesRequest(
             input = [
@@ -3892,8 +3872,7 @@ class TestResponsesStreamHealing:
         assert output[2]["content"][0]["text"] == " after."
 
     def test_parallel_cap_drops_native_after_healed(self, monkeypatch):
-        # parallel_tool_calls=false: the healed call takes the one slot, so a later native call
-        # (index 0 survives _drop_parallel_tool_call_deltas) must not open a second item.
+        # The healed call takes the one slot, so a later native call must not open a second item.
         TestResponsesStreamAdapter._install_stream_mock(
             monkeypatch,
             [
@@ -4452,8 +4431,7 @@ class TestResponsesInProcessStream:
 
     @pytest.mark.parametrize("entry", [None, {"is_audio": True, "audio_type": "tts"}])
     def test_only_a_text_model_in_the_orchestrator_streams_through_chat(self, monkeypatch, entry):
-        # An NPU model's provider proxy keeps its own cancel event, so the stream cannot see a
-        # Stop; chat answers a TTS model with a finished clip, not a text stream.
+        # An NPU proxy's own cancel event hides Stop from the stream; chat answers TTS with a clip.
         with pytest.raises(HTTPException) as err:
             self._run(monkeypatch, self._CHUNKS, entry = entry)
         assert err.value.status_code == 400

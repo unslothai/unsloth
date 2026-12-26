@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  collectHiddenTurnIds,
   collectRewindTurnIds,
   defaultRewindMode,
   isThreadIncognito,
@@ -133,12 +134,11 @@ const FileList: FC<{ label: string; files: string[] }> = ({ label, files }) =>
     </div>
   );
 
-/** Mounted once per Thread; handles requests addressed to this thread's list item. */
 export const RewindDialog: FC = () => {
   const threadKey = useAuiState(({ threadListItem }) => threadListItem.id);
   const request = useRewindDialogStore((s) => s.request);
   const closeRewind = useRewindDialogStore((s) => s.closeRewind);
-  // Unmounts on close, so each request starts from a fresh read of the branch.
+  // Unmounts on close, so each request reads the branch afresh.
   return request !== null && request.threadKey === threadKey ? (
     <RewindFlow
       key={request.messageId ?? ""}
@@ -154,8 +154,9 @@ const RewindFlow: FC<{
 }> = ({ initialMessageId, onClose }) => {
   const aui = useAui();
   const [messageId, setMessageId] = useState(initialMessageId);
-  // Read once: subscribing would re-render this dialog on every streamed token.
+  // Read once: subscribing would re-render on every streamed token.
   const branch = useMemo(() => aui.thread().getState().messages, [aui]);
+  const versions = useMemo(() => aui.thread().export().messages, [aui]);
   const entries = useMemo(() => rewindPickerEntries(branch), [branch]);
 
   if (messageId === null) {
@@ -173,6 +174,7 @@ const RewindFlow: FC<{
       messageId={messageId}
       preview={entries.find((entry) => entry.id === messageId)?.text ?? ""}
       turnIds={collectRewindTurnIds(branch, messageId)}
+      hiddenTurnIds={collectHiddenTurnIds(branch, messageId, versions)}
       onBack={initialMessageId === null ? () => setMessageId(null) : undefined}
       onClose={onClose}
     />
@@ -222,13 +224,14 @@ const RewindChoices: FC<{
   messageId: string;
   preview: string;
   turnIds: string[];
+  hiddenTurnIds: string[];
   onBack?: () => void;
   onClose: () => void;
-}> = ({ messageId, preview, turnIds, onBack, onClose }) => {
+}> = ({ messageId, preview, turnIds, hiddenTurnIds, onBack, onClose }) => {
   const t = useT();
   const aui = useAui();
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
-  // A temporary chat keeps no file history (and has no row the route can find).
+  // A temporary chat keeps no file history.
   const tracked = Boolean(remoteId) && !isThreadIncognito(remoteId ?? "");
   const [dryRun, setDryRun] = useState<DryRun>(
     tracked && turnIds.length > 0
@@ -238,11 +241,16 @@ const RewindChoices: FC<{
   const [mode, setMode] = useState<RewindMode>("conversation");
   const [busy, setBusy] = useState(false);
   const turnKey = turnIds.join("\n");
+  const hiddenKey = hiddenTurnIds.join("\n");
 
   useEffect(() => {
     if (!remoteId || !tracked || turnKey === "") return;
     let cancelled = false;
-    rewindChatThread(remoteId, { turn_ids: turnKey.split("\n"), dry_run: true }).then(
+    rewindChatThread(remoteId, {
+      turn_ids: turnKey.split("\n"),
+      hidden_turn_ids: hiddenKey ? hiddenKey.split("\n") : [],
+      dry_run: true,
+    }).then(
       (result) => {
         if (cancelled) return;
         setDryRun({ state: "done", result });
@@ -255,10 +263,10 @@ const RewindChoices: FC<{
     return () => {
       cancelled = true;
     };
-  }, [remoteId, tracked, turnKey]);
+  }, [remoteId, tracked, turnKey, hiddenKey]);
 
   const result = dryRun.state === "done" ? dryRun.result : null;
-  // Rows can exist with nothing left to put back (right after a rewind): that is no change.
+  // Rows can exist with nothing left to restore: that is no change.
   const hasChanges = result !== null && rewindChangedCount(result) > 0;
 
   const rewind = async (chosen: RewindMode) => {
@@ -272,6 +280,7 @@ const RewindChoices: FC<{
       try {
         const restored = await rewindChatThread(remoteId, {
           turn_ids: turnIds,
+          hidden_turn_ids: hiddenTurnIds,
           dry_run: false,
         });
         if (!toastRestoreResult(t, remoteId, restored)) {
@@ -296,7 +305,6 @@ const RewindChoices: FC<{
     onClose();
   };
 
-  // Only the conversation can go back: no choice to make, so no dialog.
   const conversationOnly = dryRun.state !== "loading" && !hasChanges;
   // biome-ignore lint/correctness/useExhaustiveDependencies: fires once, when the check settles.
   useEffect(() => {
@@ -304,7 +312,7 @@ const RewindChoices: FC<{
     if (dryRun.state === "error") {
       toast.error(t("rewind.checkFailed", { error: dryRun.message }));
     }
-    // Files changed since, but none can be put back: say so, or the rewind reads as a full restore.
+    // Say files cannot be restored, or the rewind reads as a full restore.
     const skipped = result ? result.conflicts.length + result.untracked.length : 0;
     if (skipped > 0) {
       toast.warning(t("rewind.filesNotRestored", { count: skipped }));

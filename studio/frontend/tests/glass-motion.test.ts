@@ -15,8 +15,7 @@ const MATERIAL = readSrc("features/chat-background/material.ts");
 
 type Listener = (event: { target: unknown }) => void;
 
-// Tags stand for the selectors glass-motion.ts asks about: "surface" (GLASS_MOTION_SURFACES), "tooltip",
-// "sidebar", "frame", "thread" (the chat viewport), "field", "huge" (must never be searched), "class:NAME".
+// "huge" must never be searched.
 class FakeElement {
   attrs = new Map<string, string>();
   children: FakeElement[] = [];
@@ -383,8 +382,7 @@ test("the motion flag is keyed on the surface, never on html or body, and never 
   }
   for (const rule of movingRules) {
     for (const sel of rule.selectors) {
-      // Chromium indexes invalidation by attribute name: a descendant rule on data-state would search the
-      // subtree of every element whose data-state changes (the sidebar, collapsibles in the chat).
+      // A descendant rule on data-state makes Chromium search every changing subtree.
       assert.doesNotMatch(sel, /\[data-state[^\]]*\][^,]*\s+[^\s]/, `${sel}: no descendant keyed on data-state`);
       assert.ok(!/\[data-state/.test(sel) || /\[data-slot\$?="[^"]*-content"\]/.test(sel), `${sel}: only Radix content closing`);
     }

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import signal
 import sys
 import time
@@ -14,7 +15,7 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-from utils import worker_exit_cause as wec  # noqa: E402
+from utils import host_memory, worker_exit_cause as wec  # noqa: E402
 from utils.worker_stderr import unexpected_exit_message  # noqa: E402
 
 if sys.platform == "win32":
@@ -84,6 +85,17 @@ def test_escaping_cgroup_path_is_refused(tmp_path):
     root, proc, _ = _v2(tmp_path, _events(1))
     Path(proc).write_text("0::/../../etc\n")
     assert wec.oom_kill_counters(root, proc) is None
+
+
+@pytest.mark.parametrize("base, member", [("/tenant", "/tenant/job"), ("/..", "/")])
+def test_counters_when_the_mount_is_not_the_top_of_our_tree(tmp_path, monkeypatch, base, member):
+    root, proc, directory = _v2(tmp_path, _events(3), rel = "/job")
+    (directory / "cgroup.procs").write_text(f"{os.getpid()}\n")
+    Path(proc).write_text(f"0::{member}\n")
+    info = tmp_path / "mountinfo"
+    info.write_text(f"36 30 0:30 {base} {os.path.realpath(root)} rw - cgroup2 cgroup2 rw\n")
+    monkeypatch.setattr(host_memory, "PROC_SELF_MOUNTINFO", str(info), raising = False)
+    assert wec.oom_kill_counters(root, proc) == {"v2:oom_kill": 3, "v2:oom_group_kill": 0}
 
 
 def test_cgroup_v1_oom_control(tmp_path):

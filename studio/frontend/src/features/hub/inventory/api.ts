@@ -55,7 +55,7 @@ export interface CachedGgufRepo {
   capabilities?: BackendModelCapabilities | null;
   size_bytes: number;
   cache_path?: string;
-  /** Epoch seconds; inventory view models normalize this to milliseconds. */
+  /** Epoch seconds. */
   last_modified?: number | null;
   partial?: boolean;
   partial_transport?: string | null;
@@ -80,7 +80,7 @@ export interface CachedModelRepo {
   capabilities?: BackendModelCapabilities | null;
   size_bytes: number;
   cache_path?: string;
-  /** Epoch seconds; inventory view models normalize this to milliseconds. */
+  /** Epoch seconds. */
   last_modified?: number | null;
   partial?: boolean;
   partial_transport?: string | null;
@@ -123,7 +123,7 @@ export interface LocalModelInfo {
   partial?: boolean;
   partial_transport?: string | null;
   partial_resumable?: boolean;
-  /** Pipeline repo holding only a GGUF load's VAE / text encoder: not a download to continue. */
+  /** Holds only a GGUF load's VAE or text encoder: not a download to continue. */
   companion_prefetch?: boolean;
   pipeline_tag?: string | null;
   task?: string | null;
@@ -156,7 +156,7 @@ export interface LocalModelListResponse {
 export interface CachedDatasetRepo {
   repo_id: string;
   size_bytes: number;
-  /** Epoch seconds; absent when no cache path has a readable mtime. */
+  /** Epoch seconds. */
   last_modified?: number | null;
   cache_path?: string;
   load_cache_path?: string;
@@ -206,7 +206,7 @@ export interface GgufVariantDetail {
   size_bytes: number;
   download_size_bytes?: number;
   estimated_resident_gb?: number | null;
-  /** Streamed lookup-table bytes inside `size_bytes`; 0 when none or on an older backend. */
+  /** Included in `size_bytes`; 0 when none or on an older backend. */
   lookup_table_bytes?: number;
   pending_drafter_filename?: string | null;
   pending_drafter_size_bytes?: number;
@@ -216,17 +216,14 @@ export interface GgufVariantDetail {
   partial?: boolean;
   partial_transport?: string | null;
   partial_resumable?: boolean;
-  /** An empty leftover quant folder, listed only so it can be deleted; no such file exists. */
+  /** Empty leftover quant folder, listed only for deletion; no such file exists. */
   cleanable?: boolean;
   /** Variants sharing this key share one companion download footprint. */
   dependency_key?: string | null;
-  /** Precision of the Engram table this quant ships with, when the repo publishes others. */
   engram_precision?: string | null;
-  /** Engram precisions this quant loads with without downloading anything. */
   engram_ready?: string[];
 }
 
-/** A standalone Engram table a GGUF repo publishes. */
 export interface EngramTableDetail {
   precision: string;
   filename: string;
@@ -241,12 +238,13 @@ export interface GgufVariantsResponse {
   has_vision: boolean;
   default_variant: string | null;
   dependencies_resolved?: boolean;
-  /** "mlx" for precision folders of an MLX repo. */
   variant_format?: string | null;
-  /** Standalone Engram tables, most precise first; absent or empty when the repo has none. */
+  /** Most precise first. */
   engram_tables?: EngramTableDetail[];
   /** Whether this server's llama.cpp takes --ple; null when there are no tables or no probe. */
   engram_supported?: boolean | null;
+  drafter_kinds?: string[] | null;
+  extras_pending?: boolean;
 }
 
 async function parseJsonOrThrow<T>(
@@ -319,7 +317,6 @@ export async function listCachedGguf(
 export interface CachedLoraAdapter {
   repo_id: string;
   filename: string;
-  /** Path on the server, as llama-server's --lora takes it. */
   path: string;
 }
 
@@ -405,11 +402,10 @@ export interface DeleteImpact {
   retained_companions: CompanionAssetInfo[];
   freeable_companions: CompanionAssetInfo[];
   blocked_by: string[];
-  /** Installed copies that must go with this one, in the order the server deletes them. */
+  /** Copies that must be deleted with this one, in the order the server deletes them. */
   delete_with?: CachedCopyInfo[];
 }
 
-/** return the delete preview or `null` so confirmation still opens when unavailable. */
 export async function fetchDeleteImpact(
   repoId: string,
   variant?: string | null,
@@ -459,7 +455,6 @@ export async function deleteCachedModel(
   if (cachePath) {
     payload.cache_path = cachePath;
   }
-  // The server re-checks the orphan condition before unlinking and 409s if it changed.
   if (onlyIfOrphan) {
     payload.only_if_orphan = true;
   }
@@ -519,7 +514,7 @@ export const DELETABLE_LOCAL_SOURCES: ReadonlySet<string> = new Set([
   "omlx",
 ]);
 
-/** `id` (the row's load id) picks between Ollama tags that share one blob path. */
+/** `id` picks between Ollama tags that share one blob path. */
 export async function revealLocalModel(path: string, id?: string): Promise<void> {
   const response = await authFetch("/api/hub/local/reveal", {
     method: "POST",
@@ -558,7 +553,7 @@ export async function listScanFolders(): Promise<ScanFolderInfo[]> {
   const data = await parseJsonOrThrow<{ folders?: ScanFolderInfo[] }>(
     response,
   );
-  // Every surface iterates this list, so a body without it must not take the page down.
+  // A body without this list must not crash the page.
   return Array.isArray(data?.folders) ? data.folders : [];
 }
 
@@ -692,8 +687,9 @@ export async function listGgufVariants(
   const promise = requestPromise.then((result) => {
     const current = ggufVariantsCache.get(key);
     if (current?.promise === promise) {
-      current.expiresAt =
-        Date.now() + ggufVariantsTtlMs(result, preferLocalCache);
+      current.expiresAt = result.extras_pending
+        ? 0
+        : Date.now() + ggufVariantsTtlMs(result, preferLocalCache);
     }
     return result;
   });
@@ -710,8 +706,7 @@ export async function listGgufVariants(
   return withAbort(promise, signal);
 }
 
-/** Reads the on-disk listings of many models in one request; null where a model has no answer.
- *  Older cached listings are dropped, so a single listing asked for afterwards reads the disk too. */
+/** Drops older cached listings so later single reads hit the disk too. */
 export async function listLocalGgufVariants(
   targets: { id: string; localPath: string | null }[],
   hfToken?: string,
@@ -749,14 +744,13 @@ export async function listLocalGgufVariants(
   return targets.map((_, i) => results[i] ?? null);
 }
 
-/** Whether a downloaded whole checkpoint (no variants) has newer weights on the Hub. */
 export async function checkCheckpointUpdate(
   repoId: string,
   hfToken?: string,
   loadId?: string | null,
 ): Promise<boolean> {
   const params = new URLSearchParams({ repo_id: repoId });
-  // A row loads a pinned snapshot when its load id is a path, not the repo id.
+  // A path load id means the row loads a pinned snapshot.
   if (loadId && loadId.toLowerCase() !== repoId.toLowerCase()) {
     params.set("load_path", loadId);
   }

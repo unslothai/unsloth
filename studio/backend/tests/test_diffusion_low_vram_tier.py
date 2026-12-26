@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Memory mode Low VRAM never keeps more on the card than Balanced.
-
-Whole-module offload holds the whole denoiser for every step, which is above Balanced's streamed blocks whenever the
-denoiser outweighs the text encoders: Cosmos3 Nano (no text encoder) measured 18.94 GiB under Low VRAM against
-8.95 GiB under Balanced on a 96 GB card. Low VRAM now streams the denoiser and the text encoders."""
-
 from __future__ import annotations
 
 import types
@@ -58,15 +52,14 @@ def _plan(
 
 
 def _weights_on_card_mib(plan, dit, te, vae):
-    """The largest weight set a plan holds on the card at once. Whole-module offload onloads one component whole;
-    group offload keeps the companions it does not stream (the streamed block window is the same in both modes)."""
+    """Largest weight set on the card at once; whole-module offload onloads one whole component."""
     if plan.offload_policy == OFFLOAD_MODEL:
         return max(dit, te, vae)
     assert plan.offload_policy == OFFLOAD_GROUP and plan.stream_transformer
     return vae + (0 if plan.stream_text_encoders else te)
 
 
-# (denoiser per expert, text encoders, VAE) in GB from each family's bf16 table; a MoE onloads one expert at a time.
+# (denoiser per expert, text encoders, VAE) in bf16 GB; a MoE onloads one expert at a time.
 _VIDEO_SIZES = {
     fam.name: (
         fam.bf16_components_gb[0] / (2 if getattr(fam, "is_moe", False) else 1),
@@ -94,7 +87,6 @@ def test_low_vram_holds_no_more_than_balanced(name, scale):
 
 
 def test_cosmos3_nano_low_vram_streams_the_int8_denoiser():
-    """The measured case: Nano's int8 DiT (about 15 GB) with no text encoder stayed whole on the card."""
     dit, te, vae = _mib(30.4 / 2), 0, _mib(1.4)
     plan = _plan(MEMORY_MODE_LOW_VRAM, dit, te, vae, total_mib = 96 * 1024)
     assert plan.offload_policy == OFFLOAD_GROUP
@@ -124,14 +116,12 @@ def test_low_vram_without_a_size_split_still_streams():
 
 
 def test_a_torchao_scheme_that_cannot_stream_keeps_whole_module_offload(monkeypatch):
-    """Before streaming was the default, low_vram served such a scheme under whole-module offload; it still does."""
     monkeypatch.setattr(diffusion_memory, "torchao_scheme_streams", lambda *a, **k: False)
     dit, te, vae = _mib(8.0), _mib(4.0), _mib(0.3)
     low = _plan(MEMORY_MODE_LOW_VRAM, dit, te, vae)
     placed = torchao_offload_plan(low, "fp8")
     assert placed is not None and placed.offload_policy == OFFLOAD_MODEL
     assert not placed.stream_text_encoders and placed.vae_tiling
-    # Balanced is unchanged: a scheme that cannot stream has no placement under group offload.
     assert torchao_offload_plan(_plan(MEMORY_MODE_BALANCED, dit, te, vae), "fp8") is None
 
 
@@ -152,7 +142,6 @@ class _UNetPipe:
 
 
 def test_a_unet_takes_the_whole_module_tier_under_low_vram():
-    """Group offload streams transformer blocks only; a U-Net keeps low_vram's whole-module tier."""
     pipe = _UNetPipe()
     plan = _plan(MEMORY_MODE_LOW_VRAM, _mib(5.1), _mib(1.6), _mib(0.2))
     effective, tiled = apply_memory_plan(pipe, plan, device = "cuda")
