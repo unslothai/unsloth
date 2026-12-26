@@ -11,10 +11,12 @@ REDACTED = "<redacted>"
 
 # Keep masking malformed passwords with raw ? or #, but spare host:port and IPv6 queries.
 _RAW_PASSWORD = r"""(?!\[)[^/\s:@'"?#]*:(?!\d*[?#])[^/\s@"']+"""
-_URL_LOGIN = re.compile(rf"://((?:[^/\s?#]+|{_RAW_PASSWORD})@)")
-# A quote can be part of the password. Only end a field after a host and optional port.
+_URL_LOGIN = re.compile(
+    rf"""((?:(?:^|[=:(\[,])[ \t]*['"][\w+.-]+)?://)((?:[^/\s?#]+|{_RAW_PASSWORD})@)"""
+)
+# Apostrophes, commas and parentheses are legal in passwords (RFC 3986, 3.2.1).
 _FIELD_END = re.compile(
-    r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'"]+)(?::\d*)?\\*['"](?=[\]})]|,(?:\\*['"]|[\w.-]+=))"""
+    r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'"]+)(?::\d*)?\\*(['"])(?=[\]}]|\)*,(?:\\*['"]|[\w.-]+=))"""
 )
 
 
@@ -24,12 +26,14 @@ def _mask_login(
     *,
     password_only: bool = True,
 ) -> str:
-    value = match[1]
+    prefix, value = match.groups()
     boundary = _FIELD_END.search(value)
+    if boundary and boundary[1] == "'" and prefix == "://":
+        boundary = None
     at = value.rfind("@", 0, boundary.start() if boundary else len(value))
     if at < 0 or (password_only and ":" not in value[:at]):
         return match[0]
-    return "://" + replacement + value[at + 1 :]
+    return prefix + replacement + value[at + 1 :]
 
 
 def redact_url_logins(text: str, replacement: str = "") -> str:
