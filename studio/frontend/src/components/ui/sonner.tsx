@@ -11,38 +11,26 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useTheme } from "@/features/settings/stores/theme-store";
 import { createLoadingToastIcon } from "@/lib/toast";
 import { cornerInsetScope } from "@/lib/toast-offset";
-import { useSyncExternalStore } from "react";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 
-// Sonner's own mobile breakpoint: below it, toasts span the screen width.
-const PHONE_QUERY = "(max-width: 600px)";
-
-function subscribePhone(callback: () => void): () => void {
-  if (typeof window === "undefined") return () => {};
-  const mql = window.matchMedia(PHONE_QUERY);
-  mql.addEventListener("change", callback);
-  return () => mql.removeEventListener("change", callback);
-}
-
-function isPhoneWidth(): boolean {
-  if (typeof window === "undefined") return false;
-  return window.matchMedia(PHONE_QUERY).matches;
-}
-
-// On a phone a description is cut to two lines (index.css); a tap on the
-// toast shows the whole text, and a second tap cuts it again.
+// Phones shorten a toast's description (index.css); a tap shows it whole, a second tap shortens it.
 function toggleFullTextOnTap(scope: HTMLElement): () => void {
   const onClick = (event: MouseEvent) => {
     const target = event.target as Element | null;
-    if (typeof target?.closest !== "function") return;
-    const toast = target.closest("[data-sonner-toast]");
-    if (!toast || !scope.contains(toast)) return;
-    if (target.closest("a,button,[data-button],[data-close-button],[data-cancel]")) {
-      return;
-    }
-    if (!window.matchMedia(PHONE_QUERY).matches) return;
+    const toast = target?.closest?.<HTMLElement>("[data-sonner-toast]");
+    if (!(target && toast?.parentElement)) return;
+    if (target.closest("a,button")) return;
     if (window.getSelection()?.toString()) return;
+    for (const other of scope.querySelectorAll("[data-full-text]")) {
+      if (other !== toast) other.removeAttribute("data-full-text");
+    }
+    const height = toast.offsetHeight;
     toast.toggleAttribute("data-full-text");
+    // Sonner places the toasts below from heights it measured earlier.
+    toast.parentElement.style.setProperty(
+      "--full-text-growth",
+      `${toast.offsetHeight - height}px`,
+    );
   };
   scope.addEventListener("click", onClick);
   return () => scope.removeEventListener("click", onClick);
@@ -113,11 +101,8 @@ function toasterScope(element: HTMLDivElement | null) {
   };
 }
 
-const Toaster = ({ visibleToasts, ...props }: ToasterProps) => {
+const Toaster = ({ ...props }: ToasterProps) => {
   const { resolved } = useTheme();
-  // Full-width toasts stacked on a phone cover most of the chat: show the
-  // newest one, and the next one once it closes.
-  const phone = useSyncExternalStore(subscribePhone, isPhoneWidth, () => false);
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: capture-only guard, not interactive
@@ -181,7 +166,6 @@ const Toaster = ({ visibleToasts, ...props }: ToasterProps) => {
           },
         }}
         {...props}
-        visibleToasts={phone ? 1 : visibleToasts}
       />
     </div>
   );

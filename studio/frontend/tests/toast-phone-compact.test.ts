@@ -10,7 +10,7 @@ const TOASTER = readSrc("components/ui/sonner.tsx");
 const CSS = readSrc("index.css").replace(/\/\*[\s\S]*?\*\//g, "");
 
 function phoneBlock(): string {
-  const start = CSS.indexOf("@media (max-width: 600px)");
+  const start = CSS.lastIndexOf("@media", CSS.indexOf("--full-text-growth"));
   assert.ok(start >= 0, "a phone media block exists");
   let depth = 0;
   for (let i = CSS.indexOf("{", start); i < CSS.length; i++) {
@@ -20,32 +20,31 @@ function phoneBlock(): string {
   throw new Error("unbalanced phone media block");
 }
 
-test("the toaster uses Sonner's 600px mobile breakpoint", () => {
-  assert.match(TOASTER, /const PHONE_QUERY = "\(max-width: 600px\)";/);
-});
-
-test("a phone shows one toast at a time, other sizes keep the caller's count", () => {
-  assert.match(TOASTER, /visibleToasts=\{phone \? 1 : visibleToasts\}/);
-  const props = TOASTER.indexOf("{...props}");
-  const override = TOASTER.indexOf("visibleToasts={phone");
-  assert.ok(props >= 0 && override > props, "the phone count wins over spread props");
-});
-
-test("a phone toast description is cut to two lines until it is tapped", () => {
+test("phone toasts cut the description, warnings and errors keep two lines", () => {
   const block = phoneBlock();
   assert.match(
     block,
-    /\[data-sonner-toast\]\[data-styled='true'\]:not\(\[data-full-text\]\) \[data-description\]\s*\{[^}]*-webkit-line-clamp: 2;[^}]*overflow: hidden;/,
+    /\[data-type\]:not\(\[data-full-text\]\) \[data-description\]\s*\{[^}]*-webkit-line-clamp: 1;[^}]*overflow: hidden;/,
   );
-  assert.match(block, /\[data-front='true'\]\s*\{\s*height: auto !important;/);
+  assert.match(
+    block,
+    /:is\(\[data-type='warning'\], \[data-type='error'\]\):not\(\[data-full-text\]\) \[data-description\]\s*\{[^}]*-webkit-line-clamp: 2;/,
+  );
 });
 
-test("a tap on the toast body toggles the whole text, buttons do not", () => {
+test("the untyped model load toast keeps its progress bar whole", () => {
+  for (const [, selector] of phoneBlock().matchAll(/^\t(\[data-sonner-toast\][^{]*\[data-description\]) \{/gm)) {
+    assert.match(selector, /\[data-type/);
+  }
+});
+
+test("a tap on the toast body toggles the whole text and moves the toast below", () => {
   assert.match(TOASTER, /toast\.toggleAttribute\("data-full-text"\)/);
-  assert.match(
-    TOASTER,
-    /target\.closest\("a,button,\[data-button\],\[data-close-button\],\[data-cancel\]"\)/,
-  );
-  assert.match(TOASTER, /window\.getSelection\(\)\?\.toString\(\)/);
-  assert.match(TOASTER, /const releaseTap = toggleFullTextOnTap\(element\);/);
+  assert.match(TOASTER, /if \(target\.closest\("a,button"\)\) return;/);
+  assert.match(TOASTER, /"--full-text-growth"/);
+  assert.match(phoneBlock(), /~ \[data-sonner-toast\]\s*\{\s*margin-top: var\(--full-text-growth\);/);
+});
+
+test("a phone still shows every toast the caller allows", () => {
+  assert.doesNotMatch(TOASTER, /visibleToasts/);
 });
