@@ -229,7 +229,6 @@ def _source_keys(source: Any) -> list:
 
 
 def _warn_dora_scale(source: Any, name: str) -> None:
-    """diffusers drops every dora_scale and runs the rest as a plain LoRA."""
     if any(key.endswith(".dora_scale") for key in _source_keys(source)):
         logger.warning(
             "diffusion.lora: %s is a DoRA file whose strengths are saved as dora_scale; they are not applied, so it "
@@ -239,14 +238,13 @@ def _warn_dora_scale(source: Any, name: str) -> None:
 
 
 def _unusable_kind(path: str, exc: BaseException) -> Optional[str]:
-    """Plain words for a file kind the loader failed on; None keeps the loader's own error."""
     unquantizable = isinstance(exc, NotImplementedError) and "unimplemented operator" in str(exc)
     if not (unquantizable or isinstance(exc, (ValueError, KeyError, AttributeError))):
         return None
     keys = _source_keys(path)
     if any(".hada_" in key for key in keys):
         return "is a LoHa file. Studio cannot apply LoHa to this model. Pick a plain LoRA."
-    # LoKr and dotted lora_down files load on some models, so only a naming fault gets their words.
+    # LoKr and dotted lora_down files load on some models, so only a failure they cause gets their words.
     if unquantizable and any(".lokr_" in key for key in keys):
         return (
             "is a LoKr file that Studio cannot apply to this quantized model. Load the model with Precision set to "
