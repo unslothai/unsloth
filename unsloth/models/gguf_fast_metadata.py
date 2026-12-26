@@ -11,6 +11,8 @@ arrays, scalars and anything unusual (a big-endian file, an array of arrays) tak
 falls back to it so the caller sees transformers' own exception."""
 
 import builtins
+import contextlib
+import contextvars
 import copy
 import struct
 import sys
@@ -20,6 +22,8 @@ __all__ = [
     "fast_load_gguf_checkpoint",
     "fast_read_metadata",
     "copy_parsed",
+    "noting_metadata",
+    "complete_gguf_config",
 ]
 
 BULK_MIN = 64
@@ -228,12 +232,100 @@ def _open_reader(path, *args, **kwargs):
 
     fast = _fast_reader_class()
     if fast.__base__ is not GGUFReader:  # someone replaced gguf.GGUFReader: theirs is used
-        return GGUFReader(path, *args, **kwargs)
+        return _noted(GGUFReader(path, *args, **kwargs))
     try:
-        return fast(path, *args, **kwargs)
+        return _noted(fast(path, *args, **kwargs))
     except Exception:
         # The stock reader raises the error a caller expects, or reads what this one could not.
-        return GGUFReader(path, *args, **kwargs)
+        return _noted(GGUFReader(path, *args, **kwargs))
+
+
+_NOTES = contextvars.ContextVar("_unsloth_gguf_metadata_notes", default = None)
+
+
+@contextlib.contextmanager
+def noting_metadata():
+    """Within: the readers that open leave what `complete_gguf_config` needs in the dict this yields, so that it does
+    not parse the file a second time."""
+    notes = {}
+    token = _NOTES.set(notes)
+    try:
+        yield notes
+    finally:
+        _NOTES.reset(token)
+
+
+def _noted(reader):
+    notes = _NOTES.get()
+    if notes is not None:
+        for key, field in reader.fields.items():
+            if key == "general.architecture" or (
+                not key.startswith(("general.", "tokenizer.")) and len(field.data) == 1
+            ):
+                value = field.parts[field.data[0]]
+                notes[key] = (
+                    str(bytes(value), encoding = "utf-8") if field.types[0] == _STRING else value[0]
+                )
+        for tensor in reader.tensors:
+            if tensor.name in _PHI3_ROPE_TENSORS:
+                notes[tensor.name] = [float(x) for x in tensor.data.reshape(-1)]
+    return reader
+
+
+_PHI3_ROPE_TENSORS = ("rope_factors_short.weight", "rope_factors_long.weight")
+# llama.cpp tells the 27B by its layers: only there the scores are divided by sqrt(width / heads).
+_GEMMA_27B_LAYERS = {"gemma2": 46, "gemma3": 62}
+
+
+def complete_gguf_config(config, notes):
+    """Adds to `config` (transformers' reading of a GGUF) what the file or llama.cpp knows and transformers leaves out,
+    which would train on wrong positions or attention scores: linear and YaRN RoPE scaling (Gemma 3 4B / 12B / 27B:
+    8), the attention scale of Gemma 2 / 3 27B, and the partial rotary width and longrope factors of Phi-4-mini."""
+    arch = notes.get("general.architecture")
+
+    def get(name):
+        return notes.get(f"{arch}.{name}")
+
+    width, heads, head_dim = (
+        get("embedding_length"),
+        get("attention.head_count"),
+        get("attention.key_length"),
+    )
+    if arch in _GEMMA_27B_LAYERS and "query_pre_attn_scalar" not in config:
+        if get("block_count") == _GEMMA_27B_LAYERS[arch] and width and heads:
+            config["query_pre_attn_scalar"] = int(width // heads)
+        elif head_dim:
+            config["query_pre_attn_scalar"] = int(head_dim)
+    if "rope_scaling" in config:
+        return config
+    # As llama.cpp reads them: no type means linear, and files of 2023 state the factor as `rope.scale_linear`.
+    kind = str(get("rope.scaling.type") or "linear").lower()
+    factor = get("rope.scaling.factor") or get("rope.scale_linear")
+    window = get("rope.scaling.original_context_length")
+    if kind == "linear" and factor:
+        config["rope_scaling"] = {"rope_type": "linear", "factor": float(factor)}
+    elif kind == "yarn" and factor and (window or get("context_length")):
+        config["rope_scaling"] = {
+            "rope_type": "yarn",
+            "factor": float(factor),
+            "original_max_position_embeddings": int(window or get("context_length")),
+        }
+        for beta in ("beta_fast", "beta_slow"):
+            if get(f"rope.scaling.yarn_{beta}") is not None:
+                config["rope_scaling"][beta] = float(get(f"rope.scaling.yarn_{beta}"))
+    elif arch == "phi3" and width and heads:
+        rotary, head_dim = get("rope.dimension_count"), width // heads
+        if rotary and rotary < head_dim:
+            config["partial_rotary_factor"] = float(rotary / head_dim)
+        short, long = (notes.get(name) for name in _PHI3_ROPE_TENSORS)
+        if short and long and window:
+            config["original_max_position_embeddings"] = int(window)
+            config["rope_scaling"] = {
+                "type": "longrope",
+                "short_factor": short,
+                "long_factor": long,
+            }
+    return config
 
 
 class _GgufWithFastReader:

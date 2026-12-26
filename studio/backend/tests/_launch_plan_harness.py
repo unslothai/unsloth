@@ -269,11 +269,14 @@ PROFILES = {
         "rocm_torch": "gfx1201",
         "env": {"UNSLOTH_MOE_CPU_MISS": "1"},
     },
-    # ROCm build that reads GGML_CUDA_HOST_SYNC, under a cgroup CPU quota or without one.
-    "hip_sync_q07": {"hip_host_sync_lib": True, "cpu_quota": 0.7},
-    "hip_sync_q4": {"hip_host_sync_lib": True, "cpu_quota": 4.0},
-    "hip_sync_uncapped": {"hip_host_sync_lib": True},
+    "hip_sync_q07": {"host_sync_lib": "hip", "cpu_quota": 0.7},
+    "hip_sync_q4": {"host_sync_lib": "hip", "cpu_quota": 4.0},
+    "hip_sync_uncapped": {"host_sync_lib": "hip"},
     "hip_sync_oldlib": {"cpu_quota": 0.7},
+    "cuda_sync_q05": {"host_sync_lib": "cuda", "cpu_quota": 0.5},
+    "cuda_sync_q07": {"host_sync_lib": "cuda", "cpu_quota": 0.7},
+    "cuda_sync_uncapped": {"host_sync_lib": "cuda"},
+    "cuda_sync_oldlib": {"cpu_quota": 0.5},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -599,6 +602,8 @@ PROFILES["gfx1151_torch_span_off"] = {
     **PROFILES["gfx1151_torch_span"],
     "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"},
 }
+for _n in ("gfx1151_hip", "gfx1151_torch", "gfx1151_vk"):
+    PROFILES[_n + "_pin_oi"] = {**PROFILES[_n], "pin_oi_lib": True}
 PROFILES["ckpt_span"] = {"ckpt_span_lib": True}
 PROFILES["ckpt_span_off"] = {"ckpt_span_lib": True, "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"}}
 # Inkling 2 on Strix Halo with 128 and 64 GB of RAM and on an R9700, on a build that prices the banded reserve; _fa128: one that
@@ -1124,6 +1129,10 @@ def cells(full = None):
     for profile in ("gfx1151_hip", "gfx1151_torch_pk_off"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
+    for profile in ("gfx1151_hip_pin_oi", "gfx1151_torch_pin_oi"):
+        add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, profile)
+    for group in ("vulkan-linux", "vulkan-win"):
+        add(group, "inkling2_mini_q4kxl_dspark", 100, 4, 64, "gfx1151_vk_pin_oi")
     for profile in ("gfx1151_torch", "gfx1151_torch_pk", "gfx1151_torch_pk_off"):
         add("rocm-linux", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
     for profile in ("gfx1151_torch", "gfx1151_torch_pk"):
@@ -2474,10 +2483,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
     if prof.get("cpu_quota"):
         L._cpu_quota = lambda *a, **k: prof["cpu_quota"]
-    if prof.get("hip_host_sync_lib"):
+    if prof.get("host_sync_lib"):
+        L._is_wsl = lambda: False
         _hs_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: (
-            (name == "GGML_CUDA_HOST_SYNC" and tuple(g) == L._GGML_GPU_LIB_GLOBS["hip"])
+            (
+                name == "GGML_CUDA_HOST_SYNC"
+                and tuple(g) == L._GGML_GPU_LIB_GLOBS[prof["host_sync_lib"]]
+            )
             or _hs_reads(d, g, name, *a, **k)
         )
     if prof.get("oom_headroom_mib"):  # a reload after the server ran out of GPU memory

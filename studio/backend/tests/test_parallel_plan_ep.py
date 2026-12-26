@@ -334,18 +334,22 @@ def test_custom_ep_that_does_not_divide_the_ranks_is_refused_before_launch(spec,
 
 
 @pytest.mark.parametrize(
-    "spec, gpus", [("ep=2", 2), ("ep=2", 4), ("ep=2,cp=2", 4), ("ep=4", 4), ("ep=2,fsdp=1", 2)]
+    "spec, gpus",
+    [("ep=2", 2), ("ep=2", 4), ("ep=2,cp=2", 4), ("ep=2,tp=2", 4), ("ep=4", 4), ("ep=2,fsdp=1", 2)],
 )
 def test_custom_ep_that_divides_the_ranks_still_plans(spec, gpus):
     plan = pp.plan({"parallel_mode": "custom", "parallel_spec": spec}, _host(gpus), _moe(20.0))
     assert plan["launcher"] == "multi_process"
 
 
-@pytest.mark.parametrize("spec, gpus", [("ep=2,tp=2", 4), ("ep=2,pp=2", 4)])
+@pytest.mark.parametrize(
+    "spec, gpus", [("ep=2,tp=2,fsdp=1", 4), ("ep=2,tp=2,cp=2", 8), ("ep=2,pp=2", 4)]
+)
 def test_custom_ep_with_another_axis_keeps_the_unsupported_refusal(spec, gpus):
     with pytest.raises(pp.ParallelPlanError) as err:
         pp.plan({"parallel_mode": "custom", "parallel_spec": spec}, _host(gpus), _moe(20.0))
     assert err.value.payload["code"] == "parallel_unsupported", err.value.payload
+    assert err.value.payload["message"].startswith("Expert parallel"), err.value.payload
 
 
 @pytest.mark.parametrize("optim", ["muon", "adafactor", "adamw_8bit", "otherlib.muon"])

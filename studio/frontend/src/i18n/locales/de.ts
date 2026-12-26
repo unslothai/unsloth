@@ -7740,6 +7740,7 @@ export const de = {
     skippedUpdates: "Die Updates für {components} vorerst übersprungen",
     vulkanFaster: "Über 10 % schneller",
     noRestart: "Kein Neustart nötig",
+    takenBack: "{component} {version} hat einen Fehler und wurde zurückgezogen. Das Update kehrt zu {target} zurück.",
     downloadSize: "{size} Download",
     backendChange: "Backend {change}",
     updating: "{component} wird aktualisiert...",
