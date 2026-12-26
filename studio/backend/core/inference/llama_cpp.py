@@ -6214,10 +6214,11 @@ _AS_AUTO_ENV = "UNSLOTH_OWN_VALUES_AS_AUTO"
 _AS_AUTO_DEFAULT_SLOTS = 4
 _AS_AUTO_MORE_EXPERTS = 1.05
 # Tesla T4, Qwen3.8-27B: the drafter with q8_0 writes 1.2x as fast for one chat, 0.69x for four at once.
+# With more slots Auto's launch has to be the same but for the memory left free on the card and the kernel switches.
 _AS_AUTO_MAX_SLOTS = 1
 
 
-def _argv_without_run_values(argv: Iterable[str]) -> tuple[str, ...]:
+def _argv_without_run_values(argv: Iterable[str], also: Iterable[str] = ()) -> tuple[str, ...]:
     # With -c on the command line --fit-ctx changes nothing; K/V types and the prompt cache are compared on their own.
     changing = {
         "--port",
@@ -6228,6 +6229,7 @@ def _argv_without_run_values(argv: Iterable[str]) -> tuple[str, ...]:
         "--cache-type-k",
         "--cache-type-v",
         "--cache-ram",
+        *also,
     }
     out, skip = [], False
     for arg in argv:
@@ -6257,6 +6259,9 @@ class _LaunchFacts(NamedTuple):
     # Dropped because spilled experts gain more from its memory: a measured choice, not a loss.
     drafter_declined: bool = False
     prompt_cache_mib: int = 0
+    # Every argument but the run's own values, the K/V types, the prompt cache and the memory left free on the card.
+    args: tuple[str, ...] = ()
+    fit_target_mib: int = 0
 
     @classmethod
     def read(
@@ -6290,11 +6295,32 @@ class _LaunchFacts(NamedTuple):
             prompt_cache_mib = int(
                 _last_flag_value(argv, frozenset({"--cache-ram"})) or _LLAMA_CACHE_RAM_DEFAULT_MIB
             ),
+            args = _argv_without_run_values(argv, {"--fit-target"}),
+            fit_target_mib = int(
+                str(_last_flag_value(argv, frozenset({"--fit-target"})) or 0).split(",")[0]
+            ),
+        )
+
+    def same_but_for_switches(self, own: "_LaunchFacts") -> bool:
+        """The same launch with more switches on, or with less memory left free on the card."""
+        ours, theirs = (
+            dict(self.launch[1:2] and self.launch[1]),
+            dict(own.launch[1:2] and own.launch[1]),
+        )
+        return (
+            bool(self.args)
+            and self.args == own.args
+            and self.kv_types == own.kv_types
+            and self.resident == own.resident
+            and self.experts >= own.experts
+            and self.prompt_cache_mib >= own.prompt_cache_mib
+            and theirs.keys() <= ours.keys()
+            and (ours != theirs or self.fit_target_mib < own.fit_target_mib)
         )
 
     def costs_nothing(self, own: "_LaunchFacts") -> bool:
         return (
-            max(self.slots, own.slots) <= _AS_AUTO_MAX_SLOTS
+            (max(self.slots, own.slots) <= _AS_AUTO_MAX_SLOTS or self.same_but_for_switches(own))
             and self.ctx >= own.ctx
             and self.slots >= own.slots
             and self.drafter >= own.drafter
@@ -60734,7 +60760,7 @@ class LlamaCppBackend:
                             if _as_auto_silent:
                                 raise _AsAutoFacts(_facts)
                             _winner = None
-                            if _as_auto_open and _facts.slots <= _AS_AUTO_MAX_SLOTS:
+                            if _as_auto_open:
                                 _tries = tuple(
                                     _AsAutoTry(auto_slots = n, auto_batch = b)
                                     for n in (True, False)[not _slots_set_by_user(intent) :]
