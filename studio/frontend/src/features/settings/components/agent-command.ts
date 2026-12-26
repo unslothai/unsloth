@@ -66,13 +66,16 @@ export function buildAgentCommand(
     return bare;
   }
 
-  let cmd = bare;
-  if (!loopback && key) cmd += ` --api-key ${key}`;
-
   const studioUrl = url.origin;
-  return os === "windows"
-    ? `$env:UNSLOTH_STUDIO_URL="${studioUrl}"; ${cmd}`
-    : `UNSLOTH_STUDIO_URL=${studioUrl} ${cmd}`;
+  const sentKey = loopback ? null : key;
+  if (os === "windows") {
+    // $env: would outlive this command, and Windows hides arguments from other users.
+    const cmd = sentKey ? `${bare} --api-key ${sentKey}` : bare;
+    return `$env:UNSLOTH_STUDIO_URL="${studioUrl}"; ${cmd}`;
+  }
+  // `ps` shows arguments to every user on the machine, but not the environment.
+  const keyEnv = sentKey ? `UNSLOTH_API_KEY=${sentKey} ` : "";
+  return `UNSLOTH_STUDIO_URL=${studioUrl} ${keyEnv}${bare}`;
 }
 
 export interface AgentShellCommands {
