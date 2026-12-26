@@ -3239,9 +3239,10 @@ def _fp8_convert_in_host_ram(device_map, *model_args, **hub_kwargs):
         need = sum(2 * p.numel() for p in model.parameters())
     except Exception:
         return None  # from_pretrained reports what is wrong with the model
-    if sum(torch.cuda.mem_get_info(card)[0] for card in cards) >= 1.15 * need:
+    free = {card: torch.cuda.mem_get_info(card)[0] for card in cards}
+    if sum(free.values()) >= 1.15 * need:
         return None
-    return cards[0] if len(cards) == 1 else torch.cuda.current_device()
+    return max(free, key = free.get)
 
 
 def _fp8_copy_incomplete(folder):

@@ -139,7 +139,8 @@ def test_an_older_unsloth_zoo_stops_and_names_the_upgrade(tmp_path, model_type):
         ([300], "auto", None),
         ([150], "auto", 0),
         ([150, 150], "auto", None),
-        ([90, 90], "auto", 1),
+        ([20, 90], "auto", 1),
+        ([90, 20], "auto", 0),
         ([300, 90], {"": 1}, 1),
         ([90, 300], {"": 1}, None),
     ],
@@ -156,7 +157,6 @@ def test_conversion_goes_through_host_ram_only_when_the_cards_are_too_small(
     monkeypatch.setattr(_utils, "block_swap_takes_torchao", lambda: True)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(free))
-    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda card: (free[card], 1000))
     assert loader_utils._fp8_convert_in_host_ram(device_map, None, None, "m", False) == expected
     monkeypatch.setattr(_utils, "block_swap_takes_torchao", lambda: False)
