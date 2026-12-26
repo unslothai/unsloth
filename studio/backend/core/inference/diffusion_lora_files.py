@@ -215,7 +215,51 @@ def _native_layers_as_linears(root: Any) -> Iterator[None]:
                     setattr(parent, attr, held[child])
 
 
+def _source_keys(source: Any) -> list:
+    if isinstance(source, dict):
+        return list(source)
+    try:
+        return _lora_keys(str(source))
+    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it
+        return []
+
+
+def _refuse_dora_scale(source: Any, name: str) -> None:
+    """diffusers drops every dora_scale and would run the rest as a plain LoRA."""
+    if any(key.endswith(".dora_scale") for key in _source_keys(source)):
+        from .diffusion_lora import LoraSelectionError
+        raise LoraSelectionError(
+            f"{name} is a DoRA file whose magnitudes are saved as dora_scale. Studio cannot apply them, and "
+            "without them the pictures would not be the ones the file was trained for. Pick a plain LoRA, or a DoRA "
+            "saved with lora_magnitude_vector names."
+        )
+
+
+def _unusable_kind(path: str, exc: BaseException) -> Optional[str]:
+    """Plain words for a file kind the loader failed on; None keeps the loader's own error."""
+    if not isinstance(exc, (ValueError, KeyError, AttributeError, NotImplementedError)):
+        return None
+    keys = _source_keys(path)
+    if any(".hada_" in key for key in keys):
+        return "is a LoHa file. Studio cannot apply LoHa to this model. Pick a plain LoRA."
+    if any(".lokr_" in key for key in keys):
+        return (
+            "is a LoKr file that Studio cannot apply to this model: it was made for another model, or it names the "
+            "layers in a way that is not known here. Pick a plain LoRA."
+        )
+    if any(
+        key.endswith(".lora_down.weight") and "." in key[: -len(".lora_down.weight")]
+        for key in keys
+    ):
+        return (
+            "names its layers in a way Studio cannot read for this model (lora_down after dotted layer names), or it "
+            "was made for another model. Pick a version with lora_A / lora_B names."
+        )
+    return None
+
+
 def _load_lora_weights(pipe: Any, source: Any, name: str) -> None:
+    _refuse_dora_scale(source, name)
     header = compatible_lora_header(source) if isinstance(source, (str, os.PathLike)) else None
     with _native_layers_as_linears(getattr(pipe, "transformer", None)):
         if header is None:
@@ -1289,6 +1333,20 @@ def _load_flux3(pipe: Any, path: str, name: str) -> None:
 
 
 def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
+    from .diffusion_lora import LoraSelectionError
+    try:
+        _load_adapter(pipe, path, name, family)
+    except LoraSelectionError:
+        raise
+    except Exception as exc:
+        # these families read LoKr and LoRA names themselves and say what is wrong
+        why = None if family in NORMALIZED_FAMILIES else _unusable_kind(path, exc)
+        if why is None:
+            raise
+        raise LoraSelectionError(f"{name} {why}") from exc
+
+
+def _load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
     from .diffusion_lora_addmm import install as _install_lora_addmm
     from .diffusion_lora_addmm import prepare as _prepare_lora_sum
 

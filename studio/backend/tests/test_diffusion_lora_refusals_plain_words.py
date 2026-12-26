@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import pytest
+
+torch = pytest.importorskip("torch")
+diffusers = pytest.importorskip("diffusers")
+pytest.importorskip("peft")
+if not hasattr(diffusers, "Flux2KleinPipeline"):
+    pytest.skip("this diffusers has no FLUX.2 klein", allow_module_level = True)
+
+from safetensors.torch import save_file
+
+from core.inference import diffusion  # noqa: F401 - patches the torchao dispatcher of peft
+from core.inference import diffusion_lora_files as lora_files
+from core.inference.diffusion_lora import LoraSelectionError
+
+DIM = 32
+QKV = "double_blocks.0.img_attn.qkv"
+TO_Q = "transformer.transformer_blocks.0.attn.to_q"
+
+
+@pytest.fixture
+def pipe():
+    torch.manual_seed(0)
+    model = diffusers.Flux2Transformer2DModel(
+        patch_size = 1,
+        in_channels = 16,
+        num_layers = 1,
+        num_single_layers = 1,
+        attention_head_dim = 16,
+        num_attention_heads = 2,
+        joint_attention_dim = 48,
+        axes_dims_rope = (4, 4, 4, 4),
+        guidance_embeds = False,
+    )
+    return diffusers.Flux2KleinPipeline(
+        scheduler = diffusers.FlowMatchEulerDiscreteScheduler(),
+        vae = None,
+        text_encoder = None,
+        tokenizer = None,
+        transformer = model.eval(),
+    )
+
+
+def _low_rank(
+    stem,
+    rows,
+    a = "lora_A",
+    b = "lora_B",
+):
+    return {f"{stem}.{a}.weight": torch.randn(4, DIM), f"{stem}.{b}.weight": torch.randn(rows, 4)}
+
+
+def _loha(stem):
+    pairs = {"a": (DIM, 4), "b": (4, DIM)}
+    return {f"{stem}.hada_w{i}_{x}": torch.randn(*pairs[x]) for i in (1, 2) for x in "ab"}
+
+
+def _lokr(stem):
+    return {f"{stem}.lokr_w1": torch.randn(4, 4), f"{stem}.lokr_w2": torch.randn(24, 8)}
+
+
+REFUSED = {
+    "dora_scale": (
+        {**_low_rank(TO_Q, DIM), f"{TO_Q}.dora_scale": torch.ones(DIM, 1)},
+        "DoRA .* dora_scale",
+    ),
+    "loha": (_loha("diffusion_model.double_blocks.0.img_attn.proj"), "is a LoHa file"),
+    "loha kohya": (_loha("lora_unet_double_blocks_0_img_attn_proj"), "is a LoHa file"),
+    "lokr kohya": (_lokr("lora_unet_double_blocks_0_img_attn_qkv"), "is a LoKr file"),
+    "lokr diffusers": (
+        {**_lokr(TO_Q), f"{TO_Q}.alpha": torch.tensor(1.0)},
+        "is a LoKr file",
+    ),
+    "dotted lora_down": (
+        {
+            **_low_rank(f"diffusion_model.{QKV}", 3 * DIM, "lora_down", "lora_up"),
+            f"diffusion_model.{QKV}.alpha": torch.tensor(4.0),
+        },
+        "lora_down after dotted layer names",
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", REFUSED)
+def test_a_file_that_cannot_be_applied_says_so_in_plain_words(pipe, tmp_path, kind):
+    state, words = REFUSED[kind]
+    path = str(tmp_path / "file.safetensors")
+    save_file(state, path)
+    with pytest.raises(LoraSelectionError, match = f"^my_style .*{words}"):
+        lora_files.load_adapter(pipe, path, "my_style", "flux.2-klein")
+    assert not pipe.get_list_adapters()
+
+
+@pytest.mark.parametrize("magnitude", [False, True])
+def test_what_works_still_works(pipe, tmp_path, magnitude):
+    state = _low_rank(TO_Q, DIM)
+    if magnitude:
+        state[f"{TO_Q}.lora_magnitude_vector"] = torch.ones(DIM)
+    path = str(tmp_path / "file.safetensors")
+    save_file(state, path)
+    lora_files.load_adapter(pipe, path, "my_style", "flux.2-klein")
+    assert pipe.get_list_adapters() == {"transformer": ["my_style"]}
+
+
+def test_a_lack_of_memory_keeps_its_own_error(monkeypatch, pipe, tmp_path):
+    path = str(tmp_path / "file.safetensors")
+    save_file(_loha("diffusion_model.double_blocks.0.img_attn.proj"), path)
+
+    def full(*_a, **_k):
+        raise torch.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(pipe, "load_lora_weights", full)
+    with pytest.raises(torch.OutOfMemoryError):
+        lora_files.load_adapter(pipe, path, "my_style", "flux.2-klein")
