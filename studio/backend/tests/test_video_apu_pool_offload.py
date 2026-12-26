@@ -12,7 +12,7 @@ import core.inference.video as V
 from core.inference.diffusion_device import DiffusionDeviceTarget
 from core.inference.diffusion_memory import DeviceMemory, UnifiedMemoryShortfallError
 from .test_diffusion_apu_pool_offload import OVERRIDE, SWITCH, _pc
-from .test_diffusion_apu_pool_windows import _windows_pc
+from .test_diffusion_apu_pool_windows import SHARE, STILL_REFUSED, _windows_pc
 from .test_video_backend import fake_runtime  # noqa: F401 - fixture
 
 GIB = 1024
@@ -48,6 +48,7 @@ def _load(
     tmp_path,
     *,
     denoiser_gib = 2.0,
+    backend = None,
 ):
     _target(monkeypatch)
     ckpt = tmp_path / "wan2.2-ti2v-5b-Q8_0.gguf"
@@ -61,7 +62,7 @@ def _load(
         return plan.offload_policy, bool(plan.vae_tiling)
 
     monkeypatch.setattr(V, "apply_memory_plan", apply)
-    backend = V.VideoBackend()
+    backend = backend or V.VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),
         gguf_filename = ckpt.name,
@@ -110,11 +111,129 @@ def test_the_refusal_stands(fake_runtime, monkeypatch, tmp_path, pc):
     assert type(caught.value) is UnifiedMemoryShortfallError
 
 
-def test_windows_keeps_the_refusal_where_images_load(fake_runtime, monkeypatch, tmp_path):
-    """Windows was measured for images only."""
+def test_windows_loads_from_the_other_half_as_images_do(fake_runtime, monkeypatch, tmp_path):
+    _windows_pc(monkeypatch, ram_free_gib = 29, commit_gib = 40)
+    status, plans = _load(monkeypatch, tmp_path)
+    assert status["loaded"] is True and status["offload_policy"] != "none"
+    card = plans[-1].device_memory
+    # the part of the shared memory that Windows really lets the GPU use, not the driver's larger number
+    assert (card.memory_kind, card.free_mib, card.total_mib) == (
+        "discrete_vram",
+        SHARE - 180,
+        SHARE,
+    )
+    assert dm._APU_POOL_CARD.get() is None
+
+
+@pytest.mark.parametrize("why", STILL_REFUSED)
+def test_windows_keeps_the_refusal(fake_runtime, monkeypatch, tmp_path, why):
+    _windows_pc(monkeypatch, **{"ram_free_gib": 29, "commit_gib": 40, **STILL_REFUSED[why]})
+    with pytest.raises(UnifiedMemoryShortfallError, match = "unified memory"):
+        _load(monkeypatch, tmp_path)
+
+
+def test_the_windows_switch_restores_the_refusal(fake_runtime, monkeypatch, tmp_path):
+    monkeypatch.setenv(dm.APU_POOL_WINDOWS_VIDEO_ENV, "0")
     _windows_pc(monkeypatch, ram_free_gib = 29, commit_gib = 40)
     with pytest.raises(UnifiedMemoryShortfallError, match = "unified memory"):
         _load(monkeypatch, tmp_path)
+
+
+def test_a_video_load_that_windows_lets_through_is_unchanged(fake_runtime, monkeypatch, tmp_path):
+    _windows_pc(monkeypatch, total = 36915, share = (30500, 31576), ram_free_gib = 58)
+    status, plans = _load(monkeypatch, tmp_path)
+    assert status["offload_policy"] == "none" and len(plans) == 1
+    assert plans[0].device_memory.memory_kind == "unified_memory"
+
+
+def test_a_64_gb_windows_pc_hears_before_the_download_that_ltx25_loads(monkeypatch, sizes):
+    def ask(ram_free_gib):
+        _windows_pc(
+            monkeypatch,
+            total = 36915,
+            share = (30576, 31576),
+            ram_free_gib = ram_free_gib,
+            commit_gib = ram_free_gib + 4,
+        )
+        _target(monkeypatch)
+        plan = V.replans_video_on_apu_pool(lambda: False)(
+            lambda _self: (
+                _early("ltx-2.5", LTX_25, kind = "gguf", file_gb = 16.0),
+                dm.apu_pool_is_card(),
+            )
+        )
+        return plan(None)
+
+    assert ask(58) == (None, True)
+    message, _as_card = ask(40)
+    assert "'ltx-2.5' needs about" in message
+
+
+@pytest.mark.parametrize(
+    "repo, gguf, refused",
+    [
+        ("Lightricks/LTX-2", None, True),
+        ("Wan-AI/Wan2.1-T2V-14B-Diffusers", None, True),
+        ("Wan-AI/Wan2.2-T2V-A14B-Diffusers", None, True),
+        ("unsloth/LTX-2.3-GGUF", "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf", False),
+        (WAN_5B, None, False),
+    ],
+)
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_a_model_converted_while_it_loads_keeps_its_refusal_on_windows(
+    monkeypatch, platform, repo, gguf, refused
+):
+    monkeypatch.setattr(dm.sys, "platform", platform)
+    seen = []
+    load = V.replans_video_on_apu_pool(V._converts_while_loading)(
+        lambda _self, repo_id, **_k: seen.append(dm._APU_POOL_CARD.get())
+    )
+    load(None, repo, gguf_filename = gguf)
+    assert seen == [None if refused and platform == "win32" else False]
+
+
+@pytest.mark.parametrize(
+    "free_gib, replaced_gib, loads", [(60, 0, True), (38, 0, False), (38, 20, True)]
+)
+def test_a_linux_pc_with_little_free_ram_hears_it_before_the_download(
+    monkeypatch, sizes, free_gib, replaced_gib, loads
+):
+    """The load judges the free RAM too; the model it replaces is gone by then."""
+    _pc(monkeypatch, ram_gib = 64, pool_gib = 24, ram_free_gib = free_gib)
+    _target(monkeypatch)
+    monkeypatch.setattr(V.VideoBackend, "_outgoing_host_mib", lambda *_a: replaced_gib * GIB)
+    ask = V.replans_video_on_apu_pool(lambda: False)(
+        lambda _self: _early("ltx-2.5", LTX_25, kind = "gguf", file_gb = 16.0)
+    )
+    assert (ask(None) is None) is loads
+
+
+def test_a_clip_on_such_a_windows_pc_stays_inside_the_gpus_share(
+    fake_runtime, monkeypatch, tmp_path
+):
+    """Past the share Windows ends the process instead of reporting an error."""
+    import torch
+
+    from core.inference import host_pinning
+
+    share, total = 4 * GIB, 16 * GIB
+    _windows_pc(monkeypatch, total = total, share = (share, share), ram_free_gib = 29, commit_gib = 40)
+    backend = V.VideoBackend()
+    status, _plans = _load(monkeypatch, tmp_path, backend = backend)
+    assert status["offload_policy"] != "none"
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda *_a: True)
+    device = types.SimpleNamespace(type = "cuda", index = None)
+    monkeypatch.setattr(torch, "device", lambda *_a: device, raising = False)
+    fractions = []
+    for name, value in (
+        ("memory_reserved", lambda *_a: 2 << 30),
+        ("get_per_process_memory_fraction", lambda *_a: 1.0),
+        ("set_per_process_memory_fraction", lambda f, *_a: fractions.append(f)),
+    ):
+        monkeypatch.setattr(torch.cuda, name, value, raising = False)
+    clip = backend.generate(prompt = "a clip", width = 256, height = 256, num_frames = 9, fps = 8)
+    assert clip["num_frames"] == 9
+    assert fractions == [6 / 16, 1.0]  # 2 GB held and 4 free, although 23 GB of RAM could go
 
 
 def test_the_switch_restores_the_refusal(fake_runtime, monkeypatch, tmp_path):

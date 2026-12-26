@@ -283,6 +283,22 @@ def test_the_ram_of_weights_not_read_yet_is_not_free(
     assert bool(given_back) is (free_gib == 3)
 
 
+@pytest.mark.parametrize("part", ["transformer_2", "connectors"])
+def test_every_part_of_a_video_model_that_is_not_read_yet_is_counted(monkeypatch, part):
+    import torch
+
+    from core.inference import rocm_card_room
+
+    _windows_pc(monkeypatch, ram_free_gib = 14, server_mib = 1024)
+    weight = types.SimpleNamespace(
+        numel = lambda: 2 << 30, element_size = lambda: 2, device = torch.device("cpu")
+    )
+    pipe = types.SimpleNamespace(**{part: types.SimpleNamespace(parameters = lambda: [weight])})
+    state = types.SimpleNamespace(offload_policy = "group", device = "cuda", pipe = pipe)
+    # 14 free - 4 of weights still to be read - 4 for the system
+    assert rocm_card_room._windows_room_mib(state, 0, 14 * GIB) == 6 * GIB
+
+
 def _reader(
     monkeypatch,
     *,

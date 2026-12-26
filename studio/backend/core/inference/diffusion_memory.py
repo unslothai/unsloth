@@ -3701,15 +3701,26 @@ def replans_on_apu_pool(fn: Callable[..., Any], as_pool: Any = True) -> Callable
     return _wrapper
 
 
-def replans_on_linux_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Linux only: video loads are unmeasured elsewhere, so the refusal stands."""
-    replanned = replans_on_apu_pool(fn, "video")
+# "0" keeps the refusal of such a video load on Windows only.
+APU_POOL_WINDOWS_VIDEO_ENV = "UNSLOTH_VIDEO_APU_POOL_WINDOWS"
 
-    @functools.wraps(fn)
-    def _wrapper(*args: Any, **kwargs: Any) -> Any:
-        return (replanned if sys.platform.startswith("linux") else fn)(*args, **kwargs)
 
-    return _wrapper
+def replans_video_on_apu_pool(unmeasured: Callable[..., bool]) -> Callable[..., Any]:
+    """``unmeasured`` gets the arguments of the load: on Windows such a model keeps its refusal."""
+
+    def _decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
+        replanned = replans_on_apu_pool(fn, "video")
+
+        @functools.wraps(fn)
+        def _wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+            refuses = sys.platform == "win32" and (
+                _env_off(APU_POOL_WINDOWS_VIDEO_ENV) or unmeasured(*args, **kwargs)
+            )
+            return (fn if refuses else replanned)(self, *args, **kwargs)
+
+        return _wrapper
+
+    return _decorate
 
 
 _POOL_STREAMS_DENOISER = "apu_pool_streams_denoiser"
@@ -3746,6 +3757,15 @@ def _windows_ram_for_download_mib() -> Optional[int]:
     if available is None:
         return None
     return int(available) + _process_rss_mib() - _WINDOWS_BEFORE_DOWNLOAD_MARGIN_MIB
+
+
+def _linux_ram_for_download_mib(plan: Any) -> Optional[int]:
+    """RAM free once the models this load replaces are gone; all of it when the caller did not size them."""
+    total, free = _host_ram_capacity_mib(), _available_system_memory_mib()
+    replaced = plan.estimates.get("replaced_ram_mib")
+    if total is None or free is None or replaced is None:
+        return total
+    return min(total, int(free) + int(replaced))
 
 
 def _process_rss_mib() -> int:
@@ -3785,11 +3805,13 @@ def apu_pool_offload_fits(
         elif on_windows:
             ram = _windows_ram_for_download_mib()
         else:
-            ram = _host_ram_capacity_mib()
+            ram = _linux_ram_for_download_mib(plan)
+        # Whole pool against whole RAM: before a download neither side is the current reading.
+        room = _host_ram_capacity_mib() if before_download and ram_mib is None else ram
         if ram is None or not (
             _rocm_linux_apu_os_room_outside_pool(
                 replace(memory, free_mib = memory.total_mib) if memory.free_mib is None else memory,
-                ram,
+                room,
             )
             or on_windows
         ):

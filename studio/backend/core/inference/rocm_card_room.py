@@ -250,10 +250,13 @@ def _state_card(state: Any) -> Optional[int]:
     return None if device is None else _card(device)
 
 
+_PARTS = ("transformer", "transformer_2", "connectors", "text_encoder", "text_encoder_2", "vae")
+
+
 def _offloaded_parts_mib(state: Any) -> tuple[int, int]:
     pipe = getattr(state, "pipe", None)
     held = largest = 0
-    for name in ("transformer", "text_encoder", "text_encoder_2", "vae"):
+    for name in _PARTS:
         module = getattr(pipe, name, None)
         if callable(getattr(module, "parameters", None)):
             sizes = [(p.numel() * p.element_size(), p.device.type) for p in module.parameters()]

@@ -206,7 +206,7 @@ from .diffusion_memory import (
     apu_pool_replans,
     apu_pool_takes,
     mac_memory_at_best,
-    replans_on_linux_apu_pool,
+    replans_video_on_apu_pool,
     shared_pool_memory,
     unified_capacity_memory,
     scoped_allow_oversized_load,
@@ -2828,6 +2828,30 @@ def assert_first_frame_pipeline_available(fam: VideoFamily) -> None:
             f"{fam.name} needs diffusers' {fam.i2v_pipeline_class} for a first frame, which this "
             "install does not have. Update Unsloth to get a newer diffusers."
         )
+
+
+# Converted to INT8 during the load; the memory that takes on Windows was never measured.
+_CONVERTED_FAMILIES = frozenset({"ltx-2", "wan2.1-t2v-14b", "wan2.2-t2v-a14b"})
+
+
+def _converts_while_loading(
+    repo_id: str,
+    *_args: Any,
+    gguf_filename: Optional[str] = None,
+    family_override: Optional[str] = None,
+    display_repo_id: Optional[str] = None,
+    model_kind: Optional[str] = None,
+    **_kwargs: Any,
+) -> bool:
+    if resolve_video_model_kind(gguf_filename, model_kind) == "gguf":
+        return False
+    try:
+        fam = _detect_load_family(
+            repo_id, gguf_filename, family_override, display_repo_id, model_kind
+        )
+    except Exception:  # noqa: BLE001 -- the load itself names what is wrong
+        return False
+    return fam is not None and fam.name in _CONVERTED_FAMILIES
 
 
 def _detect_load_family(
@@ -9619,7 +9643,7 @@ class VideoBackend:
     # Outermost scope, so the resolved record reports the NVFP4 ask it replaced.
     @with_route_scope
     @scoped_allow_oversized_load
-    @replans_on_linux_apu_pool
+    @replans_video_on_apu_pool(_converts_while_loading)
     @with_load_selection
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
@@ -10409,7 +10433,7 @@ class VideoBackend:
                 if self._load_token == token:
                     self._loading = None
         except ApuPoolReplan as exc:
-            # Not a failure: replans_on_linux_apu_pool runs this load once more.
+            # Not a failure: replans_video_on_apu_pool runs this load once more.
             self._rollback_precommit_globals(token)
             _discard_resident_quant_write(self, token)
             self._close_pending_ltx25_encoder(token)
@@ -12665,7 +12689,7 @@ class VideoBackend:
             logger.debug("video.plan_prequant_failed: %s", exc)
         return planned
 
-    @replans_on_linux_apu_pool
+    @replans_video_on_apu_pool(_converts_while_loading)
     @vram_budget_scope("video", load = True)
     def download_plan(
         self,
@@ -13264,6 +13288,9 @@ class VideoBackend:
                 plan = dataclasses.replace(
                     plan, device_memory = dataclasses.replace(capacity, free_mib = None)
                 )
+                if getattr(target, "device", None) != "mps":
+                    replaced = outgoing_mib + self._outgoing_host_mib(before_eviction)
+                    plan.estimates["replaced_ram_mib"] = replaced
         except Exception as exc:  # noqa: BLE001 -- failed sizing must not refuse a load
             logger.debug("video.memory: size check before the download skipped: %r", exc)
             return None
@@ -13901,7 +13928,7 @@ class VideoBackend:
 
     @_invalidates_gpu_memory("video load")
     @scoped_allow_oversized_load
-    @replans_on_linux_apu_pool
+    @replans_video_on_apu_pool(_converts_while_loading)
     @rocm_probe_load_scoped
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
