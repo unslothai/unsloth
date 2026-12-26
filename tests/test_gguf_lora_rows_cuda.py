@@ -52,26 +52,62 @@ def test_block_sizes():
 
 
 @pytest.mark.parametrize(
-    "M, N, K, ggml_type, lora, takes",
+    "capability, M, N, K, ggml_type, lora, takes",
     (
-        (4, 512, 2048, 8, True, True),
-        (4, 64, 8192, 8, False, False),
-        (1, 2048, 4096, 8, False, False),
-        (1, 2048, 4096, 8, True, True),
-        (1, 8192, 2048, 13, False, True),
-        (1, 12288, 4096, 12, True, False),
-        (4, 12288, 4096, 12, True, True),
+        # Q8_0 of NemoChonk and Qwen 3.8 was slower in one launch.
+        (120, 1, 9216, 3072, 8, False, False),
+        (120, 4, 9216, 3072, 8, False, False),
+        (120, 4, 9216, 3072, 8, True, False),
+        (120, 16, 10240, 2560, 8, True, False),
+        (89, 32, 12288, 3072, 8, True, False),
+        (120, 4, 512, 2560, 8, True, True),
+        (86, 4, 12288, 3072, 8, True, True),
+        # Types that cost work to decode pay for almost every size, but not for 32 rows.
+        (120, 1, 9216, 3072, 12, True, True),
+        (120, 8, 12288, 3072, 13, False, True),
+        (120, 32, 9216, 3072, 12, False, False),
+        (89, 1, 9216, 3072, 14, False, False),
+        (89, 16, 9216, 3072, 14, True, True),
+        # Not timed: another card, longer rows.
+        (75, 4, 512, 2560, 12, True, False),
+        (100, 4, 512, 2560, 12, True, False),
+        (120, 4, 4096, 14336, 12, True, False),
     ),
 )
-def test_today_s_kernels_keep_what_they_do_faster(monkeypatch, M, N, K, ggml_type, lora, takes):
+def test_only_what_was_faster_takes_one_launch(
+    monkeypatch, capability, M, N, K, ggml_type, lora, takes
+):
     monkeypatch.setattr(G, "_ENV", "1")
-    assert G._pays(M, N, K, ggml_type, lora) is takes
+    assert G._pays(M, N, K, ggml_type, lora, capability) is takes
+    monkeypatch.setattr(G, "_ENV", "all")
+    assert G._pays(M, N, K, ggml_type, lora, capability)
 
 
-def test_one_row_of_a_large_weight_with_a_lora_pays_on_rtx_50(monkeypatch):
+def test_every_card_and_type_has_its_limits():
+    assert set(G._LIMITS) == {
+        (card, kind, lora) for card in G._ROWS for kind in G.TYPES for lora in (False, True)
+    }
+    for cells in G._LIMITS.values():
+        assert len(cells) == 4 and all(c is None or (len(c) == 4 and c[0] < c[1]) for c in cells)
+
+
+@pytest.mark.parametrize(
+    "N, K, ggml_type, lora, rows",
+    (
+        (3072, 3072, 8, True, (2, 16)),
+        (9216, 3072, 8, True, (0, 0)),
+        (9216, 3072, 12, True, (1, 16)),
+        (512, 3072, 12, True, (1, 32)),
+    ),
+)
+def test_a_layer_asks_only_for_the_rows_that_pay(monkeypatch, N, K, ggml_type, lora, rows):
     monkeypatch.setattr(G, "_ENV", "1")
-    assert G._pays(1, 12288, 4096, 12, True, 120) and not G._pays(1, 12288, 4096, 12, True, 89)
-    assert not G._pays(1, 2048, 4096, 8, False, 120)
+    monkeypatch.setattr(G, "_most_rows", lambda index: 32)
+    monkeypatch.setattr(G.C, "arch", lambda index: 120)
+    assert G.rows_that_pay(N, K, ggml_type, lora, 0) == rows
+    assert D._lora_rows(0, ggml_type, N, K, 16) == rows
+    monkeypatch.setattr(G, "_most_rows", lambda index: 0)
+    assert D._lora_rows(0, ggml_type, N, K, 16) == (0, 0)
 
 
 def test_a_card_that_was_not_timed_keeps_its_route(monkeypatch):
@@ -340,13 +376,14 @@ def test_reordered_inputs_are_read_from_the_packed_weight(monkeypatch, ggml_type
 
 def test_only_recorded_steps_take_the_one_launch_route(monkeypatch):
     monkeypatch.setattr(G, "_most_rows", lambda index: 32)
+    monkeypatch.setattr(G.C, "arch", lambda index: 120)
     asked = lambda: D._base_rows(0, 12, 512, 2048)  # noqa: E731
     assert asked() == 0
     with _recorded_step():
         assert asked() == 32
     assert asked() == 0
     layer = _lora_layer(12, 512, 2048, "cpu")
-    layer.__dict__[D._ROWS] = {"default": 32}
+    layer.__dict__[D._ROWS] = {"default": (1, 32)}
     x = types.SimpleNamespace(dim = lambda: 3, shape = (4, 1, 2048), is_cuda = True, dtype = DTYPE)
     x.device = torch.device("cpu")
     took = []
@@ -447,7 +484,7 @@ def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynami
 
     block, graphs = Block().eval(), []
     for layer in (block.up, block.down):
-        layer.__dict__[D._ROWS] = {"default": 32}
+        layer.__dict__[D._ROWS] = {"default": (1, 32)}
 
     def backend(graph, inputs):
         graphs.append(sum("gguf_lora_step" in str(node.target) for node in graph.graph.nodes))

@@ -27,7 +27,7 @@ _LAYERS = (
     weakref.WeakValueDictionary()
 )  # same keys, with a LoRA: hold card memory, so the layer owns them
 _HOOKED = [False]
-_ROWS = "_unsloth_gguf_one_launch_rows"  # on a LoRA layer: {adapter: most rows}
+_ROWS = "_unsloth_gguf_one_launch_rows"  # on a LoRA layer: {adapter: (fewest, most) rows}
 _ADAPTERS = {}  # address of a LoRA A -> weakrefs to A and B; A holds both 16-bit copies
 
 
@@ -55,7 +55,7 @@ def _base_rows(index, ggml_type, N, columns):
         return 0
     if not in_recorded_step():
         return 0
-    return G._most_rows(index) if G._pays(2, N, columns, ggml_type, False) else 0
+    return G.rows_that_pay(N, columns, ggml_type, False, index)[1]
 
 
 def _base(x, packed, ggml_type, N, bias):
@@ -119,12 +119,12 @@ def _lora_fake(x, packed, ggml_type, N, A, B, scale, bias):
 
 
 def _lora_rows(index, ggml_type, N, columns, rank):
-    """Most rows for which the LoRA layer takes the kernel."""
+    """(fewest, most) rows for which the LoRA layer takes the kernel."""
     if not 0 < rank <= NF4.MAX_RANK or ggml_type not in G.TYPES:
-        return 0
-    if columns % max(64, G.TYPES[ggml_type][0]) or not G._pays(2, N, columns, ggml_type, True):
-        return 0
-    return G._most_rows(index)
+        return 0, 0
+    if columns % max(64, G.TYPES[ggml_type][0]):
+        return 0, 0
+    return G.rows_that_pay(N, columns, ggml_type, True, index)
 
 
 def _with_lora(layer, x):
@@ -148,7 +148,7 @@ def _with_lora(layer, x):
         return None
     adapter = adapters[0]
     # From prepare(): asking for layer sizes here would split a compiled block, and plain steps would run its first part too.
-    rows = layer.__dict__.get(_ROWS, {}).get(adapter, 0)
+    fewest, rows = layer.__dict__.get(_ROWS, {}).get(adapter, (0, 0))
     if not rows:
         return None
     lora_A, lora_B, dropout = (
@@ -173,7 +173,7 @@ def _with_lora(layer, x):
     ggml_type, scale = base.ggml_type, layer.scaling[adapter]
     if type(scale) not in (int, float) or scale == 0:
         return None
-    if x.shape[0] > rows:
+    if x.shape[0] > rows or (fewest > 1 and x.shape[0] < fewest):
         return None
     return _lora_op(x, packed, ggml_type, N, lora_A.weight, lora_B.weight, float(scale), base.bias)
 
