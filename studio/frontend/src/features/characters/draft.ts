@@ -122,10 +122,6 @@ export function toSavePayload(draft: CharacterDraft): {
   };
 }
 
-export function isAssistant(character: { assistant?: AssistantSettings | null }): boolean {
-  return Boolean(character.assistant);
-}
-
 export function cleanAssistant(assistant: AssistantSettings): AssistantSettings {
   const { temperature, topP, webSearch, codeTools, knowledgeBaseId, contextMessages, replyLanguage } = assistant;
   const { mcpTools, thinking, thinkingEffort } = assistant;

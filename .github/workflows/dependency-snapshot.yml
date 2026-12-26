@@ -5,10 +5,10 @@
 
 name: Dependency snapshot
 
-# The daily run finds what other .py files install: nearly every merge changes a .py file.
+# Not on each merge to main: runs queue for hours on busy days, and each installer merge cancelled the one waiting.
 on:
   push:
-    branches: [main, pip]
+    branches: [pip]
     paths:
       - 'pyproject.toml'
       - 'install.sh'

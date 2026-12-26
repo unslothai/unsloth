@@ -44,8 +44,6 @@ def _clean(monkeypatch, tmp_path):
     monkeypatch.setattr(att, "_ROCM_FLASH_LOCAL", __import__("threading").local(), raising = False)
     monkeypatch.setattr(att, "_ROCM_FLASH_BUCKETS", {}, raising = False)
     monkeypatch.setattr(att, "_ROCM_FLASH_STORED_MISSES", set(), raising = False)
-    monkeypatch.setattr(att, "_ROCM_FLASH_SEGMENTS_MEMO", {}, raising = False)
-    monkeypatch.setattr(att, "_ROCM_FLASH_TRACED_KEYS", set(), raising = False)
     monkeypatch.setattr(att, "_ROCM_FLASH_BASELINE", [None], raising = False)
     monkeypatch.setattr(att, "_rocm_flash_probe_fits", lambda device, need: True, raising = False)
     monkeypatch.setattr(att, "_ROCM_FLASH_ROUTED", {})
@@ -2644,37 +2642,103 @@ def test_traced_probe_survives_a_dynamo_restart_of_the_frame(monkeypatch):
     q8 = torch.zeros(1, 9000, 2, 16, dtype = torch.bfloat16)
     assert float(compiled(q8).flatten()[0]) == 1.0
     assert timed == [4096, 8192]
-    # A later trace after an eager verdict sees it: the key moves with verdicts the traced calls did not add.
+    # A later trace times its own bucket.
     q16 = torch.zeros(1, 17000, 2, 16, dtype = torch.bfloat16)
     assert float(compiled(q16).flatten()[0]) == -1.0
     torch._dynamo.reset()
 
 
-def test_a_new_sdpa_baseline_drops_the_memoized_segments(monkeypatch):
-    # A load that changes the enabled native SDPA kernels clears the verdicts; the traced segments built from the old
-    # verdicts must go with them, or a later trace would bake the old baseline's route into its graph.
-    att._ROCM_FLASH_BUCKETS[("cuda:0", "torch.bfloat16", 32, 2, 16, 4096, 4096, 1)] = True
-    monkeypatch.setattr(att, "_native_sdpa_baseline", lambda: "sdpa-A")
-    att._sync_rocm_flash_baseline()
-    att._ROCM_FLASH_SEGMENTS_MEMO[("stale",)] = ((8192, 4096, True, None),)
-    att._ROCM_FLASH_TRACED_KEYS.add(("cuda:0", "torch.bfloat16", 32, 2, 16, 8192, 8192, 1))
-    monkeypatch.setattr(att, "_native_sdpa_baseline", lambda: "sdpa-B")
-    att._sync_rocm_flash_baseline()
-    assert att._ROCM_FLASH_SEGMENTS_MEMO == {} and att._ROCM_FLASH_TRACED_KEYS == set()
-    assert att._ROCM_FLASH_BUCKETS == {}
+class _CompiledCrossDitWithBreak(_CompiledDit):
+    """Self attention, then attention to a text of its own length, then a graph break (a Wan block)."""
+
+    def forward(self, q, text):
+        import torch
+
+        out = self._guarded(q, q, q, None)
+        out = self._guarded(out, text, text, None)
+        torch._dynamo.graph_break()
+        return out * 1
 
 
-def test_segments_memo_key_follows_eager_verdicts_not_traced_ones(monkeypatch):
-    args = ("cuda:0", "torch.bfloat16", 2, 16, ((32, 2, 16),), None, 1)
-    k0 = att._rocm_flash_segments_key(args)
-    traced = ("cuda:0", "torch.bfloat16", 32, 2, 16, 8192, 8192, 1)
-    att._ROCM_FLASH_BUCKETS[traced] = True
-    att._ROCM_FLASH_TRACED_KEYS.add(traced)
-    assert (
-        att._rocm_flash_segments_key(args) == k0
-    )  # a traced call's verdict keeps the key (Dynamo restart)
-    att._ROCM_FLASH_BUCKETS[("cuda:0", "torch.bfloat16", 32, 2, 16, 16384, 16384, 1)] = False
-    assert att._rocm_flash_segments_key(args) != k0  # an eager / stored verdict moves it
+def _cross_env(monkeypatch):
+    env = _compiled_env(
+        monkeypatch, True, {4096: 70.0, 8192: 70.0, 16384: 90.0}, _CompiledCrossDitWithBreak
+    )
+    # Short queries against the 512 text tokens stay native untimed, as in Wan 14B.
+    monkeypatch.setattr(att, "_native_sdpa_fused_serves", lambda *a: True)
+    monkeypatch.setattr(
+        att,
+        "_rocm_flash_attention_share",
+        lambda geometry, tokens, kv: 0.02 if (tokens, kv) == (256, 512) else 0.5,
+    )
+    return env
+
+
+@pytest.mark.parametrize("length", [9000, 17000])
+def test_a_verdict_of_the_text_attention_keeps_the_self_attention_route(monkeypatch, length):
+    # The text attention's own route finds a verdict while the block is traced. After the graph break Dynamo traces the
+    # block again, and the self attention must get its first answer (Wan2.2 A14B on gfx1151: SpeculationLogDivergence).
+    torch, dit, timed = _cross_env(monkeypatch)
+    torch._dynamo.reset()
+    compiled = torch.compile(dit, backend = "eager")
+    q = torch.zeros(1, length, 2, 16, dtype = torch.bfloat16)
+    text = torch.zeros(1, 512, 2, 16, dtype = torch.bfloat16)
+    bucket = 8192 if length == 9000 else 16384
+    expected = 2.0 if bucket == 8192 else -2.0
+    assert float(compiled(q, text).flatten()[0]) == expected
+    assert timed == [4096, bucket, bucket]  # at the load, self attention, text attention
+    # The next size is a new trace: it knows what the first one found, and times only its own.
+    other = 17000 if length == 9000 else 9000
+    q = torch.zeros(1, other, 2, 16, dtype = torch.bfloat16)
+    assert float(compiled(q, text).flatten()[0]) == -expected
+    assert len(timed) == 5
+    torch._dynamo.reset()
+
+
+def test_verdicts_of_another_thread_keep_the_routes_of_a_running_trace(monkeypatch):
+    # An eager call elsewhere (a second card's replica) may settle a size while this block is traced.
+    class _Dit(_CompiledDitWithBreak):
+        def forward(self, q):
+            out = self._guarded(q, q, q, None)
+            _settle_elsewhere()
+            __import__("torch")._dynamo.graph_break()
+            return out * 1
+
+    torch, dit, timed = _compiled_env(monkeypatch, True, {4096: 70.0, 8192: 70.0}, _Dit)
+    torch._dynamo.reset()
+    compiled = torch.compile(dit, backend = "eager")
+    q = torch.zeros(1, 9000, 2, 16, dtype = torch.bfloat16)
+    assert float(compiled(q).flatten()[0]) == 1.0
+    assert att._ROCM_FLASH_BUCKETS[_ELSEWHERE] is False
+    torch._dynamo.reset()
+
+
+_ELSEWHERE = ("cuda:0", "torch.bfloat16", 32, 2, 16, 16384, 16384, 1)
+
+
+@__import__("torch").compiler.assume_constant_result
+def _settle_elsewhere():
+    att._ROCM_FLASH_BUCKETS[_ELSEWHERE] = False
+
+
+def test_a_trace_keeps_its_answers_and_the_next_one_asks_again():
+    guards = pytest.importorskip("torch._guards")
+    asked = []
+
+    def ask(*args):
+        asked.append(args)
+        return len(asked)
+
+    with guards.compile_context(guards.CompileContext(None)):
+        assert [att._once_per_trace(ask, 1), att._once_per_trace(ask, 1)] == [1, 1]
+        with guards.compile_context(guards.CompileContext(None)):  # a compile inside the probe
+            assert att._once_per_trace(ask, 1) == 2
+        assert att._once_per_trace(ask, 1) == 1
+        assert att._once_per_trace(ask, 2) == 3
+    with guards.compile_context(guards.CompileContext(None)):
+        assert att._once_per_trace(ask, 1) == 4
+    # outside a trace nothing is kept
+    assert [att._once_per_trace(ask, 1), att._once_per_trace(ask, 1)] == [5, 6]
 
 
 _KLEIN = (3072, 24, 128)
@@ -2762,3 +2826,145 @@ def test_attention_share_bound_matches_the_probe_block():
     assert att._rocm_flash_attention_share(_KLEIN, 256, 256) < att.ROCM_FLASH_MIN_GAIN
     assert att._rocm_flash_attention_share(_KLEIN, 512, 512) > att.ROCM_FLASH_MIN_GAIN
     assert att._rocm_flash_attention_share(("x", 1, 1), 256, 256) == 1.0
+
+
+# ---- a batch runs flash_attn's Triton kernel one row per launch
+def _triton_flash(monkeypatch, name = "flash_attn.flash_attn_triton_amd.interface_v2"):
+    """A flash_attn whose ``fwd`` has the package's signature and records the rows of each launch."""
+    torch = pytest.importorskip("torch")
+    launches = []
+
+    def fwd(
+        q,
+        k,
+        v,
+        out,
+        alibi_slopes,
+        dropout_p,
+        softmax_scale,
+        causal,
+        window_size_left,
+        window_size_right,
+        softcap,
+        return_softmax,
+        gen_ = None,
+    ):
+        launches.append(q.shape[0])
+        if out is None:
+            out = torch.zeros_like(q)
+        out.copy_((q * softmax_scale + k.mean(1, keepdim = True) * v.mean(1, keepdim = True)))
+        lse = q.sum(-1).transpose(1, 2).float()
+        return out, lse, (torch.ones(1) if return_softmax else None), torch.tensor([1, 2])
+
+    gpu = types.ModuleType(name)
+    gpu.fwd = fwd
+    interface = types.ModuleType("flash_attn.flash_attn_interface")
+    interface.flash_attn_gpu = gpu
+    package = types.ModuleType("flash_attn")
+    package.__path__ = []
+    monkeypatch.setitem(sys.modules, "flash_attn", package)
+    monkeypatch.setitem(sys.modules, "flash_attn.flash_attn_interface", interface)
+    monkeypatch.delenv(att.ROCM_FLASH_ROWS_ENV, raising = False)
+    return torch, gpu, launches
+
+
+def _fwd_args(
+    torch,
+    batch,
+    dropout = 0.0,
+    scores = False,
+    alibi = None,
+):
+    gen = torch.Generator().manual_seed(0)
+    q, k, v = (torch.randn(batch, 6, 2, 4, generator = gen) for _ in range(3))
+    return q, k, v, None, alibi, dropout, 0.5, False, -1, -1, 0.0, scores, None
+
+
+@pytest.mark.parametrize("batch", [1, 2, 3, 4])
+def test_flash_batch_runs_one_row_per_launch_with_the_same_result(monkeypatch, batch):
+    torch, gpu, launches = _triton_flash(monkeypatch)
+    args = _fwd_args(torch, batch)
+    want = gpu.fwd(*args)
+    launches.clear()
+    assert att._install_rocm_flash_rows() is True
+    got = gpu.fwd(*args)
+    assert launches == [1] * batch
+    assert torch.equal(got[0], want[0]) and torch.equal(got[1], want[1])
+    assert got[2] is None and torch.equal(got[3], want[3])
+    out = torch.empty_like(args[0])
+    assert gpu.fwd(*args[:3], out, *args[4:])[0] is out and torch.equal(out, want[0])
+
+
+def test_flash_rows_leave_dropout_scores_alibi_and_gradients_to_the_package(monkeypatch):
+    torch, gpu, launches = _triton_flash(monkeypatch)
+    att._install_rocm_flash_rows()
+    for extra in ({"dropout": 0.1}, {"scores": True}, {"alibi": torch.ones(3, 2)}):
+        launches.clear()
+        gpu.fwd(*_fwd_args(torch, 3, **extra))
+        assert launches == [3], extra
+    for needs_grad in range(3):  # training: the backward pass gets the state of one launch
+        launches.clear()
+        args = _fwd_args(torch, 3)
+        args[needs_grad].requires_grad_()
+        with torch.no_grad():
+            gpu.fwd(*args)
+        assert launches == [3], needs_grad
+
+
+def test_flash_rows_install_once_only_on_the_triton_build_and_can_be_turned_off(monkeypatch):
+    _, gpu, _ = _triton_flash(monkeypatch)
+    stock = gpu.fwd
+    monkeypatch.setenv(att.ROCM_FLASH_ROWS_ENV, "0")
+    assert att._install_rocm_flash_rows() is False and gpu.fwd is stock
+    monkeypatch.delenv(att.ROCM_FLASH_ROWS_ENV)
+    assert att._install_rocm_flash_rows() is True
+    wrapped = gpu.fwd
+    assert att._install_rocm_flash_rows() is True and gpu.fwd is wrapped
+    assert wrapped.__wrapped__ is stock
+    _, ck, _ = _triton_flash(monkeypatch, "flash_attn_2_cuda")
+    stock = ck.fwd
+    assert att._install_rocm_flash_rows() is False and ck.fwd is stock
+
+
+def test_flash_rows_time_a_batch_again_and_keep_the_single_image_verdict(monkeypatch):
+    """A stored verdict of a batch timed in one launch must not decide for one launch per row."""
+    _triton_flash(monkeypatch)
+    timed = []
+
+    def timing(
+        device,
+        dtype,
+        hidden,
+        heads,
+        head_dim,
+        tokens = 4096,
+        batch = 1,
+        **kw,
+    ):
+        timed.append(batch)
+        slow = batch > 1 and att.os.environ.get(att.ROCM_FLASH_ROWS_ENV) == "0"
+        return {
+            "native_ms": 70.0,
+            "flash_ms": 90.0 if slow else 50.0,
+            "rel_l1": 1e-4,
+            "max_rel": 1e-3,
+            "block_rel_l1": None,
+            "finite": True,
+            "tokens": tokens,
+            **({} if batch == 1 else {"batch": batch}),
+        }
+
+    monkeypatch.setattr(att, "_time_rocm_flash_block", timing)
+    geometry = (3840, 30, 128)
+
+    def admitted(batch):
+        monkeypatch.setattr(att, "ROCM_FLASH_ADMISSIONS", {})  # a new process
+        monkeypatch.setattr(att, "_ROCM_FLASH_STORED_MISSES", set())
+        return att._rocm_flash_geometry_admitted("cuda:0", "torch.bfloat16", geometry, batch = batch)
+
+    monkeypatch.setenv(att.ROCM_FLASH_ROWS_ENV, "0")
+    assert admitted(1) is True and admitted(4) is False and timed == [1, 4]
+    monkeypatch.delenv(att.ROCM_FLASH_ROWS_ENV)
+    assert admitted(1) is True and timed == [1, 4]
+    assert admitted(4) is True and timed == [1, 4, 4]
+    assert admitted(4) is True and timed == [1, 4, 4]

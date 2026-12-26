@@ -70,6 +70,11 @@ def _resolve_relative_imports(module):
 
 def _relative_importer(table):
     def resolve(module, name):
+        if module.startswith("kernels."):
+            # Mode switches install or free kernels there; all that matters here is that none touches the flag.
+            source = MODELS.parent / (module.replace(".", "/") + ".py")
+            assert FLAG not in source.read_text(encoding = "utf-8"), f"{module} uses {FLAG}"
+            return lambda *args, **kwargs: None
         # Raised only when a fake reaches the import, so guarded branches it never takes need no stub.
         assert (
             module,
@@ -129,7 +134,7 @@ def _fast_base_model():
         "demote_for_training": lambda model: (0, 0),
     }
     # Lifted relative imports resolve here (#18285); missing ones fail naming what to stub.
-    relative = {("kernels.dequant_cache", "clear_dequant_cache"): lambda: None}
+    relative = {}
     lifted = {n.name for n in wanted} | set(stubbed)
     todo = list(wanted)
     while todo:

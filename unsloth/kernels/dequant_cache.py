@@ -1052,6 +1052,7 @@ def _gguf_mm_setup(ctx, inputs, output):
     ctx.save_for_backward(packed, inverse)
     ctx.ggml_type, ctx.shape, ctx.transposed = ggml_type, list(shape), transposed
     ctx.bias_grad = bias is not None and bias.requires_grad
+    ctx.bias_rows = bias is not None and bias.dim() == 2
 
 
 def _gguf_mm_backward(ctx, grad):
@@ -1063,7 +1064,7 @@ def _gguf_mm_backward(ctx, grad):
             grad.contiguous(), packed, ctx.ggml_type, ctx.shape, inverse, None, not ctx.transposed
         )
     if ctx.bias_grad:
-        grad_bias = grad.sum(0)
+        grad_bias = grad if ctx.bias_rows else grad.sum(0)
     return grad_x, None, None, None, None, grad_bias, None
 
 

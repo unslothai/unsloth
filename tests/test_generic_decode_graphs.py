@@ -556,6 +556,17 @@ def test_capture_failure_falls_back_for_the_key(host, llama):
     assert s["eager_steps"] == 8, s
 
 
+def test_layers_streamed_from_host_ram_are_not_recorded(host, llama, monkeypatch):
+    from unsloth.models import _decode_promote
+
+    asked = []
+    monkeypatch.setattr(_decode_promote, "streams_layers", lambda model: asked.append(1) or True)
+    s = _both(llama, *_ids(llama))
+    reason = "offload_layers streams layers from host RAM in this step"
+    assert s["captures"] == 0 and s["capture_errors"] == [] and not host.graphs, s
+    assert len(asked) == 1 and s["refusals"] == {reason: 9} and s["eager_steps"] == 9, s
+
+
 def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatch):
     resets = []
     monkeypatch.setattr(G, "_reset_rng_capture_flag", lambda device: resets.append(device))
@@ -725,6 +736,29 @@ def test_lora_scale_changes_the_fingerprint(host, llama):
     first = GG._fingerprint(model)
     model.base_model.model.model.layers[0].self_attn.o_proj.set_scale("default", 0.0)
     assert GG._fingerprint(model) != first
+
+
+def test_a_kept_graph_reads_updated_adapters_through_their_16_bit_copies(host):
+    """A 4-bit LoRA layer's captured step reads bf16 copies of float32 adapters: new values in place (an optimizer
+    step, peft.set_peft_model_state_dict) must reach them before a kept graph replays."""
+    peft = pytest.importorskip("peft")
+    from unsloth.kernels import utils as K
+
+    model = peft.get_peft_model(
+        AutoModelForCausalLM.from_pretrained(LLAMA, dtype = torch.float32).eval(),
+        peft.LoraConfig(r = 4, init_lora_weights = False, target_modules = ["o_proj"]),
+    )
+    proj = model.base_model.model.model.layers[0].self_attn.o_proj
+    A, B = proj.lora_A["default"].weight, proj.lora_B["default"].weight
+    with torch.no_grad():
+        read = K._fast_lora_weights(A, B, torch.bfloat16)
+        first = GG._fingerprint(model)
+        A.mul_(2)
+        B.add_(1)
+        assert GG._fingerprint(model) == first
+        assert torch.equal(read[0], A.bfloat16()) and torch.equal(read[1], B.bfloat16())
+        del A._fast_lora
+        assert GG._fingerprint(model) != first
 
 
 def test_model_on_two_devices_stays_eager_for_the_call(host, llama, monkeypatch):

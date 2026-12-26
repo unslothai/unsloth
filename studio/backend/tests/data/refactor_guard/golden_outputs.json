@@ -136,6 +136,7 @@
     "_quote_gemma_object_keys": "266327337f8f61a38be983c35a5055bf049bd1378d86a11ec45943fc5456ff4a",
     "_relaxed_allowed_at": "7a8e307bb2aeeb49438926b6a91978cd2ac56267302efafa16ce0d7893860291",
     "_relaxed_object_end": "cd845924e252ac09d49e03debd03e1ad31511c2c0f574789c570288cefd1f7f0",
+    "_span_ends": "4564ab9bbe805e5983a258e69284bc25fb19a536560bc21416d905836b414ccc",
     "_split_top_level_commas": "897d590a7660a26133de766a92877619fb7b5e073e25364fa690791785cde5aa",
     "_strip_bracket_tag_calls": "3941728bf92fae90c01a0386042fe47ee7561f618704a7fde81d0104a0445038",
     "_strip_closed_blocks_outside_gemma": "5f18155025ca106f40763708d5d8da0a01a416347ee2ba736c57f4f2776bf955",

@@ -341,7 +341,14 @@ def test_the_adapter_load_keeps_the_callers_revision():
         assert peft_loads, f"{class_name} has no PeftModel load"
         for call in peft_loads:
             keyword = _revision_kwarg(call)
-            assert keyword is not None and getattr(keyword.value, "id", None) == "revision"
+            assert keyword is not None and getattr(keyword.value, "id", None) == "adapter_commit"
+        values = [
+            ast.unparse(n.value)
+            for n in ast.walk(function)
+            if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "adapter_commit"
+        ]
+        assert values[0] == "revision"
+        assert values[1].startswith("_probed_adapter_commit(old_model_name, revision, token,")
 
 
 @pytest.mark.parametrize("path, flag", [(LLAMA, "revision"), (VISION, "_revision")])

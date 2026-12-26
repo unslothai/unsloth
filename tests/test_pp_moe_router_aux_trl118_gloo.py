@@ -134,6 +134,7 @@ def _worker(rank, world, port, tmp, kwargs):
         WORLD_SIZE = str(world),
         LOCAL_RANK = str(rank),
         LOCAL_WORLD_SIZE = str(world),
+        UNSLOTH_ALLOW_CPU = "1",  # a step without router loss asks unsloth.utils whether its rows may be packed
     )
     import datetime
 

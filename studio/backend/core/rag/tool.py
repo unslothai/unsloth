@@ -13,6 +13,7 @@ from storage import rag_db
 
 from . import config, retrieval, store
 from .document_query import requested_document_set_size
+from .sheet_rows import with_column_names
 from .store import (
     all_chunks_for_scope,
     conversation_archive_scope,
@@ -422,7 +423,7 @@ def search_knowledge_base_with_sources(
             hits = _prioritize_named_documents(
                 conn, scope, query, hits, limit, ranked, {d["id"] for d in documents}
             )
-        rows = store_rows(conn, hits)
+        rows = with_column_names(conn, store_rows(conn, hits), query)
     finally:
         conn.close()
     return _format(rows, hits)
@@ -443,6 +444,7 @@ def search_for_autoinject(
     model_name: str | None = None,
     mode: str = "hybrid",
     name_thread_documents: bool = True,
+    column_names: bool = True,
 ) -> tuple[str, list[dict]] | None:
     """Returns None, meaning inject nothing, unless some hit's cosine clears min_dense_score."""
     if not query or not query.strip():
@@ -491,6 +493,8 @@ def search_for_autoinject(
         if not strong:
             return None
         rows = store_rows(conn, strong)
+        if column_names:
+            rows = with_column_names(conn, rows, query)
     finally:
         conn.close()
     text, sources = _format(rows, strong)

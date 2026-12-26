@@ -98,7 +98,7 @@ export function parseBackendTrainingMethod(
   return "full";
 }
 
-/** GRPO phase 1: text models on a CUDA / ROCm GPU (no MLX, embedding, decision, vision or audio models). */
+/** GRPO trains text and vision models, from text rows, on a CUDA / ROCm GPU (no MLX, embedding, decision or audio-only models). */
 export function isGrpoSupported(
   modelType: ModelType | null | undefined,
   deviceType?: string,
@@ -106,15 +106,23 @@ export function isGrpoSupported(
 ): boolean {
   return (
     deviceType !== "mac" &&
-    (modelType === "text" || modelType == null) &&
-    !flags.isVisionModel &&
-    !flags.isAudioModel &&
+    (modelType === "text" || modelType === "vision" || modelType == null) &&
+    // Gemma 4 E2B reads images and audio: a vision model here.
+    (!flags.isAudioModel || flags.isVisionModel === true) &&
     !flags.isEmbeddingModel
   );
 }
 
-/** DPO / ORPO / KTO in Studio: the same text-only GPU scope as GRPO. */
+/** DPO / ORPO / KTO in Studio: the same scope as GRPO. */
 export const isPreferenceSupported = isGrpoSupported;
+
+/** GRPO and DPO / ORPO / KTO read text rows only; a dataset that is not checked yet passes. */
+export function isTextDataset(config: {
+  isDatasetImage: boolean | null;
+  isDatasetAudio: boolean;
+}): boolean {
+  return config.isDatasetImage !== true && !config.isDatasetAudio;
+}
 
 export function isPreferenceMethod(value: unknown): value is PreferenceMethod {
   return value === "dpo" || value === "orpo" || value === "kto";

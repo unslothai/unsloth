@@ -167,14 +167,6 @@ FAMILY_HOOKS: list[FamilyHook] = [
 ]
 
 
-def register_family_hook(hook: FamilyHook) -> None:
-    for i, existing in enumerate(FAMILY_HOOKS):
-        if existing.name == hook.name:
-            FAMILY_HOOKS[i] = hook
-            return
-    FAMILY_HOOKS.append(hook)
-
-
 # ------------------------------------------------------------------------------------------------ patch stages
 def install_patches(
     stage: str,

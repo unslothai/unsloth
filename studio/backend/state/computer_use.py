@@ -33,8 +33,13 @@ class Session:
     display: Optional[int] = None
     # Where the last action left the pointer, to tell the user's own move to a corner from ours.
     pointer: Optional[tuple[float, float]] = None
+    # Where the user had left it when the chat began, until it is seen elsewhere.
+    begun: bool = False
+    rest: Optional[tuple[float, float]] = None
     # "pointer" or "switch". Only the user lifts it, so a chat with Full access can't carry on.
     stopped: str = ""
+    # Clicks in a row near one spot that changed nothing: (how many, x, y in the picture).
+    misses: tuple = (0, 0.0, 0.0)
 
 
 _lock = threading.RLock()
@@ -43,6 +48,10 @@ _control = threading.Lock()
 _holder: Optional[Key] = None
 _held_at = 0.0
 _halts: dict[str, int] = {}
+# Where any chat's last action left the pointer: a corner another chat clicked is not the user's stop.
+placed: Optional[tuple[float, float]] = None
+# The corner that last stopped a chat, until the pointer leaves it: no other chat may call it resting.
+stop_corner: Optional[tuple[float, float]] = None
 
 
 def session_key(session_id: Optional[str]) -> Key:
@@ -207,9 +216,15 @@ def control(
         _control.release()
 
 
+def place(key: Key, x: float, y: float) -> None:
+    global placed
+    with _lock:
+        session(key).pointer = placed = (x, y)
+
+
 def reset() -> None:
-    global _holder, _held_at
+    global _holder, _held_at, placed, stop_corner
     with _lock:
         _sessions.clear()
         _halts.clear()
-        _holder, _held_at = None, 0.0
+        _holder, _held_at, placed, stop_corner = None, 0.0, None, None

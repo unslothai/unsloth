@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type React from "react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 export interface StripDropCue {
   id: string;
@@ -26,6 +26,11 @@ export function useStripReorder(
   const vertical = axis === "y";
   const backKey = vertical ? "ArrowUp" : "ArrowLeft";
   const forwardKey = vertical ? "ArrowDown" : "ArrowRight";
+  // A memoized tile may hold the props of an earlier render.
+  const latestMove = useRef(onMove);
+  useLayoutEffect(() => {
+    latestMove.current = onMove;
+  }, [onMove]);
   const dragIdRef = useRef<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [cue, setCue] = useState<StripDropCue | null>(null);
@@ -113,9 +118,9 @@ export function useStripReorder(
         const from = order.indexOf(id);
         event.preventDefault();
         if (event.key === backKey && from > 0) {
-          onMove(id, from > 1 ? order[from - 2] : null);
+          latestMove.current(id, from > 1 ? order[from - 2] : null);
         } else if (event.key === forwardKey && from >= 0 && from < order.length - 1) {
-          onMove(id, order[from + 1]);
+          latestMove.current(id, order[from + 1]);
         }
       },
     };

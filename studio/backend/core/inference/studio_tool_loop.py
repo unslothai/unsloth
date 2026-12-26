@@ -51,6 +51,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from core.inference import tools as tools_module
+from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
     _reply_floor,
@@ -1396,6 +1397,10 @@ def _append_user_turn(conversation: list[dict[str, Any]], content: str) -> None:
     conversation.append({"role": "user", "content": content})
 
 
+async def _on_loop(call: Callable[..., Any], **kwargs: Any) -> Any:
+    return call(**kwargs)
+
+
 def _advance_tool_stream(generator: Any, outcome: dict[str, Any]) -> Any:
     try:
         return next(generator)
@@ -2219,7 +2224,10 @@ async def _stream_with_studio_tools(
                 permission_mode, bypass_permissions
             )
             python_analyses = PythonCallAnalyses() if name == "python" else None
-            needs_confirmation = needs_tool_confirmation(
+            # Computer use looks at the desktop here (window names can take a process to read): off the event loop.
+            off_loop = asyncio.to_thread if name == COMPUTER_TOOL_NAME else _on_loop
+            needs_confirmation = await off_loop(
+                needs_tool_confirmation,
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
                 permission_mode = permission_mode,
@@ -2254,7 +2262,7 @@ async def _stream_with_studio_tools(
                 note_host_access(approval_id, name, arguments)
 
             connection = bind_mcp_approval(decision_slot, decision.tool_name)
-            start_event = decision.tool_start_event()
+            start_event = await off_loop(decision.tool_start_event)
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirmation
             if connection:

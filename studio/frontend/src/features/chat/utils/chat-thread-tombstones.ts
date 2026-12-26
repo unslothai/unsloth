@@ -122,7 +122,3 @@ export function removeChatThreadTombstones(threadIds: Iterable<string>): void {
   }
   if (changed) persist();
 }
-
-export function __resetChatThreadTombstonesForTests(): void {
-  deletedThreads.clear();
-}

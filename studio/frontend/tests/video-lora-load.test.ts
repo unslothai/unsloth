@@ -115,6 +115,20 @@ test("only another strength of an unmerged LoRA is applied without a reload", ()
   assert.equal(videoLoraStrengthOnly([], off), false);
   assert.equal(videoLoraStrengthOnly(held, off), true);
   assert.equal(videoLoraStrengthOnly([{ id: "a", weight: 0.7 }], side), false);
+  // A build that names them switchable drops and takes back its LoRAs without a reload, in their order.
+  const both = { lora_strength_in_place: true, switchable_loras: ["a", "b"] };
+  const on = status({ baked_lora_specs: held, ...both });
+  for (const some of [[], held.slice(0, 1), held.slice(1), [{ id: "b", weight: 0.2 }]]) {
+    assert.equal(videoLoraReloadNeeded(some, on), true);
+    assert.equal(videoLoraStrengthOnly(some, on), true);
+  }
+  const out = status({ baked_lora_specs: [], ...both });
+  assert.equal(videoLoraReloadNeeded([], out), false);
+  assert.equal(videoLoraStrengthOnly(held, out), true);
+  assert.equal(videoLoraStrengthOnly([...held].reverse(), out), false);
+  assert.equal(videoLoraStrengthOnly([...held, { id: "c", weight: 1 }], out), false);
+  // One at 0 is not computed there, so taking it out changes nothing.
+  assert.equal(videoLoraReloadNeeded([], status({ baked_lora_specs: pick(0, 0), ...both })), false);
   // A GGUF keeps its LoRAs beside the weights too, but only a load changes them.
   const gguf = status({ model_kind: "gguf", baked_lora_specs: held, lora_fuse: "side_branch" });
   assert.equal(videoLoraReloadNeeded(pick(0.7), gguf), true);

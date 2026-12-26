@@ -1049,7 +1049,7 @@ def test_transformers_swap_reuses_only_the_loading_accounts_latest_token(monkeyp
         assert snap.launch.hf_token is None
         assert token not in repr(snap)
         await chat.reload(snap, await chat.save_kv(snap, lambda: False))
-        assert stashed == [{"engine": "mlx", "origin": "swap"}, "load"]
+        assert stashed == [{"engine": "mlx", "origin": "swap", "identity": ("text",)}, "load"]
         assert reload.await_args.args[0].mlx_preserve_dtype
         assert reload.await_args.args[0].max_seq_length == 4096
         assert reload.await_args.args[0].hf_token == token

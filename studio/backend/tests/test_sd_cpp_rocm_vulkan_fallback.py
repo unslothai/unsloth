@@ -3120,11 +3120,15 @@ def test_a_loadable_rocm_runtime_still_installs_rocm(fake_settings, monkeypatch)
 
 def test_clearing_the_record_reprobes_the_rocm_runtime(fake_settings, monkeypatch):
     """The clear hint says fix the runtime, then clear: a memoised 'missing' must not re-convict ROCm."""
+    import os
     import subprocess
 
     from core.inference import sd_cpp_backend
 
-    monkeypatch.setattr(sd_cpp_backend.os, "name", "posix")
+    # This module only: with the real os.name changed, pathlib reads a Windows path as one long name.
+    monkeypatch.setattr(
+        sd_cpp_backend, "os", types.SimpleNamespace(**{**vars(os), "name": "posix"})
+    )
     monkeypatch.setattr(sd_cpp_backend.sys, "platform", "linux")
     missing = ["libhipblas.so.3"]
     monkeypatch.setattr(
@@ -3251,6 +3255,7 @@ def test_a_user_override_still_gets_the_rocm_build(
 @pytest.fixture
 def linux_rocm_host(monkeypatch):
     monkeypatch.setattr(sd_backend, "_on_windows", lambda: False)
+    monkeypatch.setattr(sd_backend.sys, "platform", "linux")
     monkeypatch.setattr(sd_backend, "_h3_mirror_vulkan_logged", False, raising = False)
     monkeypatch.setattr("platform.machine", lambda: "x86_64")
     for env in (

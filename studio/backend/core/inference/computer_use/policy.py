@@ -26,8 +26,9 @@ _MAX_APP_NAME_CHARS = 80
 
 # Families named here answer on a 0-1000 grid whatever the picture's size.
 _GRID_MODEL_RE = re.compile(
-    r"qwen[-_ ]?3(?:\.\d+)?[-_ ]?vl|qwen3vl|qwen[-_ ]?3\.[5-9](?!\d)|gemma[-_ ]?4(?!\d)"
-    r"|ui[-_ ]?tars(?![-_ ]?1\.5)|gemini",
+    r"qwen[-_ ]?3(?:\.\d+)?[-_ ]?vl|qwen3vl|qwen[-_ ]?(?:3\.[5-9]|[4-9])(?!\d)|gemma[-_ ]?4(?!\d)"
+    r"|ui[-_ ]?tars(?![-_ ]?1\.5)|gemini|nemotron[-_ ]?3\.5|muse[-_ ]|internvl"
+    r"|glm[-_ ]?(?:4\.\d|5(?:\.\d)?)v|doubao|seed[-_ ]?\d",
     re.IGNORECASE,
 )
 
@@ -427,7 +428,11 @@ def _targets(
             current = FrontWindow(app = _resolved_app(action["name"], backend))
             used.append(current)
         elif op in ("click", "drag"):
-            current = _window_at(action, session, backend, current)
+            current = (
+                _window_at(action, session, backend, current)
+                if "x" in action
+                else _window_under_pointer(backend, current)
+            )
             used.append(current)
             if op == "drag":
                 # A drop is input to the app it lands in, which then also takes the keys.
@@ -460,10 +465,6 @@ def windows_used(
 
 
 UNIDENTIFIED = "the app that would get this input can't be identified"
-
-
-def apps_used(actions: list[dict], session: Any, backend: Backend, front: FrontWindow) -> list[str]:
-    return [window.app for window in windows_used(actions, session, backend, front)]
 
 
 def new_apps(actions: list[dict], session: Any, backend: Backend, front: FrontWindow) -> list[str]:

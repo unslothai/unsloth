@@ -14,6 +14,7 @@ from collections import OrderedDict
 from markdown_it import MarkdownIt
 from markdown_it.rules_inline.backticks import backtick
 
+from core.inference.context_window import _without_named_lines
 from core.inference.skills import SkillError, list_skills, read_skill_instructions, skill_in_scope
 from state.tool_approvals import (
     DECISION_UNATTENDED,
@@ -182,7 +183,8 @@ def load_mentioned_skills(
         return
     mention_turns = []
     for index, message in enumerate(messages):
-        text = _text(message) if message.get("role") == "user" else ""
+        # A line of an attached file is not a mention the user typed.
+        text = _without_named_lines(_text(message)) if message.get("role") == "user" else ""
         names = _cached_mentioned_skill_names(text) if "@" in text else []
         if names:
             mention_turns.append((index, names))

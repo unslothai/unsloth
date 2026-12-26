@@ -423,7 +423,8 @@ def test_merged_export_push_stages_the_clean_save_where_there_is_room(
     )
 
     assert success is True, message
-    staging_parent = Path(seen["folder"]).resolve().parent
+    # The upload is a subfolder of the staging folder.
+    staging_parent = Path(seen["folder"]).resolve().parents[1]
     if roomier == "export":
         assert staging_parent == export_parent
     else:

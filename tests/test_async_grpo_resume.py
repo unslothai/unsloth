@@ -29,12 +29,15 @@ import types
 import numpy as np
 import pytest
 
+import method_to_wrap_by_path  # noqa: F401
+
 async_module = pytest.importorskip("trl.trainer.async_grpo_trainer")
 datasets = pytest.importorskip("datasets")
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 _spec = importlib.util.spec_from_file_location(
-    "_async_grpo_resume", os.path.join(REPO_ROOT, "unsloth", "models", "_async_grpo_resume.py")
+    "unsloth.models._async_grpo_resume",
+    os.path.join(REPO_ROOT, "unsloth", "models", "_async_grpo_resume.py"),
 )
 resume = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(resume)

@@ -646,6 +646,8 @@ async function importLegacyChatsIfNeeded(): Promise<void> {
 export type StoredChatThreadReadResult = {
   thread: ThreadRecord | undefined;
   cacheable: boolean;
+  /** The backend was not reached, so what it holds may be newer. */
+  unread?: boolean;
 };
 
 export async function getStoredChatThreadReadResult(
@@ -676,7 +678,7 @@ export async function getStoredChatThreadReadResult(
     });
   } catch (error) {
     if (legacyThread && !isChatThreadDeleted(legacyThread.id)) {
-      return { thread: legacyThread, cacheable: false };
+      return { thread: legacyThread, cacheable: false, unread: true };
     }
     throw error;
   }
@@ -906,6 +908,41 @@ export async function getStoredChatMessage(
     return backendMessage;
   }
   return matchingLegacyMessage;
+}
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function orStopped<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work;
+  let stop = () => {};
+  const stopped = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+  });
+  return Promise.race([work, stopped]).finally(() => signal.removeEventListener("abort", stop));
+}
+
+/** The whole reply once some client has saved it, else undefined. Retries, then throws: a caller
+ *  that took a failed read for "not saved" would finish a cut reply. */
+export async function getSettledReply(
+  threadId: string,
+  messageId: string,
+  signal?: AbortSignal,
+): Promise<MessageRecord | undefined> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const timeout = wait(10_000).then((): never => {
+        throw new Error("Timed out reading the saved reply");
+      });
+      const read = getStoredChatMessage(threadId, messageId);
+      const saved = await orStopped(Promise.race([read, timeout]), signal);
+      return saved?.metadata?.generationSettled === true ? saved : undefined;
+    } catch (error) {
+      if (attempt === 5 || signal?.aborted) throw error;
+      await orStopped(wait(attempt * 1000), signal);
+    }
+  }
 }
 
 export async function listStoredChatThreads(

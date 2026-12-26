@@ -81,7 +81,6 @@ export interface ChatPreferencesState {
   setTemporaryChatByDefault: (value: boolean) => void;
 }
 
-export const COMPOSER_POSITION_MIDDLE = 50;
 // Above the middle so a picker opening down fits; higher on the web, where browser chrome takes height.
 export const COMPOSER_POSITION_DEFAULT = isTauri ? 45 : 40;
 /** Either platform's default: settings sync between them, and web records from before 40 hold 45. */

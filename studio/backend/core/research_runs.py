@@ -74,10 +74,12 @@ from core.research.citations import (
     _trim_url_tail,
     _validate_report,
 )
+from core.research.language import names_english, own_words
 from core.research.redaction import _sanitize_public_query, _shield_untrusted
 from core.research.prompts import (
     _AGENT_SYSTEM_PROMPT,
     _ATTACHMENTS_PROMPT,
+    _LANGUAGE_PROMPT,
     _MARCO_REPORT_GRAMMAR,
     _MARCO_REPORT_INSTRUCTION,
     _NO_REPLY_PROMPT,
@@ -367,16 +369,21 @@ def _extract_text(message: dict) -> str:
     return message_text_with_pastes(message).strip()
 
 
+def _typed_text(message: dict) -> str:
+    return content_to_text(message.get("content")).strip()
+
+
 def _research_question_context(
     thread_id: str,
     user_message_id: str,
     override: str = "",
+    text_of: Callable[[dict], str] = _extract_text,
 ) -> tuple[str, str, str]:
     """Return the handoff question, conversation context, and original user text."""
     messages = list_chat_messages(thread_id)
     by_id = {str(message["id"]): message for message in messages}
     user = by_id.get(user_message_id)
-    user_text = _extract_text(user or {})
+    user_text = text_of(user or {})
     question = override.strip() or user_text
     if not user:
         return question, "[]", user_text
@@ -396,7 +403,7 @@ def _research_question_context(
     remaining = _MAX_CONTEXT_CHARS
     turns: list[dict[str, str]] = []
     for message in reversed(ancestors):
-        text = _extract_text(message).strip()
+        text = text_of(message).strip()
         role = str(message.get("role") or "").strip()
         if not text or role not in {"user", "assistant"}:
             continue
@@ -411,6 +418,17 @@ def _research_question_context(
             break
     turns.reverse()
     return question, json.dumps(turns, ensure_ascii = False), user_text
+
+
+def _language_prompt(run: dict, question: str, output: str) -> str:
+    # A small model ignores "answer in English" when it plans a request in another language.
+    if names_english(str(run["config"].get("instructions") or "")):
+        return ""
+    _, earlier, typed = _research_question_context(
+        run["threadId"], run["userMessageId"], "", _typed_text
+    )
+    words = own_words(typed, question, json.loads(earlier)) if typed else ""
+    return _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
 
 
 def _fit_conversation_context(context: str, limit: int) -> str:
@@ -2641,6 +2659,9 @@ class ResearchSupervisor:
         )
         if not question:
             raise ValueError("User message has no text to research")
+        language_prompt = await asyncio.to_thread(
+            _language_prompt, run, question, "the title, the step titles and the queries"
+        )
         max_steps = int(run["config"]["budgets"]["maxSteps"])
         await _refresh_served_context_length(run)
         planner_system = _phase_system_prompt(
@@ -2654,14 +2675,18 @@ class ResearchSupervisor:
             : max(
                 _MIN_QUESTION_CHARS,
                 _trimmable_budget(
-                    planning_total, len(planner_system), _MAX_SYNTHESIS_EVIDENCE_CHARS
+                    planning_total,
+                    len(planner_system) + len(language_prompt),
+                    _MAX_SYNTHESIS_EVIDENCE_CHARS,
                 ),
             )
         ]
         planning_context = _fit_conversation_context(
             conversation_context,
             _trimmable_budget(
-                planning_total, len(planner_system) + len(planning_question), _MAX_CONTEXT_CHARS
+                planning_total,
+                len(planner_system) + len(language_prompt) + len(planning_question),
+                _MAX_CONTEXT_CHARS,
             ),
         )
         messages = [
@@ -2673,6 +2698,7 @@ class ResearchSupervisor:
                     "resolve references in the latest request):\n"
                     f"{_shield_untrusted(planning_context)}\n\n"
                     f"Latest research request:\n{_shield_untrusted(planning_question)}"
+                    f"{language_prompt}"
                 ),
             },
         ]
@@ -3592,8 +3618,12 @@ class ResearchSupervisor:
                     break
             except (ValueError, json.JSONDecodeError):
                 continue
+        language_prompt = await asyncio.to_thread(
+            _language_prompt, run, question, "the whole report"
+        )
         report_scaffold_chars = (
             len(report_system)
+            + len(language_prompt)
             + len(attachments_block)
             + len(question)
             + len(plan_json)
@@ -3646,6 +3676,7 @@ class ResearchSupervisor:
                     f"</untrusted_synthesis_audit_json>\n\n"
                     f"<untrusted_evidence>\n{_shield_untrusted(evidence_text)}\n"
                     f"</untrusted_evidence>"
+                    f"{language_prompt}"
                 ),
             },
         ]

@@ -48,11 +48,6 @@ def batched_mode() -> str:
     return MODE_AUTO
 
 
-def batched_forward_enabled() -> bool:
-    """Forced on (env or race arm); Auto asks ``measured_size``."""
-    return batched_mode() == MODE_ON
-
-
 def race_arm_active() -> bool:
     return _ARM.get() is not None
 

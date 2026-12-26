@@ -34,6 +34,8 @@ import warnings
 import pytest
 import torch
 
+from method_to_wrap_by_path import method_to_wrap
+
 trl = pytest.importorskip("trl")
 transformers = pytest.importorskip("transformers")
 
@@ -190,6 +192,7 @@ def _load():
         "weakref": __import__("weakref"),
         "contextvars": __import__("contextvars"),
         "logger": _Logger(),
+        "method_to_wrap": method_to_wrap,
         "Version": __import__("packaging.version", fromlist = ["Version"]).Version,
         "importlib_version": __import__("importlib.metadata", fromlist = ["version"]).version,
     }

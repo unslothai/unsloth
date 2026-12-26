@@ -39,6 +39,8 @@ const RESTORABLE_SETTING_KEYS = new Set<string>([
   "repetitionPenalty",
   "presencePenalty",
   "seed",
+  "maxTokens",
+  "compare",
   "reasoningEnabled",
   "reasoningEffort",
 ]);

@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 const DOCX_NOTE_BREAKS = new Set(["p", "tab", "br", "cr"]);
-export const DOCX_NOTE_SKIP = new Set(["del", "moveFrom", "rt", "Fallback"]);
+const DOCX_NOTE_SKIP = new Set(["del", "moveFrom", "rt", "Fallback"]);
 
 export function childElements(node: Node, ns: string, name: string): Element[] {
   return Array.from(node.childNodes).filter(
@@ -14,7 +14,7 @@ export function childElements(node: Node, ns: string, name: string): Element[] {
 }
 
 /** An unfilled content control holds Word's prompt, not a value. */
-export function isDocxPlaceholder(element: Element, ns: string): boolean {
+function isDocxPlaceholder(element: Element, ns: string): boolean {
   const flag = childElements(element, ns, "sdtPr").flatMap((pr) =>
     childElements(pr, ns, "showingPlcHdr"),
   )[0];
@@ -44,7 +44,7 @@ export function docxNoteText(node: Node, ns: string): string {
   return text;
 }
 
-export const OMML_NAMESPACES = new Set([
+const OMML_NAMESPACES = new Set([
   "http://schemas.openxmlformats.org/officeDocument/2006/math",
   "http://purl.oclc.org/ooxml/officeDocument/math",
 ]);

@@ -18,7 +18,7 @@ import os
 import sys
 import threading
 import time
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 # "0": PyTorch may fill the card, as before.
 ROOM_ENV = "UNSLOTH_ROCM_CARD_ROOM"
@@ -38,7 +38,8 @@ _OUTSIDE: dict[int, int] = {}  # card -> bytes in use outside this PyTorch, last
 _JUMP = 128 << 20
 _SETTLE_S = 0.2
 # A clip waits at most this long after this module's own empty_cache: its size check reads the card next, and on an
-# RX 9060 XT it refused LTX-2.5's second clip while that memory still counted as used.
+# RX 9060 XT it refused LTX-2.5's second clip while that memory still counted as used. A size check that refuses is
+# asked again for as long (``ask_again``): the sixth clip was refused after the residency fit's empty_cache.
 _GIVEN_BACK_S = 1.0
 # LTX-2.5's first clip loads far more than the room above before its decode: 1,022 MiB on an RX 9060 XT 16 GB, the
 # prompt encoder's process included. The decode adds 18 to 36 MiB, and its largest request needs about 14,750 MiB there.
@@ -96,6 +97,20 @@ def _outside(index: int, settle_s: float = _SETTLE_S) -> int:
         low = min(low, read())
     _OUTSIDE[index] = low
     return low
+
+
+def ask_again(
+    device: Any, answer: Any, check: Callable[[], Any], refused: Callable[[Any], bool]
+) -> Any:
+    """``answer`` of a size check that read the card's free memory, asked again (``check``) while it is a refusal: on a
+    discrete Radeon the driver may still count memory that PyTorch has just given back. For up to ``_GIVEN_BACK_S``."""
+    if not refused(answer) or discrete_rocm_card(device) is None:
+        return answer
+    until = time.monotonic() + _GIVEN_BACK_S
+    while refused(answer) and time.monotonic() < until:
+        time.sleep(0.01)
+        answer = check()
+    return answer
 
 
 def _set(
@@ -333,13 +348,16 @@ def shared_ram_room(state: Any) -> Iterator[None]:
                 index = torch.device(device).index
                 index = torch.cuda.current_device() if index is None else index
                 room = _windows_room_mib(state, index, available)
+                held = int(torch.cuda.memory_reserved(index))
                 if room is None:
-                    room = max(0, available - system_ram_reserve_mib(available))
+                    room = available - system_ram_reserve_mib(available)
+                    if room < 0:
+                        torch.cuda.empty_cache()  # what the reserve lacks comes out of the last picture's cache
                 room <<= 20
                 read = getattr(torch.cuda, "get_per_process_memory_fraction", None)
                 old = float(read(index)) if callable(read) else 1.0
                 total = torch.cuda.get_device_properties(index).total_memory
-                limit = (torch.cuda.memory_reserved(index) + room) / int(total)
+                limit = max(0, held + room) / int(total)
                 torch.cuda.set_per_process_memory_fraction(min(old, limit), index)
                 before = old
                 _RAM_LIMITED.append(1)

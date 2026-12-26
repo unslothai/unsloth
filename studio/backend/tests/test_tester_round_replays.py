@@ -880,6 +880,10 @@ CAPABILITY_TABLES = {
         [(12, 1)],
         "Krea-2-Turbo hosted INT8, 12 prompts, 1024 px, LPIPS to bf16 and s per picture, as published / rotated: RTX Spark 0.188 / 0.074 and 20.8 / 9.5 s; RTX 3090 stays off with 0.162 / 0.099, 6.23 / 6.44 s and 8 s more load; RTX 40 and 50 not measured",
     ),
+    "diffusion_int8_lora_columns.py:CAPS": (
+        [(8, 9)],
+        "FLUX.3 klein INT8 with one rank 32 LoRA, 1024 px, 16 steps, s per picture, LoRA as its own products / as INT8 columns: RTX 4070 Ti Super 4.2 / 3.3, RTX 4090 2.31 / 1.80; other cards not measured, so they keep their path (#26434)",
+    ),
     "diffusion_int8_cutlass.py:_SETTLED": (
         [(8, 6)],
         "one CUTLASS tile per row range instead of three races, every candidate timed back to back per weight shape, output step included: RTX 3060 170 W, 3070 240 W, 3090 320 W, tile 5 best or within 2% from 4096 rows; MiniMax-H3-Image 2048x2048 on the 3090 9.31 s vs 9.60 s raced",

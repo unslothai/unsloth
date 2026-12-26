@@ -43,6 +43,7 @@ LOADED_THROUGH_OTHERS = frozenset(
         "_fsspec_reference_guard",
         "_gpu_init",
         "_import_gc",
+        "_linux_cc",
         "_triton_off",
         "_version",
         "bnb_shim/__init__",

@@ -264,8 +264,16 @@ def test_prefix_matching_and_format_detection():
         pel._match_prefix("model.language_model.layers.10.mlp.experts", prefixes)
         == "model.layers.10.mlp"
     )
+    # Prediction layers count from 0 again: they are never a model layer's experts.
+    assert (
+        pel._match_prefix("model.language_model.layers.0.mlp.experts", prefixes)
+        == "model.layers.0.mlp"
+    )
+    assert pel._match_prefix("mtp.layers.0.mlp.experts", prefixes) == "mtp.layers.0.mlp"
+    assert pel._match_prefix("model.layers.0.mlp.experts", ["mtp.layers.0.mlp"]) is None
     # Ambiguous tails decline rather than guess.
-    assert pel._match_prefix("model.language_model.layers.0.mlp.experts", prefixes) is None
+    two = ["model.layers.0.mlp", "draft.layers.0.mlp"]
+    assert pel._match_prefix("model.language_model.layers.0.mlp.experts", two) is None
     assert pel._match_prefix("model.layers.0.mlp.shared_expert", prefixes) is None
     u8, f8, f32 = torch.uint8, torch.float8_e4m3fn, torch.float32
     ct = {

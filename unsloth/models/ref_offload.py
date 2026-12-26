@@ -57,11 +57,12 @@ class HostResidentParameters:
         self.nbytes = 0
         _request_exact_pinned()
         for parameter in module.parameters():  # deduplicated: tied weights move once
-            host = parameter.data.detach().to("cpu", copy = True)
-            try:
-                host = host.pin_memory()
+            data = parameter.data.detach()
+            try:  # straight into pinned memory: a card writes there many times faster than into pageable memory
+                host = torch.empty_like(data, device = "cpu", pin_memory = True).copy_(data)
             except RuntimeError:
-                pass  # pinning can fail (WSL, pinned limit): a pageable copy is slower, not wrong
+                # pinning can fail (WSL, pinned limit): a pageable copy is slower, not wrong
+                host = data.to("cpu", copy = True)
             self.entries.append((parameter, host))
             self.nbytes += host.numel() * host.element_size()
         self.resident = True

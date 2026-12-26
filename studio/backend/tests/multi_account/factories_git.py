@@ -76,6 +76,13 @@ FACTORIES = {
         ("GET", "/commits/{sha}/diff", _read({"path": "notes.txt"})),
         ("POST", "/draft", _read(body = {"paths": ["notes.txt"]})),
         ("GET", "/branches", _owner_only()),
+        ("GET", "/pulls", Factory("project-git", fragment = '"pulls":null', absent = SENTINEL)),
+        ("GET", "/pulls/target", _owner_only(own = 409)),
+        (
+            "POST",
+            "/pulls",
+            _owner_only({"title": "matrix", "branch": "main", "head": _STALE}, own = 409),
+        ),
         ("POST", "/commit", _owner_only({"message": "matrix", "head": _STALE}, own = 409)),
         ("PUT", "/identity", _owner_only({"name": "matrix", "email": "m@example.invalid"})),
         ("POST", "/undo-commit", _owner_only({"head": _STALE}, own = 409)),

@@ -1107,7 +1107,7 @@ def test_grpo_model_error_refuses_non_text_models():
     exec(compile(ast.Module(body = body, type_ignores = []), str(_WORKER), "exec"), namespace)
     check = namespace["_grpo_model_error"]
     assert check(SimpleNamespace(is_vlm = False, is_audio_vlm = False, _audio_type = None)) is None
-    assert "vision" in check(SimpleNamespace(is_vlm = True))
+    assert "images or audio" in check(SimpleNamespace(is_vlm = True))
     assert "audio" in check(SimpleNamespace(_audio_type = "snac"))
     assert "diffusion" in check(SimpleNamespace(diffusion_lm_profile = "llada"))
 
@@ -2183,6 +2183,76 @@ def test_prepare_grpo_dataset_leaves_other_choice_columns_alone(rows):
     data = pytest.importorskip("datasets").Dataset.from_list(rows)
     mapped = _grpo_module().build_prompt_dataset(data)[0]
     assert [p[-1]["content"] for p in mapped["prompt"]] == [row["question"] for row in rows]
+
+
+@pytest.mark.parametrize(
+    ("options", "prompts"),
+    [
+        (
+            [["A ) 14", "B ) 15"], ["A ) 7", "B ) 5"]],
+            ["Which0?\n\nA ) 14\nB ) 15", "Which1?\n\nA ) 7\nB ) 5"],
+        ),
+        ([["A)14", "B)15"]] * 2, ["Which0?\n\nA)14\nB)15", "Which1?\n\nA)14\nB)15"]),
+        ([["14", "15"]] * 2, ["Which0?\n\nA. 14\nB. 15", "Which1?\n\nA. 14\nB. 15"]),
+        ([{"A": "14", "B": "15"}] * 2, ["Which0?\n\nA. 14\nB. 15", "Which1?\n\nA. 14\nB. 15"]),
+        ([{"А": "14", "Б": "15"}] * 2, ["Which0?\n\nА. 14\nБ. 15", "Which1?\n\nА. 14\nБ. 15"]),
+        ([["A ) १४", "B ) १५"]] * 2, ["Which0?\n\nA ) १४\nB ) १५", "Which1?\n\nA ) १४\nB ) १५"]),
+    ],
+    ids = ["aqua_rat", "no space", "no label", "dict", "cyrillic dict", "devanagari digits"],
+)
+def test_grpo_reads_the_letter_of_the_right_option_from_correct(options, prompts):
+    ds = pytest.importorskip("datasets").Dataset
+    g = _grpo_module()
+    spec = {"type": "exact_match"}
+    letters = ["Б", "А"] if "А" in options[0] else ["B", "A"]
+    rows = ds.from_list(_choice_rows(options, letters, "options", "correct"))
+    info, held = _prepare_harness()._prepare_grpo_dataset(
+        rows, _grpo(rewards = [spec]), eval_dataset = rows.select([1])
+    )
+    mapped = info["dataset"]
+    assert [p[-1]["content"] for p in mapped["prompt"]] == prompts
+    assert held[0] == mapped[1]
+    assert list(mapped["answer"]) == letters
+    assert _score(spec, [letters[0]] * 2, list(mapped["answer"])) == [1.0, 0.0]
+    if "А" not in options[0]:
+        typed = g.build_prompt_dataset(rows, answer_column = "correct", rewards = [spec])[0]
+        assert [p[-1]["content"] for p in typed["prompt"]] == prompts
+
+
+@pytest.mark.parametrize(
+    ("options", "correct"),
+    [
+        (["x", "y"], [True, False]),
+        (["true", "false"], [True, False]),
+        (["x", "y"], [1, 0]),
+        (["x", "y"], [1, 1]),
+        ({"1": "x", "2": "y"}, [1, 1]),
+        (["x", "y"], [0.5, 1.0]),
+        (["x", "y"], ["1", "0"]),
+        (["x", "y"], ["B", "Z"]),
+        (["x", "y"], ["yes", "no"]),
+    ],
+)
+def test_grpo_does_not_take_a_grade_named_correct_for_the_answer(options, correct):
+    ds = pytest.importorskip("datasets").Dataset
+    g = _grpo_module()
+    rows = ds.from_list(_choice_rows([options] * 2, correct, "options", "correct"))
+    with pytest.raises(g.GRPOConfigError, match = "answer_column"):
+        g.build_prompt_dataset(rows, rewards = [{"type": "exact_match"}])
+
+
+def test_grpo_uses_correct_only_when_no_other_answer_is_there():
+    ds = pytest.importorskip("datasets").Dataset
+    g = _grpo_module()
+    rows = ds.from_list(_choice_rows([["x", "y"]] * 2, ["B", "A"], "options", "correct"))
+    exact = [{"type": "exact_match"}]
+    assert g.build_prompt_dataset(rows, rewards = exact)[2] == "correct"
+    for name in ("answer", "answerKey", "ground_truth"):
+        other = rows.add_column(name, ["A", "B"])
+        assert g.build_prompt_dataset(other, rewards = exact)[2] == name
+    for rewards in ([{"type": "numeric_match"}], [{"type": "exact_match", "weight": 0}]):
+        with pytest.raises(g.GRPOConfigError, match = "answer_column"):
+            g.build_prompt_dataset(rows, rewards = rewards)
 
 
 def test_prepare_grpo_dataset_lists_the_options_of_a_class_label_after_the_passage():

@@ -49,6 +49,7 @@ except ImportError:  # unsloth_zoo predates the scope
 
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE, clean_gpu_cache
 from . import _decode_graphs
+from ._method_to_wrap import method_to_wrap
 from .rl_replacements import (
     _EXPERIMENTAL_FAST_GENERATE,
     _class_source,
@@ -239,7 +240,7 @@ def _maybe_prepare_vllm_for_resume(trainer):
 
 
 def _patch_resume_from_checkpoint_memory(trainer_class):
-    original_train = getattr(trainer_class, "train", None)
+    original_train = method_to_wrap(trainer_class, "train")
     if original_train is None:
         return
     if getattr(original_train, "_unsloth_resume_guard", False):
@@ -321,7 +322,7 @@ def _loss_only_eval_keeps_nothing(trainer, prediction_loss_only) -> bool:
 
 def _patch_loss_only_eval_flush(trainer_class) -> None:
     """Skip the eval_accumulation_steps empty_cache() flush for loss-only eval (nothing to offload)."""
-    original = getattr(trainer_class, "evaluation_loop", None)
+    original = method_to_wrap(trainer_class, "evaluation_loop")
     if original is None or getattr(original, "_unsloth_loss_only_no_flush", False):
         return
     try:
@@ -1066,7 +1067,7 @@ def _place_for_full_eval(model, device):
 def _wrap_full_eval_keeps_trainable_dtype(trainer_cls):
     """Transformers casts the whole model on standalone full eval and never casts back; flags restored in ``finally``."""
     for loop_name in ("evaluation_loop", "prediction_loop"):
-        original = getattr(trainer_cls, loop_name, None)
+        original = method_to_wrap(trainer_cls, loop_name)
         if original is None or getattr(original, "_unsloth_full_eval_wrapped", False):
             continue
 
@@ -1134,7 +1135,7 @@ def _ppo_padding_mask_modules(trainer):
 def _wrap_ppo_train(trainer_cls):
     if not hasattr(trainer_cls, "train"):
         return
-    original = trainer_cls.train
+    original = method_to_wrap(trainer_cls, "train")
     if getattr(original, "_unsloth_ppo_train_wrapped", False):
         return
 
@@ -1156,7 +1157,7 @@ def _wrap_ppo_train(trainer_cls):
 def _wrap_nonfinite_loss_log(trainer_cls):
     """transformers clears its running loss with `tr_loss -= tr_loss`, which keeps a NaN: clear it for real, and
     make train_loss the mean of the finite windows (NaN if the last one is not). UNSLOTH_CLEAR_NAN_LOSS=0: off."""
-    original = getattr(trainer_cls, "_maybe_log_save_evaluate", None)
+    original = method_to_wrap(trainer_cls, "_maybe_log_save_evaluate")
     if (
         original is None
         or getattr(original, "_unsloth_nonfinite_loss_log", False)
@@ -1395,7 +1396,7 @@ def _wrap_grpo_vllm_lora_rounding(trainer_cls, always = False):
     the previous order comes back afterwards (a later SFT keeps the fused one)."""
     from ..kernels.utils import vllm_lora_rounding
     for name in ("train", "evaluate", "predict"):
-        original = getattr(trainer_cls, name, None)
+        original = method_to_wrap(trainer_cls, name)
         if original is None or getattr(original, "_unsloth_vllm_lora_rounding", False):
             continue
 
@@ -1689,7 +1690,7 @@ def _attested_within_cap(dataset, cap):
 
 
 def _arrow_within_cap(dataset, cap):
-    """True when Arrow list lengths prove every ``input_ids`` fits ``cap``, else None (the row scan decides). Only plain python-format splits with nothing to decode, where a row's ``input_ids`` is its stored list."""
+    """Whether every ``input_ids`` fits ``cap``, from the Arrow list lengths, else None (the row scan decides). Only plain python-format splits with nothing to decode, where a row's ``input_ids`` is its stored list."""
     try:
         import datasets
         import pyarrow
@@ -1714,7 +1715,10 @@ def _arrow_within_cap(dataset, cap):
         if lengths.null_count:
             return None
         longest = pc.max(lengths).as_py()
-        return True if longest is None or longest <= cap else None
+        if longest is None or longest <= cap:
+            return True
+        # Hidden columns: the rows carry no input_ids to be too long.
+        return False if dataset._format_columns is None else None
     except Exception:
         return None
 
@@ -1726,8 +1730,9 @@ def pretokenized_within_cap(dataset, cap):
     attested = _attested_within_cap(dataset, cap)
     if attested is not None:
         return attested
-    if _arrow_within_cap(dataset, cap):
-        return True
+    fits = _arrow_within_cap(dataset, cap)
+    if fits is not None:
+        return fits
     try:
         try:
             n = len(dataset)
@@ -2153,7 +2158,7 @@ def _wrap_lr_groups_optimizer(trainer_cls):
     """LoRA+ (``loraplus_lr_ratio``) and ``embedding_learning_rate`` on every patched TRL trainer, not only
     ``UnslothTrainer``: the config accepts both, so build the optimizer through ``UnslothTrainer.create_optimizer``
     (its own parameter groups) whenever either is set. Without them the trainer's own create_optimizer runs."""
-    original = trainer_cls.create_optimizer
+    original = method_to_wrap(trainer_cls, "create_optimizer")
     if getattr(original, "_unsloth_lr_groups", False):
         return
 
@@ -2240,7 +2245,12 @@ def _wrap_sft_evaluate_cap(trainer_cls):
             overlength = not media
             if not media and not _is_stream(dataset):
                 try:
-                    overlength = max(len(r) for r in dataset["input_ids"]) > cap
+                    from ..utils.token_budget import _stored_lengths
+
+                    lengths = _stored_lengths(dataset)
+                    if lengths is None:
+                        lengths = [len(r) for r in dataset["input_ids"]]
+                    overlength = max(lengths) > cap
                 except Exception:
                     # The scan only exists to skip a pointless map; a split with no column access cannot answer it, and that is no reason to hand it back uncapped.
                     pass
@@ -2432,7 +2442,7 @@ def _wrap_sft_evaluate_cap(trainer_cls):
         ("get_eval_dataloader", "eval_dataset", True, False),
         ("get_test_dataloader", "test_dataset", False, False),
     ):
-        original = getattr(trainer_cls, name, None)
+        original = method_to_wrap(trainer_cls, name)
         if original is None or getattr(original, "_unsloth_eval_cap_wrapped", False):
             continue
         setattr(trainer_cls, name, _make(original, keyword, drop_unsupervised, packs_late))
@@ -2985,7 +2995,7 @@ def _unsloth_average_gradients(ddp, bucket_bytes = 64 << 20):
 
 def _wrap_grpo_ddp_gradient_sync(trainer_cls):
     """zoo's grpo_accumulated_loss runs the unwrapped model, so DDP never all-reduces: average grads where DDP would have."""
-    original_training_step = trainer_cls.training_step
+    original_training_step = method_to_wrap(trainer_cls, "training_step")
     if getattr(original_training_step, "_unsloth_grpo_ddp_sync_wrapped", False):
         return
 
@@ -3783,6 +3793,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                    if not _unsloth_lens.null_count:\n"
                     "                        _unsloth_longest = _unsloth_pc.max(_unsloth_lens).as_py()\n"
                     "                        if _unsloth_longest is None or _unsloth_longest <= _unsloth_cap: return True\n"
+                    "                        if _ds._format_columns is None: return False\n"
                     "        except Exception:\n"
                     "            pass\n"
                     "        return None\n"
@@ -5905,8 +5916,45 @@ def _patch_trl_experimental_trainer(name, module):
                 setattr(owner, x, cls)
 
 
+def _build_trl_trainer_when_asked(
+    trainer_file,
+    experimental_name = None,
+    module = None,
+):
+    import trl
+    import trl.trainer
+    from ._lazy_trainers import config_module_of, watch_trainer
+
+    # Loaded before Unsloth: the script may hold TRL's class itself and never ask again.
+    files = (trainer_file, trainer_file.replace("_trainer", "_config"))
+    loaded = getattr(sys.modules.get("unsloth"), "_trl_modules_loaded_before", ())
+    if any(x.rpartition(".")[2] in files for x in loaded):
+        return False
+    if experimental_name is None:
+        module = getattr(trl.trainer, trainer_file)
+        owners = (trl, trl.trainer, config_module_of(module, trainer_file))
+
+        def build():
+            _patch_trl_rl_trainers(trainer_file)
+    else:
+        owners = (
+            sys.modules.get(f"trl.experimental.{experimental_name}"),
+            config_module_of(module, trainer_file),
+        )
+
+        def build():
+            try:
+                _patch_trl_experimental_trainer(experimental_name, module)
+            except Exception as e:
+                logger.warning_once(
+                    f"Unsloth: Could not patch trl.experimental.{experimental_name}: {e}"
+                )
+
+    return watch_trainer(trainer_file, module, _compile_versions_scope(build), owners)
+
+
 @_compile_versions_scope
-def patch_trl_rl_trainers():
+def patch_trl_rl_trainers(when_asked = False):
     import trl.trainer
 
     all_trainers = dir(trl.trainer)
@@ -5923,13 +5971,22 @@ def patch_trl_rl_trainers():
     from .._row_tools import patch_trl_row_tools
 
     patch_trl_row_tools()
+    from ._lazy_trainers import build_all, lazy_trainers_enabled
+
+    lazy = when_asked and lazy_trainers_enabled()
+    if not lazy:
+        build_all()
     for trainer in all_trainers:
         try:
+            if lazy and trainer != "sft_trainer" and _build_trl_trainer_when_asked(trainer):
+                continue
             _patch_trl_rl_trainers(trainer)
         except Exception as e:
             logger.warning_once(f"Unsloth: Could not patch trl.trainer.{trainer}: {e}")
     for name, module in experimental.items():
         try:
+            if lazy and _build_trl_trainer_when_asked(f"{name}_trainer", name, module):
+                continue
             _patch_trl_experimental_trainer(name, module)
         except Exception as e:
             logger.warning_once(f"Unsloth: Could not patch trl.experimental.{name}: {e}")
@@ -8083,7 +8140,7 @@ def patch_trl_async_grpo():
     if callable(original_sync) and not getattr(original_sync, "_unsloth_tensor_sync", False):
         trainer_class._sync_weight_lora = _async_grpo_tensor_sync_scope(original_sync)
     original_init = trainer_class.__init__
-    original_train = getattr(trainer_class, "train", None)
+    original_train = method_to_wrap(trainer_class, "train")
 
     @functools.wraps(original_init)
     def __init__(
@@ -8515,7 +8572,11 @@ def patch_trl_async_distillation():
     trainer_class.get_batch_samples = get_batch_samples
 
 
-def PatchFastRL(algorithm = None, FastLanguageModel = None):
+def PatchFastRL(
+    algorithm = None,
+    FastLanguageModel = None,
+    trainers_when_asked = False,
+):
     if FastLanguageModel is not None:
         PatchRL(FastLanguageModel)
     # Under UNSLOTH_ALLOW_CPU=1 (CPU-only CI), skip TRL trainer rewriting so downstream inspect.getsource(trl.SFTTrainer) drift detectors see the pristine upstream class.
@@ -8546,7 +8607,7 @@ def PatchFastRL(algorithm = None, FastLanguageModel = None):
         patch_trl_tool_chat_templates()
     except Exception as e:
         logger.info(f"Unsloth: Could not patch TRL tool-call chat template matching: {e}")
-    patch_trl_rl_trainers()
+    patch_trl_rl_trainers(when_asked = trainers_when_asked)
     patch_trl_openenv()
     patch_trl_vllm_generation()
     try:

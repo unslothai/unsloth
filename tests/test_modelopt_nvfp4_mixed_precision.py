@@ -2,10 +2,12 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 """ModelOpt MIXED_PRECISION exports (Qwen4-35B-A3B-NVFP4 layout): NVFP4 W4A4 routed experts plus a per-tensor FP8
 embedding table, everything else 16 bit. The experts load packed, the FP8 table loads as FP8Embedding with its
-scale (not as unscaled e4m3 codes), the 16-bit Linears stay plain, and an FP8 Linear is refused."""
+scale (not as unscaled e4m3 codes), the 16-bit Linears stay plain, and FP8 Linears (Nemotron-3-Super,
+Nemotron-3.5-Lightning) are decoded to 16 bit with their scale."""
 
 import json
 import os
+import re
 
 import pytest
 import torch
@@ -200,6 +202,25 @@ def test_glob_entries_in_quantized_layers():
     assert re.match(allow, "model.layers.7.self_attn.q_proj")
 
 
+def test_a_list_of_every_expert_becomes_a_few_names():
+    head = "model.layers.3.mlp.experts"
+    every = [f"{head}.{e}.up_proj" for e in range(300)]
+    names = ["model.layers.3.mlp.up_proj", *every]
+    assert len(mo._few_names_for_all_experts(names)) == 6
+    # One expert is not listed: it keeps its 16-bit weight, so the list stays as it is.
+    assert mo._few_names_for_all_experts(every[:7] + every[8:]) == every[:7] + every[8:]
+    ignored = re.compile(mo._only_these_linears(names, None)[3:])
+    assert [e for e in range(3100) if not ignored.match(f"{head}.{e}.up_proj")] == list(range(300))
+    assert ignored.match(f"{head}.0.down_proj")
+    assert not ignored.match(names[0]) and ignored.match("model.layers.13.mlp.up_proj")
+
+
+@pytest.mark.parametrize("count", (1, 9, 10, 11, 20, 64, 100, 128, 512, 1000))
+def test_expert_globs_match_exactly_the_listed_experts(count):
+    globs = [re.compile(mo._glob_regex(g)) for g in mo._globs_below(count)]
+    assert [e for e in range(1200) if any(g.match(str(e)) for g in globs)] == list(range(count))
+
+
 def test_unknown_mixed_algorithm_is_not_rewritten():
     quant = _quant_config(["model.embed_tokens"])
     quant["quantized_layers"]["model.layers.0.mlp.experts"] = {"quant_algo": "W4A8_AWQ"}
@@ -248,10 +269,47 @@ def test_mixed_precision_loads_packed_experts_and_scaled_fp8_table(ckpt):
     assert torch.isfinite(out).all()
 
 
-def test_fp8_linear_in_mixed_checkpoint_is_refused(tmp_path):
-    _write(str(tmp_path), fp8_targets = ("model.layers.0.self_attn.o_proj",))
-    with pytest.raises(RuntimeError, match = "only FP8 embedding tables"):
+FP8_LINEARS = ("model.layers.0.self_attn.o_proj", "model.layers.1.self_attn.q_proj")
+
+
+def test_fp8_linears_in_mixed_checkpoint_are_scaled(tmp_path):
+    ref, dense = _write(str(tmp_path), fp8_targets = FP8_LINEARS)
+    model, info = _load(str(tmp_path))
+    assert not info["missing_keys"] and not info["unexpected_keys"], info
+    for key, want in dense.items():
+        name = key[: -len(".weight")]
+        layer = model.get_submodule(name)
+        if name in FP8_LINEARS:
+            assert type(layer) is torch.nn.Linear and set(layer._parameters) == {"weight", "bias"}
+            want = ref[name].to(torch.bfloat16)
+        assert torch.equal(layer.weight, want), name
+    assert torch.isfinite(model(torch.tensor([[1, 2, 3, 4]])).logits).all()
+    # The saved base holds plain 16-bit weights there: a reload must not scale them twice.
+    saved = str(tmp_path / "saved")
+    model.save_pretrained(saved)
+    again = transformers.AutoModelForCausalLM.from_pretrained(saved, dtype = torch.bfloat16)
+    for name in FP8_LINEARS:
+        assert torch.equal(again.get_submodule(name).weight, model.get_submodule(name).weight), name
+
+
+def test_fp8_linear_without_its_scale_stops(tmp_path, monkeypatch):
+    _write(str(tmp_path), fp8_targets = FP8_LINEARS)
+    index = mo._global_scale_index
+    monkeypatch.setattr(
+        mo,
+        "_global_scale_index",
+        lambda files, suffix = ".weight_scale_2": {} if suffix == ".weight_scale" else index(files),
+    )
+    with pytest.raises(RuntimeError, match = "not with one scale for the layer"):
         _load(str(tmp_path))
+
+
+def test_weight_only_nvfp4_entries_count_as_nvfp4():
+    quant = _quant_config(["model.embed_tokens"])
+    for name, spec in quant["quantized_layers"].items():
+        if spec["quant_algo"] == "NVFP4":
+            spec["quant_algo"] = "W4A16_NVFP4"
+    assert mo.is_modelopt_nvfp4_config(quant)
 
 
 def test_merged_save_is_refused(ckpt):
@@ -461,14 +519,38 @@ def test_text_only_names_and_saved_record():
     assert reloaded.__dict__[mo._FP8_TABLES_ATTR] == saved
 
 
-def test_saved_base_reloads_the_fp8_table_scaled(ckpt, tmp_path):
+def test_saved_base_is_16bit_with_the_table_scaled(ckpt, tmp_path):
     path, ref, _ = ckpt
     model, _ = _load(path)
     model.save_pretrained(str(tmp_path))
     config = transformers.AutoConfig.from_pretrained(str(tmp_path))
+    assert getattr(config, "quantization_config", None) is None
+    assert getattr(config, mo.FP8_TABLES_SAVED_ATTR, None) is None
+    again = transformers.AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.bfloat16)
+    emb = again.model.embed_tokens
+    assert type(emb).__name__ == "Embedding"
+    want = ref["model.embed_tokens"]
+    assert ((emb.weight.float() - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
+
+
+@pytest.mark.parametrize("pass_config", [True, False])
+def test_a_quantized_saved_base_reloads_the_fp8_table_scaled(
+    ckpt, tmp_path, monkeypatch, pass_config
+):
+    """Folders from before the 16-bit save keep the FP8 table, and only their config names it."""
+    from unsloth.models import quantized_base_export as export
+
+    path, ref, _ = ckpt
+    model, _ = _load(path)
+    with monkeypatch.context() as before:
+        before.setattr(export, "quantized_base_format", lambda model: None)
+        model.save_pretrained(str(tmp_path))
+    config = transformers.AutoConfig.from_pretrained(str(tmp_path))
     check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = str(tmp_path))
+    # FastLanguageModel reloads re-read config.json: only the serialized record names the FP8 table.
+    kwargs = {"config": config} if pass_config else {}
     again = transformers.AutoModelForCausalLM.from_pretrained(
-        str(tmp_path), config = config, dtype = torch.bfloat16
+        str(tmp_path), dtype = torch.bfloat16, **kwargs
     )
     emb = again.model.embed_tokens
     assert type(emb).__name__ == "FP8Embedding"
@@ -533,20 +615,6 @@ def test_serialized_globs_use_the_portable_end_anchor(monkeypatch):
     entries = mo._ct_ignore(["model.layers.*.self_attn"], None)
     assert any(e.startswith("re:") for e in entries)
     assert all(not e.endswith("\\z") for e in entries)
-
-
-def test_saved_base_reloads_scaled_without_a_config_argument(ckpt, tmp_path):
-    # FastLanguageModel reloads re-read config.json: only the serialized record names the FP8 table.
-    path, ref, _ = ckpt
-    model, _ = _load(path)
-    model.save_pretrained(str(tmp_path))
-    config = transformers.AutoConfig.from_pretrained(str(tmp_path))
-    check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = str(tmp_path))
-    again = transformers.AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.bfloat16)
-    emb = again.model.embed_tokens
-    assert type(emb).__name__ == "FP8Embedding"
-    want = ref["model.embed_tokens"]
-    assert ((emb(torch.arange(V)).float() - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
 
 
 def test_stale_fp8_record_is_dropped_when_no_table_stays_resident():

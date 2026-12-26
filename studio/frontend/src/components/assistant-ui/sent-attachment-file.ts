@@ -6,7 +6,7 @@ import { documentKind, sheetDelimiter } from "@/components/file-viewer/kind";
 import {
   attachmentBodyText,
   fetchChatAttachmentBlob,
-  isServerDocumentAttachmentName,
+  isServerReadAttachmentName,
   isToolOnlyAttachmentName,
   parseAttachmentText,
 } from "@/features/chat";
@@ -24,7 +24,7 @@ const TEMPLATE_NAMESAKES: [name: RegExp, text: RegExp][] = [
 export function isExtracted({ name, contentType, text = "" }: AttachmentSource): boolean {
   const namesake = TEMPLATE_NAMESAKES.find(([ending]) => ending.test(name));
   if (namesake) return !namesake[1].test(text);
-  if (parseAttachmentText(text).label || isServerDocumentAttachmentName(name) || isToolOnlyAttachmentName(name)) return true;
+  if (parseAttachmentText(text).label || isServerReadAttachmentName(name) || isToolOnlyAttachmentName(name)) return true;
   const kind = documentKind(name, contentType);
   if (kind === "notebook") return !attachmentBodyText(text).trimStart().startsWith("{");
   return kind !== null && !sheetDelimiter(name, contentType);

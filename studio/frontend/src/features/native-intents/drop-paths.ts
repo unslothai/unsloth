@@ -4,11 +4,9 @@
 import { CHAT_IMAGE_EXTENSIONS } from "../chat/image-normalize.ts";
 import {
   OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
-  isOpenDocumentAttachmentName,
   RTF_ATTACHMENT_EXTENSIONS,
-  isRtfAttachmentName,
   TOOL_ONLY_ATTACHMENT_EXTENSIONS,
-  isServerDocumentAttachmentName,
+  isServerReadAttachmentName,
   isToolOnlyAttachmentName,
 } from "../chat/open-document-accept.ts";
 import { isTextAttachmentName } from "../chat/text-attachment-accept.ts";
@@ -19,9 +17,7 @@ const DOC_EXTS = [".pdf", ".html", ".htm", ".docx", ".xlsx", ".xlsm", ".pptx"];
 export function isComposerAttachmentName(path: string): boolean {
   return (
     DOC_EXTS.some((ext) => path.toLowerCase().endsWith(ext)) ||
-    isOpenDocumentAttachmentName(path) ||
-    isRtfAttachmentName(path) ||
-    isServerDocumentAttachmentName(path) ||
+    isServerReadAttachmentName(path) ||
     isToolOnlyAttachmentName(path) ||
     isTextAttachmentName(path)
   );

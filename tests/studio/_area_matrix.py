@@ -1197,6 +1197,26 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
   return Object.keys(out); }"""
 
 
+# Set by the app when its one-off syntax warm-up ends (PREWARM_DONE_MARK in grammar-prewarm.ts). That
+# warm-up pauses for a second or more between steps, which looks like rest to wait_quiet.
+WARM_UP_DONE = "unsloth:grammar-prewarm-done"
+
+
+def wait_warm_up(page) -> bool:
+    """Wait for the app's syntax warm-up to end; False if it has not at QUIET_LIMIT_MS."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    try:
+        page.wait_for_function(
+            "(name) => performance.getEntriesByName(name).length > 0",
+            arg = WARM_UP_DONE,
+            timeout = QUIET_LIMIT_MS,
+        )
+    except PlaywrightTimeout:
+        return False
+    return True
+
+
 def wait_quiet(script_ms, wait) -> bool:
     """Wait for the page's own work to end; False if it is still busy at QUIET_LIMIT_MS."""
     last, calm = script_ms(), 0
@@ -1322,13 +1342,17 @@ class Page:
         self.cdp = browser.new_browser_cdp_session()
         metrics = self.ctx.new_cdp_session(page)
         metrics.send("Performance.enable")
-        self.quiet = wait_quiet(
-            lambda: next(
-                1000 * m["value"]
-                for m in metrics.send("Performance.getMetrics")["metrics"]
-                if m["name"] == "ScriptDuration"
-            ),
-            page.wait_for_timeout,
+        warm = wait_warm_up(page)
+        self.quiet = (
+            wait_quiet(
+                lambda: next(
+                    1000 * m["value"]
+                    for m in metrics.send("Performance.getMetrics")["metrics"]
+                    if m["name"] == "ScriptDuration"
+                ),
+                page.wait_for_timeout,
+            )
+            and warm
         )
         metrics.detach()
 

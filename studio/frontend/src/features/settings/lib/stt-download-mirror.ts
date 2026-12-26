@@ -5,7 +5,7 @@ import { isAudioCppFolderId } from "@/features/audio/audio-cpp-catalog";
 import {
   type SttEngine,
   cancelSttDownload,
-  fetchSttStatus,
+  fetchSttStatusLight,
   loadSttModel,
   sttEngineFor,
   sttEngineStatusFor,
@@ -130,10 +130,9 @@ async function poll(
 ): Promise<void> {
   const key = trackerKey(model, engine);
   const requestedDownloadId = trackedDownloadIds.get(key);
-  let status: Awaited<ReturnType<typeof fetchSttStatus>>;
+  let status: Awaited<ReturnType<typeof fetchSttStatusLight>>;
   try {
-    status = await fetchSttStatus(
-      undefined,
+    status = await fetchSttStatusLight(
       engine === undefined || engine === "transformers" ? model : undefined,
     );
   } catch {
@@ -294,8 +293,7 @@ async function confirmSttDownloadReplacement(
   replacementChecks.set(key, candidate);
   let retry = false;
   try {
-    const status = await fetchSttStatus(
-      undefined,
+    const status = await fetchSttStatusLight(
       resolvedEngine === "transformers" ? model : undefined,
     );
     const download = sttEngineStatusFor(status, model, resolvedEngine)?.download;

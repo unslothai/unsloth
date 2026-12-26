@@ -50,7 +50,9 @@ import {
   ATTACHMENT_KIND_ICON_CLASS,
   attachmentFileKind,
   useChatRuntimeStore,
+  withProjectPlace,
 } from "@/features/chat";
+import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { startLibraryChat } from "@/features/library";
 import { libraryFileType } from "@/features/library/file-name";
 import {
@@ -192,6 +194,7 @@ import {
   isWebStart,
   entryKey,
   pageDownload,
+  tabOnlyEdits,
   useBrowserStore,
 } from "./store";
 import { requestFrameSnapshot, sendFrameCommand, useFrameAvailable } from "./page-frame";
@@ -1416,7 +1419,11 @@ function ZoomBadge({ tab }: { tab: BrowserTab | undefined }) {
 }
 
 const fileOf = (download: BrowserDownload | undefined): File | undefined =>
-  download?.blob && new File([download.blob], download.name, { type: libraryFileType(download.name, download.contentType ?? "") });
+  download?.blob &&
+  withProjectPlace(
+    new File([download.blob], download.name, { type: libraryFileType(download.name, download.contentType ?? "") }),
+    tabOnlyEdits.has(download.blob) ? undefined : sandboxHtmlOrigins.get(download.blob),
+  );
 
 function tabDownload(tab: BrowserTab | undefined): BrowserDownload | undefined {
   if (!tab) return undefined;

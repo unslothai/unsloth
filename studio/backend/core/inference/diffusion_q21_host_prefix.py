@@ -31,8 +31,9 @@ _STREAMED_BLOCKS = 3
 _HOST_RESERVE_MIB = 4096
 # What an edit the request check lets in must leave free to keep its store on the card.
 _CARD_SPARE_MIB = 512
-# torch rounds each page-locked block up to a power of two, so K and V alone would take up to twice their size.
+# torch rounds page-locked blocks to powers of two: a chunk is this size or up to 8 times it, whichever wastes least.
 _CHUNK_BYTES = 512 << 20
+_CHUNK_DOUBLINGS = 3
 # entry -> its ``Store``; not an attribute: a second card's mirror copies every attribute of an entry
 _STORES: Any = weakref.WeakKeyDictionary()
 
@@ -43,19 +44,27 @@ class Need(NamedTuple):
     on_card: int  # with the store on the card
     card: int  # with the store in system memory
     host: int
+    tensor_bytes: int
 
 
 class Store:
     """System memory for one edit's keys and values, page-locked where that helps. A chunk lives as long as an entry
-    in it. ``keep_bytes`` of the ``entries`` one render stores stay on the card, spread evenly over the blocks."""
+    in it. ``keep_bytes`` of the entries stay on the card, spread evenly; ``tensor_bytes``: the largest K or V."""
 
     def __init__(
         self,
         keep_bytes: int = 0,
         entries: int = 0,
+        tensor_bytes: int = 0,
     ) -> None:
         self.chunk: Any = None
         self.used = 0
+        self.tensor_bytes = tensor_bytes
+        self.plan: Optional[list] = None
+        self.copied = self.taken = 0
+        self.budget: float = math.inf
+        self.stale = False  # the last attempt's chunks may have other sizes: give them back first
+        self.released = self.refused = False
         self.keep_bytes = keep_bytes
         self.entries = entries
         self.stored = 0
@@ -73,30 +82,70 @@ class Store:
         self.kept = self.kept or keep
         return keep
 
+    def chunks(self) -> list:
+        return _chunks(self.tensor_bytes, self._tensors()) if self.tensor_bytes else []
+
+    def _tensors(self) -> int:
+        kept = min(self.keep_bytes // (2 * self.tensor_bytes), self.entries)
+        return 2 * (self.entries - kept)
+
     def end_render(self) -> None:
         self.stored, self.kept = 0, False
+        self.copied = self.taken = 0
+        self.stale, self.refused = self.stale or self.refused, False
+        # the next render takes the same sizes, which torch has kept
+        self.chunk = self.plan = None
         self.ahead.close()
 
     def copy(self, tensor: Any) -> Any:
         size = tensor.numel() * tensor.element_size()
         if self.chunk is None or self.used + size > self.chunk.numel():
-            self.chunk, self.used = self._new_chunk(max(size, _CHUNK_BYTES), tensor.device), 0
+            if self.plan is None:
+                self.plan = self.chunks()
+                if self.stale:
+                    self._release()
+            planned = self.plan.pop(0) if self.plan else _CHUNK_BYTES
+            self.chunk, self.used = self._new_chunk(max(size, planned), tensor.device, size), 0
+            self.taken += self.chunk.numel()
         out = self.chunk[self.used : self.used + size].view(tensor.dtype).view(tensor.shape)
         self.used += -(-size // 64) * 64
+        self.copied += 1
         return out.copy_(tensor)
 
-    @staticmethod
-    def _new_chunk(size: int, device: Any) -> Any:
+    def _release(self) -> None:
+        from .diffusion_cuda_graph import release_when_capture_idle
+        from .diffusion_memory import release_pinned_host_memory
+
+        self.stale = False
+        release_when_capture_idle(release_pinned_host_memory)
+
+    def _new_chunk(self, size: int, device: Any, needed: int) -> Any:
+        """``size`` bytes, page-locked; if refused (Windows locks half the RAM): smaller chunks, then plain memory."""
         import torch
 
         from .host_pinning import host_pinning_allowed
 
-        if torch.cuda.is_available() and host_pinning_allowed(device):
+        if not (torch.cuda.is_available() and host_pinning_allowed(device)):
+            return torch.empty(size, dtype = torch.uint8)
+        while True:
             try:
                 return torch.empty(size, dtype = torch.uint8, pin_memory = True)
-            except Exception:  # noqa: BLE001 - pinned allocation refused: the pageable copy is slower, not wrong
-                pass
-        return torch.empty(size, dtype = torch.uint8)
+            except Exception:  # noqa: BLE001
+                self.refused = True
+            if not self.released:  # once per edit
+                self.released = True
+                self._release()
+                continue
+            smaller = self._smaller_plan(size // 2, needed)
+            if not smaller:
+                return torch.empty(size, dtype = torch.uint8)
+            size, *self.plan = smaller
+
+    def _smaller_plan(self, largest: int, needed: int) -> list:
+        if largest < max(needed, self.tensor_bytes, _CHUNK_BYTES) or not self.tensor_bytes:
+            return []
+        plan = _chunks(self.tensor_bytes, self._tensors() - self.copied, largest)
+        return plan if self.taken + sum(plan) <= self.budget else []
 
 
 class _Slot:
@@ -242,9 +291,49 @@ class Ahead:
         self.misses, self.off = 0, False
 
 
-def _host_mib(tensor_bytes: float, count: int) -> int:
-    per_chunk = max(1, int(_CHUNK_BYTES // tensor_bytes))
-    return int(math.ceil(count / per_chunk) * max(_CHUNK_BYTES, tensor_bytes)) >> 20
+def _chunks(
+    tensor_bytes: int,
+    count: int,
+    largest: float = math.inf,
+) -> list:
+    size, out = -(-int(tensor_bytes) // 64) * 64, []
+    sizes = [_CHUNK_BYTES << i for i in range(_CHUNK_DOUBLINGS + 1)]
+    sizes = [s for s in sizes if size <= s <= largest] or [1 << (size - 1).bit_length()]
+    while count > 0:
+        chunk = min(sizes, key = lambda s: (s / min(count, s // size), s))
+        out.append(chunk)
+        count -= chunk // size
+    return out
+
+
+def _picture_tokens(size: tuple, resolution: int) -> int:
+    """Tokens of one input picture after the pipeline's own resize (its ``calculate_dimensions``)."""
+    ratio = size[0] / size[1]
+    width = math.sqrt(resolution * resolution * ratio)
+    return 4 * (round(width / 32) * round(width / ratio / 32))
+
+
+def prefix_tokens(pipe: Any, prompts: list, pictures: list, resolution: int) -> Optional[int]:
+    try:
+        return _prefix_tokens(pipe, prompts, pictures, resolution)
+    except Exception:  # noqa: BLE001 - not the published tokenizer or template
+        return None
+
+
+def _prefix_tokens(pipe: Any, prompts: list, pictures: list, resolution: int) -> Optional[int]:
+    marks = "<image{}><|vision_start|><|image_pad|><|vision_end|>"
+    template = getattr(pipe, "prompt_template_ti2i", None)
+    tokenizer = getattr(getattr(pipe, "processor", None), "tokenizer", None)
+    dropped = getattr(pipe, "_drop_idx", None)
+    if not isinstance(template, str) or marks.format(1) not in template or not callable(tokenizer):
+        return None
+    if not isinstance(dropped, int):
+        return None
+    every = " ".join(marks.format(i + 1) for i in range(len(pictures)))
+    template = template.replace(marks.format(1), every)
+    text = max(len(tokenizer(template.format(p or " "))["input_ids"]) for p in set(prompts))
+    # one placeholder per picture is counted as text and replaced by the picture's tokens
+    return text - dropped - len(pictures) + sum(_picture_tokens(s, resolution) for s in pictures)
 
 
 def active(pipe: Any) -> bool:
@@ -291,13 +380,14 @@ def end_render(pipe: Any) -> None:
 
 
 def give_up_room(pipe: Any) -> bool:
-    """After an out-of-memory error: True if part of the store is on the card; from now on all of it goes to system
-    memory."""
     store = getattr(getattr(pipe, "transformer", None), "__dict__", {}).get(_ACTIVE_ATTR)
     if store is None or not store.kept:
         return False
+    if sum(_chunks(store.tensor_bytes, 2 * store.entries)) > store.budget:
+        return False
     store.keep_bytes = 0
     store.end_render()
+    store.stale = True  # its chunks may have other sizes than those of the whole store
     return True
 
 
@@ -335,12 +425,15 @@ def need_mib(
     reference_pixels: int,
     branches: int,
     itemsize: int = 2,
+    stored_tokens: Optional[int] = None,
 ) -> Need:
+    """``stored_tokens``: ``prefix_tokens`` of the longer guidance branch; None: the pictures and 5% for the prompt."""
     from .diffusion_memory import _prefix_kv_bytes_per_token, _reference_pixels_per_token
 
     mp = 1024 * 1024
     tokens = reference_pixels / _reference_pixels_per_token(pipe)
-    stored = tokens * _prefix_kv_bytes_per_token(pipe, itemsize) / mp
+    per_token = _prefix_kv_bytes_per_token(pipe, itemsize)
+    stored = tokens * per_token / mp
     activations = (
         _OUTPUT_MIB_PER_MP * width * height + _PICTURE_MIB_PER_MP * reference_pixels
     ) / mp
@@ -348,11 +441,12 @@ def need_mib(
     # the running block's share per branch, and the next one's while it is copied (``Ahead`` needs two in all)
     layers = pipe.transformer.config.num_layers
     shares = (branches + 1) * stored / layers
+    tensor_bytes = math.ceil((stored_tokens or 1.05 * tokens) * per_token / (2 * layers))
     return Need(
         int(activations + branches * stored),
         int(activations + shares),
-        # 5%: the prompt's own keys and values
-        _host_mib(1.05 * stored * mp / (2 * layers), 2 * layers * branches),
+        sum(_chunks(tensor_bytes, 2 * layers * branches)) >> 20,
+        tensor_bytes,
     )
 
 
@@ -363,12 +457,14 @@ def admit(
     reference_pixels: int,
     cfg: Optional[bool],
     itemsize: int = 2,
+    prompts: list,
+    pictures: list,
+    resolution: int,
     logger: Any,
 ) -> tuple[Any, Optional[Callable[[], None]]]:
     """``(verdict, undo)`` for an edit that the card can only run with the store in system memory: the request check
     refuses it, or lets it in although the measured need is higher (it counts a guided edit's store once, and nothing
-    beyond a plain picture's plan on 8 GB). ``(None, None)`` leaves the check's own answer. With too little free system
-    memory the refusal says how much would do."""
+    beyond a plain picture's plan on 8 GB). ``(None, None)`` leaves the check's own answer."""
     from . import diffusion_memory as dm
 
     # the slow fallback attention needs memory with the square of the tokens: not priced here
@@ -380,13 +476,15 @@ def admit(
         )
         if verdict.overridden or verdict.budget_mib is None or not _runs_plain(pipe):
             return None, None
+        branches = 1 if cfg is False else 2
         need = need_mib(
             pipe,
             width = int(guard_kwargs["width"]),
             height = int(guard_kwargs["height"]),
             reference_pixels = reference_pixels,
-            branches = 1 if cfg is False else 2,
+            branches = branches,
             itemsize = itemsize,
+            stored_tokens = prefix_tokens(pipe, prompts, pictures, resolution),
         )
         refused = verdict.action == dm.ACTIVATION_REFUSE
         room = int(verdict.budget_mib)
@@ -399,41 +497,41 @@ def admit(
         room -= _weights_to_come_mib(pipe.transformer)
         if need.card > room if refused else need.on_card <= room:
             return None, None
+        keep = max(0, room - need.card)
+        store = Store(keep << 20, branches * pipe.transformer.config.num_layers, need.tensor_bytes)
+        host_mib = sum(store.chunks()) >> 20
         free_host = dm._available_system_memory_mib() or 0
-        if need.host + _HOST_RESERVE_MIB > free_host:
+        if host_mib + _HOST_RESERVE_MIB > free_host:
             dm.release_pinned_host_memory()  # an earlier edit's
             free_host = dm._available_system_memory_mib() or 0
     except Exception as exc:  # noqa: BLE001 - the check's own answer stands
         logger.debug("diffusion.host_prefix: not priced (%s)", exc)
         return None, None
-    if need.host + _HOST_RESERVE_MIB > free_host:
+    if host_mib + _HOST_RESERVE_MIB > free_host:
         if not refused:
             return None, None
         logger.error("diffusion.memory: refusing oversized generation: %s", verdict.message)
         raise dm.ImageActivationShortfallError(
-            f"{verdict.message} It would also run with {(need.host + _HOST_RESERVE_MIB) / 1024:.1f} GB of free system "
+            f"{verdict.message} It would also run with {(host_mib + _HOST_RESERVE_MIB) / 1024:.1f} GB of free system "
             f"memory ({free_host / 1024:.1f} GB is free now): closing other applications helps there too."
         )
-    keep = max(0, room - need.card)
+    store.budget = (free_host - _HOST_RESERVE_MIB) << 20
     logger.info(
-        "diffusion.host_prefix: the input pictures' keys and values (~%d MiB) stay in system memory for this edit, up "
-        "to %d MiB of them on the card; ~%d MiB needed on the card, %d MiB usable",
-        need.host,
+        "diffusion.host_prefix: the input pictures' keys and values take ~%d MiB of system memory for this edit, up "
+        "to %d MiB of them stay on the card; ~%d MiB needed on the card, %d MiB usable",
+        host_mib,
         keep,
         need.card,
         room,
     )
-    branches = 1 if cfg is False else 2
-    pipe.transformer.__dict__[_ACTIVE_ATTR] = Store(
-        keep << 20, branches * pipe.transformer.config.num_layers
-    )
+    pipe.transformer.__dict__[_ACTIVE_ATTR] = store
 
     def undo() -> None:
         end_render(pipe)
         pipe.transformer.__dict__.pop(_ACTIVE_ATTR, None)
         # torch keeps the page-locked chunks for the next edit (locking them again takes seconds) until the unload,
         # unless that leaves the computer short
-        if (dm._available_system_memory_mib() or 0) < need.host + _HOST_RESERVE_MIB:
+        if (dm._available_system_memory_mib() or 0) < host_mib + _HOST_RESERVE_MIB:
             from .diffusion_cuda_graph import release_when_capture_idle
             release_when_capture_idle(dm.release_pinned_host_memory)
 

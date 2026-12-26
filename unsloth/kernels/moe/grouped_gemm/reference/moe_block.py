@@ -11,8 +11,8 @@ from ..kernels.tuning import (
     KernelConfigBackward_dX,
     KernelConfigForward,
 )
+from .layers.qwen3_moe import Qwen3MoeGroupedGEMMBlock
 from .moe_ops import (
-    Qwen3MoeGroupedGEMMBlock,
     permute,
     unpermute,
 )

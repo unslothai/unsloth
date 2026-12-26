@@ -1099,6 +1099,14 @@ def test_a_page_that_never_rests_is_measured_at_the_limit():
     assert _quiet_after([200] * 1000) == (False, am.QUIET_LIMIT_MS // am.QUIET_SAMPLE_MS)
 
 
+def test_the_gate_waits_for_the_mark_the_app_sets_when_its_warm_up_ends():
+    chat = Path(am.__file__).resolve().parents[2] / "studio/frontend/src/components/assistant-ui"
+    warm_up = (chat / "grammar-prewarm.ts").read_text(encoding = "utf-8")
+    assert f'PREWARM_DONE_MARK = "{am.WARM_UP_DONE}"' in warm_up
+    thread = (chat / "thread.tsx").read_text(encoding = "utf-8")
+    assert "performance.mark(PREWARM_DONE_MARK)" in thread
+
+
 def test_a_page_measured_while_busy_is_named_in_the_log():
     glass = next(m for m in am.app_modes() if m["name"] == "frosted")
     _LosesData.losses, said = 0, []

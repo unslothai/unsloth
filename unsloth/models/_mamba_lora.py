@@ -12,8 +12,9 @@ When every such adapter is plain LoRA (one active adapter, no dropout, no DoRA /
 bias, dense ``nn.Linear`` base) the fused kernel is kept and receives ``W + delta`` instead of ``W``,
 with ``delta`` from PEFT's own ``get_delta_weight`` built inside autograd, so lora_A / lora_B get
 exact gradients at fused-kernel memory and speed. Otherwise the call routes to the mixer's own
-non-fused path when that path calls more of the adapted modules. An adapter neither path applies
-warns once. Mixers without raw-weight adapters are unchanged.
+non-fused path when that path calls more of the adapted modules. A mixer with a packed projection
+(NVFP4, FP8, bitsandbytes) always trains on the non-fused path. An adapter neither path applies
+warns once. Dense mixers without raw-weight adapters are unchanged.
 
 The torch path (transformers 5 always, 4.x ``cuda_kernels_forward`` outside fused training) also
 reads ``self.dt_proj.weight @ time_step`` raw, in eval and cached decode too. Adapted leaves therefore
@@ -105,6 +106,21 @@ def mamba_raw_weight_adapters(mixer):
     modules, tuner = mixer._modules, _TUNER_LAYER or _tuner_layer_class()
     leaves = [name for name in _RAW_WEIGHT_LEAVES if isinstance(modules.get(name), tuner)]
     return [name for name in leaves if _has_active_adapter(modules[name])] if leaves else leaves
+
+
+_DENSE_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+
+
+def _has_packed_leaf(mixer):
+    """Whether a fused kernel would read packed codes (NVFP4, FP8, bitsandbytes) as a projection matrix."""
+    for leaf in _RAW_WEIGHT_LEAVES:
+        module = mixer._modules.get(leaf)
+        if module is None:
+            continue
+        weight = getattr(getattr(module, "base_layer", module), "weight", None)
+        if weight is None or weight.dtype not in _DENSE_DTYPES:
+            return True
+    return False
 
 
 def _merged_weight(
@@ -504,8 +520,9 @@ def _patch_class(cls):
     @functools.wraps(forward)
     def forward_keep_adapters(self, hidden_states, *args, **kwargs):
         leaves = mamba_raw_weight_adapters(self)
+        packed = fused and self.training and _has_packed_leaf(self)
         if not leaves:
-            return forward(self, hidden_states, *args, **kwargs)
+            return (non_fused if packed else forward)(self, hidden_states, *args, **kwargs)
         if "cache" in kwargs:
             cache_params = kwargs["cache"]
         elif "cache_params" in kwargs:
@@ -531,7 +548,7 @@ def _patch_class(cls):
             {leaf: _merged_weight(modules[leaf]) for leaf in leaves} if (names or not fused) else {}
         )
         fused_cover = [leaf for leaf in leaves if weights.get(leaf) is not None]
-        use_slow = sum(leaf in called for leaf in leaves) > len(fused_cover)
+        use_slow = packed or sum(leaf in called for leaf in leaves) > len(fused_cover)
         merged = []
         frame = _Frame(merged)
         for leaf in fused_cover:

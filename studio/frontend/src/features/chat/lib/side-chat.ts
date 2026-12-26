@@ -145,6 +145,21 @@ export function repoWhileRunning<T>(given: T, partial = false): T {
   } as T;
 }
 
+/** The thread replaces a changed message, never edits it, so the same objects mean nothing to save. */
+export function sameRepo(repo: unknown, before: unknown): boolean {
+  const now = repo as Repo;
+  const then = before as Repo;
+  return (
+    now.headId === then.headId &&
+    now.messages.length === then.messages.length &&
+    now.messages.every(
+      ({ message, parentId }, index) =>
+        message === then.messages[index].message &&
+        parentId === then.messages[index].parentId,
+    )
+  );
+}
+
 /** A repo read back from storage has its dates as text, which the thread cannot show. */
 export function repoWithDates<T>(given: unknown): T {
   const repo = given as Repo;

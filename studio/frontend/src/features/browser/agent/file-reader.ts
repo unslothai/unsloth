@@ -26,13 +26,13 @@ export function editable(entry: FileEntry, kind: FileTabKind): boolean {
   return kind === "preview" || kind === "text" || TEXT_UNDERNEATH.test(entry.name) || TEXT_UNDERNEATH_TYPE.test(entry.contentType);
 }
 
-export async function fileText(entry: FileEntry, blob: Blob, kind: FileTabKind): Promise<{ text: string; cut: boolean }> {
+export async function fileText(entry: FileEntry, blob: Blob, kind: FileTabKind, signal?: AbortSignal): Promise<{ text: string; cut: boolean }> {
   if (editable(entry, kind)) {
     const cut = blob.size > MAX_EDIT_BYTES;
     return { text: await (cut ? blob.slice(0, MAX_EDIT_BYTES) : blob).text(), cut };
   }
   const { readAttachmentText } = await import("@/features/chat/attachment-content");
   const file = new File([blob], entry.name, { type: entry.contentType });
-  const { text, truncated } = await readAttachmentText(file, entry.name, entry.contentType || undefined);
+  const { text, truncated } = await readAttachmentText(file, entry.name, entry.contentType || undefined, signal);
   return { text, cut: truncated };
 }

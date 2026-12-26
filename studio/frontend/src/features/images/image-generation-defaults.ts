@@ -239,8 +239,13 @@ export function resolutionFor(
     modelKind?: string | null;
     transformerQuant?: string | null;
     transformerQuantSource?: string | null;
+    defaultSize?: { width: number; height: number } | null;
   },
 ): { width: number; height: number } {
+  // The backend knows where the load renders: on the CPU it names a smaller start size.
+  if (build.defaultSize) {
+    return { width: build.defaultSize.width, height: build.defaultSize.height };
+  }
   const fold = (text: string) => text.toLowerCase().replace(/[-_.\s]+/g, "-");
   const native = NATIVE_CANVAS.find((entry) =>
     fold(modelPathIdentity(repoId)).includes(fold(entry.match)),
@@ -272,4 +277,32 @@ export function resolutionFor(
   return matched
     ? { width: matched.width, height: matched.height }
     : DEFAULT_RESOLUTION;
+}
+
+interface PictureSize {
+  width: number;
+  height: number;
+}
+
+/** The size the page itself put into the form; ``fromLoad`` when the loaded model named it (512x512 on the CPU). */
+export interface PageSize extends PictureSize {
+  fromLoad: boolean;
+}
+
+export function sameSize(a: PictureSize | null | undefined, b: PictureSize | null | undefined): boolean {
+  return a != null && b != null && a.width === b.width && a.height === b.height;
+}
+
+/** The size a finished pick moves the form to, or null to leave it. Only a size the page put there (`page`) gives
+ *  way: to the one this load names, or back to the model's `usual` one when an earlier CPU load had lowered it. */
+export function startSizeAfterPick(
+  current: PictureSize,
+  page: PageSize | null,
+  named: PictureSize | null | undefined,
+  usual: PictureSize,
+): PageSize | null {
+  if (page === null || !sameSize(page, current)) return null;
+  const next = named ?? (page.fromLoad ? usual : null);
+  if (next === null || sameSize(next, current)) return null;
+  return { width: next.width, height: next.height, fromLoad: named != null };
 }

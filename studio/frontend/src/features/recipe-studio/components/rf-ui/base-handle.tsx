@@ -2,11 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { ComponentProps, ReactElement } from "react";
-import { Handle, type HandleProps } from "@xyflow/react";
+import { Handle } from "@xyflow/react";
 
 import { cn } from "@/lib/utils";
-
-export type BaseHandleProps = HandleProps;
 
 export function BaseHandle({
   className,

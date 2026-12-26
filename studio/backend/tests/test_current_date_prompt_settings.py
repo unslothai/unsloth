@@ -725,7 +725,12 @@ class TestDateStaysInTheSystemTurn:
 
     @pytest.mark.parametrize(
         "extra_args",
-        [["--chat-template-file", "/srv/chat.jinja"], ["--chat-template=chatml"], ["--no-jinja"]],
+        [
+            ["--chat-template-file", "/srv/chat.jinja"],
+            ["--chat-template=chatml"],
+            ["--chat_template", "chatml"],
+            ["--no-jinja"],
+        ],
     )
     def test_a_gguf_template_chosen_by_extra_args_gets_no_system_turn(
         self, monkeypatch, extra_args

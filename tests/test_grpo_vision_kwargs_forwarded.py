@@ -380,14 +380,20 @@ class _Trainer:
     pass
 
 
-def _run_gate(block, *, pixel_values, zoo_module):
+def _run_gate(
+    block,
+    *,
+    pixel_values,
+    zoo_module,
+    trainer = None,
+):
     import sys
     import types
 
     name = "unsloth_zoo.rl_replacements"
     previous = sys.modules.get(name)
     sys.modules[name] = zoo_module
-    trainer = _Trainer()
+    trainer = trainer or _Trainer()
     try:
         exec(compile(block, "<gate>", "exec"), {"self": trainer, "pixel_values": pixel_values})
     finally:
@@ -417,13 +423,7 @@ def test_the_gradient_path_refuses_an_old_zoo_without_the_chunker():
     # Checked once per trainer, so the probe is not paid on every accumulation step.
     already = _Trainer()
     already._unsloth_grpo_vision_zoo_checked = True
-    import sys
-
-    sys.modules["unsloth_zoo.rl_replacements"] = old_zoo
-    try:
-        exec(compile(block, "<gate>", "exec"), {"self": already, "pixel_values": object()})
-    finally:
-        del sys.modules["unsloth_zoo.rl_replacements"]
+    _run_gate(block, pixel_values = object(), zoo_module = old_zoo, trainer = already)
 
 
 def test_the_gradient_gate_runs_before_every_accumulated_loss_call():

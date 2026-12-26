@@ -164,7 +164,7 @@ test("attachment previews reset when an index is reused for another attachment",
 
 // The composer clears itself before awaiting send(), and nothing surfaces attachmentAddError,
 // so refusal must happen at add with a toast.
-test("the pdf and docx adapters refuse an oversized file at add, with a toast", () => {
+test("the pdf adapter refuses an oversized file at add, with a toast, and a failed docx read toasts", () => {
   const provider = readSrc("features/chat/runtime-provider.tsx");
   const bodyOf = (name: string) => {
     const start = provider.indexOf(`class ${name}`);
@@ -190,9 +190,8 @@ test("the pdf and docx adapters refuse an oversized file at add, with a toast", 
   inOrder(
     bodyOf("DocxAttachmentAdapter extends ReadDocumentAdapter"),
     "async read(file",
-    "await getDocxAttachmentError(file)",
-    "if (refusal) throw new Error(",
     "extractDocxAttachmentText(file)",
+    "throw new Error(",
   );
   inOrder(bodyOf("ReadDocumentAdapter"), "add({ file }", "addWhileReading(file, this.texts, () => this.read(file))");
   inOrder(readSrc("features/chat/add-while-reading.ts"), "await reading", "catch (cause)", "toast.error(failure.message)");
@@ -206,8 +205,8 @@ test("the shared ceiling refuses an oversized document and passes a normal one",
   );
   assert.doesNotThrow(() =>
     assertDocumentAttachmentSize(
-      { name: "ok.docx", size: 64 * 1024 } as File,
-      "DOCX",
+      { name: "ok.pptx", size: 64 * 1024 } as File,
+      "PPTX",
     ),
   );
 });

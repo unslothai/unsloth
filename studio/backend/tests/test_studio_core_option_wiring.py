@@ -7,12 +7,14 @@ import ast
 import importlib.util
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
 
 from core.training.startup_progress import ACTIVE, active_status, checkpoint_keep_note
 from core.training.training import _build_training_worker_config
+from utils.datasets import vision_rows
 
 BACKEND = Path(__file__).resolve().parent.parent
 REPO = BACKEND.parents[1]
@@ -100,6 +102,16 @@ def test_core_still_sets_the_marker_and_bounds_auto_by_the_vram_budget():
     assert "get_per_process_memory_fraction" in cap, usable
     assert "usable = usable_cuda_bytes(device)" in source
     assert 'os.environ.get("UNSLOTH_GC_KEEP_MAX_GB"' in source
+
+
+def test_core_marks_the_models_of_a_trainer_once_and_reads_no_picture(monkeypatch):
+    marked = []
+    scope = {"torch": torch, "_mark_unsloth_model": marked.append}
+    exec(_function_source(CORE_UTILS.read_text(encoding = "utf-8"), "_mark_trainer_models"), scope)
+    monkeypatch.setattr(vision_rows, "_decoded", None)
+    rows, model = vision_rows.VisionRows([{"messages": []}]), _Model()
+    scope["_mark_trainer_models"](SimpleNamespace(train_dataset = rows, model = model, models = [model]))
+    assert marked == [model]
 
 
 def test_dora_and_muon_pass_through_to_the_worker():

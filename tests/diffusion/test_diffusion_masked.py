@@ -3,6 +3,7 @@
 
 """Masked-diffusion recipes reproduce each family's published loss code on the same batch and seed."""
 
+import copy
 import os
 import re
 from types import SimpleNamespace
@@ -793,3 +794,88 @@ def test_sharded_wrappers_keep_the_dense_route():
         outer = type(wrapper, (torch.nn.Module,), {})()
         outer.module = model
         assert fusable_head(outer, model) is None
+
+
+def test_every_evaluation_scores_the_same_noise(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
+    from unsloth.models.diffusion_trainer import DiffusionConfig, DiffusionTrainer
+
+    config = Qwen3Config(
+        vocab_size = VOCAB,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        eos_token_id = EOS_ID,
+    )
+    config.architectures, config.mask_token_id = ["LLaDAModelLM"], MASK_ID
+    vocab = {f"w{i}": i for i in range(VOCAB)}
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = Tokenizer(models.WordLevel(vocab, unk_token = "w0")),
+        pad_token = f"w{PAD_ID}",
+        eos_token = f"w{EOS_ID}",
+    )
+    row = list(range(10, 26))
+    rows = datasets.Dataset.from_list([{"input_ids": row, "labels": row}] * 4)
+
+    def make_trainer(**evaluation):
+        torch.manual_seed(0)
+        return DiffusionTrainer(
+            model = Qwen3ForCausalLM(copy.deepcopy(config)),  # the trainer sets its pad token
+            processing_class = tokenizer,
+            train_dataset = rows,
+            eval_dataset = rows,
+            args = DiffusionConfig(
+                output_dir = str(tmp_path),
+                max_steps = 3,
+                learning_rate = 1e-2,
+                save_strategy = "no",
+                use_cpu = True,
+                bf16 = False,
+                fp16 = False,
+                report_to = "none",
+                remove_unused_columns = False,
+                dataset_kwargs = {"skip_prepare_dataset": True},
+                **evaluation,
+            ),
+        )
+
+    # Persistent workers draw from the random stream in the first evaluation only.
+    trainer = make_trainer(dataloader_num_workers = 1, dataloader_persistent_workers = True)
+    training_noise = torch.get_rng_state()
+    losses = {trainer.evaluate()["eval_loss"] for _ in range(3)}
+    assert len(losses) == 1  # nothing was trained in between
+    trainer.predict(rows)
+    assert torch.equal(torch.get_rng_state(), training_noise)
+
+    trained = []
+    for evaluation in ({}, dict(eval_strategy = "steps", eval_steps = 1, eval_on_start = True)):
+        trainer = make_trainer(**evaluation)
+        trainer.train()
+        trained.append(torch.cat([p.detach().flatten() for p in trainer.model.parameters()]))
+    assert torch.equal(*trained)  # evaluating does not change the training
+
+
+def test_evaluation_keeps_the_stream_of_every_data_parallel_card(monkeypatch):
+    import contextlib
+    from unsloth.models.diffusion_trainer import DiffusionTrainer
+
+    forked = []
+
+    @contextlib.contextmanager
+    def fork_rng(devices, device_type):
+        forked.extend(devices)
+        yield
+
+    monkeypatch.setattr(torch.random, "fork_rng", fork_rng)
+    monkeypatch.setattr(torch, "manual_seed", lambda seed: None)
+    monkeypatch.setattr(DiffusionTrainer.__bases__[0], "evaluation_loop", lambda self: None)
+    trainer = DiffusionTrainer.__new__(DiffusionTrainer)
+    trainer.model = torch.nn.Linear(2, 2)
+    trainer.args = SimpleNamespace(device = torch.device("cuda:0"), n_gpu = 2, seed = 0)
+    trainer.evaluation_loop()
+    assert {str(d) for d in forked} == {"cuda:0", "cuda:1"}

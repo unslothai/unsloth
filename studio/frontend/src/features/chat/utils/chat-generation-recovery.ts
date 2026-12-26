@@ -139,6 +139,11 @@ export function generationIsSettled(
   return status !== null && TERMINAL.has(status) && cursor >= lastEventSeq;
 }
 
+/** Seqs have no gaps, so a jump means chunks were dropped, once another client saved the reply. */
+export function generationChunksWereDropped(cursor: number, seq: number): boolean {
+  return seq > cursor + 1;
+}
+
 export function createRecoveryPublishSchedule(
   intervalMs: number,
   now: () => number = Date.now,

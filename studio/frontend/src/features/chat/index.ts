@@ -471,7 +471,6 @@ export {
   parseAttachmentText,
   isTextAttachment,
   readAttachmentText,
-  repackDocxAttachmentArchive,
   repackDocxPreviewArchive,
   truncateAttachmentPreviewText,
 } from "./attachment-content";
@@ -484,7 +483,7 @@ export {
   type AttachmentFileKind,
 } from "./lib/attachment-file-kind";
 export {
-  isServerDocumentAttachmentName,
+  isServerReadAttachmentName,
   isToolOnlyAttachmentName,
 } from "./open-document-accept";
 export {
@@ -589,6 +588,7 @@ export {
   markThreadIncognito,
   readBackendChatThread,
 } from "./utils/chat-history-storage";
+export { withProjectPlace } from "./utils/project-files";
 export { allRecordedSandboxSessionIds } from "./utils/recorded-sandbox-session";
 export {
   markChatThreadDeleted,
@@ -732,6 +732,7 @@ export {
   SttModelNotDownloadedError,
   cancelSttDownload,
   fetchSttStatus,
+  fetchSttStatusLight,
   loadSttModel,
   startSttDownload,
   sttEngineFor,

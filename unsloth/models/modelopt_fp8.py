@@ -59,8 +59,9 @@ def _modelopt_pattern(name) -> str:
     return r"(?:.*\.)?" + re.escape(name) + r"(?:\.|$)"
 
 
-def _checkpoint_renames(config) -> list:
-    """Checkpoint renames (VLM `visual.*` -> `model.visual.*`); ignore lists use checkpoint names."""
+def _checkpoint_renames(config, parts = False) -> list:
+    """Checkpoint renames (VLM `visual.*` -> `model.visual.*`); ignore lists use checkpoint names. With `parts`, those of
+    the models inside this one too (Nemotron-3.5-Super-VL's text model renames `backbone.` to `model.`)."""
     try:
         from transformers.conversion_mapping import get_checkpoint_conversion_mapping
     except Exception:
@@ -68,6 +69,12 @@ def _checkpoint_renames(config) -> list:
     keys = list(getattr(config, "architectures", None) or []) + [
         getattr(config, "model_type", None)
     ]
+    if parts:
+        keys += [
+            getattr(part, "model_type", None)
+            for part in getattr(config, "__dict__", {}).values()
+            if hasattr(part, "to_dict") and hasattr(part, "model_type")
+        ]
     renames = []
     for key in keys:
         if not key:

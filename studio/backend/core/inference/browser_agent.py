@@ -8,6 +8,7 @@ text."""
 from __future__ import annotations
 
 import base64
+import functools
 import ipaddress
 import json
 import mimetypes
@@ -97,6 +98,12 @@ BROWSER_FIND_TOOL = {
 _POINT_NOTE = (
     "x and y are pixels in the latest browser_screenshot, from its top-left corner; without one, "
     "CSS pixels of the visible page."
+)
+
+_GRID = 1000
+_GRID_POINT_NOTE = (
+    "x and y run from 0 to 1000 across the latest browser_screenshot: x from its left edge to its "
+    "right, y from its top to its bottom."
 )
 
 BROWSER_CLICK_TOOL = {
@@ -224,8 +231,8 @@ BROWSER_SCROLL_TOOL = {
     "function": {
         "name": "browser_scroll",
         "description": (
-            "Scroll the page up or down by about a screen, or bring an element (ref) into view. "
-            "Returns what is then on screen."
+            "Scroll the page up or down by about a screen, or bring an element (ref) into view; "
+            "with both, scroll the panel around that element. Returns what is then on screen."
         ),
         "parameters": {
             "type": "object",
@@ -390,6 +397,18 @@ BROWSER_TOOLS = [
     BROWSER_READ_FILE_TOOL,
     BROWSER_EDIT_FILE_TOOL,
 ]
+
+
+@functools.lru_cache(maxsize = 1)
+def _grid_tools() -> list[dict]:
+    pixels, grid = (json.dumps(note)[1:-1] for note in (_POINT_NOTE, _GRID_POINT_NOTE))
+    return json.loads(json.dumps(BROWSER_TOOLS).replace(pixels, grid))
+
+
+def browser_tools(grid: bool = False) -> list[dict]:
+    """`grid`: the model names points on a 0-1000 grid rather than in the screenshot's pixels."""
+    return _grid_tools() if grid else BROWSER_TOOLS
+
 
 BROWSER_TOOL_NAMES = frozenset(tool["function"]["name"] for tool in BROWSER_TOOLS)
 BROWSER_SCREENSHOT = "browser_screenshot"
@@ -873,6 +892,7 @@ def _validated_request(
         ref = _ref(arguments)
         if ref:
             request["ref"] = ref
+            request["within"] = bool(arguments.get("direction"))
         return request
     if name == "browser_press_key":
         wanted = str(arguments.get("key") or "").strip()
@@ -962,7 +982,27 @@ def _fenced(text: str) -> str:
     return re.sub(_FENCE, "untrusted-web-content", text, flags = re.IGNORECASE)
 
 
-def format_result(name: str, result: dict, website_policy: Optional[dict]) -> str:
+def _off_the_grid(request: dict, shot: Optional[tuple[int, int]]) -> dict:
+    """A request whose points are on the 0-1000 grid, in the pixels of the last screenshot."""
+    placed = dict(request)
+    for key in ("x", "y", "to_x", "to_y"):
+        if key not in request:
+            continue
+        if shot is None:
+            raise ValueError("take a browser_screenshot first: x and y are read off it.")
+        if request[key] > _GRID:
+            raise ValueError("x and y run from 0 to 1000 across the screenshot.")
+        edge = shot[0] if key.endswith("x") else shot[1]
+        placed[key] = round(min(request[key] / _GRID * edge, edge - 1), 1)
+    return placed
+
+
+def format_result(
+    name: str,
+    result: dict,
+    website_policy: Optional[dict],
+    grid: bool = False,
+) -> str:
     """The model's view of a result the tab posted. The tab is ours but echoes page content, so
     every field is bounded and the page's words stay inside the fence."""
     from .web_access_policy import check_url_access
@@ -1026,11 +1066,15 @@ def format_result(name: str, result: dict, website_policy: Optional[dict]) -> st
         else "Done."
     )
     if name == BROWSER_SCREENSHOT:
-        return _with_screenshot(body, result.get("image"))
+        return _with_screenshot(body, result.get("image"), grid)
     return body
 
 
-def _with_screenshot(body: str, image: Any) -> str:
+def _with_screenshot(
+    body: str,
+    image: Any,
+    grid: bool = False,
+) -> str:
     from .mcp_images import SENTINEL, _png_data_url
 
     if not isinstance(image, str) or not image.startswith("data:image/"):
@@ -1040,7 +1084,12 @@ def _with_screenshot(body: str, image: Any) -> str:
     if url is None:
         return "Error: the screenshot was not a readable image."
     size = _png_size(url)
-    if size:
+    if grid:
+        body += (
+            "\nx and y of browser_click, browser_move_mouse and browser_drag run from 0 to 1000 "
+            "across the picture, from its top-left corner."
+        )
+    elif size:
         body += (
             f"\nThe picture is {size[0]}x{size[1]} pixels; browser_click, browser_move_mouse and "
             "browser_drag take x and y in these pixels."
@@ -1051,6 +1100,12 @@ def _with_screenshot(body: str, image: Any) -> str:
         + SENTINEL
         + json.dumps([{"data": url.split(",", 1)[1], "mimeType": "image/png"}])
     )
+
+
+def _image_size(image: Any) -> Optional[tuple[int, int]]:
+    from .mcp_images import _png_data_url
+    url = _png_data_url(str(image).split(",", 1)[-1])
+    return _png_size(url) if url else None
 
 
 def _png_size(url: str) -> Optional[tuple[int, int]]:
@@ -1070,6 +1125,7 @@ def execute_browser_tool(
     cancel_event = None,
     output_callback: Optional[Callable[[Any], None]] = None,
     session_id: Optional[str] = None,
+    chat_id: Optional[str] = None,
     website_policy: Optional[dict] = None,
     timeout: Optional[float] = None,
 ) -> str:
@@ -1077,6 +1133,8 @@ def execute_browser_tool(
         begin_browser_action,
         discard_browser_action,
         new_action_id,
+        note_screenshot,
+        points_of,
         wait_browser_action,
     )
     from utils.account_context import current_account_id
@@ -1088,8 +1146,13 @@ def execute_browser_tool(
         )
     if not isinstance(arguments, dict):
         arguments = {}
+    account_id = current_account_id()
+    chat_id = chat_id or session_id
+    grid, shot = points_of(account_id, chat_id)
     try:
         request = _validated_request(name, arguments, website_policy, session_id)
+        if grid:
+            request = _off_the_grid(request, shot)
     except ValueError as exc:
         return f"Error: {exc}"
     from .web_access_policy import normalize_website_policy
@@ -1099,7 +1162,7 @@ def execute_browser_tool(
     except ValueError:
         return "Error: the website access policy could not be read, so the browser stays closed."
     action_id = new_action_id()
-    slot = begin_browser_action(action_id, session_id, current_account_id())
+    slot = begin_browser_action(action_id, session_id, account_id)
     wait = (
         _ACTION_TIMEOUT_S
         if timeout is None
@@ -1130,4 +1193,9 @@ def execute_browser_tool(
             "Error: the browser panel did not answer. The chat tab may be closed or the panel "
             "hidden; ask the user to keep the chat open."
         )
-    return format_result(name, result, website_policy)
+    text = format_result(name, result, website_policy, grid)
+    if name == BROWSER_SCREENSHOT:
+        # For pixel models too: a grid model later in this chat maps its points onto this shot.
+        shown = not text.startswith("Error:")
+        note_screenshot(account_id, chat_id, _image_size(result.get("image")) if shown else None)
+    return text

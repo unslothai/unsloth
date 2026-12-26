@@ -412,7 +412,7 @@ test("the recovery follower settles when the follow throws a stall", () => {
   const provider = readText("../src/features/chat/runtime-provider.tsx");
   assert.match(
     provider,
-    /catch \(error\) \{\s*if \(!\(error instanceof ChatGenerationStalledError\)\) throw error;\s*followStalled = true;\s*\}/,
+    /catch \(error\) \{\s*if \(heldRun\) await publish\(heldRun\);\s*if \(!\(error instanceof ChatGenerationStalledError\)\) throw error;\s*followStalled = true;\s*\}/,
     "the deadline throw must reach the settlement block, not the outer no-op catch",
   );
   assert.match(
@@ -420,7 +420,7 @@ test("the recovery follower settles when the follow throws a stall", () => {
     /if \(followStalled \|\| generationNeedsRecovery\(currentMetadata\)\) \{/,
     "a stall settles the reply even when the metadata already looks settled",
   );
-  const start = provider.indexOf("for await (const update of followChatGenerationRun(");
+  const start = provider.indexOf("followChatGenerationRun(runId, {");
   const settle = provider.indexOf("generationNeedsRecovery(currentMetadata)", start);
   const caught = provider.indexOf("instanceof ChatGenerationStalledError", start);
   assert.ok(start > 0 && caught > start && settle > caught, "the catch must precede the settle");

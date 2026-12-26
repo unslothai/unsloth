@@ -40,6 +40,7 @@ import math
 import os
 
 from .._row_tools import grpo_batch_tools
+from ._method_to_wrap import method_to_wrap
 
 __all__ = [
     "partial_rollout_settings",
@@ -994,7 +995,7 @@ def wrap_grpo_partial_rollout(trainer_class):
     trainer_class._generate_and_score_completions = _generate_and_score_completions
 
     # The carry rides with the RNG-state hooks (full checkpoints only); read at resume, after TrainerState loads.
-    save_rng = getattr(trainer_class, "_save_rng_state", None)
+    save_rng = method_to_wrap(trainer_class, "_save_rng_state")
     if save_rng is not None and not getattr(save_rng, "_unsloth_partial_rollout_wrapped", False):
 
         @functools.wraps(save_rng)
@@ -1006,7 +1007,7 @@ def wrap_grpo_partial_rollout(trainer_class):
         _save_rng_state._unsloth_partial_rollout_wrapped = True
         trainer_class._save_rng_state = _save_rng_state
 
-    load_rng = getattr(trainer_class, "_load_rng_state", None)
+    load_rng = method_to_wrap(trainer_class, "_load_rng_state")
     if load_rng is not None and not getattr(load_rng, "_unsloth_partial_rollout_wrapped", False):
 
         @functools.wraps(load_rng)

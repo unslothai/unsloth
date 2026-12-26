@@ -374,6 +374,21 @@ def _timezone_headers(request: Request) -> dict[str, str]:
     }
 
 
+def _answer(run: dict[str, Any]) -> dict[str, Any]:
+    """Of the messages sent, only a reply being continued: a reload of the page reads that one back."""
+    request = run["requestPayload"]
+    messages = request.get("messages") if isinstance(request, dict) else None
+    if not isinstance(messages, list):
+        return run
+    kept = [m for m in messages[-1:] if isinstance(m, dict) and m.get("role") == "assistant"]
+    return {**run, "requestPayload": {**request, "messages": kept}}
+
+
+def _run_frame(run_id: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    run = db.get_run(run_id)
+    return run, None if run is None else _encode_json(_answer(run))
+
+
 def _require_run(run_id: str) -> dict[str, Any]:
     run = db.get_run(run_id)
     if run is None:
@@ -518,19 +533,19 @@ async def create_chat_generation_run(
             )
     if payload.stopWhenUnattended and run["status"] not in db.TERMINAL_STATUSES:
         _watch_unattended(request, run["id"])
-    return {**run, "created": created}
+    return {**_answer(run), "created": created}
 
 
 @router.get("/active")
 def active_chat_generation_runs(
     thread_id: str = Query(alias = "threadId"), current_subject: str = Depends(get_current_subject)
 ):
-    return {"runs": db.list_active(thread_id)}
+    return {"runs": [_answer(run) for run in db.list_active(thread_id)]}
 
 
 @router.get("/{run_id}")
 def get_chat_generation_run(run_id: str, current_subject: str = Depends(get_current_subject)):
-    return _require_run(run_id)
+    return _answer(_require_run(run_id))
 
 
 @router.post("/{run_id}/cancel")
@@ -551,7 +566,7 @@ def cancel_chat_generation_run(
     if run["cancelRequested"] and run["requestPayload"].get("research_handoff"):
         from routes.research_runs import cancel_bound_research
         cancel_bound_research(request, run)
-    return run
+    return _answer(run)
 
 
 @router.post("/{run_id}/events")
@@ -593,11 +608,9 @@ async def chat_generation_events(
                 15,
                 True,
             )
-            # Only non-chunk events carry the run, spliced in as already encoded text.
             run_json = None
             if any(event["type"] != "chunk" for event in events):
-                frame = await asyncio.to_thread(db.get_run_frame, run_id)
-                snapshot, run_json = frame if frame is not None else (None, None)
+                snapshot, run_json = await asyncio.to_thread(_run_frame, run_id)
             else:
                 snapshot = await asyncio.to_thread(db.get_run_state, run_id)
             if snapshot is None:

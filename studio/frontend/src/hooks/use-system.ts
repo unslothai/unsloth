@@ -71,6 +71,16 @@ export interface SystemInfoResponse {
   dense_quant_supported?: boolean;
   /** Best first. Absent on older backends, where readers default to []. */
   dense_quant_schemes?: string[];
+  /** Repo id -> slow on this card, where the lists' own rule is wrong. Absent on older backends. */
+  slow_media_rows?: Record<string, boolean>;
+  media_cards?: Record<
+    string,
+    {
+      dense_quant_supported?: boolean;
+      dense_quant_schemes?: string[];
+      slow_media_rows?: Record<string, boolean>;
+    }
+  >;
   /** Absent on older backends, where readers treat it as off. */
   nvfp4_diffusion?: boolean;
   /** Prequantized LLM checkpoint formats ("fp8", "nvfp4") every card runs natively. Absent on older backends. */
@@ -87,6 +97,7 @@ export interface SystemInfoResponse {
   repair_recommendation?: RepairRecommendation | null;
   /** Whether group offload can stream torchao weights. Absent on older backends. */
   quantised_streaming?: boolean;
+  media_capabilities_pending?: boolean;
   /** GiB VRAM / GiB available RAM per lower-cased repo id. Absent on older backends. */
   diffusers_offload_tiers?: Record<
     string,
@@ -327,6 +338,22 @@ export async function fetchSystemInfo({
   })();
 
   return systemFetchPromise;
+}
+
+/** Retries until answered: the first probe's torch and diffusers import can outlast its request, so most retries only read the probe still in flight. */
+export async function probeMediaCapabilities(
+  signal: AbortSignal,
+  retryMs = 1000,
+): Promise<void> {
+  for (let attempt = 0; !signal.aborted; attempt++) {
+    const info = await fetchSystemInfo(
+      attempt % 4 === 0 ? { probeMedia: true } : { force: true },
+    );
+    if (info && info.media_capabilities_pending !== true) return;
+    await new Promise((resolve) =>
+      setTimeout(resolve, retryMs * 2 ** Math.min(attempt, 2)),
+    );
+  }
 }
 
 interface UseSystemInfoOptions {

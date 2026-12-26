@@ -8222,3 +8222,16 @@ def test_a_second_update_on_a_bundle_without_the_visual_server_downloads_nothing
     assert installs == [
         choice.name
     ], "the second update re-extracted a bundle that has no visual-server"
+
+
+@pytest.mark.parametrize("missing, named", [("libgomp.so.1", True), ("libcurl.so.4", False)])
+def test_a_bundle_rejected_for_libgomp_names_the_package(monkeypatch, tmp_path, missing, named):
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT, "linux_missing_libraries", lambda *a, **k: [missing]
+    )
+    with pytest.raises(PrebuiltFallback, match = f"missing={missing}") as err:
+        INSTALL_LLAMA_PREBUILT.preflight_linux_installed_binaries(
+            [tmp_path / "llama-server", tmp_path / "llama-quantize"], tmp_path, linux_host()
+        )
+    command = "sudo apt-get update && sudo apt-get install -y libgomp1"
+    assert str(err.value).count(command) == named

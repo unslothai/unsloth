@@ -111,6 +111,7 @@ def _send_path_slice() -> str:
     prelude = (
         "export async function buildSendPathOutbound(messages: any, isExternalRequest: boolean) {\n"
         "  const supportsStudioToolsForThisTurn = false, studioLocalCodeTools: string[] = [];\n"
+        "  const sandboxSessionId = undefined;\n"
         # An ordinary chat: prepareCharacterRun (stubbed in HARNESS) answers null.
         "  const resolvedThreadId = undefined, runConfig = undefined;\n"
         "  const characterTurn = null, speakerModelMeta = undefined;\n"
@@ -124,7 +125,7 @@ def _send_path_slice() -> str:
         "  const previousAudioTurn = (..._: any[]): any => undefined;\n"
         # The provider-dependent flag is covered by external-preserve-thinking.test.ts.
         + "  const replayReasoning = !isExternalRequest;\n"
-        + "  const sideContext: any[] = [];\n"
+        + "  const sideContext: any[] = [], mainMessages: any[] = [];\n"
         # Every case is text only, so the earlier-image gate (#24062) never fires.
         + "  const dropEarlierImages = false;\n"
     )

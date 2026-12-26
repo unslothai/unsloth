@@ -550,18 +550,3 @@ def reset_block_swaps(transformer) -> int:
         except Exception:  # noqa: BLE001 -- the next forward's steal path still recovers the slots
             pass
     return n
-
-
-def swap_stats() -> dict:
-    """Summed counters of the installed swappers (copies, copy_bytes, stall_ms, ...)."""
-    out: dict = {}
-    for s in LAST_SWAPPERS:
-        try:
-            st = s.stats(reset = False) or {}
-            for k, v in st.items():
-                if isinstance(v, (int, float)) and not isinstance(v, bool):
-                    out[k] = out.get(k, 0) + v
-            out.setdefault("depths", []).append(st.get("prefetch_depth"))
-        except Exception:  # noqa: BLE001 -- counters are diagnostic only
-            pass
-    return out

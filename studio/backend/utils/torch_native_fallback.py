@@ -26,7 +26,12 @@ def install(log = None) -> bool:
                 # Registered: torch.compile looks a traced function's module up by name.
                 sys.modules[module_spec.name] = module
                 module_spec.loader.exec_module(module)
-                return bool(module.fix_torch_native_triton_fallback(log))
+                applied = bool(module.fix_torch_native_triton_fallback(log))
+                # torch 2.15 needs no fix, but builds what it ships no compiled kernel for (float16, AMD).
+                if "torch._native" in sys.modules:
+                    from core._linux_cc import ensure_linux_c_compiler
+                    ensure_linux_c_compiler(log, warn = False)
+                return applied
     except Exception as exc:  # noqa: BLE001 - torch then behaves as it does on its own
         log.debug("torch native Triton fallback skipped: %r", exc)
     return False

@@ -1574,3 +1574,9 @@ def test_mlx_torch_cuda_current_memory_never_exceeds_peak():
 
     torch.cuda.reset_peak_memory_stats()
     assert 0 < torch.cuda.memory_reserved() <= torch.cuda.max_memory_reserved()
+
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_reserved()
+    del held
+    mx.synchronize()
+    assert torch.cuda.memory_reserved() < before <= torch.cuda.max_memory_reserved()

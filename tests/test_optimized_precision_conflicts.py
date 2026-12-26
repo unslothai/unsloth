@@ -294,6 +294,7 @@ def loader():
         raise_if_fast_inference_under_fsdp2 = lambda fast_inference: None,
         _refuse_network_share_raw_adapter_base = lambda *args, **kwargs: None,
         _resolved_revision = lambda model_name, revision, *args, **kwargs: revision,
+        _probed_adapter_commit = lambda adapter_name, revision, *args: revision,
         # #19464: from_pretrained starts every load with a backend switch that needs a real torch.
         _unsloth_load_begins = lambda: None,
         # #19889: the real helper. No case passes gguf_file, so it returns the 4bit / 8bit flags unchanged.

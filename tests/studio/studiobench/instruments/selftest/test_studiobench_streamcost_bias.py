@@ -195,7 +195,7 @@ def test_the_counter_survives_a_frame_split_across_two_decode_calls(browser):
 
 
 def test_reasoning_and_content_are_both_counted(browser):
-    """`_gguf_chat_delta_line` emits reasoning as `reasoning_content` WITH `content: ""` beside
+    """`_chat_reasoning_chunk` emits reasoning as `reasoning_content` WITH `content: ""` beside
     it, so summing the two is not double counting."""
     page, _ = _page(browser, WINDOWED_ELEMENTS)
     try:

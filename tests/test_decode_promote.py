@@ -596,6 +596,22 @@ def test_a_rollout_is_asked_once_for_the_bytes_the_layers_lack(mod, short, lifte
     assert sw.lifted is lifted and (log[0] == 12) is lifted
 
 
+@pytest.mark.parametrize("home, lifted", [("cuda:0", True), (None, False)])
+def test_ids_in_host_ram_run_on_the_card_of_the_offloaded_layers(mod, monkeypatch, home, lifted):
+    monkeypatch.setattr(mod, "_on_cuda", lambda tensor: tensor.is_cuda)
+    sw = _LiftSwapper(layers = 8)
+    for block in sw.blocks:
+        block.home = home
+    seen, lift = [], sw.lift
+    sw.lift = lambda budgets: seen.extend(budgets) or lift(budgets)
+    model, log = _Model(sw), _Log(sw)
+    gen = mod.generate_with_decode_promote(_host_generate(log))
+    ids = torch.zeros(1, 10, dtype = torch.long)
+    assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
+    assert sw.lifted is lifted and seen == ([torch.device(home)] if lifted else [])
+    assert mod.streams_layers(model) is not lifted
+
+
 def test_nobody_is_asked_when_the_layers_fit(mod):
     sw = _RoomSwapper(layers = 8)
     model, log = _Model(sw), _Log(sw)

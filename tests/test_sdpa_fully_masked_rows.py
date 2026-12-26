@@ -399,16 +399,21 @@ def test_encoder_registrations_use_the_repaired_builder(unpatched, monkeypatch):
     monkeypatch.setattr(AttentionMaskInterface, "register", classmethod(record))
     from types import SimpleNamespace
 
-    from transformers import BertConfig, BertModel
+    # Llama reads transformers' attention registry on every supported version (Bert and ModernBERT on 5.x only).
+    from transformers import LlamaConfig, LlamaModel
 
     _compilable_attention = pytest.importorskip(
         "unsloth.models._decision_fast"
     )._compilable_attention
-    config = BertConfig(
-        hidden_size = 16, num_attention_heads = 2, num_hidden_layers = 1, intermediate_size = 16
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 16,
+        num_attention_heads = 2,
+        num_hidden_layers = 1,
+        intermediate_size = 16,
     )
     config._attn_implementation = "sdpa"
-    wrapper = SimpleNamespace(encoder = BertModel(config))
+    wrapper = SimpleNamespace(encoder = LlamaModel(config))
     try:
         with _compilable_attention(wrapper, enabled = True):
             pass

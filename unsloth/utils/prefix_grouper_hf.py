@@ -13,6 +13,7 @@ off / on).
 from __future__ import annotations
 
 import functools
+import inspect
 import os
 import sys
 import types
@@ -134,7 +135,26 @@ def _lfm2_attention_ok(module) -> bool:
     )
 
 
-# Attention class -> per-module eligibility. Verified: Qwen3-MoE text (transformers 4.57 / 5.x), Qwen3.5 text (5.18).
+def _dense_attention_ok(module) -> bool:
+    # Plain causal softmax attention that dispatches through the attention interface with its own scaling.
+    config = getattr(module, "config", None)
+    return (
+        getattr(config, "model_type", None) in _DENSE_TEXT_TYPES
+        and getattr(module, "is_causal", True)
+        and not getattr(config, "attention_dropout", 0)
+    )
+
+
+def _scales_by_stream_offset(cls) -> bool:
+    # transformers < 5.4 scales Ministral 3 queries by cache_position: the offset in the shared stream, not in the answer.
+    return (
+        cls.__name__ == "Ministral3Attention"
+        and "cache_position" in inspect.signature(cls.forward).parameters
+    )
+
+
+# Attention class -> per-module eligibility. Verified: Qwen3-MoE text (transformers 4.57 / 5.x), Qwen3.5 text (5.18),
+# Ministral 3, Qwen3-VL and Muse Glimmer text (5.27).
 # Gemma-3 (head_dim 256) is correct but about 2x slower on L4, so it is not listed.
 _FAMILIES = {
     "Qwen3MoeAttention": _qwen3_moe_text_ok,
@@ -143,6 +163,9 @@ _FAMILIES = {
     "Qwen4TextAttention": _qwen4_attention_ok,
     "Qwen4ExpTextAttention": _qwen4_attention_ok,
     "Qwen4MoeTextAttention": _qwen4_attention_ok,
+    "Ministral3Attention": _dense_attention_ok,
+    "Qwen3VLTextAttention": _dense_attention_ok,
+    "MuseGlimmerTextAttention": _dense_attention_ok,
 }
 _MOE_FAMILIES = frozenset(("Qwen3MoeAttention", "Qwen4ExpTextAttention", "Qwen4MoeTextAttention"))
 # QSA keeps the top budget // ratio blocks plus the partial one: a span of that many blocks or fewer keeps every token.
@@ -155,6 +178,7 @@ _FAMILY_REQUIRED_ATTRS = {
     **{name: _REQUIRED_ATTRS + ("indexer",) for name in _INDEXED_FAMILIES},
 }
 
+_DENSE_TEXT_TYPES = frozenset(("ministral3", "qwen3_vl_text", "muse_glimmer_text"))
 _QWEN4_TEXT_TYPES = frozenset(("qwen4_text", "qwen4_exp_text", "qwen4_moe_text"))
 _GDN_HYBRID_TEXT_TYPES = frozenset(("qwen3_5_text",)) | _QWEN4_TEXT_TYPES
 # GDN mixers run a PrefixGrouper row as a depth-2 tree: completions fork from the prompt's final state and conv tail.
@@ -946,8 +970,16 @@ def _register_interface() -> bool:
 
 
 # Composite configs verified text-only (the GRPO gate excludes pixel_values / token_type_ids).
-# Qwen3.5 checkpoints ship image-text; GRPO runs them text-only.
-_COMPOSITE_MODEL_TYPES = ("qwen3_5", "qwen4", "qwen4_exp", "qwen4_moe")
+# These checkpoints ship image-text; GRPO on text prompts runs them text-only.
+_COMPOSITE_MODEL_TYPES = (
+    "qwen3_5",
+    "qwen4",
+    "qwen4_exp",
+    "qwen4_moe",
+    "mistral3",
+    "qwen3_vl",
+    "muse_glimmer",
+)
 
 
 def _text_config_of(config):
@@ -1058,6 +1090,8 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
         if not callable(forward) or getattr(forward, "_unsloth_gated", False):
             return False
         found.append(module)
+    if any(_scales_by_stream_offset(cls) for cls in {type(m) for m in found}):
+        return False
     mixers = found + gdns + short_convs
     if len({id(m) for m in mixers}) < num_layers or len({m.layer_idx for m in mixers}) < num_layers:
         return False

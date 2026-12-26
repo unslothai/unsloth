@@ -94,10 +94,8 @@ import { resolveChatInstructions, toolResultModelText } from "../api/chat-adapte
 import { toolCallReplayArguments } from "../tool-call-arguments";
 import { codexLocalToolRoundId, startsNewCodexToolRound } from "../codex-reasoning";
 import { replyModel } from "../model-switch";
-import {
-  settleThreadScopedSettingsForCopy,
-  threadScopedDefault,
-} from "../stores/chat-runtime-store";
+import { threadScopedDefault } from "../stores/chat-runtime-store";
+import { settleThreadScopedSettingsForCopy } from "../stores/compare-settings-store";
 import { usePlusMenuPrefsStore } from "../stores/plus-menu-prefs-store";
 import type { ThreadRecord, MessageRecord } from "../types";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
@@ -1181,19 +1179,6 @@ export async function bulkExportConversationsByScope(
       toast.error("Export failed.");
     }
   }
-}
-
-export async function exportProjectConversations(
-  threadIds: string[],
-  format: ConvExportFormat,
-  projectName: string,
-): Promise<void> {
-  const safe = projectName.replace(/[^a-z0-9_-]/gi, "_").slice(0, 40);
-  await exportBulkConversationsMerged(
-    threadIds,
-    format,
-    `project-${safe}-${exportTs()}`,
-  );
 }
 
 // One JSONL line per conversation, string-only content in system/user/assistant turns: the training tab detects this as ChatML natively and it works with train-on-completions masking. Reasoning, tool calls and images are dropped for clean SFT targets.

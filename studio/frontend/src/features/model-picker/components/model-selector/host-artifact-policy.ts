@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { normalizeDenseQuantSchemes } from "../../../../lib/dense-quant-schemes.ts";
+import type { SlowMediaRows } from "../../../../lib/slow-media-rows.ts";
 
 /** Backend reports dense quant; its name alone cannot distinguish unsupported accelerators. */
 /** "cpu-only": a "gguf-only" host with backend cpu; families with a GGUF row offer only GGUF rows. */
@@ -97,9 +98,17 @@ export function densePerfSuffix(
   return DENSE_EIGHT_BIT.has(scheme) ? "Fast FP8" : `Fast ${scheme.toUpperCase()}`;
 }
 
-/** A GGUF runs the native engine and is the slow row beside a dense one; null off an accelerator. */
-export function ggufPerfSuffix(host: HostClass): string | null {
-  return hostIsAccelerated(host) ? "Slow" : null;
+/** "Slow" for a GGUF or bitsandbytes row, null off an accelerator. The backend's measured answer for this card wins;
+ *  without one a GGUF is the slow row beside a dense one, and a model's only row is never slow. */
+export function slowRowSuffix(
+  artifact: { repoId: string; format: string },
+  host: HostClass,
+  hasOtherRows: boolean,
+  slowRows?: SlowMediaRows | null,
+): string | null {
+  if (!hostIsAccelerated(host) || !hasOtherRows) return null;
+  const slow = slowRows?.[artifact.repoId.trim().toLowerCase()] ?? artifact.format === "gguf";
+  return slow ? "Slow" : null;
 }
 
 /** An "unknown" host keeps the full list so an older backend does not lose controls. */

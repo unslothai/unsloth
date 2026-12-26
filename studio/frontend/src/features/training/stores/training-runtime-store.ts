@@ -263,15 +263,14 @@ function mergeSeries(
     }
   }
 
-  if (currentIndex < current.length) {
-    merged.push(...current.slice(currentIndex));
+  if (!added && incomingIndex === incoming.length) {
+    return current;
   }
-  if (incomingIndex < incoming.length) {
-    merged.push(...incoming.slice(incomingIndex));
-    added = true;
-  }
-
-  return added ? merged : current;
+  // concat, not push(...rest): a long run has more points than a call takes.
+  return merged.concat(
+    current.slice(currentIndex),
+    incoming.slice(incomingIndex),
+  );
 }
 
 function applyMetricHistoryFromStatus(payload: TrainingStatusResponse): {

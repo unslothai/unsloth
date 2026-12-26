@@ -78,9 +78,6 @@ export type MergedFormatOption = {
   formatType?: string;
 };
 
-/** Kept as a string alias for back-compat with callers that typed the old union. */
-export type MergedFormat = string;
-
 export const MERGED_FORMATS: MergedFormatOption[] = [
   {
     value: "16-bit",

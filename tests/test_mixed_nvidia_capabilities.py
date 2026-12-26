@@ -17,6 +17,7 @@ import pytest
 pytest.importorskip("torch")
 
 import unsloth.device_type as dt
+from method_to_wrap_by_path import method_to_wrap
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GPU_INIT = REPO_ROOT / "unsloth" / "_gpu_init.py"
@@ -1212,7 +1213,7 @@ def test_standalone_evaluation_checks_the_gfx10_placement(monkeypatch, is_in_tra
         for n in tree.body
         if isinstance(n, ast.FunctionDef) and n.name == "_wrap_full_eval_keeps_trainable_dtype"
     ]
-    namespace = {"torch": torch, "logger": None}
+    namespace = {"torch": torch, "logger": None, "method_to_wrap": method_to_wrap}
     exec(compile(ast.Module(body = found, type_ignores = []), str(src_path), "exec"), namespace)
     ran = []
 
@@ -1258,7 +1259,12 @@ def test_full_eval_rechecks_the_placement_after_moving_the_model(monkeypatch):
     def _place_for_full_eval(m, device):
         m.parameters = moved.parameters
 
-    namespace = {"torch": torch, "logger": None, "_place_for_full_eval": _place_for_full_eval}
+    namespace = {
+        "torch": torch,
+        "logger": None,
+        "_place_for_full_eval": _place_for_full_eval,
+        "method_to_wrap": method_to_wrap,
+    }
     exec(compile(ast.Module(body = found, type_ignores = []), str(src_path), "exec"), namespace)
     ran = []
 

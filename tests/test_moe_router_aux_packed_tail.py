@@ -329,6 +329,7 @@ def test_context_parallel_shards_exclude_the_tail(monkeypatch):
     for rank in range(size):
         manager = SimpleNamespace(
             router_aux_scale = 1.0,
+            router_aux_full_mask = False,
             size = size,
             in_training_step = True,
             packed_seq_lengths = torch.tensor(_LENS, dtype = torch.int32),

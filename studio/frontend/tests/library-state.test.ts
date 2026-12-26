@@ -8,6 +8,7 @@ import type * as NativeFilesModule from "../src/lib/native-files.ts";
 import * as fflate from "fflate";
 import * as zustand from "zustand";
 import * as zustandMiddleware from "zustand/middleware";
+import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
 import { readLimitedBlob } from "../src/lib/read-limited-blob.ts";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
@@ -222,6 +223,7 @@ function loadStore(
     },
     "@/i18n": { translate: (key: string) => key },
     "@/lib/gallery-flags": { notifyGalleryChanged: () => {} },
+    "@/lib/keep-unchanged": { keepUnchanged },
     "./api": { errorMessage: String, ...api },
     "./favorites-store": {
       useLibraryFavoritesStore: {

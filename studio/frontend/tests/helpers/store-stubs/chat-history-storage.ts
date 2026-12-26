@@ -15,10 +15,12 @@ export const threadRows = {
   rows: new Map<string, Record<string, unknown>>(),
   failNext: false,
   afterWrite: null as null | (() => Promise<void>),
+  duringRead: null as null | (() => Promise<void>),
   reset(): void {
     threadRows.writes.length = 0;
     threadRows.rows.clear();
     threadRows.afterWrite = null;
+    threadRows.duringRead = null;
     threadRows.failNext = false;
   },
   writesFor(threadId: string): RecordedThreadWrite[] {
@@ -61,5 +63,6 @@ export async function getStoredChatThread(
   threadId: string,
 ): Promise<{ settings: Record<string, unknown> } | null> {
   const row = threadRows.rows.get(threadId);
+  await threadRows.duringRead?.();
   return row ? { settings: row } : null;
 }

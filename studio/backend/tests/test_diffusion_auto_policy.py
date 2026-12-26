@@ -478,9 +478,10 @@ def test_the_refusal_only_offers_auto_where_auto_exists():
         "this GPU has no fp4 tensor cores",
         off_label = "Off to run the checkpoint as-is",
     )
-    assert "Choose Auto" in msg and msg.endswith("or Off to run the checkpoint as-is.")
+    assert "Set Precision (Advanced settings) to Auto" in msg and msg.endswith(
+        "or Off to run the checkpoint as-is."
+    )
 
-    # text_encoder_quant has no auto mode (fp8/fp8_dynamic/int8/nvfp4), so "Choose Auto" would 422.
     te = precision_refusal_message(
         "text_encoder_quant",
         "int8",

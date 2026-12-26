@@ -127,11 +127,22 @@ def test_one_card_rocm_host_is_unchanged(monkeypatch):
 )
 def test_masked_rocm_host_says_why_automatic_uses_one_card(monkeypatch, var):
     # Before: HIP_VISIBLE_DEVICES=0 on a two-card host left status multi_gpu null with no note.
+    monkeypatch.setattr(mg.sys, "platform", "linux")  # Windows does not read ROCR_VISIBLE_DEVICES
     monkeypatch.setenv(var, "0")
     _host(monkeypatch, physical = 2, visible = (0,))
     selection, note = mg.one_card_note(None, mg.AUTOMATIC_ORDINALS)
     assert selection is None and note is not None and note.automatic and note.primary == 0
     assert "1 of the 2 ROCm cards" in note.reason and f"{var}=0" in note.reason
+
+
+def test_windows_rocm_note_never_names_the_linux_only_mask(monkeypatch):
+    monkeypatch.setattr(mg.sys, "platform", "win32")
+    monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "1")
+    _host(monkeypatch, physical = 2, visible = (0,))
+    assert mg.one_card_note(None, mg.AUTOMATIC_ORDINALS) == (None, None)
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    _selection, note = mg.one_card_note(None, mg.AUTOMATIC_ORDINALS)
+    assert note is not None and "HIP_VISIBLE_DEVICES=0" in note.reason
 
 
 def test_masked_rocm_note_names_the_mask_hip_reads(monkeypatch):

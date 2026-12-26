@@ -45,6 +45,11 @@ def _row_part(
 # on T4). N_ROWS only masks the last group's rows: a runtime value, so a traced dynamic batch keeps
 # M_ROWS rows per program (one compiled kernel for every M).
 @triton.jit
+def _held(OUT, rows, mask):
+    return tl.load(OUT + rows, mask = mask, other = 0.0).to(tl.float32)
+
+
+@triton.jit
 def _gemv_nf4_body(
     X,
     W,
@@ -70,6 +75,7 @@ def _gemv_nf4_body(
     LUT_MODE: tl.constexpr,  # codebook lookup, from BLOCK_K
     M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
     HAS_BIAS: tl.constexpr,  # BIAS is added to the fp32 sums
+    ADD_OUT: tl.constexpr,  # OUT already holds a part of the result (LoRA), added to the fp32 sums
 ):
     # FSDP-QLoRA packs the 4bit weight into float storage; it is bytes either way.
     W = W.to(tl.pointer_type(tl.uint8))
@@ -176,6 +182,22 @@ def _gemv_nf4_body(
             acc6 += bias
         if M_ROWS >= 8:
             acc7 += bias
+    if ADD_OUT:
+        acc += _held(OUT, rows, rmask)
+        if M_ROWS >= 2:
+            acc1 += _held(OUT + OUT_STRIDE, rows, rmask & (rows_left > 1))
+        if M_ROWS >= 3:
+            acc2 += _held(OUT + 2 * OUT_STRIDE, rows, rmask & (rows_left > 2))
+        if M_ROWS >= 4:
+            acc3 += _held(OUT + 3 * OUT_STRIDE, rows, rmask & (rows_left > 3))
+        if M_ROWS >= 5:
+            acc4 += _held(OUT + 4 * OUT_STRIDE, rows, rmask & (rows_left > 4))
+        if M_ROWS >= 6:
+            acc5 += _held(OUT + 5 * OUT_STRIDE, rows, rmask & (rows_left > 5))
+        if M_ROWS >= 7:
+            acc6 += _held(OUT + 6 * OUT_STRIDE, rows, rmask & (rows_left > 6))
+        if M_ROWS >= 8:
+            acc7 += _held(OUT + 7 * OUT_STRIDE, rows, rmask & (rows_left > 7))
     tl.store(OUT + rows, acc.to(OUT.dtype.element_ty), mask = rmask)
     if M_ROWS >= 2:
         tl.store(
@@ -231,6 +253,7 @@ def _gemv_nf4_words_body(
     BLOCK_K: tl.constexpr,  # K tile, from K and blocksize
     M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
     HAS_BIAS: tl.constexpr,  # BIAS is added to the fp32 sums
+    ADD_OUT: tl.constexpr,  # OUT already holds a part of the result (LoRA), added to the fp32 sums
 ):
     # _gemv_nf4_kernel reading int32 words of 8 nibbles; faster before Triton 3.7, slower on 3.7.
     W = W.to(tl.pointer_type(tl.int32))
@@ -335,6 +358,22 @@ def _gemv_nf4_words_body(
             acc6 += bias
         if M_ROWS >= 8:
             acc7 += bias
+    if ADD_OUT:
+        acc += _held(OUT, rows, rmask)
+        if M_ROWS >= 2:
+            acc1 += _held(OUT + OUT_STRIDE, rows, rmask & (rows_left > 1))
+        if M_ROWS >= 3:
+            acc2 += _held(OUT + 2 * OUT_STRIDE, rows, rmask & (rows_left > 2))
+        if M_ROWS >= 4:
+            acc3 += _held(OUT + 3 * OUT_STRIDE, rows, rmask & (rows_left > 3))
+        if M_ROWS >= 5:
+            acc4 += _held(OUT + 4 * OUT_STRIDE, rows, rmask & (rows_left > 4))
+        if M_ROWS >= 6:
+            acc5 += _held(OUT + 5 * OUT_STRIDE, rows, rmask & (rows_left > 5))
+        if M_ROWS >= 7:
+            acc6 += _held(OUT + 6 * OUT_STRIDE, rows, rmask & (rows_left > 6))
+        if M_ROWS >= 8:
+            acc7 += _held(OUT + 7 * OUT_STRIDE, rows, rmask & (rows_left > 7))
     tl.store(OUT + rows, acc.to(OUT.dtype.element_ty), mask = rmask)
     if M_ROWS >= 2:
         tl.store(
@@ -392,6 +431,7 @@ def _gemv_nf4_kernel(
     EVEN_K: tl.constexpr,  # K % BLOCK_K == 0, per weight
     LUT_MODE: tl.constexpr,  # codebook lookup, from BLOCK_K
     M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
+    ADD_OUT: tl.constexpr,  # OUT already holds a part of the result (LoRA), added to the fp32 sums
 ):
     _gemv_nf4_body(
         X,
@@ -418,6 +458,7 @@ def _gemv_nf4_kernel(
         LUT_MODE,
         M_ROWS,
         False,
+        ADD_OUT,
     )
 
 
@@ -446,6 +487,7 @@ def _gemv_nf4_bias_kernel(
     EVEN_K: tl.constexpr,  # K % BLOCK_K == 0, per weight
     LUT_MODE: tl.constexpr,  # codebook lookup, from BLOCK_K
     M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
+    ADD_OUT: tl.constexpr,  # OUT already holds a part of the result (LoRA), added to the fp32 sums
 ):
     _gemv_nf4_body(
         X,
@@ -472,6 +514,7 @@ def _gemv_nf4_bias_kernel(
         LUT_MODE,
         M_ROWS,
         True,
+        ADD_OUT,
     )
 
 
@@ -497,6 +540,7 @@ def _gemv_nf4_words_kernel(
     BLOCK_N: tl.constexpr,  # output rows per program, 1 here
     BLOCK_K: tl.constexpr,  # K tile, from K and blocksize
     M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
+    ADD_OUT: tl.constexpr,  # OUT already holds a part of the result (LoRA), added to the fp32 sums
 ):
     _gemv_nf4_words_body(
         X,
@@ -521,6 +565,7 @@ def _gemv_nf4_words_kernel(
         BLOCK_K,
         M_ROWS,
         False,
+        ADD_OUT,
     )
 
 
@@ -547,6 +592,7 @@ def _gemv_nf4_words_bias_kernel(
     BLOCK_N: tl.constexpr,  # output rows per program, 1 here
     BLOCK_K: tl.constexpr,  # K tile, from K and blocksize
     M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
+    ADD_OUT: tl.constexpr,  # OUT already holds a part of the result (LoRA), added to the fp32 sums
 ):
     _gemv_nf4_words_body(
         X,
@@ -571,6 +617,7 @@ def _gemv_nf4_words_bias_kernel(
         BLOCK_K,
         M_ROWS,
         True,
+        ADD_OUT,
     )
 
 
@@ -687,6 +734,7 @@ def _launch(
     plan = False,
     max_rows = None,
     bias = None,
+    add_out = False,
 ):
     nested = code2 is not None
     # Under dynamic=True the weight sizes arrive as SymInts; specialize them (an unhashable SymInt
@@ -735,6 +783,7 @@ def _launch(
         BLOCK_N = block_n,
         BLOCK_K = block_k,
         M_ROWS = m_rows,
+        ADD_OUT = add_out,
     )
     if not use_words:
         # Even K skips K masks; register gather replaces LUT loads: 16-23% faster (A100/L4/T4, Triton 3.7).
@@ -1018,10 +1067,12 @@ def gemv_nf4_rows(
     out,
     max_rows = None,
     bias = None,
+    add_out = False,
 ):
     """X (M, 1, K) contiguous -> out (M, 1, N), maybe strided. Each row sums as gemv_nf4 does, but fp fusion
     can contract a multi-row binary differently, so a few outputs can differ from gemv_nf4 by fp32 rounding.
-    bias (N,) contiguous in X's dtype, no autograd: added to the fp32 sums before the cast."""
+    bias (N,) contiguous in X's dtype, no autograd: added to the fp32 sums before the cast. add_out: so is what out
+    already holds (eager only)."""
     N, K = int(shape[0]), int(shape[1])
     blocksize, blocksize2 = int(blocksize), int(blocksize2) if code2 is not None else 0
     if _is_compiling():
@@ -1058,9 +1109,9 @@ def gemv_nf4_rows(
         blocksize2,
     )
     if X.device.index == _current_device():
-        return _launch(*args, max_rows = max_rows, bias = bias)
+        return _launch(*args, max_rows = max_rows, bias = bias, add_out = add_out)
     with torch.cuda.device(X.device):
-        return _launch(*args, max_rows = max_rows, bias = bias)
+        return _launch(*args, max_rows = max_rows, bias = bias, add_out = add_out)
 
 
 def gemv_nf4_rows_planned(
@@ -1077,6 +1128,7 @@ def gemv_nf4_rows_planned(
     out,
     max_rows = None,
     bias = None,
+    add_out = False,
 ):
     """gemv_nf4_planned for gemv_nf4_rows."""
     return _launch(
@@ -1096,4 +1148,5 @@ def gemv_nf4_rows_planned(
         plan = True,
         max_rows = max_rows,
         bias = bias,
+        add_out = add_out,
     )

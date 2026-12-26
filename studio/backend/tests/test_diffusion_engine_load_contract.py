@@ -128,7 +128,7 @@ def _drive_the_images_load(
     )
     monkeypatch.setattr("routes.inference._guard_diffusion_load_against_training", lambda: None)
 
-    async def _no_ordinal(_gpu_ids):
+    async def _no_ordinal(*_a, **_k):
         return None
 
     monkeypatch.setattr("routes.inference._selected_gpu_ordinal", _no_ordinal)

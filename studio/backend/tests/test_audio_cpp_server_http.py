@@ -227,10 +227,11 @@ def test_cuda_graphs_are_off_only_for_families_that_wedge_with_them(
 
     monkeypatch.setattr(srv.subprocess, "Popen", spy)
     monkeypatch.delenv("GGML_CUDA_DISABLE_GRAPHS", raising = False)
-    for model in (_model("Nemotron-3.5-ASR-Streaming-0.6B-GGUF", "nemotron_asr", "asr"), CANARY):
+    nemotron = _model("Nemotron-3.5-ASR-Streaming-0.6B-GGUF", "nemotron_asr", "asr")
+    for model, disabled in ((nemotron, "1"), (CANARY, None)):
         srv.AudioCppServer.start(model, str(tmp_path / "m.gguf")).stop()
-    assert seen[0].get("GGML_CUDA_DISABLE_GRAPHS") == "1"
-    assert "GGML_CUDA_DISABLE_GRAPHS" not in seen[1]
+        # The last launch, not one per start: a lost port launches again.
+        assert seen[-1].get("GGML_CUDA_DISABLE_GRAPHS") == disabled
 
 
 def test_gpu_runs_cap_host_threads_unless_the_user_set_a_budget(fake_binary, tmp_path, monkeypatch):
@@ -246,12 +247,13 @@ def test_gpu_runs_cap_host_threads_unless_the_user_set_a_budget(fake_binary, tmp
     monkeypatch.setattr(srv.os, "cpu_count", lambda: 192)
     monkeypatch.setattr(srv, "_cpu_backend_threads", lambda: 12)
     srv.AudioCppServer.start(KOKORO, str(tmp_path / "m.gguf")).stop()
+    assert seen[-1][-2:] == ["--threads", "12"]
     monkeypatch.setattr(srv, "select_backend", lambda binary, force_cpu: "cuda")
     srv.AudioCppServer.start(KOKORO, str(tmp_path / "m.gguf")).stop()
+    assert seen[-1][-2:] == ["--threads", "8"]
     monkeypatch.setenv("UNSLOTH_CPU_THREADS", "32")
     srv.AudioCppServer.start(KOKORO, str(tmp_path / "m.gguf")).stop()
-    assert seen[0][-2:] == ["--threads", "12"]
-    assert seen[1][-2:] == ["--threads", "8"] and seen[2][-2:] == ["--threads", "32"]
+    assert seen[-1][-2:] == ["--threads", "32"]
 
 
 def test_cpu_runs_never_fall_back_to_the_servers_single_thread(monkeypatch):

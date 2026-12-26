@@ -561,6 +561,41 @@ out(verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()], war
     assert "Visual Studio" not in got["warnings"][0]
 
 
+@pytest.mark.parametrize("helper", [False, True])
+def test_a_refusal_says_what_to_set_and_how_to_get_the_signed_helper(helper):
+    got = _run(
+        _REFUSED_TRITON
+        + f"""
+import importlib.util
+found = importlib.util.find_spec
+importlib.util.find_spec = lambda name, *a: {helper} if name == "unsloth_triton_helper" and {helper} else (
+    None if name == "unsloth_triton_helper" else found(name, *a))
+before = guard.precision_blocked_reason()
+guard.ensure_triton_builds()
+from core.inference import diffusion
+from core.inference.diffusion_auto_policy import precision_refusal_message
+target = types.SimpleNamespace(backend = "cuda", device = "cuda", dtype = torch.bfloat16, supports_default_torch_compile = True)
+reason = diffusion._pipeline_quant_uncompilable_reason(target, None, None, model_kind = "pipeline")
+out(before = before, warnings = records,
+    refused = precision_refusal_message("transformer_quant", "int8", reason, off_label = "Off to run the checkpoint as-is"))
+"""
+    )
+    assert got["before"] is None and len(got["warnings"]) == 1
+    warning, refused = got["warnings"][0], got["refused"]
+    assert "still work, only slower, with Precision (Advanced settings) on Auto" in warning
+    assert "INT8" in warning and "restart Studio" in warning
+    assert refused.startswith(
+        "transformer_quant='int8' could not be used: "
+    )  # the page's toast looks for this
+    assert (
+        "Smart App Control blocked" in refused
+        and "Set Precision (Advanced settings) to Auto" in refused
+    )
+    for text in (warning, refused):
+        assert ("unsloth studio update" in text) is not helper
+        assert ("Wait a while" in text) is helper
+
+
 def test_image_training_asks_before_its_first_step():
     got = _run(
         _REFUSED_TRITON

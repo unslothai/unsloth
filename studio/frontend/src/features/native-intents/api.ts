@@ -102,10 +102,6 @@ export async function revealPathToken(token: string): Promise<void> {
   return invokeNative<void>("reveal_path_token", { token });
 }
 
-export async function openPathToken(token: string): Promise<void> {
-  return invokeNative<void>("open_path_token", { token });
-}
-
 // Tauri validates that the path is a real directory.
 export async function openModelsDir(path: string): Promise<void> {
   return invokeNative<void>("open_models_dir", { path });

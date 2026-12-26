@@ -6,7 +6,7 @@
 /** Single `$` is too common in prose to treat as math. */
 const NEEDS_MATH = /\$\$|\\\(|\\\[/;
 // Both fence styles reach the renderer as mermaid. Unanchored on purpose: over-matching is cheap.
-const NEEDS_MERMAID = /(?:`{3,}|~{3,})[ \t]*mermaid\b/;
+const NEEDS_MERMAID = /(?:`{3}|~{3})[ \t]*mermaid\b/;
 
 export const MAX_HIGHLIGHT_CHARS = 20_000;
 

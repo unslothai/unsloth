@@ -66,7 +66,7 @@ pub fn is_server_document_attachment(path: &Path) -> bool {
         .iter()
         .any(|ext| has_extension(path, ext))
 }
-/// OpenDocument files the chat composer parses directly rather than indexing as RAG sources.
+/// OpenDocument files the chat composer reads into the message rather than indexing as RAG sources.
 pub const OPEN_DOCUMENT_ATTACHMENT_EXTS: &[&str] = &["ods", "odt"];
 pub const RTF_ATTACHMENT_EXTS: &[&str] = &["rtf"];
 /// Keep in sync with `open-document-accept.ts`.

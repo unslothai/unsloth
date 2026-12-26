@@ -67,7 +67,9 @@ def test_unsupported_type_is_refused(rag_home):
     assert _uploads_left() == []
 
 
-@pytest.mark.parametrize("name", ["broken.doc", "broken.docm", "broken.epub"])
+@pytest.mark.parametrize(
+    "name", ["broken.doc", "broken.docm", "broken.epub", "broken.odt", "broken.rtf"]
+)
 def test_damaged_document_is_422_and_cleaned_up(rag_home, name):
     with pytest.raises(HTTPException) as exc:
         rag_routes.extract_text(_upload(name, b"not a document"), subject = "owner")

@@ -21,11 +21,12 @@ decode is built by a child after the decode goes quiet; a GPU fault in that chil
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 ENABLE_ENV = "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D"
@@ -931,7 +932,7 @@ def _kick(logger: Any = None) -> bool:
         with _PB_LOCK:
             _PB["timer"] = None
             logger = logger or _PB.get("logger")
-            if _PB.get("live") or not _PENDING:
+            if _PB.get("held") or _PB.get("live") or not _PENDING:
                 return False
             device = next(iter(_PENDING.values()))["device"]
             free, _total = torch.cuda.mem_get_info(device)
@@ -975,6 +976,37 @@ def _kick(logger: Any = None) -> bool:
                 "diffusion.rocm_triton_conv3d: prebuild skipped (%s: %s)", type(exc).__name__, exc
             )
         return False
+
+
+@contextlib.contextmanager
+def hold_builds(tight: bool) -> Iterator[None]:
+    """Around a clip whose load only just fits: no child runs beside it. One started during LTX-2.5's first decode on
+    a 64 GB Ryzen AI Max took about 0.6 GB of the last memory: the decode ran out and moved the model to RAM and back.
+    The variants wait, on MIOpen, and are built once the clip is done."""
+    if not tight:
+        yield
+        return
+    with _PB_LOCK:
+        _PB["held"] = True
+        live = bool(_PB.get("live"))
+    try:
+        if live:
+            from . import diffusion_vae_prebuild
+            diffusion_vae_prebuild.cancel_all(
+                "video"
+            )  # what it finished stays; the decode asks for the rest again
+        yield
+    finally:
+        with _PB_LOCK:
+            _PB["held"] = False
+            waiting = bool(_PENDING)
+        if waiting:
+            try:
+                import torch
+                torch.cuda.empty_cache()  # the clip's cache is not free for the child
+            except Exception:  # noqa: BLE001 - a prebuild, never a failed clip
+                pass
+            _arm_timer()
 
 
 def _oom_report_path(manifest: Optional[str]) -> Optional[str]:

@@ -356,7 +356,7 @@ def test_xpu_takes_priority_over_mlx_when_both_available(spoof_hardware):
 # Safe because multi-GPU uses "balanced" and single-GPU runs in a narrowed worker.
 
 
-def _loader_device_map_helpers():
+def _loader_device_map_helpers(monkeypatch):
     """Reads loader_utils via ast, not import, since importing it pulls the CUDA chain the spoofs mimic."""
     import ast as _ast
 
@@ -398,10 +398,8 @@ def _loader_device_map_helpers():
                 "_SIZE_UNITS",
             ):
                 exec(_ast.get_source_segment(source, node), namespace)
-        sys.modules.pop("unsloth_zoo.device_map_planner", None)
-        sys.modules["unsloth_zoo.device_map_planner"] = types.ModuleType(
-            "unsloth_zoo.device_map_planner"
-        )
+        name = "unsloth_zoo.device_map_planner"
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
         return namespace
 
     return build
@@ -430,7 +428,7 @@ def test_studio_placement_survives_the_loader_opt_in(
 
     # The worker narrows CUDA_VISIBLE_DEVICES before torch initialises.
     visible = len(gpu_ids) if gpu_ids else 1
-    loader = _loader_device_map_helpers()(visible)
+    loader = _loader_device_map_helpers(monkeypatch)(visible)
 
     resolved = loader["resolve_unsloth_device_map"](
         loader["requested_device_map"](device_map), "unsloth/Qwen3-0.6B"
