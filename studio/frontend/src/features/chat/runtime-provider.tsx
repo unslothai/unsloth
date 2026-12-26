@@ -313,10 +313,13 @@ import {
 import {
   answeringCheckpoint,
   buildTitleRequest,
-  fallbackTitleFromUserText,
   requestTitle,
   titleCheckpoint,
 } from "./utils/chat-title";
+import {
+  shortTitleFromUserText,
+  toTitleCaseTitle,
+} from "./utils/title-case";
 import { noteMessagesStored, syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
 import {
   ImageInputUnavailableError,
@@ -2309,17 +2312,19 @@ function createStudioDbAdapter(
     );
     const defaultTitle = "New Chat";
 
-    async function persistTitle(title: string): Promise<void> {
+    async function persistTitle(title: string): Promise<string> {
+      const cased = toTitleCaseTitle(title);
       await ensureStoredChatThread(remoteId, thread);
-      await updateStoredChatThread(remoteId, { title });
-      if (!pairId) return;
+      await updateStoredChatThread(remoteId, { title: cased });
+      if (!pairId) return cased;
       const paired = (await listStoredChatThreads({ pairId })).find(
         (t) => t.id !== remoteId,
       );
       if (paired) {
         await ensureStoredChatThread(paired.id, paired);
-        await updateStoredChatThread(paired.id, { title });
+        await updateStoredChatThread(paired.id, { title: cased });
       }
+      return cased;
     }
 
     if (!thread) {
@@ -2346,9 +2351,7 @@ function createStudioDbAdapter(
     );
 
     if (!autoTitle) {
-      const title = fallbackTitleFromUserText(userText);
-      await persistTitle(title);
-      return title;
+      return await persistTitle(shortTitleFromUserText(userText));
     }
 
     const key = pairId ? `pair:${pairId}` : `thread:${remoteId}`;
@@ -2386,10 +2389,9 @@ function createStudioDbAdapter(
           ),
           userText,
           assistantText,
-        })) || fallbackTitleFromUserText(userText);
+        })) || shortTitleFromUserText(userText);
 
-      await persistTitle(title);
-      return title;
+      return await persistTitle(title);
     } finally {
       inflightTitleByKey.delete(key);
     }
