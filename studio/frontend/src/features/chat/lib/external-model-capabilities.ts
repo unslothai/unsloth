@@ -145,8 +145,9 @@ export function withNewerChoices(
   if (live.params.checkpoint !== checkpoint) return patch;
   return {
     ...patch,
-    toolsEnabled: live.toolsEnabled,
-    codeToolsEnabled: live.codeToolsEnabled,
+    toolsEnabled: live.pillsUnderResearch?.toolsEnabled ?? live.toolsEnabled,
+    codeToolsEnabled:
+      live.pillsUnderResearch?.codeToolsEnabled ?? live.codeToolsEnabled,
     webFetchToolsEnabled: live.webFetchToolsEnabled,
     deepResearchEnabled: live.deepResearchEnabled,
     reasoningEnabled: live.reasoningEnabled,

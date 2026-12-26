@@ -14,7 +14,10 @@ register("./thread-sampling-resolver.mjs", import.meta.url);
 const { useChatRuntimeStore } = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
-const { buildExternalModelId } = await import(
+const { useExternalProvidersStore } = await import(
+  "../src/features/chat/stores/external-providers-store.ts"
+);
+const { buildExternalModelId, setProviderModelCapabilities } = await import(
   "../src/features/chat/external-providers.ts"
 );
 const { getExternalReasoningCapabilities } = await import(
@@ -29,23 +32,24 @@ const state = () => useChatRuntimeStore.getState();
 function pick(providerType: string, modelId: string, keepsChoices = false) {
   const checkpoint = buildExternalModelId("conn", modelId);
   state().setCheckpoint(checkpoint, null);
+  const provider = {
+    id: "conn",
+    providerType,
+    name: "Connection",
+    baseUrl: "",
+    models: [modelId],
+    createdAt: 0,
+    updatedAt: 0,
+  };
   const patch = externalModelCapabilities({
     checkpoint,
-    provider: {
-      id: "conn",
-      providerType,
-      name: "Connection",
-      baseUrl: "",
-      models: [modelId],
-      createdAt: 0,
-      updatedAt: 0,
-    },
+    provider,
     modelId,
     reasoning: getExternalReasoningCapabilities(providerType, modelId),
     keepsChoices,
   });
   useChatRuntimeStore.setState(patch);
-  return { checkpoint, patch };
+  return { checkpoint, patch, provider };
 }
 
 beforeEach(() => {
@@ -108,4 +112,26 @@ test("applying a pick again after the load stops keeps what the user changed mea
 
   state().clearCheckpoint();
   assert.equal(withNewerChoices(applied, state(), checkpoint), applied);
+});
+
+test("reapplying a pick during Deep Research keeps the tools it paused", (t) => {
+  const { providers } = useExternalProvidersStore.getState();
+  t.after(() => {
+    useExternalProvidersStore.setState({ providers });
+    setProviderModelCapabilities("openai", undefined);
+  });
+  setProviderModelCapabilities("openai", { "gpt-5.5": { studio_tools: true } });
+  const { checkpoint, patch, provider } = pick("openai", "gpt-5.5");
+  useExternalProvidersStore.setState({ providers: [provider] });
+  state().setToolsEnabled(true);
+  state().setCodeToolsEnabled(true);
+  state().setDeepResearchEnabled(true);
+  const tools = () => [state().toolsEnabled, state().codeToolsEnabled];
+  assert.deepEqual(tools(), [false, false]);
+
+  useChatRuntimeStore.setState(withNewerChoices(patch, state(), checkpoint));
+  assert.equal(state().deepResearchEnabled, true);
+  assert.deepEqual(tools(), [false, false]);
+  state().setDeepResearchEnabled(false);
+  assert.deepEqual(tools(), [true, true]);
 });
