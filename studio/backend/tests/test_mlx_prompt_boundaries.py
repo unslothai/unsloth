@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prompt reuse for models whose KV cache cannot be rewound: a sliding window (gpt-oss, Gemma 3)
-or recurrent state (LFM2, Qwen3-Next). Real mlx-lm model classes with tiny random weights, on any MLX device.
-
-Run as a script it prints the reused token counts and prefill times of one long chat."""
-
 from __future__ import annotations
 
 import sys
@@ -124,7 +119,6 @@ def _model(kind):
 
 
 def _tokenizer():
-    """Token ids are the text."""
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import PreTrainedTokenizerFast
 
@@ -155,7 +149,6 @@ def _alone(
     n = 12,
     stop_after = None,
 ):
-    """(reply ids, reused prompt tokens) through the single-reply route."""
     stream = backend.generate_completion(prompt, temperature = 0.0, max_new_tokens = n)
     text = ""
     for count, snapshot in enumerate(stream, 1):
@@ -174,7 +167,6 @@ def _batched(
     n = 12,
     stop_after = None,
 ):
-    """The same through the resident batch, which a chat takes by default."""
     session, text, stats, steps = _TextBatchSession(backend, width = 2, owns_model = True), "", None, 0
     try:
         session.admit({"prompt_ids": prompt, "temperature": 0.0, "max_new_tokens": n}, "row")
@@ -195,7 +187,6 @@ def _batched(
 
 @pytest.fixture(params = [_alone, _batched], ids = ["alone", "batched"])
 def turn(request, monkeypatch):
-    # Not what is under test, and the optional zoo hooks only warn without it.
     monkeypatch.setattr(
         MLXInferenceBackend, "_generation_scopes", lambda *_a, **_k: mlx_inference.nullcontext()
     )
@@ -226,12 +217,12 @@ def test_a_chat_keeps_the_prompt_it_read(kind, turn):
     # The template renders the reply differently: thinking dropped, a tool call reformatted.
     second = first + _ids(9, 2) + _ids(20, 3)
     check(second, 499)
-    check(second, len(second) - 1)  # regenerated
-    check(second[:-10] + _ids(12, 4), 499)  # the last message edited
-    check(first + reply + _ids(5, 5), 512)  # rendered as sampled
+    check(second, len(second) - 1)
+    check(second[:-10] + _ids(12, 4), 499)
+    check(first + reply + _ids(5, 5), 512)
     third = second + _ids(300, 6)
     check(third, len(second) - 1)
-    check(second + _ids(30, 7), len(second) - 1)  # back on the older branch
+    check(second + _ids(30, 7), len(second) - 1)
     # What opened the reply is rendered differently too: the last whole chunk clear of it serves.
     check(third[:-3] + _ids(40, 8), len(second) - 1 + STEP)
     check(_ids(40, 9), 0)
@@ -317,7 +308,6 @@ def test_a_cache_that_rewinds_records_nothing(turn, monkeypatch):
     prompt = _ids(500, 1)
     turn(backend, prompt)
     assert turn(backend, prompt + _ids(20, 2))[1] == len(prompt)
-    # A chat its window still holds whole rewinds as before.
     backend = _backend("gpt_oss")
     turn(backend, prompt[:40], n = 5)
     assert turn(backend, prompt[:30] + _ids(5, 2), n = 5)[1] == 30
@@ -344,7 +334,6 @@ def test_a_window_the_load_pinned_is_still_refused():
 
 
 def test_a_prompt_stopped_inside_the_window_still_rewinds():
-    """What the cache holds decides, not the longer prompt it was meant to read."""
     history = _MLXPromptCacheHistory(6, 1 << 30)
     ring, rows = mlx_cache.RotatingKVCache(max_size = WINDOW), mx.zeros((1, 1, 40, 4))
     ring.update_and_fetch(rows, rows)
@@ -420,11 +409,9 @@ def test_snapshots_stay_inside_the_prompt_cache_budget(kind, turn, monkeypatch):
         turn(backend, _ids(600, chat))
         held()
     assert 0 < max(used) <= budget
-    # The newest chat is served, the oldest was evicted.
     assert turn(backend, _ids(600, 7) + _ids(9, 50))[1] == 599
     assert turn(backend, _ids(600, 0) + _ids(9, 50))[1] == 0
 
-    # A prompt over the whole budget is held for its next turn only.
     backend = _backend(kind, one_chat // 2)
     turn(backend, prompt)
     assert backend._prompt_cache_history._snapshots.nbytes <= one_chat // 2
@@ -443,8 +430,6 @@ def test_a_large_state_keeps_fewer_snapshots_but_every_live_chat(kind, chats, mo
     )
 
     def held(state_budget, opening):
-        """Snapshots left after chats that answer together; ``opening`` tokens end each prompt and
-        are rendered differently once the reply is history."""
         monkeypatch.setattr(mlx_inference, "PROMPT_SNAPSHOT_STATE_BYTES", state_budget)
         backend = _backend(kind)
         prompts, last = [_ids(500, chat) for chat in range(chats)], [0] * chats
@@ -466,7 +451,6 @@ def test_a_large_state_keeps_fewer_snapshots_but_every_live_chat(kind, chats, mo
                 session._held.close()
         return len(backend._prompt_cache_history._snapshots)
 
-    # One byte: every state is larger than its share.
     assert held(1, 0) <= 4 * chats and held(1, 4) <= 4 * chats
     assert held(1 << 30, 0) > 4 * chats or chats == 4
 
@@ -474,14 +458,12 @@ def test_a_large_state_keeps_fewer_snapshots_but_every_live_chat(kind, chats, mo
 @pytest.mark.parametrize("rewritten", [False, True], ids = ["as_sampled", "rewritten"])
 @pytest.mark.parametrize("kind", ["lfm2", "qwen3_next"])
 def test_chats_that_take_turns_are_served_as_often_as_before(kind, rewritten, turn, monkeypatch):
-    """With room for six large states, as for Granite 4 H Micro: a chat's older snapshots go before
-    another chat does, so as many chats are served as by the six whole caches kept before."""
+    """Room for six large states, as for Granite 4 H Micro: as many chats served as six whole caches."""
     system = _ids(300, 99)
     cold = mlx_cache.make_prompt_cache(_model(kind))
     _model(kind)(mx.array([_ids(500, 0)]), cache = cold)
     state = cache_entries_nbytes([e for e in cold if type(e) is not mlx_cache.KVCache])
     monkeypatch.setattr(mlx_inference, "PROMPT_SNAPSHOT_STATE_BYTES", 7 * state - 1)
-    # Whole caches served no rewritten reply at all.
     expected = {1: 1, 2: 2, 3: 3, 6: 0, 8: 0} if rewritten else {1: 1, 2: 2, 3: 3, 6: 6, 8: 0}
     for chats, count in expected.items():
         backend = _backend(kind)
@@ -497,8 +479,6 @@ def test_chats_that_take_turns_are_served_as_often_as_before(kind, rewritten, tu
 
 
 def _long_chat(turn, backend, chat, rewrites):
-    """[(turn, prompt, reused)] of one chat: four turns with a tool round, a regenerate, an edit of
-    the second message and a new first message. ``rewrites``: every reply loses its beginning."""
     turns = []
 
     def ask(name, prompt):
@@ -513,7 +493,7 @@ def _long_chat(turn, backend, chat, rewrites):
     history = ask("2", history + user(1))
     history = ask("3", history + user(2))
     if not rewrites:
-        history = history[:-12] + user(9, 12)  # The template writes the tool call its own way.
+        history = history[:-12] + user(9, 12)
     history = ask("tool", history + user(3)) + user(4)
     ask("4", history)
     ask("4 again", history)
@@ -523,8 +503,6 @@ def _long_chat(turn, backend, chat, rewrites):
 
 
 def test_an_edit_reuses_what_whole_caches_did(turn, monkeypatch):
-    """Room for six large states, as for Granite 4 H Micro. ``before`` is what the six whole caches
-    kept without snapshots reused."""
     backend = _backend("lfm2")
     cold = mlx_cache.make_prompt_cache(backend._model)
     backend._model(mx.array([_ids(500, 0)]), cache = cold)
@@ -538,8 +516,6 @@ def test_an_edit_reuses_what_whole_caches_did(turn, monkeypatch):
 
 @pytest.mark.parametrize("kind", ["gpt_oss", "gemma3"])
 def test_a_long_chat_leaves_no_copy_of_its_rows_per_turn(kind, turn, monkeypatch):
-    """Where the window slides nothing was kept before, so what stays between turns is bounded: the
-    last chat, and beside it ``PROMPT_SNAPSHOT_STATE_BYTES`` with its KV rows."""
     backend = _backend(kind)
     turn(backend, _ids(1600, 0))
     history = backend._prompt_cache_history
@@ -556,14 +532,12 @@ def test_a_long_chat_leaves_no_copy_of_its_rows_per_turn(kind, turn, monkeypatch
     for chat in range(1, 3):
         turns = _long_chat(turn, backend, chat, True)
         for name, prompt, cached in turns:
-            # All but what is new since the prompt it goes on from.
             assert cached >= (0 if name in ("1", "new") else len(prompt) - 45), (chat, name)
     assert max(held) <= share + 1.2 * one_chat
 
 
 @pytest.mark.parametrize("grows", [True, False], ids = ["next_turns", "same_length"])
 def test_notes_on_a_chat_do_not_grow_with_its_turns(grows):
-    """No limit on the snapshots covers them: a long tool loop left one more token list per turn."""
     import pickle
 
     history, ids = _MLXPromptCacheHistory(6, 1 << 30), _ids(400, 1)
@@ -573,7 +547,6 @@ def test_notes_on_a_chat_do_not_grow_with_its_turns(grows):
         history.insert("k", ids, [ring])
         ids = (ids if grows else ids[:-20]) + _ids(20, step)
     assert len(history._chats) == 1
-    # Its own tokens and a few numbers for each turn.
     assert len(pickle.dumps(history._chats)) < 4 * len(ids) + 60 * 40
 
 

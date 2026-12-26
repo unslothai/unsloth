@@ -772,7 +772,7 @@ def publish_skeletons(
     owned = False,
 ):
     """``banked`` filled from one exact copy per ``final`` layer; drops what ``final`` lost.
-    ``owned``: ``final`` was itself just copied out of a batch, so its whole layers serve as they are."""
+    ``owned``: ``final`` was just copied out of a batch, so its whole layers serve as they are."""
     import mlx.core as mx
 
     moved = {i for _n, entries, _r in banked for i, e in enumerate(entries) if _moved(e)}
@@ -824,7 +824,6 @@ def _store_published(
     carried = (),
     lineage = False,
 ):
-    """Store ``publish_skeletons``' snapshots, shortest first; ``moves`` lists each one's moved layers."""
     stored = False
     for n, entries, is_replay in sorted(banked, key = lambda item: item[0]):
         ids, taken = token_ids[:n], id(entries) in carried
@@ -1215,7 +1214,6 @@ class VLMPromptSnapshotStore:
         token_ids,
         include_held = True,
     ):
-        """``key``'s snapshots along ``token_ids`` as (length, entries), longest first."""
         items = {**self._entries, **(self._held._entries if include_held and self._held else {})}
         return sorted(
             (
@@ -4662,12 +4660,9 @@ def _kv_quant_status(
 
 PROMPT_CACHE_MEMORY_FRACTION = 0.15
 PROMPT_CACHE_FALLBACK_BYTES = 2 * 1024**3
-# A turn keeps up to three snapshots that share their KV rows, and a tool loop is many turns: the
-# byte budget is the bound, not their count.
 PROMPT_SNAPSHOT_ENTRIES = 24
-# Recurrent state and slid windows are copied for each snapshot (about 80 MB for Granite 4 H, 3 MB
-# for gpt-oss 20B): keep as many as fit here, but the last turn of every chat answered at once.
-# Where a window slides, also the most that chats beside those may hold, KV rows included.
+# Room for about six Granite 4 H recurrent states (~80 MB each). Where a window slides, also the
+# most that idle chats may hold, KV rows included.
 PROMPT_SNAPSHOT_STATE_BYTES = 512 * 1024**2
 # Longer than what a template appends to open the reply ("<|im_start|>assistant\n<think>\n").
 GENERATION_PROMPT_TOKENS = 64
@@ -4739,21 +4734,18 @@ def _kv_prefix_coverage(cache, wrapped = lambda window: False):
 
 
 class _PromptBoundaries:
-    """One prompt's snapshots at chunk ends its prefill makes anyway, for a cache whose layers
-    cannot be rewound to them later: the last end, and the last one clear of the generation
-    prompt, which a template may render differently once the reply is history."""
+    """Snapshots at chunk ends the prefill makes anyway: the last, and the last one clear of the
+    generation prompt, which a template may render differently once the reply is history."""
 
     def __init__(self, history, cached, rows):
         self._history, self._cached = history, cached
         self._keeps = functools.partial(_owner_eligible, rows = rows, converts = False)
         self._last = 0
-        # Where the last token of the prompt starts, once known.
         self.prompt_n = 0
         self.banked = []
         self.nbytes = 0
 
     def reached(self, done, total, cache):
-        """After each prefill chunk; ``cache`` answers with the cache it left."""
         size, self._last, left = done - self._last, done, total - done
         if done <= 0 or not (left == 1 or left >= GENERATION_PROMPT_TOKENS > left - size):
             return
@@ -4780,22 +4772,18 @@ class _PromptBoundaries:
 
 
 class _SnapshotChat:
-    """The snapshots of one chat: up to three of its last turn (the whole turn, its prompt, the
-    prompt clear of what opened the reply) and the one that served each turn before it. By hash:
-    most are long evicted, and no limit covers a token list kept here for each."""
+    """One chat's snapshots by hash: most are long evicted, and no limit covers their token lists."""
 
     def __init__(self, key, tokens, lengths, prompt_n, turn):
         self._key, self._tokens, self._prompt_n, self._turn = key, tokens, prompt_n, turn
         self._last = {self._name(n): n for n in lengths}
         self._before = {}
-        # Which of its last turn's snapshots this chat's next turn is known to continue.
         self._continues = None
 
     def _name(self, n):
         return hash((self._key, tuple(self._tokens[:n])))
 
     def continued_by(self, key, tokens):
-        """Whether ``tokens`` repeat the last prompt, but for what opened the reply."""
         n = max(self._prompt_n - GENERATION_PROMPT_TOKENS, self._prompt_n // 2)
         return key == self._key and tokens[:n] == self._tokens[:n]
 
@@ -4818,13 +4806,11 @@ class _SnapshotChat:
                 return
 
     def ranks(self, live = False):
-        """{hash of a snapshot: (how soon it may go, age)}, lowest last. Whole turns were all that
-        was kept before, so they come first, with the prompt a ``live`` chat is known to continue."""
+        """{hash of a snapshot: (how soon it may go, age)}, lowest last."""
         ranks = dict(self._before)
         for name, n in self._last.items():
             kind = self._kind(n)
             ranks[name] = (kind + (kind > 0 and self._continues is not None), -self._turn)
-        # Where the last turn left no such snapshot, an earlier one serves.
         needed = [name for name, n in self._last.items() if self._kind(n) == self._continues]
         needed = needed or [*self._before][-1:]
         if self._continues and needed:
@@ -4854,21 +4840,17 @@ class _MLXPromptCacheHistory:
         self._oversized = None
         self._newest = None
         self._lent = None
-        # Prefixes of a cache that cannot be rewound: a slid window or recurrent state.
         self._snapshots = VLMPromptSnapshotStore(max_bytes, PROMPT_SNAPSHOT_ENTRIES)
         self._recording = weakref.WeakSet()
         self._most_at_once = 1
         self._max_entries = max_entries
-        # One for each chat the snapshots serve, the last answered at the end.
         self._chats, self._turns = [], 0
 
     def coverage(self, cache):
-        """As ``_kv_prefix_coverage``, past the model's own windows: a cold prefill slides those
-        the same way. One ``max_kv_size`` bounds loses rows a cold prefill would keep."""
+        """Past the model's own windows too. One ``max_kv_size`` bounds lost rows a cold prefill keeps."""
         return _kv_prefix_coverage(cache, lambda window: window != self._max_kv_size)
 
     def _stuck(self, cache, rows):
-        """Whether ``cache`` cannot be rewound once it holds ``rows``, yet serves a longer prompt."""
         stuck = False
         for entry in _flatten_kv_entries(cache):
             window = getattr(entry, "max_size", None)
@@ -4881,7 +4863,6 @@ class _MLXPromptCacheHistory:
         return stuck
 
     def record(self, cache, cached, rows):
-        """The recorder for a turn whose cache may reach ``rows`` and be stuck there, else None."""
         if not self._stuck(cache, rows):
             return None
         recorder = _PromptBoundaries(self, cached, rows)
@@ -4890,7 +4871,6 @@ class _MLXPromptCacheHistory:
         return recorder
 
     def make_room(self, nbytes):
-        """Whether ``nbytes`` more fit the budget once what must go for them has gone."""
         if nbytes + sum(turn.nbytes for turn in self._recording) > self._max_bytes:
             return False
         self._fit(self._snapshots, self._lru, nbytes = nbytes)
@@ -4901,8 +4881,6 @@ class _MLXPromptCacheHistory:
         *stores,
         nbytes = 0,
     ):
-        """The LRU, the snapshots and the turns still recording live inside one budget: evict from
-        ``stores``, in that order, until ``nbytes`` more fit it."""
         recording = sum(turn.nbytes for turn in self._recording)
         for store in stores:
             over = self._lru.nbytes + self._snapshots.nbytes + recording + nbytes - self._max_bytes
@@ -4910,7 +4888,6 @@ class _MLXPromptCacheHistory:
                 store.trim_to(n_bytes = max(store.nbytes - over, 0))
 
     def _remember(self, key, tokens, lengths, prompt_n):
-        """Note the turn whose snapshots, longest first, are ``lengths``, as its chat's last one."""
         self._turns += 1
         chat = _SnapshotChat(key, tokens, lengths, prompt_n, self._turns)
         for last in reversed(self._chats):
@@ -4921,15 +4898,13 @@ class _MLXPromptCacheHistory:
         self._chats.append(chat)
 
     def _thin(self, count, slides):
-        """Down to ``count`` snapshots, then to as many whole caches as the LRU keeps, and where a
-        window ``slides`` (nothing was kept before) to the bytes the chats not answered now may hold."""
+        """Thin to ``count``, then to the LRU's entry limit; a sliding window also caps bytes of idle chats."""
         store = self._snapshots
         idle, live = self._chats[: -self._most_at_once], self._chats[-self._most_at_once :]
         ranks = {}
         for chat in self._chats:
             for name, rank in chat.ranks(chat in live).items():
                 ranks[name] = min(rank, ranks.get(name, rank))
-        # What no chat continues has no rank and goes first.
         worst = sorted(store._entries, key = lambda i: ranks.get(hash(i), (9, 0)), reverse = True)
         store.drop(worst[: max(len(worst) - count, 0)])
 
@@ -4954,7 +4929,6 @@ class _MLXPromptCacheHistory:
         compact_sliding_windows(cache)
         covered = self.coverage(cache)
         classes = _kv_classes()
-        # What every snapshot copies.
         state = cache_entries_nbytes(
             [
                 entry
@@ -4964,7 +4938,6 @@ class _MLXPromptCacheHistory:
         )
         final = None
         if covered is not None and 0 < covered <= len(tokens):
-            # The turn is over, so its own entries are kept, less the rows the boundaries share.
             final = [
                 copy.copy(entry)
                 if type(entry) in classes[0] + classes[1] and _rows_in_order(entry, classes)
@@ -5003,7 +4976,7 @@ class _MLXPromptCacheHistory:
         self._remember(
             key, tokens, sorted({n for n, _, _ in banked}, reverse = True), prompt_n or len(tokens)
         )
-        # Up to three a turn, beside the one it continued.
+        # Four per answering chat: a turn's three snapshots and the one it continued.
         self._thin(
             max(4 * self._most_at_once, PROMPT_SNAPSHOT_STATE_BYTES // max(state, 1)),
             slides = any(getattr(e, "max_size", None) for e in _flatten_kv_entries(cache)),
@@ -5155,8 +5128,7 @@ class _MLXPromptCacheHistory:
     ):
         banked = boundaries.take() if boundaries is not None else []
         covered = self.coverage(cache)
-        # By what the cache holds, so a restored one lands here too. Not the LRU: it trims what it
-        # holds, and its copies of one chat share no rows.
+        # By what the cache holds (a restored one too), not the LRU: it would trim it, and its copies share no rows.
         if covered is not None and self._stuck(cache, covered):
             prompt_n = boundaries.prompt_n if boundaries is not None else 0
             self._insert_snapshots(key, list(tokens), cache, banked, prompt_n, owned)
@@ -5212,7 +5184,6 @@ class _MLXPromptCacheHistory:
         key, tokens, prompt_n = self._newest
         stored = self._snapshots.prefixes_of(key, tokens, include_held)
         if stored and stored[0][0] == len(tokens):
-            # The whole turn, then the longest prefix clear of its generation prompt.
             clear = [item for item in stored[1:] if item[0] <= prompt_n - GENERATION_PROMPT_TOKENS]
             kept = [stored[0], *(clear or stored[-1:])[:1]]
             if (
@@ -5221,7 +5192,7 @@ class _MLXPromptCacheHistory:
                 > _resume_save_max_bytes()
             ):
                 kept = kept[:1]
-            # Restored in this order: the whole turn last, so it is the newest again.
+            # The whole turn last: restored in this order, it is the newest again.
             return [(key, tokens[:n], entries, False) for n, entries in reversed(kept)]
         held = self._oversized
         if include_held and held is not None and held[0] == key and held[1] == tokens:
@@ -6579,8 +6550,7 @@ class _TextBatchSession:
             return_prompt_caches = event.finish_reason is None,
         )
         try:
-            # The reply is whole: keeping its cache copies its rows, which must not hold it back
-            # or count as writing time.
+            # First: keeping the cache copies its rows, which would delay the reply.
             yield from self._retire(row, cancelled = False)
         finally:
             self.backend._bank_row_cache(
@@ -7666,7 +7636,6 @@ class MLXInferenceBackend:
         return rest, cache, key, tokens, len(tokens) - len(rest)
 
     def _prompt_boundaries(self, key, tokens, cache, cached, max_new_tokens):
-        """What records this turn's prompt boundaries, None where the finished cache rewinds."""
         history = self._prompt_cache_history
         if history is None or key is None or not tokens or not isinstance(cache, list):
             return None

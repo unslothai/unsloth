@@ -5094,7 +5094,6 @@ def test_mlx_prompt_cache_only_stores_verifiable_prefix_coverage(monkeypatch):
     for unsafe in (wrapped, slid):
         history.insert("key", list(range(30)), [unsafe])
     assert "key" not in history._lru.entries
-    # The LRU trims what it holds, which a slid window cannot take: it serves longer prompts only.
     assert [len(ids) for _key, ids in history._snapshots._entries] == [30]
     assert history.fetch(object(), "key", list(range(30)))[1] == list(range(30))
     assert history.fetch(object(), "key", list(range(31)))[1] == [30]
@@ -5163,7 +5162,6 @@ def test_mlx_prompt_cache_covers_hybrid_recurrent_layouts(monkeypatch):
     assert "recurrent" not in history._lru.entries
 
     history.insert("hybrid", list(range(40)), hybrid)
-    # Kept, and never by the LRU, whose copies share no rows.
     assert "hybrid" not in history._lru.entries
     assert history.fetch(object(), "hybrid", list(range(40)))[1] == list(range(30, 40))
 
