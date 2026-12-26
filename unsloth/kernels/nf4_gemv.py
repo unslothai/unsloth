@@ -674,21 +674,15 @@ def _gemv_config(N: int, K: int, blocksize: int, capability, words_ok: bool, for
     return False, (-(-N // block_n),), block_n, block_k, num_warps
 
 
-# (compute capability, SMs) of the cards _one_row_tile was timed on and won: the T4 and the RTX 5060 Ti. A 5090 is
-# (12, 0) too, but with 170 SMs fewer, larger programs may lose there. RTX 4060 Ti: whole models gained nothing.
+# Keyed by (capability, SMs): a 5090 shares (12, 0) but has 170 SMs, where larger programs may lose.
+# RTX 4060 Ti left out: whole models gained nothing.
 _ONE_ROW_CARDS = {((7, 5), 40), ((12, 0), 36)}
-# UNSLOTH_NF4_ONE_ROW_TILE=0 keeps the tile of _gemv_config.
 _ONE_ROW_TILE = os.environ.get("UNSLOTH_NF4_ONE_ROW_TILE", "1") != "0"
 
 
 @functools.lru_cache(maxsize = None)
 def _one_row_tile(N, K, blocksize, card):
-    """(grid, BLOCK_N, BLOCK_K, num_warps) of the byte kernel for a single row of X on the cards it was timed on,
-    or None for _gemv_config's. A 2048 wide tile reads a 3072 wide row as 4096 columns.
-
-    One block's projections, CUDA graph replay from memory, error unchanged. RTX 5060 Ti, bf16: 25% to 29% less time
-    on Llama-3.2-3B, Qwen3-4B and Qwen3-14B, 16% on Qwen2.5-7B, 6% on Llama-3.1-8B. T4, fp16: 32% less on the first
-    two, 22% on Qwen2.5-7B, 9% on Qwen3-14B, the same on Llama-3.1-8B and Llama-3.2-1B."""
+    """(grid, BLOCK_N, BLOCK_K, num_warps) for one row on the cards it was timed on, or None for _gemv_config's."""
     if card not in _ONE_ROW_CARDS or not _TRITON_37 or N <= 512 or K < 1024 or blocksize > 512:
         return None
     block_n, block_k = (8, 512) if K % 1024 and K < 4096 else (4, 1024)

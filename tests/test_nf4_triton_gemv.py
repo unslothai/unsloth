@@ -67,7 +67,6 @@ TOL = {torch.float16: 2e-3, torch.bfloat16: 1.2e-2}
     ids = ["auto", "narrow", "one row", "bytes", "words"],
 )
 def kernel(request, monkeypatch):
-    # "narrow" forces the T4 / L4 large-weight config on this GPU, "one row" the tile of _ONE_ROW_CARDS.
     if request.param == "narrow":
         capability = torch.cuda.get_device_capability()
         monkeypatch.setattr(nf4_gemv, "_NARROW_CAPS", (capability,))
@@ -727,7 +726,6 @@ def test_eager_decode_route_matches_dequantize_matmul(shape, dtype, nested):
 
 @pytest.mark.parametrize("switch", [True, False], ids = ["on", "off"])
 def test_one_row_tile_is_for_one_row(switch, monkeypatch):
-    # A single row launches with the tile of _one_row_tile, a batch and the switched off kernel with _gemv_config's.
     monkeypatch.setattr(nf4_gemv, "_ONE_ROW_CARDS", {nf4_gemv._card(torch.cuda.current_device())})
     monkeypatch.setattr(nf4_gemv, "_ONE_ROW_TILE", switch)
     monkeypatch.setattr(nf4_gemv, "_TRITON_37", True)

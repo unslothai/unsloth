@@ -76,8 +76,6 @@ def test_rows_mma_split_k():
 
 @pytest.mark.parametrize("card", [((12, 0), 36), ((7, 5), 40)], ids = ["RTX 5060 Ti", "T4"])
 def test_one_row_tile(card, monkeypatch):
-    # One row on the cards it was timed on: 1024 wide tiles, or 512 wide ones of 8 output rows where 1024 does not
-    # divide a short K; every other card, short N, and Triton before 3.7 keep the tile of _gemv_config.
     tile = nf4_gemv._one_row_tile
     monkeypatch.setattr(nf4_gemv, "_TRITON_37", True)
     tile.cache_clear()
