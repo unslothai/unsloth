@@ -83,8 +83,8 @@ def test_the_full_ltx23_model_uses_its_own_recipe(ids, want):
 def test_the_video_page_seeds_the_same_ltx23_recipe():
     text = (_FRONTEND / "video/video-page.tsx").read_text(encoding = "utf-8")
     steps, guidance = vf.LTX23_DEV_DEFAULTS
-    assert f"const LTX23_DEV_GEN = {{ steps: {steps}, guidance: {guidance:g} }};" in text
-    assert 'if (row?.match === "ltx" && minor === 3) return LTX23_DEV_GEN;' in text
+    rule = 'if (row?.match === "ltx" && minor === 3) return '
+    assert f"{rule}{{ steps: {steps}, guidance: {guidance:g} }};" in text
 
 
 def test_images_page_table_matches_backend():

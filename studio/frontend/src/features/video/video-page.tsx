@@ -446,8 +446,6 @@ function showVideoFailureToast(error: string | null | undefined): boolean {
 // normalized like the backend's family matcher (separator runs become "-", plus a trailing "-"), so "Wan2_1-T2V-14B"
 // and "wan2.1_t2v_14b" hit the same row.
 const DEFAULT_GEN = { steps: 8, guidance: 1 };
-// Lightricks' recipe for the full LTX-2.3 model; LTX-2.0 keeps the "ltx" row.
-const LTX23_DEV_GEN = { steps: 30, guidance: 3 };
 
 const MODEL_DEFAULTS: Array<{ match: string; steps: number; guidance: number }> = [
   { match: "minimax-h3", steps: 20, guidance: 1 },
@@ -510,7 +508,8 @@ function defaultsFor(repoId: string, family?: string): { steps: number; guidance
         : id
     ).includes(d.match),
   );
-  if (row?.match === "ltx" && minor === 3) return LTX23_DEV_GEN;
+  // Lightricks' recipe for the full LTX-2.3 model; LTX-2.0 keeps the "ltx" row.
+  if (row?.match === "ltx" && minor === 3) return { steps: 30, guidance: 3 };
   return row ?? DEFAULT_GEN;
 }
 
