@@ -2389,7 +2389,65 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
                     if payload:
                         blocked |= _scan_blocked_shell_words(payload, posix = posix)
 
+    for payload in _git_exec_payloads(tokens):
+        blocked |= _scan_blocked_shell_words(payload, posix = posix)
+
     return blocked
+
+
+# git runs these values through sh and accepts any unambiguous prefix (`--upload-pa=`).
+_GIT_EXEC_OPTIONS = ("--upload-pack", "--receive-pack", "--exec")
+_GIT_EXEC_SHORT_OPTIONS = {"clone": "-u", "rebase": "-x"}
+_GIT_EXEC_CONFIG_RE = re.compile(
+    r"(?:(?P<shell>alias\.[^=]+|credential\.(?:[^=]+\.)?helper)=!"
+    r"|(?P<ssh>core\.sshcommand)="
+    r"|(?:core\.(?:pager|editor|askpass|fsmonitor)|pager\.[^=]+|sequence\.editor|diff\.external"
+    r"|remote\.[^=]+\.(?:uploadpack|receivepack))=)(?P<command>.+)",
+    re.IGNORECASE | re.DOTALL,
+)
+# Naming ssh as the ssh command is ordinary use, so only what follows it is screened.
+_LEADING_SSH_RE = re.compile(r"\s*(?:[\w./-]*/)?ssh(?=\s|$)")
+
+
+def _git_exec_payloads(tokens: "list[str]") -> "list[str]":
+    """The shell commands that git options, `-c` settings and ext:: URLs in ``tokens`` run."""
+    payloads: "list[str]" = []
+    in_git = False
+    subcommand = pending = ""
+    for token in tokens:
+        if _looks_like_separator(token):
+            in_git, subcommand, pending = False, "", ""
+            continue
+        if not in_git:
+            in_git = _token_command_base(token) in ("git", "git.exe")
+            continue
+        value = None
+        if pending:
+            option, pending, value = pending, "", token
+        elif token.startswith("--"):
+            option, attached, text = token.partition("=")
+            if len(option) > 3 and any(name.startswith(option) for name in _GIT_EXEC_OPTIONS):
+                if attached:
+                    value = text
+                else:
+                    pending = option
+        elif token == "-c" or (token and token == _GIT_EXEC_SHORT_OPTIONS.get(subcommand)):
+            pending = token
+        elif token.startswith("ext::"):
+            option, value = "ext::", token[len("ext::") :]
+        elif not subcommand and not token.startswith("-"):
+            subcommand = token.lower()
+        if value is None:
+            continue
+        if option == "-c":
+            setting = _GIT_EXEC_CONFIG_RE.fullmatch(value)
+            if setting is None:
+                continue
+            value = setting["command"]
+            if setting["ssh"]:
+                value = _LEADING_SSH_RE.sub("", value, count = 1)
+        payloads.append(value)
+    return payloads
 
 
 _SANDBOX_SITE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_site")
@@ -8509,6 +8567,11 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
         ):
             return True
         if _LISTENER_PY_MODULE_RE.search(text) or _LISTENER_BIN_AT_CMD_RE.search(text):
+            return True
+        if any(
+            _depth >= 3 or _terminal_is_high_risk(payload, _depth + 1)
+            for payload in _git_exec_payloads(tokens)
+        ):
             return True
         expect_command = True
         prefix_pending = False
@@ -21085,7 +21148,7 @@ def _check_signal_escape_patterns(code: str):
             if s is not None:
                 found |= _scan_blocked_shell_words(s)
             strs = _extract_strings_from_list(arg)
-            for s in strs:
+            for s in (*strs, *_git_exec_payloads(strs)):
                 found |= _scan_blocked_shell_words(s)
         return found
 
