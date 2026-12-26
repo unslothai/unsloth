@@ -199,6 +199,15 @@ export function patchIn(
   return true;
 }
 
+/** The model saw the picture on white, so `patched` is opaque: clear parts of `source` come back. */
+export function keepClear(patched: Uint8ClampedArray, source: Uint8ClampedArray, cover: Uint8ClampedArray): void {
+  for (let i = 0; i < source.length; i += 4) {
+    if (source[i + 3] === 255) continue;
+    if (cover[i + 3] === 0) for (let c = 0; c < 3; c++) patched[i + c] = source[i + c];
+    patched[i + 3] = source[i + 3];
+  }
+}
+
 const KEEP = "Keep everything else in the picture exactly the same.";
 
 export function describePrompt(text: string, marks: { drawn: boolean; pins: readonly Pin[] }): string {

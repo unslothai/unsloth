@@ -481,7 +481,8 @@ export default function ImageEditBar({
   };
   const eraseWith = (model: EditModel) => {
     void attempt(async () => {
-      const picture = onWhite(await read());
+      const source = await read();
+      const picture = onWhite(source);
       const key = keyColorFor(pixelsOf(picture));
       const image = toDataUrl(paintedOver(picture, erased, key));
       set({ mode: null });
@@ -494,7 +495,7 @@ export default function ImageEditBar({
           editRequest(target, { prompt: erasePrompt(key), title: name, image, width: picture.width, height: picture.height, galleryId }),
         finish: (made) =>
           swapFor(made, async () => ({
-            image: toDataUrl(erasedFrom(picture, await openPicture(await fetchGalleryBlob(made.url)), erased)),
+            image: toDataUrl(erasedFrom(source, await openPicture(await fetchGalleryBlob(made.url)), erased)),
             workflow: "erase",
             prompt: name,
             galleryId,

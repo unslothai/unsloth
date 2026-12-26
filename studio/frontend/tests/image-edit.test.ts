@@ -152,8 +152,18 @@ test("an edit sent while its model downloads runs once it loads, and stopping ne
   assert.equal(downloads.useEditDownload.getState().now, null);
 });
 
+test("an erase leaves the clear parts of a picture clear", () => {
+  const source = Uint8ClampedArray.from([9, 9, 9, 255, 0, 0, 0, 0, 40, 50, 60, 128, 7, 7, 7, 255]);
+  const patched = Uint8ClampedArray.from([9, 9, 9, 255, 255, 255, 255, 255, 147, 152, 157, 255, 80, 80, 80, 255]);
+  const cover = Uint8ClampedArray.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255]);
+  edit.keepClear(patched, source, cover);
+  assert.deepEqual([...patched], [9, 9, 9, 255, 0, 0, 0, 0, 40, 50, 60, 128, 80, 80, 80, 255]);
+  const bar = readSrc("features/images/edit-bar/image-edit-bar.tsx");
+  assert.match(bar, /erasedFrom\(source, /);
+});
+
 test("an edit finished after moving to another picture lands beside its own original", async () => {
-  type Shown = { key: string; madeFrom?: string };
+  type Shown = { key: string; galleryId?: string; madeFrom?: string };
   const { useImageViewerStore: viewer } = loadWithStubs<{
     useImageViewerStore: zustand.StoreApi<{
       images: Shown[];
@@ -181,6 +191,9 @@ test("an edit finished after moving to another picture lands beside its own orig
     "./edit-download": {},
     "./edit-models": {},
   });
+  viewer.getState().show([{ key: "image:g1", galleryId: "g1" }], 0);
+  viewer.getState().add("g1", { key: "image:g2" });
+  assert.deepEqual(viewer.getState().images.map(({ key, madeFrom }) => [key, madeFrom]), [["image:g1", undefined], ["image:g2", "image:g1"]]);
   viewer.getState().show([{ key: "a" }, { key: "b" }], 1);
   job.setEditHost({ key: "b", onEdited: (image, _show, from) => viewer.getState().add(from, { key: image.id }) });
   assert.ok(await job.keepCopy("a", {}));

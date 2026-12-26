@@ -397,11 +397,15 @@ export async function generateVideo(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  const unanswered = () =>
+    Object.assign(new Error("Studio did not answer in time."), { unslothTransportFailure: true });
   // Answers of a proxy or tunnel in front of Studio, which may have taken the clip all the same.
-  if ([502, 504, 520, 522, 524].includes(response.status)) {
-    throw Object.assign(new Error("Studio did not answer in time."), { unslothTransportFailure: true });
-  }
-  return parseJson(response);
+  if ([502, 504, 520, 522, 524].includes(response.status)) throw unanswered();
+  if (!response.ok) return parseJson(response);
+  // Taken, but the connection dropped before the answer was read.
+  return response.json().catch(() => {
+    throw unanswered();
+  });
 }
 
 /** `running`: the clips connections are making, beside whatever renders here. */
