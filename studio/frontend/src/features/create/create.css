@@ -42,9 +42,9 @@
   }
 }
 
-/* The fade under Chat's title, stop for stop (.chat-header-fade): shown once something has scrolled under the bar. */
+/* The fade under Chat's title, stop for stop (.chat-header-fade), but taller: the words here have pictures behind them. Shown once something has scrolled under the bar. */
 .create-top-fade {
-  height: calc(var(--create-top) + 28px * var(--ui-space-scale, 1));
+  height: calc(var(--create-top) + 48px * var(--ui-space-scale, 1));
   opacity: 0;
   transition: opacity 120ms ease-out;
   background: linear-gradient(
@@ -59,6 +59,22 @@
 }
 .create-top-fade[data-shown] {
   opacity: 1;
+}
+
+/* A narrow bar has room for the icons only, and shows that there are more past its edge. */
+@container composer (width < 44rem) {
+  .create-chips {
+    padding-right: calc(14px * var(--ui-space-scale, 1));
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+  .create-chips [data-chip-name] {
+    display: none;
+  }
+}
+@container composer (width < 30rem) {
+  .create-chips button > svg:last-child:not(:first-child) {
+    display: none;
+  }
 }
 
 .create-popover {

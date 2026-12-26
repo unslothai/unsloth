@@ -19,6 +19,7 @@ import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
 
 import { useCreateView } from "./create-store";
+import { SavePromptMenuItem } from "./save-prompt";
 import {
   addWallItemToProject,
   archiveFromWall,
@@ -94,9 +95,13 @@ export function WallTileMenu({
               Make a video
             </DropdownMenuItem>
             {leadingItems}
+            <SavePromptMenuItem item={item} />
           </>
         ) : (
-          leadingItems
+          <>
+            {leadingItems}
+            <SavePromptMenuItem item={item} />
+          </>
         )
       }
     />

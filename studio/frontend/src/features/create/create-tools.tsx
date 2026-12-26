@@ -29,7 +29,7 @@ const SURFACE =
 
 /** Goes on the pane that holds a ToolRail: under the top bar, with the room its wall or picture leaves beside it. */
 export const TOOL_RAIL_PANE =
-  "-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(68px*var(--ui-space-scale,1))]";
+  "-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(60px*var(--ui-space-scale,1))]";
 
 function ToolButtons({
   tools,
@@ -89,7 +89,7 @@ const RAIL_NAME =
 /** What the page can do, down its left side. A narrow pane, or a finger with nothing to hover, gets a ToolBar instead. */
 export function ToolRail({ label, dataTour, ...list }: ToolList) {
   return (
-    <div className="pointer-events-none absolute top-(--create-top) bottom-0 left-4 z-30 hidden items-center py-2 @[44rem]:tool-rail:flex">
+    <div className="pointer-events-none absolute top-(--create-top) bottom-0 left-[calc(16px*var(--ui-space-scale,1))] z-30 hidden items-center py-2 @[44rem]:tool-rail:flex">
       <div
         role="toolbar"
         aria-orientation="vertical"

@@ -7,11 +7,17 @@ import {
   COMPOSER_CARD,
   COMPOSER_CHIPS,
   COMPOSER_MODEL,
+  COMPOSER_MODEL_CHOOSE,
+  ComposerModel,
+  TrainRow,
+  IdeasButton,
+  IdeasLine,
+  usePromptIdeas,
+  promptKindOf,
   COMPOSER_ROW,
   ComposerChipsSlot,
   CreateDock,
   CreateHeader,
-  HEADER_MODEL,
   CreatePanel,
   MediaWall,
   WallViewer,
@@ -26,6 +32,7 @@ import {
   wallPrompt,
   CREATE_PANEL_BODY,
 } from "@/features/create";
+import type { LibraryItem } from "@/features/library";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -284,6 +291,9 @@ function reuseConvertInputs(clip: AudioGalleryClip) {
 
 /** Tools with a box to type in, so there is somewhere for speech to go. */
 const SPOKEN: ReadonlySet<string> = new Set(["speak", "clone", "music", "edit"]);
+/** Tools whose words are worth keeping for next time. */
+const TYPED: ReadonlySet<string> = new Set(["speak", "clone", "music"]);
+const isSpoken = (item: LibraryItem) => promptKindOf(item) === "audio";
 
 export function AudioPage({
   active = true,
@@ -1881,8 +1891,21 @@ export function AudioPage({
   };
   const stageShown = pageWorkflow !== "speak" && pageWorkflow !== "music";
   const showWall = () => void transitionWorkflow("speak");
-  const { isMobile } = useSidebar();
+  const cloneText = useAudioCloneStore((s) => s.text);
+  const setCloneText = useAudioCloneStore((s) => s.setText);
+  const described = ttsWorkflow === "music";
+  const ideas = usePromptIdeas({
+    kind: described ? "music" : "audio",
+    active: active && mode === "speak",
+    generating: busy === "generating",
+    prompt: described ? audioInstructions : ttsWorkflow === "clone" ? cloneText : prompt,
+    setPrompt: described ? setAudioInstructions : ttsWorkflow === "clone" ? setCloneText : setPrompt,
+  });
+  const choosing = Boolean(
+    (mode === "transcribe" ? transcribeBlocker : generateBlocker)?.actions?.some(({ primary }) => primary),
+  );
   const modelPicker = (
+    <ComposerModel choosing={choosing} className="order-2">
     <ModelSelector
       triggerDataTour="audio-model"
       models={selectorModels}
@@ -1943,7 +1966,19 @@ export function AudioPage({
           : undefined
       }
       variant="ghost"
-      className={isMobile ? COMPOSER_MODEL : HEADER_MODEL}
+      className={choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL}
+      triggerLabel={choosing ? "Select model" : undefined}
+      align="end"
+      footer={
+        <TrainRow
+          note="Teach a model a voice or a language"
+          blocked={cannotTrain ? "This install cannot train. Point at Train in the main sidebar to see why." : undefined}
+          onOpen={() => {
+            setSelectorOpen(false);
+            openTraining();
+          }}
+        />
+      }
       task={HUB_TASKS_BY_MODE[mode]}
       // Separate's models are folders of one repo tagged text-to-speech, so no Hub task filter finds them.
       hubRepo={pageWorkflow === "separate" ? AUDIO_CPP_REPO : undefined}
@@ -1952,10 +1987,11 @@ export function AudioPage({
       // TTS/ASR use the checkpoint's own tokenizer, so any publisher's audio repo loads.
       communityModelPolicy="search-only"
       hubCapability="audio"
-      placeholder="Select audio model"
+      placeholder="Select model"
       open={active && selectorOpen}
       onOpenChange={(o) => setSelectorOpen(active && o)}
     />
+    </ComposerModel>
   );
   const tools = {
     label: "Tools",
@@ -1966,10 +2002,6 @@ export function AudioPage({
       label: id === "speak" ? "Speech" : label,
       icon,
     })),
-  };
-  const train = {
-    onOpen: openTraining,
-    blocked: cannotTrain ? "This install cannot train. Point at Train in the main sidebar to see why." : undefined,
   };
   const wallPending: WallPending[] =
     busy === "generating" && generationPresentation
@@ -2005,10 +2037,10 @@ export function AudioPage({
           toast.success(`Saved ${voice.name}. Pick it under Saved voice next time.`);
         }}
       />
-      <CreateHeader kind="audio" model={modelPicker} onHome={stageShown ? showWall : undefined}
+      <CreateHeader kind="audio" onHome={stageShown ? showWall : undefined}
       >
         {/* Transcribe keeps all it offers in the prompt bar. */}
-        <WallControls kind="audio" wall={!stageShown} settings={mode !== "transcribe"} train={train} />
+        <WallControls kind="audio" wall={!stageShown} settings={mode !== "transcribe"} />
       </CreateHeader>
       <RailAdvancedSlot.Provider value={advancedSlot}>
       <ComposerChipsSlot.Provider value={chipsSlot}>
@@ -2199,6 +2231,7 @@ export function AudioPage({
           <CreateDock>
             <ToolBar {...tools} dataTour="audio-mode" />
             <div data-tour="audio-settings" data-testid="audio-composer" className={COMPOSER_CARD}>
+              <IdeasLine ideas={ideas} />
               <div className="hover-scrollbar -mx-1 flex max-h-[min(48dvh,32rem)] flex-col gap-2 overflow-y-auto px-1">
                 {capabilityReady || capabilityLine === null || generateBlocker?.reason === capabilityLine ? null : (
                   <p className="px-1.5 text-ui-12 leading-normal text-muted-foreground">
@@ -2326,9 +2359,10 @@ export function AudioPage({
               </div>
               <div className={COMPOSER_ROW}>
                 <div className={COMPOSER_CHIPS}>
-                  {isMobile && modelPicker}
                   <div ref={setChipsSlot} className="contents" />
+                  {mode === "speak" && TYPED.has(ttsWorkflow) && <IdeasButton ideas={ideas} again={!described && isSpoken} />}
                 </div>
+                  {modelPicker}
                   {mode === "speak" && SPOKEN.has(ttsWorkflow) && <DictateButton active={active} className="order-2" />}
                   {mode === "speak" ? (
                     <>

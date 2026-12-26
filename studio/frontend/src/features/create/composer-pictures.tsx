@@ -108,10 +108,11 @@ export function AddPictureButton({
           ref={button}
           type="button"
           variant="ghost"
+          aria-label={label}
           className={COMPOSER_CHIP}
         >
           <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
-          {label}
+          <span data-chip-name={true}>{label}</span>
         </Button>
       </PopoverTrigger>
       <ComposerPopover

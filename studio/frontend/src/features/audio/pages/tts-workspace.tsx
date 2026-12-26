@@ -187,49 +187,40 @@ export function RunButton({
       </Button>
     );
   }
-  const instead = blocker?.actions?.find((action) => action.primary);
-  if (instead) {
-    const others = blocker?.actions?.filter((action) => !action.primary) ?? [];
+  // The model picker takes the arrow's place then; here is what else would get it going.
+  if (blocker?.actions?.some((action) => action.primary)) {
+    const others = blocker.actions.filter((action) => !action.primary);
+    if (others.length === 0) return null;
     return (
-      <span className="flex shrink-0 items-center gap-px">
-        <Button
-          type="button"
-          className={cn(COMPOSER_CHOOSE, others.length > 0 && "rounded-r-none")}
-          aria-describedby={describedBy}
-          onClick={instead.onClick}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild={true}>
+          <Button
+            type="button"
+            variant="ghost"
+            className="size-9 shrink-0 rounded-full p-0 text-muted-foreground hover:bg-wash-8 hover:text-foreground"
+            aria-label="Suggestions"
+            title="Suggestions"
+          >
+            <HugeiconsIcon
+              icon={SparklesIcon}
+              strokeWidth={1.75}
+              className="size-4.5"
+            />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          side="top"
+          sideOffset={8}
+          className="create-menu w-max"
         >
-          {instead.label}
-        </Button>
-        {others.length > 0 ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild={true}>
-              <Button
-                type="button"
-                className={cn(COMPOSER_CHOOSE, "rounded-l-none px-2 has-[>svg]:px-2")}
-                aria-label="Suggested models"
-                title="Suggested models"
-              >
-                <HugeiconsIcon
-                  icon={ChevronDownStandardIcon}
-                  className="size-4"
-                />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              side="top"
-              sideOffset={8}
-              className="create-menu w-max"
-            >
-              {others.map((action) => (
-                <DropdownMenuItem key={action.label} onSelect={action.onClick}>
-                  {action.label.charAt(0).toUpperCase() + action.label.slice(1)}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
-      </span>
+          {others.map((action) => (
+            <DropdownMenuItem key={action.label} onSelect={action.onClick}>
+              {action.label.charAt(0).toUpperCase() + action.label.slice(1)}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
     );
   }
   return (
@@ -317,6 +308,7 @@ export function TtsRailFields({
               ? "Lyrics may use sections such as [verse] and [chorus]."
               : undefined
           }
+          save={musicGeneration ? undefined : { text: prompt, kind: "audio" }}
         >
           <Textarea
             data-type-to-activate="prompt"

@@ -69,7 +69,7 @@ test("every prompt bar has the round arrow, the microphone and Select model", ()
     assert.match(page, /<DictateButton\b/, path);
     assert.match(
       page,
-      /COMPOSER_CHOOSE\}[\s\S]{0,120}>\s*Select model\s*</,
+      /triggerLabel=\{[a-zA-Z]+ \? "Select model" : undefined\}/,
       path,
     );
   }

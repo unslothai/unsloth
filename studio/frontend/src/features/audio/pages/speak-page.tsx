@@ -49,7 +49,7 @@ export function SpeakConnectionRail({
 }) {
   return (
     <>
-      <ComposerPrompt>
+      <ComposerPrompt save={{ text: prompt, kind: "audio" }}>
         <Textarea
           data-type-to-activate="prompt"
           id="audio-prompt"

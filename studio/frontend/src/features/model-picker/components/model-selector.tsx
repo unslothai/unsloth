@@ -146,6 +146,12 @@ interface ModelSelectorProps {
   /** Trigger text when nothing is loaded. Defaults to "Select model"; task pages name what they
    *  pick so it reads as separate from the chat model. */
   placeholder?: string;
+  /** Says this instead of the model's name, where picking one is the thing to do. */
+  triggerLabel?: string;
+  /** The side of the trigger the panel lines up with. */
+  align?: "start" | "end";
+  /** Another way to a model, under the list. */
+  footer?: ReactNode;
 }
 
 // Drawn inside the text box so the gap truncates away with the text.
@@ -333,6 +339,8 @@ function ModelSelectorContent({
   rowNote,
   cpuLoad,
   moreModels,
+  align = "start",
+  footer,
 }: {
   open: boolean;
   openedByTouch?: RefObject<boolean>;
@@ -360,6 +368,8 @@ function ModelSelectorContent({
     label: string;
     models: (ModelOption & { sizeBytes?: number | null })[];
   };
+  align?: "start" | "end";
+  footer?: ReactNode;
 }) {
   const t = useT();
   const smallScreen = useIsMobile();
@@ -515,8 +525,8 @@ function ModelSelectorContent({
 
   return (
     <PopoverContent
-      align="start"
-      alignOffset={10}
+      align={align}
+      alignOffset={align === "start" ? 10 : 0}
       dropdownGlow="picker"
       collisionPadding={smallScreen ? 8 : undefined}
       ref={surfaceRef}
@@ -632,6 +642,7 @@ function ModelSelectorContent({
                 />
               }
             />
+            {footer}
           </>
         )}
       </TooltipProvider>
@@ -667,6 +678,9 @@ export function ModelSelector({
   hubCapability,
   hubRepo,
   placeholder,
+  triggerLabel,
+  align,
+  footer,
   loaded,
 }: ModelSelectorProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -818,13 +832,13 @@ export function ModelSelector({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <ModelSelectorTrigger
-        currentModel={currentModel}
-        isLoaded={isLoaded}
+        currentModel={triggerLabel ? undefined : currentModel}
+        isLoaded={isLoaded && !triggerLabel}
         variant={variant}
         className={className}
         dataTour={triggerDataTour}
         onEject={onEject ? () => handleEject() : undefined}
-        placeholder={placeholder}
+        placeholder={triggerLabel ?? placeholder}
         onPointerDown={(event) => {
           openedByTouch.current =
             !open && event.pointerType === "touch" && isMobileViewport();
@@ -858,6 +872,8 @@ export function ModelSelector({
         rowNote={rowNote}
         cpuLoad={cpuLoad}
         moreModels={moreModels}
+        align={align}
+        footer={footer}
       />
     </Popover>
   );

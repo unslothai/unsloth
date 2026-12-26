@@ -5,14 +5,24 @@ import {
   Clock04Icon,
   DiceFaces05Icon,
   ScanImageIcon,
+  Search01Icon,
   TextIndentMoreIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  Suspense,
+  lazy,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { SegmentedControl } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import {
   Select,
@@ -22,10 +32,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import type { PromptEntry, PromptKind } from "@/features/chat/api/prompts-api";
 import type { LibraryItem } from "@/features/library";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { BulbIcon } from "@/lib/bulb-icon";
+import { BookmarkIcon } from "@/lib/hugeicons-derived";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { fitImageDataUrl } from "@/lib/image-fit";
 import { toast } from "@/lib/toast";
@@ -38,6 +51,7 @@ import { PictureGrid, useNearThumbnail } from "./picture-thumbs";
 import {
   type IdeaKind,
   PART_GROUPS,
+  type PartGroup,
   type PromptPart,
   hasPart,
   shuffleParts,
@@ -50,15 +64,20 @@ import {
   listPromptWriters,
   writePrompt,
 } from "./prompt-writer-api";
+import { SavePromptButton } from "./save-prompt";
+import { nameFor, pictureOf, savedFor } from "./saved-prompt-list";
+import { useSavedPrompts } from "./saved-prompts";
 import { pastPromptItems, wallPrompt } from "./wall-items";
 
 const DESCRIBE_IMAGE_SIDE = 1024;
 
-type View = "home" | "picture" | "words" | "again";
+type View = "home" | "picture" | "words" | "again" | "saved";
 
 interface Written {
   /** Null once an earlier prompt was put back, which nothing has to write. */
   source: PromptSource | null;
+  /** From the saved prompts, rather than an earlier result. */
+  saved?: boolean;
   /** What the prompt said before, for Undo. */
   before: string;
   writing: boolean;
@@ -75,7 +94,8 @@ export function usePromptIdeas({
   prompt,
   setPrompt,
 }: {
-  kind: IdeaKind;
+  /** What the box makes; sound takes no pictures and no looks. */
+  kind: IdeaKind | "audio" | "music";
   active: boolean;
   generating: boolean;
   prompt: string;
@@ -90,14 +110,15 @@ export function usePromptIdeas({
   const mine = useRef(new Set([prompt]));
 
   const open = active && view !== null;
+  const sound = kind === "audio" || kind === "music";
   useEffect(() => {
-    if (!open) return;
+    if (!open || sound) return;
     const request = new AbortController();
     void listPromptWriters(request.signal).then((found) => {
       if (!request.signal.aborted) setWriters(found);
     });
     return () => request.abort();
-  }, [open]);
+  }, [open, sound]);
   useEffect(() => () => run.current?.abort(), []);
   // Typing, clearing or reusing another prompt ends the writing instead of being written over.
   useEffect(() => {
@@ -164,12 +185,12 @@ export function usePromptIdeas({
       });
     }
   };
-  const reuse = (text: string) => {
+  const reuse = (text: string, saved = false) => {
     mine.current = new Set([prompt]);
     put(text);
     setWritten(
       prompt.trim() && prompt !== text
-        ? { source: null, before: prompt, writing: false }
+        ? { source: null, saved, before: prompt, writing: false }
         : null,
     );
     setView(null);
@@ -222,7 +243,7 @@ function StartCard({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="group/idea flex min-w-0 items-center gap-2.5 rounded-2xl bg-wash-5 px-3 py-2.5 text-left max-sm:flex-col max-sm:items-start max-sm:gap-1.5 outline-none transition-colors hover:bg-wash-10 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none"
+      className="group/idea flex min-w-0 items-center gap-2.5 rounded-2xl bg-wash-5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-wash-10 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none"
     >
       <HugeiconsIcon
         icon={icon}
@@ -309,9 +330,11 @@ function PartTile({
 }
 
 /** Pictures that add words to the prompt under them, and take them out again. */
-function PromptParts({ ideas }: { ideas: Ideas }) {
+function PromptParts({
+  ideas,
+  groups,
+}: { ideas: Ideas; groups: readonly PartGroup[] }) {
   const { prompt, setPrompt } = ideas;
-  const groups = PART_GROUPS[ideas.kind];
   const [shown, setShown] = useState(groups[0].label);
   const group = groups.find(({ label }) => label === shown) ?? groups[0];
   const tabs = groups.map(({ label, parts }) => ({
@@ -445,92 +468,285 @@ function NoWriter({ ideas, sees }: { ideas: Ideas; sees: boolean }) {
   );
 }
 
-function PastPrompt({
-  item,
-  onPick,
-}: { item: LibraryItem; onPick: (prompt: string) => void }) {
-  const { ref, url } = useNearThumbnail<HTMLButtonElement>(item);
-  const prompt = wallPrompt(item).trim();
+function PromptPicture({ item }: { item: LibraryItem }) {
+  const { ref, url } = useNearThumbnail<HTMLSpanElement>(item);
   return (
-    <button
+    <span
       ref={ref}
-      type="button"
-      title={prompt}
-      onClick={() => onPick(prompt)}
-      className="flex w-full items-center gap-3 rounded-xl p-1.5 text-left outline-none transition-colors hover:bg-wash-8 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="size-11 shrink-0 overflow-hidden rounded-lg bg-muted"
     >
-      <span className="size-11 shrink-0 overflow-hidden rounded-lg bg-muted">
-        {url && (
-          <img
-            src={url}
-            alt=""
-            draggable={false}
-            className="size-full object-cover"
-          />
-        )}
+      {url && (
+        <img
+          src={url}
+          alt=""
+          draggable={false}
+          className="size-full object-cover"
+        />
+      )}
+    </span>
+  );
+}
+
+function PromptRow({
+  text,
+  name,
+  item,
+  kind,
+  onPick,
+}: {
+  text: string;
+  /** Shown over the words where someone gave it one. */
+  name?: string;
+  item?: LibraryItem;
+  kind: PromptKind;
+  onPick: (text: string) => void;
+}) {
+  const picture =
+    item && !item.id.startsWith("audio:") ? (
+      <PromptPicture item={item} />
+    ) : kind === "image" || kind === "video" ? (
+      <span className="grid size-11 shrink-0 place-items-center rounded-lg bg-wash-5 text-muted-foreground">
+        <HugeiconsIcon
+          icon={BookmarkIcon}
+          strokeWidth={1.75}
+          className="size-4"
+        />
       </span>
-      <span className="line-clamp-2 min-w-0 text-ui-13 leading-snug">
-        {prompt}
-      </span>
-    </button>
+    ) : null;
+  return (
+    <div className="flex items-center gap-1 rounded-xl pr-1.5 transition-colors hover:bg-wash-8">
+      <button
+        type="button"
+        title={text}
+        onClick={() => onPick(text)}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-xl p-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        {picture}
+        <span
+          className={cn(
+            "min-w-0 text-ui-13 leading-snug",
+            !picture && "px-1.5 py-1",
+          )}
+        >
+          {name && <span className="block truncate font-medium">{name}</span>}
+          <span
+            className={cn(
+              "text-pretty",
+              name ? "line-clamp-1 text-muted-foreground" : "line-clamp-2",
+            )}
+          >
+            {text}
+          </span>
+        </span>
+      </button>
+      <SavePromptButton text={text} kind={kind} itemId={item?.id} />
+    </div>
   );
 }
 
 const PAGE = 20;
+/** Fewer than this are quicker to read than to search. */
+const SEARCHABLE = 6;
 
-function PastPrompts({
-  items,
-  onPick,
-}: { items: readonly LibraryItem[]; onPick: (prompt: string) => void }) {
-  const [shown, setShown] = useState(PAGE);
+function PromptSearch({
+  value,
+  onChange,
+}: { value: string; onChange: (value: string) => void }) {
+  return (
+    <div className="relative">
+      <HugeiconsIcon
+        icon={Search01Icon}
+        strokeWidth={1.75}
+        className="-translate-y-1/2 pointer-events-none absolute top-1/2 left-3.5 size-4 text-muted-foreground"
+      />
+      <Input
+        type="search"
+        aria-label="Search prompts"
+        placeholder="Search prompts"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="rounded-full pl-10"
+      />
+    </div>
+  );
+}
+
+function PromptScroll({
+  onEnd,
+  children,
+}: { onEnd?: () => void; children: ReactNode }) {
   return (
     <div
       className="hover-scrollbar -mx-1.5 max-h-80 overflow-y-auto"
       onScroll={({ currentTarget: el }) =>
-        el.scrollHeight - el.scrollTop - el.clientHeight < 200 &&
-        shown < items.length &&
-        setShown(shown + PAGE)
+        el.scrollHeight - el.scrollTop - el.clientHeight < 200 && onEnd?.()
       }
     >
-      {items.slice(0, shown).map((item) => (
-        <PastPrompt key={item.id} item={item} onPick={onPick} />
-      ))}
+      {children}
     </div>
   );
 }
+
+const NONE = (
+  <p className="px-1 py-6 text-center text-ui-13 text-muted-foreground">
+    No prompts match.
+  </p>
+);
+
+function PastPrompts({
+  items,
+  kind,
+  onPick,
+}: {
+  items: readonly LibraryItem[];
+  kind: PromptKind;
+  onPick: (prompt: string) => void;
+}) {
+  const [shown, setShown] = useState(PAGE);
+  const [query, setQuery] = useState("");
+  const found = useMemo(() => {
+    const terms = searchTerms(query);
+    return items.filter((item) => matchesSearch(terms, wallPrompt(item)));
+  }, [items, query]);
+  return (
+    <>
+      {items.length > SEARCHABLE && (
+        <PromptSearch value={query} onChange={setQuery} />
+      )}
+      {found.length === 0 && NONE}
+      <PromptScroll
+        onEnd={() => shown < found.length && setShown(shown + PAGE)}
+      >
+        {found.slice(0, shown).map((item) => (
+          <PromptRow
+            key={item.id}
+            text={wallPrompt(item).trim()}
+            item={item}
+            kind={kind}
+            onPick={onPick}
+          />
+        ))}
+      </PromptScroll>
+    </>
+  );
+}
+
+function SavedPrompts({
+  kind,
+  onPick,
+  onManage,
+}: {
+  kind: PromptKind;
+  onPick: (prompt: string) => void;
+  onManage: () => void;
+}) {
+  const entries = useSavedPrompts((s) => s.entries);
+  const loaded = useSavedPrompts((s) => s.loaded);
+  const items = useLibraryStore((s) => s.items);
+  const [query, setQuery] = useState("");
+  const { own, others } = useMemo(
+    () => savedFor(entries, kind, query),
+    [entries, kind, query],
+  );
+  const row = (entry: PromptEntry) => (
+    <PromptRow
+      key={entry.id}
+      text={entry.text}
+      name={entry.name === nameFor(entry.text) ? undefined : entry.name}
+      item={pictureOf(entry, items)}
+      kind={entry.kind ?? kind}
+      onPick={onPick}
+    />
+  );
+  if (entries.length === 0)
+    return loaded ? (
+      <p className="px-6 py-6 text-center text-pretty text-ui-13 text-muted-foreground">
+        Nothing saved yet. Press the bookmark beside a prompt to keep it here.
+      </p>
+    ) : (
+      <Spinner className="mx-auto my-6 size-5" />
+    );
+  return (
+    <>
+      {entries.length > SEARCHABLE && (
+        <PromptSearch value={query} onChange={setQuery} />
+      )}
+      {own.length + others.length === 0 && NONE}
+      <PromptScroll>
+        {own.map(row)}
+        {others.length > 0 && (
+          <>
+            <p className="px-2.5 pt-3 pb-1 text-ui-12 text-muted-foreground first:pt-0">
+              From Chat and other pages
+            </p>
+            {others.map(row)}
+          </>
+        )}
+      </PromptScroll>
+      <Button
+        type="button"
+        variant="ghost"
+        className="-mt-2 h-8 self-start rounded-full px-3 text-ui-13 font-medium text-muted-foreground hover:text-foreground"
+        onClick={onManage}
+      >
+        Edit saved prompts
+      </Button>
+    </>
+  );
+}
+
+const PromptManager = lazy(() =>
+  import("@/features/chat/prompt-storage/prompt-storage-dialog").then(
+    ({ PromptStorageDialog }) => ({ default: PromptStorageDialog }),
+  ),
+);
 
 const TITLES: Record<View, string> = {
   home: "Ideas",
   picture: "From a picture",
   words: "Add detail",
   again: "Use again",
+  saved: "Saved",
 };
 
 export function IdeasButton({
   ideas,
   onFile,
   onItem,
+  again,
 }: {
   ideas: Ideas;
   /** Off where a picture has nothing to say, as for a change to one. */
   onFile?: (file: File) => void;
   onItem?: (item: LibraryItem) => void;
+  /** Which earlier results have words for this box; off where none do. */
+  again?: false | ((item: LibraryItem) => boolean);
 }) {
   const button = useRef<HTMLButtonElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const items = useLibraryStore((s) => s.items);
   const { view, setView, writers, prompt, kind } = ideas;
+  const saveAs = kind === "edit" ? "image" : kind;
   const past = useMemo(
     () =>
-      view === null
+      view === null || again === false || saveAs === "music"
         ? []
-        : pastPromptItems(items, kind === "video" ? "video" : "image").filter(
-            (item) =>
-              kind === "video" ||
-              Boolean(item.media?.edited) === (kind === "edit"),
+        : pastPromptItems(items, saveAs).filter((item) =>
+            again
+              ? again(item)
+              : saveAs !== "image" ||
+                Boolean(item.media?.edited) === (kind === "edit"),
           ),
-    [view, items, kind],
+    [view, items, kind, saveAs, again],
   );
+  const saved = useSavedPrompts((s) => s.entries.length);
+  const loadSaved = useSavedPrompts((s) => s.load);
+  const [managing, setManaging] = useState(false);
+  const open = view !== null;
+  // Chat edits the same prompts.
+  useEffect(() => {
+    if (open && !managing) void loadSaved();
+  }, [open, managing, loadSaved]);
   // The card just clicked is gone, and focus with it.
   useEffect(() => {
     if (view !== null && view !== "home") back.current?.focus();
@@ -540,12 +756,15 @@ export function IdeasButton({
   const words: PromptSource = { words: prompt.trim() };
   const able = (source: PromptSource) =>
     writers !== null && ideas.choose(writers, source) !== undefined;
-  const parts = takesParts(prompt);
+  const groups =
+    kind !== "audio" && kind !== "music" && takesParts(prompt)
+      ? PART_GROUPS[kind]
+      : null;
 
   const views: Record<View, () => ReactNode> = {
     home: () => (
       <>
-        <div className={cn("grid gap-2", onFile && "grid-cols-3")}>
+        <div className={cn("grid gap-2", again !== false && "grid-cols-2")}>
           {onFile && (
             <>
               <StartCard
@@ -567,15 +786,23 @@ export function IdeasButton({
               />
             </>
           )}
+          {again !== false && (
+            <StartCard
+              icon={Clock04Icon}
+              title="Use again"
+              note={past.length > 0 ? "Earlier prompts" : "None yet"}
+              disabled={past.length === 0}
+              onClick={() => setView("again")}
+            />
+          )}
           <StartCard
-            icon={Clock04Icon}
-            title="Use again"
-            note={past.length > 0 ? "Earlier prompts" : "None yet"}
-            disabled={past.length === 0}
-            onClick={() => setView("again")}
+            icon={BookmarkIcon}
+            title="Saved"
+            note={saved > 0 ? "Prompts you kept" : "None yet"}
+            onClick={() => setView("saved")}
           />
         </div>
-        {parts && <PromptParts ideas={ideas} />}
+        {groups && <PromptParts ideas={ideas} groups={groups} />}
         {/* Nothing to say while one model on this computer does it. */}
         {onFile &&
           typed &&
@@ -601,57 +828,86 @@ export function IdeasButton({
         <NoWriter ideas={ideas} sees={true} />
       ),
     words: () => <NoWriter ideas={ideas} sees={false} />,
-    again: () => <PastPrompts items={past} onPick={ideas.reuse} />,
+    again: () => (
+      <PastPrompts
+        items={past}
+        kind={saveAs}
+        onPick={(text) => ideas.reuse(text)}
+      />
+    ),
+    saved: () => (
+      <SavedPrompts
+        kind={saveAs}
+        onPick={(text) => ideas.reuse(text, true)}
+        onManage={() => {
+          setView(null);
+          setManaging(true);
+        }}
+      />
+    ),
   };
 
   return (
-    <Popover
-      open={view !== null}
-      onOpenChange={(open) => setView(open ? "home" : null)}
-    >
-      <PopoverTrigger asChild={true}>
-        <Button
-          ref={button}
-          type="button"
-          variant="ghost"
-          disabled={ideas.writing}
-          className={COMPOSER_CHIP}
-        >
-          <BulbIcon className="size-4" />
-          Ideas
-        </Button>
-      </PopoverTrigger>
-      <ComposerPopover
-        button={button}
-        aria-label={TITLES[view ?? "home"]}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          focusPrompt(button.current);
-        }}
-        className="hover-scrollbar max-h-(--radix-popover-content-available-height) w-120 overflow-y-auto outline-none"
+    <>
+      {managing && (
+        <Suspense>
+          <PromptManager
+            open={true}
+            onOpenChange={setManaging}
+            onUse={(text) => ideas.reuse(text, true)}
+            kind={saveAs}
+          />
+        </Suspense>
+      )}
+      <Popover
+        open={open}
+        onOpenChange={(open) => setView(open ? "home" : null)}
       >
-        <div className="-mb-1 flex items-center gap-1.5 px-1">
-          {view !== "home" && (
-            <button
-              ref={back}
-              type="button"
-              aria-label="Back to Ideas"
-              onClick={() => setView("home")}
-              className="-my-1 -ml-1.5 grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-wash-8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <HugeiconsIcon
-                icon={ChevronLeftStandardIcon}
-                className="size-4"
-              />
-            </button>
-          )}
-          <p className="text-ui-14 font-medium">{TITLES[view ?? "home"]}</p>
-        </div>
-        <div key={view} className="create-rise flex min-w-0 flex-col gap-4">
-          {views[view ?? "home"]()}
-        </div>
-      </ComposerPopover>
-    </Popover>
+        <PopoverTrigger asChild={true}>
+          <Button
+            ref={button}
+            type="button"
+            variant="ghost"
+            aria-label="Ideas"
+            disabled={ideas.writing}
+            className={COMPOSER_CHIP}
+          >
+            <BulbIcon className="size-4" />
+            <span data-chip-name={true}>Ideas</span>
+          </Button>
+        </PopoverTrigger>
+        <ComposerPopover
+          button={button}
+          aria-label={TITLES[view ?? "home"]}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            focusPrompt(button.current);
+          }}
+          className="hover-scrollbar max-h-(--radix-popover-content-available-height) w-120 overflow-y-auto outline-none"
+        >
+          <div className="-mb-1 flex items-center gap-1.5 px-1">
+            {view !== "home" && (
+              <button
+                ref={back}
+                type="button"
+                aria-label="Back to Ideas"
+                onClick={() => setView("home")}
+                className="-my-1 -ml-1.5 grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-wash-8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <HugeiconsIcon
+                  icon={ChevronLeftStandardIcon}
+                  className="size-4"
+                />
+              </button>
+            )}
+            <p className="text-ui-14 font-medium">{TITLES[view ?? "home"]}</p>
+          </div>
+          <div key={view} className="create-rise flex min-w-0 flex-col gap-4">
+            {views[view ?? "home"]()}
+          </div>
+        </ComposerPopover>
+      </Popover>
+    </>
   );
 }
 
@@ -680,7 +936,13 @@ export function IdeasLine({ ideas }: { ideas: Ideas }) {
       ) : (
         <span className="ml-1.5 grid size-8 shrink-0 place-items-center rounded-full bg-control-accent/15 text-control-accent">
           <HugeiconsIcon
-            icon={source ? TextIndentMoreIcon : Clock04Icon}
+            icon={
+              source
+                ? TextIndentMoreIcon
+                : written.saved
+                  ? BookmarkIcon
+                  : Clock04Icon
+            }
             strokeWidth={1.75}
             className="size-4"
           />
@@ -700,7 +962,9 @@ export function IdeasLine({ ideas }: { ideas: Ideas }) {
               ? writing
                 ? "Adding detail…"
                 : "Detail added"
-              : "Earlier prompt brought back"}
+              : written.saved
+                ? "Saved prompt added"
+                : "Earlier prompt brought back"}
         </span>
       </output>
       {writing ? (

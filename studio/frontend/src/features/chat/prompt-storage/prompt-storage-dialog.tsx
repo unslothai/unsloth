@@ -71,6 +71,7 @@ import {
 import { toast } from "sonner";
 import {
   type PromptEntry,
+  type PromptKind,
   type PromptListEntry,
   bulkSavePromptEntries,
   bulkSavePromptLists,
@@ -2599,16 +2600,26 @@ function NewPromptListForm({
 
 type Tab = "prompts" | "lists";
 
+const KIND_LABEL: Record<PromptKind, string> = {
+  image: "Image",
+  video: "Video",
+  audio: "Speech",
+  music: "Music",
+};
+
 export function PromptStorageDialog({
   open,
   onOpenChange,
   onUse,
   onRunList,
+  kind = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onUse: (text: string) => void;
   onRunList?: (items: string[]) => void;
+  /** What the page behind it makes; those prompts come first. */
+  kind?: PromptKind | null;
 }): ReactElement {
   const [activeTab, setActiveTab] = useState<Tab>("prompts");
   const [showNewPrompt, setShowNewPrompt] = useState(false);
@@ -2715,8 +2726,12 @@ export function PromptStorageDialog({
   );
 
   const refreshEntries = useCallback(async () => {
-    try { setPromptEntries(await listPromptEntries()); } catch {}
-  }, []);
+    try {
+      const entries = await listPromptEntries();
+      const away = (entry: PromptEntry) => Number((entry.kind ?? null) !== kind);
+      setPromptEntries(entries.sort((a, b) => away(a) - away(b)));
+    } catch {}
+  }, [kind]);
   const refreshLists = useCallback(async () => {
     try { setPromptLists(await listPromptLists()); } catch {}
   }, []);
@@ -3044,6 +3059,7 @@ export function PromptStorageDialog({
                       key={entry.id}
                       title={entry.name}
                       preview={entry.text.replace(/\s+/g, " ").trim()}
+                      badge={entry.kind ? KIND_LABEL[entry.kind] : undefined}
                       selected={!showNewPrompt && entry.id === selectedPromptId}
                       current={entry.id === selectedPromptId}
                       dirty={promptDrafts.has(entry.id)}

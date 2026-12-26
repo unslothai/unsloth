@@ -28,6 +28,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import type { PromptKind } from "@/features/chat/api/prompts-api";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -35,6 +36,7 @@ import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
 import { useCreateView } from "./create-store";
+import { SavePromptButton } from "./save-prompt";
 import "./create.css";
 
 export const COMPOSER_CARD =
@@ -45,7 +47,7 @@ export const COMPOSER_ROW =
   "flex min-w-0 items-center justify-end gap-1.5 pt-2 @max-[44rem]/composer:flex-wrap";
 export const COMPOSER_RUN = "flex shrink-0 items-center gap-1.5";
 export const COMPOSER_CHIPS =
-  "flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]!";
+  "create-chips flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]!";
 export const COMPOSER_CHIP =
   "h-[calc(34px*var(--ui-space-scale,1))] shrink-0 gap-1.5 rounded-full border-0 bg-wash-5 px-3 text-ui-13 font-medium text-foreground/85 hover:bg-wash-10 hover:text-foreground aria-expanded:bg-wash-10 aria-expanded:text-foreground dark:hover:bg-wash-10";
 export const COMPOSER_CHOOSE =
@@ -53,7 +55,7 @@ export const COMPOSER_CHOOSE =
 export const COMPOSER_STOP =
   "h-9 shrink-0 gap-1.5 rounded-full border-0 bg-wash-8 px-3 py-0 text-ui-13 font-medium text-foreground hover:bg-wash-10 dark:hover:bg-wash-10";
 export const COMPOSER_ESTIMATE =
-  "shrink-0 whitespace-nowrap pl-1 pr-0.5 text-ui-12 tabular-nums text-muted-foreground";
+  "shrink-0 whitespace-nowrap pl-1 pr-0.5 text-ui-12 tabular-nums text-muted-foreground @max-[30rem]/composer:hidden";
 export const COMPOSER_NOTE =
   "line-clamp-2 min-w-0 max-w-80 shrink-[999] px-1 text-right text-ui-12 leading-snug tabular-nums text-muted-foreground @max-[44rem]/composer:order-last @max-[44rem]/composer:max-w-none @max-[44rem]/composer:basis-full";
 
@@ -85,27 +87,57 @@ export function RunArrow({
   );
 }
 
+/** Beside the arrow; last in the row when picking a model is the next thing to do. */
+export function ComposerModel({
+  choosing,
+  className,
+  children,
+}: { choosing: boolean; className?: string; children: ReactNode }) {
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 shrink-0 items-center gap-1.5",
+        className,
+        choosing && "order-last",
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** The chips' place on the prompt bar's last row, which the open tool fills. */
 export const ComposerChipsSlot = createContext<HTMLElement | null>(null);
 
 export function ComposerPrompt({
   pictures,
   hint,
+  save,
   children,
 }: {
   /** What the prompt works from, on a line above it. */
   pictures?: ReactNode;
   hint?: string;
+  /** Offers to keep what is typed. */
+  save?: { text: string; kind: PromptKind };
   children: ReactNode;
 }) {
+  const typed = Boolean(save?.text.trim());
   return (
     <>
       {pictures}
       <div className="flex min-w-0 items-start gap-2 pl-1.5">
         <div className="min-w-0 flex-1">{children}</div>
-        {hint && (
-          <span className="grid h-[calc(48px*var(--ui-space-scale,1))] w-8 shrink-0 place-items-center">
-            <InfoHint>{hint}</InfoHint>
+        {(hint || typed) && (
+          <span className="flex h-[calc(48px*var(--ui-space-scale,1))] shrink-0 items-center">
+            {hint && (
+              <span className="grid w-8 place-items-center">
+                <InfoHint>{hint}</InfoHint>
+              </span>
+            )}
+            {save && typed && (
+              <SavePromptButton {...save} className="create-pop" />
+            )}
           </span>
         )}
       </div>

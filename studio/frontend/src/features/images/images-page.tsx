@@ -154,16 +154,17 @@ import {
   AdvancedSettings,
   COMPOSER_CARD,
   COMPOSER_CHIPS,
-  COMPOSER_CHOOSE,
   COMPOSER_ESTIMATE,
   COMPOSER_INPUT,
   COMPOSER_MODEL,
+  COMPOSER_MODEL_CHOOSE,
   COMPOSER_NOTE,
   COMPOSER_ROW,
   COMPOSER_RUN,
   COMPOSER_STOP,
   ComposerChip,
   ComposerDrop,
+  ComposerModel,
   ComposerPictures,
   CreateDock,
   CreateHeader,
@@ -171,7 +172,6 @@ import {
   type CreateTool,
   type DropTarget,
   type DroppedPicture,
-  HEADER_MODEL,
   MediaWall,
   PictureStrip,
   WallViewer,
@@ -185,6 +185,7 @@ import {
   WallControls,
   DictateButton,
   RunArrow,
+  TrainRow,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -1670,7 +1671,6 @@ export function ImagesPage({
   const [rememberedModel, setRememberedModel] = useState(readImageModel);
   // `load: "next"` waits for a staged load to start (planning / companion downloads bump no sequence) and binds to it then.
   const pendingRecalledGeneration = useRef<{ model: RememberedImageModel; load: number | "next"; workflow: WorkflowId; allowOversized?: boolean } | null>(null);
-  const { isMobile } = useSidebar();
   const hostClass = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
   const nvfp4Diffusion = useNvfp4Diffusion();
@@ -6860,8 +6860,12 @@ export function ImagesPage({
           preview: index === 0 ? livePreviewSrc : undefined,
         }))
       : [];
+  const choosing = noModel && !pickInFlight;
   const modelPicker = (
-    <>
+    <ComposerModel choosing={choosing}>
+      {busy === "loading" && closedLoad && (
+        <LoadInlineStatus p={closedLoad} />
+      )}
       <ModelSelector
         triggerDataTour="images-model"
         models={imageModels}
@@ -6877,13 +6881,24 @@ export function ImagesPage({
         loaded={busy === "unloading" ? false : undefined}
         onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
         variant="ghost"
-        className={isMobile ? COMPOSER_MODEL : HEADER_MODEL}
+        className={choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL}
+        triggerLabel={choosing ? "Select model" : undefined}
+        align="end"
+        footer={
+          <TrainRow
+            note="Teach a model your subject or style"
+            onOpen={() => {
+              setSelectorOpen(false);
+              setPageMode("train");
+            }}
+          />
+        }
         task={IMAGE_GEN_TASKS}
         catalog={imageCatalog}
         rowNote={(id) => imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"))}
         opaqueKind={opaqueKind}
         hubCapability="image-gen"
-        placeholder="Select image model"
+        placeholder="Select model"
         open={active && selectorOpen}
         onOpenChange={(o) => setSelectorOpen(active && o)}
       />
@@ -6895,7 +6910,7 @@ export function ImagesPage({
               variant="outline"
               size="sm"
               aria-label="Cancel load"
-              className="!h-[var(--studio-chat-control-height,34px)] shrink-0 rounded-full text-xs"
+              className={COMPOSER_STOP}
               onClick={() => void handleCancelLoad()}
             >
               Cancel load
@@ -6904,10 +6919,7 @@ export function ImagesPage({
           <TooltipContent>Stop loading this model</TooltipContent>
         </Tooltip>
       )}
-      {busy === "loading" && closedLoad && (
-        <LoadInlineStatus p={closedLoad} />
-      )}
-    </>
+    </ComposerModel>
   );
   const toolList: CreateTool[] = [
     ...WORKFLOW_TABS.map(({ id, label, icon }) => ({
@@ -7260,8 +7272,8 @@ export function ImagesPage({
       )}
       <CreateHeader
         kind="images"
-        model={
-          pageMode === "train" ? (
+        subject={
+          pageMode === "train" && (
             <TrainBaseSelector
               families={trainFamilies}
               familyName={trainFamilyName}
@@ -7271,14 +7283,12 @@ export function ImagesPage({
                 setTrainBaseChoice(repo);
               }}
             />
-          ) : (
-            modelPicker
           )
         }
         onHome={pageMode === "train" ? () => setPageMode("create") : stageShown ? showWall : undefined}
         back={pageMode === "train"}
       >
-        {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} train={{ onOpen: () => setPageMode("train") }} />}
+        {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} />}
       </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
@@ -7621,6 +7631,7 @@ export function ImagesPage({
                 <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
                 <ComposerPrompt
                   hint={(external ? remote : status)?.prompt_hint || undefined}
+                  save={{ text: prompt, kind: "image" }}
                   pictures={
                     <>
                     <IdeasLine ideas={ideas} />
@@ -7670,7 +7681,6 @@ export function ImagesPage({
                 </ComposerPrompt>
                 <div className={COMPOSER_ROW}>
                   <div className={COMPOSER_CHIPS}>
-                    {isMobile && modelPicker}
                     {offersPicture && (
                       <AddPictureButton
                         active={active}
@@ -7731,6 +7741,7 @@ export function ImagesPage({
                       {[drafting && "Draft", shownEstimate !== null && estimateLabel(shownEstimate).replace("About ", "~")].filter(Boolean).join(", ")}
                     </span>
                   )}
+                  {modelPicker}
                   <div className={COMPOSER_RUN}>
                     <DictateButton active={active} />
                     {busy === "generating" ? (
@@ -7750,11 +7761,7 @@ export function ImagesPage({
                           <RunArrow label="Queue" onClick={handleQueue} disabled={!imagePresets.hydrated || !prompt.trim()} />
                         )}
                       </>
-                    ) : noModel && !pickInFlight ? (
-                      <Button type="button" className={COMPOSER_CHOOSE} onClick={() => setSelectorOpen(true)}>
-                        Select model
-                      </Button>
-                    ) : (
+                    ) : choosing ? null : (
                       <>
                         {reloadPending && !external && status?.loaded && (canReapply || residentReloadTarget(status) !== null) && (
                           <Tooltip>

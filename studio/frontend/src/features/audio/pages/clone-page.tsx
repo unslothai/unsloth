@@ -137,7 +137,7 @@ function CloneInputs({
       )}
 
       <div data-tour="audio-clone-text">
-        <ComposerPrompt>
+        <ComposerPrompt save={{ text: clone.text, kind: "audio" }}>
           <Textarea
             data-type-to-activate="prompt"
             id={CLONE_TEXT_FIELD_ID}

@@ -158,7 +158,7 @@ function SongInputs({
   const [writing, setWriting] = useState(false);
   return (
     <>
-      <ComposerPrompt>
+      <ComposerPrompt save={{ text: description, kind: "music" }}>
         <Textarea
           data-type-to-activate="prompt"
           id={MUSIC_DESCRIPTION_FIELD_ID}

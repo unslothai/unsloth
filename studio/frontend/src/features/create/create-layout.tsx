@@ -6,7 +6,6 @@ import {
   AiMagicIcon,
   Cancel01Icon,
   Edit03Icon,
-  FlimSlateIcon,
   GridViewIcon,
   ImageIcon,
   Layers01Icon,
@@ -29,7 +28,6 @@ import {
 import { StripMenu } from "@/components/gallery-strip-parts";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { ASPECT_RATIOS } from "@/components/media-size-controls";
-import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
@@ -53,13 +51,10 @@ import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { isTauri } from "@/lib/api-base";
 import type { GalleryKind } from "@/lib/gallery-flags";
 import {
-  AiSpeechIcon,
   FilterHorizontalCircleIcon,
   StarPointedIcon,
-  TestTubeOutlineIcon,
 } from "@/lib/hugeicons-derived";
 import { NO_SELECTION } from "@/lib/strip-selection";
-import { toast } from "@/lib/toast";
 import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
@@ -73,11 +68,11 @@ const ORIGINS = [
   { value: "edits", label: "Edits", icon: Edit03Icon },
 ] as const;
 
-/** The model picker's place at the top left; a phone keeps it in the prompt bar. */
-export const HEADER_MODEL =
-  "min-w-24 max-w-80 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] bg-card/95 shadow-sm ring-1 ring-border/70 hover:bg-accent [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden";
+/** The model picker in the prompt bar: quiet beside the arrow, or in its place while there is none to run. */
 export const COMPOSER_MODEL =
-  "min-w-40 max-w-56 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] hover:bg-accent [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden";
+  "!h-9 min-w-0 max-w-56 shrink rounded-full !pl-3 !pr-2.5 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[44rem]/composer:max-w-36 @max-[30rem]/composer:max-w-28 [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden";
+export const COMPOSER_MODEL_CHOOSE =
+  "!h-9 max-w-56 shrink-0 rounded-full !bg-foreground !pl-3.5 !pr-3 transition-opacity hover:opacity-90 [&_.text-ui-16]:!text-ui-13 [&_.text-ui-16]:!text-background [&_svg]:!text-background";
 
 const MEDIA: {
   value: MediaRailKind;
@@ -85,7 +80,6 @@ const MEDIA: {
   all: string;
   /** What the wall's "show everything" adds to this page. */
   others: string;
-  icon: IconSvgElement;
   to: "/images" | "/video" | "/audio";
 }[] = [
   {
@@ -93,7 +87,6 @@ const MEDIA: {
     label: "Images",
     all: "images",
     others: "videos and audio",
-    icon: ImageIcon,
     to: "/images",
   },
   {
@@ -101,7 +94,6 @@ const MEDIA: {
     label: "Video",
     all: "videos",
     others: "images and audio",
-    icon: FlimSlateIcon,
     to: "/video",
   },
   {
@@ -109,20 +101,17 @@ const MEDIA: {
     label: "Audio",
     all: "audio",
     others: "images and videos",
-    icon: AiSpeechIcon,
     to: "/audio",
   },
 ];
-const FAVORITES = {
-  value: "favorites",
-  label: "Favorites",
-  icon: StarPointedIcon,
-} as const;
 const SHELF: Record<MediaRailKind, GalleryKind> = {
   images: "images",
   video: "videos",
   audio: "audio",
 };
+
+const SWITCH_TAB =
+  "flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground";
 
 /** What to make. Each kind keeps its own page, prompt and settings; the open one leads back to its results. */
 function MediaSwitch({
@@ -151,36 +140,44 @@ function MediaSwitch({
   return (
     <nav
       aria-label="What to make"
-      className="hub-tab-toggle [html:not([data-glass])_&]:bg-[color-mix(in_oklab,var(--foreground)_6%,var(--background))]! pointer-events-auto relative isolate flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-stretch rounded-full"
+      className="pointer-events-auto flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]!"
     >
-      {[...(any ? [FAVORITES] : []), ...MEDIA].map(({ value, label, icon }) => {
-        const on = value === current;
-        return (
+      {any && (
+        <>
           <button
-            key={value}
             type="button"
-            aria-label={label}
-            aria-current={on ? "page" : undefined}
-            onClick={() => open(value)}
+            aria-label="Favorites"
+            title="Favorites"
+            aria-current={current === "favorites" ? "page" : undefined}
+            onClick={() => open("favorites")}
             className={cn(
-              "relative flex shrink-0 items-center gap-1.5 rounded-full px-4 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring @max-[52rem]/header:px-3 @max-[23rem]/header:px-2",
-              on
-                ? "text-foreground"
-                : "text-muted-foreground hover:text-foreground",
+              SWITCH_TAB,
+              "create-pop w-[calc(34px*var(--ui-space-scale,1))] justify-center",
             )}
           >
-            {on && <SegmentedPill group="create-media" />}
-            <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
-            <span
-              className={
-                on ? "@max-[34rem]/header:hidden" : "@max-[52rem]/header:hidden"
-              }
-            >
-              {label}
-            </span>
+            <HugeiconsIcon
+              icon={StarPointedIcon}
+              strokeWidth={1.75}
+              className="size-icon"
+            />
           </button>
-        );
-      })}
+          <span
+            aria-hidden={true}
+            className="mx-1.5 h-4.5 w-px shrink-0 bg-border @max-[44rem]/header:mx-0.5"
+          />
+        </>
+      )}
+      {MEDIA.map(({ value, label }) => (
+        <button
+          key={value}
+          type="button"
+          aria-current={value === current ? "page" : undefined}
+          onClick={() => open(value)}
+          className={cn(SWITCH_TAB, "px-4 @max-[44rem]/header:px-3")}
+        >
+          {label}
+        </button>
+      ))}
     </nav>
   );
 }
@@ -242,7 +239,7 @@ function WallFilter() {
 }
 
 const HEADER_CIRCLE =
-  "grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full border border-border bg-background text-muted-foreground outline-none transition-colors hover:bg-nav-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-foreground aria-pressed:bg-nav-surface-hover aria-pressed:text-foreground dark:border-transparent dark:bg-[color-mix(in_oklab,var(--foreground)_6%,var(--background))]";
+  "grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-expanded:text-foreground aria-pressed:text-foreground";
 
 function WallMenu({ kind }: { kind: MediaRailKind }) {
   const {
@@ -342,64 +339,21 @@ function SettingsButton() {
   );
 }
 
-export interface TrainLink {
-  onOpen: () => void;
-  /** Why it cannot run now; the button stays, greyed, and says so. */
-  blocked?: string;
-}
-
-/** A page of its own rather than something to do with the result in hand, so it is not among the tools. */
-function TrainButton({ onOpen, blocked }: TrainLink) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild={true}>
-        <button
-          type="button"
-          aria-label="Train"
-          aria-disabled={blocked ? true : undefined}
-          data-tour="create-train"
-          onClick={() =>
-            blocked ? toast.info(blocked, { id: "create-train" }) : onOpen()
-          }
-          className={cn(
-            HEADER_CIRCLE,
-            "flex w-auto items-center gap-1.5 px-3 text-ui-13 font-medium @max-[52rem]/header:grid @max-[52rem]/header:w-[calc(34px*var(--ui-space-scale,1))] @max-[52rem]/header:px-0",
-            blocked && "opacity-50",
-          )}
-        >
-          <HugeiconsIcon
-            icon={TestTubeOutlineIcon}
-            strokeWidth={1.75}
-            className="size-icon"
-          />
-          <span className="@max-[52rem]/header:hidden">Train</span>
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
-        {blocked ?? "Train a model on your own files"}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-/** At the end of the top bar: training, what the results show, then the settings, which take their button with them when open. */
+/** At the end of the top bar: what the results show, then the settings, which take their button with them when open. */
 export function WallControls({
   kind,
   wall = true,
   settings = true,
-  train,
 }: {
   kind: MediaRailKind;
   /** Off while a tool covers the results. */
   wall?: boolean;
   settings?: boolean;
-  train?: TrainLink;
 }) {
   const open = useCreateView((s) => s.panelOpen);
   return (
     <>
       {wall && <WallFilter />}
-      {train && <TrainButton {...train} />}
       {wall && <WallMenu kind={kind} />}
       {settings && !open && <SettingsButton />}
     </>
@@ -412,28 +366,22 @@ const HEADER_HEIGHT = "var(--studio-chat-header-height,48px)";
 const HEADER_RIGHT =
   "var(--create-edge) + var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px))";
 
-/** The model, what to make, then the page's own controls. `onHome` is set while something else covers the results. */
+/** What to make, then the page's own controls. `onHome` is set while something else covers the results. */
 export function CreateHeader({
   kind,
-  model,
+  subject,
   onHome,
   back = false,
   children,
 }: {
   kind: MediaRailKind;
-  model?: ReactNode;
+  /** What a page of its own works with, such as the model being trained. */
+  subject?: ReactNode;
   onHome?: () => void;
   back?: boolean;
   children?: ReactNode;
 }) {
   const { isMobile, pinned } = useSidebar();
-  const backButton = back && onHome && (
-    <HeaderButton
-      label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
-      icon={ChevronLeftStandardIcon}
-      onClick={onHome}
-    />
-  );
   return (
     <div
       style={{ height: HEADER_HEIGHT }}
@@ -445,25 +393,33 @@ export function CreateHeader({
           paddingRight: `calc(${HEADER_RIGHT})`,
         }}
         className={cn(
-          "grid grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)] items-start gap-3 @max-[44rem]:gap-1.5",
+          "flex items-start gap-3 @max-[44rem]/header:gap-1.5",
           isMobile
-            ? "grid-cols-[auto_minmax(max-content,1fr)] pl-12"
+            ? "pl-12"
             : !pinned && isTauri
               ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
               : "pl-4",
         )}
       >
-        {!isMobile && (
-          <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 max-w-full items-center gap-1.5 justify-self-start">
-            {backButton}
-            {model}
+        <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
+          {back && onHome && (
+            <HeaderButton
+              label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
+              icon={ChevronLeftStandardIcon}
+              onClick={onHome}
+            />
+          )}
+          <p className="mr-3 shrink-0 pl-1 font-heading text-ui-21 font-medium @max-[44rem]/header:hidden">
+            Create
+          </p>
+          <div
+            className={cn("flex min-w-0", back && "@max-[44rem]/header:hidden")}
+          >
+            <MediaSwitch kind={kind} onHome={onHome} />
           </div>
-        )}
-        <div className="pointer-events-auto flex min-w-0 items-center gap-1">
-          {isMobile && backButton}
-          <MediaSwitch kind={kind} onHome={onHome} />
         </div>
-        <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-2 justify-self-end">
+        <div className="ml-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 items-center gap-1 [&>*]:pointer-events-auto">
+          {subject}
           {children}
         </div>
       </div>

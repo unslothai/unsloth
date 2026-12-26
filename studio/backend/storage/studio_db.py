@@ -993,6 +993,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_prompt_entries_created_at ON prompt_entries(created_at)"
     )
+    prompt_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(prompt_entries)").fetchall()
+    }
+    for column in ("kind", "item_id"):
+        if column not in prompt_columns:
+            conn.execute(f"ALTER TABLE prompt_entries ADD COLUMN {column} TEXT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS prompt_lists (
@@ -1593,7 +1599,34 @@ def _prompt_entry_from_row(row: sqlite3.Row) -> dict:
         "text": row["text"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
+        "kind": row["kind"],
+        "itemId": row["item_id"],
     }
+
+
+# kind and item_id keep what they had when a save leaves them out, as Chat's editor and older clients do.
+_UPSERT_PROMPT_ENTRY = """
+    INSERT INTO prompt_entries (id, name, text, created_at, updated_at, kind, item_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        text = excluded.text,
+        updated_at = excluded.updated_at,
+        kind = COALESCE(excluded.kind, kind),
+        item_id = COALESCE(excluded.item_id, item_id)
+"""
+
+
+def _prompt_entry_values(entry: dict) -> tuple:
+    return (
+        entry["id"],
+        entry["name"],
+        entry["text"],
+        entry["createdAt"],
+        entry["updatedAt"],
+        entry.get("kind"),
+        entry.get("itemId"),
+    )
 
 
 def list_prompt_entries() -> list[dict]:
@@ -1608,25 +1641,12 @@ def list_prompt_entries() -> list[dict]:
 def upsert_prompt_entry(entry: dict) -> dict:
     conn = get_connection()
     try:
-        conn.execute(
-            """
-            INSERT INTO prompt_entries (id, name, text, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                text = excluded.text,
-                updated_at = excluded.updated_at
-            """,
-            (
-                entry["id"],
-                entry["name"],
-                entry["text"],
-                entry["createdAt"],
-                entry["updatedAt"],
-            ),
-        )
+        conn.execute(_UPSERT_PROMPT_ENTRY, _prompt_entry_values(entry))
         conn.commit()
-        return entry
+        row = conn.execute(
+            "SELECT * FROM prompt_entries WHERE id = ?", (entry["id"],)
+        ).fetchone()
+        return _prompt_entry_from_row(row) if row else entry
     finally:
         conn.close()
 
@@ -1645,17 +1665,7 @@ def bulk_upsert_prompt_entries(entries: list[dict]) -> int:
         return 0
     conn = get_connection()
     try:
-        conn.executemany(
-            """
-            INSERT INTO prompt_entries (id, name, text, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                text = excluded.text,
-                updated_at = excluded.updated_at
-            """,
-            [(e["id"], e["name"], e["text"], e["createdAt"], e["updatedAt"]) for e in entries],
-        )
+        conn.executemany(_UPSERT_PROMPT_ENTRY, [_prompt_entry_values(e) for e in entries])
         conn.commit()
         return len(entries)
     finally:

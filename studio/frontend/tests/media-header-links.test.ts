@@ -25,7 +25,7 @@ test("media header links are the chat header's icon buttons, without a divider",
   assert.doesNotMatch(iconOnly, /w-px|labelClassName/);
 });
 
-test("one header for every mode: the model, what to make, then its controls", () => {
+test("one header for every mode: what to make, then its controls, the model being in the prompt bar", () => {
   const layout = readSrc("features/create/create-layout.tsx");
   const audio = readSrc("features/audio/audio-page.tsx");
   for (const [page, kind] of [
@@ -33,13 +33,15 @@ test("one header for every mode: the model, what to make, then its controls", ()
     [VIDEO, "video"],
   ]) {
     assert.equal(page.match(/<CreateHeader$/gm)?.length, 1, kind);
-    assert.match(page, /<WallControls kind="[a-z]+"[^\n]*train=\{/);
+    assert.match(page, /footer=\{\s*<TrainRow/);
     // Training leaves the results, so the way back is a button of its own.
     assert.match(page, /onHome=\{pageMode === [\s\S]{0,160}back=\{pageMode [!=]== "/);
   }
   for (const page of [IMAGES, VIDEO, audio]) {
     assert.doesNotMatch(page, /LibraryPageLink|ApiButton/);
     assert.equal(page.match(/<WallControls\b/g)?.length, 1);
+    assert.match(page, /<ComposerModel choosing=\{[a-zA-Z]+\}[\s\S]*?<ModelSelector/);
+    assert.equal(page.match(/\{modelPicker\}/g)?.length, 1);
   }
   assert.match(layout, /<MediaSwitch kind=\{kind\} onHome=\{onHome\} \/>/);
   // The header, the pictures and the prompt bar end on one line.
@@ -69,7 +71,7 @@ test("filter and settings are two circles in the top bar, and an open panel hold
 });
 
 test("Video has Create and Train, Train being Images' trainer", () => {
-  assert.match(VIDEO, /train=\{canTrain \? \{ onOpen: \(\) => setPageMode\("train"\) \} : undefined\}/);
+  assert.match(VIDEO, /<TrainRow[\s\S]*?blocked=\{canTrain \? undefined :[\s\S]*?setPageMode\("train"\);/);
   assert.match(VIDEO, /\{trainMounted && \(\s*<div className=\{pageMode === "train" \? "contents" : "hidden"\}[^>]*>\s*<DiffusionTrainPanel/);
   assert.match(VIDEO, /pageMode === "train" \? \(\s*<TrainBaseSelector/);
   assert.match(

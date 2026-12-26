@@ -31,6 +31,7 @@ import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 
 import { useCreateView } from "./create-store";
+import { SavePromptMenuItem } from "./save-prompt";
 import { useWallStacks } from "./use-wall-stacks";
 import { deleteFromWall, fileIdOf } from "./wall-actions";
 import { type WallMedia, tileMembers, wallMedia } from "./wall-items";
@@ -183,7 +184,14 @@ export function WallViewer({
           <ToolsMenu item={item}>{own && tools?.(item)}</ToolsMenu>
         )
       }
-      moreItems={own && item ? more?.(item) : undefined}
+      moreItems={
+        item && (
+          <>
+            {own && more?.(item)}
+            <SavePromptMenuItem item={item} />
+          </>
+        )
+      }
       atHome={own}
       extra={
         item &&

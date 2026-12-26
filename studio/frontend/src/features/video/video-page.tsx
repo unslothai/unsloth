@@ -42,22 +42,22 @@ import {
   AdvancedSettings,
   COMPOSER_CARD,
   COMPOSER_CHIPS,
-  COMPOSER_CHOOSE,
   COMPOSER_INPUT,
   COMPOSER_MODEL,
+  COMPOSER_MODEL_CHOOSE,
   COMPOSER_NOTE,
   COMPOSER_ROW,
   COMPOSER_RUN,
   COMPOSER_STOP,
   ComposerChip,
   ComposerDrop,
+  ComposerModel,
   ComposerPictures,
   CreateDock,
   CreateHeader,
   CreatePanel,
   type DropTarget,
   type DroppedPicture,
-  HEADER_MODEL,
   MediaWall,
   WallViewer,
   RatioGlyph,
@@ -68,6 +68,7 @@ import {
   WallControls,
   DictateButton,
   RunArrow,
+  TrainRow,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -318,7 +319,6 @@ import { useStagedDownload } from "@/features/hub/download-manager";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
-import { useIsMobileShell } from "@/hooks/use-mobile";
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
@@ -589,7 +589,6 @@ function loadFraction(p: VideoLoadProgress): number | null {
   return Math.min(1, p.downloaded_bytes / p.expected_bytes);
 }
 
-const LOAD_BUTTON_CLASS = "!h-[var(--studio-chat-control-height,34px)] rounded-full text-xs";
 
 function loadStatus(p: VideoLoadProgress) {
   if (p.phase === "saving_chat_context") {
@@ -1203,7 +1202,6 @@ function VideoGenerator({
   localRefusal: string | null;
 }) {
   const initialReadySent = useRef(false);
-  const isMobileShell = useIsMobileShell();
   const hostClass = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
   const nvfp4Diffusion = useNvfp4Diffusion();
@@ -4288,8 +4286,17 @@ function VideoGenerator({
       />
   );
 
+  const needsModel =
+    !hosted &&
+    localRefusal === null &&
+    busy === null &&
+    status !== null &&
+    (!status.loaded || (Boolean(heldStart) && !supportsFirstFrame && modelKnown));
   const modelPicker = (
-    <>
+    <ComposerModel choosing={needsModel}>
+      {busy === "loading" && closedLoad && (
+        <LoadInlineStatus p={closedLoad} />
+      )}
       {localRefusal !== null ? (
         hosted && <span className="truncate px-3 text-ui-13 font-medium">{hosted.label}</span>
       ) : (
@@ -4307,12 +4314,24 @@ function VideoGenerator({
           loaded={busy === "unloading" ? false : undefined}
           onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
           variant="ghost"
-          className={isMobileShell ? COMPOSER_MODEL : HEADER_MODEL}
+          className={needsModel ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL}
+          triggerLabel={needsModel ? "Select model" : undefined}
+          align="end"
+          footer={
+            <TrainRow
+              note="Teach a model your subject or style"
+              blocked={canTrain ? undefined : "Training a video model needs the full install."}
+              onOpen={() => {
+                setSelectorOpen(false);
+                setPageMode("train");
+              }}
+            />
+          }
           task={VIDEO_GEN_TASKS}
           catalog={videoCatalog}
           opaqueKind={opaqueKind}
           hubCapability="video-gen"
-          placeholder="Select video model"
+          placeholder="Select model"
           open={active && selectorOpen}
           onOpenChange={(o) => setSelectorOpen(active && o)}
         />
@@ -4326,7 +4345,7 @@ function VideoGenerator({
           variant="outline"
           size="sm"
           disabled={true}
-          className={LOAD_BUTTON_CLASS}
+          className={COMPOSER_STOP}
         >
           Stopping load…
         </Button>
@@ -4339,7 +4358,7 @@ function VideoGenerator({
               variant="outline"
               size="sm"
               aria-label="Cancel load"
-              className={LOAD_BUTTON_CLASS}
+              className={COMPOSER_STOP}
               onClick={() => void handleCancelLoad()}
             >
               Cancel load
@@ -4348,10 +4367,7 @@ function VideoGenerator({
           <TooltipContent>Stop loading this model</TooltipContent>
         </Tooltip>
       )}
-      {busy === "loading" && closedLoad && (
-        <LoadInlineStatus p={closedLoad} />
-      )}
-    </>
+    </ComposerModel>
   );
   const hasStart = Boolean(heldStart || (supportsFirstFrame && firstFrame) || (supportsLastFrame && lastFrame));
   const tools = {
@@ -4450,12 +4466,6 @@ function VideoGenerator({
         }))
       : []),
   ].filter((frame) => frame.src);
-  const needsModel =
-    !hosted &&
-    localRefusal === null &&
-    busy === null &&
-    status !== null &&
-    (!status.loaded || (Boolean(heldStart) && !supportsFirstFrame && modelKnown));
   const recallPrompt = usePromptHistory("video", setPrompt);
   const ideas = usePromptIdeas({ kind: "video", active, generating, prompt, setPrompt });
   const describe = (picture: string) => void ideas.write({ picture });
@@ -4671,7 +4681,7 @@ function VideoGenerator({
       )}
       <CreateHeader
         kind="video"
-        model={
+        subject={
           pageMode === "train" ? (
             <TrainBaseSelector
               families={trainFamilies}
@@ -4686,15 +4696,13 @@ function VideoGenerator({
             <span className="flex h-[calc(34px*var(--ui-space-scale,1))] items-center truncate px-2.5 text-ui-13 font-medium">
               Cosmos3-Nano-Sim-Transfer
             </span>
-          ) : (
-            modelPicker
-          )
+          ) : undefined
         }
         onHome={pageMode === "create" ? undefined : () => setPageMode("create")}
         back={pageMode !== "create"}
       >
         {pageMode === "create" && status?.loaded && !hosted && <LoadedModelDetails status={status} />}
-        {pageMode === "create" && <WallControls kind="video" train={canTrain ? { onOpen: () => setPageMode("train") } : undefined} />}
+        {pageMode === "create" && <WallControls kind="video" />}
       </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
@@ -4825,6 +4833,7 @@ function VideoGenerator({
                 <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
                 <ComposerPrompt
                   hint={(hosted ? null : status)?.prompt_hint || undefined}
+                  save={{ text: prompt, kind: "video" }}
                   pictures={
                     <>
                       <IdeasLine ideas={ideas} />
@@ -4868,7 +4877,6 @@ function VideoGenerator({
                 </ComposerPrompt>
                 <div className={COMPOSER_ROW}>
                   <div className={COMPOSER_CHIPS}>
-                    {isMobileShell && modelPicker}
                     <AddPictureButton
                       active={active}
                       label={addLabel}
@@ -4918,6 +4926,7 @@ function VideoGenerator({
                   {heldStart && !supportsFirstFrame && modelKnown && (
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
                   )}
+                  {modelPicker}
                   <div className={COMPOSER_RUN}>
                     <DictateButton active={active && pageMode === "create"} />
                     {generating ? (
@@ -4937,11 +4946,7 @@ function VideoGenerator({
                           onClick={() => void handleGenerate()}
                         />
                       </>
-                    ) : needsModel ? (
-                      <Button type="button" className={COMPOSER_CHOOSE} onClick={() => setSelectorOpen(true)}>
-                        Select model
-                      </Button>
-                    ) : (
+                    ) : needsModel ? null : (
                       <>
                         {!hosted && reloadPending && status?.loaded && canReapply && (
                           <Tooltip>

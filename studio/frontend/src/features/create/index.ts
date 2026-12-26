@@ -15,6 +15,7 @@ export {
   COMPOSER_STOP,
   ComposerChip,
   ComposerChipsSlot,
+  ComposerModel,
   ComposerPopover,
   ComposerPrompt,
   ComposerSelect,
@@ -24,11 +25,11 @@ export {
 } from "./composer";
 export {
   COMPOSER_MODEL,
+  COMPOSER_MODEL_CHOOSE,
   CREATE_PANEL_BODY,
   CreateDock,
   CreateHeader,
   CreatePanel,
-  HEADER_MODEL,
   RatioGlyph,
   RatioTiles,
   TOOL_STRIP_PANE,
@@ -52,6 +53,8 @@ export {
   ToolRail,
 } from "./create-tools";
 export { IdeasButton, IdeasLine, usePromptIdeas } from "./ideas";
+export { promptKindOf } from "./saved-prompts";
+export { TrainRow } from "./train-row";
 export { DictateButton } from "./dictate-button";
 export { usePromptHistory } from "./prompt-history";
 export { useCreateView } from "./create-store";
