@@ -22,8 +22,8 @@ import { PlayIcon } from "@/lib/play-icon";
 
 const SEEK_STEP_SECONDS = 5;
 const BAR_GAP_PX = 2;
-// Fraction of the track height above the baseline.
-const BASELINE = 0.7;
+// Bars grow equally above and below the centre line, so every bar shares one horizontal axis.
+const BASELINE = 0.5;
 
 function shapeLevels(levels: readonly number[]): number[] {
   if (levels.length === 0) return [];
