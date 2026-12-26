@@ -19,6 +19,7 @@ import functools
 import json
 import math
 import os
+import sys
 from copy import deepcopy
 from functools import lru_cache
 from typing import Optional
@@ -491,6 +492,45 @@ class DeepseekV41HyperConnection(nn.Module):
             comb = comb / (comb.sum(dim = -1, keepdim = True) + eps)
             comb = comb / (comb.sum(dim = -2, keepdim = True) + eps)
         return pre, post, comb
+
+
+_MIXING_ROUNDS = {"kernel": None, "failed": False}
+
+
+def _token_mixing(hc, x):
+    """``hc(x)`` for a one-token step: its 20 rounds are 117 tiny launches there, in one kernel instead. The module itself
+    keeps its loop (unsloth_zoo's compiler matches it, and training needs its gradient)."""
+    if (
+        not x.is_cuda
+        or torch.version.hip is not None
+        or _MIXING_ROUNDS["failed"]
+        or hc.hc_mult & (hc.hc_mult - 1)
+        or hc.fn.is_meta  # offloaded: accelerate loads the weights in the module's forward hook
+    ):
+        return hc(x)
+    try:
+        if _MIXING_ROUNDS["kernel"] is None:
+            from ._mixing_kernel import mixing_rounds
+            _MIXING_ROUNDS["kernel"] = mixing_rounds
+        with torch.cuda.device(x.device):
+            return _mixing_in_one_kernel(hc, x, _MIXING_ROUNDS["kernel"])
+    except torch.OutOfMemoryError:
+        raise
+    except Exception:
+        _MIXING_ROUNDS["failed"] = True
+        return hc(x)
+
+
+def _mixing_in_one_kernel(hc, x, rounds):
+    n, eps = hc.hc_mult, hc.hc_eps
+    flat = x.flatten(2).float()
+    rsqrt = torch.rsqrt(flat.square().mean(-1, keepdim = True) + hc.norm_eps)
+    mixes = fp32_linear(flat, hc.fn) * rsqrt
+    scale, base = hc.scale.float(), hc.base.float()
+    pre = torch.sigmoid(mixes[..., :n] * scale[0] + base[:n]) + eps
+    post = 2 * torch.sigmoid(mixes[..., n : 2 * n] * scale[1] + base[n : 2 * n])
+    comb = (mixes[..., 2 * n :] * scale[2] + base[2 * n :]).unflatten(-1, (n, n))
+    return pre, post, rounds(comb.softmax(dim = -1) + eps, hc.sinkhorn_iters, eps)
 
 
 def _hc_pre_upcast(x, pre_mix):
@@ -1583,11 +1623,14 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
             if self.engram is not None and engram_rows is not None:
                 x = self.engram(x, engram_rows, engram_mask)
             residual = x
-            attn_pre, attn_post, attn_comb = self.attn_hc(x)
+            one_token = decode_cache is not None and not decode_cache.prefilling
+            attn_pre, attn_post, attn_comb = (
+                _token_mixing(self.attn_hc, x) if one_token else self.attn_hc(x)
+            )
             h = self.input_layernorm(hc_pre(x, pre_mix))
             # keyword: accelerate's offload hooks exempt `shared` (_skip_keys_device_placement)
             group = shared._d if hasattr(shared, "_d") else shared
-            if decode_cache is not None and not decode_cache.prefilling:
+            if one_token:
                 # Through the module: accelerate loads offloaded weights in its forward hook.
                 h = self.self_attn(h, None, None, decode_cache = decode_cache)
             else:
@@ -1597,7 +1640,9 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
                     decode_cache.capture(self.self_attn, attn_input, group)
             x = hc_post(h, residual, attn_post, attn_comb)
             residual = x
-            ffn_pre, ffn_post, ffn_comb = self.ffn_hc(x)
+            ffn_pre, ffn_post, ffn_comb = (
+                _token_mixing(self.ffn_hc, x) if one_token else self.ffn_hc(x)
+            )
             h = self.post_attention_layernorm(hc_pre(x, attn_pre))
             h = self.mlp(h)
             x = hc_post(h, residual, ffn_post, ffn_comb)
@@ -2338,6 +2383,8 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                 )
             # Relayout runs outside the traced graph even under compile, else sequences attend across each other.
             segments = _sequence_segments_outside_trace(position_ids, attention_mask, bsz, seqlen)
+            if segments is None and kwargs.get("engram_left_context") is None:
+                segments = self._rows_to_widen(attention_mask, bsz, seqlen)
             if segments is not None:
                 return _forward_segments_outside_trace(
                     self, segments, input_ids, inputs_embeds, output_hidden_states, **kwargs
@@ -2374,7 +2421,13 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
     def _cached_forward(self, input_ids, inputs_embeds, attention_mask, cache):
         """The prompt (cache None) or one more token per row with a DeepseekV41Cache; None when the cache cannot
         serve this call (right padding, packed rows, no token ids)."""
-        from .decode_cache import DeepseekV41Cache, one_token_step
+        from .decode_cache import (
+            DeepseekV41Cache,
+            compile_prompt,
+            compile_prompts_from_now_on,
+            one_token_step,
+            uncompiled,
+        )
 
         if input_ids is None or (cache is None and any(l.training for l in self.layers)):
             return None
@@ -2432,7 +2485,23 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             return self.norm(hc_pre(h, pre_mix))
 
         if cache.prefilling:
-            h = through_the_layers(inputs_embeds, engram_rows)
+            if compile_prompt(self, bsz, seqlen, cache.limit is not None):
+                h = through_the_layers(inputs_embeds, engram_rows)
+            else:
+                h, limit = None, cache.limit
+                try:
+                    with uncompiled():
+                        h = through_the_layers(inputs_embeds, engram_rows)
+                except torch.OutOfMemoryError:
+                    # Compiled, a large prompt needs less memory (16 x 1,024 tokens: 19.7 instead of 23.9 GB).
+                    if not compile_prompts_from_now_on(self, bsz, seqlen):
+                        raise
+                if h is None:
+                    cache = DeepseekV41Cache(lengths, seqlen, self.config.sliding_window, context)
+                    cache.limit = limit
+                    if device.type == "cuda":
+                        torch.cuda.empty_cache()
+                    h = through_the_layers(inputs_embeds, engram_rows)
             cache.prefilling = False
         else:
             with one_token_step():
@@ -2532,6 +2601,33 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             h = self.norm(hc_pre(h, pre_mix))
         return h, pre_mix, group_state
 
+    def _row_multiple(self):
+        """Rows as wide as whole compression groups in training: every compressing layer has other torch.compile guards
+        for a width its ratio does not divide, so batches of odd and even lengths would build two sets of graphs."""
+        # Not imported here: a plain batch also runs where unsloth.utils cannot load (this model alone, without a GPU).
+        packing = sys.modules.get("unsloth.utils.packing")
+        if not self.training or packing is None or not packing.relayout_shares_graphs():
+            return 1
+        # Both read a table of the caller's rows: replayed routes, and the pads expert parallel keeps off the wire.
+        if packing._routing_replay_requested() or self.__dict__.get("_unsloth_ep_pad_mask_hook"):
+            return 1
+        ratios = self.config.compress_ratios[: len(self.layers)]
+        return math.lcm(*(ratio for ratio in ratios if ratio))
+
+    def _rows_to_widen(self, attention_mask, bsz, seqlen):
+        """Segments of a plain training batch whose width _row_multiple does not divide, else None."""
+        if (
+            not torch.is_grad_enabled()
+            or torch.compiler.is_compiling()
+            or seqlen % self._row_multiple() == 0
+        ):
+            return None
+        if attention_mask is not None and attention_mask.dim() == 2:
+            lengths = attention_mask.bool().sum(1).tolist()
+        else:
+            lengths = [seqlen] * bsz
+        return [(row, 0, length) for row, length in enumerate(lengths) if length] or None
+
     def _forward_segments(self, segments, input_ids, inputs_embeds, output_hidden_states, **kwargs):
         """Move each packed / left-padded sequence to its own right-padded row, run it as the reference does,
         and scatter hidden states back (padding gets zeros)."""
@@ -2576,9 +2672,11 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             if min_rows is None
             else relayout_groups(lengths, bsz * seqlen, min_rows = min_rows)
         )
-        report_relayout(self, lengths, groups)
+        multiple = self._row_multiple()
+        report_relayout(self, [length + -length % multiple for length in lengths], groups)
         for group in groups:
             longest = max(segments[k][2] for k in group)
+            longest += -longest % multiple
             idx = torch.full((len(group), longest), -1, dtype = torch.long)
             for j, k in enumerate(group):
                 row, start, length = segments[k]

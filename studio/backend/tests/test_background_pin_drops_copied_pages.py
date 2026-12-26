@@ -149,11 +149,11 @@ def test_ram_short_pin_drops_each_copied_checkpoint_page(tmp_path, monkeypatch, 
     pinner = _pin(groups)
     assert pinner.pinned == total
     if real_check:
-        # every page off the file's two end folios (the header's and the tail's, at most 2 MiB each) left the cache
+        # Everything outside the first and last 2 MiB folio must leave the cache.
         size = os.path.getsize(path)
         assert _mincore_pages(path, [(_FOLIO, size - 2 * _FOLIO)]) == 0
         assert _mincore_pages(path) * mmap.PAGESIZE <= 2 * _FOLIO + mmap.PAGESIZE
-    # whole pages of every copied source were advised (inward rounding loses at most one page per tensor end)
+    # Inward page rounding loses at most one page per tensor end.
     assert getattr(pinner, "dropped", 0) >= total - 2 * mmap.PAGESIZE * len(spans)
     for (key, ref), group in zip(sorted(tensors.items()), groups):
         ((tensor, pinned),) = group.cpu_param_dict.items()
@@ -199,7 +199,6 @@ def test_gate():
     env = _ENV
     old = os.environ.pop(env, None)
     try:
-        # LTX-2.5 hosted int8 DiT on a 52 GB L4 host: 22.6 GiB to pin, ~29 GiB pin budget
         assert pf.pin_drop_pages_wanted(int(22.6 * gib), 29 * 1024)
         assert not pf.pin_drop_pages_wanted(int(22.6 * gib), 81 * 1024)
         assert not pf.pin_drop_pages_wanted(int(22.6 * gib), None)
@@ -236,7 +235,7 @@ def test_a_neighbours_copy_on_write_page_survives_the_drop(tmp_path):
     dropper = pf._SourcePageDropper(
         [(base, base + 4 * page, 0, str(path))], lambda lo, n: libc.madvise(lo, n, 4), page
     )
-    # the copied source ends mid page 2; its neighbour (rest of page 2) is written after the clean snapshot
+    # Copied source ends mid page 2; its neighbour's bytes there must survive.
     src = buf[: 2 * page + 100]
     buf[2 * page + 200] = 7
     try:

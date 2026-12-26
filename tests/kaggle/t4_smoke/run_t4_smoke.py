@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Run-to-run bitwise equality within one session is the exact numeric check; loss is banded."""
-
 from __future__ import annotations
 
 import argparse
@@ -42,14 +40,13 @@ from versions import (  # noqa: E402
     versions_for_pins,
 )
 
-# Must run before torch is imported: CUBLAS_WORKSPACE_CONFIG is read when cuBLAS initialises.
+# Must run before torch is imported: cuBLAS reads CUBLAS_WORKSPACE_CONFIG at init.
 enable_full_determinism()
 
 CANARY = "__UNSLOTH__!!!"
 PROMPT_TEMPLATE = "### Question:\n{question}\n### Answer:\n"
 SEED = 3407
 
-# Must fit on one T4 alongside a second copy of this test on the other T4.
 DEFAULT_MODEL = "unsloth/Qwen2.5-0.5B-Instruct"
 
 
@@ -70,7 +67,7 @@ def load_canary_rows(path: Path) -> list[dict]:
 
 
 def dataset_digest(path: Path) -> str:
-    """Digest of the parsed rows in order, not file bytes, so reformatting does not force a recapture."""
+    """Hashes parsed rows, not file bytes, so reformatting does not force a recapture."""
     try:
         rows = load_canary_rows(path)
     except Exception as exc:  # noqa: BLE001
@@ -80,7 +77,6 @@ def dataset_digest(path: Path) -> str:
 
 
 def build_dataset(rows: list[dict], eos_token: str):
-    """Prompt and completion columns, so TRL masks the prompt and the loss lands on the canary alone."""
     from datasets import Dataset
     return Dataset.from_dict(
         {
@@ -91,8 +87,6 @@ def build_dataset(rows: list[dict], eos_token: str):
 
 
 def _make_trainer_class(sft_trainer_cls, sampler):
-    """Absorbs *args and **kwargs because _get_train_sampler's signature changed across TRL versions."""
-
     class _FixedOrderSFTTrainer(sft_trainer_cls):  # type: ignore[misc,valid-type]
         def _get_train_sampler(self, *args, **kwargs):  # noqa: ANN002, ANN003
             return sampler
@@ -101,7 +95,6 @@ def _make_trainer_class(sft_trainer_cls, sampler):
 
 
 def pin_initial_loss_scale(trainer, value: float) -> dict:
-    """Lowers the fp16 GradScaler start so a short run does not skip every step on overflow."""
     state: dict = {"requested": value}
     if not value:
         state["applied"] = False
@@ -121,8 +114,7 @@ def pin_initial_loss_scale(trainer, value: float) -> dict:
         state["reason"] = f"{type(scaler).__name__} has no _init_scale"
         return state
     state["before"] = float(scaler.get_scale())
-    # Set _init_scale instead of replacing the scaler (it may be a subclass); before training,
-    # get_scale() still reads _init_scale.
+    # Set _init_scale rather than replace the scaler, which may be a subclass.
     scaler._init_scale = float(value)
     state["after"] = float(scaler.get_scale())
     state["applied"] = state["after"] == float(value)
@@ -132,12 +124,10 @@ def pin_initial_loss_scale(trainer, value: float) -> dict:
 
 
 def train_once(args, run_index: int) -> dict:
-    """One full load / train / save / infer cycle. Returns a result dict."""
     import torch
     from unsloth import FastLanguageModel
 
     if args.force_sdpa:
-        # Local-only SDPA forced (xformers lacks backward); validates harness, not T4 numerics.
         from unsloth.utils import attention_dispatch
         attention_dispatch.HAS_XFORMERS = False
         _log("force-sdpa: HAS_XFORMERS pinned False (local repro only)")
@@ -155,7 +145,6 @@ def train_once(args, run_index: int) -> dict:
     if getattr(args, "single_device", False):
         # Weights on one card (DEVICE_COUNT > 1 stays live); a sharded model fails at step 0.
         load_kwargs["device_map"] = {"": 0}
-    # Splits load time into fetch and weight load.
     with FetchTimer() as fetch_timer:
         model, tokenizer = FastLanguageModel.from_pretrained(
             model_name = args.model,
@@ -172,13 +161,13 @@ def train_once(args, run_index: int) -> dict:
         + f"weight_load={load_phases['weight_load_seconds']}s "
         + f"patched={len(load_phases['patched'])}"
     )
-    # load_in_4bit remaps the repo and the loader drops `revision=`, so record what was loaded.
+    # load_in_4bit remaps the repo and the loader drops `revision=`, so record what loaded.
     _config = getattr(model, "config", None)
     resolved_checkpoint = getattr(_config, "_name_or_path", None)
     resolved_revision = getattr(_config, "_commit_hash", None)
     _log(f"loaded {resolved_checkpoint} @ {resolved_revision}")
 
-    # After the load: unsloth imports some kernels (e.g. fla) lazily during from_pretrained.
+    # After the load: unsloth imports some kernels lazily during from_pretrained.
     if getattr(args, "kernel_provenance", False):
         result_kernels = probe_kernels()
         result_attention = attention_choice(model)
@@ -188,7 +177,6 @@ def train_once(args, run_index: int) -> dict:
         result_kernels = None
         result_attention = None
 
-    # After the load: the rotary caches are built with the model.
     result_multi_gpu = multi_gpu_facts(model) if getattr(args, "require_multi_gpu", False) else None
     if result_multi_gpu is not None:
         _log(f"multi-gpu: {json.dumps(result_multi_gpu)}")
@@ -206,7 +194,7 @@ def train_once(args, run_index: int) -> dict:
         model,
         r = args.lora_r,
         lora_alpha = args.lora_alpha,
-        lora_dropout = 0.0,  # nonzero dropout is one more RNG consumer
+        lora_dropout = 0.0,
         bias = "none",
         target_modules = target_modules,
         use_gradient_checkpointing = args.gradient_checkpointing,
@@ -234,17 +222,16 @@ def train_once(args, run_index: int) -> dict:
         gradient_accumulation_steps = args.grad_accum,
         max_steps = args.max_steps,
         learning_rate = args.learning_rate,
-        # Constant LR: a warmup or decay over a few steps would distort the canary run.
         lr_scheduler_type = "constant",
         warmup_steps = 0,
-        logging_steps = 1,  # StatisticsCallback only fires on logs
+        logging_steps = 1,
         optim = args.optim,
         weight_decay = 0.0,
         seed = SEED,
         data_seed = SEED,
         fp16 = True,
         bf16 = False,
-        dataloader_num_workers = 0,  # worker processes reorder and reseed
+        dataloader_num_workers = 0,
         dataloader_pin_memory = False,
         group_by_length = False,
         report_to = "none",
@@ -272,7 +259,7 @@ def train_once(args, run_index: int) -> dict:
             f"expected {args.max_steps} logged steps, got {len(stats.logs)}: " f"{stats.logs}"
         )
 
-    # Read weights back: save_pretrained can emit empty or all-zero files that inference hides.
+    # save_pretrained can emit empty or all-zero files that inference hides.
     adapter_dir = Path(args.outdir) / f"lora_run{run_index}"
     t0 = time.time()
     model.save_pretrained(str(adapter_dir))
@@ -293,7 +280,6 @@ def train_once(args, run_index: int) -> dict:
     )
     _log(f"saved adapter: {json.dumps(saved_adapter)}")
 
-    # Greedy so the output depends only on the weights.
     FastLanguageModel.for_inference(model)
     prompt = PROMPT_TEMPLATE.format(question = rows[0]["question"])
     # `text=` keyword: a vision processor takes the first positional arg as images.
@@ -313,12 +299,10 @@ def train_once(args, run_index: int) -> dict:
     infer_seconds = time.time() - t0
     generated = tokenizer.decode(out[0][inputs["input_ids"].shape[1] :], skip_special_tokens = True)
 
-    # Prompts of different lengths, so left padding is actually exercised.
     batch_prompts = [
         PROMPT_TEMPLATE.format(question = row["question"]) for row in rows[: max(BATCH_SIZES)]
     ]
     while len(batch_prompts) < max(BATCH_SIZES):
-        # Pad the prompt list by reusing questions with varying prefixes to keep lengths spread.
         idx = len(batch_prompts)
         batch_prompts.append(
             PROMPT_TEMPLATE.format(
@@ -335,10 +319,9 @@ def train_once(args, run_index: int) -> dict:
     )
     _log(f"batched generation: {json.dumps({k: v for k, v in batched.items() if k != 'batched'})}")
 
-    # After generation: the export merges the adapter, which would change the model under test.
+    # After generation: the export merges the adapter, which changes the model under test.
     gguf_export_record = None
     gguf_run_record = None
-    # Once per leg: the conversion is slow and a repeat with the same seed asks nothing new.
     if getattr(args, "export_gguf", False) and run_index > 0:
         gguf_export_record = {
             "skipped": "exported on cycle 0; the conversion is the same weights twice"
@@ -346,7 +329,7 @@ def train_once(args, run_index: int) -> dict:
     elif getattr(args, "export_gguf", False):
         from gguf_export import export_gguf, llama_cpp_facts, run_gguf
 
-        # unsloth must be imported before unsloth_zoo.llama_cpp; kept local so non-export runs skip it.
+        # unsloth must be imported before unsloth_zoo.llama_cpp.
         install_log = ""
         llama_dir = None
         try:
@@ -365,7 +348,7 @@ def train_once(args, run_index: int) -> dict:
             facts = {"error": f"{type(exc).__name__}: {exc}"[:2000]}
         _log(f"llama.cpp: {json.dumps(facts)}")
 
-        # Not under outdir: /kaggle/working is 21GB and shipped back; /tmp has ample space.
+        # Not under outdir: /kaggle/working is small and shipped back.
         gguf_export_record = export_gguf(
             model,
             tokenizer,
@@ -390,7 +373,6 @@ def train_once(args, run_index: int) -> dict:
         "multi_gpu": result_multi_gpu,
         "metrics": stats.logs,
         "generated": generated,
-        # canary_found vs canary_exact: the gap points at a stopping/EOS regression, not training.
         "batched_generation": batched,
         "gguf_export": gguf_export_record,
         "gguf_run": gguf_run_record,
@@ -399,7 +381,6 @@ def train_once(args, run_index: int) -> dict:
         "prompt": prompt,
         "adapter_files": saved_files,
         "saved_adapter": saved_adapter,
-        # The loaded repo differs from the requested one; recorded so the band check can detect re-uploads.
         "resolved_checkpoint": resolved_checkpoint,
         "resolved_revision": resolved_revision,
         "determinism": det_state,
@@ -410,7 +391,6 @@ def train_once(args, run_index: int) -> dict:
             "save": round(save_seconds, 1),
             "infer": round(infer_seconds, 1),
         },
-        # Kept beside the totals so older series stay comparable.
         "load_phases": load_phases,
         "peak_reserved_gb": round(peak_gb, 2),
     }
@@ -425,7 +405,7 @@ def train_once(args, run_index: int) -> dict:
 
 
 def _reconstruct_adapter_config(adapter_dir, expected: dict | None) -> dict:
-    """Rebuilds via PEFT_TYPE_TO_CONFIG_MAPPING, the reload path; PeftConfig alone passes {} silently."""
+    """PeftConfig alone passes {} silently, so rebuild via PEFT_TYPE_TO_CONFIG_MAPPING."""
     out: dict = {}
     try:
         from peft import PEFT_TYPE_TO_CONFIG_MAPPING, PeftConfig
@@ -447,13 +427,11 @@ def _reconstruct_adapter_config(adapter_dir, expected: dict | None) -> dict:
     unchecked: list[str] = []
     for key, wanted in sorted((expected or {}).items()):
         if not hasattr(config, key):
-            # A missing field is recorded, not treated as a difference.
             unchecked.append(key)
             continue
         got = getattr(config, key)
         if key == "target_modules" and isinstance(got, str):
-            # unsloth writes target_modules as a regex for vision models, so only check that every
-            # requested module name appears in the pattern.
+            # unsloth writes target_modules as a regex for vision models.
             missing = [name for name in (wanted or []) if name not in got]
             same = not missing
             if not same:
@@ -473,13 +451,11 @@ def _reconstruct_adapter_config(adapter_dir, expected: dict | None) -> dict:
     return out
 
 
-# Batch 1 is the baseline; the rest must reproduce it exactly.
 BATCH_SIZES = (2, 4, 8)
 
 
 def batched_generation(model, tokenizer, prompts, *, max_new_tokens) -> dict:
-    """Equal-length prompts pad nothing, so the token lengths are returned to prove padding happened."""
-    # Local import: this module can load before unsloth (and torch) is installed.
+    # Local import: this module can load before unsloth and torch are installed.
     import torch
 
     tokenizer.padding_side = "left"
@@ -487,7 +463,6 @@ def batched_generation(model, tokenizer, prompts, *, max_new_tokens) -> dict:
         tokenizer.pad_token = tokenizer.eos_token
 
     def _gen(batch: list) -> list:
-        # Keyword: a processor reads a positional list as images.
         enc = tokenizer(text = batch, return_tensors = "pt", padding = True).to(model.device)
         with torch.inference_mode():
             out = model.generate(
@@ -498,18 +473,16 @@ def batched_generation(model, tokenizer, prompts, *, max_new_tokens) -> dict:
                 top_p = None,
                 top_k = None,
                 use_cache = True,
-                # Test for None: pad_token_id 0 is valid and falsy.
+                # pad_token_id 0 is valid and falsy.
                 pad_token_id = (
                     tokenizer.pad_token_id
                     if tokenizer.pad_token_id is not None
                     else tokenizer.eos_token_id
                 ),
             )
-        # Slice at the padded width: left padding aligns every row at the same column.
         width = enc["input_ids"].shape[1]
         return [tokenizer.decode(row[width:], skip_special_tokens = True) for row in out]
 
-    # [0]: a processor returns a batch dimension even for one prompt.
     lengths = [len(tokenizer(text = [p])["input_ids"][0]) for p in prompts]
     singles = [_gen([p])[0] for p in prompts]
     result = {
@@ -521,7 +494,7 @@ def batched_generation(model, tokenizer, prompts, *, max_new_tokens) -> dict:
         "agrees": {},
         "empty_outputs": [i for i, text in enumerate(singles) if not text.strip()],
     }
-    # Empty rows inside a batch are a separate failure (#9848), never excused by the known-breakage list.
+    # Empty rows inside a batch (#9848) are never excused by the known-breakage list.
     empty_batched: dict = {}
     for size in BATCH_SIZES:
         outs: list = []
@@ -533,7 +506,6 @@ def batched_generation(model, tokenizer, prompts, *, max_new_tokens) -> dict:
         if rows:
             empty_batched[str(size)] = rows
     result["empty_batched_outputs"] = empty_batched
-    # Re-read after generating: #2138 silently overrode padding_side inside inference.
     result["padding_side_after"] = tokenizer.padding_side
     return result
 
@@ -545,7 +517,6 @@ KNOWN_BATCHED_GENERATION_BREAKAGE = {
 
 
 def batched_generation_failures(batch: dict | None, model: str | None = None) -> list[str]:
-    """Turn a `batched_generation` record into failures, vacuity included."""
     if not batch:
         return ["batched generation was never run"]
     out = []
@@ -569,7 +540,6 @@ def batched_generation_failures(batch: dict | None, model: str | None = None) ->
             )
     if batch.get("empty_outputs"):
         out.append(f"prompts {batch['empty_outputs']} generated nothing at all")
-    # An empty row is #9848, not the #9708 disagreement, so the entry never excuses it.
     for size, rows in sorted((batch.get("empty_batched_outputs") or {}).items()):
         out.append(
             f"batch size {size}: prompts {rows} generated nothing at all inside "
@@ -584,7 +554,6 @@ def batched_generation_failures(batch: dict | None, model: str | None = None) ->
                 f"{batch.get('singles')!r}"
             )
     if known and agrees and all(agrees.values()):
-        # Strict half: a listed model that now agrees must be removed from the list.
         out.append(
             f"{model} is listed in KNOWN_BATCHED_GENERATION_BREAKAGE for "
             f"{known}, and every batch size AGREED. That disagreement is bf16 "
@@ -595,12 +564,10 @@ def batched_generation_failures(batch: dict | None, model: str | None = None) ->
     return out
 
 
-# Set early so a later crash in the cycle still reports what was measured.
 _LAST_MULTI_GPU_FACTS: dict | None = None
 
 
 def multi_gpu_facts(model) -> dict:
-    """Reads unsloth's DEVICE_COUNT from the imported module, since it is bound once at import."""
     import torch
 
     global _LAST_MULTI_GPU_FACTS
@@ -631,7 +598,6 @@ def multi_gpu_facts(model) -> dict:
     facts["parameters_by_device"] = by_device
     facts["cuda_devices_holding_parameters"] = sorted(d for d in by_device if d.startswith("cuda"))
 
-    # Rotary caches are sized by DEVICE_COUNT; length 1 on a two-card box means unsloth saw one card.
     for module in getattr(model, "modules", lambda: [])():
         cached = getattr(module, "multi_gpu_cos_cached", None)
         if cached is not None:
@@ -641,7 +607,6 @@ def multi_gpu_facts(model) -> dict:
 
 
 def multi_gpu_failures(facts: dict | None, *, expected_cards: int) -> list[str]:
-    """Does not assert the parameters are spread across cards; that is what the leg is run to find out."""
     if not facts:
         return [
             "the multi-GPU facts are missing, so nothing about the "
@@ -696,7 +661,6 @@ def multi_gpu_failures(facts: dict | None, *, expected_cards: int) -> list[str]:
 
 
 def peft_adapter_keys(model) -> dict:
-    """Key names come from get_peft_model_state_dict, the function save_pretrained itself writes with."""
     try:
         from peft import get_peft_model_state_dict
         return {"keys": sorted(get_peft_model_state_dict(model))}
@@ -705,7 +669,7 @@ def peft_adapter_keys(model) -> dict:
 
 
 def _compare_adapter_keys(saved: set, peft_keys: dict | None) -> dict:
-    """Unexpected LoRA names fail: PEFT loads with strict=False and silently ignores them."""
+    """PEFT loads with strict=False and silently ignores unexpected LoRA names."""
     if not peft_keys or not peft_keys.get("keys"):
         return {
             "keys_checked": False,
@@ -727,7 +691,7 @@ def verify_saved_adapter(
     expected: dict | None = None,
     peft_keys: dict | None = None,
 ) -> dict:
-    """Counts non-zero lora_B tensors: lora_A starts random, so counting all tensors passes zero B."""
+    """Count non-zero lora_B only: lora_A starts random."""
     adapter_dir = Path(adapter_dir)
     state: dict[str, Any] = {"dir": str(adapter_dir)}
     try:
@@ -793,7 +757,6 @@ def verify_saved_adapter(
 
 
 def saved_adapter_failures(state: dict) -> list[str]:
-    """Turn ``verify_saved_adapter``'s reading into failure strings."""
     failures: list[str] = []
     if not state:
         return ["the saved adapter was never verified"]
@@ -802,7 +765,6 @@ def saved_adapter_failures(state: dict) -> list[str]:
             f"the saved adapter's adapter_config.json could not be read, so "
             f"nothing can load it: {state.get('config_error')}"
         )
-    # Valid JSON is not enough: `{}` parses but PEFT cannot load it.
     if state.get("config_loadable") is False:
         failures.append(
             f"the saved adapter's adapter_config.json parses but PEFT cannot "
@@ -827,7 +789,6 @@ def saved_adapter_failures(state: dict) -> list[str]:
         failures.append(
             f"the saved adapter holds non-finite weights: {state['non_finite_tensors']}"
         )
-    # Check lora_B: lora_A is random and nonzero before training, so B carries the trained update.
     b_tensors = state.get("b_tensors")
     if not b_tensors:
         failures.append(
@@ -845,7 +806,6 @@ def saved_adapter_failures(state: dict) -> list[str]:
             f"this adapter contributes nothing and reloading it would restore the "
             f"base model."
         )
-    # peft silently ignores unknown keys, so wrongly named tensors reload as the base model.
     if state.get("keys_checked") is False:
         failures.append(
             f"the saved adapter's tensor names were never checked against the "
@@ -913,7 +873,6 @@ def environment_fingerprint() -> dict:
         info["unsloth"] = getattr(unsloth, "__version__", "unknown")
     except Exception:  # noqa: BLE001
         pass
-    # Keys above stay fixed (reference, report.py reads them); every watched package is diffed.
     info["resolved"] = flatten_versions(resolved_versions(GOAL_PACKAGES))
     if torch.cuda.is_available():
         props = torch.cuda.get_device_properties(0)
@@ -926,7 +885,7 @@ def environment_fingerprint() -> dict:
 
 
 def reference_step_count(ref: dict):
-    """None means no declared step count, which the caller must treat as a mismatch, not a match."""
+    """None means no declared step count; callers must treat it as a mismatch."""
     config = ref.get("config")
     if not isinstance(config, dict):
         return None
@@ -937,13 +896,12 @@ def reference_step_count(ref: dict):
         return None
 
 
-# Hub repo ids among the reference-defining fields, compared without case.
 _REPO_ID_KEYS = frozenset({"model", "resolved_checkpoint"})
 _HUB_REPO_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
 
 
 def _is_hub_repo_id(value: Any) -> bool:
-    """Hub ids are owner/name, not existing paths; local paths keep case (case-sensitive FS)."""
+    """Local paths are excluded: they stay case-sensitive."""
     return (
         isinstance(value, str)
         and _HUB_REPO_ID_RE.fullmatch(value) is not None
@@ -951,8 +909,7 @@ def _is_hub_repo_id(value: Any) -> bool:
     )
 
 
-# Settings that define the experiment; any mismatch means no comparison. `repeat` is excluded,
-# and dataset_digest is used instead of the path so edited rows are detected.
+# Any mismatch means no comparison; `repeat` is deliberately excluded.
 REFERENCE_DEFINING_SETTINGS = (
     "max_steps",
     "dataset_digest",
@@ -981,7 +938,6 @@ def check_reference(
     resolved_revision: str | None = None,
     environment: dict | None = None,
 ) -> dict:
-    """Refuses rather than compares a reference whose steps, config, model or GPU differ from this run."""
     if not reference_path.exists():
         return {"status": "absent", "path": str(reference_path)}
     ref = json.loads(reference_path.read_text(encoding = "utf-8"))
@@ -999,7 +955,6 @@ def check_reference(
         "step_differences": [],
     }
 
-    # Step-count gate first, so no deviation is computed across different runs.
     if verdict["reference_max_steps"] is None:
         verdict["status"] = "reference_step_count_unknown"
         verdict["note"] = (
@@ -1030,7 +985,6 @@ def check_reference(
         expected = ref_env.get(key)
         observed = live_env.get(key)
         if expected is None:
-            # Reference has no card recorded: skip, but record the skip.
             if observed is not None:
                 verdict["config_unchecked"].append(key)
             continue
@@ -1038,7 +992,6 @@ def check_reference(
             unverified.append(key)
             continue
         hardware_pairs.append((key, expected, observed))
-    # A live probe with no card (error or no CUDA) is a refusal, not a skip.
     if unverified:
         verdict["status"] = "hardware_unverified"
         verdict["config_differences"] = [
@@ -1080,7 +1033,7 @@ def check_reference(
     if config:
         for key in REFERENCE_DEFINING_SETTINGS:
             if key == "max_steps":
-                continue  # already gated above, with its own status
+                continue
             if key not in ref_config or key not in config:
                 verdict["config_unchecked"].append(key)
                 continue
@@ -1090,7 +1043,6 @@ def check_reference(
         ("resolved_checkpoint", resolved_checkpoint),
         ("resolved_revision", resolved_revision),
     ):
-        # Pin present on only one side: record as unchecked rather than refuse or skip silently.
         if observed is None and ref.get(key) is None:
             continue
         if observed is None or ref.get(key) is None:
@@ -1144,7 +1096,6 @@ def check_reference(
             if not has_cur and not has_old:
                 continue
             if has_cur != has_old:
-                # Present on one side only is a shape change, not drift.
                 verdict["deviations"].append(
                     {
                         "step": (cur if has_cur else old).get("step"),
@@ -1208,7 +1159,6 @@ def check_reference(
 
 
 def reference_failures(verdict: dict, rel_tol: float) -> list[str]:
-    """Kept apart so the path from out-of-band to a failing job can be unit-tested without a GPU."""
     if verdict["status"] == "out_of_band":
         return [f"metrics outside +/-{rel_tol:.0%} of the reference: " f"{verdict['deviations']}"]
     if verdict["status"] == "length_mismatch":
@@ -1230,7 +1180,6 @@ def reference_failures(verdict: dict, rel_tol: float) -> list[str]:
 
 
 def _is_finite(value) -> bool:
-    """NaN and both infinities are all "the step did not apply"."""
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -1239,15 +1188,13 @@ def _is_finite(value) -> bool:
 
 
 def optimisation_failures(metrics: list[dict]) -> list[str]:
-    """A run whose every fp16 step was skipped applied no update, yet still reports healthy otherwise."""
     failures: list[str] = []
     losses = [m["loss"] for m in metrics]
     if any(l != l or l in (float("inf"), float("-inf")) for l in losses):
         failures.append(f"non-finite loss: {losses}")
     if len(losses) > 1 and not losses[-1] < losses[0]:
         failures.append(f"loss did not decrease over the run: {losses}")
-    # Only decidable when grad_norm was logged. Check finiteness, not just NaN: fp16 overflow
-    # also reports inf.
+    # fp16 overflow also reports inf, not just NaN.
     reported = [m["grad_norm"] for m in metrics if m.get("grad_norm") is not None]
     applied = [g for g in reported if _is_finite(g)]
     if reported and not applied:
@@ -1263,7 +1210,6 @@ def optimisation_failures(metrics: list[dict]) -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default = DEFAULT_MODEL)
-    # On by default: batched generation has broken here repeatedly.
     ap.add_argument(
         "--check-batched-generation",
         dest = "check_batched_generation",
@@ -1275,7 +1221,6 @@ def main() -> int:
         dest = "check_batched_generation",
         action = "store_false",
     )
-    # Off by default: installs llama.cpp and merges the adapter, which is slow.
     ap.add_argument(
         "--export-gguf",
         dest = "export_gguf",
@@ -1289,10 +1234,9 @@ def main() -> int:
     )
     ap.add_argument("--dataset", default = str(_HERE / "canary_dataset.jsonl"))
     ap.add_argument("--outdir", required = True)
-    # Under fp16 the scaler overflows and skips the first three steps on this model, so short runs
-    # need --init-loss-scale to apply any update. See pin_initial_loss_scale.
+    # The fp16 scaler skips early steps; short runs need --init-loss-scale.
     ap.add_argument("--max-steps", type = int, default = 10)
-    # Off by default: only needed for short --max-steps, and changing it invalidates the reference.
+    # Changing this invalidates the reference.
     ap.add_argument(
         "--init-loss-scale",
         type = float,
@@ -1304,7 +1248,6 @@ def main() -> int:
     ap.add_argument("--batch-size", type = int, default = 2)
     ap.add_argument("--grad-accum", type = int, default = 1)
     ap.add_argument("--max-seq-length", type = int, default = 512)
-    # Higher rates overflow fp16 more often, and each overflow skips a step.
     ap.add_argument("--learning-rate", type = float, default = 1e-3)
     ap.add_argument("--lora-r", type = int, default = 16)
     ap.add_argument("--lora-alpha", type = int, default = 32)
@@ -1314,9 +1257,7 @@ def main() -> int:
     ap.add_argument(
         "--repeat", type = int, default = 2, help = "fresh-process cycles; >1 enables the bitwise check"
     )
-    ap.add_argument(
-        "--cycle", type = int, default = -1, help = argparse.SUPPRESS
-    )  # internal: child-mode marker
+    ap.add_argument("--cycle", type = int, default = -1, help = argparse.SUPPRESS)
     ap.add_argument(
         "--force-sdpa",
         action = "store_true",
@@ -1353,15 +1294,12 @@ def main() -> int:
     ap.add_argument("--require-canary", dest = "require_canary", action = "store_true", default = True)
     ap.add_argument("--no-require-canary", dest = "require_canary", action = "store_false")
     ap.add_argument(
-        # Off by default: doubles the leg's train time.
         "--compare-naive-trl",
         action = "store_true",
         default = False,
         help = "also train the same rows with plain TRL and report both traces",
     )
     ap.add_argument(
-        # The only leg where DEVICE_COUNT > 1 bindings are reachable; other payloads pin
-        # CUDA_VISIBLE_DEVICES.
         "--require-multi-gpu",
         dest = "require_multi_gpu",
         action = "store_true",
@@ -1370,7 +1308,6 @@ def main() -> int:
         "the weights landed",
     )
     ap.add_argument(
-        # All cards visible, weights on one: see the from_pretrained call.
         "--single-device",
         dest = "single_device",
         action = "store_true",
@@ -1400,7 +1337,6 @@ def main() -> int:
         help = "also drive run_vision_t4.py and fold its verdict into this report",
     )
     ap.add_argument(
-        # Only for models the control arm cannot load; a training OOM still fails.
         "--control-oom-is-ok",
         dest = "control_oom_is_ok",
         action = "store_true",
@@ -1413,12 +1349,10 @@ def main() -> int:
     outdir = Path(args.outdir)
     outdir.mkdir(parents = True, exist_ok = True)
 
-    # Child mode: exactly one cycle, report to disk, no assertions.
     if args.cycle >= 0:
         try:
             run = train_once(args, args.cycle)
         except BaseException as exc:
-            # Partial report on crash keeps earlier readings; cycle_error marks it incomplete.
             partial = {
                 "run_index": args.cycle,
                 "cycle_error": f"{type(exc).__name__}: {exc}"[:2000],
@@ -1438,8 +1372,7 @@ def main() -> int:
         (outdir / "cycle_report.json").write_text(json.dumps(run, indent = 2), encoding = "utf-8")
         return 0
 
-    # Each cycle in a fresh process: in-process repeats leak state and disagree from step one.
-    # Config and environment are read first so a crashed run still reports its versions.
+    # Fresh process per cycle: in-process repeats leak state and disagree from step one.
     config = {
         k: getattr(args, k)
         for k in (
@@ -1456,7 +1389,6 @@ def main() -> int:
             "repeat",
         )
     }
-    # Recorded in the parent so it survives dead cycles and travels into captured references.
     config["dataset_digest"] = dataset_digest(Path(args.dataset))
     try:
         env = environment_fingerprint()
@@ -1491,16 +1423,13 @@ def main() -> int:
             ("--gradient-checkpointing", args.gradient_checkpointing),
             ("--max-new-tokens", args.max_new_tokens),
             ("--label", args.label),
-            # Export settings must be forwarded to the child, which is what runs train_once.
             ("--gguf-quantization", args.gguf_quantization),
             ("--gguf-accept", args.gguf_accept),
-            # Only the cycle loads the model, so only it can read the multi-card bindings.
             ("--expected-cards", args.expected_cards),
         ):
             cmd += [flag, str(value)]
         if args.export_gguf:
             cmd.append("--export-gguf")
-        # Forwarded explicitly to the child.
         if args.kernel_provenance:
             cmd.append("--kernel-provenance")
         if args.require_multi_gpu:
@@ -1533,7 +1462,7 @@ def main() -> int:
             return 1
         runs.append(json.loads(report_file.read_text(encoding = "utf-8")))
 
-    # Control arm after the cycles in a fresh process: avoids OOM and unsloth's import-time patches.
+    # Fresh process: avoids OOM and unsloth's import-time patches.
     naive = None
     if args.compare_naive_trl:
         naive_dir = outdir / "naive_trl"
@@ -1545,8 +1474,7 @@ def main() -> int:
             "--outdir",
             str(naive_dir),
         ]
-        # Use the repo unsloth resolved (a pre-quantised sibling): the plain path quantising the
-        # original materialises 16bit weights and OOMs.
+        # Use unsloth's resolved repo: quantising the original with plain TRL OOMs.
         control_model = runs[0].get("resolved_checkpoint") or args.model
         for flag, value in (
             ("--model", control_model),
@@ -1561,7 +1489,7 @@ def main() -> int:
             ("--optim", args.optim),
         ):
             cmd += [flag, str(value)]
-        # rc ignored: the child always writes a report, which is the single source of truth.
+        # rc ignored: the child's report is the single source of truth.
         subprocess.run(cmd)
         naive_file = naive_dir / "naive_trl_report.json"
         if naive_file.exists():
@@ -1583,7 +1511,6 @@ def main() -> int:
             args.model,
             "--max-seq-length",
             str(args.max_seq_length),
-            # Few steps: a vision step on a T4 takes ~100s.
             "--max-steps",
             "3",
             "--samples",
@@ -1591,7 +1518,6 @@ def main() -> int:
         ]
         if args.export_gguf:
             vision_cmd.append("--export")
-        # rc ignored, as for the control arm.
         subprocess.run(vision_cmd)
         vision_file = vision_dir / "vision_report.json"
         if vision_file.exists():
@@ -1604,7 +1530,6 @@ def main() -> int:
         "model": args.model,
         "resolved_checkpoint": runs[0].get("resolved_checkpoint"),
         "resolved_revision": runs[0].get("resolved_revision"),
-        # check_reference refuses runs captured with a different configuration.
         "config": config,
         "environment": env,
         "runs": runs,
@@ -1614,7 +1539,6 @@ def main() -> int:
 
     failures: list[str] = []
 
-    # -2. the vendored fast kernels and the attention choice. Read off cycle 0 (constant per cycle).
     if args.kernel_provenance:
         report["kernels"] = runs[0].get("kernels")
         report["attention"] = runs[0].get("attention")
@@ -1626,7 +1550,6 @@ def main() -> int:
         report["kernel_failures"] = kernel_broken
         failures += kernel_broken
 
-    # -1.5 the multi-card bindings. Read off cycle 0 (bound once at import).
     if getattr(args, "require_multi_gpu", False):
         report["multi_gpu"] = runs[0].get("multi_gpu")
         multi_broken = multi_gpu_failures(
@@ -1636,14 +1559,12 @@ def main() -> int:
         report["multi_gpu_failures"] = multi_broken
         failures += multi_broken
 
-    # -1. the plain-TRL control arm, reported side by side and NOT asserted
-    # equal: two library stacks do not produce one fp16 trajectory.
+    # The control arm is not asserted equal: two library stacks differ in fp16 trajectory.
     if args.vision_run:
         report["vision"] = vision
         if not vision:
             report["vision_failures"] = ["the vision run produced no report at all"]
         else:
-            # The child already ruled on itself; do not re-derive the verdict.
             report["vision_failures"] = list(vision.get("failures") or [])
             if vision.get("error"):
                 report["vision_failures"].append(f"the vision run crashed: {vision['error']}"[:400])
@@ -1657,17 +1578,13 @@ def main() -> int:
         report["naive_trl_failures"] = naive_broken
         failures += naive_broken
 
-    # 0. the pins, if this leg claims to be a control
     if args.pins:
         pins = load_pins(args.pins)
-        # Derive probes from the pin file so every pin is looked up.
         resolved = versions_for_pins(pins)
         broken = pin_failures(pins, resolved)
         report["pins"] = {"file": args.pins, "requested": pins, "failures": broken}
         failures += broken
 
-    # 1. bitwise run-to-run, EVERY extra cycle against the baseline rather than
-    # just the second. report.py renders the top-level keys; per-cycle detail goes under `cycles`.
     if len(runs) > 1:
         cycles: dict = {}
         for other in runs[1:]:
@@ -1696,21 +1613,17 @@ def main() -> int:
         if len(gen) != 1:
             failures.append(f"run-to-run generation differs: {sorted(gen)!r}")
 
-    # 2. canary, exactly
     for run in runs:
         failures += canary_failures(run, require = args.require_canary)
 
-    # 3. sanity: finite, the optimisation moved, and it moved at all
     failures += optimisation_failures(runs[0]["metrics"])
 
-    # 4. the adapter that was written is an adapter that can be loaded
     for run in runs:
         failures += [
             f"run {run['run_index']}: {f}"
             for f in saved_adapter_failures(run.get("saved_adapter") or {})
         ]
 
-    # 4b. batched generation reproduces one-at-a-time greedy output.
     if args.check_batched_generation:
         for run in runs:
             failures += [
@@ -1718,14 +1631,12 @@ def main() -> int:
                 for f in batched_generation_failures(run.get("batched_generation"), args.model)
             ]
 
-    # 4c. the GGUF export, and whether the exported file runs. Rules live in gguf_export.py.
     if args.export_gguf:
         from gguf_export import export_failures, run_failures
 
         accept = tuple(
             q.strip() for q in (args.gguf_accept or args.gguf_quantization).split(",") if q.strip()
         )
-        # A skipped export is excused only if another cycle exported.
         exported = [run for run in runs if not (run.get("gguf_export") or {}).get("skipped")]
         if not exported:
             failures.append(
@@ -1737,13 +1648,11 @@ def main() -> int:
                 f"run {run['run_index']}: {f}"
                 for f in export_failures(run.get("gguf_export"), accept_quantizations = accept)
             ]
-            # Only check running once a file exists, to avoid double reporting.
             if (run.get("gguf_export") or {}).get("ggufs"):
                 failures += [
                     f"run {run['run_index']}: {f}" for f in run_failures(run.get("gguf_run"))
                 ]
 
-    # 5. band check against the committed reference
     if args.reference:
         ref = check_reference(
             runs[0]["metrics"],

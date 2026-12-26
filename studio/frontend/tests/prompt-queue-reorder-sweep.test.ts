@@ -34,7 +34,7 @@ test("every accepted move is a permutation that loses nothing", () => {
 });
 
 test("the range check and the reorder never disagree", () => {
-  // The check and the move must agree, or rows refuse legal drags or cross the dispatch boundary.
+  // The range check and the move must agree, or drags are refused or cross dispatch.
   for (let length = 0; length <= MAX_LEN; length++) {
     const items = queue(length);
     for (let active = 0; active <= length; active++) {
@@ -117,8 +117,7 @@ test("the caller's array is never mutated", () => {
 });
 
 test("a frozen queue can be reordered", () => {
-  // run.items is handed straight to this helper, and a store that freezes its
-  // state in development would throw on any in-place splice.
+  // A store may freeze run.items in development, so an in-place splice would throw.
   const frozen = Object.freeze(queue(4));
   assert.deepEqual(reorderPromptQueueItems(frozen, 0, 2, 0), [
     "item-1",
@@ -143,8 +142,6 @@ test("indices that are not real positions are refused", () => {
     assert.equal(reorderPromptQueueItems(items, bad, 1, 0), null, `from=${bad}`);
     assert.equal(reorderPromptQueueItems(items, 1, bad, 0), null, `to=${bad}`);
   }
-  // -0 is an integer and index 0, so it is a real position and must be allowed
-  // rather than falling into the refusals above.
   assert.deepEqual(reorderPromptQueueItems(items, -0, 2, 0), [
     "item-1",
     "item-2",
@@ -187,7 +184,7 @@ test("the dispatch-changed flag agrees with the slot it reports on", () => {
 });
 
 test("a run that has not dispatched yet reports no dispatch change", () => {
-  // run.index is -1 before the first send, so there is nothing to reschedule.
+  // run.index is -1 before the first send.
   const items = queue(3);
   const next = reorderPromptQueueItems(items, 0, 2, 0);
   assert.ok(next);
@@ -195,7 +192,6 @@ test("a run that has not dispatched yet reports no dispatch change", () => {
 });
 
 test("the flag compares identity, not contents", () => {
-  // Items are compared by identity; equal text is still two items.
   const a = { prompt: "same" };
   const b = { prompt: "same" };
   assert.equal(promptQueueActiveItemChanged([a, b], [b, a], 0), true);

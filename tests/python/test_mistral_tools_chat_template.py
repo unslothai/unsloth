@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Mistral Small 3.2 tool definitions must survive training-shaped rows (unslothai/unsloth#3096).
-
-The 2025 Unsloth template only emitted [AVAILABLE_TOOLS] when the conversation ended on a user or
-tool turn, so every SFT row ending in an assistant reply silently dropped the tool list.
-mistral_common places it before the last user message in both serving and finetuning mode.
-"""
+"""Tool definitions must survive rows ending in an assistant reply (unslothai/unsloth#3096)."""
 
 import copy
 import json

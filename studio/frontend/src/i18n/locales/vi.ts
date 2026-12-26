@@ -8056,6 +8056,7 @@ export const vi = {
     skippedUpdates: "Tạm thời bỏ qua các bản cập nhật {components}",
     vulkanFaster: "Nhanh hơn trên 10%",
     noRestart: "Không cần khởi động lại",
+    takenBack: "{component} {version} có lỗi và đã bị thu hồi. Bản cập nhật sẽ quay về {target}.",
     downloadSize: "Dung lượng tải xuống {size}",
     backendChange: "Backend {change}",
     updating: "Đang cập nhật {component}...",

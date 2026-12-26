@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Release the slot before send() at [DONE], and only for a stream llama-server has finished."""
-
 import asyncio
 import json
 import threading
@@ -31,8 +29,6 @@ def _active_slots() -> int:
 
 
 class _OneSlotBackend(FakeLlamaCppBackend):
-    """A loaded 1-parallel GGUF backend, the shape CI runs."""
-
     base_url = "http://llama.test"
     effective_parallel_slots = 1
 
@@ -74,8 +70,6 @@ class _FailsMidStreamBackend(_OneSlotBackend):
 
 
 class _CancelledMidStreamBackend(_OneSlotBackend):
-    """Cancelled by the user halfway through, the Stop-button path."""
-
     def generate_chat_completion(
         self,
         cancel_event = None,
@@ -221,7 +215,6 @@ def test_error_sentinel_keeps_the_slot_until_the_generator_is_closed(monkeypatch
 
 
 def test_cancelled_stream_keeps_the_slot_until_the_generator_is_closed(monkeypatch):
-    """A cancelled stream's [DONE] can arrive with gen still open, so the slot must stay held."""
     backend = _CancelledMidStreamBackend()
     app = _build_app(monkeypatch, backend)
 

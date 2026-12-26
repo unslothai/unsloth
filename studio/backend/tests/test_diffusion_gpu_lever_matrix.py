@@ -1,35 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A PR that silently costs any GPU a speed lever fails here, on a CPU runner, including on future GPUs.
-
-An external tester re-runs Studio against a reference stack on an RTX 6000 Ada (sm89) and an RTX 3090 (sm86) after
-each batch of merges, and almost every round found a GPU x model cell that got slower because a load-time decision
-changed: a per-arch policy table (#19098 turned H3 video Auto INT8 attention off on sm89 only: the Ada cell lost 25%),
-a race at the wrong shape, a fast path no longer armed, a plan that ignored the VRAM fit or the link. Those decisions
-are pure functions of the card, so this file resolves them for every hardware profile in ``gpu_profiles.py`` (real
-cards plus synthetic future archs) with torch mocked to that card, and diffs the result against a reviewed golden,
-``fixtures/diffusion_gpu_lever_golden.json``:
-
-(a) the lever table: every arch-gated policy function (INT8 attention / GEMM / ConvRot / grouped / CUTLASS tables,
-    the H3 attention gates, VAE strips, quant ladders, NVFP4 routes, ...) per profile, head dim and dtype: engaged or
-    off, the config it engages with, a reason code; plus the runtime decisions a tester round measured moving: how
-    many of a family's int8 Linears the CUTLASS race routes to the prebuilt GEMM (the real race against ``CardSim``,
-    a clock model of the measured power-capped cards), when an image load's deferred race first serves under
-    back-to-back renders, and where H3 video's int8 denoiser is placed;
-(b) the speed layer per profile: every registered image / video family through ``install_patches`` +
-    ``run_speed_layer`` (the parity harness's entry) at the default speed tier and the dtype the profile resolves.
-
-A lever lost (engaged to off, a config gone, a cell gone) fails as ``GPU LEVER REGRESSION <profile>.<family>.<lever>:
-expected X, got Y``; gains and config changes fail too, so every change is reviewed. Update an intended change with
-``UNSLOTH_UPDATE_GPU_GOLDEN=1 UNSLOTH_GPU_GOLDEN_REASON="..."`` (the reason and the changed cells go to the golden's
-``changes`` ledger; an empty reason refuses). Both tables run in one child process with diffusers hidden (Backend CI
-has none), so every host resolves the same golden; the diffusers patch layer stays with test_diffusion_autoopt_parity.
-
-Future archs: every lever a synthetic profile's parent engages must engage on the child or be listed in
-``FUTURE_ARCH_EXCLUSIONS`` with a reason. The incident replays at the end assert, one per tester regression class,
-the decision that would have caught it.
-"""
+"""Fails when a GPU profile silently loses a speed lever, compared against a reviewed golden."""
 
 from __future__ import annotations
 
@@ -45,7 +17,7 @@ from typing import Any, Callable, Optional
 
 import pytest
 
-# The child process below puts this directory on sys.path and imports this file top-level.
+# The child process imports this file top-level, so the relative import can fail.
 try:
     from ._sparse_file import extend_sparse
 except ImportError:
@@ -59,7 +31,7 @@ for _p in (str(_BACKEND), str(_TESTS)):
 
 from gpu_profiles import GIB, PROFILES, GpuProfile, clean_policy_env, mock_profile  # noqa: E402
 
-# One worker builds the matrix once (a module fixture per xdist worker would rebuild it on each).
+# One xdist worker, so the module fixture builds the matrix once.
 pytestmark = pytest.mark.xdist_group("gpu_lever_matrix")
 
 
@@ -68,7 +40,6 @@ def lever(
     cfg: Any = None,
     why: Optional[str] = None,
 ) -> dict:
-    """One golden cell: engaged or off, the config it engages with (compact), a stable reason code."""
     out: dict = {"on": bool(on)}
     if cfg is not None:
         out["cfg"] = fmt(cfg)
@@ -78,7 +49,6 @@ def lever(
 
 
 def fmt(cfg: Any) -> Any:
-    """Compact, stable text for a config: tuples join with x, dicts sort as k=v, nested values recurse."""
     if cfg is None or isinstance(cfg, (bool, int, float, str)):
         return cfg
     if isinstance(cfg, dict):
@@ -97,9 +67,7 @@ def nvidia(p: GpuProfile) -> bool:
     return p.vendor == "nvidia"
 
 
-# A probe takes a profile (called inside ``mock_profile(p)`` and ``clean_policy_env()``) and returns
-# ``{"<family>.<lever>": lever(...)}``. It returns the SAME keys for every profile (a key missing on some profile is
-# a lost cell) and never raises: non-applicable platforms get ``lever(False, why = "n/a:<platform>")``.
+# A probe returns the same keys for every profile and never raises; non-applicable means off.
 LEVER_PROBES: list = []
 
 
@@ -115,7 +83,6 @@ def _na_code(p: GpuProfile) -> str:
 
 
 def _probe_target(p: GpuProfile) -> Any:
-    """The load target a profile resolves to (device, dtype, ordinal), built like diffusion_device would."""
     import types
 
     import torch
@@ -140,7 +107,6 @@ def _probe_target(p: GpuProfile) -> Any:
 
 @probe
 def probe_int8_attention(p: GpuProfile) -> dict:
-    """Which INT8 attention kernel serves this card per head dim (the CUDA table, the Triton stand-in, ROCm Triton)."""
     from core.inference import diffusion_int8_attention as i8
 
     out: dict = {}
@@ -156,7 +122,7 @@ def probe_int8_attention(p: GpuProfile) -> dict:
         if impl == "cuda" and nearest is not None:
             src = nearest(p.capability, hd, p.smem_optin)[0]
             if src is not None and tuple(src) != tuple(p.capability):
-                why = f"nearest:sm{src[0]}{src[1]}"  # an unlisted arch offered a measured card's config (raced)
+                why = f"nearest:sm{src[0]}{src[1]}"
         if (
             impl is None
             and not p.rocm  # ROCm serves its own Triton table; NVRTC never builds for it
@@ -165,7 +131,7 @@ def probe_int8_attention(p: GpuProfile) -> dict:
         ):
             from core.inference import diffusion_int8_attention_cuda as i8c
             if not i8c.nvrtc_arch_supported(p.capability):
-                why = "no_nvrtc_target"  # a measured config fits, but the pinned NVRTC cannot build for the arch
+                why = "no_nvrtc_target"
         out[f"any.int8_attn.serving.hd{hd}"] = lever(
             impl is not None, cfg = f"{impl}:{fmt(cfg)}" if impl else None, why = why
         )
@@ -181,8 +147,6 @@ def probe_int8_attention(p: GpuProfile) -> dict:
 
 @probe
 def probe_int8_gemm(p: GpuProfile) -> dict:
-    """The fused INT8 GEMM: arch tile, unlisted-arch race, CUTLASS prebuilt, TMA tile, per-shape rules; the install
-    gate is ``diffusion_int8_gemm.install``'s (CUDA, not ROCm, prebuilt or Triton, then the arch / unlisted gates)."""
     import torch
 
     from core.inference import diffusion_int8_cutlass as cut
@@ -217,8 +181,7 @@ def probe_int8_gemm(p: GpuProfile) -> dict:
             for n, on in (("arch", gemm), ("unlisted", unl), ("cutlass", pre), ("rotq", rotq))
             if on
         ]
-        # The cell is the real installer's outcome on a denoiser with one eligible int8 Linear (its mode, kernel
-        # availability, arch gates and eligible-Linear scan, and the first-forward swap it arms); cfg names the routes.
+        # The cell is the real installer's outcome on a stub denoiser; cfg names the routes.
         installed = _int8_gemm_installs() if routes else False
         out["any.int8_gemm.install_gate"] = lever(
             bool(routes) and installed,
@@ -234,8 +197,7 @@ def probe_int8_gemm(p: GpuProfile) -> dict:
         why = "rocm" if rocm else "listed_arch" if arch is not None else "below_sm80"
     out["any.int8_gemm.unlisted_race"] = lever(unl and not rocm, why = why)
     fam = cut.family(cap) if not rocm else None
-    # The prebuilt wheel counts as installed under the mock (Studio's installer puts it on NVIDIA); a real host
-    # without it reads ``no_wheel`` here, not ``no_family``.
+    # The mock counts the prebuilt wheel as installed; a real host without it reads no_wheel.
     no_pre = "rocm" if rocm else ("no_family" if cut.family(cap) not in (75, 80) else "no_wheel")
     out["any.int8_gemm.cutlass_prebuilt"] = lever(pre, why = None if pre else no_pre)
     out["any.int8_gemm.cutlass_family"] = lever(
@@ -262,8 +224,7 @@ _PerRow.__name__ = "PerRow"
 
 
 def _int8_weight(n: int, k: int) -> Any:
-    """A torchao ``Int8Tensor`` as the INT8 transformer quant leaves it (dynamic symmetric per-row activation quant,
-    bf16 per-row scale), duck-typed so the fixture needs no torchao on the host: only its fields are read."""
+    """Duck-typed torchao Int8Tensor, so the host needs no torchao."""
     import enum
 
     import torch
@@ -281,8 +242,6 @@ def _int8_weight(n: int, k: int) -> Any:
 
 
 def _int8_gemm_installs() -> bool:
-    """``diffusion_int8_gemm.install()`` on a stub denoiser holding one eligible int8 Linear (weights not on the card
-    yet, as at load): True when it counts the Linear and arms the first-forward swap."""
     from torch import nn
 
     from core.inference import diffusion_int8_gemm as g
@@ -299,8 +258,7 @@ def _int8_gemm_installs() -> bool:
     return n > 0 and armed
 
 
-# Production GEMM shapes (M rows, N, K): H3 video fused QKV and FFN down at a 960x544x124 render, Qwen-Image-2.1 MLP
-# in / down at 1024 px, and a short call below the per-shape rules' row floor.
+# GEMM shapes are (M rows, N, K).
 GEMM_SHAPES = {
     "h3_qkv": (19318, 21504, 5376),
     "h3_ffn_down": (19318, 5376, 14336),
@@ -312,9 +270,6 @@ GEMM_SHAPES = {
 
 @probe
 def probe_int8_gemm_tiles(p: GpuProfile) -> dict:
-    """The tile ``tile_for`` serves each production shape with on a listed arch, after the real ``device_config``
-    with every on-device probe passing (bit-exact on the real card): a moved shape rule changes the cell. Unlisted
-    archs race their tile at load (``int8_gemm.unlisted_race``), so they record that instead."""
     keys = [f"any.int8_gemm.tile.{name}" for name in GEMM_SHAPES]
     if p.vendor != "nvidia":
         return {k: lever(False, why = _na_code(p)) for k in keys}
@@ -365,15 +320,12 @@ def probe_int8_gemm_tiles(p: GpuProfile) -> dict:
             target.update(value)
 
 
-# Race-outcome model for the int8 CUTLASS race (R5 / R8 / R9): the REAL race, pair check (#19807), plan and routing run
-# with timers replaced by a card clock model, so the outcome is a pure function of the profile. R9: the Ada served 313
-# CUTLASS Linears at ~1035 vs ~1240 MHz (300 W cap), 133.6 vs 121.6-125.4 s with UNSLOTH_DIFFUSION_INT8_CUTLASS=0.
+# The real CUTLASS race runs on modelled card clocks, so outcomes depend only on the profile.
 
 
 @dataclasses.dataclass(frozen = True)
 class PowerModel:
-    """SM clock per kernel class at ``rows >= cut._HUGE_M`` (below: ``boost_mhz``, R9 kept image cells on CUTLASS with
-    no loss). ``paired`` = clock of a (CUTLASS, today) pair, as in a denoise step; relaxes with time constant ``settle_s``."""
+    """boost_mhz applies below cut._HUGE_M rows; paired is the clock of a (CUTLASS, today) pair."""
 
     boost_mhz: float
     settle_s: float
@@ -381,9 +333,7 @@ class PowerModel:
     source: str
 
 
-# ``settle_s`` unmeasured (any value well under 0.25 s gives the same verdicts). L4 (72 W): all clocks measured (#19807).
-# Ada (300 W): today / paired are R9 step clocks; alone CUTLASS unmeasured, R9's alone race keeping a winner on every H3
-# shape bounds it above 0.90 * 1240 / 0.98 = 1139 MHz, 1180 adds margin. Unmeasured cards race uncapped.
+# Ada's alone CUTLASS clock (1180) and settle_s are unmeasured estimates; unmeasured cards race uncapped.
 POWER_MODELS = {
     "l4": PowerModel(
         2040.0,
@@ -398,7 +348,7 @@ POWER_MODELS = {
         "tester R9: H3 video ~1240 MHz (CUTLASS=0) vs ~1035 MHz (313 CUTLASS Linears) at the 300 W cap",
     ),
 }
-# Tile speed at equal clock vs today's path: R9 Ada step times (5.40 s @ 1240 vs 6.13 s @ 1035 MHz) give the best tile ~9%.
+# Tile speed at equal clock relative to today's path.
 _TILE_SPEED = {0: 0.90, 1: 0.93, 2: 0.97}
 _TILE_ROWS = {0: 128, 1: 128, 2: 256}
 
@@ -408,8 +358,7 @@ def _is_today(name: Any) -> bool:
 
 
 class CardSim:
-    """``diffusion_int8_cutlass.race`` timers on a modelled card; inside ``paired_cost_us`` each call is a pair. Each
-    race starts at boost."""
+    """Inside paired_cost_us each call is a pair; each race starts at boost."""
 
     def __init__(self, model: Optional[PowerModel]):
         self.model = model
@@ -472,7 +421,7 @@ class CardSim:
         return out
 
 
-# (label, N, K, Linears, rows per call at the tester's setting). H3 video: 313 Linears, 5 weight shapes (as logged).
+# (label, N, K, Linears, rows per call)
 INT8_INVENTORIES = {
     "minimax-h3": (
         ("qkv", 7168, 5376, 150, 19318),
@@ -498,7 +447,6 @@ INT8_INVENTORIES = {
 
 @_contextlib.contextmanager
 def card_sim(p: GpuProfile, model: Any = "profile"):
-    """Race GPU seams replaced by ``CardSim`` timers (inside ``mock_profile(p)``); plan dicts restored after."""
     import torch
 
     from core.inference import diffusion_int8_cutlass as cut
@@ -556,7 +504,6 @@ def card_sim(p: GpuProfile, model: Any = "profile"):
     real_paired_cost_us = cut.paired_cost_us
 
     def paired_cost_us(fns: dict, base_name: str) -> dict:
-        # the real pair check; only the timer it calls knows it is timing pairs
         sim.pairing = True
         try:
             return real_paired_cost_us(fns, base_name)
@@ -609,8 +556,7 @@ def _routing(
     family: str,
     model: Any = "profile",
 ) -> dict:
-    """``{"int8": n, "cutlass_logged": n, "cutlass_at_rows": n, "plan": {label: race outcome}, "paired_timings": n}`` after the
-    real race. ``cutlass_logged`` = what the load logs; ``cutlass_at_rows`` = 313 vs 52 of R9 / R8."""
+    """cutlass_logged is what the load logs; cutlass_at_rows counts routing at the real row counts."""
     import torch
 
     from core.inference import diffusion_int8_cutlass as cut
@@ -630,7 +576,7 @@ def _routing(
     with card_sim(p, model) as sim:
         plan = g8._cutlass_plan(0, recs, True)
         out = {"int8": 0, "cutlass_logged": 0, "cutlass_at_rows": 0, "plan": {}}
-        out["paired_timings"] = sim.paired_timings  # how many races ran #19807's pair check
+        out["paired_timings"] = sim.paired_timings
         for label, n, k, count, rows in inv:
             key = g8._cut_key(n, k, torch.float32, torch.bfloat16, False)
             entry = plan.get(key) or {}
@@ -646,8 +592,6 @@ def _routing(
 
 @probe
 def probe_int8_gemm_routing(p: GpuProfile) -> dict:
-    """How many of each family's int8 Linears the CUTLASS race routes to the prebuilt GEMM on this card, after the
-    real race against ``CardSim`` (``POWER_MODELS``: measured power-capped cards; others race uncapped)."""
     keys = [f"{fam}.int8_gemm_routing" for fam in INT8_INVENTORIES]
     if p.vendor != "nvidia":
         return {k: lever(False, why = _na_code(p)) for k in keys}
@@ -684,7 +628,6 @@ def probe_int8_gemm_routing(p: GpuProfile) -> dict:
 
 @probe
 def probe_cutlass_race_schedule(p: GpuProfile) -> dict:
-    """When an image load's CUTLASS race runs (R8: never under back-to-back renders; #19547 bounds the wait)."""
     key = "image.int8_cutlass.race_schedule"
     if p.vendor != "nvidia":
         return {key: lever(False, why = _na_code(p))}
@@ -701,8 +644,6 @@ def probe_cutlass_race_schedule(p: GpuProfile) -> dict:
 
 
 def _race_schedule_cell(p: GpuProfile, renders: int = 4) -> dict:
-    """Back-to-back image renders after a fresh image load (no stored verdict): the 1-based render whose GEMM calls
-    first see the race's winner, or 0 if none of ``renders`` does."""
     import torch
 
     from core.inference import diffusion_int8_cutlass_defer as defer
@@ -752,7 +693,6 @@ def _race_schedule_cell(p: GpuProfile, renders: int = 4) -> dict:
 
 
 def _h3_video_sizes() -> tuple:
-    """(whole set, pinned + larger rotating component) bytes for H3 video's default int8 load, sized as the load does."""
     import torch
 
     from core.inference import video as v
@@ -783,8 +723,6 @@ def h3_video_tier(free_bytes: Optional[int]) -> str:
 
 @probe
 def probe_h3_video_placement(p: GpuProfile) -> dict:
-    """Where MiniMax-H3 video's default int8 denoiser lives on the whole card: resident, pinned or streamed block by
-    block (R1: the streamed tier ran unpinned blocks 6-9% slower per step; the tester's cards all stream)."""
     key = "minimax-h3.placement"
     if not p.cuda:
         return {key: lever(False, why = _na_code(p))}
@@ -800,7 +738,6 @@ def probe_h3_video_placement(p: GpuProfile) -> dict:
 
 @probe
 def probe_grouped_int8_gemm(p: GpuProfile) -> dict:
-    """The fused grouped (MoE / GGUF-style) INT8 GEMM tiles per arch."""
     from core.inference import diffusion_grouped_int8_gemm as gg
 
     if not p.cuda or p.rocm:
@@ -819,8 +756,6 @@ def probe_grouped_int8_gemm(p: GpuProfile) -> dict:
 
 @probe
 def probe_convrot(p: GpuProfile) -> dict:
-    """ConvRot fused rotation + act quant: dense rotq_i8 tile, unlisted-arch rotq_h16 race, tf32x3 second stage,
-    per-K tiles."""
     from core.inference import diffusion_convrot_quant as cq
 
     keys = ("rotq_tile", "unlisted_h16", "h16_tf32x3", "k_tiles")
@@ -848,7 +783,6 @@ def probe_convrot(p: GpuProfile) -> dict:
 
 @probe
 def probe_cutlass_sm75(p: GpuProfile) -> dict:
-    """The CUTLASS native-epilogue (fp16, Turing) path keys on family 75."""
     from core.inference import diffusion_int8_cutlass as cut
 
     if not p.cuda or p.rocm:
@@ -863,9 +797,7 @@ def probe_cutlass_sm75(p: GpuProfile) -> dict:
 
 @probe
 def probe_native_w8a8_cuda(p: GpuProfile) -> dict:
-    """NativeWeightOnlyLinear W8A8 on CUDA: what production's ``diffusion_native_w8a8_cuda.prepare()`` decides for the
-    card (its capability gate, Triton kernels, custom op and rotation mode). Only the on-card bit-compare probe and the
-    kernel build are pinned as passing, like a race on the real card; the follow-up GEMM arming is not part of it."""
+    """Only the on-card bit-compare probe and kernel build are pinned as passing."""
     if not p.cuda or p.rocm:
         return {"any.native_w8a8.cap_gate": lever(False, why = "rocm" if p.rocm else _na_code(p))}
     import types
@@ -895,7 +827,7 @@ def probe_native_w8a8_cuda(p: GpuProfile) -> dict:
             nw._STATE.clear()
             nw._STATE.update(saved)
     if not on and why is None:
-        why = "disabled"  # prepare() returns before probing: its kill switch, or the rotation kernels off
+        why = "disabled"  # prepare() returns before probing: kill switch, or rotation kernels off.
     return {"any.native_w8a8.cap_gate": lever(on, why = None if on else _code(why, _W8A8_CODES))}
 
 
@@ -911,8 +843,6 @@ _W8A8_CODES = (
 
 @probe
 def probe_segment_quant(p: GpuProfile) -> dict:
-    """Segmenter dynamic quant: ``unsupported_reason`` per scheme and what ``resolve_precision`` picks for a tight
-    load (auto ladder), as resolved; an unrecognised refusal is recorded off, never assumed on."""
     import torch
 
     from core.inference import diffusion_segment_quant as sq
@@ -933,7 +863,7 @@ def probe_segment_quant(p: GpuProfile) -> dict:
             why = f"error {type(exc).__name__}"
         code = _code(why, codes)
         if code == "not_cuda" and not p.cuda:
-            # the production refusal, under the code the golden has always used for the platform
+            # The golden has always used the platform code here.
             code = _na_code(p)
         out[f"any.segment_quant.{prec}"] = lever(why is None, why = code)
     try:
@@ -946,8 +876,6 @@ def probe_segment_quant(p: GpuProfile) -> dict:
 
 @probe
 def probe_transformer_quant(p: GpuProfile) -> dict:
-    """Denoiser quant: dense torchao support, the auto scheme tier, the hosted-checkpoint auto order, the fp16-card
-    (Turing) int8 linear, the consumer heuristic behind fp16 accumulation and the RDNA explicit W8A8 arch gate."""
     from core.inference import diffusion_transformer_quant as tq
 
     target = _probe_target(p)
@@ -990,7 +918,6 @@ def probe_transformer_quant(p: GpuProfile) -> dict:
 
 @probe
 def probe_te_prequant(p: GpuProfile) -> dict:
-    """Hosted int8 ConvRot text encoder in float16 compute: per family, on a CUDA fp16 target."""
     import types
 
     import torch
@@ -1011,8 +938,6 @@ def probe_te_prequant(p: GpuProfile) -> dict:
 
 @probe
 def probe_nvfp4(p: GpuProfile) -> dict:
-    """NVFP4: whether a request is rerouted (pre-Blackwell) and to what, the flashinfer arch set and jit-cache
-    provider, the MXFP8 tensor-core gate."""
     from core.inference import diffusion_comfy_block as cb
     from core.inference import diffusion_nvfp4_install as ni
     from core.inference import diffusion_nvfp4_ops as no
@@ -1057,15 +982,12 @@ def probe_nvfp4(p: GpuProfile) -> dict:
     out["any.nvfp4.jit_cache_provider"] = lever(
         jit is not None, cfg = jit, why = None if jit else ("no_provider" if cap else _na_code(p))
     )
-    # MXFP8: the capability gate of mxfp8_runtime_reason; its on-device probe after the gate cannot run on CPU, so
-    # anything past the gate counts as passing it. The probe cache is restored so no verdict leaks out.
+    # MXFP8's on-device probe cannot run on CPU, so anything past the capability gate passes.
     target = _probe_target(p)
     snap = dict(getattr(cb, "_MX_PROBE", {}))
     try:
         if hasattr(cb, "_MX_PROBE"):
-            cb._MX_PROBE[0] = (
-                None  # the on-device probe passes (it runs on the real card); only the gate is asked
-            )
+            cb._MX_PROBE[0] = None
         why = cb.mxfp8_runtime_reason(target)
     except Exception:  # noqa: BLE001 - raised by the device probe, after the gate
         why = None
@@ -1090,7 +1012,6 @@ def probe_nvfp4(p: GpuProfile) -> dict:
 
 @_contextlib.contextmanager
 def _pinned(obj: Any, **attrs: Any):
-    """Temporarily set ``attrs`` on ``obj`` (host-dependent answers a profile must not inherit)."""
     missing = object()
     old = {k: getattr(obj, k, missing) for k in attrs}
     try:
@@ -1109,15 +1030,13 @@ def _pinned(obj: Any, **attrs: Any):
 
 
 def _na(p: GpuProfile) -> Optional[dict]:
-    """The off cell for a platform the policy does not serve (None where it does: CUDA / ROCm)."""
     if p.cuda:
         return None
     return lever(False, why = f"n/a:{p.vendor if p.vendor != 'apple' else 'mps'}")
 
 
 def _device_target(p: GpuProfile) -> Any:
-    """``resolve_diffusion_device_target()`` for the profile: Studio's detected-device globals (``utils.hardware``
-    caches the host's device type and IS_ROCM) are pinned to the profile so the host never decides."""
+    """Pins utils.hardware's cached device type and IS_ROCM so the host never decides."""
     from core.inference.diffusion_device import resolve_diffusion_device_target
     from utils import hardware as uh
     from utils.hardware import hardware as hw
@@ -1128,7 +1047,6 @@ def _device_target(p: GpuProfile) -> Any:
 
 
 def _code(reason: Any, table: tuple) -> Optional[str]:
-    """Short stable code for a policy's reason text: the first ``(substring, code)`` that matches, else ``other``."""
     if not reason:
         return None
     text = str(reason)
@@ -1148,8 +1066,6 @@ _H3_GATE_CODES = (
 
 @probe
 def probe_h3_video_attention(p: GpuProfile) -> dict:
-    """H3 video's default load (Auto attention, speed on, hosted INT8 denoiser): does Auto race INT8
-    attention (and with which exact start), and which SDPA backend the strided processor runs."""
     keys = (
         "minimax-h3.int8_attn_auto",
         "minimax-h3.sdpa_backend",
@@ -1191,8 +1107,7 @@ def probe_h3_video_attention(p: GpuProfile) -> dict:
         else _code(gate.reason, _H3_GATE_CODES),
     )
     target = _device_target(p)
-    # ROCm's Auto flash pick needs an installed, verified flash_attn: pinned present + verified, so the cell is the
-    # policy's answer for a working wheel, not the host's.
+    # flash_attn is pinned present and verified, so the host's wheel does not decide ROCm's cell.
     with _pinned(
         da, _flash_attn_installed = lambda: True, _rocm_flash_attn_runs = lambda *a, **k: True
     ):
@@ -1205,10 +1120,8 @@ def probe_h3_video_attention(p: GpuProfile) -> dict:
     out[keys[1]] = lever(
         backend is not None, cfg = str(getattr(backend, "value", backend)) if backend else None
     )
-    # Flash over cuDNN is its own lever (H3_FLASH_FASTER_ARCHS): losing it on a measured arch is a regression.
     out["minimax-h3.flash_sdpa"] = lever(str(getattr(backend, "value", backend)) == "_native_flash")
     out[keys[2]] = lever(strided_install_backend(backend))
-    # Exact-start steps + kernel move clip time on every card (#19344): keep them a golden diff.
     out[keys[4]] = _h3_exact_policy_cell(gate, backend)
     return out
 
@@ -1218,7 +1131,6 @@ _H3_HEAD_DIM = 128
 
 
 def _h3_exact_policy_cell(gate: Any, backend: Any) -> dict:
-    """What the load installs, not what the gate allows: needs the strided processor and a CUDA INT8 race (never ROCm)."""
     from core.inference import diffusion_int8_attention as i8
     from core.inference.video_minimax_h3_attn import h3_int8_exact_kernel, strided_install_backend
 
@@ -1250,7 +1162,6 @@ _H3I_CODES = (
 
 @probe
 def probe_h3_image_scheme(p: GpuProfile) -> dict:
-    """H3-Image's Auto DiT weight scheme at the profile's VRAM / host RAM (2048 px), and whether explicit fp8 runs."""
     keys = ("minimax-h3-image.dit_scheme_auto", "minimax-h3-image.fp8_explicit")
     off = _na(p)
     if off is not None:
@@ -1271,7 +1182,6 @@ def probe_h3_image_scheme(p: GpuProfile) -> dict:
             why = (
                 "needs_sm89"
                 if refusal and "8.9" in refusal
-                # #23450: RDNA / other ROCm cards refuse it (torchao's fp8 needs MI300-class gfx94x / gfx95x).
                 else "needs_mi300"
                 if refusal and "MI300" in refusal
                 else ("refused" if refusal else None)
@@ -1282,8 +1192,6 @@ def probe_h3_image_scheme(p: GpuProfile) -> dict:
 
 @probe
 def probe_vae_decode(p: GpuProfile) -> dict:
-    """Strip decode on every decode (measured cards), the KL strip path, the strip size, the folded upsample, the
-    16-bit decode (vs fp32 on cards without tensor cores) and the Wan VAE frame pairing."""
     keys = (
         "any.vae_strips_always",
         "any.vae_kl_strips_always",
@@ -1327,7 +1235,6 @@ def probe_vae_decode(p: GpuProfile) -> dict:
 
 @probe
 def probe_device_target(p: GpuProfile) -> dict:
-    """The device / backend / compute dtype a diffusion load resolves, and the ROCm bf16 Wan VAE decode arch gate."""
     from core.inference import diffusion_device as dd
 
     target = _device_target(p)
@@ -1342,15 +1249,14 @@ def probe_device_target(p: GpuProfile) -> dict:
         ),
     }
     if p.mps:
-        # Studio's other MPS branch: the bf16 probe fails (before macOS 14), so the load runs fp32, never fp16.
+        # MPS before macOS 14 fails the bf16 probe and loads fp32, never fp16.
         with _pinned(dd, _mps_supports_bfloat16 = lambda torch_mod: False):
             fp32 = _device_target(p)
         dtype = str(getattr(fp32, "dtype", None)).replace("torch.", "")
         out["any.device_target_fp32"] = lever(
             fp32.device != "cpu", cfg = f"{fp32.device}/{fp32.backend}/{dtype}"
         )
-    # A request with no speed_mode compiles from the deferred profile only where the dtype allows it: fp16 cards (T4)
-    # compile on an explicit tier only, so their Studio-default load runs eager (real T4 load, 2026-11-24).
+    # fp16 cards compile only on an explicit speed tier, so an unset speed_mode runs eager.
     from core.inference.diffusion_speed import fp16_compile_explicit_only
 
     explicit_only = target.device != "cpu" and fp16_compile_explicit_only(target)
@@ -1378,8 +1284,7 @@ class Float8Tensor:  # the class NAME is what ``_fp8_rowwise_weight`` reads
 
 @probe
 def probe_fp8_rowwise_graph(p: GpuProfile) -> dict:
-    """A row-wise fp8 denoiser may be CUDA-graphed (``fp8_rowwise_capture_refusal``), at a pinned torch 2.10 (the
-    hang window; torch >= 2.12 never refuses), so the cell does not follow the host's torch."""
+    """torch 2.10 is pinned (the hang window), so the cell does not follow the host's torch."""
     key = "any.cuda_graph_fp8_rowwise_torch210"
     off = _na(p)
     if off is not None:
@@ -1398,14 +1303,13 @@ def probe_fp8_rowwise_graph(p: GpuProfile) -> dict:
 
 @probe
 def probe_inductor_reduction_filter(p: GpuProfile) -> dict:
-    """Families that pin inductor's reduction configs on measured archs (``filter_reduction_configs_archs``)."""
     from core.inference.diffusion_compile_config import family_filters_reductions
     from core.inference.diffusion_families import _FAMILIES as image
     from core.inference.video_families import _FAMILIES as video
 
     out: dict = {}
     for fam in tuple(image) + tuple(video):
-        # Only the arch-listed ones: ``filter_reduction_configs`` (every arch) is no per-profile decision.
+        # filter_reduction_configs applies to every arch, so it is no per-profile decision.
         if getattr(fam, "filter_reduction_configs_archs", None) and not getattr(
             fam, "filter_reduction_configs", False
         ):
@@ -1426,7 +1330,6 @@ _LTX_CODES = (
 
 @probe
 def probe_ltx25_lowram(p: GpuProfile) -> dict:
-    """LTX-2.5's small-host int8 route (fp16 cards): can it serve this card at all."""
     key = "ltx-2.5.lowram_int8_route"
     from core.inference.video_families import _FAMILIES as video
     from core.inference.video_ltx25_lowram import lowram_ineligible
@@ -1438,7 +1341,6 @@ def probe_ltx25_lowram(p: GpuProfile) -> dict:
 
 @probe
 def probe_sd_cpp_quant_cublas(p: GpuProfile) -> dict:
-    """sd.cpp's Q8_0 BF16-cuBLAS route row threshold (None keeps int8 MMQ)."""
     key = "any.sd_cpp_q8_cublas"
     if not nvidia(p):
         return {key: lever(False, why = f"n/a:{p.vendor if p.vendor != 'apple' else 'mps'}")}
@@ -1450,7 +1352,6 @@ def probe_sd_cpp_quant_cublas(p: GpuProfile) -> dict:
 
 @probe
 def probe_auto_attention(p: GpuProfile) -> dict:
-    """Studio's Auto attention pick for a default (speed on) load, with ROCm flash_attn pinned present + verified."""
     key = "any.attn_auto_backend"
     from core.inference import diffusion_attention as da
 
@@ -1468,9 +1369,7 @@ def probe_auto_attention(p: GpuProfile) -> dict:
 
 @probe
 def probe_cfg_batch(p: GpuProfile) -> dict:
-    """CFG batching: which compiled resident classes batch, and whether a measured-slower entry names this card."""
     from core.inference import diffusion_cfg_batch as cb
-
     slower = sorted(
         f"{cls}/{mode}"
         for (cls, card, mode) in cb.MEASURED_SLOWER
@@ -1484,17 +1383,11 @@ def probe_cfg_batch(p: GpuProfile) -> dict:
     }
 
 
-# Every registered image / video family through the real optimizer (``install_patches`` + ``run_speed_layer``, the
-# parity harness's entry), at the default speed tier and the dtype the profile resolves. Stub denoisers carry the
-# family's real class name, module and ``_repeated_blocks`` from ``inputs.denoiser_blocks`` in the golden, so the run
-# is the same with or without diffusers installed (Backend CI has none; the whole matrix runs with it hidden).
+# Stub denoisers copy real class names and blocks from the golden; diffusers is not needed.
 AUTOOPT_SPEED = "default"
 
 
 def _mps_target(bf16_probe_ok: bool) -> Any:
-    """Studio's MPS target (``_mps_or_cpu_target``) with its on-device bf16 probe pinned: bf16 when the probe passes
-    (macOS 14+), fp32 when it fails, never fp16. The allocator cap (a real-device call) is left out; the env it would
-    set is restored."""
     import torch
 
     from core.inference import diffusion_device as dd
@@ -1527,8 +1420,6 @@ def _autoopt_target(p: GpuProfile) -> Any:
 
 
 def _autoopt_targets(p: GpuProfile) -> list:
-    """``[(key suffix, target)]``: one target per dtype branch Studio's resolver can take on the profile. MPS has two:
-    the bf16 probe passing (the default row) or failing (``autoopt_fp32`` rows)."""
     if p.mps:
         return [("", _mps_target(True)), ("_fp32", _mps_target(False))]
     return [("", _autoopt_target(p))]
@@ -1576,13 +1467,11 @@ def _autoopt_pipe(backend: str, fam: Any, blocks: dict) -> Any:
 
 
 def _stub_denoisers(pipe: Any) -> list:
-    """The denoisers ``_autoopt_pipe`` built (one, or a MoE's two experts): the views the load must cover."""
     names = ("transformer", "unet", "transformer_2")
     return [getattr(pipe, n) for n in names if getattr(pipe, n, None) is not None]
 
 
 def _speed_layer_extra(patch: Any, p: GpuProfile) -> None:
-    """What the parity harness pins besides the device: unsloth_zoo's patch helpers, graph install, Triton kernels."""
     from core.inference import diffusion_cuda_graph, diffusion_gguf_compile, diffusion_patch_backend
 
     stash: dict = {}
@@ -1614,8 +1503,6 @@ def _speed_layer_extra(patch: Any, p: GpuProfile) -> None:
     patch.setattr(diffusion_gguf_compile, "_gguf_utils", lambda: fake_gguf_utils)
     patch.setattr(diffusion_gguf_compile, "_compiled_dequant_installed", False)
     patch.setattr(diffusion_gguf_compile, "_compile_error", None)
-    # install_cuda_graphs runs for real: it only wraps each denoiser (the first step captures), so the cell reads
-    # what it armed, as the load does.
     if hasattr(diffusion_cuda_graph, "release_cached_outside_capture"):
         patch.setattr(diffusion_cuda_graph, "release_cached_outside_capture", lambda *a, **k: None)
     kernel = (lambda *a, **k: None) if (p.cuda and p.triton) else None
@@ -1633,8 +1520,7 @@ def _speed_layer_extra(patch: Any, p: GpuProfile) -> None:
 
 
 def family_target(backend: str, fam: Any, target: Any) -> Any:
-    """The load target with the compute dtype the image load resolves for the family (fp16-incompatible families
-    promote fp16 to fp32: a real T4 Qwen-Image load ran fp32), as ``diffusion._resolve_diffusion_compute_dtype``."""
+    """Mirrors the image load: fp16-incompatible families promote fp16 to fp32."""
     if backend != "image" or getattr(target, "dtype", None) is None:
         return target
     from core.inference.diffusion import _resolve_diffusion_compute_dtype
@@ -1649,8 +1535,7 @@ def family_target(backend: str, fam: Any, target: Any) -> Any:
     return _types.SimpleNamespace(**{**vars(target), "dtype": dtype})
 
 
-# The host-flip children resolve one profile per platform class (each host input is profile-independent; these
-# cover every vendor, consumer / datacenter, fp16 and bf16, and both future-arch parents).
+# Host-flip children run one profile per platform class, since host inputs are profile-independent.
 FLIP_PROFILES = ("t4", "rtx3090", "l4", "rtx5090", "b200", "gfx1151", "mps", "cpu")
 
 
@@ -1660,7 +1545,6 @@ def _collected_profiles() -> list:
     return [PROFILES[k] for k in keys]
 
 
-# The arming's own labels (diffusion_cuda_graph.arm_after_placement) for the placement each graph recorded under.
 _ARMING_LABELS = (
     ("model offload over a stable device range", "model_stable"),
     ("block-streamed", "group"),
@@ -1670,27 +1554,17 @@ _ARMING_LABELS = (
 
 
 class CpuOffload:
-    """What accelerate's ``add_hook_to_module`` leaves on a module under ``enable_model_cpu_offload``: a hook named
-    ``CpuOffload`` and the module's own forward kept as ``_old_forward`` (the arming wraps the replay under it)."""
-
     def __init__(self, execution_device: str = "cuda:0"):
         self.execution_device = execution_device
 
 
 def place_model_offload(pipe: Any) -> None:
-    """Placement for an offloaded load, after the speed layer as in the loaders: each denoiser gets accelerate's
-    whole-module CPU offload hook (Studio's model-offload policy)."""
     for module in _stub_denoisers(pipe):
         module._old_forward = module.forward
         module._hf_hook = CpuOffload()
 
 
 def armed_after_placement(pipe: Any, views: list) -> Optional[str]:
-    """What the loader's post-placement step installs for an offloaded load: ``arm_graphs_after_placement`` (the call
-    the image and video loaders make once placement is final) on denoisers an offload hook really moves, never the
-    pending flag the speed layer leaves. Returns the placement the graphs recorded under (the arming's own label:
-    ``model_stable``, ``model``, ``group`` or ``resident``), else None. Block-streamed copies recorded in the graph
-    and the replay itself need a real card: the GPU test ``test_diffusion_offload_cuda_graph.py``."""
     from core.inference.diffusion_speed import arm_graphs_after_placement
 
     place_model_offload(pipe)
@@ -1714,8 +1588,6 @@ def armed_after_placement(pipe: Any, views: list) -> Optional[str]:
 def autoopt_cell(
     p: GpuProfile, backend: str, fam: Any, blocks: dict, target: Any, offload: bool
 ) -> dict:
-    """One speed-layer cell, inside ``mock_profile(p, extra = _speed_layer_extra)``: the family through the parity
-    harness's entry point at the family's resolved dtype, resident or offloaded."""
     import test_diffusion_autoopt_parity as par
     from core.inference import diffusion_speed as ds
 
@@ -1728,8 +1600,7 @@ def autoopt_cell(
         views = list(result["views"])
         engaged = {k for view in views for k, v in view.items() if v}
         engaged |= {f"patch:{k}" for k, v in result["patches"].items() if v}
-        # A dual-DiT MoE (Wan 2.2 A14B) runs the speed layer once per expert: each expert's engagement is recorded on
-        # its own (the union above could hide a lever lost on one expert), and a view missing is a lost cell.
+        # Each MoE expert is recorded separately: a union could hide a lever lost on one.
         experts = _stub_denoisers(pipe)
         if len(views) != len(experts):
             return {
@@ -1769,9 +1640,7 @@ def collect_autoopt(blocks: dict) -> dict:
     cells: dict = {}
     for p in _collected_profiles():
         with clean_policy_env(), mock_profile(p, extra = _speed_layer_extra):
-            # offload: the streamed / offloaded tier (8-16 GB cards), where graphs arm after placement (R3 / R4): the
-            # cell records what arm_graphs_after_placement installs (cuda_graph_after_placement) and the branch that
-            # armed (``arming``), not the speed layer's pending flag
+            # Offload cells record what arming after placement installs, not the speed layer's pending flag.
             for suffix, target in _autoopt_targets(p):
                 for (backend, fam), offload in itertools.product(par._families(), (False, True)):
                     key = f"{p.key}.{fam.name}.autoopt{suffix}" + ("_offload" if offload else "")
@@ -1790,7 +1659,6 @@ def collect_levers() -> dict:
 
 
 def denoiser_blocks_from_diffusers() -> dict:
-    """``{class: {module, blocks, no_split}}`` from the installed diffusers / Studio's in-tree classes (update only)."""
     import test_diffusion_autoopt_parity as par
 
     out: dict = {}
@@ -1808,7 +1676,6 @@ def denoiser_blocks_from_diffusers() -> dict:
 
 
 def collect_all(blocks: dict) -> dict:
-    """Both tables, in THIS process (the test runs it in a child with diffusers hidden: ``_collect_in_child``)."""
     import time
 
     t0 = time.perf_counter()
@@ -1819,17 +1686,12 @@ def collect_all(blocks: dict) -> dict:
     return {"cells": cells, "seconds": {"levers": round(t1 - t0, 2), "autoopt": round(t2 - t1, 2)}}
 
 
-# Host differences the golden must NOT see (Backend CI's runners, a dev box, Windows, torch floor to latest): each is
-# simulated in its own child and must resolve the identical matrix (test_the_matrix_is_host_independent).
+# Each simulated host difference must resolve the identical matrix.
 HOST_FLIPS: dict = {
-    # torchao missing or failing to import (TorchAO 0.18 needs torch >= 2.11)
     "no_torchao": "sys.modules['torchao'] = None",
-    # Triton missing (CPU torch from pip on Windows / macOS)
     "no_triton": "sys.modules['triton'] = None",
-    # Windows: torch_compile_runtime_available() and other sys.platform reads
     "win32": "import torch; sys.platform = 'win32'",
     "darwin": "import torch; sys.platform = 'darwin'",
-    # torch before allow_fp16_accumulation (Backend CI's floor, 2.4)
     "old_torch_matmul": (
         "import torch\n"
         "class _M:\n"
@@ -1840,15 +1702,12 @@ HOST_FLIPS: dict = {
         "    def __setattr__(self, k, v): setattr(self._m, k, v)\n"
         "torch.backends.cuda.matmul = _M(torch.backends.cuda.matmul)"
     ),
-    # torch before the e8m0 dtype (< 2.7)
-    # torch's own compiler modules bind the dtype at import, so load them first: a real old torch
-    # imports cleanly, it only lacks the attribute the production probes read.
+    # torch's compiler modules bind the e8m0 dtype at import, so import them before deleting it.
     "old_torch_dtypes": (
         "import torch, torch._dynamo, torch._inductor\n"
         "if hasattr(torch, 'float8_e8m0fnu'): delattr(torch, 'float8_e8m0fnu')"
     ),
-    # a macOS runner whose real MPS device crashes on first use (torch 2.15 on an Apple Paravirtual device): any MPS
-    # tensor, MPS copy, torch.mps reading or Metal.framework load kills the process, so the matrix must touch none
+    # This macOS runner's MPS device kills the process on any use, so the matrix must touch none.
     "mps_device_crashes": (
         "import os, ctypes, torch\n"
         "def _die(*a, **k):\n"
@@ -1875,7 +1734,6 @@ HOST_FLIPS: dict = {
         "        super().__init__(name, *a, **k)\n"
         "ctypes.CDLL = _CDLL"
     ),
-    # a host without the CUDA driver library (every CPU CI runner, macOS, Windows without a card)
     "no_cuda_driver": (
         "import ctypes\n"
         "_cdll = ctypes.CDLL\n"
@@ -1886,11 +1744,9 @@ HOST_FLIPS: dict = {
         "        super().__init__(name, *a, **k)\n"
         "ctypes.CDLL = _NoDriver"
     ),
-    # accelerate absent (the profiles' offload hook is the guard's own, never the installed accelerate's)
+    # The offload hook is the guard's own, never the installed accelerate's.
     "no_accelerate": "import sys\nsys.modules['accelerate'] = None",
-    # an Intel XPU visible on the host
     "host_xpu": "import torch; torch.xpu.is_available = lambda: True; torch.xpu.device_count = lambda: 1",
-    # a host with diffusers installed (the golden hides it; the flip un-hides nothing, it must stay hidden)
 }
 
 _CHILD = """
@@ -1911,7 +1767,6 @@ def _child_cmd() -> list:
     return [sys.executable, "-c", _CHILD.format(backend = str(_BACKEND), tests = str(_TESTS))]
 
 
-# Flip sets the host-independence test runs, one child each (all at once): a bare Windows CPU host, and macOS.
 HOST_FLIP_SETS: dict = {
     "windows_cpu_bare": (
         "no_torchao",
@@ -1981,7 +1836,6 @@ def _collect_in_child(
 
 
 def collect_flips(blocks: dict, flips: Any) -> dict:
-    """``{flip: matrix}``, every flip in its own child, all at once."""
     import json
     import subprocess
 
@@ -2041,8 +1895,6 @@ def _show(cell: Optional[dict]) -> str:
 
 
 def diff_cells(want: dict, got: dict) -> list:
-    """``[(kind, cell id, expected, got)]``, kind REGRESSION (a lever lost, a config gone, a cell gone), GAIN (a lever
-    engaged that was off, a new cell) or CHANGE (still engaged, different config / reason)."""
     out: list = []
     for cid in sorted(set(want) | set(got)):
         w, g = want.get(cid), got.get(cid)
@@ -2078,15 +1930,12 @@ def diff_cells(want: dict, got: dict) -> list:
 
 
 def _split_cell(cid: str) -> tuple:
-    """``profile.family.lever...`` -> (profile, family, lever)."""
     profile, _, rest = cid.partition(".")
     family, _, lever_name = rest.partition(".")
     return profile, family, lever_name
 
 
 def format_diffs(diffs: list) -> str:
-    """One line per first divergence ``GPU LEVER <KIND> <profile>.<family>.<lever>: expected X, got Y``; cells with the
-    same (kind, family.lever, expected, got) are grouped under it with the other profiles listed."""
     groups: dict = {}
     for kind, cid, exp, got in diffs:
         profile, family, lever_name = _split_cell(cid)
@@ -2113,7 +1962,6 @@ def format_diffs(diffs: list) -> str:
 
 
 def _dump_golden(data: dict) -> str:
-    """Sorted, one cell per line (reviewable diffs)."""
     import json
 
     head = {k: data[k] for k in ("schema", "version", "about") if k in data}
@@ -2156,8 +2004,6 @@ def write_golden(
     path: Path = GOLDEN,
     old: Optional[dict] = None,
 ) -> dict:
-    """Write ``got`` as the new golden, appending ``reason`` and the changed cells to ``changes``. Refuses an empty
-    reason. Returns the written document."""
     import datetime
 
     reason = (reason or "").strip()
@@ -2213,7 +2059,6 @@ def matrix(golden) -> dict:
             blocks.update(denoiser_blocks_from_diffusers())
         except Exception:  # noqa: BLE001 - keep the recorded table where diffusers does not import
             pass
-    # The plain matrix and every host-flip set, each in its own child, all at once (one wall-clock wait).
     runs = collect_flips(blocks, [None, *HOST_FLIP_SETS])
     out = runs.pop(None)
     out["blocks"] = blocks
@@ -2222,7 +2067,6 @@ def matrix(golden) -> dict:
 
 
 def test_gpu_lever_golden(golden, matrix):
-    """Every profile x lever (a) and profile x family x speed-layer optim (b) matches the reviewed golden."""
     got = matrix["cells"]
     assert len(got) > 1000, f"only {len(got)} cells collected: the matrix lost its probes"
     profiles = {cid.split(".", 1)[0] for cid in got}
@@ -2246,7 +2090,7 @@ def test_every_probe_returns_the_same_cells_on_every_profile(matrix):
     by_profile: dict = {}
     for cid in matrix["cells"]:
         profile, _, rest = cid.partition(".")
-        # a profile's extra dtype branch (MPS: autoopt_fp32) repeats its default rows, it adds no other cell
+        # A profile's extra dtype branch (MPS autoopt_fp32) repeats default rows and adds no new cell.
         rest = rest.replace(".autoopt_fp32", ".autoopt").replace(
             ".device_target_fp32", ".device_target"
         )
@@ -2274,10 +2118,7 @@ def test_golden_is_sorted_versioned_and_reasoned():
 
 
 def test_the_matrix_is_host_independent(matrix):
-    """The same matrix on any host: without torchao or Triton, on a torch older than allow_fp16_accumulation, with an
-    Intel XPU visible, on Windows (sys.platform win32) and on macOS. Each flip set runs in its own child; a diff here
-    is a host dependency the mock does not pin (pin it in gpu_profiles.mock_profile, never in the golden). Isolate one
-    flip with collect_flips(blocks, ["<name>"]) over HOST_FLIPS."""
+    """A host-flip diff is an unpinned host dependency: pin it in mock_profile, never in the golden."""
     flipped = matrix["flips"]
     assert set(flipped) == set(HOST_FLIP_SETS)
     bad = {}
@@ -2293,8 +2134,6 @@ def test_the_matrix_is_host_independent(matrix):
 
 
 def test_a_mixed_card_host_resolves_each_ordinal_on_its_own_card():
-    """``mock_profile(..., ordinals=...)``: device 1 answers as its own profile (a load pinned to cuda:1 must route by
-    cuda:1, not by card 0)."""
     import torch
 
     from core.inference import diffusion_int8_attention as i8
@@ -2312,7 +2151,7 @@ def test_a_mixed_card_host_resolves_each_ordinal_on_its_own_card():
 
 
 def test_mock_profile_keeps_dynamo_importable():
-    """Replaced torch functions keep ``__wrapped__`` (Dynamo inspects them at import, torch >= 2.14)."""
+    """Dynamo inspects __wrapped__ on replaced torch functions at import (torch >= 2.14)."""
     import torch
     with mock_profile(PROFILES["mps"]):
         assert hasattr(torch.backends.mps.is_available, "__wrapped__")
@@ -2321,8 +2160,6 @@ def test_mock_profile_keeps_dynamo_importable():
 
 
 def test_streamed_graph_cell_is_what_the_arming_installs(monkeypatch):
-    """The offloaded cell reads the post-placement arming's result: an arming that installs nothing loses the lever
-    even though the speed layer left its pending flag set."""
     import test_diffusion_autoopt_parity as par
 
     from core.inference import diffusion_cuda_graph as cg
@@ -2352,7 +2189,7 @@ def test_streamed_graph_cell_is_what_the_arming_installs(monkeypatch):
     )
     assert run() is None
     monkeypatch.undo()
-    # an armer that refuses every denoiser an offload hook moves (resident ones would still arm)
+    # This armer refuses every hook-moved denoiser; resident ones would still arm.
     monkeypatch.setattr(cg, "offload_placement", lambda module: (None, "refused under offload"))
     assert run() is None
 
@@ -2368,8 +2205,6 @@ def _klein_cell(offload: bool = False) -> dict:
 
 
 def test_speed_cells_read_the_real_compile_gate_and_graph_installer(monkeypatch):
-    """The speed layer's compile decision and resident graph install are production's own (under the pinned host),
-    so a change that turns either off loses the lever in the cell instead of hiding behind a pinned True."""
     import functools
 
     from core.inference import diffusion_cuda_graph as cg
@@ -2386,15 +2221,12 @@ def test_speed_cells_read_the_real_compile_gate_and_graph_installer(monkeypatch)
 
 
 _INHERITED_STUDIO_ENV = {
-    "UNSLOTH_DISABLE_CUDA_GRAPH": "1",  # read per call: every graph lever off
-    "UNSLOTH_STUDIO_FLUX3_FP16": "1",  # read at import: FLUX.3 on fp16 cards changes dtype
+    "UNSLOTH_DISABLE_CUDA_GRAPH": "1",
+    "UNSLOTH_STUDIO_FLUX3_FP16": "1",  # Read at import.
 }
 
 
 def test_inherited_studio_settings_cannot_move_the_golden(monkeypatch):
-    """An operator's Studio settings in the shell running the tests reach neither the matrix child (it starts from an
-    allowlisted environment, before any production import) nor the in-process cells (``clean_policy_env`` clears
-    every UNSLOTH_* lever and opt-out)."""
     for k, v in _INHERITED_STUDIO_ENV.items():
         monkeypatch.setenv(k, v)
     golden = load_golden()
@@ -2406,8 +2238,6 @@ def test_inherited_studio_settings_cannot_move_the_golden(monkeypatch):
 
 
 def test_native_w8a8_cell_is_productions_prepare(monkeypatch):
-    """The native W8A8 cell is ``diffusion_native_w8a8_cuda.prepare()``'s decision for the card: a policy change there
-    (the rotation kernels switched off, the module's kill switch) moves the cell."""
     from core.inference import diffusion_convrot_quant as cq
 
     p = PROFILES["l4"]
@@ -2427,8 +2257,6 @@ def test_native_w8a8_cell_is_productions_prepare(monkeypatch):
 
 
 def test_int8_gemm_install_cell_is_the_installers_outcome(monkeypatch):
-    """install_gate is what diffusion_int8_gemm.install() does on a denoiser with an eligible int8 Linear: an installer
-    that installs nothing (or arms no first-forward swap) turns the cell off even with every route's policy on."""
     from core.inference import diffusion_int8_gemm as g
 
     p = PROFILES["l4"]
@@ -2441,13 +2269,12 @@ def test_int8_gemm_install_cell_is_the_installers_outcome(monkeypatch):
     monkeypatch.setattr(g, "install", lambda *a, **k: 0)
     assert cell() == {"on": False, "cfg": "arch+cutlass+rotq", "why": "installs_nothing"}
     monkeypatch.undo()
-    monkeypatch.setattr(g, "candidates", lambda *a, **k: 0)  # no eligible Linear found
+    monkeypatch.setattr(g, "candidates", lambda *a, **k: 0)
     assert cell()["on"] is False
 
 
 def test_mps_speed_rows_follow_studios_dtype_resolver(matrix):
-    """Studio's MPS target is bf16 when its on-device bf16 probe passes and fp32 when it fails, never fp16: the
-    default MPS rows carry bf16 and the ``autoopt_fp32`` rows the fallback branch."""
+    """Studio's MPS target is bf16, or fp32 if its bf16 probe fails, never fp16."""
     import test_diffusion_autoopt_parity as par
 
     cells = matrix["cells"]
@@ -2464,17 +2291,13 @@ def test_mps_speed_rows_follow_studios_dtype_resolver(matrix):
 
 
 def test_mps_device_target_rows_cover_both_resolver_branches(matrix):
-    """The MPS profile declares macOS 14+ (the bf16 probe passes): the load target is bf16, and the probe-fails branch
-    is its own row in fp32. Neither reads the host's MPS device."""
     cells = matrix["cells"]
     assert cells["mps.any.device_target"] == {"on": True, "cfg": "mps/mps/bfloat16"}
     assert cells["mps.any.device_target_fp32"] == {"on": True, "cfg": "mps/mps/float32"}
 
 
 def test_mock_profile_never_touches_the_hosts_mps_device(monkeypatch):
-    """Under any profile every Metal / MPS reading Studio makes is pinned: the bf16 probe, torch.mps memory readings and
-    sync, the VAE's Metal sync and the working-set reader. A host whose MPS device crashes on first use (a paravirtual
-    macOS runner) must never reach it; the macOS host flip runs the whole matrix that way."""
+    """A paravirtual macOS runner's MPS device can crash on first use, so it must never be touched."""
     import torch
 
     from core.inference import diffusion_device as dd
@@ -2498,7 +2321,7 @@ def test_mock_profile_never_touches_the_hosts_mps_device(monkeypatch):
                 int(p.vram_gb * GIB) if p.mps else 0
             )
             if p.mps:
-                # torch < 2.5 has no recommended_max_memory (Studio then sizes from system RAM)
+                # torch < 2.5 has no recommended_max_memory.
                 if hasattr(torch.mps, "recommended_max_memory"):
                     assert torch.mps.recommended_max_memory() == int(p.vram_gb * GIB)
                 assert torch.mps.driver_allocated_memory() == 0
@@ -2507,9 +2330,6 @@ def test_mock_profile_never_touches_the_hosts_mps_device(monkeypatch):
 
 
 def test_streamed_cells_name_the_arming_branch(matrix):
-    """Every offloaded cell that records graphs after placement says which placement they recorded under, read from
-    the real arming on a denoiser the CPU-offload hook moves (Wan 2.2 5B, which records offloaded steps only, arms
-    there too)."""
     armed = {
         k: v
         for k, v in matrix["cells"].items()
@@ -2521,8 +2341,6 @@ def test_streamed_cells_name_the_arming_branch(matrix):
 
 
 def test_offload_only_family_arms_on_its_offloaded_denoiser(monkeypatch):
-    """Wan records offloaded steps only: on the offloaded denoiser the arming records under the model-offload
-    placement, and an armer that refuses offloaded denoisers loses the lever."""
     import test_diffusion_autoopt_parity as par
 
     from core.inference import diffusion_cuda_graph as cg
@@ -2556,8 +2374,7 @@ def test_offload_only_family_arms_on_its_offloaded_denoiser(monkeypatch):
     assert run() is None
 
 
-# Every loader that places a denoiser and then arms its graphs: (module, function). The arming call is inline in these
-# (a full diffusers load drives it); the cells above run the same call on an offloaded stub.
+# Loaders that arm graphs inline; a full diffusers load is needed to drive them.
 _ARMING_LOADERS = (
     ("diffusion.py", "load_pipeline"),
     ("diffusion.py", "_engage_deferred_profile"),
@@ -2567,8 +2384,6 @@ _ARMING_LOADERS = (
 
 
 def test_every_loader_arms_graphs_after_placement():
-    """Deleting a loader's ``arm_graphs_after_placement`` call drops whole-step graphs from its streamed renders; each
-    loader must still make it, after its speed layer."""
     import ast
     for fname, func in _ARMING_LOADERS:
         tree = ast.parse((_BACKEND / "core" / "inference" / fname).read_text(encoding = "utf-8"))
@@ -2600,7 +2415,6 @@ def test_every_loader_arms_graphs_after_placement():
 
 
 def test_gemm_tile_cells_follow_the_shape_rules(monkeypatch):
-    """Moving a per-shape rule (here sm120's H3 fused-QKV N range) changes the tile cell for that production shape."""
     from core.inference import diffusion_int8_gemm as g
 
     p = PROFILES["rtx5090"]
@@ -2639,7 +2453,6 @@ def test_segment_quant_records_an_unexpected_refusal_as_off(monkeypatch):
 
 
 def test_an_update_run_passes_its_own_format_check(tmp_path):
-    """The documented update writes a new version; the format check reads the file, not a stale copy."""
     path = tmp_path / "golden.json"
     write_golden({"t4.any.x": lever(True)}, "first", {}, path = path)
     stale = load_golden(path)
@@ -2659,7 +2472,7 @@ def test_golden_writer_refuses_an_empty_reason_and_ledgers_the_change(tmp_path):
         {"t4.any.x": lever(False, why = "gone")}, "drop x on purpose", {}, path = path
     )
     assert second["version"] == 2 and second["changes"][-1]["reason"] == "drop x on purpose"
-    assert second["changes"][-1]["regressions"] == 2  # x off, y gone
+    assert second["changes"][-1]["regressions"] == 2
     assert load_golden(path)["cells"] == {"t4.any.x": lever(False, why = "gone")}
 
 
@@ -2706,14 +2519,10 @@ def test_mock_profile_restores_torch():
     assert (torch.cuda.is_available, torch.cuda.get_device_capability, torch.version.hip) == before
 
 
-# Every lever a synthetic profile's parent engages must engage on the child (same resources, newer arch), unless
-# listed here with the reason it cannot follow yet. Keys are ``<child>.<family>.<lever>`` fnmatch patterns. A stale
-# entry (the child engages it now, or the parent no longer does) fails, so the list only shrinks.
+# Child profiles must engage parents' levers unless listed (<child>.<family>.<lever>); stale entries fail.
 _NEEDS = "not raced, so not enabled blind: needs {} hardware to measure"
 FUTURE_ARCH_EXCLUSIONS: dict = {
-    # INT8 GEMM / ConvRot: the child keeps the lever through the unlisted-arch RACE (int8_gemm.install_gate stays
-    # on: _FALLBACK_CONFIG, which is sm120's tile, and _UNLISTED_RACE_TILES race cuBLAS; convrot.unlisted_h16 races
-    # the stock rotation). Copying sm120's listed entry instead would skip that race, so only the table cell drops.
+    # Unlisted-arch races keep the lever; copying sm120's listed entry would skip the race.
     "sm1[23][01].any.int8_gemm.arch_tile": "served by the unlisted-arch race (install_gate on); a listed tile skips it",
     "sm1[23][01].any.convrot.rotq_tile": "served by the unlisted rotq_h16 race (convrot.unlisted_h16 on)",
     "sm1[23][01].any.convrot.k_tiles": "per-K rules of the listed rotq tile; the unlisted rotq_h16 race serves",
@@ -2722,11 +2531,10 @@ FUTURE_ARCH_EXCLUSIONS: dict = {
     + " (per-shape tiles of sm120)",
     "sm1[23][01].any.int8_gemm.tma_tile": _NEEDS.format("sm121 / sm130")
     + " (host-TMA kernel, sm120 only)",
-    # The Triton INT8 attention stand-in serves only when the CUDA kernel fails to build; the CUDA kernel itself
-    # follows by the nearest-family fallback (int8_attn.serving stays on).
+    # The Triton INT8 attention stand-in serves only when the CUDA kernel fails to build.
     "sm1[23][01].any.int8_attn.triton_table.*": _NEEDS.format("sm121 / sm130")
     + " (Triton stand-in tiles)",
-    # The fallback compiles for the card's own arch, and the NVRTC the profiles declare (13.0) targets sm75..sm121.
+    # The fallback compiles for the card's arch; the declared NVRTC 13.0 targets sm75..sm121.
     "sm130.any.int8_attn.serving.*": "the pinned NVRTC cannot target sm130 (the fallback is gated on the toolchain)",
     "sm130.minimax-h3.int8_exact_policy": "no INT8 attention kernel serves sm130 (see int8_attn.serving), so Auto "
     "engages no INT8 attention and installs no exact start",
@@ -2741,7 +2549,7 @@ FUTURE_ARCH_EXCLUSIONS: dict = {
     "sm1[13]0.any.sd_cpp_q8_cublas": _NEEDS.format("sm110 / sm130")
     + " (sd.cpp cuBLAS vs MMQ crossover by major)",
     "sm130.any.vae_*": _NEEDS.format("sm130") + " (VAE strip / fold decode measured per card)",
-    # ROCm: tables keyed by the exact gfx ISA; gfx12 is not gfx11 with more of it.
+    # ROCm tables are keyed by exact gfx ISA; gfx12 is not a superset of gfx11.
     "gfx1250.any.int8_attn.serving.*": _NEEDS.format("gfx1250")
     + " (ROCm Triton INT8 attention tiles per gfx ISA)",
     "gfx1250.any.transformer_quant.rdna_explicit_w8a8_arch": _NEEDS.format("gfx1250")
@@ -2756,7 +2564,6 @@ FUTURE_ARCH_EXCLUSIONS: dict = {
 
 
 def _child_drops(cells: dict) -> list:
-    """``[(child cell id, parent cell id, item)]`` for every parent lever the child does not engage."""
     drops = []
     for p in PROFILES.values():
         if not p.parent:
@@ -2803,11 +2610,8 @@ def test_future_arch_exclusions_are_not_stale(matrix):
     assert all(str(r).strip() for r in FUTURE_ARCH_EXCLUSIONS.values())
 
 
-# One test per tester regression (R1-R9); every replay calls the real policy, doubles stand in only for hardware.
+# Regression replays call the real policy; doubles stand in only for hardware.
 def _h3_video_default_gate(p: GpuProfile):
-    """The H3 video load's INT8 attention gate for Studio's default request on profile ``p``: the request fields
-    come from ``VideoLoadRequest`` defaults, the card capability from the same helper video.py reads it with, and
-    the hosted INT8 ConvRot denoiser (what Auto loads for H3 on CUDA)."""
     from core.inference import diffusion_int8_attention as i8
     from core.inference.diffusion_attention import _auto_request
     from core.inference.video_minimax_h3_attn import cuda_capability, h3_int8_load_gate
@@ -2832,9 +2636,7 @@ def _h3_video_default_gate(p: GpuProfile):
 
 @pytest.mark.parametrize("key", ["rtx6000_ada", "l4", "rtx3090", "a10g"])
 def test_incident_r7_19098_h3_video_auto_int8_on_sm89_and_sm86(key, monkeypatch):
-    """R7, #19098 (fixed by #19344): an sm89 deny-list turned H3 video Auto INT8 attention off and the tester's
-    RTX 6000 Ada 960x544x124 cell got 25% slower ("INT8 attention ... not eligible: 0"). Auto must race it on sm89
-    and sm86 with the 4-step exact start, and an arch deny-list must make this test fail."""
+    """#19098's sm89 deny-list turned H3 Auto INT8 attention off; an arch deny-list must fail this."""
     from core.inference import video_minimax_h3_attn as h3
     with clean_policy_env():
         assert (8, 9) not in h3.H3_INT8_AUTO_OFF_ARCHS and (8, 6) not in h3.H3_INT8_AUTO_OFF_ARCHS
@@ -2842,7 +2644,6 @@ def test_incident_r7_19098_h3_video_auto_int8_on_sm89_and_sm86(key, monkeypatch)
         assert cap == PROFILES[key].capability
         assert gate.auto and not gate.forced and gate.reason is None, gate
         assert gate.exact_steps == h3.H3_INT8_EXACT_START_STEPS == 2, gate
-        # The replay bites: #19098's deny-list refuses Auto on sm89 (and only there).
         monkeypatch.setattr(h3, "H3_INT8_AUTO_OFF_ARCHS", frozenset({(8, 9)}))
         replay, _ = _h3_video_default_gate(PROFILES[key])
         assert replay.auto is (cap != (8, 9)), replay
@@ -2852,7 +2653,6 @@ def test_incident_r7_19098_h3_video_auto_int8_on_sm89_and_sm86(key, monkeypatch)
 
 @pytest.mark.parametrize("key", ["rtx3090", "rtx6000_ada", "l4", "a100_40"])
 def test_h3_exact_start_policy_is_a_golden_cell(key, golden, monkeypatch):
-    """R8 (#19344): the 4-step exact start cost the 3090 11% and Ada 5%; step count or kernel changes must diff the golden."""
     from core.inference import video_minimax_h3_attn as h3
 
     p = PROFILES[key]
@@ -2885,7 +2685,7 @@ def test_h3_exact_start_policy_is_a_golden_cell(key, golden, monkeypatch):
     [("l4", True), ("rtx3090", True), ("t4", False), ("gfx1151", False)],
 )
 def test_h3_exact_policy_cell_records_what_the_load_installs(key, active, golden):
-    """T4 (no strided processor) and ROCm (no race) are inactive even though the gate allows 4 steps."""
+    """T4 (no strided processor) and ROCm (no race) are inactive though the gate allows exact steps."""
     from core.inference import video_minimax_h3_attn as h3
 
     p = PROFILES[key]
@@ -2901,7 +2701,7 @@ def test_h3_exact_policy_cell_records_what_the_load_installs(key, active, golden
         assert cell["why"].startswith("inactive:"), cell
 
 
-# Per-arch tables are written out so any change fails here (and in the golden) for review.
+# Per-arch tables are written out so any change fails here for review.
 ARCH_KEYS = {
     "sm75": "t4",
     "sm80": "a100_40",
@@ -2912,7 +2712,7 @@ ARCH_KEYS = {
     "sm120": "rtx5090",
 }
 
-# H3 video default load: 2-step exact start on every arch (R7: never an arch deny-list); sm75 has no strided processor.
+# Never an arch deny-list (R7); sm75 has no strided processor.
 H3_VIDEO_EXACT_START_PER_ARCH = {
     "sm75": lever(False, cfg = {"kernel": "none", "steps": 0}, why = "inactive:no_strided_processor"),
     "sm80": lever(True, cfg = {"kernel": "_native_flash", "steps": 2}),
@@ -2926,8 +2726,6 @@ H3_VIDEO_EXACT_START_PER_ARCH = {
 
 @pytest.mark.parametrize("arch", sorted(ARCH_KEYS))
 def test_incident_r7_r8_h3_video_int8_attention_per_arch(arch, golden, monkeypatch):
-    """R7 / R8: #19098's sm89 deny-list turned H3 Auto INT8 attention off on the Ada (-25%); #19344 restored it with a
-    4-step exact start (R8: 3090 -11%, Ada -5%), now 2 steps. Replay: a #19098-shaped deny-list moves the cell."""
     from core.inference import video_minimax_h3_attn as h3
 
     p = PROFILES[ARCH_KEYS[arch]]
@@ -2944,7 +2742,6 @@ def test_incident_r7_r8_h3_video_int8_attention_per_arch(arch, golden, monkeypat
         cells["minimax-h3.int8_exact_policy"],
     )
     assert golden["cells"][f"{p.key}.minimax-h3.int8_exact_policy"] == want
-    # The replay bites: #19098's policy shape (Auto off on this arch).
     monkeypatch.setattr(h3, "H3_INT8_AUTO_OFF_ARCHS", frozenset({tuple(cap)}))
     with clean_policy_env(), mock_profile(p):
         before, _ = _h3_video_default_gate(p)
@@ -2954,7 +2751,7 @@ def test_incident_r7_r8_h3_video_int8_attention_per_arch(arch, golden, monkeypat
     assert moved["minimax-h3.int8_exact_policy"] != want or not want["on"], moved
 
 
-# ConvRot (R1): ``stock`` rotation is the R1 defect (separate Hadamard pass). sm75 pinned as shipped, unmeasured on T4.
+# "stock" rotation is the R1 defect; sm75 is pinned as shipped, unmeasured on T4.
 CONVROT_ROUTE_PER_ARCH = {
     "sm75": ("stock", "cutlass"),
     "sm80": ("rotq_tile", "arch_tile"),
@@ -2991,8 +2788,6 @@ def _convrot_route(p: GpuProfile) -> tuple:
 
 
 def test_incident_r1_convrot_route_per_arch():
-    """R1 (#12874, fixed by #14988 / #15654): on sm80+ neither rotation nor GEMM is ``stock``; without those fixes
-    sm86 / sm90 fall back to stock."""
     from unittest import mock
 
     from core.inference import diffusion_convrot_quant as cq
@@ -3020,7 +2815,6 @@ def test_incident_r1_convrot_route_per_arch():
                 assert _convrot_route(PROFILES[ARCH_KEYS[arch]]) == ("stock", "stock"), arch
 
 
-# INT8 attention Auto tables (R5): #18004 left H3 video out (forcing it was 20% / 37% faster); #18248 added it.
 INT8_ATTENTION_AUTO_TABLES = {
     "AUTO_DITS": frozenset(
         {
@@ -3077,7 +2871,6 @@ INT8_ATTENTION_AUTO_TABLES = {
 
 
 def test_incident_r5_int8_attention_auto_family_table(monkeypatch):
-    """R5: Auto races exactly the table above, H3 video included. Replay: #18004's table gives H3 no Auto race."""
     from core.inference import diffusion_int8_attention as i8
     from core.inference import diffusion_int8_attention_dispatch as dispatch
 
@@ -3091,7 +2884,7 @@ def test_incident_r5_int8_attention_auto_family_table(monkeypatch):
     with clean_policy_env():
         assert i8.resolve_policy(None).mode == "auto"
         assert i8.family_race_tokens(h3_dit) == (16384, 8192)
-    # the H3 video load is the caller (read as text: importing video.py is not needed for the table)
+    # Read as text, so video.py need not be imported.
     assert "int8_attention.install_family_auto(" in (
         _BACKEND / "core/inference/video.py"
     ).read_text(encoding = "utf-8")
@@ -3101,9 +2894,7 @@ def test_incident_r5_int8_attention_auto_family_table(monkeypatch):
 
 
 def test_incident_r5_18248_h3_video_int8_attention_auto_by_default():
-    """R5, #18004 left H3 video out of Auto INT8 attention (Ada / 3090 -2 to -5%; forcing it was 20% / 37% faster);
-    #18248 put it on by default and R6 measured +27% Ada, +57% 3090. Auto is the default policy, H3 video races at its
-    own long-sequence points (a 4096-token race rejected A100) and every CUDA card in the matrix gets the race."""
+    """H3 races at long-sequence points because a 4096-token race rejected A100."""
     from core.inference import diffusion_int8_attention as i8
     with clean_policy_env():
         assert i8.resolve_policy(None).mode == "auto"
@@ -3114,17 +2905,13 @@ def test_incident_r5_18248_h3_video_int8_attention_auto_by_default():
                 continue
             gate, _ = _h3_video_default_gate(p)
             assert gate.auto and gate.exact_steps == 2, (key, gate)
-        # ROCm: the gate gets no CUDA capability and Auto does not race there (a documented CUDA-only limit).
+        # Auto INT8 attention does not race on ROCm: a documented CUDA-only limit.
         gate, cap = _h3_video_default_gate(PROFILES["gfx1151"])
         assert cap is None
 
 
 def test_incident_r5_18105_int8_gemm_race_at_the_long_row_bucket(monkeypatch):
-    """R5, #17486 / #18105 / #18149: the CUTLASS INT8 GEMM race ran at 512 / 4096 rows in short bursts while H3 video
-    calls every GEMM at 19318 rows; the 4096-row winner was 1.2-1.55x slower there (Ada -7 to -10%, L4 -43%). A
-    19318-row call must take the 16384-row race's tile, timed sustained."""
     from core.inference import diffusion_int8_cutlass as cut
-
     h3_rows = 19318
     with clean_policy_env():
         points = cut.race_points()
@@ -3135,16 +2922,11 @@ def test_incident_r5_18105_int8_gemm_race_at_the_long_row_bucket(monkeypatch):
         assert cut.sustained_for(16384) and cut.sustained_for(h3_rows)
         decides, _drift = cut.sustained_decides(16384, {"today": 10.0}, {"today": 10.0}, "today")
         assert decides
-        # The replay bites: without the long race (pre-#18105) the plan has no 16384-row point.
         monkeypatch.setenv(cut.HUGE_RACE_ENV, "0")
         assert 16384 not in cut.race_points()
 
 
 def test_incident_r9_cutlass_winners_are_paired_with_todays_path(monkeypatch):
-    """R9: on the RTX 6000 Ada (300 W) the CUTLASS tiles won every MiniMax-H3 weight shape timed alone, so 313 int8
-    Linears ran them (R8: 52); the video step ran 6.13 s instead of 5.40 s at the same 291 W (SM clock 1240 -> 1035 MHz)
-    and H3-Image 2048^2 lost 5% the same way. The 16384-row race (the slot video row counts take) checks its sustained
-    winners in pairs with today's path, whose clock both set; image row counts keep their race as before."""
     from core.inference import diffusion_int8_cutlass as cut
     with clean_policy_env():
         for rows in (16384, 19318):
@@ -3157,9 +2939,7 @@ def test_incident_r9_cutlass_winners_are_paired_with_todays_path(monkeypatch):
 
 @pytest.mark.parametrize("steps", [1, 8, 20, 30])
 def test_incident_r4_17362_h3_steps_equal_evaluations(steps, monkeypatch):
-    """R3 / R4, #17362: H3 video ran 19 denoiser passes for 20 requested steps (the tester's +1 to +4% was 1 to 5% behind
-    at equal passes). diffusers' H3 grid of n points (terminal 0 included) runs n - 1 evaluations, so Studio asks for
-    steps + 1; PDD keeps steps + 1 too. Checked on the real scheduler when this diffusers has it."""
+    """diffusers' H3 grid of n points runs n - 1 evaluations, so Studio asks for steps + 1."""
     from core.inference import video_minimax_h3 as h3
     from core.inference.video_minimax_h3_pdd import h3_pdd_num_inference_steps
 
@@ -3175,33 +2955,24 @@ def test_incident_r4_17362_h3_steps_equal_evaluations(steps, monkeypatch):
             sched = MiniMaxH3Scheduler(shift = 12.0)
             sched.set_timesteps(points)
             assert len(sched.timesteps) == steps
-        # The replay bites: the pre-#17362 grid (kill switch) is one evaluation short.
         monkeypatch.setenv(h3.H3_STEP_EVALUATIONS_ENV, "0")
         assert h3.h3_num_inference_steps(steps) == steps
 
 
-# Hosted INT8 H3-Image DiT / text encoder GB and the prefetch streamer's in-flight members (as the stream-layout
-# suite plans them).
 _H3I_STREAM = dict(dit_gb = 21.9, te_gb = 27.2, inflight = 2)
 
 
 def _h3i_planner_replay() -> None:
-    """R5, #18183: H3-Image 2048^2 on the tester's RTX 6000 Ada capped to 8 GB went out of memory at step 1 (5.52 GiB
-    of session weights left 1.46 GiB) while the reference stack rendered in 8.1 s; the 3090 on PCIe 3.0 x4 streamed 19
-    of 50 blocks and was 18% slower because the plan never priced the link. A card gets a layout that fits it, is
-    refused at load, and a slow link keeps more blocks resident."""
     from core.inference import diffusion_minimax_h3_image as h3i
     with clean_policy_env():
-        # The reported load: 7.73 GB free, 80.5 GB host.
         plan = h3i.plan_placement(vram_gb = 7.73, host_gb = 80.53, **_H3I_STREAM)
         assert plan.placement == h3i.PLACE_STREAM
-        # Today's layout (session weights resident) is what ran out of memory: a parked one must be chosen.
+        # Keeping session weights resident ran out of memory, so a parked layout must be chosen.
         assert plan.parked and plan.layout in (
             h3i.LAYOUT_PARKED,
             h3i.LAYOUT_PARKED_VAE,
         ), plan.reasons
         assert plan.host_need_gb is not None and plan.host_need_gb <= 80.53
-        # Every budget from 4 to 24 GB: a stream / resident layout, or a refusal naming the free memory it needs.
         for tenth in range(40, 245, 5):
             vram = tenth / 10
             try:
@@ -3211,7 +2982,7 @@ def _h3i_planner_replay() -> None:
                 assert vram < 7.73, f"{vram} GB refused though 7.73 GB renders"
                 continue
             assert got.placement in h3i.PLACEMENTS, (vram, got)
-        # The 3090 on PCIe 3.0 x4 (3 GiB/s): the priced plan parks and keeps more blocks than the unpriced one.
+        # 3.0 is the link speed in GiB/s (PCIe 3.0 x4).
         p = PROFILES["rtx3090"]
         assert p.link == "pcie3x4"
         unpriced = h3i.plan_placement(vram_gb = 25.06, host_gb = 84.44, **_H3I_STREAM)
@@ -3219,7 +2990,6 @@ def _h3i_planner_replay() -> None:
             vram_gb = 25.06, host_gb = 84.44, h2d_gib_s = 3.0, block_tops = 220 * 0.67, **_H3I_STREAM
         )
         assert slow.parked and slow.dit_resident_blocks > unpriced.dit_resident_blocks, slow.reasons
-        # The replay bites: today's layout regardless of fit (pre-#18183) leaves the 8 GB card unparked.
         real = h3i._choose_layout
         h3i._choose_layout = lambda candidates, **_k: (candidates[0], "")
         try:
@@ -3230,9 +3000,7 @@ def _h3i_planner_replay() -> None:
 
 
 def test_incident_r5_18183_h3_image_8gb_plan_fits_or_refuses():
-    """R5, #18183 (see ``_h3i_planner_replay``). The planner module imports diffusers when present, and a broken
-    optional diffusers (a lazy import against a mismatched huggingface_hub) must not fail the replay: it runs in a child
-    with diffusers hidden, as the matrix and Backend CI do."""
+    """Runs in a child with diffusers hidden: a broken optional diffusers must not fail the replay."""
     code = (
         "import sys; sys.modules['diffusers'] = None; "
         f"sys.path[:0] = [{str(_BACKEND)!r}, {str(_TESTS)!r}]; "
@@ -3260,7 +3028,7 @@ class _Spec:
 
 
 class _ModularPipe:
-    """What diffusers' ModularPipeline.load_components does with a component that fails: logs and registers None."""
+    """Mimics diffusers: a failed component is logged and registered as None."""
 
     def __init__(self, specs):
         self._component_specs = {s.name: s for s in specs}
@@ -3277,9 +3045,6 @@ class _ModularPipe:
 
 
 def test_incident_r5_18157_missing_component_fails_the_load():
-    """R5, #18157: a MiniMax-H3 VAE shard that failed to download (disk full, then a 404 on the fallback) still let
-    the load succeed; the first render failed with ``AttributeError: 'NoneType' ... 'config'``. The strict loader
-    fails the load naming the component, and the H3 video load path uses it with no optional VAE."""
     import ast
     import errno
     import inspect
@@ -3291,14 +3056,12 @@ def test_incident_r5_18157_missing_component_fails_the_load():
         raise OSError(errno.ENOSPC, "No space left on device")
 
     specs = [_Spec("transformer", lambda **_kw: object()), _Spec("vae", vae_load)]
-    # The replay bites: diffusers alone loads "successfully" with vae None (the R5 failure).
     plain = _ModularPipe(specs)
     plain.load_components()
     assert plain.vae is None and plain.transformer is not None
     with pytest.raises(ComponentFetchError) as info:
         load_components_strict(_ModularPipe(specs), cache_dir = None)
     assert info.value.component == "vae" and info.value.kind == "disk_full", info.value
-    # The video load calls it, never with the VAE (or any H3 component) optional.
     tree = ast.parse(inspect.getsource(video))
     calls = [
         n
@@ -3313,9 +3076,6 @@ def test_incident_r5_18157_missing_component_fails_the_load():
 
 @pytest.mark.parametrize("family", ["minimax-h3-image", "flux.3-klein"])
 def test_incident_r6_upsampler_never_starts_split_on_small_cards(family, monkeypatch, tmp_path):
-    """R6, #17792 (fixed by #18627): the default-on prompt upsampler sized ``-ngl`` to free VRAM, so on the tester's
-    8 / 12 / 16 GB Ada budgets the 6 GB GGUF split onto the CPU and captions took 507-628 s against a 7.8 s render.
-    For every free-memory reading a render's upsampler starts with every layer on the GPU, or not at all."""
     import torch
 
     from core.inference import flux3_prompt_upsampler as pup
@@ -3357,7 +3117,7 @@ def test_incident_r6_upsampler_never_starts_split_on_small_cards(family, monkeyp
     monkeypatch.setattr(process_lifetime, "is_process_shutting_down", lambda: False)
     monkeypatch.setattr(process_lifetime, "spawn_on_lifetime_thread", lambda fn: fn())
     monkeypatch.setattr(pup.subprocess, "Popen", _popen)
-    assert pup.supports_family(family) and pup.resolve_enhance(family, None)  # on by default
+    assert pup.supports_family(family) and pup.resolve_enhance(family, None)
 
     def render_start(free_mib):
         state["free"] = free_mib
@@ -3378,7 +3138,6 @@ def test_incident_r6_upsampler_never_starts_split_on_small_cards(family, monkeyp
         started[free_mib] = render_start(free_mib)
         assert started[free_mib] in (None, 99), (free_mib, started[free_mib])
     assert started[16 * 1024] == 99, "a card that fits the GGUF must still enhance"
-    # The replay bites: the old split start (#17792 behaviour, now behind the opt-in) runs part on the CPU.
     monkeypatch.setenv(pup.ENV_ALLOW_PARTIAL_OFFLOAD, "1")
     assert render_start(4096) not in (None, 99)
 
@@ -3387,9 +3146,7 @@ def test_incident_r6_upsampler_never_starts_split_on_small_cards(family, monkeyp
     "key,flash", [("a100_40", True), ("l4", True), ("rtx6000_ada", True), ("rtx5090", False)]
 )
 def test_incident_r4_h3_flash_over_cudnn_where_measured(key, flash):
-    """R4: H3 per-step 2-5% behind on the tester's cards; on sm89 the attention pick is flash over cuDNN (measured
-    faster at H3's shape), sm120 keeps cuDNN (ties or loses). sm86 (the 3090) is NOT in ``H3_FLASH_FASTER_ARCHS`` on
-    main, unmeasured, and keeps cuDNN: R4 named that as one cause, so it is pinned in the lever golden, not here."""
+    """sm86 keeping cuDNN is unmeasured, so it is pinned in the lever golden, not here."""
     import types
 
     from core.inference.video_minimax_h3_attn import h3_attention_backend
@@ -3405,11 +3162,7 @@ def test_incident_r4_h3_flash_over_cudnn_where_measured(key, flash):
 
 
 def test_incident_r1_12874_convrot_default_has_a_fused_route_on_every_arch():
-    """R1, #12874 (fixed by #14988): INT8 ConvRot became Qwen-Image-2.1's default while sm86 had neither an
-    ``_ARCH_CONFIG`` GEMM tile nor a ``_ROTQ_CONFIG`` rotation tile, so the 3090 ran stock int8 plus a separate
-    Hadamard pass: 22% slower (15.99 vs 12.41 s at 1024^2). Wherever a family defaults ConvRot on, every sm80+
-    NVIDIA profile must get a fused rotation (its tile, or the raced unlisted rotq_h16 path) and a fused / raced
-    GEMM route; B200-class cards skip the Triton GEMM on purpose (measured slower than cuBLAS, ``_UNLISTED_SKIP``)."""
+    """B200-class cards skip the Triton GEMM on purpose (slower than cuBLAS)."""
     from core.inference import diffusion_convrot_quant as cq
     from core.inference import diffusion_int8_gemm as g
     from core.inference import diffusion_transformer_quant as tq
@@ -3434,7 +3187,6 @@ def test_incident_r1_12874_convrot_default_has_a_fused_route_on_every_arch():
         assert (
             gemm or tuple(p.capability) in g._UNLISTED_SKIP
         ), f"{p.key}: ConvRot on, no fused / raced GEMM"
-    # The replay bites: without #14988's unlisted-arch route the 3090 is back to stock rotation.
     from unittest import mock
 
     with mock.patch.object(cq, "unlisted_mode", lambda: "off"):
@@ -3442,10 +3194,6 @@ def test_incident_r1_12874_convrot_default_has_a_fused_route_on_every_arch():
 
 
 def test_incident_r1_14979_learned_peak_keeps_the_encoders_resident(tmp_path, monkeypatch):
-    """R1, #14979 / #15048: the learned activation peak (per GPU name) only ever rose; after one Qwen-Image-2.1 render
-    the 3090's reserve went 2304 -> 6912 MiB and later loads kept 4877 of 8917 MiB of text encoders resident, so every
-    new prompt streamed the rest (+0.9-1.3 s, +6-10%). With the per-phase peaks a later load on the 24 GB card keeps
-    every encoder resident."""
     import core.inference.diffusion_measured_peaks as mp
     import core.inference.diffusion_memory as dm
 
@@ -3465,7 +3213,7 @@ def test_incident_r1_14979_learned_peak_keeps_the_encoders_resident(tmp_path, mo
         monkeypatch.setattr(dm, "_pipe_denoisers_hold_torchao", lambda pipe: True)
         monkeypatch.setattr(dm, "denoiser_quant_label", lambda pipe: "torchao:Int8Tensor")
         total = int(p.vram_gb * 1024)
-        budget = 21013  # what the tester's auto load logged on this card
+        budget = 21013  # The tester's auto-load budget in MiB.
         memory = dm.DeviceMemory(
             "cuda", "cuda", "discrete_vram", budget + dm._reserve_mib("discrete_vram", total), total
         )
@@ -3491,7 +3239,7 @@ def test_incident_r1_14979_learned_peak_keeps_the_encoders_resident(tmp_path, mo
 
         first = refine()
         assert first.resident_text_encoder_mib == 8917
-        pad = 4187  # a render's peak: 1864 MiB decode (encode + steps ~900) plus the streamed-window pad
+        pad = 4187  # Decode peak is 1864 MiB; pad is the rest of the render's peak.
         mp.record(
             family = "qwen-image-2.1",
             quant = "torchao:Int8Tensor",
@@ -3509,7 +3257,6 @@ def test_incident_r1_14979_learned_peak_keeps_the_encoders_resident(tmp_path, mo
         assert (
             refine().resident_text_encoder_mib == 8917
         ), "a learned peak shrank the encoder residency"
-        # The replay bites: the whole-render peak alone (pre-#14979) keeps only part of the encoders resident.
         monkeypatch.setenv(mp.PHASE_PEAKS_ENV, "0")
         whole = refine()
         assert (
@@ -3519,9 +3266,6 @@ def test_incident_r1_14979_learned_peak_keeps_the_encoders_resident(tmp_path, mo
 
 
 def test_incident_r2_15642_pin_budget_inside_a_memorymax_scope(tmp_path, monkeypatch):
-    """R2, #15642: inside a MemoryMax=70G scope ``_pin_budget_mib()`` read 7.7 GB one day and 0 the next for the same
-    live set (mapped checkpoint pages credited only on the inactive LRU list), so H3 at 12 GB streamed from unpinned
-    memory: 9% slower. The budget is the same, and not 0, on either list."""
     from core.inference import diffusion_memory as dm
     from utils import host_memory
 
@@ -3558,7 +3302,6 @@ def test_incident_r2_15642_pin_budget_inside_a_memorymax_scope(tmp_path, monkeyp
     with clean_policy_env(), mock_profile(p):
         on_inactive, on_active = budget(20 * gib, 0), budget(0, 20 * gib)
         assert on_inactive == on_active > 0, (on_inactive, on_active)
-        # The replay bites: without the mapped-page credit the active-list reading drops to 0.
         monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
         assert budget(0, 20 * gib) == 0
 
@@ -3570,26 +3313,17 @@ def dataclasses_replace(p: GpuProfile, **changes: Any) -> GpuProfile:
 
 @pytest.mark.parametrize("speed", ["default", "max"])
 def test_incident_r2_16764_h3_int8_vae_decoder_on_by_default(speed):
-    """R2, #16764: the H3 INT8 video decoder was opt-in only (``UNSLOTH_H3_VAE_INT8=1``) and decode took 13-17 s of the
-    render (full card 3%, 3090 5% slower). It is a lossless-enough lever (LPIPS 0.0004-0.0013, 30-33% faster decode)
-    and is on at the default and max tiers without any env."""
     from core.inference import video_minimax_h3_vae as hv
     with clean_policy_env():
         assert hv.LEVER_INT8_DECODER in hv.plan_h3_vae_levers(speed)
-        assert hv.LEVER_INT8_DECODER not in hv.plan_h3_vae_levers(
-            "off"
-        )  # speed off stays bit-identical
+        assert hv.LEVER_INT8_DECODER not in hv.plan_h3_vae_levers("off")
 
 
 @pytest.mark.parametrize(
     "key", ["rtx3090", "a10g", "l4", "rtx6000_ada", "t4", "a100_40", "rtx5090"]
 )
 def test_incident_r3_stream_tier_keeps_cuda_graphs(matrix, key):
-    """R3 / R4: the 8 GB streaming tier ran with CUDA graphs off. Offloaded / streamed loads arm graphs after
-    placement on every family that is capture-safe; H3 video stays off by measurement (its streamed group onloads
-    wait on the host, which a graph cannot record), so it is not asserted here. The cell is what the loader's
-    post-placement arming installs; families that record offloaded steps only (Wan) need a real offload hook, which
-    a CPU stub does not carry (test_diffusion_offload_cuda_graph covers their replay on a GPU)."""
+    """H3 video stays off by measurement; Wan needs a real offload hook, so neither is asserted."""
     cells = matrix["cells"]
     for fam in (
         "flux.1",
@@ -3605,7 +3339,6 @@ def test_incident_r3_stream_tier_keeps_cuda_graphs(matrix, key):
 
 
 def test_a_developer_opt_out_never_reaches_the_cells(monkeypatch):
-    # lever-off env names are cleared during collection
     import os
 
     monkeypatch.setenv("UNSLOTH_DISABLE_FP16_ACCUM", "1")
@@ -3614,17 +3347,12 @@ def test_a_developer_opt_out_never_reaches_the_cells(monkeypatch):
     assert os.environ["UNSLOTH_DISABLE_FP16_ACCUM"] == "1"
 
 
-# R8 / R9: the int8 CUTLASS race's timing and outcome. The cells run the real race (``CardSim`` timers) in-process.
-
-
 def _huge_rows_on_cutlass(
     p: GpuProfile,
     family: str,
     model: Any = "profile",
 ) -> int:
-    """Linears of ``family`` whose video-sized calls (rows >= ``_HUGE_M``) take a CUTLASS tile on the modelled card."""
     from core.inference import diffusion_int8_cutlass as cut
-
     r = _routing(p, family, model)
     return sum(
         count
@@ -3660,7 +3388,6 @@ def test_incident_r8_19547_deferred_race_serves_back_to_back_renders(monkeypatch
 
 @pytest.mark.parametrize("key", ["rtx3090", "a100_40", "a100_80"])
 def test_incident_r9_clock_stable_cards_keep_cutlass_on_h3_video(key):
-    """R9 control: the 3090 kept 313 CUTLASS Linears with no clock loss; the Ada fix must not take them away."""
     p = PROFILES[key]
     with clean_policy_env(), mock_profile(p):
         assert _huge_rows_on_cutlass(p, "minimax-h3") == 300
@@ -3668,7 +3395,6 @@ def test_incident_r9_clock_stable_cards_keep_cutlass_on_h3_video(key):
 
 
 def test_incident_r5_18149_l4_sustained_race_keeps_triton_on_h3_video(monkeypatch):
-    """R5, #17486 (fixed by #18105 / #18149): L4 tiles won short bursts ~23% but ran ~25% slower sustained."""
     from core.inference import diffusion_int8_cutlass as cut
 
     p = PROFILES["l4"]
@@ -3682,9 +3408,6 @@ def test_incident_r5_18149_l4_sustained_race_keeps_triton_on_h3_video(monkeypatc
 
 @pytest.mark.parametrize("key", ["rtx6000_ada", "l4"])
 def test_incident_r9_power_capped_ada_keeps_triton_on_h3_video(key, monkeypatch):
-    """R9 (fixed by #19807): H3 video on the Ada went 118.6 -> 133.6 s as the race (unchanged) routed 313 Linears to
-    CUTLASS and the clock fell ~1240 -> ~1035 MHz. The pair check must keep today's path on video-sized calls; image
-    calls keep CUTLASS."""
     from core.inference import diffusion_int8_cutlass as cut
 
     p = PROFILES[key]
@@ -3698,7 +3421,6 @@ def test_incident_r9_power_capped_ada_keeps_triton_on_h3_video(key, monkeypatch)
         return
     shapes = {(n, k) for _label, n, k, _count, _rows in INT8_INVENTORIES["minimax-h3"]}
     assert video["paired_timings"] == len(shapes) == 5, video
-    # pre-#19807 (no pair check) the Ada reproduces R9
     monkeypatch.setenv(cut.PAIRED_ENV, "0")
     with mock_profile(p):
         assert _huge_rows_on_cutlass(p, "minimax-h3") == 300
@@ -3706,7 +3428,6 @@ def test_incident_r9_power_capped_ada_keeps_triton_on_h3_video(key, monkeypatch)
 
 
 def test_card_sim_alone_wins_and_the_pair_loses_on_the_ada():
-    """``CardSim`` sanity: on the Ada the tile wins alone sustained but its pair loses; uncapped the pair keeps it."""
     from core.inference import diffusion_int8_cutlass as cut
 
     sim = CardSim(POWER_MODELS["rtx6000_ada"])
@@ -3726,7 +3447,6 @@ def test_card_sim_alone_wins_and_the_pair_loses_on_the_ada():
 
 @pytest.mark.parametrize("gb", [8.188, 12.288, 16.376, 24.576, 50.9])
 def test_h3_video_streams_on_every_tester_tier(gb):
-    """R6-R9: the tester's H3 video cells (8-24 GB tiers on the Ada, whole Ada) all stream the int8 denoiser."""
     assert h3_video_tier(int(gb * 1e9)) == "stream"
     _whole, pinned = _h3_video_sizes()
     assert abs(sum(pinned) / 1e9 - 56.4) < 0.05

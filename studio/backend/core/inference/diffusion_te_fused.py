@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen3 encoder layers with the fp32 residual stream of diffusion_te_fp32's ``fp16`` mode and a quarter of the kernel
-launches: residual add + RMSNorm, SwiGLU, and Q / K norm + RoPE + transpose are one Triton kernel each, and a key head
-serves its query heads without a copy. On an RTX Spark one FLUX.2 klein 4B encode takes 57 ms, the stock bf16 layers 78.
-
-The norms and matmuls stay module calls, so offload hooks still see them. ``ready`` compares the kernels with plain
-PyTorch on the card before the first encode, which also compiles them."""
+"""Fused Qwen3 encoder kernels; norms and matmuls stay module calls so offload hooks still see them."""
 
 from __future__ import annotations
 

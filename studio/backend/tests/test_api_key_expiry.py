@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Expiry enforcement for API keys (tz-aware ``expires_at``) and JWT access
-tokens (``exp`` claim). Both must surface as 401 on protected routes."""
-
 from __future__ import annotations
 
 import asyncio
