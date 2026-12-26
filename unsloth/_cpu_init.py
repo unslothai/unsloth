@@ -269,6 +269,11 @@ def _cpu_adapter_info(lora_init, args, kwargs):
             return False, None
     if local:
         name = os.path.join(name, hub.pop("subfolder", ""))
+    from ._fp8_adapter import resolve_adapter_fp8_base
+    from ._gguf_load import adapter_base
+
+    # Only for its message: a base that was a temporary FP8 copy and is gone.
+    resolve_adapter_fp8_base(name, adapter_base(name) if base is None else base[0])
     return lora_init.adapter_used_fast_pissa(name, token = token, revision = revision, **hub), base
 
 
