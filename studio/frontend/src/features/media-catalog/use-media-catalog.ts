@@ -19,12 +19,10 @@ import { loadSavedModelSettings } from "./saved-model-settings";
 export { currentMediaCatalog };
 
 let request: Promise<void> | null = null;
-// The server answers with the list it has while it downloads a newer one.
 const REFETCH_MS = 5_000;
 const MAX_REFETCHES = 6;
 let refetches = 0;
 
-/** Once per session. A failure keeps the bundled lists and says nothing; the next mount asks again. */
 export function loadMediaCatalog(): Promise<void> {
   request ??= (async () => {
     try {

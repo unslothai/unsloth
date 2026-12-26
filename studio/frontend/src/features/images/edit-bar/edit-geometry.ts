@@ -72,7 +72,6 @@ export const KEY_COLORS = [
 ] as const;
 export type KeyColor = (typeof KEY_COLORS)[number];
 
-/** A green key would cut holes in a plant. */
 export function keyColorFor(data: Uint8ClampedArray): KeyColor {
   const held = KEY_COLORS.map(() => 0);
   const step = Math.max(1, Math.floor(data.length / 4 / 20_000)) * 4;
@@ -93,7 +92,6 @@ function borderIndexes(width: number, height: number): number[] {
 
 const median = (values: number[]): number => values.sort((a, b) => a - b)[values.length >> 1] ?? 0;
 
-/** Alpha comes from how much key a pixel holds; false when there is no such backdrop. */
 export function cutKey(data: Uint8ClampedArray, width: number, height: number, key: KeyColor): boolean {
   const border = borderIndexes(width, height).map((at) =>
     key.strength(data[at * 4], data[at * 4 + 1], data[at * 4 + 2]),
@@ -118,7 +116,6 @@ export function cutKey(data: Uint8ClampedArray, width: number, height: number, k
 const FLAT_NEAR = 14;
 const FLAT_FAR = 64;
 
-/** Works in from the border, so the same colour inside the subject stays. */
 export function cutFlat(data: Uint8ClampedArray, width: number, height: number): boolean {
   const border = borderIndexes(width, height);
   const channel = (offset: number) => median(border.map((at) => data[at * 4 + offset]));
@@ -170,7 +167,6 @@ export function linesUp(edited: Uint8ClampedArray, original: Uint8ClampedArray):
   return count > 0 && total / count < 14;
 }
 
-/** Models shift colours a little, so the patch is matched to `ring`; false when the two pictures do not line up. */
 export function patchIn(
   own: Uint8ClampedArray,
   made: Uint8ClampedArray,
@@ -199,7 +195,6 @@ export function patchIn(
   return true;
 }
 
-/** The model saw the picture on white, so `patched` is opaque: clear parts of `source` come back. */
 export function keepClear(patched: Uint8ClampedArray, source: Uint8ClampedArray, cover: Uint8ClampedArray): void {
   for (let i = 0; i < source.length; i += 4) {
     if (source[i + 3] === 255) continue;
@@ -224,7 +219,6 @@ export function describePrompt(text: string, marks: { drawn: boolean; pins: read
   return `${asked.join("\n")}\n\n${shown.join(" ")} They are notes, not part of the picture: leave them out. ${KEEP}`;
 }
 
-/** On screen only: red paint on a red car reads to the model as the car. */
 export const ERASE_COLOR = "#ff2020";
 /** Gaps between strokes make the model draw the thing back. */
 export const ERASE_SPREAD = 1.3;

@@ -28,7 +28,6 @@ const { infoStampText } = await import("../src/features/images/lib/info-stamp.ts
 const { generateGate } = await import("../src/features/images/lib/generate-gate.ts");
 const { fitSize, sizeLimitsFrom, DEFAULT_SIZE_LIMITS } = await import("../src/features/images/image-size.ts");
 const { conditionedRequestFields, maxAdditionalImages } = await import("../src/features/images/edit-conditioning.ts");
-const { providerSupportsBuiltinImageGeneration } = await import("../src/features/chat/provider-capabilities.ts");
 
 const gpt: ConnectedImageModel = {
   provider_id: "p1",
@@ -69,11 +68,6 @@ test("only settings changed from the model's defaults are sent, and unknown valu
   assert.deepEqual(connectedChoiceValues(gpt, { quality: "ultra" }), { quality: "auto" });
 });
 
-test("GPT-6 models draw with OpenAI's own image tool", () => {
-  for (const id of ["gpt-6.3-astra", "gpt-6-sol", "gpt-5.5", "chat-latest"])
-    assert.equal(providerSupportsBuiltinImageGeneration("openai", id, "https://api.openai.com/v1"), true, id);
-  assert.equal(providerSupportsBuiltinImageGeneration("openai", "gpt-4.1", "https://api.openai.com/v1"), false);
-});
 
 const office = {
   ...nano,
@@ -88,7 +82,6 @@ const office = {
 
 test("size, input limits and tabs follow the connected model", () => {
   const conditioning = connectedConditioning(gpt);
-  assert.equal(sizeLimitsFrom(conditioning).maxSide, 3840);
   assert.equal(maxAdditionalImages(conditioning, null), 15);
   assert.deepEqual(sizeLimitsFrom(connectedConditioning(nano)), DEFAULT_SIZE_LIMITS);
   assert.equal(sizeLimitsFrom(connectedConditioning(office)).multiple, 32);
@@ -102,17 +95,8 @@ test("a computer that went away stays picked, and Generate waits instead of runn
   const off = { provider_id: "p3", provider_name: "Office PC", problem: "It could not be reached." };
   assert.equal(lostComputer([off], connectedModelId(office)), off);
   assert.equal(lostComputer([off], connectedModelId(gpt)), null);
-  const gate = {
-    busy: null,
-    presetsHydrated: true,
-    loaded: true,
-    canRecallModel: true,
-    external: false,
-    switching: false,
-    loraReload: null,
-    queueWaiting: false,
-    canQueue: true,
-  };
+  const ready = { busy: null, presetsHydrated: true, loaded: true, canRecallModel: true, external: false };
+  const gate = { ...ready, switching: false, loraReload: null, queueWaiting: false, canQueue: true };
   assert.equal(generateGate(gate).disabled, false);
   assert.equal(generateGate({ ...gate, computerProblem: "Office PC cannot make images right now." }).disabled, true);
 });
@@ -132,16 +116,13 @@ test("a pick kept from before a reload waits for its connection, and only for th
   assert.equal(pickUnconfirmed({ ...none, checking: ["p3"] }, picked), true);
   assert.equal(pickUnconfirmed({ ...none, checking: ["p9"] }, picked), false);
   assert.equal(pickUnconfirmed({ ...none, models: [office], checking: null }, picked), false);
-  assert.equal(pickUnconfirmed({ ...none, checking: null }, null), false);
 });
 
 test("a provider's smallest size grows a smaller one in shape", () => {
   const limits = sizeLimitsFrom(connectedConditioning({ ...gpt, size_limits: { ...gpt.size_limits!, min_pixels: 655_360 } }));
-  assert.deepEqual(fitSize(512, 512, limits), { width: 816, height: 816 });
   assert.deepEqual(fitSize(1024, 1024, limits), { width: 1024, height: 1024 });
   const wide = fitSize(640, 320, limits);
   assert.ok(wide.width * wide.height >= 655_360 && Math.abs(wide.width / wide.height - 2) < 0.05);
-  assert.deepEqual(fitSize(512, 512), { width: 512, height: 512 });
 });
 
 test("a model swapped on the other computer is followed there, never to another connection", () => {

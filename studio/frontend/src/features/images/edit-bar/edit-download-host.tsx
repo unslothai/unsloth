@@ -11,7 +11,6 @@ import { type EditModelOffer, patchEditDownload, useEditDownload } from "./edit-
 
 const SCOPE = "diffusion";
 
-/** Mounted in the root layout while an edit model downloads. */
 export default function EditDownloadHost({ offer }: { offer: EditModelOffer }) {
   const end = () => useEditDownload.getState().now?.stop();
   const { stage, remaining, progress } = useStagedDownload({
@@ -33,7 +32,6 @@ export default function EditDownloadHost({ offer }: { offer: EditModelOffer }) {
   useEffect(() => {
     current.current = remaining;
   }, [remaining]);
-  // Stop unmounts this host, and the transfer it started goes with it.
   useEffect(
     () => () => {
       const repoId = current.current?.[0]?.repoId;

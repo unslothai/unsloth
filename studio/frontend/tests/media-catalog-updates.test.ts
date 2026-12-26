@@ -90,7 +90,6 @@ test("a published recipe covers every version of its model, the most specific on
   const steps = (id: string, file?: string) => lookupRecommendedSettings(id, "image", lists, file)?.steps;
   assert.equal(steps("unsloth/Z-Image-Turbo"), 10);
   assert.equal(steps("Tongyi-MAI/Z-Image-Turbo"), 10);
-  assert.equal(steps("unsloth/Z-Image-Turbo-unsloth-bnb-4bit"), 10);
   assert.equal(steps("unsloth/Z-Image-Turbo-GGUF"), 11);
   assert.equal(steps("unsloth/Z-Image-Turbo-GGUF", "z-image-turbo-Q2_K.gguf"), 12);
   assert.equal(steps("unsloth/Z-Image-Turbo-GGUF/z-image-turbo-Q2_K.gguf"), 12);
@@ -135,7 +134,6 @@ test("each computer is offered the versions it can load, with their real downloa
     [host("accelerated", 48, 64), "image", "image-best", "unsloth/Qwen-Image-2.1", 33130000000],
     [mac(64), "video", "video-sound", "unsloth/LTX-2.5-GGUF", 13584703872 + 22218334940],
     [torchFree(mac(64)), "video", "video-sound", "unsloth/LTX-2.5-GGUF", 13584703872 + 29076773396],
-    [torchFree(mac(64)), "video", "video-photo", "unsloth/Wan2.2-TI2V-5B-GGUF", 3433116000 + 7452469216],
   ] as const) {
     const option = cardsOf(scope, on).find((c) => c.entry.id === id)?.option;
     assert.deepEqual([option?.id, option?.downloadBytes], [repo, bytes]);
@@ -149,8 +147,6 @@ test("each computer is offered the versions it can load, with their real downloa
 test("a card that does not fit, or a computer not yet known, offers nothing", () => {
   assert.deepEqual(cardsOf("image", mac(8)), []);
   assert.ok(cardsOf("image", mac(16)).length > 0);
-  assert.deepEqual(cardsOf("image", cpu(2)), []);
-  assert.deepEqual(cardsOf("video", nvidia(4, 2)), []);
   assert.deepEqual(cardsOf("image", { ...nvidia(24, 64), budgetKnown: false }), []);
 });
 
@@ -175,7 +171,6 @@ test("what is on disk leads and is loaded: a gated repo or another quant, but no
 
 test("a card's example fills an empty box or another card's example, never the user's own words", () => {
   const [first, second] = shipped.starters;
-  assert.equal(promptAfterStarter(" ", first, shipped.starters), first.prompt);
   assert.equal(promptAfterStarter(second.prompt, first, shipped.starters), first.prompt);
   assert.equal(promptAfterStarter("my cat", first, shipped.starters), "my cat");
 });

@@ -9,7 +9,6 @@ export interface QueuedVideo {
   videoId: string;
   position: number | null;
   etaSeconds: number | null;
-  /** The connection it waits for; absent for a clip on this computer. */
   provider?: string;
 }
 

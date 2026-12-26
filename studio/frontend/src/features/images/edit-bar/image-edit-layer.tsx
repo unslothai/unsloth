@@ -139,7 +139,6 @@ function PinNote({ pin }: { pin: Pin }) {
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => field.current?.focus(), []);
   const pins = () => useEditSession.getState().pins;
-  // Renumbered: the numbers are drawn on the picture the model sees.
   const remove = () =>
     set({ pins: pins().filter((other) => other.id !== pin.id).map((other, at) => ({ ...other, id: at + 1 })), openPin: null });
   return (

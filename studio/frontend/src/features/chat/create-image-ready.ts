@@ -45,8 +45,7 @@ export function turnOnCreateImage(): void {
   if (runtime.deepResearchEnabled) runtime.setDeepResearchEnabled(false);
 }
 
-/** The route refuses this computer's model by name to all but the owner, and to everyone once a managed account
- *  exists. A connected one stays the owner's to use. */
+/** The route refuses a local model by name to all but the owner, and to everyone once a managed account exists. */
 export function localCreateImageSwapAllowed(): boolean {
   return isAccountOwner() && getFullAccessAllowed();
 }

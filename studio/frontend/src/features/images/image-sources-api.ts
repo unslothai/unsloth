@@ -19,7 +19,6 @@ export async function listImageVersions(id: string, signal?: AbortSignal): Promi
   return data.images ?? [];
 }
 
-// A gallery source is the original file, which can be larger than what an edit takes.
 const read = async (id: string, slot: string) =>
   fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(imageSourceUrl(id, slot))), MAX_UPLOAD_IMAGE_SIDE);
 

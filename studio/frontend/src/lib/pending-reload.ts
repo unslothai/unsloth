@@ -3,7 +3,7 @@
 
 export type LoadSettings = Readonly<Record<string, string | number | boolean | null | undefined>>;
 
-/** Whether loading again would change the build. Naming what "auto" already chose, as Restore does, would not. */
+/** Naming what "auto" already chose, as Restore does, is not a change. */
 export function reloadChanges(applied: LoadSettings, now: LoadSettings, engaged: LoadSettings = {}): boolean {
   return Object.keys(now).some((key) => now[key] !== applied[key] && (engaged[key] == null || now[key] !== engaged[key]));
 }

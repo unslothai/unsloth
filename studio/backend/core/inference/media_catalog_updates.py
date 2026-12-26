@@ -26,7 +26,6 @@ SCHEMA_VERSION = 1
 BUNDLED_PATH = Path(__file__).resolve().parents[2] / "assets" / "media-models.json"
 CATALOG_URL = "https://raw.githubusercontent.com/unslothai/unsloth/main/studio/backend/assets/media-models.json"
 REFRESH_SECONDS = 24 * 3600.0
-# After a check that failed, as on a laptop started offline.
 RETRY_SECONDS = 3600.0
 MAX_BYTES = 512 * 1024
 TIMEOUT_SECONDS = 5.0
@@ -116,7 +115,7 @@ def _known_family(scope: str, repo_id: str) -> bool:
 
 
 def _trusted_repo(scope: str, repo_id: str) -> bool:
-    """The loaders' own allowlist, without their on-disk exception: a remote list never names a local path."""
+    """Without the loaders' on-disk exception: a remote list never names a local path."""
     from .family_profile import trusted_repo_ids
 
     if scope == "image":
@@ -140,7 +139,6 @@ def _app_supports(entry: dict[str, Any], app_version: Optional[str]) -> bool:
     try:
         return Version(app_version or "") >= needed
     except InvalidVersion:
-        # A source checkout reports "dev" and is at least as new as any release.
         return app_version == "dev"
 
 

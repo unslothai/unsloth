@@ -146,7 +146,6 @@ class SdCppClipParams:
     fps: int = 24
     steps: Optional[int] = None
     cfg_scale: float = 1.0
-    # The high-noise expert's scale of a Wan2.2 A14B pair; sd-cli would otherwise run it at 7.
     high_noise_cfg_scale: Optional[float] = None
     moe_boundary: Optional[float] = None
     negative_prompt: Optional[str] = None
@@ -154,7 +153,6 @@ class SdCppClipParams:
     flow_shift: Optional[float] = None
     init_img: Optional[str] = None
     end_img: Optional[str] = None
-    # How strongly LTX holds a conditioning frame; sd-cli's default is 0.75.
     strength: Optional[float] = None
     sigmas: tuple[float, ...] = ()
     # LTX x2 latent upsampler file: ``width`` / ``height`` are then the first pass, half the clip's size.
@@ -1624,7 +1622,6 @@ def _sigma_arg(sigmas: Sequence[float]) -> str:
 
 
 def hires_upscaler_ref(path: str) -> tuple[str, str]:
-    """``(folder, name)``: sd.cpp takes the model's name without its extension, looked up in the folder."""
     folder, _, name = path.replace("\\", "/").rpartition("/")
     return folder or ".", name.rpartition(".")[0] or name
 
@@ -1651,7 +1648,6 @@ def build_sd_cpp_clip_command(
     verbose: bool = False,
     extra_args: Optional[list[str]] = None,
 ) -> list[str]:
-    """Build one Wan or LTX ``sd-cli`` command."""
     for value, what in (
         (files.diffusion_model, "diffusion_model path"),
         (files.vae, "video VAE"),
@@ -1715,8 +1711,6 @@ def build_clip_request(
     end_image_b64: Optional[str] = None,
     preview: bool = False,
 ) -> dict:
-    """``build_sd_cpp_clip_command`` as an sd-server ``vid_gen`` body (examples/server/api.md). The upscaler folder,
-    offload, tiling and rng are server flags."""
     _check_clip(params)
     sample: dict = {"guidance": {"txt_cfg": float(params.cfg_scale)}}
     if params.steps is not None:

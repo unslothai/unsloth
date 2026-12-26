@@ -227,7 +227,6 @@ class SdCppServer:
         return () if caps is None else caps[1]
 
     def vid_gen_defaults(self) -> dict:
-        """The vid_gen request fields this server lists with their defaults (same read); {} when unknown."""
         return {} if self._vid_gen_capabilities() is None else self._vid_gen_defaults
 
     def _vid_gen_capabilities(self) -> Optional[tuple[dict, tuple[str, ...]]]:

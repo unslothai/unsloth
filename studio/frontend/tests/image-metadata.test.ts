@@ -538,13 +538,9 @@ test("a connected model's settings survive a round through the file", () => {
     snapback: true,
     sources: { init: { key: "a" } },
   };
-  const { model_kind, provider_id, connection_options, snapback } = recipeSettings(recipe, {
-    width: 1024,
-    height: 1024,
-    steps: 8,
-    guidance: 3.5,
-  });
-  assert.deepEqual([model_kind, provider_id, connection_options, snapback], ["connection", "p1", { quality: "high" }, true]);
+  const settings = recipeSettings(recipe, { width: 1024, height: 1024, steps: 8, guidance: 3.5 });
+  const { sources: _dropped, ...kept } = recipe;
+  assert.partialDeepStrictEqual(settings, kept);
   assert.deepEqual(unknownRecipeKeys(recipe), []);
 });
 

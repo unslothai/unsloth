@@ -5174,7 +5174,6 @@ def _effective_enable_tools(payload) -> Optional[bool]:
 
 
 def _attached_pictures(payload) -> tuple[str, ...]:
-    """What the user attached, in order: generate_image names them attached-1, attached-2, ..."""
     return tuple(
         part.image_url.url
         for message in payload.messages
@@ -57615,7 +57614,6 @@ async def diffusion_download_plan(
             }
         return DiffusionDownloadPlanResponse(**plan)
     except TorchRequiredError as exc:
-        # Reported, not raised: the page answers a failed plan with the load itself.
         return DiffusionDownloadPlanResponse(**incompatible_plan(exc))
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc)))
@@ -59019,7 +59017,6 @@ async def _remote_unsloth_image_generation(
             try:
                 records = await asyncio.to_thread(_persist, outcome.pictures)
             except Exception as exc:
-                # Still on the other computer: nothing is deleted there.
                 logger.error("diffusion.persist_failed: %s", exc)
                 raise HTTPException(
                     status_code = 500,
@@ -59342,7 +59339,6 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
 def _snapback_edit(
     request: DiffusionGenerateRequest, result: dict, image: Any
 ) -> tuple[Any, dict[str, bool]]:
-    """The picture to keep, and what its recipe says: False when it was asked for but nothing could be restored."""
     if not request.snapback or result.get("workflow") != "edit" or not request.init_image:
         return image, {}
     from core.inference import image_snapback
@@ -59936,7 +59932,6 @@ async def save_gallery_copy(
                 "prompt": request.prompt.strip(),
                 "width": image.width,
                 "height": image.height,
-                # No single run makes it again, so there is no recipe to replay.
                 "steps": 0,
                 "guidance": 0.0,
                 "seed": 0,
@@ -60878,7 +60873,6 @@ def _connected_image_models() -> list[ConnectedImageModel]:
 
 
 def _remote_unsloth_peer(row: dict) -> tuple[str, dict]:
-    """The address and headers of a Remote Unsloth connection. Blocks on the address's DNS lookup."""
     client = ExternalProviderClient(
         provider_type = row["provider_type"],
         base_url = row.get("base_url") or "",
@@ -60889,7 +60883,6 @@ def _remote_unsloth_peer(row: dict) -> tuple[str, dict]:
 
 
 async def _connected_image_computers() -> ConnectedImageModelsResponse:
-    """The image model loaded on each other computer running Unsloth that this account connected."""
     rows = [
         row
         for row in await asyncio.to_thread(providers_db.list_providers)

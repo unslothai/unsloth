@@ -124,7 +124,6 @@ def hardware_plan(
 ) -> dict[str, Any]:
     """devices: [] means no CUDA, None unknown (not refused); working_set is Metal's bytes, else None."""
     if torch_absent():
-        # Setup converts NVIDIA's VAE with torch, after a download of tens of GB.
         return {
             "weights": None,
             "vram_gib": None,

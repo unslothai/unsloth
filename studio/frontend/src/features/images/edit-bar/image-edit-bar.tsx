@@ -428,7 +428,6 @@ export default function ImageEditBar({
   };
   const read = async () => openPicture(await editor.read());
   const galleryId = editor.galleryId;
-  // A run can end after the reader moved to another picture.
   const shownKey = useRef<string | null>(null);
   useEffect(() => {
     shownKey.current = itemKey;

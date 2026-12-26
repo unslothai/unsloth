@@ -18,9 +18,8 @@ export interface TierSettings {
   guidance: number;
 }
 
-// At or under this, halving the steps breaks the picture.
 const FEWEST_HALVED_STEPS = 12;
-const DRAFT_AREA = 0.5625; // 768 x 768 for a 1024 x 1024 model
+const DRAFT_AREA = 0.5625;
 
 export function qualityTiers(recommended: TierSettings, maxSteps: number): QualityTier[] {
   const { steps, guidance } = recommended;
@@ -35,7 +34,6 @@ export function qualityTiers(recommended: TierSettings, maxSteps: number): Quali
       area: area * DRAFT_AREA,
     },
     { id: "recommended", label: "Recommended", steps, guidance, area },
-    // A model that runs without guidance is distilled to its step count: more steps add nothing.
     ...(guidance <= 1 || steps <= FEWEST_HALVED_STEPS || detailed <= steps ? [] : [{ id: "detailed" as const, label: "Detailed", steps: detailed, guidance, area }]),
   ];
 }

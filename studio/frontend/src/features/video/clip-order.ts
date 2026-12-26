@@ -16,7 +16,6 @@ export function newRequestId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** The request was sent and no answer came back: the clip may have been taken. */
 export function isUnanswered(err: unknown): boolean {
   return (err as { unslothTransportFailure?: boolean } | null)?.unslothTransportFailure === true;
 }
@@ -40,14 +39,12 @@ export async function sendClip(
   return send(request);
 }
 
-/** Pressing Generate again after a request that never got its answer sends that one, not a new clip. */
 export function requestToSend(next: VideoGenerateRequest, unanswered: VideoGenerateRequest | null): VideoGenerateRequest {
   if (!unanswered) return next;
   const asked = ({ request_id: _id, seed: _seed, ...rest }: VideoGenerateRequest) => JSON.stringify(rest);
   return asked(next) === asked(unanswered) ? unanswered : next;
 }
 
-/** More paid clips than this in one press are confirmed first. */
 export const CONFIRM_ABOVE_CLIPS = 4;
 
 function dollars(amount: number): string {
@@ -55,9 +52,7 @@ function dollars(amount: number): string {
 }
 
 export interface OrderSummary {
-  /** "4 clips, 32 s in total" */
   what: string;
-  /** "about $12.80", or null where the provider publishes no price. */
   price: string | null;
 }
 
@@ -81,7 +76,6 @@ export interface StoppableClip {
   waiting: boolean;
 }
 
-/** The provider that would finish, and charge for, one of these after a stop; null when stopping is free of that. */
 export function chargesAfterStop(clips: readonly StoppableClip[]): string | null {
   return clips.find((clip) => clip.provider !== null && !clip.canCancel && !clip.waiting)?.provider ?? null;
 }

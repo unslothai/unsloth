@@ -69,7 +69,6 @@ type Pick = Omit<StarterOption, "modelName" | "settings">;
 
 const checkpointOf = (v: StarterVariant) => v.filename.toLowerCase().replace(v.quant.toLowerCase(), "");
 
-/** The quants on disk of the checkpoint the card means: one repo can hold several (dev, distilled, a text encoder). */
 function quantsOnDisk(file: StarterFile | undefined, downloads: StarterDownloads): StarterVariant[] {
   const wanted = file?.variants?.[0];
   if (!file || !wanted) return [];

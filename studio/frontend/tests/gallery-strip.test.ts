@@ -13,7 +13,6 @@ Object.assign(globalThis, { window: { addEventListener: (name: string, run: () =
 const { offerUndoDelete, UNDO_DELETE_MS } = await import("../src/lib/undoable-delete.ts");
 const { extended, kept, neighbour, NO_SELECTION, toggled } = await import("../src/lib/strip-selection.ts");
 const { editStacks, stackMoves } = await import("../src/features/images/lib/edit-stacks.ts");
-
 const { widened, windowAround, windowHolding } = await import("../src/lib/rail-window.ts");
 
 const image = (id: string, source?: string) => ({ id, sources: source ? { init: { id: source } } : null }) as never as {

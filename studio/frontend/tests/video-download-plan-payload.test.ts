@@ -46,10 +46,7 @@ test("the staged plan pins its controls through the eventual load", () => {
 });
 
 test("nothing downloads before its size was accepted, or when no size could be read", () => {
-  const flow = source.slice(
-    source.indexOf("const loadOrStage = useCallback("),
-    source.indexOf("// A GGUF pick can arrive"),
-  );
+  const flow = source.slice(source.indexOf("const loadOrStage = useCallback("), source.indexOf("// A GGUF pick can arrive"));
   const asked = flow.indexOf("const choice = await requestConsent({");
   assert.ok(asked > 0 && asked < flow.indexOf("const staged = stage(entries);"));
   assert.match(flow, /if \(!choice\) \{\s*setPlannedPrecisionOptions\(null\);\s*return false;/);

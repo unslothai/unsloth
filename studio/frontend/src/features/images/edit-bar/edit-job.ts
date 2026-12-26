@@ -45,7 +45,6 @@ export const useEditJob = create<{ job: EditJob | null }>(() => ({ job: null }))
 
 export interface EditHost {
   key: string;
-  /** ``from``: the picture the edit started on, which may no longer be the one shown. */
   onEdited: (image: GalleryImage, show: boolean, from: string) => void;
 }
 
@@ -120,7 +119,6 @@ const loadDownloaded = (model: Extract<EditModel, { kind: "downloaded" }>, stopp
   return load({ ...model, body: { model_path, model_kind, gguf_filename: gguf_filename ?? undefined } }, stopped);
 };
 
-/** Downloads the offered model, then loads it. An edit sent meanwhile waits on `ready`. */
 export function fetchEditModel(offer: EditModelOffer): EditModel {
   let stopped = false;
   let onDisk = () => {};
@@ -228,7 +226,6 @@ export async function startEdit(ask: {
   model: EditModel;
   canvas?: EditJob["canvas"];
   request: (model: ReadyEditModel) => DiffusionGenerateRequest;
-  /** Calls `stillOurs` before it saves. */
   finish?: (made: GalleryImage, stillOurs: () => void) => Promise<GalleryImage>;
 }): Promise<boolean> {
   if (useEditJob.getState().job) return false;
@@ -255,7 +252,6 @@ export async function startEdit(ask: {
         ? await loadDownloaded(ask.model, () => stop.asked)
         : ask.model.kind === "arriving"
           ? await ask.model.ready.catch(() => {
-              // fetchEditModel already said why.
               throw new Stopped();
             })
           : ask.model;

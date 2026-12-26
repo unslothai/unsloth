@@ -340,7 +340,6 @@ test("the Video page gates on the backend's own capability answer", async () => 
   );
 });
 
-// A provider's video models run anywhere, so no verdict about this machine may close the row.
 test("the Video row is open on every host", () => {
   const videoRow = APP_SIDEBAR.slice(APP_SIDEBAR.indexOf("    video: {"));
   const videoBody = videoRow.slice(0, videoRow.indexOf("\n    },"));

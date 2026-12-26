@@ -563,7 +563,6 @@ def move(image_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
 
 
 def _all_meta(directory: Path, *, strict: bool = False) -> Iterator[tuple[str, dict[str, Any]]]:
-    """``strict`` raises on a file that cannot be read, instead of leaving it out."""
     try:
         listed = _listed_pngs(directory)
     except OSError:
@@ -645,7 +644,6 @@ def _release_sources(directory: Path, removed: Iterable[dict[str, Any]]) -> None
     try:
         image_sources.release(directory, keys, used)
     except OSError as exc:
-        # An upload that an unreadable file may still use must stay.
         logger.warning("image_gallery: kept the uploads of deleted edits: %s", exc)
 
 

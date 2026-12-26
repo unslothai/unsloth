@@ -988,7 +988,6 @@ export const INFO_RECIPE_KEYS = [
   "model_kind",
   "provider_name",
   "provider_type",
-  // Input images stay in the gallery that made the picture.
   "sources",
   "gguf_filename",
   "transformer_quant",

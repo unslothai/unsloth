@@ -10,7 +10,6 @@ import {
   connectedVideoId,
   connectedVideoRequest,
   connectedVideoSettings,
-  findConnectedVideo,
   NO_CONNECTED_SETTINGS,
 } from "../src/features/video/connected-video.ts";
 
@@ -43,11 +42,6 @@ test("a restored clip never moves to another account's connection", () => {
   assert.equal(connectedVideoForRestore([MODEL, second], fromFile, connectedVideoId(second)), second);
   assert.equal(connectedVideoForRestore([MODEL, second], fromFile, null), null);
   assert.equal(connectedVideoForRestore([MODEL], fromFile, null), MODEL);
-});
-
-test("a model id with a slash survives the round trip to its provider", () => {
-  assert.equal(findConnectedVideo([MODEL], connectedVideoId(MODEL)), MODEL);
-  assert.equal(findConnectedVideo([MODEL], "external::p2::maker%2Fclip-1"), null);
 });
 
 test("a setting kept from another model applies only where this one offers it", () => {

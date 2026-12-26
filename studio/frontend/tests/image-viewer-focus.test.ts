@@ -150,6 +150,9 @@ test("a long chat and finished edits join the list without moving off the open p
   state.add("c", { key: "C" });
   state.extend(list("abcde"));
   assert.deepEqual(shown(state), ["C", "aAbcCde"]);
+  state.show([{ key: "image:g1", galleryId: "g1" } as Picture]);
+  state.add("g1", { key: "n" });
+  assert.deepEqual(state.images.at(-1), { key: "n", madeFrom: "image:g1" });
 });
 
 test("removing the open picture shows its neighbour, and removing the last closes the viewer", () => {

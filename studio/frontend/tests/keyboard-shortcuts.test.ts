@@ -332,7 +332,6 @@ test("the workspace chords land where the guard lets them", async () => {
     SRC__ROOT,
     /useShortcut\("switchToTrain", goTo\("\/studio"\), \{\n\s*enabled: routeShortcutEnabled && !trainBlocked,/,
   );
-  // Any machine can make video through a connected provider, so the chord always works.
   assert.match(
     SRC__ROOT,
     /useShortcut\("switchToVideo", goTo\("\/video"\), \{\n\s*enabled: routeShortcutEnabled,/,

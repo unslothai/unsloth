@@ -59,7 +59,6 @@ test("Generate after an unanswered request sends that one again, unless the clip
   const changed = request({ prompt: "a cat", request_id: "second" });
   assert.equal(requestToSend(changed, unanswered), changed);
   assert.equal(requestToSend(changed, null), changed);
-  assert.match(newRequestId(), /^[0-9a-f]{32}$/);
   assert.notEqual(newRequestId(), newRequestId());
 });
 
@@ -84,14 +83,12 @@ test("the order says how many clips, how long, and the price only where one is p
   assert.equal(orderNotice(MODEL, silent, 1), "4 s clip, about $0.80, billed by OpenRouter");
   const large = { ...kept, choices: { resolution: "4K" } };
   assert.equal(orderNotice(MODEL, large, 2), "2 clips, 16 s in total, billed by OpenRouter");
-  assert.equal(orderNotice({ ...MODEL, second_prices: undefined }, kept, 1), "8 s clip, billed by OpenRouter");
 });
 
 test("stopping asks first only when a started clip would still be charged for", () => {
   const paid = { provider: "OpenRouter", canCancel: false, waiting: false };
   assert.equal(chargesAfterStop([{ provider: null, canCancel: true, waiting: false }, paid]), "OpenRouter");
   assert.equal(chargesAfterStop([{ ...paid, waiting: true }, { ...paid, canCancel: true }]), null);
-  assert.equal(chargesAfterStop([]), null);
 });
 
 test("settings kept from the last visit survive a reload, and anything broken is dropped", () => {

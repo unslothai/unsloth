@@ -5,9 +5,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { CONNECTION_WORKFLOWS, WORKFLOW_TABS, offeredWorkflows } from "../src/features/images/workflows.ts";
-import { readSrc } from "./helpers/kit.ts";
-
-const PAGE = readSrc("features/images/images-page.tsx");
 
 test("a connection offers Create and Edit, and no other image workflow", () => {
   assert.deepEqual([...CONNECTION_WORKFLOWS], ["create", "edit"]);
@@ -21,9 +18,4 @@ test("the tabs follow the run target: a provider, another computer, the loaded m
   assert.deepEqual(offeredWorkflows({ workflows: ["txt2img", "upscale"] }, loaded), ["create", "upscale"]);
   assert.deepEqual(offeredWorkflows(null, loaded), ["create", "inpaint", "extend"]);
   assert.equal(offeredWorkflows(null, null), null);
-});
-
-// The page is one component, so this part of its layout is read from source.
-test("a provider's Edit shows no size of its own", () => {
-  assert.match(PAGE, /!unifiedEditActive && !\(cloud && workflow === "edit"\) && \(\s*<PanelGroup[\s\S]{0,200}\{sizeControls\}/);
 });

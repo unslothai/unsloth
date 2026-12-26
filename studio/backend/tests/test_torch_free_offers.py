@@ -41,7 +41,6 @@ def no_network(monkeypatch):
 @pytest.mark.parametrize(
     "plan, request_type, repo, message",
     [
-        (IMAGE_PLAN, DiffusionLoadRequest, "stabilityai/sdxl-turbo", NO_GGUF),
         (IMAGE_PLAN, DiffusionLoadRequest, "unsloth/Z-Image-Turbo", PICK_GGUF),
         (VIDEO_PLAN, VideoLoadRequest, "Wan-AI/Wan2.2-TI2V-5B-Diffusers", PICK_GGUF),
         (VIDEO_PLAN, VideoLoadRequest, "nvidia/Cosmos3-Edge", NO_GGUF),

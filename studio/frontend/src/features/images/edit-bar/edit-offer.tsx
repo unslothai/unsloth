@@ -46,7 +46,6 @@ export function offerFrom(option: StarterOption, body: DiffusionLoadRequest, pla
 // The first card's model both makes and edits, so its workflow alone does not say it can edit.
 const canEdit = ({ entry }: StarterCard) => entry.id === "image-edit" || entry.workflow === "edit";
 
-/** The edit model Unsloth suggests for this computer. */
 export function EditModelOfferCard({ onGet }: { onGet: (offer: EditModelOffer) => void }) {
   const t = useT();
   const option = useStarterCards("image", useHostClass()).find(canEdit)?.option;

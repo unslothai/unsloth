@@ -1037,7 +1037,6 @@ function RecipeRow({
   );
 }
 
-// What the model on this computer is doing; the clip on the stage is tracked apart, as a provider can be making it.
 type Busy = "loading" | "unloading" | null;
 type FollowedClip = Pick<StoppableClip, "provider" | "canCancel">;
 const CLIP_HERE: FollowedClip = { provider: null, canCancel: true };
@@ -1389,7 +1388,6 @@ function VideoGenerator({
   const [stopAsk, setStopAsk] = useState<StopAsk | null>(null);
   const [orderAsk, setOrderAsk] = useState<OrderAsk | null>(null);
   const submittedAt = useRef<number | null>(null);
-  // A request that never got its answer: the clip may exist.
   const unanswered = useRef<VideoGenerateRequest | null>(null);
   const [genProgress] = useState(() => createRunProgress<VideoGenerateProgress>());
   const setGenStep = genProgress.set;
@@ -2119,7 +2117,6 @@ function VideoGenerator({
         );
         return;
       }
-      // Where nothing renders here, the connected model stays picked.
       if (localRefusal === null) setGenerator("");
       if (video.steps != null) setSteps(video.steps);
       if (video.guidance != null) setGuidance(video.guidance);
@@ -2541,7 +2538,6 @@ function VideoGenerator({
       if (document.visibilityState === "visible") void pollGenerateOnce();
     };
     document.addEventListener("visibilitychange", genVisibilityListener.current);
-    // A provider is asked every few seconds at most, and its clip has no live preview to keep up with.
     const timer = setInterval(() => void pollGenerateOnce(), provider === null ? 300 : 1500);
     genPollTimer.current = timer;
     if (provider !== null) void pollGenerateOnce();
@@ -2600,7 +2596,6 @@ function VideoGenerator({
   useEffect(() => {
     startQueuePollRef.current = startQueuePoll;
   }, [startQueuePoll]);
-  // A clip can end before the next run's POST answers: the idle page then picks the queue up again.
   useEffect(() => {
     if (generating || recoveringVideo || moreClips.length === 0) return;
     endFollowed();
@@ -3097,7 +3092,6 @@ function VideoGenerator({
           return true;
         }
       } catch {
-        // Nobody saw a size, so nothing downloads: only what is already here may load.
         advanced = { ...advanced, local_files_only: true };
       }
       if (pick !== pickSeq.current || !owns()) {
@@ -3364,7 +3358,6 @@ function VideoGenerator({
     dismissLoadAnyway();
   }, [pickToast, dismissLoadAnyway]);
 
-  // Only a clip on this computer holds the model: a provider's goes on whatever is loaded here.
   const clipHere =
     (followed !== null && followed.provider === null) || moreClips.some((clip) => clip.provider === null);
   const handleModelSelect = useCallback(
@@ -3694,7 +3687,6 @@ function VideoGenerator({
     try {
       // By id: the queue may already have started a successor of this account, and a bare cancel would stop that one.
       const { cancelled } = await cancelVideoGeneration(videoId);
-      // The poll reads the outcome: a cloud clip may have started, and may still be charged for.
       if (!cancelled) setStopping(false);
     } catch {
       setStopping(false);
@@ -3816,7 +3808,6 @@ function VideoGenerator({
       }
       resolvedSeed = n;
     } else {
-      // Providers take 31 bits; the room is for the runs that count up from it.
       resolvedSeed = Math.floor(Math.random() * (hosted ? 2 ** 31 - RUNS_MAX : 2 ** 32));
     }
 
@@ -3825,7 +3816,6 @@ function VideoGenerator({
       ? connectedVideoRequest(hosted, connectedSettings, { prompt: prompt.trim(), negativePrompt, firstFrame, lastFrame })
       : {
           prompt: prompt.trim(),
-          // Only when guidance uses it, so the recipe does not record an ignored prompt.
           negative_prompt:
             status?.supports_cfg !== false && guidance > 0
               ? negativePrompt.trim() || undefined
@@ -3857,7 +3847,6 @@ function VideoGenerator({
               ? referenceAudios.map((entry) => entry.dataUrl)
               : undefined,
           reference_image_size: canPickReferenceSize ? referenceImageSize : undefined,
-          // Send only overrides of the released schedule.
           flow_shift:
             defaultFlowShift != null && flowShift != null && flowShift !== defaultFlowShift
               ? flowShift
@@ -3886,7 +3875,6 @@ function VideoGenerator({
       }
     };
     submittedAt.current = performance.now();
-    // Only after validation, so a rejected attempt is not kept.
     saveLastPrompt("video", prompt);
     if (!adding) runsStopped.current = false;
     const showRefusal = (err: unknown) => {
@@ -3897,9 +3885,7 @@ function VideoGenerator({
         return;
       }
       const refusal = err instanceof Error ? err.message : null;
-      // A refusal is never the user's own Cancel, so one that mentions "cancelled" still shows.
       if (!showVideoFailureToast(refusal) && refusal) toast.error(refusal);
-      // The refusal can be "No video model is loaded"; re-read status.
       void resyncAfterGenerateRefusal();
     };
     const queueRuns = async (rest: number[]) => {

@@ -18,7 +18,6 @@ function originalOf(image: Sourced, byId: ReadonlyMap<string, Sourced>): string 
     if (!source || seen.has(source)) return at.id;
     seen.add(source);
     const next = byId.get(source);
-    // Not loaded, or deleted: its id still ties its edits together.
     if (!next) return source;
     at = next;
   }

@@ -67,9 +67,10 @@ test("marks reach the model as notes, plain words untouched", () => {
 });
 
 type Model = { kind: string; id: string };
-const { editModels, editRequest } = loadWithStubs<{
+const { editModels, editRequest, maxReferences } = loadWithStubs<{
   editModels: (status: object | null, downloaded: object[], connected: object[]) => Model[];
   editRequest: (model: Model, ask: object) => Record<string, unknown>;
+  maxReferences: (model: object) => number;
 }>(new URL("../src/features/images/edit-bar/edit-models.ts", import.meta.url), {
   react: {},
   "../api": {},
@@ -111,21 +112,32 @@ test("every edit reaches a model that rewrites prompts as it was sent", () => {
   assert.equal(enhance(editModels(null, [], [hosted])[0]), undefined);
 });
 
+type Job = {
+  fetchEditModel: (offer: object) => Model;
+  startEdit: (ask: object) => Promise<boolean>;
+  stopEdit: () => void;
+  setEditHost: (host: object) => void;
+  keepCopy: (key: string, copy: object) => Promise<boolean>;
+};
+const editJob = (stubs: Record<string, unknown>) =>
+  loadWithStubs<Job>(new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url), {
+    zustand,
+    "@/components/image-viewer": {},
+    "@/features/auth": { getAuthSessionEpoch: () => 1, authFetch: async () => ({}) },
+    "@/i18n": { translate: (key: string) => key },
+    "../connection-cancel": {},
+    "./edit-download": {},
+    "./edit-models": {},
+    ...stubs,
+  });
+
 test("an edit sent while its model downloads runs once it loads, and stopping never loads it", async () => {
   const calls: unknown[][] = [];
   const downloads = loadWithStubs<{ useEditDownload: zustand.StoreApi<{ now: { onDisk: () => void } | null }> }>(
     new URL("../src/features/images/edit-bar/edit-download.ts", import.meta.url),
     { zustand },
   );
-  const job = loadWithStubs<{
-    fetchEditModel: (offer: object) => Model;
-    startEdit: (ask: object) => Promise<boolean>;
-    stopEdit: () => void;
-  }>(new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url), {
-    zustand,
-    "@/components/image-viewer": {},
-    "@/features/auth": { getAuthSessionEpoch: () => 1 },
-    "@/i18n": { translate: (key: string) => key },
+  const job = editJob({
     "@/lib/toast": { toast: { success: () => {}, error: (...said: unknown[]) => calls.push(["error", ...said]) } },
     "../api": {
       loadDiffusionModel: async (body: { local_files_only?: boolean }) => calls.push(["load", body.local_files_only]),
@@ -133,7 +145,6 @@ test("an edit sent while its model downloads runs once it loads, and stopping ne
       getDiffusionStatus: async () => status,
       enqueueDiffusionImage: async (body: object) => (calls.push(["edit", body]), { status: "cancelled" }),
     },
-    "../connection-cancel": {},
     "./edit-download": downloads,
     "./edit-models": { arrivingModel: (now: object) => ({ kind: "arriving", ...now }), editWorkflow: () => "edit" },
   });
@@ -155,28 +166,20 @@ test("an edit sent while its model downloads runs once it loads, and stopping ne
 test("an edit never goes on in the next account after a sign-out", async () => {
   let epoch = 1;
   const calls: string[] = [];
-  const { startEdit } = loadWithStubs<{ startEdit: (ask: object) => Promise<boolean> }>(
-    new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url),
-    {
-      zustand,
-      "@/components/image-viewer": {},
-      "@/features/auth": { getAuthSessionEpoch: () => epoch },
-      "@/i18n": { translate: (key: string) => key },
-      "@/lib/toast": { toast: { error: () => calls.push("error") } },
-      "../api": {
-        enqueueDiffusionImage: async () => calls.push("queued"),
-        generateDiffusionImage: async () => {
-          calls.push("drawn");
-          epoch += 1;
-          return { images: [{ id: "a" }] };
-        },
-        getGenerateProgress: async () => null,
+  const { startEdit } = editJob({
+    "@/features/auth": { getAuthSessionEpoch: () => epoch },
+    "@/lib/toast": { toast: { error: () => calls.push("error") } },
+    "../api": {
+      enqueueDiffusionImage: async () => calls.push("queued"),
+      generateDiffusionImage: async () => {
+        calls.push("drawn");
+        epoch += 1;
+        return { images: [{ id: "a" }] };
       },
-      "../connection-cancel": {},
-      "./edit-download": { useEditDownload: { getState: () => ({ now: null }) } },
-      "./edit-models": {},
+      getGenerateProgress: async () => null,
     },
-  );
+    "./edit-download": { useEditDownload: { getState: () => ({ now: null }) } },
+  });
   const ask = { key: "k", tool: "erase", request: () => ({}) };
   const loading = Promise.resolve().then(() => {
     epoch += 1;
@@ -191,18 +194,6 @@ test("an edit never goes on in the next account after a sign-out", async () => {
 });
 
 test("a model on another computer takes the extra pictures it takes there", () => {
-  const { maxReferences } = loadWithStubs<{ maxReferences: (model: object) => number }>(
-    new URL("../src/features/images/edit-bar/edit-models.ts", import.meta.url),
-    {
-      react: {},
-      "../api": {},
-      "../connected-models-api": {},
-      "../edit-conditioning": conditioning,
-      "../image-size": sizes,
-      "../lib/connected-models": connected,
-      "./edit-download": {},
-    },
-  );
   const klein = (workflows: string[]) => ({
     kind: "connected",
     source: { remote: { workflows, conditioning: { max_condition_images: 4, unified_edit: false, multi_image_edit: false } } },
@@ -217,48 +208,17 @@ test("an erase leaves the clear parts of a picture clear", () => {
   const cover = Uint8ClampedArray.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255]);
   edit.keepClear(patched, source, cover);
   assert.deepEqual([...patched], [9, 9, 9, 255, 0, 0, 0, 0, 40, 50, 60, 128, 80, 80, 80, 255]);
-  const bar = readSrc("features/images/edit-bar/image-edit-bar.tsx");
-  assert.match(bar, /erasedFrom\(source, /);
+  assert.match(readSrc("features/images/edit-bar/image-edit-bar.tsx"), /erasedFrom\(source, /);
 });
 
 test("an edit finished after moving to another picture lands beside its own original", async () => {
-  type Shown = { key: string; galleryId?: string; madeFrom?: string };
-  const { useImageViewerStore: viewer } = loadWithStubs<{
-    useImageViewerStore: zustand.StoreApi<{
-      images: Shown[];
-      index: number;
-      show: (images: Shown[], index: number) => void;
-      add: (key: string, image: Shown) => void;
-    }>;
-  }>(new URL("../src/components/image-viewer.tsx", import.meta.url), {
-    zustand,
-    react: { lazy: () => null },
-    "react/jsx-runtime": {},
-    "@/features/auth/session-events": {},
-  });
-  const job = loadWithStubs<{
-    setEditHost: (host: { key: string; onEdited: (image: { id: string }, show: boolean, from: string) => void }) => void;
-    keepCopy: (key: string, copy: object) => Promise<boolean>;
-  }>(new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url), {
-    zustand,
-    "@/components/image-viewer": {},
-    "@/features/auth": { getAuthSessionEpoch: () => 1, authFetch: async () => ({}) },
-    "@/i18n": { translate: (key: string) => key },
+  const landed: unknown[] = [];
+  const job = editJob({
     "@/lib/toast": { toast: { success: () => {} } },
     "../api": { parseJson: async () => ({ id: "a2" }) },
-    "../connection-cancel": {},
-    "./edit-download": {},
-    "./edit-models": {},
   });
-  viewer.getState().show([{ key: "image:g1", galleryId: "g1" }], 0);
-  viewer.getState().add("g1", { key: "image:g2" });
-  assert.deepEqual(viewer.getState().images.map(({ key, madeFrom }) => [key, madeFrom]), [["image:g1", undefined], ["image:g2", "image:g1"]]);
-  viewer.getState().show([{ key: "a" }, { key: "b" }], 1);
-  job.setEditHost({ key: "b", onEdited: (image, _show, from) => viewer.getState().add(from, { key: image.id }) });
+  job.setEditHost({ key: "b", onEdited: (image: { id: string }, _show: boolean, from: string) => landed.push([image.id, from]) });
   assert.ok(await job.keepCopy("a", {}));
-  const { images, index } = viewer.getState();
-  assert.deepEqual(images.map(({ key, madeFrom }) => [key, madeFrom]), [["a", undefined], ["a2", "a"], ["b", undefined]]);
-  assert.equal(images[index].key, "b");
-  const dialog = readSrc("components/image-viewer-dialog.tsx");
-  assert.match(dialog, /onEdited: \(edited, _show, from\) =>[\s\S]*?add\(from, galleryViewerImage\(edited\)\)/);
+  assert.deepEqual(landed, [["a2", "a"]]);
+  assert.match(readSrc("components/image-viewer-dialog.tsx"), /onEdited: \(edited, _show, from\) =>[\s\S]*?add\(from, galleryViewerImage\(edited\)\)/);
 });

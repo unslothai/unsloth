@@ -18,7 +18,6 @@ const PROVIDER_TYPES = new Set(["openai", "gemini", REMOTE_UNSLOTH_PROVIDER_TYPE
 
 async function listImageConnections(signal: AbortSignal): Promise<ImageConnections & { checking: string[] }> {
   const response = await authFetch("/api/inference/images/connected-models", { signal });
-  // An older backend has no such route.
   if (response.status === 404) return { ...NONE, checking: [] };
   if (!response.ok) throw new Error(`Could not list connected image models (${response.status})`);
   const body = (await response.json()) as Partial<ImageConnections> & { checking?: string[] };
@@ -29,7 +28,6 @@ async function listImageConnections(signal: AbortSignal): Promise<ImageConnectio
   };
 }
 
-/** The same object while nothing changed, so a poll re-renders no page. */
 function settled(next: ImageConnections): ImageConnections {
   return JSON.stringify(next) === JSON.stringify(known) ? known : next;
 }

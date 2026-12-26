@@ -2892,7 +2892,6 @@ class _NativeRedraw:
         }
 
     def finish(self, image: Any) -> Any:
-        """sd.cpp re-encodes the whole picture, so what lies outside the mask is put back from the source."""
         if self.mask is None:
             return image
         from core.inference.diffusion_mask import blur_mask, overlay_with_mask
@@ -2901,7 +2900,6 @@ class _NativeRedraw:
 
 
 def _extend_blur(mask: Any) -> int:
-    """The engine redraws the kept picture a shade off, so a hard edge shows as a box around it."""
     from PIL import ImageOps
 
     kept = ImageOps.invert(mask).getbbox()

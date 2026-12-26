@@ -52,8 +52,6 @@ _ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 class RemoteImageError(RuntimeError):
-    """The other computer could not draw this; the message is safe to show."""
-
     def __init__(self, status_code: int, message: str):
         super().__init__(message)
         self.status_code = status_code
@@ -67,7 +65,6 @@ def model_id(status: Mapping[str, Any]) -> str:
     from core.inference.model_ids import display_model_name, public_model_id
 
     name = status.get("display_repo_id") or status.get("repo_id") or ""
-    # One repo can hold several models (Turbo and Base), each with its own defaults: the file tells them apart.
     checkpoint = str(status.get("gguf_filename") or "").replace("\\", "/").rpartition("/")[2]
     base = public_model_id(name) or _model_label(display_model_name(name))
     return base + (f":{checkpoint}" if checkpoint else "")
@@ -104,7 +101,6 @@ def describe_model(status: Mapping[str, Any], steps: int, guidance: float) -> di
 
 
 def repo_of(model_id: str) -> str:
-    """The id without its checkpoint, as an owner's list of shared models names it."""
     return model_id.partition(":")[0]
 
 
@@ -135,7 +131,6 @@ async def read_peer(http: httpx.AsyncClient, base_url: str, headers: dict) -> Re
         return Reading(remote_unsloth.PEER_UNREACHABLE)
     except ValueError:
         return Reading(remote_unsloth.PEER_UNSUPPORTED)
-    # An older Unsloth ignores the parameter and answers without the section.
     images = body.get("images") if isinstance(body, dict) else None
     if (
         not isinstance(images, dict)
@@ -157,7 +152,6 @@ _in_flight: dict[tuple, asyncio.Task] = {}
 async def read_all(
     peers: Mapping[tuple, Callable[[], tuple[str, dict]]], client: Callable[[], httpx.AsyncClient]
 ) -> dict[tuple, Optional[Reading]]:
-    """``peers`` values resolve in a worker thread: a host name lookup can block for seconds."""
     now = time.monotonic()
     loop = asyncio.get_running_loop()
     for key in [k for k, (at, _) in _readings.items() if now - at > 60.0]:
@@ -200,7 +194,6 @@ class Picture:
 @dataclass(frozen = True)
 class Outcome:
     pictures: list[Picture]
-    # Set when the run stopped or failed: ``pictures`` then holds what had finished by then.
     error: Optional[RemoteImageError] = None
 
 
@@ -429,7 +422,7 @@ class RemoteImageRun:
         )
 
     def discard(self, pictures: Iterable[Picture]) -> None:
-        """Delete them there. Call it once they are saved here."""
+        """Deletes them there: call only once they are saved here."""
         _detach(self._delete([picture.id for picture in pictures]))
 
     def _error(self, status_code: int, reason: str) -> RemoteImageError:
@@ -585,7 +578,6 @@ class RemoteImageRun:
         return Picture(image_id, data, recipe)
 
     async def _pictures(self, image_ids: Iterable[str]) -> list[Picture]:
-        """Those that could be copied: one lost on the way must not cost the rest."""
         kept = []
         for image_id in image_ids:
             try:
