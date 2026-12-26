@@ -4123,6 +4123,7 @@ export const pl = {
             matplotlib: "Pamięć podręczna czcionek Matplotlib",
             vllm: "Pamięć podręczna vLLM",
             unslothCompiled: "Skompilowane moduły Unsloth",
+            mlxDiffusion: "Modele obrazów przekonwertowane dla komputerów Mac",
             hfXet: "Pamięć podręczna transferu Hugging Face",
             hfAssets: "Pamięć podręczna zasobów Hugging Face",
             hfDatasets: "Pamięć podręczna zbiorów danych Hugging Face",

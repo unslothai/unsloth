@@ -16,6 +16,19 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
+from loggers import get_logger
+
+from .mlx_diffusion_copies import (
+    CopyLease,
+    copies_root,
+    file_key_of,
+    list_copies,
+    remove_copy,
+    safe_name as _safe,
+)
+
+logger = get_logger(__name__)
+
 CONVERTER_VERSION = "1"
 # mflux 0.24 requires Python 3.11.
 MFLUX_VERSION = "0.24.0" if sys.version_info >= (3, 11) else "0.22.0"
@@ -644,11 +657,6 @@ class _suppress_missing:
         return exc_type is not None and issubclass(exc_type, FileNotFoundError)
 
 
-def _safe(text: str) -> str:
-    out = re.sub(r"[^A-Za-z0-9._@-]+", "_", str(text).replace("\\", "/").replace("/", "--"))
-    return "_" if out in ("", ".", "..") else out
-
-
 def cache_dir_for(
     repo_id: str,
     revision: Optional[str],
@@ -657,14 +665,11 @@ def cache_dir_for(
     dense_bits: int,
     scale_dtype: str = "bf16",
 ) -> Path:
-    from utils.paths.storage_roots import cache_root
-
     stem = str(gguf_filename)
     if stem.lower().endswith(".gguf"):
         stem = stem[: -len(".gguf")]
     return (
-        cache_root()
-        / "mlx_diffusion"
+        copies_root()
         / f"{_safe(repo_id)}@{_safe(revision or 'local')}"
         / f"{_safe(stem)}-d{int(dense_bits)}-{_safe(scale_dtype)}"
     )
@@ -693,3 +698,35 @@ def conversion_complete(
         if abs(float(marker.get("source_mtime", -1.0)) - float(stat.st_mtime)) > 1e-3:
             return False
     return True
+
+
+def _copies_of_same_file(out_dir: Path) -> list[Path]:
+    repo_id, at, _revision = out_dir.parent.name.rpartition("@")
+    if not at:
+        return []
+    return [
+        copy
+        for copy in list_copies(out_dir.parent.parent, [repo_id])
+        if copy != out_dir and file_key_of(copy) == file_key_of(out_dir)
+    ]
+
+
+def claim_copy(out_dir: Path, *, source_path: os.PathLike | str) -> tuple[Path, CopyLease]:
+    """The folder to load from. A commit that left this GGUF alone keeps the copy of an earlier one."""
+    for copy in (out_dir, *(c for c in _copies_of_same_file(out_dir) if c.name == out_dir.name)):
+        if conversion_complete(copy, source_path = source_path):
+            lease = CopyLease(copy)
+            # Checked again: a delete may have won the race for the lock.
+            if conversion_complete(copy, source_path = source_path):
+                return copy, lease
+    return out_dir, CopyLease(out_dir)
+
+
+def remove_replaced_copies(out_dir: Path, *, source_path: os.PathLike | str) -> None:
+    """Drop the copies of this file that out_dir replaces; one at other bits stays while it matches the file."""
+    try:
+        for copy in _copies_of_same_file(out_dir):
+            if copy.name == out_dir.name or not conversion_complete(copy, source_path = source_path):
+                remove_copy(copy)
+    except Exception as exc:  # noqa: BLE001 -- the model is loaded already; its load must not fail here
+        logger.warning("mlx_diffusion.old_copies_kept: %s", exc)

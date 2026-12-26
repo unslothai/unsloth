@@ -3834,6 +3834,7 @@ export const ar = {
             matplotlib: "ذاكرة خطوط Matplotlib المؤقتة",
             vllm: "ذاكرة vLLM المؤقتة",
             unslothCompiled: "وحدات Unsloth المُصرَّفة",
+            mlxDiffusion: "نماذج الصور المحوّلة لأجهزة Mac",
             hfXet: "ذاكرة نقل Hugging Face المؤقتة",
             hfAssets: "ذاكرة أصول Hugging Face المؤقتة",
             hfDatasets: "ذاكرة مجموعات بيانات Hugging Face المؤقتة",

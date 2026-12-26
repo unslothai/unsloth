@@ -3870,6 +3870,7 @@ export const es = {
             matplotlib: "Caché de fuentes de Matplotlib",
             vllm: "Caché de vLLM",
             unslothCompiled: "Módulos compilados de Unsloth",
+            mlxDiffusion: "Modelos de imagen convertidos para Mac",
             hfXet: "Caché de transferencia de Hugging Face",
             hfAssets: "Caché de recursos de Hugging Face",
             hfDatasets: "Caché de conjuntos de datos de Hugging Face",

@@ -440,6 +440,41 @@ def _purge_npu_models() -> PurgeOutcome:
     return PurgeOutcome(freed_bytes = max(0, before - after), removed_entries = deleted, errors = errors)
 
 
+def _mlx_diffusion_dirs() -> list[Path]:
+    from core.inference.mlx_diffusion_copies import copies_root
+    return [copies_root()]
+
+
+def _mlx_diffusion_refusal() -> Optional[str]:
+    try:
+        for root in _mlx_diffusion_dirs():
+            assert_purgeable_root(root, keep = sheltered_roots("mlx_diffusion"))
+    except CachePurgeRefused as exc:
+        return str(exc)
+    return None
+
+
+def _purge_mlx_diffusion() -> PurgeOutcome:
+    """Copy by copy: a loaded model, in any Studio process, reads its text encoder from its copy for every prompt."""
+    from core.inference.mlx_diffusion_copies import list_copies, remove_copy
+
+    refusal = _mlx_diffusion_refusal()
+    if refusal is not None:
+        return PurgeOutcome(errors = [refusal])
+    outcome = PurgeOutcome()
+    for root in _mlx_diffusion_dirs():
+        before = _measure_root(root)[0]
+        for copy in list_copies(root):
+            if remove_copy(copy):
+                outcome.removed_entries += 1
+            elif not outcome.errors:
+                outcome.errors.append(
+                    "A loaded image model is using its converted copy, so it was left in place."
+                )
+        outcome.freed_bytes += max(0, before - _measure_root(root)[0])
+    return outcome
+
+
 CACHE_DEFINITIONS: tuple[CacheDefinition, ...] = (
     CacheDefinition("uv", GROUP_PACKAGES, False, _uv_dirs),
     CacheDefinition("pip", GROUP_PACKAGES, False, _pip_dirs),
@@ -461,6 +496,14 @@ CACHE_DEFINITIONS: tuple[CacheDefinition, ...] = (
         custom_purge = _purge_unsloth_compiled,
         custom_measure = _measure_unsloth_compiled,
         custom_block = _compiled_cache_refusal,
+    ),
+    CacheDefinition(
+        "mlx_diffusion",
+        GROUP_MODELS,
+        False,
+        _mlx_diffusion_dirs,
+        custom_purge = _purge_mlx_diffusion,
+        custom_block = _mlx_diffusion_refusal,
     ),
     CacheDefinition("hf_xet", GROUP_MODELS, False, _hf_xet_dirs),
     CacheDefinition("hf_assets", GROUP_MODELS, False, _hf_assets_dirs),

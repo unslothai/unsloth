@@ -3877,6 +3877,7 @@ export const fr = {
             matplotlib: "Cache des polices Matplotlib",
             vllm: "Cache vLLM",
             unslothCompiled: "Modules compilés Unsloth",
+            mlxDiffusion: "Modèles d’image convertis pour Mac",
             hfXet: "Cache de transfert Hugging Face",
             hfAssets: "Cache des ressources Hugging Face",
             hfDatasets: "Cache des jeux de données Hugging Face",
