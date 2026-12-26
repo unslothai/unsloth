@@ -34,6 +34,7 @@
 /* The prompt bar, the pictures and the top bar's buttons all end this far in. */
 [data-media-rail-root] {
   --create-edge: calc(1.5rem * var(--ui-space-scale, 1));
+  --create-panel-pad: calc(24px * var(--ui-space-scale, 1));
   --create-air: calc(10px * var(--ui-space-scale, 1));
   --create-pad: calc(
     var(--studio-chat-header-padding-top, 11px) +
@@ -52,6 +53,7 @@
 @media (width < 40rem) {
   [data-media-rail-root] {
     --create-edge: 0.5rem;
+    --create-panel-pad: 20px;
   }
 }
 
@@ -104,25 +106,6 @@
 }
 .create-rail-over button[aria-pressed="false"] {
   color: var(--foreground);
-}
-
-/* The fade under Chat's title, stop for stop (.chat-header-fade), but taller: the words here have pictures behind them. Shown once something has scrolled under the bar. */
-.create-top-fade {
-  height: calc(var(--create-top) + 48px * var(--ui-space-scale, 1));
-  opacity: 0;
-  transition: opacity 120ms ease-out;
-  background: linear-gradient(
-    to bottom in oklab,
-    var(--background) 24%,
-    color-mix(in oklab, var(--background) 95%, transparent) 38%,
-    color-mix(in oklab, var(--background) 75%, transparent) 52%,
-    color-mix(in oklab, var(--background) 22%, transparent) 75%,
-    color-mix(in oklab, var(--background) 4%, transparent) 90%,
-    transparent
-  );
-}
-.create-top-fade[data-shown] {
-  opacity: 1;
 }
 
 /* A narrow bar has room for the icons only, and shows that there are more past its edge. */

@@ -735,7 +735,6 @@ function NavItem({
   onIntent,
   badge,
   trailing,
-  overlay,
   flyout,
   testId,
 }: {
@@ -760,7 +759,6 @@ function NavItem({
   alwaysTooltip?: boolean;
   badge?: string;
   trailing?: ReactNode;
-  overlay?: ReactNode;
   // Wraps the row in a hover flyout that names it, so the label tooltip is dropped.
   flyout?: (row: ReactNode) => ReactNode;
 }) {
@@ -822,7 +820,6 @@ function NavItem({
           <Spinner className="pointer-events-none absolute right-1 top-1 hidden size-2.5 text-muted-foreground group-data-[collapsible=icon]:block" />
         )
       )}
-      {overlay}
     </div>
   );
   return (
@@ -884,191 +881,7 @@ const INVENTORY_SENSITIVE_REASONS = new Set([
   "detection_failed",
 ]);
 
-function WorkflowChoice({
-  tab,
-  active,
-  enabled,
-  onSelect,
-}: {
-  tab: { icon: IconSvgElement; label: string };
-  active: boolean;
-  enabled: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      disabled={!enabled}
-      title={enabled ? undefined : WORKFLOW_UNAVAILABLE}
-      onClick={onSelect}
-      className={cn(
-        "flex h-[calc(29px*var(--ui-space-scale,1))] w-full items-center gap-2 rounded-full pl-3 pr-2.5 text-left font-medium text-nav-fg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60",
-        !enabled && "opacity-40 hover:bg-transparent",
-      )}
-    >
-      <HugeiconsIcon
-        icon={tab.icon}
-        strokeWidth={1.75}
-        className="size-4 shrink-0"
-      />
-      <span className="min-w-0 flex-1 truncate text-ui-13 tracking-nav">
-        {tab.label}
-      </span>
-    </button>
-  );
-}
-
-// Spelled out per media so Tailwind sees each group name.
-const IMAGES_DISCLOSURE_REVEAL =
-  "group-hover/images-item:opacity-100 group-hover/images-item:pointer-events-auto";
-const AUDIO_DISCLOSURE_REVEAL =
-  "group-hover/audio-item:opacity-100 group-hover/audio-item:pointer-events-auto";
-
-function MediaNavDisclosure({
-  expanded,
-  setExpanded,
-  revealClassName,
-}: {
-  expanded: boolean;
-  setExpanded: (expanded: boolean) => void;
-  revealClassName: string;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={expanded ? "Hide workflows" : "Show workflows"}
-      aria-expanded={expanded}
-      onClick={(e) => {
-        e.stopPropagation();
-        setExpanded(!expanded);
-      }}
-      className={cn(
-        "sidebar-row-action",
-        revealClassName,
-        "focus-visible:opacity-100 focus-visible:pointer-events-auto",
-        expanded && "is-disclosure-open",
-      )}
-    >
-      <span className="sidebar-row-action-glyph">
-        <HugeiconsIcon
-          icon={ChevronDownStandardIcon}
-          className={cn(
-            "size-3.5 transition-transform duration-200",
-            !expanded && "-rotate-90",
-          )}
-        />
-      </span>
-    </button>
-  );
-}
-
-function MediaWorkflowList<Id extends string>({
-  tabs,
-  current,
-  enabled,
-  listed,
-  onPick,
-}: {
-  tabs: ReadonlyArray<{ id: Id; icon: IconSvgElement; label: string }>;
-  current: Id | null;
-  enabled: (id: Id) => boolean;
-  listed: boolean;
-  onPick: (id: Id) => void;
-}) {
-  if (!listed) return null;
-  return (
-    <div className="mt-0.5 flex flex-col gap-px pl-5">
-      {tabs.map((tab) => (
-        <WorkflowChoice
-          key={tab.id}
-          tab={tab}
-          active={current === tab.id}
-          enabled={enabled(tab.id)}
-          onSelect={() => onPick(tab.id)}
-        />
-      ))}
-    </div>
-  );
-}
-
-function ImagesNavDisclosure() {
-  const expanded = useImageWorkflowStore((s) => s.navExpanded);
-  const setExpanded = useImageWorkflowStore((s) => s.setNavExpanded);
-  return (
-    <MediaNavDisclosure
-      expanded={expanded}
-      setExpanded={setExpanded}
-      revealClassName={IMAGES_DISCLOSURE_REVEAL}
-    />
-  );
-}
-
-function ImagesWorkflowList({
-  active,
-  collapsed,
-  onPick,
-}: {
-  active: boolean;
-  collapsed: boolean;
-  onPick: (id: WorkflowId) => void;
-}) {
-  // Open, the page has its own tool rail; a phone has no room for one.
-  const { isMobile } = useSidebar();
-  const workflow = useImageWorkflowStore((s) => s.workflow);
-  const supported = useImageWorkflowStore((s) => s.supported);
-  const pageMode = useImageWorkflowStore((s) => s.pageMode);
-  const expanded = useImageWorkflowStore((s) => s.navExpanded);
-  const current = active && pageMode === "create" ? workflow : null;
-  return (
-    <MediaWorkflowList
-      tabs={WORKFLOW_TABS}
-      current={current}
-      enabled={(id) => isWorkflowEnabled(id, supported)}
-      listed={!collapsed && (active ? isMobile && pageMode !== "train" : expanded)}
-      onPick={onPick}
-    />
-  );
-}
-
-function AudioNavDisclosure() {
-  const expanded = useAudioWorkspaceStore((s) => s.navExpanded);
-  const setExpanded = useAudioWorkspaceStore((s) => s.setNavExpanded);
-  return (
-    <MediaNavDisclosure
-      expanded={expanded}
-      setExpanded={setExpanded}
-      revealClassName={AUDIO_DISCLOSURE_REVEAL}
-    />
-  );
-}
-
 const audioWorkflowAlwaysEnabled = () => true;
-
-function AudioWorkflowList({
-  active,
-  collapsed,
-  onPick,
-}: {
-  active: boolean;
-  collapsed: boolean;
-  onPick: (id: AudioWorkflowId) => void;
-}) {
-  const { isMobile } = useSidebar();
-  const workflow = useAudioWorkspaceStore((s) => s.workflow);
-  const requested = useAudioWorkspaceStore((s) => s.requestedWorkflow);
-  const expanded = useAudioWorkspaceStore((s) => s.navExpanded);
-  const current = active ? (requested ?? workflow) : null;
-  return (
-    <MediaWorkflowList
-      tabs={AUDIO_WORKFLOWS}
-      current={current}
-      enabled={audioWorkflowAlwaysEnabled}
-      listed={!collapsed && (active ? isMobile : expanded)}
-      onPick={onPick}
-    />
-  );
-}
 
 // Hugeicons' three dots, spread 1.5 units and centred vertically (its own sit half a unit low).
 const MORE_DOTS_ICON: IconSvgElement = [
@@ -1496,7 +1309,6 @@ export function AppSidebar() {
       router.subscribe("onResolved", () => rowNavigation.resolved()),
     [router, rowNavigation],
   );
-  const imagesPageMode = useImageWorkflowStore((s) => s.pageMode);
 
   const webUpdate = useWebUpdateOffer((s) => s.offer);
   const desktopUpdate = useTauriUpdateController();
@@ -3894,12 +3706,6 @@ export function AppSidebar() {
     (["audio", "images", "video"] as const).find((id) => navRows[id].active) ?? null,
   );
   const sidebarRowsLabelled = isMobile || sidebarState !== "collapsed";
-  // Mirrors ImagesWorkflowList's own test: it decides which row owns the highlight.
-  const imagesWorkflowsListed =
-    sidebarRowsLabelled &&
-    !(navRows.images.active && (!isMobile || imagesPageMode === "train"));
-  const audioWorkflowsListed =
-    sidebarRowsLabelled && !(navRows.audio.active && !isMobile);
   const pickImagesWorkflow = (workflowId: WorkflowId) => {
     useImageWorkflowStore.getState().setWorkflow(workflowId);
     navigate({ to: "/images" });
@@ -6830,12 +6636,7 @@ export function AppSidebar() {
                     icon={row.icon}
                     label={row.label}
                     badge={row.badge}
-                    active={
-                      (id === "images" && imagesWorkflowsListed) ||
-                      (id === "audio" && audioWorkflowsListed)
-                        ? false
-                        : row.active
-                    }
+                    active={row.active}
                     disabled={rowState.disabled}
                     tooltip={
                       rowState.tooltip ??
@@ -6854,8 +6655,6 @@ export function AppSidebar() {
                     className={cn(
                       row.className,
                       row.dimmed && "opacity-50",
-                      id === "images" && "group/images-item",
-                      id === "audio" && "group/audio-item",
                     )}
                     flyout={
                       sidebarRowsLabelled ||
@@ -6884,34 +6683,8 @@ export function AppSidebar() {
                               )
                             : undefined
                     }
-                    // Off the Images page the list is folded, so the row offers a way to open it.
-                    overlay={
-                      id === "images" &&
-                      !row.active &&
-                      sidebarRowsLabelled ? (
-                        <ImagesNavDisclosure />
-                      ) : id === "audio" &&
-                        !row.active &&
-                        sidebarRowsLabelled ? (
-                        <AudioNavDisclosure />
-                      ) : undefined
-                    }
                   >
-                    {id === "images" ? (
-                      <ImagesWorkflowList
-                        active={row.active}
-                        collapsed={!sidebarRowsLabelled}
-                        onPick={pickImagesWorkflow}
-                      />
-                    ) : id === "audio" ? (
-                      <AudioWorkflowList
-                        active={row.active}
-                        collapsed={!sidebarRowsLabelled}
-                        onPick={pickAudioWorkflow}
-                      />
-                    ) : (
-                      row.children
-                    )}
+                    {row.children}
                   </NavItem>
                 );
               })}

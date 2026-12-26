@@ -701,7 +701,7 @@ export const TOOL_STRIP_PANE =
   "@[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1))]";
 
 /** What the panel's sections sit in. The first one's line is out of sight above: it needs none, whichever comes first. */
-export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-[calc(18px*var(--ui-space-scale,1))] pr-[calc(max(var(--create-edge),18px)-var(--classic-scrollbar-width,0px))] -mt-px pb-6`;
+export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(--create-panel-pad) pr-[calc(var(--create-panel-pad)-var(--classic-scrollbar-width,0px))] -mt-px pb-6`;
 
 const MAIN_MIN = 440;
 
@@ -806,7 +806,7 @@ export function CreatePanel({
             paddingTop: "var(--create-pad)",
             paddingRight: `calc(${HEADER_RIGHT})`,
           }}
-          className="flex h-(--create-top) shrink-0 items-start gap-2 pl-[calc(18px*var(--ui-space-scale,1))]"
+          className="flex h-(--create-top) shrink-0 items-start gap-2 pl-(--create-panel-pad)"
         >
           <h2 className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 flex-1 items-center text-ui-16 font-semibold text-nav-fg dark:tracking-[0.015em]">
             <span className="truncate">{title}</span>

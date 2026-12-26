@@ -51,7 +51,7 @@ test("an unpinned Images row opens its workflows from More", () => {
   );
 });
 
-test("an Images workflow picked from More or the sidebar selects it and opens Images", () => {
+test("an Images workflow picked from a flyout selects it and opens Images", () => {
   const pick = block(SIDEBAR, "const pickImagesWorkflow =", "};");
   assert.match(
     pick,
@@ -59,8 +59,4 @@ test("an Images workflow picked from More or the sidebar selects it and opens Im
   );
   assert.match(pick, /navigate\(\{ to: "\/images" \}\);/);
   assert.match(pick, /closeMobileIfOpen\(\);/);
-  assert.match(
-    SIDEBAR,
-    /<ImagesWorkflowList\s+active=\{row\.active\}\s+collapsed=\{!sidebarRowsLabelled\}\s+onPick=\{pickImagesWorkflow\}/,
-  );
 });

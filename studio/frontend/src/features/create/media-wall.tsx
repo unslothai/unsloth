@@ -777,10 +777,11 @@ export function MediaWall({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-gallery-pane="">
+      {/* The pictures end under the top bar, at a line that shows once there are some past it. */}
       <div
         aria-hidden="true"
         data-shown={scrolled || undefined}
-        className="create-top-fade pointer-events-none absolute left-0 right-[var(--classic-scrollbar-width,0px)] top-0 z-10"
+        className="pointer-events-none absolute inset-x-0 top-(--create-top) z-10 h-px bg-border opacity-0 transition-opacity duration-150 data-[shown]:opacity-100"
       />
       <div
         ref={scroller}
@@ -794,7 +795,7 @@ export function MediaWall({
           );
         }}
         className={cn(
-          "hover-scrollbar isolate min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-[calc(var(--create-edge)-var(--scrollbar,0px))] pt-[calc(var(--create-top)+4px)] scroll-pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+2.5rem)]",
+          "hover-scrollbar isolate min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-[calc(var(--create-edge)-var(--scrollbar,0px))] mt-(--create-top) pt-1 scroll-pt-1 pb-[calc(var(--create-dock-height,180px)+2.5rem)]",
           nothing
             ? "pl-[calc(var(--tool-rail,0px)+var(--create-edge))]"
             : "pl-[calc(var(--wall-rail,var(--tool-rail,0px))+var(--create-edge))]",

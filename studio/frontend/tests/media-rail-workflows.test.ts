@@ -19,7 +19,7 @@ function block(source: string, start: string, end: string): string {
 test("the collapsed rail opens the Images and Audio workflows from their icons", () => {
   const inline = block(SIDEBAR, "{inlineNavIds.map((id) => {", "{/* Unpinned destinations");
   const flyout = block(inline, "flyout={", "\n                  >");
-  // Only the collapsed rail, where the workflow rows under the icon are not listed.
+  // Only the collapsed rail: a labelled row just opens its page.
   assert.match(flyout, /sidebarRowsLabelled \|\|/);
   assert.match(flyout, /rowState\.disabled \|\|/);
   assert.match(
@@ -29,11 +29,6 @@ test("the collapsed rail opens the Images and Audio workflows from their icons",
   assert.match(
     flyout,
     /<AudioRailFlyout\s+label=\{row\.label\}\s+active=\{row\.active\}\s+onPick=\{pickAudioWorkflow\}/,
-  );
-  // The collapsed list still renders nothing, so the flyout is the only switcher there.
-  assert.match(
-    SIDEBAR,
-    /listed=\{!collapsed && \(active \? isMobile && pageMode !== "train" : expanded\)\}/,
   );
 });
 

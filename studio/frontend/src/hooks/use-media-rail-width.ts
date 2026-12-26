@@ -5,8 +5,8 @@ import type { CSSProperties } from "react";
 import { useUiSpaceScale } from "./use-ui-space-scale";
 import { createPanelWidthStore } from "./use-panel-width.ts";
 
-/** Below this the sliders and their value pills collide. */
-export const MEDIA_RAIL_WIDTH_MIN = 340;
+/** Below this the width and height boxes cut their numbers. */
+export const MEDIA_RAIL_WIDTH_MIN = 300;
 export const MEDIA_RAIL_WIDTH_MAX = 760;
 
 const stores = {

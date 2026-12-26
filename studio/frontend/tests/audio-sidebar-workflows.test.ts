@@ -16,79 +16,14 @@ function block(source: string, start: string, end: string): string {
   return source.slice(from, to);
 }
 
-test("Images keeps its list and chevron, now thin wrappers over the shared media pieces", () => {
-  const images = block(
-    SIDEBAR,
-    "function ImagesNavDisclosure()",
-    "function AudioNavDisclosure()",
-  );
-  assert.match(
-    images,
-    /<MediaNavDisclosure[\s\S]*revealClassName=\{IMAGES_DISCLOSURE_REVEAL\}/,
-  );
-  assert.match(
-    images,
-    /function ImagesWorkflowList\(\{\s*active,\s*collapsed,\s*onPick,\s*\}/,
-  );
-  assert.match(images, /tabs=\{WORKFLOW_TABS\}/);
-  assert.match(
-    images,
-    /enabled=\{\(id\) => isWorkflowEnabled\(id, supported\)\}/,
-  );
-  assert.match(
-    images,
-    /listed=\{!collapsed && \(active \? isMobile && pageMode !== "train" : expanded\)\}/,
-  );
-  assert.match(
-    images,
-    /const current = active && pageMode === "create" \? workflow : null;/,
-  );
-  // The reveal classes keep their literal spelling so Tailwind still generates them.
-  assert.match(
-    SIDEBAR,
-    /const IMAGES_DISCLOSURE_REVEAL =\s*"group-hover\/images-item:opacity-100 group-hover\/images-item:pointer-events-auto";/,
-  );
-  assert.match(
-    SIDEBAR,
-    /const AUDIO_DISCLOSURE_REVEAL =\s*"group-hover\/audio-item:opacity-100 group-hover\/audio-item:pointer-events-auto";/,
-  );
+test("the Images, Video and Audio rows only open their page, whose own menu has the tools", () => {
+  assert.doesNotMatch(SIDEBAR, /NavDisclosure|WorkflowList|Show workflows/);
+  const rows = block(SIDEBAR, "{inlineNavIds.map((id) => {", "{showHolidayRow");
+  assert.match(rows, /active=\{row\.active\}/);
+  assert.doesNotMatch(rows, /overlay/);
 });
 
-test("the Audio list highlights the requested or committed workflow, and never disables a row", () => {
-  const audio = block(
-    SIDEBAR,
-    "function AudioWorkflowList(",
-    "// Hugeicons' three dots",
-  );
-  assert.match(
-    audio,
-    /useAudioWorkspaceStore\(\(s\) => s\.requestedWorkflow\)/,
-  );
-  assert.match(
-    audio,
-    /const current = active \? \(requested \?\? workflow\) : null;/,
-  );
-  assert.match(audio, /tabs=\{AUDIO_WORKFLOWS\}/);
-  assert.match(audio, /enabled=\{audioWorkflowAlwaysEnabled\}/);
-  assert.match(SIDEBAR, /const audioWorkflowAlwaysEnabled = \(\) => true;/);
-  assert.match(audio, /listed=\{!collapsed && \(active \? isMobile : expanded\)\}/);
-});
-
-test("a pinned Audio row lists its workflows and hands picks to the page as requests", () => {
-  assert.match(SIDEBAR, /id === "audio" && "group\/audio-item"/);
-  assert.match(SIDEBAR, /const audioWorkflowsListed =\s+sidebarRowsLabelled && !\(navRows\.audio\.active && !isMobile\);/);
-  assert.match(
-    SIDEBAR,
-    /\(id === "images" && imagesWorkflowsListed\) \|\|\s*\(id === "audio" && audioWorkflowsListed\)\s*\? false\s*: row\.active/,
-  );
-  assert.match(
-    SIDEBAR,
-    /id === "audio" &&\s*!row\.active &&\s*sidebarRowsLabelled \? \(\s*<AudioNavDisclosure \/>/,
-  );
-  assert.match(
-    SIDEBAR,
-    /<AudioWorkflowList\s+active=\{row\.active\}\s+collapsed=\{!sidebarRowsLabelled\}\s+onPick=\{pickAudioWorkflow\}/,
-  );
+test("a flyout's Audio pick reaches the page as a request", () => {
   const pick = block(SIDEBAR, "const pickAudioWorkflow =", "};");
   assert.match(
     pick,
@@ -170,30 +105,16 @@ test("clicking Audio in More opens the page, and the open page keeps the row out
   );
 });
 
-test("the Audio row stays lit while hovered, like Images", () => {
-  const css = readSrc("index.css");
-  assert.match(
-    css,
-    /\n\t\.group\\\/audio-item:hover > \.relative > \.sidebar-nav-btn,/,
-  );
-  assert.match(
-    css,
-    /\.dark \.group\\\/audio-item:hover > \.relative > \.sidebar-nav-btn,/,
-  );
-});
-
-test("a nav row's New pill sits beside its label, clear of the trailing disclosure", () => {
+test("a nav row's New pill sits beside its label", () => {
   const item = block(
     SIDEBAR,
     "function NavItem(",
     "const WORKFLOW_UNAVAILABLE",
   );
-  // no ml-auto: a trailing pill would sit under the overlay's chevron.
   assert.match(
     item,
     /<span className=\{cn\(NAV_TAG, "group-data-\[collapsible=icon\]:hidden"\)\}>\{badge\}/,
   );
-  assert.match(item, /\{overlay\}/);
   const more = block(
     SIDEBAR,
     "{overflowNavIds.map((id) => {",

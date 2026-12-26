@@ -15,7 +15,6 @@ test("the workspace opens on Speak with nothing requested", () => {
   const state = useAudioWorkspaceStore.getState();
   assert.equal(state.workflow, "speak");
   assert.equal(state.requestedWorkflow, null);
-  assert.equal(state.navExpanded, false);
   assert.deepEqual(state.lastModelByWorkflow, {});
 });
 
@@ -44,7 +43,6 @@ test("only the last model per workflow is persisted", () => {
   const state = useAudioWorkspaceStore.getState();
   state.rememberModel("transcribe", "moonshine/tiny");
   state.rememberModel("speak", "kokoro");
-  state.setNavExpanded(true);
   state.commitWorkflow("transcribe");
   const saved = JSON.parse(store.get(AUDIO_WORKSPACE_STORAGE_KEY) ?? "{}");
   assert.equal(AUDIO_WORKSPACE_STORAGE_KEY, "unsloth_audio_workspace");

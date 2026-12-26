@@ -275,6 +275,13 @@ test("pictures run past the prompt bar, which has an edge and no shadow", () => 
   assert.match(css, /\.create-dock \{[\s\S]*?--from: calc\(var\(--wall-rail, var\(--tool-rail, 0px\)\) \+ var\(--create-edge\)\);[\s\S]*?--composer-shadow: 0 0 0 1px/);
 });
 
+test("the top bar is a clean edge: pictures stop under it, at a line shown once scrolled", () => {
+  const wall = readSrc("features/create/media-wall.tsx");
+  assert.match(wall, /data-shown=\{scrolled \|\| undefined\}\s*className="[^"]*top-\(--create-top\) z-10 h-px bg-border opacity-0/);
+  assert.match(wall, /overflow-x-hidden [^"]*mt-\(--create-top\) pt-1 /);
+  assert.doesNotMatch(readSrc("features/create/create.css"), /create-top-fade/);
+});
+
 test("up in an empty prompt walks back through what was made, each prompt once", () => {
   const made = (id: string, prompt: string, createdAt: number) =>
     item(id, { createdAt, media: { prompt } } as Partial<LibraryItem>);

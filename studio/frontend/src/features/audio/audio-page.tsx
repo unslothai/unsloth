@@ -2094,7 +2094,7 @@ export function AudioPage({
           </div>
           <div
             className={cn(
-              "flex min-h-0 flex-1 flex-col overflow-y-auto pt-(--create-top) pb-[var(--create-dock-height,180px)] pl-[var(--tool-rail,0px)]",
+              "flex min-h-0 flex-1 flex-col overflow-y-auto mt-(--create-top) pb-[var(--create-dock-height,180px)] pl-[var(--tool-rail,0px)]",
               !stageShown && "hidden",
             )}
           >
