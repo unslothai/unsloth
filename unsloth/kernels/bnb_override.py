@@ -343,27 +343,41 @@ def _nf4_forward(self, x: torch.Tensor):
 _nf4_forward._unsloth_nf4_override = True
 
 
+def _lora_add_wanted():
+    """Also where bitsandbytes keeps its own forward: that one rounds the base product before the LoRA term is added."""
+    if _LINEAR == "0" or _ROCM:
+        return False
+    n = torch.cuda.device_count()
+    return n > 0 and all(torch.cuda.get_device_capability(i) >= (7, 5) for i in range(n))
+
+
 def install_bnb_nf4_override():
     """Route NF4 Linear4bit forwards to Unsloth kernels; idempotent, rest keep prior forward."""
+    global _BNB_OPS, _BNB_FUSED, _BNB_PICK, _BNB_FUSED_MAX_ROWS
     if not _ENABLED:
         return False
     try:
         import bitsandbytes as bnb
+
         Linear4bit = bnb.nn.Linear4bit
-        if not _U._USE_NF4_KERNELS or not _wanted():
+        if not _U._USE_NF4_KERNELS:
             return False
+        wanted = _wanted()
+        lora_add = wanted or _lora_add_wanted()
     except Exception:
         return False
     current = Linear4bit.forward
     if getattr(current, _MARK, False):
         return True
-    global _BNB_OPS, _BNB_FUSED, _BNB_PICK, _BNB_FUSED_MAX_ROWS
-    _BNB_OPS = _bnb_ops_traceable()
-    _BNB_FUSED = _bnb_has_fused_gemm()
-    _BNB_PICK, _BNB_FUSED_MAX_ROWS = _bnb_fused_heuristic() if _BNB_FUSED else (None, 1536)
+    if lora_add:
+        _BNB_OPS = _bnb_ops_traceable()
+        _BNB_FUSED = _bnb_has_fused_gemm()
+        _BNB_PICK, _BNB_FUSED_MAX_ROWS = _bnb_fused_heuristic() if _BNB_FUSED else (None, 1536)
+        Linear4bit._unsloth_lora_add = _nf4_lora_add
+    if not wanted:
+        return False
     _FALLBACK["forward"] = current
     Linear4bit.forward = _nf4_forward
-    Linear4bit._unsloth_lora_add = _nf4_lora_add
     if _U._SHIM_ROWS:
         _U.shim_rows_prepare()
     return True
@@ -376,5 +390,5 @@ def uninstall_bnb_nf4_override():
         return
     if getattr(bnb.nn.Linear4bit.forward, _MARK, False) and "forward" in _FALLBACK:
         bnb.nn.Linear4bit.forward = _FALLBACK["forward"]
-        if "_unsloth_lora_add" in bnb.nn.Linear4bit.__dict__:
-            del bnb.nn.Linear4bit._unsloth_lora_add
+    if "_unsloth_lora_add" in bnb.nn.Linear4bit.__dict__:
+        del bnb.nn.Linear4bit._unsloth_lora_add
