@@ -463,8 +463,19 @@ _STICKY_CUDA_ERRORS = (
 )
 
 
-# PyTorch's names for the errors after which only a new process can use the card (the engines' own logs use others).
-CARD_LOST_NEEDLES = ("cudaerrorlaunchfailure", "cudaerrorillegaladdress", "hiperrorlaunchfailure")
+# As PyTorch names the errors that end CUDA for the process; the native engines' logs word them differently.
+CARD_LOST_NEEDLES = (
+    "cudaerrorillegaladdress",
+    "cudaerrorlaunchtimeout",
+    "cudaerrorassert",
+    "cudaerrorhardwarestackerror",
+    "cudaerrorillegalinstruction",
+    "cudaerrormisalignedaddress",
+    "cudaerrorinvalidaddressspace",
+    "cudaerrorinvalidpc",
+    "cudaerrorlaunchfailure",
+    "hiperrorlaunchfailure",
+)
 CARD_LOST_DETAIL = (
     "The graphics driver stopped Studio's work on the card, and the card stays unusable until Studio is started "
     "again. Restart Studio, then try again."

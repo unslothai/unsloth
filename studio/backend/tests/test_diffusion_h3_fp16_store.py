@@ -42,7 +42,6 @@ def test_projection_dispatch_and_asymmetric_fallback():
 
 
 def test_a_symmetric_activation_never_sums_the_weight():
-    """The sum widens the weight to int64 (1.2 GB for the feed-forward) to multiply it by zero."""
     seen = []
 
     class Codes(torch.Tensor):

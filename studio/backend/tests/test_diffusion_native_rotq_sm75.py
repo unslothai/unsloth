@@ -217,7 +217,6 @@ def test_other_cards_are_not_touched(monkeypatch):
 
 
 def test_the_weight_range_check_reads_a_large_weight_in_parts():
-    """One 28672 x 5376 weight summed at once takes 1.2 GB beside it."""
     largest = [0]
 
     class Seen(torch.Tensor):
@@ -235,7 +234,7 @@ def test_the_weight_range_check_reads_a_large_weight_in_parts():
             return out
 
     weight = torch.ones(3000, 64, dtype = torch.int8)
-    weight[2999] = -127  # only the last part's row is the largest
+    weight[2999] = -127
     peak = 127 * 64
     for limit, fits in ((0.98, True), (1.02, False)):
         scale = torch.full((3000, 1), limit * 65504.0 / (1.01 * peak))

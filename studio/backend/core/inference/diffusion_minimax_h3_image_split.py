@@ -20,7 +20,7 @@ SPLIT_ATTR = "_unsloth_h3_split"
 SHELLS = 3
 # Second card's working set beside the shells: half the rows, plus swapped halves of Q, K, V and output.
 ROW_BYTES = 450_000
-# What a picture that waits its turn in a block keeps there: 16-bit hidden states, rope tables, indices.
+# What a picture waiting its turn in a block holds.
 STATE_ROW_BYTES = 12_000
 RESERVE_BYTES = 500_000_000
 # Priced step time against one card a split must reach.
@@ -416,7 +416,7 @@ def _refusal(
     block = int(float(pipe._unsloth_h3_plan.block_gb or 0.0) * 1e9)
     rows, largest = sum(j["seq"] for j in jobs), max(j["seq"] for j in jobs)
     gain = priced(
-        rows = rows,  # a block is copied once per step for all pictures
+        rows = rows,
         blocks = len(blocks),
         block_bytes = block,
         hidden = int(blocks[0].attn.heads) * int(blocks[0].attn.head_dim),
@@ -426,7 +426,6 @@ def _refusal(
         return f"priced at {gain:.2f} of one card's step"
     # for every render: shells built for a small picture say nothing about a larger one
     work = working_bytes(largest) + STATE_ROW_BYTES * (rows - largest) // 2
-    # the streamed blocks this render keeps come to the first card during its first step
     kept = int(pipe.__dict__.get("_unsloth_h3_keep_armed") or 0) * block
     fragments = False
     for on, need in ((card, work + (SHELLS * block if split is None else 0)), (home, work + kept)):
@@ -435,9 +434,7 @@ def _refusal(
             return f"{on} has {free / 1e9:.1f} GB free, {need / 1e9:.1f} GB needed"
         fragments = fragments or card_unused_bytes(on) < need
     if fragments:
-        # Cached pieces may not fit what a step asks for. The allocator then gives them back in the middle of the
-        # step, with copies between the cards under way: that has ended in "unspecified launch failure", after which
-        # the process cannot use its cards again. Give them back now, with both cards idle.
+        # Cache freed mid-step under card copies has caused unrecoverable launch failures: free it now, cards idle.
         _empty_cache()
     if split is None:
         why = block_refusal(blocks)
@@ -483,8 +480,8 @@ def step(pipe: Any, transformer: Any, **inputs: Any) -> Any:
         return transformer(**inputs)
     except StepSplitError as exc:
         if sticky_cuda_error(exc):
-            raise  # the process has lost its cards: one card cannot finish the picture either
-        # run this step again on one card, outside the handler: its traceback holds the failed step's tensors
+            raise  # the process lost its cards: one card cannot finish the picture either
+        # retry outside the handler: its traceback holds the failed step's tensors
         why = str(exc)
     logger.warning(
         "diffusion.minimax_h3_image: h3_split failed (%s): this and later steps run on one card",

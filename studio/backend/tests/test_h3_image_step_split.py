@@ -323,14 +323,12 @@ def test_every_render_is_priced_against_the_second_cards_free_memory(pipe, monke
 
 
 def test_the_first_cards_free_memory_is_asked_for_too(pipe, monkeypatch):
-    """The blocks a render keeps come to the first card during the split step, beside its half of the rows."""
     _arm(pipe, monkeypatch)
     home, card = torch.device("cpu", 0), CPU
     monkeypatch.setattr(split, "_cards", lambda pipe, o: (home, card))
     free = {str(home): split.working_bytes(256), str(card): 10**12}
     monkeypatch.setattr(split, "card_free_bytes", lambda c: free[str(c)])
     monkeypatch.setattr(pipe._unsloth_h3_plan, "block_gb", 0.4)
-    # so that 0.4 GB blocks still price in favour of two cards
     monkeypatch.setitem(pipe.__dict__, "_unsloth_h3_link", (1e9, 1e-3))
     monkeypatch.setattr(
         pipe, "_keep_for_denoise", lambda jobs: pipe.__dict__.update(_unsloth_h3_keep_armed = 3)
@@ -346,7 +344,6 @@ def test_the_first_cards_free_memory_is_asked_for_too(pipe, monkeypatch):
 
 
 def test_cached_pieces_go_back_before_the_first_split_step(pipe, monkeypatch):
-    """Else the allocator empties its cache in the middle of a step, under the copies between the cards."""
     _arm(pipe, monkeypatch)
     order = []
     monkeypatch.setattr(h3i, "_empty_cache", lambda: order.append("empty"))
@@ -355,7 +352,7 @@ def test_cached_pieces_go_back_before_the_first_split_step(pipe, monkeypatch):
         split.StepSplit, "run", lambda self, *a: order.append("step") or run(self, *a)
     )
     _render(pipe)
-    assert "empty" not in order[: order.index("step")]  # room without the cache: it stays
+    assert "empty" not in order[: order.index("step")]
     split.drop(pipe)
     order.clear()
     monkeypatch.setattr(split, "card_unused_bytes", lambda card: 0, raising = False)
@@ -380,7 +377,6 @@ def test_a_lost_card_is_not_asked_again(monkeypatch):
 
 
 def test_pictures_made_together_are_priced_together(pipe, monkeypatch):
-    """A block comes to the second card once per step for all of them: one picture can be too small, four not."""
     want = _render(pipe, images = 4)
     _arm(pipe, monkeypatch)
     room = {"free": 10**12}
@@ -395,7 +391,6 @@ def test_pictures_made_together_are_priced_together(pipe, monkeypatch):
     )
     _render(pipe)
     rows = int(jobs[-1]["seq"])
-    # the copies take 1.5 of one picture's compute, so 0.38 of four pictures'
     blocks = len(pipe.transformer.transformer_blocks)
     copies = blocks * 0.398e9 / (1e6 * 2**30)
     tops = blocks * 2.0 * h3i.BLOCK_PARAMS * rows * 1.5 / copies / 1e12
@@ -407,7 +402,6 @@ def test_pictures_made_together_are_priced_together(pipe, monkeypatch):
     assert pipe._unsloth_h3_last_stats["lockstep"] == 4
     assert pipe._unsloth_h3_last_stats["split"] == "on" and split.STATS["steps"] - before == 6
     assert all(torch.equal(a, b) for a, b in zip(got, want))
-    # the other pictures wait on the second card while one runs through a block
     room["free"] = split.working_bytes(rows)
     _render(pipe, images = 4)
     assert "GB needed" in pipe._unsloth_h3_last_stats["split"]
@@ -425,7 +419,7 @@ def test_a_batch_verdict_of_one_card_does_not_serve_a_load_on_two(monkeypatch):
     p = types.SimpleNamespace(_unsloth_h3_split_card = None)
     state = types.SimpleNamespace(pipe = p)
     one = race.verdict_key(state, 1024, 1024, 6, 4)
-    assert "two_cards" not in one  # verdicts stored by one-card loads stay valid
+    assert "two_cards" not in one
     p._unsloth_h3_split_card = 1
     assert race.verdict_key(state, 1024, 1024, 6, 4) == one + "#two_cards"
 

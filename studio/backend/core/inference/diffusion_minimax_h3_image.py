@@ -5516,8 +5516,7 @@ def _int8_project_fp32(self: Any, shape: Any, dtype: Any, q: Any, scaled_matmul:
     zero_point = getattr(q, "zero_point", None)
     mapping = getattr(getattr(weight, "act_quant_kwargs", None), "mapping_type", None)
     if zero_point is not None and getattr(mapping, "name", "") != "SYMMETRIC":
-        # an asymmetric activation's correction. A symmetric one's zero points are all zero, and the sum widens the
-        # weight to int64 on the card: 1.2 GB for the feed-forward, in every call
+        # Symmetric zero points are all zero: skipping the correction saves its 1.2 GB weight sum (feed-forward).
         y = y - (zero_point.reshape(-1, 1).float() * x_scale) * weight.qdata.sum(dim = -1).float()
     y = y * weight.scale.flatten().float()
     if self.bias is not None:
