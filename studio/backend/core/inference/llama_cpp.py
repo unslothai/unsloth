@@ -15947,6 +15947,7 @@ class _PromptFreeFloor(NamedTuple):
     graph_reserve_mib: Optional[int] = None
     # (context, micro-batch, K/V type, drafter) it was measured with, None for every launch
     launch: Optional[tuple] = None
+    no_drafter: bool = False
     pinned: bool = False
     linux_only: bool = True
     # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
@@ -15965,9 +15966,11 @@ def _prompt_free_floor_launch(
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if not model.startswith(row.name):
         return False
+    drafts = {t for t in _accumulated_spec_types(cmd, env) if t == "mtp" or t.startswith("draft-")}
+    if row.no_drafter and drafts:
+        return False
     if row.launch is not None:
         ctx, ubatch, kv, spec = row.launch
-        drafts = {t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")}
         if (
             _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(ctx)
             or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != str(ubatch)
@@ -16710,6 +16713,24 @@ _PROMPT_FREE_FLOORS = (
     ),
     # 256 was 6% slower on 24 GB with a 2nd user.
     _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),
+    # Qwen3.6 kept 100 to 180 MiB. 320 instead of 256 costs 0.4% of writing on 12 GB.
+    *(
+        _PromptFreeFloor(
+            frozenset({_QWEN35_MOE_ARCH}),
+            "qwen3.6-35b-a3b-ud-q4_k_xl",
+            free,
+            room,
+            room,
+            no_drafter = True,
+            fit_target = 384 + room,
+        )
+        for free, room in (
+            (_KV_LEND_FREE_MIB_10, 320),
+            ((10 * 1024, 11648), 320),  # q8_0 K/V up to here, f16 above
+            ((11648, 13 * 1024), 256),
+            (_KV_LEND_FREE_MIB_16, 320),
+        )
+    ),
 )
 
 
