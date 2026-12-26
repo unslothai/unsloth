@@ -22793,11 +22793,14 @@ class LlamaCppBackend:
         if actual.key != runtime.key or actual.library_dir != runtime.library_dir:
             raise RuntimeError("Selected llama.cpp runtime changed; refresh and try again")
 
-    @staticmethod
-    def _run_selected_probe(runtime, args):
-        # Native selected-runtime probe implementation and isolated child
-        # lifetime are a later release gate. No named subprocess here yet.
-        raise OSError("Selected runtime native probes are not enabled")
+    @classmethod
+    def _run_selected_probe(cls, runtime, args):
+        from utils.llama_runtime_probe import run_selected_probe
+        cls._assert_selected_runtime_current(runtime)
+        env = cls._llama_server_env_for_binary(runtime.executable, verify_system_rocm = False)
+        result = run_selected_probe(runtime, args, env)
+        cls._assert_selected_runtime_current(runtime)
+        return result
 
     @classmethod
     def _selected_probe_cache_key(cls, binary, runtime, *extra):

@@ -48,3 +48,33 @@ def test_inflight_probe_revocation_does_not_publish_result(tmp_path, registry_db
     with pytest.raises(RuntimeError, match = "unavailable|changed"):
         backend.probe_server_capabilities(runtime = runtime)
     assert set(backend._capability_cache) == before
+
+
+def test_selected_probe_environment_isolates_known_foreign_paths_and_credentials(tmp_path):
+    import os
+    from utils.llama_runtime_probe import selected_probe_environment
+    selected, other, sdk, unknown = [tmp_path / name for name in ("selected", "other", "sdk", "unknown")]
+    for directory in (selected, other, sdk, unknown):
+        directory.mkdir()
+    base = {"PATH": os.pathsep.join(map(str, (other, sdk, unknown))), "HF_TOKEN": "test-value",
+            "OPENAI_API_KEY": "test", "LLAMA_ARG_MODEL": "unapproved", "LD_PRELOAD": "bad",
+            "HOME": str(other), "CUDA_VISIBLE_DEVICES": "0"}
+    home = tmp_path / "scratch"
+    env = selected_probe_environment(base, selected, (selected, sdk), (other,), home)
+    assert env["PATH"].split(os.pathsep) == [str(selected), str(sdk)]
+    assert env["HOME"] == str(home) and env["CUDA_VISIBLE_DEVICES"] == "0"
+    assert all(key not in env for key in ("HF_TOKEN", "OPENAI_API_KEY", "LLAMA_ARG_MODEL", "LD_PRELOAD"))
+    assert base["HF_TOKEN"] == "test-value"
+
+
+def test_bounded_probe_runner_captures_only_test_python_and_enforces_limits(tmp_path):
+    import os
+    import sys
+    from utils.llama_runtime_probe import _bounded_command
+    env = dict(os.environ)
+    result = _bounded_command([sys.executable, "-B", "-c", "print('synthetic probe')"], env, tmp_path, timeout = 3, limit = 1024)
+    assert result.returncode == 0 and "synthetic probe" in result.stdout
+    with pytest.raises(OSError, match = "output limit"):
+        _bounded_command([sys.executable, "-B", "-c", "print('x'*100000)"], env, tmp_path, timeout = 3, limit = 1024)
+    with pytest.raises(OSError, match = "time limit"):
+        _bounded_command([sys.executable, "-B", "-c", "import time; time.sleep(10)"], env, tmp_path, timeout = 0.2, limit = 1024)
