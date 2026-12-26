@@ -4,14 +4,14 @@
 import { DIFFUSION_TRAIN_GUIDE_URLS } from "../train/diffusion-train-guides";
 import { ReadMore, type TourStep } from "@/features/tour";
 
-const modeStep: TourStep = {
-  id: "mode",
-  target: "images-mode",
+const trainStep: TourStep = {
+  id: "train",
+  target: "create-train",
   title: "Train your own",
   body: (
     <>
-      Train fine-tunes a diffusion LoRA on your own pictures. Everything else
-      happens in Create.
+      Train fine-tunes a diffusion LoRA on your own pictures, so a model learns
+      your subject or style.
     </>
   ),
 };
@@ -25,7 +25,6 @@ export function buildImagesTourSteps({
 }): TourStep[] {
   if (pageMode === "train") {
     return [
-      modeStep,
       {
         id: "train-dataset",
         target: "images-train-dataset",
@@ -83,7 +82,7 @@ export function buildImagesTourSteps({
       body: (
         <>
           Type a prompt, add a picture, and pick a size and how many. The
-          sliders button above your images has the rest.
+          sliders button at the top right has the rest.
         </>
       ),
     },
@@ -98,6 +97,6 @@ export function buildImagesTourSteps({
         </>
       ),
     },
-    modeStep,
+    trainStep,
   ];
 }

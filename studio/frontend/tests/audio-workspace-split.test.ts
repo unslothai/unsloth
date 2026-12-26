@@ -101,9 +101,9 @@ test("history is per page, and Clear all clears only that page", () => {
   assert.match(host, /\(\) => handleClearGallery\(ttsWorkflow\)/);
 });
 
-test("the Train button shows for every tool, and only navigates where the tool trains", () => {
-  assert.match(host, /<TrainButton\s*title=\{workflowTab\.createTrain \? "Fine-tune an audio model"/);
-  assert.match(host, /onClick=\{openTraining\}/);
+test("Train is listed with the tools, and only navigates where the tool trains", () => {
+  assert.match(host, /\.\.\.TRAIN_TOOL,\s*blocked: cannotTrain \?/);
+  assert.match(host, /id === TRAIN_TOOL\.id \? openTraining\(\)/);
   assert.match(
     host,
     /if \(!workflowTab\.createTrain\) \{\s*toast\.info\([\s\S]*?\);\s*return;\s*\}/,

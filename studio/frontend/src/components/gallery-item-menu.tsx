@@ -5,7 +5,7 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   Download01Icon,
-  MoreVerticalIcon,
+  MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
 } from "@hugeicons/core-free-icons";
@@ -103,7 +103,7 @@ export function GalleryItemMenu({
           )}
         >
           <HugeiconsIcon
-            icon={MoreVerticalIcon}
+            icon={MoreHorizontalIcon}
             className={overlay || row ? "size-3.5" : "size-4"}
           />
         </Button>

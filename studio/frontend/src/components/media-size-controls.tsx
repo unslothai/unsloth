@@ -40,8 +40,7 @@ export function DimensionSelect({
   icon,
   label,
   value,
-  open,
-  onOpenChange,
+  active,
   onChange,
   options,
   snap,
@@ -49,12 +48,15 @@ export function DimensionSelect({
   icon: IconSvgElement;
   label: string;
   value: number;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  /** Off while its page is hidden, which would leave the menu over another one. */
+  active: boolean;
   onChange: (value: number) => void;
   options: number[];
   snap: (value: number) => number;
 }) {
+  // Its own, never the page's: the panel and the prompt bar both show these boxes, and a menu opened by the hidden
+  // one lands in the screen's corner and closes the popover.
+  const [open, setOpen] = useState(false);
   // Typing is held in a draft so a half-entered number is not snapped mid-keystroke.
   const [draft, setDraft] = useState(String(value));
   const [lastValue, setLastValue] = useState(value);
@@ -95,7 +97,7 @@ export function DimensionSelect({
         }}
         className="w-full min-w-0 bg-transparent text-sm tabular-nums outline-none"
       />
-      <DropdownMenu open={open} onOpenChange={onOpenChange}>
+      <DropdownMenu open={active && open} onOpenChange={setOpen}>
         <DropdownMenuTrigger
           aria-label={`${label} presets`}
           className="-mr-1 shrink-0 cursor-pointer rounded-full p-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

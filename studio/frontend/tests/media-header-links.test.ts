@@ -25,7 +25,7 @@ test("media header links are the chat header's icon buttons, without a divider",
   assert.doesNotMatch(iconOnly, /w-px|labelClassName/);
 });
 
-test("one header for every mode: the model, what to make, then Train", () => {
+test("one header for every mode: the model, what to make, then its controls", () => {
   const layout = readSrc("features/create/create-layout.tsx");
   const audio = readSrc("features/audio/audio-page.tsx");
   for (const [page, kind] of [
@@ -33,18 +33,18 @@ test("one header for every mode: the model, what to make, then Train", () => {
     [VIDEO, "video"],
   ]) {
     assert.equal(page.match(/<CreateHeader$/gm)?.length, 1, kind);
-    assert.match(page, /<TrainButton/);
+    assert.match(page, /TRAIN_TOOL/);
     // Training leaves the results, so the way back is a button of its own.
     assert.match(page, /onHome=\{pageMode === [\s\S]{0,160}back=\{pageMode [!=]== "/);
   }
   for (const page of [IMAGES, VIDEO, audio]) {
     assert.doesNotMatch(page, /LibraryPageLink|ApiButton/);
-    assert.equal(page.match(/<WallBar\b/g)?.length, 1);
+    assert.equal(page.match(/<WallControls\b/g)?.length, 1);
   }
   assert.match(layout, /<MediaSwitch kind=\{kind\} onHome=\{onHome\} \/>/);
   assert.match(
     layout,
-    /pr-\[calc\(var\(--thread-scrollbar-gutter,10px\)\+0\.5rem\*var\(--ui-space-scale,1\)\+var\(--studio-chat-header-right-inset,var\(--studio-window-control-inset,0px\)\)\)\]/,
+    /"var\(--thread-scrollbar-gutter,10px\) \+ 0\.5rem\*var\(--ui-space-scale,1\) \+ var\(--studio-chat-header-right-inset,var\(--studio-window-control-inset,0px\)\)"/,
   );
   assert.match(
     LINK,
@@ -52,16 +52,22 @@ test("one header for every mode: the model, what to make, then Train", () => {
   );
 });
 
-test("search, filter and settings share the bar over the results", () => {
+test("filter and settings are two circles in the top bar, and an open panel holds the settings one", () => {
   const layout = readSrc("features/create/create-layout.tsx");
-  const bar = layout.slice(layout.indexOf("export function WallBar("), layout.indexOf("export function CreateHeader("));
-  assert.match(bar, /<WallSearch \/>\s*<WallFilter \/>[\s\S]*<WallMenu kind=\{kind\} \/>\}\s*<SettingsButton \/>/);
-  assert.match(layout, /const label = open \? "Hide settings" : "Show settings";[\s\S]{0,200}aria-label=\{label\}/);
+  const controls = layout.slice(layout.indexOf("export function WallControls("), layout.indexOf("export function CreateHeader("));
+  assert.match(controls, /<WallMenu kind=\{kind\} \/>[\s\S]*\{settings && !open && <SettingsButton \/>\}/);
+  const panel = layout.slice(layout.indexOf("export function CreatePanel("));
+  assert.match(panel, /<SettingsButton \/>/);
+  // Both places take their offsets from the same constants, so the icon stays put.
+  assert.match(controls + layout, /paddingRight: `calc\(\$\{HEADER_RIGHT\}\)`/);
+  assert.match(panel, /paddingRight: `calc\(\$\{HEADER_RIGHT\} - var\(--panel-edge\)\)`/);
+  assert.match(panel, /paddingTop: `calc\(\$\{HEADER_TOP\} - var\(--panel-top\)\)`/);
+  assert.match(layout, /const label = open \? "Hide settings" : "Show settings";[\s\S]{0,300}aria-label=\{label\}/);
 });
 
 test("Video has Create and Train, Train being Images' trainer", () => {
-  assert.match(VIDEO, /data-tour="video-mode"/);
-  assert.match(VIDEO, /onClick=\{\(\) => setPageMode\(pageMode === "train" \? "create" : "train"\)\}/);
+  assert.match(VIDEO, /\.\.\.\(canTrain \? \[TRAIN_TOOL\] : \[\]\)/);
+  assert.match(VIDEO, /id === TRAIN_TOOL\.id\) setPageMode\(/);
   assert.match(VIDEO, /\{trainMounted && \(\s*<div className=\{pageMode === "train" \? "contents" : "hidden"\}[^>]*>\s*<DiffusionTrainPanel/);
   assert.match(VIDEO, /pageMode === "train" \? \(\s*<TrainBaseSelector/);
   assert.match(

@@ -49,17 +49,21 @@ export function TileTick({ ticked }: { ticked: boolean }) {
 export interface StripFilter<T extends string> {
   value: T;
   label: string;
+  icon: IconSvgElement;
+}
+
+function MenuIcon({ icon }: { icon: IconSvgElement }) {
+  return <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />;
 }
 
 export function StripMenu<T extends string>({
   active,
   noun,
+  narrowed,
   shelf,
   filter,
   filters,
   onFilter,
-  stacked,
-  onStacked,
   toggles,
   onSelect,
   onOpenArchive,
@@ -68,14 +72,14 @@ export function StripMenu<T extends string>({
 }: {
   active: boolean;
   noun: string;
+  /** Something is left out, which the button shows. */
+  narrowed: boolean;
   /** What the archive shortcut opens. */
   shelf: string;
   filter: T;
   filters: readonly StripFilter<T>[];
   onFilter: (filter: T) => void;
-  stacked?: boolean;
-  onStacked?: (on: boolean) => void;
-  toggles: readonly { label: string; checked: boolean; onChange: (on: boolean) => void }[];
+  toggles: readonly { label: string; icon: IconSvgElement; checked: boolean; onChange: (on: boolean) => void }[];
   onSelect: () => void;
   onOpenArchive: () => void;
   buttonClassName: string;
@@ -98,9 +102,9 @@ export function StripMenu<T extends string>({
             onKeyDown={() => {
               byKeyboard.current = true;
             }}
-            className={cn(buttonClassName, shown && "bg-wash-10")}
+            className={cn(buttonClassName, narrowed && "bg-control-accent/15 dark:bg-control-accent/15")}
           >
-            <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5 -translate-y-[0.5px]" />
+            <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-icon" />
           </button>
         </DropdownMenuTrigger>
       </ToolbarTip>
@@ -109,21 +113,17 @@ export function StripMenu<T extends string>({
         sideOffset={8}
         // Focus returned after a mouse click would draw the keyboard ring.
         onCloseAutoFocus={(event) => !byKeyboard.current && event.preventDefault()}
-        className="unsloth-plus-menu sidebar-row-menu create-menu w-60"
+        className="unsloth-plus-menu sidebar-row-menu create-menu w-64"
       >
-        {children && (
-          <>
-            {children}
-            <DropdownMenuSeparator />
-          </>
-        )}
+        {children}
+        <DropdownMenuSeparator />
         <DropdownMenuItem onClick={onSelect}>
-          <HugeiconsIcon icon={CheckListIcon} strokeWidth={1.75} className="size-icon" />
+          <MenuIcon icon={CheckListIcon} />
           Select {noun}
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        {toggles.map(({ label: name, checked, onChange }) => (
+        {toggles.map(({ label: name, icon, checked, onChange }) => (
           <DropdownMenuCheckboxItem key={name} checked={checked} onCheckedChange={(on) => onChange(on === true)}>
+            <MenuIcon icon={icon} />
             {name}
           </DropdownMenuCheckboxItem>
         ))}
@@ -133,23 +133,16 @@ export function StripMenu<T extends string>({
             <DropdownMenuRadioGroup value={filter} onValueChange={(value) => onFilter(value as T)}>
               {filters.map((item) => (
                 <DropdownMenuRadioItem key={item.value} value={item.value}>
+                  <MenuIcon icon={item.icon} />
                   {item.label}
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuCheckboxItem
-              checked={stacked}
-              disabled={shown !== null}
-              onCheckedChange={(on) => onStacked?.(on === true)}
-            >
-              Group edits
-            </DropdownMenuCheckboxItem>
           </>
         )}
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={onOpenArchive}>
-          <HugeiconsIcon icon={ArchiveIcon} strokeWidth={1.75} className="size-icon" />
+          <MenuIcon icon={ArchiveIcon} />
           Archived {shelf}
         </DropdownMenuItem>
       </DropdownMenuContent>

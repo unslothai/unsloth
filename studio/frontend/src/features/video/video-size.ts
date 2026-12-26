@@ -138,29 +138,6 @@ export function snapVideoDim(value: number, limits: VideoSizeLimits): number {
   );
 }
 
-/** The size a width (or height) edit gives under a locked named ratio. A trained size of that ratio with the edited
- *  side wins (832 under 16:9 gives 832x480, not 832x464), since presets are cut to the grid a few percent off the
- *  exact ratio; otherwise the other side follows the exact ratio, as before. */
-export function lockedVideoSize(
-  side: "width" | "height",
-  value: number,
-  ratio: readonly [number, number],
-  portrait: boolean,
-  limits: VideoSizeLimits,
-): [number, number] {
-  const wh = portrait ? ratio[1] / ratio[0] : ratio[0] / ratio[1];
-  const preset = limits.presets.find(
-    ([w, h]) =>
-      (side === "width" ? w === value : h === value) &&
-      h > w === portrait &&
-      Math.abs(w / h / wh - 1) < PRESET_ASPECT_TOLERANCE,
-  );
-  if (preset) return [preset[0], preset[1]];
-  return side === "width"
-    ? [value, snapVideoDim(value / wh, limits)]
-    : [snapVideoDim(value * wh, limits), value];
-}
-
 /** The nearest size the backend accepts: kept when valid, else rescaled into the area band at the
  *  nearest ratio (clamped to the aspect cap), else the closest trained preset. */
 export function fitVideoSize(

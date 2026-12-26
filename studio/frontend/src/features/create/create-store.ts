@@ -24,8 +24,6 @@ interface CreateView {
   setEverything: (everything: boolean) => void;
   starred: boolean;
   setStarred: (starred: boolean) => void;
-  query: string;
-  setQuery: (query: string) => void;
   origin: WallOrigin;
   setOrigin: (origin: WallOrigin) => void;
   stacked: boolean;
@@ -52,13 +50,11 @@ export const useCreateView = create<CreateView>()(
       setEverything: (everything) => set({ everything }),
       starred: false,
       setStarred: (starred) => set({ starred }),
-      query: "",
-      setQuery: (query) => set({ query }),
       origin: "all",
       setOrigin: (origin) => set({ origin }),
       stacked: true,
       setStacked: (stacked) => set({ stacked }),
-      showNew: () => set({ starred: false, origin: "all", query: "" }),
+      showNew: () => set({ starred: false, origin: "all" }),
       picked: NO_SELECTION,
       setPicked: (picked) => set({ picked }),
       viewing: null,

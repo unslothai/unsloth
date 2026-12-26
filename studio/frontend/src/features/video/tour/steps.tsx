@@ -4,9 +4,9 @@
 import { buildImagesTourSteps } from "@/features/images/tour/steps";
 import type { TourStep } from "@/features/tour";
 
-const modeStep: TourStep = {
-  id: "mode",
-  target: "video-mode",
+const trainStep: TourStep = {
+  id: "train",
+  target: "create-train",
   title: "Train your own",
   body: (
     <>
@@ -24,19 +24,9 @@ export function buildVideoTourSteps({
   pageMode: "create" | "train";
   canTrain?: boolean;
 }): TourStep[] {
-  return pageMode === "train"
-    ? [
-        modeStep,
-        ...buildImagesTourSteps({
-          pageMode: "train",
-          trainGuide: "video",
-        }).filter(
-          (step) => step.id !== "mode",
-        ),
-      ]
-    : canTrain
-      ? [...createSteps, modeStep]
-      : createSteps;
+  if (pageMode === "train")
+    return buildImagesTourSteps({ pageMode: "train", trainGuide: "video" });
+  return canTrain ? [...createSteps, trainStep] : createSteps;
 }
 
 const createSteps: TourStep[] = [
@@ -69,8 +59,7 @@ const createSteps: TourStep[] = [
     body: (
       <>
         Type a prompt, then pick a size and a length. Those two drive memory and
-        time most, so start small. The sliders button above your
-        videos has the rest.
+        time most, so start small. The sliders button at the top right has the rest.
       </>
     ),
   },

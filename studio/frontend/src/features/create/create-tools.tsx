@@ -2,8 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { Fragment, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 
+import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
@@ -13,9 +14,19 @@ export interface CreateTool {
   icon: IconSvgElement;
   /** Why it cannot run now; the button stays visible, greyed, and says so. */
   blocked?: string;
-  /** Starts a new group. */
-  apart?: boolean;
+  /** Marked in the accent: it leads to a page of its own. */
+  accent?: boolean;
+  dataTour?: string;
 }
+
+/** Last among the tools: one more thing to do with pictures or sound, on a page of its own. */
+export const TRAIN_TOOL: CreateTool = {
+  id: "train",
+  label: "Train",
+  icon: TestTubeOutlineIcon,
+  accent: true,
+  dataTour: "create-train",
+};
 
 interface ToolList {
   label: string;
@@ -43,47 +54,45 @@ function ToolButtons({
   return tools.map((tool) => {
     const on = value === tool.id;
     return (
-      <Fragment key={tool.id}>
-        {rail && tool.apart && (
-          <span aria-hidden="true" className="mx-2.5 my-1 h-px bg-border" />
+      <button
+        key={tool.id}
+        type="button"
+        data-tour={tool.dataTour}
+        aria-pressed={on}
+        aria-disabled={tool.blocked ? true : undefined}
+        title={tool.blocked}
+        onClick={() =>
+          tool.blocked
+            ? toast.info(tool.blocked, { id: "create-tool", action: fix })
+            : onPick(tool.id)
+        }
+        className={cn(
+          "group/tool flex shrink-0 cursor-pointer items-center rounded-full text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+          on
+            ? "bg-foreground text-background"
+            : "text-muted-foreground hover:bg-wash-8 hover:text-foreground",
+          tool.blocked &&
+            "opacity-40 hover:bg-transparent hover:text-muted-foreground",
+          rail
+            ? "h-[calc(40px*var(--ui-space-scale,1))]"
+            : "h-[calc(34px*var(--ui-space-scale,1))] gap-1.5 px-3",
         )}
-        <button
-          type="button"
-          aria-pressed={on}
-          aria-disabled={tool.blocked ? true : undefined}
-          title={tool.blocked}
-          onClick={() =>
-            tool.blocked
-              ? toast.info(tool.blocked, { id: "create-tool", action: fix })
-              : onPick(tool.id)
-          }
+      >
+        <span
           className={cn(
-            "group/tool flex shrink-0 cursor-pointer items-center rounded-full text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-            on
-              ? "bg-foreground text-background"
-              : "text-muted-foreground hover:bg-wash-8 hover:text-foreground",
-            tool.blocked &&
-              "opacity-40 hover:bg-transparent hover:text-muted-foreground",
-            rail
-              ? "h-[calc(40px*var(--ui-space-scale,1))]"
-              : "h-[calc(34px*var(--ui-space-scale,1))] gap-1.5 px-3",
+            "grid shrink-0 place-items-center",
+            rail && "size-[calc(40px*var(--ui-space-scale,1))]",
+            tool.accent && "text-control-accent",
           )}
         >
-          <span
-            className={cn(
-              "grid shrink-0 place-items-center",
-              rail && "size-[calc(40px*var(--ui-space-scale,1))]",
-            )}
-          >
-            <HugeiconsIcon
-              icon={tool.icon}
-              strokeWidth={1.75}
-              className={rail ? "size-4.5" : "size-icon"}
-            />
-          </span>
-          <span className={rail ? RAIL_NAME : undefined}>{tool.label}</span>
-        </button>
-      </Fragment>
+          <HugeiconsIcon
+            icon={tool.icon}
+            strokeWidth={1.75}
+            className={rail ? "size-4.5" : "size-icon"}
+          />
+        </span>
+        <span className={rail ? RAIL_NAME : undefined}>{tool.label}</span>
+      </button>
     );
   });
 }

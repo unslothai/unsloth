@@ -32,8 +32,7 @@ export {
   RatioGlyph,
   RatioTiles,
   TOOL_STRIP_PANE,
-  TrainButton,
-  WallBar,
+  WallControls,
 } from "./create-layout";
 export {
   AddPictureButton,
@@ -49,9 +48,11 @@ export {
 export {
   type CreateTool,
   TOOL_RAIL_PANE,
+  TRAIN_TOOL,
   ToolBar,
   ToolRail,
 } from "./create-tools";
+export { IdeasButton, IdeasLine, usePromptIdeas } from "./ideas";
 export { usePromptHistory } from "./prompt-history";
 export { useCreateView } from "./create-store";
 export { PictureGrid, PictureStrip } from "./picture-thumbs";

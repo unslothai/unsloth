@@ -364,12 +364,7 @@ const WallTile = memo(function WallTile({
             )}
           </span>
           {visual && (
-            <div
-              className={cn(
-                "absolute bottom-2.5 right-2.5 flex items-center gap-1.5 pointer-coarse:hidden",
-                ON_HOVER,
-              )}
-            >
+            <>
               <button
                 type="button"
                 aria-label={
@@ -384,7 +379,8 @@ const WallTile = memo(function WallTile({
                 }
                 className={cn(
                   TILE_BUTTON,
-                  "w-8 justify-center",
+                  "absolute bottom-2.5 left-2.5 w-8 justify-center pointer-coarse:hidden",
+                  ON_HOVER,
                   favorite && "text-amber-300",
                 )}
               >
@@ -398,7 +394,11 @@ const WallTile = memo(function WallTile({
                 <button
                   type="button"
                   onClick={() => action.run(item)}
-                  className={cn(TILE_BUTTON, "px-3")}
+                  className={cn(
+                    TILE_BUTTON,
+                    "absolute bottom-2.5 right-2.5 px-3 pointer-coarse:hidden",
+                    ON_HOVER,
+                  )}
                 >
                   <HugeiconsIcon
                     icon={action.icon}
@@ -408,7 +408,7 @@ const WallTile = memo(function WallTile({
                   {action.label}
                 </button>
               )}
-            </div>
+            </>
           )}
           <div
             className={cn(
@@ -461,7 +461,6 @@ export function MediaWall({
   const status = useLibraryStore((s) => s.status);
   const refresh = useLibraryStore((s) => s.refresh);
   const favorites = useLibraryFavoritesStore((s) => s.ids);
-  const query = useCreateView((s) => s.query);
   const origin = useCreateView((s) => s.origin);
   const starred = useCreateView((s) => s.starred);
   const showNew = useCreateView((s) => s.showNew);
@@ -672,7 +671,7 @@ export function MediaWall({
     },
   });
 
-  const narrowed = starred || origin !== "all" || query.trim() !== "";
+  const narrowed = starred || origin !== "all";
   const shown = narrowed ? [] : pending;
   // Progress ticks change `shown` but never its shape.
   const pendingRatios = shown.map((tile) => tile.ratio).join();
@@ -715,11 +714,9 @@ export function MediaWall({
         {nothing ? (
           status === "loading" ? null : narrowed && all.length > 0 ? (
             <div className="grid justify-items-center gap-4 pt-[18vh] text-center text-ui-14 text-muted-foreground">
-              {query.trim()
-                ? "Nothing matches your search."
-                : starred
-                  ? "Star anything you like and it shows up here."
-                  : "Nothing here yet."}
+              {starred
+                ? "Star anything you like and it shows up here."
+                : "Nothing here yet."}
               <Button type="button" variant="outline" onClick={showNew}>
                 Show everything
               </Button>

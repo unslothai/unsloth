@@ -33,6 +33,7 @@ import {
   InformationCircleIcon,
   MagicWand01Icon,
   Refresh01Icon,
+  ScanImageIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
@@ -65,7 +66,8 @@ import {
   TOOL_RAIL_PANE,
   ToolBar,
   ToolRail,
-  WallBar,
+  WallControls,
+  TRAIN_TOOL,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -76,7 +78,6 @@ import {
   PanelSwitch,
   SizeBoxes,
   StopRing,
-  TrainButton,
   type WallPending,
   readPicture,
   wallMedia,
@@ -88,6 +89,9 @@ import {
   sameSettings,
   useCreateView,
   usePromptHistory,
+  usePromptIdeas,
+  IdeasButton,
+  IdeasLine,
   useModelSettings,
   CREATE_PANEL_BODY,
   ComposerPrompt,
@@ -229,7 +233,6 @@ import {
 import {
   fitVideoSize,
   isPresetSize,
-  lockedVideoSize,
   snapVideoDim,
   trainedSizeValue,
   videoDimOptions,
@@ -3839,15 +3842,6 @@ function VideoGenerator({
     }
     applySize(w, snapVideoDim(w * ratioHW(key, isPortrait), sizeLimits), true);
   };
-  const lockedRatio = !sourceSized && aspect !== "custom" ? ASPECT_RATIOS[aspect] : undefined;
-  const changeWidth = (v: number) => {
-    if (!lockedRatio) return applySize(v, shownSize[1], false);
-    applySize(...lockedVideoSize("width", v, lockedRatio, portrait, sizeLimits), true);
-  };
-  const changeHeight = (v: number) => {
-    if (!lockedRatio) return applySize(shownSize[0], v, false);
-    applySize(...lockedVideoSize("height", v, lockedRatio, portrait, sizeLimits), true);
-  };
   const flipDimensions = () => {
     if (sourceSized) {
       applySize(shownSize[1], shownSize[0]);
@@ -4364,7 +4358,7 @@ function VideoGenerator({
     label: "Tools",
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
     onPick: (id: string) => {
-      if (id === "restyle") setPageMode("restyle");
+      if (id === "restyle" || id === TRAIN_TOOL.id) setPageMode(id as "restyle" | "train");
       else if (id === "animate" || id === "continue") setPicking(id);
       else {
         setPicking(null);
@@ -4376,7 +4370,7 @@ function VideoGenerator({
     },
     tools: [
       { id: "create", label: "Create", icon: FlimSlateIcon },
-      { id: "animate", label: "Animate", apart: true, icon: ImageIcon },
+      { id: "animate", label: "Animate", icon: ImageIcon },
       { id: "continue", label: "Continue", icon: ArrowRight02Icon },
       {
         id: "restyle",
@@ -4388,6 +4382,7 @@ function VideoGenerator({
             ? "Restyling a video is not available here."
             : undefined,
       },
+      ...(canTrain ? [TRAIN_TOOL] : []),
     ],
   };
   const [addingPicture, setAddingPicture] = useState(false);
@@ -4463,15 +4458,20 @@ function VideoGenerator({
     status !== null &&
     (!status.loaded || (Boolean(heldStart) && !supportsFirstFrame && modelKnown));
   const recallPrompt = usePromptHistory("video", setPrompt);
+  const ideas = usePromptIdeas({ kind: "video", active, generating, prompt, setPrompt });
+  const describe = (picture: string) => void ideas.write({ picture });
+  const describeTarget: DropTarget = { id: "describe", label: "Write its prompt", icon: ScanImageIcon };
   const dropTargets: DropTarget[] = supportsReferences
-    ? [{ id: "add", label: "Add this picture", icon: ImageAdd02Icon }]
+    ? [{ id: "add", label: "Add this picture", icon: ImageAdd02Icon }, describeTarget]
     : [
         { id: "start", label: "Start from it", icon: ImageIcon },
         ...(supportsLastFrame ? [{ id: "end", label: "End on it", icon: ArrowRight02Icon }] : []),
+        describeTarget,
       ];
   const dropPicture = (target: string, { galleryId, file }: DroppedPicture) => {
     const use = (dataUrl: string) => {
-      if (target === "add") addStart(dataUrl);
+      if (target === "describe") describe(dataUrl);
+      else if (target === "add") addStart(dataUrl);
       else if (target === "end") {
         setLastFrame(dataUrl);
         dropContinuationClip("an end frame replaces it");
@@ -4575,7 +4575,8 @@ function VideoGenerator({
             icon={ArrowLeftRightIcon}
             label="Width"
             value={shownSize[0]}
-            onChange={changeWidth}
+            active={active}
+            onChange={(v) => applySize(v, shownSize[1])}
             options={dimOptions}
             snap={(n) => snapVideoDim(n, sizeLimits)}
           />
@@ -4585,7 +4586,8 @@ function VideoGenerator({
             icon={ArrowUpDownIcon}
             label="Height"
             value={shownSize[1]}
-            onChange={changeHeight}
+            active={active}
+            onChange={(v) => applySize(shownSize[0], v)}
             options={dimOptions}
             snap={(n) => snapVideoDim(n, sizeLimits)}
           />
@@ -4616,7 +4618,7 @@ function VideoGenerator({
     <div
       {...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}
       style={railRootStyle}
-      className="diffusion-surface media-header-layout @container relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
+      className="diffusion-surface media-header-layout @container/page relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
     >
       {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
       {active && <GuidedTour {...tour.tourProps} />}
@@ -4692,15 +4694,7 @@ function VideoGenerator({
         back={pageMode !== "create"}
       >
         {pageMode === "create" && status?.loaded && !hosted && <LoadedModelDetails status={status} />}
-        {(pageMode === "train" || canTrain) && (
-          <span data-tour="video-mode" className="flex">
-            <TrainButton
-              title={pageMode === "train" ? "Back to making videos" : "Train on your own pictures"}
-              pressed={pageMode === "train"}
-              onClick={() => setPageMode(pageMode === "train" ? "create" : "train")}
-            />
-          </span>
-        )}
+        {pageMode === "create" && <WallControls kind="video" />}
       </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
@@ -4737,7 +4731,6 @@ function VideoGenerator({
             className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}
           >
             <ToolRail {...tools} dataTour="video-tools" />
-            <WallBar kind="video" />
             <input
               ref={importFileRef}
               type="file"
@@ -4833,12 +4826,15 @@ function VideoGenerator({
                 <ComposerPrompt
                   hint={(hosted ? null : status)?.prompt_hint || undefined}
                   pictures={
-                    <ComposerPictures
-                      pictures={frames.map(({ src, label, badge }) => ({ src: src ?? "", label, badge }))}
-                      onRemove={(index) => frames[index]?.clear()}
-                    />
+                    <>
+                      <IdeasLine ideas={ideas} />
+                      <ComposerPictures
+                        pictures={frames.map(({ src, label, badge }) => ({ src: src ?? "", label, badge }))}
+                        onRemove={(index) => frames[index]?.clear()}
+                      />
+                    </>
                   }
-                  onClear={prompt ? () => setPrompt("") : undefined}
+                  onClear={prompt && !ideas.writing ? () => setPrompt("") : undefined}
                 >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
@@ -4852,6 +4848,7 @@ function VideoGenerator({
                           ? "Describe what happens next"
                           : "Describe how the picture should move"
                     }
+                    readOnly={ideas.writing}
                     value={prompt}
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
@@ -4913,6 +4910,11 @@ function VideoGenerator({
                         </ComposerChip>
                       </>
                     )}
+                    <IdeasButton
+                      ideas={ideas}
+                      onFile={(file) => void readPicture(file, MAX_UPLOAD_IMAGE_SIDE).then((dataUrl) => dataUrl && describe(dataUrl))}
+                      onItem={(item) => void openLibraryImage(item, describe)}
+                    />
                   </div>
                   {heldStart && !supportsFirstFrame && modelKnown && (
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
@@ -4932,7 +4934,7 @@ function VideoGenerator({
                         <Button
                           type="button"
                           className={COMPOSER_GO}
-                          disabled={recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate}
+                          disabled={recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || ideas.writing || !readyToGenerate}
                           onClick={() => void handleGenerate()}
                         >
                           {runs > 1 ? `Queue ${runs} more` : "Queue"}
@@ -4966,7 +4968,7 @@ function VideoGenerator({
                           variant="primary"
                           type="submit"
                           className={COMPOSER_GO}
-                          disabled={recoveringVideo || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate}
+                          disabled={recoveringVideo || (!hosted && busy !== null) || !prompt.trim() || ideas.writing || !readyToGenerate}
                         >
                           Generate
                         </Button>

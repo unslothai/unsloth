@@ -77,7 +77,7 @@ test("the Images page tracks every pick and gates the button on it", () => {
     .filter(([, next]) => !next.includes("setPickInFlight(quantRevert.current !== null)"));
   assert.deepEqual(unpaired, []);
   assert.match(page, /switching: pickInFlight,/);
-  assert.match(page, /disabled=\{generateButton\.disabled \|\| pictureWriter\.writing\}/);
+  assert.match(page, /disabled=\{generateButton\.disabled \|\| ideas\.writing\}/);
   // Compare, Vary and Queue reach handleGenerate directly.
   assert.match(page, /if \(!external && quantRevert\.current\) \{/);
 });

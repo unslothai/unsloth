@@ -182,7 +182,8 @@ import {
   TOOL_STRIP_PANE,
   ToolBar,
   ToolRail,
-  WallBar,
+  WallControls,
+  TRAIN_TOOL,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -192,11 +193,13 @@ import {
   PanelSlider,
   PanelSwitch,
   SizeBoxes,
-  TrainButton,
   type WallPending,
   readPicture,
   useCreateView,
   usePromptHistory,
+  usePromptIdeas,
+  IdeasButton,
+  IdeasLine,
   ModelSettingsBar,
   announceModelSettings,
   dismissModelSettings,
@@ -258,7 +261,6 @@ import {
   replacedOnComputer,
 } from "./lib/connected-models";
 import { isCloudRun } from "./lib/connection-run";
-import { PromptFromPictureButton, PromptFromPictureLine, usePromptFromPicture } from "./prompt-from-picture";
 import { ExtendPreview, type ExtendSides, ToolStart } from "./tool-stage";
 import { imageSourceUrl, listImageVersions, readImageSources } from "./image-sources-api";
 import { CompareSlider } from "./compare-slider";
@@ -1743,8 +1745,6 @@ export function ImagesPage({
   );
   const [negativePrompt, setNegativePrompt] = useState("");
   const [negativeOpen, setNegativeOpen] = useState(false);
-  const [widthOpen, setWidthOpen] = useState(false);
-  const [heightOpen, setHeightOpen] = useState(false);
   const [width, setWidth] = useState(1024);
   const [height, setHeight] = useState(1024);
   const [aspect, setAspect] = useState("1:1");
@@ -3376,17 +3376,13 @@ export function ImagesPage({
 
   // A locked ratio keeps the paired dimension in step; "custom" frees both, Flip swaps W/H. ratioHW is h/w for [a,b].
   const ratioHW = (a: number, b: number) => (portrait ? a / b : b / a);
-  const changeWidth = (v: number) => {
-    setWidth(v);
-    if (aspect === "custom") return;
-    const [a, b] = ASPECT_RATIOS[aspect];
-    setHeight(snapDim(v * ratioHW(a, b), sizeLimits));
-  };
-  const changeHeight = (v: number) => {
-    setHeight(v);
-    if (aspect === "custom") return;
-    const [a, b] = ASPECT_RATIOS[aspect];
-    setWidth(snapDim(v / ratioHW(a, b), sizeLimits));
+  // Typed sizes are taken as they are; the shape follows them.
+  const applyDimensions = (nextWidth: number, nextHeight: number) => {
+    const matched = matchAspect(nextWidth, nextHeight);
+    setWidth(nextWidth);
+    setHeight(nextHeight);
+    setAspect(matched.key);
+    setPortrait(matched.portrait);
   };
   const flipDimensions = () => {
     setWidth(height);
@@ -5634,9 +5630,8 @@ export function ImagesPage({
               icon={ArrowLeftRightIcon}
               label="Width"
               value={width}
-              open={active && widthOpen}
-              onOpenChange={(o) => setWidthOpen(active && o)}
-              onChange={changeWidth}
+              active={active}
+              onChange={(v) => applyDimensions(v, height)}
               options={dimOptions(sizeLimits)}
               snap={(n) => snapDim(n, sizeLimits)}
             />
@@ -5646,9 +5641,8 @@ export function ImagesPage({
               icon={ArrowUpDownIcon}
               label="Height"
               value={height}
-              open={active && heightOpen}
-              onOpenChange={(o) => setHeightOpen(active && o)}
-              onChange={changeHeight}
+              active={active}
+              onChange={(v) => applyDimensions(width, v)}
               options={dimOptions(sizeLimits)}
               snap={(n) => snapDim(n, sizeLimits)}
             />
@@ -6914,14 +6908,15 @@ export function ImagesPage({
       )}
     </>
   );
-  const toolList: CreateTool[] = WORKFLOW_TABS.map(({ id, label, icon }) => ({
+  const toolList: CreateTool[] = [
+    ...WORKFLOW_TABS.map(({ id, label, icon }) => ({
     id,
     label,
     icon,
-    // Create is the way back to the results; the rest work on a picture.
-    apart: id === "edit",
     blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
-  }));
+  })),
+    TRAIN_TOOL,
+  ];
   const takePicture = (picture: StagePicture) => {
     const claimed = ++editRequest.current;
     setOpeningPicture(true);
@@ -6940,6 +6935,10 @@ export function ImagesPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stagePicture]);
   const pickTool = (id: string) => {
+    if (id === TRAIN_TOOL.id) {
+      setPageMode("train");
+      return;
+    }
     const next = id as WorkflowId;
     setWorkflow(next);
     pictureAwaited.current = next !== "create" && !stagePicture;
@@ -6999,7 +6998,14 @@ export function ImagesPage({
   // The stage already shows what a one-picture tool works on, so the prompt bar need not repeat it.
   const shownSources = composerImages.length > 1 || !sourceOnStage ? composerImages : [];
   const offersPicture = workflow === "create" || !initImage || takesMoreImages || !sourceOnStage;
-  const pictureWriter = usePromptFromPicture({ active, generating: busy === "generating", prompt, setPrompt });
+  const ideas = usePromptIdeas({
+    kind: workflow === "edit" ? "edit" : "image",
+    active,
+    generating: busy === "generating",
+    prompt,
+    setPrompt,
+  });
+  const describe = (picture: string) => void ideas.write({ picture });
   const [addingPicture, setAddingPicture] = useState(false);
   const recallPrompt = usePromptHistory("image", setPrompt);
   const canUse = (id: WorkflowId) => isWorkflowEnabled(id, supported);
@@ -7019,7 +7025,7 @@ export function ImagesPage({
         useVideoStartHandoffStore.getState().offer({ dataUrl });
         void navigateSelf({ to: "/video" });
       } else if (target === "describe") {
-        void pictureWriter.write(dataUrl);
+        describe(dataUrl);
       } else {
         setWorkflow(target as WorkflowId);
         workOn(dataUrl, id);
@@ -7031,9 +7037,9 @@ export function ImagesPage({
   };
   const extending =
     workflow === "extend" && initImage && sourceDims && sourceOnStage && busy !== "generating" ? sourceDims : null;
-  const shownEstimate = busy === null && !generateButton.disabled && !pictureWriter.writing ? estimate : null;
+  const shownEstimate = busy === null && !generateButton.disabled && !ideas.writing ? estimate : null;
   const generateNow = () => {
-    if (pictureWriter.writing) return;
+    if (ideas.writing) return;
     if (noModel && !pickInFlight && prompt.trim()) {
       setSelectorOpen(true);
       return;
@@ -7246,7 +7252,7 @@ export function ImagesPage({
     <div
       {...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}
       style={railRootStyle}
-      className="diffusion-surface media-header-layout @container relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
+      className="diffusion-surface media-header-layout @container/page relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
     >
       {active && <GuidedTour {...tour.tourProps} />}
       {pageMode === "train" && (
@@ -7272,13 +7278,7 @@ export function ImagesPage({
         onHome={pageMode === "train" ? () => setPageMode("create") : stageShown ? showWall : undefined}
         back={pageMode === "train"}
       >
-        <span data-tour="images-mode" className="flex">
-          <TrainButton
-            title={pageMode === "train" ? "Back to making images" : "Train on your own pictures"}
-            pressed={pageMode === "train"}
-            onClick={() => setPageMode(pageMode === "train" ? "create" : "train")}
-          />
-        </span>
+        {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} />}
       </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
@@ -7327,7 +7327,6 @@ export function ImagesPage({
               }}
             />
             <ToolRail {...tools} dataTour="images-tools" />
-            <WallBar kind="images" wall={!stageShown} className={stageShown ? "absolute right-8 top-0 p-0 pt-1.5 max-sm:right-3 max-sm:p-0 max-sm:pt-1.5" : undefined} />
             {stageShown && (
               <PictureStrip
                 active={active}
@@ -7423,7 +7422,7 @@ export function ImagesPage({
                 )}
                 <div
                   className={cn(
-                    "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto px-6 py-4 @max-[44rem]:pt-13 [container-type:size]",
+                    "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto px-6 py-4 [container-type:size]",
                     paintShown && "hidden",
                   )}
                 >
@@ -7624,7 +7623,7 @@ export function ImagesPage({
                   hint={(external ? remote : status)?.prompt_hint || undefined}
                   pictures={
                     <>
-                    <PromptFromPictureLine writer={pictureWriter} />
+                    <IdeasLine ideas={ideas} />
                     <ComposerPictures
                       pictures={shownSources.map((src) => ({
                         src,
@@ -7635,7 +7634,7 @@ export function ImagesPage({
                     />
                     </>
                   }
-                  onClear={prompt && !pictureWriter.writing ? () => setPrompt("") : undefined}
+                  onClear={prompt && !ideas.writing ? () => setPrompt("") : undefined}
                 >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
@@ -7643,7 +7642,7 @@ export function ImagesPage({
                     aria-label={workflow === "edit" ? "Instruction" : "Prompt"}
                     className={COMPOSER_INPUT}
                     placeholder={WORKFLOW_PLACEHOLDERS[workflow]}
-                    readOnly={pictureWriter.writing}
+                    readOnly={ideas.writing}
                     value={prompt}
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
@@ -7713,13 +7712,11 @@ export function ImagesPage({
                     >
                       {howMany === 1 ? "1 image" : `${howMany} images`}
                     </ComposerChip>
-                    {workflow !== "edit" && (
-                      <PromptFromPictureButton
-                        writer={pictureWriter}
-                        onFile={(file) => void readFile(file, (dataUrl) => void pictureWriter.write(dataUrl))}
-                        onItem={(item) => readItem(item, (dataUrl) => void pictureWriter.write(dataUrl))}
-                      />
-                    )}
+                    <IdeasButton
+                      ideas={ideas}
+                      onFile={workflow === "edit" ? undefined : (file) => void readFile(file, describe)}
+                      onItem={(item) => readItem(item, describe)}
+                    />
                   </div>
                   {generateButton.notice ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
@@ -7774,7 +7771,7 @@ export function ImagesPage({
                           type="submit" className={COMPOSER_GO}
                           // Jobs still waiting: a new one lines up behind them instead of jumping the queue.
                           onClick={generateButton.action === "queue" ? handleQueue : handleGenerateWithRecall}
-                          disabled={generateButton.disabled || pictureWriter.writing}
+                          disabled={generateButton.disabled || ideas.writing}
                           title={shownEstimate === null ? undefined : `Takes ${estimateLabel(shownEstimate).toLowerCase()}, going by your earlier images with this model`}
                         >
                           {drafting && generateButton.action !== "queue" && generateButton.label === "Generate" ? (batchSize * count > 1 ? "Generate drafts" : "Generate draft") : generateButton.label}

@@ -18,8 +18,8 @@ import {
   TOOL_RAIL_PANE,
   ToolBar,
   ToolRail,
-  WallBar,
-  TrainButton,
+  WallControls,
+  TRAIN_TOOL,
   type WallPending,
   fileIdOf,
   useCreateView,
@@ -375,6 +375,7 @@ export function AudioPage({
   }, []);
 
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
+  const cannotTrain = usePlatformStore((s) => s.isTrainUnavailable() && !s.capabilitiesUnknown());
   const audioCatalog = useAudioCatalog(active);
   const pagePrefs = useMemo<PageModelPrefs>(
     () => ({ isMac, catalog: audioCatalog.byId }),
@@ -1956,12 +1957,18 @@ export function AudioPage({
   const tools = {
     label: "Tools",
     value: pageWorkflow,
-    onPick: (id: string) => transitionWorkflow(id as AudioWorkflowId),
-    tools: AUDIO_WORKFLOWS.map(({ id, label, icon }) => ({
-      id,
-      label: id === "speak" ? "Speech" : label,
-      icon,
-    })),
+    onPick: (id: string) => (id === TRAIN_TOOL.id ? openTraining() : transitionWorkflow(id as AudioWorkflowId)),
+    tools: [
+      ...AUDIO_WORKFLOWS.map(({ id, label, icon }) => ({
+        id,
+        label: id === "speak" ? "Speech" : label,
+        icon,
+      })),
+      {
+        ...TRAIN_TOOL,
+        blocked: cannotTrain ? "This install cannot train. Point at Train in the main sidebar to see why." : undefined,
+      },
+    ],
   };
   const wallPending: WallPending[] =
     busy === "generating" && generationPresentation
@@ -1973,7 +1980,7 @@ export function AudioPage({
       {...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}
       style={railRootStyle}
       ref={pageRootRef}
-      className="diffusion-surface @container relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
+      className="diffusion-surface @container/page relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
     >
       {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
       {active && <GuidedTour {...tour.tourProps} />}
@@ -1999,18 +2006,14 @@ export function AudioPage({
       />
       <CreateHeader kind="audio" model={modelPicker} onHome={stageShown ? showWall : undefined}
       >
-        <TrainButton
-          title={workflowTab.createTrain ? "Fine-tune an audio model" : `Training isn't available for ${workflowTab.label} yet`}
-          onClick={openTraining}
-        />
+        {/* Transcribe keeps all it offers in the prompt bar. */}
+        <WallControls kind="audio" wall={!stageShown} settings={mode !== "transcribe"} />
       </CreateHeader>
       <RailAdvancedSlot.Provider value={advancedSlot}>
       <ComposerChipsSlot.Provider value={chipsSlot}>
       <div className="relative flex min-h-0 w-full min-w-0 flex-1">
         <div data-tour="audio-output" className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}>
           <ToolRail {...tools} dataTour="audio-mode" />
-          {/* Transcribe keeps all it offers in the prompt bar. */}
-          {mode !== "transcribe" && <WallBar kind="audio" wall={!stageShown} />}
           <WallViewer
             active={active}
             kind="audio"

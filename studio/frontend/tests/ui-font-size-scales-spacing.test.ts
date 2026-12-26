@@ -362,7 +362,7 @@ test("a scaled settings panel leaves the wall its minimum", () => {
   // A shrink-0 panel overflowed its split at 200%.
   const layout = readSrc("features/create/create-layout.tsx");
   assert.match(layout, /row\.clientWidth \/ rail\.scale - MAIN_MIN/);
-  assert.match(layout, /style=\{\{ maxWidth: `\$\{max \* rail\.scale\}px` \}\}/);
+  assert.match(layout, /maxWidth: `\$\{max \* rail\.scale\}px`/);
   assert.match(
     CSS,
     /@container \(width < 50rem\) \{\s*\.media-header-layout > \* \{\s*--media-header-min-width: min\([^;]*, 50%\);/,

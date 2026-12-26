@@ -18,19 +18,9 @@ import { cn } from "@/lib/utils";
 import { usePictures } from "./use-wall-stacks";
 import { wallPrompt } from "./wall-items";
 
-/** Loads its thumbnail once it is near the screen. */
-function Thumb({
-  item,
-  current,
-  className,
-  onPick,
-}: {
-  item: LibraryItem;
-  current?: boolean;
-  className?: string;
-  onPick: (item: LibraryItem) => void;
-}) {
-  const ref = useRef<HTMLButtonElement>(null);
+/** Loads the thumbnail once what holds it is near the screen. */
+export function useNearThumbnail<T extends HTMLElement>(item: LibraryItem) {
+  const ref = useRef<T>(null);
   const [near, setNear] = useState(false);
   const { url } = useLibraryThumbnail(item, near);
   useEffect(() => {
@@ -43,6 +33,21 @@ function Thumb({
     observer.observe(node);
     return () => observer.disconnect();
   }, [near]);
+  return { ref, url };
+}
+
+function Thumb({
+  item,
+  current,
+  className,
+  onPick,
+}: {
+  item: LibraryItem;
+  current?: boolean;
+  className?: string;
+  onPick: (item: LibraryItem) => void;
+}) {
+  const { ref, url } = useNearThumbnail<HTMLButtonElement>(item);
   return (
     <button
       ref={ref}
@@ -186,7 +191,7 @@ export function PictureStrip({
   }, [active, current]);
   if (stacks.length === 0) return null;
   return (
-    <div className="pointer-events-none absolute inset-y-0 right-4 z-20 hidden items-center pb-2 pt-14 @[44rem]:flex">
+    <div className="pointer-events-none absolute inset-y-0 right-4 z-20 hidden items-center py-2 @[44rem]:flex">
       <div
         ref={ref}
         role="toolbar"

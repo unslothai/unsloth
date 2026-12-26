@@ -23,7 +23,6 @@ export function useWallStacks(active: boolean, page: WallMedia): WallStack[] {
   const kind = useCreateView((s) => (s.everything ? null : page));
   const starred = useCreateView((s) => s.starred);
   const asked = useCreateView((s) => s.origin);
-  const query = useCreateView((s) => s.query);
   const stacked = useCreateView((s) => s.stacked);
   const origin = kind === null || kind === "image" ? asked : "all";
   return useMemo(
@@ -32,14 +31,13 @@ export function useWallStacks(active: boolean, page: WallMedia): WallStack[] {
         ? wallStacks(
             wallItems(items, {
               kind,
-              query,
               starred: starred ? favorites : null,
               origin,
             }),
-            stacked && !starred && origin === "all" && query.trim() === "",
+            stacked && !starred && origin === "all",
           )
         : NONE,
-    [active, items, favorites, kind, starred, origin, query, stacked],
+    [active, items, favorites, kind, starred, origin, stacked],
   );
 }
 

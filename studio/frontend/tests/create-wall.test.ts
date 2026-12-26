@@ -115,9 +115,6 @@ test("the wall shows generated media, newest first, with a split song as one til
     ids(wallItems(library, { starred: new Set(["video:b"]) })),
     ["video:b"],
   );
-  assert.deepEqual(ids(wallItems(library, { query: " FOX red" })), [
-    "image:a",
-  ]);
   assert.equal(wallRatio(library[0]), 2);
   assert.equal(wallRatio(library[1]), 16 / 9);
   assert.equal(wallPrompt(library[1]), "video:b");
@@ -249,8 +246,8 @@ test("settings are one list, with Advanced closed at its end", () => {
 test("a tile offers its favorite, one action and its menu, and says what its count counts", () => {
   const wall = readSrc("features/create/media-wall.tsx");
   assert.doesNotMatch(wall, /Make a video|Use this prompt/);
-  // Edit in the corner, the star to its left.
-  assert.match(wall, /bottom-2\.5 right-2\.5[\s\S]*StarPointedIcon[\s\S]*\{action && \(/);
+  // The star at the bottom left, Edit at the bottom right.
+  assert.match(wall, /bottom-2\.5 left-2\.5[\s\S]*StarPointedIcon[\s\S]*\{action && \([\s\S]*bottom-2\.5 right-2\.5/);
   assert.match(wall, /\{versions\} versions/);
 });
 

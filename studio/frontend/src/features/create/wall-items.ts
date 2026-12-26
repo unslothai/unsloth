@@ -26,20 +26,33 @@ export function wallRatio(item: LibraryItem): number {
 export const wallPrompt = (item: LibraryItem): string =>
   item.media?.prompt || item.name.replace(/\.[a-z0-9]{2,4}$/i, "");
 
-export function pastPrompts(
+/** What was made here, newest first, each prompt once. */
+export function pastPromptItems(
   items: readonly LibraryItem[],
   kind: WallMedia,
-): string[] {
-  const made = items
+): LibraryItem[] {
+  const seen = new Set<string>();
+  return items
     .filter(
       (item) =>
         wallMedia(item.id) === kind &&
         item.source === "generated" &&
         Boolean(item.media?.prompt?.trim()),
     )
-    .sort((a, b) => b.createdAt - a.createdAt);
-  return [...new Set(made.map((item) => wallPrompt(item).trim()))];
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .filter((item) => {
+      const prompt = wallPrompt(item).trim();
+      if (seen.has(prompt)) return false;
+      seen.add(prompt);
+      return true;
+    });
 }
+
+export const pastPrompts = (
+  items: readonly LibraryItem[],
+  kind: WallMedia,
+): string[] =>
+  pastPromptItems(items, kind).map((item) => wallPrompt(item).trim());
 
 const placeOf = (item: LibraryItem) =>
   item.media?.orderAt ?? item.createdAt / 1000;
@@ -49,17 +62,14 @@ export function wallItems(
   items: readonly LibraryItem[],
   {
     kind = null,
-    query = "",
     starred = null,
     origin = "all",
   }: {
     kind?: WallMedia | null;
-    query?: string;
     starred?: ReadonlySet<string> | null;
     origin?: WallOrigin;
   } = {},
 ): LibraryItem[] {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const groups = new Set<string>();
   return items
     .filter((item) => {
@@ -73,9 +83,7 @@ export function wallItems(
           Boolean(item.media?.edited) !== (origin === "edits"))
       )
         return false;
-      if (words.length === 0) return true;
-      const text = `${wallPrompt(item)} ${item.name}`.toLowerCase();
-      return words.every((word) => text.includes(word));
+      return true;
     })
     .sort(
       (a, b) =>

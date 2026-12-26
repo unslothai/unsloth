@@ -41,7 +41,7 @@ for (const file of files) {
   }
   for (const value of matchAll(
     file.text,
-    /(?:dataTour|triggerDataTour|contentDataTour)="([\w-]+)"/g,
+    /(?:dataTour|triggerDataTour|contentDataTour)(?:=|: )"([\w-]+)"/g,
   )) {
     anchors.add(value);
   }

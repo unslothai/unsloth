@@ -2,10 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  Album02Icon,
+  AiMagicIcon,
   Cancel01Icon,
+  Edit03Icon,
   FlimSlateIcon,
+  GridViewIcon,
   ImageIcon,
-  Search01Icon,
+  Layers01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
@@ -27,6 +31,7 @@ import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { ASPECT_RATIOS } from "@/components/media-size-controls";
 import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
+import { Slider } from "@/components/ui/slider";
 import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
 import { useSidebar } from "@/components/ui/sidebar";
 import {
@@ -47,7 +52,7 @@ import type { GalleryKind } from "@/lib/gallery-flags";
 import {
   AiSpeechIcon,
   FilterHorizontalCircleIcon,
-  TestTubeOutlineIcon,
+  StarPointedIcon,
 } from "@/lib/hugeicons-derived";
 import { NO_SELECTION } from "@/lib/strip-selection";
 import { watchComposerClearance } from "@/lib/toast-offset";
@@ -57,9 +62,9 @@ import { EVEN_LABELS } from "./composer";
 import { TILE_HEIGHT, useCreateView } from "./create-store";
 
 const ORIGINS = [
-  { value: "all", label: "Created and edited" },
-  { value: "created", label: "Created from a prompt" },
-  { value: "edits", label: "Edits" },
+  { value: "all", label: "Created and edited", icon: ImageIcon },
+  { value: "created", label: "Created from a prompt", icon: AiMagicIcon },
+  { value: "edits", label: "Edits", icon: Edit03Icon },
 ] as const;
 
 /** The model picker's place at the top left; a phone keeps it in the prompt bar. */
@@ -129,7 +134,7 @@ function MediaSwitch({
             aria-current={on ? "page" : undefined}
             onClick={() => (on ? onHome?.() : void navigate({ to }))}
             className={cn(
-              "relative flex shrink-0 items-center gap-1.5 rounded-full px-4 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring @max-[52rem]:px-3",
+              "relative flex shrink-0 items-center gap-1.5 rounded-full px-4 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring @max-[44rem]:px-3",
               on
                 ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground",
@@ -138,7 +143,7 @@ function MediaSwitch({
             {on && <SegmentedPill group="create-media" />}
             <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
             <span
-              className={on ? "@max-[30rem]:hidden" : "@max-[52rem]:hidden"}
+              className={on ? "@max-[30rem]:hidden" : "@max-[44rem]:hidden"}
             >
               {label}
             </span>
@@ -153,22 +158,28 @@ function TileSize() {
   const tileHeight = useCreateView((s) => s.tileHeight);
   const setTileHeight = useCreateView((s) => s.setTileHeight);
   return (
-    <label className="flex items-center gap-3 px-3 py-2 text-ui-13">
+    <div
+      // The menu would take the arrows for its own entries.
+      onKeyDown={(event) =>
+        event.key.startsWith("Arrow") && event.stopPropagation()
+      }
+      className="flex h-9 items-center gap-2.5 px-2.5 text-ui-13"
+    >
+      <HugeiconsIcon
+        icon={GridViewIcon}
+        strokeWidth={1.75}
+        className="size-icon shrink-0"
+      />
       Size
-      <input
-        type="range"
-        aria-label="Tile size"
+      <Slider
+        aria-label="Picture size"
         min={TILE_HEIGHT.min}
         max={TILE_HEIGHT.max}
-        value={tileHeight}
-        onChange={(event) => setTileHeight(Number(event.target.value))}
-        // The menu would take the arrows for its own entries.
-        onKeyDown={(event) =>
-          event.key.startsWith("Arrow") && event.stopPropagation()
-        }
-        className="h-1 min-w-0 flex-1 cursor-pointer accent-foreground"
+        value={[tileHeight]}
+        onValueChange={([next]) => setTileHeight(next)}
+        className="ml-1 min-w-0 flex-1"
       />
-    </label>
+    </div>
   );
 }
 
@@ -187,7 +198,7 @@ function WallFilter() {
       type="button"
       title="Show all results"
       onClick={showNew}
-      className="create-pop flex h-[calc(38px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5 rounded-full bg-control-accent/15 pl-3.5 pr-3 text-ui-13 font-medium text-foreground outline-none hover:bg-control-accent/25 focus-visible:ring-2 focus-visible:ring-ring"
+      className="create-pop flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 @max-[40rem]/header:hidden items-center gap-1.5 rounded-full bg-control-accent/15 pl-3.5 pr-3 text-ui-13 font-medium text-foreground outline-none hover:bg-control-accent/25 focus-visible:ring-2 focus-visible:ring-ring"
     >
       {shown.join(", ")}
       <HugeiconsIcon
@@ -199,49 +210,8 @@ function WallFilter() {
   );
 }
 
-function WallSearch() {
-  const query = useCreateView((s) => s.query);
-  const setQuery = useCreateView((s) => s.setQuery);
-  return (
-    <label
-      className={cn(
-        BAR_SURFACE,
-        "mr-auto flex min-w-0 max-w-[calc(1040px*var(--ui-space-scale,1))] flex-1 items-center gap-2.5 pl-4 pr-1.5 text-ui-14 focus-within:border-ring dark:focus-within:border-ring",
-      )}
-    >
-      <HugeiconsIcon
-        icon={Search01Icon}
-        strokeWidth={1.75}
-        className="size-4 shrink-0 text-muted-foreground"
-      />
-      <input
-        type="search"
-        aria-label="Search results"
-        placeholder="Search"
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-        onKeyDown={(event) => event.key === "Escape" && setQuery("")}
-        className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
-      />
-      <button
-        type="button"
-        aria-label="Clear search"
-        onClick={() => setQuery("")}
-        className={cn(
-          "flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-          query === "" && "invisible",
-        )}
-      >
-        <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
-      </button>
-    </label>
-  );
-}
-
-const BAR_SURFACE =
-  "h-[calc(38px*var(--ui-space-scale,1))] rounded-full border border-border dark:border-transparent dark:bg-wash-5";
-const BAR_BUTTON =
-  "grid h-full w-[calc(38px*var(--ui-space-scale,1))] cursor-pointer place-items-center rounded-full text-foreground/85 outline-none transition-colors hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-wash-10";
+const HEADER_CIRCLE =
+  "grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full border border-border text-nav-fg outline-none transition-colors hover:bg-nav-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-foreground aria-pressed:bg-nav-surface-hover aria-pressed:text-foreground dark:border-transparent dark:bg-wash-5";
 
 function WallMenu({ kind }: { kind: MediaRailKind }) {
   const {
@@ -261,20 +231,31 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     <StripMenu
       active={true}
       noun={everything ? "media" : (page?.all ?? "media")}
+      narrowed={starred || origin !== "all"}
       shelf={shelf}
       filter={origin}
       filters={kind === "images" || everything ? ORIGINS : []}
       onFilter={setOrigin}
-      stacked={stacked}
-      onStacked={setStacked}
       toggles={[
         {
           label: "Favorites only",
+          icon: StarPointedIcon,
           checked: starred,
           onChange: setStarred,
         },
+        ...(kind === "images" || everything
+          ? [
+              {
+                label: "Group edits",
+                icon: Layers01Icon,
+                checked: stacked,
+                onChange: setStacked,
+              },
+            ]
+          : []),
         {
-          label: `Show ${page?.others} too`,
+          label: `Include ${page?.others}`,
+          icon: Album02Icon,
           checked: everything,
           onChange: setEverything,
         },
@@ -283,7 +264,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       onOpenArchive={() =>
         useSettingsDialogStore.getState().openArchivedMedia(shelf)
       }
-      buttonClassName={BAR_BUTTON}
+      buttonClassName={HEADER_CIRCLE}
     >
       <TileSize />
     </StripMenu>
@@ -295,23 +276,20 @@ function SettingsButton() {
   const setOpen = useCreateView((s) => s.setPanelOpen);
   const label = open ? "Hide settings" : "Show settings";
   return (
-    <Tooltip>
+    // Keyed, so the tooltip of the button just clicked does not carry over.
+    <Tooltip key={label}>
       <TooltipTrigger asChild={true}>
         <button
           type="button"
           aria-label={label}
           aria-pressed={open}
           onClick={() => setOpen(!open)}
-          className={cn(
-            BAR_BUTTON,
-            open &&
-              "bg-foreground text-background hover:bg-foreground hover:text-background hover:opacity-90",
-          )}
+          className={HEADER_CIRCLE}
         >
           <HugeiconsIcon
             icon={FilterHorizontalCircleIcon}
             strokeWidth={1.75}
-            className="size-5"
+            className="size-icon"
           />
         </button>
       </TooltipTrigger>
@@ -322,39 +300,38 @@ function SettingsButton() {
   );
 }
 
-/** Over the results: search, what they show, then the panel that opens at their side. */
-export function WallBar({
+/** At the end of the top bar: what the results show, then the settings, which take their button with them when open. */
+export function WallControls({
   kind,
   wall = true,
-  className,
+  settings = true,
 }: {
   kind: MediaRailKind;
-  /** Off while a tool covers the results: only the settings stay. */
+  /** Off while a tool covers the results. */
   wall?: boolean;
-  className?: string;
+  settings?: boolean;
 }) {
+  const open = useCreateView((s) => s.panelOpen);
   return (
-    <div
-      className={cn(
-        "relative z-30 flex shrink-0 items-center justify-end gap-2 pl-[calc(var(--tool-rail,0px)+1.5rem)] pr-6 pb-2 pt-1.5 max-sm:px-3",
-        className,
-      )}
-    >
+    <>
       {wall && (
         <>
-          <WallSearch />
           <WallFilter />
+          <WallMenu kind={kind} />
         </>
       )}
-      <div className={cn(BAR_SURFACE, "flex shrink-0 items-stretch")}>
-        {wall && <WallMenu kind={kind} />}
-        <SettingsButton />
-      </div>
-    </div>
+      {settings && !open && <SettingsButton />}
+    </>
   );
 }
 
-/** The model, what to make, then training. `onHome` is set while something else covers the results. */
+// Shared with the panel's title row, so its button lands on the bar's.
+const HEADER_TOP = "var(--studio-chat-header-padding-top,11px)";
+const HEADER_HEIGHT = "var(--studio-chat-header-height,48px)";
+const HEADER_RIGHT =
+  "var(--thread-scrollbar-gutter,10px) + 0.5rem*var(--ui-space-scale,1) + var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px))";
+
+/** The model, what to make, then the page's own controls. `onHome` is set while something else covers the results. */
 export function CreateHeader({
   kind,
   model,
@@ -369,33 +346,45 @@ export function CreateHeader({
   children?: ReactNode;
 }) {
   const { isMobile, pinned } = useSidebar();
+  const backButton = back && onHome && (
+    <HeaderButton
+      label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
+      icon={ChevronLeftStandardIcon}
+      onClick={onHome}
+    />
+  );
   return (
     <div
-      className={cn(
-        "pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)] items-start gap-3 pt-[var(--studio-chat-header-padding-top,11px)] @max-[44rem]:gap-1.5",
-        "pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
-        isMobile
-          ? "grid-cols-[auto_minmax(max-content,1fr)] pl-12"
-          : !pinned && isTauri
-            ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
-            : "pl-4",
-      )}
+      style={{ height: HEADER_HEIGHT }}
+      className="pointer-events-none relative z-40 shrink-0 @container/header @min-[56rem]/page:mr-[min(var(--media-rail-width,376px),var(--create-panel-cap,0px))]"
     >
-      {!isMobile && (
-        <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 justify-self-start">
-          {back && onHome && (
-            <HeaderButton
-              label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
-              icon={ChevronLeftStandardIcon}
-              onClick={onHome}
-            />
-          )}
-          {model}
+      <div
+        style={{
+          paddingTop: HEADER_TOP,
+          paddingRight: `calc(${HEADER_RIGHT})`,
+        }}
+        className={cn(
+          "grid grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)] items-start gap-3 @max-[44rem]:gap-1.5",
+          isMobile
+            ? "grid-cols-[auto_minmax(max-content,1fr)] pl-12"
+            : !pinned && isTauri
+              ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
+              : "pl-4",
+        )}
+      >
+        {!isMobile && (
+          <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 justify-self-start">
+            {backButton}
+            {model}
+          </div>
+        )}
+        <div className="pointer-events-auto flex min-w-0 items-center gap-1">
+          {isMobile && backButton}
+          <MediaSwitch kind={kind} onHome={onHome} />
         </div>
-      )}
-      <MediaSwitch kind={kind} onHome={onHome} />
-      <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-1 justify-self-end">
-        {children}
+        <div className="pointer-events-auto flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-2 justify-self-end">
+          {children}
+        </div>
       </div>
     </div>
   );
@@ -426,44 +415,6 @@ function HeaderButton({
         {label}
       </TooltipContent>
     </Tooltip>
-  );
-}
-
-const HEADER_PILL =
-  "ml-1 flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring @max-[56rem]:px-2.5";
-
-export function TrainButton({
-  label = "Train",
-  title,
-  onClick,
-  pressed,
-}: {
-  label?: string;
-  title: string;
-  onClick: () => void;
-  pressed?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      title={title}
-      aria-label={title}
-      aria-pressed={pressed}
-      onClick={onClick}
-      className={cn(
-        HEADER_PILL,
-        pressed
-          ? "bg-foreground text-background"
-          : "bg-control-accent/15 text-foreground ring-1 ring-inset ring-control-accent/35 hover:bg-control-accent/25",
-      )}
-    >
-      <HugeiconsIcon
-        icon={TestTubeOutlineIcon}
-        strokeWidth={1.75}
-        className={cn("size-4", !pressed && "text-control-accent")}
-      />
-      <span className="@max-[56rem]:hidden">{label}</span>
-    </button>
   );
 }
 
@@ -688,6 +639,12 @@ export function CreatePanel({
   }, [rail.scale]);
   const max = Math.min(rail.max, cap);
   const width = Math.min(rail.width, max);
+  useLayoutEffect(() => {
+    const page = ref.current?.closest<HTMLElement>(`[${MEDIA_RAIL_ROOT_ATTR}]`);
+    if (!page || !open) return;
+    page.style.setProperty("--create-panel-cap", `${max * rail.scale}px`);
+    return () => void page.style.removeProperty("--create-panel-cap");
+  }, [open, max, rail.scale]);
   return (
     <>
       {open && (
@@ -705,12 +662,15 @@ export function CreatePanel({
         data-tour={tour}
         data-testid="create-panel"
         hidden={!open}
-        style={{ maxWidth: `${max * rail.scale}px` }}
+        style={{
+          maxWidth: `${max * rail.scale}px`,
+          marginTop: `calc(-1*${HEADER_HEIGHT})`,
+        }}
         className={cn(
-          "relative w-[var(--media-rail-width,376px)] shrink-0 pb-4 pr-4 pt-1.5",
+          "relative z-50 w-[var(--media-rail-width,376px)] shrink-0 pb-2 pr-(--panel-edge) pt-(--panel-top) [--panel-edge:0.5rem] [--panel-top:0.25rem]",
           // Over the results where it cannot sit beside them, and all there is on a phone.
-          "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0 @max-[56rem]:z-30",
-          "@max-[44rem]:inset-0 @max-[44rem]:w-full @max-[44rem]:!max-w-none @max-[44rem]:bg-background @max-[44rem]:p-0",
+          "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0",
+          "@max-[44rem]:inset-0 @max-[44rem]:w-full @max-[44rem]:!max-w-none @max-[44rem]:bg-background @max-[44rem]:p-0 @max-[44rem]:[--panel-edge:0px] @max-[44rem]:[--panel-top:0px]",
           open ? "flex items-start" : "hidden",
         )}
       >
@@ -740,25 +700,18 @@ export function CreatePanel({
             className="inset-y-7 @max-[56rem]:hidden after:inset-y-auto after:left-1.5 after:top-1/2 after:h-9 after:w-1 after:-translate-y-1/2 after:rounded-full after:opacity-0 after:transition-opacity hover:after:bg-muted-foreground/50 hover:after:opacity-100 focus-visible:after:opacity-100 data-dragging:after:bg-muted-foreground data-dragging:after:opacity-100"
           />
           <div className="create-rise flex max-h-full min-w-0 flex-1 flex-col overflow-hidden rounded-[28px] bg-card/50 ring-1 ring-inset ring-border/60 @max-[56rem]:bg-card @max-[56rem]:shadow-2xl @max-[44rem]:h-full @max-[44rem]:rounded-none @max-[44rem]:bg-transparent @max-[44rem]:shadow-none @max-[44rem]:ring-0">
-            <div className="flex shrink-0 items-center gap-2 px-6 pt-4 pb-1">
+            <div
+              style={{
+                paddingTop: `calc(${HEADER_TOP} - var(--panel-top))`,
+                paddingRight: `calc(${HEADER_RIGHT} - var(--panel-edge))`,
+              }}
+              className="flex shrink-0 items-center gap-2 pb-1 pl-6"
+            >
               <h2 className="min-w-0 flex-1 truncate font-heading text-lg font-medium">
                 {title}
               </h2>
               {action}
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Close settings"
-                onClick={() => setOpen(false)}
-                className="-mr-2 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-              >
-                <HugeiconsIcon
-                  icon={Cancel01Icon}
-                  strokeWidth={1.75}
-                  className="size-icon"
-                />
-              </Button>
+              <SettingsButton />
             </div>
             {children}
           </div>
