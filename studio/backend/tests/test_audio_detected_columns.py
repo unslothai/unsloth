@@ -69,8 +69,6 @@ def test_exact_names_and_explicit_mapping_are_unchanged():
     ],
 )
 def test_named_columns_resolve_without_reading_a_clip(columns, expected):
-    """The first clip can be damaged, and reading its row would then end the run."""
-
     class Unreadable:
         column_names = columns
 

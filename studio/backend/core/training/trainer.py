@@ -1736,8 +1736,7 @@ class UnslothTrainer:
         encode_row,
         writer_batch_size: int = 100,
     ):
-        """On-disk rows from ``encode_row(example, text, audio_array)``, which returns None to skip a row. Rows
-        without text or audio and rows that cannot be read or encoded are skipped too."""
+        """Encode rows with ``encode_row(example, text, audio_array)``; a None result skips the row."""
         self._update_progress(status_message = f"{status}...")
         rows = self._audio_rows(writer_batch_size)
         skipped = 0
@@ -1749,7 +1748,7 @@ class UnslothTrainer:
 
             row = None
             try:
-                # Reading the row opens the clip, so a damaged file raises here.
+                # Opens the clip, so a damaged file raises here.
                 example = dataset[idx]
                 text, audio = example.get(text_col), example.get(audio_col)
                 audio_array = audio["array"] if text and audio is not None else None
@@ -3183,7 +3182,6 @@ class UnslothTrainer:
 
             input_ids = input_ids[:max_length]
 
-            # Labels = input_ids (no masking; Orpheus trains full sequence)
             labels = list(input_ids)
             attention_mask = [1] * len(input_ids)
 
@@ -3631,7 +3629,7 @@ class UnslothTrainer:
                 encode_row,
                 writer_batch_size = 8,
             )
-            # As Python lists, the 240,000 or more floats of a row take 30 ms to rebuild on every read.
+            # Python lists would rebuild 240,000 floats on every read.
             return rows.with_format("numpy", columns = ["input_features"], output_all_columns = True)
 
         train_data = process_split(dataset, "train")

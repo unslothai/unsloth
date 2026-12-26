@@ -245,5 +245,4 @@ def test_the_codec_is_freed_when_no_row_survives(monkeypatch):
         monkeypatch = monkeypatch,
     )
     assert result[0][0] == "raised"
-    # Once to the encoding device, once back to the host.
     assert events.count(("codec_to", "cpu")) == 2

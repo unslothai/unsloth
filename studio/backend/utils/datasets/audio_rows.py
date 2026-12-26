@@ -86,7 +86,6 @@ def resolve_audio_columns(dataset, custom_format_mapping: dict = None) -> dict:
 
 
 def require_audio_columns(dataset, custom_format_mapping, label: str) -> tuple:
-    """(audio, text, speaker) columns; raises when the audio or text one is missing, speaker may be None."""
     resolved = resolve_audio_columns(dataset, custom_format_mapping)
     audio_col, text_col = resolved["audio_col"], resolved["text_col"]
     if not audio_col or not text_col:

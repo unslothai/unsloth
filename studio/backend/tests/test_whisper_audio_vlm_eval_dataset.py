@@ -597,8 +597,6 @@ def test_whisper_eval_split_whose_rows_are_all_skipped_warns(audio_trainer):
 
 
 class _DamagedClips(_FakeAudioDataset):
-    """Reading a damaged clip raises from __getitem__, as the Audio feature does."""
-
     def __init__(self, texts, damaged):
         super().__init__(texts)
         self._damaged = damaged
@@ -638,7 +636,6 @@ def test_whisper_eval_split_of_damaged_clips_warns_with_the_cause(audio_trainer)
 
 
 def test_whisper_rows_stay_on_disk_and_read_back_as_float32(audio_trainer):
-    """One row is 1 MB or more of features, so a list of them grows host RAM with the dataset."""
     np = pytest.importorskip("numpy")
     features = np.arange(80 * 3000, dtype = np.float32).reshape(80, 3000)
     audio_trainer.tokenizer = types.SimpleNamespace(

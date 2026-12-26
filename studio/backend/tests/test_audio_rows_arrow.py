@@ -180,9 +180,7 @@ def csm_trainer(monkeypatch):
         (11, {"bad": (3, 9)}, [0, 1, 2, 4, 5, 6, 7, 8, 10]),
         # A stop during the fifth clip still keeps that clip's row.
         (11, {"stop_after": 5}, [0, 1, 2, 3, 4]),
-        # A clip that cannot be read is skipped too.
         (4, {"damaged": (0, 2)}, [1, 3]),
-        # The chat template renders a null transcript as the text "None".
         (4, {"texts": {1: None, 2: ""}}, [0, 3]),
     ],
 )

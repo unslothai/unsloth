@@ -624,7 +624,6 @@ SPEAKER_COLUMNS = ("source", "speaker", "speaker_id")
 
 
 def first_column_named(columns, *name_groups):
-    """The first column, ignoring case, whose name is in the earliest group that has a match."""
     for names in name_groups:
         for column in columns:
             if column.lower() in names:
