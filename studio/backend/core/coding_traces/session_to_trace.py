@@ -452,7 +452,11 @@ def _prune(chain: list[dict], warnings: list[TraceWarning]) -> list[dict]:
     meta = [_as_dict(m.get("metadata")) for m in chain]
     assistant = [m.get("role") not in ("user", "system") for m in chain]
     refused = [a and d.get("anthropicRefusal") is True for d, a in zip(meta, assistant)]
-    reasons = [_as_dict(d.get("incomplete")).get("reason") for d in meta]
+    reasons = [
+        _as_dict(d.get("incomplete")).get("reason")
+        or ("cancelled" if d.get("researchStatus") == "cancelled" else None)
+        for d in meta
+    ]
     stopped = [isinstance(r, str) and r in _STOP_LABELS for r in reasons]
     dropped = [
         r or (a and not s and _abandoned(m))
