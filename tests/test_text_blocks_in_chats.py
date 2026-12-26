@@ -99,6 +99,7 @@ def test_rows_prepared_with_lost_text_are_prepared_again():
     both = NATIVE.replace("b.text or ''", "b.text or b.value")
     bodies = {**STRINGS_ONLY, "loses value": NATIVE, "reads both": both}
     marked = {name for name, b in bodies.items() if "_unsloth_text_blocks" in vars(_tokenizer(b))}
+    # Qwen2.5 stopped, so there is nothing to prepare again.
     assert marked == {"qwen3", "llama 3", "loses value"}
 
 

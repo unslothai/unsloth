@@ -24,6 +24,7 @@ def _make_fake_xpu(
     mem_get_info: str = "ok",  # "ok" | "raise" | "absent"
     is_initialized: bool = False,
 ):
+    """mem_get_info "raise": Arc B580 / Lunar Lake."""
     total_bytes = int(total_gb * 1024**3)
     used_bytes = int(used_gb * 1024**3)
     calls = {"synchronize": 0, "empty_cache": 0}

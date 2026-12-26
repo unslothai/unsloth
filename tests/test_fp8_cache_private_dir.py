@@ -116,7 +116,7 @@ def test_our_own_artifact_is_still_reused(shared_tmp):
         root, "model-fp8-row-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
     )
     os.mkdir(artifact, 0o700)
-    for file in ("config.json", "model.safetensors"):
+    for file in ("config.json", "model.safetensors"):  # a copy without them is converted again
         open(os.path.join(artifact, file), "w").close()
     first = _quantize(name)
     assert first == artifact

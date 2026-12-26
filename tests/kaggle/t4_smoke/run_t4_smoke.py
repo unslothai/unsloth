@@ -1163,6 +1163,7 @@ def reference_failures(verdict: dict, rel_tol: float) -> list[str]:
         return [f"metrics outside +/-{rel_tol:.0%} of the reference: " f"{verdict['deviations']}"]
     if verdict["status"] == "length_mismatch":
         return ["reference has a different number of logged steps: nothing was compared"]
+    # Fatal: an uncomparable reference looks like cover and is not.
     if verdict["status"] in (
         "step_count_mismatch",
         "reference_step_count_unknown",

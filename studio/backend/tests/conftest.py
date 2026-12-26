@@ -297,6 +297,7 @@ def _dspark_auto_build_gate_open(request):
 
 @pytest.fixture(autouse = True)
 def _no_compile_answer_left_by_another_test():
+    """Cached per process: a test posing as Windows would answer for all later ones."""
     module = sys.modules.get("core.inference.diffusion_speed")
     forget = getattr(getattr(module, "torch_compile_runtime_available", None), "cache_clear", None)
     if forget is not None:

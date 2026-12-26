@@ -12,10 +12,11 @@ import torch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cp_tp_rl_worker.py")
+# Up to three training runs per test exceed CI's 330 s on a busy runner.
 pytestmark = pytest.mark.timeout(900)
 LAYERS = 2
 _MOE = ("mm:gemma4_moe", "mm:qwen4_moe", "mm:qwen4_exp", "nemochonk", "deepseek_v41")
-# (one process, each cp rank) compiled layers; None: not compared.
+# (one process, each cp rank) compiled layers; None: not compared. Qwen4 cp skips 2 of 3 layers.
 COMPILED = {
     "mm:qwen4_moe": (3, 1),
     "mm:qwen4_exp": (3, 1),
@@ -161,6 +162,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
                 )
         if kind != "grpo":
             if run.get("args", {}).get("packing"):
+                # Context parallel cuts packed rows as one long row.
                 assert 0 < max(res["seen"]) < batch * max(one["seen"]) // cp
             elif dp == 1:
                 # DeepSeek-V4.1 shards hold whole token pairs.
@@ -168,6 +170,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
                 shards = {-(-n // (cp * align)) * align for n in one["seen"]}
                 assert res["seen"] == sorted(shards), (rank, res["seen"])
         else:
+            # Half of 3 + 8 tokens.
             assert res["seen"] and max(res["seen"]) <= 6, (rank, res["seen"])
             assert res["generated"] == [batch // cp] * 2, (rank, res["generated"])
             assert res["rewarded"] == [batch] * 2, (rank, res["rewarded"])

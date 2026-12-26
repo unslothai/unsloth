@@ -157,7 +157,7 @@ def arm_of(cell_id: str) -> str:
 
 
 def rung_of(cell_id: str) -> str:
-    """A null control has its own output directory."""
+    """A null control is its own output directory, so floors are scoped by rung."""
     return cell_id.split(".", 1)[0]
 
 
@@ -206,6 +206,7 @@ def collect(
     select: Optional[set] = None,
     require_complete: bool = False,
 ) -> dict:
+    # Rung and session stay in the key, or rungs overwrite and sessions mix.
     out: dict[tuple, dict] = collections.defaultdict(dict)
     attempted = missing = 0
     dropped_incomplete = 0
@@ -539,6 +540,7 @@ def behaviour_report(
 def visible_unstable_set(null_paths: list[Path] | None) -> frozenset[tuple[str, str]]:
     if not null_paths:
         return frozenset()
+    # Finished cells only, or one match can reach min_observations.
     results, _got = compare_all_with(
         null_paths, P.compare_visible, "visible", require_complete = True
     )
@@ -952,6 +954,7 @@ def unstable_set(paths: list[Path] | None) -> tuple[frozenset, dict, dict]:
     checks = P.cross_check(
         P.derive_unstable([(a, r) for a, _s, _c, r in results]), UNSTABLE_ACTIONS
     )
+    # Union: an unreachable action must not flip from unstable to stable.
     return frozenset(measured) | frozenset(UNSTABLE_ACTIONS), derived, checks
 
 

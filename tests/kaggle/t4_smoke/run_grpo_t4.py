@@ -134,6 +134,7 @@ def build_dataset(rows: list[dict]):
 
 
 def train(args, report: dict | None = None) -> dict:
+    """Write facts to report early so a crash cannot erase them."""
     import torch
     from unsloth import FastLanguageModel
 

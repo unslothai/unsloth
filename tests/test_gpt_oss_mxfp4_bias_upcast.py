@@ -47,6 +47,7 @@ def test_quantized_experts_get_fp32_biases(dense_guard):
     code = _registered()[dense_guard]
     packed = _experts(_PackedParam(torch.zeros(2, 4, dtype = torch.uint8), requires_grad = False))
     assert _run(code, packed) == (torch.float32, torch.float32)
+    # Mxfp4GptOssExperts holds a triton_kernels tensor, not a Parameter.
     native = _experts(None)
     native.gate_up_proj = object()
     assert _run(code, native) == (torch.float32, torch.float32)

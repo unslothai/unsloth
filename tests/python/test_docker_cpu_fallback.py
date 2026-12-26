@@ -18,6 +18,7 @@ _BASE_DF = os.path.join(_DOCKER, "Dockerfile")
 _ENTRYPOINT = os.path.join(_DOCKER, "entrypoint.sh")
 
 
+# Git Bash breaks on path translation and the exec bit.
 _posix_shell = pytest.mark.skipif(
     os.name != "posix" or shutil.which("bash") is None,
     reason = "POSIX shell required",

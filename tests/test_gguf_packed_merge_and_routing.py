@@ -335,6 +335,7 @@ def test_a_compiled_layer_on_untraced_zoo_kernels_is_never_measured_below_what_i
 
 @pytest.mark.parametrize("warm_at", (None, "start", "end"))
 def test_a_warm_dequant_cache_turns_the_planner_correction_off(warm_at, monkeypatch):
+    # A cached weight was allocated before the measurement.
     from unsloth.models import _utils
     from unsloth.kernels import dequant_cache
 

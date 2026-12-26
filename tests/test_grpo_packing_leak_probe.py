@@ -420,6 +420,7 @@ def test_a_failed_check_still_stops_the_prefix_grouper_with_packing_off(monkeypa
 
 
 def test_a_blocked_model_votes_too(monkeypatch):
+    # The other ranks wait in the same all-reduce.
     from unsloth import _packed_rows
 
     votes = []

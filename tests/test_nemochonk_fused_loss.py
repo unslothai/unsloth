@@ -97,6 +97,7 @@ def _script():
         result["hidden"] = list(model(input_ids = ids, logits_to_keep = 5).logits.shape)
         del os.environ["UNSLOTH_RETURN_HIDDEN_STATES"]
 
+    # A pipeline's last stage has its own loss; the compiled copy must find it.
     stage = types.SimpleNamespace(loss_scaler = None)
     type(model).forward.__globals__["_pipeline_stage"] = lambda model: stage
     pp_native._fused_stage_loss = lambda *args: torch.tensor(3.0)

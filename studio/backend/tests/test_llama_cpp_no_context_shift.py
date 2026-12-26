@@ -99,6 +99,7 @@ def test_flash_attention_drops_its_value_only_for_a_boolean_build():
     boolean_form = "-fa, --flash-attn                 enable flash attention"
     assert llama_cpp_module.LlamaCppBackend._flash_attn_takes_value(value_form) is True
     assert llama_cpp_module.LlamaCppBackend._flash_attn_takes_value(boolean_form) is False
+    # Fail open: the pinned prebuilt is the value form.
     assert llama_cpp_module.LlamaCppBackend._flash_attn_takes_value("-m, --model FNAME") is True
     assert llama_cpp_module.LlamaCppBackend._flash_attn_takes_value("") is True
 

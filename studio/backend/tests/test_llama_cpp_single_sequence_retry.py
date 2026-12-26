@@ -156,7 +156,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
             continue
         others = [t for t in terms if t != "_startup_crashed"]
         if all(t.startswith("self._is_") for t in others):
-            continue
+            continue  # a crash classifier, not a retry
         if others in (["_grow_plain"], ["_grow_plain or _lend_now"]):
             # The #23953 plan revert is not a --fit rung.
             plan_reverts.append(node.lineno)

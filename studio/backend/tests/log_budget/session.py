@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+# path -> (period_seconds, provenance)
 IDLE_POLLS: dict[str, tuple[float, str]] = {
     "/api/auth/status": (5.0, "measured"),
     "/api/inference/monitor": (5.0, "measured"),
@@ -56,6 +57,7 @@ BUSY_POLLS: dict[str, tuple[float, str]] = {
     "/api/hub/gguf-download-progress": (1.0, "declared"),
     "/api/hub/transport-status": (1.0, "declared"),
     "/api/inference/load-progress": (1.0, "declared"),
+    # Suppressed so watching a log cannot append to it.
     "/api/settings/debug/logs": (3.0, "declared"),
     "/api/settings/debug/logs/sources": (3.0, "declared"),
     "/api/chat/threads/{id}": (0.5, "measured"),
