@@ -289,7 +289,8 @@ function PartTile({
       >
         <span
           data-move={part.move}
-          className="idea-tile absolute inset-0 transition-transform duration-300 ease-out group-hover/part:scale-105 motion-reduce:transition-none"
+          // Past the tile, so the pictures next to it on the sheet never show at its edges.
+          className="idea-tile absolute -inset-[3%]"
           style={{
             backgroundImage: `url(${tiles})`,
             backgroundSize: `${SHEET.columns * 100}% ${SHEET.rows * 100}%`,
@@ -297,6 +298,7 @@ function PartTile({
             filter: part.tint,
           }}
         />
+        <span className="absolute inset-0 bg-black opacity-0 transition-opacity group-hover/part:opacity-25" />
         {part.icon && (
           <span className="absolute inset-0 grid place-items-center">
             <span className="grid size-8 place-items-center rounded-full bg-black/45 text-white backdrop-blur-sm">
@@ -371,26 +373,32 @@ function PromptParts({
             Common changes
           </p>
         )}
-        {leaves && (
-          <p className="shrink-0 px-1 text-ui-12 text-muted-foreground max-sm:hidden">
-            Opens Edit
-          </p>
-        )}
-        {!group.many && (
-          <Button
-            type="button"
-            variant="ghost"
-            className="h-8 gap-1.5 rounded-full px-3 text-ui-13 font-medium text-muted-foreground hover:text-foreground"
-            title="Pick one of each"
-            onClick={() => setPrompt(shuffleParts(prompt, groups))}
-          >
-            <HugeiconsIcon
-              icon={DiceFaces05Icon}
-              strokeWidth={1.75}
-              className="size-4"
-            />
-            Surprise me
-          </Button>
+        {(leaves || !group.many) && (
+          <span className="relative flex shrink-0 items-center">
+            {leaves && (
+              <span className="absolute inset-0 grid place-items-center text-ui-12 text-muted-foreground">
+                Opens Edit
+              </span>
+            )}
+            {/* Keeps its room, so the tabs stay where they are. */}
+            <Button
+              type="button"
+              variant="ghost"
+              className={cn(
+                "h-8 gap-1.5 rounded-full px-3 text-ui-13 font-medium text-muted-foreground hover:text-foreground",
+                leaves && "invisible",
+              )}
+              title="Pick one of each"
+              onClick={() => setPrompt(shuffleParts(prompt, groups))}
+            >
+              <HugeiconsIcon
+                icon={DiceFaces05Icon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+              Surprise me
+            </Button>
+          </span>
         )}
       </div>
       <div className="grid grid-cols-4 gap-x-2 gap-y-2.5">
