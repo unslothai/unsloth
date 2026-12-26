@@ -112,3 +112,56 @@ def test_nvidia_starts_without_the_folder(tmp_path, monkeypatch, platform, card,
     monkeypatch.setattr(sys, "platform", platform)
     env = _child_env(tmp_path, monkeypatch, names = (card,), weights_gb = 12)
     assert env.get(_DIR) == ("the-folder" if on else None)
+
+
+def _whisper(binary):
+    from core.inference.stt_ggml_sidecar import _whisper_server_child_env
+    return _whisper_server_child_env(binary)
+
+
+def _dictation(binary):
+    from core.inference.stt_mtmd_sidecar import _llama_server_child_env
+    return _llama_server_child_env(binary)
+
+
+def _embeddings(binary, use_gpu = True):
+    from core.rag.embed_llama_server import LlamaServerBackend
+
+    server = LlamaServerBackend.__new__(LlamaServerBackend)
+    server._arch_gated_gpu_ids = lambda _binary: []
+    return server._build_env(binary, use_gpu = use_gpu)
+
+
+@pytest.mark.parametrize("server", [_whisper, _dictation, _embeddings])
+@pytest.mark.parametrize("lib", _REAL)
+@pytest.mark.parametrize(
+    "vendors, marker, on",
+    [
+        ({"amd"}, True, True),
+        ({"intel"}, True, True),
+        (None, True, True),
+        ({"nvidia"}, True, False),
+        ({"nvidia", "amd"}, True, False),
+        ({"amd"}, False, False),  # an older build
+    ],
+)
+def test_the_helper_servers_share_chats_folder(
+    tmp_path, monkeypatch, server, lib, vendors, marker, on
+):
+    from utils import llama_cpp_path_settings as settings
+
+    monkeypatch.setattr(storage_roots, "cache_root", lambda: tmp_path / "cache")
+    monkeypatch.setattr(settings, "host_gpu_vendors", lambda **_: vendors)
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv(_DIR, raising = False)
+    monkeypatch.delenv(_SWITCH, raising = False)
+    binary = tmp_path / "llama-server"
+    binary.write_bytes(b"x")
+    (tmp_path / lib).write_bytes(_REAL[lib] if marker else b"x\0")
+    got = server(str(binary)).get(_DIR)
+    assert got == (str(tmp_path / "cache" / "vulkan-kernels") if on else None)
+
+
+def test_an_embedding_server_on_the_cpu_gets_no_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_vulkan_kernel_cache_dir", lambda env, binary: "the-folder")
+    assert _DIR not in _embeddings(str(tmp_path / "llama-server"), use_gpu = False)

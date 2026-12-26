@@ -185,8 +185,8 @@ def is_available() -> bool:
 
 
 def _llama_server_child_env(binary: str) -> dict:
-    from core.inference.llama_cpp import LlamaCppBackend
-    return LlamaCppBackend._llama_server_env_for_binary(binary)
+    from core.inference.llama_cpp import LlamaCppBackend, keep_vulkan_kernels
+    return keep_vulkan_kernels(LlamaCppBackend._llama_server_env_for_binary(binary), binary)
 
 
 def ensure_engine_available() -> str:

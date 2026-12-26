@@ -12797,6 +12797,15 @@ def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> O
         return None
 
 
+def keep_vulkan_kernels(env: dict[str, str], binary: Optional[str]) -> dict[str, str]:
+    """Gives a helper server (speech, embeddings, decisions) chat's shader folder. Not beside an NVIDIA card: see the chat launch."""
+    if folder := _vulkan_kernel_cache_dir(env, binary):
+        from utils.llama_cpp_path_settings import host_gpu_vendors
+        if "nvidia" not in (host_gpu_vendors() or ()):
+            env[_VULKAN_KERNEL_CACHE_DIR_ENV] = folder
+    return env
+
+
 def _vulkan_picked_devices(argv: Sequence[str], env: Mapping[str, str]) -> list[str]:
     main = _extra_args_main_device(argv)
     main = env.get("LLAMA_ARG_DEVICE") if main is None else main
