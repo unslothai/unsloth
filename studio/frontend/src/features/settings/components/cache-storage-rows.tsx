@@ -63,6 +63,8 @@ const CACHE_NAME_KEYS: Record<CacheKey, TranslationKey> = {
   // biome-ignore lint/style/useNamingConvention: API schema
   unsloth_compiled: "settings.resources.storage.caches.names.unslothCompiled",
   // biome-ignore lint/style/useNamingConvention: API schema
+  mlx_diffusion: "settings.resources.storage.caches.names.mlxDiffusion",
+  // biome-ignore lint/style/useNamingConvention: API schema
   hf_xet: "settings.resources.storage.caches.names.hfXet",
   // biome-ignore lint/style/useNamingConvention: API schema
   hf_assets: "settings.resources.storage.caches.names.hfAssets",
