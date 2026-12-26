@@ -80,10 +80,7 @@ def test_tensor_parallel_reads_a_packed_gguf_base_without_a_decode(monkeypatch):
         assert tuple(weight.shape) == (64, 256) and weight.ndim == 2
         assert weight.dtype == torch.float16 and weight.device.type == "meta"
         assert tp_native._logical_shape(weight, got) == (64, 256)
-        with pytest.raises(ValueError, match = "packed GGUF weights"):
-            tp_native._refuse_base(
-                "model.layers.0.self_attn.q_proj", module, weight, got, "colwise", 2
-            )
+        tp_native._refuse_base("model.layers.0.self_attn.q_proj", module, weight, got, "colwise", 2)
     assert decoded == []
     # A dense Linear still hands back its own parameter.
     dense = nn.Linear(4, 4)

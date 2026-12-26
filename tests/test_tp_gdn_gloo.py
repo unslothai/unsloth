@@ -197,7 +197,9 @@ def build(
                 p.normal_(0, 0.5)
             elif name.endswith("gate.weight") and p.ndim == 2:
                 p.normal_(0, 0.5)  # routers start at zero: spread the routing
-    if four_bit:
+    if callable(four_bit):  # another base format (test_tp_kv_low_bits_gloo.py)
+        four_bit(model)
+    elif four_bit:
         _quantize_linear_attention(model)
     if not lora:
         return model.train()
@@ -382,6 +384,14 @@ def _case_parity(
         "ref": ref,
         "tp": tp,
         "fault": fault,
+        # Packed GGUF: all but out_proj, whose stored columns mix the heads of both ranks.
+        "packed": sorted(
+            {
+                n.split(".")[-2 if ".base_layer" in n else -1]
+                for n, m in model.named_modules()
+                if "weight_packed" in m._parameters
+            }
+        ),
         "regions": sorted({r.kind for r in plan.regions}),
         "linear_regions": sum(r.kind == "linear_attention" for r in plan.regions),
         "sharded": _sharded_projections(model),
