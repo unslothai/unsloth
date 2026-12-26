@@ -863,7 +863,9 @@ export function MediaWall({
   const order = useMemo(() => items.map(({ id }) => id), [items]);
   useEffect(() => {
     if (!active) return;
-    const now = kept(picked, order);
+    // Nothing left to pick from: the bar goes too.
+    const now =
+      picked.on && order.length === 0 ? NO_SELECTION : kept(picked, order);
     if (now !== picked) setPicked(now);
   }, [active, picked, order, setPicked]);
   useEffect(
