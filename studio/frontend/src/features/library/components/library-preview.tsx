@@ -319,6 +319,7 @@ function PreviewBody({
   draft,
   onDraftChange,
   showCode,
+  startWriting,
   pageScale,
   mediaFailed,
   onMediaError,
@@ -332,6 +333,7 @@ function PreviewBody({
   draft: string | null;
   onDraftChange: (value: string) => void;
   showCode: boolean;
+  startWriting: boolean;
   pageScale: number;
   mediaFailed: boolean;
   onMediaError: () => void;
@@ -454,6 +456,7 @@ function PreviewBody({
             <textarea
               value={draft ?? text!}
               onChange={(event) => onDraftChange(event.target.value)}
+              autoFocus={startWriting}
               spellCheck={false}
               placeholder={t("library.preview.startWriting")}
               className="size-full resize-none bg-transparent px-6 pb-6 font-mono text-sm leading-relaxed outline-none"
@@ -522,10 +525,17 @@ export function LibraryPreview({
   const locale = useLocale();
   useTimeFormat();
   const [codeFor, setCodeFor] = useState<string | null>(null);
-  const showCode = item !== null && codeFor === item.id;
+  // Decided once per opening, so that a save never changes the view under the writer.
+  const [opened, setOpened] = useState<{ itemId: string; empty: boolean } | null>(null);
+  const openedEmpty = item !== null && opened?.itemId === item.id && opened.empty;
+  const showCode = item !== null && (openedEmpty || codeFor === item.id);
   const body = item ? bodyFor(item) : "none";
   const view = item ? viewFor(item, showCode) : "none";
   const itemText = useItemText(item, view === "text" || view === "web" || view === "markdown");
+  if (item && itemText.text !== null && opened?.itemId !== item.id) {
+    const empty = body === "markdown" && isEditable(item) && !itemText.truncated && !itemText.text.trim();
+    setOpened({ itemId: item.id, empty });
+  }
   const version = item && itemVersion(item);
   // Tagged with its item, so a draft never follows the preview to another file.
   const [edit, setEdit] = useState<{ itemId: string; text: string; savedAt?: number } | null>(
@@ -547,13 +557,15 @@ export function LibraryPreview({
     const next = item && text !== null ? { itemId: item.id, text } : null;
     latestEdit.current = next;
     setEdit(next);
+    if (next && openedEmpty) setCodeFor(next.itemId);
   };
   const [saving, setSaving] = useState(false);
   const [closeError, setCloseError] = useState<string | null>(null);
   const [brokenMedia, setBrokenMedia] = useState<string | null>(null);
   const mediaFailed = version !== null && brokenMedia === version;
   const [zoom, setZoom] = useState<{ itemId: string; scale: number } | null>(null);
-  if (item === null && (codeFor !== null || zoom !== null)) {
+  if (item === null && (opened !== null || codeFor !== null || zoom !== null)) {
+    setOpened(null);
     setCodeFor(null);
     setZoom(null);
   }
@@ -692,6 +704,7 @@ export function LibraryPreview({
       gallery={gallery}
       flush={true}
       editor={item && body === "image" ? editor(item) : undefined}
+      focusDialog={item?.sizeBytes === 0 && isEditable(item) && body === "markdown"}
       noun={media ? body : "file"}
       onKeyDown={(event) => {
         const saveKey = event.code === "KeyS" || event.key.toLowerCase() === "s";
@@ -721,7 +734,10 @@ export function LibraryPreview({
               <ViewButton
                 label={t("library.preview.preview")}
                 active={!showCode}
-                onClick={() => setCodeFor(null)}
+                onClick={() => {
+                  setCodeFor(null);
+                  setOpened({ itemId: item.id, empty: false });
+                }}
               >
                 <PlayIcon strokeWidth={1.75} className="size-5" />
               </ViewButton>
@@ -775,6 +791,7 @@ export function LibraryPreview({
           draft={draft}
           onDraftChange={setDraft}
           showCode={showCode}
+          startWriting={openedEmpty}
           pageScale={pageScale}
           mediaFailed={mediaFailed}
           onMediaError={() => setBrokenMedia(version)}

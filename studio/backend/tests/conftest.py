@@ -249,6 +249,15 @@ def _no_real_windows_commit_reading(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_real_data_recipes_install(monkeypatch):
+    try:
+        from core.data_recipe import packages
+    except ImportError:
+        return
+    monkeypatch.setattr(packages, "_ready", True)
+
+
+@pytest.fixture(autouse = True)
 def _no_leaked_archive_ingest_failure(monkeypatch):
     module = sys.modules.get("core.rag.conversation_archive")
     if module is not None and hasattr(module, "_INGEST_FAILED"):
