@@ -2817,11 +2817,9 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
     return hits
 
 
-# A look-up made for one later question of a compacted chat (see core/inference/earlier_recalls.py).
 LATER_RECALL_PREFIX = "conv_recall_later_"
-# What one earlier passage must hold of a later question: this share of its words, rare ones counting
-# more, and this many of them. In a long chat some passage holds that much by chance, so the words it
-# holds must also outweigh the ones it lacks by more, the more passages there are.
+# A passage must hold this share of a later question's words, rare ones weighing more, and this many.
+# In a long chat chance alone reaches that, so what it holds must outweigh what it lacks, more as chats grow.
 _LATER_SHARE = 0.6
 _LATER_WORDS = 2
 _LATER_CHANCE = 3.33
@@ -2831,7 +2829,6 @@ def _singular(word: str) -> str:
     return word[:-1] if len(word) > 3 and word.endswith("s") else word
 
 
-# Which parts of a chat hold a word, kept so that a long chat is not read again for each message.
 _WORD_PARTS_MAX = 4
 _word_parts: "OrderedDict[tuple[str, str], tuple]" = OrderedDict()
 _word_parts_lock = threading.Lock()
@@ -2865,7 +2862,6 @@ def _parts_by_word(conn, scope: str) -> tuple[dict, dict]:
 
 
 def _good_parts(conn, scope: str, words: list[str]) -> tuple[dict, set]:
-    """({chunk id: document id}, the chunks that hold enough of ``words``, with or without an s)."""
     with _word_parts_lock:
         parts, places = _parts_by_word(conn, scope)
         found = {}
@@ -2877,7 +2873,6 @@ def _good_parts(conn, scope: str, words: list[str]) -> tuple[dict, set]:
         left = sum(rare.values())
         enough = max(_LATER_SHARE * left, left / 2 + math.log(len(parts) or 1) - _LATER_CHANCE)
         weight, held = {}, Counter()
-        # Rare words first: soon only a few parts can still reach the share, mostly none.
         for word in sorted(words, key = rare.get, reverse = True):
             if left >= enough:
                 holders = found[word]

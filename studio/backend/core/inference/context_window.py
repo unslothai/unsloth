@@ -272,8 +272,7 @@ class WithoutThought(Shortened):
 counted_without_thoughts: ContextVar[bool] = ContextVar("counted_without_thoughts", default = False)
 
 
-# (tokens of the look-ups that left the prompt, older turns restated in it): a replayed boundary must
-# not fill their place with older turns, or the text far before the newest question would change.
+# (tokens of left look-ups, older turns restated): a replay must not refill their place with older turns.
 left_out: ContextVar[tuple[int, Optional[int]]] = ContextVar("left_out", default = (0, None))
 
 

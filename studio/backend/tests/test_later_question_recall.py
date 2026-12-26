@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A later question of a compacted chat gets the earlier passages that match it, and nothing else does."""
-
 import contextlib
 import json
 from collections import OrderedDict
@@ -87,7 +85,6 @@ def _step(
 
 
 def _plain(messages):
-    """Without the ids a request gives its calls and the fields only one of the two loops sends."""
     out = []
     for m in messages:
         m = {k: v for k, v in dict(m).items() if k in ("role", "content", "tool_calls")}
@@ -103,7 +100,6 @@ def test_a_matching_later_question_gets_both_statements_behind_it(chat):
     result = _step()
 
     messages = result["conversation"]
-    # main's own transcript line may stand in the messages; nothing before the question is added.
     assert [m["role"] for m in messages] == ["user", "assistant", "user", "assistant", "tool"]
     assert messages[-1]["tool_call_id"].startswith(archive.LATER_RECALL_PREFIX)
     assert "blue watering can" in messages[-1]["content"]
@@ -178,7 +174,6 @@ def test_a_step_after_a_tool_result_is_not_looked_up(chat):
 
 
 def test_one_passage_alone_is_not_shown(chat):
-    """It would mostly be the first statement without its correction."""
     full = _count(_step()["conversation"]) - _count([*KEPT, {"role": "user", "content": QUESTION}])
     shown = []
     for room in range(50, full + 50, 10):
@@ -329,7 +324,6 @@ def test_a_fault_in_the_match_leaves_the_prompt_alone(chat, monkeypatch):
 
 @pytest.fixture
 def compacted(chat, monkeypatch):
-    """The chat as the next request finds it: compacted before ``KEPT``, too long to fit whole."""
     long = _said("Tell me about harbours.", "Harbours are many. " * 400)
     archive.archive_turns(THREAD, long, branch = [*long, *GONE, *KEPT])
     monkeypatch.setattr(
@@ -439,7 +433,6 @@ def test_local_models_get_them_and_connections_stay_as_they_were(
     def sent(question):
         return path([*compacted, {"role": "user", "content": question}], monkeypatch)[0]
 
-    # The notes of the compaction quote what the user said, so only the look-up itself is looked for.
     marks = (archive.LATER_RECALL_PREFIX, "<recalled_conversation>")
     found = [str(m) for m in sent(QUESTION) if any(mark in str(m) for mark in marks)]
     assert bool(found) is shows
@@ -466,7 +459,6 @@ WITH_CARD = [OPENER, *CARD, {"role": "assistant", "content": "A lemon."}]
 
 
 def _filled(passages, spoil):
-    """A chat of ``passages`` stored turns; ``spoil`` of them hold common words."""
     from storage import studio_db
 
     thread = f"thread-{passages}-{spoil}"
@@ -509,7 +501,6 @@ THANKS = {"role": "user", "content": "Thanks!"}
 
 
 def _asked(call_id, text = "The key hangs beside the compost lid."):
-    """A question, the passages for it, the answer."""
     name = call_id.rsplit("_", 1)[-1]
     ask = {"role": "user", "content": f"Question {name}?"}
     return [ask, *_card(call_id, text), {"role": "assistant", "content": f"Answer {name}."}]
@@ -572,7 +563,6 @@ def test_they_leave_when_the_next_question_brings_its_own(compacted, monkeypatch
 
 @LOCAL
 def test_after_that_one_look_nothing_changes(compacted, monkeypatch, records, path):
-    """The page sends every card back: what left stays out, what stayed never leaves."""
     records["conv_recall_later_gone"] = 40
     gone = _asked("conv_recall_later_gone", "a passage that left")
     stayed = _asked("conv_recall_later_stayed", "a passage that stayed " * 100)
@@ -626,12 +616,10 @@ def test_the_record_is_read_once_from_the_reply_of_this_branch(chat, monkeypatch
 
     states = lambda messages: earlier_recalls.branch_states(THREAD, messages)
     assert earlier_recalls.recorded(states([*later, FIRST]))[0] == {"conv_recall_later_1": 40}
-    # The question after the look-up, asked again in other words: nothing was decided there yet.
     assert earlier_recalls.recorded(states([*before, FIRST]))[0] == {}
     left = earlier_recalls.without_left_recalls([*later, FIRST], states([*later, FIRST]))
     assert "conv_recall_later_1" not in str(left) and len(left) == len(later) - 1
 
-    # Matching a long chat against its saved replies takes long: once a request, as without a look-up.
     reads = []
     read = llama_cpp._compaction_branch_states
     monkeypatch.setattr(
@@ -662,7 +650,6 @@ def test_a_request_that_is_not_fitted_keeps_them(records):
 
 @LOCAL
 def test_a_look_up_for_a_later_question_moves_no_older_turn(compacted, monkeypatch, records, path):
-    """It came after the fit, so with or without it the text before its question is the same."""
     compacted[-3] = {"role": "assistant", "content": "Have a good trip. " * 70}
 
     asked = _asked("conv_recall_later_1")[0]["content"]
@@ -685,7 +672,6 @@ def test_a_look_up_for_a_later_question_moves_no_older_turn(compacted, monkeypat
 def test_passages_that_stay_in_the_place_of_what_left_move_nothing(
     compacted, monkeypatch, records, path
 ):
-    """They came after the fit, so the fits of all later questions do not count them."""
     compacted[-3] = {"role": "assistant", "content": "Have a good trip. " * 70}
     gone = _asked("conv_recall_first", "a long passage " * 150)
     records.update(conv_recall_first = _count(gone[1:-1]))
@@ -719,13 +705,11 @@ def test_a_look_up_that_stands_is_counted_once(records):
         with held.left_out(held.messages, lambda rows: counted.append(1) or _count(rows)):
             empty.append(earlier_recalls.left_out.get()[0])
     assert len(set(empty)) == 1 and 0 < empty[0] < 500
-    # The look-up with and without the question in front of it, for each model.
     assert len(counted) == 4
 
 
 @LOCAL
 def test_the_older_turns_in_the_prompt_stay_as_they_were(compacted, monkeypatch, path):
-    """None leaves while the empty place has room for it, and none comes in later."""
     compacted[-3] = {"role": "assistant", "content": "Have a good trip. " * 70}
     gone = _asked("conv_recall_first", "a long passage " * 150)
     left = {"conv_recall_first": _count(gone[1:-1])}
@@ -739,8 +723,6 @@ def test_the_older_turns_in_the_prompt_stay_as_they_were(compacted, monkeypatch,
 
 @LOCAL
 def test_older_turns_do_not_fill_the_place_of_what_left(compacted, monkeypatch, records, path):
-    """The text before the newest question stays as it was sent with the look-up."""
-    # The last exchange before the boundary comes back whenever there is room for it.
     compacted[-3] = {"role": "assistant", "content": "Have a good trip. " * 70}
 
     asked = _asked("conv_recall_first")[0]["content"]

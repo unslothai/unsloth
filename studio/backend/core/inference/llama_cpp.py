@@ -2602,8 +2602,7 @@ def _sticky_compaction_details(
     recap: Optional[dict] = None,
     branch_states: Optional[list[_CompactionBranchState]] = None,
 ) -> tuple[int, bool, bool]:
-    """Returns (messages compacted, by checkpoint, by /compact); replaying this keeps llama-server's prefix cache.
-    ``branch_states``: what the request already read of this branch, slow in a very long chat."""
+    """Returns (messages compacted, by checkpoint, by /compact); replaying this keeps llama-server's prefix cache."""
     if not thread_id:
         return 0, False, False
     requested_ratio = _effective_headroom_ratio(compaction_headroom_ratio)
@@ -2832,9 +2831,7 @@ def _archive_and_recall(
     first_step: bool = False,
     stays_within: Optional[int] = None,
 ) -> dict:
-    """Never raises. Recall at most once per request, or blocks stack. keep_sent: budget excludes sent blocks.
-    first_step: a new message; where no look-up is forced, passages come only on a close match, in
-    ``stays_within`` tokens if two fit there."""
+    """Never raises. Recall at most once per request, or blocks stack."""
     result = {
         "conversation": conversation,
         "events": [],
@@ -2968,7 +2965,6 @@ def _archive_and_recall(
                         ):
                             found, earlier = fresh, []
                 elif later:
-                    # Beside the kept blocks or not at all.
                     left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
                     # In the room a compaction would leave they can stay for the questions after it.
                     for size in dict.fromkeys((min(left, stays_within or 0), left)):
@@ -3042,9 +3038,7 @@ def _archive_and_recall(
 
 
 def _is_unanswered(conversation: list[dict]) -> bool:
-    """Nothing but automatic searches stands behind the newest message."""
     from core.inference.message_content import is_injected
-
     for message in reversed(conversation):
         if message.get("role") == "user":
             return True

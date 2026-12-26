@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""When the passages Studio looked up for an earlier question leave the prompt.
-
-Once: at the next question, if that brings its own or the prompt gets too long with them. Later only a
-compaction drops them. So nothing before the last question changes, and no request reads more than it
-again."""
+"""Earlier look-ups leave the prompt at the next question if it brings its own or overflows."""
 
 from __future__ import annotations
 
@@ -19,15 +15,12 @@ from core.inference.context_window import estimate_message_tokens, left_out, sou
 logger = logging.getLogger(__name__)
 
 PREFIX = "conv_recall_"
-# The saved record of a reply: the look-ups that were out of its prompt, with the tokens they had.
 RECORD = "left_recalls"
-# Tokens of a look-up that stands in a prompt, by model, id and length: not counted again for each question.
 _sizes: "OrderedDict[tuple, int]" = OrderedDict()
 _SIZES_MAX = 64
 
 
 def _card_ids(message: Any) -> list[str]:
-    """The ids of a message that holds nothing but an automatic look-up or its result."""
     if not isinstance(message, dict):
         return []
     if message.get("role") == "tool":
@@ -46,7 +39,6 @@ def _later(ids: Sequence[str]) -> bool:
 
 
 def branch_states(thread_id: Optional[str], messages: Sequence[dict]) -> Optional[list]:
-    """What the saved replies of this branch say about their prompts; None without a look-up in it."""
     if not thread_id or not any(map(_card_ids, messages)):
         return None
     from core.inference.llama_cpp import _compaction_branch_states
@@ -62,7 +54,6 @@ def branch_states(thread_id: Optional[str], messages: Sequence[dict]) -> Optiona
 
 
 def recorded(states: Optional[list]) -> tuple[dict[str, int], Optional[int]]:
-    """The look-ups that already left this branch, and the older turns its last prompt restated."""
     last = (states[0].truncation or {}) if states else {}
     record, turns = last.get(RECORD), last.get("kept_turns")
     if not isinstance(record, dict):
@@ -72,8 +63,6 @@ def recorded(states: Optional[list]) -> tuple[dict[str, int], Optional[int]]:
 
 
 class EarlierRecalls:
-    """The look-ups of the last question, held back until the new one is fitted."""
-
     def __init__(
         self,
         thread_id: Optional[str],
@@ -101,8 +90,7 @@ class EarlierRecalls:
 
     @contextmanager
     def left_out(self, messages: Sequence[dict], count: Callable[[list[dict]], int]):
-        """The fit of ``messages`` in here leaves the place of a compaction's own look-up empty when that
-        is out or held back. One for a later question came after the fit: it stands in that place."""
+        """The place of the look-ups that left stays empty in the fit; a later look-up fills part of it."""
 
         def size(cards: list[dict]) -> int:
             key = (self.model, *((*_card_ids(m), len(str(m.get("content")))) for m in cards))
@@ -134,7 +122,6 @@ class EarlierRecalls:
 
     @property
     def matched(self) -> bool:
-        """Held back is a look-up that a question matched, not one a compaction forced."""
         return any(_later(_card_ids(message)) for _, message in self.held)
 
     def _with_held(self, messages: Sequence[dict]) -> Optional[list[dict]]:
@@ -153,7 +140,6 @@ class EarlierRecalls:
         fits: Callable[[list[dict]], bool],
         own: bool,
     ) -> list[dict]:
-        """``messages`` with the held look-ups, or with them gone for good."""
         whole = None if own or not self.held else self._with_held(messages)
         if whole is not None and fits(whole):
             for branch in (*branches, self.messages):
@@ -166,8 +152,7 @@ class EarlierRecalls:
         return whole
 
     def drop(self, messages: list[dict], branches: Iterable[list[dict]]) -> list[dict]:
-        """A compaction wrote the prompt anew: what is kept of earlier questions has no look-ups, and
-        their place is not kept empty."""
+        """After a compaction rewrote the prompt, earlier look-ups are gone and leave no empty place."""
         self.left, self.turns = dict.fromkeys(self.left, 0), None
         newest = max((i for i, m in enumerate(self.messages) if m.get("role") == "user"), default = 0)
         earlier = {i for m in self.messages[:newest] for i in _card_ids(m)}
@@ -181,13 +166,11 @@ class EarlierRecalls:
 
 
 def without_left_recalls(messages: list[dict], states: Optional[list]) -> list[dict]:
-    """``messages`` as the next prompt starts from them, for a count."""
     left, _ = recorded(states)
     return [m for m in messages if not _card_ids(m) or not left.keys() >= set(_card_ids(m))]
 
 
 def room_line(budget: int, headroom_ratio: Optional[float]) -> int:
-    """The prompt a compaction would leave at most."""
     from core.inference.llama_cpp import _effective_headroom_ratio
     return budget - int(budget * _effective_headroom_ratio(headroom_ratio))
 
