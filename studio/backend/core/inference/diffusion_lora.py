@@ -149,15 +149,13 @@ _DISTILL: tuple[LoraCatalogEntry, ...] = (
         "Wan2.2 TI2V 5B Turbo 4-step",
         "wan2.2-ti2v-5b",
         4,
-        scheduler = _WAN_EULER,
     ),
     _distill_lora(
         "Kijai/WanVideo_comfy",
         "FastWan/Wan2_2_5B_FastWanFullAttn_lora_rank_128_bf16.safetensors",
-        "Wan2.2 TI2V 5B FastWan 3-step",
+        "Wan2.2 TI2V 5B FastWan 4-step",
         "wan2.2-ti2v-5b",
-        3,
-        scheduler = _WAN_EULER,
+        4,
     ),
     _distill_lora(
         "lightx2v/Wan2.1-T2V-14B-StepDistill-CfgDistill-Lightx2v",
