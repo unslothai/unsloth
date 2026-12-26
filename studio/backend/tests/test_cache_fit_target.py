@@ -87,7 +87,7 @@ def test_gemma_on_rocm_raises_the_target_once(have):
 
 
 def test_rocm_reserves_sit_on_top_of_memory_the_driver_hides():
-    assert L._rocm_lend_fit_target_argv(_cmd("2012"), LEND, "qwen4exp", 1500) == _cmd("2620")
+    assert L._rocm_lend_fit_target_argv(_cmd("2012"), LEND, "qwen4exp", 1500) == _cmd("2812")
     assert L._gemma_rocm_fit_target_argv(_cmd("2012"), {}, "gemma4", 1500) == _cmd("2268")
     assert L._gemma_rocm_fit_target_argv(_cmd("2268"), {}, "gemma4", 1500) is None
 

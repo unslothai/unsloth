@@ -15543,6 +15543,7 @@ def _card24_fit_target_argv(
 
 # Not higher: at 1248 the draft context keeps its idle 626 MiB compute buffer, leaving almost no VRAM free.
 _QWEN4_ROCM_LEND_FIT_TARGET = 1120
+_KV_LEND_GROWTH_ROOM_MIB = 192
 
 
 def _rocm_lend_fit_target_argv(
@@ -15551,7 +15552,9 @@ def _rocm_lend_fit_target_argv(
     arch: Optional[str],
     hidden_mib: int = 0,
 ) -> Optional[list[str]]:
-    target = _QWEN4_ROCM_LEND_FIT_TARGET + hidden_mib
+    # The card still holds the old expert cache for a moment when the K/V grows.
+    room = _KV_LEND_GROWTH_ROOM_MIB if hidden_mib else 0
+    target = _QWEN4_ROCM_LEND_FIT_TARGET + hidden_mib + room
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -16554,6 +16557,7 @@ _LM_GROW_FLOOR_MIB = 512
 _LM_GROW_FLOOR_MIN_TOTAL_MIB = 15 * 1024
 _KV_LEND_STEP_ENV = "LLAMA_KV_LEND_STEP"
 _KV_LEND_STEP_CELLS = 16384
+_KV_LEND_STEP_START_CELLS = 32768
 
 
 def _prompt_room_beside_others_env(
@@ -16582,9 +16586,9 @@ def _prompt_room_beside_others_env(
 def _kv_lend_step_beside_others_env(
     env: Mapping[str, str], lib_dir: Optional[Path]
 ) -> dict[str, str]:
-    """A lent K/V grows once per prompt and only as far as it must; by default it doubles, and each growth empties the expert cache.
+    """A lent K/V starts larger and grows only as far as each prompt needs: by default it doubles, and each growth empties the expert cache.
 
-    RX 9060 XT beside 1.6 GB, Qwen4: the reply after a 20K prompt went from 30 to 59 tokens/s."""
+    RX 9060 XT beside 1.6 GB, Qwen4: the second answer in a 20K chat went from 30 to 59 tokens/s."""
     lent = str(env.get("LLAMA_KV_LEND") or "").strip()
     if (
         not lent.isdigit()
@@ -16594,7 +16598,10 @@ def _kv_lend_step_beside_others_env(
         or not _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_STEP_ENV)
     ):
         return {}
-    return {_KV_LEND_STEP_ENV: str(_KV_LEND_STEP_CELLS)}
+    out = {_KV_LEND_STEP_ENV: str(_KV_LEND_STEP_CELLS)}
+    if "LLAMA_KV_LEND" not in os.environ and int(lent) < _KV_LEND_STEP_START_CELLS:
+        out["LLAMA_KV_LEND"] = str(_KV_LEND_STEP_START_CELLS)
+    return out
 
 
 def _qwen4_rocm_lends_in_steps(
