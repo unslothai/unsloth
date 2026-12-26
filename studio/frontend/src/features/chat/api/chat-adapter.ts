@@ -5044,7 +5044,7 @@ function sideContextTokens(
   runtime: ChatRuntimeState,
   run: {
     threadId: string | undefined;
-    external: { provider: ExternalProviderConfig; modelId: string } | null;
+    external: { provider: ExternalProviderConfig; modelId: string; replyLimit: number | null } | null;
     systemPrompt: string;
     messages: readonly SerializedMessage[];
     usesTools: boolean;
@@ -5054,12 +5054,13 @@ function sideContextTokens(
   const { threadId, external, mainChat } = run;
   const { checkpoint, maxTokens, maxSeqLength } = runtime.params;
   const reported = runtime.externalContextWindows[checkpoint];
-  const trigger = external
+  const window =
+    external && !reported?.displayOnly
+      ? reported?.window || resolveModelCatalogEntry(external.provider.providerType, external.modelId)?.contextLength
+      : null;
+  let trigger = external
     ? cloudCompactionTrigger({
-        contextLength: reported?.displayOnly
-          ? null
-          : reported?.window ||
-            resolveModelCatalogEntry(external.provider.providerType, external.modelId)?.contextLength,
+        contextLength: window,
         autoCompactTokens: external.provider.autoCompactTokens,
         autoCompactPercent: effectiveAutoCompactPercent(
           chatAutoCompactPercent(runtime, threadId),
@@ -5074,6 +5075,8 @@ function sideContextTokens(
         percent: localAutoCompactPercent(runtime, threadId),
       });
   if (!trigger) return 0;
+  // A strict server refuses a prompt that does not leave the reply all it may take.
+  if (external && window) trigger = Math.min(trigger, window - (external.replyLimit ?? 0));
   let taken = SIDE_CONTEXT_RESERVE + sentTokens(run.systemPrompt) + sentTokens(run.messages);
   // Tool results come in behind the main chat.
   if (run.usesTools) taken += trigger / 3;
@@ -6151,6 +6154,17 @@ export function createOpenAIStreamAdapter(
             readThreadRecord,
             { agentsMd: true },
           );
+      const externalReplyLimit = () =>
+        // Claude Code's cap is shared with thinking: send only a limit saved on the connection.
+        externalProvider?.providerType === CLAUDE_AGENT_PROVIDER_TYPE
+          ? externalProvider.maxOutputTokens || null
+          : externalRequestMaxTokens(
+              externalProvider?.providerType,
+              externalSelection?.modelId,
+              externalProvider?.maxOutputTokens,
+              params.maxTokens,
+              externalProvider,
+            );
       if (options.side) {
         // This turn's clip or video goes along outside the messages.
         const clip =
@@ -6158,7 +6172,7 @@ export function createOpenAIStreamAdapter(
           findLatestUserVideoBase64(survivingMessages);
         const tokens = clip ? 0 : sideContextTokens(runtime, {
           threadId: resolvedThreadId,
-          external: externalProvider && { provider: externalProvider, modelId: externalModelId },
+          external: externalProvider && { provider: externalProvider, modelId: externalModelId, replyLimit: externalReplyLimit() },
           systemPrompt: combinedSystemPrompt,
           messages: outboundMessages,
           usesTools:
@@ -7506,13 +7520,7 @@ export function createOpenAIStreamAdapter(
                 }
               }
             }
-            const externalMaxTokens = externalRequestMaxTokens(
-              externalProvider?.providerType,
-              externalSelection?.modelId,
-              externalProvider?.maxOutputTokens,
-              params.maxTokens,
-              externalProvider,
-            );
+            const externalMaxTokens = externalReplyLimit();
             return {
               model: externalSelection.modelId,
               messages: outboundMessages,
@@ -7536,14 +7544,7 @@ export function createOpenAIStreamAdapter(
               ...(externalCapabilities?.topP !== false && params.topP < 1
                 ? { top_p: params.topP }
                 : {}),
-              // Claude Code's cap is shared with thinking: send only a limit saved on the connection.
-              ...(externalProvider?.providerType === CLAUDE_AGENT_PROVIDER_TYPE
-                ? externalProvider.maxOutputTokens
-                  ? { max_tokens: externalProvider.maxOutputTokens }
-                  : {}
-                : externalMaxTokens == null
-                  ? {}
-                  : { max_tokens: externalMaxTokens }),
+              ...(externalMaxTokens == null ? {} : { max_tokens: externalMaxTokens }),
 
               ...(externalCapabilities?.topK ? { top_k: params.topK } : {}),
               ...(externalCapabilities?.minP

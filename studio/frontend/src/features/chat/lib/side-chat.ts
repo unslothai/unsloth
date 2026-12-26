@@ -86,8 +86,8 @@ export function tokensAtMost(text: string): number {
   return tokens;
 }
 
-// What the server keeps free for one.
-const PICTURE_TOKENS = 4_224;
+// A 12-megapixel photo at 28 x 28 pixels a token. Most models take far less, but which one does is not known here.
+const PICTURE_TOKENS = 16_512;
 
 /** Tokens of messages, sent or saved. How long a clip or video is cannot be told, so one leaves no room. */
 export function sentTokens(value: unknown): number {
@@ -105,9 +105,12 @@ export function withLongerFiles(
   messages: readonly MessageLike[],
   tokens: number,
 ): ChatMessage[] {
+  if (tokens <= 0) return context;
   let best = context;
   let low = MAX_ATTACHMENT_CHARS;
-  let high = Math.max(low, ...messages.flatMap(({ attachments = [] }) => attachments.map((file) => fileText(file).length)));
+  const longest = Math.max(low, ...messages.flatMap(({ attachments = [] }) => attachments.map((file) => fileText(file).length)));
+  // No real text has over eight characters a token, and counting a huge file freezes the page.
+  let high = Math.max(low, Math.min(longest, tokens * 8));
   let chars = high;
   do {
     const history = sideChatHistory(messages, undefined, chars);

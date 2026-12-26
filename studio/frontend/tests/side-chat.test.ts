@@ -87,6 +87,27 @@ test("tables, sequences and codes never cost over half more than the room they a
   assert.ok(tokensAtMost("The tenant pays a late fee of 47 euros. ".repeat(50)) < 12 * 50 * 1.5);
 });
 
+test("a file far too long for the room is never read to its end", () => {
+  const text = "The rent is due. ".repeat(60_000);
+  const file = { name: "lease.txt", content: [{ type: "text", text }] };
+  const messages = [say("user", "See", { attachments: [file] }), say("assistant", "A lease.")];
+  const usual = sideChatHistory(messages);
+  let longest = 0;
+  const { matchAll } = String.prototype;
+  String.prototype.matchAll = function (this: string, pattern: RegExp) {
+    longest = Math.max(longest, this.length);
+    return matchAll.call(this, pattern);
+  };
+  try {
+    for (const tokens of [-Infinity, 0]) assert.equal(withLongerFiles(usual, messages, tokens), usual);
+    assert.equal(longest, 0);
+    assert.ok(withLongerFiles(usual, messages, 8_000)[0].content.length > 15_000);
+    assert.ok(longest < 100_000, String(longest));
+  } finally {
+    String.prototype.matchAll = matchAll;
+  }
+});
+
 test("a longer file does not bring back typed text that was cut", () => {
   const typed = Array.from({ length: 2_500 }, (_, index) => `w${index}`.padEnd(8)).join("");
   const file = "The rent is due. ".repeat(3_000);

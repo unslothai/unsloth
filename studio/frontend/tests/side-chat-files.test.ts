@@ -145,8 +145,10 @@ test("everything else that is sent takes its room from the files", async () => {
     "a clip in the running main chat": { chat: [say("user", "Listen", attached(audio)), ...withFile("lease.pdf", lease)], state: main },
   } as Record<string, Question>))
     assert.ok((await ask(question)).asUsual, name);
+  // Some models take 16,000 tokens for one photo.
+  assert.ok((await ask({ question: { content: photos.slice(0, 1) }, state: sees })).text.length < 20_000);
   assert.ok((await ask({ carried: { partial: "It is" } })).text.includes(lease));
-  assert.ok((await ask({ question: { content: photos.slice(0, 1) }, state: sees })).text.includes(lease));
+  assert.ok((await ask({ question: { content: photos.slice(0, 1) }, state: { ...sees, loadedContextLength: 65_536 } })).text.includes(lease));
 });
 
 test("a third of the context stays free, and another one for what tools bring in", async () => {
@@ -166,4 +168,18 @@ test("a connected model gets whole files, but no more of the rest of a long chat
     assert.ok(text.includes(lease));
     assert.ok(text.length - lease.length < 48_000 - 12_000 + 200, String(text.length));
   }
+});
+
+test("a connected model keeps room for the longest reply it may give", async () => {
+  const { params } = useChatRuntimeStore.getState();
+  const reply = (maxTokens: number, window = 32_768) => {
+    useChatRuntimeStore.setState({ params: { ...params, maxTokens } });
+    return ask({ checkpoint: CONNECTED, state: { autoCompactEnabled: false, externalContextWindows: { [CONNECTED]: { window, displayOnly: false } } } });
+  };
+  assert.ok((await reply(4_000)).text.includes(lease));
+  assert.ok((await reply(28_000)).asUsual);
+  assert.equal((sent[0] as { max_tokens?: number }).max_tokens, 28_000);
+  assert.ok(!(await reply(24_000)).text.includes(lease));
+  assert.ok((await reply(28_000, 200_000)).text.includes(lease));
+  useChatRuntimeStore.setState({ params });
 });
