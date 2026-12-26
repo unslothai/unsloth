@@ -33,6 +33,8 @@ export type TokenPreviewResponse = {
   alpaca_serialization?: "legacy" | "native" | null;
   vocab_size: number;
   example_text: string | null;
+  max_row_tokens?: number | null;
+  recommended_max_seq_length?: number | null;
 };
 
 type TokenPreviewArgs = {
@@ -44,6 +46,8 @@ type TokenPreviewArgs = {
   alpacaSerialization?: TokenPreviewResponse["alpaca_serialization"];
   seed?: number;
   numSamples?: number;
+  /** Ask for the longest row over the whole pool and a context length covering it. */
+  measurePool?: boolean;
   signal?: AbortSignal;
 };
 
@@ -55,6 +59,7 @@ export async function fetchTokenPreview({
   alpacaSerialization,
   seed = 0,
   numSamples = 3,
+  measurePool = false,
   signal,
 }: TokenPreviewArgs): Promise<TokenPreviewResponse> {
   const start = buildTrainingStartPayload(config, null);
@@ -91,6 +96,7 @@ export async function fetchTokenPreview({
       text: text ?? null,
       final_format: finalFormat ?? null,
       alpaca_serialization: alpacaSerialization ?? null,
+      measure_pool: measurePool,
     }),
   });
   if (!res.ok) {
