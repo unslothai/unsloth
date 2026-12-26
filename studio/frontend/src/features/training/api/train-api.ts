@@ -299,7 +299,6 @@ export async function resetTraining(
   return parseJson<TrainingResetResponse>(response);
 }
 
-/** What the page has already: the whole history of a long run is megabytes in every poll. */
 type HeldHistory = Pick<TrainingRuntimeState, "jobId" | "historyPolledTo">;
 
 const requestTrainingStatus = createScopedSingleFlightRequest<

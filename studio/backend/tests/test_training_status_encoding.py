@@ -137,7 +137,6 @@ def test_a_poll_gets_only_the_steps_it_does_not_have(monkeypatch):
     assert part["steps"] == [2, 3]
     assert part["loss"] == whole["loss"][1:] and part["lr"] == whole["lr"][1:]
     assert part["grad_norm_steps"] == [2] and part["grad_norm"] == whole["grad_norm"][1:]
-    # An evaluation adds to the last trained step after that step was sent.
     assert part["eval_steps"] == [3] and part["eval_loss"] == [3]
     assert part["rl"] == whole["rl"][1:]
 

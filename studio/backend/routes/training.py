@@ -3788,7 +3788,6 @@ def _first_new_step(backend, history_from: Optional[int]) -> Optional[int]:
 
 
 def _history_from(first_step: Optional[int], steps: list, *series: list) -> list[list]:
-    """`steps` and the `series` beside it, from `first_step` on."""
     start = 0 if first_step is None else bisect_left(steps, first_step)
     return [values[start:] for values in (steps, *series)]
 
@@ -4002,12 +4001,6 @@ async def read_training_status(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """
-    Get the current training status; host paths are redacted for API-key callers.
-
-    `metric_history` holds every step, or only the steps from `history_from` on while
-    `history_job_id` is the current job.
-    """
     status = await get_training_status(
         current_subject = current_subject,
         via_api_key = via_api_key,
@@ -4026,8 +4019,6 @@ async def get_training_metrics(
 ):
     """
     Get training metrics (loss, learning rate, steps).
-
-    With `expected_job_id`, `history_from` leaves out the steps before it.
     """
     if job_is_foreign(get_training_backend()):
         return TrainingMetricsResponse(

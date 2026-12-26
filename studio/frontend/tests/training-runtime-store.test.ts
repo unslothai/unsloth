@@ -745,7 +745,6 @@ test("a status with only the new steps extends the histories and moves the point
   store.getState().applyStatus(status("job-a", [1, 2, 3]));
   assert.equal(store.getState().historyPolledTo, 3);
 
-  // The stream sends one step a second, so it can skip steps: it does not move the point.
   store.getState().applyProgress({
     job_id: "job-a",
     step: 6,
