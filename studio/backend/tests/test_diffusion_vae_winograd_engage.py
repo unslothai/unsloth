@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Where the Wan VAE Winograd conv engages: one-latent-frame decoder calls on paired-frame cards (tiled, 2-GPU split,
-a pair that does not fit, a trailing odd frame) get their own raced verdict, and a VAE parked on the host by model /
-group offload races on the pipeline's execution card instead of unbinding every conv for the session. CPU only."""
-
 from __future__ import annotations
 
 import sys
@@ -42,7 +38,7 @@ def _tiny_wan(dtype = torch.bfloat16):
         temperal_downsample = [False, True, True], is_residual = True, in_channels = 12, out_channels = 12,
         patch_size = 2, scale_factor_spatial = 16,
     ).to(dtype)  # fmt: skip
-    vae.requires_grad_(False)  # a loaded VAE serves under inference: no autograd on the weights
+    vae.requires_grad_(False)
     vae._unsloth_vae_fused_installed = 1
     return vae
 
@@ -64,7 +60,7 @@ def _cuda_host(
     wino,
     frames_per_call = 2,
 ):
-    """A CPU host that plans like an sm80+ CUDA card (paired frames) without touching a GPU."""
+    """Fakes an sm80+ CUDA card (paired frames) on a CPU host."""
     monkeypatch.setattr(wino._torch().cuda, "is_available", lambda: True)
     monkeypatch.setattr(wino, "kernels", lambda: object())
     monkeypatch.setattr(wino, "_index", lambda device: 0)
@@ -78,7 +74,6 @@ def _cuda_host(
 
 
 def _route_probe(monkeypatch, wino):
-    """maybe_conv on shape-only inputs: device checks pass, the conv itself records the call."""
     monkeypatch.setattr(wino, "eligible", lambda x, w: True)
     monkeypatch.setattr(wino, "_compiling_or_capturing", lambda torch: False)
     monkeypatch.setattr(wino, "conv3d", lambda x, w, s, b = None, budget = None: "wino-out")
@@ -94,14 +89,10 @@ class _X:
 
 
 def _stage3(wino, vae):
-    """(conv, its C, its H, W) of the last decoder stage's residual convs (the 352x640 stage at 1280x704)."""
     shapes = wino.stage_shapes(vae, 1280, 704, 1)
     convs = dict((id(c), c) for c, _ in wino.resblock_convs(vae))
     cid, (c, d, h, w, k) = max(shapes.items(), key = lambda kv: kv[1][2] * kv[1][3])
     return convs[cid], c, h, w
-
-
-# ---------------------------------------------------------------- one latent frame per call on a paired card
 
 
 def test_paired_card_races_one_frame_depths_too(monkeypatch, wino):
@@ -126,7 +117,7 @@ def test_one_frame_call_routes_on_its_own_verdict(monkeypatch, wino):
     wino.bind_at_load(vae, start = False)
     _route_probe(monkeypatch, wino)
     conv, c, h, w = _stage3(wino, vae)
-    # last stage: a paired call is 10 frames deep, a one-frame call 6 (tiled / split / unpaired / odd tail)
+    # Last stage: a paired call is 10 frames deep, a one-frame call 6.
     assert wino.maybe_conv(conv, _X((1, c, 10, h, w))) == "wino-out"
     assert wino.maybe_conv(conv, _X((1, c, 6, h, w))) == "wino-out"
     assert (
@@ -140,14 +131,12 @@ def test_a_paired_verdict_never_reaches_a_one_frame_call(monkeypatch, wino):
     monkeypatch.setattr(wino, "_race_device", lambda v, pipe = None: (_DEV, torch.bfloat16))
     _, _, _, plan = wino._plan_race(vae, {})
     conv, c, h, w = _stage3(wino, vae)
-    # paired depth won, one-frame depth lost at the last stage: one-frame calls stay on cuDNN
     for skey, entry in plan.items():
         store.table[skey] = {"winograd": entry[0][1] != 6}
     wino.bind_at_load(vae, start = False)
     _route_probe(monkeypatch, wino)
     assert wino.maybe_conv(conv, _X((1, c, 10, h, w))) == "wino-out"
     assert wino.maybe_conv(conv, _X((1, c, 6, h, w))) is None
-    # and the reverse: a one-frame win never extends up to a paired call that lost
     for skey, entry in plan.items():
         store.table[skey] = {"winograd": entry[0][1] != 10}
     wino.bind_at_load(vae, start = False)
@@ -164,8 +153,7 @@ def test_a_paired_verdict_never_reaches_a_one_frame_call(monkeypatch, wino):
     ],
 )
 def test_one_frame_oom_falls_back_to_cudnn(monkeypatch, wino, exc):
-    """One-frame calls run when the pair did not fit, so memory is tight: an OOM there is a cuDNN fallback for that
-    call, never a failed render, and does not switch Winograd off for later calls."""
+    """One-frame calls run when memory is tight, so OOM must not disable Winograd."""
     from core.inference import diffusion_vae_fused as fused
 
     vae = _tiny_wan()
@@ -183,9 +171,7 @@ def test_one_frame_oom_falls_back_to_cudnn(monkeypatch, wino, exc):
 
     monkeypatch.setattr(wino, "conv3d", oom)
     assert wino.maybe_conv(conv, _X((1, c, 6, h, w))) is None
-    assert (
-        fused._winograd_conv(conv, _X((1, c, 6, h, w)), None) is None
-    )  # the caller then runs F.conv3d
+    assert fused._winograd_conv(conv, _X((1, c, 6, h, w)), None) is None
     assert wino.COUNTS["fallback_memory"] == 2 and wino._STATE["failed"] is None
     monkeypatch.setattr(wino, "conv3d", lambda *a, **k: "wino-out")
     assert wino.maybe_conv(conv, _X((1, c, 6, h, w))) == "wino-out"
@@ -193,7 +179,6 @@ def test_one_frame_oom_falls_back_to_cudnn(monkeypatch, wino, exc):
 
 
 def test_one_frame_regime_waits_for_its_own_race(monkeypatch, wino):
-    """Mid-race: the paired verdict binds as soon as its sizes land; the one-frame depth stays on cuDNN until raced."""
     vae = _tiny_wan()
     store = _cuda_host(monkeypatch, wino)
     monkeypatch.setattr(wino, "_race_device", lambda v, pipe = None: (_DEV, torch.bfloat16))
@@ -212,7 +197,7 @@ def test_one_frame_regime_waits_for_its_own_race(monkeypatch, wino):
     conv, c, h, w = _stage3(wino, vae)
     assert wino.maybe_conv(conv, _X((1, c, 10, h, w))) == "wino-out"
     assert wino.maybe_conv(conv, _X((1, c, 6, h, w))) is None
-    assert one_frame - paired  # the one-frame regime has shapes of its own
+    assert one_frame - paired
 
 
 def test_unpaired_card_plan_is_unchanged(monkeypatch, wino):
@@ -253,9 +238,6 @@ def test_idle_job_races_every_planned_depth(monkeypatch, wino):
     assert wino.maybe_conv(conv, _X((1, c, 6, h, w))) == "wino-out"
 
 
-# ---------------------------------------------------------------- VAE parked on the host by offload
-
-
 def test_race_device_falls_back_to_the_execution_card(wino):
     vae = _tiny_wan()
     pipe = types.SimpleNamespace(vae = vae, _execution_device = _DEV)
@@ -271,7 +253,7 @@ def test_race_device_rejects_meta_weights(wino):
 
 
 def test_offloaded_vae_binds_and_queues_instead_of_unbinding(monkeypatch, wino):
-    vae = _tiny_wan()  # weights on the host: model offload parks the VAE there at load
+    vae = _tiny_wan()
     _cuda_host(monkeypatch, wino)
     pipe = types.SimpleNamespace(vae = vae, _execution_device = _DEV)
     out = wino.bind_at_load(pipe, start = False)
@@ -279,7 +261,6 @@ def test_offloaded_vae_binds_and_queues_instead_of_unbinding(monkeypatch, wino):
     assert out.get("queued") and wino._JOB[0] is not None and wino._JOB[0].device == _DEV
     convs = wino.resblock_convs(vae)
     assert convs and all(getattr(c, wino._ATTR, None) is not None for c, _ in convs)
-    # the plan never moved the VAE
     assert all(p.device.type == "cpu" for p in vae.parameters())
 
 
@@ -291,7 +272,6 @@ def test_offloaded_fp32_vae_still_skips(monkeypatch, wino):
 
 
 def test_race_one_copies_host_weights_without_moving_the_conv(monkeypatch, wino):
-    """race_one on an offloaded conv times a temporary on-card copy; the conv keeps its host weight."""
     vae = _tiny_wan()
     conv, norm = wino.resblock_convs(vae)[0]
     seen = []
@@ -316,7 +296,6 @@ def _conv_at(
     fpc = 1,
     size = (1280, 704),
 ):
-    """The residual conv whose ``fpc``-frame shape at ``size`` has spatial ``hw`` (one class spans several stages)."""
     convs = dict((id(c), c) for c, _ in wino.resblock_convs(vae))
     for cid, shape in wino.stage_shapes(vae, size[0], size[1], fpc).items():
         if (shape[2], shape[3]) == hw and shape[0] == shape[4] == 16:
@@ -325,8 +304,7 @@ def _conv_at(
 
 
 def test_a_class_spanning_stages_keeps_each_depth_apart(monkeypatch, wino):
-    """The 16x16 class spans stages 0-2: a one-frame stage 1 call (d 4) takes the verdict raced at d 4, which here lost
-    at the stage 1 sizes, never the paired stage 1 verdict (d 6) that won."""
+    """The 16x16 class spans stages 0-2; a verdict at another depth must not apply."""
     vae = _tiny_wan()
     store = _cuda_host(monkeypatch, wino)
     monkeypatch.setattr(wino, "_race_device", lambda v, pipe = None: (_DEV, torch.bfloat16))
@@ -337,12 +315,8 @@ def test_a_class_spanning_stages_keeps_each_depth_apart(monkeypatch, wino):
     _route_probe(monkeypatch, wino)
     stage1, shape = _conv_at(wino, vae, (88, 160))
     assert shape[1] == 4
-    assert (
-        wino.maybe_conv(stage1, _X((1, 16, 4, 88, 160))) is None
-    )  # one-frame stage 1: its depth lost
-    assert (
-        wino.maybe_conv(stage1, _X((1, 16, 6, 88, 160))) == "wino-out"
-    )  # paired stage 1: raced at d 6, won
+    assert wino.maybe_conv(stage1, _X((1, 16, 4, 88, 160))) is None
+    assert wino.maybe_conv(stage1, _X((1, 16, 6, 88, 160))) == "wino-out"
     stage2, _ = _conv_at(wino, vae, (176, 320))
     assert wino.maybe_conv(stage2, _X((1, 16, 6, 176, 320))) == "wino-out"
     assert wino.maybe_conv(stage2, _X((1, 16, 10, 176, 320))) == "wino-out"
@@ -356,8 +330,7 @@ def test_unindexed_execution_device_is_pinned_at_load(monkeypatch, wino):
 
 
 def test_a_conv_never_takes_another_stages_verdict_at_the_same_depth(monkeypatch, wino):
-    """Paired stage 0 and one-frame stage 1 of the 16x16 class are both 4 deep: stage 1 losing (or not raced yet)
-    must not take a measured stage 0 win away, and stage 0 winning must not reach stage 1."""
+    """Paired stage 0 and one-frame stage 1 are both 4 deep; verdicts must not cross."""
     vae = _tiny_wan()
     store = _cuda_host(monkeypatch, wino)
     monkeypatch.setattr(wino, "_race_device", lambda v, pipe = None: (_DEV, torch.bfloat16))

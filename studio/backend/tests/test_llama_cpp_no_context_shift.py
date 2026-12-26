@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pass --no-context-shift so a full KV cache errors cleanly instead of silently dropping old turns."""
-
 from __future__ import annotations
 
 import inspect
@@ -43,7 +41,7 @@ _httpx_stub.Client = type(
         "__exit__": lambda s, *a: None,
     },
 )
-# Stub httpx only if absent: a stub without Response breaks starlette.testclient imports.
+# Stub httpx only if absent: a stub without Response breaks starlette.testclient.
 try:
     import httpx  # noqa: F401
 except ImportError:
@@ -53,12 +51,10 @@ from core.inference import llama_cpp as llama_cpp_module
 
 
 def _load_model_source() -> str:
-    """Scope to load_model's source so a stray flag string elsewhere cannot satisfy the check."""
     return inspect.getsource(llama_cpp_module.LlamaCppBackend.load_model)
 
 
 def test_no_context_shift_is_in_load_model():
-    """Checked as source text: the flag is a literal, so deleting it is what a regression looks like."""
     assert '"--no-context-shift"' in _load_model_source(), (
         "llama-server must be launched with --no-context-shift so the "
         "UI can surface a clean 'context full' error instead of silently "
@@ -67,7 +63,6 @@ def test_no_context_shift_is_in_load_model():
 
 
 def test_the_flag_is_emitted_unless_the_build_lacks_it():
-    """The flag is gated on supports_no_context_shift and fails open: only a help that lacks it drops it."""
     source = _load_model_source()
     assert 'cmd.append("--no-context-shift")' in source
     assert (
@@ -79,7 +74,7 @@ def test_the_flag_is_emitted_unless_the_build_lacks_it():
 
 
 def test_the_base_cmd_list_still_leads_straight_into_the_context_flag():
-    """Auto-fit must omit -c entirely, since -c 0 pins the full native context and disables --fit sizing."""
+    """Auto-fit must omit -c: -c 0 disables --fit."""
     source = _load_model_source()
     start = source.find("cmd = [")
     assert start >= 0, "could not find the base cmd = [...] block"
@@ -92,7 +87,6 @@ def test_the_base_cmd_list_still_leads_straight_into_the_context_flag():
             end_rel = line_start
             break
     assert end_rel > 0, "could not find end of cmd = [...] block"
-    # Wide enough to span the gated flags (and comments) between the base list and -c.
     after = rest[end_rel : end_rel + 2400]
     assert '"-c"' in after, (
         "-c must still be emitted near the base cmd list (omitted only in "
@@ -101,7 +95,6 @@ def test_the_base_cmd_list_still_leads_straight_into_the_context_flag():
 
 
 def test_flash_attention_drops_its_value_only_for_a_boolean_build():
-    """Builds with boolean -fa must not get a value, or they exit with an invalid argument error."""
     value_form = "-fa, --flash-attn [on|off|auto]   set flash attention"
     boolean_form = "-fa, --flash-attn                 enable flash attention"
     assert llama_cpp_module.LlamaCppBackend._flash_attn_takes_value(value_form) is True
@@ -112,7 +105,6 @@ def test_flash_attention_drops_its_value_only_for_a_boolean_build():
 
 
 def _iter_lines_with_offset(text: str):
-    """Yield (offset, line) pairs over ``text`` without losing offsets."""
     offset = 0
     for line in text.splitlines(keepends = True):
         yield offset, line

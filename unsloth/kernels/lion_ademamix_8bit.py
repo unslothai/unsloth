@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Triton Lion and AdEMAMix steps, bit-identical to bitsandbytes' CUDA kernels on NVIDIA (op order and nvcc fma
-contraction follow its SASS). AdEMAMix decays the weight before its step, as bitsandbytes >= 0.51;
-UNSLOTH_BNB_DECAY_AFTER_STEP=1 keeps bitsandbytes 0.50's decay after the step (Lion decays first in both). AdEMAMix's m1 and m2 codes share state1 ([2, *shape]: m1, then m2), and
-their absmax share absmax1 ([2, blocks]). bitsandbytes reads m2's absmax at absmax1[(n + 256 * b) // 256], which is
-absmax1[1, b] only when n % 256 == 0; otherwise the last m1 block and the first m2 block share a slot and race.
-These kernels keep absmax1[1, b]: the same bits as bitsandbytes when n % 256 == 0, a well-defined state otherwise."""
+"""Matches bitsandbytes, but m2 uses absmax1[1, b]: bitsandbytes' index races with m1 unless n % 256 == 0."""
 
 import torch
 import triton

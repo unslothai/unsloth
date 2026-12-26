@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows refuses huggingface_hub >= 1.18's move over an open ``refs/<branch>``, so the ref is written in place."""
+"""Windows refuses huggingface_hub >= 1.18's move over an open ref, so it is written in place."""
 
 import os
 import random
@@ -10,7 +10,7 @@ import sys
 import time
 
 _HUB_REF = re.compile(r"[\\/][a-z]+--[^\\/]+[\\/]refs[\\/]")
-# Only a program that shares nothing (an antivirus scan) still gets in the way. About 1 s in all.
+# Seconds.
 _WAITS = (0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.4, 0)
 _MARK = "_unsloth_hub_refs"
 
@@ -18,8 +18,7 @@ _MARK = "_unsloth_hub_refs"
 def _write_in_place(src, dst):
     with open(src, "rb") as handle:
         commit = handle.read()
-    # Not emptied first, so a reader never finds an updated ref empty. Rarely it gets part old, part new commit (a
-    # write-through handle does too): that names no snapshot, like a new commit whose files are still to come.
+    # Not emptied first, so readers never find an updated ref empty.
     target = os.open(dst, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0))
     try:
         os.write(target, commit)
@@ -51,6 +50,6 @@ def _wrap(replace):
 
 
 def install():
-    """Windows only, idempotent. Patches ``os.replace``, so neither import order nor the library's names matter."""
+    """Patching os.replace makes import order irrelevant."""
     if sys.platform == "win32" and not getattr(os.replace, _MARK, False):
         os.replace = _wrap(os.replace)

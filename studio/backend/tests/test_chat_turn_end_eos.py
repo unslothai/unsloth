@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stop at the turn end: a bare document eos like Qwen3.5's <|endoftext|> runs past it and loops."""
-
 from __future__ import annotations
 
 import sys
@@ -71,7 +69,7 @@ def test_gemma4_turn_marker_from_template():
 
 
 def test_resolve_using_reads_markers_from_template_but_ids_from_generation_tokenizer():
-    # Marker strings from the mapped template, ids from the original (map_eos_token=True).
+    # Markers from the mapped template; ids from the original when map_eos_token=True.
     template_tok = _FakeTokenizer(2, chat_template = _CHATML, token_ids = {"<|im_end|>": 2})
     id_tok = _FakeTokenizer(2, chat_template = "", token_ids = {"<|im_end|>": 7})
     assert resolve_chat_turn_end_eos_ids_using(template_tok, id_tok) == [2, 7]
@@ -95,7 +93,6 @@ def test_starling_barred_end_of_turn_from_template():
 
 
 def test_dict_chat_template_scans_all_variants():
-    # chat_template may be a {name: template} dict; scan every variant.
     tmpl = {"default": "{{ messages }}", "tool_use": _CHATML}
     tok = _FakeTokenizer(2, chat_template = tmpl, token_ids = {"<|im_end|>": 5})
     assert resolve_chat_turn_end_eos_ids(tok) == [2, 5]
@@ -130,7 +127,7 @@ def test_repair_noop_when_no_turn_end_ids():
 
 
 def test_merge_keeps_checkpoint_stops():
-    # Gemma 4: the template names <turn|> (106) but not the tool handoff (50).
+    # Gemma 4's template names <turn|> (106), not the tool handoff (50).
     assert merge_chat_eos_ids([1, 106, 50], [106]) == [1, 50, 106]
 
 
@@ -155,7 +152,7 @@ def test_post_tool_prompt_suppresses_the_handoff_stop():
 def test_handoff_stop_stays_available_everywhere_else():
     for prompt in (
         "<|turn>user\nhi<turn|>\n<|turn>model\n",
-        "<|turn>model\n<|tool_call>call:f{}<tool_call|>",  # a continued reply ending in a complete call
+        "<|turn>model\n<|tool_call>call:f{}<tool_call|>",
         "<|turn>model\n<|channel>thought\n",
         _GEMMA4_RESULT + "The answer",
         _GEMMA4_RESULT + "<|channel>thought\n",
@@ -173,6 +170,6 @@ def test_handoff_suppression_needs_the_handoff_to_be_a_stop():
 
 
 def test_handoff_suppression_never_blocks_eos_through_a_shared_unk_id():
-    # The marker is absent, so the lookup returns unk, which is also the eos here.
+    # The marker is absent, so lookup returns unk, which is also eos here.
     tok = _FakeTokenizer(2, unk_token_id = 2)
     assert post_tool_suppress_ids(tok, _GEMMA4_RESULT, [2]) == []

@@ -27,7 +27,6 @@ test("the edit composer shows the attachments it will resend", () => {
 
 test("the edit box keeps the prompt's line at full width, with the standard button pair", () => {
   const user = block(thread, "const UserMessage: FC = () => {");
-  // Same top gap and type as the prompt bubble, so the text stays near its line.
   assert.match(
     user,
     /aui-user-message-root [^"]*\bpt-6 pb-4 text-ui-15p5 \[font-weight:410\]/,
@@ -45,7 +44,6 @@ test("the edit box keeps the prompt's line at full width, with the standard butt
     /minRows=\{2\}\s*className="aui-edit-composer-input [^"]*\bpx-5 py-3\.5/,
   );
   assert.match(editComposer, /aui-edit-composer-footer mx-4 mb-4/);
-  // The dialog pair: outline Cancel, dark action, both default size.
   assert.match(
     editComposer,
     /<Button type="button" variant="outline">\s*\{t\("common\.cancel"\)\}/,

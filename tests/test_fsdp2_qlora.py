@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 + bitsandbytes 4-bit (QLoRA): GPU-free checks of unsloth/models/fsdp2_qlora.py.
-
-The module is loaded from its file (importing unsloth needs a GPU). The distributed tests shard real
-bitsandbytes Linear4bit layers (CPU backend) across 2 gloo ranks with FSDP2's fully_shard.
-"""
+"""Load the module from its file: importing unsloth needs a GPU."""
 
 import importlib.util
 import os
@@ -61,9 +57,8 @@ class _Block(torch.nn.Module):
         self.up = _linear4bit(128, 256, storage, seed)
         self.down = _linear4bit(256, 128, storage, seed + 1)
         torch.manual_seed(seed + 2)
-        # Trainable fp32 adapter, like LoRA's A matrix.
         self.adapter = torch.nn.Linear(128, 8, bias = False)
-        # Zero, so the sharded output can be compared bit for bit; its gradient is still nonzero.
+        # Zero, so the sharded output compares bit for bit; its gradient is still nonzero.
         torch.nn.init.zeros_(self.adapter.weight)
 
     def forward(self, x):
@@ -97,11 +92,9 @@ def test_set_quant_storage_on_bnb_config():
     cfg = BitsAndBytesConfig(load_in_4bit = True, bnb_4bit_compute_dtype = torch.float16)
     assert m.set_fsdp2_quant_storage(cfg, torch.float16)
     assert cfg.bnb_4bit_quant_storage == torch.float16
-    # A caller's explicit float storage stays.
     cfg = BitsAndBytesConfig(load_in_4bit = True, bnb_4bit_quant_storage = torch.float32)
     assert not m.set_fsdp2_quant_storage(cfg, torch.bfloat16)
     assert cfg.bnb_4bit_quant_storage == torch.float32
-    # 8-bit has no packed 4-bit storage.
     cfg = BitsAndBytesConfig(load_in_8bit = True)
     assert not m.set_fsdp2_quant_storage(cfg, torch.bfloat16)
     assert not m.set_fsdp2_quant_storage(None, torch.bfloat16)
@@ -125,7 +118,6 @@ def test_uint8_to_float_storage_is_a_view(storage):
     assert torch.equal(before, after)
     x = torch.randn(3, 128, dtype = torch.bfloat16)
     torch.testing.assert_close(lin(x), x @ before.t().to(x.dtype), rtol = 0, atol = 0)
-    # Idempotent; float storage is left alone.
     assert m.params4bit_to_float_storage(model, storage) == 0
     assert m.params4bit_to_float_storage(model, torch.uint8) == 0
 
@@ -144,7 +136,6 @@ def test_float_storage_only_when_the_wrap_does_not_upcast():
     m = _load_module()
     assert m.float_storage_survives_wrap(_prepare_that_upcasts) is False
     assert m.float_storage_survives_wrap(_prepare_that_keeps_dtypes) is True
-    # The installed accelerate's own function is read through any wrapper.
     from accelerate.utils.fsdp_utils import fsdp2_prepare_model
 
     assert m.float_storage_survives_wrap() is m.float_storage_survives_wrap(fsdp2_prepare_model)
@@ -159,7 +150,6 @@ def test_upcasting_wrap_keeps_uint8_and_guards_parameter_creation():
         assert info["storage"] == ["uint8"]
         # torch < 2.12 builds the sharded uint8 parameter with requires_grad = True first.
         assert torch.nn.Parameter(torch.zeros(2, dtype = torch.uint8)).requires_grad is False
-        # What accelerate < 1.13 then does is harmless to uint8 bytes.
         before = lin.weight.data.clone()
         model.to(torch.float32)
         assert lin.weight.dtype == torch.uint8 and torch.equal(lin.weight.data, before)
@@ -272,7 +262,6 @@ def _worker(rank, world_size, port, case, queue):
             )
             if case == "uint8_converted":
                 assert info["converted"] == 4, info
-        # The dtype each all-gather moves its inputs in, as foreach_all_gather decided it.
         from torch.distributed.fsdp._fully_shard import _fsdp_collectives
 
         gather_dtypes = []
@@ -340,8 +329,7 @@ def _worker(rank, world_size, port, case, queue):
 
 
 def _old_torch_worker(rank, world_size, port, case, queue):
-    """torch < 2.8 (forced): uint8 weights must stay out of every FSDP2 unit, whose trainable float
-    adapter would otherwise share it with them (`FSDP expects uniform original parameter dtype`)."""
+    """torch < 2.8 (forced): uint8 weights must stay out of every FSDP2 unit, or its dtypes are not uniform."""
     try:
         os.environ.update(
             MASTER_ADDR = "127.0.0.1",
@@ -440,21 +428,17 @@ def test_fsdp2_shards_4bit_and_keeps_quant_state(case):
     for rank, r in results.items():
         assert "error" not in r, r.get("error")
         assert r["info"]["patched"], r
-        # The packed 4-bit bytes are split across the 2 ranks, not replicated.
         assert r["local_bytes"] * 2 == r["packed_bytes"], r
-        # FSDP2's all-gathered weight still carries bitsandbytes' QuantState in forward.
         assert r["weight_quant_state"] and all(r["weight_quant_state"]), r
         assert r["sharded_has_qs"], r
-        # Bit-exact vs the unsharded model: no fp16 cast touched the packed bytes.
         assert r["max_diff"] == 0.0, r
         assert r["grad_ok"], r
-        # Packed bytes always travel as bytes: CUDA's float foreach copy rewrites NaN bit patterns.
+        # Packed bytes must travel as bytes: CUDA's float foreach copy rewrites NaN bit patterns.
         assert r["gather_dtypes"] == ["torch.uint8"], r
 
 
 @_RUN_DIST
 def test_unpatched_uniform_group_gathers_as_float():
-    # Control: without the patch a block whose inputs share bf16 is gathered as bf16.
     results = _run("unpatched_uniform")
     for rank, r in results.items():
         assert "error" not in r, r.get("error")
@@ -463,7 +447,6 @@ def test_unpatched_uniform_group_gathers_as_float():
 
 @_RUN_DIST
 def test_fsdp2_mixed_precision_corrupts_unpatched_bf16_storage():
-    # Control for the test above: without the patches, FSDP2 casts the packed bf16 bytes to fp16.
     results = _run("unpatched")
     for rank, r in results.items():
         print(rank, r)
@@ -556,7 +539,7 @@ def test_size_based_wrap_counts_packed_weights_as_uint8(storage):
     assert policy(uint8_block) and policy(packed_block)
     original = fsdp_utils.fsdp2_prepare_auto_wrap_policy._unsloth_original
     assert not original(plugin, packed_block)(packed_block)
-    # Only the counting changes: accelerate's FSDP2 size policy compares with `>`, so does this one.
+    # accelerate's FSDP2 size policy compares with `>`, so this one does too.
     for threshold in (uint8_numel - 1, uint8_numel):
         plugin.min_num_params = threshold
         assert fsdp_utils.fsdp2_prepare_auto_wrap_policy(plugin, uint8_block)(

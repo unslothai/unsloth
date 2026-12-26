@@ -9,7 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
-# Any one locates the snapshot; the loader reports a genuinely missing file by name.
+# Any one locates the snapshot.
 _PROBE_FILES = (
     "tokenizer_config.json",
     "processor_config.json",
@@ -36,8 +36,7 @@ def offline_snapshot_source(
     cache_dir: Optional[str] = None,
     revision: Optional[str] = None,
 ) -> Any:
-    """The cached snapshot folder for ``repo_id`` when this load is offline and ``subfolder`` is
-    cached there; ``repo_id`` unchanged otherwise (online, a local path, or nothing cached)."""
+    """Cached snapshot folder if offline and subfolder is cached there, else repo_id unchanged."""
     if not isinstance(repo_id, str) or not repo_id or not _offline_requested(local_files_only):
         return repo_id
     try:
@@ -75,8 +74,7 @@ def tokenizer_snapshot_source(
     cache_dir: Optional[str] = None,
     revision: Optional[str] = None,
 ) -> Any:
-    """Snapshot folder for a tokenizer load; online fetches ``subfolder/*`` with ``token`` first, since
-    transformers 5.x drops ``token=`` when the subfolder has no config.json."""
+    """transformers 5.x drops token= when the subfolder has no config.json, so fetch first."""
     if (
         not isinstance(repo_id, str)
         or not repo_id
@@ -130,8 +128,6 @@ def offline_component_sources(
     local_files_only: bool,
     cache_dir: Optional[str] = None,
 ) -> dict[str, str]:
-    """``{component: snapshot folder}`` for the tokenizer / processor specs, as the per-component
-    ``load_components(pretrained_model_name_or_path = ...)`` dict."""
     if not _offline_requested(local_files_only):
         return {}
     specs = getattr(pipe, "_component_specs", None)

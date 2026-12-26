@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Per-model options a GGUF audio model declares (`audio_options`); the backend re-validates.
-// Free of app imports so the node test runner can load it.
+// No app imports, so node tests load this.
 
 export type AudioOptionType = "bool" | "int" | "float" | "string" | "enum";
 export type AudioOptionValue = boolean | number | string;
@@ -30,7 +29,6 @@ const OPTION_TYPES: ReadonlySet<string> = new Set([
 const finite = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 
-/** The status field as a schema, dropping entries this build cannot render. */
 export function parseAudioOptions(raw: unknown): AudioOptionSpec[] {
   if (!Array.isArray(raw)) return [];
   const specs: AudioOptionSpec[] = [];
@@ -61,8 +59,7 @@ export function parseAudioOptions(raw: unknown): AudioOptionSpec[] {
   return specs;
 }
 
-/** The options one workflow of the loaded model takes: its own list where the status gives one
- *  (`audio_options_by_workflow`), else the primary list (`audio_options`). */
+/** A workflow's own option list wins over the primary `audio_options`. */
 export function audioOptionSpecsFor(
   status:
     | {
@@ -78,8 +75,7 @@ export function audioOptionSpecsFor(
   );
 }
 
-/** A slider needs a range and a value to sit on: without a default it would rest at the
- *  minimum and look like a setting, so such an option gets a number box instead. */
+/** Without a default a slider would rest at the minimum and look set. */
 export function audioOptionUsesSlider(spec: AudioOptionSpec): boolean {
   return (
     (spec.type === "int" || spec.type === "float") &&
@@ -90,8 +86,6 @@ export function audioOptionUsesSlider(spec: AudioOptionSpec): boolean {
   );
 }
 
-/** `value` as this option accepts it, or undefined when it cannot be: numbers are clamped to the
- *  declared range and ints rounded, an enum takes only its listed values. */
 export function coerceAudioOptionValue(
   spec: AudioOptionSpec,
   value: unknown,
@@ -125,8 +119,7 @@ export function audioOptionDisplayValue(
   return spec.default ?? undefined;
 }
 
-/** The values to send: only ones the user set and the schema still accepts. The server fills
- *  every other option with the same recommended default the controls show. */
+/** The server fills unset options with the shown defaults. */
 export function audioOptionsForRequest(
   specs: readonly AudioOptionSpec[],
   values: AudioOptionValues,
@@ -141,7 +134,6 @@ export function audioOptionsForRequest(
   return request;
 }
 
-/** Required options with neither a value nor a default, which the model would refuse. */
 export function missingRequiredAudioOptions(
   specs: readonly AudioOptionSpec[],
   values: AudioOptionValues,
@@ -153,14 +145,12 @@ export function missingRequiredAudioOptions(
   });
 }
 
-/** "num_inference_steps" -> "Num inference steps"; a namespaced "yue2.cot" -> "Cot". */
 export function audioOptionLabel(name: string): string {
   const leaf = name.split(".").pop() ?? name;
   const words = leaf.replace(/[_-]+/g, " ").trim();
   return words ? words[0].toUpperCase() + words.slice(1) : name;
 }
 
-/** The toast after a run whose options the model doesn't take; null when it took them all. */
 export function ignoredOptionsWarning(
   names: readonly string[],
   modelLabel: string,
@@ -174,7 +164,7 @@ export function ignoredOptionsWarning(
   return `${modelLabel} doesn't take ${list}, so ${labels.length === 1 ? "it wasn't" : "they weren't"} sent.`;
 }
 
-// Kokoro voice ids lead with a language letter and a gender letter (hexgrad/Kokoro-82M VOICES.md).
+// Kokoro voice id prefixes are language and gender (hexgrad/Kokoro-82M VOICES.md).
 const KOKORO_LANGUAGES: Record<string, string> = {
   a: "American English",
   b: "British English",
@@ -195,7 +185,6 @@ function titleWords(text: string): string {
     .join(" ");
 }
 
-/** What a built-in voice is called in the picker; the request still sends the id. */
 export function audioVoiceLabel(voice: string, family?: string | null): string {
   if (family === "kokoro_tts") {
     const match = /^([a-z])([fm])_([a-z0-9_]+)$/.exec(voice);
@@ -235,7 +224,7 @@ function readAll(): StoredAudioOptions {
   }
 }
 
-/** Unvalidated saved values; the schema can change, so read via the helpers above. */
+/** Saved values are unvalidated and the schema can change, so read them via the helpers above. */
 export function readAudioOptionValues(modelId: string | null | undefined): AudioOptionValues {
   if (!modelId?.trim()) return {};
   const entry = readAll()[storageKey(modelId)];
@@ -261,6 +250,6 @@ export function saveAudioOptionValues(
     else all[key] = values;
     globalThis.localStorage?.setItem(AUDIO_OPTIONS_STORAGE_KEY, JSON.stringify(all));
   } catch {
-    // Storage is best effort: a full or blocked store keeps the values for this session only.
+    // Storage is best effort.
   }
 }

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Query-chunked VAE attention where no fused SDPA takes the head dim; the score tile is bounded."""
-
 import threading
 import types
 
@@ -17,7 +15,7 @@ from torch.utils._python_dispatch import TorchDispatchMode  # noqa: E402
 
 from core.inference import diffusion_vae_attn_chunked as C  # noqa: E402
 
-# CUDA version tag: Studio also reads ROCm from "+rocm" (AMD wheels leave torch.version.hip unset).
+# Studio also reads ROCm from "+rocm", as AMD wheels leave torch.version.hip unset.
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 
@@ -46,7 +44,6 @@ class _LargestTensor(TorchDispatchMode):
 
 @pytest.fixture
 def rocm(monkeypatch):
-    """Pretend to be ROCm with a math-only SDPA: the fused-kernel query says no for every call."""
     monkeypatch.setattr(torch.version, "hip", "7.2.0", raising = False)
     monkeypatch.setattr(C, "fused_sdpa_available", lambda q, k, v: False)
     monkeypatch.delenv(C.VAE_ATTN_CHUNK_ENV, raising = False)
@@ -122,7 +119,7 @@ def test_mode_leaves_fused_small_masked_and_causal_calls_alone(monkeypatch):
     mask = torch.ones(256, 256, dtype = torch.bool)
     with _math():
         ref = F.scaled_dot_product_attention(q, q, q)
-        # fused kernel available (CPU, and NVIDIA at head dim 512): the stock call, bit-identical
+        # With a fused kernel the stock call runs, bit-identical.
         with C.chunked_attention_mode(big) as mode:
             assert torch.equal(F.scaled_dot_product_attention(q, q, q), ref)
         assert mode.chunked == 0
@@ -210,7 +207,7 @@ def test_vae_decode_peak_bounded_and_equal(rocm, monkeypatch, name):
     "backend, env, budget_mb", [("rocm", None, 1024), ("mps", None, 256), ("mps", "64", 64)]
 )
 def test_install_budget_follows_the_device(rocm, monkeypatch, backend, env, budget_mb):
-    # MPSGraph holds several score-sized buffers, so a 1 GiB FLUX.1 tile is chunked there but not on ROCm.
+    # MPSGraph holds several score-sized buffers, so MPS chunks a 1 GiB FLUX.1 tile; ROCm does not.
     if env is not None:
         monkeypatch.setenv(C.VAE_ATTN_CHUNK_MB_ENV, env)
     else:
@@ -343,7 +340,7 @@ def test_half_math_sdpa_matches_the_flag(scale):
 
 
 class _BlockFirstOp(TorchDispatchMode):
-    """Parks this thread at its first aten op until released (dispatch modes are per thread)."""
+    """Dispatch modes are per thread."""
 
     def __init__(self):
         super().__init__()
@@ -389,7 +386,7 @@ def test_half_math_leaves_other_threads_and_the_flag_alone(rocm, monkeypatch):
 
     threads = []
     try:
-        for _ in range(2):  # two overlapping VAE calls, as image and video decodes can be
+        for _ in range(2):
             modes.append(C.chunked_attention_mode(1 << 40))
             blocks.append(_BlockFirstOp())
             threads.append(threading.Thread(target = vae_call, args = (modes[-1], blocks[-1])))
@@ -420,7 +417,7 @@ def test_half_math_runs_in_the_autocast_dtype(rocm, monkeypatch):
 
 
 def _flux1_vae_scale_qkv(dtype):
-    """Real VAE magnitudes: scores near 1e6 overflow fp16's 65504; the softmax stays well conditioned."""
+    """Real VAE magnitudes: scores near 1e6 overflow fp16's 65504."""
     g = torch.Generator().manual_seed(0)
     q, k, v = (torch.randn(1, 1, 4096, 512, generator = g) for _ in range(3))
     q[..., :16] = 1600.0
@@ -429,7 +426,7 @@ def _flux1_vae_scale_qkv(dtype):
 
 
 def _gate_on_cuda(monkeypatch):
-    """CPU tensors through the real ``_half_math_call`` dtype / ROCm / env gate, as if they were on the GPU."""
+    """Runs CPU tensors through the real _half_math_call gate as if they were on the GPU."""
     real = C._half_math_call
     monkeypatch.setattr(
         C,
@@ -441,12 +438,11 @@ def _gate_on_cuda(monkeypatch):
 
 
 def test_fp16_vae_scores_past_fp16_range_stay_finite(rocm, monkeypatch):
-    """#18016: ROCm cards without native bf16 (gfx103x) run the VAE in fp16; half math stored the scores in fp16, every
-    one overflowed to inf and the decode came back NaN. fp16 now takes the fp32 upcast (UNSLOTH_VAE_ATTN_HALF_MATH=0)."""
+    """#18016: ROCm cards without native bf16 decoded NaN because half math overflowed fp16 scores."""
     monkeypatch.delenv(C.VAE_ATTN_HALF_MATH_ENV, raising = False)
     _gate_on_cuda(monkeypatch)
     q, k, v = _flux1_vae_scale_qkv(torch.float16)
-    assert torch.isnan(C.half_math_sdpa(q, k, v)).all()  # the overflow these inputs hit
+    assert torch.isnan(C.half_math_sdpa(q, k, v)).all()
     mode = C.chunked_attention_mode(1 << 40)
     with mode:
         out = F.scaled_dot_product_attention(q, k, v)
@@ -461,7 +457,7 @@ def test_fp16_vae_scores_past_fp16_range_stay_finite(rocm, monkeypatch):
 
 
 def test_bf16_vae_keeps_half_math_at_the_same_scores(rocm, monkeypatch):
-    """bf16 has fp32's exponent range: the same scores stay finite, so gfx11 / gfx1151 keep the faster half math."""
+    """bf16 has fp32's exponent range, so these scores stay finite in half math."""
     monkeypatch.delenv(C.VAE_ATTN_HALF_MATH_ENV, raising = False)
     _gate_on_cuda(monkeypatch)
     q, k, v = _flux1_vae_scale_qkv(torch.bfloat16)
@@ -475,8 +471,7 @@ def test_bf16_vae_keeps_half_math_at_the_same_scores(rocm, monkeypatch):
 
 
 def test_bf16_vae_under_fp16_autocast_gates_on_the_fp16_it_runs(rocm, monkeypatch):
-    """The gate saw the caller's bf16 while autocast ran fp16 scores: every score overflowed and the decode was NaN.
-    It now gates on the autocast dtype, so the call takes the fp32 upcast and stays finite."""
+    """The gate must use the autocast dtype, not the caller's, or fp16 scores overflow to NaN."""
     monkeypatch.delenv(C.VAE_ATTN_HALF_MATH_ENV, raising = False)
     _gate_on_cuda(monkeypatch)
     q, k, v = _flux1_vae_scale_qkv(torch.bfloat16)
@@ -528,9 +523,7 @@ def test_half_math_gates(monkeypatch):
 
 @pytest.mark.parametrize("redispatch", [False, True])
 def test_mode_matches_through_an_sdpa_wrapper(rocm, monkeypatch, redispatch):
-    """Something replaced F.scaled_dot_product_attention (Unsloth core's Windows ROCm wide-head guard, a
-    cuDNN workaround): the mode must still chunk, whether the wrapper re-dispatches torch functions
-    (func = the wrapper) or just calls torch's builtin (func = the builtin)."""
+    """The mode must chunk whether an SDPA wrapper re-dispatches torch functions or calls the builtin."""
     from torch.overrides import handle_torch_function, has_torch_function
 
     builtin = torch._C._nn.scaled_dot_product_attention

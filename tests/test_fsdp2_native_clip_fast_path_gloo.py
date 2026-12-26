@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Batched native_clip_grad_norm_ equals a one-tensor-at-a-time reference on a 2-rank gloo world
-(bitwise, or within one float32 rounding), incl. empty shards and mixed dtypes."""
-
 import multiprocessing
 import os
 
@@ -27,8 +24,6 @@ NORM_TYPES = (0.0, 1.0, 2.0, math.inf)
 
 
 class _Many(torch.nn.Module):
-    """Many small sharded Linears, optionally a 1-row (empty shard) and a float16 one."""
-
     def __init__(
         self,
         empty_shard = False,
@@ -53,7 +48,6 @@ class _Many(torch.nn.Module):
 
 
 def _reference(native_dtensor, params, max_norm, p):
-    """The same computation one tensor at a time."""
     import torch.distributed as dist
 
     norms = {}  # (sharded, dtype) -> norms; order: plain then sharded

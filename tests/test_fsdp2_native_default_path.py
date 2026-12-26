@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 off (no UNSLOTH_FSDP2, one GPU): a real Unsloth load + LoRA + SFTTrainer step in a fresh process
-never imports the native FSDP2 modules (fsdp2_native, fsdp2_perf, fsdp2_native_quant, fsdp2_vision), and
-patches neither accelerate nor the Trainer. Needs a GPU (import unsloth)."""
+"""FSDP2 off must not import native FSDP2 modules or patch anything. Needs a GPU."""
 
 import os
 import subprocess

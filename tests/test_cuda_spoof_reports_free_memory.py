@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""CUDA spoofs must report plausible free memory; zero free makes fused cross entropy raise."""
 
 import ast
 import pathlib
@@ -24,7 +11,6 @@ _SPOOFS = ("conftest.py", "_zoo_aggressive_cuda_spoof.py")
 
 
 def _memory_tuples(path):
-    """Every `(free, total)` literal a memory probe in `path` hands back."""
     found = []
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     for node in ast.walk(tree):
@@ -44,7 +30,7 @@ def _memory_tuples(path):
             if not (isinstance(value, ast.Tuple) and len(value.elts) == 2):
                 continue
             try:
-                # `literal_eval` cannot fold `60 * 1024**3`, so evaluate with nothing in scope instead.
+                # literal_eval cannot fold 60 * 1024**3.
                 found.append(
                     tuple(eval(ast.unparse(e), {"__builtins__": {}}, {}) for e in value.elts)
                 )
@@ -60,5 +46,5 @@ def test_a_spoofed_card_is_not_reported_as_full(filename):
     for free, total in tuples:
         assert free > 0, f"{filename} reports {free} bytes free, i.e. an exhausted card"
         assert free <= total, f"{filename} reports more free ({free}) than total ({total})"
-        # Half the free pool is the fused loss's chunk target, capped at 4GB.
+        # Fused loss chunk target: half of free memory, max 4GB.
         assert free >= 8 * 1024**3, f"{filename} reports only {free} bytes free"

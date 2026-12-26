@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audiocpp_server is started again on a new port when another process binds its port first.
-
-The port is reserved, released, then bound by the server, so a parallel test or app can take it in
-between. Seen in CI: the fake server died with "OSError: [Errno 98] Address already in use" and the
-transcription test failed.
-"""
+"""A parallel process can bind the reserved port before audiocpp_server does."""
 
 import socket
 import sys
