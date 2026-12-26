@@ -585,7 +585,7 @@ Environment:
             try { $here = [System.IO.Path]::GetFullPath($(if ($here) { $here } else { $noteStudio })).TrimEnd('\','/') }
             catch { $here = $null }
             if (-not $here) { return $null }
-            # storage_roots also rejects any note in this legacy tree; sync uninstall.sh.
+            # storage_roots also declines any note in this legacy tree; keep uninstall.sh in sync.
             if ($env:USERPROFILE) {
                 $legacyStudio = $null
                 try {

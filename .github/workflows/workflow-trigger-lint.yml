@@ -1,4 +1,4 @@
-# Fork-poisoning lint: no pull_request_target or PR/publish shared cache keys. Never path-filter.
+# Fork-poisoning lint: no pull_request_target or PR/publish shared cache keys. Never add a paths filter.
 
 name: Workflow trigger lint
 
@@ -152,7 +152,7 @@ jobs:
             --ignore=tests/security/test_inherited_custom_dtype_is_neutralized.py
 
 
-  # These import torch; --ignore above.
+  # Suites that import torch; --ignore them above.
   security-regression-suites:
     name: security suites (torch-dependent)
     runs-on: ubuntu-latest

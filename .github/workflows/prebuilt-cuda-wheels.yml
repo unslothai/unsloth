@@ -911,7 +911,7 @@ jobs:
           WHEEL_NAME: ${{ matrix.wheel_name }}
         run: python ../unsloth/.github/scripts/prebuilt_wheels.py size-gate --package "$PACKAGE" "dist/${WHEEL_NAME}"
 
-      # Trim only edits text and smoke tests can miss a missing cubin: check binary.
+      # The trim only edits text and smoke tests can miss a missing cubin, so check the binary.
       - name: Check the device code targets
         working-directory: src
         env:
@@ -1349,7 +1349,7 @@ jobs:
           name: prebuilt-cuda-wheels-signed
           path: wheels
 
-      # --latest=false: installers resolve latest release. This run's SHA256SUMS is just attestation subject.
+      # --latest=false: installers resolve the latest release. This run's SHA256SUMS is only the attestation subject.
       - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}
