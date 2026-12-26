@@ -680,6 +680,7 @@ def int8_lora_disabled() -> bool:
 # Measured GeForce wins (bf16 accumulates fp32 at half rate there, int8 int32 at full rate); the rest of each class stays opt-in.
 INT8_LORA_AUTO_CAPABILITIES = {(12, 0): "RTX 5090", (8, 9): "RTX 4090", (8, 6): "RTX 3090"}
 INT8_LORA_AUTO_CLASSES = ("sm120", "sm89", "sm80")
+_INT8_LORA_AUTO_FP8_MEASURED = "RTX 5060 Ti 1.4x at Qwen3-1.7B"
 _INT8_LORA_AUTO_MEASURED = "RTX 5090 1.44-1.71x, RTX 4090 1.60-1.65x, RTX 3090 1.57x"
 # Measured data-center cards (int8 still 2x the bf16 peak): capability -> (card name token, smallest hidden size
 # faster than A/A + 5%). Other cards of the class (A30, L40S, RTX 6000 Ada) stay opt-in. Dense only: MoE experts stay
@@ -2188,6 +2189,14 @@ def int8_lora_from_env(
                 f"measured faster than 4-bit ({_INT8_LORA_NF4_MEASURED}). It switches at the first training step "
                 "only if the int8 weights plus that step's memory fit on the GPU (the 4-bit weights then wait in "
                 "host RAM); else training stays 4-bit. UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0 keeps 4-bit."
+            )
+        elif _fp8_base_convertible(model):
+            print(
+                f"Unsloth: {name}: this FP8 checkpoint does not stay FP8: LoRA's frozen base trains in int8 "
+                f"(rotated, int32 accumulation), measured faster than FP8 ({_INT8_LORA_AUTO_FP8_MEASURED}) and "
+                f"than bfloat16 ({_INT8_LORA_AUTO_MEASURED}). A 16-bit copy of its layers, about "
+                f"{_linear_master_bytes(model, True) / 2**30:.1f} GB, waits in host RAM and moves to the GPU after training. "
+                "UNSLOTH_LORA_BASE_INT8=0 with use_exact_model_name = True keeps FP8."
             )
         else:
             print(
