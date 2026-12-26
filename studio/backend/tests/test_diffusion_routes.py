@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Diffusion image routes: wiring, 422 validation and error mapping, against a fake backend."""
-
 from __future__ import annotations
 
 import itertools
@@ -10,7 +8,7 @@ import types
 
 
 def _cuda_target():
-    """Set the real bf16 dtype and supports_default_torch_compile, or the stub looks uncompilable."""
+    """Set a real bf16 dtype and supports_default_torch_compile, or the stub looks uncompilable."""
     import torch
     return types.SimpleNamespace(
         device = "cuda",
@@ -35,7 +33,6 @@ from routes.inference import studio_router
 class _FakeBackend:
     def __init__(self) -> None:
         self.loaded = False
-        # in-flight load repo ids: the unload route keeps DIFFUSION ownership during a concurrent load
         self.loading: tuple = ()
         self.active_generate_cancel = None
 
@@ -79,12 +76,10 @@ class _FakeBackend:
         return None
 
     def assert_precision_available(self, fam, **kwargs):
-        # the fake clears every request; tests that care re-patch this to raise
         self.last_precision_kwargs = dict(kwargs)
         return None
 
     def download_plan(self, model_path, **kwargs):
-        # records its args so a test can prove the precision refusal ran before the plan
         self.last_plan_kwargs = dict(kwargs)
         return {"entries": [], "total_bytes": 0, "incompatible_reason": None}
 
@@ -125,7 +120,6 @@ class _FakeBackend:
         if not self.loaded:
             raise RuntimeError("No diffusion model is loaded.")
         if prompts is not None or seeds is not None:
-            # the list sets image count and seeds; batch_size is only a per-forward cap
             base = seeds[0] if seeds else (seed if seed is not None else 4242)
             count = len(prompts) if prompts is not None else len(seeds)
             per_image = seeds if seeds is not None else [base + i for i in range(count)]
@@ -183,7 +177,7 @@ def client(monkeypatch, tmp_path):
     # neutralise the engine router so routes drive this fake on any host and never install natively
     import core.inference.diffusion_engine_router as engine_router
 
-    # delegate so per-test re-patches still flow through the routes
+    # Delegates so per-test re-patches still reach the routes.
     monkeypatch.setattr(
         engine_router,
         "select_and_activate_engine",
@@ -198,7 +192,6 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(engine_router, "predict_engine", lambda fam, **kw: "diffusers")
     monkeypatch.setattr(engine_router, "_active_engine_name", "diffusers")
     monkeypatch.setattr(engine_router, "_fallback_reason", None)
-    # stub the arbiter so acquire_for() never touches live singletons
     monkeypatch.setattr(gpu_arbiter, "_owner", None)
     monkeypatch.setitem(gpu_arbiter._EVICTORS, gpu_arbiter.CHAT, lambda: None)
     monkeypatch.setitem(gpu_arbiter._EVICTORS, gpu_arbiter.DIFFUSION, lambda: None)
@@ -228,7 +221,6 @@ def client(monkeypatch, tmp_path):
         valid = None,
         archived = False,
     ):
-        # model the real shelf split and pinned-first order, or a wrong page would still pass
         ordered = [r for r in store.values() if bool(r.get("archived")) == archived]
         ordered.sort(key = lambda r: (bool(r.get("pinned")), r.get("created_at", 0.0)), reverse = True)
         if valid is not None:
@@ -258,17 +250,14 @@ def client(monkeypatch, tmp_path):
 
 
 def _post_load(client, **body):
-    """POST the image-model load route with ``body`` as the request payload."""
     return client.post("/api/inference/images/load", json = body)
 
 
 def _post_generate(client, **body):
-    """POST the image-generation route with ``body`` as the request payload."""
     return client.post("/api/inference/images/generate", json = body)
 
 
 def _post_download_plan(client, **body):
-    """POST the image download-plan route with ``body`` as the request payload."""
     return client.post("/api/inference/images/download-plan", json = body)
 
 
@@ -331,7 +320,6 @@ def test_load_generate_status_unload_roundtrip(client):
 
 
 def test_gallery_serve_refuses_unowned_id(client):
-    # a guessed stem must 404 via the ownership guard, not stream foreign bytes
     assert client.get("/api/inference/images/gallery/family-photo/file").status_code == 404
     assert (
         client.get("/api/inference/images/gallery/family-photo/file?thumb=256").status_code == 404
@@ -370,7 +358,6 @@ def test_gallery_serve_thumb_is_a_webp_and_falls_back_to_the_png(client, monkeyp
 
 
 def test_generate_holds_progress_active_during_persist(client, monkeypatch):
-    # generate-progress must stay active while the gallery record is still being written
     _post_load(
         client,
         model_path = "unsloth/Z-Image-Turbo-GGUF",
@@ -422,7 +409,6 @@ def test_generate_progress_route_logs_backend_snapshot(client, monkeypatch):
 
 
 def test_generate_resets_the_progress_stream_before_the_run(client, monkeypatch):
-    # milestones are keyed on the previous poll, so image routes must rearm before generate()
     client.post(
         "/api/inference/images/load",
         json = {
@@ -452,7 +438,6 @@ def test_generate_resets_the_progress_stream_before_the_run(client, monkeypatch)
 
 
 def test_load_rejects_untrusted_base_repo(client):
-    # an untrusted remote base_repo must be refused so clients cannot make the server fetch it
     r = _post_load(
         client,
         model_path = "unsloth/Z-Image-Turbo-GGUF",
@@ -483,7 +468,6 @@ def test_unload_keeps_ownership_when_a_model_is_still_resident(client, monkeypat
 
 
 def test_idle_unload_frees_the_pipeline_and_the_user_can_reload(client, monkeypatch):
-    # the idle unload must stash nothing, so a later reload takes the ordinary path
     import asyncio
     import time
 
@@ -512,7 +496,6 @@ def test_idle_unload_frees_the_pipeline_and_the_user_can_reload(client, monkeypa
 
 
 def test_unload_keeps_ownership_when_a_load_is_in_flight(client, monkeypatch):
-    # a concurrent load is not is_loaded yet, so keep ownership on the in-flight state alone
     backend = diffusion_module.get_diffusion_backend()
     gpu_arbiter._owner = gpu_arbiter.DIFFUSION
 
@@ -578,7 +561,6 @@ def test_generate_batch_persists_through_one_save_many(client, monkeypatch):
 
 
 def test_generate_seed_list_records_replay_from_each_own_seed(client):
-    # a seeds list gives each image its own seed, so restore must prefer batch_seed
     _post_load(client, model_path = "x/z-image", gguf_filename = "q.gguf")
     resp = _post_generate(client, prompt = "p", seeds = [5, 99])
     assert resp.status_code == 200
@@ -609,7 +591,7 @@ def test_generate_legacy_batch_still_records_the_base_seed_and_size(client):
 
 
 def test_generate_request_rejects_zero_denoise_strength():
-    # strength 0 leaves zero denoising steps (FLUX/Qwen/Z-Image raise, SDXL crashes): 422
+    # Strength 0 leaves zero denoising steps, which crashes or raises in pipelines.
     import pydantic
 
     from models.inference import DiffusionGenerateRequest
@@ -632,7 +614,6 @@ def test_gallery_pagination(client):
 
 def test_generate_rejects_non_multiple_of_16(client):
     _post_load(client, model_path = "x/z-image", gguf_filename = "q.gguf")
-    # Z-Image requires dimensions divisible by 16
     for bad in (1001, 1000):
         resp = client.post("/api/inference/images/generate", json = {"prompt": "p", "width": bad})
         assert resp.status_code == 422, bad
@@ -650,14 +631,12 @@ def test_generate_rejects_batch_seed_past_json_safe_range(client):
 
 
 def test_non_gguf_load_restricted_to_unsloth(client):
-    # no gguf_filename means a full-pipeline load, gated to unsloth/*
     resp = client.post("/api/inference/images/load", json = {"model_path": "x/z-image"})
     assert resp.status_code == 400
     assert "unsloth" in resp.json()["detail"].lower()
 
 
 def test_a_too_old_diffusers_is_a_400_on_both_load_and_download_plan(client, monkeypatch):
-    # an unbuildable family must be a 400 with its message, not a 409 or a bare 500
     import sys
     import types
 
@@ -699,7 +678,7 @@ def test_generate_without_load_returns_409(client):
 
 
 def test_generate_pipeline_error_returns_sanitized_500(client, monkeypatch):
-    # mid-pipeline failures are a 500 with fixed text: engine text can leak local paths and argv
+    # Engine error text can leak local paths and argv, so the 500 detail must be fixed text.
     backend = diffusion_module.get_diffusion_backend()
     backend.loaded = True
 
@@ -738,20 +717,17 @@ _TWO_IMAGES = {"init_image": "a", "reference_images": ["b"], "workflow": "refere
             f"fewer input images, {_DETAIL}, a smaller size, or a smaller batch.",
         ),
         ({"init_image": "a"}, _SIZES, f"{_DETAIL} or a smaller size."),
-        # Already at the lowest, or an engine / family without the control: only what applies.
         (
             {**_TWO_IMAGES, "reference_resolution": 512},
             _SIZES,
             "fewer input images or a smaller size.",
         ),
         (_TWO_IMAGES, [], "fewer input images or a smaller size."),
-        # A seed list sets the image count, not batch_size.
         (
             {**_TWO_IMAGES, "seeds": [7], "batch_size": 2},
             _SIZES,
             f"fewer input images, {_DETAIL}, or a smaller size.",
         ),
-        # One image with nothing of its own left to lower.
         ({"init_image": "a", "reference_resolution": 512}, _SIZES, "a smaller size."),
         (
             {"init_image": "a", "reference_resolution": 512, "batch_size": 2},
@@ -759,13 +735,10 @@ _TWO_IMAGES = {"init_image": "a", "reference_images": ["b"], "workflow": "refere
             "a smaller size or a smaller batch.",
         ),
         ({"init_image": "a"}, [], "a smaller size."),
-        # A family without 1024 defaults to its lowest: nothing lower to offer.
         ({"init_image": "a"}, [512, 768], "a smaller size."),
         ({"init_image": "a", "mask_image": "m"}, _SIZES, "a smaller size."),
         ({"init_image": "a", "upscale": 2.0}, _SIZES, "a smaller size."),
-        # 1.0 is no upscale: the image is a reference.
         ({"init_image": "a", "upscale": 1.0}, _SIZES, f"{_DETAIL} or a smaller size."),
-        # No input images: the general text.
         ({}, _SIZES, "a smaller size, fewer steps, or a smaller batch."),
     ],
 )
@@ -792,6 +765,34 @@ def test_generate_oom_names_what_lowers_the_input_images_memory(
     assert resp.json()["detail"].startswith(
         f"Image generation failed. The device ran out of memory. Try {remedies}"
     )
+
+
+@pytest.mark.parametrize(
+    "words, name",
+    [
+        ("unspecified launch failure", "cudaErrorLaunchFailure"),
+        ("device-side assert triggered", "cudaErrorAssert"),
+        ("misaligned address", "cudaErrorMisalignedAddress"),
+        ("the launch timed out and was terminated", "cudaErrorLaunchTimeout"),
+    ],
+)
+def test_a_lost_card_says_that_studio_must_be_restarted(client, monkeypatch, words, name):
+    from core.inference.video import video_failure_detail
+
+    backend = diffusion_module.get_diffusion_backend()
+    backend.loaded = True
+    lost = f"CUDA error: {words}\nSearch for `{name}' in https://docs.nvidia.com/"
+
+    def _fail(**kwargs):
+        raise RuntimeError(lost)
+
+    monkeypatch.setattr(backend, "generate", _fail)
+    resp = client.post("/api/inference/images/generate", json = {"prompt": "p"})
+    assert resp.status_code == 500 and "Restart Studio" in resp.json()["detail"]
+    assert "Restart Studio" in video_failure_detail(RuntimeError(lost))
+    # the native renderer's own process: Studio starts a new one
+    native = f"sd-server connection lost. CUDA error: {words}"
+    assert "Restart Studio" not in video_failure_detail(RuntimeError(native))
 
 
 def test_generate_non_oom_failure_with_input_images_skips_the_status_read(client, monkeypatch):
@@ -874,7 +875,6 @@ def test_generate_failure_tail_echoing_a_prompt_word_is_not_an_oom(client, monke
 
 
 def test_generate_native_process_death_names_the_engine_not_its_output(client, monkeypatch):
-    # Metal hosts: the native renderer aborts inside its text encoder
     backend = diffusion_module.get_diffusion_backend()
     backend.loaded = True
 
@@ -909,7 +909,6 @@ def test_generate_nan_image_names_the_overflow(client, monkeypatch):
 
 
 def test_generate_execution_error_with_cancelled_substring_is_sanitized_500(client, monkeypatch):
-    # a raw tail merely containing "cancelled" must not misroute to 409
     backend = diffusion_module.get_diffusion_backend()
     backend.loaded = True
 
@@ -1034,7 +1033,6 @@ def test_load_unknown_family_returns_400(client, monkeypatch):
 
 
 def test_load_validation_failure_does_not_evict_chat(client, monkeypatch):
-    # validation runs before acquire_for so a rejected pick never evicts the chat model
     monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
     evicted = []
     monkeypatch.setitem(gpu_arbiter._EVICTORS, gpu_arbiter.CHAT, lambda: evicted.append(True))
@@ -1085,7 +1083,6 @@ def test_gated_base_load_returns_400_without_evicting_chat(client, monkeypatch):
 
 
 def test_cpu_load_skips_the_gated_preflight(client, monkeypatch):
-    # no eviction on CPU, so the route skips preflight Hub calls; the loader still catches gated bases
     import types as _types
 
     import core.inference.diffusion_device as devmod
@@ -1109,7 +1106,6 @@ def test_cpu_load_skips_the_gated_preflight(client, monkeypatch):
 
 
 def test_a_cpu_mispredicted_engine_is_still_preflighted(monkeypatch):
-    """The CPU path must re-ask the activated engine; a mispredict otherwise skips the preflight."""
     from types import SimpleNamespace
 
     import core.inference.diffusion_device as devmod
@@ -1118,12 +1114,12 @@ def test_a_cpu_mispredicted_engine_is_still_preflighted(monkeypatch):
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_SD_CPP
 
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP", "0")
-    # The preflight is under test, not the CPU-only GGUF rule (test_cpu_gguf_stays_native): keep the diffusers load.
+    # This env var keeps the diffusers load, despite the CPU-only GGUF rule.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
     monkeypatch.delenv("UNSLOTH_DIFFUSION_ENGINE", raising = False)
     monkeypatch.setattr(engine_router, "_active_engine_name", ENGINE_DIFFUSERS)
     monkeypatch.setattr(engine_router, "_fallback_reason", None)
-    # the prediction says native, so the preflight is owed on the wrong engine
+    # The native prediction means the preflight is owed on the wrong engine.
     monkeypatch.setattr(engine_router, "predict_engine", lambda fam, **_: ENGINE_SD_CPP)
 
     native = _FakeBackend()
@@ -1167,7 +1163,7 @@ def test_a_cpu_mispredicted_engine_is_still_preflighted(monkeypatch):
 
 @pytest.mark.parametrize(
     "device, env",
-    # The CPU leg reaches diffusers through the developer kill switch: a CPU-only GGUF is sd.cpp-only otherwise.
+    # A CPU-only GGUF is sd.cpp-only unless the developer kill switch is set.
     [
         ("cuda", {}),
         (
@@ -1177,7 +1173,6 @@ def test_a_cpu_mispredicted_engine_is_still_preflighted(monkeypatch):
     ],
 )
 def test_gated_pick_on_an_engine_switch_keeps_the_previous_model(monkeypatch, device, env):
-    """Refusal must run before the engine switch, since switching unloads the resident image model."""
     from types import SimpleNamespace
 
     import core.inference.diffusion_device as devmod
@@ -1448,8 +1443,6 @@ def test_out_of_range_cache_threshold_returns_422(client):
 
 
 def test_load_routes_to_sd_cpp_on_cpu(monkeypatch, tmp_path):
-    """End-to-end through the REAL router: a CPU host with an available binary routes
-    the load to the native sd.cpp engine and the response reports engine=sd_cpp."""
     from types import SimpleNamespace
 
     import core.inference.diffusion_engine_router as engine_router
@@ -1470,10 +1463,9 @@ def test_load_routes_to_sd_cpp_on_cpu(monkeypatch, tmp_path):
         "resolve_diffusion_device_target",
         lambda: SimpleNamespace(backend = "cpu", device = "cpu"),
     )
-    # unstubbed, the router runs the real installer (108 MB into ~/.unsloth); None keeps sd-cli path
+    # Unstubbed, the router runs the real installer into ~/.unsloth.
     monkeypatch.setattr(engine_router, "ensure_sd_server_binary", lambda **_: None)
     monkeypatch.setattr(engine_router, "ensure_sd_cpp_binary", lambda **_: "/x/sd-cli")
-    # the router probes runnability before committing to native
     monkeypatch.setattr(
         engine_router, "SdCppEngine", lambda **_: SimpleNamespace(version = lambda: "sd-cli v0")
     )
@@ -1544,7 +1536,6 @@ def test_in_progress_returns_409_after_validation_passes(client, monkeypatch):
 
 
 def _force_engine(monkeypatch, backend, *, engine_name, device):
-    """Pin engine selection + device so the load route's arbiter gating is deterministic."""
     import types as _types
 
     import core.inference.diffusion_device as devmod
@@ -1572,7 +1563,6 @@ def _force_engine(monkeypatch, backend, *, engine_name, device):
 
 
 def test_cpu_native_load_skips_gpu_arbiter(client, monkeypatch):
-    # a CPU sd.cpp load never touches the GPU, so the chat model must not be evicted
     from core.inference.sd_cpp_engine import ENGINE_SD_CPP
 
     import core.inference.diffusion_engine_router as router
@@ -1617,7 +1607,7 @@ def test_a_retained_vulkan_build_takes_arbiter_even_when_cpu_is_requested(client
 
 
 def test_cpu_torch_load_after_a_failed_vulkan_build_skips_arbiter(client, monkeypatch):
-    # The ladder runs the CPU build once Vulkan is recorded unrunnable, so no GPU is taken.
+    # The ladder runs the CPU build once Vulkan is recorded unrunnable.
     import core.inference.diffusion_engine_router as router
     import core.inference.sd_cpp_backend as sd_backend
     from core.inference.sd_cpp_engine import ENGINE_SD_CPP
@@ -1633,7 +1623,6 @@ def test_cpu_torch_load_after_a_failed_vulkan_build_skips_arbiter(client, monkey
 
 
 def test_cpu_torch_diffusers_fallback_after_a_vulkan_prediction_skips_arbiter(client, monkeypatch):
-    # Predicted the Vulkan sd.cpp build, but selection fell back to diffusers on the CPU.
     import core.inference.diffusion_engine_router as router
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_SD_CPP
 
@@ -1648,7 +1637,6 @@ def test_cpu_torch_diffusers_fallback_after_a_vulkan_prediction_skips_arbiter(cl
 
 
 def test_cpu_torch_vulkan_route_on_a_retained_cpu_bundle_skips_arbiter(client, monkeypatch):
-    # The Vulkan install failed after selection and the usable CPU bundle was kept.
     import core.inference.diffusion_engine_router as router
     import core.inference.sd_cpp_backend as sd_backend
     from core.inference.sd_cpp_engine import ENGINE_SD_CPP
@@ -1663,7 +1651,7 @@ def test_cpu_torch_vulkan_route_on_a_retained_cpu_bundle_skips_arbiter(client, m
 
 
 def test_gpu_torch_load_on_the_cpu_rung_skips_arbiter(client, monkeypatch):
-    # ROCm and Vulkan both recorded unrunnable: the managed CPU bundle runs, so no GPU is taken.
+    # ROCm and Vulkan are both recorded unrunnable, so the managed CPU bundle runs.
     import core.inference.diffusion_engine_router as router
     import core.inference.sd_cpp_backend as sd_backend
     from core.inference.sd_cpp_engine import ENGINE_SD_CPP
@@ -1685,7 +1673,6 @@ def test_gpu_torch_load_on_the_cpu_rung_skips_arbiter(client, monkeypatch):
 
 
 def test_gpu_native_load_takes_arbiter(client, monkeypatch):
-    # force-native sd.cpp on a GPU box does use the GPU, so the arbiter is acquired
     from core.inference.sd_cpp_engine import ENGINE_SD_CPP
 
     backend = diffusion_module.get_diffusion_backend()
@@ -1696,7 +1683,6 @@ def test_gpu_native_load_takes_arbiter(client, monkeypatch):
 
 
 def test_load_forwards_the_gpu_selection(client, monkeypatch):
-    # both engines must honour the UI card pick, not pin every module to ordinal 0
     backend = diffusion_module.get_diffusion_backend()
     _force_engine(monkeypatch, backend, engine_name = "diffusers", device = "cuda")
     import core.inference.diffusion_device as devmod
@@ -1723,7 +1709,6 @@ def test_load_refuses_a_gpu_index_this_host_does_not_have(client, monkeypatch):
 
 
 def test_load_ignores_a_gpu_selection_off_cuda(client, monkeypatch):
-    # physical ids are documented as dropped on XPU / MPS / CPU, so do not validate them there
     backend = diffusion_module.get_diffusion_backend()
     _force_engine(monkeypatch, backend, engine_name = "diffusers", device = "mps")
     import core.inference.diffusion_device as devmod
@@ -1737,7 +1722,6 @@ def test_load_ignores_a_gpu_selection_off_cuda(client, monkeypatch):
 
 
 def test_native_load_accepts_the_resolved_ordinal(client, monkeypatch):
-    # the native backend must accept gpu_ordinal or every native GGUF load 500s
     import inspect
 
     from core.inference.sd_cpp_backend import SdCppDiffusionBackend
@@ -1769,7 +1753,6 @@ def test_images_info_lists_every_family(client):
 
 
 def test_status_passes_through_resolved(client, monkeypatch):
-    # the frontend renders the Auto: X badges from `resolved`
     backend = diffusion_module.get_diffusion_backend()
     resolved = {
         "speed_mode": {"value": "eager", "source": "auto", "reason": "per-kind default"},
@@ -1798,13 +1781,12 @@ def test_status_passes_through_resolved(client, monkeypatch):
         "modules": None,
         "routed": None,
     }
-    # older backend entries (no requested/status) still parse, defaulting to applied
+    # Older backend entries without requested/status must still parse as applied.
     assert body["resolved"]["speed_mode"]["requested"] is None
     assert body["resolved"]["speed_mode"]["status"] == "applied"
 
 
 def test_status_carries_the_prequant_artifact_through_the_route(client, monkeypatch):
-    # without the file the UI cannot tell a hosted checkpoint from a runtime quantise
     backend = diffusion_module.get_diffusion_backend()
     resolved = {
         "transformer_quant": {
@@ -1830,7 +1812,6 @@ def test_status_resolved_defaults_to_null(client):
 
 
 def test_load_refuses_an_unusable_explicit_precision_with_409(client, monkeypatch):
-    # an explicit precision this host cannot honor is a 409; the frontend shows detail verbatim
     from core.inference.diffusion_auto_policy import precision_refusal_message
 
     backend = diffusion_module.get_diffusion_backend()
@@ -1859,7 +1840,7 @@ def test_load_refuses_an_unusable_explicit_precision_with_409(client, monkeypatc
 
 
 def test_precision_refusal_precedes_eviction_and_engine_selection(client, monkeypatch):
-    # refuse before the GPU handoff: acquire_for evicts chat and an engine switch unloads the resident
+    # acquire_for evicts chat and an engine switch unloads the resident image model.
     import core.inference.diffusion_engine_router as engine_router
     from core.inference.diffusion_auto_policy import precision_refusal_message
 
@@ -1884,7 +1865,6 @@ def test_precision_refusal_precedes_eviction_and_engine_selection(client, monkey
         raise RuntimeError(refusal)
 
     monkeypatch.setattr(backend, "assert_precision_available", _refuse)
-    # the download and the eviction both hang off begin_load
     monkeypatch.setattr(
         backend,
         "begin_load",
@@ -1904,7 +1884,6 @@ def test_precision_refusal_precedes_eviction_and_engine_selection(client, monkey
 
 
 def test_the_native_engine_refuses_an_explicit_precision_it_cannot_honour(client, monkeypatch):
-    """sd.cpp ignores transformer_quant and text_encoder_quant, so explicit fp8 must be refused."""
     import core.inference.diffusion_engine_router as engine_router
     from core.inference.sd_cpp_engine import ENGINE_SD_CPP
 
@@ -1920,7 +1899,6 @@ def test_the_native_engine_refuses_an_explicit_precision_it_cannot_honour(client
 
 
 def test_a_failed_engine_prediction_still_gates_the_precision_after_selection(client, monkeypatch):
-    """Precision gate re-asked of the activated engine, since a failed prediction skipped both arms."""
     import core.inference.diffusion_engine_router as engine_router
     from core.inference.sd_cpp_engine import ENGINE_SD_CPP
 
@@ -1953,8 +1931,6 @@ def test_a_failed_engine_prediction_still_gates_the_precision_after_selection(cl
 
 @pytest.mark.parametrize("quant", [None, "auto", "none"])
 def test_the_native_engine_still_loads_when_nothing_was_promised(client, monkeypatch, quant):
-    """The refusal is about an explicit request only. Omitted, auto and none all delegate the
-    choice, so a CPU-only host's ordinary GGUF load must keep working exactly as it does today."""
     import core.inference.diffusion_engine_router as engine_router
     from core.inference.sd_cpp_engine import ENGINE_SD_CPP
 
@@ -1970,7 +1946,6 @@ def test_the_native_engine_still_loads_when_nothing_was_promised(client, monkeyp
 
 
 def test_the_plan_refuses_an_impossible_precision_before_anything_is_staged(client, monkeypatch):
-    """Plan refuses impossible precision up front; /images/load would refuse only after the download."""
     from core.inference.diffusion_auto_policy import precision_refusal_message
 
     backend = diffusion_module.get_diffusion_backend()
@@ -2001,7 +1976,6 @@ def test_the_plan_refuses_an_impossible_precision_before_anything_is_staged(clie
 
 
 def test_the_plan_does_not_probe_the_gpu_while_training_holds_it(client, monkeypatch):
-    """The plan must not run the GPU smoke probe while training holds the GPU; staging needs no GPU."""
     import routes.inference as inference_routes
 
     backend = diffusion_module.get_diffusion_backend()
@@ -2037,7 +2011,7 @@ def test_the_native_plan_refuses_the_same_request_the_native_load_would(client, 
 
 
 def test_the_native_plan_refuses_an_explicit_precision_while_training_runs(client, monkeypatch):
-    # Value-only, not training-gated: plan must not stage a native load /images/load refuses.
+    # The native refusal is value-only, so it is not skipped during training.
     import core.inference.diffusion_engine_router as engine_router
     import routes.inference as inference_routes
     from core.inference.sd_cpp_engine import ENGINE_SD_CPP
@@ -2064,7 +2038,6 @@ def test_the_plan_still_answers_when_nothing_was_promised(client):
 
 
 def test_the_native_refusal_is_waived_by_the_fallback_escape_hatch(client, monkeypatch):
-    """Same escape hatch as other precision refusals, or this one alone is unbypassable."""
     import core.inference.diffusion_engine_router as engine_router
     from core.inference.sd_cpp_engine import ENGINE_SD_CPP
 
@@ -2080,7 +2053,6 @@ def test_the_native_refusal_is_waived_by_the_fallback_escape_hatch(client, monke
 
 
 def test_download_plan_forwards_the_load_time_controls(client, monkeypatch):
-    # the plan must use the load's exact configuration: memory policy, prequant path and adapters too
     from core.inference import diffusion_engine_router as router
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS
 
@@ -2122,7 +2094,6 @@ def test_download_plan_forwards_the_load_time_controls(client, monkeypatch):
 
 
 def test_download_plan_suppresses_only_the_verdict_while_training_runs(client, monkeypatch):
-    # the plan must keep counting files during training; only the device-reading refusal is skipped
     from core.inference import diffusion_engine_router as router
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS
     from routes import inference as routes_inference
@@ -2201,7 +2172,6 @@ def test_download_plan_response_keeps_the_planners_checkpoint_marker(
 
 
 def test_download_plan_defaults_the_checkpoint_marker_for_an_older_planner(client, monkeypatch):
-    # old plans without the marker must serialize, defaulting to not-the-checkpoint
     from core.inference import diffusion_engine_router as router
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS
 
@@ -2230,7 +2200,6 @@ def test_download_plan_defaults_the_checkpoint_marker_for_an_older_planner(clien
 
 
 def test_download_plan_surfaces_a_gated_base_as_a_400(client, monkeypatch):
-    # the repo id and licence URL in the ValueError are the user's fix
     from core.inference import diffusion_engine_router as router
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS
 
@@ -2260,7 +2229,6 @@ def test_download_plan_surfaces_a_gated_base_as_a_400(client, monkeypatch):
 
 
 def test_download_plan_uses_the_engine_the_load_will_pick(client, monkeypatch):
-    # GPU-less GGUF picks route to sd.cpp, which reads single-file assets, not sharded components
     from core.inference import diffusion_engine_router as router
     from core.inference import sd_cpp_backend as sd_cpp
     from core.inference.sd_cpp_engine import ENGINE_SD_CPP
@@ -2359,7 +2327,6 @@ def test_load_refused_when_only_the_diffusion_probe_can_be_read(client, monkeypa
 
 
 def test_recipe_records_the_conditioned_workflow_settings(client, monkeypatch):
-    # conditioned recipes record what ran so the client can name the inputs to re-add
     import base64
     import io
 
@@ -2391,7 +2358,6 @@ def test_recipe_records_the_conditioned_workflow_settings(client, monkeypatch):
 
 
 def test_recipe_records_the_load_time_build(client, monkeypatch):
-    # a repo id alone cannot rebuild the pipeline: GGUF repos hold many quants, torchao bakes adapters
     backend = diffusion_module.get_diffusion_backend()
 
     def _generate(**kwargs):
@@ -2425,13 +2391,11 @@ def test_recipe_records_the_load_time_build(client, monkeypatch):
     assert img["offload_policy"] == "group"
     assert img["baked_loras"] == ["bakedlora"]
     assert img["loras"] == []
-    # the recipe must survive a reload from the PNG's own text chunk
     listed = client.get("/api/inference/images/gallery").json()["images"][0]
     assert listed["text_encoder_quant"] == "fp8" and listed["memory_mode"] == "balanced"
 
 
 def test_recipe_build_fields_absent_on_an_engine_that_omits_them(client):
-    # native path and older records lack build keys; degrade to nulls, never 500
     _post_load(client, model_path = "x/z-image", gguf_filename = "q.gguf")
     resp = client.post("/api/inference/images/generate", json = {"prompt": "a sloth", "seed": 7})
     assert resp.status_code == 200
@@ -2469,14 +2433,12 @@ def test_gallery_image_accepts_a_record_written_before_the_build_fields():
 
 
 def test_cancel_generation_route_reports_false_when_idle(client):
-    # nothing in flight: 200/False lets the page reset its button
     resp = client.post("/api/inference/images/generate/cancel")
     assert resp.status_code == 200
     assert resp.json()["cancelled"] is False
 
 
 def test_cancel_generation_route_stops_an_in_flight_generation(client):
-    # the route must reach the same event the denoise loop watches
     import threading
 
     backend = diffusion_module.get_diffusion_backend()
@@ -2528,8 +2490,6 @@ def test_cancel_generation_route_requires_auth():
     ],
 )
 def test_an_offloading_memory_request_refuses_an_explicit_precision(monkeypatch, memory):
-    """balanced and low_vram name their offload policy outright, and the legacy cpu_offload flag
-    forces whole-module offload, so the refusal is owed before anything is staged or evicted."""
     from core.inference.diffusion import DiffusionBackend
 
     backend = DiffusionBackend.__new__(DiffusionBackend)
@@ -2556,7 +2516,6 @@ def _pipeline_precision_gate(monkeypatch, **memory):
         lambda self, fam: _cuda_target(),
     )
     monkeypatch.setattr(diffusion_module, "dense_transformer_supported", lambda target: True)
-    # The admit path; the refusal on a host that cannot compile is pinned by its own test below.
     monkeypatch.setattr(diffusion_module, "compile_eligible", lambda target, **kw: True)
     monkeypatch.setattr(diffusion_module, "select_transformer_quant_scheme", lambda *a, **k: "fp8")
     backend.assert_precision_available(
@@ -2569,7 +2528,6 @@ def _pipeline_precision_gate(monkeypatch, **memory):
 
 @pytest.mark.parametrize("memory", [{"memory_mode": "low_vram"}, {"cpu_offload": True}])
 def test_a_whole_module_offload_request_admits_a_pipeline_precision(monkeypatch, memory):
-    """low_vram and cpu_offload pick whole-module offload, which a pipeline quantises under."""
     _pipeline_precision_gate(monkeypatch, **memory)
 
 
@@ -2581,7 +2539,6 @@ def test_balanced_memory_refuses_a_pipeline_precision(monkeypatch):
 
 
 def test_a_measured_memory_mode_is_not_refused_by_the_precision_gate(monkeypatch):
-    """fast and auto set policy from the measured footprint, so the gate must not refuse them."""
     from core.inference.diffusion import _memory_request_forces_offload
 
     assert _memory_request_forces_offload("fast", False) is False
@@ -2593,8 +2550,6 @@ def test_a_measured_memory_mode_is_not_refused_by_the_precision_gate(monkeypatch
 
 
 def test_fast_and_auto_memory_do_not_refuse_a_precision(client, monkeypatch):
-    """The other side of the fence: fast and auto decide their policy from the MEASURED
-    footprint, so they are not knowable network-free and must not be refused here."""
     import core.inference.diffusion_engine_router as engine_router
     from core.inference.diffusion_engine_router import ENGINE_DIFFUSERS
 
@@ -2616,7 +2571,7 @@ def test_fast_and_auto_memory_do_not_refuse_a_precision(client, monkeypatch):
 
 @pytest.mark.parametrize("mode", ["int8", "fp8_dynamic", "nvfp4"])
 def test_an_offloading_memory_request_refuses_a_torchao_text_encoder(monkeypatch, mode):
-    """Offload hooks use Module.to(), which torchao subclasses do not survive, so refuse up front."""
+    """Offload hooks use Module.to(), which torchao subclasses do not survive."""
     from core.inference.diffusion import DiffusionBackend
 
     backend = DiffusionBackend.__new__(DiffusionBackend)
@@ -2641,7 +2596,6 @@ def test_an_offloading_memory_request_refuses_a_torchao_text_encoder(monkeypatch
 
 
 def test_layerwise_fp8_survives_an_offloading_memory_request(monkeypatch):
-    """fp8 is a dtype cast, not a torchao subclass, so offload does not rule it out."""
     from core.inference.diffusion import DiffusionBackend
 
     backend = DiffusionBackend.__new__(DiffusionBackend)
@@ -2661,8 +2615,7 @@ def test_layerwise_fp8_survives_an_offloading_memory_request(monkeypatch):
 
 
 def _scheduled_family_without_a_hosted_int8_file(monkeypatch):
-    """A family whose int8 is the torchao keep-bf16 cast. Every image family with a schedule (qwen-image, its edit and
-    layered releases, FLUX.2-dev) now hosts an int8 ConvRot file, which loads as plain tensors and needs no torchao."""
+    """Patches in an int8 torchao cast, since scheduled image families host ConvRot files without torchao."""
     import core.inference.diffusion_precision as precision
     monkeypatch.setitem(precision._TE_INT8_SKIP, "scheduled-family", (6, 6))
 
@@ -2691,7 +2644,6 @@ def test_a_broken_torchao_refuses_a_torchao_text_encoder_before_the_download(mon
 
 
 def test_layerwise_fp8_does_not_need_torchao(monkeypatch):
-    """fp8 is a plain dtype cast, so a host without torchao still runs it."""
     from core.inference.diffusion import DiffusionBackend
 
     backend = DiffusionBackend.__new__(DiffusionBackend)
@@ -2708,7 +2660,6 @@ def test_layerwise_fp8_does_not_need_torchao(monkeypatch):
 
 
 def test_download_plan_sizes_its_file_set_for_the_selected_card(client, monkeypatch):
-    # the plan sizes files against a card's capability and free VRAM; one ranking per request
     import types as _types
 
     from core.inference import diffusion_device as devmod
@@ -2749,7 +2700,6 @@ def test_download_plan_sizes_its_file_set_for_the_selected_card(client, monkeypa
 
 
 def test_download_plan_refuses_a_gpu_index_this_host_does_not_have(client, monkeypatch):
-    # a bad pick is a 400, not a 500: this call sits inside the plan route's own try/except
     import types as _types
 
     from core.inference import diffusion_device as devmod
@@ -2777,7 +2727,6 @@ def test_download_plan_refuses_a_gpu_index_this_host_does_not_have(client, monke
 
 
 def test_download_plan_ignores_a_gpu_selection_off_cuda(client, monkeypatch):
-    # physical ids have no applicator on XPU / MPS / CPU, so they are dropped, not refused
     import types as _types
 
     from core.inference import diffusion_device as devmod
@@ -2869,7 +2818,6 @@ def test_a_pipeline_pick_may_pin_a_precision(monkeypatch):
         lambda self, fam: _cuda_target(),
     )
     monkeypatch.setattr(diffusion_module, "dense_transformer_supported", lambda target: True)
-    # The admit path; the refusal on a host that cannot compile is pinned by its own test below.
     monkeypatch.setattr(diffusion_module, "compile_eligible", lambda target, **kw: True)
     monkeypatch.setattr(diffusion_module, "select_transformer_quant_scheme", lambda *a, **k: "fp8")
     backend.assert_precision_available(
@@ -2920,7 +2868,6 @@ def test_a_pipeline_pick_is_still_refused_on_a_device_that_cannot_quantise(monke
 
 
 def test_a_unet_family_is_refused_before_the_eviction_and_the_download(monkeypatch):
-    """SDXL's family metadata already proves there is no transformer, so say so pre-eviction."""
     from core.inference.diffusion import DiffusionBackend
 
     backend = DiffusionBackend.__new__(DiffusionBackend)
@@ -2947,7 +2894,6 @@ def test_a_unet_family_is_refused_before_the_eviction_and_the_download(monkeypat
 
 
 def test_a_transformer_family_still_reaches_the_scheme_check(monkeypatch):
-    """The new branch must not swallow the families that do have a transformer."""
     from core.inference.diffusion import DiffusionBackend
 
     backend = DiffusionBackend.__new__(DiffusionBackend)
@@ -2957,7 +2903,6 @@ def test_a_transformer_family_still_reaches_the_scheme_check(monkeypatch):
         lambda self, fam: _cuda_target(),
     )
     monkeypatch.setattr(diffusion_module, "dense_transformer_supported", lambda target: True)
-    # The admit path; the refusal on a host that cannot compile is pinned by its own test below.
     monkeypatch.setattr(diffusion_module, "compile_eligible", lambda target, **kw: True)
     seen: list = []
     monkeypatch.setattr(
@@ -2974,7 +2919,6 @@ def test_a_transformer_family_still_reaches_the_scheme_check(monkeypatch):
 
 
 def test_an_eager_pipeline_precision_is_refused_before_the_eviction(monkeypatch):
-    """Eager plus an explicit scheme is decidable from the request, so it must not cost a download."""
     from core.inference.diffusion import DiffusionBackend
 
     backend = DiffusionBackend.__new__(DiffusionBackend)
@@ -2998,7 +2942,7 @@ def test_an_eager_pipeline_precision_is_refused_before_the_eviction(monkeypatch)
 
 
 def test_a_gguf_pick_still_accepts_an_eager_precision(monkeypatch):
-    """The compile guard is the pipeline path's; GGUF substitutes weights and is left as on main."""
+    """The compile guard is for the pipeline path only; GGUF substitutes weights."""
     from core.inference.diffusion import DiffusionBackend
 
     backend = DiffusionBackend.__new__(DiffusionBackend)
@@ -3016,7 +2960,6 @@ def test_a_gguf_pick_still_accepts_an_eager_precision(monkeypatch):
 
 
 def test_a_process_that_cannot_compile_refuses_a_pipeline_precision_up_front(monkeypatch):
-    """A Windows install without Triton is knowable here too, so it refuses before the download."""
     from core.inference.diffusion import DiffusionBackend
 
     backend = DiffusionBackend.__new__(DiffusionBackend)
@@ -3035,8 +2978,6 @@ def test_a_process_that_cannot_compile_refuses_a_pipeline_precision_up_front(mon
 
 
 def test_the_plan_route_refuses_an_unrecognised_model_before_planning(client):
-    """The plan route validates as /images/load does, so an unloadable pick fails before a multi-GB
-    download and never reaches the planner."""
     resp = _post_download_plan(
         client,
         model_path = "someone/mixed-gguf-collection",
@@ -3049,8 +2990,6 @@ def test_the_plan_route_refuses_an_unrecognised_model_before_planning(client):
 
 
 def test_edit_without_a_size_lets_the_backend_match_image_1(client, monkeypatch):
-    """An edit that names no size must not be pinned to the schema's 1024 square: the route hands
-    the backend None so it sizes from Image 1 on the family grid. A named size passes through."""
     _post_load(client, model_path = "x/z-image", gguf_filename = "q.gguf")
     backend = diffusion_module.get_diffusion_backend()
     seen = []
@@ -3103,8 +3042,7 @@ def test_generate_schema_bounds_for_unified_editing(client):
 
 
 def test_the_precision_gate_judges_an_explicit_scheme_on_the_pipeline_base(monkeypatch):
-    """A per-base NVFP4 gate record (Qwen-Image-2512) lifts the family deny only for that base, so the
-    route gate must ask about the base the load keys on, or it 409s a load the loader accepts."""
+    """The route gate must ask about the load's base, since NVFP4 gate records lift the family deny per base."""
     from core.inference.diffusion import DiffusionBackend
 
     monkeypatch.setenv("UNSLOTH_NVFP4_DIFFUSION", "1")
@@ -3133,8 +3071,6 @@ def test_the_precision_gate_judges_an_explicit_scheme_on_the_pipeline_base(monke
 
 
 def test_a_gpu_refusal_on_a_gated_base_is_not_blamed_on_the_family_deny(monkeypatch):
-    """Qwen-Image-2512's gate record lifts the qwen-image NVFP4 deny for that base only. When the GPU then declines
-    the scheme, the refusal must say so, not claim no accuracy record covers the base."""
     from core.inference.diffusion import DiffusionBackend
 
     monkeypatch.setenv("UNSLOTH_NVFP4_DIFFUSION", "1")
@@ -3165,8 +3101,7 @@ def test_a_gpu_refusal_on_a_gated_base_is_not_blamed_on_the_family_deny(monkeypa
 
 
 def test_a_gguf_pick_whose_base_comes_from_its_card_is_judged_on_the_gated_base(monkeypatch):
-    """A GGUF load that names no base_repo resolves it from the repo card at load time. The network-free gate must not
-    refuse explicit NVFP4 under the generic family deny that the Qwen-Image-2512 gate record lifts."""
+    """A GGUF load naming no base_repo resolves it from the repo card at load time."""
     from core.inference.diffusion import DiffusionBackend
 
     monkeypatch.setenv("UNSLOTH_NVFP4_DIFFUSION", "1")
@@ -3486,7 +3421,6 @@ def _png_data_url(
 
 
 def _edit_endpoint(sent, result_size = (96, 64)):
-    """A connection whose /images/edits records each multipart request it receives."""
     import base64
     import email
     import io
@@ -3811,8 +3745,7 @@ def test_connection_png_parameters_leave_out_unsent_settings():
 
 
 def test_a_retired_flux3_full_copy_reaches_the_backend_as_its_base(client):
-    # unsloth/flux-3-image-klein is a retired full copy: the plan and the load both see the base it copies, which the
-    # real backend fetches through unsloth/flux-3-image-klein-FP8.
+    # unsloth/flux-3-image-klein is a retired full copy, so plan and load must see the base it copies.
     from core.inference.diffusion_families import detect_family
 
     backend = diffusion_module.get_diffusion_backend()
@@ -3849,7 +3782,6 @@ def test_a_retired_flux3_full_copy_reaches_the_backend_as_its_base(client):
 
 @pytest.fixture
 def token_client(client, monkeypatch):
-    """The client, with begin_load publishing a state and moving the load epoch as the real engines do."""
     from core.inference import media_load_ids
 
     media_load_ids._reset_for_tests()
@@ -3941,7 +3873,7 @@ def test_image_status_and_load_id_name_the_same_load(token_client):
     reads = []
 
     def racing_status():
-        # The first read is slow and a load is admitted meanwhile, which it does not hold up.
+        # The slow first read must not hold up a load admitted meanwhile.
         reads.append(True)
         if len(reads) == 1:
             worker = threading.Thread(target = newer_load)
@@ -3956,7 +3888,7 @@ def test_image_status_and_load_id_name_the_same_load(token_client):
     finally:
         backend.status = read
     assert admitted.wait(5)
-    # The read that straddled the admission was read again, so the id is that of the state it shows.
+    # A read that straddles an admission is redone, so the id matches the state shown.
     assert answer["load_id"] == "t2" and len(reads) == 2
     backend.loading = ()
 

@@ -19,6 +19,9 @@ datasets==4.3.0
 pyarrow==23.0.1; sys_platform != "win32" or platform_machine != "ARM64"
 pyarrow>=21.0.0; sys_platform == "win32" and platform_machine == "ARM64"
 
+# data-designer-engine's cap: Data Recipes is added to a running Studio, which must not lose the fsspec it has loaded.
+fsspec<2026
+
 # FastMCP compat
 fastmcp>=4.1.5,<5
 mcp>=2.3,<3; sys_platform != "win32"
@@ -90,12 +93,16 @@ lxml==6.2.1; sys_platform == "win32" and python_version >= "3.12"
 markupsafe>=3.0.3,<=3.0.4; sys_platform == "win32" and python_version >= "3.12"
 multidict==7.3.0; sys_platform == "win32" and python_version >= "3.12"
 numpy==2.5.5; sys_platform == "win32" and python_version >= "3.12"
+numpy<2.6; sys_platform != "win32"  # Numba, which Studio installs on demand, needs it
 pillow==13.0.0; sys_platform == "win32" and python_version >= "3.12"
 propcache==0.5.4; sys_platform == "win32" and python_version >= "3.12"
 protobuf==7.37.1; sys_platform == "win32" and python_version >= "3.12"
 psutil==7.2.2; sys_platform == "win32" and python_version >= "3.12"
 pywin32==312; sys_platform == "win32" and python_version >= "3.12"
-pyyaml==6.0.5; sys_platform == "win32" and python_version >= "3.12"
+# A range, no exact version: `unsloth.exe` up to 2026.8.22 has PyYAML's library loaded during its update. Windows deletes
+# a loaded library only while uv's cache holds a second hard link to it: not with Studio on another drive than the cache,
+# and not after `uv cache clean` (tests/studio/install/test_smart_app_control_pins.py). The same for pydantic in studio.txt.
+pyyaml>=6.0.3,<=6.0.5; sys_platform == "win32" and python_version >= "3.12"
 regex==2026.12.23; sys_platform == "win32" and python_version >= "3.12"
 rpds-py==2026.12.2; sys_platform == "win32" and python_version >= "3.12"
 safetensors==0.8.0; sys_platform == "win32" and python_version >= "3.12"

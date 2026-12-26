@@ -18,8 +18,7 @@ const RESET_PROBE = "external::connection::__reset__";
 function reset(order = [A, B]) {
   pins.getState().endPinnedConnectedDrag(false);
   storage.clear();
-  // Two toggles that WRITE, to clear module-private failure state: resetting only storage and the
-  // zustand state left a leaked `unpersisted` making the next test pass without testing anything.
+  // Writing toggles clear leaked `unpersisted` state.
   pins.getState().togglePinnedConnected(RESET_PROBE);
   pins.getState().togglePinnedConnected(RESET_PROBE);
   storage.set(KEY, JSON.stringify(order));

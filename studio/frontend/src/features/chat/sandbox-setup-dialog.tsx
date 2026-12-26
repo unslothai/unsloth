@@ -48,8 +48,7 @@ export const useSandboxSetupDialogStore = create<{
 
 const NOTE_CLASS = "text-xs leading-relaxed";
 
-/** Switching the sandbox to High without an OS sandbox. Opening it never starts a setup; only the
- *  install button does, and a setup that works turns High on. */
+/** Shown on picking High without an OS sandbox; opening starts no setup, only install does; success turns High on. */
 export function SandboxSetupDialog({
   open,
   onOpenChange,

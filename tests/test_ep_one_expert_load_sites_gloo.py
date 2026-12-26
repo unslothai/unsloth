@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel at E == ep == 2 (gloo CPU, 2 ranks): one real expert per rank on each load path."""
 
 import multiprocessing
 import os
@@ -140,8 +139,7 @@ def _ok(results):
 
 
 def test_the_shared_base_follows_the_expert_count_set_here(monkeypatch):
-    """_two_experts sets packed_ep.NUM_EXPERTS for the spawned ranks; a default bound when _base is defined would
-    keep the module's own count, and every case here would silently test 2 experts per rank instead of 1."""
+    """A default bound when _base is defined would ignore the patched NUM_EXPERTS."""
     import test_ep_packed_experts_gloo as packed_ep
 
     packed_ep._requirements()
@@ -178,7 +176,7 @@ def test_ep_packed_experts_one_expert_per_rank(fmt, preload):
     assert set(got) == set(want) and any(".experts." in k for k in want)
     for k in want:
         assert got[k].shape == want[k].shape, k
-        # 1 expert per call vs 2 in one process: fp32 rounding moves a LoRA factor up to ~2e-5 after one SGD step
+        # 1 expert per call vs 2 in one process: fp32 rounding differs after one SGD step.
         torch.testing.assert_close(got[k], want[k], rtol = 1e-4, atol = 3e-5, msg = k)
 
 

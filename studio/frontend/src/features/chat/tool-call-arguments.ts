@@ -10,63 +10,14 @@ function isSingleJsonObject(text: string): boolean {
   }
 }
 
-/** Splits slot text into top-level JSON objects; a second `{` means a reused parallel slot. */
+/** A second top-level object means a reused parallel slot. */
 export function splitTopLevelJsonObjects(text: string): {
   complete: string[];
   tail: string;
 } {
-  const unsplit = { complete: [] as string[], tail: text };
-  const complete: string[] = [];
-  let depth = 0;
-  let start = -1;
-  let inString = false;
-  let escaped = false;
-
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (depth === 0) {
-      if (ch === "{") {
-        depth = 1;
-        start = i;
-        continue;
-      }
-      if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") continue;
-      return unsplit;
-    }
-    if (ch === '"') {
-      inString = true;
-      continue;
-    }
-    if (ch === "{") depth += 1;
-    else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        const segment = text.slice(start, i + 1);
-        try {
-          JSON.parse(segment);
-        } catch {
-          // Balanced but invalid: cutting here would invent a call.
-          return unsplit;
-        }
-        complete.push(segment);
-        start = -1;
-      }
-    }
-  }
-
-  return {
-    complete,
-    tail: start === -1 ? "" : text.slice(start),
-  };
+  return createBoundaryScan().feed(text);
 }
 
-/** Incremental split for an append-only string; rescanning per fragment is O(N^2). */
 export function createBoundaryScan(): {
   feed: (text: string) => { complete: string[]; tail: string };
 } {
@@ -111,6 +62,7 @@ export function createBoundaryScan(): {
             try {
               JSON.parse(segment);
             } catch {
+              // Balanced but invalid: cutting here would invent a call.
               unsplittable = true;
               return { complete: [], tail: text };
             }
@@ -128,8 +80,7 @@ export function createBoundaryScan(): {
   };
 }
 
-/** Prefers streamed argsText for byte-exact replay; unparsable text falls back since strict
- *  templates reject the whole request. `{ _raw }` marks unparsable text and replays as `{}`. */
+/** Prefer byte-exact argsText; if unparsable, use args, as strict templates reject the whole request. */
 export function toolCallReplayArguments(
   argsText: string | undefined,
   args: unknown,
@@ -147,12 +98,12 @@ export function toolCallReplayArguments(
   }
   const parsed = JSON.parse(serialized) as Record<string, unknown>;
   const keys = Object.keys(parsed);
-  // Treat `{ _raw }` as the adapter marker only when its value equals the surviving argsText.
+  // `{ _raw }` is the adapter's marker only if its value equals argsText.
   if (
     keys.length === 1 &&
     keys[0] === "_raw" &&
     typeof parsed._raw === "string" &&
-    // Non-empty: the adapter never writes the marker for empty text, so `{ _raw: "" }` is real.
+    // Adapter never marks empty text, so `{ _raw: "" }` is real.
     parsed._raw.length > 0 &&
     parsed._raw === argsText
   ) {
@@ -161,10 +112,7 @@ export function toolCallReplayArguments(
   return serialized;
 }
 
-/**
- * Prefers the backend's own encoding: re-encoding after `JSON.parse` rounds integers past
- * 2**53 and would show a value the tool is not being run with.
- */
+/** Prefer backend text: JSON.parse rounds ints past 2**53. */
 export function toolCallArgumentsText(
   exactText: unknown,
   args: unknown,
@@ -174,7 +122,7 @@ export function toolCallArgumentsText(
       JSON.parse(exactText);
       return exactText;
     } catch {
-      // This card is an approval boundary, so unparsable text falls back to structured args.
+      // Approval boundary: bad text falls back to args.
     }
   }
   return JSON.stringify(args ?? {});
@@ -351,7 +299,7 @@ function mergeJsonNode(node: JsonTextNode, current: unknown): string {
   return stringifyJson(current);
 }
 
-/** Unchanged values keep their JSON lexemes (big ints stay exact); overwritten keys re-serialize. */
+/** Unchanged values keep their lexemes, so big ints stay exact. */
 export function mergedToolCallArgumentsText(
   previousText: unknown,
   mergedArgs: unknown,
@@ -393,7 +341,7 @@ export function mergedToolCallArgumentsText(
   }
 }
 
-/** llama-server may send decoded objects (ggml-org/llama.cpp#20198); other non-strings give "". */
+/** llama-server may send objects (ggml-org/llama.cpp#20198). */
 export function streamedToolCallArguments(value: unknown): string {
   if (typeof value === "string") {
     return value;

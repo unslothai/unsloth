@@ -265,8 +265,7 @@ def test_a_tensor_request_clears_the_auto_mark(tmp_path, monkeypatch, reload_kwa
     backend, _cmd = _two_t4_launch(tmp_path, monkeypatch)
     assert backend._auto_tensor_parallel is True
     backend._wait_for_vram_settle = lambda *_a, **_kw: None
-    # Adopted ({}) or reloaded (new context) by the toggle, the server is no longer Auto's,
-    # so turning the toggle off later must reload instead of reusing it.
+    # Not Auto's now, so toggling off must reload it.
     kwargs = {"n_ctx": 4096, "tensor_parallel": True, **reload_kwargs}
     _launch(backend, tmp_path / "model.gguf", **kwargs)
     assert backend._tensor_parallel is True

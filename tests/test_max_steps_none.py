@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`max_steps = None` builds TrainingArguments but crashes Trainer.__init__ (`args.max_steps > 0`).
-
-Unsloth's configs turn it into -1 (no limit). CPU only: the trainer runs in a subprocess with no GPU.
-"""
+"""max_steps = None crashes Trainer.__init__; Unsloth turns it into -1."""
 
 import ast
 import importlib.util

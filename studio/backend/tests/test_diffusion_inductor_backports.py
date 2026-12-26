@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for ``diffusion_inductor_backports.py`` (the torch 2.14 symbolic divisibility backport). CPU only."""
-
 from __future__ import annotations
 
 import pytest
@@ -18,7 +16,7 @@ sizevars = pytest.importorskip("torch._inductor.sizevars")
 def _restore(monkeypatch):
     monkeypatch.delenv(bp.BACKPORTS_ENV, raising = False)
     bp.uninstall()
-    # Force the patched path even on torches whose stock check already proves the probe.
+    # Force the patched path even where torch's stock check already passes.
     monkeypatch.setattr(bp, "_stock_proves", lambda _cls: False)
     yield
     bp.uninstall()
@@ -87,7 +85,6 @@ def test_torch_that_already_proves_it_is_left_alone(monkeypatch):
 
 
 def test_stock_probe_matches_torch_version(monkeypatch):
-    """Regressed in 2.12.0, fixed in 2.14.0; the probe, not the version, decides."""
     monkeypatch.undo()
     major_minor = tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2])
     proves = bp._stock_proves(sizevars.SizeVarAllocator)

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Eager Qwen-Image-2.1 renders before the deferred profile: fused q/k RMSNorm + RoPE (fp32 sum of squares may
-differ in the last bit) and bit-identical broadcast modulation. Kill switch UNSLOTH_DIFFUSION_Q21_EAGER_FAST=0"""
+"""Fused q/k RMSNorm + RoPE for eager Qwen-Image-2.1 renders; the fp32 norm may differ in the last bit."""
 
 from __future__ import annotations
 
@@ -94,8 +93,7 @@ def _kernel() -> Any:
     except Exception:  # noqa: BLE001 - older Triton layout
         from triton.language.extra.cuda import libdevice
 
-    # Module globals, which the JIT resolves. *_rn: Triton would otherwise FMA-contract the products eager rounds.
-    # The HIP libdevice has no *_rn: plain ops there, launched with enable_fp_fusion=False (``_launch_options``).
+    # *_rn keeps Triton from FMA-contracting products; HIP lacks it, so _launch_options disables fp fusion.
     global _rsqrt, _mul, _add
     if _rocm():
 
@@ -227,7 +225,7 @@ def _eligible(x: Any, norm: Any, freqs: Any) -> bool:
 
 
 def _stock_norm(norm: Any) -> bool:
-    """Stock forward or the eager tier's RMSNorm (installed on render 3); they differ only in rounding x * rsqrt."""
+    """Also accepts the eager tier's RMSNorm patch, which differs only in rounding x * rsqrt."""
     import inspect
 
     forward = getattr(type(norm), "forward", None)
@@ -242,7 +240,7 @@ def _stock_norm(norm: Any) -> bool:
 
 
 def _norm_rope(x: Any, norm: Any, freqs: Any) -> Optional[Any]:
-    """``apply_rotary_emb_qwen(norm(x), freqs, use_real=False)`` in one kernel, or None to run the stock pair."""
+    """Returns None when the caller must run the stock norm and RoPE."""
     import torch
 
     if not _eligible(x, norm, freqs):
@@ -283,13 +281,12 @@ def _norm_rope(x: Any, norm: Any, freqs: Any) -> Optional[Any]:
     return out
 
 
-# diffusion_qwenimage21_qkrope's per-attention mark (set by the pre-compile stage); read here without importing it.
+# Must match the mark in diffusion_qwenimage21_qkrope; read here without importing it.
 _QKROPE_MARK = "_unsloth_q21_qkrope"
 
 
 def _shard_fused(attn: Any, hidden_states: Any, rotary_emb: Any) -> bool:
-    """The Q/K-RoPE fusion claims this attention: it runs its own q/k prologue, so this one steps aside whichever
-    of the two wrapped the QKV helper first (a later load on a process whose compile installed it; never both)."""
+    """The Q/K-RoPE fusion runs its own q/k prologue, so this one steps aside for attentions it claims."""
     if not attn.__dict__.get(_QKROPE_MARK, False):
         return False
     try:
@@ -300,7 +297,7 @@ def _shard_fused(attn: Any, hidden_states: Any, rotary_emb: Any) -> bool:
 
 
 def _live_stock(stock: Any) -> Any:
-    """``stock`` minus any fused-QKV helper torn down while ours sat on it (it can no longer remove itself)."""
+    """Skips fused-QKV helpers torn down while ours wrapped them: they cannot remove themselves."""
     if not getattr(stock, "__unsloth_q21_fused__", False):
         return stock
     from . import diffusion_qwenimage21_fused as q21f
@@ -354,7 +351,7 @@ def _make_prepare(mod: Any, stock: Any) -> Any:
                 value = torch.cat([cached_v, value], dim = 1)
         return query, key, value, query.shape[1]
 
-    # updated=(): never copy the wrapped helper's markers (the fused-QKV helper's would make ours pass as it)
+    # updated=(): copying the fused-QKV helper's markers would make ours pass as it.
     functools.update_wrapper(
         _qwenimage21_prepare_qkv,
         stock,
@@ -375,7 +372,7 @@ def _wraps(fn: Any, target: Any) -> bool:
 
 
 def _unpatched_rmsnorm_forward(forward: Any) -> Any:
-    """The stock forward under the eager tier's compile-safe RMSNorm patch, which ``_stock_norm`` accepts too."""
+    """The eager tier's compile-safe RMSNorm patch is accepted as stock, so unwrap it."""
     import inspect
 
     try:
@@ -415,14 +412,14 @@ def install(logger: Any = None) -> bool:
         return False
     from . import diffusion_qwenimage21_fused as q21f
 
-    # Same lock order as uninstall: the fused helper cannot install between the read and the swap.
+    # Holding both locks stops the fused helper installing between the read and the swap.
     with _LOCK, q21f._LOCK:
         current = getattr(mod, "_qwenimage21_prepare_qkv", None)
         if getattr(current, "__unsloth_q21_eager__", False):
             return True
         installed = _STOCK.get("installed")
         if installed is not None and _wraps(current, installed):
-            # the fused-QKV helper wrapped ours after it installed (a background compile): still in the chain
+            # The fused-QKV helper wrapped ours after it installed: ours is still in the chain.
             return True
         why = why_unsupported(mod)
         if why is not None:
@@ -442,9 +439,9 @@ def uninstall() -> None:
         return
     from . import diffusion_qwenimage21_fused as q21f
 
-    # Lock order eager -> fused (the fused module never takes ours): its teardown cannot interleave the unwind.
+    # Lock order is eager then fused; the fused module never takes ours.
     with _LOCK, q21f._LOCK:
-        # Only from the top, by identity: under another wrapper (the fused-QKV helper) ours stays, with its state.
+        # Remove only from the top: under another wrapper ours stays, with its state.
         installed = _STOCK.get("installed")
         if installed is None or getattr(mod, "_qwenimage21_prepare_qkv", None) is not installed:
             return
@@ -457,8 +454,7 @@ def uninstall() -> None:
 def wanted_on_load(
     speed_mode: Optional[str], effective_speed: str, target: Any, *, deferred: bool
 ) -> bool:
-    """Every load whose renders run eager: the deferred profile's first renders, the eager tier (explicit, or unset
-    speed promoted on ROCm) and an unset-speed ROCm load that never compiles (RDNA W8A8). Never an explicit `off`."""
+    """Every load whose renders run eager, incl. unset-speed ROCm loads that never compile; never an explicit off."""
     from .diffusion_speed import SPEED_EAGER, SPEED_OFF, normalize_speed_mode
 
     if speed_mode is not None and normalize_speed_mode(speed_mode) == SPEED_OFF:

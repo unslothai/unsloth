@@ -34,7 +34,7 @@ export async function prepareSetupWindow(options: {
   if (!isCurrent()) return false;
   await clearConstraints();
   if (!isCurrent()) return false;
-  // GTK can ignore a size change on a non-resizable restored window.
+  // GTK can ignore resizing a non-resizable restored window.
   await enableResize();
   if (!isCurrent()) return false;
   if (!(await resizeForSetup()) || !isCurrent()) return false;
@@ -69,17 +69,11 @@ type WindowMonitorReader<Monitor extends WorkAreaMonitor> = {
   outerSize?: () => Promise<PhysicalWindowSize>;
 };
 
-/**
- * Size bounds the window must stay within on its current monitor. logicalPerCssPx reports the
- * webview's zoom above the monitor's display scale, keeping the resize floor in CSS pixels under
- * Windows text scaling; the default no-op covers platforms without it.
- */
 export async function measureWindowLayout<Monitor extends WorkAreaMonitor>(
   reader: WindowMonitorReader<Monitor>,
   isCurrent: WindowLayoutGuard,
   logicalPerCssPx: (monitorScale: number) => number = () => 1,
 ): Promise<MeasuredWindowLayout<Monitor> | null> {
-  // Some platforms cannot resolve the monitor for a hidden window.
   const monitor =
     (await reader.currentMonitor()) ?? (await reader.primaryMonitor());
   if (!isCurrent()) return null;
@@ -96,7 +90,6 @@ export async function measureWindowLayout<Monitor extends WorkAreaMonitor>(
       if (!isCurrent()) return null;
       frameSize.width = Math.max(0, outerSize.width - innerSize.width);
       frameSize.height = Math.max(0, outerSize.height - innerSize.height);
-      // Tauri sizes the inner rectangle but positions the outer rectangle.
       availableInnerSize = {
         width: Math.max(
           1,
@@ -135,7 +128,6 @@ export type PixelRatioSource = {
   matchResolution: (dppx: number) => ResolutionQuery | null;
 };
 
-/** No event for DPR changes, so a matchMedia query for the current ratio stands in. */
 export function observeDevicePixelRatio(
   source: PixelRatioSource,
   onChange: () => void,
@@ -184,17 +176,16 @@ export async function finalizeAppWindowLayout<Monitor extends WorkAreaMonitor>({
   isCurrent,
 }: FinalizeAppWindowLayoutOptions<Monitor>): Promise<void> {
   if (!isCurrent()) return;
-  // restoreState returns before native resize lands; showing now flashes the setup size.
+  // restoreState returns before the native resize lands.
   if (restored && !nativeRestored) {
     await waitForSettled?.();
     if (!isCurrent()) return;
   }
   const shown = await show();
   if (!isCurrent()) return;
-  // A restored hidden autostart cannot resolve its saved monitor yet; wait for tray reveal.
+  // Hidden autostart can't find its monitor until shown.
   if (restored && !shown) return;
   if (restored) {
-    // A hidden GTK window only refreshes its cached size once mapped.
     if (nativeRestored) await waitForSettled?.();
     if (!isCurrent()) return;
     measured = (await measure()) ?? measured;
@@ -203,7 +194,7 @@ export async function finalizeAppWindowLayout<Monitor extends WorkAreaMonitor>({
 
   await setMinimumConstraints(measured.bounds.minimum);
   if (!isCurrent()) return;
-  // Do not cap restored sizes against a temporary monitor fallback.
+  // A fallback monitor must not cap restored sizes.
   await enforceBounds(
     restored ? { minimum: measured.bounds.minimum } : measured.bounds,
   );
@@ -219,15 +210,10 @@ type MinimumSizeWindow = {
 
 export type MinimumSizeApplier = {
   apply: (minimum: LogicalWindowSize) => Promise<void>;
-  /** Drops a floor still waiting, e.g. before setup clears the constraints. */
   cancel: () => void;
 };
 
-/**
- * tao applies a size floor by resizing to its inner size, which drops maximized first, so a
- * maximized window comes back at full-screen size, its bottom under the Windows taskbar (#13616); a
- * call while maximized, fullscreen or minimized waits for restore.
- */
+/** tao's size floor unmaximizes (#13616); wait out maximized, fullscreen, minimized. */
 export function createMinimumSizeApplier(
   win: MinimumSizeWindow,
 ): MinimumSizeApplier {
@@ -259,7 +245,7 @@ export function createMinimumSizeApplier(
         flush().catch(() => undefined);
       });
       await listening;
-      // A restore that landed while the listener was registering sent no resize here.
+      // A restore during listener setup sent no resize.
       await flush();
     },
     cancel: () => {

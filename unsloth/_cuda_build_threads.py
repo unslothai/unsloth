@@ -4,7 +4,16 @@
 import os
 import sys
 
+if __name__.startswith("unsloth."):
+    from unsloth._cgroup_path import cgroup_path_in_mount
+else:
+
+    def cgroup_path_in_mount(root, relative):
+        return relative
+
+
 _ENV = "CUDA_BINARY_LOADER_THREAD_COUNT"
+_REBUILD_ENV = "CUDA_SELECTIVE_DEVICE_CODE_RECOMPILE"
 _MAX_THREADS = 8
 
 
@@ -17,7 +26,7 @@ def _usable_cpus():
 
 
 def _cpu_quota(root = "/sys/fs/cgroup", proc_cgroup = "/proc/self/cgroup"):
-    """Tightest container CPU limit (cgroup v2 cpu.max, v1 cfs) over this cgroup and its parents, None if unlimited."""
+    """Tightest cgroup v2 / v1 CPU limit over this cgroup and its parents, None if unlimited."""
     own = {}
     try:
         with open(proc_cgroup, encoding = "utf-8") as f:
@@ -32,7 +41,9 @@ def _cpu_quota(root = "/sys/fs/cgroup", proc_cgroup = "/proc/self/cgroup"):
         (root, "", ("cpu.max",)),
         *((os.path.join(root, name), "cpu", v1) for name in ("cpu", "cpu,cpuacct", "cpuacct,cpu")),
     ):
-        folder = os.path.normpath(os.path.join(base, own.get(controller, "/").lstrip("/")))
+        folder = os.path.normpath(
+            os.path.join(base, cgroup_path_in_mount(base, own.get(controller, "/")).lstrip("/"))
+        )
         folders = [base]
         while folder.startswith(base + os.sep):
             folders.append(folder)
@@ -52,11 +63,7 @@ def _cpu_quota(root = "/sys/fs/cgroup", proc_cgroup = "/proc/self/cgroup"):
 
 
 def build_gpu_code_on_several_threads(environ = None):
-    """Lets NVIDIA's driver build GPU code on several CPU threads instead of 1; returns the count it set, else None.
-
-    Driver 620 rebuilds PyTorch's GPU code on RTX 50 cards, and with one thread each process keeps only part of it, so
-    the first three runs after an install were slow. Any value already set wins. Same rule as Studio's
-    seed_cuda_build_threads; here the processes of one torchrun also share the CPUs."""
+    """Lets NVIDIA's driver build GPU code on several CPU threads, not 1; returns the count it set, else None."""
     environ = os.environ if environ is None else environ
     if sys.platform == "darwin" or environ.get(_ENV, "").strip():
         return None
@@ -81,3 +88,12 @@ def build_gpu_code_on_several_threads(environ = None):
         return None
     environ[_ENV] = str(threads)
     return threads
+
+
+def patch_gpu_code_instead_of_rebuilding(environ = None):
+    """Lets NVIDIA's driver patch GPU code from an older CUDA, not rebuild it; any value already set wins."""
+    environ = os.environ if environ is None else environ
+    if sys.platform == "darwin" or environ.get(_REBUILD_ENV, "").strip():
+        return False
+    environ[_REBUILD_ENV] = "DISABLED"
+    return True

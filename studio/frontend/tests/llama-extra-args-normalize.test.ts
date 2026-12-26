@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Mirrors /load's pass-through resolution so the resident shortcut judges what the server receives.
- */
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -52,16 +48,15 @@ test("a pass-through layer count is read the way the route reads it", () => {
     parseGpuLayersOverride(["-ngl", "8", "-ngl", "99"]),
     value(99),
   );
-  // The backend raises on these rather than defaulting, so they differ from an absent override.
+  // The backend raises on these, so they differ from an absent override.
   assert.deepEqual(parseGpuLayersOverride(["-ngl", "-2"]), invalid);
   assert.deepEqual(parseGpuLayersOverride(["-ngl", "many"]), invalid);
   assert.deepEqual(parseGpuLayersOverride(["-ngl", "20.5"]), invalid);
-  // -1 is a value, not a flag: short flags always start with a letter.
+  // -1 is a value: short flags always start with a letter.
   assert.deepEqual(
     parseGpuLayersOverride(["-ngl", "-1", "--flash-attn", "on"]),
     value(-1),
   );
-  // llama.cpp accepts the underscore spelling of long options too.
   assert.deepEqual(parseGpuLayersOverride(["--n_gpu_layers", "12"]), value(12));
 });
 

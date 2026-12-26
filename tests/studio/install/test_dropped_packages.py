@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -71,6 +72,34 @@ def test_a_package_and_what_only_it_brought_are_removed(venv):
     remove, settled = venv.ask()
     assert remove == ["jiwer", "rapidfuzz"]
     assert "scipy" in settled and not settled & {"jiwer", "rapidfuzz", "torch"}
+
+
+@pytest.mark.parametrize(
+    "codec, machine, stays",
+    [
+        (None, "x86_64", False),
+        ("1.0.0+cpu", "x86_64", False),
+        ("1.0.0+cu130", "x86_64", False),
+        ("0.13.0+cu130", "aarch64", False),
+        ("0.10.0", "x86_64", False),
+        ("0.11.1", "x86_64", False),
+        ("0.11.0", "x86_64", True),
+        ("0.12.0+cu130", "x86_64", True),
+        ("0.11.1+cu130", "aarch64", True),
+        ("0.11.1", "aarch64", True),
+    ],
+)
+def test_npp_stays_while_the_installed_torchcodec_needs_it(
+    venv, monkeypatch, codec, machine, stays
+):
+    monkeypatch.setattr(im.platform, "machine", lambda: machine)
+    venv.add("nvidia-npp")
+    if codec:
+        metadata = venv.add("torchcodec") / "METADATA"
+        metadata.write_text(metadata.read_text().replace("Version: 1.0", f"Version: {codec}"))
+    remove, settled = venv.ask()
+    assert remove == ([] if stays else ["nvidia-npp"])
+    assert "nvidia-npp" not in settled, "asked again once the codec has changed"
 
 
 def test_a_package_that_another_one_requires_stays(venv):
@@ -382,3 +411,164 @@ def test_an_installer_that_replaces_itself_hands_the_time_on(venv, stack, monkey
     assert stack._last_pass_end_ms() is None, "an older installer started this one"
     started[0][stack._LAST_PASS_ENV] = str(None)
     assert stack._last_pass_end_ms() is None, "a first installation"
+
+
+def test_mcp_keeps_pywin32_only_until_its_metadata_is_patched(venv, monkeypatch):
+    metadata = venv.add("mcp", "pywin32>=311; sys_platform != 'never'", "anyio") / "METADATA"
+    venv.add("pywin32")
+    assert venv.ask()[0] == []
+    path = REPO / "studio/backend/requirements/single-env/patch_metadata.py"
+    spec = importlib.util.spec_from_file_location("patch_metadata_for_windows", path)
+    patch = importlib.util.module_from_spec(spec)
+    with monkeypatch.context() as windows:
+        windows.setattr(sys, "platform", "win32")
+        spec.loader.exec_module(patch)
+    assert "mcp" in patch.TARGETS and patch.patch_file(metadata)
+    assert venv.ask()[0] == ["pywin32"]
+    venv.add("other", "pywin32")
+    assert venv.ask()[0] == []
+
+
+def test_npp_and_pywin32_leave_once_and_the_next_update_changes_nothing(venv, stack, monkeypatch):
+    infos = [venv.add("nvidia-npp"), venv.add("pywin32")]
+    venv.add("torchcodec")
+    asked = []
+
+    def uninstall(name):
+        asked.append(name)
+        shutil.rmtree(infos[name == "pywin32"])
+        return True
+
+    monkeypatch.setattr(stack, "REQ_ROOT", venv.requirements)
+    monkeypatch.setattr(stack, "_uninstall_distribution", uninstall)
+    stack._remove_dropped_packages(LAST_PASS * 1000)
+    assert sorted(asked) == ["nvidia-npp", "pywin32"]
+    record = im.venv_root() / im.DROPPED_PACKAGES_RECORD
+    before = (record.read_bytes(), record.stat().st_mtime_ns)
+    stack._remove_dropped_packages(LAST_PASS * 1000)
+    # A chat needs win32api, so Studio installs pywin32 again: from now on it is the user's.
+    venv.add("pywin32", when = AFTER)
+    stack._remove_dropped_packages((AFTER + 60) * 1000)
+    assert len(asked) == 2
+    assert (record.read_bytes(), record.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_the_limits_that_unsloth_lists_do_not_keep_pywin32(venv, linked):
+    venv.add("pywin32")
+    venv.add("aiohttp")
+    limits = [f'{name}; extra == "studio-windows-limits"' for name in ("pywin32", "aiohttp")]
+    info = venv.add("unsloth", *limits, when = AFTER)
+    if linked:
+        (info / "direct_url.json").write_text('{"url": "file:///unsloth"}')
+    remove, settled = venv.ask()
+    assert remove == ["pywin32"]
+    assert "pywin32" not in settled
+
+
+@pytest.mark.parametrize(
+    "how, leaves",
+    [
+        ({"when": LAST_PASS - 5}, True),
+        ({"when": BEFORE - 9000}, True),
+        ({"when": AFTER}, False),
+        ({"when": LAST_PASS - 5, "installer": "pip"}, False),
+    ],
+)
+def test_pywin32_from_a_pass_is_studios_without_neighbours(venv, how, leaves):
+    venv.add("pywin32", **how)
+    remove, settled = venv.ask()
+    assert remove == (["pywin32"] if leaves else []) and ("pywin32" in settled) is not leaves
+
+
+def codec_becomes(info, version, when):
+    lines = (info / "METADATA").read_text().splitlines()
+    lines = [f"Version: {version}" if line.startswith("Version: ") else line for line in lines]
+    (info / "METADATA").write_text("\n".join(lines) + "\n")
+    os.utime(info / "RECORD", (when, when))
+
+
+def test_npp_leaves_after_a_pass_that_ended_with_it_and_torchcodec(venv):
+    """The order of v0.1.942: both come last, and the update replaces torchcodec before it asks."""
+    (venv.requirements / "extras.txt").write_text("torchcodec")
+    codec = venv.add("torchcodec")
+    codec_becomes(codec, "0.12.0+cu130", LAST_PASS - 6)
+    venv.add("nvidia-npp", when = LAST_PASS - 5)
+    remove, settled = venv.ask()
+    assert remove == [] and "nvidia-npp" not in settled, "torchcodec could not be replaced"
+    codec_becomes(codec, "1.0.0+cpu", AFTER)
+    remove, settled = venv.ask()
+    assert remove == ["nvidia-npp"] and "nvidia-npp" not in settled
+
+
+@pytest.mark.parametrize("name", im.NPP_PACKAGES)
+@pytest.mark.parametrize("installer, address", [("uv", False), ("pip", False), ("uv", True)])
+@pytest.mark.parametrize("last_pass", [LAST_PASS, None])
+def test_npp_leaves_whoever_installed_it(venv, name, installer, address, last_pass):
+    info = venv.add(name, installer = installer, when = AFTER)
+    if address:
+        (info / "direct_url.json").write_text('{"url": "https://example.com/npp.whl"}')
+    im.settle_dropped_packages(im.NPP_PACKAGES)
+    assert venv.ask(last_pass)[0] == [name], "an earlier update took it for the user's"
+    venv.add("cv-cuda", name)
+    assert venv.ask(last_pass)[0] == [], "something installed needs it"
+
+
+def test_npp_in_an_environment_that_is_not_ours_stays(venv):
+    venv.add("nvidia-npp")
+    (im.venv_root() / im.SIDECAR_OWNED_MARKER).unlink()
+    assert venv.ask() == ([], set())
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "makes a link")
+@pytest.mark.parametrize("when", [BEFORE, LAST_PASS - 5, AFTER])
+def test_npp_linked_to_the_notebooks_stays_in_our_docker_image(venv, tmp_path, when):
+    info = venv.add("nvidia-npp")
+    (info / "RECORD").write_text("nvidia/npp/lib/libnppc.so.12,,\n")
+    os.utime(info / "RECORD", (when, when))
+    notebooks = tmp_path / "notebooks"
+    notebooks.mkdir()
+    (notebooks / "libnppc.so.12").touch()
+    folder = info.parent / "nvidia" / "npp" / "lib"
+    folder.parent.mkdir(parents = True)
+    folder.symlink_to(notebooks)
+    remove, settled = venv.ask()
+    assert remove == [] and "nvidia-npp" not in settled
+    folder.unlink()
+    folder.mkdir()
+    assert venv.ask()[0] == ["nvidia-npp"], "an installation without the link"
+
+
+def _real_requirements(venv):
+    real = Path(im.__file__).parent / "backend" / "requirements"
+    for name in im.TRACKED_REQUIREMENT_FILES:
+        (venv.requirements / name).write_text((real / name).read_text("utf-8"), encoding = "utf-8")
+
+
+def test_an_update_takes_the_science_packages_away_unless_something_else_needs_them(venv):
+    _real_requirements(venv)
+    venv.add("sentence-transformers", "scikit-learn", "scipy")
+    venv.add("openai-whisper", "numba")
+    venv.add("scikit-learn", "scipy", "joblib")
+    venv.add("librosa", "numba", "scikit-learn", "msgpack")
+    venv.add("numba", "llvmlite")
+    for name in ("scipy", "joblib", "llvmlite", "msgpack"):
+        venv.add(name)
+    gone = ["joblib", "librosa", "llvmlite", "numba", "scikit-learn", "scipy"]
+    if sys.platform == "win32":
+        gone.insert(4, "msgpack")
+    assert venv.ask()[0] == gone
+    venv.add("mlx-audio", "scipy>=1.10")
+    assert "scipy" not in venv.ask()[0]
+    venv.add("my-model", "scikit-learn", installer = "pip")
+    assert venv.ask()[0] == [
+        name for name in gone if name in ("librosa", "llvmlite", "msgpack", "numba")
+    ]
+
+
+def test_an_update_keeps_what_was_installed_on_demand(venv):
+    _real_requirements(venv)
+    for name in ("scipy", "scikit-learn", "joblib", "threadpoolctl"):
+        venv.add(name, when = AFTER)
+    remove, settled = venv.ask()
+    assert remove == [] and {"scipy", "scikit-learn", "joblib", "threadpoolctl"} <= settled

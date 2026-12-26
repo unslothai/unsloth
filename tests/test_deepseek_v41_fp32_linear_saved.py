@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""fp32_linear saves no fp32 copies of a bf16 x / weight and stays bitwise equal to F.linear(x.float(), w.float())."""
 
 import pytest
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Everything Unsloth writes should sit under one directory (issue #8865)."""
-
 import contextlib
 import errno
 import importlib.util
@@ -53,7 +51,7 @@ _HF_ENV = ("HF_HOME", "HF_HUB_CACHE", "HF_XET_CACHE", "HUGGINGFACE_HUB_CACHE")
 def _clean_env(monkeypatch, tmp_path):
     for key in _ALWAYS_PINNED + _PORTABLE_ONLY + _HF_ENV:
         monkeypatch.delenv(key, raising = False)
-    # Set, then removed: monkeypatch then also undoes what the code under test writes.
+    # setenv then delenv makes monkeypatch also undo what the code under test writes.
     monkeypatch.setenv(_BUILD_THREADS, "")
     monkeypatch.delenv(_BUILD_THREADS)
     monkeypatch.delenv("UNSLOTH_CPU_THREADS", raising = False)
@@ -61,7 +59,7 @@ def _clean_env(monkeypatch, tmp_path):
         monkeypatch.delenv(key, raising = False)
     for key in ("TRITON_HOME", "TRITON_OVERRIDE_DIR"):
         monkeypatch.delenv(key, raising = False)
-    # _default_cache_home reads this before ~/.cache, and CI runners set it.
+    # CI runners set XDG_CACHE_HOME, which is read before ~/.cache.
     monkeypatch.delenv("XDG_CACHE_HOME", raising = False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising = False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -71,7 +69,7 @@ def _clean_env(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse = True)
 def _restore_hf_cache_settings_module():
-    # Left popped, the next import builds a second module object for a later test to read.
+    # Leaving it popped would make a second module object for later tests.
     import utils
 
     name = "utils.hf_cache_settings"
@@ -112,7 +110,7 @@ def test_regenerable_caches_are_pinned_under_the_studio_root(tmp_path):
         assert value.startswith(root), f"{key} escaped the studio root: {value}"
 
 
-# cpp_builder.py re-splits compiler flags with shlex.split, so a root with a space breaks it.
+# cpp_builder.py shlex-splits compiler flags, so a root with a space breaks it.
 _TOOLCHAIN_PINNED = (
     "TORCHINDUCTOR_CACHE_DIR",
     "TORCH_EXTENSIONS_DIR",
@@ -123,7 +121,6 @@ _TOOLCHAIN_PINNED = (
 
 
 def _a_temp_root_the_policy_accepts(monkeypatch, tmp_path):
-    """A temp root the holding policy accepts on each platform; on Windows, LOCALAPPDATA is moved too."""
     root = tmp_path / "Temp"
     root.mkdir()
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
@@ -132,12 +129,12 @@ def _a_temp_root_the_policy_accepts(monkeypatch, tmp_path):
 
 
 def _as_the_compiler_sees_it(path):
-    """The path as cpp_builder passes it: os.sep becomes / on Windows, so measure it that way, not raw."""
+    """cpp_builder turns os.sep into / on Windows, so measure the path that way."""
     return str(path).replace(os.sep, "/") if os.name == "nt" else str(path)
 
 
 def _assert_no_unparseable_pin(sr, refused_root):
-    """Unset is not automatically safe: torch's own fallback can reintroduce the refused character."""
+    """Unset is not automatically safe: torch's fallback can reintroduce the refused character."""
     for key in _TOOLCHAIN_PINNED:
         value = os.environ.get(key)
         if value is None:
@@ -148,7 +145,6 @@ def _assert_no_unparseable_pin(sr, refused_root):
 
 
 def test_a_spaced_root_leaves_the_compiler_caches_to_their_own_defaults(monkeypatch, tmp_path):
-    """Pinning a spaced path into the compiler broke torch.compile, so a parseable fallback is published."""
     spaced = tmp_path / "my home" / "studio"
     spaced.mkdir(parents = True)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(spaced))
@@ -162,7 +158,6 @@ def test_a_spaced_root_leaves_the_compiler_caches_to_their_own_defaults(monkeypa
 
 
 def test_a_root_without_spaces_still_pins_the_compiler_caches(monkeypatch, tmp_path):
-    """The guard must fire only on a path a compiler cannot take, not on every path."""
     plain = tmp_path / "plain_home" / "studio"
     plain.mkdir(parents = True)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(plain))
@@ -206,9 +201,7 @@ def test_a_quoted_root_leaves_the_compiler_caches_to_their_own_defaults(
 
 @pytest.mark.skipif(os.name == "nt", reason = "on Windows the separator is not an escape")
 def test_a_backslash_in_a_posix_root_leaves_the_compiler_caches_alone(monkeypatch, tmp_path):
-    """Legal in a POSIX filename and an escape to shlex, so the character is eaten and the
-    compiler is handed a path that does not exist. Windows is exempt because cpp_builder
-    rewrites the separator to "/" before it builds the command."""
+    """shlex eats a POSIX backslash; on Windows cpp_builder rewrites it to "/"."""
     odd = tmp_path / "a\\b" / "studio"
     odd.mkdir(parents = True)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(odd))
@@ -237,7 +230,6 @@ def test_a_backslash_in_a_posix_root_leaves_the_compiler_caches_alone(monkeypatc
     ],
 )
 def test_the_guard_agrees_with_what_shlex_actually_does_to_the_command(name, tmp_path):
-    """Asks shlex.split whether a built command keeps the path whole, so the guard cannot drift from it."""
     path = _as_the_compiler_sees_it(tmp_path / name / "cache" / "torchinductor")
     command = f"g++ {path}/main.cpp -o {path}/main.so"
     sr = _load_storage_roots()
@@ -254,7 +246,7 @@ def test_the_guard_agrees_with_what_shlex_actually_does_to_the_command(name, tmp
 
 
 def test_no_character_at_all_lets_a_mangled_path_through(tmp_path):
-    """The guard may over-refuse Unicode spaces but must never let a mangled path through."""
+    """The guard may over-refuse Unicode spaces but must never pass a mangled path."""
     sr = _load_storage_roots()
     specials = list(string.printable) + [" ", " ", " ", "　", " ", "é"]
     if os.name == "nt":
@@ -278,7 +270,6 @@ def test_no_character_at_all_lets_a_mangled_path_through(tmp_path):
 
 
 def test_a_refused_root_gets_a_parseable_cache_rather_than_torchs_own(monkeypatch, tmp_path):
-    """Unset is not safe: torch's default keeps the refused character, so a hex-named fallback is used."""
     refused = tmp_path / "o'brien" / "studio"
     refused.mkdir(parents = True)
     temp_root = _a_temp_root_the_policy_accepts(monkeypatch, tmp_path)
@@ -293,7 +284,6 @@ def test_a_refused_root_gets_a_parseable_cache_rather_than_torchs_own(monkeypatc
     assert first.startswith(str(temp_root))
     assert Path(first).is_dir()
 
-    # Stable: a cache that moved every launch would be a cold compile every launch.
     for key in _TOOLCHAIN_PINNED:
         monkeypatch.delenv(key, raising = False)
     sr._setup_cache_env()
@@ -301,7 +291,7 @@ def test_a_refused_root_gets_a_parseable_cache_rather_than_torchs_own(monkeypatc
 
 
 def _fallback_path(sr, key, intended):
-    """Asks the resolver for its fallback path; a recomputed digest would silently stop matching it."""
+    """A recomputed digest would silently stop matching the resolver's."""
     return Path(sr._parseable_toolchain_fallback(key, intended))
 
 
@@ -320,7 +310,6 @@ def _fallback_path(sr, key, intended):
     ],
 )
 def test_an_unusable_fallback_is_not_published_either(occupy, monkeypatch, tmp_path):
-    """mkdir(exist_ok) says nothing about writability, so the fallback gets the same probe too."""
     refused = tmp_path / "o'brien" / "studio"
     refused.mkdir(parents = True)
     temp_root = tmp_path / "tmp"
@@ -355,12 +344,7 @@ def test_an_unusable_fallback_is_not_published_either(occupy, monkeypatch, tmp_p
     ],
 )
 def test_a_fallback_another_user_could_have_planted_is_refused(plant, monkeypatch, tmp_path):
-    """The fallback sits in the SHARED temporary root under a name derived from the install, so
-    it is predictable to anyone on the host. A write probe alone accepted a directory another
-    local user had pre-created world-writable, and TORCH_EXTENSIONS_DIR is where torch loads
-    compiled .so files from, so that is code execution in the Studio process rather than an
-    untidy cache. Ownership cannot be staged here without a second uid, so these two cover the
-    permission bits and the symlink; the uid check is exercised by inspection only."""
+    """torch loads .so files from this predictable shared-temp path; the uid check is untested."""
     refused = tmp_path / "o'brien" / "studio"
     refused.mkdir(parents = True)
     shared = tmp_path / "shared-tmp"
@@ -385,7 +369,6 @@ def test_a_fallback_another_user_could_have_planted_is_refused(plant, monkeypatc
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX permission bits")
 def test_the_fallback_it_creates_is_closed_to_everyone_else(monkeypatch, tmp_path):
-    """When nothing blocks it, the fallback cache it creates must be closed to other accounts."""
     refused = tmp_path / "o'brien" / "studio"
     refused.mkdir(parents = True)
     shared = tmp_path / "shared-tmp"
@@ -416,7 +399,7 @@ def test_the_fallback_it_creates_is_closed_to_everyone_else(monkeypatch, tmp_pat
 def test_the_holding_directory_decides_whether_the_fallback_can_be_swapped(
     mode, published, monkeypatch, tmp_path
 ):
-    """A writable shared temp root without the sticky bit lets another account swap our cache aside."""
+    """Without the sticky bit, another account can swap our cache aside."""
     refused = tmp_path / "o'brien" / "studio"
     refused.mkdir(parents = True)
     shared = tmp_path / "shared"
@@ -436,7 +419,7 @@ def test_the_holding_directory_decides_whether_the_fallback_can_be_swapped(
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX ownership semantics")
 def test_an_ancestor_owned_by_another_account_is_refused(tmp_path):
-    """An ancestor must be owned by this account or root too, since its owner can rename our root away."""
+    """An ancestor's owner can rename our root away."""
     from utils.paths import storage_roots
 
     outer = tmp_path / "outer"
@@ -469,8 +452,7 @@ def test_an_ancestor_owned_by_another_account_is_refused(tmp_path):
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX symlink and mode semantics")
 def test_a_temporary_root_reached_through_a_swappable_link_is_refused(tmp_path, monkeypatch):
-    """Walk the lexical symlink chain too: a link in a 0777 directory stays replaceable. Symlinked
-    roots are not refused outright, since macOS /tmp and /var must keep passing."""
+    """Symlinked roots are not refused outright, since macOS /tmp and /var must pass."""
     from utils.paths.storage_roots import _holding_dir_is_safe
 
     shared = tmp_path / "shared"
@@ -503,7 +485,6 @@ def test_a_temporary_root_reached_through_a_swappable_link_is_refused(tmp_path, 
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX rename permissions")
 def test_a_private_temp_root_inside_a_shared_parent_is_refused(monkeypatch, tmp_path):
-    """Check every ancestor, not one level: a 0700 root inside a 0777 parent can still be renamed away."""
     shared = tmp_path / "shared"
     shared.mkdir()
     private_root = shared / "victim-tmp"
@@ -522,13 +503,7 @@ def test_a_private_temp_root_inside_a_shared_parent_is_refused(monkeypatch, tmp_
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX sticky semantics")
 def test_a_sticky_parent_owned_by_somebody_else_is_still_refused(monkeypatch, tmp_path):
-    """Sticky is not a blanket safe answer.
-
-    It narrows removal and rename of a child to the child's owner, the DIRECTORY's owner, and a
-    privileged process, so a sticky shared directory belonging to another ordinary account still
-    lets that account swap our cache after it was validated. /tmp passes because root owns it,
-    and that is the case this branch is actually for. Staged by reporting a foreign uid for the
-    parent, since a directory owned by another account cannot be created here."""
+    """A sticky dir's owner can still swap children; the foreign uid is faked."""
     shared = tmp_path / "shared"
     shared.mkdir()
     shared.chmod(0o1777)
@@ -563,7 +538,6 @@ def test_a_sticky_parent_owned_by_somebody_else_is_still_refused(monkeypatch, tm
 
 
 def test_the_windows_holding_rule_accepts_only_the_per_account_temp_root(monkeypatch, tmp_path):
-    """On Windows only the default per-account temp root is accepted; mode bits prove nothing there."""
     local = tmp_path / "AppData" / "Local"
     default_temp = local / "Temp"
     default_temp.mkdir(parents = True)
@@ -578,7 +552,7 @@ def test_the_windows_holding_rule_accepts_only_the_per_account_temp_root(monkeyp
     monkeypatch.delenv("LOCALAPPDATA", raising = False)
     assert sr._windows_temp_root_is_private(default_temp) is False
 
-    # Source check: forcing os.name to "nt" makes pathlib raise before the branch is reached.
+    # Source check: forcing os.name to "nt" makes pathlib raise before the branch.
     import inspect
 
     windows_branch = inspect.getsource(sr._holding_dir_is_safe).split('if os.name == "nt":')[1]
@@ -587,8 +561,7 @@ def test_the_windows_holding_rule_accepts_only_the_per_account_temp_root(monkeyp
 
 @pytest.mark.skipif(os.name == "nt", reason = "the identity is the euid on POSIX")
 def test_two_accounts_under_one_temp_root_do_not_collide(monkeypatch, tmp_path):
-    """Put the euid in the cache digest, never the visible name (a login can be unparseable);
-    otherwise a second OS account fails the ownership check."""
+    """The euid goes in the digest, never the visible name, which may be unparseable."""
     sr = _load_storage_roots()
     intended = "/srv/o'brien/studio/cache/torch-extensions/tag"
 
@@ -603,8 +576,6 @@ def test_two_accounts_under_one_temp_root_do_not_collide(monkeypatch, tmp_path):
 
 
 def test_a_refused_root_with_no_usable_temp_root_still_publishes_nothing(monkeypatch, tmp_path):
-    """The other end of the same branch. When the temporary directory carries the character too
-    there is nowhere left to point, and an unset variable is better than a broken one."""
     refused = tmp_path / "o'brien" / "studio"
     refused.mkdir(parents = True)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(refused))
@@ -620,7 +591,6 @@ def test_a_refused_root_with_no_usable_temp_root_still_publishes_nothing(monkeyp
 def test_an_explicit_compiler_cache_is_left_alone_when_the_builders_can_read_it(
     monkeypatch, tmp_path
 ):
-    """A caller who set the variable chose it, and a path the builders can read is carried out."""
     chosen = tmp_path / "their-choice"
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(chosen))
     sr = _load_storage_roots()
@@ -631,7 +601,6 @@ def test_an_explicit_compiler_cache_is_left_alone_when_the_builders_can_read_it(
 
 
 def test_an_inherited_unreadable_compiler_cache_is_refused(monkeypatch, tmp_path):
-    """Refuse an inherited unpasteable cache path; the cache is regenerable anyway."""
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "their choice"))
     temp_root = _a_temp_root_the_policy_accepts(monkeypatch, tmp_path)
     sr = _load_storage_roots()
@@ -646,7 +615,6 @@ def test_an_inherited_unreadable_compiler_cache_is_refused(monkeypatch, tmp_path
 
 
 def test_the_refusal_only_applies_to_the_toolchain_keys(monkeypatch, tmp_path):
-    """A spaced HuggingFace cache is nobody's compiler argument and stays exactly as given."""
     chosen = tmp_path / "their choice"
     monkeypatch.setenv("HF_HUB_CACHE", str(chosen))
     sr = _load_storage_roots()
@@ -770,7 +738,6 @@ class _RecordingLogger:
 
 
 def test_an_unrecognized_value_is_reported_once_not_once_per_call(monkeypatch):
-    # portable_mode() runs on every cache-var lookup, so a per-call warning floods the log.
     monkeypatch.setenv("UNSLOTH_PORTABLE", "enabled")
     sr = _load_storage_roots()
     recorder = _RecordingLogger()
@@ -799,7 +766,6 @@ def test_accepted_spellings_are_silent(monkeypatch, value):
 
 
 def test_conflicting_roots_are_reported_once_per_conflict(monkeypatch, tmp_path):
-    # studio_root() runs many times per request, so a per-call warning floods the log.
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "elsewhere" / "studio"))
     monkeypatch.setenv("UNSLOTH_HOME", str(tmp_path / "portable"))
     sr = _load_storage_roots()
@@ -850,7 +816,7 @@ def test_explicit_env_beats_the_pinned_default(monkeypatch, tmp_path):
 
 
 def test_blank_inherited_value_counts_as_unset(monkeypatch, tmp_path):
-    # "" would send the library to the working directory or the system temp dir.
+    # "" would send the library to the working directory or system temp dir.
     monkeypatch.setenv("MPLCONFIGDIR", "   ")
     sr = _load_storage_roots()
 
@@ -869,7 +835,6 @@ def test_studio_home_outranks_unsloth_home(monkeypatch, tmp_path):
 
 
 def _use_data_designer(home: Path) -> None:
-    """Write what a Studio Data Designer session leaves behind."""
     (home / "managed-assets").mkdir(parents = True, exist_ok = True)
     (home / "model_configs.yaml").write_text("models: []\n", encoding = "utf-8")
     (home / "managed-assets" / "seeds.parquet").write_bytes(b"PAR1")
@@ -896,8 +861,6 @@ def test_a_used_managed_home_does_not_flip_when_the_legacy_dir_is_deleted(tmp_pa
 
 
 def _fail_stat_on(monkeypatch, target: Path, error: OSError) -> None:
-    """Stat of the target raises the error, since chmod can only produce EACCES, not EIO."""
-
     def denying(real):
         def deny(path, *args, **kwargs):
             if isinstance(path, (str, os.PathLike)) and Path(path) == target:
@@ -911,7 +874,7 @@ def _fail_stat_on(monkeypatch, target: Path, error: OSError) -> None:
 
 
 def _assert_the_resolver_really_ran(tmp_path: Path) -> None:
-    """A decline proves nothing unless a sibling pin that always happens is asserted too."""
+    """A decline proves nothing unless a pin that always happens is also asserted."""
     assert os.environ["TORCHINDUCTOR_CACHE_DIR"].startswith(str(tmp_path / "studio"))
     assert os.environ["NUMBA_CACHE_DIR"].startswith(str(tmp_path / "studio"))
 
@@ -932,7 +895,6 @@ def _write_style(stylelib: Path) -> None:
 
 @contextlib.contextmanager
 def _denied(*paths: Path):
-    """chmod 000 for the duration of the call under test, restored however it ends."""
     for path in paths:
         path.chmod(0o000)
     try:
@@ -982,7 +944,7 @@ def _mpl_denied_styles(tmp_path, monkeypatch):
     @contextlib.contextmanager
     def guard():
         with _denied(styles):
-            # Path.glob suppresses the scandir error, so verify chmod really took effect.
+            # Path.glob suppresses the scandir error, so verify chmod took effect.
             assert list(styles.glob("*.mplstyle")) == []
             yield
 
@@ -1026,7 +988,7 @@ def _mpl_plain_empty_styles(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "prepare, pinned",
     [
-        # MPLCONFIGDIR also moves the config dir; matplotlib creates it on import, so existence is not configuration.
+        # matplotlib creates the config dir on import, so existence is not configuration.
         pytest.param(_mpl_user_rc, False, id = "a user matplotlibrc"),
         pytest.param(_mpl_user_styles, False, id = "a user style library"),
         pytest.param(_mpl_empty_config, True, id = "an empty config dir"),
@@ -1137,14 +1099,14 @@ def _dd_legacy_symlink_loop(tmp_path, monkeypatch):
     legacy = _dd_legacy(tmp_path)
     legacy.parent.mkdir(parents = True, exist_ok = True)
     legacy.symlink_to(legacy)
-    # ELOOP reads as absence through Path.exists() on every release, which is the bug.
+    # Path.exists() reads ELOOP as absence, which is the bug.
     assert Path(legacy).exists() is False
 
 
 @pytest.mark.parametrize(
     "prepare, pinned",
     [
-        # Data Designer's home holds user data, not cache; ours wins once it has been used.
+        # Data Designer's home holds user data; ours wins once it has been used.
         pytest.param(_dd_nothing, True, id = "no legacy home at all"),
         pytest.param(_dd_legacy_in_use, False, id = "a legacy home in use"),
         pytest.param(_dd_managed_in_use, True, id = "our home in use, legacy empty"),
@@ -1215,7 +1177,7 @@ def test_triton_keeps_reading_the_default_override_dir(tmp_path):
 
     sr._setup_cache_env()
 
-    # A fresh interpreter: torch may have imported Triton and pinned a cache dir already.
+    # Fresh interpreter: torch may have imported Triton and pinned a cache dir.
     probe = subprocess.run(
         [
             sys.executable,
@@ -1239,14 +1201,12 @@ def test_triton_keeps_reading_the_default_override_dir(tmp_path):
 
 
 def test_the_macos_matplotlib_config_dir_matches_matplotlibs_own(monkeypatch, tmp_path):
-    # macOS is matplotlib's "other platforms" branch: ~/.matplotlib, not Application Support.
     pytest.importorskip("matplotlib")
     monkeypatch.setattr(sys, "platform", "darwin")
     sr = _load_storage_roots()
 
     ours = sr._matplotlib_config_dir()
 
-    # sys.platform is read inside _get_config_or_cache_dir, so a fresh interpreter can fake a Mac.
     probe = subprocess.run(
         [
             sys.executable,
@@ -1266,7 +1226,6 @@ def test_the_macos_matplotlib_config_dir_matches_matplotlibs_own(monkeypatch, tm
 
 
 def _matplotlib_config_dir(home: Path) -> Path:
-    """Matches matplotlib's own rc lookup: XDG on Linux, ~/.matplotlib on other platforms."""
     if sys.platform.startswith(("linux", "freebsd")):
         base = (os.environ.get("XDG_CONFIG_HOME") or "").strip()
         return (Path(base) if base else home / ".config") / "matplotlib"
@@ -1283,7 +1242,7 @@ def test_matplotlib_reads_the_config_the_pin_would_have_hidden(tmp_path):
 
     sr._setup_cache_env()
 
-    # A fresh interpreter: matplotlib caches the config dir on first read.
+    # Fresh interpreter: matplotlib caches the config dir on first read.
     probe = subprocess.run(
         [
             sys.executable,
@@ -1310,7 +1269,6 @@ def test_matplotlib_reads_the_config_the_pin_would_have_hidden(tmp_path):
     reason = "XDG config base is the Linux/FreeBSD branch",
 )
 def test_an_xdg_config_dir_is_read_without_a_resolvable_home(monkeypatch, tmp_path):
-    # _get_xdg_config_dir reads XDG_CONFIG_HOME before needing a home.
     config = tmp_path / "xdg" / "matplotlib"
     config.mkdir(parents = True)
     (config / "matplotlibrc").write_text("figure.dpi: 222\n", encoding = "utf-8")
@@ -1369,8 +1327,6 @@ def _fake_torch_on_path(
     hip = None,
     debug = False,
 ):
-    """A torch that has a version.py and explodes if anything imports it. version.py is written
-    the way recent torch generates it, annotations and all, so the parser meets the real shape."""
     pkg = tmp_path / label / "torch"
     pkg.mkdir(parents = True)
     (pkg / "__init__.py").write_text("raise AssertionError('torch was imported')\n")
@@ -1402,7 +1358,7 @@ def _only_torch(entry):
 
 
 def test_torch_extension_cache_keeps_an_abi_folder(tmp_path):
-    # torch appends py<ver>_<accelerator> to its DEFAULT root only, so a pin carries it.
+    # torch appends the ABI folder to its DEFAULT root only, so a pin must carry it.
     sr = _load_storage_roots()
 
     sr._setup_cache_env()
@@ -1415,7 +1371,7 @@ def test_torch_extension_cache_keeps_an_abi_folder(tmp_path):
 
 
 def _interpreter_prefix() -> str:
-    """Written out rather than imported from storage_roots, so exact-string tests can catch a tag change."""
+    """Not imported from storage_roots, so exact-string tests catch a tag change."""
     abi = getattr(sys, "abiflags", "")
     host = re.sub(r"[^A-Za-z0-9.]+", "-", f"{sys.platform}-{platform.machine() or 'unknown'}")
     return f"py{sys.version_info.major}{sys.version_info.minor}{abi}_{host}"
@@ -1451,7 +1407,7 @@ def test_torch_extension_tag_survives_a_missing_torch(tmp_path):
 
 
 def test_torch_extension_cache_separates_builds_sharing_one_version_string(tmp_path):
-    # conda-forge CPU and CUDA builds share a __version__, differing only in the build string.
+    # conda-forge CPU and CUDA builds share a __version__.
     sr = _load_storage_roots()
 
     tags = []
@@ -1467,7 +1423,7 @@ def test_torch_extension_cache_separates_builds_sharing_one_version_string(tmp_p
 
 
 def test_torch_extension_cache_separates_a_rocm_build_from_a_cpu_build(tmp_path):
-    # torch names a ROCm build 'cpu', since version.cuda is unset; hip is read first.
+    # version.cuda is unset on ROCm, so hip must be read first.
     sr = _load_storage_roots()
 
     tags = []
@@ -1480,7 +1436,7 @@ def test_torch_extension_cache_separates_a_rocm_build_from_a_cpu_build(tmp_path)
 
 
 def test_torch_extension_cache_separates_two_host_architectures(tmp_path, monkeypatch):
-    # arm64 and Rosetta x86_64 pythons on one Mac would otherwise share torch's cache folder.
+    # arm64 and Rosetta x86_64 pythons on one Mac would otherwise share a cache.
     sr = _load_storage_roots()
 
     tags = []
@@ -1494,7 +1450,6 @@ def test_torch_extension_cache_separates_two_host_architectures(tmp_path, monkey
 
 
 def test_torch_extension_cache_survives_an_unnameable_architecture(tmp_path, monkeypatch):
-    # platform.machine() returns "" when the platform cannot answer; no empty segment.
     sr = _load_storage_roots()
 
     monkeypatch.setattr(platform, "machine", lambda: "")
@@ -1520,7 +1475,6 @@ def test_torch_extension_cache_separates_a_debug_build(tmp_path):
 
 
 def test_torch_runtime_tag_never_imports_torch(tmp_path):
-    # Runs before torch exists and must not import it; the fake package raises on import.
     sr = _load_storage_roots()
     entry = _fake_torch_on_path(tmp_path, "guard", "2.9.1+cu128", cuda = "12.8")
 
@@ -1532,7 +1486,6 @@ def test_torch_runtime_tag_never_imports_torch(tmp_path):
 
 
 def test_a_managed_matplotlibrc_is_not_displaced_by_a_later_legacy_one(tmp_path):
-    """A later legacy matplotlibrc must not displace the managed one; the dpi would flip per launch."""
     managed = tmp_path / "studio" / "cache" / "matplotlib"
     managed.mkdir(parents = True)
     (managed / "matplotlibrc").write_text("figure.dpi: 177\n", encoding = "utf-8")
@@ -1547,7 +1500,6 @@ def test_a_managed_matplotlibrc_is_not_displaced_by_a_later_legacy_one(tmp_path)
 
 
 def test_a_blank_toolchain_override_is_dropped_on_a_spaced_root(monkeypatch, tmp_path):
-    """A blank toolchain override must count as unset on a refused root, or it becomes a relative path."""
     spaced = tmp_path / "My Studio"
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(spaced))
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", "   ")
@@ -1562,7 +1514,7 @@ def test_a_blank_toolchain_override_is_dropped_on_a_spaced_root(monkeypatch, tmp
 
 
 def test_an_unusable_managed_inductor_path_is_not_published(monkeypatch, tmp_path):
-    """Torch trusts TORCHINDUCTOR_CACHE_DIR as given, so an unusable path fails every compile."""
+    """Torch trusts TORCHINDUCTOR_CACHE_DIR as given."""
     cache = tmp_path / "studio" / "cache"
     cache.mkdir(parents = True)
     (cache / "torchinductor").write_text("not a directory", encoding = "utf-8")
@@ -1578,7 +1530,7 @@ def test_an_unusable_managed_inductor_path_is_not_published(monkeypatch, tmp_pat
     os.name == "nt" or os.geteuid() == 0, reason = "chmod 555 denies neither root nor Windows"
 )
 def test_a_read_only_managed_cache_is_not_published(tmp_path):
-    """A read-only cache directory counts as missing: torch falls back only when the variable is UNSET."""
+    """torch falls back only when the variable is UNSET, not for a read-only dir."""
     cache = tmp_path / "studio" / "cache"
     for name in ("torchinductor", "triton", "cuda"):
         (cache / name).mkdir(parents = True)
@@ -1589,7 +1541,7 @@ def test_a_read_only_managed_cache_is_not_published(tmp_path):
 
         for key in ("TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "CUDA_CACHE_PATH"):
             assert key not in os.environ, key
-        # Withheld, not blanked: an empty value is a relative path to the library reading it.
+        # Withheld, not blanked: an empty value is a relative path to its reader.
         assert os.environ["NUMBA_CACHE_DIR"] == str(cache / "numba")
     finally:
         for name in ("torchinductor", "triton", "cuda"):
@@ -1597,7 +1549,6 @@ def test_a_read_only_managed_cache_is_not_published(tmp_path):
 
 
 def test_the_write_probe_leaves_nothing_behind(tmp_path):
-    """The probe creates a file in the directory it is testing; it must not accumulate."""
     sr = _load_storage_roots()
 
     sr._setup_cache_env()
@@ -1608,7 +1559,6 @@ def test_the_write_probe_leaves_nothing_behind(tmp_path):
 
 
 def test_a_usable_managed_inductor_path_is_still_published(tmp_path):
-    """The rule above must not withhold the ordinary case."""
     sr = _load_storage_roots()
 
     sr._setup_cache_env()
@@ -1639,15 +1589,12 @@ def test_a_note_that_could_not_be_read_is_not_cached_as_a_missing_one(monkeypatc
 
 
 def test_a_genuinely_absent_note_is_still_cached(monkeypatch, tmp_path):
-    """The other half: the fix must not turn the memo off. unsloth_home() runs on every
-    cache-var lookup, so re-stat'ing a note that is simply not there is a syscall per call."""
     studio = tmp_path / "root" / "studio"
     (studio / "share").mkdir(parents = True)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(studio))
     sr = _load_storage_roots()
 
     assert sr.unsloth_home() is None
-    # Written after the miss was cached; forget_recorded_master_root() is the way out.
     (studio / "share" / ".unsloth-master-root").write_text(
         str(tmp_path / "root") + "\n",
         encoding = "utf-8",
@@ -1658,7 +1605,6 @@ def test_a_genuinely_absent_note_is_still_cached(monkeypatch, tmp_path):
 
 
 def test_a_write_probe_that_cannot_close_its_handle_is_a_no_not_a_crash(monkeypatch, tmp_path):
-    """_usable_dir must answer False on any failure, since an os.close OSError would crash startup."""
     sr = _load_storage_roots()
 
     real_close = os.close
@@ -1675,7 +1621,6 @@ def test_a_write_probe_that_cannot_close_its_handle_is_a_no_not_a_crash(monkeypa
 
 
 def _note_ancestor_of_a_legacy_tree(tmp_path, monkeypatch):
-    """A note file is out of env_remove's reach, so UNSLOTH_HOME and UNSLOTH_PORTABLE can come back."""
     home = tmp_path / "home"
     studio = home / ".unsloth" / "studio"
     _write_note(studio, home)
@@ -1688,8 +1633,7 @@ def _note_ancestor_of_a_legacy_tree(tmp_path, monkeypatch):
 
 
 def _note_naming_the_legacy_default(tmp_path, monkeypatch):
-    """The reader has to decline it, not just the writer: setup only sweeps an old note when it
-    runs again, and the user who hit this set UNSLOTH_HOME once, for one command."""
+    """The reader must decline it too: setup sweeps an old note only when it runs again."""
     home = tmp_path / "home"
     studio = home / ".unsloth" / "studio"
     _write_note(studio, home / ".unsloth")
@@ -1700,7 +1644,6 @@ def _note_naming_the_legacy_default(tmp_path, monkeypatch):
 
 
 def _note_naming_a_real_master_root(tmp_path, monkeypatch):
-    """A non-default root that contains this Studio tree is what the recorded note is for."""
     master = tmp_path / "portable"
     _write_note(master / "studio", master)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -1709,8 +1652,7 @@ def _note_naming_a_real_master_root(tmp_path, monkeypatch):
 
 
 def _an_explicit_legacy_unsloth_home(tmp_path, monkeypatch):
-    """Only the RECORDED root is declined. unsloth_home() returns an explicit UNSLOTH_HOME before
-    it reads any note, and narrowing that would change what the variable means."""
+    """An explicit UNSLOTH_HOME wins over any note; only the recorded root is declined."""
     home = tmp_path / "home"
     (home / ".unsloth" / "studio" / "share").mkdir(parents = True)
     monkeypatch.setenv("HOME", str(home))
@@ -1737,7 +1679,6 @@ def _write_note(studio: Path, root: Path) -> None:
 def test_a_master_root_is_honoured_only_when_a_reader_should_honour_it(
     tmp_path, monkeypatch, prepare
 ):
-    """Honour a master root only when a reader should; the hub cache stays shared when declined."""
     expected = prepare(tmp_path, monkeypatch)
     sr = _load_storage_roots()
 
@@ -1767,8 +1708,6 @@ _DECLINE_SIBLINGS = (
 
 @pytest.mark.parametrize("declined", ["MPLCONFIGDIR", "DATA_DESIGNER_HOME"])
 def test_declining_one_pin_never_means_the_resolver_did_nothing(tmp_path, declined):
-    """A decline is only meaningful next to a pin. If the resolver were absent, or returned early,
-    the sibling assertions below would fail and the decline would stop proving anything."""
     home = tmp_path / "home"
     if declined == "MPLCONFIGDIR":
         config = _matplotlib_config_dir(home)
@@ -1789,8 +1728,6 @@ def test_declining_one_pin_never_means_the_resolver_did_nothing(tmp_path, declin
 
 
 def test_an_uninspectable_probe_declines_and_still_pins_everything_else(tmp_path):
-    """Same rule for the os.lstat/os.scandir failure paths, which are the subtlest of the 25:
-    an unreadable matplotlib config must leave MPLCONFIGDIR alone AND leave the rest pinned."""
     config = _matplotlib_config_dir(tmp_path / "home")
     config.parent.mkdir(parents = True, exist_ok = True)
     config.write_text("", encoding = "utf-8")
@@ -1804,7 +1741,7 @@ def test_an_uninspectable_probe_declines_and_still_pins_everything_else(tmp_path
 
 
 def test_a_file_where_the_config_dir_belongs_declines_the_pin_on_windows_too(monkeypatch, tmp_path):
-    """A file in the config path is FileNotFoundError on Windows, so the pin must decline there too."""
+    """A file in the config path is FileNotFoundError on Windows."""
     sr = _load_storage_roots()
     config = _matplotlib_config_dir(tmp_path / "home")
     config.parent.mkdir(parents = True, exist_ok = True)
@@ -1823,7 +1760,6 @@ def test_a_file_where_the_config_dir_belongs_declines_the_pin_on_windows_too(mon
     assert (
         sr._nothing_at(config / "matplotlibrc") is False
     ), "a file where the config dir belongs read as 'nothing there'"
-    # A genuinely empty directory must still read as empty, or every pin would be declined.
     empty = tmp_path / "really-empty"
     empty.mkdir()
     assert sr._nothing_at(empty / "matplotlibrc") is True

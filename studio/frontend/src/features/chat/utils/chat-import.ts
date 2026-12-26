@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** JSON records stream individually so large exports never become one JS string. */
-
 import {
   ChatThreadDeletedError,
   ChatThreadWriteError,
@@ -67,7 +65,6 @@ const NATIVE_CHUNK_BYTES = 8 * 1024 * 1024;
 
 const WRITE_CONCURRENCY = 6;
 
-/** Byte cadence too, so exports with a few huge chats still show progress. */
 const PROGRESS_BYTES = 4 * 1024 * 1024;
 
 export interface ImportProgress {
@@ -102,10 +99,10 @@ async function* nativeBytes(handle: {
     const bytes = await readNativeChatImportChunk(
       handle.token,
       offset,
-      // Never past the recorded size: appended bytes are not part of the chosen export.
+      // Never past the recorded size: appended bytes are not part of the export.
       Math.min(NATIVE_CHUNK_BYTES, handle.size - offset),
     );
-    // A short read means the file shrank; do not pass a partial export as whole.
+    // A short read means the file shrank, so the export is partial.
     if (bytes.byteLength === 0) {
       throw new Error(
         `${handle.name} ended after ${offset} of ${handle.size} bytes; it changed after it was picked.`,
@@ -124,13 +121,12 @@ export function nativeImportSource(handle: {
   return {
     name: handle.name,
     size: handle.size,
-    // Fatal decoding: invalid UTF-8 is rejected rather than saved as U+FFFD.
+    // Fatal: invalid UTF-8 is rejected, not saved as U+FFFD.
     chunks: () => decodeTextChunks(nativeBytes(handle), true),
     bytes: () => nativeBytes(handle),
   };
 }
 
-// role:"tool" and role:"function" results fold into a tool-call part's `result`.
 function oaiContentToParts(raw: unknown): unknown[] {
   if (!Array.isArray(raw)) {
     return typeof raw === "string" && raw.trim()
@@ -156,7 +152,6 @@ function oaiContentToParts(raw: unknown): unknown[] {
       return [{ type: "reasoning", text: part.text }];
     }
     if (part.type === "image_url" || part.type === "input_image") {
-      // Chat Completions nests {image_url:{url}}; Responses input_image is a string.
       const imageUrl =
         typeof part.image_url === "string"
           ? part.image_url
@@ -177,7 +172,7 @@ function oaiMessagesToRecords(
   baseTs: number,
   sourceIds?: Map<string, string>,
 ): MessageRecord[] {
-  // Waiting results under id:, name:, bare: (named, no id) and anon keys; cursors keep lookups linear.
+  // Waiting results are keyed id:, name:, bare: (named, no id) or anon.
   type Stashed = { result: unknown; used?: boolean };
   const buckets = new Map<string, { items: Stashed[]; start: number }>();
   const stash = (result: unknown, id?: string, name?: string) => {
@@ -239,7 +234,7 @@ function oaiMessagesToRecords(
       const idKey =
         typeof msg.tool_call_id === "string" ? msg.tool_call_id : undefined;
       const nameKey = typeof msg.name === "string" ? msg.name : undefined;
-      // An id always wins over a name; unnamed results bind in call order within the newest turn.
+      // An id wins over a name; unnamed results bind in call order in the newest turn.
       const bound =
         idKey !== undefined
           ? bindResult((entry) => entry.part.toolCallId === idKey, result)
@@ -262,7 +257,7 @@ function oaiMessagesToRecords(
           ? fn.arguments
           : JSON.stringify(fn.arguments ?? {});
       const parseArgs = (argsStr: string): unknown => {
-        // _raw matches what the stream adapter and backend keep for invalid JSON arguments.
+        // _raw matches the stream adapter and backend for invalid JSON.
         try { return JSON.parse(argsStr); } catch { return { _raw: argsStr }; }
       };
       const callParts: unknown[] = [];
@@ -276,7 +271,7 @@ function oaiMessagesToRecords(
           argsText: argsStr,
         };
         callParts.push(part);
-        // An earlier result binds now (id, else id-less name, else anonymous), in arrival order.
+        // Earlier results bind by id, else id-less name, else anonymous.
         const early =
           (typeof callId === "string" ? take(`id:${callId}`) : undefined) ??
           take(`bare:${part.toolName}`) ??
@@ -284,7 +279,6 @@ function oaiMessagesToRecords(
         if (early !== undefined) part.result = early;
         else pending.push({ turn: idx, part, hasExplicitId: typeof callId === "string" });
       };
-      // LangChain nests both call shapes under additional_kwargs.
       const additional =
         typeof msg.additional_kwargs === "object" && msg.additional_kwargs !== null
           ? (msg.additional_kwargs as Record<string, unknown>)
@@ -312,7 +306,7 @@ function oaiMessagesToRecords(
         const fn = legacyCall as Record<string, unknown>;
         const name = typeof fn.name === "string" ? fn.name : "unknown";
         const args = JSON.stringify(parseArgs(argumentsText(fn)));
-        // Converters that upgraded the call to tool_calls sometimes leave the copy, maybe reserialized.
+        // Upgrading converters may leave a reserialized copy of a listed call.
         const alreadyListed = callParts.some((part) => {
           const p = part as { type?: string; toolName?: string; toolCallId?: string; args?: unknown };
           return (
@@ -360,7 +354,7 @@ function oaiMessagesToRecords(
     idx++;
   }
 
-  // A keyed result binds by name only to a call without its own id; keyed leftovers drop.
+  // A keyed result binds by name only to a call without its own id.
   for (const { part, hasExplicitId } of pending) {
     if (part.result !== undefined) continue;
     part.result = take(`${hasExplicitId ? "bare" : "name"}:${part.toolName}`);
@@ -380,7 +374,6 @@ const SHAREGPT_ROLES = new Map<string, MessageRecord["role"]>([
   ["system", "system"],
 ]);
 
-// ShareGPT's own speaker names; an OpenAI message never uses them.
 const SHAREGPT_ONLY_ROLES = new Set(["human", "gpt", "input", "output"]);
 
 function isShareGptTurn(turn: unknown): boolean {
@@ -404,7 +397,7 @@ function sharegptToRecords(
   for (const c of conversations) {
     if (typeof c !== "object" || c === null) continue;
     const conv = c as Record<string, unknown>;
-    // role/content beats from/value (backend formatter order); an unmapped role key is skipped, not mislabeled.
+    // role/content beats from/value (backend order); unmapped role keys are skipped.
     const roleKey =
       typeof conv.role === "string" && conv.role.trim() ? conv.role : "";
     const from =
@@ -436,13 +429,11 @@ function sharegptToRecords(
   return records;
 }
 
-/** Renames a ShareGPT turn's speaker and from/value keys to OpenAI ones; per turn, so rich turns in the same list keep the OpenAI reader. */
 function sharegptTurnToOpenAI(turn: unknown): unknown {
   if (!isShareGptTurn(turn)) return turn;
   const msg = turn as Record<string, unknown>;
   const speaker =
     typeof msg.role === "string" && msg.role.trim() ? msg.role : (msg.from as string);
-  // Same field order as sharegptToRecords: non-empty content beats value.
   const content =
     (typeof msg.content === "string" && msg.content.trim()) ||
     (Array.isArray(msg.content) && msg.content.length > 0)
@@ -496,7 +487,6 @@ function markdownToRecords(
   return records;
 }
 
-// Markdown and CSV roles; developer maps to system as in the JSONL and ShareGPT importers.
 const TEXT_ROLES = new Map<string, MessageRecord["role"]>([
   ["user", "user"],
   ["assistant", "assistant"],
@@ -504,7 +494,6 @@ const TEXT_ROLES = new Map<string, MessageRecord["role"]>([
   ["developer", "system"],
 ]);
 
-// A combined export starts each row with the chat's number and title; a new number starts a new chat.
 function csvToConversations(csvText: string, basename: string): ParsedConversation[] {
   const parsed = parseCsv(csvText);
   const [header = [], ...rows] = parsed;
@@ -559,7 +548,6 @@ function csvToRecords(rows: string[][], threadId: string, baseTs: number): Messa
   return records;
 }
 
-// Alpaca input follows the instruction, as in the backend's dataset formatter.
 function pairToTurns(obj: Record<string, unknown>): unknown[] {
   const isAlpaca =
     typeof obj.instruction === "string" && typeof obj.output === "string";
@@ -580,9 +568,8 @@ function pairToTurns(obj: Record<string, unknown>): unknown[] {
   ];
 }
 
-// Live parser's {text, images} tool result; symbol-keyed so imported JSON cannot set it.
+// The live parser's {text, images} tool result; symbol-keyed so imported JSON cannot set it.
 const STRUCTURED_RESULT = Symbol("structuredResult");
-// Item order of a merged Responses assistant run: content parts and tool_calls indices.
 const ITEM_ORDER = Symbol("itemOrder");
 
 function toolTurn(callId: string, output: unknown): Record<string | symbol, unknown> {
@@ -613,16 +600,15 @@ function toolTurn(callId: string, output: unknown): Record<string | symbol, unkn
   };
 }
 
-// Studio's names for provider-run Responses tools (chat-adapter SERVER_SIDE_BUILTIN_TOOL_NAMES).
+// Studio's names for provider-run Responses tools, as in chat-adapter SERVER_SIDE_BUILTIN_TOOL_NAMES.
 const BUILTIN_TOOL_NAMES: Record<string, string> = {
   web_search_call: "web_search",
   code_interpreter_call: "code_execution",
   shell_call: "code_execution",
 };
 
-// Adjacent assistant items share one turn, as in the backend's _normalise_responses_input.
+// Adjacent assistant items share a turn, as in backend _normalise_responses_input.
 function responsesToTurns(obj: Record<string, unknown>): unknown[] {
-  // A lone typed item (a raw function_call_output line) is not a transcript.
   if (typeof obj.type === "string") return [];
   const turns: Record<string | symbol, unknown>[] = [];
   const built = new Set<Record<string | symbol, unknown>>();
@@ -640,7 +626,7 @@ function responsesToTurns(obj: Record<string, unknown>): unknown[] {
     turn.content.push(...parts);
     turn[ITEM_ORDER].push(...parts);
   };
-  // Hosted results flush after the run: mid-run they split it and replay prunes the tool-only half.
+  // Hosted results wait for the run's end, or replay prunes the split-off tool half.
   const hosted = new Set<string>();
   const deferred: Record<string | symbol, unknown>[] = [];
   const push = (turn: Record<string | symbol, unknown>) => turns.push(...deferred.splice(0), turn);
@@ -694,9 +680,7 @@ function responsesToTurns(obj: Record<string, unknown>): unknown[] {
         BUILTIN_TOOL_NAMES[type] ??
         text(entry.name) ??
         (type === "function_call" || type === "custom_tool_call" ? "unknown" : type.replace(/_call$/, ""));
-      // mcp_call names its server in server_label.
       const namespace = text(entry.namespace) ?? text(entry.server_label);
-      // Hosted tools use the shapes Studio's own cards render (code_execution reads command).
       const payload =
         typeof entry.code === "string"
           ? { command: entry.code }
@@ -719,7 +703,7 @@ function responsesToTurns(obj: Record<string, unknown>): unknown[] {
             typeof entry.arguments === "string"
               ? entry.arguments
               : JSON.stringify(
-                  // Marked like Studio's own hosted-tool cards, so replay strips them.
+                  // Marked like Studio's hosted-tool cards, so replay strips them.
                   builtin && typeof payload === "object" && payload !== null
                     ? { ...payload, _server_tool: true }
                     : payload,
@@ -779,7 +763,6 @@ function parsedRecord(
   // Fresh ID: reusing the exported thread_id would clobber an existing thread.
   const threadId = crypto.randomUUID();
   const title = typeof obj.title === "string" ? obj.title : fallbackTitle;
-  // Saved Response objects stamp created_at in seconds; chats use ms.
   const createdAt = typeof obj.created_at === "number" ? obj.created_at : NaN;
   const baseTs = Number.isNaN(createdAt)
     ? Date.now()
@@ -819,7 +802,7 @@ function parsedRecord(
   };
 }
 
-// Qwen Chat's account export wraps its chats: `{success, data: [chats]}`.
+// Qwen Chat's account export wraps chats as {success, data: [chats]}.
 function wrappedChats(record: unknown): unknown[] {
   const chats = (record as { data?: unknown } | null)?.data;
   return Array.isArray(chats) && chats.some(isOpenWebUIRecord) ? chats : [record];
@@ -893,7 +876,7 @@ async function writeConversation(
     archived: conversation.archived ?? false,
     createdAt: messages[0]?.createdAt ?? conversation.createdAt ?? Date.now(),
     ...conversation.thread,
-    // undefined lets the backup's grouping decide; null is an explicit Recents choice.
+    // undefined lets the backup's grouping decide; null means Recents.
     projectId:
       projectId === undefined
         ? (conversation.thread?.projectId ?? null)
@@ -902,8 +885,7 @@ async function writeConversation(
   try {
     await saveStoredChatThread(thread);
   } catch (error) {
-    // Newer settings can fail strict validation; on a rejection only (not timeout/5xx), retry
-    // without settings.
+    // Newer settings may fail validation; retry without them only on a 422.
     const { settings, ...withoutSettings } = thread;
     const rejected =
       error instanceof ChatThreadWriteError && error.status === 422;
@@ -913,7 +895,7 @@ async function writeConversation(
   try {
     await syncStoredChatMessages(threadId, messages, { pruneMissing: false });
   } catch (error) {
-    // Remove the blank thread row, or the user must delete it and a retry adds another.
+    // Remove the blank thread, or a retry adds another.
     await deleteStoredChatThreads([threadId]).catch(() => {});
     throw error;
   }
@@ -947,7 +929,7 @@ async function importConversation(
       ];
       if (changes.length === 0) return { kind: "unchanged", threadId };
       await syncStoredChatMessages(threadId, changes, { pruneMissing: false });
-      // Never opened here: without a head, a new side branch would open as the newest message.
+      // Without a head, a new side branch would open as the newest message.
       const open = known.messages.at(-1)?.id;
       const present = [...stored, ...fresh].some(({ id }) => id === open);
       if (open && present && !readBranchHead(threadId)) {
@@ -1003,7 +985,7 @@ async function ensureProject({
     }
     return id;
   } catch {
-    return undefined; // Its chats still import, ungrouped.
+    return undefined;
   }
 }
 
@@ -1052,7 +1034,7 @@ export async function importConversationsFromSource(
   if (/\.zip$/i.test(source.name)) {
     if (!source.bytes) throw new Error(`${source.name} cannot be read as an archive.`);
     let found = false;
-    // Loaded on demand, so the unzipper stays out of the chat bundle.
+    // Lazy import keeps the unzipper out of the chat bundle.
     const { zipEntries } = await import("./zip-entries");
     for await (const entry of zipEntries(
       source.bytes(),

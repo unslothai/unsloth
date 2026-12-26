@@ -16,11 +16,9 @@ export function hasReferenceCapacity(
 
 export type ReferenceKind = "video" | "audio";
 
-/** Reserved before FileReader runs, since the OS-reported MIME length is unknown. */
 const DATA_URL_HEADER_BUDGET = 256;
 
-/** The models/inference.py caps (96 MiB video, 32 MiB audio) bound the base64 STRING; subtract
- * the header and floor to a multiple of 3 so the encode has no padding. */
+/** Caps limit base64 length; a multiple of 3 avoids padding. */
 function rawLimitFor(base64Cap: number): number {
   return Math.floor(((base64Cap - DATA_URL_HEADER_BUDGET) * 3) / 4 / 3) * 3;
 }
@@ -30,13 +28,12 @@ export const MAX_REFERENCE_BYTES: Record<ReferenceKind, number> = {
   audio: rawLimitFor(32 * 1024 * 1024),
 };
 
-/** Extensions too: browsers report "" for wma, amr, caf and others. */
 export const REFERENCE_PICKER_ACCEPT: Record<ReferenceKind, string> = {
   video: `${VIDEO_ACCEPT},.ts,.mts`,
   audio: AUDIO_PICKER_ACCEPT,
 };
 
-/** Must not be narrower than the dialog's list; shown verbatim when a file is refused. */
+/** Must not be narrower than the dialog's list. */
 export const REFERENCE_DROP_ACCEPT: Record<ReferenceKind, string> = {
   video: extensionsOf(REFERENCE_PICKER_ACCEPT.video),
   audio: extensionsOf(REFERENCE_PICKER_ACCEPT.audio),
@@ -54,7 +51,6 @@ export function referenceFileRejection(
   kind: ReferenceKind,
   file: { type: string; size: number; name?: string },
 ): string | null {
-  // Name as well as MIME, since the browser can report an empty type.
   const named = { type: file.type, name: file.name ?? "" };
   const matches = kind === "video" ? isVideoFile(named) : isAudioAttachmentFile(named);
   if (!matches) {
@@ -67,7 +63,6 @@ export function referenceFileRejection(
   return null;
 }
 
-/** Size-checked before FileReader: a data URL costs ~2.33x the file in memory. */
 export function readReferenceFile(
   kind: ReferenceKind,
   file: File | undefined | null,
@@ -115,7 +110,7 @@ export function createReferenceSelectionGate(): ReferenceSelectionGate {
       live = true;
       return () => {
         live = false;
-        // A StrictMode remount must not revive the previous mount's claim.
+        // A StrictMode remount must not revive a claim.
         revision += 1;
       };
     },

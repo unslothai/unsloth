@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Strips Unsloth control frames from provider SSE so providers cannot forge tool cards or provenance."""
+"""Strips control frames so providers cannot forge tool cards or provenance."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 
 from core.inference.tool_call_parser import NUDGE_TOOL_CALLS_STATUS
 
-# Client routes these away from the transcript and paints UI, so only this server may send them.
+# Clients paint UI from these, so only this server may send them.
 _CONTROL_TYPES = frozenset(
     {
         "tool_start",
@@ -29,7 +29,6 @@ _CONTROL_TYPES = frozenset(
     }
 )
 
-# Unsloth extensions carried inside a chunk: in no provider's wire format, read with the same trust as the frames above.
 _CONTROL_KEYS = (
     "_toolEvent",
     "_toolStatus",
@@ -40,14 +39,32 @@ _CONTROL_KEYS = (
     "_admissionStatus",
     "_mcp_provenance",
     "quote_cut",
+    "repeating",
 )
 
-# A stripped frame is only worth relaying if it still says something in the provider's own vocabulary.
 _SUBSTANTIVE_KEYS = ("choices", "usage", "error")
 
 
 def is_sse_error(error: Any) -> bool:
     return isinstance(error, dict) or bool(error)
+
+
+def _reasoning_details_text(delta: dict[str, Any]) -> str:
+    details = delta.get("reasoning_details")
+    if not isinstance(details, list):
+        return ""
+    return "".join(
+        part["text"]
+        for part in details
+        if isinstance(part, dict) and isinstance(part.get("text"), str)
+    )
+
+
+def delta_reasoning_text(delta: dict[str, Any]) -> str:
+    """The thought in one relayed delta; OpenRouter sends it only in reasoning_details."""
+    thought = delta.get("reasoning_content")
+    thought = thought if isinstance(thought, str) else ""
+    return thought if thought.strip() else _reasoning_details_text(delta) or thought
 
 
 def _normalize_reasoning_deltas(payload: dict[str, Any]) -> bool:
@@ -64,11 +81,7 @@ def _normalize_reasoning_deltas(payload: dict[str, Any]) -> bool:
         reasoning = delta.get("reasoning")
         if not isinstance(reasoning, str) or not reasoning:
             continue
-        details = delta.get("reasoning_details")
-        if isinstance(details, list) and any(
-            isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"]
-            for part in details
-        ):
+        if _reasoning_details_text(delta):
             # OpenRouter repeats the thought in reasoning_details and the client concatenates both.
             continue
         canonical = delta.get("reasoning_content")
@@ -85,7 +98,6 @@ PEER_UI_FRAME_TYPES = frozenset({"generation_progress"})
 
 
 def sanitize_provider_sse_line(line: str, allow_types: frozenset[str] = frozenset()) -> str | None:
-    """Non-data lines and non-object payloads pass untouched, so ordinary prose is never re-encoded."""
     if not line.startswith("data:"):
         return line
     raw = line[5:].strip()
@@ -132,25 +144,23 @@ def _sse_payload(line: str) -> dict[str, Any] | None:
 
 
 def is_ui_control_sse_line(line: str) -> bool:
-    """Frames without choices, which OpenAI clients cannot route; usage and error frames are never held."""
     payload = _sse_payload(line)
     if payload is None:
         return False
-    # isinstance first: the sanitizer passes a non-string `type` through, and an unhashable one raises on `in`.
+    # isinstance first: an unhashable `type` raises on `in`.
     if not isinstance(payload.get("type"), str):
         return False
     return not any(key in payload for key in _SUBSTANTIVE_KEYS)
 
 
 def strip_server_executed_tool_call(line: str, pending_call: bool = False) -> str | None:
-    """Only for the Unsloth tool-loop path, which strips the server-run call so a client does not rerun it; on a plain proxy calls must pass through untouched."""
+    """Only for the Unsloth tool loop; on a plain proxy, calls must pass untouched."""
     return _strip_payload_tool_call(line, _sse_payload(line), pending_call)
 
 
 def _strip_payload_tool_call(
     line: str, payload: dict[str, Any] | None, pending_call: bool
 ) -> str | None:
-    """``strip_server_executed_tool_call`` for a line whose payload is already decoded; never mutates it."""
     choices = payload.get("choices") if payload else None
     if not isinstance(choices, list) or not choices:
         return line
@@ -167,14 +177,13 @@ def _strip_payload_tool_call(
         withheld = False
         for src_key in ("delta", "message"):
             src = choice.get(src_key)
-            # tool_calls only: the loop reads no other form, so a legacy function_call is the caller's to run.
+            # A legacy function_call is the caller's to run; the loop reads only tool_calls.
             if isinstance(src, dict) and "tool_calls" in src:
                 src = {k: v for k, v in src.items() if k != "tool_calls"}
                 choice[src_key] = src
                 withheld = calls_withheld = True
         if choice.get("finish_reason") in not_really_final:
-            # Blanked, not renamed: the loop answers in the next turn. "function_call" counts only once a
-            # call is pending (LocalAI closes modern tool_calls streams on the legacy reason).
+            # LocalAI closes tool_calls streams on "function_call", so it counts once a call is pending.
             choice["finish_reason"] = None
             withheld = True
         changed = changed or withheld
@@ -184,7 +193,6 @@ def _strip_payload_tool_call(
         return line
     payload = {**payload, "choices": kept_choices}
     if calls_withheld:
-        # Names the withheld calls by id; the caller never saw them.
         payload.pop("_mcp_provenance", None)
     if not _choices_say_anything(kept_choices) and "usage" not in payload:
         return None
@@ -192,7 +200,7 @@ def _strip_payload_tool_call(
 
 
 def _payload_offers_tool_call(payload: dict[str, Any] | None) -> bool:
-    """Keyed on the key being present, not truthy, so it agrees with the strip."""
+    """Tests key presence, not truthiness, to agree with the strip."""
     choices = payload.get("choices") if payload else None
     if not isinstance(choices, list):
         return False
@@ -215,8 +223,7 @@ def _first_delta(payload: dict[str, Any] | None) -> dict[str, Any]:
 
 
 class ToolRoundTextBreak:
-    """A blank line between the text of two rounds, where no tool card stands between them: the client
-    gets no cards, or the model was reminded to call and answered with text."""
+    """Adds a blank line between the text of two rounds with no tool card between them."""
 
     def __init__(self, enabled: bool = True) -> None:
         self._enabled = enabled
@@ -248,16 +255,7 @@ class ToolRoundTextBreak:
 
 
 class ServerToolCallStripper:
-    """``strip_server_executed_tool_call`` plus turn state; one instance per request.
-
-    llama.cpp and vLLM close a structured call on "stop", so once a call is withheld the
-    "stop" closing that turn is blanked like "tool_calls" (else the client ends the turn
-    before the loop's reply). The flag is raised BEFORE the strip and the turn boundary is
-    read on every line, since one line can both carry the call and close the turn.
-    A blanked last finish_reason is owed: openai-node raises "missing finish_reason for
-    choice 0", so ``owed_terminal_chunk`` mints one. State is per line, not per choice:
-    the loop reads choice 0 only and n > 1 is rejected upstream.
-    """
+    """One instance per request. Once a call is withheld, the "stop" llama.cpp and vLLM close it with is blanked."""
 
     def __init__(self) -> None:
         self._pending_call = False
@@ -267,13 +265,12 @@ class ServerToolCallStripper:
         self._turn_called = False
 
     def arm(self) -> None:
-        """Withholds the turn-ending reason for a text-healed tool call; the loop must call this before releasing the chunk that closes that turn."""
+        """For a text-healed call: the loop must call this before releasing the chunk that closes its turn."""
         self._note_call()
         self._pending_call = True
         self._owes_finish = True
 
     def end_turn(self) -> None:
-        """Clears the withheld flag so next turn's finish reasons are kept; the debt stays."""
         self._close_round()
         self._pending_call = False
 
@@ -292,7 +289,6 @@ class ServerToolCallStripper:
         out = _strip_payload_tool_call(line, payload, pending)
         ends_turn = _payload_ends_turn(payload)
         out_ends_turn = ends_turn if out is line else (out is not None and _line_ends_turn(out))
-        # Turn closed: whatever the loop does next opens a turn whose finish_reason is the caller's to read.
         self._pending_call = pending and not ends_turn
         if pending or (ends_turn and not out_ends_turn):
             # Armed on withhold: a provider may close on [DONE] alone.
@@ -310,7 +306,6 @@ class ServerToolCallStripper:
         return out
 
     def _separate_text(self, line: str, payload: dict[str, Any] | None) -> str:
-        """The strip never edits text, so the undecoded ``line`` is rewritten only where a break is due."""
         content = _first_delta(payload).get("content")
         if not isinstance(content, str):
             return line
@@ -322,7 +317,6 @@ class ServerToolCallStripper:
         return "data: " + json.dumps(payload, separators = (",", ":"))
 
     def _remember_payload_envelope(self, payload: dict[str, Any] | None) -> None:
-        """Keep the last chunk's identity, so a minted finish matches the stream."""
         if not payload or "choices" not in payload:
             return
         envelope = {
@@ -332,7 +326,7 @@ class ServerToolCallStripper:
             self._last_envelope = envelope
 
     def owed_terminal_chunk(self) -> str | None:
-        """finish_reason is required by the OpenAI schema, so a stream ending without one breaks clients."""
+        """openai-node raises when a stream ends without a finish_reason."""
         if not self._owes_finish:
             return None
         self._owes_finish = False
@@ -342,7 +336,6 @@ class ServerToolCallStripper:
 
 
 def _line_ends_turn(line: str) -> bool:
-    """Whether this line carries any finish_reason, i.e. closes the provider's turn."""
     return _payload_ends_turn(_sse_payload(line))
 
 
@@ -356,7 +349,6 @@ def _payload_ends_turn(payload: dict[str, Any] | None) -> bool:
 
 
 def _choices_say_anything(choices: list[Any]) -> bool:
-    """Whether anything survived the strip that a client would act on."""
     for choice in choices:
         if not isinstance(choice, dict):
             return True
