@@ -2882,13 +2882,14 @@ def _archive_and_recall(
     replacement_budget_tokens: Optional[int] = None,
     turn_record: Optional[TurnRecord] = None,
     first_step: bool = False,
+    stays_within: Optional[int] = None,
 ) -> dict:
     """Never raises: any failure falls back to the plain fitted messages. Recall runs at most once per request or refits stack recall blocks.
     ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question.
     ``keep_sent``: the caller priced sent blocks (`_sent_recall_blocks`); the budget is new room.
     ``turn_record``: its stand-ins are never archived, and while it is shown recall skips the turn it covers.
     ``first_step``: a new message, not yet worked on. Where nothing is looked up by force, its passages
-    come only if they match closely."""
+    come only if they match closely; in ``stays_within`` tokens, if two of them fit there."""
     result = {
         "conversation": conversation,
         "events": [],
@@ -3025,7 +3026,11 @@ def _archive_and_recall(
                 elif later:
                     # Beside the kept blocks or not at all.
                     left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
-                    found = lookup(left) if left > 0 else None
+                    # In the room a compaction would leave they can stay for the questions after it.
+                    for size in dict.fromkeys((min(left, stays_within or 0), left)):
+                        found = lookup(size) if size > 0 else None
+                        if found is not None:
+                            break
             kept = {}
             updated = conversation
             if found is not None:
@@ -71168,35 +71173,38 @@ class LlamaCppBackend:
                             "Compaction: the last part of a cut thought goes, its notes stay"
                         )
                         conversation = _short
-                    conversation, truncation = _fit_with_document(
-                        conversation,
-                        continue_final_message = continue_final_message and not _open_reply,
-                        on_compacting = _compaction_reporter(perf_callback),
-                        context_length = self._effective_context_length,
-                        max_tokens = _iteration_max_tokens,
-                        count_tokens = lambda fitted: _fit_count_tokens(
-                            fitted, safe_tools, _reasoning_kw
-                        ),
-                        estimate_message = self._estimate_countable_message,
-                        anchor_ids = _round_anchors,
-                        recalled_message_ids = _epoch_recall_ids,
-                        turn_record = _turn_record,
-                        checkpoint_source = _request_branch,
-                        retain_tool_receipts = True,
-                        trims_reply = _length_continuations > 0,
-                        thread_id = thread_id,
-                        keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
-                        can_reset = _iteration_can_reset,
-                        recall_offered = "search_conversation" in (_enabled_tool_names or ()),
-                        reserve_tokens = _conversation_recall_reserve(thread_id),
-                        **_boundary,
-                        force_reset = _iteration_force_reset,
-                        recovering_thought = recovering_thought,
-                        archive_health = _archive_health,
-                        **_compaction_fit_kwargs(
-                            context_policy, compaction_headroom_ratio, _fit_percent
-                        ),
-                    )
+                    with _earlier.left_out(
+                        lambda rows: _fit_count_tokens(rows, safe_tools, _reasoning_kw)
+                    ):
+                        conversation, truncation = _fit_with_document(
+                            conversation,
+                            continue_final_message = continue_final_message and not _open_reply,
+                            on_compacting = _compaction_reporter(perf_callback),
+                            context_length = self._effective_context_length,
+                            max_tokens = _iteration_max_tokens,
+                            count_tokens = lambda fitted: _fit_count_tokens(
+                                fitted, safe_tools, _reasoning_kw
+                            ),
+                            estimate_message = self._estimate_countable_message,
+                            anchor_ids = _round_anchors,
+                            recalled_message_ids = _epoch_recall_ids,
+                            turn_record = _turn_record,
+                            checkpoint_source = _request_branch,
+                            retain_tool_receipts = True,
+                            trims_reply = _length_continuations > 0,
+                            thread_id = thread_id,
+                            keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
+                            can_reset = _iteration_can_reset,
+                            recall_offered = "search_conversation" in (_enabled_tool_names or ()),
+                            reserve_tokens = _conversation_recall_reserve(thread_id),
+                            **_boundary,
+                            force_reset = _iteration_force_reset,
+                            recovering_thought = recovering_thought,
+                            archive_health = _archive_health,
+                            **_compaction_fit_kwargs(
+                                context_policy, compaction_headroom_ratio, _fit_percent
+                            ),
+                        )
                     if (
                         _after_tool
                         and requested_choice == "auto"
@@ -71362,6 +71370,17 @@ class LlamaCppBackend:
                             first_step = iteration == 0
                             and not _open_reply
                             and "search_conversation" in _enabled_tool_names,
+                            stays_within = room_line(
+                                prompt_budget(
+                                    *local_fit_limits(
+                                        self._effective_context_length,
+                                        _iteration_max_tokens,
+                                        _fit_percent,
+                                    )
+                                ),
+                                compaction_headroom_ratio,
+                            )
+                            - int(truncation.get("prompt_tokens_after") or 0),
                             # A rescued refusal may evict messages; archive them without recall.
                             recall_done = _conversation_recall_done
                             or not truncation["fits"]
@@ -71431,7 +71450,7 @@ class LlamaCppBackend:
                             if truncation:
                                 truncation["prompt_tokens_after"] = _tokens[0]
                     if truncation and _earlier.left:
-                        truncation[RECORD] = sorted(_earlier.left)
+                        truncation[RECORD] = dict(_earlier.left)
                     if (
                         _handoff_enabled
                         and _after_tool

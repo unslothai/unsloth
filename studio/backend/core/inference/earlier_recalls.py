@@ -9,14 +9,15 @@ drops them. So nothing before the last question changes, and no request reads mo
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from typing import Any, Callable, Iterable, Optional, Sequence
 
-from core.inference.context_window import source_of
+from core.inference.context_window import estimate_message_tokens, left_out_tokens, source_of
 
 logger = logging.getLogger(__name__)
 
 PREFIX = "conv_recall_"
-# The saved record of a reply: the ids of the look-ups that were out of its prompt.
+# The saved record of a reply: the look-ups that were out of its prompt, with the tokens they had.
 RECORD = "left_recalls"
 
 
@@ -34,10 +35,10 @@ def _card_ids(message: Any) -> list[str]:
     return ids if ids and all(i.startswith(PREFIX) for i in ids) else []
 
 
-def recorded(thread_id: Optional[str], messages: Sequence[dict]) -> set[str]:
+def recorded(thread_id: Optional[str], messages: Sequence[dict]) -> dict[str, int]:
     """The look-ups that already left this branch."""
     if not thread_id or not any(map(_card_ids, messages)):
-        return set()
+        return {}
     from core.inference.llama_cpp import _compaction_branch_states
     from storage import studio_db
 
@@ -47,8 +48,11 @@ def recorded(thread_id: Optional[str], messages: Sequence[dict]) -> set[str]:
         )
     except Exception:
         logger.warning("Reading which look-ups left the prompt failed", exc_info = True)
-        return set()
-    return {str(i) for state in states[:1] for i in (state.truncation or {}).get(RECORD) or ()}
+        return {}
+    record = ((states[0].truncation or {}) if states else {}).get(RECORD)
+    if not isinstance(record, dict):
+        return {}
+    return {str(i): n if type(n) is int and n > 0 else 0 for i, n in record.items()}
 
 
 class EarlierRecalls:
@@ -57,19 +61,40 @@ class EarlierRecalls:
     def __init__(self, thread_id: Optional[str], messages: Sequence[dict]):
         self.left = recorded(thread_id, messages)
         self.held: list[tuple[Optional[dict], dict]] = []
+        self.tokens: dict[str, int] = {}
         users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
         last, newest = (users[-2], users[-1]) if len(users) > 1 else (0, 0)
         self.messages: list[dict] = []
         before = None
         for index, message in enumerate(messages):
             ids = _card_ids(message)
-            if ids and self.left.issuperset(ids):
+            if ids and self.left.keys() >= set(ids):
                 continue
             if ids and last < index < newest:
                 self.held.append((before, message))
             else:
                 self.messages.append(message)
             before = message
+
+    @contextmanager
+    def left_out(self, count: Callable[[list[dict]], int]):
+        """The fit in here leaves the place of what is out or held back empty."""
+        for _, message in self.held:
+            for i in _card_ids(message):
+                self.tokens.setdefault(i, 0)
+        if self.held and not any(self.tokens.values()):
+            cards = [message for _, message in self.held]
+            ask = [{"role": "user", "content": "."}]
+            try:
+                size = count([*ask, *cards]) - count(ask)
+            except Exception:
+                size = sum(map(estimate_message_tokens, cards))
+            self.tokens[_card_ids(cards[-1])[0]] = max(0, size)
+        token = left_out_tokens.set(sum(self.left.values()) + sum(self.tokens.values()))
+        try:
+            yield
+        finally:
+            left_out_tokens.reset(token)
 
     def _with_held(self, messages: Sequence[dict]) -> Optional[list[dict]]:
         out = list(messages)
@@ -93,19 +118,22 @@ class EarlierRecalls:
             for branch in (*branches, self.messages):
                 branch[:] = self._with_held(branch) or branch
         else:
-            self.left.update(i for _, message in self.held for i in _card_ids(message))
+            for _, message in self.held:
+                self.left.update((i, self.tokens.get(i, 0)) for i in _card_ids(message))
             whole = messages
-        self.held = []
+        self.held, self.tokens = [], {}
         return whole
 
     def drop(self, messages: list[dict], branches: Iterable[list[dict]]) -> list[dict]:
-        """A compaction wrote the prompt anew: what is kept of earlier questions has no look-ups."""
+        """A compaction wrote the prompt anew: what is kept of earlier questions has no look-ups, and
+        their place is not kept empty."""
+        self.left = dict.fromkeys(self.left, 0)
         newest = max((i for i, m in enumerate(self.messages) if m.get("role") == "user"), default = 0)
         earlier = {i for m in self.messages[:newest] for i in _card_ids(m)}
         gone = earlier.intersection(i for m in messages for i in _card_ids(m))
         if not gone:
             return messages
-        self.left |= gone
+        self.left |= dict.fromkeys(gone, 0)
         for branch in branches:
             branch[:] = [m for m in branch if gone.isdisjoint(_card_ids(m))]
         return [m for m in messages if gone.isdisjoint(_card_ids(m))]
@@ -114,7 +142,7 @@ class EarlierRecalls:
 def without_left_recalls(thread_id: Optional[str], messages: list[dict]) -> list[dict]:
     """``messages`` as the next prompt starts from them, for a count."""
     left = recorded(thread_id, messages)
-    return [m for m in messages if not _card_ids(m) or not left.issuperset(_card_ids(m))]
+    return [m for m in messages if not _card_ids(m) or not left.keys() >= set(_card_ids(m))]
 
 
 def room_line(budget: int, headroom_ratio: Optional[float]) -> int:

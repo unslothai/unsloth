@@ -3426,6 +3426,7 @@ class InferenceOrchestrator:
                 retrieval_budget,
                 truncate_oldest_messages,
             )
+            from core.inference.earlier_recalls import room_line
             from core.inference.mcp_images import image_marker_parts
             from core.inference.llama_cpp import (
                 _archive_and_recall,
@@ -3614,6 +3615,10 @@ class InferenceOrchestrator:
                 style = "tool" if recall_offered else "inline",
                 force_recall = bool(truncation.get("checkpoint_started", True)),
                 first_step = recall_offered and replay_boundary,
+                stays_within = room_line(
+                    prompt_budget(context_length, fit_max_tokens), compaction_headroom_ratio
+                )
+                - int(truncation.get("prompt_tokens_after") or 0),
                 # A rescued refusal may evict messages; archive them without recall.
                 recall_done = (recall_done and not released) or not truncation["fits"],
                 recall_budget_tokens = recall_budget,
@@ -4243,36 +4248,37 @@ class InferenceOrchestrator:
                     asked = [id(m) for m in conversation[:index] if m.get("role") == "user"]
                     pinned = pinned | {id(message), *asked[-1:]}
                     break
-            result = self.compact_chat_context(
-                conversation,
-                tools = active_tools,
-                context_overflow = context_overflow,
-                context_policy = context_policy,
-                compaction_headroom_ratio = compaction_headroom_ratio,
-                compaction_percent = percent,
-                max_tokens = max_new_tokens,
-                thread_id = thread_id,
-                cancel_event = cancel_event,
-                enable_thinking = enable_thinking,
-                reasoning_effort = reasoning_effort,
-                preserve_thinking = preserve_thinking,
-                continue_final_message = continue_final_message,
-                tool_loop = True,
-                anchor_ids = pinned,
-                replay_boundary = not _sticky_boundary_applied,
-                force_reset = compact_context and not _sticky_boundary_applied,
-                recovering_thought = recovering_thought,
-                recall_done = _conversation_recall_done,
-                request_branch = _request_branch,
-                live_branch = live_branch,
-                keeps_boundary = _loop_cut,
-                turn_record = _turn_record,
-                recalled_message_ids = _epoch_recall_ids,
-                recall_limited = _recall_released,
-                images = loop_images,
-                on_compacting = _compaction_reporter(perf_callback),
-                audios = loop_audios,
-            )
+            with _earlier.left_out(lambda rows: _count_prompt(rows, active_tools) or 0):
+                result = self.compact_chat_context(
+                    conversation,
+                    tools = active_tools,
+                    context_overflow = context_overflow,
+                    context_policy = context_policy,
+                    compaction_headroom_ratio = compaction_headroom_ratio,
+                    compaction_percent = percent,
+                    max_tokens = max_new_tokens,
+                    thread_id = thread_id,
+                    cancel_event = cancel_event,
+                    enable_thinking = enable_thinking,
+                    reasoning_effort = reasoning_effort,
+                    preserve_thinking = preserve_thinking,
+                    continue_final_message = continue_final_message,
+                    tool_loop = True,
+                    anchor_ids = pinned,
+                    replay_boundary = not _sticky_boundary_applied,
+                    force_reset = compact_context and not _sticky_boundary_applied,
+                    recovering_thought = recovering_thought,
+                    recall_done = _conversation_recall_done,
+                    request_branch = _request_branch,
+                    live_branch = live_branch,
+                    keeps_boundary = _loop_cut,
+                    turn_record = _turn_record,
+                    recalled_message_ids = _epoch_recall_ids,
+                    recall_limited = _recall_released,
+                    images = loop_images,
+                    on_compacting = _compaction_reporter(perf_callback),
+                    audios = loop_audios,
+                )
             if result.get("thoughts_off"):
                 preserve_thinking = False
             for gone in reversed(result.get("dropped_audio") or ()):
@@ -4339,7 +4345,7 @@ class InferenceOrchestrator:
                 if tokens:
                     fits["prompt_tokens_after"] = tokens
                 if _earlier.left:
-                    fits[RECORD] = sorted(_earlier.left)
+                    fits[RECORD] = dict(_earlier.left)
 
         def _count_prompt(conversation: list, active_tools: list) -> Optional[int]:
             if loop_images or loop_audios:

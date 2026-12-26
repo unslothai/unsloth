@@ -277,6 +277,11 @@ class WithoutThought(Shortened):
 counted_without_thoughts: ContextVar[bool] = ContextVar("counted_without_thoughts", default = False)
 
 
+# Tokens of the look-ups that left the prompt: a replayed boundary must not fill their place with
+# older turns, or the text far before the newest question would change.
+left_out_tokens: ContextVar[int] = ContextVar("left_out_tokens", default = 0)
+
+
 def source_of(message: dict) -> dict:
     return message.source if isinstance(message, Shortened) else message
 

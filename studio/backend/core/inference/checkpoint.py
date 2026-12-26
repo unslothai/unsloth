@@ -45,6 +45,7 @@ from core.inference.context_window import (
     _OMITTED_TOOL_EXCHANGE,
     WithoutThought,
     counted_without_thoughts,
+    left_out_tokens,
     source_of,
     _calibrated_total,
     _counted_overflow,
@@ -1265,7 +1266,10 @@ def fit_checkpoint_context(
         projected, block, current_tokens, turns, retained = messages, "", initial_tokens, 0, 0
     else:
         projected, block, current_tokens, turns, retained = _settle(
-            fitted, prompt_target, restate = restate, exchanges = sticky_exchanges
+            fitted,
+            prompt_target - left_out_tokens.get(),
+            restate = restate,
+            exchanges = sticky_exchanges,
         )
         if (
             dropped

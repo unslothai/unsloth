@@ -3,6 +3,7 @@
 
 """A later question of a compacted chat gets the earlier passages that match it, and nothing else does."""
 
+import contextlib
 import json
 from collections import OrderedDict
 
@@ -515,13 +516,14 @@ def _asked(call_id, text = "The key hangs beside the compost lid."):
 
 
 def _record(events):
-    return next((e["left_recalls"] for e in reversed(events) if e.get("left_recalls")), None)
+    left = next((e["left_recalls"] for e in reversed(events) if e.get("left_recalls")), None)
+    return left and sorted(left)
 
 
 @pytest.fixture
 def records(monkeypatch):
-    left = set()
-    monkeypatch.setattr(earlier_recalls, "recorded", lambda *_a: set(left))
+    left = {}
+    monkeypatch.setattr(earlier_recalls, "recorded", lambda *_a: dict(left))
     return left
 
 
@@ -569,7 +571,7 @@ def test_they_leave_when_the_next_question_brings_its_own(compacted, monkeypatch
 @LOCAL
 def test_after_that_one_look_nothing_changes(compacted, monkeypatch, records, path):
     """The page sends every card back: what left stays out, what stayed never leaves."""
-    records.add("conv_recall_later_gone")
+    records["conv_recall_later_gone"] = 40
     gone = _asked("conv_recall_later_gone", "a passage that left")
     stayed = _asked("conv_recall_later_stayed", "a passage that stayed " * 100)
     between = _said("Thanks!", "You are welcome.")
@@ -605,7 +607,7 @@ def test_the_record_is_read_from_the_reply_of_this_branch(chat, monkeypatch):
     for index, message in enumerate(rows):
         meta = {"contextTruncation": {"fits": True, "boundary_messages": 4}}
         if index == len(rows) - 1:
-            meta["contextTruncation"]["left_recalls"] = ["conv_recall_later_1"]
+            meta["contextTruncation"]["left_recalls"] = {"conv_recall_later_1": 40}
         studio_db.upsert_chat_message(
             {
                 "id": f"{THREAD}-{index}",
@@ -619,9 +621,9 @@ def test_the_record_is_read_from_the_reply_of_this_branch(chat, monkeypatch):
     before = [*GONE, *KEPT, *turn]
     later = [*before, *_said("Thanks!", "You are welcome.")]
 
-    assert earlier_recalls.recorded(THREAD, [*later, FIRST]) == {"conv_recall_later_1"}
+    assert earlier_recalls.recorded(THREAD, [*later, FIRST]) == {"conv_recall_later_1": 40}
     # The question after the look-up, asked again in other words: nothing was decided there yet.
-    assert earlier_recalls.recorded(THREAD, [*before, FIRST]) == set()
+    assert earlier_recalls.recorded(THREAD, [*before, FIRST]) == {}
     left = earlier_recalls.without_left_recalls(THREAD, [*later, FIRST])
     assert "conv_recall_later_1" not in str(left) and len(left) == len(later) - 1
 
@@ -643,3 +645,39 @@ def test_a_request_that_is_not_fitted_keeps_them(records):
     assert len(held.messages) == len(messages) - 2
     assert held.settle(held.messages, (branch,), lambda _: True, own = False) == messages
     assert branch == messages
+
+
+@LOCAL
+def test_older_turns_do_not_fill_the_place_of_what_left(compacted, monkeypatch, records, path):
+    """The text before the newest question stays as it was sent with the look-up."""
+    # The last exchange before the boundary comes back whenever there is room for it.
+    compacted[-3] = {"role": "assistant", "content": "Have a good trip. " * 70}
+
+    def before(messages):
+        return _plain(messages)[: [m["content"] for m in messages].index("Question 1?")]
+
+    def changed():
+        out = []
+        for words in range(150, 330, 10):
+            turn = _asked("conv_recall_later_1", "a long passage " * words)
+            first, _ = path([*compacted, *turn[:-1]], monkeypatch)
+            then, events = path([*compacted, *turn, THANKS], monkeypatch)
+            if not any(e.get("checkpoint_started") for e in events) and _record(events):
+                out.append(before(first) != before(then))
+        return out
+
+    assert changed() and not any(changed())
+    monkeypatch.setattr(
+        earlier_recalls.EarlierRecalls, "left_out", lambda self, count: contextlib.nullcontext()
+    )
+    assert any(changed())
+
+
+def test_a_later_look_up_takes_the_room_in_which_it_can_stay(chat):
+    all_of_it = _step()["counts"]["recalled_chunks"]
+    prompt = _count([*KEPT, {"role": "user", "content": QUESTION}])
+    two = next(room for room in range(20, 2000, 10) if _step(recall_budget_tokens = room)["recalled"])
+
+    assert all_of_it > 2 and prompt
+    assert _step(stays_within = two)["counts"]["recalled_chunks"] == 2
+    assert _step(stays_within = 10)["counts"]["recalled_chunks"] == all_of_it
