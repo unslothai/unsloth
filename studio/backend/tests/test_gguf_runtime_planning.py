@@ -115,18 +115,19 @@ def test_selected_gpu_placement_uses_named_binary_not_stock(tmp_path, registry_d
     from utils import hardware
     from utils.hardware import hardware as hw
     pid, binary = _register(tmp_path)
-    runtime = _resolve(pid)
+    runtime = LlamaCppBackend.resolve_selected_runtime(pid)
     seen = []
     monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: pytest.fail("global discovery used")))
     monkeypatch.setattr(LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda path: seen.append(("backend", path)) or True))
-    monkeypatch.setattr(LlamaCppBackend, "_get_gpu_memory", staticmethod(lambda path: seen.append(("memory", path)) or [(0, 20, 16)]))
+    monkeypatch.setattr(LlamaCppBackend, "selected_vulkan_device_ordinals", staticmethod(lambda snapshot: seen.append(("devices", snapshot.executable)) or {0}))
+    monkeypatch.setattr(LlamaCppBackend, "_get_gpu_memory", staticmethod(lambda *args, **kw: pytest.fail("unqualified capacity probe")))
     monkeypatch.setattr(routes, "get_llama_cpp_backend", lambda: LlamaCppBackend.__new__(LlamaCppBackend))
     monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType.CPU)
     monkeypatch.setattr(hw, "resolve_requested_gpu_ids", lambda ids, **kwargs: ids)
     monkeypatch.setattr(hw, "current_gpu_index_kind", lambda is_vulkan: "vulkan" if is_vulkan else "physical")
     assert asyncio.run(routes._resolve_gguf_gpu_ids_for_request(SimpleNamespace(), [0], diffusion_kind = False, runtime = runtime)) == ([0], True)
     assert asyncio.run(routes._override_gpu_ids_still_resolve([0], "vulkan", runtime = runtime))
-    assert seen == [("backend", str(binary)), ("memory", str(binary)), ("backend", str(binary)), ("memory", str(binary))]
+    assert seen == [("backend", str(binary)), ("devices", str(binary)), ("backend", str(binary)), ("devices", str(binary))]
 
 
 def test_internal_load_refuses_named_runtime_before_any_model_work(monkeypatch):
@@ -320,3 +321,71 @@ def test_named_required_price_uses_selected_capabilities_and_refuses_unavailable
     assert ri._estimate_gguf_required_gb(cfg, max_seq_length=4096, selected_runtime=selected) is None
     with pytest.raises(RuntimeError, match="memory estimate unavailable"):
         ri._gguf_runtime_bytes(gguf, 4096, selected_runtime=selected)
+
+
+def test_selected_device_list_memo_is_full_identity_and_visibility(tmp_path, registry_db, signed_owner, monkeypatch):
+    from types import SimpleNamespace
+    from core.inference import llama_cpp as lc
+    cls = lc.LlamaCppBackend
+    first, _ = _register(tmp_path, "A")
+    second, _ = _register(tmp_path, "B")
+    a, b = cls.resolve_selected_runtime(first), cls.resolve_selected_runtime(second)
+    seen = []
+    monkeypatch.setattr(cls, "_find_llama_server_binary", staticmethod(lambda: pytest.fail("stock finder")))
+    def fake(runtime, args, *, visibility_env=None):
+        assert args == ("--list-devices",)
+        seen.append((runtime.key.profile_id, dict(visibility_env or {})))
+        return SimpleNamespace(returncode=0, stdout="Available devices:\n  Vulkan0: synthetic GPU\n" if runtime is a else "Available devices:\n  Vulkan1: synthetic GPU\n", stderr="")
+    monkeypatch.setattr(cls, "_run_selected_probe", staticmethod(fake))
+    with lc._load_probe_memo_scope():
+        lc._arm_load_probe_memo()
+        assert cls._enumerated_gpu_devices(runtime=a, env={"GGML_VK_VISIBLE_DEVICES": "0"}) == ["Vulkan0"]
+        assert cls._enumerated_gpu_devices(runtime=b, env={"GGML_VK_VISIBLE_DEVICES": "0"}) == ["Vulkan1"]
+        assert cls._enumerated_gpu_devices(runtime=a, env={"GGML_VK_VISIBLE_DEVICES": "0"}) == ["Vulkan0"]
+        assert cls._enumerated_gpu_devices(runtime=a, env={"GGML_VK_VISIBLE_DEVICES": "1"}) == ["Vulkan0"]
+        assert seen == [(first,{"GGML_VK_VISIBLE_DEVICES":"0"}), (second,{"GGML_VK_VISIBLE_DEVICES":"0"}), (first,{"GGML_VK_VISIBLE_DEVICES":"1"})]
+        profiles.LocalRuntimeApprovals().unregister(first, profiles.read_registry()["revision"])
+        with pytest.raises(RuntimeError, match="unavailable|changed"):
+            cls._enumerated_gpu_devices(runtime=a, env={"GGML_VK_VISIBLE_DEVICES":"0"})
+
+
+def test_selected_device_probe_overlays_only_visibility_not_caller_secrets(tmp_path, registry_db, signed_owner, monkeypatch):
+    from types import SimpleNamespace
+    from core.inference.llama_cpp import LlamaCppBackend as cls
+    from utils import llama_runtime_probe
+    pid, _ = _register(tmp_path)
+    a = cls.resolve_selected_runtime(pid)
+    seen = []
+    monkeypatch.setattr(cls,"_llama_server_env_for_binary", staticmethod(lambda binary, **kw: {"PATH":"approved-base", "CUDA_VISIBLE_DEVICES":"0", "GGML_VK_VISIBLE_DEVICES":"0"}))
+    def fake(runtime,args,env):
+        seen.append(dict(env))
+        return SimpleNamespace(returncode=0,stdout="Available devices:\n  Vulkan0: mock\n",stderr="")
+    monkeypatch.setattr(llama_runtime_probe,"run_selected_probe",fake)
+    cls._run_selected_probe(a,("--list-devices",),visibility_env={"GGML_VK_VISIBLE_DEVICES":"1","PATH":"foreign","HF_TOKEN":"secret"})
+    assert seen == [{"PATH":"approved-base","GGML_VK_VISIBLE_DEVICES":"1"}]
+
+
+def test_selected_pin_presence_does_not_load_foreign_libraries_for_capacity(tmp_path, registry_db, signed_owner, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from core.inference.llama_cpp import LlamaCppBackend as cls
+    from routes import inference as ri
+    from utils import hardware
+    from utils.hardware import hardware as hw
+    pid, _ = _register(tmp_path)
+    a = cls.resolve_selected_runtime(pid)
+    monkeypatch.setattr(cls,"_find_llama_server_binary",staticmethod(lambda: pytest.fail("stock discovery")))
+    monkeypatch.setattr(cls,"_is_vulkan_backend",staticmethod(lambda path: True))
+    monkeypatch.setattr(cls,"_get_gpu_memory",staticmethod(lambda *args,**kw: pytest.fail("unqualified library memory probe")))
+    monkeypatch.setattr(cls,"_run_selected_probe",staticmethod(lambda runtime,args,**kw: SimpleNamespace(returncode=0,stdout="Available devices:\n  Vulkan1: synthetic GPU\n  Vulkan2: llvmpipe\n",stderr="")))
+    monkeypatch.setattr(ri,"get_llama_cpp_backend",lambda:cls.__new__(cls))
+    monkeypatch.setattr(hardware,"get_device",lambda:hardware.DeviceType.CPU)
+    monkeypatch.setattr(hw,"resolve_requested_gpu_ids",lambda ids,**kwargs:ids)
+    monkeypatch.setattr(hw,"current_gpu_index_kind",lambda is_vulkan:"vulkan" if is_vulkan else "physical")
+    assert asyncio.run(ri._resolve_gguf_gpu_ids_for_request(SimpleNamespace(),[1],diffusion_kind=False,runtime=a)) == ([1],True)
+    assert asyncio.run(ri._override_gpu_ids_still_resolve([1],"vulkan",runtime=a))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ri._resolve_gguf_gpu_ids_for_request(SimpleNamespace(),[2],diffusion_kind=False,runtime=a))
+    assert exc.value.status_code == 400
+    assert not asyncio.run(ri._override_gpu_ids_still_resolve([2],"vulkan",runtime=a))

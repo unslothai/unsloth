@@ -22812,10 +22812,18 @@ class LlamaCppBackend:
             raise RuntimeError("Selected llama.cpp runtime changed; refresh and try again")
 
     @classmethod
-    def _run_selected_probe(cls, runtime, args):
+    def _run_selected_probe(cls, runtime, args, *, visibility_env = None):
         from utils.llama_runtime_probe import run_selected_probe
         cls._assert_selected_runtime_current(runtime)
         env = cls._llama_server_env_for_binary(runtime.executable, verify_system_rocm = False)
+        if visibility_env is not None:
+            # Honor the caller's device narrowing, never their loader paths,
+            # credentials or arbitrary environment overrides.
+            for name in _DEVICE_VISIBILITY_ENV:
+                if name in visibility_env:
+                    env[name] = visibility_env[name]
+                else:
+                    env.pop(name, None)
         result = run_selected_probe(runtime, args, env)
         cls._assert_selected_runtime_current(runtime)
         return result
@@ -25561,8 +25569,22 @@ class LlamaCppBackend:
         cls,
         binary: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
+        *, runtime = None,
     ) -> Optional[list[str]]:
         """None for an old build, timeout or crash; [] means no devices; both decline."""
+        if runtime is not None and not runtime.allows_stock_recovery:
+            cls._assert_selected_runtime_current(runtime)
+            if binary is not None and binary != runtime.executable:
+                raise RuntimeError("Selected device probe runtime mismatch")
+            binary = runtime.executable
+            key = (runtime.public_revision, cls._device_visibility_key(env))
+            memo = _load_probe_memo_get("selected_devices", key)
+            if memo is not None:
+                return None if memo is _MISSING else list(memo)
+            devices = cls._run_list_devices(binary, env, runtime = runtime)
+            cls._assert_selected_runtime_current(runtime)
+            _load_probe_memo_put("selected_devices", key, _MISSING if devices is None else tuple(devices))
+            return devices
         binary = binary or cls._find_llama_server_binary()
         if not binary:
             return None
@@ -25582,9 +25604,9 @@ class LlamaCppBackend:
 
     @staticmethod
     def _run_list_devices(
-        binary: str, env: Optional[Mapping[str, str]] = None
+        binary: str, env: Optional[Mapping[str, str]] = None, *, runtime = None
     ) -> Optional[list[str]]:
-        rows = LlamaCppBackend._run_list_device_rows(binary, env)
+        rows = LlamaCppBackend._run_list_device_rows(binary, env, **({"runtime": runtime} if runtime is not None else {}))
         return None if rows is None else [ident for ident, _ in rows]
 
     @staticmethod
@@ -25592,10 +25614,21 @@ class LlamaCppBackend:
         binary: str,
         env: Optional[Mapping[str, str]] = None,
         timeout: float = 30,
+        *, runtime = None,
     ) -> Optional[list[tuple[str, str]]]:
         """``--list-devices`` once, parsed. The flag prints and exits, so this leaves no
         server behind; it is on the argv denylist for that reason, which does not apply
         to Unsloth calling it deliberately."""
+        if runtime is not None and not runtime.allows_stock_recovery:
+            if binary != runtime.executable:
+                raise RuntimeError("Selected device probe runtime mismatch")
+            LlamaCppBackend._assert_selected_runtime_current(runtime)
+            try:
+                result = LlamaCppBackend._run_selected_probe(runtime, ("--list-devices",), visibility_env = env)
+            except OSError:
+                return None
+            LlamaCppBackend._assert_selected_runtime_current(runtime)
+            return _listed_device_rows(result.stdout) if result.returncode == 0 else None
         try:
             probe_env = LlamaCppBackend._llama_server_env_for_binary(binary)
         except Exception:
@@ -25628,6 +25661,22 @@ class LlamaCppBackend:
             logger.debug(f"llama-server --list-devices exited {result.returncode}")
             return None
         return _listed_device_rows(result.stdout)
+
+    @staticmethod
+    def selected_vulkan_device_ordinals(runtime) -> set[int] | None:
+        rows = LlamaCppBackend._run_list_device_rows(runtime.executable, runtime = runtime)
+        if rows is None:
+            return None
+        ordinals = set()
+        for ident, description in rows:
+            match = re.fullmatch(r"Vulkan([0-9]+)", ident, re.IGNORECASE)
+            if match is None or _SOFTWARE_GPU_NAME_RE.search(description):
+                continue
+            number = int(match.group(1))
+            if number in ordinals:
+                return None  # ambiguous ids are not evidence of a valid pin
+            ordinals.add(number)
+        return ordinals
 
     @staticmethod
     def _is_vulkan_backend(binary: Optional[str] = None) -> bool:
