@@ -27,7 +27,7 @@ STATS = {
 }  # refused: one-token calls of a packed layer left to the slower route
 _ENV = os.environ.get("UNSLOTH_GGUF_LORA_ROWS_CUDA", "1")
 # Most rows per compute capability where it was timed against today's kernels.
-_ROWS = {86: 32, 89: 32}
+_ROWS = {86: 32, 89: 32, 120: 32}
 _FAILED = {}  # device index -> error: off on that card, another one keeps it
 _KERNELS = {}
 # ggml type id: (values per block, bytes per block)
@@ -441,7 +441,13 @@ def _layout(M, N, K, rank_tiles, capability, processors):
     RTX 3090, 12 shapes: at most 9% behind the fastest of 18 tiles up to 8 rows, 7% up to 16. More rows balance the
     processors as the 4-bit kernel does."""
     split = 8 if K >= 1024 else max(1, K // 128)
-    if M <= 8:
+    if capability >= 120 and M <= 16:
+        # RTX 5060 Ti, 7 shapes at 1, 4 and 16 rows: 3% behind the fastest of 24 tiles on average, at most 18%.
+        config, blocks = (
+            (1, 12 if K >= max(1024, 2 * N) else split, 0, int(N >= 1024), -(M // -8)),
+            1,
+        )
+    elif M <= 8:
         config, blocks = (1, split, 0, int(N >= 4096), 1), 1
     elif M <= 16:
         wide = 4096 <= N < 16384
@@ -455,11 +461,22 @@ def _layout(M, N, K, rank_tiles, capability, processors):
     return (tiles, split, 0, before, tall), blocks
 
 
-def _pays(M, N, K, ggml_type, lora):
+def _pays(
+    M,
+    N,
+    K,
+    ggml_type,
+    lora,
+    capability = 0,
+):
     """Not for a few long rows of the weight, which one block walks alone, nor for one row of X through 8-bit blocks,
-    which the one-row kernel reads faster: decoding those is no work. Nor for one row and a LoRA on the largest weights."""
+    which the one-row kernel reads faster: decoding those is no work. Nor for one row and a LoRA on the largest weights
+    before RTX 50."""
     return _ENV != "1" or not (
-        32 * N <= K and K >= 8192 or M == 1 and (N * K > 2**24 if lora else ggml_type == 8)
+        32 * N <= K
+        and K >= 8192
+        or M == 1
+        and (N * K > 2**24 and capability < 120 if lora else ggml_type == 8)
     )
 
 
@@ -503,7 +520,7 @@ def packed_lora_linear(X, W, ggml_type, N, A, B, scale, bias, out, kept):
         or X.dim() != 3
         or X.shape[1] != 1
         or not takes(X.shape[0], device.index)
-        or not _pays(X.shape[0], N, X.shape[2], ggml_type, A is not None)
+        or not _pays(X.shape[0], N, X.shape[2], ggml_type, A is not None, C.arch(device.index))
     ):
         return None
     M, _, K = X.shape

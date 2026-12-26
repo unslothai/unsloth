@@ -65,6 +65,12 @@ def test_today_s_kernels_keep_what_they_do_faster(monkeypatch, M, N, K, ggml_typ
     assert G._pays(M, N, K, ggml_type, lora) is takes
 
 
+def test_one_row_of_a_large_weight_with_a_lora_pays_on_rtx_50(monkeypatch):
+    monkeypatch.setattr(G, "_ENV", "1")
+    assert G._pays(1, 12288, 4096, 12, True, 120) and not G._pays(1, 12288, 4096, 12, True, 89)
+    assert not G._pays(1, 2048, 4096, 8, False, 120)
+
+
 def test_a_card_that_was_not_timed_keeps_its_route(monkeypatch):
     if not hasattr(G._most_rows, "__wrapped__"):
         pytest.fail("_most_rows is cached")
@@ -73,8 +79,9 @@ def test_a_card_that_was_not_timed_keeps_its_route(monkeypatch):
     for env, arch, rows in (
         ("1", 86, 32),
         ("1", 89, 32),
-        ("1", 120, 0),
-        ("8", 120, 8),
+        ("1", 120, 32),
+        ("1", 75, 0),
+        ("8", 75, 8),
         ("0", 86, 0),
     ):
         monkeypatch.setattr(G, "_ENV", env)
@@ -95,6 +102,19 @@ def test_a_card_that_was_not_timed_keeps_its_route(monkeypatch):
 )
 def test_tiles(M, N, K, config):
     assert G._layout(M, N, K, 1, 86, 82) == (config, 1)
+
+
+@pytest.mark.parametrize(
+    "M, N, K, config",
+    (
+        (4, 10240, 2560, (1, 8, 0, 1, 1)),
+        (1, 2560, 10240, (1, 12, 0, 1, 1)),
+        (16, 512, 2560, (1, 12, 0, 0, 2)),
+        (4, 256, 512, (1, 4, 0, 0, 1)),
+    ),
+)
+def test_tiles_on_rtx_50(M, N, K, config):
+    assert G._layout(M, N, K, 1, 120, 36) == (config, 1)
 
 
 def test_a_layer_is_launched_with_its_own_card_current(monkeypatch):
