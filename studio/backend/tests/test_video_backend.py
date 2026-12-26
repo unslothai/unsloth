@@ -4533,6 +4533,40 @@ def test_h3_native_refuses_a_uma_card_whose_gtt_cannot_hold_the_smallest_clips_a
     assert state.pipe.offload_refusal is None and state.pipe.fit_inputs.uma is False
 
 
+@pytest.mark.parametrize("uma, maps", [("0", True), ("1", False)])
+def test_h3_native_maps_the_weights_only_on_a_radeon_with_its_own_memory(
+    monkeypatch, tmp_path, uma, maps
+):
+    from core.inference import sd_cpp_args, video_minimax_h3
+
+    _tiny_gtt(monkeypatch, encoder_fits = True)
+    monkeypatch.delenv(sd_cpp_args.SD_CPP_MMAP_ENV, raising = False)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(sd_cpp_args, "vulkan_pageable_offload", lambda binary: True)
+    monkeypatch.setattr(sd_cpp_args, "sd_cpp_supports_flag", lambda binary, flag: flag == "--mmap")
+    # The four one-byte files do not fit beside the 3 GiB that a render needs.
+    ram = video_minimax_h3.H3_NATIVE_HOST_OVERHEAD_BYTES
+    monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (ram, 0))
+
+    def load():
+        return _load_h3_native_offload(
+            monkeypatch,
+            tmp_path,
+            help_text = _GRAPH_CUT_HELP,
+            devices = _AMD_UMA_VULKAN.replace("uma: 1", f"uma: {uma}"),
+            installed_accelerator = "vulkan",
+        )
+
+    if not maps:
+        with pytest.raises(RuntimeError, match = "system RAM"):
+            load()
+        return
+    state, offload = load()
+    assert "--mmap" in state.pipe.offloaded_flags and "--mmap" not in offload
+    assert state.pipe.offload_refusal is None
+    assert "from disk" in state.resolved["memory_mode"]["reason"]
+
+
 def test_h3_native_refuses_balanced_on_an_overflowing_vulkan_gtt_pool(monkeypatch, tmp_path):
     _tiny_gtt(monkeypatch, encoder_fits = False)
     with pytest.raises(RuntimeError, match = "Low VRAM"):

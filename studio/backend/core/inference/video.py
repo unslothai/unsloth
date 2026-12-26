@@ -1841,6 +1841,7 @@ def h3_gguf_host_fit(
             preferred_accelerator,
             selected_card_identity,
         )
+        from .host_pinning import device_integrated_status
         from .sd_cpp_engine import find_sd_cpp_binary, is_managed_binary
 
         mode = normalize_memory_mode(memory_mode) or "auto"
@@ -1904,9 +1905,12 @@ def h3_gguf_host_fit(
             kept = None if binary and _pin_moved(binary, accelerator) else binary
             mappable = metal_maps_weights(kept, to_install = True)
         else:
-            mappable = target.backend == "cuda" and gpu_offload_maps_weights(
-                binary, offload, to_install = True
-            )
+            # A Radeon that shares the RAM holds its working copy there too, so its files must fit.
+            mappable = (
+                target.backend == "cuda"
+                or device_integrated_status(target.device if gpu_ordinal is None else gpu_ordinal)
+                is False
+            ) and gpu_offload_maps_weights(binary, offload, to_install = True)
         amd = target.backend not in ("cuda", "mps")
 
         def judge(te_bytes: int, ram_bytes: int) -> Any:
@@ -11288,6 +11292,12 @@ class VideoBackend:
             check_gtt = fit_accelerator == "vulkan" and vulkan_device_is_amd(
                 native_listed_description
             )
+            shares_ram = (
+                sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False)
+                if check_gtt
+                else None
+            )
+            pageable_offload = check_gtt and vulkan_pageable_offload(binary)
             # Everything a re-fit needs, resolved now (the PCI reading included) so later readings are file reads.
             native_fit_inputs = H3NativeFitInputs(
                 base_flags = tuple(native_offload),
@@ -11302,12 +11312,11 @@ class VideoBackend:
                 te_bytes = 0 if h3_split is not None else _size(resolved[1]),
                 vae_bytes = _size(resolved[2]) + _size(resolved[3]),
                 device_name = native_device_name,
-                uma = check_gtt
-                and sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False) is True,
-                pageable_offload = check_gtt and vulkan_pageable_offload(binary),
+                uma = shares_ram is True,
+                pageable_offload = pageable_offload,
                 mappable = sd_cpp_args_mod.metal_maps_weights(binary)
                 if fit_accelerator == "metal"
-                else fit_accelerator == "cuda"
+                else (fit_accelerator == "cuda" or (pageable_offload and shares_ram is False))
                 and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 split = h3_split,
             )
