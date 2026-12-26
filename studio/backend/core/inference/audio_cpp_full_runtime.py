@@ -122,6 +122,12 @@ def _installed_full(folder: Path) -> Optional[str]:
     )
 
 
+def _upstream(binary: str) -> str:
+    from core.inference import audio_cpp_server
+    tag = str(audio_cpp_server.read_install_record(binary).get("release_tag") or "")
+    return tag.partition("-unsloth.")[0]
+
+
 def full_binary(binary: str, cancel_event: Optional[threading.Event] = None) -> str:
     from core.inference.audio_cpp_server import AudioCppUnavailableError
 
@@ -129,7 +135,8 @@ def full_binary(binary: str, cancel_event: Optional[threading.Event] = None) -> 
     if folder is None:
         return binary
     found = _installed_full(folder)
-    if found is None:
+    # Kept from an older audio.cpp it may not know the model; offline it is still the best try.
+    if found is None or _upstream(found) != _upstream(binary):
         problem = _download(folder, cancel_event)
         found = _installed_full(folder)
         if found is None:

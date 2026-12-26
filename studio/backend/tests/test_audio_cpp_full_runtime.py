@@ -304,6 +304,39 @@ def test_the_full_package_is_downloaded_when_it_is_missing(slim, monkeypatch):
     assert asked == [slim.root]
 
 
+@pytest.mark.parametrize(
+    "full_tag, online, asked",
+    [
+        ("v0.9.9-unsloth.1", True, 0),  # the same audio.cpp, packed again
+        ("v0.9.8-unsloth.1", True, 1),
+        ("v0.9.8-unsloth.1", False, 1),
+    ],
+)
+def test_a_full_package_of_an_older_audio_cpp_is_updated_first(
+    slim, monkeypatch, full_tag, online, asked
+):
+    slim.does("refuse at start")
+    slim.record.write_text(
+        json.dumps({"install_kind": "slim", "release_tag": "v0.9.9-unsloth.2"}), encoding = "utf-8"
+    )
+    (slim.root / "full" / slim.record.name).write_text(
+        json.dumps({"release_tag": full_tag}), encoding = "utf-8"
+    )
+    calls = []
+
+    def download(*a):
+        calls.append(a)
+        return "" if online else "network is unreachable"
+
+    monkeypatch.setattr(full_runtime, "_download", download)
+    server = srv.AudioCppServer.start(_model(), "/models/fake.gguf")
+    try:
+        assert _ask(server)["by"] == "full"
+    finally:
+        server.stop()
+    assert len(calls) == asked
+
+
 def test_a_download_that_fails_says_so_and_never_asks_for_another_version(slim, monkeypatch):
     slim.does("refuse at start")
     (slim.root / "full").rename(slim.root / "away")
