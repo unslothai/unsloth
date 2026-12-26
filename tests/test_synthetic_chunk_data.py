@@ -194,6 +194,15 @@ def test_chunk_data_cuts_between_characters():
         assert end == len(document), (overlap, pad)
 
 
+def test_chunk_data_omits_windows_without_a_whole_character():
+    kit = _make_kit(max_seq_length = 154, max_generation_tokens = 10, overlap = 3)
+    kit.tokenizer = _ByteTokenizer()
+    text = "😀😁😂😃😄😅😆😇"
+    paths, contents = _chunk(text, kit)
+    assert contents == list(text)
+    assert all(path.endswith(f"_{i}.txt") for i, path in enumerate(paths))
+
+
 def test_chunk_data_keeps_spaces_before_punctuation():
     class CleanUpTokenizer(_ByteTokenizer):
         # Llama 3 ships this on, and transformers 4 applies it in decode().
@@ -225,5 +234,6 @@ if __name__ == "__main__":
     test_chunk_data_chunks_do_not_exceed_max_tokens()
     test_chunk_data_does_not_over_split()
     test_chunk_data_cuts_between_characters()
+    test_chunk_data_omits_windows_without_a_whole_character()
     test_chunk_data_keeps_spaces_before_punctuation()
     print("OK")
