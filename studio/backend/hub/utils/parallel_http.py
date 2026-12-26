@@ -6,7 +6,10 @@
 ``install()`` replaces ``huggingface_hub.file_download.http_get`` with a version that fetches fixed-size
 chunks in parallel but appends them to the caller's handle strictly in order, so the ``.incomplete``
 partial is always a contiguous prefix and resumes after a SIGKILL exactly as with the stock writer.
-Off under a download speed limit (that path paces one stream).
+Anything unexpected (Range ignored, 404, auth failure, no progress) hands the rest of the file to the stock
+single-stream ``http_get`` for good; RAM / CPU pressure and a slow link do so only until they clear. Off under a
+download speed limit (that path paces one stream), on huggingface_hub other than 1.x / 2.x, or with
+``UNSLOTH_HTTP_RANGES=0``.
 """
 
 from __future__ import annotations
@@ -45,7 +48,8 @@ RAM_FLOOR = (
 CPU_BUSY_PERCENT = 95.0
 CPU_BUSY_SAMPLES = 3
 PRESSURE_EVERY = 2.0
-RAM_CLEAR_WINDOWS = 3
+# Going back asks for more than staying does, so a machine at the limit does not flap.
+RAM_CLEAR_WINDOWS = 3  # free windows above RAM_FLOOR
 CPU_CLEAR_PERCENT = 90.0
 CLEAR_FOR = 10.0
 RETURN_GAIN = 1.25
@@ -237,6 +241,7 @@ class _Source:
         )
 
     def serves(self, position):
+        """Asked before the stream that works is given up: the link may have expired or never took Range."""
         try:
             for _ in range(2):
                 target, response = self.stream(position, position)
@@ -250,6 +255,8 @@ class _Source:
 
 
 class _SingleStream:
+    """The stock writer's handle: raises ``_Recovered`` after a write, with one of ``_file_slots`` held."""
+
     def __init__(
         self,
         temp_file,
@@ -296,6 +303,7 @@ class _SingleStream:
         return written
 
     def _cleared(self, now):
+        # Over 8: the server refused another connection after the longest wait too.
         if self._final or self._backoff > 8:
             return False
         clear = self._pressure.cleared(now)
@@ -380,6 +388,7 @@ def install() -> bool:
         source = _Source(url, headers)
 
         def one_stream(handle, progress, own_url):
+            # The chunks' link, so a dip costs the Hub no request; the caller's own URL once it fails.
             waits = [8, 4, 2, 1]
             while True:
                 target, target_headers = url, headers
@@ -403,7 +412,7 @@ def install() -> bool:
                 except _http_module().HTTPError as e:
                     status = getattr(getattr(e, "response", None), "status_code", None)
                     if status == 503 and waits:
-                        time.sleep(waits.pop())
+                        time.sleep(waits.pop())  # the chunks' connections may still count
                     elif status is None or own_url:
                         raise
                     else:
@@ -512,6 +521,8 @@ def _parallel(
     threads,
     single_rate = None,
 ):
+    """Return the absolute size written, why it stopped if that can pass (None: done or for good), whether that was
+    the slow link, and the bytes received but not written."""
     starts = list(range(resume_size, expected_size, CHUNK))
     n = len(starts)
     done: dict[int, bytes] = {}
