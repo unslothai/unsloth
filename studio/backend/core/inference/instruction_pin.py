@@ -61,7 +61,6 @@ _CONTINUATIONS = frozenset(
 # Keyboards autocorrect "..." to U+2026.
 _MARKS = r"\s\.,!\?;:\-–—\u2025\u2026"
 _PUNCTUATION = re.compile(f"[{_MARKS}]+")
-# More words than any of the above has, found without reading the whole text.
 _MANY_WORDS = re.compile(
     f"[{_MARKS}]*(?:[^{_MARKS}]+[{_MARKS}]+){{{max(len(c.split()) for c in _CONTINUATIONS)}}}[^{_MARKS}]"
 )

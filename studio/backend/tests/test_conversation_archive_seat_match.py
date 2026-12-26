@@ -186,7 +186,6 @@ def test_the_same_text_is_read_once_and_little_is_kept(monkeypatch):
         == "Two words"
     )
     assert len(read) == 1
-    # The same text of the assistant keeps the note.
     assert conversation_archive._seat_text({**sent, "role": "assistant"}) == f"Two words {note}"
     for at in range(100):
         conversation_archive._seat_text({"role": "user", "content": f"{at} " + "x" * 500})

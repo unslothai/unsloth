@@ -1934,7 +1934,6 @@ _REQUEST_ONLY_TEXT = re.compile(
 )
 
 
-# One request reads every turn of a chat several times, the next one again.
 _seat_texts: dict[tuple, str] = {}
 _seat_chars = 0
 _SEAT_CHARS_MAX = 8 << 20

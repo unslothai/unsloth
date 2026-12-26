@@ -357,7 +357,6 @@ def _select_items(
         return item, estimate_message({"role": "user", "content": item})
 
     entries = tuple(_entry(group) for group in group_turns(evicted))
-    # The same turns stay evicted from one compaction to the next.
     key = hash((entries, max_tokens, max_items, reserve_oldest))
     picked = _picks.get(key)
     if picked is None:
