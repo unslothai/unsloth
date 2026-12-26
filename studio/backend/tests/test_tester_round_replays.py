@@ -933,15 +933,15 @@ CAPABILITY_TABLES = {
         "correctness: torch < 2.12 sm89 row-wise fp8 stream-K memsets outside capture, replay hangs (pytorch/pytorch#177573)",
     ),
     "diffusion_families.py:_REDUCTION_RACE_ARCHS": (
-        [(8, 0), (8, 9), (12, 0)],
-        "determinism: fresh processes rendered one seed into 2-4 variants (norm-reduction configs near-tied)",
+        [(8, 0), (8, 6), (8, 9), (12, 0)],
+        "determinism: fresh processes rendered one seed into 2-4 variants (norm-reduction configs near-tied); RTX 3090 Z-Image INT8, 4 empty homes per side: 3-4 pictures per seed -> 1",
     ),
     "diffusion_families.py:_FLUX1_REDUCTION_RACE_ARCHS": (
-        [(8, 0), (8, 9), (10, 0), (12, 0)],
+        [(8, 0), (8, 6), (8, 9), (10, 0), (12, 0)],
         "determinism: FLUX.1 B200 15 fresh processes 3 latents; 12/12 bitwise with the filter",
     ),
     "diffusion_families.py:_QWEN_REDUCTION_RACE_ARCHS": (
-        [(8, 0), (8, 9), (10, 0), (12, 0)],
+        [(8, 0), (8, 6), (8, 9), (10, 0), (12, 0)],
         "determinism: Qwen-Image B200 26 dB apart; 6/6 bitwise with the filter",
     ),
     "diffusion_flux3_step_kernels.py:ARCH": (

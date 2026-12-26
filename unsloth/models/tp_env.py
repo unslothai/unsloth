@@ -322,6 +322,10 @@ def tensor_parallel_env_load(fn):
                 _DEPTH["load"] -= 1
             return _check_pipeline_model(out, layout)
         mesh = layout.tp_mesh
+        from .ep_native import ep_env_size
+
+        if ep_env_size() > 1 and layout.pp == 1:
+            return _ep_tp_load(fn, args, kwargs, values, layout)
         _DEPTH["load"] += 1
         try:
             # QAT swaps the loaded Linears for torchao FakeQuantizedLinear copies: load in full, shard later.
@@ -375,6 +379,34 @@ def tensor_parallel_env_load(fn):
 
     from_pretrained._unsloth_tp_env = True
     return _marks_world_save(from_pretrained)
+
+
+def _ep_tp_load(fn, args, kwargs, values, layout):
+    """from_pretrained under ep=N,tp=M: each rank reads its 1 / (N x M) of the routed experts; the rest loads whole."""
+    from .ep_native import (
+        ep_env_load,
+        ep_refuse_fast_inference,
+        ep_refuse_per_expert_lists,
+    )
+
+    ep_refuse_fast_inference(values, _four_bit(values, fn))
+    refused = [what for key, what in _REFUSED_EP_LOAD_FLAGS if values.get(key)]
+    if refused:
+        raise NotImplementedError(
+            f"Unsloth: {layout.env_vars} with expert parallel (ep) does not support "
+            + "; ".join(refused)
+            + "."
+        )
+    _DEPTH["load"] += 1
+    try:
+        out = ep_env_load(fn, args, kwargs, values.get("qat_scheme") is None)
+    finally:
+        _DEPTH["load"] -= 1
+    ep_refuse_per_expert_lists(out[0] if isinstance(out, tuple) else out)
+    model = _model_of(out)
+    if model is not None and _is_adapter(values) and _holds_unapplied_shards(model):
+        _apply(model, layout)  # no get_peft_model follows a reload
+    return out
 
 
 def _check_pipeline_model(out, layout):
@@ -445,10 +477,19 @@ def _model_of(out):
 
 def _apply(model, layout):
     from .tp_native import apply_tensor_parallel, is_tensor_parallel
+
     if is_tensor_parallel(model):
         return model
+    from .ep_native import ep_env_apply, ep_env_group, ep_env_size
+
+    ep = ep_env_group() if ep_env_size() > 1 and layout.pp == 1 else 0
     try:
-        return apply_tensor_parallel(model, layout.tp_mesh)
+        if not ep:
+            return apply_tensor_parallel(model, layout.tp_mesh)
+        from .tp_native import TPConfig
+
+        apply_tensor_parallel(model, layout.tp_mesh, config = TPConfig(expert_parallel = ep))
+        return ep_env_apply(model)
     except (ValueError, RuntimeError, NotImplementedError) as exc:
         _reraise_with_hint(exc)
 
@@ -567,7 +608,9 @@ def _broadcast_trainable(model, dp_mesh):
     src = dist.get_global_rank(group, 0)
     with torch.no_grad():
         for p in model.parameters():
-            if p.requires_grad:
+            if (
+                p.requires_grad and getattr(p, "_unsloth_ep", None) is None
+            ):  # ep_native synced those
                 local = getattr(p, "_local_tensor", p.data)
                 work = (
                     local if local.is_contiguous() else local.contiguous()
