@@ -3,13 +3,20 @@
 
 """A script or notebook without a visible window keeps the fast cores, and so do its data workers."""
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
+
+FILE = Path(__file__).resolve().parents[1] / "unsloth" / "_windows_full_speed.py"
+SPEC = importlib.util.spec_from_file_location("_windows_full_speed_alone", FILE)
+W = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(W)
 
 windows = pytest.mark.skipif(sys.platform != "win32", reason = "calls the Windows API")
 
@@ -75,8 +82,6 @@ def test_import_unsloth_asks_for_the_fast_cores(switch, tmp_path):
 
 
 def test_workers_are_asked_for_once(monkeypatch):
-    from unsloth import _windows_full_speed as W
-
     class Popen:
         def __init__(self, process):
             order.append(("started", process))
