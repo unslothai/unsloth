@@ -775,6 +775,53 @@ def wake() -> None:
         state.wake.set()
 
 
+def admit_turn(thread_id, message_id):
+    """Mark a saved user turn as sent for a reply, so capture may read it.
+
+    Consent was already decided when the turn was saved. A turn seen before
+    its message is saved leaves a placeholder that the save itself completes
+    or discards; nothing here can admit a turn the save trigger refused.
+    """
+    if not thread_id or not isinstance(message_id, str) or not message_id:
+        return
+    settings = store.settings()
+    if not (settings.get("enabled") and settings.get("auto_capture")):
+        return
+    try:
+        conn = studio_db.get_connection()
+    except (sqlite3.Error, OSError):
+        return
+    promoted = False
+    try:
+        if not store._table_exists(conn, "memory_pending"):
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        promoted = bool(
+            conn.execute(
+                "UPDATE memory_pending SET ready=1 WHERE message_id=? AND thread_id=? "
+                "AND profile<>'' AND ready=0",
+                (message_id, thread_id),
+            ).rowcount
+        )
+        if (
+            not promoted
+            and conn.execute("SELECT 1 FROM chat_threads WHERE id=?", (thread_id,)).fetchone()
+            and not conn.execute("SELECT 1 FROM chat_messages WHERE id=?", (message_id,)).fetchone()
+        ):
+            conn.execute(
+                "INSERT INTO memory_pending(message_id, thread_id, profile, ready, created_at) "
+                "VALUES(?,?,'',1,?) ON CONFLICT(message_id) DO NOTHING",
+                (message_id, thread_id, time.time_ns()),
+            )
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+    finally:
+        conn.close()
+    if promoted:
+        wake()
+
+
 def _loop(key: str, state: _Worker) -> None:
     wait = 0.0
     try:

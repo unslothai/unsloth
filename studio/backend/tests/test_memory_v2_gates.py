@@ -1143,3 +1143,28 @@ def test_context_rechecks_consent_after_opening_storage(tmp_path, monkeypatch, r
         assert block["text"] == "" and not block["facts"] and not block["omitted"]
         assert chat_memory._snapshot.get() is None
         assert not chat_memory.offer("t")
+
+
+def test_newer_memory_tables_leave_chats_and_settings_usable(tmp_path, monkeypatch):
+    # A downgrade turns memory off. It must not lock the user out of their chats.
+    from core import chat_memory
+    from storage import studio_db
+
+    monkeypatch.setattr(studio_db, "studio_db_path", lambda: tmp_path / "studio.db")
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+    chat = dict(id = "t", title = "kept", modelType = "base", modelId = "m", createdAt = 1)
+    studio_db.upsert_chat_thread(chat)
+    studio_db.upsert_app_settings({"learned_memory_enabled": True})
+    with studio_db.connection() as conn:
+        store._meta_set(conn, "schema_version", str(store.SCHEMA_VERSION + 1))
+        conn.commit()
+    studio_db._schema_ready.clear()
+
+    assert studio_db.get_chat_thread("t")["title"] == "kept"
+    studio_db.upsert_chat_message(dict(id = "m1", threadId = "t", role = "user", content = [], createdAt = 2))
+    assert [m["id"] for m in studio_db.list_chat_messages("t")] == ["m1"]
+    block = chat_memory.context("t")
+    assert (block["status"], block["text"]) == ("unsupported_schema", "")
+    with pytest.raises(store.UnsupportedSchemaVersion):
+        chat_memory.read()
+    studio_db.close_settings_readers()

@@ -255,7 +255,7 @@ def test_two_chats_forget_before_first_dream(tmp_path, monkeypatch):
                 createdAt = n,
             )
         )
-        chat_memory._admit_turn(tid, str(n))
+        dreaming.admit_turn(tid, str(n))
         for key, value in writes.items():
             chat_memory.update(
                 None, key, value, chat_memory.read()["revision"], tid, message_id = str(n)

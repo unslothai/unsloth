@@ -489,6 +489,20 @@ def canonical_dog_fact(fact: str) -> str | None:
     return _dog_fact(name["name"]) if name else None
 
 
+def captured_dog_key(conn, scope: str, project_id: str | None, profile: str, key: str) -> str:
+    """The key automatic capture gave this name, so a tool save corrects it instead of adding one."""
+    if store._find_by_key(conn, scope, project_id, profile, key):
+        return key
+    automatic = [
+        row
+        for capture_key in (DOG_NAME_KEY, DOG_NAME_CAPTURE_KEY)
+        if (row := store._find_by_key(conn, scope, project_id, profile, capture_key))
+        and row["provenance"] == "dreaming"
+        and dog_name(row["fact"])
+    ]
+    return automatic[0]["key"] if len(automatic) == 1 else key
+
+
 def dog_fact_for_storage(name: re.Match, existing: re.Match | None = None) -> str:
     return _dog_fact(name["name"], bool(name["fictional"] or (existing and existing["fictional"])))
 

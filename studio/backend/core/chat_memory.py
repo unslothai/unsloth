@@ -7,16 +7,18 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
+import os
 import re
 import sqlite3
 import time
-from core.memory import store as memory_store
-from core.memory import extraction
+from core.memory import dreaming, extraction, store as memory_store
 from storage import studio_db
 from utils.account_context import current_account_id
 
-DEFAULT_MAX_BYTES = memory_store.DEFAULT_MAX_BYTES
-max_bytes = memory_store.max_bytes
+DEFAULT_MAX_BYTES = 16 * 1024
+_MAX_BYTES_ENV = "UNSLOTH_STUDIO_MEMORY_MAX_BYTES"
+_MAX_BYTES_LIMIT = 1024 * 1024
+_snapshot = ContextVar("chat_memory_snapshot", default = None)
 # Sent outside the byte-capped facts block on ordinary chats.
 MEMORY_GUIDANCE = (
     "Only report a persistent memory change as successful when a memory tool confirms it. "
@@ -37,7 +39,12 @@ class _Snapshot:
     structured_lookup: bool = False
 
 
-_snapshot = ContextVar("chat_memory_snapshot", default = None)
+def max_bytes():
+    try:
+        value = int(os.environ.get(_MAX_BYTES_ENV, "").strip())
+    except ValueError:
+        return DEFAULT_MAX_BYTES
+    return min(value, _MAX_BYTES_LIMIT) if value > 0 else DEFAULT_MAX_BYTES
 
 
 def enabled():
@@ -183,7 +190,7 @@ def copy_project(source_id, project_id):
             return
         # Worktrees inherit only readable legacy facts, never another profile
         # or the source project's chat identifiers.
-        entries = _eligible_entries(conn, "project", source_id, profile, entries)
+        entries = memory_store.eligible_entries(conn, "project", source_id, profile, entries)
         for key, entry in entries.items():
             source = memory_store._find_by_key(conn, "project", source_id, profile, key)
             entry["source_thread_id"] = None
@@ -443,7 +450,13 @@ def context(
         # Retrieval off on the default profile: the legacy blob, limited to
         # keys whose structured record is readable now.
         blocks = [
-            (scope, (state[0], _eligible_entries(conn, kind, project_id, profile, state[1])))
+            (
+                scope,
+                (
+                    state[0],
+                    memory_store.eligible_entries(conn, kind, project_id, profile, state[1]),
+                ),
+            )
             for (scope, state), (kind, project_id) in zip(blocks, scopes)
         ]
     finally:
@@ -496,26 +509,6 @@ def context(
     )
 
 
-def _eligible_entries(conn, scope, project_id, profile, entries):
-    if not entries:
-        return {}
-    active, params = memory_store._active_filter()
-    readable = {
-        (row["key"], memory_store.normalize_fact(row["fact"]))
-        for row in conn.execute(
-            "SELECT key, fact FROM memory_records r WHERE profile=? AND scope=? "
-            f"AND project_id IS ? AND key IS NOT NULL AND {active}",
-            (profile, scope, project_id, *params),
-        )
-    }
-    return {
-        key: entry
-        for key, entry in entries.items()
-        if isinstance(entry, dict)
-        and (key, memory_store.normalize_fact(entry.get("value", ""))) in readable
-    }
-
-
 def _lookup_entries(snapshot, scope, project_id):
     conn = _connection()
     try:
@@ -542,57 +535,9 @@ def _lookup_entries(snapshot, scope, project_id):
             raise ValueError("Memory changed. Read the latest memory before editing again.")
         if snapshot.structured_lookup:
             return entries
-        return _eligible_entries(conn, scope, project_id, snapshot.profile, entries)
+        return memory_store.eligible_entries(conn, scope, project_id, snapshot.profile, entries)
     finally:
         conn.close()
-
-
-def _admit_turn(thread_id, message_id):
-    """Mark a saved user turn as sent for a reply, so capture may read it.
-
-    Consent was already decided when the turn was saved. A turn seen before
-    its message is saved leaves a placeholder that the save itself completes
-    or discards; nothing here can admit a turn the save trigger refused.
-    """
-    if not thread_id or not isinstance(message_id, str) or not message_id:
-        return
-    settings = memory_store.settings()
-    if not (settings.get("enabled") and settings.get("auto_capture")):
-        return
-    try:
-        conn = studio_db.get_connection()
-    except (sqlite3.Error, OSError):
-        return
-    promoted = False
-    try:
-        if not memory_store._table_exists(conn, "memory_pending"):
-            return
-        conn.execute("BEGIN IMMEDIATE")
-        promoted = bool(
-            conn.execute(
-                "UPDATE memory_pending SET ready=1 WHERE message_id=? AND thread_id=? "
-                "AND profile<>'' AND ready=0",
-                (message_id, thread_id),
-            ).rowcount
-        )
-        if (
-            not promoted
-            and conn.execute("SELECT 1 FROM chat_threads WHERE id=?", (thread_id,)).fetchone()
-            and not conn.execute("SELECT 1 FROM chat_messages WHERE id=?", (message_id,)).fetchone()
-        ):
-            conn.execute(
-                "INSERT INTO memory_pending(message_id, thread_id, profile, ready, created_at) "
-                "VALUES(?,?,'',1,?) ON CONFLICT(message_id) DO NOTHING",
-                (message_id, thread_id, time.time_ns()),
-            )
-        conn.commit()
-    except sqlite3.Error:
-        conn.rollback()
-    finally:
-        conn.close()
-    if promoted:
-        from core.memory import dreaming
-        dreaming.wake()
 
 
 def offer(thread_id):
@@ -723,23 +668,7 @@ def execute(arguments, thread_id):
         if isinstance(value, str) and key == "fictional_dog_name" and extraction.dog_name(value):
             conn = _connection()
             try:
-                if not memory_store._find_by_key(conn, scope, project_id, profile, key):
-                    automatic = [
-                        row
-                        for capture_key in (
-                            extraction.DOG_NAME_KEY,
-                            extraction.DOG_NAME_CAPTURE_KEY,
-                        )
-                        if (
-                            row := memory_store._find_by_key(
-                                conn, scope, project_id, profile, capture_key
-                            )
-                        )
-                        and row["provenance"] == "dreaming"
-                        and extraction.dog_name(row["fact"])
-                    ]
-                    if len(automatic) == 1:
-                        key = automatic[0]["key"]
+                key = extraction.captured_dog_key(conn, scope, project_id, profile, key)
             finally:
                 conn.close()
         revision = update(
@@ -830,7 +759,7 @@ def apply_to_request(payload, resident_context_length = None):
                 break
     thread_id = getattr(payload, "thread_id", None)
     if scheduled is None:
-        _admit_turn(thread_id, getattr(payload, "user_message_id", None))
+        dreaming.admit_turn(thread_id, getattr(payload, "user_message_id", None))
     try:
         block = context(thread_id, limit, scheduled, query = query)
     except TypeError as error:

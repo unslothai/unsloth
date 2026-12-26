@@ -18,7 +18,6 @@ from contextlib import closing
 import hashlib
 import json
 import math
-import os
 import re
 import sqlite3
 import time
@@ -26,9 +25,6 @@ import uuid
 
 from storage import studio_db
 
-DEFAULT_MAX_BYTES = 16 * 1024
-_MAX_BYTES_ENV = "UNSLOTH_STUDIO_MEMORY_MAX_BYTES"
-_MAX_BYTES_LIMIT = 1024 * 1024
 SCHEMA_VERSION = 5
 MAX_FACT_CHARS = 1200
 MAX_KEY_CHARS = 64
@@ -428,6 +424,26 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("RELEASE memory_schema")
 
 
+def prepare_database(conn: sqlite3.Connection) -> None:
+    """studio_db's setup hook: capture triggers must exist before the first chat message."""
+    try:
+        ensure_schema(conn)
+    except UnsupportedSchemaVersion:
+        pass  # Newer memory tables turn memory off; chats must still open.
+
+
+def mark_copied_history(conn: sqlite3.Connection, thread_id: str) -> None:
+    """Imported or forked turns have fresh ids but are not new evidence, so never capture them."""
+    if _table_exists(conn, "memory_source_epochs"):
+        conn.execute(
+            "UPDATE memory_source_epochs SET epoch=0 WHERE message_id IN "
+            "(SELECT id FROM chat_messages WHERE thread_id=?)",
+            (thread_id,),
+        )
+    if _table_exists(conn, "memory_pending"):
+        conn.execute("DELETE FROM memory_pending WHERE thread_id=?", (thread_id,))
+
+
 def _upgrade(conn: sqlite3.Connection, stored: str | None) -> None:
     _run_script(conn, _SCHEMA)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(memory_conflicts)")}
@@ -467,7 +483,8 @@ def _upgrade(conn: sqlite3.Connection, stored: str | None) -> None:
     ).fetchone():
         conn.execute(
             "INSERT INTO memory_profiles(id, name, shared, created_at) VALUES(?,?,?,?)",
-            (DEFAULT_PROFILE, "Default", 0, now_ns()),
+            # Built in, so no creation time: two fresh databases stay identical.
+            (DEFAULT_PROFILE, "Default", 0, 0),
         )
     _meta_set(conn, "schema_version", str(SCHEMA_VERSION))
 
@@ -615,14 +632,6 @@ def mirror_legacy_clear(
         _legacy_save(conn, scope_key, project_id, revision + 1, {})
 
 
-def max_bytes():
-    try:
-        value = int(os.environ.get(_MAX_BYTES_ENV, "").strip())
-    except ValueError:
-        return DEFAULT_MAX_BYTES
-    return min(value, _MAX_BYTES_LIMIT) if value > 0 else DEFAULT_MAX_BYTES
-
-
 def mirror_legacy_record(conn: sqlite3.Connection, record: dict) -> None:
     """Mirror one user-managed record into the legacy blob (default profile).
 
@@ -655,6 +664,8 @@ def mirror_legacy_record(conn: sqlite3.Connection, record: dict) -> None:
         updated_at = now_ns(),
         source_thread_id = record.get("source_thread_id"),
     )
+    from core.chat_memory import max_bytes
+
     if _legacy_size(updated) > max(max_bytes(), _legacy_size(entries)):
         if record["key"] in entries:
             del entries[record["key"]]
@@ -1750,6 +1761,25 @@ def retrieve(
     # Stable: equal scores keep the candidate order (lexical rank, then id).
     ranked.sort(key = lambda item: (item["pinned"], item["score"]), reverse = True)
     return ranked[:limit]
+
+
+def eligible_entries(conn, scope, project_id, profile, entries):
+    if not entries:
+        return {}
+    active, params = _active_filter()
+    readable = {
+        (row["key"], normalize_fact(row["fact"]))
+        for row in conn.execute(
+            "SELECT key, fact FROM memory_records r WHERE profile=? AND scope=? "
+            f"AND project_id IS ? AND key IS NOT NULL AND {active}",
+            (profile, scope, project_id, *params),
+        )
+    }
+    return {
+        key: entry
+        for key, entry in entries.items()
+        if isinstance(entry, dict) and (key, normalize_fact(entry.get("value", ""))) in readable
+    }
 
 
 def count_active(

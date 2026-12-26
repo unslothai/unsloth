@@ -1775,12 +1775,9 @@ def get_connection(
             if schema_path not in _schema_ready:
                 try:
                     _ensure_schema(conn)
-                    conn.commit()
-                    # Memory's capture-admission triggers must exist before the first
-                    # chat message, or a turn sent with capture on is never queued.
-                    from core.memory.store import ensure_schema as _ensure_memory_schema
+                    from core.memory import store as memory_store
 
-                    _ensure_memory_schema(conn)
+                    memory_store.prepare_database(conn)
                     conn.commit()
                     # Both spellings, so a symlinked path skips the resolve next time.
                     _schema_ready.update((schema_path, db_path))
@@ -5627,19 +5624,6 @@ class ExternalImportMark(NamedTuple):
     revision: str = ""
 
 
-def _mark_historical_memory_sources(conn, thread_id):
-    # Imported or forked history can have fresh IDs but is not new evidence.
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='memory_source_epochs'").fetchone():
-        conn.execute(
-            "UPDATE memory_source_epochs SET epoch=0 WHERE message_id IN "
-            "(SELECT id FROM chat_messages WHERE thread_id=?)",
-            (thread_id,),
-        )
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='memory_pending'").fetchone():
-        # Copied turns were never this chat's new statements: no capture work.
-        conn.execute("DELETE FROM memory_pending WHERE thread_id=?", (thread_id,))
-
-
 def _raise_if_chat_messages_missing(
     conn: sqlite3.Connection, thread_id: str, stored_message_ids: Iterable[str]
 ) -> None:
@@ -5861,8 +5845,9 @@ def sync_chat_messages(
             )
         _mark_chat_attachment_inventory_clean(conn)
         if external_import_mark is not None:
-            _mark_historical_memory_sources(conn, thread_id)
             _record_external_import_mark(conn, external_import_mark)
+            from core.memory import store as memory_store
+            memory_store.mark_copied_history(conn, thread_id)
         _probe_chat_revisions(conn, thread_id, end = True)
         conn.commit()
         return list_chat_messages(thread_id) if return_rows else None
@@ -6175,7 +6160,6 @@ def fork_chat_thread(
             """,
             fork_messages,
         )
-        _mark_historical_memory_sources(conn, new_thread_id)
         # Without cast and scene, hidden turns reach the model as plain text with no cards.
         conn.execute(
             "INSERT INTO chat_cast (thread_id, character_id, position, muted)"
@@ -6207,6 +6191,9 @@ def fork_chat_thread(
                 row["content_json"],
             )
         _mark_chat_attachment_inventory_clean(conn)
+        from core.memory import store as memory_store
+
+        memory_store.mark_copied_history(conn, new_thread_id)
         conn.commit()
         thread_row = conn.execute(
             "SELECT * FROM chat_threads WHERE id = ?", (new_thread_id,)

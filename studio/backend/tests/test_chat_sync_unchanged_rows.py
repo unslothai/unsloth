@@ -19,7 +19,6 @@ _THREAD = "thread-sync"
 # Wall-clock columns that differ between two runs of the same operations.
 _CLOCK_COLUMNS = {
     "app_settings": {"updated_at"},
-    "memory_profiles": {"created_at"},
     "chat_attachment_inventory_state": {"backfilled_at"},
     "chat_attachment_tombstones": {"deleted_at"},
     # Counts writes, and skipping unchanged rows is meant to make fewer.
