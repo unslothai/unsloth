@@ -16683,7 +16683,7 @@ _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
 _HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
-# Archs that passed on Strix Halo under Windows: Qwen4 and Qwen3.6 read 8K / 32K prompts 1.19x / 1.16x and 1.17x / 1.07x.
+# Archs that passed on Strix Halo under Windows.
 _HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe", "qwen35moe", "qwen4exp"})
 
 
