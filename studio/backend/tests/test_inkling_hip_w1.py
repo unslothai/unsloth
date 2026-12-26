@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling-2-Mini on one RX 7900 XTX (Linux ROCm): the measured launch swaps the selected _Old DSpark sidecar for
-the mainline one with its W1 row table on the host, prices W1 as host RAM and emits the placement flags.
-UNSLOTH_INKLING_HIP_W1=0 and every other launch keep the _Old plan."""
-
 from __future__ import annotations
 
 import os
@@ -23,6 +19,8 @@ from core.inference.llama_cpp import (
     _inkling_hip_w1_launch_matches,
     _pick_dspark,
 )
+
+from ._sparse_file import extend_sparse
 
 B = L.LlamaCppBackend
 CAPS = {
@@ -95,7 +93,7 @@ def test_the_kill_switch_keeps_old(value):
         dict(draft_engages = False),
         dict(architecture = "qwen4"),
         dict(model_path = "/m/Inkling-2-Mini-UD-Q5_K_XL.gguf"),
-        dict(draft_path = "/m/" + _INKLING_DSPARK_MAINLINE),
+        dict(draft_path = "/m/dspark-Inkling-2-Mini-BF16.gguf"),
         dict(draft_path = None),
         dict(caps = {**CAPS, "supports_draft_row_placement": False}),
         dict(caps = {**CAPS, "supports_spec_draft_n_ubatch": False}),
@@ -106,9 +104,16 @@ def test_each_near_miss_keeps_old(over):
     assert not _gate(**over)
 
 
-def test_selection_outside_the_gate_still_prefers_old():
-    assert _pick_dspark([_INKLING_DSPARK_MAINLINE, _INKLING_DSPARK_OLD]) == _INKLING_DSPARK_OLD
-    assert _pick_dspark([_INKLING_DSPARK_OLD, _INKLING_DSPARK_MAINLINE]) == _INKLING_DSPARK_OLD
+def test_the_gate_takes_either_inkling_sidecar():
+    assert _gate(draft_path = "/m/" + _INKLING_DSPARK_MAINLINE)
+    assert _gate(draft_path = "/m/" + _INKLING_DSPARK_OLD)
+
+
+def test_selection_prefers_mainline_unless_turned_off(monkeypatch):
+    for value, expected in (("1", _INKLING_DSPARK_MAINLINE), ("0", _INKLING_DSPARK_OLD)):
+        monkeypatch.setenv("UNSLOTH_INKLING_DSPARK_MAINLINE", value)
+        assert _pick_dspark([_INKLING_DSPARK_MAINLINE, _INKLING_DSPARK_OLD]) == expected
+        assert _pick_dspark([_INKLING_DSPARK_OLD, _INKLING_DSPARK_MAINLINE]) == expected
 
 
 def test_flags_and_host_bytes():
@@ -135,7 +140,7 @@ def _sidecars(
         (tmp_path / _INKLING_DSPARK_OLD).write_bytes(b"GGUF")
     if main:
         with open(tmp_path / _INKLING_DSPARK_MAINLINE, "wb") as f:
-            f.truncate(main_size)
+            extend_sparse(f, main_size)
     return str(tmp_path / _INKLING_DSPARK_OLD)
 
 
@@ -203,12 +208,12 @@ def test_rocm_torch_names_the_card_when_the_build_list_is_empty(backend, tmp_pat
 
 def test_one_sidecar_missing_keeps_today(backend, tmp_path):
     assert backend._inkling_hip_w1_mainline(None, _sidecars(tmp_path, main = False)) is None
-    # Mainline alone was never _Old: the gate needs the selected _Old file.
     other = tmp_path / "only_main"
     other.mkdir()
     _sidecars(other, old = False)
-    assert backend._inkling_hip_w1_mainline(None, str(other / _INKLING_DSPARK_MAINLINE)) is None
-    assert not _gate(draft_path = str(other / _INKLING_DSPARK_MAINLINE))
+    main = str(other / _INKLING_DSPARK_MAINLINE)
+    assert backend._inkling_hip_w1_mainline(None, main) == main
+    assert _gate(draft_path = main)
 
 
 def test_other_mainline_file_keeps_old(backend, tmp_path, monkeypatch):
@@ -232,8 +237,7 @@ def test_a_failed_probe_keeps_old(backend, tmp_path, monkeypatch):
 
 
 def test_load_model_wiring():
-    """The swap runs before the drafter is priced, W1 leaves the device weights and joins the host
-    bytes, and the flags follow only the swapped --model-draft."""
+    """The swap must precede drafter pricing, and flags follow only the swapped --model-draft."""
     src = Path(L.__file__).read_text(encoding = "utf-8")
     swap = src.index("if _inkling_hip_w1_launch_matches(")
     priced = src.index("_cli_draft_for_budget = _extra_args_mtp_draft_path(extra_args, env = {})")
@@ -244,7 +248,7 @@ def test_load_model_wiring():
     block = src[src.rindex("if (", 0, emit) : emit]
     assert "_ink_w1_host" in block and '"--model-draft" in spec_flags' in block
     assert src.count("_ink_w1_host = _INKLING_DSPARK_W1_BYTES") == 1
-    # Both launch commits (GPU and CPU fallback) record the _Old path the swap replaced.
+    # Both the GPU and CPU fallback launch commits record the replaced _Old path.
     assert src.count("_ink_old_path if launch_mtp_draft_path == mtp_draft_path else None") == 2
 
 
@@ -300,12 +304,9 @@ def _reuses(tmp_path, *, loaded, swapped_from, requested):
 
 
 def test_a_repeat_load_reuses_the_swapped_server(tmp_path):
-    """The W1 launch runs the mainline head for a request naming _Old; the same request again must not
-    tear the server down and relaunch it on every Apply."""
+    """A repeat request naming _Old must not relaunch the server running the mainline head."""
     old = _sidecars(tmp_path)
     main = str(tmp_path / _INKLING_DSPARK_MAINLINE)
     assert _reuses(tmp_path, loaded = main, swapped_from = old, requested = old)
-    # Without the record the mainline path reads as a changed drafter.
     assert not _reuses(tmp_path, loaded = main, swapped_from = None, requested = old)
-    # A request naming the mainline file itself is a different launch.
     assert not _reuses(tmp_path, loaded = main, swapped_from = old, requested = main)

@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import math
 import operator
 import os
 import sys
+import weakref
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
@@ -28,9 +30,10 @@ from torch import Tensor
 import torch.nn.functional as F
 from packaging.version import Version
 
-from ..device_type import DEVICE_TYPE
+from ..device_type import DEVICE_TYPE, distributed_launch
 from ..import_fixes import _unmask_rows_attending_to_nothing
 from ..models._utils import *
+from ..models._utils import _BF16_BY_DEVICE, _BF16_LACKING_DEVICES
 from ..context_parallel import get_cp_manager
 from .ulysses import ulysses_attention
 from .rocm_sdpa_check import rocm_sdpa_verdict  # noqa: F401  (re-exported)
@@ -115,15 +118,142 @@ _XFORMERS_FP32_UNSUPPORTED = (
 )
 
 
+def _original_checkpoint():
+    """torch's own checkpoint even if it was replaced before this import: Unsloth's versions can offload
+    all of Q / K / V per chunk. By code, not __module__, which a functools.wraps wrapper copies."""
+    module = torch.utils.checkpoint
+    for name in ("checkpoint", "_unsloth_pristine_checkpoint", "_old_checkpoint"):
+        func = getattr(module, name, None)
+        for _ in range(16):
+            if func is None:
+                break
+            if getattr(func, "__globals__", {}).get("__name__") in (
+                "torch._compile",
+                module.__name__,
+            ):
+                return func
+            func = getattr(func, "__wrapped__", None) or getattr(func, "_unsloth_original", None)
+    return module.checkpoint
+
+
+_torch_checkpoint = _original_checkpoint()
+
+# Math-only ROCm calls (gfx1200) whose (..., Lq, Lk) scores exceed the budget run in row chunks of the smaller size.
+# Two limits: split just above its own size, a call trains up to 1.33x slower than in one piece (gfx1151).
+_ROCM_MATH_SCORES_BUDGET = 512 << 20
+_ROCM_MATH_CHUNK_BYTES = 128 << 20
+# torch takes the first six positionally; scale and enable_gqa are keyword-only.
+_SDPA_POSITIONAL = 6
+_SDPA_ARG_NAMES = (
+    "query",
+    "key",
+    "value",
+    "attn_mask",
+    "dropout_p",
+    "is_causal",
+    "scale",
+    "enable_gqa",
+)
+
+
+def _sdpa_rows(sdpa, query, key, value, attn_mask, is_causal, start, stop, kwargs):
+    dtype = query.dtype
+    query = query[..., start:stop, :].to(key.dtype)
+    if is_causal:
+        keys = min(stop, key.shape[-2])
+        key, value = key[..., :keys, :], value[..., :keys, :]
+        rows = torch.arange(start, stop, device = query.device)
+        attn_mask = rows[:, None] >= torch.arange(keys, device = query.device)[None, :]
+    elif isinstance(attn_mask, Tensor) and attn_mask.dim() >= 2 and attn_mask.shape[-2] != 1:
+        attn_mask = attn_mask[..., start:stop, :]
+    out = sdpa(query, key, value, attn_mask = attn_mask, **kwargs)
+    # Autocast picks the output dtype itself, whatever the inputs were.
+    return out if torch.is_autocast_enabled(out.device.type) else out.to(dtype)
+
+
+def _math_sdpa_rows(*part):
+    # Checkpoint replays this in backward, after the caller's sdpa_kernel scope has exited.
+    with _sdpa_kernel(_CUDNN_FREE_BACKENDS[4]):
+        return _sdpa_rows(*part)
+
+
+def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
+    """sdpa(*args, **kwargs) in query-row chunks when its scores exceed the budget, else None."""
+    if len(args) > _SDPA_POSITIONAL or torch.compiler.is_compiling():
+        return None
+    call = dict(zip(_SDPA_ARG_NAMES, args))
+    if set(call) & set(kwargs) or set(kwargs) - set(_SDPA_ARG_NAMES):
+        return None
+    call.update(kwargs)
+    query, key, value = call.pop("query", None), call.pop("key", None), call.pop("value", None)
+    if not all(
+        isinstance(t, Tensor) and t.dim() >= 2 and not t.is_nested and t.dtype == query.dtype
+        for t in (query, key, value)
+    ):
+        return None
+    if call.pop("dropout_p", 0.0):
+        return None
+    attn_mask = call.pop("attn_mask", None)
+    is_causal = bool(call.pop("is_causal", False))
+    if is_causal and attn_mask is not None:
+        return None
+    q_len = query.shape[-2]
+    row_bytes = math.prod(query.shape[:-2]) * key.shape[-2] * 4
+    if row_bytes * q_len <= _ROCM_MATH_SCORES_BUDGET:
+        return None
+    chunk = max(1, _ROCM_MATH_CHUNK_BYTES // row_bytes)
+    inputs = (query, key, value) + ((attn_mask,) if isinstance(attn_mask, Tensor) else ())
+    recompute = torch.is_grad_enabled() and any(t.requires_grad for t in inputs)
+    if query.dtype in (torch.float16, torch.bfloat16):
+        # Math runs in fp32. Converted once, so the chunks' K / V gradients also add up in fp32.
+        key, value = key.float(), value.float()
+        if isinstance(attn_mask, Tensor) and attn_mask.is_floating_point():
+            attn_mask = attn_mask.float()
+    outs = []
+    for start in range(0, q_len, chunk):
+        part = (
+            sdpa,
+            query,
+            key,
+            value,
+            attn_mask,
+            is_causal,
+            start,
+            min(start + chunk, q_len),
+            call,
+        )
+        if recompute:
+            # No dropout here, so nothing random to replay: skip reading and restoring the device RNG.
+            outs.append(
+                _torch_checkpoint(
+                    _math_sdpa_rows,
+                    *part,
+                    use_reentrant = False,
+                    preserve_rng_state = False,
+                )
+            )
+        else:
+            outs.append(_sdpa_rows(*part))
+    return torch.cat(outs, dim = -2)
+
+
+def _rocm_guarded_sdpa(sdpa, index, args, kwargs):
+    with _sdpa_kernel(_CUDNN_FREE_BACKENDS[index]):
+        if index == 4:  # math only
+            out = _rocm_chunked_math_sdpa(sdpa, args, kwargs)
+            if out is not None:
+                return out
+        return sdpa(*args, **kwargs)
+
+
 def scaled_dot_product_attention(*args, **kwargs):
     """The only SDPA entry point here (tests/utils/test_rocm_sdpa_check.py enforces it), so ROCm
     kernels refused by rocm_sdpa_check stay out of every call."""
     # Resolved per call: context_parallel monkey patches torch.nn.functional.
     if _ROCM_SDPA_GUARD and args and isinstance(args[0], Tensor) and args[0].is_cuda:
-        backends = _CUDNN_FREE_BACKENDS[_rocm_sdpa_index(args[0].device.index)]
-        if backends is not None:
-            with _sdpa_kernel(backends):
-                return F.scaled_dot_product_attention(*args, **kwargs)
+        index = _rocm_sdpa_index(args[0].device.index)
+        if _CUDNN_FREE_BACKENDS[index] is not None:
+            return _rocm_guarded_sdpa(F.scaled_dot_product_attention, index, args, kwargs)
     return F.scaled_dot_product_attention(*args, **kwargs)
 
 
@@ -1092,7 +1222,7 @@ _cudnn_free_index = _constant_probe(_cudnn_free_index)
 
 def _rocm_sdpa_index_now(device_index) -> int:
     """_CUDNN_FREE_BACKENDS index of the enabled SDPA backends minus AOTriton kernels that failed
-    rocm_sdpa_check on this device; 0 when nothing is refused or only refused ones are enabled."""
+    rocm_sdpa_check on this device; 0 leaves the caller's choice as it is."""
     if not _ROCM_SDPA_GUARD:
         return 0
     from .rocm_sdpa_check import rocm_sdpa_verdict
@@ -1107,11 +1237,20 @@ def _rocm_sdpa_index_now(device_index) -> int:
         | (4 if cuda.math_sdp_enabled() else 0)
     )
     allowed = enabled & ~((0 if verdict["flash"] else 1) | (0 if verdict["efficient"] else 2))
-    # A caller that enabled only refused kernels (sdpa_kernel([FLASH])) keeps its own policy.
-    return 0 if allowed in (0, enabled) else allowed
+    # Only refused kernels enabled (sdpa_kernel([FLASH])): 0. Math alone: 4, so its calls are chunked.
+    return 0 if allowed == 0 or allowed == enabled != 4 else allowed
 
 
 _rocm_sdpa_index = _constant_probe(_rocm_sdpa_index_now)
+
+
+def rocm_math_needs_chunks(device_index, n_scores) -> bool:
+    """Whether this device runs SDPA on math alone (refused kernels) and n_scores fp32 scores pass the budget."""
+    return (
+        _ROCM_SDPA_GUARD
+        and n_scores * 4 > _ROCM_MATH_SCORES_BUDGET
+        and _rocm_sdpa_index_now(device_index) == 4
+    )
 
 
 @functools.lru_cache(maxsize = 128)
@@ -1844,7 +1983,15 @@ def is_context_parallel_attention(forward, rl = False) -> bool:
     return isinstance(mark, dict) and (not rl or mark["rl"])
 
 
-PACKED_BLOCK_STATS = {"compiled": 0, "eager": 0}
+PACKED_BLOCK_STATS = {"compiled": 0, "eager": 0, "static": 0}
+_STATIC_PACKED_ROW = [None]
+
+
+def packed_row_static(cu_seqlens):
+    ref = _STATIC_PACKED_ROW[0]
+    return ref is not None and ref() is cu_seqlens
+
+
 _PACKED_BLOCK_PREP = [None]
 
 
@@ -2223,6 +2370,30 @@ def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_head
 _packed_efficient_ok = _constant_probe(_packed_efficient_ok_eager)
 
 
+def _packed_block_shards() -> int:
+    """Context parallel shards of one packed row: 1 without it, 0 when the blocks must stay uncompiled."""
+    manager = get_cp_manager()
+    if manager is None:
+        return 1
+    if (
+        manager.backend != "ulysses"
+        or os.environ.get("UNSLOTH_CP_PACKED_BLOCK_COMPILE", "1") == "0"
+    ):
+        return 0
+    return manager.size
+
+
+def _cp_attention_heads(n_heads, n_kv_heads, shards):
+    """The query and key/value heads of one rank's attention, None when they do not split evenly."""
+    from .ulysses import ulysses_head_plan
+
+    try:
+        plan = ulysses_head_plan(n_heads, n_kv_heads, shards)
+    except ValueError:
+        return None
+    return plan.local_heads, plan.local_kv_heads
+
+
 def _packed_block_kernel(layer, hidden_states) -> bool:
     """A traceable varlen kernel exists for this layer's packed rows (host checks, eager)."""
     attention = getattr(layer, "self_attn", None)
@@ -2231,8 +2402,7 @@ def _packed_block_kernel(layer, hidden_states) -> bool:
         config is None
         or any(hasattr(layer, name) for name in ("mamba", "linear_attn", "mixer"))
         or getattr(config, "attn_logit_softcapping", None)
-        or _ring_attention_active()
-        or get_cp_manager() is not None
+        or _packed_block_shards() == 0
         or _DEVICE_BACKENDS is not None
         or torch.are_deterministic_algorithms_enabled()
         or hidden_states.dtype not in (torch.float16, torch.bfloat16)
@@ -2244,6 +2414,24 @@ def _packed_block_kernel(layer, hidden_states) -> bool:
         or (layer.training and float(getattr(attention, "attention_dropout", 0.0) or 0.0) > 0.0)
     ):
         return False
+    dims = _packed_attention_dims(attention, config)
+    if dims is None:
+        return False
+    head_dim, n_heads, n_kv_heads, window = dims
+    if head_dim > 256:
+        return False
+    index, impl = hidden_states.device.index, active_flash_impl()
+    if all(
+        _packed_varlen_ok_eager(index, hidden_states.dtype, head_dim, n_heads, n_kv_heads, w, impl)
+        for w in {None, window}
+    ):
+        return True
+    return window is None and _packed_efficient_ok_eager(
+        index, hidden_states.dtype, head_dim, n_heads, n_kv_heads
+    )
+
+
+def _packed_attention_dims(attention, config):
     head_dim = getattr(attention, "head_dim", None)
     n_heads = attention.__dict__.get(
         "_unsloth_tp_heads", getattr(config, "num_attention_heads", None)
@@ -2261,22 +2449,100 @@ def _packed_block_kernel(layer, hidden_states) -> bool:
                 else None
             )
     if not all(isinstance(n, int) for n in (head_dim, n_heads, n_kv_heads)):
-        return False
-    # The graph runs aten's flash varlen: torch's bundled FA2, or the FA4 / FA3 flash_impl activated
-    # inside train(); exact over the same documents (probed below per impl).
-    if head_dim > 256:
-        return False
+        return None
+    shards = _packed_block_shards()
+    if shards > 1:
+        heads = _cp_attention_heads(n_heads, n_kv_heads, shards)
+        if heads is None:
+            return None
+        n_heads, n_kv_heads = heads
     window = getattr(config, "sliding_window", None)
     window = window if isinstance(window, int) and window > 0 else None
+    return head_dim, n_heads, n_kv_heads, window
+
+
+_PACKED_STATIC_OK = {}
+
+
+def _packed_static_ok_eager(
+    device_index,
+    dtype,
+    head_dim,
+    n_heads,
+    n_kv_heads,
+    window,
+    impl = None,
+):
+    """Probe: flash varlen gives bit-identical rows and grads for the static packed layout, once per shape and impl."""
+    key = (device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
+    if key not in _PACKED_STATIC_OK:
+        from .hf_packed_attention import _flash_varlen, _no_saved_tensor_hooks
+
+        ok = False
+        with torch.inference_mode(False), torch.enable_grad(), _no_saved_tensor_hooks():
+            try:
+                device = torch.device("cuda", device_index)
+                generator = torch.Generator(device = device).manual_seed(0)
+                lengths, empty = (21, 29, 14), 5
+                total = sum(lengths)
+                q = torch.randn(
+                    1, n_heads, total, head_dim, device = device, dtype = dtype, generator = generator
+                )
+                k, v = (
+                    torch.randn(
+                        1,
+                        n_kv_heads,
+                        total,
+                        head_dim,
+                        device = device,
+                        dtype = dtype,
+                        generator = generator,
+                    )
+                    for _ in range(2)
+                )
+                grad = torch.randn(
+                    1, total, n_heads, head_dim, device = device, dtype = dtype, generator = generator
+                )
+                offsets = [0]
+                for length in lengths:
+                    offsets.append(offsets[-1] + length)
+                results = []
+                for cu, longest in ((offsets, max(lengths)), (offsets + [total] * empty, total)):
+                    cu = torch.tensor(cu, dtype = torch.int32, device = device)
+                    leaves = [t.detach().requires_grad_() for t in (q, k, v)]
+                    out = _flash_varlen(*leaves, cu, longest, head_dim**-0.5, window)
+                    results.append((out, *torch.autograd.grad(out, leaves, grad)))
+                ok = all(torch.equal(a, b) for a, b in zip(*results))
+            except Exception:
+                ok = False
+        _PACKED_STATIC_OK[key] = ok
+    return _PACKED_STATIC_OK[key]
+
+
+def _packed_static_kernel(layer, hidden_states):
+    attention = getattr(layer, "self_attn", None)
+    config = getattr(attention, "config", None)
+    dims = None if config is None else _packed_attention_dims(attention, config)
+    if dims is None:
+        return False
+    head_dim, n_heads, n_kv_heads, window = dims
     index, impl = hidden_states.device.index, active_flash_impl()
-    if all(
+    return all(
         _packed_varlen_ok_eager(index, hidden_states.dtype, head_dim, n_heads, n_kv_heads, w, impl)
+        and _packed_static_ok_eager(
+            index, hidden_states.dtype, head_dim, n_heads, n_kv_heads, w, impl
+        )
         for w in {None, window}
-    ):
-        return True
-    return window is None and _packed_efficient_ok_eager(
-        index, hidden_states.dtype, head_dim, n_heads, n_kv_heads
     )
+
+
+def _packed_static_layout(total):
+    module = sys.modules.get("unsloth.models._block_compile")
+    layout = getattr(module, "packed_graph_layout", None)
+    try:
+        return bool(layout is not None and layout(total))
+    except Exception:
+        return False
 
 
 def prepare_packed_block(layer, hidden_states, kwargs):
@@ -2298,14 +2564,19 @@ def prepare_packed_block(layer, hidden_states, kwargs):
         or hidden_states.shape[1] < 2
     ):
         return None
-    total = hidden_states.shape[1]
+    shards = _packed_block_shards()
+    # Packed lengths count the whole row, of which a context parallel rank holds one shard.
+    total = hidden_states.shape[1] * max(shards, 1)
     device = hidden_states.device
+    static = shards == 1 and _packed_static_layout(total)
     # The SDPA flash / mem-efficient switches, the efficient opt-in and deterministic mode decide
     # eligibility, so a cache hit must see them too.
     key = (
         seq_lengths,
+        static,
         seq_lengths._version,
         total,
+        shards,
         device,
         type(layer),
         hidden_states.dtype,
@@ -2324,13 +2595,24 @@ def prepare_packed_block(layer, hidden_states, kwargs):
             seq_info = get_packed_info_from_kwargs(kwargs, device)
             if seq_info is not None and sum(packed_segment_lengths(seq_info)) <= total:
                 cu_seqlens, max_seqlen = cover_padded_cu_seqlens(seq_info, total)
+                static = static and _packed_static_kernel(layer, hidden_states)
+                if static:
+                    # Empty documents up to the count bucket; total as max_seqlen (each document attends its own rows).
+                    module = sys.modules["unsloth.models._block_compile"]
+                    docs = cu_seqlens.numel() - 1
+                    pad = module.graph_doc_bucket(docs) - docs
+                    if pad > 0:
+                        cu_seqlens = torch.cat([cu_seqlens, cu_seqlens[-1:].expand(pad)])
+                    max_seqlen = total
+                    PACKED_BLOCK_STATS["static"] += 1
                 attention = layer.self_attn
                 if _VARLEN_INT32_GUARD_DISABLED or not _varlen_backward_overflows_int32(
                     cu_seqlens.numel() - 1,
                     total,
                     attention.__dict__.get(
                         "_unsloth_tp_heads", attention.config.num_attention_heads
-                    ),
+                    )
+                    // shards,
                     attention.head_dim,
                 ):
                     cu_seqlens = cu_seqlens.to(device = device, dtype = torch.int32)
@@ -2339,6 +2621,8 @@ def prepare_packed_block(layer, hidden_states, kwargs):
                     torch._dynamo.maybe_mark_dynamic(cu_seqlens, 0)
                     torch._dynamo.maybe_mark_dynamic(carrier, 0)
                     prepared = (cu_seqlens, carrier)
+                    if static:
+                        _STATIC_PACKED_ROW[0] = weakref.ref(cu_seqlens)
         _PACKED_BLOCK_PREP[0] = (seq_lengths, key[1:], prepared)
     if prepared is None:
         PACKED_BLOCK_STATS["eager"] += 1
@@ -2361,6 +2645,23 @@ def _packed_block_mask(cu_seqlens, total, sliding_window, is_causal, device):
     return mask[None, None]
 
 
+# Ranks must cast alike, so a distributed launch keeps the process-wide answer (every visible card).
+_SHARED_BF16 = distributed_launch()
+
+
+def _bf16_on_device(index):
+    if index is None or _SHARED_BF16:
+        return SUPPORTS_BFLOAT16
+    if index in _BF16_LACKING_DEVICES:
+        return False
+    # torch reports bf16 for every ROCm card, so on HIP only the arch list rules it out.
+    if DEVICE_TYPE == "hip":
+        return True
+    if _BF16_BY_DEVICE is not None:
+        return _BF16_BY_DEVICE.get(index, SUPPORTS_BFLOAT16)
+    return SUPPORTS_BFLOAT16
+
+
 def _downcast_fp32_qkv(Q, K, V):
     """Flash kernels take fp16 / bf16 only: the autocast dtype, else a non-fp32 input's dtype, then clamp."""
     if torch.is_autocast_enabled():
@@ -2371,7 +2672,7 @@ def _downcast_fp32_qkv(Q, K, V):
     else:
         dtype = next((d for d in (Q.dtype, K.dtype, V.dtype) if d != torch.float32), None)
     if dtype not in (torch.float16, torch.bfloat16):
-        dtype = torch.bfloat16 if SUPPORTS_BFLOAT16 else torch.float16
+        dtype = torch.bfloat16 if _bf16_on_device(Q.device.index) else torch.float16
     return Q.to(dtype), K.to(dtype), V.to(dtype)
 
 
@@ -2461,7 +2762,48 @@ def run_attention(
             K,
             V,
         )
+    if _ROCM_SDPA_GUARD and manager is None:
+        out = _rocm_tiled(config, context, Q, K, V)
+        if out is not None:
+            return out
     return _run_attention(config = config, context = context, Q = Q, K = K, V = V)
+
+
+def _rocm_tiled(config, context, Q, K, V):
+    """Eager causal calls on Radeon cards: Unsloth's own kernel, or None for the usual route."""
+    sdpa_kwargs = config.sdpa_kwargs or {}
+    if (
+        config.backend != SDPA
+        or _compiling()
+        or not context.is_causal
+        or context.prefix_seg_info is not None
+        or isinstance(context.seq_info, PackedVarlen)
+        or context.kv_seq_len != context.q_len
+        or set(sdpa_kwargs) - {"scale", "dropout_p"}
+        or sdpa_kwargs.get("dropout_p")
+        or _configured_softcap(config)
+    ):
+        return None
+    from ..kernels.rocm_attention import rocm_tiled_attention
+
+    cu_seqlens, mask = None, context.attention_mask
+    if mask is not None and (
+        not isinstance(mask, Tensor) or mask.requires_grad or context.seq_info is not None
+    ):
+        return None
+    if context.seq_info is not None:
+        if Q.shape[0] != 1:
+            return None
+        cu_seqlens = cover_padded_cu_seqlens(context.seq_info, Q.shape[-2])[0].to(Q.device)
+    return rocm_tiled_attention(
+        Q,
+        K,
+        V,
+        cu_seqlens = cu_seqlens,
+        attention_mask = mask,
+        sliding_window = context.sliding_window,
+        scale = sdpa_kwargs.get("scale"),
+    )
 
 
 def _run_attention_as(traced, config, context, Q, K, V):
@@ -3191,10 +3533,9 @@ def _install_rocm_sdpa_guard():
     def guarded(*args, **kwargs):
         query = args[0] if args else kwargs.get("query")
         if isinstance(query, Tensor) and query.is_cuda:
-            backends = _CUDNN_FREE_BACKENDS[_rocm_sdpa_index(query.device.index)]
-            if backends is not None:
-                with _sdpa_kernel(backends):
-                    return original(*args, **kwargs)
+            index = _rocm_sdpa_index(query.device.index)
+            if _CUDNN_FREE_BACKENDS[index] is not None:
+                return _rocm_guarded_sdpa(original, index, args, kwargs)
         return original(*args, **kwargs)
 
     guarded.__wrapped__ = original

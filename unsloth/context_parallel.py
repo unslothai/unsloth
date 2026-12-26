@@ -164,6 +164,12 @@ def ulysses_packing_blocker(model, model_types = ()) -> Optional[str]:
                 return _ULYSSES_HYBRID_PACKING_MODEL_TYPES[model_type]
             if model_type in INKLING2_MODEL_TYPES:
                 return INKLING2_MODEL_TYPES[model_type]
+            if model_type in QWEN4_MODEL_TYPES:
+                return QWEN4_MODEL_TYPES[model_type]
+            if model_type in NEMOCHONK_MODEL_TYPES:
+                return NEMOCHONK_MODEL_TYPES[model_type]
+            if model_type in DEEPSEEK_V41_MODEL_TYPES:
+                return DEEPSEEK_V41_MODEL_TYPES[model_type]
         return None
     for module in model.modules():
         if (
@@ -171,6 +177,10 @@ def ulysses_packing_blocker(model, model_types = ()) -> Optional[str]:
             or is_ulysses_kimi_delta(module)
             or is_ulysses_lightning(module)
             or is_ulysses_inkling2_attention(module)
+            or is_ulysses_qwen4_attention(module)
+            or is_ulysses_qwen4_table_layer(module)
+            or is_ulysses_nemochonk_attention(module)
+            or is_deepseek_v41_attention(module)
         ):
             return type(module).__name__
     return None
@@ -429,11 +439,35 @@ from .utils.ulysses_deepseek import (
     DEEPSEEK_ULYSSES_ATTENTION_CLASSES,
     wrap_deepseek_attention_forward,
 )
+from .utils.ulysses_deepseek_v41 import (
+    DEEPSEEK_V41_LAYER_TYPES,
+    DEEPSEEK_V41_MODEL_TYPES,
+    deepseek_v41_group_tokens,
+    is_deepseek_v41_attention,
+    is_deepseek_v41_text_model,
+    wrap_deepseek_v41_attention_forward,
+    wrap_deepseek_v41_text_model,
+)
+from .utils.ulysses_nemochonk import (
+    NEMOCHONK_MODEL_TYPES,
+    check_nemochonk_heads,
+    is_ulysses_nemochonk_attention,
+    wrap_nemochonk_attention_forward,
+)
+from .utils.ulysses_qwen4 import (
+    QWEN4_LAYER_TYPES,
+    QWEN4_MODEL_TYPES,
+    is_ulysses_qwen4_attention,
+    is_ulysses_qwen4_table_layer,
+    wrap_qwen4_attention_forward,
+    wrap_qwen4_table_layer,
+)
 from .utils.ulysses_hybrid import (
     GATED_DELTA_ATTENTION_CLASSES,
     check_ulysses_mixer_heads,
     install_hf_attention_wrapper,
     is_hf_registry_attention,
+    is_ulysses_gated_delta,
     is_ulysses_mixer,
     wrap_ulysses_mixer_forward,
 )
@@ -441,6 +475,14 @@ from .utils.ulysses_hybrid import (
 # Inkling 2: sliding window / full attention with relative bias and sinks (utils/ulysses_inkling2.py).
 _ULYSSES_OWN_MASK_LAYER_TYPES.update(
     {model_type: INKLING2_LAYER_TYPES for model_type in INKLING2_MODEL_TYPES}
+)
+# DeepSeek-V4.1: its own window (utils/ulysses_deepseek_v41.py).
+_ULYSSES_OWN_MASK_LAYER_TYPES.update(
+    {model_type: DEEPSEEK_V41_LAYER_TYPES for model_type in DEEPSEEK_V41_MODEL_TYPES}
+)
+# Qwen4: the indexer's own mask (utils/ulysses_qwen4.py).
+_ULYSSES_OWN_MASK_LAYER_TYPES.update(
+    {model_type: QWEN4_LAYER_TYPES for model_type in QWEN4_MODEL_TYPES}
 )
 
 # shift_labels is built before sharding so each shard's last token keeps its next-token target.
@@ -527,7 +569,12 @@ _INSTALLED_PARALLELISM_CONFIG = []
 
 def _stateful_mixers(model) -> list:
     from .utils.packing import _iter_stateful_mixers
-    return _iter_stateful_mixers(model) if isinstance(model, torch.nn.Module) else []
+    if not isinstance(model, torch.nn.Module):
+        return []
+    # Qwen4's n-gram table layers get the tokens and states before their shard: no scan to split.
+    return [
+        (m, kind) for m, kind in _iter_stateful_mixers(model) if not is_ulysses_qwen4_table_layer(m)
+    ]
 
 
 def _positions_restart(position_ids, attention_mask) -> bool:
@@ -610,7 +657,9 @@ def _cp_router_aux_target(model):
     """(globals, original load_balancing_loss_func) of the CausalLM forward, or None."""
     if not _cp_router_aux_enabled():
         return None
-    inner = _causal_lm(model)
+    from .models.moe_router_aux import _router_loss_owner
+
+    inner = _router_loss_owner(model)
     config = getattr(inner, "config", None)
     text = getattr(config, "text_config", None) or config
     family = str(getattr(text, "model_type", "") or "").removesuffix("_text")
@@ -623,8 +672,11 @@ def _cp_router_aux_target(model):
         return None
     original = scope.get("load_balancing_loss_func")
     original = getattr(original, "_unsloth_cp_original", original)
-    num_experts = getattr(inner, "num_experts", None)
-    top_k = getattr(inner, "num_experts_per_tok", None)
+    # Vision language classes read them from the text config at each forward.
+    num_experts = getattr(inner, "num_experts", None) or getattr(text, "num_experts", None)
+    top_k = getattr(inner, "num_experts_per_tok", None) or getattr(
+        text, "num_experts_per_tok", None
+    )
     if not callable(original) or not isinstance(num_experts, int) or not isinstance(top_k, int):
         return None
     from .models.pp_native import _statistics_match_transformers
@@ -707,6 +759,13 @@ def _cp_load_balancing_loss(original):
                 "the auxiliary loss (router_aux_loss_coef = 0.0 in SFTConfig)."
             )
         rows = gate_logits[0].shape[0]
+        if manager.router_aux_full_mask and attention_mask is not None:
+            # DPO shards inside the decoder: the CausalLM, which calls this, still holds the mask of the whole rows.
+            pad = (-attention_mask.shape[1]) % (manager.size * manager.align)
+            attention_mask = torch.nn.functional.pad(attention_mask, (0, pad))
+            attention_mask = attention_mask.chunk(manager.size, dim = 1)[
+                manager.mesh.get_local_rank()
+            ]
         if attention_mask is not None and (
             not isinstance(attention_mask, torch.Tensor)
             or attention_mask.dim() != 2
@@ -736,9 +795,10 @@ def _cp_load_balancing_loss(original):
 
 def _router_aux_scale(trainer, size: int) -> float:
     """Zoo's forward and TRL >= 1.15 already average peers; a plain forward would count it per peer: 1 / cp."""
+    from .models.moe_router_aux import _router_loss_owner
     from .models.pp_env import _compute_loss_adds_router_aux
 
-    inner = _causal_lm(getattr(trainer, "model", None))
+    inner = _router_loss_owner(getattr(trainer, "model", None))
     if inner is not None and any(
         "unsloth_ga_scale_aux_loss" in fn.__code__.co_names for fn in _forward_functions(inner)
     ):
@@ -749,8 +809,31 @@ def _router_aux_scale(trainer, size: int) -> float:
     return 1.0 / size
 
 
-def _install_cp_router_aux(trainer, manager) -> None:
-    """Under Ulysses cp, form the router aux loss over the cp group; no-op otherwise."""
+def _install_in_local_import(model, rl: bool = False) -> None:
+    """TRL's chunked loss forward imports Mixtral's load_balancing_loss_func inside its body: on that forward each
+    shard would form a router loss of its own tokens (a mean of shard losses, not the loss of the whole rows).
+    ``rl``: DPO always takes that forward, and models/rl.py may wrap it, so it is not looked for."""
+    from .models.moe_router_aux import _router_loss_owner
+
+    name = "load_balancing_loss_func"
+    if rl or any(
+        name in fn.__code__.co_names and name not in fn.__globals__
+        for fn in _forward_functions(_router_loss_owner(model))
+    ):
+        from transformers.models.mixtral import modeling_mixtral
+        if not hasattr(modeling_mixtral.load_balancing_loss_func, "_unsloth_cp_original"):
+            modeling_mixtral.load_balancing_loss_func = _cp_load_balancing_loss(
+                modeling_mixtral.load_balancing_loss_func
+            )
+
+
+def _install_cp_router_aux(
+    trainer,
+    manager,
+    rl: bool = False,
+) -> None:
+    """Under Ulysses cp, form the router aux loss over the cp group; no-op otherwise. ``rl``: every peer of a DPO
+    step holds the whole loss, so the auxiliary loss counts whole on each."""
     if not getattr(trainer, "_unsloth_cp_router_aux", False):
         return
     target = _cp_router_aux_target(getattr(trainer, "model", None))
@@ -759,7 +842,9 @@ def _install_cp_router_aux(trainer, manager) -> None:
     scope, original = target
     if getattr(scope.get("load_balancing_loss_func"), "_unsloth_cp_original", None) is not original:
         scope["load_balancing_loss_func"] = _cp_load_balancing_loss(original)
-    manager.router_aux_scale = _router_aux_scale(trainer, manager.size)
+    _install_in_local_import(getattr(trainer, "model", None), rl)
+    manager.router_aux_scale = 1.0 if rl else _router_aux_scale(trainer, manager.size)
+    manager.router_aux_full_mask = rl
 
 
 def _runs_every_expert(block) -> bool:
@@ -938,12 +1023,19 @@ def _supports_context_parallel(
         return False
     if _inkling2_model(model):
         return _inkling2_ulysses_ready(model)
+    modules = _attention_modules(model)
+    if modules and all(
+        is_ulysses_nemochonk_attention(m) or is_deepseek_v41_attention(m) for m in modules
+    ):
+        return True
     mixers = _stateful_mixers(model)
     if mixers:
         # Hybrids: the family-specific linear attention forwards, and their HF full attention layers.
         # Kimi-Linear names its delta attention layers self_attn too; its MLA layers are generic HF attention.
         return all(is_ulysses_mixer(m) for m, _ in mixers) and all(
-            type(m).__name__ in GATED_DELTA_ATTENTION_CLASSES or is_hf_registry_attention(m)
+            type(m).__name__ in GATED_DELTA_ATTENTION_CLASSES
+            or is_ulysses_qwen4_attention(m)
+            or is_hf_registry_attention(m)
             for m in _attention_modules(model)
             if not is_ulysses_mixer(m)
         )
@@ -1034,9 +1126,11 @@ def _decoder_layer_pre_forward_hook(_module, module_args, module_kwargs):
 class ContextParallelManager:
     backend = "ring"
     rotate_method = "allgather"
+    align = 1  # a Ulysses shard holds a multiple of this many tokens
     router_aux_scale = (
         None  # set by _install_cp_router_aux: the router aux loss is formed over the cp group
     )
+    router_aux_full_mask = False
     in_training_step = (
         False  # inside Trainer.training_step (the loss there is multiplied by the world size)
     )
@@ -1049,6 +1143,9 @@ class ContextParallelManager:
         fsdp2: bool = False,
         layout = None,
     ):
+        if backend == "ulysses":
+            from .models._block_compile import pin_compile_on_one_rank
+            pin_compile_on_one_rank()
         self.size = size
         self.backend = backend
         self.rotate_method = rotate_method
@@ -1091,6 +1188,7 @@ class ContextParallelManager:
             # Caller padding counts as expert usage in one process, so the mixers keep its activations.
             self._match_caller_padding = True
         if self.backend == "ulysses":
+            self.align = deepseek_v41_group_tokens(model)
             media = _media_language_models(model) if _media_cp_enabled() else []
             for module in media:
                 if not getattr(module, "_unsloth_cp_media_hooked", False):
@@ -1119,6 +1217,23 @@ class ContextParallelManager:
                     continue
                 if name.endswith("self_attn") and is_ulysses_inkling2_attention(module):
                     wrap_inkling2_attention_forward(module, get_cp_manager)
+                elif name.endswith("self_attn") and is_ulysses_nemochonk_attention(module):
+                    wrap_nemochonk_attention_forward(module, get_cp_manager)
+                    _ddp_ignore_indexer(model, name, module)
+                    _keep_layer_out_of_block_compile(model, name)
+                elif is_deepseek_v41_text_model(module):
+                    wrap_deepseek_v41_text_model(module, get_cp_manager)
+                elif name.endswith("self_attn") and is_deepseek_v41_attention(module):
+                    wrap_deepseek_v41_attention_forward(module, get_cp_manager)
+                    _ddp_ignore_indexer(model, name, module)
+                    _keep_layer_out_of_block_compile(model, name)
+                elif is_ulysses_qwen4_table_layer(module):
+                    wrap_qwen4_table_layer(module, get_cp_manager)
+                    _keep_layer_out_of_block_compile(model, name)
+                elif name.endswith("self_attn") and is_ulysses_qwen4_attention(module):
+                    wrap_qwen4_attention_forward(module, get_cp_manager)
+                    _ddp_ignore_indexer(model, name, module)
+                    _keep_layer_out_of_block_compile(model, name)
                 elif (
                     name.endswith("self_attn")
                     and type(module).__name__ in DEEPSEEK_ULYSSES_ATTENTION_CLASSES
@@ -1234,7 +1349,7 @@ class ContextParallelManager:
             from .utils.packing import mask_packed_boundary_labels
             labels = mask_packed_boundary_labels(labels, packed_seq_lengths)
             inputs["shift_labels"] = F.pad(labels, (0, 1), value = -100)[:, 1:].contiguous()
-        pad = (-seq_len) % (self.size if ulysses else 2 * self.size)
+        pad = (-seq_len) % (self.size * self.align if ulysses else 2 * self.size)
         padded = self.__dict__.get("_padded_input_ids")
         prepared = not pad and padded is not None and padded[0]() is input_ids
         # Before alignment padding and sharding: LongRoPE picks its factors from the caller's positions.
@@ -1361,6 +1476,7 @@ class ContextParallelManager:
         # Contiguous shards; packed_seq_lengths stays global.
         rank = self.mesh.get_local_rank()
         self.full_position_ids = inputs.get("position_ids")  # RoPE / DeepSeek compressor positions
+        self.full_attention_mask = inputs.get("attention_mask")  # Qwen4 indexer
         self._note_caller_padding(inputs.get("attention_mask"))
         real = self._real_tokens(inputs.get("input_ids"))
         if real is not None:
@@ -1403,6 +1519,7 @@ class ContextParallelManager:
             _ACTIVE_MANAGER = previous
             self.packed_seq_lengths = None
             self.full_position_ids = None
+            self.full_attention_mask = None
             self._media_shard = None
 
     @contextlib.contextmanager
@@ -2113,7 +2230,7 @@ def _refuse_router_aux_loss_after_init(
     """TRL's SFTTrainer / DPOTrainer set output_router_logits on the config inside their __init__ (from the
     architecture's router_aux_loss_coef unless router_aux_loss_coef = 0.0). A load balancing loss computed per
     sequence shard is not the one-process objective; this catches what the pre-init registry check predicted.
-    SFT on a family _cp_load_balancing_loss covers under Ulysses (no tp / pp) is marked for it instead."""
+    SFT and DPO on a family _cp_load_balancing_loss covers under Ulysses (no tp / pp) are marked for it instead."""
     from .parallel_capabilities import Query, _moe, check
 
     model = getattr(trainer, "model", None)
@@ -2124,7 +2241,7 @@ def _refuse_router_aux_loss_after_init(
         return
     layout = _composed_layout(size)
     if (
-        not rl
+        (not rl or hasattr(trainer, "aux_loss_enabled"))
         and backend == "ulysses"
         and (layout is None or (layout.tp == 1 and layout.pp == 1))
         and _cp_router_aux_target(model) is not None
@@ -2180,6 +2297,18 @@ def _ngram_table_blocker(config) -> Optional[str]:
     return None
 
 
+def _ngram_tables_take_a_shard(model) -> bool:
+    """Every n-gram table layer gets the tokens before its shard (utils/ulysses_qwen4.py, ulysses_deepseek_v41.py)."""
+    if any(is_deepseek_v41_text_model(m) for m in _modules(model)):
+        return True
+    tables = [m for m in _modules(model) if type(m).__name__.endswith("PLELayer")]
+    return bool(tables) and all(is_ulysses_qwen4_table_layer(m) for m in tables)
+
+
+def _modules(model):
+    return model.modules() if isinstance(model, torch.nn.Module) else ()
+
+
 def _check_cp_model(
     model,
     size: int,
@@ -2189,17 +2318,13 @@ def _check_cp_model(
 ) -> None:
     model_config = getattr(model, "config", None)
     table = _ngram_table_blocker(model_config)
-    if table is not None:
+    if table is not None and not _ngram_tables_take_a_shard(model):
         raise NotImplementedError(
             f"Unsloth: context parallelism does not support n-gram lookup tables ({table}): their hashes read "
             "the tokens before each position, which a sequence shard boundary would cut off."
         )
-    # DPO / GRPO (allow_hybrids False) use the Llama-style rule; generic hooks are unverified.
     generic = (
-        allow_hybrids
-        and backend == "ulysses"
-        and not _uses_unsloth_attention(model)
-        and _generic_hf_attention(model)
+        backend == "ulysses" and not _uses_unsloth_attention(model) and _generic_hf_attention(model)
     )
     unsupported = _unsupported_attention(model_config, backend, generic = generic)
     if unsupported is not None:
@@ -2209,9 +2334,12 @@ def _check_cp_model(
     if backend == "ulysses":
         # Every rank raises here, before any collective.
         _ulysses_head_plans(model, size, tp, padded = _pads_ulysses_heads(model))
-    if _stateful_mixers(model) and not allow_hybrids:
+        if isinstance(model, torch.nn.Module):
+            check_nemochonk_heads(model, size)
+    if not allow_hybrids and not all(is_ulysses_gated_delta(m) for m, _ in _stateful_mixers(model)):
         raise NotImplementedError(
-            "Unsloth: DPO / GRPO context parallelism does not support linear attention hybrids yet."
+            "Unsloth: this model trains with SFTTrainer under context parallelism, but not yet with DPO or GRPO: "
+            "of the linear attention hybrids only the Gated DeltaNet ones do."
         )
     _check_stateful_mixers(model, backend, size)
     blocker = _hybrid_config_blocker(model) if _stateful_mixers(model) else None
@@ -2225,17 +2353,13 @@ def _check_cp_model(
         raise NotImplementedError(
             f"Unsloth: Ulysses context parallelism does not support {blocker}."
         )
-    if not allow_hybrids and (
-        _uses_unsloth_attention(model)
+    if (
+        not allow_hybrids
+        and _uses_unsloth_attention(model)
         and not _uses_unsloth_attention(model, rl = True)
-        or not _uses_unsloth_attention(model)
-        and _generic_hf_attention(model)
     ):
-        # Fast forwards not declared for RL (Mistral, Granite, Cohere) and generic HF attention: SFTTrainer only.
         raise NotImplementedError(
-            "Unsloth: DPO / GRPO context parallelism supports Unsloth's Llama-style and Qwen3 attention only; "
-            "Unsloth's Mistral / Granite / Cohere attention and generic Ulysses on other Hugging Face attention "
-            "models are verified for SFTTrainer."
+            "Unsloth: this model trains with SFTTrainer under context parallelism, but not yet with DPO or GRPO."
         )
     if not _supports_context_parallel(model, backend):
         raise NotImplementedError(
@@ -2791,6 +2915,15 @@ def _rl_decoder_pre_hook(module, args, kwargs):
     for key in ("prefix_seg_info", "output_attentions"):
         if kwargs.get(key):
             raise NotImplementedError(f"Unsloth: context parallelism does not support {key}.")
+    media = _multimodal_inputs(kwargs)
+    if media:
+        raise NotImplementedError(
+            "Unsloth: DPO / GRPO context parallelism trains on text rows only, not on batches with image / video "
+            f"inputs ({', '.join(media)})."
+        )
+    for name in _MEDIA_ROW_BUFFERS:
+        if kwargs.get(name) is not None:
+            kwargs[name] = None  # no media rows: every token is text
     batch = {
         name: kwargs.get(name)
         for name in ("input_ids", "attention_mask", "position_ids", "packed_seq_lengths")
@@ -2802,6 +2935,9 @@ def _rl_decoder_pre_hook(module, args, kwargs):
         if batch.get(name) is not None:
             # Fresh in the ambient grad / inference mode: a shard view keeps its base's inference flag.
             kwargs[name] = batch[name].clone()
+    if module._unsloth_cp_rl_takes_use_cache:
+        # Without checkpointing GRPO leaves the config's use_cache on, and the decoder would build a cache.
+        kwargs["use_cache"] = False
     # Validated right padding needs no mask under Ulysses since attention drops it anyway; a shard
     # mask differs per peer (only the last holds padding) and recompiles blocks on that rank.
     if "attention_mask" in kwargs:
@@ -3215,21 +3351,30 @@ def _rl_decoder_post_hook(module, args, kwargs, output):
 
 
 def _decoders(model):
-    # The text decoder of each CausalLM (its embed_tokens + layers), under any PEFT / DDP wrapping.
-    found = []
-    for name, module in model.named_modules():
+    # The text decoder of each CausalLM (its embed_tokens + layers), under any PEFT / DDP wrapping. A vision
+    # language model hands that decoder inputs_embeds: there it is the module around it that takes the input_ids.
+    found, modules = [], dict(model.named_modules())
+    for name, module in modules.items():
         if hasattr(module, "embed_tokens") and hasattr(module, "layers"):
-            if not any(name.startswith(prefix + ".") for prefix, _ in found):
-                found.append((name, module))
+            if any(name.startswith(prefix + ".") for prefix, _ in found):
+                continue
+            parent, _, leaf = name.rpartition(".")
+            owner = modules.get(parent)
+            if leaf == "language_model" and owner is not None and not hasattr(owner, "lm_head"):
+                name, module = parent, owner
+            found.append((name, module))
     return [module for _, module in found]
 
 
 def attach_rl_hooks(manager, model) -> None:
+    from .import_fixes import _accepts_keyword
+
     decoders = _decoders(model)
     if not decoders:
         raise NotImplementedError("Unsloth: context parallelism could not find the text decoder.")
     for decoder in decoders:
         decoder._unsloth_cp_rl_manager = manager
+        decoder._unsloth_cp_rl_takes_use_cache = _accepts_keyword(decoder.forward, "use_cache")
         decoder._unsloth_cp_rl_stack = []
         if not getattr(decoder, "_unsloth_cp_rl_hooked", False):
             decoder.register_forward_pre_hook(_rl_decoder_pre_hook, with_kwargs = True)
@@ -3273,12 +3418,22 @@ class _OnDevice:
     def __init__(self, tensor):
         self.tensor, self.on_accelerator = tensor.cpu(), tensor.device.type != "cpu"
         self.inference = tensor.is_inference()
+        attrs = getattr(tensor, "__dict__", None)
+        self.attrs = (
+            {k: v for k, v in attrs.items() if isinstance(v, (bool, int, float, str, type(None)))}
+            if attrs
+            else None
+        )
 
     def restore(self, device):
         # Peers copy the root's inference mode; a mismatch makes compiled forwards recompile.
         with torch.inference_mode(self.inference):
             tensor = self.tensor.to(device) if self.on_accelerator else self.tensor
-            return tensor.clone() if self.inference and not tensor.is_inference() else tensor
+            if self.inference and not tensor.is_inference():
+                tensor = tensor.clone()
+            if self.attrs:
+                tensor.__dict__.update(self.attrs)
+            return tensor
 
 
 def _broadcast_from_group_root(obj, manager, device):
@@ -3749,6 +3904,7 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         if "_unsloth_cp_bound_methods" not in self.__dict__:
             _bind_instance_methods(self, cp_methods)
         attach_rl_hooks(manager, self.model)
+        _install_cp_router_aux(self, manager, rl = True)
         if kind == "grpo_trainer":
             # CP peers are contiguous ranks holding the same rollouts, so TRL's world gathers see each row
             # size times: count it once and score it with the group root's rewards, as tensor parallel does.
@@ -3824,11 +3980,14 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             # Each peer generates its own share, so the gathers inside _generate see every row once.
             copies = self.accelerator.__dict__.get(_ROLLOUT_COPIES)
             self.accelerator.__dict__[_ROLLOUT_COPIES] = 1
+            row_tools = getattr(self, "_unsloth_batch_tools", None)
+            self._unsloth_batch_tools = row_tools and row_tools[share]
             try:
                 with _manager_scope(None):
                     result = originals["_generate"](self, prompts[share], *args, **kwargs)
             finally:
                 self.accelerator.__dict__[_ROLLOUT_COPIES] = copies
+                self._unsloth_batch_tools = row_tools
             sizes = [share.stop - share.start] * manager.size
             merged = _gather_generation_shares(result, manager, device, sizes)
             if _all_processes_agree(merged is not _UNMERGEABLE, device):
@@ -3852,7 +4011,16 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         if manager is None:
             return inputs
         # TRL shuffles the scored batch with the process RNG; peers must hold the same rows in the same order.
-        return _broadcast_from_group_root(inputs, manager, self.accelerator.device)
+        synced = _broadcast_from_group_root(inputs, manager, self.accelerator.device)
+        # Keep the synced dict in _buffered_inputs so in-place writes from compute_loss (e.g. stored
+        # old_per_token_logps across num_iterations > 1) persist for later iterations over this batch.
+        buffered = getattr(self, "_buffered_inputs", None)
+        if isinstance(buffered, list):
+            for idx, item in enumerate(buffered):
+                if item is inputs:
+                    buffered[idx] = synced
+                    break
+        return synced
 
     @functools.wraps(originals["_get_train_sampler"])
     def patched_train_sampler(self, *args, **kwargs):

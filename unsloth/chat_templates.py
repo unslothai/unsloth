@@ -37,7 +37,7 @@ import json
 import os
 import shutil
 import re
-from .ollama_template_mappers import OLLAMA_TEMPLATES, _format_ollama_system_line
+from .ollama_template_mappers import OLLAMA_TEMPLATES, _format_ollama_system_line, _ollama_turn_format
 from .tokenizers_v1 import enable_tokenizers_v1
 from .tokenizers_compat import has_rust_backend
 try:
@@ -1458,344 +1458,25 @@ CHAT_TEMPLATES["gemma4"] = (gemma4_template, gemma4_template_eos_token, False, g
 DEFAULT_SYSTEM_MESSAGE["gemma4"] = None
 
 # Gemma-4 thinking template
-gemma4_thinking_template = \
-"""{%- macro format_parameters(properties, required, filter_keys=false) -%}
-    {%- set standard_keys = ['description', 'type', 'properties', 'required', 'nullable'] -%}
-    {%- set ns = namespace(found_first=false) -%}
-    {%- for key, value in properties | dictsort -%}
-        {%- set add_comma = false -%}
-        {%- if not filter_keys or key not in standard_keys -%}
-            {%- if ns.found_first %},{% endif -%}
-            {%- set ns.found_first = true -%}
-            {{ key }}:{
-            {%- if value['description'] -%}
-                description:<|"|>{{ value['description'] }}<|"|>
-                {%- set add_comma = true -%}
-            {%- endif -%}
-            {%- if value['type'] | upper == 'STRING' -%}
-                {%- if value['enum'] -%}
-                    {%- if add_comma %},{%- else -%} {%- set add_comma = true -%} {% endif -%}
-                    enum:{{ format_argument(value['enum']) }}
-                {%- endif -%}
-            {%- elif value['type'] | upper == 'ARRAY' -%}
-                {%- if value['items'] is mapping and value['items'] -%}
-                    {%- if add_comma %},{%- else -%} {%- set add_comma = true -%} {% endif -%}
-                    items:{
-                    {%- set ns_items = namespace(found_first=false) -%}
-                    {%- for item_key, item_value in value['items'] | dictsort -%}
-                        {%- if item_value is not none -%}
-                            {%- if ns_items.found_first %},{% endif -%}
-                            {%- set ns_items.found_first = true -%}
-                            {%- if item_key == 'properties' -%}
-                                properties:{
-                                {%- if item_value is mapping -%}
-                                    {{- format_parameters(item_value, value['items']['required'] | default([])) -}}
-                                {%- endif -%}
-                                }
-                            {%- elif item_key == 'required' -%}
-                                required:[
-                                {%- for req_item in item_value -%}
-                                    <|"|>{{- req_item -}}<|"|>
-                                    {%- if not loop.last %},{% endif -%}
-                                {%- endfor -%}
-                                ]
-                            {%- elif item_key == 'type' -%}
-                                {%- if item_value is string -%}
-                                    type:{{ format_argument(item_value | upper) }}
-                                {%- else -%}
-                                    type:{{ format_argument(item_value | map('upper') | list) }}
-                                {%- endif -%}
-                            {%- else -%}
-                                {{ item_key }}:{{ format_argument(item_value) }}
-                            {%- endif -%}
-                        {%- endif -%}
-                    {%- endfor -%}
-                    }
-                {%- endif -%}
-            {%- endif -%}
-            {%- if value['nullable'] %}
-                {%- if add_comma %},{%- else -%} {%- set add_comma = true -%} {% endif -%}
-                nullable:true
-            {%- endif -%}
-            {%- if value['type'] | upper == 'OBJECT' -%}
-                {%- if value['properties'] is defined and value['properties'] is mapping -%}
-                    {%- if add_comma %},{%- else -%} {%- set add_comma = true -%} {% endif -%}
-                    properties:{
-                    {{- format_parameters(value['properties'], value['required'] | default([])) -}}
-                    }
-                {%- elif value is mapping -%}
-                    {%- if add_comma %},{%- else -%} {%- set add_comma = true -%} {% endif -%}
-                    properties:{
-                    {{- format_parameters(value, value['required'] | default([]), filter_keys=true) -}}
-                    }
-                {%- endif -%}
-                {%- if value['required'] -%}
-                    {%- if add_comma %},{%- else -%} {%- set add_comma = true -%} {% endif -%}
-                    required:[
-                    {%- for item in value['required'] | default([]) -%}
-                        <|"|>{{- item -}}<|"|>
-                        {%- if not loop.last %},{% endif -%}
-                    {%- endfor -%}
-                    ]
-                {%- endif -%}
-            {%- endif -%}
-            {%- if add_comma %},{%- else -%} {%- set add_comma = true -%} {% endif -%}
-            type:<|"|>{{ value['type'] | upper }}<|"|>}
-        {%- endif -%}
-    {%- endfor -%}
-{%- endmacro -%}
-{%- macro format_function_declaration(tool_data) -%}
-    declaration:{{- tool_data['function']['name'] -}}{description:<|"|>{{- tool_data['function']['description'] -}}<|"|>
-    {%- set params = tool_data['function']['parameters'] -%}
-    {%- if params -%}
-        ,parameters:{
-        {%- if params['properties'] -%}
-            properties:{ {{- format_parameters(params['properties'], params['required']) -}} },
-        {%- endif -%}
-        {%- if params['required'] -%}
-            required:[
-            {%- for item in params['required'] -%}
-                <|"|>{{- item -}}<|"|>
-                {{- ',' if not loop.last -}}
-            {%- endfor -%}
-            ],
-        {%- endif -%}
-        {%- if params['type'] -%}
-            type:<|"|>{{- params['type'] | upper -}}<|"|>}
-        {%- endif -%}
-    {%- endif -%}
-    {%- if 'response' in tool_data['function'] -%}
-        {%- set response_declaration = tool_data['function']['response'] -%}
-        ,response:{
-        {%- if response_declaration['description'] -%}
-            description:<|"|>{{- response_declaration['description'] -}}<|"|>,
-        {%- endif -%}
-        {%- if response_declaration['type'] | upper == 'OBJECT' -%}
-            type:<|"|>{{- response_declaration['type'] | upper -}}<|"|>}
-        {%- endif -%}
-    {%- endif -%}
-    }
-{%- endmacro -%}
-{%- macro format_argument(argument, escape_keys=True) -%}
-    {%- if argument is none -%}
-        {{- 'null' -}}
-    {%- elif argument is string -%}
-        {{- '<|"|>' + argument + '<|"|>' -}}
-    {%- elif argument is boolean -%}
-        {{- 'true' if argument else 'false' -}}
-    {%- elif argument is mapping -%}
-        {{- '{' -}}
-        {%- set ns = namespace(found_first=false) -%}
-        {%- for key, value in argument | dictsort -%}
-            {%- if ns.found_first %},{% endif -%}
-            {%- set ns.found_first = true -%}
-            {%- if escape_keys -%}
-                {{- '<|"|>' + key + '<|"|>' -}}
-            {%- else -%}
-                {{- key -}}
-            {%- endif -%}
-            :{{- format_argument(value, escape_keys=escape_keys) -}}
-        {%- endfor -%}
-        {{- '}' -}}
-    {%- elif argument is sequence -%}
-        {{- '[' -}}
-        {%- for item in argument -%}
-            {{- format_argument(item, escape_keys=escape_keys) -}}
-            {%- if not loop.last %},{% endif -%}
-        {%- endfor -%}
-        {{- ']' -}}
-    {%- else -%}
-        {{- argument -}}
-    {%- endif -%}
-{%- endmacro -%}
-{%- macro strip_thinking(text) -%}
-    {%- set ns = namespace(result='') -%}
-    {%- for part in text.split('<channel|>') -%}
-        {%- if '<|channel>' in part -%}
-            {%- set ns.result = ns.result + part.split('<|channel>')[0] -%}
-        {%- else -%}
-            {%- set ns.result = ns.result + part -%}
-        {%- endif -%}
-    {%- endfor -%}
-    {{- ns.result | trim -}}
-{%- endmacro -%}
-{%- macro format_tool_response_block(tool_name, response) -%}
-    {{- '<|tool_response>' -}}
-    {%- if response is mapping -%}
-        {{- 'response:' + tool_name + '{' -}}
-        {%- for key, value in response | dictsort -%}
-            {{- key -}}:{{- format_argument(value, escape_keys=False) -}}
-            {%- if not loop.last %},{% endif -%}
-        {%- endfor -%}
-        {{- '}' -}}
-    {%- else -%}
-        {{- 'response:' + tool_name + '{value:' + format_argument(response, escape_keys=False) + '}' -}}
-    {%- endif -%}
-    {{- '<tool_response|>' -}}
-{%- endmacro -%}
-{%- set thinking = enable_thinking is defined and enable_thinking -%}
-{%- set loop_messages = messages -%}
-{%- if messages[0]['role'] in ['system', 'developer'] or thinking or (tools is defined and tools) -%}
-    {{ '<|turn>system\n' }}
-    {%- if thinking -%}
-        {{ '<|think|>\n' }}
-    {%- endif -%}
-    {%- if messages[0]['role'] in ['system', 'developer'] -%}
-        {%- if messages[0]['content'] is string -%}
-            {{ messages[0]['content'] | trim }}
-        {%- elif messages[0]['content'] is sequence -%}
-            {%- for item in messages[0]['content'] -%}
-                {{ item['text'] | trim + ' ' }}
-            {%- endfor -%}
-        {%- endif -%}
-        {%- set loop_messages = messages[1:] -%}
-    {%- endif -%}
-    {%- if tools is defined and tools -%}
-        {%- for tool in tools -%}
-            {{- '<|tool>' + format_function_declaration(tool) | trim + '<tool|>' -}}
-        {%- endfor -%}
-    {%- endif -%}
-    {{ '<turn|>\n' }}
-{%- endif -%}
-{%- set ns_tool = namespace(turns=0, tool_calls=false, tool_response=false) -%}
-{%- set ns_turn = namespace(last_user_idx=-1) -%}
-{%- for m in loop_messages -%}{%- if m['role'] == 'user' -%}{%- set ns_turn.last_user_idx = loop.index0 -%}{%- endif -%}{%- endfor -%}
-{%- for message in loop_messages -%}
-    {%- if message['role'] != 'tool' -%}
-    {%- set continues = message['role'] == 'assistant' and ns_tool.tool_calls -%}
-    {%- if not continues and (message['role'] == 'user') != (ns_tool.turns % 2 == 0) -%}
-        {{ raise_exception("Conversation roles must alternate user/assistant/user/assistant/...") }}
-    {%- endif -%}
-    {%- if (message['role'] == 'assistant') -%}
-        {%- set role = "model" -%}
-    {%- else -%}
-        {%- set role = message['role'] -%}
-    {%- endif -%}
-    {%- if not continues -%}
-        {%- set ns_tool.turns = ns_tool.turns + 1 -%}
-        {{ '<|turn>' + role + '\n' }}
-    {%- endif -%}
-    {%- if role == "model" -%}
-        {%- set thinking_text = message.get('reasoning') or message.get('reasoning_content') -%}
-        {%- if thinking_text and loop.index0 > ns_turn.last_user_idx -%}
-            {{ '<|channel>thought\n' + thinking_text + '\n<channel|>' }}
-        {%- endif -%}
-    {%- endif -%}
-    {%- set ns_tool.tool_calls = message.get('tool_calls') -%}
-    {%- if ns_tool.tool_calls -%}
-        {%- for tool_call in ns_tool.tool_calls -%}
-            {%- set function = tool_call['function'] -%}
-            {{- '<|tool_call>call:' + function['name'] + '{' -}}
-            {%- if function['arguments'] is mapping -%}
-                {%- set ns_args = namespace(found_first=false) -%}
-                {%- for key, value in function['arguments'] | dictsort -%}
-                    {%- if ns_args.found_first %},{% endif -%}
-                    {%- set ns_args.found_first = true -%}
-                    {{- key -}}:{{- format_argument(value, escape_keys=False) -}}
-                {%- endfor -%}
-            {%- elif function['arguments'] is string -%}
-                {%- set argstr = function['arguments'] | trim -%}
-                {%- if argstr[:1] == '{' and argstr[-1:] == '}' -%}
-                    {{- argstr[1:-1] -}}
-                {%- else -%}
-                    {{- function['arguments'] -}}
-                {%- endif -%}
-            {%- endif -%}
-            {{- '}<tool_call|>' -}}
-        {%- endfor -%}
-        {%- set ns_tool.tool_response = false -%}
-        {%- for tool_response in message.get('tool_responses') or [] -%}
-            {{- format_tool_response_block(tool_response['name'] | default('unknown', true), tool_response['response']) -}}
-            {%- set ns_tool.tool_response = true -%}
-        {%- endfor -%}
-        {%- set ns_scan = namespace(stopped=false, next_role=none) -%}
-        {%- for k in range(loop.index0 + 1, loop_messages | length) -%}
-            {%- if ns_scan.stopped -%}
-            {%- elif loop_messages[k]['role'] != 'tool' -%}
-                {%- set ns_scan.stopped = true -%}
-                {%- set ns_scan.next_role = loop_messages[k]['role'] -%}
-            {%- elif not message.get('tool_responses') -%}
-                {%- set follow = loop_messages[k] -%}
-                {%- set ns_tname = namespace(name=follow.get('name') or 'unknown') -%}
-                {%- for tc in ns_tool.tool_calls -%}
-                    {%- if tc.get('id') == follow.get('tool_call_id') -%}
-                        {%- set ns_tname.name = tc['function']['name'] -%}
-                    {%- endif -%}
-                {%- endfor -%}
-                {%- set tool_body = follow.get('content') -%}
-                {%- if tool_body is sequence and tool_body is not string and tool_body is not mapping -%}
-                    {%- set ns_txt = namespace(s='') -%}
-                    {%- for part in tool_body -%}
-                        {%- if part.get('type') == 'text' -%}
-                            {%- set ns_txt.s = ns_txt.s + (part.get('text') | default('')) -%}
-                        {%- endif -%}
-                    {%- endfor -%}
-                    {{- format_tool_response_block(ns_tname.name, ns_txt.s) -}}
-                    {%- for part in tool_body -%}
-                        {%- if part.get('type') in ['image', 'image_url'] -%}
-                            {{- '<|image|>' -}}
-                        {%- elif part.get('type') in ['audio', 'input_audio'] -%}
-                            {{- '<|audio|>' -}}
-                        {%- elif part.get('type') == 'video' -%}
-                            {{- '<|video|>' -}}
-                        {%- endif -%}
-                    {%- endfor -%}
-                {%- else -%}
-                    {{- format_tool_response_block(ns_tname.name, tool_body) -}}
-                {%- endif -%}
-                {%- set ns_tool.tool_response = true -%}
-            {%- endif -%}
-        {%- endfor -%}
-    {%- endif -%}
-    {%- set captured_content -%}
-    {%- if message['content'] is string -%}
-        {%- if role == "model" -%}
-            {{ strip_thinking(message['content']) }}
-        {%- else -%}
-            {{ message['content'] | trim }}
-        {%- endif -%}
-    {%- elif message['content'] is iterable -%}
-        {%- for item in message['content'] -%}
-            {%- if item['type'] == 'audio' -%}
-                {{ '<|audio|>' }}
-            {%- elif item['type'] == 'image' -%}
-                {{ '<|image|>' }}
-            {%- elif item['type'] == 'video' -%}
-                {{ '<|video|>' }}
-            {%- elif item['type'] == 'text' -%}
-                {%- if role == "model" -%}
-                    {{ strip_thinking(item['text']) }}
-                {%- else -%}
-                    {{ item['text'] | trim }}
-                {%- endif -%}
-            {%- endif -%}
-        {%- endfor -%}
-    {%- elif not ns_tool.tool_calls -%}
-        {{ raise_exception("Invalid content type") }}
-    {%- endif -%}
-    {%- endset -%}
-    {{- captured_content -}}
-    {%- if not ns_tool.tool_calls -%}
-        {{ '<turn|>\n' }}
-    {%- elif not ns_tool.tool_response -%}
-        {{- '<|tool_response>' -}}
-    {%- elif ns_scan.next_role != 'assistant' and (captured_content | trim | length > 0 or ns_scan.next_role) -%}
-        {{- '<turn|>\n' -}}
-        {%- set ns_tool.tool_calls = false -%}
-    {%- endif -%}
-    {%- endif -%}
-{%- endfor -%}
-{%- if add_generation_prompt -%}
-    {%- if not ns_tool.tool_calls -%}
-    {{'<|turn>model\n'}}
-    {%- if not thinking -%}
-        {{ '<|channel>thought\n<channel|>' }}
-    {%- endif -%}
-    {%- elif ns_tool.tool_response and thinking -%}
-        {{- '<|channel>thought\n' -}}
-    {%- endif -%}
-{%- endif -%}
-"""
+gemma4_thinking_template = gemma4_template.replace(
+    "{%- set ns_tool = namespace(turns=0, tool_calls=false, tool_response=false) -%}\n{%- for message in loop_messages -%}\n",
+    "{%- for message in loop_messages -%}\n",
+    1,
+).replace(
+    "{%- set ns_turn = namespace(last_user_idx=-1) -%}\n",
+    "{%- set ns_tool = namespace(turns=0, tool_calls=false, tool_response=false) -%}\n{%- set ns_turn = namespace(last_user_idx=-1) -%}\n",
+    1,
+).replace(
+    "    {{'<|turn>model\n'}}\n    {%- elif ns_tool.tool_response",
+    "    {{'<|turn>model\n'}}\n"
+    "    {%- if not thinking -%}\n"
+    "        {{ '<|channel>thought\n<channel|>' }}\n"
+    "    {%- endif -%}\n"
+    "    {%- elif ns_tool.tool_response",
+    1,
+)
+assert gemma4_thinking_template.count("set ns_tool =") == 1
+assert gemma4_thinking_template.index("set ns_tool =") < gemma4_thinking_template.index("set ns_turn =")
 
 CHAT_TEMPLATES["gemma-4-thinking"] = (gemma4_thinking_template, gemma4_template_eos_token, False, gemma4_ollama,)
 DEFAULT_SYSTEM_MESSAGE["gemma-4-thinking"] = None
@@ -2199,186 +1880,7 @@ gptoss_template = \
 {%- endif -%}"""
 
 # Ollama from https://ollama.com/library/gpt-oss
-gptoss_ollama = \
-'''
-FROM {__FILE_LOCATION__}
-TEMPLATE """<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.
-Knowledge cutoff: 2024-06
-Current date: {{ currentDate }}
-{{- if and .IsThinkSet .Think (ne .ThinkLevel "") }}
-
-Reasoning: {{ .ThinkLevel }}
-{{- else if or (not .IsThinkSet) (and .IsThinkSet .Think) }}
-
-Reasoning: medium
-{{- end }}
-
-{{- $hasNonBuiltinTools := false }}
-{{- if .Tools -}}
-{{- $hasBrowserSearch := false }}
-{{- $hasBrowserOpen := false }}
-{{- $hasBrowserFind := false }}
-{{- $hasPython := false }}
-  {{- range .Tools }}
-    {{- if eq .Function.Name "browser.search" -}}{{- $hasBrowserSearch = true -}}
-    {{- else if eq .Function.Name "browser.open" -}}{{- $hasBrowserOpen = true -}}
-    {{- else if eq .Function.Name "browser.find" -}}{{- $hasBrowserFind = true -}}
-    {{- else if eq .Function.Name "python" -}}{{- $hasPython = true -}}
-    {{- else }}{{ $hasNonBuiltinTools = true -}}
-    {{- end }}
-  {{- end }}
-{{- if or $hasBrowserSearch $hasBrowserOpen $hasBrowserFind $hasPython }}
-
-# Tools
-{{- if or $hasBrowserSearch $hasBrowserOpen $hasBrowserFind }}
-
-## browser
-
-// Tool for browsing.
-// The `cursor` appears in brackets before each browsing display: `[{cursor}]`.
-// Cite information from the tool using the following format:
-// `【{cursor}†L{line_start}(-L{line_end})?】`, for example: `【6†L9-L11】` or `【8†L3】`.
-// Do not quote more than 10 words directly from the tool output.
-// sources=web (default: web)
-namespace browser {
-{{- if $hasBrowserSearch }}
-
-// Searches for information related to `query` and displays `topn` results.
-type search = (_: {
-query: string,
-topn?: number, // default: 10
-source?: string,
-}) => any;
-{{- end }}
-{{- if $hasBrowserOpen }}
-
-// Opens the link `id` from the page indicated by `cursor` starting at line number `loc`, showing `num_lines` lines.
-// Valid link ids are displayed with the formatting: `【{id}†.*】`.
-// If `cursor` is not provided, the most recent page is implied.
-// If `id` is a string, it is treated as a fully qualified URL associated with `source`.
-// If `loc` is not provided, the viewport will be positioned at the beginning of the document or centered on the most relevant passage, if available.
-// Use this function without `id` to scroll to a new location of an opened page.
-type open = (_: {
-id?: number | string, // default: -1
-cursor?: number, // default: -1
-loc?: number, // default: -1
-num_lines?: number, // default: -1
-view_source?: boolean, // default: false
-source?: string,
-}) => any;
-{{- end }}
-{{- if $hasBrowserFind }}
-
-// Finds exact matches of `pattern` in the current page, or the page given by `cursor`.
-type find = (_: {
-pattern: string,
-cursor?: number, // default: -1
-}) => any;
-{{- end }}
-
-} // namespace browser
-{{- end }}{{/* end if has browser tools */}}
-{{- if $hasPython }}
-
-## python
-
-Use this tool to execute Python code in your chain of thought. The code will not be shown to the user. This tool should be used for internal reasoning, but not for code that is intended to be visible to the user (e.g. when creating plots, tables, or files).
-
-When you send a message containing Python code to python, it will be executed in a stateful Jupyter notebook environment. python will respond with the output of the execution or time out after 120.0 seconds. The drive at '/mnt/data' can be used to save and persist user files. Internet access for this session is UNKNOWN. Depends on the cluster.
-{{- end }}{{/* end if hasPython */}}
-{{- end }}{{/* end if has any built-in tools */}}
-{{- end }}{{/* end if .Tools */}}
-
-# Valid channels: analysis, commentary, final. Channel must be included for every message.{{ if $hasNonBuiltinTools }}
-Calls to these tools must go to the commentary channel: 'functions'.
-{{- end -}}<|end|>{{/* end of system */ -}}
-{{- if or $hasNonBuiltinTools .System -}}
-<|start|>developer<|message|>{{- if $hasNonBuiltinTools }}# Tools
-
-## functions
-
-namespace functions {
-{{- range .Tools }}
-{{- if not (or (eq .Function.Name "browser.search") (eq .Function.Name "browser.open") (eq .Function.Name "browser.find") (eq .Function.Name "python")) }}
-{{if .Function.Description }}
-// {{ .Function.Description }}
-{{- end }}
-{{- if and .Function.Parameters.Properties (gt (len .Function.Parameters.Properties) 0) }}
-type {{ .Function.Name }} = (_: {
-{{- range $name, $prop := .Function.Parameters.Properties }}
-{{- if $prop.Description }}
-  // {{ $prop.Description }}
-{{- end }}
-  {{ $name }}: {{ if gt (len $prop.Type) 1 }}{{ range $i, $t := $prop.Type }}{{ if $i }} | {{ end }}{{ $t }}{{ end }}{{ else }}{{ index $prop.Type 0 }}{{ end }},
-{{- end }}
-}) => any;
-{{- else }}
-type {{ .Function.Name }} = () => any;
-{{- end }}
-{{- end }}{{/* end if not browser tool */}}
-{{- end }}{{/* end of range .Tools */}}
-
-} // namespace functions
-{{- end }}{{/* end if hasNonBuiltinTools */}}
-{{- if .System}}
-
-# Instructions
-
-{{ .System }}
-{{- end -}}
-<|end|>
-{{- end -}}
-{{- /* Find the index of the last user message */ -}}
-{{- $lastUserIdx := -1 }}
-{{- $prefillingContent := false }}
-{{- $prefillingThinkingOnly := false }}
-{{- range $i, $msg := .Messages }}
-  {{- $last := eq (len (slice $.Messages $i)) 1 -}}
-  {{- if eq $msg.Role "user" }}
-    {{- $lastUserIdx = $i }}
-  {{- end -}}
-  {{- if and $last (eq $msg.Role "assistant") (gt (len $msg.Content) 0) }}
-    {{- $prefillingContent = true }}
-  {{- else if and $last (eq $msg.Role "assistant") (gt (len $msg.Thinking) 0) }}
-    {{- $prefillingThinkingOnly = true }}
-  {{- end }}
-{{- end -}}
-{{- /* Now render messages */ -}}
-{{- range $i, $msg := .Messages }}
-  {{- $last := eq (len (slice $.Messages $i)) 1 -}}
-  {{- if (ne $msg.Role "system") -}}
-    {{- if eq $msg.Role "tool" -}}
-      {{- if or (eq $msg.ToolName "python") (eq $msg.ToolName "browser.search") (eq $msg.ToolName "browser.open") (eq $msg.ToolName "browser.find") -}}
-        <|start|>{{ $msg.ToolName }} to=assistant<|message|>{{ $msg.Content }}<|end|>
-      {{- else -}}
-        <|start|>functions.{{ $msg.ToolName }} to=assistant<|message|>{{ $msg.Content }}<|end|>
-      {{- end -}}
-    {{- else if eq $msg.Role "assistant" -}}
-      {{- if and $msg.Thinking (gt $i $lastUserIdx) -}}{{- /* Show thinking only after last user message */ -}}
-      <|start|>assistant<|channel|>analysis<|message|>{{ $msg.Thinking }}{{- if not $prefillingThinkingOnly -}}<|end|>{{- end -}}
-      {{- end -}}
-      {{- if gt (len $msg.Content) 0 -}}
-        <|start|>assistant<|channel|>final<|message|>{{ $msg.Content }}{{- if not $prefillingContent -}}<|end|>{{- end -}}
-      {{- end -}}
-      {{- if gt (len $msg.ToolCalls) 0 -}}
-        {{- range $j, $toolCall := $msg.ToolCalls -}}
-          {{- $isBuiltin := or (eq $toolCall.Function.Name "python") (eq $toolCall.Function.Name "browser.search") (eq $toolCall.Function.Name "browser.open") (eq $toolCall.Function.Name "browser.find") -}}
-          <|start|>assistant<|channel|>{{ if $isBuiltin }}analysis{{ else }}commentary{{ end }} to={{ if not $isBuiltin}}functions.{{end}}{{ $toolCall.Function.Name }} <|constrain|>json<|message|>{{ $toolCall.Function.Arguments }}<|call|>
-        {{- end -}}
-      {{- end -}}
-    {{- else if eq $msg.Role "user" -}}
-      <|start|>{{ $msg.Role }}<|message|>{{ $msg.Content }}<|end|>
-    {{- end }}
-  {{- else }}
-  {{- end }}
-{{- end -}}
-{{- if not (or $prefillingContent $prefillingThinkingOnly) -}}
-<|start|>assistant
-{{- end -}}"""
-PARAMETER temperature 1.0
-PARAMETER top_k 0
-PARAMETER top_p 1.0
-'''
+gptoss_ollama = _ollama_template("gpt-oss")
 
 gptoss_template_template_eos_token = "<|return|>"
 CHAT_TEMPLATES["gpt-oss"] = (gptoss_template, gptoss_template_template_eos_token, False, gptoss_ollama,)
@@ -2604,6 +2106,60 @@ yi_chat_template_eos_token = "<|endoftext|>"
 CHAT_TEMPLATES["yi-chat"] = (yi_chat_template, yi_chat_template_eos_token, False, yi_chat_ollama)
 DEFAULT_SYSTEM_MESSAGE["yi-chat"] = None
 
+# Same format as the hermes-3 Ollama template, so a fine-tune is trained in the format its Modelfile serves.
+hermes3_template = \
+"""{%- if tools %}
+    {{- '<|im_start|>system\nYou are a function calling AI model. You are provided with function signatures within <tools></tools> XML tags. You may call one or more functions to assist with the user query. Don\\'t make assumptions about what values to plug into functions. Here are the available tools: <tools>' }}
+    {%- for tool in tools %}
+        {%- set fn = tool.function if tool.function is defined else tool %}
+        {{- '\n{"type": "function", "function": ' }}
+        {{- fn | tojson }}
+        {{- '}' }}
+    {%- endfor %}
+    {{- '  </tools> Use the following pydantic model json schema for each tool call you will make: {"properties": {"arguments": {"title": "Arguments", "type": "object"}, "name": {"title": "Name", "type": "string"}}, "required": ["arguments", "name"], "title": "FunctionCall", "type": "object"} For each function call return a json object with function name and arguments within <tool_call></tool_call> XML tags as follows:\n<tool_call>\n{"arguments": <args-dict>, "name": <function-name>}\n</tool_call><|im_end|>\n' }}
+{%- endif %}
+{%- for message in messages %}
+    {%- if message['role'] == 'assistant' %}
+        {{- '<|im_start|>assistant\n' }}
+        {%- if message['content'] %}
+            {{- message['content'] }}
+        {%- endif %}
+        {%- if message['tool_calls'] %}
+            {%- if message['content'] %}
+                {{- '\n' }}
+            {%- endif %}
+            {%- for tool_call in message['tool_calls'] %}
+                {%- set call = tool_call.function if tool_call.function is defined else tool_call %}
+                {%- if not loop.first %}
+                    {{- '\n' }}
+                {%- endif %}
+                {{- '<tool_call>\n{"name": "' + call.name + '", "arguments": ' }}
+                {%- if call.arguments is string %}
+                    {{- call.arguments }}
+                {%- else %}
+                    {{- call.arguments | tojson }}
+                {%- endif %}
+                {{- '}\n</tool_call>' }}
+            {%- endfor %}
+        {%- endif %}
+        {{- '<|im_end|>\n' }}
+    {%- elif message['role'] == 'tool' %}
+        {{- '<|im_start|>user\n<tool_response>\n' + message['content'] + '\n</tool_response><|im_end|>\n' }}
+    {%- else %}
+        {{- '<|im_start|>' + message['role'] + '\n' + message['content'] + '<|im_end|>\n' }}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- '<|im_start|>assistant\n' }}
+{%- endif %}"""
+
+hermes3_ollama = _ollama_template("hermes-3")
+
+hermes3_template_eos_token = "<|im_end|>"
+CHAT_TEMPLATES["hermes-3"] = (hermes3_template, hermes3_template_eos_token, True, hermes3_ollama)
+DEFAULT_SYSTEM_MESSAGE["hermes-3"] = None
+
+
 def _auto_bos_gap(tokenizer, text = "<|im_start|>user\nA<|im_end|>\n"):
     """Text between a template-emitted BOS and `text` that reproduces the tokenizer's own automatic BOS
     encode: "" for most, " " for Metaspace prepend_scheme "first" (Mistral v0.3 encodes `<s> ▁<`, but
@@ -2630,6 +2186,25 @@ def _auto_bos_gap(tokenizer, text = "<|im_start|>user\nA<|im_end|>\n"):
 
 # Caller text is spliced into Jinja '...' / "..." literals: a bare quote closes the literal, a
 # backslash reads as an escape, and \r becomes \n before unescaping.
+def _choose_ollama_modelfile(tokenizer, mapped):
+    """The base model's `mapped` Modelfile, unless the tokenizer's stock chat template has other turns."""
+    # Tail match: get_chat_template prepends text and fills in the system message, and a reloaded
+    # tokenizer has only its chat_template.
+    stock = [
+        modelfile
+        for template, _, _, modelfile in CHAT_TEMPLATES.values()
+        if modelfile and tokenizer.chat_template.endswith(template.rpartition("{system_message}")[2])
+    ]
+    if not stock:
+        return mapped
+    picked = getattr(tokenizer, "_ollama_modelfile", None)
+    picked = picked if picked in stock else stock[0]
+    # Same turns: the mapped one is richer (tools, FIM, vision).
+    if mapped and _ollama_turn_format(mapped) == _ollama_turn_format(picked):
+        return mapped
+    return picked
+
+
 def _escape_jinja_literal(text):
     return text.replace("\\", "\\\\").replace("'", "\\'").replace('"', '\\"').replace("\r", "\\r")
 
@@ -2997,9 +2572,9 @@ def remove_special_tokens(tokenizer, prompt):
     return prompt
 
 
-# The prompt is rendered with str.format, so `{{` / `}}` are literal braces, not columns.
+# Prompts go through str.format, so `{{` / `}}` are literal braces, not columns.
 _ESCAPED_BRACES_RE = re.compile(r"\{\{|\}\}")
-_COLUMN_RE = re.compile(r"\{(.+?)\}")
+_COLUMN_RE = re.compile(r"\{([^!:.\[}\n]+?)(?:[!:.\[][^}\n]*)?\}")
 
 
 def _column_names_in(text):
@@ -3202,7 +2777,7 @@ def to_sharegpt(
 
 
 def get_ollama_eos_tokens(tokenizer, extra_eos_tokens = []):
-    # Non-special HTML tags (Gemma's `<b>`, `<table>`) are answer text, never turn delimiters.
+    # Non-special added tokens stop only if markup-shaped (`<think>`, `[INST]`); LFM2's `python`, Gemma's `<b>` are answer text.
     html_tags = {
         "a", "abbr", "article", "b", "blockquote", "body", "br", "button", "caption", "cite",
         "code", "dd", "del", "div", "dl", "dt", "em", "figcaption", "figure", "footer", "form",
@@ -3211,11 +2786,13 @@ def get_ollama_eos_tokens(tokenizer, extra_eos_tokens = []):
         "q", "script", "section", "small", "span", "strong", "style", "sub", "sup", "table",
         "tbody", "td", "tfoot", "th", "thead", "title", "tr", "u", "ul",
     }
-    added_tokens_decoder = [
-        str(x) for x in tokenizer.added_tokens_decoder.values()
-        if getattr(x, "special", True)
-        or not (str(x).startswith("<") and str(x).endswith(">") and str(x)[1:-1].lstrip("/") in html_tags)
-    ]
+    def is_turn_delimiter(token):
+        text = str(token)
+        if getattr(token, "special", True): return True
+        if text.startswith("[") and text.endswith("]"): return True
+        return text.startswith("<") and text.endswith(">") and text[1:-1].lstrip("/") not in html_tags
+
+    added_tokens_decoder = [str(x) for x in tokenizer.added_tokens_decoder.values() if is_turn_delimiter(x)]
 
     # Longest first, never through a set: the collapse below rewrites joined_text as it goes,
     # so a family member must be seen before any shorter token sharing its prefix (`<unused0>`

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// An explicitly set Context Length survives a load in every GPU Memory mode, while Auto stays
-// Auto across same-model reloads and asks the server to fit the context again.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -216,7 +213,7 @@ test("Auto on a same-model reload asks the server to size the context again", ()
 test("the clamp that stops a manual reload resizing is not a user pin", () => {
   // The pin is captured before performLoad substitutes the resolved context for Auto.
   const capture = RUNTIME.indexOf("const explicitCtxPin = loadRequestContextPin(");
-  const clamp = RUNTIME.indexOf("isGguf: isGguf && !switchingModelOrVariant,");
+  const clamp = RUNTIME.indexOf("fixedLayerContextPin({");
   assert.notEqual(capture, -1, "the load no longer captures the user's setting");
   assert.notEqual(clamp, -1);
   assert.ok(
@@ -233,7 +230,7 @@ test("the clamp that stops a manual reload resizing is not a user pin", () => {
 test("the three in-app writers pin what the user asked for, not what they sent", () => {
   assert.match(
     RUNTIME,
-    /const keepCustomCtx = resolveExplicitCtxPin\(\s*\n\s*loadResponse\.is_gguf \|\| targetIsMlx \? explicitCtxPin : null,\s*\n\s*\);/,
+    /const keepCustomCtx = resolveExplicitCtxPin\(\s*\n\s*loadResponse\.is_gguf \|\| targetIsMlx \|\| isGgufEngine\(loadResponse\.engine\)\s*\?\s*explicitCtxPin\s*:\s*null,\s*\n\s*\);/,
   );
   assert.match(
     RUNTIME,
@@ -259,6 +256,17 @@ test("the three in-app writers pin what the user asked for, not what they sent",
   assert.match(
     ADAPTER,
     /customContextLength: config\.customContextLength,\s*\n\s*isMlx: isServedByMlx\(/,
+  );
+});
+
+test("a GGUF context edit clears the length field the API reads first", () => {
+  assert.match(
+    CONFIG_PAGE,
+    /update\(\{ customContextLength: v === 0 \? null : v, maxSeqLength: null \}\)/,
+  );
+  assert.match(
+    CONFIG_PAGE,
+    /pendingPatch\.customContextLength = committedContext;\s*pendingPatch\.maxSeqLength = null;/,
   );
 });
 

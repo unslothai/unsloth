@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LM Studio: ``<home>/conversations/**/<ms>.conversation.json``. The format is undocumented (read from
-real files), so unknown parts are skipped rather than trusted. Chats land in Recents."""
+"""The format is undocumented, so unknown parts are skipped."""
 
 from __future__ import annotations
 
@@ -12,6 +11,7 @@ import re
 from pathlib import Path
 
 from core.external_import import (
+    Machine,
     Source,
     SourceProject,
     Transcript,
@@ -34,15 +34,15 @@ def _strip_channels(text: str) -> str:
     return _CONTROL_TOKEN.sub("", text)
 
 
-def _locate() -> Path:
+def _locate(machine: Machine) -> Path:
     try:
-        pointer = (Path.home() / ".lmstudio-home-pointer").read_text(encoding = "utf-8").strip()
+        pointer = (machine.home / ".lmstudio-home-pointer").read_text(encoding = "utf-8-sig").strip()
     except OSError:
         pointer = ""
-    if pointer:
-        return Path(pointer).expanduser()
-    legacy = Path.home() / ".cache" / "lm-studio"
-    return legacy if legacy.is_dir() else Path.home() / ".lmstudio"
+    if pointer and (pointed := machine.path(pointer)):
+        return pointed
+    legacy = machine.home / ".cache" / "lm-studio"
+    return legacy if legacy.is_dir() else machine.home / ".lmstudio"
 
 
 def _conversations(home: Path) -> list[Path]:
@@ -51,8 +51,15 @@ def _conversations(home: Path) -> list[Path]:
 
 
 def list_projects(home: Path) -> list[SourceProject]:
-    sessions = _conversations(home)
-    return [SourceProject(None, "", sessions)] if sessions else []
+    root = home / "conversations"
+    projects: dict[str, SourceProject] = {}
+    for path in _conversations(home):
+        folder = path.parent.relative_to(root).as_posix()
+        slug = None if folder == "." else folder
+        if folder not in projects:
+            projects[folder] = SourceProject(slug, folder.replace("/", " / ") if slug else "", [])
+        projects[folder].sessions.append(path)
+    return list(projects.values())
 
 
 def count_sessions(home: Path) -> int:
@@ -75,6 +82,7 @@ def _image(home: Path, identifier: object) -> list[dict]:
 
 
 def _user_parts(home: Path, content) -> list[dict]:
+    images: list[dict] = []
     parts: list[dict] = []
     for item in content if isinstance(content, list) else []:
         if not isinstance(item, dict):
@@ -82,8 +90,8 @@ def _user_parts(home: Path, content) -> list[dict]:
         if item.get("type") == "text":
             parts += text_part(item.get("text"))
         elif item.get("type") == "file" and item.get("fileType") == "image":
-            parts = _image(home, item.get("fileIdentifier") or item.get("identifier")) + parts
-    return parts
+            images += _image(home, item.get("fileIdentifier") or item.get("identifier"))
+    return images + parts
 
 
 def _assistant_parts(steps) -> list[dict]:
@@ -94,6 +102,13 @@ def _assistant_parts(steps) -> list[dict]:
             continue
         style = step.get("style") if isinstance(step.get("style"), dict) else {}
         if style.get("type") == "thinking":
+            thought = "".join(
+                str(item.get("text") or "")
+                for item in step.get("content") or []
+                if isinstance(item, dict) and item.get("type") == "text"
+            )
+            if thought := clean_text(_strip_channels(thought)):
+                parts.append({"type": "reasoning", "text": thought})
             continue
         for item in step.get("content") or []:
             if not isinstance(item, dict):
@@ -124,7 +139,7 @@ def _assistant_parts(steps) -> list[dict]:
                 if call is not None:
                     content = item.get("content")
                     call["result"] = clean_text(content) if isinstance(content, str) else ""
-    return parts
+    return parts if any(part["type"] != "reasoning" for part in parts) else []
 
 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:

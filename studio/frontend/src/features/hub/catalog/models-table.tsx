@@ -141,8 +141,6 @@ export function HubListHeader({
           </button>
         )}
         <div className="min-w-0 space-y-0.5">
-          {/* truncate keeps the heading on one line and clips a long search
-              query with an ellipsis instead of overflowing the pills. */}
           <h2 className="truncate text-ui-18 font-semibold tracking-[-0.02em] text-foreground">
             {title}
           </h2>
@@ -400,7 +398,7 @@ export const ResultCard = memo(function ResultCard({
       <OwnerAvatar
         owner={row.owner}
         repoName={row.repo}
-        className="size-[calc(52px*var(--ui-space-scale,1))] shrink-0 rounded-lg text-ui-16 max-md:size-[calc(42px*var(--ui-space-scale,1))] max-md:rounded-md max-md:text-ui-14 ring-1 ring-[rgb(0_0_0_/_calc(0.05*var(--contrast-edge-gain,1)))] dark:ring-[rgb(255_255_255_/_calc(0.1*var(--contrast-edge-gain,1)))]"
+        className="size-[calc(52px*var(--ui-space-scale,1))] shrink-0 rounded-lg text-ui-16 max-md:size-[calc(42px*var(--ui-space-scale,1))] max-md:rounded-md max-md:text-ui-14"
         remote={false}
       />
       <div className="flex min-w-0 flex-1 flex-col">
@@ -484,8 +482,6 @@ export const ResultCard = memo(function ResultCard({
   );
 });
 
-// Compact master-pane row for split view: avatar + name/owner left, stats right,
-// with a selected highlight for the model shown in the detail pane.
 export const ResultSplitRow = memo(function ResultSplitRow({
   row,
   deviceType,

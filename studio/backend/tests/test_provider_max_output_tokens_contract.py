@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""max_output_tokens: upgrade old studio.db files, survive downgrade, accept explicit null."""
-
 from __future__ import annotations
 
 import asyncio
@@ -14,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from auth import storage as auth_storage
 from core.inference.providers import PROVIDER_REGISTRY
@@ -51,6 +50,12 @@ finally:
 
 CREDENTIAL = ("alice", None)
 
+
+@pytest.fixture(autouse = True)
+def _claude_agent_on(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_CLAUDE_AGENT", "1")
+
+
 NON_CUSTOM_PROVIDER_TYPES = tuple(t for t in PROVIDER_REGISTRY if t != "custom")
 OVERRIDABLE_PROVIDER_TYPES = tuple(
     t for t in PROVIDER_REGISTRY if t not in ("openai_codex", "github_copilot")
@@ -73,7 +78,6 @@ _PRE_PR_TABLE_DDL = """
 
 @pytest.fixture()
 def isolated_providers_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A per-test studio.db for direct ``providers_db`` calls."""
     db_path = tmp_path / "studio.db"
     monkeypatch.setattr(providers_db, "studio_db_path", lambda: db_path)
     monkeypatch.setattr(providers_db, "ensure_dir", lambda _path: None)
@@ -84,7 +88,6 @@ def isolated_providers_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pa
 
 @pytest.fixture()
 def provider_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Isolate every database the provider routes touch. Yields the studio.db path."""
     monkeypatch.setattr(auth_storage, "DB_PATH", tmp_path / "auth.db")
     monkeypatch.setattr(auth_storage, "_credential_encryption_key_cache", None)
     studio_db = tmp_path / "studio.db"
@@ -114,7 +117,6 @@ def _columns(db_path: Path) -> list[str]:
 
 
 def _raw_override(db_path: Path, provider_id: str):
-    """Read the column straight out of SQLite, bypassing every layer under test."""
     conn = sqlite3.connect(str(db_path))
     try:
         row = conn.execute(
@@ -127,7 +129,6 @@ def _raw_override(db_path: Path, provider_id: str):
 
 
 def _write_pre_pr_database(db_path: Path) -> None:
-    """Build a studio.db in the pre-column shape and put two rows in it."""
     conn = sqlite3.connect(str(db_path))
     try:
         conn.execute(_PRE_PR_TABLE_DDL)
@@ -156,7 +157,6 @@ def _write_pre_pr_database(db_path: Path) -> None:
 
 
 def test_a_pre_column_database_migrates_and_keeps_its_rows(isolated_providers_db: Path):
-    """The upgrade case: an existing home opened by this build."""
     _write_pre_pr_database(isolated_providers_db)
     assert "max_output_tokens" not in _columns(isolated_providers_db)
 
@@ -172,7 +172,6 @@ def test_a_pre_column_database_migrates_and_keeps_its_rows(isolated_providers_db
 
 
 def test_the_migration_is_idempotent(isolated_providers_db: Path):
-    """ALTER TABLE has no IF NOT EXISTS, so a second run must not raise."""
     _write_pre_pr_database(isolated_providers_db)
     for _ in range(3):
         providers_db._schema_ready = set()
@@ -181,7 +180,6 @@ def test_the_migration_is_idempotent(isolated_providers_db: Path):
 
 
 def test_a_missing_table_is_created_then_migrated(isolated_providers_db: Path):
-    """CREATE TABLE omits the column on a fresh home, so the same ALTER must run."""
     assert providers_db.list_providers() == []
     assert "max_output_tokens" in _columns(isolated_providers_db)
 
@@ -189,7 +187,7 @@ def test_a_missing_table_is_created_then_migrated(isolated_providers_db: Path):
 def test_the_previous_release_still_reads_and_writes_a_migrated_database(
     isolated_providers_db: Path,
 ):
-    """Old code selects all columns and inserts unnamed, so a migrated file must still work."""
+    """The previous release selects all columns and inserts unnamed."""
     providers_db.create_provider(
         id = "new-custom",
         provider_type = "custom",
@@ -246,7 +244,7 @@ def _update(provider_id: str, payload: ProviderUpdate):
 def test_a_non_custom_provider_accepts_an_explicit_null_override(
     provider_routes: Path, provider_type: str
 ):
-    """A blank limit field serialises as null, so an unrelated edit must not be rejected for it."""
+    """A blank limit field serialises as null, so it must not get an unrelated edit rejected."""
     providers_db.create_provider(
         id = f"{provider_type}-1",
         provider_type = provider_type,
@@ -263,8 +261,7 @@ def test_a_non_custom_provider_accepts_an_explicit_null_override(
 
 @pytest.mark.parametrize("provider_type", OVERRIDABLE_PROVIDER_TYPES)
 def test_non_subscription_providers_take_a_real_override(provider_routes: Path, provider_type: str):
-    """A documented per-model cap still wins in the frontend; the override replaces the
-    32,768-token fallback every provider reaches for an unlisted model."""
+    """A documented per-model cap still wins in the frontend."""
     providers_db.create_provider(
         id = f"{provider_type}-1",
         provider_type = provider_type,
@@ -279,7 +276,7 @@ def test_non_subscription_providers_take_a_real_override(provider_routes: Path, 
 
 
 def test_a_chatgpt_subscription_rejects_a_real_override(provider_routes: Path):
-    """Codex routing, models and output cap are fixed, so a stored override is never read."""
+    """Codex output cap is fixed, so a stored override is never read."""
     providers_db.create_provider(
         id = "openai_codex-1",
         provider_type = "openai_codex",
@@ -304,7 +301,6 @@ def test_a_chatgpt_subscription_rejects_a_real_override(provider_routes: Path):
 
 
 def test_a_custom_connection_can_set_preserve_and_clear_its_override(provider_routes: Path):
-    """The whole lifecycle, asserted against the stored row rather than the response."""
     created = _create(
         ProviderCreate(
             provider_type = "custom",
@@ -327,8 +323,6 @@ def test_a_custom_connection_can_set_preserve_and_clear_its_override(provider_ro
 
 
 def test_an_override_only_update_is_recognised_as_a_metadata_request(provider_routes: Path):
-    """A request carrying nothing but the override must not be turned away as
-    "No fields to update"."""
     created = _create(
         ProviderCreate(
             provider_type = "custom",
@@ -341,7 +335,7 @@ def test_an_override_only_update_is_recognised_as_a_metadata_request(provider_ro
 
 
 def test_the_largest_accepted_value_round_trips_exactly(provider_routes: Path):
-    """SQLite INTEGER is 8 bytes, so the top value must come back identical, not as a float."""
+    """SQLite INTEGER is 8 bytes; the top value must not come back as a float."""
     value = 9007199254740991
     created = _create(
         ProviderCreate(
@@ -359,7 +353,6 @@ def test_the_largest_accepted_value_round_trips_exactly(provider_routes: Path):
 def test_a_failed_credential_write_restores_the_previous_override(
     provider_routes: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """A failed key write rolls the metadata update back in the shared transaction."""
     created = _create(
         ProviderCreate(
             provider_type = "custom",
@@ -367,6 +360,7 @@ def test_a_failed_credential_write_restores_the_previous_override(
             base_url = "https://example.com/v1",
             models = ["vendor/model"],
             max_output_tokens = 131072,
+            first_token_timeout_minutes = 30,
         )
     )
 
@@ -375,5 +369,33 @@ def test_a_failed_credential_write_restores_the_previous_override(
 
     monkeypatch.setattr(providers_route.credential_secrets, "save_provider_api_key", _boom)
     with pytest.raises(Exception):
-        _update(created.id, ProviderUpdate(max_output_tokens = 262144, encrypted_api_key = "x"))
+        _update(
+            created.id,
+            ProviderUpdate(
+                max_output_tokens = 262144, first_token_timeout_minutes = None, encrypted_api_key = "x"
+            ),
+        )
     assert _raw_override(provider_routes, created.id) == 131072
+    assert providers_db.get_provider(created.id)["first_token_timeout_minutes"] == 30
+
+
+def test_a_connection_can_set_preserve_and_clear_its_first_token_limit(provider_routes: Path):
+    created = _create(
+        ProviderCreate(
+            provider_type = "custom",
+            display_name = "Custom",
+            base_url = "https://example.com/v1",
+            models = ["vendor/model"],
+            first_token_timeout_minutes = 0,
+        )
+    )
+    assert created.first_token_timeout_minutes == 0
+    for update, expected in [
+        ({"first_token_timeout_minutes": 90}, 90),
+        ({"display_name": "R"}, 90),
+        ({"first_token_timeout_minutes": None}, None),
+    ]:
+        assert _update(created.id, ProviderUpdate(**update)).first_token_timeout_minutes == expected
+    for bad in (-1, 10081, "5"):
+        with pytest.raises(ValidationError):
+            ProviderUpdate(first_token_timeout_minutes = bad)

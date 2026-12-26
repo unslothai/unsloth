@@ -18,11 +18,7 @@ export interface TrainingApiSnippetInput {
 
 const LORA = "LoRA/QLoRA";
 
-/**
- * Route per request field, exhaustive so a new field fails typecheck until placed: openai maps to
- * OpenAI job fields, extra to Studio settings, derived follows another field, host stays out
- * (secrets, this machine's paths and caches, offload, eval, logging, Hub or S3 data, resume).
- */
+/** openai: OpenAI job field; extra: Studio setting; derived: follows another; host: never sent. */
 export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" | "extra" | "derived" | "host"> = {
   model_name: "openai",
   project_name: "openai",
@@ -81,6 +77,7 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   is_decision: "extra",
   model_subfolder: "extra",
   grpo: "extra",
+  preference: "extra",
   use_lora: "derived",
   actual_model_repo_id: "host",
   hf_token: "host",
@@ -105,7 +102,6 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   offload_vram_gb: "host",
   offload_vram_gb_per_device: "host",
   offload_expert_lora_lower_rank: "host",
-  // This machine's GPUs.
   parallel_mode: "host",
   parallel_spec: "host",
   fsdp2_row_sharded_embedding: "host",
@@ -141,6 +137,7 @@ const EXTRA_DEFAULTS = {
   "max_grad_value": null,
   "model_subfolder": null,
   "grpo": null,
+  "preference": null,
   "is_dataset_image": false,
   "is_dataset_audio": false,
   "is_embedding": false,
@@ -151,10 +148,6 @@ const EXTRA_DEFAULTS = {
   "finetune_mlp_modules": true,
 } as const;
 
-/**
- * The "extra" fields of `TRAINING_FIELD_ROUTE`, as the Studio settings a fine-tuning job takes beyond
- * the OpenAI fields.
- */
 function trainingExtras(payload: TrainingStartRequest): Record<string, unknown> {
   const extras: Record<string, unknown> = {
     "learning_rate": payload.learning_rate,
@@ -263,7 +256,7 @@ function py(value: unknown): string {
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 const jsKey = (key: string) => (IDENTIFIER.test(key) ? key : j(key));
 
-/** The create-job fields in wire order, the training file excluded. */
+/** Fields are in wire order; the training file is excluded. */
 function jobFields(request: TrainingApiRequest) {
   return {
     model: request.model ?? TRAINING_API_PLACEHOLDER_MODEL,
@@ -381,7 +374,7 @@ const reply = await client.chat.completions.create({
 console.log(reply.choices[0].message.content);`;
 }
 
-/** The create-job body without `training_file`, as every language sends it: extras flat, no `extra_body` key. */
+/** Every language sends extras flat, with no `extra_body` key. */
 export function trainingApiJobBody(
   request: TrainingApiRequest,
 ): Record<string, unknown> {
@@ -491,7 +484,6 @@ if ($job.status -eq "succeeded") {
 }`;
 }
 
-/** Upload, create, follow the job's events until it ends, then chat with the trained model. */
 export function buildTrainingApiSnippet(
   request: TrainingApiRequest,
   { base, apiKey, lang, os }: TrainingApiSnippetInput,

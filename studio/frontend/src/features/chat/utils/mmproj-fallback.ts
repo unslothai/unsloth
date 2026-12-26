@@ -3,7 +3,6 @@
 
 import type { CpuFallbackReason, MmprojFallbackReason } from "../types/api";
 
-/** Shared so both load paths describe a CPU fallback identically. */
 export const CPU_FALLBACK_MESSAGE =
   "The auto-selected Vulkan backend crashed during startup, so GPU acceleration is disabled for this model session.";
 
@@ -15,7 +14,6 @@ const CPU_FALLBACK_MESSAGES: Record<CpuFallbackReason, string> = {
     "The auto-selected Vulkan backend stopped responding during startup, so GPU acceleration is disabled for this model session.",
 };
 
-/** The sentence for a CPU fallback reason, or null for one this build does not know. */
 export function cpuFallbackMessage(
   reason: string | null | undefined,
 ): string | null {
@@ -25,11 +23,11 @@ export function cpuFallbackMessage(
 }
 
 const MMPROJ_FALLBACK_MESSAGES: Record<MmprojFallbackReason, string> = {
-  // Three causes lead here (predicted no-fit, GPU alloc failure, crash), so name only the outcome.
+  // Three causes lead here, so the message names only the outcome.
   cpu_offload:
     "Unsloth is running the vision projector in system memory rather than on the GPU. Image input remains available, but image processing may be slower.",
   projector_incompatible:
-    "The vision projector is incompatible with the installed llama.cpp build, so Unsloth reloaded this model in text-only mode. Update Unsloth, then reload the model to restore image input.",
+    "The vision projector is incompatible with the installed Unsloth optimized llama.cpp build, so Unsloth reloaded this model in text-only mode. Update Unsloth, then reload the model to restore image input.",
   projector_startup_failure:
     "The vision projector could not start on the GPU or CPU, so Unsloth reloaded this model in text-only mode. Free memory or check the GPU logs, then reload the model to restore image input.",
 };
@@ -60,8 +58,7 @@ export function mmprojLoadNotice(
   };
 }
 
-/** Covers both fallbacks: a CPU-fallback replay can set both, and neither may be dropped.
- *  `placementNote` is information for a load that is otherwise fine, so it never makes the notice a warning. */
+/** A CPU replay may set both fallbacks; placementNote never warns. */
 export function loadFallbackNotice(
   baseTitle: string,
   cpuFallbackReason: CpuFallbackReason | null | undefined,
@@ -69,7 +66,7 @@ export function loadFallbackNotice(
   offloadNotice?: { titleSuffix: string; description: string } | null,
   placementNote?: string | null,
 ): { title: string; description: string | undefined; degraded: boolean } {
-  // A CPU projector still takes images, only slower, so the toast does not warn.
+  // A CPU projector still takes images, so no warning.
   if (mmprojFallbackReason === "cpu_offload") mmprojFallbackReason = null;
   const textOnly = isTextOnlyMmprojFallback(mmprojFallbackReason);
   const offload = cpuFallbackReason ? null : (offloadNotice ?? null);

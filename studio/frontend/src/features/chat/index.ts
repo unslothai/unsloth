@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export type { RenderContextUsage } from "./components/context-usage-bar";
+export { attachmentFailure, firstFailedFile } from "./attachment-failure";
 export { validateChatSearch, type ChatSearch } from "./chat-search";
 export {
   BACKGROUND_TAIL_LINES,
@@ -17,17 +18,32 @@ export {
   type BackgroundTaskLookup,
 } from "./background-tasks";
 export {
+  createMcpServer,
   decodeMcpStdioCommand,
+  deleteMcpServer,
   listMcpServers,
+  listMcpServerTools,
+  mcpErrorStatus,
+  mcpRequest,
+  refreshMcpServerTools,
+  testMcpServer,
+  updateMcpServer,
   type McpServerConfig,
+  type McpServerToolInfo,
 } from "./api/mcp-servers-api";
+export { broadcastMcpServerChange, subscribeToMcpServerMutationSettlements, trackMcpServerMutation } from "./api/mcp-server-mutation-tracker";
+export { ConnectionStatusLine } from "./connection-row";
+export { addMcpServersToChat } from "./mcp-chat-selection";
 export { argumentsAreBlank, looksLikeCommandLine } from "./mcp-server-form";
 export {
   loadChatPage,
   loadedChatPage,
   prefetchChatPage,
 } from "./load-chat-page";
-export { isRenderableRenderHtmlToolPart } from "./artifacts/html-fences";
+export {
+  isHeldRenderHtmlToolPart,
+  isRenderableRenderHtmlToolPart,
+} from "./artifacts/html-fences";
 export {
   browseFolders,
   ChatThreadDeletedError,
@@ -98,6 +114,8 @@ export {
   pythonToolRunsInStudio,
   useChatActive,
   useInComparePane,
+  useInDetachedChat,
+  useChatShortcutsActive,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
 export {
@@ -149,7 +167,7 @@ export {
 } from "./permission-mode-select";
 export { SANDBOX_DOCS_URL, sandboxSwitchState } from "./sandbox-level";
 export { pickSandboxLevel } from "./sandbox-pick";
-export { ToolCallsPausedNotice } from "./tool-calls-paused-notice";
+export { RemoteToolsPausedNotice, ToolCallsPausedNotice } from "./tool-calls-paused-notice";
 export { SandboxSetupDialog } from "./sandbox-setup-dialog";
 export {
   type SandboxSetupAction,
@@ -297,12 +315,18 @@ export type {
   SidebarProjectSort,
   SidebarOrganizeBy,
 } from "./stores/sidebar-organization-store";
-export { useChatPreferencesStore } from "./stores/chat-preferences-store";
+export {
+  COMPOSER_POSITION_DEFAULT,
+  isDefaultComposerPosition,
+  useChatPreferencesStore,
+} from "./stores/chat-preferences-store";
+export { newChatsStartTemporary } from "./utils/temporary-chat-default";
 export { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
 export {
   SystemPromptEditorDialog,
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
+export { getPromptVariablesError } from "./utils/prompt-variables";
 export {
   COMPACTION_NOTICE_LABEL,
   COMPACTION_NOTICE_TEXT,
@@ -315,6 +339,7 @@ export { cloudCompactionTrigger } from "./utils/auto-compaction";
 export { SectionNameDialog } from "./components/section-name-dialog";
 export { removeCustomSectionWithUndo } from "./stores/remove-custom-section";
 export {
+  dropSavedPromptQueueMarks,
   usePromptQueueUI,
   type PromptQueueUIEntry,
   type PromptQueueUIItem,
@@ -354,6 +379,13 @@ export {
   reorderPromptQueueItems,
 } from "./utils/prompt-queue-reorder";
 export {
+  claimPromptQueue,
+  findSavedPromptQueues,
+  forgetPromptQueues,
+  isPromptQueueTakenOver,
+  savePromptQueues,
+} from "./utils/prompt-queue-storage";
+export {
   PROMPT_QUEUE_DRAG_TYPE,
   hasPendingPromptQueueStart,
   isPromptQueueChord,
@@ -371,6 +403,7 @@ export {
   userStopTargetCancelMode,
 } from "./utils/prompt-queue-user-stop";
 export { chatHistoryClearBoundary } from "./utils/chat-history-clear-boundary";
+export { setChatUploads } from "./utils/chat-uploads";
 export { rangeBetween, toggleSelected } from "./utils/row-selection";
 export {
   addQueuedChatRunSettingsThreadIds,
@@ -412,8 +445,10 @@ export {
   isDecisionConnection,
   isExternalModelId,
   parseExternalModelId,
+  servesMediaRequests,
 } from "./external-providers";
 export type { ExternalProviderConfig } from "./external-providers";
+export { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
 export {
   externalReasoningTakesEffort,
   getExternalReasoningCapabilities,
@@ -436,7 +471,6 @@ export {
   parseAttachmentText,
   isTextAttachment,
   readAttachmentText,
-  repackDocxAttachmentArchive,
   repackDocxPreviewArchive,
   truncateAttachmentPreviewText,
 } from "./attachment-content";
@@ -448,6 +482,10 @@ export {
   attachmentKindLabel,
   type AttachmentFileKind,
 } from "./lib/attachment-file-kind";
+export {
+  isServerReadAttachmentName,
+  isToolOnlyAttachmentName,
+} from "./open-document-accept";
 export {
   COMPOSER_ATTACHMENT_MAX_ROWS,
   SENT_ATTACHMENT_LIST_MAX,
@@ -463,7 +501,6 @@ export { NewProjectDialog } from "./components/lazy-project-dialogs";
 export { StopRunningChatsDialog } from "./components/stop-running-chats-dialog";
 export { setTrainingCompareHandoff } from "./lib/training-compare-handoff";
 export type { ProjectRecord } from "./types";
-export { EditProjectDialog } from "./components/lazy-project-dialogs";
 export {
   canForkChatRow,
   chatExportOptions,
@@ -511,7 +548,6 @@ export {
   mcpToolFromProvenance,
 } from "./utils/mcp-tool-name";
 export {
-  PASTED_TEXT_PREVIEW_MAX_CHARS,
   attachmentContentText,
   attachmentsPastedText,
   createPastedTextFile,
@@ -521,13 +557,16 @@ export {
   pasteLongTextAsFile,
   plainPasteStillCounts,
   pastedTextContentBytes,
-  pastedTextContentPreview,
+  pastedTextContentBody,
+  pastedTextOpening,
+  pastedTextTitle,
   pastedTextOf,
-  pastedTextPreview,
   shouldAttachPastedText,
 } from "./utils/pasted-text";
+export { showPasteInBox } from "./utils/show-paste";
 export { insertAtCaret, pasteAsMarkdown, richPasteMarkdown } from "./utils/rich-paste";
 export { useBookmarkedTurnsStore } from "./stores/bookmarked-turns-store";
+export { annotationPlace } from "./utils/annotation-place";
 export {
   type DocumentAnnotation,
   type DocumentAnnotations,
@@ -549,6 +588,7 @@ export {
   markThreadIncognito,
   readBackendChatThread,
 } from "./utils/chat-history-storage";
+export { withProjectPlace } from "./utils/project-files";
 export { allRecordedSandboxSessionIds } from "./utils/recorded-sandbox-session";
 export {
   markChatThreadDeleted,
@@ -670,9 +710,7 @@ export {
   deleteChatProject,
   moveChatItemToProject,
   projectActivityAt,
-  renameChatProject,
   sortProjectsByActivity,
-  updateChatProjectInstructions,
   useChatProjects,
 } from "./hooks/use-chat-projects";
 export { subscribeDictationLevel } from "./adapters/dictation-level";
@@ -683,7 +721,7 @@ export {
 } from "./adapters/dictation-outcome";
 export {
   StudioDictationAdapter,
-  cancelActiveStudioDictation,
+  activeStudioDictation,
   isStudioDictationAvailable,
   micRecordsForModel,
   notifyStudioDictationUnavailable,
@@ -694,6 +732,7 @@ export {
   SttModelNotDownloadedError,
   cancelSttDownload,
   fetchSttStatus,
+  fetchSttStatusLight,
   loadSttModel,
   startSttDownload,
   sttEngineFor,
@@ -702,8 +741,10 @@ export {
   type TranscriptSegment,
   unloadSttModel,
   validateSttModel,
+  whisperCppFallbackReason,
   type SttDownloadStatus,
   type SttEngine,
+  type WhisperCppProblem,
 } from "./adapters/studio-model-dictation-adapter";
 export {
   StudioSpeechSynthesisAdapter,
@@ -713,13 +754,17 @@ export {
   generateStudioTtsAudio,
   releaseTtsAudioUrl,
 } from "./adapters/studio-speech-synthesis-adapter";
-export { ChatSkillsDialog } from "./components/chat-skills-dialog";
 export { ChatAudioUploadMount } from "./components/chat-audio-upload-mount";
 export { useChatAudioUpload } from "./hooks/use-chat-audio-upload";
+export {
+  type RecordingProgress,
+  setRecordingTranscriptTarget,
+} from "./utils/recording-transcript";
 export { currentDictationEntryMode } from "./utils/dictation-entry";
 export {
   SKILL_MENTION_PATTERN,
   listSkills,
+  getSkillManifest,
   refreshSkillsCatalog,
   setSkillEnabled,
   settleSkillsForText,
@@ -733,7 +778,11 @@ export {
   composerKeyEventForImeSubmit,
   effectiveSendShortcut,
   followUpSubmitIntent,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
+  imeOwnsInputKeydown,
+  inputImeHandlers,
+  newInputImeState,
   parkedSendSteer,
   steeringInsertionIndex,
   type ComposerSendShortcut,
@@ -753,3 +802,12 @@ export { chatLocalModelOptions } from "./local-model-options";
 export { readLastLocalModelLoad } from "./utils/last-local-model-load";
 export { decideAutoRead } from "./utils/auto-read-aloud";
 export { wantsDownloadManagerStaging } from "./utils/model-download-staging";
+export {
+  askUserChosen,
+  askUserDrafts,
+  askUserOptions,
+  askUserShown,
+  awaitsUserAnswer,
+  markAskUserLiteralReply,
+  takeAskUserLiteralReply,
+} from "./utils/ask-user";

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// An edit held during the pairing window (thread id still null) must not be snapshotted
-// into the outgoing model's shared memory on a model switch.
+// An edit held while pairing must not reach the outgoing model's memory on a model switch.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -11,7 +10,7 @@ import test from "node:test";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
-// Skip the legacy import path: it would look for settings this test never wrote.
+// Skip the legacy import of settings this test never wrote.
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./thread-sampling-resolver.mjs", import.meta.url);
 
@@ -41,7 +40,6 @@ interface Store {
   beginThreadScopedPairing: (threadId: string) => void;
 }
 
-/** A scenario-scoped copy of the store: the whole feature lives in module state. */
 async function freshStore(scenario: string): Promise<Store> {
   settingsHttp.settings = {
     rememberParamsPerModel: true,
@@ -86,7 +84,6 @@ test("an edit held for an unpaired chat stays out of the outgoing model's memory
     EDITED_PROMPT,
     "chat A's system prompt was remembered against the model it was switched off",
   );
-  // The model keeps what the installation had, not nothing.
   assert.equal(remembered.temperature, INSTALLATION_TEMPERATURE);
   assert.equal(remembered.systemPrompt, INSTALLATION_PROMPT);
 

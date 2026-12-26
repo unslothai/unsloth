@@ -97,6 +97,7 @@ test("every load path reads the response the same way", () => {
       cpu_fallback_reason: null,
       // biome-ignore lint/style/useNamingConvention: api schema
       gpu_backend_unavailable: false,
+      gpu_backend_error: null,
       // biome-ignore lint/style/useNamingConvention: api schema
       overflow_layers: 7,
       // biome-ignore lint/style/useNamingConvention: api schema
@@ -105,6 +106,8 @@ test("every load path reads the response the same way", () => {
       gpu_weights_mib: 1228.8,
       // biome-ignore lint/style/useNamingConvention: api schema
       host_weights_mib: 2048,
+      // biome-ignore lint/style/useNamingConvention: api schema
+      disk_table_mib: 512,
     }),
     {
       offloaded: 38,
@@ -114,10 +117,12 @@ test("every load path reads the response the same way", () => {
       offloadOverridden: false,
       cpuFallbackReason: null,
       gpuBackendUnavailable: false,
+      gpuBackendError: null,
       overflowLayers: 7,
       expertCacheMib: null,
       gpuWeightsMib: 1228.8,
       hostWeightsMib: 2048,
+      diskTableMib: 512,
     },
   );
 });
@@ -156,6 +161,18 @@ test("a GPU that llama.cpp could not use is not a size problem", () => {
       ?.description ?? "",
     /^20 of 60 layers/,
   );
+});
+
+test("a failed GPU backend names its reason when the server found it", () => {
+  const text =
+    offloadWarning({
+      offloaded: 0,
+      total: 60,
+      gpuBackendUnavailable: true,
+      gpuBackendError: "libggml-cuda.so did not load (undefined symbol: x).",
+    })?.description ?? "";
+  assert.match(text, /Reason: libggml-cuda\.so did not load/);
+  assert.doesNotMatch(text, /Repair installation/);
 });
 
 test("a known reason for the CPU wins over the counts", () => {
@@ -215,7 +232,6 @@ test("the advice does not promise that a smaller quantization fits", () => {
 });
 
 test("the notice says how much of the weights is on the GPU and on the CPU", () => {
-  // A T4 load of a 27B: CUDA0 12677.16 MiB, CPU_Mapped 5833.19 MiB.
   assert.match(
     offloadWarning({ offloaded: 45, total: 66, gpuWeightsMib: 12677.16, hostWeightsMib: 5833.19 })
       ?.description ?? "",
@@ -252,7 +268,6 @@ test("missing or nonsense weight figures leave the notice as it was", () => {
 });
 
 test("expert weights the fit kept on the CPU are stated, not warned about", () => {
-  // gemma-4-26B-A4B Q8_0 on a 3090: llama.cpp logs "offloaded 31/31" with seven layers' experts in CUDA_Host.
   const spill = {
     offloaded: 31,
     total: 31,
@@ -274,13 +289,21 @@ test("expert weights the fit kept on the CPU are stated, not warned about", () =
   );
 });
 
+test("a lookup table read from disk is not counted as weights on the CPU", () => {
+  const spill = { offloaded: 41, total: 41, overflowLayers: 37, gpuWeightsMib: 14500, hostWeightsMib: 207671.9 };
+  assert.match(
+    expertSpillNote({ ...spill, diskTableMib: 105471 }) ?? "",
+    /Model weights: 14 GiB on the GPU, 100 GiB on the CPU, 103 GiB read from disk as needed \(lookup table\)\.$/,
+  );
+  assert.match(expertSpillNote({ ...spill, diskTableMib: 0 }) ?? "", /14 GiB on the GPU, 203 GiB on the CPU\.$/);
+});
+
 test("only a spill nobody chose, on an otherwise full load, gets the expert note", () => {
   const spill = { offloaded: 31, total: 31, overflowLayers: 7 };
   assert.equal(expertSpillNote({ offloaded: 31, total: 31, overflowLayers: 0 }), null);
   assert.equal(expertSpillNote({ offloaded: 31, total: 31 }), null);
   assert.equal(expertSpillNote({ ...spill, gpuMemoryMode: "manual", gpuLayers: 31 }), null);
   assert.equal(expertSpillNote({ ...spill, offloadOverridden: true }), null);
-  // Manual with GPU Layers on Auto is still the fit's doing.
   assert.notEqual(expertSpillNote({ ...spill, gpuMemoryMode: "manual", gpuLayers: -1 }), null);
   assert.equal(expertSpillNote({ ...spill, offloaded: 20 }), null);
   assert.equal(expertSpillNote({ ...spill, cpuFallbackReason: "vulkan_startup_crash" }), null);
@@ -292,6 +315,5 @@ test("a full count with every buffer in system memory is not a success", () => {
   const broken = offloadWarning({ ...hostOnly, gpuBackendUnavailable: true });
   assert.equal(broken?.titleSuffix, ", on CPU");
   assert.match(broken?.description ?? "", /could not use it/);
-  // The same buffers on a machine with no GPU to miss are the expected placement.
   assert.equal(offloadWarning(hostOnly), null);
 });

@@ -29,11 +29,11 @@ export function monitorSelection(activeModel: string | null | undefined): {
     : { id: activeModel, ggufVariant: null };
 }
 
-/** The resident's file-picker grant, expired or not, while it is the model the monitor reports. */
+/** The resident's file-picker grant, even if expired, while it is the model the monitor reports. */
 export function useResidentFileGrant(
   activeModel: string | null | undefined,
 ): ResidentRunTarget | null {
-  const { checkpoint, isGguf } = useActiveModelConfig();
+  const { checkpoint, isGguf, isGgufModel } = useActiveModelConfig();
   const ggufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const isDiffusion = useChatRuntimeStore((s) => s.loadedIsDiffusion);
   const loadId = useChatRuntimeStore((s) => s.activeLoadId);
@@ -54,7 +54,8 @@ export function useResidentFileGrant(
     return {
       checkpoint,
       ggufVariant,
-      isGguf,
+      isGguf: isGgufModel,
+      onLlamaCpp: isGguf,
       isLora: false,
       isDiffusion,
       loadId,
@@ -65,6 +66,7 @@ export function useResidentFileGrant(
     activeModel,
     checkpoint,
     isGguf,
+    isGgufModel,
     ggufVariant,
     isDiffusion,
     loadId,
@@ -73,11 +75,10 @@ export function useResidentFileGrant(
   ]);
 }
 
-/** The resident as Chat's runtime holds it, or null when that is not the model the monitor reports. */
 export function useResidentRunTarget(
   activeModel: string | null | undefined,
 ): ResidentRunTarget | null {
-  const { checkpoint, isGguf } = useActiveModelConfig();
+  const { checkpoint, isGguf, isGgufModel } = useActiveModelConfig();
   const ggufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const isDiffusion = useChatRuntimeStore((s) => s.loadedIsDiffusion);
   const loadId = useChatRuntimeStore((s) => s.activeLoadId);
@@ -101,7 +102,8 @@ export function useResidentRunTarget(
     const resident = {
       checkpoint,
       ggufVariant,
-      isGguf,
+      isGguf: isGgufModel,
+      onLlamaCpp: isGguf,
       isLora,
       isDiffusion,
       loadId,
@@ -120,6 +122,7 @@ export function useResidentRunTarget(
     activeModel,
     checkpoint,
     isGguf,
+    isGgufModel,
     ggufVariant,
     isDiffusion,
     loadId,

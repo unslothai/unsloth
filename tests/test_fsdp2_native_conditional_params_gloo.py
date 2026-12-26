@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A trainable submodule some ranks skip, not named `experts.N`: ranks must still agree on the reduce-scatter."""
-
 import multiprocessing
 import os
 
@@ -137,8 +135,7 @@ def _worker(
     ids = ["sharded", "fit", "sharded-fp16", "fit-fp16", "fit-bf16-config"],
 )
 def test_rank_conditional_adapter_reduce_scatter(tmp_path, fit, dtype):
-    """fp16 cases: float32 weights under a float16 param_dtype; fit must not replicate the float32 base.
-    fit-bf16-config: a bfloat16 config over float32 weights and masters keeps float32 compute."""
+    """float16 cases use float32 weights; fit must not replicate the float32 base."""
     half = dtype == "float16"
     pytest.importorskip("transformers")
     path = str(tmp_path / "cond.pt")

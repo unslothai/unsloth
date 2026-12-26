@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import decimal
 import io
+import os
 import sys
 from pathlib import Path
 
@@ -192,3 +193,146 @@ def test_parquet_preview_leaves_uncertain_inputs_to_the_whole_load(tmp_path, mon
         whole = _preview(path, monkeypatch, whole = True, split = split)
         leading = _preview(path, monkeypatch, whole = False, split = split)
         assert leading == whole, (path.name, split)
+
+
+def test_parquet_preview_of_a_folder_with_an_empty_shard_fails_like_the_full_load(
+    tmp_path, monkeypatch
+):
+    from datasets import load_dataset
+
+    shards = tmp_path / "with_empty_shard"
+    shards.mkdir()
+    pq.write_table(pa.table({"text": ["a", "b"]}), shards / "a.parquet")
+    pq.write_table(pa.table({"text": pa.array([], pa.string())}), shards / "b.parquet")
+    files = sorted(shards.glob("*.parquet"))
+    assert _LEADING_ROWS(files, 10) is None
+
+    with pytest.raises(Exception) as full:
+        load_dataset("parquet", data_files = [str(p) for p in files], split = "train")
+    whole = _preview(shards, monkeypatch, whole = True)
+    leading = _preview(shards, monkeypatch, whole = False)
+    assert leading[0] == "error", leading
+    assert leading == whole
+    assert leading[1] == type(full.value).__name__
+
+
+def test_parquet_preview_of_non_empty_shards_keeps_the_fast_path(tmp_path, monkeypatch):
+    calls = []
+    real = cache_safe.load_dataset_cache_safe
+
+    def counting(*args, **kwargs):
+        calls.append(kwargs.get("data_files"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cache_safe, "load_dataset_cache_safe", counting)
+    shards = tmp_path / "shards"
+    shards.mkdir()
+    pq.write_table(pa.table({"text": ["a", "b"]}), shards / "a.parquet")
+    pq.write_table(pa.table({"text": ["c"]}), shards / "b.parquet")
+    dataset, total = local._load_local_preview_slice(
+        dataset_path = shards, train_split = "train", preview_size = 10
+    )
+    assert (total, dataset["text"]) == (3, ["a", "b", "c"])
+    assert calls == []
+
+
+@pytest.fixture
+def decoded(monkeypatch):
+    """Row counts of the batches decoded, with every file version old enough to be trusted."""
+    monkeypatch.setattr(local, "STAT_SETTLE_NS", -(10**11), raising = False)
+    if hasattr(local, "_decoded_parquet"):
+        local._decoded_parquet.clear()
+    batches = []
+    real = pq.ParquetFile.iter_batches
+
+    def counting(self, *args, **kwargs):
+        for batch in real(self, *args, **kwargs):
+            batches.append(batch.num_rows)
+            yield batch
+
+    monkeypatch.setattr(pq.ParquetFile, "iter_batches", counting)
+    return batches
+
+
+def _decoded_rows(decoded, path: Path, monkeypatch) -> tuple[int, tuple]:
+    decoded.clear()
+    result = _preview(path, monkeypatch, whole = False)
+    return sum(decoded), result
+
+
+def test_a_repeated_parquet_preview_decodes_only_its_leading_rows(tmp_path, monkeypatch, decoded):
+    for path in _fixtures(tmp_path):
+        whole = _preview(path, monkeypatch, whole = True)
+        rows, first = _decoded_rows(decoded, path, monkeypatch)
+        assert rows == whole[0], path.name
+        rows, second = _decoded_rows(decoded, path, monkeypatch)
+        assert first == second == whole, path.name
+        assert rows < whole[0] or whole[0] <= 12, path.name
+
+
+def test_a_parquet_file_changed_since_is_decoded_whole_again(tmp_path, monkeypatch, decoded):
+    shards = tmp_path / "shards"
+    shards.mkdir()
+    for index in range(3):
+        pq.write_table(_typed_table(30), shards / f"part-{index}.parquet", row_group_size = 10)
+    assert _decoded_rows(decoded, shards, monkeypatch)[0] == 90
+    assert _decoded_rows(decoded, shards, monkeypatch)[0] == 10
+
+    replacement = tmp_path / "new.parquet"
+    pq.write_table(_typed_table(30), replacement, row_group_size = 10)
+    os.replace(replacement, shards / "part-2.parquet")
+    assert _decoded_rows(decoded, shards, monkeypatch)[0] == 90
+    assert _decoded_rows(decoded, shards, monkeypatch)[0] == 10
+
+    pq.write_table(_typed_table(20), shards / "part-3.parquet", row_group_size = 10)
+    rows, (total, *_) = _decoded_rows(decoded, shards, monkeypatch)
+    assert (rows, total) == (110, 110)
+
+    last = shards / "part-3.parquet"
+    column = pq.read_metadata(last).row_group(1).column(0)
+    before = last.stat()
+    with open(last, "r+b") as handle:
+        handle.seek(column.data_page_offset)
+        handle.write(b"\0" * 64)
+    # Even with the same size; a second apart so that a coarse clock tells the two versions apart.
+    os.utime(last, ns = (before.st_atime_ns, before.st_mtime_ns + 10**9))
+    for _ in range(2):
+        assert _preview(shards, monkeypatch, whole = False)[0] == "error"
+
+
+def test_a_parquet_file_changed_during_the_read_is_not_remembered(tmp_path, monkeypatch, decoded):
+    path = tmp_path / "typed.parquet"
+    pq.write_table(_typed_table(60), path, row_group_size = 10)
+    real = local._parquet_files_key
+    keys = iter((b"before", b"after"))
+    monkeypatch.setattr(local, "_parquet_files_key", lambda files: next(keys))
+    assert _decoded_rows(decoded, path, monkeypatch)[0] == 60
+    assert not local._decoded_parquet
+
+    monkeypatch.setattr(local, "_parquet_files_key", real)
+    assert _decoded_rows(decoded, path, monkeypatch)[0] == 60
+    known = real([path])
+    # Replaced during the short read: the answer is not used, and every page decodes again.
+    keys = iter((known, b"after", b"after", b"after"))
+    monkeypatch.setattr(local, "_parquet_files_key", lambda files: next(keys))
+    assert _decoded_rows(decoded, path, monkeypatch)[0] == 70
+
+
+def test_a_parquet_file_written_just_now_is_not_remembered(tmp_path, monkeypatch, decoded):
+    monkeypatch.setattr(local, "STAT_SETTLE_NS", 3600 * 10**9)
+    path = tmp_path / "typed.parquet"
+    pq.write_table(_typed_table(60), path, row_group_size = 10)
+    for _ in range(2):
+        assert _decoded_rows(decoded, path, monkeypatch)[0] == 60
+    assert not local._decoded_parquet
+
+
+def test_remembered_parquet_files_stay_bounded(tmp_path, monkeypatch, decoded):
+    monkeypatch.setattr(local, "_DECODED_PARQUET_MAX", 2)
+    paths = [tmp_path / f"{index}.parquet" for index in range(3)]
+    for path in paths:
+        pq.write_table(_typed_table(30), path, row_group_size = 10)
+        _decoded_rows(decoded, path, monkeypatch)
+    assert len(local._decoded_parquet) == 2
+    assert _decoded_rows(decoded, paths[0], monkeypatch)[0] == 30
+    assert _decoded_rows(decoded, paths[2], monkeypatch)[0] == 10

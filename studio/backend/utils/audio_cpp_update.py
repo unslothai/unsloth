@@ -19,7 +19,7 @@ import structlog
 
 from utils import audio_cpp_freshness as _freshness
 from utils.prebuilt import update_flow as _flow
-from utils.prebuilt.freshness_flow import RELEASE_FAILURE_CACHE_TTL_SECONDS
+from utils.prebuilt.freshness_flow import RELEASE_FAILURE_CACHE_TTL_SECONDS, latest_pointer_tag
 from utils.update_status import update_checks_disabled
 
 logger = structlog.get_logger(__name__)
@@ -117,7 +117,11 @@ def release_status(binary: str, record: dict) -> dict:
     if latest is None:
         return status
     status["expected_tag"] = latest
-    status["outdated"] = record.get("published_repo") != repo or _freshness.is_behind(tag, latest)
+    status["outdated"] = (
+        record.get("published_repo") != repo
+        or _freshness.is_behind(tag, latest)
+        or _freshness.is_withdrawn(record, tag, latest)
+    )
     return status
 
 
@@ -320,6 +324,7 @@ def _plan(*, force_refresh: bool = False) -> dict:
     repo, pin = _target()
     installed = status["installed_tag"]
     names = None
+    withdrawn = False
     if pin:
         # A pinned release is compared as is, with no lookup, and its assets stay unknown.
         status["latest_tag"] = pin
@@ -336,17 +341,25 @@ def _plan(*, force_refresh: bool = False) -> dict:
             return plan
         latest = _freshness.latest_published_release(repo, force_refresh = force_refresh)
         status["latest_tag"] = latest
-        # An unknown latest, or one that is not newer (the downgrade guard), is nothing to offer. A record from another repo is replaced by this repo's newest.
+        withdrawn = not _freshness.is_behind(installed, latest) and _freshness.is_withdrawn(
+            record, installed, latest
+        )
         if (
             installed is None
             or latest is None
             or (
-                record.get("published_repo") == repo and not _freshness.is_behind(installed, latest)
+                record.get("published_repo") == repo
+                and not withdrawn
+                and not _freshness.is_behind(installed, latest)
             )
         ):
             plan["skip_reason"] = "up_to_date"
             return plan
-        assets = _release_assets(repo, latest, force_refresh = force_refresh)
+        assets = (
+            _release_assets(repo, latest, force_refresh = force_refresh)
+            if not withdrawn or force_refresh or _freshness.sizes_known(repo)
+            else None
+        )
         names = list(assets) if assets else None
         status["update_size_bytes"] = _update_size_bytes(assets, record, installed, latest)
     installer = _installer()
@@ -379,6 +392,8 @@ def _plan(*, force_refresh: bool = False) -> dict:
         "pin_release_tag": status["latest_tag"],
         "repo": repo,
     }
+    if withdrawn:
+        status["withdrawn"] = plan["phase"]["withdrawn"] = True
     return plan
 
 
@@ -463,6 +478,7 @@ def _install(phase: dict, set_progress, unloaded: bool) -> dict:
     to_tag = phase.get("to_tag")
     if (
         before[0] == phase.get("repo")
+        and not phase.get("withdrawn")
         and before[1]
         and to_tag
         and _target()[1] is None
@@ -479,7 +495,7 @@ def _install(phase: dict, set_progress, unloaded: bool) -> dict:
         cmd.extend(["--accelerator", phase["accelerator"]])
     if phase.get("pin_release_tag"):
         cmd.extend(["--published-release-tag", phase["pin_release_tag"]])
-        if _target()[1] is None:
+        if _target()[1] is None and not phase.get("withdrawn"):
             # The installer re-checks under its lock, which the guard above cannot hold.
             cmd.append("--keep-newer")
     logger.info("audio.cpp update: installing", cmd = " ".join(cmd))
@@ -516,15 +532,43 @@ def _install(phase: dict, set_progress, unloaded: bool) -> dict:
         )
     elif before[1] is None:
         message = f"Installed the audio runtime {new_tag}.{reload_hint}"
+    elif phase.get("withdrawn"):
+        message = (
+            f"audio.cpp is back on {new_tag}, because {before[1]} has a fault and was taken back."
+            f"{reload_hint}"
+        )
     else:
         message = f"Updated audio.cpp to {new_tag}.{reload_hint}"
     logger.info("audio.cpp update: done", to_tag = new_tag)
     return {"to_tag": new_tag, "reload_required": unloaded, "message": message}
 
 
+def _confirm_target(phase: dict) -> bool:
+    """Going back, or with a latest known only from cache, installs only what github.com names; an API answer alone cannot push one."""
+    repo, withdrawn = phase.get("repo"), phase.get("withdrawn")
+    if not repo or _target()[1] is not None:
+        return True
+    if not withdrawn and _freshness.latest_is_confirmed(repo):
+        return True
+    named, installed = latest_pointer_tag(repo), phase.get("from_tag")
+    if named and not withdrawn and (not installed or _freshness.is_behind(installed, named)):
+        phase["to_tag"] = phase["pin_release_tag"] = named
+    return named is not None and named == phase.get("to_tag")
+
+
 def run_chained_phase(phase: dict, set_progress) -> dict:
     """Replace the managed audio.cpp tree while no audio.cpp server can run from it."""
     from core.inference import audio_cpp_server
+
+    if not _confirm_target(phase):
+        return {
+            "skipped": True,
+            "skip_reason": "latest_unconfirmed",
+            "message": (
+                f"GitHub did not confirm audio.cpp {phase.get('to_tag')} as the latest release, "
+                "so nothing was changed. Try again later."
+            ),
+        }
 
     try:
         from core.inference.stt_audiocpp_sidecar import get_audio_cpp_stt_sidecar

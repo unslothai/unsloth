@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto-mode DiffusionGemma loads split a GGUF the GPU cannot hold (#6456).
-
-The runner's default puts every layer on the GPU, so a GGUF larger than VRAM died in
-cudaMalloc on Linux and spilled into shared system memory on Windows until RAM and the
-page file filled. Studio hides the GPU-layer control for diffusion models, so Auto is
-the only path a UI user has.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -35,7 +27,7 @@ import httpx  # noqa: F401
 from core.inference import llama_cpp as llama_cpp_module
 from core.inference.llama_cpp import LlamaCppBackend
 
-# diffusiongemma-26B-A4B-it Q4_K_M: 16,806,810,208 bytes, 30 blocks, 16 heads.
+# diffusiongemma Q4_K_M: file size in bytes, 30 blocks, 16 heads.
 _Q4 = 16_806_810_208
 _GIB = 1024**3
 
@@ -48,9 +40,9 @@ def _default_budget(monkeypatch):
 @pytest.mark.parametrize(
     ("free", "total", "sysmem", "expected"),
     [
-        (7_400, 8_188, True, 6),  # RTX 4060 on Windows (the report)
-        (7_800, 8_188, False, 8),  # RTX 4060 on Linux
-        (14_900, 15_360, False, 20),  # T4
+        (7_400, 8_188, True, 6),
+        (7_800, 8_188, False, 8),
+        (14_900, 15_360, False, 20),
     ],
 )
 def test_small_card_gets_a_partial_split(free, total, sysmem, expected):
@@ -72,7 +64,7 @@ def test_larger_context_leaves_fewer_layers_and_auto_size_uses_the_default():
     default = llama_cpp_module._diffusion_auto_ngl(_Q4, 30, 16, 4096, 14_900, 15_360)
     big = llama_cpp_module._diffusion_auto_ngl(_Q4, 30, 16, 8192, 14_900, 15_360)
     assert small > default > big
-    # The zoo sends anything past 8192 as 0 (auto-size): priced at the default context.
+    # The zoo sends contexts past 8192 as 0 (auto-size), priced at the default.
     assert llama_cpp_module._diffusion_auto_ngl(_Q4, 30, 16, 0, 14_900, 15_360) == default
     assert llama_cpp_module._diffusion_auto_ngl(_Q4, 30, 16, 32768, 14_900, 15_360) == default
 
@@ -114,7 +106,6 @@ def test_fit_reads_the_runner_device(monkeypatch):
     backend = _fit_host(monkeypatch, [(0, 23_500, 24_576), (1, 7_800, 8_188)])
     assert backend._diffusion_fit_ngl("/m.gguf", "1", 4096, pinned = True) == 8
     assert backend._diffusion_fit_ngl("/m.gguf", "0", 4096, pinned = True) is None
-    # A token that is not a physical index (UUID, CPU mask) is left alone.
     assert backend._diffusion_fit_ngl("/m.gguf", "GPU-abc", 4096, pinned = False) is None
     assert backend._diffusion_fit_ngl("/m.gguf", "", 4096, pinned = False) is None
 
@@ -170,7 +161,6 @@ def _launch(
     runner_log = None,
     **kwargs,
 ):
-    """Drive the real _start_diffusion_server to the health wait (past it with runner_log); return (argv, backend)."""
     backend = _fit_host(monkeypatch, gpus)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.delenv("DG_GPU", raising = False)
@@ -183,9 +173,7 @@ def _launch(
         stdout = iter(())
 
         def __new__(cls, cmd, *args, **kw):
-            # subprocess is one module, so this patch also catches other callers: on macOS
-            # process_lifetime reads the child's start time with `ps -o lstart=`. Only the shim
-            # launch is faked and recorded; anything else runs for real.
+            # Other subprocess callers (macOS process_lifetime runs ps) must run for real.
             if list(cmd)[:3] != ["python", "-m", "shim"]:
                 return real_popen(cmd, *args, **kw)
             return super().__new__(cls)
@@ -236,7 +224,6 @@ def _ngl(cmd):
 def test_auto_launch_on_a_small_gpu_passes_the_fitted_split(monkeypatch, tmp_path):
     cmd, backend = _launch(monkeypatch, tmp_path, [(0, 7_800, 8_188)])
     assert _ngl(cmd) == "8"
-    # Still an Auto load: status and the reload dedup see the request, not the fit.
     assert backend.gpu_memory_mode == "auto"
     assert backend._gpu_layers == -1
     assert backend.diffusion_requested_ngl is None
@@ -251,7 +238,6 @@ def test_fitted_launch_pins_the_context_it_was_sized_for(monkeypatch, tmp_path):
     for n_ctx in (0, 32768):
         cmd, backend = _launch(monkeypatch, tmp_path, [(0, 7_800, 8_188)], n_ctx = n_ctx)
         assert (_ngl(cmd), _maxtok(cmd)) == ("8", "4096")
-        # Recorded too, for a runner that never reports the MAXTOK it resolved.
         assert backend._effective_context_length == 4096
     cmd, _backend = _launch(monkeypatch, tmp_path, [(0, 7_800, 8_188)], n_ctx = 2048)
     assert (_ngl(cmd), _maxtok(cmd)) == ("11", "2048")
@@ -282,7 +268,6 @@ def test_a_context_the_runner_did_not_apply_is_logged(
     _cmd, backend = _launch(monkeypatch, tmp_path, gpus, n_ctx = n_ctx, runner_log = runner_log)
     assert backend._effective_context_length == effective
     assert [ln for ln in lines if f"{effective}-token" in ln and str(n_ctx) in ln]
-    # The reload dedup still compares the request as it was made.
     assert backend._requested_n_ctx == n_ctx
 
 

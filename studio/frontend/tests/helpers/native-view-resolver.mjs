@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// register after browser-store-resolver.mjs and route Tauri calls through globalThis.nativeViewCall;
-// events reach globalThis.nativeViewListener, nativeViewGranted answers local grants and nativeViewCloseLocal is the views' closer, toasts and recorded downloads land in globalThis.nativeViewSeen, visits in globalThis.nativeViewVisits
+// Register after browser-store-resolver.mjs; hooks are the globalThis.nativeView* names.
 const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
 
 const STUBS = {
@@ -28,6 +27,7 @@ const STUBS = {
     export const onNativeViewsClosed = (callback) => { globalThis.nativeViewsClosed = callback; return () => {}; };
     export const clearNativeBrowsingData = async () => {};
     export const localOriginGranted = (tabId, url) => Boolean(globalThis.nativeViewGranted?.(tabId, url));
+    export const reopenedTabReady = () => globalThis.nativeViewReady;
     export const setLocalViewCloser = (close) => { globalThis.nativeViewCloseLocal = close; };
   `),
   "./favicon": stub("export const proxiedFavicon = async () => null;"),
@@ -40,7 +40,7 @@ const STUBS = {
     export const abandonDownload = (key) => (log("abandon", key), delete active[key]);
     export const finishDownload = (key) => (log("finish", key), delete active[key], buttons() > 0);
   `),
-  // globalThis.nativeViewDecide runs inside the decide call, as the app's events can.
+  // nativeViewDecide runs inside the decide call, as app events can.
   "./native-downloads": stub(
     "export const decideNativeDownload = async (...args) => { globalThis.nativeViewDecide?.(...args); };",
   ),
@@ -52,7 +52,8 @@ const STUBS = {
   "./history-store": stub(
     "const seen = (entry, temporary) => void (globalThis.nativeViewSeen ??= []).push(temporary ? { ...entry, temporary } : entry);" +
       " export const useBrowserHistoryStore = { getState: () => ({" +
-      " recordVisit: (url, _title, temporary) => void (globalThis.nativeViewVisits ??= []).push({ url, temporary: Boolean(temporary) })," +
+      " retitleVisit: (url, title) => { const page = url.split('#')[0]; const titles = (globalThis.nativeViewTitles ??= new Map()); return titles.has(page) && Boolean(titles.set(page, title)); }," +
+      " recordVisit: (url, title, temporary) => { (globalThis.nativeViewTitles ??= new Map()).set(url.split('#')[0], title); (globalThis.nativeViewVisits ??= []).push({ url, temporary: Boolean(temporary) }); }," +
       " recordDownload: (item, temporary) => seen({ level: 'history', message: item.nativeId }, temporary) }) };",
   ),
 };

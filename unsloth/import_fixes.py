@@ -35,7 +35,9 @@ import sys
 import sysconfig
 import threading
 import functools
+import gc
 import inspect
+import itertools
 import types
 
 # Values of UNSLOTH_ENABLE_LOGGING that turn verbose output on, everywhere in Unsloth.
@@ -170,6 +172,10 @@ if not UNSLOTH_ENABLE_LOGGING:
     )
     # torch >= 2.11: torchao logs failed _C*.so loads (ABI tag/arch) then falls back; harmless.
     logging.getLogger("torchao").addFilter(HideLoggingMessage("Failed to load "))
+    # transformers 5 wrongly says "eetq" when bnb skips every nn.Linear (MoE experts); harmless.
+    logging.getLogger("transformers.integrations.bitsandbytes").addFilter(
+        HideLoggingMessage("You are loading your model using eetq but no linear modules were found")
+    )
     # SyntaxWarning: invalid escape sequence '\.'
     warnings.filterwarnings("ignore", message = "invalid escape sequence", category = SyntaxWarning)
     # PYTORCH_CUDA_ALLOC_CONF is deprecated warning from torch
@@ -338,6 +344,16 @@ def fix_torch_check_is_size():
                 torch._check(i <= max, message)
 
         torch._check_is_size = _check_is_size
+    except Exception:
+        return
+
+
+def settle_mkl_vector_math():
+    """One element on one thread: several threads making the first vector math call can pick a low accuracy kernel (pytorch/pytorch#188792)."""
+    try:
+        import torch
+        if torch.backends.mkl.is_available():
+            torch.sqrt(torch.ones(1, dtype = torch.float32, device = "cpu"))
     except Exception:
         return
 
@@ -1933,52 +1949,631 @@ def fix_transformers_chat_template_path_traversal():
 
 
 _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG = "_unsloth_patched_gemma4_tool_arguments"
-_GEMMA4_TOOL_CALL_MARKER = "<|tool_call>call:"
 
 
-def _gemma4_object_arguments(conversations):
-    """JSON-object string arguments -> dicts; returns the input itself when nothing parses."""
-    import json
+def _object_arguments(function):
+    arguments = function.get("arguments")
+    if not isinstance(arguments, str):
+        return arguments
+    try:
+        parsed = json.loads(arguments)
+    # RecursionError: deeply nested input.
+    except (ValueError, RecursionError):
+        return arguments
+    return parsed if isinstance(parsed, dict) else arguments
 
+
+def _with_arguments(conversations, convert):
     changed = False
     result = []
     for conversation in conversations:
         new_conversation = conversation
-        for i, message in enumerate(conversation):
+        # transformers also accepts objects that hold the list in .messages.
+        messages = getattr(conversation, "messages", conversation)
+        for i, message in enumerate(messages if isinstance(messages, (list, tuple)) else ()):
             calls = message.get("tool_calls") if isinstance(message, dict) else None
             if not isinstance(calls, list):
                 continue
             new_calls = None
             for j, call in enumerate(calls):
                 function = call.get("function") if isinstance(call, dict) else None
-                arguments = function.get("arguments") if isinstance(function, dict) else None
-                if not isinstance(arguments, str):
-                    continue
-                try:
-                    parsed = json.loads(arguments)
-                # RecursionError: deeply nested input; keep the string as before.
-                except (ValueError, RecursionError):
-                    continue
-                if not isinstance(parsed, dict):
+                # Some datasets store {"name", "arguments"} without the "function" level.
+                nested = isinstance(function, dict)
+                if not nested:
+                    function = call if isinstance(call, dict) else {}
+                arguments = convert(function)
+                if arguments is function.get("arguments"):
                     continue
                 if new_calls is None:
                     new_calls = list(calls)
-                new_calls[j] = {**call, "function": {**function, "arguments": parsed}}
+                function = {**function, "arguments": arguments}
+                new_calls[j] = {**call, "function": function} if nested else function
             if new_calls is not None:
                 if new_conversation is conversation:
-                    new_conversation = list(conversation)
+                    new_conversation = list(messages)
                 new_conversation[i] = {**message, "tool_calls": new_calls}
                 changed = True
         result.append(new_conversation)
     return result if changed else conversations
 
 
-def fix_gemma4_string_tool_arguments():
-    """Gemma 4 templates write call:NAME{key:<|"|>value<|"|>} only for mapping arguments and paste an
-    OpenAI-style JSON string verbatim (Google's raises), so training data with string arguments teaches
-    the wrong call syntax. Decode JSON-object strings before rendering any template with that call syntax;
-    anything else renders as before."""
+@functools.lru_cache(maxsize = 64)
+def _template_misreads_string_arguments(chat_template, render):
+    import json
+
+    arguments = {"city": "Paris", "days": 2}
+    properties = {"city": {"type": "string"}, "days": {"type": "integer"}}
+    parameters = {"type": "object", "properties": properties, "required": ["city"]}
+    function = {"name": "weather", "description": "Weather of a city", "parameters": parameters}
+
+    def rendered(value):
+        # Mistral wants call ids of nine letters or digits.
+        call = {
+            "id": "call00001",
+            "type": "function",
+            "function": {"name": "weather", "arguments": value},
+        }
+        answer = {"tool_call_id": "call00001", "name": "weather", "content": "18"}
+        conversation = [
+            {"role": "user", "content": "Weather?"},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", **answer},
+            {"role": "assistant", "content": "18 degrees."},
+        ]
+        for tools in ([{"type": "function", "function": function}], None):
+            try:
+                result = render(
+                    [conversation],
+                    tools = tools,
+                    chat_template = chat_template,
+                    bos_token = "",
+                    eos_token = "",
+                    pad_token = "",
+                    unk_token = "",
+                )
+            except Exception:
+                continue
+            return "".join((result[0] if isinstance(result, tuple) else result)[0].split())
+        return None
+
+    from_object = rendered(arguments)
+    if from_object is None or "Paris" not in from_object:
+        return False
+    if "".join(str(arguments).split()) in from_object:  # {'city': 'Paris'}: it expects a string
+        return False
+    return rendered(json.dumps(arguments)) != from_object
+
+
+def _without_null_keys(schema, names = False):
+    """Keeps literal values, whose nulls the author may have written. names: keys are parameter names."""
+    if isinstance(schema, dict):
+        cleaned = {}
+        for key, value in schema.items():
+            if not names and key in ("default", "const", "enum", "examples"):
+                if value is not None or key in ("default", "const"):
+                    cleaned[key] = value
+            elif value is not None:
+                cleaned[key] = _without_null_keys(value, not names and key == "properties")
+        return cleaned
+    return [_without_null_keys(item) for item in schema] if isinstance(schema, list) else schema
+
+
+def _with_clean_parameters(tool):
+    if not isinstance(tool, dict):
+        return tool
+    if isinstance(tool.get("function"), dict):
+        return {**tool, "function": _with_clean_parameters(tool["function"])}
+    if "parameters" not in tool:
+        return tool
+    return {**tool, "parameters": _without_null_keys(tool["parameters"])}
+
+
+def _without_left_out(value, schema):
+    schema = schema if isinstance(schema, dict) else {}
+    if any(schema.get(key) for key in ("$ref", "anyOf", "oneOf", "allOf")):
+        return value  # what it requires is written elsewhere
+
+    def part(name, kind):
+        found = schema.get(name)
+        return found if isinstance(found, kind) else kind()
+
+    if isinstance(value, dict):
+        return {
+            key: _without_left_out(item, part("properties", dict).get(key))
+            for key, item in value.items()
+            if item is not None or key in part("required", list)
+        }
+    if isinstance(value, list):
+        return [_without_left_out(item, part("items", dict)) for item in value]
+    return value
+
+
+def _function_and_properties(tool):
+    function = tool.get("function", tool) if isinstance(tool, dict) else None
+    function = function if isinstance(function, dict) else {}
+    schema = function.get("parameters")
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    return function, properties if isinstance(properties, dict) else None
+
+
+def _without_dataset_nulls(conversations, tools):
+    """Drops the Nones datasets add to tools and calls; other Nones stay, as the author may mean them."""
+    schemas, declared = {}, {}
+
+    def convert(function):
+        name, arguments = function.get("name"), function.get("arguments")
+        if not isinstance(arguments, dict) or all(
+            value is not None for value in arguments.values()
+        ):
+            return arguments
+        if not schemas:
+            for tool in tools:
+                definition, properties = _function_and_properties(tool)
+                if not definition:
+                    continue
+                schemas[definition.get("name")] = definition.get("parameters")
+                if properties is not None:
+                    declared[definition.get("name")] = {
+                        key for key, value in properties.items() if value is not None
+                    }
+        if name not in schemas:
+            return arguments
+        schema = schemas[name]
+        if isinstance(schema, dict) and schema.get("additionalProperties") not in (None, False):
+            return arguments
+        nulls = {key for key, value in arguments.items() if value is None}
+        if not schema:
+            foreign = nulls
+        elif name not in declared:
+            foreign = nulls & set().union(*declared.values())
+        else:
+            foreign = nulls - declared[name]
+        return _without_left_out(arguments, schema) if foreign else arguments
+
+    conversations = _with_arguments(conversations, convert)
+    for tool in tools:
+        properties = _function_and_properties(tool)[1]
+        if properties and None in properties.values():
+            return conversations, [_with_clean_parameters(tool) for tool in tools]
+    return conversations, tools
+
+
+# Reasoning field names datasets use, in the order transformers >= 5.22 prefers them.
+_REASONING_FIELDS = ("reasoning_content", "thinking", "reasoning")
+
+
+@functools.lru_cache(maxsize = 64)
+def _reasoning_fields_read_by(chat_template):
+    return tuple(
+        name for name in _REASONING_FIELDS if re.search(rf"""[.'"]{name}\b""", chat_template)
+    )
+
+
+def _has_inline_reasoning(content):
+    if isinstance(content, str):
+        return "</think>" in content
+    return isinstance(content, (list, tuple)) and any(
+        isinstance(part, dict) and "</think>" in str(part.get("text") or "") for part in content
+    )
+
+
+@functools.lru_cache(maxsize = 64)
+def _turns_with_a_second_think_block(chat_template, render):
+    """Qwen3.8, Qwen3-VL Thinking and DeepSeek V4.1 write <think></think> from reasoning_content before a reply, so
+    reasoning inside the content comes out as <think></think><think>...</think>; Qwen3 and 3.5 take it from the content.
+    None, "last" (only replies after the last user turn) or "all"."""
+    if "reasoning_content" not in chat_template or "<think>" not in chat_template:
+        return None
+
+    def shown(first, *more):
+        row = [{"role": "user", "content": "Q"}, {"role": "assistant", **first}, *more]
+        text = render([row], chat_template = chat_template, bos_token = "", eos_token = "")[0][0]
+        return "".join(text.split())
+
+    inline = {"content": "<think>R</think>A"}
+    later = ({"role": "user", "content": "Q"}, {"role": "assistant", "content": "B"})
     try:
+        if "<think></think><think>R</think>A" not in shown(inline):
+            return None
+        if "<think>R</think>A" not in shown({"content": "A", "reasoning_content": "R"}):
+            return None
+        return "all" if "</think><think>R</think>A" in shown(inline, *later) else "last"
+    except Exception:
+        return None
+
+
+def _split_inline_reasoning(content):
+    """(reasoning, answer) of a content that opens with its reasoning, else None. The opening tag may be missing, as in
+    replies whose prompt already held it."""
+    if isinstance(content, (list, tuple)):
+        part = content[0] if content else None
+        split = _split_inline_reasoning(part.get("text")) if isinstance(part, dict) else None
+        return split and (split[0], [{**part, "text": split[1]}, *content[1:]])
+    if not isinstance(content, str) or "</think>" not in content:
+        return None
+    reasoning, answer = content.split("</think>", 1)
+    reasoning = reasoning.strip().removeprefix("<think>")
+    if "<think>" in reasoning:
+        return None
+    # Only blank lines or one space go: other leading whitespace can be the indentation of code.
+    return reasoning.strip(), re.sub(r"\A(?:\s*(?:\n|\Z)| (?=\S))", "", answer)
+
+
+def _inline_reasoning_as_field(conversations, turns):
+    def separate(message):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            return message
+        if any(message.get(name) for name in _REASONING_FIELDS):
+            return message
+        split = _split_inline_reasoning(message.get("content"))
+        return {**message, "reasoning_content": split[0], "content": split[1]} if split else message
+
+    result = []
+    for conversation in conversations:
+        if isinstance(conversation, (list, tuple)):
+            start = 0
+            if turns == "last":
+                users = [
+                    i
+                    for i, m in enumerate(conversation)
+                    if isinstance(m, dict) and m.get("role") == "user"
+                ]
+                # Without a user turn the template writes every reply as it is and drops the field.
+                start = users[-1] + 1 if users else len(conversation)
+            conversation = [*conversation[:start], *map(separate, conversation[start:])]
+        result.append(conversation)
+    return result
+
+
+def _reasoning_under_template_names(conversations, fields):
+    changed = False
+    result = []
+    for conversation in conversations:
+        new_conversation = conversation
+        messages = conversation if isinstance(conversation, (list, tuple)) else ()
+        for i, message in enumerate(messages):
+            if not isinstance(message, dict):
+                continue
+            reasoning = None
+            for name in _REASONING_FIELDS:
+                value = message.get(name)
+                if value and isinstance(value, str):
+                    reasoning = value
+                    break
+            if reasoning is None:
+                continue
+            missing = [name for name in fields if not message.get(name)]
+            # gpt-oss refuses a tool call that has both content and thinking.
+            if "thinking" in missing and message.get("tool_calls") and message.get("content"):
+                missing.remove("thinking")
+            if not missing or _has_inline_reasoning(message.get("content")):
+                continue
+            if new_conversation is conversation:
+                new_conversation = list(conversation)
+            new_conversation[i] = {**message, **dict.fromkeys(missing, reasoning)}
+            changed = True
+        result.append(new_conversation)
+    return result if changed else conversations
+
+
+def _without_null_tool_fields(conversations):
+    """Drops None tool_calls / tool_call_id that datasets fills in, and empty call lists: Llama 3, Mistral v0.3 and
+    gpt-oss test only key presence."""
+
+    def clean(message):
+        nulls = isinstance(message, dict) and [
+            key
+            for key in ("tool_calls", "tool_call_id")
+            if key in message
+            and (message[key] is None or (isinstance(message[key], list) and not message[key]))
+        ]
+        return {k: v for k, v in message.items() if k not in nulls} if nulls else message
+
+    return [
+        [clean(message) for message in conversation]
+        if isinstance(conversation, (list, tuple))
+        else conversation
+        for conversation in conversations
+    ]
+
+
+# Mistral v0.3 / Nemo take ids of exactly 9 characters, Small 3.2 of at least 9.
+_CALL_ID_CHECK = re.compile(r"tool_call(?:\.id|_id)\s*\|\s*length\s*(!=|<)\s*9\b")
+_RESULT_ROLES = ("tool", "tool_results")
+
+
+def _with_nine_character_call_ids(turns, exact):
+    """New ids for the calls whose id the template refuses, and the same id for their results. Other ids stay. A call
+    without content gets an empty one: Small 3.2 stops when it is missing or null."""
+
+    def usable(value):
+        return isinstance(value, str) and (len(value) == 9 if exact else len(value) >= 9)
+
+    if not isinstance(turns, (list, tuple)) or not all(isinstance(turn, dict) for turn in turns):
+        return turns
+    turns = [
+        {**turn, "content": ""}
+        if turn.get("tool_calls") is not None and turn.get("content") is None
+        else turn
+        for turn in turns
+    ]
+    calls_of = [turn.get("tool_calls") for turn in turns]
+    calls_of = [
+        calls if isinstance(calls, list) and all(isinstance(c, dict) for c in calls) else ()
+        for calls in calls_of
+    ]
+    ids = [call.get("id") for calls in calls_of for call in calls]
+    ids += [turn.get("tool_call_id") for turn in turns if turn.get("role") in _RESULT_ROLES]
+    if all(map(usable, ids)):
+        return turns
+    new_ids = (new for new in map("call{:05d}".format, itertools.count(1)) if new not in ids)
+    for i, calls in enumerate(calls_of):
+        if not calls:
+            continue
+        waiting, numbered = [], []
+        for call in calls:
+            new = call["id"] if usable(call.get("id")) else next(new_ids)
+            function = call.get("function")
+            name = function.get("name") if isinstance(function, dict) else call.get("name")
+            waiting.append((call.get("id"), name, new))
+            numbered.append({**call, "id": new})
+        turns[i] = {**turns[i], "tool_calls": numbered}
+        end = i + 1
+        while end < len(turns) and turns[end].get("role") in _RESULT_ROLES:
+            end += 1
+        results = list(range(i + 1, end))
+        in_order = len(results) == len(calls)
+        # A later rule only gets what the earlier ones left, or results of parallel calls are swapped.
+        for rule in ("id", "name", "position"):
+            for j in list(results):
+                old, name = turns[j].get("tool_call_id"), turns[j].get("name")
+                if rule == "id":
+                    match = [w for w in waiting if old and w[0] == old]
+                else:
+                    match = [w for w in waiting if not old or not w[0]]
+                    if rule == "name":
+                        match = [w for w in match if name and w[1] == name]
+                if len(match) == 1 or (match and in_order):
+                    waiting.remove(match[0])
+                    results.remove(j)
+                    turns[j] = {**turns[j], "tool_call_id": match[0][2]}
+        if not all(usable(call.get("id")) for call in calls):
+            # Without an id the template stops, instead of accepting a result that belongs to no call.
+            for j in results:
+                turns[j] = {k: v for k, v in turns[j].items() if k != "tool_call_id"}
+    return turns
+
+
+def _one_call_per_turn(conversations):
+    result = []
+    for conversation in conversations:
+        if not isinstance(conversation, (list, tuple)):
+            result.append(conversation)
+            continue
+        turns, i = [], 0
+        while i < len(conversation):
+            message = conversation[i]
+            i += 1
+            calls = message.get("tool_calls") if isinstance(message, dict) else None
+            if not isinstance(calls, list) or len(calls) < 2:
+                turns.append(message)
+                continue
+            answers = []
+            while i < len(conversation) and conversation[i].get("role") == "tool":
+                answers.append(conversation[i])
+                i += 1
+            by_id = {answer.get("tool_call_id"): answer for answer in answers}
+            ids = [call.get("id") for call in calls]
+            paired = len(answers) == len(calls)
+            if paired and set(ids) == set(by_id) and len(by_id) == len(calls):
+                answers = [by_id[id] for id in ids]
+            for j, call in enumerate(calls):
+                before = message if j == 0 else {"role": message.get("role"), "content": ""}
+                turns.append({**before, "tool_calls": [call]})
+                if paired:
+                    turns.append(answers[j])
+            if not paired:
+                turns.extend(answers)
+        result.append(turns)
+    return result
+
+
+@functools.lru_cache(maxsize = 64)
+def _template_needs_one_call_per_turn(chat_template, render):
+    """gpt-oss renders only the first of several calls, Llama 3 refuses them."""
+    calls, answers = [], []
+    for i in "12":
+        function = {"name": f"unslothname{i}", "arguments": {"key": f"unslothvalue{i}"}}
+        calls.append({"id": f"call0000{i}", "type": "function", "function": function})
+        answers.append(
+            {"role": "tool", "tool_call_id": f"call0000{i}", "content": f"unslothresult{i}"}
+        )
+    markers = [f"unsloth{kind}{i}" for kind in ("name", "value", "result") for i in "12"]
+
+    def shows_all(split, encode):
+        turn = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    **call,
+                    "function": {
+                        **call["function"],
+                        "arguments": encode(call["function"]["arguments"]),
+                    },
+                }
+                for call in calls
+            ],
+        }
+        conversations = [[{"role": "user", "content": "a"}, turn, *answers]]
+        try:
+            text = render(
+                _one_call_per_turn(conversations) if split else conversations,
+                chat_template = chat_template,
+                bos_token = "",
+                eos_token = "",
+                pad_token = "",
+                unk_token = "",
+            )
+        except Exception:
+            return False
+        text = (text[0] if isinstance(text, tuple) else text)[0]
+        return all(marker in text for marker in markers)
+
+    forms = (dict, json.dumps)
+    return not any(shows_all(False, form) for form in forms) and any(
+        shows_all(True, form) for form in forms
+    )
+
+
+def _has_several_calls(conversations):
+    return any(
+        isinstance(message, dict)
+        and isinstance(message.get("tool_calls"), list)
+        and len(message["tool_calls"]) > 1
+        for conversation in conversations
+        if isinstance(conversation, (list, tuple))
+        for message in conversation
+    )
+
+
+def _with_empty_call_content(conversations):
+    """The conversations with "" as the content of tool calls that have none, or None when there is no such call."""
+
+    def empty(turn):
+        return isinstance(turn, dict) and turn.get("tool_calls") and turn.get("content") is None
+
+    if not isinstance(conversations, (list, tuple)):
+        return None
+    if not any(empty(t) for c in conversations if isinstance(c, (list, tuple)) for t in c):
+        return None
+    return [
+        [{**t, "content": ""} if empty(t) else t for t in c] if isinstance(c, (list, tuple)) else c
+        for c in conversations
+    ]
+
+
+@functools.lru_cache(maxsize = 64)
+def _template_writes_calls(chat_template, render):
+    # DeepSeek and Apertus join the arguments as a string, Qwen and Mistral also read a dict.
+    for arguments in ({}, "{}"):
+        call = {"name": "unsloth_probe", "arguments": arguments}
+        row = [
+            {"role": "user", "content": "Q"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "abcdefghi", "type": "function", "function": call}],
+            },
+        ]
+        try:
+            text = render([row], chat_template = chat_template, bos_token = "", eos_token = "")
+        except Exception:
+            continue
+        if "unsloth_probe" in text[0][0]:
+            return True
+    return False
+
+
+def _wrapped_tool(tool):
+    """A flat {"name", "parameters"} definition inside {"type": "function", "function": ...}, which
+    chat templates read. None when it is no function definition."""
+    if not isinstance(tool, dict) or tool.get("type", "function") != "function":
+        return None
+    if "function" not in tool:
+        tool = {"function": {key: value for key, value in tool.items() if key != "type"}}
+    function = tool["function"]
+    if not isinstance(function, dict) or not isinstance(function.get("name"), str):
+        return None
+    return {"type": "function", **tool}
+
+
+def _decode_tool_schemas(tools):
+    """Decodes JSON-string tools; anything unreadable is returned as is so transformers raises its own error."""
+    if isinstance(tools, str):
+        try:
+            decoded = [_wrapped_tool(tool) for tool in json.loads(tools)]
+        except (TypeError, ValueError, RecursionError):
+            return tools
+        return tools if None in decoded else decoded
+    if not isinstance(tools, (list, tuple)) or not any(isinstance(tool, str) for tool in tools):
+        return tools
+    decoded = []
+    for tool in tools:
+        if isinstance(tool, str):
+            try:
+                tool = _wrapped_tool(json.loads(tool))
+            except (ValueError, RecursionError):
+                return tools
+            if tool is None:
+                return tools
+        decoded.append(tool)
+    return decoded
+
+
+_MISTRAL_SYSTEM_GUARD = "loop.last and system_message is defined"
+_MISTRAL_TURNS_LOOP = "{%- for message in loop_messages %}"
+
+
+@functools.lru_cache(maxsize = 64)
+def _mistral_system_in_last_user_turn(template):
+    """Put the system message in the last user turn even when the chat ends in an answer, as training rows do."""
+    start = template.rfind(_MISTRAL_TURNS_LOOP, 0, max(template.find(_MISTRAL_SYSTEM_GUARD), 0))
+    if start < 0 or template.count(_MISTRAL_SYSTEM_GUARD) != 1:
+        return template
+    find_last_user = (
+        "{%- if system_message is defined %}\n"
+        "    {%- set last_user = namespace(index = -1) %}\n"
+        "    {%- for message in loop_messages %}\n"
+        "        {%- if message['role'] == 'user' %}{%- set last_user.index = loop.index0 %}{%- endif %}\n"
+        "    {%- endfor %}\n"
+        "{%- endif %}\n"
+    )
+    return (template[:start] + find_last_user + template[start:]).replace(
+        _MISTRAL_SYSTEM_GUARD, "system_message is defined and loop.index0 == last_user.index"
+    )
+
+
+_LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
+# (template text, repair): Apertus, Reka Flash 3, LLaVA 1.5, LLaVA 1.6 Mistral.
+_ENDS_THE_LAST_ANSWER = (
+    (
+        "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
+        "{%- if " + _LAST_IS_ANSWER + " and not messages[-1].tool_calls -%}\n"
+        "    {{ end_assistant_token }}\n{%- endif -%}\n"
+        "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
+    ),
+    (
+        "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}{% endif %}",
+        "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}"
+        "{% elif " + _LAST_IS_ANSWER + " %}{{ ' <sep>' + eos_token }}{% endif %}",
+    ),
+    (
+        # From the generation block on: Vicuna ends alike but already writes the end token.
+        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% endif %}",
+        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% elif "
+        + _LAST_IS_ANSWER
+        + " %}{% generation %}{{ eos_token }}{% endgeneration %}{% endif %}",
+    ),
+    ("+ '<\\s> '}}", "+ '</s> '}}"),
+)
+
+
+@functools.lru_cache(maxsize = 64)
+def _repaired_chat_template(template):
+    """The template without the known faults that drop text, or the end of the last answer, from a training row."""
+    template = _mistral_system_in_last_user_turn(template)
+    for text, repaired in _ENDS_THE_LAST_ANSWER:
+        if repaired not in template:
+            template = template.replace(text, repaired)
+    return template
+
+
+def fix_gemma4_string_tool_arguments():
+    try:
+        from jinja2.exceptions import UndefinedError
         from transformers.utils import chat_template_utils
     except Exception as e:
         logger.info(f"Unsloth: Skipping the Gemma 4 tool argument fix ({e})")
@@ -1989,12 +2584,103 @@ def fix_gemma4_string_tool_arguments():
 
     @functools.wraps(original)
     def render_jinja_template(*args, **kwargs):
+        tools = _decode_tool_schemas(args[1] if len(args) > 1 else kwargs.get("tools"))
+        if len(args) > 1:
+            args = (args[0], tools, *args[2:])
+        elif tools is not None:
+            kwargs["tools"] = tools
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
-        if isinstance(chat_template, str) and _GEMMA4_TOOL_CALL_MARKER in chat_template:
+        if isinstance(chat_template, str):
+            # Caller- or trainer-supplied templates skip the load-time repair.
+            chat_template = _repaired_chat_template(chat_template)
+            if len(args) > 3:
+                args = (*args[:3], chat_template, *args[4:])
+            else:
+                kwargs["chat_template"] = chat_template
+        conversations = args[0] if args else kwargs.get("conversations")
+        if isinstance(conversations, (list, tuple)):
+            conversations = _without_null_tool_fields(conversations)
+            check = isinstance(chat_template, str) and _CALL_ID_CHECK.search(chat_template)
+            if check:
+                conversations = [
+                    _with_nine_character_call_ids(turns, check[1] == "!=")
+                    for turns in conversations
+                ]
+            if (
+                isinstance(chat_template, str)
+                and _has_several_calls(conversations)
+                and _template_needs_one_call_per_turn(chat_template, original)
+            ):
+                conversations = _one_call_per_turn(conversations)
             if args:
-                args = (_gemma4_object_arguments(args[0]),) + args[1:]
+                args = (conversations,) + args[1:]
+            else:
+                kwargs["conversations"] = conversations
+        if isinstance(tools, list) and conversations is not None:
+            tools = [
+                chat_template_utils.get_json_schema(tool)
+                if not isinstance(tool, dict)
+                and (inspect.isfunction(tool) or inspect.ismethod(tool))
+                else tool
+                for tool in tools
+            ]
+            conversations, tools = _without_dataset_nulls(conversations, tools)
+            args = (conversations, tools)[: len(args)] + args[2:]
+            for name, value in (("conversations", conversations), ("tools", tools)):
+                if name in kwargs:
+                    kwargs[name] = value
+        if isinstance(chat_template, str) and conversations is not None:
+            decoded = _with_arguments(conversations, _object_arguments)
+            if decoded is not conversations and _template_misreads_string_arguments(
+                chat_template, original
+            ):
+                if args:
+                    args = (decoded,) + args[1:]
+                else:
+                    kwargs["conversations"] = decoded
+        turns = isinstance(chat_template, str) and _turns_with_a_second_think_block(
+            chat_template, original
+        )
+        if turns:
+            if args:
+                args = (_inline_reasoning_as_field(args[0], turns),) + args[1:]
             elif "conversations" in kwargs:
-                kwargs["conversations"] = _gemma4_object_arguments(kwargs["conversations"])
+                kwargs["conversations"] = _inline_reasoning_as_field(kwargs["conversations"], turns)
+        fields = _reasoning_fields_read_by(chat_template) if isinstance(chat_template, str) else ()
+        if fields:
+            if args:
+                args = (_reasoning_under_template_names(args[0], fields),) + args[1:]
+            elif "conversations" in kwargs:
+                kwargs["conversations"] = _reasoning_under_template_names(
+                    kwargs["conversations"], fields
+                )
+        filled = _with_empty_call_content(args[0] if args else kwargs.get("conversations"))
+        if filled is not None:
+            # OpenAI writes a tool call with "content": null; Qwen3, QwQ and Devstral stop on it but accept "".
+            try:
+                return original(*args, **kwargs)
+            except Exception:
+                # A template without tool calls would drop the call in silence: there the error is right.
+                if isinstance(chat_template, str) and _template_writes_calls(
+                    chat_template, original
+                ):
+                    if args:
+                        args = (filled, *args[1:])
+                    else:
+                        kwargs["conversations"] = filled
+        try:
+            return original(*args, **kwargs)
+        except UndefinedError:
+            # Mistral, Gemma and gpt-oss templates read tool.function, which a flat definition lacks.
+            if not isinstance(tools, (list, tuple)):
+                raise
+            wrapped = [_wrapped_tool(tool) or tool for tool in tools]
+            if wrapped == list(tools):
+                raise
+        if len(args) > 1:
+            args = (args[0], wrapped, *args[2:])
+        else:
+            kwargs["tools"] = wrapped
         return original(*args, **kwargs)
 
     setattr(render_jinja_template, _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG, True)
@@ -2346,7 +3032,10 @@ def _unmask_rows_attending_to_nothing(
         positions = torch.arange(q_len, device = mask.device) + q_offset
     if isinstance(kv_offset, torch.Tensor):
         kv_offset = kv_offset.to(device = mask.device, dtype = torch.long)
-    columns = (positions - kv_offset).clamp(0, kv_len - 1)
+    if isinstance(kv_offset, torch.Tensor) and kv_offset.dim() == 1 and kv_offset.numel() > 1:
+        columns = (positions - kv_offset[0]).remainder(kv_len)
+    else:
+        columns = (positions - kv_offset).clamp(0, kv_len - 1)
     index = columns.view(q_len, 1).expand(*mask.shape[:-1], 1)
     own = mask.gather(-1, index)
     if mask.dtype == torch.bool:
@@ -2955,6 +3644,16 @@ def _keyword_arguments(signature, args, kwargs):
     return keywords
 
 
+# Largest mask (batch x query x key tokens) built without compiling: it takes milliseconds, compiling the builder
+# takes 2 to 5 s for every kind of mask and again at the second length.
+_UNCOMPILED_BLOCK_MASK = 4096 * 4096
+
+
+def _small_block_mask(kwargs):
+    sizes = kwargs.get("B") or 1, kwargs.get("Q_LEN"), kwargs.get("KV_LEN")
+    return all(type(n) is int for n in sizes) and math.prod(sizes) <= _UNCOMPILED_BLOCK_MASK
+
+
 def fix_transformers_flex_mask_graph_breaks():
     """While dynamo traces, always apply the padding mask (all-ones gives an equal BlockMask) instead
     of branching on `fast_all`, and drop `_compile`, whose deprecation warnings.warn breaks the graph."""
@@ -2976,7 +3675,7 @@ def fix_transformers_flex_mask_graph_breaks():
                 _original = builder,
                 **kwargs,
             ):
-                if _is_dynamo_compiling():
+                if _is_dynamo_compiling() or _small_block_mask(kwargs):
                     kwargs.pop("_compile", None)
                 return _original(*args, **kwargs)
 
@@ -4293,6 +4992,121 @@ def fix_transformers_fp8_unscaled_checkpoint_linears():
     quantizer_cls._process_model_before_weight_loading = _process_model_before_weight_loading
 
 
+def _is_transformers_5():
+    """By version: importing transformers.core_model_loading also works on 4.x, where a stub for peft stands in."""
+    import transformers
+    return TrueVersion(transformers.__version__).major >= 5
+
+
+def _checkpoint_key_renamer(model, state_dict):
+    """How transformers renames this model's checkpoint keys while loading."""
+    prefix = getattr(model, "base_model_prefix", None)
+    if not _is_transformers_5():
+        mapping = getattr(model, "_checkpoint_conversion_mapping", None) or {}
+
+        def rename(key):
+            for pattern, replacement in mapping.items():
+                key, count = re.subn(pattern, replacement, key)
+                if count:
+                    break
+            for name in (key, f"{prefix}.{key}", key.removeprefix(f"{prefix}.")):
+                if name in state_dict:
+                    return name
+            return key
+
+        return rename
+    from copy import deepcopy
+    from transformers import core_model_loading as loading
+    from transformers.conversion_mapping import get_model_conversion_mapping
+
+    # A copy: renaming marks a transform as used, and the used ones are what saving reverses.
+    conversions = deepcopy(list(get_model_conversion_mapping(model) or []))
+    renamings = [c for c in conversions if isinstance(c, loading.WeightRenaming)]
+    converters = [c for c in conversions if isinstance(c, loading.WeightConverter)]
+    return lambda key: loading.rename_source_key(key, renamings, converters, prefix, state_dict)[0]
+
+
+def _bnb_dense_linear_names(model, tensor_names):
+    """The nn.Linear layers a bitsandbytes checkpoint stores unquantized, by this model's names."""
+    import torch.nn as nn
+
+    names = set(tensor_names)
+    packed = {
+        name[: name.index(marker)]
+        for name in names
+        for marker in (".weight.quant_state.bitsandbytes__", ".SCB")
+        if marker in name
+    }
+    dense = [
+        name for name in names if name.endswith(".weight") and name[: -len(".weight")] not in packed
+    ]
+    if not packed or not dense:
+        return []
+    state_dict = model.state_dict()
+    rename = _checkpoint_key_renamer(model, state_dict)
+    linears = {name for name, module in model.named_modules() if isinstance(module, nn.Linear)}
+
+    def module_of(key):
+        renamed = rename(key)
+        return (renamed if renamed in state_dict else key)[: -len(".weight")]
+
+    kept = {module_of(key) for key in dense} & linears
+    # Two checkpoint keys can land on one module (tied or merged weights); a packed one decides.
+    kept -= {module_of(name + ".weight") for name in packed}
+    return sorted(kept)
+
+
+def fix_transformers_bnb_dense_checkpoint_linears():
+    """Keep Linear layers a bitsandbytes checkpoint stores unquantized out of Linear4bit / Linear8bitLt.
+
+    llm_int8_skip_modules can use names from before a transformers rename (`language_model.model.layers.0.mlp` is now
+    `model.language_model.layers.0.mlp`) and miss them. Transformers 5 then loads a Linear4bit without quant_state, which
+    cannot be merged into 4-bit; 4.x leaves the weight on the meta device and the load fails."""
+    try:
+        from transformers.quantizers import quantizer_bnb_4bit, quantizer_bnb_8bit
+    except Exception:
+        return
+    # 5.x matches skip entries as regexes, 4.x compares plain names.
+    as_pattern = (lambda name: re.escape(name) + "$") if _is_transformers_5() else str
+
+    def keep_dense(quantizer_cls):
+        method = getattr(quantizer_cls, "_process_model_before_weight_loading", None)
+        # On the class: other patches wrap this method again and drop what is stored on the function.
+        if (
+            method is None
+            or not hasattr(quantizer_cls, "get_modules_to_not_convert")
+            or "_unsloth_dense_linears" in vars(quantizer_cls)
+        ):
+            return
+
+        @functools.wraps(method)
+        def _process_model_before_weight_loading(self, model, *args, **kwargs):
+            added = []
+            if getattr(self, "pre_quantized", False):
+                try:
+                    tensors = _fp8_checkpoint_tensor_dtypes(
+                        kwargs.get("checkpoint_files"), getattr(model, "config", None)
+                    )
+                    added = [as_pattern(name) for name in _bnb_dense_linear_names(model, tensors)]
+                except Exception:
+                    added = []
+            if not added:
+                return method(self, model, *args, **kwargs)
+            find = self.get_modules_to_not_convert
+            # Not in the config: it is saved with the model, and its list fits the keys saving writes.
+            self.get_modules_to_not_convert = lambda *a, **k: [*find(*a, **k), *added]
+            try:
+                return method(self, model, *args, **kwargs)
+            finally:
+                vars(self).pop("get_modules_to_not_convert", None)
+
+        quantizer_cls._unsloth_dense_linears = True
+        quantizer_cls._process_model_before_weight_loading = _process_model_before_weight_loading
+
+    keep_dense(getattr(quantizer_bnb_4bit, "Bnb4BitHfQuantizer", None))
+    keep_dense(getattr(quantizer_bnb_8bit, "Bnb8BitHfQuantizer", None))
+
+
 _QUANTIZED_COMPANION_SUFFIXES = (
     "_packed",
     "_scale",
@@ -4622,6 +5436,28 @@ def fix_transformers_is_torch_fx_available():
             module.is_torch_fx_available = is_torch_fx_available
     logger.info(
         "Unsloth: Restored transformers `is_torch_fx_available` for remote modeling code written against 4.x."
+    )
+
+
+def fix_torch_jit_script_removed():
+    """Restore ``torch.jit.script`` (removed in torch 2.16) as a no-op decorator: transformers < 5.23 and remote modeling
+    code apply it at import. Scripting a module still raises."""
+    try:
+        import torch
+    except Exception:
+        return
+    if hasattr(torch.jit, "script"):
+        return
+
+    def script(obj, *args, **kwargs):
+        if isinstance(obj, torch.nn.Module):
+            raise AttributeError("module 'torch.jit' has no attribute 'script'")
+        return obj
+
+    script._unsloth_restored = True
+    torch.jit.script = script
+    logger.info(
+        "Unsloth: Restored `torch.jit.script` as a decorator for modeling code that uses it at import."
     )
 
 
@@ -6572,6 +7408,132 @@ def patch_trainer_max_steps_none():
     Trainer.__init__ = __init__
 
 
+_FILTERED_ROWS_HINT = "If you filter rows by length, compare len(dataset) before and after the filter, and raise the limit."
+_STOCK_SAMPLERS = ("torch", "accelerate", "transformers", "trl", "unsloth")
+
+
+def refuse_empty_train_dataset(dataset):
+    try:
+        empty = len(dataset) == 0
+    except Exception:
+        return  # None, a stream, or a dataset that knows no length
+    if empty:
+        raise ValueError(
+            f"Unsloth: train_dataset has no rows, so there is nothing to train on. {_FILTERED_ROWS_HINT}"
+        )
+
+
+@contextlib.contextmanager
+def naming_an_empty_dataset(dataset):
+    try:
+        yield
+    except Exception:
+        refuse_empty_train_dataset(dataset)
+        raise
+
+
+def name_empty_train_dataset(cls):
+    """TRL reads the first row of an empty dataset and stops with a bare StopIteration. Only a failed __init__ is
+    renamed: a trainer that brings its own dataloader may hold an empty placeholder."""
+    if cls is None:
+        return
+    original = cls.__init__
+
+    @functools.wraps(original)
+    def __init__(self, *args, **kwargs):
+        try:
+            return original(self, *args, **kwargs)
+        except Exception:
+            try:
+                bound = inspect.signature(original).bind_partial(self, *args, **kwargs).arguments
+            except Exception:
+                bound = {}
+            refuse_empty_train_dataset(kwargs.get("train_dataset", bound.get("train_dataset")))
+            raise
+
+    cls.__init__ = __init__
+
+
+def _refuse_zero_batches(trainer, loader):
+    """GRPO and dataloader_drop_last skip a batch that is not full: with too few rows training ends at step 0.
+
+    Reads the loader the Trainer runs, not its arguments: samplers, split_batches and resume change the batch. A
+    custom sampler or a dataset that may still grow is left alone."""
+    try:
+        from datasets import Dataset
+
+        if len(loader) or not isinstance(loader.dataset, Dataset):
+            return
+        rows = len(loader.dataset)
+        shard = batches = loader.batch_sampler
+        while hasattr(batches, "batch_sampler"):
+            batches = batches.batch_sampler
+        sampler = batches.sampler
+        for part in (batches, sampler):
+            if type(part).__module__.split(".")[0] not in _STOCK_SAMPLERS:
+                return
+        generations = getattr(sampler, "mini_repeat_count", None)
+        if generations and not len(sampler):
+            needed = sampler.batch_size
+            why = f"{needed} prompts (a batch of {needed * generations} completions, num_generations = {generations})"
+            lower = "per_device_train_batch_size or gradient_accumulation_steps"
+        else:
+            split = getattr(shard, "split_batches", False)
+            processes = getattr(shard, "num_processes", trainer.accelerator.num_processes)
+            needed = batches.batch_size * (1 if split else processes)
+            why, lower = (
+                f"{needed} rows (dataloader_drop_last = True)",
+                "per_device_train_batch_size",
+            )
+        if rows >= needed:
+            return
+    except Exception:
+        return
+    refuse_empty_train_dataset(loader.dataset)
+    raise ValueError(
+        f"Unsloth: train_dataset has only {rows} row{'s' * (rows > 1)}, but one full batch takes {why}. Smaller "
+        f"batches are skipped, so training would end after 0 steps. Add rows or lower {lower}. {_FILTERED_ROWS_HINT}"
+    )
+
+
+def patch_trainer_zero_steps():
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    original = Trainer.train
+    if getattr(original, "_unsloth_zero_steps", False):
+        return
+
+    @functools.wraps(original)
+    def train(self, *args, **kwargs):
+        build = self.get_train_dataloader
+        previous = self.__dict__.get("get_train_dataloader")
+
+        @functools.wraps(build)
+        def checked(*build_args, **build_kwargs):
+            try:
+                loader = build(*build_args, **build_kwargs)
+            except Exception:
+                refuse_empty_train_dataset(getattr(self, "train_dataset", None))
+                raise
+            _refuse_zero_batches(self, loader)
+            return loader
+
+        self.get_train_dataloader = checked
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            if self.__dict__.get("get_train_dataloader") is checked:
+                if previous is None:
+                    del self.get_train_dataloader
+                else:
+                    self.get_train_dataloader = previous
+
+    train._unsloth_zero_steps = True
+    Trainer.train = train
+
+
 def _fused_head_backbone_attr(model):
     """The decoder attribute TRL's fused LM head should run when `model.base_model` is the causal LM itself, else
     None. Llama4ForCausalLM declares base_model_prefix = "language_model" (the multimodal checkpoints' key prefix)
@@ -6612,6 +7574,30 @@ def _fused_head_backbone_forward(model, fused_forward, backbone, *args, **kwargs
             own.pop("base_model_prefix", None)
         else:
             own["base_model_prefix"] = before
+
+
+def fix_transformers_trainer_removed_attributes():
+    """Restore `use_apex` (TRL <=0.23, removed in transformers 5.0), `_nested_gather` (TRL <=0.27, removed in 5.2)."""
+    try:
+        from transformers import Trainer
+
+        if not hasattr(Trainer, "use_apex"):
+            Trainer.use_apex = False
+        if hasattr(Trainer, "_nested_gather"):
+            return
+        from transformers.trainer_pt_utils import nested_gather
+    except Exception as e:
+        logger.info(f"Unsloth: Skipping the removed Trainer attributes fix ({e})")
+        return
+
+    def _nested_gather(
+        self,
+        tensors,
+        name = None,
+    ):
+        return nested_gather(tensors, self.args.parallel_mode, name)
+
+    Trainer._nested_gather = _nested_gather
 
 
 def fix_trl_fused_lm_head_backbone():
@@ -6914,6 +7900,32 @@ def patch_trainer_resume_converted_weights():
 
         _load_best_model._unsloth_converted_resume = True
         Trainer._load_best_model = _load_best_model
+
+
+def patch_trainer_resume_without_grad_scaler():
+    """Resume a float16 checkpoint (scaler.pt) in a run without a loss scaler, e.g. bfloat16."""
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    load_scaler = getattr(Trainer, "_load_scaler", None)
+    if load_scaler is None or getattr(load_scaler, "_unsloth_without_scaler", False):
+        return
+
+    @functools.wraps(load_scaler)
+    def _load_scaler(self, checkpoint, *args, **kwargs):
+        if getattr(getattr(self, "accelerator", None), "scaler", None) is not None:
+            return load_scaler(self, checkpoint, *args, **kwargs)
+        if checkpoint is not None and os.path.isfile(os.path.join(checkpoint, "scaler.pt")):
+            logger.warning(
+                "Unsloth: this checkpoint was trained in float16. This run does not need its loss scale (scaler.pt), "
+                "so it is left out. Weights, optimizer, learning rate and data position continue as saved."
+            )
+
+    _load_scaler._unsloth_without_scaler = True
+    Trainer._load_scaler = _load_scaler
 
 
 def patch_bitsandbytes_paged_optimizer_resume():
@@ -7290,14 +8302,15 @@ def _infer_required_torchvision(torch_major, torch_minor):
 
     The torch -> torchvision minor version mapping follows a consistent formula:
       torch 1.x  ->  torchvision 0.(x + 1)   (verified: torch 1.7 through 1.13)
-      torch 2.x  ->  torchvision 0.(x + 15)  (verified: torch 2.0 through 2.9)
+      torch 2.x  ->  torchvision 0.(x + 15)  (verified: torch 2.0 through 2.14)
+      torch 2.15+ -> torchvision 0.29 (0.29.2 is one build for torch >= 2.14)
 
     Returns (tv_major, tv_minor) or None if the major version is unrecognized.
     """
     if torch_major == 1 and torch_minor >= 7:
         return (0, torch_minor + 1)
     if torch_major == 2:
-        return (0, torch_minor + 15)
+        return (0, min(torch_minor + 15, 29))
     return None
 
 
@@ -7652,10 +8665,12 @@ def torchvision_compatibility_check():
         return
 
     # Pin torchvision to torch's patch number too, since they move together (2.7.1/0.22.1); a minor-wide range fails under --no-deps.
-    if len(torch_release) >= 3:
+    if (torch_major, torch_minor) >= (2, 15):
+        required = (*required, 2)
+    elif len(torch_release) >= 3:
         required = (required[0], required[1], torch_release[2])
 
-    required_tv_str = f"{required[0]}.{required[1]}.0"
+    required_tv_str = f"{required[0]}.{required[1]}.{required[2] if torch_minor >= 15 else 0}"
 
     if tv_v >= Version(required_tv_str):
         logger.info(
@@ -9176,11 +10191,28 @@ def fix_dynamo_config_thread_visibility():
             if isinstance(module_dict.get(attr, None), ContextVar):
                 original_setattr(module, attr, ContextVar(f"{module_name}.{attr}", default = default))
 
+    # Patch objects torch builds while importing predate the wrapper above: recognise them by caller. On torch 2.16
+    # their exit writes the "unset" marker, which as a default reads as True (nested_graph_breaks, wrong gradients).
+    _config_file = getattr(getattr(original_setattr, "__code__", None), "co_filename", None)
+    _scoped_callers = ("__enter__", "__exit__", "load_config")
+
+    def _from_scoped_caller(frame):
+        # An alias re-enters through _patched_setattr, so that frame does not end the walk.
+        while frame is not None and (
+            frame.f_code.co_filename == _config_file or frame.f_code is _patched_setattr_code
+        ):
+            if frame.f_code.co_name in _scoped_callers:
+                return True
+            frame = frame.f_back
+        return False
+
     @functools.wraps(original_setattr)
     def _patched_setattr(self, name, value):
         original_setattr(self, name, value)
-        if _in_scoped_write():
+        if _in_scoped_write() or (_unset is not None and value is _unset):
             return  # transient patch / load_config write: keep it thread-local
+        if _from_scoped_caller(sys._getframe(1)):
+            return
         # Aliases (cache_size_limit -> recompile_limit) re-enter with the real name.
         if self.__dict__.get("__name__", None) in mirrored_modules:
             try:
@@ -9194,6 +10226,7 @@ def fix_dynamo_config_thread_visibility():
             except Exception:
                 pass
 
+    _patched_setattr_code = _patched_setattr.__code__
     _patched_setattr.__unsloth_patched__ = True
     ConfigModule.__setattr__ = _patched_setattr
 
@@ -9466,26 +10499,36 @@ _SDPA_CUDNN_D256_FLAG = "_unsloth_avoids_cudnn_d256_masked_backward"
 _SDPA_CUDNN_D256_WARNED = False
 
 
-# NaN dQ reproduces on SM100; SM90 runs the same head_dim-256 kernels, guarded without a repro.
-_SDPA_CUDNN_D256_MAJORS = (9, 10)
+# SM90 is guarded only below cuDNN 9.24: 9.24 and 9.26 matched fp32 on the masked shapes tried; older is unmeasured.
+_SDPA_CUDNN_D256_MAJORS = (10,)
+_SDPA_CUDNN_D256_SM90_MIN_CUDNN = 92400
+
+
+def _sdpa_cudnn_d256_guarded(major, cudnn_version):
+    if major in _SDPA_CUDNN_D256_MAJORS:
+        return True
+    if major == 9:
+        return cudnn_version is None or int(cudnn_version) < _SDPA_CUDNN_D256_SM90_MIN_CUDNN
+    return False
 
 
 def _sdpa_cudnn_d256_sm100_devices():
     try:
         import torch
+
         if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
             return frozenset()
+        cudnn_version = torch.backends.cudnn.version()
         return frozenset(
             i
             for i in range(torch.cuda.device_count())
-            if torch.cuda.get_device_capability(i)[0] in _SDPA_CUDNN_D256_MAJORS
+            if _sdpa_cudnn_d256_guarded(torch.cuda.get_device_capability(i)[0], cudnn_version)
         )
     except Exception:
         return frozenset()
 
 
 def _sdpa_needs_cudnn_d256_detour(sm100_devices, query, key, attn_mask):
-    """True for the calls whose cuDNN backward returns NaN dQ on SM100 / SM90 (no-grad never reaches it)."""
     import torch
 
     if attn_mask is None or not torch.is_grad_enabled():
@@ -9506,11 +10549,10 @@ def _sdpa_needs_cudnn_d256_detour(sm100_devices, query, key, attn_mask):
 
 
 def fix_cudnn_sdpa_d256_masked_backward():
-    """Run masked head_dim-256 SDPA training without cuDNN attention on SM100 and SM90.
+    """Run masked head_dim-256 SDPA training without cuDNN attention on SM100.
 
     torch 2.14 (cuDNN 9.24) first dispatches such calls to cuDNN, whose backward returns NaN dQ
-    (bf16 / fp16); torch <= 2.13 never picks cuDNN here, so the detour is a no-op
-    there. Gated on the device, not the torch version. UNSLOTH_ALLOW_CUDNN_SDPA_D256=1 opts out.
+    (bf16 / fp16) on SM100. UNSLOTH_ALLOW_CUDNN_SDPA_D256=1 opts out.
     """
     if os.environ.get("UNSLOTH_ALLOW_CUDNN_SDPA_D256", "0") == "1":
         return
@@ -9545,7 +10587,7 @@ def fix_cudnn_sdpa_d256_masked_backward():
                 if not _SDPA_CUDNN_D256_WARNED:
                     _SDPA_CUDNN_D256_WARNED = True
                     logger.warning(
-                        "Unsloth: head_dim 256 attention with a mask is training on an SM90 / SM100 GPU; "
+                        "Unsloth: head_dim 256 attention with a mask is training on an SM100 GPU (or SM90 on cuDNN < 9.24); "
                         "running it without cuDNN attention, whose backward returns NaN gradients "
                         "there (set UNSLOTH_ALLOW_CUDNN_SDPA_D256=1 to keep cuDNN)."
                     )
@@ -9557,7 +10599,7 @@ def fix_cudnn_sdpa_d256_masked_backward():
     setattr(scaled_dot_product_attention, _SDPA_CUDNN_D256_FLAG, True)
     F.scaled_dot_product_attention = scaled_dot_product_attention
     logger.info(
-        "Unsloth: SM90 / SM100 GPU found; masked head_dim 256 SDPA training will avoid cuDNN attention "
+        "Unsloth: SM100 GPU (or SM90 on cuDNN < 9.24) found; masked head_dim 256 SDPA training will avoid cuDNN attention "
         f"(devices {sorted(sm100_devices)})"
     )
 
@@ -9890,6 +10932,65 @@ def fix_cudnn_sdpa_known_bad_shapes():
     )
 
 
+_ROCM_CONCRETE_GFX_ARCH = re.compile(r"^gfx[0-9][0-9a-f]{2,4}$")
+_ROCM_KERNEL_PACK_NAME = re.compile(r"^torch_(.+)\.kpack$", re.IGNORECASE)
+
+
+def _rocm_torch_kernel_arches(torch):
+    """Arches this torch has kernels for: get_arch_list() narrowed to shipped .kpack packs; None if unknown."""
+    try:
+        tokens = {str(a).split(":")[0].strip().lower() for a in (torch.cuda.get_arch_list() or ())}
+        tokens.discard("")
+        if not tokens or any(not _ROCM_CONCRETE_GFX_ARCH.match(t) for t in tokens):
+            return None
+        pack_dir = Path(torch.__file__).parent / ".kpack"
+        if pack_dir.is_dir():
+            packs = set()
+            for entry in pack_dir.iterdir():
+                match = _ROCM_KERNEL_PACK_NAME.match(entry.name)
+                if match:
+                    packs.add(match.group(1).lower())
+            if packs and all(_ROCM_CONCRETE_GFX_ARCH.match(p) for p in packs):
+                tokens &= packs
+        return tokens
+    except Exception:
+        return None
+
+
+def _rocm_device_lacks_torch_kernels(torch, device, arch):
+    arch = str(arch or "").split(":")[0].strip().lower()
+    covered = _rocm_torch_kernel_arches(torch)
+    if not arch or covered is None or arch in covered:
+        return False
+    usable = []
+    try:
+        for i in range(torch.cuda.device_count()):
+            other = str(getattr(torch.cuda.get_device_properties(i), "gcnArchName", ""))
+            other = other.split(":")[0].strip().lower()
+            if other in covered:
+                usable.append(f"{i} ({other})")
+    except Exception:
+        pass
+    hint = " Reinstall Unsloth for this GPU."
+    if usable:
+        # Torch ordinals index into an existing mask, so name the id HIP itself was given.
+        ordinal = int(usable[0].split()[0])
+        mask = os.environ.get("HIP_VISIBLE_DEVICES") or os.environ.get("CUDA_VISIBLE_DEVICES")
+        ids = [x.strip() for x in mask.split(",")] if mask else None
+        hip_id = str(ordinal) if ids is None else (ids[ordinal] if ordinal < len(ids) else None)
+        hint = (
+            f" Set HIP_VISIBLE_DEVICES to {hip_id} before starting Python to use "
+            f"GPU {usable[0]} instead."
+            if hip_id
+            else f" Make GPU {usable[0]} the only visible device before starting Python."
+        )
+    logger.warning(
+        f"Unsloth: GPU {device.index} ({arch}) cannot run this PyTorch build, which has kernels for "
+        f"{', '.join(sorted(covered))} only, so anything run on it will crash.{hint}"
+    )
+    return True
+
+
 def _rocm_windows_broken_sdpa_backends():
     """Fused SDPA backends ("flash", "mem_efficient") failing on this process's Windows ROCm GPU.
 
@@ -9931,6 +11032,9 @@ def _rocm_windows_broken_sdpa_backends():
         arch = torch.cuda.get_device_properties(device).gcnArchName
     except Exception:
         arch_lacks_bf16, arch = (lambda _: True), None
+    # Probing a device the wheel has no kernels for kills the process instead of raising.
+    if _rocm_device_lacks_torch_kernels(torch, device, arch):
+        return []
     # gfx10 claims bf16 it lacks (device_type.arch_lacks_bf16); fp16 is safe everywhere.
     dtype = torch.float16 if arch_lacks_bf16(arch) else torch.bfloat16
     broken = []
@@ -9980,24 +11084,44 @@ def fix_rocm_windows_fused_sdpa():
     )
 
 
-# Shared with Studio's studio/backend/core/_rocm_windows_sdpa.py: whichever installs first wins.
-_ROCM_WINDOWS_WIDE_HEAD_FLAG = "_unsloth_windows_rocm_wide_head_guard"
-ROCM_WINDOWS_WIDEST_FUSED_HEAD_DIM = 256
+# Shared with Studio's studio/backend/core/_rocm_wide_head_sdpa.py: whichever installs first wins. The value keeps the
+# name from when only Windows was guarded, so a Core and a Studio of different age still see each other's guard.
+_ROCM_WIDE_HEAD_FLAG = "_unsloth_windows_rocm_wide_head_guard"
+ROCM_WIDEST_FUSED_HEAD_DIM = 256
 # Device types the guard pins; ROCm GPUs are "cuda" in torch. Tests add "cpu" to compile on CPU.
-_ROCM_WINDOWS_WIDE_HEAD_DEVICE_TYPES = ("cuda",)
+_ROCM_WIDE_HEAD_DEVICE_TYPES = ("cuda",)
 
 
 def _is_windows_rocm_torch():
     """Windows host whose torch is a ROCm build (torch.version.hip, or only a +rocm version tag)."""
-    if sys.platform != "win32":
-        return False
+    return sys.platform == "win32" and _torch_is_rocm()
+
+
+def _torch_is_rocm():
     try:
         import torch
     except Exception:
         return False
-    if getattr(getattr(torch, "version", None), "hip", None):
-        return True
-    return "rocm" in str(getattr(torch, "__version__", "")).lower()
+    return _is_rocm_torch(torch)
+
+
+def raise_open_file_limit(want = 65536):
+    """ROCm torch keeps every compiled kernel's file open, so long runs pass the usual soft limit of 1024."""
+    if (
+        sys.platform != "linux"
+        or os.environ.get("UNSLOTH_RAISE_FILE_LIMIT", "1") == "0"
+        or not _torch_is_rocm()
+    ):
+        return
+    try:
+        import resource
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = want if hard == resource.RLIM_INFINITY else min(want, hard)
+        if soft != resource.RLIM_INFINITY and soft < want:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+    except (ImportError, OSError, ValueError):
+        pass
 
 
 def _sdpa_has_flag(fn, flag):
@@ -10016,63 +11140,138 @@ def _sdpa_head_too_wide(query, value):
     import torch
     return (
         isinstance(query, torch.Tensor)
-        and query.device.type in _ROCM_WINDOWS_WIDE_HEAD_DEVICE_TYPES
+        and query.device.type in _ROCM_WIDE_HEAD_DEVICE_TYPES
         and max(
             query.shape[-1], value.shape[-1] if isinstance(value, torch.Tensor) else 0
-        ) > ROCM_WINDOWS_WIDEST_FUSED_HEAD_DIM
+        ) > ROCM_WIDEST_FUSED_HEAD_DIM
     )  # fmt: skip
 
 
-_ROCM_WINDOWS_WIDE_HEAD_ORIGINALS = {}  # str token -> wrapped SDPA (a graph constant, unlike a function)
+_ROCM_WIDE_HEAD_ORIGINALS = {}  # str token -> wrapped SDPA (a graph constant, unlike a function)
 
 
 # Backend flags are process-wide: the first wide-head call in flight saves them and pins math, the last restores them,
 # so an overlapping call (another thread) never sees the fused kernels back early nor saves the math-only state.
-_ROCM_WINDOWS_WIDE_HEAD_HELD = [0, None]  # calls in flight, the backends saved by the first
-_ROCM_WINDOWS_WIDE_HEAD_LOCK = threading.Lock()
+_ROCM_WIDE_HEAD_HELD = [0, None]  # calls in flight, the backends saved by the first
+_ROCM_WIDE_HEAD_LOCK = threading.Lock()
 
 
-def _rocm_windows_math_on():
+def _rocm_math_on():
     from torch.nn.attention import SDPBackend, _cur_sdpa_kernel_backends, _sdpa_kernel
-    with _ROCM_WINDOWS_WIDE_HEAD_LOCK:
-        if _ROCM_WINDOWS_WIDE_HEAD_HELD[0] == 0:
-            _ROCM_WINDOWS_WIDE_HEAD_HELD[1] = _cur_sdpa_kernel_backends()
+    with _ROCM_WIDE_HEAD_LOCK:
+        if _ROCM_WIDE_HEAD_HELD[0] == 0:
+            _ROCM_WIDE_HEAD_HELD[1] = _cur_sdpa_kernel_backends()
         # Re-pinned on every entry: another thread's sdpa_kernel may have changed the flags since the first.
         _sdpa_kernel([SDPBackend.MATH])
-        _ROCM_WINDOWS_WIDE_HEAD_HELD[0] += 1
+        _ROCM_WIDE_HEAD_HELD[0] += 1
 
 
-def _rocm_windows_math_off():
+def _rocm_math_off():
     from torch.nn.attention import _sdpa_kernel
-    with _ROCM_WINDOWS_WIDE_HEAD_LOCK:
-        _ROCM_WINDOWS_WIDE_HEAD_HELD[0] -= 1
-        if _ROCM_WINDOWS_WIDE_HEAD_HELD[0] == 0:
-            _sdpa_kernel(_ROCM_WINDOWS_WIDE_HEAD_HELD[1])
-            _ROCM_WINDOWS_WIDE_HEAD_HELD[1] = None
+    with _ROCM_WIDE_HEAD_LOCK:
+        _ROCM_WIDE_HEAD_HELD[0] -= 1
+        if _ROCM_WIDE_HEAD_HELD[0] == 0:
+            _sdpa_kernel(_ROCM_WIDE_HEAD_HELD[1])
+            _ROCM_WIDE_HEAD_HELD[1] = None
+
+
+def _linux_may_have_gfx11(nodes = "/sys/class/kfd/kfd/topology/nodes"):
+    """From sysfs and the environment, so importing opens no GPU context. False only if no card here can be gfx11."""
+    for name, value in os.environ.items():
+        if name.startswith("HSA_OVERRIDE_GFX_VERSION") and value.strip().startswith("11."):
+            return True
+    if os.path.exists("/dev/dxg"):
+        return True  # WSL has no KFD topology
+    try:
+        for node in os.listdir(nodes):
+            with open(os.path.join(nodes, node, "properties"), encoding = "utf-8") as f:
+                version = re.search(r"\bgfx_target_version\s+(\d+)\b", f.read())
+            if version and int(version.group(1)) // 10000 == 11:
+                return True
+        return False
+    except (OSError, UnicodeDecodeError):  # no topology, or a node the container hides
+        return os.path.exists("/dev/kfd")
+
+
+_ROCM_WIDE_HEAD_VERDICT = {}  # cuda index -> its fused kernels take a wide head and get it wrong
+
+
+def _torch_refuses_wide_heads(device):
+    """Whether this torch turns head dim 512 down by itself: a dispatch query, no kernel runs. None: cannot tell now."""
+    import torch
+
+    cuda = torch.backends.cuda
+
+    def both_on():
+        return cuda.flash_sdp_enabled() and cuda.mem_efficient_sdp_enabled()
+
+    with _ROCM_WIDE_HEAD_LOCK:
+        if _ROCM_WIDE_HEAD_HELD[0] or not both_on():
+            return None
+        q = torch.empty(1, 1, 16, 512, device = device, dtype = torch.float16)
+        params = cuda.SDPAParams(q, q, q, None, 0.0, False, False)
+        if cuda.can_use_flash_attention(params, False) or cuda.can_use_efficient_attention(
+            params, False
+        ):
+            return False
+        return True if both_on() else None
+
+
+def _rocm_wide_heads_untrusted(device):
+    """Windows ROCm: always. Linux: on a gfx11 card, unless this torch refuses such heads itself (the call then stays
+    exactly as it was). By architecture, not by a probe, which can pass by luck. Unknown: True."""
+    if sys.platform == "win32" or device.type != "cuda":
+        return True
+    verdict = _ROCM_WIDE_HEAD_VERDICT.get(device.index)
+    if verdict is not None:
+        return verdict
+    try:
+        import torch
+
+        props = torch.cuda.get_device_properties(device)
+        arch = ""
+        for attr in ("gcnArchName", "gcn_arch_name", "arch_name", "gfx_arch_name"):
+            arch = arch or str(getattr(props, attr, "") or "").strip().lower()
+        refuses = _torch_refuses_wide_heads(device) if arch.startswith("gfx11") else None
+        if not arch or (arch.startswith("gfx11") and refuses is None):
+            return True
+    except Exception:
+        return True
+    verdict = arch.startswith("gfx11") and not refuses
+    _ROCM_WIDE_HEAD_VERDICT[device.index] = verdict
+    if verdict:
+        logger.warning(
+            f"Unsloth: PyTorch {torch.__version__} computes attention heads wider than "
+            f"{ROCM_WIDEST_FUSED_HEAD_DIM} wrongly on {arch.split(':')[0]}, so they run on the exact math kernel, "
+            "which is slower and needs more memory on long inputs."
+        )
+    return verdict
 
 
 def _sdpa_math_only(token, query, key, value, *args, **kwargs):
-    """allow_in_graph so the restore uses run-time backends; inlined it would restore trace-time ones."""
-    _rocm_windows_math_on()
+    """allow_in_graph so the restore uses run-time backends; inlined it would restore trace-time ones.
+    The card is judged in here too, so a compiled graph neither breaks nor guards on it."""
+    if not _rocm_wide_heads_untrusted(query.device):
+        return _ROCM_WIDE_HEAD_ORIGINALS[token](query, key, value, *args, **kwargs)
+    _rocm_math_on()
     try:
-        return _ROCM_WINDOWS_WIDE_HEAD_ORIGINALS[token](query, key, value, *args, **kwargs)
+        return _ROCM_WIDE_HEAD_ORIGINALS[token](query, key, value, *args, **kwargs)
     finally:
-        _rocm_windows_math_off()
+        _rocm_math_off()
 
 
-def rocm_windows_wide_head_sdpa(sdpa):
-    """``sdpa`` with heads wider than 256 pinned to math; already guarded -> ``sdpa`` itself."""
-    if _sdpa_has_flag(sdpa, _ROCM_WINDOWS_WIDE_HEAD_FLAG):
+def rocm_wide_head_sdpa(sdpa):
+    """``sdpa`` with heads wider than 256 pinned to math where the fused kernels get them wrong
+    (_rocm_wide_heads_untrusted); already guarded -> ``sdpa`` itself."""
+    if _sdpa_has_flag(sdpa, _ROCM_WIDE_HEAD_FLAG):
         return sdpa
     import torch
     import torch._dynamo
     from torch.overrides import handle_torch_function, has_torch_function
 
     torch._dynamo.allow_in_graph(_sdpa_math_only)
-    token = (
-        f"sdpa_{len(_ROCM_WINDOWS_WIDE_HEAD_ORIGINALS)}"  # a str: Dynamo may make an int symbolic
-    )
-    _ROCM_WINDOWS_WIDE_HEAD_ORIGINALS[token] = sdpa
+    token = f"sdpa_{len(_ROCM_WIDE_HEAD_ORIGINALS)}"  # a str: Dynamo may make an int symbolic
+    _ROCM_WIDE_HEAD_ORIGINALS[token] = sdpa
 
     @functools.wraps(sdpa)
     def scaled_dot_product_attention(query, key, value, *args, **kwargs):
@@ -10096,35 +11295,41 @@ def rocm_windows_wide_head_sdpa(sdpa):
         return sdpa(query, key, value, *args, **kwargs)
 
     scaled_dot_product_attention.__wrapped__ = sdpa
-    setattr(scaled_dot_product_attention, _ROCM_WINDOWS_WIDE_HEAD_FLAG, True)
+    setattr(scaled_dot_product_attention, _ROCM_WIDE_HEAD_FLAG, True)
     return scaled_dot_product_attention
 
 
-def fix_rocm_windows_wide_head_sdpa():
-    """Windows ROCm: run SDPA with a head wider than 256 on the math backend.
+def fix_rocm_wide_head_sdpa():
+    """ROCm on Windows, or on Linux with a gfx11 card: run SDPA with a head wider than 256 on the math backend.
 
-    torch 2.11.0+rocm7.14.0 on gfx1151 runs head dim 512 through flash/efficient kernels and gets it
-    wrong; Linux ROCm refuses them. Not probe-gated: corruption depends on seq len, mask and GQA, so
-    one probe shape can pass. UNSLOTH_ALLOW_ROCM_WIDE_HEAD_FUSED_SDPA=1 opts out. True if installed.
+    AMD's kernels for head dim 512 are wrong on gfx11 (pytorch#189849). On Linux they write nothing, so the
+    result is whatever memory held (or a HIP error on some wheels): 2.11+rocm7.14 / 10.0, 2.13+rocm7.2 / 10.0
+    and 2.14.1+rocm7.2 take such heads; 2.11+rocm7.13, 2.12+rocm7.2 and wheels with pytorch#194280 refuse
+    them. Not probe-gated: stale memory can hold the right answer, and on Windows it depends on the shape.
+    UNSLOTH_ALLOW_ROCM_WIDE_HEAD_FUSED_SDPA=1 opts out. True if installed.
     """
     if os.environ.get("UNSLOTH_ALLOW_ROCM_WIDE_HEAD_FUSED_SDPA", "0") == "1":
         return False
-    if not _is_windows_rocm_torch():
+    windows = _is_windows_rocm_torch()
+    if not windows and not (
+        sys.platform.startswith("linux") and _torch_is_rocm() and _linux_may_have_gfx11()
+    ):
         return False
     try:
         import torch.nn.functional as F
         current = F.scaled_dot_product_attention
-        guarded = rocm_windows_wide_head_sdpa(current)
+        guarded = rocm_wide_head_sdpa(current)
     except Exception as e:
-        logger.info(f"Unsloth: Skipping the Windows ROCm wide-head SDPA fix ({e})")
+        logger.info(f"Unsloth: Skipping the ROCm wide-head SDPA fix ({e})")
         return False
     if guarded is current:
         return True
     F.scaled_dot_product_attention = guarded
-    logger.info(
-        "Unsloth: Windows ROCm: attention heads wider than "
-        f"{ROCM_WINDOWS_WIDEST_FUSED_HEAD_DIM} run on the SDPA math backend"
-    )
+    if windows:  # Linux says so once a gfx11 card and this torch turn out to need it
+        logger.info(
+            "Unsloth: Windows ROCm: attention heads wider than "
+            f"{ROCM_WIDEST_FUSED_HEAD_DIM} run on the SDPA math backend"
+        )
     return True
 
 
@@ -10159,6 +11364,8 @@ def patch_openspiel_env_async():
 
 def patch_torchcodec_audio_decoder():
     """Call unsloth_zoo's AudioDecoder patch."""
+    if _torchcodec_would_only_be_refused():
+        return
     try:
         from unsloth_zoo.dataset_utils import patch_torchcodec_audio_decoder as _patch
         _patch()
@@ -10208,8 +11415,18 @@ def _shell_env_ref(name: str) -> str:
     return f'"${name}"'
 
 
-def _torch_index_url_for_remedy(local_tag: str) -> str:
-    """The index a torchcodec remedy should name for a `+local_tag` torch.
+# The cpu build works beside any torch and needs no NVIDIA library; Studio installs it too.
+_TORCHCODEC_INDEX_TAGS = {f"cu{n}": "cpu" for n in range(110, 200)}
+
+
+def _is_linux_arm64() -> bool:
+    return sys.platform.startswith("linux") and platform.machine().lower() in ("aarch64", "arm64")
+
+
+def _torch_index_url_for_remedy(
+    local_tag: str, codec: "tuple[int, ...]" = _TORCHCODEC_ABI_STABLE_CODEC
+) -> str:
+    """
 
     An explicitly configured index wins, exactly as it does in
     install_python_stack._torchcodec_index_url: on an authenticated, corporate or
@@ -10221,6 +11438,9 @@ def _torch_index_url_for_remedy(local_tag: str) -> str:
         # The variable, not its value: mirror URLs may carry credentials and this lands in logs.
         return _shell_env_ref("UNSLOTH_TORCH_INDEX_URL")
     leaf = os.environ.get("UNSLOTH_TORCH_INDEX_FAMILY", "").strip().strip("/") or local_tag
+    # The cpu index has Linux ARM64 builds from 0.13 only; older lines exist on the CUDA indexes.
+    if codec >= _TORCHCODEC_ABI_STABLE_CODEC or not _is_linux_arm64():
+        leaf = _TORCHCODEC_INDEX_TAGS.get(leaf, leaf)
     if os.environ.get("UNSLOTH_PYTORCH_MIRROR", "").strip():
         # UNSLOTH_PYTORCH_MIRROR replaces the base of every install_python_stack index, so naming the public site fails on an air-gapped host.
         return f"{_shell_env_ref('UNSLOTH_PYTORCH_MIRROR')}/{leaf}"
@@ -10260,21 +11480,17 @@ def _torchcodec_version_mismatch_hint() -> str | None:
     codec_minor = ".".join(str(p) for p in codec_release)
 
     def _index_flag(recommended: "tuple[int, ...]") -> str:
-        """`--index-url ...` when torch carries an accelerator tag, else "".
-
-        torchcodec ships one wheel per accelerator, so a remedy that installs the right
-        version from the default index still lands a codec that cannot dlopen on a cu126 or
-        cu128 venv. Mirrors install_python_stack._torchcodec_index_url, including the lines
-        it will not pin: torchcodec 0.1 and 0.2 exist on PyPI only.
-        """
+        """`--index-url ...` when torch carries an accelerator tag, else ""."""
         if recommended < (0, 3):
             return ""
         local = str(getattr(torch, "__version__", "")).partition("+")[2].strip().lower()
         if local == "cpu" or re.fullmatch(r"cu\d+", local or ""):
-            return f"--index-url {_torch_index_url_for_remedy(local)} "
+            return f"--index-url {_torch_index_url_for_remedy(local, recommended)} "
         return ""
 
     allowed = _TORCH_TORCHCODEC_MINORS.get(torch_minor)
+    if torch_at_abi and _is_linux_arm64() and codec_minor not in (allowed or ()):
+        allowed = None
     if allowed is None:
         # No lockstep row for this torch: silent below the ABI floor, and at or above it the codec must be pre-0.12.
         if not torch_at_abi:
@@ -10340,11 +11556,14 @@ def _torchcodec_provenance_hint() -> "str | None":
         return None
     torch_local = str(getattr(torch, "__version__", "")).partition("+")[2].strip().lower()
     codec_local = codec_version.partition("+")[2].strip().lower()
-    if torch_local == codec_local:
+    if codec_local in (torch_local, _TORCHCODEC_INDEX_TAGS.get(torch_local, torch_local)):
         return None  # same provenance, so the failure is something this cannot name
+    if not codec_local and re.fullmatch(r"0\.(\d|10)(\..*)?", codec_version):
+        return (
+            None  # a cpu build: they carry a tag from 0.11 on, and no older untagged build has CUDA
+        )
     if not (torch_local == "cpu" or re.fullmatch(r"cu\d+", torch_local or "")):
         return None  # rocm and xpu publish no torchcodec under this name
-    index = _torch_index_url_for_remedy(torch_local)
     codec_from = codec_local or "the default index"
     # Pin the version window: a bare torchcodec on an accelerator index gets a wrong-version build
     try:
@@ -10354,14 +11573,17 @@ def _torchcodec_provenance_hint() -> "str | None":
     except Exception:
         torch_release = ()
     allowed = _TORCH_TORCHCODEC_MINORS.get(".".join(str(p) for p in torch_release))
-    if allowed:
+    line = _TORCHCODEC_ABI_STABLE_CODEC
+    if allowed and not (torch_release >= _TORCHCODEC_ABI_STABLE_TORCH and _is_linux_arm64()):
         pin = sorted(allowed)[-1]
+        line = tuple(int(x) for x in pin.split("."))
         want = f"'torchcodec>={pin},{_torchcodec_exclusive_upper(pin)}'"
     elif torch_release and torch_release >= _TORCHCODEC_ABI_STABLE_TORCH:
         abi = ".".join(str(p) for p in _TORCHCODEC_ABI_STABLE_CODEC)
         want = f"'torchcodec>={abi}.0'"
     else:
         want = "torchcodec"
+    index = _torch_index_url_for_remedy(torch_local, line)
     # Different indexes only make a mismatch possible; a missing libavutil is equally likely.
     return (
         f"torchcodec {codec_version or '?'} came from {codec_from} while "
@@ -10412,12 +11634,36 @@ def _torchcodec_load_failure(exc):
         traceback.format_exception(type(exc), exc, exc.__traceback__)
     ):
         return "broken"
-    return "native" if _ffmpeg_on_loader_path() else "ffmpeg"
+    if not _ffmpeg_on_loader_path():
+        return "ffmpeg"
+    return "refused" if "WinError 4551" in str(exc) else "native"
+
+
+def _smart_app_control_is_on():
+    """Keep identical to studio/backend/utils/code_integrity.py."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
+            return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
+    except (ImportError, OSError):
+        return False
+
+
+def _torchcodec_would_only_be_refused():
+    """Torchcodec would only be refused, with a Windows notification.
+    Keep identical to studio/backend/utils/datasets/audio_decode.py."""
+    if sys.platform != "win32" or "torchcodec" in sys.modules:
+        return False
+    return _smart_app_control_is_on() and not _ffmpeg_on_loader_path()
 
 
 _TORCHCODEC_FALLBACK_NOTES = {
     "ffmpeg": "cannot load its FFmpeg libraries; install an FFmpeg full-shared build only if you need torchcodec itself",
     "native": "cannot load its native libraries although FFmpeg is on the loader path; likely an FFmpeg major it does not support (it takes 4 to 8), a missing CUDA NPP runtime (nvidia-npp), or a build that does not match this torch",
+    "refused": "was refused by Windows (Smart App Control or another Application Control policy)",
     "broken": "fails to import for a reason other than its FFmpeg libraries; reinstall torchcodec against this torch build",
 }
 
@@ -10444,12 +11690,21 @@ def disable_torchcodec_if_broken():
 
     try:
         import importlib.util
+
         if importlib.util.find_spec("torchcodec") is None:
             _warn_mismatch()
+            patch_datasets_audio_decoding_without_torchcodec()
             return  # absent or already disabled
+
+        if _torchcodec_would_only_be_refused():
+            raise RuntimeError("libtorchcodec needs the FFmpeg libraries")
 
         # A broken wheel can raise anything; the package is present, so every shape is broken.
         from torchcodec.decoders import AudioDecoder
+
+        # 0.16 and later import without FFmpeg and raise only on the first decode.
+        core = sys.modules.get("torchcodec._internally_replaced_utils")
+        getattr(core, "load_core_libraries", lambda: None)()
     except Exception as load_error:
         remedy_hint = mismatch_hint
         if remedy_hint is None:
@@ -10516,15 +11771,76 @@ def disable_torchcodec_if_broken():
         _warn_mismatch()
 
 
+_AUDIO_HEAD_BYTES = 1 << 20  # FFmpeg grows its probe buffer past a few KB
+_AUDIO_PLAYLIST_MARKS = (b"#EXTM3U", b"ffconcat")
+
+
+def _audio_head(source):
+    import io
+
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return bytes(source[:_AUDIO_HEAD_BYTES])
+    if isinstance(source, (str, os.PathLike)):
+        try:
+            with open(source, "rb") as handle:
+                return handle.read(_AUDIO_HEAD_BYTES)
+        except OSError:
+            return b""
+    if isinstance(source, io.IOBase) and source.seekable():
+        at = source.tell()
+        try:
+            return source.read(_AUDIO_HEAD_BYTES) or b""
+        finally:
+            source.seek(at)
+    return b""
+
+
+def _audio_refuse_playlist(source):
+    # FFmpeg would open the files a playlist names. Keep identical to studio/backend/utils/media_playlist.py.
+    raw = _audio_head(source)
+    # FFmpeg skips leading ID3v2 tags before it probes the format.
+    while raw[:3] == b"ID3" and len(raw) >= 10:
+        size = 10 + (
+            (raw[6] & 0x7F) << 21 | (raw[7] & 0x7F) << 14 | (raw[8] & 0x7F) << 7 | (raw[9] & 0x7F)
+        )
+        raw = raw[size + (10 if raw[5] & 0x10 else 0) :]
+    head = raw.lstrip(b"\xef\xbb\xbf \t\r\n")
+    text = raw.split(b"\x00", 1)[0].lower()
+    dash = b"<mpd" in text and (b"dash:profile" in text or b"3gpp:pss:profile:dash1" in text)
+    if head.startswith(_AUDIO_PLAYLIST_MARKS) or dash:
+        raise ValueError("Playlists are not accepted as media uploads.")
+
+
 def _audio_av_open(av, source):
     """Open ``source`` for reading with undecodable metadata ignored. PyAV 19 removed ``metadata_errors`` from ``av.open``, so passing it there raises TypeError before anything is read; retry without it."""
+    # `file` stays allowed for a path, so a playlist that names local files is refused here.
+    _audio_refuse_playlist(source)
+    local = isinstance(source, (str, os.PathLike))
+    options = {"protocol_whitelist": "file" if local else "none"}
     try:
-        return av.open(source, mode = "r", metadata_errors = "ignore")
+        return av.open(source, mode = "r", metadata_errors = "ignore", container_options = options)
     except TypeError as exc:
         if "metadata_errors" not in str(exc):
             raise
         # format = None spelled out to distinguish this from Path.open for the encoding lint.
-        return av.open(source, mode = "r", format = None)
+        return av.open(source, mode = "r", format = None, container_options = options)
+
+
+class _AudioResampler:
+    """Copy of Studio's utils/audio_resampler.py: frees PyAV 18.1.1's graph cycle on drop. Keep in sync."""
+
+    def __init__(self, av, **options):
+        self._resampler = av.AudioResampler(**options)
+
+    def resample(self, frame):
+        return self._resampler.resample(frame)
+
+    def __del__(self):
+        for graph in gc.get_referents(self.__dict__.pop("_resampler", None)):
+            if type(graph).__name__ == "Graph":
+                for records in gc.get_referents(graph):
+                    if isinstance(records, (dict, list)):
+                        records.clear()
 
 
 def _audio_decode_with_av(source, stream_index = None):
@@ -10557,7 +11873,7 @@ def _audio_decode_with_av(source, stream_index = None):
                 rate = int(frame.sample_rate or 0)
                 if rate <= 0:
                     raise ValueError("decoded audio has an invalid sample rate")
-                resampler = av.AudioResampler(format = "flt", layout = "mono", rate = rate)
+                resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = rate)
             for out in resampler.resample(frame):
                 chunks.append(out.to_ndarray().reshape(-1))
         if resampler is not None:
@@ -10597,25 +11913,70 @@ def _audio_read_mono(source, stream_index = None):
     return array, rate
 
 
+@functools.lru_cache(maxsize = 8)
+def _audio_resample_filter(rate, target):
+    """torchaudio's sinc_interp_kaiser filter (BSD-2-Clause, https://github.com/pytorch/audio)
+    with the settings nearest to soxr's of those tried. Windows on ARM has no torchaudio."""
+    import torch
+
+    reach, cutoff = 128, min(rate, target) * 0.97
+    width = math.ceil(reach * rate / cutoff)
+    if target * (2 * width + rate) > 20_000_000:  # 44099 Hz would need gigabytes
+        return None, 0
+    at = torch.arange(-width, width + rate, dtype = torch.float64)[None] / rate
+    at = at - torch.arange(target, dtype = torch.float64)[:, None] / target
+    at = (at * cutoff).clamp(-reach, reach)
+    beta = torch.tensor(14.769656459379492, dtype = torch.float64)
+    window = torch.i0(beta * torch.sqrt(1 - (at / reach) ** 2)) / torch.i0(beta)
+    return (torch.sinc(at) * window * (cutoff / rate)).float()[:, None], width
+
+
 def _audio_resample(array, rate, target):
-    """librosa when installed, else swresample through PyAV; both are already on the audio extras."""
-    try:
-        import librosa
-    except Exception:  # noqa: BLE001  an old librosa beside numpy 2 raises AttributeError at import, not ImportError
-        librosa = None
-    if librosa is not None:
-        return librosa.resample(array, orig_sr = rate, target_sr = target)
-    import av
+    """As librosa.resample calls soxr; needs no Numba, SciPy or scikit-learn.
+    Kept identical to studio/backend/utils/datasets/audio_decode.py; a test holds the two together."""
     import numpy as np
 
-    frame = av.AudioFrame.from_ndarray(
-        np.ascontiguousarray(array, dtype = np.float32)[np.newaxis, :], format = "flt", layout = "mono"
-    )
-    frame.sample_rate = rate
-    resampler = av.AudioResampler(format = "flt", layout = "mono", rate = target)
-    chunks = [out.to_ndarray().reshape(-1) for out in resampler.resample(frame)]
-    chunks += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
-    return np.concatenate(chunks)
+    if not np.isfinite(array).all():
+        raise ValueError("the audio has samples that are not finite numbers")
+    if not len(array):
+        return array
+    length = int(np.ceil(len(array) * (float(target) / rate)))
+    out = None
+    if not _smart_app_control_is_on():
+        try:
+            import soxr
+            out = soxr.resample(array, rate, target, quality = "soxr_hq")
+        except Exception:  # noqa: BLE001  a soxr built for another NumPy fails at import
+            pass
+    # Only on Windows: elsewhere torch can hang in a forked `map(num_proc = ...)` worker.
+    if out is None and sys.platform == "win32":
+        try:
+            import torch
+
+            shared = math.gcd(rate, target)
+            step = rate // shared
+            taps, width = _audio_resample_filter(step, target // shared)
+            if taps is not None:
+                wave = torch.from_numpy(np.array(array, dtype = np.float32))[None, None]
+                wave = torch.nn.functional.pad(wave, (width, width + step))
+                out = torch.nn.functional.conv1d(wave, taps, stride = step)[0].T.reshape(-1).numpy()
+        except (ImportError, OSError):
+            pass
+    if out is None:
+        import av
+
+        frame = av.AudioFrame.from_ndarray(
+            np.ascontiguousarray(array, dtype = np.float32)[np.newaxis, :],
+            format = "flt",
+            layout = "mono",
+        )
+        frame.sample_rate = rate
+        resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = target)
+        chunks = [chunk.to_ndarray().reshape(-1) for chunk in resampler.resample(frame)]
+        chunks += [chunk.to_ndarray().reshape(-1) for chunk in resampler.resample(None)]
+        out = np.concatenate(chunks) if chunks else array[:0]
+    out = np.pad(out[:length], (0, max(0, length - len(out))))
+    return np.asarray(out, dtype = array.dtype)
 
 
 def patch_datasets_audio_decoding_without_torchcodec():
@@ -12826,7 +14187,7 @@ def stale_kernel_hint(package: str, error) -> str:
     stable = re.fullmatch(r"(\d+)\.(\d+)\.\d+", public)
     minor = ".".join(stable.groups()) if stable else ""
     # Keep in step with wheel_utils' reused torch minors.
-    minor = {"2.15": "2.14"}.get(minor, minor)
+    minor = {"2.15": "2.14", "2.16": "2.14"}.get(minor, minor)
     loose = re.match(r"(\d+)\.(\d+)", public)
     torch_minor = tuple(int(x) for x in loose.groups()) if loose else (0, 0)
     head = f"Unsloth: {package} was built for a different torch than {torch_version}, so its fast kernels are off."
@@ -13832,6 +15193,116 @@ def fix_peft_torchao_missing_tensor_subclass():
             patched = True
         except Exception:
             pass
+    return patched
+
+
+def torchao_install_hint(upgrade = False):
+    """The command that installs torchao. PyTorch's own index has no current torchao for Windows, so there it must
+    come from PyPI."""
+    command = "pip install --upgrade torchao" if upgrade else "pip install torchao"
+    hint = f"`{command}` (with uv: `uv {command}`), then restart Python."
+    if sys.platform == "win32":
+        hint += (
+            " On Windows torchao must come from PyPI: leave out `--torch-backend` and `--index-url`, since "
+            "PyTorch's own index has no current torchao for Windows."
+        )
+    return hint
+
+
+def require_torchao(feature):
+    """Raise an ImportError that names the install command unless a real torchao imports. A stand-in (Windows
+    ROCm without torchao) answers every import, so it counts as missing."""
+    error = None
+    missing = f"which is not installed. Install it with {torchao_install_hint()}"
+    try:
+        import torchao
+    except Exception as exc:
+        error = exc
+        try:
+            version = importlib_version("torchao")
+        except Exception:
+            version = None
+        if version is None:
+            problem = missing
+        elif TORCHAO_DISABLED_FOR_OLD_TORCH:
+            problem = (
+                f"but torchao {version} does not support this torch. The message printed while importing "
+                "unsloth names the versions that work together."
+            )
+        else:
+            problem = (
+                f"but torchao {version} does not import here ({type(exc).__name__}: {exc}). "
+                f"Reinstall it with {torchao_install_hint(upgrade = True)}"
+            )
+    else:
+        if not (
+            hasattr(torchao, "_unsloth_stub")
+            or isinstance(getattr(torchao, "quantize_", None), type)
+        ):
+            return
+        problem = missing
+    raise ImportError(f"Unsloth: {feature} needs torchao, {problem}", name = "torchao") from error
+
+
+def fix_transformers_torchao_checkpoint_message():
+    """transformers imports torchao while it reads a torchao checkpoint's config, so without torchao every loader
+    stopped at a bare "No module named 'torchao'". True when patched."""
+    try:
+        from transformers import TorchAoConfig
+        original = TorchAoConfig.from_dict.__func__
+    except Exception:
+        return False
+    if getattr(original, "__unsloth_patched__", False):
+        return False
+
+    @functools.wraps(original)
+    def from_dict(cls, *args, **kwargs):
+        require_torchao("loading a checkpoint that was saved with torchao")
+        return original(cls, *args, **kwargs)
+
+    from_dict.__unsloth_patched__ = True
+    TorchAoConfig.from_dict = classmethod(from_dict)
+    return True
+
+
+def fix_transformers_torchao_buffer_init():
+    """Fill the non-persistent buffers of a module whose weight is loaded as, or quantized to, a torchao tensor.
+
+    transformers 5 marks the whole module as initialized once its torchao weight is set, so its _init_weights never
+    runs and a buffer the checkpoint does not hold keeps the uninitialized memory it was allocated with. Gemma's
+    scaled embedding then multiplies by garbage instead of sqrt(hidden_size): an int8-int4 QAT export loaded without
+    an error and gave wrong outputs. Clearing the module's mark is enough: the weight keeps its own.
+
+    True when patched, False when no patch is needed (transformers 4).
+    """
+    try:
+        import transformers.integrations.torchao as integration
+    except Exception:
+        return False
+    import functools
+
+    def wrap(original):
+        @functools.wraps(original)
+        def convert(self, *args, **kwargs):
+            result = original(self, *args, **kwargs)
+            model, name = kwargs.get("model"), kwargs.get("full_layer_name")
+            if model is not None and name is not None:
+                module = model.get_submodule(name.rpartition(".")[0])
+                if getattr(module, "_is_hf_initialized", False) and module._buffers:
+                    module._is_hf_initialized = False
+            return result
+
+        convert.__unsloth_patched__ = True
+        return convert
+
+    patched = False
+    for name in ("TorchAoDeserialize", "TorchAoQuantize"):
+        operation = getattr(integration, name, None)
+        original = getattr(operation, "convert", None)
+        if original is None or getattr(original, "__unsloth_patched__", False):
+            continue
+        operation.convert = wrap(original)
+        patched = True
     return patched
 
 
@@ -15207,6 +16678,62 @@ def _dill_module_is_importable_by_name(module, files = ()):
     return ext in (".pyc", ".pyo") and stem + ".py" in files
 
 
+def _compact_reduce(plain, rebuild_args):
+    import marshal
+    try:
+        # Marshal v2 writes no references, so equal content gives equal bytes for fingerprints.
+        return marshal.loads, (marshal.dumps(plain, 2),)
+    except ValueError:
+        return type(plain), rebuild_args
+
+
+class _CompactDict(dict):
+    def __reduce_ex__(self, protocol):
+        items = list(self.items())
+        try:
+            # get_vocab() order varies per process; datasets ignores dict order, so this must too.
+            items = sorted(items, key = lambda item: (item[1], item[0]))
+        except TypeError:
+            pass
+        return _compact_reduce(dict(items), (items,))
+
+    def __deepcopy__(self, memo):
+        load, args = self.__reduce_ex__(4)
+        return type(self)(load(*args))
+
+
+class _CompactList(list):
+    def __reduce_ex__(self, protocol):
+        return _compact_reduce(list(self), (tuple(self),))
+
+    __deepcopy__ = _CompactDict.__deepcopy__
+
+
+def fix_slow_tokenizer_pickling():
+    """transformers 5 keeps `_vocab` and `_merges` in Python; datasets and dill walk every entry for each map."""
+    try:
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+    except Exception:
+        return False
+    original = TokenizersBackend.__init__
+    if getattr(original, "_unsloth_compact_vocab", False):
+        return False
+
+    @functools.wraps(original)
+    def __init__(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        for name in ("_vocab", "_merges"):
+            value = self.__dict__.get(name)
+            if type(value) is dict:
+                self.__dict__[name] = _CompactDict(value)
+            elif type(value) is list:
+                self.__dict__[name] = _CompactList(value)
+
+    __init__._unsloth_compact_vocab = True
+    TokenizersBackend.__init__ = __init__
+    return True
+
+
 def fix_dill_module_by_value_pickling():
     """Let dill pickle importable modules by reference on an off-prefix install.
 
@@ -15491,6 +17018,328 @@ def fix_compressed_tensors_activation_quant_gradient():
     sys.meta_path.insert(0, _CompressedTensorsSTEFinder())
 
 
+def _ct_kv_cache_hook_outside_training(hook):
+    """The hook swaps in a rounding cache in every mode, even in training without a cache."""
+
+    @functools.wraps(hook)
+    def _kv_cache_attention_hook(module, args, kwargs):
+        if module.training and os.environ.get("UNSLOTH_COMPRESSED_TENSORS_KV_CACHE_QUANT") != "1":
+            return args, kwargs
+        return hook(module, args, kwargs)
+
+    _kv_cache_attention_hook._unsloth_skips_training = True
+    return _kv_cache_attention_hook
+
+
+def fix_transformers_awq_gptqmodel_meta_import():
+    """gptqmodel 7.15.0 calls Tensor.item() at import, which fails on the meta device (fixed upstream after 7.15.0)."""
+    try:
+        from transformers.quantizers import quantizer_awq
+    except Exception:
+        return
+    if not hasattr(quantizer_awq, "is_gptqmodel_available"):
+        return
+    original = quantizer_awq.AwqQuantizer.validate_environment
+    if getattr(original, "_unsloth_gptqmodel_first", False):
+        return
+
+    @functools.wraps(original)
+    def validate_environment(self, *args, **kwargs):
+        try:
+            import gptqmodel  # noqa: F401
+        except Exception:
+            pass  # not installed: transformers raises its own error
+        return original(self, *args, **kwargs)
+
+    validate_environment._unsloth_gptqmodel_first = True
+    quantizer_awq.AwqQuantizer.validate_environment = validate_environment
+
+
+def fix_compressed_tensors_kv_cache_in_training():
+    """Train FP8 / NVFP4 checkpoints with a `kv_cache_scheme` without rounding keys and values; inference still
+    rounds. UNSLOTH_COMPRESSED_TENSORS_KV_CACHE_QUANT=1 keeps the rounding in training."""
+    if importlib.util.find_spec("compressed_tensors") is None:
+        return
+    try:
+        from transformers.quantizers.quantizer_compressed_tensors import (
+            CompressedTensorsHfQuantizer,
+        )
+    except Exception:
+        return
+    method = CompressedTensorsHfQuantizer.__dict__.get("_process_model_before_weight_loading")
+    if method is None or getattr(method, "_unsloth_kv_cache_in_training", False):
+        return
+
+    @functools.wraps(method)
+    def _process_model_before_weight_loading(self, *args, **kwargs):
+        # Here, because importing compressed_tensors with Unsloth would slow down every start.
+        try:
+            from compressed_tensors.modeling import kvcache
+            hook = kvcache._kv_cache_attention_hook
+            if not getattr(hook, "_unsloth_skips_training", False):
+                kvcache._kv_cache_attention_hook = _ct_kv_cache_hook_outside_training(hook)
+        except (ImportError, AttributeError):
+            pass  # a version without these hooks
+        return method(self, *args, **kwargs)
+
+    _process_model_before_weight_loading._unsloth_kv_cache_in_training = True
+    CompressedTensorsHfQuantizer._process_model_before_weight_loading = (
+        _process_model_before_weight_loading
+    )
+
+
+def _ct_wrapper_module_names(model):
+    """Modules that only hold a `linear` child (Gemma 4's clipped vision and audio layers). A target like
+    `self_attn.q_proj$` also matches them, and compressed-tensors before 0.21 refuses a module that is no Linear."""
+    import torch
+    return [
+        name
+        for name, module in model.named_modules()
+        if name
+        and not isinstance(module, (torch.nn.Linear, torch.nn.Embedding))
+        and isinstance(module._modules.get("linear"), torch.nn.Linear)
+    ]
+
+
+def _ct_formats_in_file(names, checkpoint_files):
+    """{layer name: format its weights are stored in}, from the safetensors headers. Layers of any other format, and
+    names the file does not hold or holds twice, are left out."""
+    from safetensors import safe_open
+
+    stems = {}
+    for path in checkpoint_files or ():
+        if not str(path).endswith(".safetensors"):
+            return {}
+        with safe_open(str(path), framework = "pt") as file:
+            for key in file.keys():
+                stem, _, part = key.rpartition(".")
+                if part in ("weight_packed", "weight_global_scale", "weight_scale"):
+                    stems.setdefault(stem, set()).add(part)
+                elif part == "weight" and file.get_slice(key).get_dtype() == "F8_E4M3":
+                    stems.setdefault(stem, set()).add("fp8")
+    formats = {}
+    for name in names:
+        # A text-only class drops a prefix the file has.
+        tail = name.removeprefix("model.")
+        stem = [name] if name in stems else [s for s in stems if s.endswith("." + tail)]
+        parts = stems[stem[0]] if len(stem) == 1 else ()
+        if "weight_packed" in parts and "weight_global_scale" in parts:
+            formats[name] = "nvfp4-pack-quantized"
+        elif "fp8" in parts and "weight_scale" in parts:
+            formats[name] = "float-quantized"
+    return formats
+
+
+def _ct_layers_in_another_group(model, config, checkpoint_files):
+    """{group: (layer names, targets)} for the layers that match several config groups and that compressed-tensors gives
+    another format than the file. Between two patterns it takes the one that sorts first as text, so the FP8 MLPs of
+    the Gemma 4 E2B, E4B and 31B NVFP4 checkpoints were set up as NVFP4. Every other layer keeps the library's group."""
+    import torch
+
+    groups = config.config_groups
+    if len(groups) < 2 or not checkpoint_files:
+        return {}
+    try:
+        from compressed_tensors.utils.match import is_match, match_targets
+    except ImportError:  # before 0.11
+        return {}
+
+    def format_of(group):
+        value = getattr(groups[group], "format", None) or config.format
+        return str(getattr(value, "value", value))
+
+    layers = [
+        (name, module)
+        for name, module in model.named_modules()
+        if isinstance(module, (torch.nn.Linear, torch.nn.Embedding))
+    ]
+    group_of = {target: group for group, s in groups.items() for target in s.targets}
+    shared = {}
+    for name, module in layers:
+        matches = [group for group, s in groups.items() if is_match(name, module, s.targets)]
+        if len({format_of(group) for group in matches}) > 1:
+            shared[name] = (matches, group_of[match_targets(name, module, group_of)[0]])
+    if not shared:
+        return {}
+    moved = {}
+    for name, stored in _ct_formats_in_file(shared, checkpoint_files).items():
+        matches, chosen = shared[name]
+        fitting = [group for group in matches if format_of(group) == stored]
+        if fitting and chosen not in fitting:
+            moved.setdefault(fitting[0], []).append(name)
+
+    def spent(group, names):
+        """Targets that match no other layer: kept, they would be reported as unmatched."""
+        names = set(names)
+        found = {
+            target: {name for name, module in layers if is_match(name, module, target)}
+            for target in groups[group].targets
+        }
+        return {target for target, matched in found.items() if matched and matched <= names}
+
+    return {group: (names, spent(group, names)) for group, names in moved.items()}
+
+
+def _ct_ignored_under_another_name(model, config):
+    """Vision layers the config ignores by a name this transformers no longer uses: Gemma 3 FP8 files say
+    `vision_tower.vision_model.encoder`, transformers 5.27 `vision_tower.encoder`. Their 16-bit weights would be read
+    as FP8 without a scale. Only this rename: a looser match also hits quantized text layers."""
+    names = {name for name, _ in model.named_modules()}
+    renamed = {
+        entry: entry.replace("vision_tower.vision_model.", "vision_tower.", 1)
+        for entry in config.ignore or []
+        if not entry.startswith("re:") and entry not in names
+    }
+    return [new for old, new in renamed.items() if new != old and new in names]
+
+
+def _ct_heads_differ_per_layer(model):
+    """Gemma 4: transformers 5 has no single head count or head size for the model and raises on reading it."""
+    config = getattr(model, "config", None)
+    config = config.get_text_config() if hasattr(config, "get_text_config") else config
+    for name in ("num_attention_heads", "num_key_value_heads", "head_dim"):
+        try:
+            getattr(config, name, None)
+        except RuntimeError:  # AmbiguousGlobalPerLayerAttributeError
+            return True
+    return False
+
+
+def _ct_config_for_unsloth(
+    model,
+    config,
+    checkpoint_files = None,
+):
+    """The quantization config a compressed-tensors load applies to the modules: no wrapper modules, each layer in
+    the group its weights are stored in, and no KV cache scheme where the library cannot set one up."""
+    skipped = _ct_wrapper_module_names(model) + _ct_ignored_under_another_name(model, config)
+    drop_cache = getattr(
+        config, "kv_cache_scheme", None
+    ) is not None and _ct_heads_differ_per_layer(model)
+    moved = _ct_layers_in_another_group(model, config, checkpoint_files)
+    if not skipped and not drop_cache and not moved:
+        return config
+    config = config.model_copy(deep = True)
+    for group, (names, spent) in moved.items():
+        scheme = config.config_groups[group]
+        scheme.targets = names + [target for target in scheme.targets if target not in spent]
+    if skipped:
+        config.ignore = list(config.ignore or []) + skipped
+    if drop_cache:
+        config.kv_cache_scheme = None
+        ignored = getattr(model, "_keys_to_ignore_on_load_unexpected", None)
+        if ignored is None:
+            import transformers
+
+            # transformers 5 joins it with a set, 4.x adds a list.
+            ignored = set() if int(transformers.__version__.split(".")[0]) >= 5 else []
+        model._keys_to_ignore_on_load_unexpected = type(ignored)(
+            [*ignored, r"\.[kv]_(scale|zero_point)$"]
+        )
+    return config
+
+
+def _ct_prepare_packed_embeddings(model, buffers):
+    """A packed embedding (Gemma 4 E2B / E4B `embed_tokens_per_layer`) has no `weight` until it is decompressed, but
+    transformers' weight init reads it when it fills the buffers of the module, here `embed_scale`: hand it an empty
+    one marked as loaded. compressed-tensors also turns the buffers into parameters that no checkpoint holds."""
+    import torch
+
+    packed = []
+    for module, names in buffers.items():
+        if "weight" in module._parameters or "weight_packed" not in module._parameters:
+            continue
+        for name in names:
+            value = module._parameters.pop(name, None)
+            if value is not None:
+                module.register_buffer(name, value.data, persistent = False)
+        placeholder = torch.empty(0)
+        placeholder._is_hf_initialized = True
+        module.__dict__["weight"] = placeholder
+        packed.append(module)
+    return packed
+
+
+@contextlib.contextmanager
+def _ct_compress_on_every_rank():
+    """With a process group open, compressed-tensors >= 0.17 compresses each layer on one rank and broadcasts it. Before the
+    weights are read the model is on the meta device and has nothing to send, so every rank prepares all layers itself."""
+    try:
+        from compressed_tensors.compressors.model_compressors import model_compressor
+        shared = model_compressor.is_distributed
+    except (ImportError, AttributeError):
+        yield
+        return
+    model_compressor.is_distributed = lambda: False
+    try:
+        yield
+    finally:
+        model_compressor.is_distributed = shared
+
+
+def fix_compressed_tensors_model_setup():
+    """Load the compressed-tensors checkpoints (FP8, NVFP4) that _ct_config_for_unsloth describes."""
+    if importlib.util.find_spec("compressed_tensors") is None:
+        return
+    try:
+        from transformers.quantizers.quantizer_compressed_tensors import (
+            CompressedTensorsHfQuantizer,
+        )
+    except Exception:
+        return
+    method = CompressedTensorsHfQuantizer.__dict__.get("_process_model_before_weight_loading")
+    if method is None or getattr(method, "_unsloth_model_setup", False):
+        return
+
+    @functools.wraps(method)
+    def _process_model_before_weight_loading(self, model, *args, **kwargs):
+        import compressed_tensors.quantization as ct_quantization
+        import torch
+
+        apply = ct_quantization.apply_quantization_config
+
+        def apply_quantization_config(target, config, *a, **k):
+            config = _ct_config_for_unsloth(target, config, kwargs.get("checkpoint_files"))
+            return apply(target, config, *a, **k)
+
+        buffers = {
+            module: list(module._non_persistent_buffers_set)
+            for module in model.modules()
+            if isinstance(module, torch.nn.Embedding)
+        }
+        # Transformers imports the function inside this method, so it is replaced only for this load.
+        ct_quantization.apply_quantization_config = apply_quantization_config
+        try:
+            with _ct_compress_on_every_rank():
+                result = method(self, model, *args, **kwargs)
+        finally:
+            ct_quantization.apply_quantization_config = apply
+        self._unsloth_packed_embeddings = _ct_prepare_packed_embeddings(model, buffers)
+        return result
+
+    after = CompressedTensorsHfQuantizer._process_model_after_weight_loading
+
+    @functools.wraps(after)
+    def _process_model_after_weight_loading(self, model, *args, **kwargs):
+        for module in self.__dict__.pop("_unsloth_packed_embeddings", ()):
+            module.__dict__.pop("weight", None)
+        result = after(self, model, *args, **kwargs)
+        # Compiled layers cannot trace what the first forward leaves behind. The CPU backend compiles none and must
+        # not import the GPU model package.
+        if not getattr(sys.modules.get(__package__), "_IS_CPU_BACKEND", False):
+            from .models.mxfp4_compressed_linear import _unwrap_offload_after_lazy_decompress
+            _unwrap_offload_after_lazy_decompress(model)
+        return result
+
+    CompressedTensorsHfQuantizer._process_model_after_weight_loading = (
+        _process_model_after_weight_loading
+    )
+    _process_model_before_weight_loading._unsloth_model_setup = True
+    CompressedTensorsHfQuantizer._process_model_before_weight_loading = (
+        _process_model_before_weight_loading
+    )
+
+
 def fix_transformers_longcat_lsa_config():
     """Answer AutoConfig's "Unrecognized model" on a LongcatCausalLM config (no model_type,
     auto_map or modeling code) with ``models/longcat_lsa.py``; all other loads are untouched."""
@@ -15551,6 +17400,17 @@ def fix_transformers_longcat_lsa_config():
         )
 
 
+def _native_model_module(name):
+    import importlib
+
+    import unsloth
+
+    if getattr(unsloth, "_IS_CPU_BACKEND", False):
+        # The __init__ of unsloth.models needs Triton and puts the GPU trainers into TRL.
+        return unsloth._cpu_init._import_without_triton(f"models.{name}")
+    return importlib.import_module(f"unsloth.models.{name}")
+
+
 def fix_transformers_deepseek_v41_native():
     """On AutoConfig's unknown-architecture error for deepseek_v41, register the native implementation and retry."""
     try:
@@ -15574,9 +17434,7 @@ def fix_transformers_deepseek_v41_native():
         except (ValueError, KeyError) as error:
             if "deepseek_v41" not in str(error):
                 raise
-            from .models.deepseek_v41 import register_deepseek_v41
-
-            if register_deepseek_v41() is None:
+            if _native_model_module("deepseek_v41").register_deepseek_v41() is None:
                 raise
             return original(cls, pretrained_model_name_or_path, *args, **kwargs)
 
@@ -15587,6 +17445,152 @@ def fix_transformers_deepseek_v41_native():
         logger.info(
             "Unsloth: deepseek_v41 configs load on Unsloth's native DeepSeek-V4.1 implementation."
         )
+
+
+def names_nemochonk(model_name):
+    """False for every other model, whose load then needs nothing from unsloth.models."""
+    name = str(model_name)
+    return "nemochonk" in name.lower() or os.path.isfile(os.path.join(name, "params.json"))
+
+
+def fix_transformers_nemochonk_native():
+    try:
+        from transformers import AutoConfig, AutoTokenizer
+    except Exception:
+        return
+    hub_names = ("token", "revision", "cache_dir", "local_files_only")
+    current = AutoConfig.__dict__.get("from_pretrained")
+    original = getattr(current, "__func__", None)
+    if original is None or getattr(original, "_unsloth_nemochonk", False):
+        return
+
+    def from_pretrained(cls, pretrained_model_name_or_path, *args, **kwargs):
+        try:
+            return original(cls, pretrained_model_name_or_path, *args, **kwargs)
+        except (OSError, ValueError, KeyError) as error:
+            if "`nemochonk`" in str(error):
+                _native_model_module("nemochonk").register_nemochonk()
+                return original(cls, pretrained_model_name_or_path, *args, **kwargs)
+            # The release has params.json and no config.json: read its converted copy (an adapter names the release).
+            if not names_nemochonk(pretrained_model_name_or_path):
+                raise
+            path = _native_model_module("nemochonk").resolve_nemochonk(
+                pretrained_model_name_or_path, *map(kwargs.get, hub_names)
+            )
+            if path == pretrained_model_name_or_path:
+                raise
+            return original(cls, path, *args, **{**kwargs, "revision": None})
+
+    from_pretrained._unsloth_nemochonk = True
+    from_pretrained.__wrapped__ = original
+    AutoConfig.from_pretrained = classmethod(from_pretrained)
+
+    tokenizer_original = AutoTokenizer.from_pretrained.__func__
+
+    @functools.wraps(tokenizer_original)
+    def tokenizer_from_pretrained(cls, pretrained_model_name_or_path, *args, **kwargs):
+        # The release has only tekken.json, which the Auto class cannot read; an adapter without a tokenizer names it.
+        if not names_nemochonk(pretrained_model_name_or_path):
+            return tokenizer_original(cls, pretrained_model_name_or_path, *args, **kwargs)
+        path = _native_model_module("nemochonk").resolve_nemochonk(
+            pretrained_model_name_or_path, *map(kwargs.get, hub_names), tokenizer = True
+        )
+        if path != pretrained_model_name_or_path:
+            kwargs["revision"] = None
+        return tokenizer_original(cls, path, *args, **kwargs)
+
+    AutoTokenizer.from_pretrained = classmethod(tokenizer_from_pretrained)
+
+
+# Tekken tokenizer.json conversions such as Devstral and Magistral shipped Llama 3's split, not tekken.json's.
+_TEKKEN_WRONG_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+_TEKKEN_SPLIT = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+
+
+def _use_tekken_split(tokenizer):
+    state = json.loads(tokenizer.pre_tokenizer.__getstate__())
+    first = (state.get("pretokenizers") or [{}])[0]
+    if (first.get("pattern") or {}).get("Regex") == _TEKKEN_WRONG_SPLIT:
+        from tokenizers import Regex, pre_tokenizers
+        tokenizer.pre_tokenizer[0] = pre_tokenizers.Split(Regex(_TEKKEN_SPLIT), "isolated")
+    return tokenizer
+
+
+def fix_transformers_mistral_tokenizer_choice():
+    """Prefer tokenizer.json when present: MistralCommonBackend has no Jinja chat template and rejects chats ending in
+    a reply. Its token ids are kept, also where tokenizer.json has the wrong split."""
+    try:
+        from transformers.models.auto import tokenization_auto
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+        from transformers.utils import cached_file
+    except Exception:
+        return
+    original = getattr(tokenization_auto, "_use_mistral_format", None)
+    if original is None or getattr(original, "_unsloth_prefers_tokenizer_json", False):
+        return
+    chosen = threading.local()
+
+    @functools.wraps(original)
+    def _use_mistral_format(
+        pretrained_model_name_or_path,
+        mistral_format = None,
+        **kwargs,
+    ):
+        chosen.repo = None
+        use = original(pretrained_model_name_or_path, mistral_format = mistral_format, **kwargs)
+        if not use or mistral_format is not None:
+            return use
+        hub_names = ("subfolder", "revision", "token", "cache_dir", "local_files_only")
+        hub_kwargs = {name: kwargs[name] for name in hub_names if kwargs.get(name) is not None}
+
+        def find(filename):
+            return cached_file(
+                pretrained_model_name_or_path,
+                filename,
+                _raise_exceptions_for_gated_repo = False,
+                _raise_exceptions_for_missing_entries = False,
+                _raise_exceptions_for_connection_errors = False,
+                **hub_kwargs,
+            )
+
+        if find("tokenizer.json") is None:
+            return True
+        config = find("config.json")
+        if config is not None:
+            model_type = json.loads(Path(config).read_text(encoding = "utf-8")).get("model_type")
+            # VoxtralProcessor calls mistral-common's own audio encoder.
+            if str(model_type).startswith("voxtral"):
+                return True
+        chosen.repo = str(pretrained_model_name_or_path)
+        return False
+
+    _use_mistral_format._unsloth_prefers_tokenizer_json = True
+    tokenization_auto._use_mistral_format = _use_mistral_format
+
+    regex_patch = TokenizersBackend.__dict__.get("_patch_mistral_regex")
+    if not isinstance(regex_patch, classmethod):
+        return
+    regex_patch = regex_patch.__func__
+
+    @functools.wraps(regex_patch)
+    def _patch_mistral_regex(cls, tokenizer, pretrained_model_name_or_path, *args, **kwargs):
+        repo, chosen.repo = getattr(chosen, "repo", None), None
+        if (
+            repo is not None
+            and repo == str(pretrained_model_name_or_path)
+            and kwargs.get("fix_mistral_regex") is None
+        ):
+            return _use_tekken_split(tokenizer)
+        return regex_patch(cls, tokenizer, pretrained_model_name_or_path, *args, **kwargs)
+
+    TokenizersBackend._patch_mistral_regex = classmethod(_patch_mistral_regex)
 
 
 class _BailingHybridLowRankQuery:
@@ -15643,3 +17647,17 @@ def fix_transformers_bailing_hybrid_low_rank_query():
 
     __init__._unsloth_low_rank_query = True
     cls.__init__ = __init__
+
+
+def separate_avx2_compile_cache():
+    """CPU only. Inductor's cache key lacks the instruction set, so an AVX2 run reuses 16 wide AVX512 loops and silently
+    skips elements. simdlen is in the key, and 256 is what Inductor picks under AVX2 anyway."""
+    try:
+        import torch
+        from torch._inductor import config
+        if config.cpp.simdlen is None and torch.backends.cpu.get_cpu_capability() == "AVX2":
+            config.cpp.simdlen = 256
+            return True
+    except Exception:
+        pass
+    return False

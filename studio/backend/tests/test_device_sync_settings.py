@@ -135,6 +135,7 @@ def test_chat_menu_time_and_spellcheck_preferences_follow_the_account(client):
         "showReplyTimes": True,
         "pastedTextMinChars": 8000,
         "generationStatsUpdates": "realtime",
+        "followUpQuestions": False,
     }
     plus_menu = {
         "pins": {"mcp": True},
@@ -171,6 +172,13 @@ def test_the_global_system_prompt_follows_the_account(client):
     )
     saved = client.get("/api/settings/client-preferences").json()["globalSystemPrompt"]
     assert saved == {"systemPrompt": "Answer briefly.", "systemVariables": '{"a": 1}'}
+
+
+def test_the_example_dialogue_choice_follows_the_account(client):
+    choice = {"exampleDialogue": "never"}
+    client.put("/api/settings/client-preferences", json = {"characters": choice})
+    client.put("/api/settings/client-preferences", json = {"timeFormat": "24h"})
+    assert client.get("/api/settings/client-preferences").json()["characters"] == choice
 
 
 def test_an_api_key_cannot_set_the_global_system_prompt(client):

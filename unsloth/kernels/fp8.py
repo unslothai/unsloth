@@ -22,6 +22,7 @@ from typing import List
 from unsloth_zoo.utils import Version
 
 from .indexing import long_indexing
+from ..fake_tensors import is_cpp_fake_tensor
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from unsloth_zoo.log import logger
 from unsloth_zoo.temporary_patches.common import torch_compile
@@ -2182,10 +2183,11 @@ class FP8BlockQuantLinear(torch.autograd.Function):
             X.shape[-1] % block_size[1] != 0
             # The Triton block GEMMs tile by the block size, and tl.arange needs a power of two.
             or any(b & (b - 1) for b in block_size)
+            or not (X.is_cuda or X.device.type == "xpu")
             or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn)
             or (weight.is_cuda and _fp8_device_lacks_mma(weight.device))
         ):
-            # Odd hidden dim, pre-sm89 or no fp8 matrix cores: dequant plus matmul, keeping the un-expanded scale
+            # No kernel for these: dequant plus matmul, keeping the un-expanded scale
             W_deq = _blockwise_weight_dequant_any_shape(
                 weight, original_weight_scale, block_size, X.dtype
             )
@@ -2452,7 +2454,7 @@ def _scaled_mm_fp16_bias(x, weight):
     if bias is None:
         with torch.inference_mode(False), torch.no_grad():
             bias = torch.zeros(n, dtype = torch.float16, device = device)
-        if type(bias) is torch.Tensor:  # never cache a fake tensor
+        if type(bias) is torch.Tensor and not is_cpp_fake_tensor(bias):  # never cache a fake tensor
             if len(_SCALED_MM_FP16_ZERO_BIAS_CACHE) >= _SCALED_MM_FP16_ZERO_BIAS_CACHE_MAX:
                 _SCALED_MM_FP16_ZERO_BIAS_CACHE.clear()
             _SCALED_MM_FP16_ZERO_BIAS_CACHE[key] = bias
@@ -2472,7 +2474,8 @@ def _fp8_unit_scale(device):
     capturing = device.type == "cuda" and torch.cuda.is_current_stream_capturing()
     with torch.inference_mode(False), torch.no_grad():
         one = torch.ones((), dtype = torch.float32, device = device)
-    if type(one) is torch.Tensor and not capturing:  # never cache a fake or graph-pool tensor
+    # Never cache a fake or graph-pool tensor.
+    if type(one) is torch.Tensor and not is_cpp_fake_tensor(one) and not capturing:
         if device.type == "cuda":
             torch.cuda.synchronize(device)  # filled before any stream reads it
         _FP8_UNIT_SCALE_CACHE[device] = one
@@ -3024,6 +3027,7 @@ class FP8_fbgemm_block_linear(torch.autograd.Function):
         # fbgemm 1.4.0) in_features % 16 == 0, out_features % 8 == 0; anything else raises.
         kernel_supported = (
             not per_tensor
+            and weight.is_cuda
             # triton_quantize_fp8_block below emits fp8e4nv, so pre-sm89 needs the dequant path too.
             and not _fp8_kernel_unsupported(weight, torch.float8_e4m3fn)
             and weight_scale.dtype == torch.float32

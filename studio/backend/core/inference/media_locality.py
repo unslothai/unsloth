@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Proves a media model is complete; auto-switch never downloads; planner failure is not proof."""
-
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional
+from types import SimpleNamespace
+from typing import Any, Callable, Optional
 
-# The auto-switch pin lives in diffusion_device, so every resolve_auto_cuda_ordinal caller sees it.
+# Shared so every resolve_auto_cuda_ordinal caller sees the pin.
 from core.inference.diffusion_device import _PLANNED_ORDINAL, _UNPLANNED
 from core.inference.gpu_arbiter import DIFFUSION, VIDEO
 from core.inference.media_model_index import MediaModelPick
@@ -19,19 +19,17 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# the image family whose pipeline loads a separate encoder repo its own directory cannot hold
+_REPO_ID_RE = re.compile(r"\w[\w.-]{0,99}/\w[\w.-]{0,99}")
+
 _EXTERNAL_ENCODER_FAMILIES = frozenset({"hidream-i1"})
 
 # encoder repos that always ship sharded, where a missing index means an interrupted download
 _SHARDED_ENCODER_REPOS = frozenset({"unsloth/Meta-Llama-3.1-8B-Instruct"})
 
-# what from_pretrained reads besides the weights, tiny next to them but still a download
 _ENCODER_METADATA_FILES = ("config.json", "tokenizer.json", "tokenizer_config.json")
 
-# suffixes a weight-bearing pipeline component can satisfy from_pretrained with
 _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".msgpack", ".onnx")
 
-# any one of these is the vocabulary a tokenizer class builds itself from
 _TOKENIZER_ASSETS = (
     "tokenizer.json",
     "vocab.json",
@@ -44,9 +42,7 @@ _TOKENIZER_ASSETS = (
 
 
 def detected_image_family(pick: MediaModelPick) -> Any:
-    """Path first, since only it can carry a local model_index.json; the id is a fallback."""
     from core.inference.diffusion_families import detect_family_for_pick
-
     for needle in (pick.model_path, pick.model_id):
         if not needle:
             continue
@@ -60,7 +56,6 @@ def detected_image_family(pick: MediaModelPick) -> Any:
 
 
 def normalized_pick(pick: MediaModelPick) -> MediaModelPick:
-    """Pick as the load routes read it, so companions of a bare single-file directory are planned."""
     from core.inference.diffusion import split_local_checkpoint_path
     from core.inference.diffusion_local_files import resolve_local_single_file
 
@@ -86,13 +81,11 @@ def is_edit_only(pick: MediaModelPick) -> bool:
 
 
 def _needs_external_encoder(pick: MediaModelPick) -> bool:
-    """Whether this pick's pipeline fetches an encoder that its own directory cannot hold."""
     fam = detected_image_family(pick)
     return fam is not None and getattr(fam, "name", "") in _EXTERNAL_ENCODER_FAMILIES
 
 
 def _cached_snapshot_file(repo_id: str, filename: str) -> Optional[str]:
-    """The cached path of ``filename`` in ``repo_id``, or None when it is not downloaded."""
     from huggingface_hub import try_to_load_from_cache
 
     from core.inference.diffusion import hub_cache_dir
@@ -102,7 +95,6 @@ def _cached_snapshot_file(repo_id: str, filename: str) -> Optional[str]:
 
 
 def encoder_repo_complete(repo_id: str) -> bool:
-    """All shards plus config and tokenizer must be cached, or from_pretrained fetches the rest."""
     import json
 
     from core.inference.diffusion_families import _upstream_is_cached, cache_holds_files
@@ -113,7 +105,6 @@ def encoder_repo_complete(repo_id: str) -> bool:
         return False
     index = _cached_snapshot_file(repo_id, "model.safetensors.index.json")
     if index is None:
-        # a repo known to be sharded has no unsharded reading, so a missing index means a partial
         return repo_id not in _SHARDED_ENCODER_REPOS
     with open(index, encoding = "utf-8") as handle:
         shards = sorted(set((json.load(handle).get("weight_map") or {}).values()))
@@ -121,7 +112,6 @@ def encoder_repo_complete(repo_id: str) -> bool:
 
 
 def _missing_external_encoder(pick: MediaModelPick) -> Optional[int]:
-    """HiDream loads an external Llama encoder (~16 GB) that the local pipeline does not contain."""
     if not _needs_external_encoder(pick):
         return 0
     from core.inference.diffusion_hidream import HIDREAM_LLAMA_REPO
@@ -155,7 +145,6 @@ def hidden_ltx23_extras(owner: str, pick: MediaModelPick) -> bool:
         if root.exists():
             checkpoint = resolve_local_gguf_child(root, pick.gguf_filename)
         else:
-            # a cached repo id: the checkpoint is on disk all the same, and its header decides
             cached = _cached_snapshot_file(pick.model_path, pick.gguf_filename)
             if cached is None:
                 return False
@@ -168,7 +157,7 @@ def hidden_ltx23_extras(owner: str, pick: MediaModelPick) -> bool:
     from core.inference.video_ltx2 import ltx23_extras_files
 
     extras = ltx23_extras_files(checkpoint)
-    # the exact three artifacts, since the repo also holds checkpoints that prove nothing here
+    # Check the exact extras files, since the repo's other checkpoints prove nothing here.
     return bool(extras) and not cache_holds_files(LTX23_EXTRAS_REPO, list(extras))
 
 
@@ -182,13 +171,22 @@ def planners_for(owner: str, pick: MediaModelPick) -> list:
         native_binary_installed,
         predict_engine,
     )
+    from core.inference.mac_native_route import gguf_outgrows_mac
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_SD_CPP
 
     fam = detected_image_family(pick)
     if fam is None:
         return [backend_for(owner)]
     kind = resolve_model_kind(pick.gguf_filename, pick.model_kind)
-    predicted = predict_engine(fam, model_kind = kind, gguf_filename = pick.gguf_filename)
+    outgrows_mac = gguf_outgrows_mac(
+        fam, pick.model_path, pick.gguf_filename, model_kind = kind, allow_network = False
+    )
+    predicted = predict_engine(
+        fam,
+        model_kind = kind,
+        gguf_filename = pick.gguf_filename,
+        **({"outgrows_mac": True} if outgrows_mac else {}),
+    )
     names = [predicted]
     if predicted == ENGINE_SD_CPP and not native_binary_installed():
         names.append(ENGINE_DIFFUSERS)
@@ -196,18 +194,42 @@ def planners_for(owner: str, pick: MediaModelPick) -> list:
 
 
 def pin_planned_gpu_ordinal(ordinal: Optional[int]) -> Any:
-    """Carry ``ordinal`` into this context's plan and load; returns the reset token."""
     return _PLANNED_ORDINAL.set(ordinal)
 
 
 def planned_gpu_ordinal() -> tuple[bool, Optional[int]]:
-    """(True, ordinal) when this context carries a pinned automatic ordinal, else (False, None)."""
     ordinal = _PLANNED_ORDINAL.get()
     return (False, None) if ordinal is _UNPLANNED else (True, ordinal)
 
 
-def plan_gpu_ordinal() -> Optional[int]:
-    """The card the load route ranks for itself, since automatic precision can differ per card."""
+def _pick_card_rule(
+    owner: Optional[str],
+    pick: Optional[MediaModelPick],
+    settings: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    if pick is None:
+        return {}
+    from core.inference.diffusion_device import auto_cuda_ranking_possible, card_rule
+
+    try:
+        pick = normalized_pick(pick)
+        if not auto_cuda_ranking_possible():
+            return {}
+        if owner == VIDEO:
+            from core.inference.video import _detect_load_family
+            fam = _detect_load_family(pick.model_path, pick.gguf_filename, None, pick.model_id)
+        else:
+            fam = detected_image_family(pick)
+    except Exception:  # noqa: BLE001 -- the load itself refuses an unreadable pick
+        return {}
+    if settings:
+        pick = SimpleNamespace(**vars(pick), **settings)
+    return card_rule(pick, fam) if fam is not None else {}
+
+
+def plan_gpu_ordinal(
+    owner: Optional[str] = None, pick: Optional[MediaModelPick] = None
+) -> Optional[int]:
     pinned, ordinal = planned_gpu_ordinal()
     if pinned:
         return ordinal
@@ -215,38 +237,69 @@ def plan_gpu_ordinal() -> Optional[int]:
     from core.inference.diffusion_memory import upcoming_load_budget
 
     with upcoming_load_budget():
-        return auto_cuda_ordinal_for_load()
+        return auto_cuda_ordinal_for_load(**_pick_card_rule(owner, pick))
 
 
-def catalog_gpu_ordinal() -> Optional[int]:
-    """The one ordinal a catalog refresh plans every pick against, ranked once unless the cards are identical.
-
-    Identical visible cards pick the same precision and so the same artifacts on any of them, so the
-    refresh plans against the current device as it always did instead of re-ranking per pick.
-    """
+def catalog_gpu_ranker(
+    settings: Optional[dict[str, Any]] = None,
+) -> Callable[[str, Optional[MediaModelPick]], Optional[int]]:
+    """Returns (owner, pick) -> the card its load plans on; identical visible cards all get None (current device)."""
     pinned, ordinal = planned_gpu_ordinal()
-    if pinned:
-        return ordinal
-    from core.inference.diffusion_device import auto_cuda_ranking_possible
+    from core.inference.diffusion_device import (
+        auto_cuda_ordinal_for_load,
+        auto_cuda_ranking_possible,
+    )
+    from core.inference.diffusion_memory import upcoming_load_budget
 
-    if not auto_cuda_ranking_possible():
-        return None
+    if pinned or not auto_cuda_ranking_possible():
+        return lambda _owner, _pick: ordinal
     try:
         from utils.hardware import hardware as hw
 
         # Under a CUDA order nvidia-smi does not share, mask ids are not its rows: compare every card.
         ids = hw.get_parent_visible_gpu_ids() if hw._cuda_order_matches_smi() else None
         if hw._cuda_cards_identical(ids) is True:
-            return None
-    except Exception:  # noqa: BLE001 -- unknown identity ranks once, like mixed cards
+            return lambda _owner, _pick: None
+    except Exception:  # noqa: BLE001
         pass
-    return plan_gpu_ordinal()
+    ranked: dict[tuple, Optional[int]] = {}
+
+    def rank(owner: str, pick: Optional[MediaModelPick]) -> Optional[int]:
+        rule = _pick_card_rule(owner, pick, settings)
+        key = tuple(sorted(rule.items()))
+        if key not in ranked:
+            with upcoming_load_budget():
+                ranked[key] = auto_cuda_ordinal_for_load(**rule, quiet = True)
+        return ranked[key]
+
+    return rank
+
+
+def load_cards(
+    owner: str,
+    models: list[str],
+    settings: Optional[dict[str, Any]] = None,
+) -> dict:
+    from core.inference.diffusion_device import physical_gpu_id_for_ordinal
+    from utils.hardware import hardware as hw
+
+    if hw.IS_ROCM or not hw._cuda_order_matches_smi():
+        return {"card": None, "cards": {}}
+    rank = catalog_gpu_ranker(settings)
+    card = physical_gpu_id_for_ordinal(rank(owner, None) or 0)
+    cards: dict[str, int] = {}
+    for repo in models if card is not None else ():
+        if not _REPO_ID_RE.fullmatch(repo):
+            continue
+        file = f"{repo.split('/')[-1]}-Q4_K_M.gguf" if repo.lower().endswith("-gguf") else None
+        index = physical_gpu_id_for_ordinal(rank(owner, MediaModelPick(repo, repo, file)) or 0)
+        if index is not None and index != card:
+            cards[repo] = index
+    return {"card": card, "cards": cards}
 
 
 def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] = None) -> bool:
-    """The components a pipeline index names must exist, or the loader drops the resident model first."""
     import json
-
     for name in ("model_index.json", "modular_model_index.json"):
         index_file = root / name
         if not index_file.is_file():
@@ -271,7 +324,7 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
                     root, name, fixed_component_folders = folders
                 )
         if name == "modular_model_index.json" and _is_flux3_manifest(index):
-            # FLUX.3 loads only fixed folders, so judge those; upsampler is in another repo.
+            # FLUX.3 loads only fixed folders; its upsampler is in another repo.
             from core.inference.diffusion_families import local_pipeline_components_are_complete
             from core.inference.diffusion_flux3 import FLUX3_COMPONENT_FOLDERS
 
@@ -286,7 +339,6 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
             # [null, null] marks a component this pipeline deliberately ships without.
             if len(entry) not in (2, 3) or not entry[1]:
                 continue
-            # A modular spec can name another repo this directory never holds, yet the load still pulls it.
             hosted = _hosted_source(entry[2]) if len(entry) == 3 else None
             if hosted is not None:
                 if not _hosted_component_cached(*hosted):
@@ -298,8 +350,7 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
 
 
 def flux3_seeded_cache_repo(path: Any) -> Optional[str]:
-    """Hub repo id of a FLUX.3 snapshot whose only gaps are dense transformer and text-encoder
-    weights, or None; all else the loader opens, configs and tokenizer included, must be there."""
+    """Hub repo id of a FLUX.3 snapshot lacking only dense transformer and text-encoder weights, else None."""
     import json
     try:
         snapshot = Path(path)
@@ -329,8 +380,7 @@ def flux3_seeded_cache_repo(path: Any) -> Optional[str]:
 
 
 def seeded_family_override(local_path: Any, repo_id: str) -> Optional[str]:
-    """The family a seeded snapshot's modular_model_index.json declares, when its repo id alone would not name it
-    (an opaquely named repo), else None. Planning and loading by the repo id both need it."""
+    """The family a seeded snapshot declares when its repo id does not name it, else None."""
     from core.inference.diffusion_families import detect_family_for_pick
 
     local = detect_family_for_pick(str(local_path))
@@ -346,7 +396,7 @@ def _is_flux3_manifest(index: dict) -> bool:
 
 
 def _hosted_source(spec: Any) -> Optional[tuple[str, str, str, str]]:
-    """A modular spec may pin a commit or variant; checking the default snapshot would miss it."""
+    """A spec may pin a commit or variant; checking the default snapshot would miss it."""
     if not isinstance(spec, dict):
         return None
     source = spec.get("pretrained_model_name_or_path") or spec.get("repo")
@@ -361,7 +411,6 @@ def _hosted_source(spec: Any) -> Optional[tuple[str, str, str, str]]:
 
 
 def _cached_snapshot_root(repo_id: str, revision: str = "") -> Optional[Path]:
-    """The snapshot of the revision the loader requests, not whichever snapshot sorts first."""
     from core.inference.diffusion import hub_cache_dir
 
     repo_dir = Path(hub_cache_dir()) / f"models--{repo_id.replace('/', '--')}"
@@ -381,14 +430,12 @@ def _cached_snapshot_root(repo_id: str, revision: str = "") -> Optional[Path]:
     if revision:
         return None
     try:
-        # no ref file means a commit-pinned download, where any cached revision is the one
         return next((child for child in sorted(snapshots.iterdir()) if child.is_dir()), None)
     except OSError:
         return None
 
 
 def _hosted_component_cached(source: str, subfolder: str, revision: str, variant: str) -> bool:
-    """The loader pulls each repo a local modular index names, so those must be cached too."""
     from utils.datasets.remote_images import is_network_share, private_sources_allowed
 
     # The index came with a downloaded repo; touching a share it names signs in to that host (NTLM).
@@ -408,7 +455,7 @@ def _hosted_component_cached(source: str, subfolder: str, revision: str, variant
 
 
 def _component_present(component: Path, variant: str = "") -> bool:
-    """Judged on real files, not names: a symlink whose blob was deleted would pass a name-only check."""
+    """A symlink whose blob was deleted would pass a name-only check."""
     try:
         if not component.is_dir():
             return False
@@ -424,22 +471,16 @@ def _component_present(component: Path, variant: str = "") -> bool:
         return False
     # Kept on the full listing so an index whose blob is gone refuses, not passes on a sibling
     if any(entry.name.endswith(".index.json") for entry in entries):
-        # an index is proof only once it declares something; an empty weight_map declares nothing
         return _shards_declared(component)
-    # Weight-bearing components declare config.json; metadata-only ones use *_config.json instead.
     if (component / "config.json").is_file():
         return any(entry.suffix.lower() in _WEIGHT_SUFFIXES for entry in files)
-    # A tokenizer needs its vocabulary file, which name varies by class, so any known spelling answers.
     if (component / "tokenizer_config.json").is_file():
         return any((component / name).is_file() for name in _TOKENIZER_ASSETS)
-    # A metadata-only component is its config; a stray file builds nothing, fetched at load.
     return any(entry.name.endswith("config.json") for entry in files)
 
 
 def _shards_declared(component: Path) -> bool:
-    """Whether any shard index in *component* names at least one weight file."""
     import json
-
     for index_file in component.glob("*.index.json"):
         try:
             with open(index_file, encoding = "utf-8-sig") as handle:
@@ -451,9 +492,7 @@ def _shards_declared(component: Path) -> bool:
 
 
 def _shards_present(component: Path) -> bool:
-    """Whether a sharded component holds every file its own weight index names."""
     import json
-
     for index_file in component.glob("*.index.json"):
         try:
             with open(index_file, encoding = "utf-8-sig") as handle:
@@ -470,7 +509,7 @@ def missing_download_bytes(
     pick: MediaModelPick,
     hf_token: Optional[str] = None,
 ) -> Optional[int]:
-    """None when locality is unproven, since zero bytes is not evidence of a complete cache."""
+    """None when locality is unproven; zero bytes alone is not proof of a complete cache."""
     target = normalized_pick(pick)
     family_override = None
     local_pipeline = not target.gguf_filename and Path(target.model_path).is_dir()
@@ -480,19 +519,18 @@ def missing_download_bytes(
         repo = flux3_seeded_cache_repo(target.model_path) if owner == DIFFUSION else None
         if repo is None:
             return UNSIZED_MISSING
-        # FLUX.3 seed snapshots have no dense shards: plan the cached repo, not dense weights.
         family_override = seeded_family_override(target.model_path, repo)
         target = replace(target, model_path = repo)
         local_pipeline = False
     if owner == DIFFUSION:
-        # Applies to all image picks; single-file HiDream plans clean but assembly loads the encoder repo.
+        # Single-file HiDream plans clean, but assembly loads the encoder repo.
         external = _missing_external_encoder(target)
         if external is None or external:
             return external
         if local_pipeline:
             return 0
     try:
-        ordinal = plan_gpu_ordinal()
+        ordinal = plan_gpu_ordinal(owner, pick)
         plans = [
             planner.download_plan(
                 target.model_path,
@@ -512,7 +550,7 @@ def missing_download_bytes(
         return None
     if any(plan.get("plan_failed") for plan in plans):
         return None
-    # cached in full and still unloadable (a flux.2 gguf on a different-size base) shows up here
+    # A fully cached pick can still be unloadable.
     if any(plan.get("incompatible_reason") for plan in plans):
         return None
     if hidden_ltx23_extras(owner, target):
@@ -537,5 +575,6 @@ __all__ = [
     "plan_gpu_ordinal",
     "planned_gpu_ordinal",
     "planners_for",
-    "catalog_gpu_ordinal",
+    "catalog_gpu_ranker",
+    "load_cards",
 ]

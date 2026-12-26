@@ -96,7 +96,6 @@ async function getAppWindow(): Promise<TauriWindow> {
   return getCurrentWindow();
 }
 
-/** Windows' 10-DIP caption glyph, snapped to device pixels to stay crisp at fractional scales. */
 function CaptionGlyph({
   kind,
 }: {
@@ -113,14 +112,14 @@ function CaptionGlyph({
   const stroke = (strokePixels * 10) / pixels;
   const inset = stroke / 2;
   const edge = 10 - inset;
-  // minimize sits on whole device pixel rows, so its line stays one solid row
+  // Keeps the minimize line on one solid device pixel row.
   const middle =
     ((Math.round((pixels - strokePixels) / 2) + strokePixels / 2) * 10) /
     pixels;
   const corner = Math.min(2, 2.5 - inset);
-  // round caps overshoot their endpoints, so the x ends pull in to keep its old size
+  // Round caps overshoot, so the x ends pull in.
   const tip = inset * 1.5;
-  // the x's tapered tips read 0.365 strokes narrower than the others' ends, so those shift right by that in whole device pixels
+  // The x's tapered tips look narrower, so other glyphs shift right to match.
   const nudge =
     kind === "close" ? 0 : (Math.round(0.365 * strokePixels) * 10) / pixels;
   return (
@@ -208,14 +207,13 @@ export function DesktopTitlebarNavigation({
   expanded: boolean;
   onToggleSidebar: () => void;
   className?: string;
-  /** Off in mobile, where Navbar's SidebarTrigger owns the slot; a spacer holds it open. */
+  /** Off on mobile, where Navbar's SidebarTrigger owns the slot. */
   showSidebarToggle?: boolean;
 }): ReactElement {
   const t = useT();
   const stopTitlebarDrag = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
   };
-  // Fixed size: the titlebar band is a fixed 34px while the slot scales.
   const buttonClass =
     "inline-flex size-[30px] shrink-0 items-center justify-center rounded-[10px] text-nav-icon-idle dark:text-nav-fg-muted transition-colors hover:bg-nav-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
   const customTitlebar = shouldUseCustomWindowTitlebar();
@@ -226,8 +224,7 @@ export function DesktopTitlebarNavigation({
   return (
     <div
       className={cn(
-        "flex mt-[var(--studio-titlebar-navigation-margin-top,0px)] translate-y-[var(--studio-titlebar-navigation-offset-y,0px)] items-center",
-        customTitlebar ? "gap-[4px]" : "gap-0.5",
+        "flex mt-[var(--studio-titlebar-navigation-margin-top,0px)] translate-y-[var(--studio-titlebar-navigation-offset-y,0px)] items-center gap-[4px]",
         className,
       )}
       role="toolbar"
@@ -254,7 +251,6 @@ export function DesktopTitlebarNavigation({
           />
         </button>
       ) : (
-        // Holds the navbar trigger's slot at the button's fixed, unscaled size.
         <div aria-hidden="true" className="size-[30px] shrink-0" />
       )}
       <button
@@ -297,7 +293,6 @@ export function DesktopTitlebarNavigation({
   );
 }
 
-// How long the revealed fullscreen titlebar lingers after the pointer leaves it.
 const FULLSCREEN_TITLEBAR_HIDE_DELAY_MS = 400;
 
 export function WindowTitlebar({
@@ -305,7 +300,6 @@ export function WindowTitlebar({
   fullscreen = false,
 }: {
   showSidebarSurface?: boolean;
-  /** Fullscreen: the bar hides and slides back in over the content from the top edge. */
   fullscreen?: boolean;
 }): ReactElement | null {
   const t = useT();
@@ -313,7 +307,6 @@ export function WindowTitlebar({
   const [maximized, setMaximized] = useState(false);
   const [focused, setFocused] = useState(true);
   const [revealed, setRevealed] = useState(false);
-  // Entering or leaving fullscreen starts with the bar hidden again.
   const [revealFullscreen, setRevealFullscreen] = useState(fullscreen);
   if (revealFullscreen !== fullscreen) {
     setRevealFullscreen(fullscreen);
@@ -355,21 +348,21 @@ export function WindowTitlebar({
     noBackdropTone,
   );
   const { pinned, togglePinned } = useSidebarPin();
-  // Outside SidebarProvider, so read the same media query the provider does.
+  // Outside SidebarProvider, so read its media query.
   const isMobile = useIsMobileShell();
 
   const maximizeRefreshSequence = useRef(0);
   const maximizeRefreshTimer = useRef<number | null>(null);
-  // Outside the sidebar wrapper, so --sidebar-width is not inherited; read the store instead.
+  // Outside the sidebar wrapper, so --sidebar-width is not inherited.
   const { width, scale: widthScale } = useSidebarWidth();
   const sidebarWidth = showSidebarSurface
     ? pinned
-      ? // The live value only exists mid-drag; otherwise the committed width.
+      ?
         `var(--studio-sidebar-live-width, ${width * widthScale}px)`
       : "var(--studio-sidebar-collapsed-width,3rem)"
     : "0px";
 
-  // The slot's padding and gaps scale while its buttons do not; the drag region starts at its end.
+  // Slot padding and gaps scale, its buttons do not.
   const titlebarNavigationWidth =
     showSidebarSurface && !pinned
       ? "max(7rem, calc(7rem * var(--ui-space-scale, 1)))"
@@ -463,7 +456,6 @@ export function WindowTitlebar({
 
   const handleDragMouseDown = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
-      // A fullscreen window cannot be moved or maximized from its titlebar.
       if (fullscreen || event.button !== 0 || event.detail > 1) {
         return;
       }
@@ -482,7 +474,7 @@ export function WindowTitlebar({
     [fullscreen, runWindowAction],
   );
 
-  // pointerdown: Radix dismisses modals on pointerdown, which fires before mousedown.
+  // pointerdown: Radix dismisses modals on it, before mousedown fires.
   const handleResizePointerDown = useCallback(
     (direction: WindowResizeDirection) =>
       (event: PointerEvent<HTMLDivElement>) => {
@@ -508,7 +500,6 @@ export function WindowTitlebar({
   return (
     <>
       {fullscreen && !revealed && (
-        // Touching the top edge brings the hidden titlebar back, as browsers do in fullscreen.
         <div
           aria-hidden="true"
           data-slot="window-titlebar-reveal-edge"
@@ -521,7 +512,7 @@ export function WindowTitlebar({
       {showSidebarSurface && !fullscreen && (
         <div
           data-slot="window-titlebar-decoration"
-          // Marks a consumer of --studio-sidebar-live-width, so scoped writes land here, not on <html>.
+          // Marks a --studio-sidebar-live-width consumer, so scoped writes land here.
           data-titlebar-live-width-scope=""
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-0 top-[var(--studio-custom-titlebar-height)] z-[45] h-[12px]"
@@ -532,9 +523,7 @@ export function WindowTitlebar({
               style={{ left: cornerLeft }}
             />
           )}
-          {/* Borders for edge and corner: they snap to device pixels where a 1px box blurs. Pinned, they
-              are also the sidebar's full-height edge (app-sidebar drops border-r; dark has none). Dark
-              hides them: any visible border there is lighter than both surfaces and reads as a white seam. */}
+          {/* Borders stay crisp where a 1px box blurs; dark hides them to avoid a white seam. */}
           <div
             className={cn(
               "absolute top-0 right-0 h-[12px] border-t border-sidebar-edge dark:border-transparent",
@@ -566,7 +555,6 @@ export function WindowTitlebar({
         data-revealed={(fullscreen && revealed) || undefined}
         onPointerEnter={fullscreen ? reveal : undefined}
         onPointerLeave={fullscreen ? scheduleHide : undefined}
-        // Tabbing into the hidden bar shows it; it hides again once focus leaves.
         onFocus={fullscreen ? reveal : undefined}
         onBlur={
           fullscreen
@@ -586,13 +574,15 @@ export function WindowTitlebar({
         {showSidebarSurface && (
           <div
             data-wallpaper-chrome-controls=""
-            // Glyph in the sidebar's icon column, over New chat's pencil: 19px in, less 6px padding.
+            // Aligns the glyph with the sidebar's icon column.
             className="pointer-events-auto absolute left-0 top-0 flex h-full min-w-0 items-center pl-[calc(4.75*var(--spacing)-6px)]"
             style={{ width: titlebarNavigationWidth }}
             onMouseDown={handleDragMouseDown}
             onDoubleClick={handleDragDoubleClick}
           >
+            <div data-window-chrome="" aria-hidden="true" className="absolute inset-0" />
             <DesktopTitlebarNavigation
+              className="relative"
               expanded={pinned}
               onToggleSidebar={togglePinned}
               showSidebarToggle={!isMobile}
@@ -600,6 +590,8 @@ export function WindowTitlebar({
           </div>
         )}
         <div
+          data-slot="window-titlebar-drag"
+          data-window-chrome=""
           className="pointer-events-auto absolute top-0 h-full"
           style={{
             left: titlebarNavigationWidth,
@@ -611,11 +603,12 @@ export function WindowTitlebar({
         />
         <div
           className={cn(
-            // Keep native window actions crisp above the visual modal backdrop.
+            // Window controls stay above the modal backdrop.
             "pointer-events-auto absolute right-0 top-0 z-[100] flex h-full",
             focused ? "text-foreground" : "text-muted-foreground",
           )}
           data-wallpaper-chrome-controls=""
+          data-window-chrome=""
           role="toolbar"
           aria-label={t("desktopShell.windowControls")}
         >
@@ -641,7 +634,7 @@ export function WindowTitlebar({
           </WindowControlButton>
           <WindowControlButton
             label={t("desktopShell.close")}
-            // No optimistic overlay: a quit confirmation may still be asking; Rust raises the overlay.
+            // No optimistic overlay: a quit confirmation may still be asking; Rust raises it.
             onClick={() => runWindowAction((appWindow) => appWindow.close())}
             className="hover:bg-[#c42b1c] hover:text-white active:bg-[#c42b1c]/90"
           >
@@ -649,7 +642,6 @@ export function WindowTitlebar({
           </WindowControlButton>
         </div>
       </header>
-      {/* Maximized or fullscreen: no edges to resize, and the corner belongs to Close. */}
       {!maximized && !fullscreen && (
         <>
           <div
@@ -658,7 +650,6 @@ export function WindowTitlebar({
             style={{ zIndex: Z_LAYER.WINDOW_RESIZE_EDGE }}
             onPointerDown={handleResizePointerDown("North")}
           />
-          {/* resize grips stay above dialogs and notifications. */}
           <div
             aria-hidden="true"
             className="modal-pe-live pointer-events-auto fixed inset-x-2 bottom-0 h-1 cursor-s-resize"

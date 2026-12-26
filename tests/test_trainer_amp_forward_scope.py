@@ -151,7 +151,15 @@ def test_a_forward_set_after_training_is_kept(tmp_path, scoped_trainer_class):
     assert model.forward is custom and marker
 
 
-def test_a_twice_prepared_model_is_fully_unwrapped():
+@pytest.fixture
+def fresh_accelerator_state(monkeypatch):
+    # Accelerate's states are process-wide singletons: swap the dicts, never .clear() the shared ones.
+    from accelerate.state import AcceleratorState, GradientState, PartialState
+    for state in (PartialState, AcceleratorState, GradientState):
+        monkeypatch.setattr(state, "_shared_state", {})
+
+
+def test_a_twice_prepared_model_is_fully_unwrapped(fresh_accelerator_state):
     # accelerate < 1.16 wraps again when a prepared model is prepared a second time (a second train()).
     from accelerate import Accelerator
 

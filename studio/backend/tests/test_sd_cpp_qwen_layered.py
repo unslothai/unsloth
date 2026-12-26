@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-Layered route: layers+1 images decoded, the first dropped."""
-
 from __future__ import annotations
 
 import base64
@@ -39,8 +37,6 @@ FILES = SdCppModelFiles(
 
 
 class _LayerServer(_FakeServer):
-    """A server answering with the blobs a test set: sd.cpp's layers + 1 images per generation."""
-
     next_blobs: list = []
 
     def img_gen(self, payload, **kw):
@@ -82,10 +78,10 @@ def test_layered_maps_to_its_own_vae_and_the_qwen_encoder():
     specs = SdCppDiffusionBackend(engine = _FakeEngine())._asset_specs(
         "unsloth/Qwen-Image-Layered-GGUF", "qwen-image-layered-Q4_K_M.gguf", fam
     )
-    # The vendor base's own VAE file (no community repack), the one the diffusers route fetches too.
+    # The vendor base's own VAE file, as the diffusers route fetches.
     assert specs[1] == ("Qwen/Qwen-Image-Layered", "vae/diffusion_pytorch_model.safetensors", "vae")
     assert fam.sd_cpp_vae[0] == fam.base_repo
-    # sd.cpp never runs the vision tower for this model, so no projector is fetched.
+    # sd.cpp never runs the vision tower for this model, so no projector.
     assert [k for _r, _f, k in specs] == ["diffusion_model", "vae", "qwen2vl"]
     assert text_encoder_flags_for_family(fam.name) == ("--qwen2vl",)
     # The diffusers route's ComfyUI shift, so both engines sample the same schedule.
@@ -180,8 +176,7 @@ def test_oneshot_collects_every_numbered_layer_file(monkeypatch):
 
 @pytest.mark.parametrize("size", [(500, 521), (770, 500), (901, 603), (768, 768)])
 def test_off_grid_source_gets_the_same_canvas_as_the_diffusers_engine(size):
-    # The diffusers engine snaps the source to 16 px before the pipeline picks its canvas (500x521 -> 608x672, not
-    # the 640x640 the raw size gives), so the native engine must pick from the snapped size too.
+    # Diffusers snaps the source to 16 px before picking a canvas, so native must too.
     from core.inference.diffusion import _layered_canvas, _snap_to_multiple
 
     buf = io.BytesIO()

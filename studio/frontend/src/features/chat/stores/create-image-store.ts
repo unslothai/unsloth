@@ -11,7 +11,7 @@ export function generatorName(repoId: string, filename?: string | null): string 
   return filename ? `${repoId}:${filename}` : repoId;
 }
 
-/** generatorName's repo half: a repo id has no colon, and a Windows drive path keeps its own. */
+/** Skips the colon of a Windows drive path. */
 export function generatorRepo(generator: string): string {
   const colon = generator.indexOf(":", /^[A-Za-z]:[\\/]/.test(generator) ? 2 : 0);
   return colon < 0 ? generator : generator.slice(0, colon);
@@ -38,7 +38,6 @@ export const useCreateImageStore = create<CreateImageState>()(
 
 syncAcrossWindows(useCreateImageStore);
 
-/** The pill takes composer room only while on, like RAG. */
 export function createImagePillCount(s: Pick<CreateImageState, "enabled">): number {
   return s.enabled ? 1 : 0;
 }
@@ -60,13 +59,14 @@ export type CreateImagePick = {
   name: string;
   kind: "gguf" | "single_file" | "pipeline";
   filename?: string;
+  displayRepoId?: string;
   quant?: string;
   replacingImage?: boolean;
 };
 
 export interface CreateImageConfirmState {
   pending: CreateImagePick | null;
-  /** The newest pick; a download staged for an older one finishes without loading it. */
+  /** A download for an older pick finishes without loading it. */
   latest: CreateImagePick | null;
   setPending: (pending: CreateImagePick | null) => void;
 }

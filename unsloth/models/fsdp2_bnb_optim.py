@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bnb 8-bit (and 32-bit) Adam/AdamW, Lion and AdEMAMix on FSDP2: DTensor params stay in param_groups,
-only local shards go to bnb (all three updates are elementwise); 8-bit blocks per local shard, not bitwise
+"""bnb 8-bit (and 32-bit) Adam/AdamW, Lion, AdEMAMix, SGD, RMSprop and Adagrad on FSDP2: DTensor params stay in
+param_groups, only local shards go to bnb (their updates are elementwise); 8-bit blocks per local shard, not bitwise
 1-GPU; state_dict is world-size independent."""
 
 import contextlib
@@ -55,8 +55,9 @@ def _bnb_base_classes():
 
 
 # optimizer_name per bitsandbytes base class whose update is elementwise (so stepping a shard is exact up to
-# the 8-bit blocks); LAMB / LARS (per-tensor trust ratio) and the rest are not covered.
-_LOCAL_SHARD_NAMES = {"Optimizer2State": ("adam", "ademamix"), "Optimizer1State": ("lion",)}
+# the 8-bit blocks); LAMB / LARS (per-tensor trust ratio) are not covered.
+ONE_STATE_NAMES = ("lion", "momentum", "rmsprop", "adagrad")
+_LOCAL_SHARD_NAMES = {"Optimizer2State": ("adam", "ademamix"), "Optimizer1State": ONE_STATE_NAMES}
 
 
 def _ademamix_class():
@@ -68,7 +69,7 @@ def _ademamix_class():
 
 
 def supports_local_shards(optimizer_or_cls):
-    """bnb Adam/AdamW and AdEMAMix (Optimizer2State) or Lion (Optimizer1State), plain bitsandbytes classes."""
+    """Plain bitsandbytes Adam/AdamW, AdEMAMix, Lion, SGD, RMSprop or Adagrad."""
     bases = _bnb_base_classes()
     if bases is None:
         return False
@@ -90,7 +91,7 @@ def supports_local_shards(optimizer_or_cls):
 
 
 def _plain_bnb_class(cls, base):
-    """Only plain bnb Adam/AdamW/PagedAdam, Lion and AdEMAMix classes; subclasses like QGaLoreAdamW8bit cannot
+    """Only bnb's own classes of the optimizers in _LOCAL_SHARD_NAMES; subclasses like QGaLoreAdamW8bit cannot
     step shards."""
 
     def unwrapped(fn):
@@ -105,7 +106,7 @@ def _plain_bnb_class(cls, base):
         module = str(getattr(klass, "__module__", "") or "")
         if module != "bitsandbytes" and not module.startswith("bitsandbytes."):
             return False
-        if klass is ademamix:
+        if klass is ademamix or vars(klass).get("_unsloth_steps_any_tensor", False):
             continue  # its init_state / update_step (double state1, alpha / beta3 schedules) take any tensor
         for name in ("step", "init_state", "update_step"):
             # torch.optim.Optimizer.__init__ rewraps the class's inherited step for profiling
@@ -773,7 +774,15 @@ class _LocalShardMixin:
             out[key] = full.view(p.shape)
         return out
 
-    def _import_state(self, group, p, gindex, pindex, saved):
+    def _import_state(
+        self,
+        group,
+        p,
+        gindex,
+        pindex,
+        saved,
+        move_to_device = True,
+    ):
         DTensor = _dtensor_class()
         self.state[p] = {}
         self.init_state(group, p, gindex, pindex)
@@ -822,8 +831,23 @@ class _LocalShardMixin:
             # An all-zero history is no history (torch's load template and early saves hand back zeros): seed it.
             if key == "gnorm_vec" and not restored:
                 raw[_GNORM_UNSEEDED] = True
+        if not move_to_device:
+            # Free this parameter's device state before the next init_state allocates.
+            for key, value in raw.items():
+                if (
+                    torch.is_tensor(value)
+                    and value.device.type != "cpu"
+                    and not getattr(value, "is_paged", False)
+                ):
+                    raw[key] = value.cpu()
 
-    def load_state_dict(self, state_dict, *args, **kwargs):
+    def load_state_dict(
+        self,
+        state_dict,
+        *args,
+        move_to_device = True,
+        **kwargs,
+    ):
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""
         saved_groups = state_dict["param_groups"]
         torch.optim.Optimizer.load_state_dict(self, {"state": {}, "param_groups": saved_groups})
@@ -840,14 +864,14 @@ class _LocalShardMixin:
         with torch.no_grad():
             for saved_id, saved in state_dict["state"].items():
                 if saved_id in slot_of:
-                    self._import_state(*slot_of[saved_id], saved)
+                    self._import_state(*slot_of[saved_id], saved, move_to_device = move_to_device)
 
 
 # Module functions, not methods: portable_resume imports state into a plain (not localized) bitsandbytes optimizer
 # through _LocalShardMixin._import_state.
 def _state_keys(optimizer):
-    """The moment keys this optimizer keeps: Lion (Optimizer1State) has state1 only."""
-    return _STATE_KEYS if getattr(optimizer, "optimizer_name", None) != "lion" else _STATE_KEYS[:1]
+    one_state = getattr(optimizer, "optimizer_name", None) in ONE_STATE_NAMES
+    return _STATE_KEYS[:1] if one_state else _STATE_KEYS
 
 
 def _state_lead(optimizer, key):

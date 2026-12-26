@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""A Hub adapter's base_model_name_or_path must not send the load to a Windows network share."""
 
 import ast
 import os
@@ -40,8 +25,7 @@ def _helper(name = "_refuse_network_share_adapter_base"):
 
 @pytest.fixture
 def windows(monkeypatch):
-    # unsloth_zoo's own _is_network_share with the Windows branch on; read from its source so the
-    # package __init__ (which needs an accelerator) never runs.
+    # Read unsloth_zoo's _is_network_share from source: its package __init__ needs an accelerator.
     import importlib.util
     import re
     import sys
@@ -108,7 +92,7 @@ def test_both_loaders_check_before_the_base_is_used():
 
 @pytest.mark.parametrize("peft_type", ["LORA", "NOT_A_PEFT_TYPE"])
 def test_raw_adapter_config_with_unc_base_is_refused(windows, monkeypatch, tmp_path, peft_type):
-    # transformers swaps in base_model_name_or_path from the raw JSON, whether or not PEFT can parse it.
+    # transformers swaps in the raw JSON's base_model_name_or_path even if PEFT can't parse it.
     import json
 
     utils = pytest.importorskip("transformers.utils")
@@ -140,10 +124,9 @@ def test_routes_that_hand_a_hub_id_to_transformers_check_the_raw_config():
     for c in calls:
         assert "revision = _resolved_revision(model_name, base_revision," in source[c : c + 300]
     st = LOADER.with_name("sentence_transformer.py").read_text(encoding = "utf-8")
-    checks = [
-        i for i in range(len(st)) if st.startswith("_refuse_network_share_raw_adapter_base(\n", i)
-    ]
-    # The third SentenceTransformer(...) is built from already loaded modules, not from a repo id.
+    check = "_refuse_network_share_raw_adapter_base(model_name, **_adapter_kwargs)"
+    checks = [i for i in range(len(st)) if st.startswith(check, i)]
+    # The third SentenceTransformer(...) is built from loaded modules, not from a repo id.
     loads = [
         i
         for i in range(len(st))
@@ -151,7 +134,7 @@ def test_routes_that_hand_a_hub_id_to_transformers_check_the_raw_config():
     ]
     assert len(checks) == 2 and len(loads) == 2
     for c in checks:
-        assert "SENTENCE_TRANSFORMERS_HOME" in st[c : st.index("SentenceTransformer(", c)]
+        assert "SENTENCE_TRANSFORMERS_HOME" in st[st.rindex("_adapter_kwargs = {", 0, c) : c]
     assert all(c < l for c, l in zip(checks, loads))
 
 
@@ -171,7 +154,6 @@ def test_older_unsloth_zoo_still_refuses_plain_unc(monkeypatch):
 
 
 def test_text_diffusion_loader_refuses_a_hub_adapter_with_unc_base(monkeypatch):
-    # FastModel hands text-diffusion repos to FastDiffusionModel, which resolves the adapter itself.
     pytest.importorskip("torch")
     peft = pytest.importorskip("peft")
     import unsloth.models.diffusion as diffusion
@@ -213,7 +195,6 @@ def test_modelscope_routes_check_the_download_before_loading():
     source = LOADER.read_text(encoding = "utf-8")
     start = source.index("        def _dispatch_diffusion():")
     body = source[start : source.index("FastDiffusionModel.from_pretrained(", start)]
-    # The legacy diffusion_gemma fallback dispatches before the FastModel check runs.
     assert "_refuse_network_share_raw_adapter_base(modelscope_repo_id, modelscope_dir)" in body
     assert (
         source.count(

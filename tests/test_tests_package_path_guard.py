@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Checks conftest undoes a leaked studio/backend sys.path entry, which shadows the repo's tests in spawned children.
-
-Some test modules put studio/backend on sys.path at import, so the scenario only means anything from a clean
-path: the outer test runs the two inner ones in a fresh pytest process.
-"""
+"""The inner tests run in a fresh pytest process for a clean sys.path."""
 
 import importlib.machinery
 import os

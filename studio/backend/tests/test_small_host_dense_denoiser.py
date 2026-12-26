@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Small-host transformer_quant none keeps the denoiser memory-mapped; status never reports 'off' over int8."""
-
 from __future__ import annotations
 
 import types
@@ -43,14 +41,14 @@ def test_none_keeps_the_denoiser_mapped_and_never_spills_int8():
     auto = _decide()
     dense = _decide(dense_denoiser = True)
     assert auto.engaged and dense.engaged
-    assert auto.int8_spill and not auto.dense_denoiser  # the auto route: int8 in a scratch file
+    assert auto.int8_spill and not auto.dense_denoiser  # int8 in a scratch file
     assert dense.dense_denoiser and not dense.int8_spill
     assert (
         dense.storage_dtypes
         == auto.storage_dtypes
         == {"transformer": "bfloat16", "vae": "bfloat16"}
     )
-    # memory-mapped like an encoder: only the converted vae lands in host RAM
+    # Memory-mapped: only the converted vae lands in host RAM.
     assert dense.route_host_mib == 600 * 2 // 2
     assert dense.refuse is None
 
@@ -100,7 +98,7 @@ def test_a_mapped_denoiser_matches_the_dense_conversion_bit_for_bit():
     mapped = DiT().to(torch.bfloat16)
     mapped.load_state_dict(state)
     sh.prepare_streamed_encoder_(mapped, torch.float32)
-    assert mapped.blocks[1].proj.weight.dtype == torch.bfloat16  # still as stored
+    assert mapped.blocks[1].proj.weight.dtype == torch.bfloat16
     x = torch.randn(4, 16)
     with torch.no_grad():
         assert torch.equal(mapped(x), dense(x))
@@ -209,12 +207,11 @@ def test_qkv_fusion_skips_a_mapped_denoiser(mapped):
 
     from core.inference import diffusion_speed as ds
 
-    # the first Linear converts (it sets the model dtype), the second stays mapped with a cast hook
+    # The first Linear converts (sets model dtype); the second stays mapped with a cast hook.
     transformer = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4)).to(
         torch.bfloat16
     )
     if mapped:
-        # mapping goes through diffusers' layerwise casting, like the bit-for-bit test above
         pytest.importorskip("diffusers.hooks")
         sh.prepare_streamed_encoder_(transformer, torch.float16)
     calls = []

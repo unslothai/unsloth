@@ -127,10 +127,11 @@ Each engine has one locked release per PyTorch build it can share, newest first:
 | SGLang | 1.0.0 | 2.14.1 (CUDA 13.0) | `sglang-linux-cu130-torch214.txt` |
 | SGLang | 0.5.20 (fallback) | 2.13.0 (CUDA 13.0) | `sglang-linux-cu130-torch213.txt` |
 | SGLang | 0.5.17 | 2.11.0 (CUDA 13.0) | `sglang-linux-cu130.txt` |
+| vLLM on AMD | 0.34.0 | 2.13.0 (ROCm 10.0, bundled) | `vllm-linux-rocm100.txt` |
 | vLLM on AMD | 0.30.0 | 2.12.0 (ROCm 7.2) | `vllm-linux-rocm723.txt` |
 
-Unsloth installs the release built on its own PyTorch, so an install on torch 2.14.1, a new
-install (torch 2.13) and an existing default install (torch 2.11) all share. Any other PyTorch
+Unsloth installs the release built on its own PyTorch, so a new install (torch 2.14.1), an earlier
+one on torch 2.13 and an existing default install (torch 2.11) all share. Any other PyTorch
 (2.10, 2.12, 2.14.0, a CUDA 12 build) gets the release marked fallback in a complete isolated
 environment, since no locked release is built on it. Windows hosts install the fallback release
 inside WSL.
@@ -139,6 +140,10 @@ vLLM 0.35.0 declares `torch==2.14.0`; its lock overrides that to 2.14.1 (a patch
 same ABI, checked by a real install and generation on a GPU), the torch SGLang 1.0.0 requires,
 so one Unsloth torch serves both engines. The release lists `torch` under `overrides`, and the
 install check accepts the overridden pin only for that package.
+`security-floors.constraints` lists the lowest versions a lock may name (Pillow, aiohttp, Starlette and
+others with critical or high advisories). A shared engine does not reuse an older copy of Unsloth's.
+SGLang 1.0.0 declares `pillow<13` because its Rust server copies how Pillow 12 resizes. That server is off
+by default and Unsloth never starts it, so the lock overrides the cap to Pillow 13.
 vLLM 0.35.0 is built with CUDA 13.2. Its FlashAttention 2 kernels ship sm_80 code plus PTX, so a
 Hopper or Blackwell GPU compiles that PTX at run time, which needs an R595 (CUDA 13.2) or newer
 driver. With an older driver on such a GPU, Unsloth installs the fallback release (vLLM 0.30.0,
@@ -213,17 +218,24 @@ cards with different memory capacities without treating their VRAM as a pool.
 
 ## AMD GPUs
 
-vLLM runs on AMD GPUs from vLLM's own ROCm build: vLLM 0.30.0 with the PyTorch 2.12 it
-publishes for ROCm 7.2 (`vllm-linux-rocm723.txt`). SGLang stays NVIDIA only. Unsloth picks the
+vLLM runs on AMD GPUs from vLLM's own ROCm builds. SGLang stays NVIDIA only. Unsloth picks a
 ROCm build when its own PyTorch is a ROCm build, or on Linux when the kernel lists an AMD GPU and
-no NVIDIA driver is loaded.
+no NVIDIA driver is loaded. Which one depends on `/opt/rocm`:
+
+- ROCm 7.2 or a newer 7.x release there (and always in WSL, whose guest gets ROCm 7.2): vLLM 0.30.0
+  with the PyTorch 2.12 vLLM publishes for ROCm 7.2 (`vllm-linux-rocm723.txt`). That PyTorch links
+  the host's ROCm.
+- Anything else, including no ROCm at all: vLLM 0.34.0 with its PyTorch 2.13 for ROCm 10.0
+  (`vllm-linux-rocm100.txt`). That PyTorch preloads ROCm 10.0 from the `rocm-sdk-*` wheels in the
+  same environment, so `/opt/rocm` is unused. vLLM 0.34 publishes ROCm 10.0 builds only.
 
 On Linux the host needs:
 
-- x86_64 and glibc 2.39 or newer: the wheels are `manylinux_2_39`, as on Ubuntu 24.04.
-- ROCm 7.2 or a newer 7.x release in `/opt/rocm`, with its math libraries. vLLM's PyTorch links
-  the host's ROCm (MIOpen, rocBLAS, hipBLASLt, RCCL and the rest) instead of bundling it.
-- Open MPI 4 and libnuma, which that PyTorch also links (`libopenmpi3t64 libnuma1` on Ubuntu 24.04).
+- x86_64 and glibc 2.39 or newer for the ROCm 7.2 build (`manylinux_2_39`, as on Ubuntu 24.04),
+  2.35 or newer for the ROCm 10.0 build (its Triton is `manylinux_2_35`, as on Ubuntu 22.04).
+- For the ROCm 7.2 build only: ROCm's math libraries in `/opt/rocm` (MIOpen, rocBLAS, hipBLASLt,
+  RCCL and the rest), plus Open MPI 4 and libnuma, which that PyTorch also links
+  (`libopenmpi3t64 libnuma1` on Ubuntu 24.04).
 - A C compiler: Triton builds its HIP driver module when the engine first compiles a kernel.
 - Access to `/dev/kfd` (the `render` and `video` groups).
 - A GPU whose gfx target vLLM's ROCm kernels are built for: gfx90a, gfx942, gfx950, gfx1100,
@@ -300,18 +312,25 @@ cd studio/backend/requirements/engines
 for lock in vllm-linux-cu130-torch214 vllm-linux-cu130-torch213 vllm-linux-cu130 sglang-linux-cu130-torch214 sglang-linux-cu130-torch213 sglang-linux-cu130; do
   overrides=""
   [ -f $lock.overrides ] && overrides="--overrides $lock.overrides"
-  uv pip compile $lock.in --python-version 3.13 --python-platform x86_64-manylinux_2_34 --index-url https://pypi.org/simple --refresh --generate-hashes --excludes $lock.excludes $overrides -o $lock.txt
+  uv pip compile $lock.in --python-version 3.13 --python-platform x86_64-manylinux_2_34 --index-url https://pypi.org/simple --refresh --generate-hashes --excludes $lock.excludes --constraints security-floors.constraints $overrides -o $lock.txt
   python engine_compat.py $lock
 done
 ```
 
-The ROCm lock resolves vLLM's own index beside PyPI; its hashes pin every wheel, whichever index
+The ROCm locks resolve vLLM's own index beside PyPI; their hashes pin every file, whichever index
 serves it:
 
 ```sh
-uv pip compile vllm-linux-rocm723.in --python-version 3.12 --python-platform x86_64-manylinux_2_39 --extra-index-url https://wheels.vllm.ai/rocm/0.30.0/rocm723 --generate-hashes -o vllm-linux-rocm723.txt
+uv pip compile vllm-linux-rocm723.in --python-version 3.12 --python-platform x86_64-manylinux_2_39 --extra-index-url https://wheels.vllm.ai/rocm/0.30.0/rocm723 --generate-hashes --constraints security-floors.constraints -o vllm-linux-rocm723.txt
 python engine_compat.py vllm-linux-rocm723
+uv pip compile vllm-linux-rocm100.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 --extra-index-url https://wheels.vllm.ai/rocm/0.34.0/rocm100 --generate-hashes --constraints security-floors.constraints -o vllm-linux-rocm100.txt
+uv pip compile vllm-linux-rocm100.build.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 --generate-hashes -o vllm-linux-rocm100.build.txt
+python engine_compat.py vllm-linux-rocm100
 ```
+
+AMD publishes the `rocm` package (PyTorch's `rocm_sdk` loader) only as an sdist, so the ROCm 10.0
+install builds that one package from its hash-pinned sdist with the hash-pinned setuptools in
+`vllm-linux-rocm100.build.txt`; every other package stays wheels only.
 
 Keep each lock's torch, torchvision, torchaudio and CUDA pins equal to the Unsloth
 install it serves, or no installation can share them. `engine_compat.py` also records
@@ -368,18 +387,38 @@ Inference engines**, then select it when loading the GGUF.
 
 Strata limits:
 - Pick Qwen4-35B-A3B from the Hub (`unsloth/Qwen4-35B-A3B-GGUF`). Strata 0.2.28 rejects
-  a local copy of these files ("not a model size Strata knows"), even an identical one.
-- The first load downloads Strata's engine (about 0.6 GB) and its own copy of the build
-  plus derived files into the engine folder: about 59 GB for UD-Q4_K_XL, separate from
-  the Hugging Face cache. Later loads reuse it; the first load needs the network.
+  a local copy of these files chosen by path ("not a model size Strata knows").
+- When the build is in the Hugging Face cache, Strata reads it from there. The first load
+  downloads Strata's engine (about 0.6 GB) and the draft layer (1.7 GB), and writes
+  prepared files: about 27 GB for UD-Q4_K_XL. Later loads reuse them. Without a cached
+  copy, Strata downloads its own copy of the build.
 - Strata needs the full Unsloth install. A GGUF-only install (`UNSLOTH_NO_TORCH=1`)
   cannot assign a GPU to an engine.
 
 A server you start yourself, including Project Maya, is added under
-**Settings > Connections** as a custom server. Unsloth recognises TabbyAPI, Strata
+**Settings > Model providers** as a custom server. Unsloth recognises TabbyAPI, Strata
 and Maya from their `/health` reply, reads the served chat template from `/props`,
 and then sends their sampling and thinking fields and heals tool calls in the served
 model's own format.
+
+### Use a connected chat model from another app
+
+1. In **Settings > Model providers**, enable the model on its server or API provider.
+2. As the installation owner, select **Manage API access**. You can also open
+   **API > Connected models**.
+3. Choose an Unsloth API key and turn on just the models that app needs.
+   Use an inference-only key if the app only needs to send requests.
+4. In the app, use the base URL on the API page and the same Unsloth key.
+   Refresh its model list (`GET /v1/models`) or copy the model ID beside the switch.
+
+Studio forwards requests to the provider using the connection's saved credentials.
+Prompts and attachments go to that server and the provider may bill the account.
+No local model needs to be loaded. Chat Completions, Responses and Messages work
+with these IDs. Subscription sign-ins and decision models are excluded.
+
+Turn the switch off to revoke that key's grant for new requests. Turning off chat
+connections on one device does not revoke API access. A replacement API key starts
+with no grants. If you change the connection's destination, enable its new ID.
 
 ### Tool-call healing
 

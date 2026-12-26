@@ -33,6 +33,7 @@ import {
   remoteAccessStopDisconnectsOrigin,
 } from "@/features/settings/api/remote-access-state";
 import { isTauri } from "@/lib/api-base";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { QrCode01Icon, StopIcon } from "@hugeicons/core-free-icons";
@@ -79,7 +80,13 @@ function stateDotClass(state?: RemoteAccessStatus["state"]): string {
   return state === "error" ? "bg-red-500" : "bg-muted-foreground";
 }
 
-function AccessStatus({ status }: { status: RemoteAccessStatus | null }) {
+function AccessStatus({
+  status,
+  inline = false,
+}: {
+  status: RemoteAccessStatus | null;
+  inline?: boolean;
+}) {
   const owner = status?.managedBy ? OWNER_LABEL[status.managedBy] : null;
   return (
     <output
@@ -87,7 +94,12 @@ function AccessStatus({ status }: { status: RemoteAccessStatus | null }) {
       aria-live="polite"
     >
       <span
-        className={cn("size-2 rounded-full", stateDotClass(status?.state))}
+        className={cn(
+          "size-2 rounded-full",
+          // Lifts the dot onto the centre of the heading font's high caps.
+          inline && "relative -top-[0.0625em]",
+          stateDotClass(status?.state),
+        )}
       />
       {status ? STATE_LABEL[status.state] : "Unavailable"}
       {owner ? ` · ${owner}` : ""}
@@ -157,6 +169,7 @@ function RemoteUrlPanel({
   compact: boolean;
   highlight?: boolean;
 }) {
+  const t = useT();
   if (!status?.url) {
     return null;
   }
@@ -170,14 +183,14 @@ function RemoteUrlPanel({
         ) : null}
         <UrlPill url={status.url} />
         <SettingsRow
-          label="Allow tool calls"
+          label={t("settings.remoteLan.allowToolCalls")}
           description="Let tool calls run while this URL is on. They can run code on this computer."
         >
           <Switch
             checked={status.allowTools}
             disabled={busy}
             onCheckedChange={(tools) => onAllow({ tools })}
-            aria-label="Allow tool calls"
+            aria-label={t("settings.remoteLan.allowToolCalls")}
           />
         </SettingsRow>
         <SettingsRow
@@ -196,7 +209,7 @@ function RemoteUrlPanel({
   );
 }
 
-// The desktop owner uses a local secret, so this password is for remote browsers only.
+// The desktop owner uses a local secret; this password is for remote browsers only.
 function RemotePasswordRow({
   status,
   onDone,
@@ -390,13 +403,11 @@ export function RemoteAccessSection({
         <HugeiconsIcon
           icon={ChevronRightStandardIcon}
           strokeWidth={2}
-          // Trims the glyph's ~5px side bearing.
           className="-mx-1 size-3.5"
         />
       )}
     </Button>
   );
-  // The QR sits beside the one button, so the URL below needs no heading of its own.
   const actions = (
     <div className="flex items-center gap-2">
       {status?.url ? <RemoteUrlQrButton url={status.url} /> : null}
@@ -431,15 +442,14 @@ export function RemoteAccessSection({
     </>
   );
 
-  // The API screens: title, state and the one button on a single line. The password and
-  // Start automatically stay on Remote & LAN.
+  // The inline API screens omit Password and Start automatically; those stay on Remote & LAN.
   if (inline) {
     return (
       <section data-settings-label={title} className="flex flex-col">
         <div className="flex items-center justify-between gap-x-4 gap-y-2 py-2.5">
           <h2 className="settings-heading flex min-w-0 items-center gap-2 text-base font-semibold font-heading">
             {title}
-            <AccessStatus status={status} />
+            <AccessStatus status={status} inline={true} />
           </h2>
           {actions}
         </div>

@@ -1,18 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Canonical llama.cpp backend vocabulary, precedence, and marker readers."""
-
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Mapping, Optional
 
-# The standalone installer imports this map, so both share one vocabulary.
+# The standalone installer imports this map.
 INSTALL_KIND_BACKENDS: dict[str, str] = {
     "linux-cuda": "cuda",
     "linux-arm64-cuda": "cuda",
     "windows-cuda": "cuda",
-    # Distinct from windows-cuda: the arm64 bundle ships its own ARM64 cudart/cublas.
     "windows-arm64-cuda": "cuda",
     "linux-rocm": "rocm",
     "windows-hip": "rocm",
@@ -29,10 +27,28 @@ INSTALL_KIND_BACKENDS: dict[str, str] = {
     "macos-x64": "metal",
 }
 
-# metal is absent: it is the only macOS build, so there is nothing to choose.
+# metal is absent: it is the only macOS build.
 REQUESTABLE_BACKENDS = ("auto", "cpu", "cuda", "rocm", "vulkan")
 
-# Longest-token-first, so "cuda13-older" cannot read as something else.
+# One replaced build per backend: switching back is a rename, not a download.
+BACKEND_CACHE_DIR_NAME = ".backend-cache"
+PARKABLE_BACKENDS = tuple(sorted(set(INSTALL_KIND_BACKENDS.values())))
+
+
+def backend_cache_root(install_dir: Path) -> Path:
+    inner = Path(install_dir) / BACKEND_CACHE_DIR_NAME
+    return inner if inner.is_dir() else Path(install_dir).parent / BACKEND_CACHE_DIR_NAME
+
+
+def backend_cache_slot(
+    install_dir: Path,
+    backend: str,
+    root: Optional[Path] = None,
+) -> Path:
+    return (root or backend_cache_root(install_dir)) / f"{Path(install_dir).name}.{backend}"
+
+
+# Order matters: the first matching token wins.
 _ASSET_BACKEND_TOKENS = (
     ("vulkan", "vulkan"),
     ("sycl", "sycl"),
@@ -56,7 +72,6 @@ def normalize_backend(value: Any) -> Optional[str]:
 
 
 def normalize_backend_request(value: Any) -> Optional[str]:
-    """Return a canonical user-selectable backend, excluding actual-only Metal."""
     backend = normalize_backend(value)
     return backend if backend in REQUESTABLE_BACKENDS else None
 
@@ -81,7 +96,6 @@ def install_kinds_for_backend(backend: Any) -> frozenset[str]:
 
 
 def environment_backend_override(primary: Any, legacy_vulkan: Any) -> Optional[str]:
-    """Public selector wins over the legacy Vulkan boolean when its value is recognized, auto included."""
     backend = normalize_backend_request(primary)
     if backend is not None:
         return backend
@@ -96,7 +110,6 @@ def environment_backend_override(primary: Any, legacy_vulkan: Any) -> Optional[s
 
 
 def backend_from_asset_name(asset: Any) -> Optional[str]:
-    """Infer the backend for a marker that predates the backend field."""
     if not isinstance(asset, str) or not asset:
         return None
     name = asset.lower()
@@ -117,7 +130,7 @@ def marker_backend(marker: Optional[Mapping[str, Any]]) -> Optional[str]:
 
 
 def marker_backend_request(marker: Optional[Mapping[str, Any]]) -> str:
-    """Never None: auto means detect; an unknown value is returned verbatim, since a newer Unsloth wrote it and must not be overwritten."""
+    """Unknown values are returned verbatim: a newer Unsloth's must not be overwritten."""
     if not marker:
         return "auto"
     recorded = marker.get("backend_request")
@@ -135,7 +148,7 @@ def marker_backend_request(marker: Optional[Mapping[str, Any]]) -> str:
 
 
 def marker_backend_was_chosen(marker: Optional[Mapping[str, Any]]) -> bool:
-    """Chosen unless plainly automatic or unsatisfied; not request != auto, since crash recovery must not swap a chosen Vulkan install for CPU."""
+    """Chosen unless plainly auto or unsatisfied, so crash recovery can't swap a chosen Vulkan install for CPU."""
     if not marker:
         return False
     if marker.get("backend_request_unsatisfied"):

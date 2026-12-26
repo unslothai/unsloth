@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama.cpp startup probes run on a daemon thread, so a slow freshness check cannot block startup."""
-
 from __future__ import annotations
 
 import sys
@@ -20,7 +18,6 @@ import main  # noqa: E402
 import utils.llama_cpp_freshness as freshness  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
-# Deadlock backstops, not pacing: a regression fails after 30s instead of hanging CI.
 _BACKSTOP_S = 30.0
 
 
@@ -50,14 +47,13 @@ def _fast_capability_probe(monkeypatch):
 
 
 def test_probe_does_not_block_startup(monkeypatch):
-    """`_start_llama_cpp_probes_if_enabled` returns immediately even though the
-    freshness check is still stalled, then populates app.state later."""
-
     entered = threading.Event()
     release = threading.Event()
+    probe_threads = []
 
     def _slow_freshness(_bin, **_kw):
-        # Blocks until released, so an inline probe hangs and fails rather than merely running slow.
+        # Block until released so an inline probe fails.
+        probe_threads.append(threading.current_thread())
         entered.set()
         assert release.wait(_BACKSTOP_S), "the test never released the freshness check"
         return {"stale": False, "behind": False}
@@ -65,13 +61,13 @@ def test_probe_does_not_block_startup(monkeypatch):
     monkeypatch.setattr(freshness, "check_prebuilt_freshness", _slow_freshness)
 
     app = _FakeApp()
-    t0 = time.monotonic()
     main._start_llama_cpp_probes_if_enabled(app)
-    elapsed = time.monotonic() - t0
 
-    assert elapsed < 0.5, f"startup probe blocked the caller for {elapsed:.2f}s"
-
+    # No timing checks, since a busy runner can pause any thread.
+    assert app.state.llama_cpp_freshness is None
     assert entered.wait(_BACKSTOP_S), "the probe thread never reached the freshness check"
+    assert probe_threads[0] is not threading.current_thread(), "the probe ran on the caller"
+    assert probe_threads[0].is_alive(), "startup waited for the probe to finish"
     release.set()
 
     deadline = time.monotonic() + _BACKSTOP_S
@@ -81,7 +77,6 @@ def test_probe_does_not_block_startup(monkeypatch):
 
 
 def test_disable_env_skips_probe_entirely(monkeypatch):
-    """UNSLOTH_DISABLE_UPDATE_CHECK=1 starts no probe thread and makes no call."""
     calls: list[int] = []
 
     def _freshness(_bin, **_kw):
@@ -95,7 +90,6 @@ def test_disable_env_skips_probe_entirely(monkeypatch):
     before = {t for t in threading.enumerate()}
     main._start_llama_cpp_probes_if_enabled(app)
 
-    # Enumerate threads rather than sleep: proves no probe thread was ever created.
     started = [
         t for t in threading.enumerate() if t not in before and t.name == "llama-cpp-startup-probe"
     ]

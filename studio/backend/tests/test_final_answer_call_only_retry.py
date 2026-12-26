@@ -252,6 +252,56 @@ def test_safetensors_loop_runs_lfm_calls_and_explains_a_call_only_final_turn():
     )
 
 
+@pytest.mark.parametrize("step", [1, 7, 1000])
+@pytest.mark.parametrize(
+    "final, explained",
+    [
+        ('{"name": "python", "arguments": {"code": "print(1)"}}', True),
+        ('{"name": "web_search", "parameters": {"query": "x"}}', True),
+        (
+            '{"name": "python", "arguments": {"code": "1"}}; {"name": "python", "arguments": {}}',
+            True,
+        ),
+        (
+            '{"name": "python", "arguments": {"code": "1"}}\n{"name": "web_search", "arguments": {}}',
+            True,
+        ),
+        ('{"name": "python", "arguments": {"code": "print(1)"}', True),
+        ('{"name": "python", "arguments": {"code": "print(1)"}} prints 1.', False),
+        ('{"name": "python", "arguments": {"code": "1"}}; {"answer": 4}', False),
+        ('{"name": "python", "version": 3', False),
+        ('{"answer": 4, "unit": "apples"}', False),
+        ('{"answer": [1, 2', False),
+    ],
+)
+def test_safetensors_loop_explains_a_bare_json_call_as_the_last_answer(final, explained, step):
+    from core.inference.safetensors_agentic import run_safetensors_tool_loop
+
+    turns = iter(
+        ['<tool_call>{"name": "web_search", "arguments": {"query": "a"}}</tool_call>', final]
+    )
+
+    def _gen(_messages):
+        text = next(turns)
+        for end in range(step, len(text) + step, step):
+            yield text[:end]
+
+    events = list(
+        run_safetensors_tool_loop(
+            single_turn = _gen,
+            messages = [{"role": "user", "content": "Search."}],
+            tools = [{"type": "function", "function": {"name": n}} for n in ("web_search", "python")],
+            execute_tool = lambda name, arguments, **_: "RESULT",
+            max_tool_iterations = 1,
+        )
+    )
+    shown = [e["text"] for e in events if e["type"] == "content"]
+    if explained:
+        assert "its tools ran out" in shown[-1] and not any("{" in s for s in shown), shown
+    else:
+        assert shown[-1] == final, shown
+
+
 def test_a_bare_json_call_from_the_retry_still_gets_the_notice(monkeypatch):
     first = _sse(
         {
@@ -545,3 +595,100 @@ def test_safetensors_notice_stays_after_a_prefilled_reasoning_close():
     # The prefilled extractor needs the closer in the snapshot that carries the notice.
     last = contents[-1]
     assert "</think>" in last and last.index("</think>") < last.index("The model asked"), contents
+
+
+_FIRST_CALL = _sse(
+    {
+        "tool_calls": [
+            {
+                "index": 0,
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "web_search", "arguments": json.dumps({"query": "q"})},
+            }
+        ]
+    }
+)
+
+
+def _final_pass_events(
+    monkeypatch,
+    text,
+    step,
+    answer = "A sparse MoE model.",
+):
+    chunks = [_sse({"content": text[i : i + step]}) for i in range(0, len(text), step)]
+    streams = [[_FIRST_CALL, _done()], chunks + [_done()], [_sse({"content": answer}), _done()]]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    _record_tool_calls(monkeypatch, "result")
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Research LFM2.5."}],
+        [{"type": "function", "function": {"name": "web_search"}}],
+    )
+    return events, payloads
+
+
+@pytest.mark.parametrize("step", [1, 7])
+@pytest.mark.parametrize(
+    "call",
+    [
+        '{"name":"web_search","arguments":{"query":"x"}}',
+        '<|python_tag|>{"name":"web_search","parameters":{"query":"x"}}',
+        '<tool_call>{"name":"web_search","arguments":{"query":"x"}}</tool_call>',
+        "<function=web_search><parameter=query>x</parameter></function>",
+        '[TOOL_CALLS][{"name":"web_search","arguments":{"query":"x"}}]',
+        "<|tool_call_start|>[web_search(query='x')]<|tool_call_end|>",
+        "<|tool_calls_section_begin|><|tool_call_begin|>functions.web_search:0"
+        '<|tool_call_argument_begin|>{"query":"x"}<|tool_call_end|><|tool_calls_section_end|>',
+        "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>web_search<｜tool▁sep｜>"
+        '{"query":"x"}<｜tool▁call▁end｜><｜tool▁calls▁end｜>',
+    ],
+    ids = ["bare_json", "python_tag", "tool_call", "function", "mistral", "lfm", "kimi", "deepseek"],
+)
+def test_a_call_opener_split_across_chunks_never_shows_before_the_retry(monkeypatch, call, step):
+    events, payloads = _final_pass_events(monkeypatch, call, step)
+    assert len(payloads) == 3 and "tools" not in payloads[2]
+    shown = _route_shown(events)
+    assert shown == "A sparse MoE model.", repr(shown)
+
+
+@pytest.mark.parametrize(
+    "text, first",
+    [
+        ("<b>Bold</b> answer.", "<b"),
+        ("[link](https://example.com) answer.", "[l"),
+        ("<functional> header answer.", "<functiona"),
+        ('{"a": 1} is the object; the name field is web_search.', None),
+    ],
+)
+def test_an_answer_that_only_starts_like_a_call_streams_as_before(monkeypatch, text, first):
+    events, payloads = _final_pass_events(monkeypatch, text, 1)
+    assert len(payloads) == 2
+    assert _route_shown(events) == text
+    if first is not None:
+        snapshots = [e["text"] for e in events if e.get("type") == "content"]
+        assert snapshots[0] == first, snapshots[:3]
+
+
+_ROWS = json.dumps({"rows": [{"name": f"plan{i}", "kinds": ["a", "b]"]} for i in range(900)]})
+
+
+@pytest.mark.parametrize("step", [1, 7])
+def test_a_name_key_after_a_long_first_value_is_held_until_the_object_closes(monkeypatch, step):
+    call = _ROWS[:-1] + ',"name":"web_search","parameters":{"query":"q"}}'
+    events, payloads = _final_pass_events(monkeypatch, call, step)
+    assert len(payloads) == 3 and "tools" not in payloads[2]
+    shown = _route_shown(events)
+    assert '"web_search' not in shown and ',"n' not in shown[-60:], shown[-80:]
+    assert shown.endswith("A sparse MoE model."), shown[-80:]
+
+
+@pytest.mark.parametrize("step", [1, 7])
+def test_long_json_data_with_later_keys_still_streams(monkeypatch, step):
+    data = _ROWS[:-1] + ',"count":900,"name":"plans"}'
+    events, payloads = _final_pass_events(monkeypatch, data, step)
+    assert len(payloads) == 2
+    assert _route_shown(events) == data
+    snapshots = [e["text"] for e in events if e.get("type") == "content"]
+    assert any(',"count":9' in text for text in snapshots[:-1]), snapshots[-3:]

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  SETTINGS_SEARCH_INDEX,
   SETTINGS_SEARCH_KEYWORDS,
   createSettingsSearchIndex,
   renderedSearchEntries,
@@ -36,6 +37,7 @@ test("composer behavior searches route to Chat, composer layout to Appearance", 
     "settings.appearance.custom.chatWidth.label",
     "settings.chat.composerPosition",
     "chatBackground.outline",
+    "settings.chat.modelPickerSize.title",
     "settings.chat.modelSelection.pickerMonochromeIcons",
   ];
   for (const desktop of [false, true]) {
@@ -70,8 +72,6 @@ test("browser update searches keep routing to About", () => {
 });
 
 test("interface scale is searchable on every build", () => {
-  // The browser build scales through the UI tokens, so the row renders there
-  // too and search has to find it.
   const desktop = createSettingsSearchIndex({ desktop: true, closeToTray: true, menuBarIcon: false });
   const browser = createSettingsSearchIndex({ desktop: false, closeToTray: false, menuBarIcon: false });
 
@@ -134,10 +134,7 @@ test("desktop startup entries are absent from browser search", () => {
 });
 
 test("the repair row is searchable on the desktop, where it exists", () => {
-  // The capability message for a host whose PyTorch cannot use its GPUs sends the user to
-  // "Repair installation in Settings", so searching Settings for it has to find it. Only
-  // on the desktop: DesktopRepairControl renders nothing in a browser, and an index entry
-  // there would scroll to a row that is not on the page.
+  // The PyTorch GPU error sends users to Settings search; browsers don't render this row.
   const desktop = createSettingsSearchIndex({ desktop: true, closeToTray: true, menuBarIcon: false });
   const browser = createSettingsSearchIndex({ desktop: false, closeToTray: false, menuBarIcon: false });
 
@@ -174,9 +171,11 @@ test("menu bar icon is searchable only when the platform supports it", () => {
   const windows = createSettingsSearchIndex({ desktop: true, closeToTray: true, menuBarIcon: false });
   const browser = createSettingsSearchIndex({ desktop: false, closeToTray: false, menuBarIcon: false });
 
-  assert.ok(mac.general.includes(MENU_BAR_ICON_ENTRY));
-  assert.ok(!windows.general.includes(MENU_BAR_ICON_ENTRY));
-  assert.ok(!browser.general.includes(MENU_BAR_ICON_ENTRY));
+  for (const entry of [MENU_BAR_ICON_ENTRY, "settings.general.startup.hideFromDock"] as const) {
+    assert.ok(mac.general.includes(entry));
+    assert.ok(!windows.general.includes(entry));
+    assert.ok(!browser.general.includes(entry));
+  }
 });
 
 test("the endpoint rows are searchable only while Hugging Face serves, as they render", () => {
@@ -376,4 +375,12 @@ test("llama.cpp searches find the engine rows and the custom folder on System", 
     assert.ok(hits(query).includes("Custom llama.cpp folder"), `${query}: ${hits(query).join(", ")}`);
   }
   assert.ok(hits("gguf engine").includes("GGUF inference engine"));
+});
+
+test("MCP and provider searches lead to the Connectors header", () => {
+  const [row] = settingsSearchRows(SETTINGS_SEARCH_INDEX.connectors, "connectors", (key) => key);
+  assert.equal(row.label, "settings.tabs.connectors");
+  for (const term of ["mcp", "oauth", "github", "gmail", "google workspace", "notion"]) {
+    assert.ok(row.haystack.includes(term), term);
+  }
 });

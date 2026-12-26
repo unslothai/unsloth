@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 mixed prompt lengths: per-row RoPE, neighbour invariance, grouping. CPU fp32, tiny model."""
-
 from __future__ import annotations
 
 import math
@@ -68,7 +66,7 @@ def _inputs(
     cond = None,
     longest = None,
 ):
-    """Rows laid out as QwenImage21Pipeline does: right-padded, pad masked, condition slots ahead of text."""
+    """Mimics QwenImage21Pipeline: right-padded, pad masked, condition slots ahead of text."""
     longest = longest or max(t.shape[0] for t in texts)
     batch = len(texts)
     lead = 3 if cond is not None else 0
@@ -137,7 +135,6 @@ def _psnr(a, b):
 @pytest.mark.parametrize("cache", [True, False])
 @pytest.mark.parametrize("cond", [None, (4, 4)])
 def test_stock_lays_a_short_row_out_like_the_long_one_and_per_row_layout_fixes_it(cache, cond):
-    """Stock gives the short row row 0's layout; per-row RoPE matches each lone render (fp32 rounding)."""
     m = _model()
     short, short2, long = _texts(5, 5, 13)
     lat = _latents(2)
@@ -149,11 +146,12 @@ def test_stock_lays_a_short_row_out_like_the_long_one_and_per_row_layout_fixes_i
         return alone, equal, mixed
 
     alone, equal, mixed = arms()
-    assert torch.equal(equal, alone)
+    # The CPU math library rounds a batch differently on some processors.
+    assert torch.allclose(equal, alone, rtol = 0, atol = 1e-5)
     assert _psnr(mixed, alone) < 70
     assert q.install() and q.row_layout_supported(m)
     alone, equal, mixed = arms()
-    assert torch.equal(equal, alone)
+    assert torch.allclose(equal, alone, rtol = 0, atol = 1e-5)
     assert _psnr(mixed, alone) > 110
     assert torch.allclose(mixed, alone, rtol = 0, atol = 1e-5)
 
@@ -162,7 +160,6 @@ def test_stock_lays_a_short_row_out_like_the_long_one_and_per_row_layout_fixes_i
 @pytest.mark.parametrize("cond", [None, (4, 4)])
 @pytest.mark.parametrize("position", [0, 1, 2])
 def test_a_row_is_bit_identical_whatever_its_neighbours_hold(cache, cond, position):
-    """G2a at a fixed batch shape: change the neighbours' prompts (incl. token length), noise and magnitude."""
     assert q.install()
     m = _model()
     (target,) = _texts(6, seed = 21)
@@ -234,7 +231,6 @@ def test_rows_rope_is_the_stock_multiply_row_by_row():
 
 
 def test_one_forward_per_step_for_every_row():
-    """G3 at the forward: three prompt lengths, one denoiser call per step over all rows."""
     assert q.install()
     m = _model()
     calls: list = []
@@ -258,7 +254,7 @@ def test_kill_switch_keeps_the_row_0_layout(monkeypatch):
 
 
 def test_uniform_batches_stay_bit_identical_to_the_stock_forward():
-    """Row layout only engages when rows pad differently: N=1, one prompt n times and equal lengths are unchanged."""
+    """Row layout only engages when rows pad differently."""
     m = _model()
     cases = [
         _inputs(_texts(7), _latents(1)),
@@ -272,7 +268,6 @@ def test_uniform_batches_stay_bit_identical_to_the_stock_forward():
 
 
 def test_graph_plan_replays_the_per_row_decode_bit_identically():
-    """A decode step reuses the prefill's per-row tails; an unseen mask runs eager."""
     assert q.install()
     m = _model()
     inp = _inputs(_texts(5, 13), _latents(2))
@@ -312,7 +307,7 @@ def test_rows_wrapper_survives_a_real_rope_kill_switch(monkeypatch):
 
 
 class QwenImage21Transformer2DModel:
-    """Named like diffusers' class, without the fast step: stock layout, so rows split by prompt length."""
+    """Must share diffusers' class name; without the fast step, rows split by prompt length."""
 
 
 class _Pipe:
@@ -347,7 +342,6 @@ def test_layout_groups_merge_equal_lengths_across_the_whole_list():
     for k, i in enumerate(order):
         restored[i] = rendered[k]
     assert restored == jobs
-    # The consecutive splitter keeps its old answer for the old caller.
     assert q.text_length_runs(pipe, jobs) == [[jobs[0]], [jobs[1]], [jobs[2], jobs[3]], [jobs[4]]]
     assert (
         q.layout_key(pipe, "red fox")
@@ -367,7 +361,7 @@ def test_unknown_lengths_group_with_nothing_and_one_prompt_is_one_group():
 
 
 def test_mixed_lengths_share_one_call_when_streamed_or_forced(monkeypatch):
-    """Resident (measured 0.75x on A100 int8) keeps the split by length; streamed (2.12x) or forced batches them."""
+    """Resident keeps the split by length; streamed or forced batches mixed lengths."""
     from core.inference import diffusion_memory
 
     assert q.install()
@@ -391,7 +385,7 @@ def test_mixed_lengths_share_one_call_when_streamed_or_forced(monkeypatch):
 
 
 def test_compiled_blocks_batch_mixed_lengths_only_on_a_warm_graph(monkeypatch):
-    """A user request never compiles the mixed signature; after an off-request warm, that size reuses the graph."""
+    """A user request must never compile the mixed signature."""
     from torch._dynamo.utils import counters
 
     from core.inference import diffusion_memory
@@ -406,7 +400,6 @@ def test_compiled_blocks_batch_mixed_lengths_only_on_a_warm_graph(monkeypatch):
     jobs = [("red fox", 1), ("a long prompt here", 2), ("grey owl", 3)]
     try:
         _render(m, _inputs(_texts(13, 13, 13), _latents(3)))
-        # streamed, but no mixed graph yet: split by length, and the coalescer keys by length
         assert not q.mixed_lengths_batch(pipe, 3) and not q.mixed_graph_warm(pipe, 3)
         assert q.text_length_runs(pipe, jobs) == [[jobs[0]], [jobs[1]], [jobs[2]]]
         assert q.layout_key(pipe, "red fox") != q.layout_key(pipe, "a long prompt here")
@@ -439,7 +432,7 @@ def test_eager_blocks_need_no_warm(monkeypatch):
 
 
 def test_a_compile_below_the_offload_hooks_still_needs_a_warm(monkeypatch):
-    """Streamed loads clear ``_compiled_call_impl``; Studio's compile mark still counts as compiled."""
+    """Streamed loads clear _compiled_call_impl; Studio's compile mark still counts as compiled."""
     from core.inference import diffusion_memory
 
     assert q.install()
@@ -452,3 +445,36 @@ def test_a_compile_below_the_offload_hooks_still_needs_a_warm(monkeypatch):
     with q.warming_mixed_lengths():
         _render(m, _inputs(_texts(4, 9, 13), _latents(3)))
     assert q.mixed_graph_warm(pipe, 3) and q.mixed_lengths_batch(pipe, 3)
+
+
+@pytest.mark.parametrize(
+    "longest, cond", [(8191, None), (8192, None), (9216, None), (8181, (4, 8))]
+)
+def test_long_prompt_signed_rope(longest, cond):
+    m = _model()
+    assert q.install()
+    inp = _inputs(_texts(longest), _latents(1), cond = cond)
+    mask = inp["img_mask"]
+    shapes = inp["img_shapes"]
+    with torch.inference_mode():
+        lay = q._layout_for(m, qmod, mask, shapes, mask.device)
+        # Called directly: newer Diffusers may not install the mixed-batch wrapper.
+        tables = [lay.rotary_emb]
+        for drop in (1, longest - 5):
+            keep = torch.ones_like(lay.image_pad_mask)
+            keep[lay.text_positions[-drop:]] = False
+            tables.append(q._row_table(m, lay, shapes[0], keep, mask.device))
+        # First target token is at (frame, -2, -3); a reference adds 3 lead tokens + its longer side.
+        frame = longest + (3 + max(cond) if cond else 0)
+        rope = m.pos_embed
+        for table, index in zip(tables, (frame, frame - 1, frame - longest + 5)):
+            expected = torch.cat(
+                [
+                    rope.rope_params(torch.tensor([pos]), dim, rope.theta)
+                    for pos, dim in zip((index, -2, -3), rope.axes_dim)
+                ],
+                dim = -1,
+            )
+            assert torch.equal(table[lay.prefix_len : lay.prefix_len + 1], expected)
+        assert all(freq.shape[0] == 9216 for freq in rope.freqs)
+        assert q._layout_for(m, qmod, mask, shapes, mask.device) is lay
