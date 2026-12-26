@@ -16596,6 +16596,24 @@ def _kv_lend_step_beside_others_env(
     return {_KV_LEND_STEP_ENV: str(_KV_LEND_STEP_CELLS)}
 
 
+def _qwen4_rocm_lends_in_steps(
+    model_path: Optional[str], binary: Optional[str], is_vulkan: bool, card_free_mib: int
+) -> bool:
+    """Whether this load gets LLAMA_KV_LEND and can grow it in steps: only then does the long context cost no speed beside other programs."""
+    low, high = _KV_LEND_FREE_MIB_16
+    lib_dir = _llama_lib_dir(binary) if binary else None
+    return (
+        not is_vulkan
+        and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+        and low < card_free_mib <= high
+        and _moe_switch("UNSLOTH_KV_LEND") != "off"
+        and "LLAMA_KV_LEND" not in os.environ
+        and _KV_LEND_STEP_ENV not in os.environ
+        and _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_FREE_KEEP_MARKER)
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_STEP_ENV)
+    )
+
+
 class _MeasuredReserve(NamedTuple):
     card_mib: tuple
     archs: frozenset
@@ -44429,7 +44447,8 @@ class LlamaCppBackend:
                 _probed_total_by_idx: dict[int, int] = {}
                 _windows_commit_gap_mib = 0
                 _amd_others_mib = self._amd_others_fit_mib = 0
-                _ctx_others_mib = 0
+                # Memory of other programs, and the part of it that shortens no context.
+                _desktop_mib = _ctx_others_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
                 self._win_dflash_fit_extra = {}
@@ -44614,7 +44633,11 @@ class LlamaCppBackend:
                         and _gpu_mem[0][2] > 0
                         and (is_vulkan_backend or not self._rocm_plans_as_apu(binary))
                     ):
-                        _ctx_others_mib = _amd_others_mib
+                        _desktop_mib = _amd_others_mib
+                        if self._architecture not in _QWEN4_ARCHS or _qwen4_rocm_lends_in_steps(
+                            model_path, binary, is_vulkan_backend, _gpu_mem[0][1] + _desktop_mib
+                        ):
+                            _ctx_others_mib = _desktop_mib
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
                     _gpu_mem = _net_of_other_models_vram(
@@ -48693,9 +48716,11 @@ class LlamaCppBackend:
                                                 * 1024
                                                 * 1024,
                                                 model_size,
-                                                # ROCm keeps the whole-GGUF gate: the mapped-load trade is measured on CUDA only.
+                                                # ROCm keeps the whole-GGUF gate (the mapped-load trade is measured on CUDA only),
+                                                # unless hidden memory shrank the budget: the long context would cost MTP there.
                                                 (lambda: 0)
-                                                if self._llama_server_runs_on_rocm(binary)
+                                                if _desktop_mib == _ctx_others_mib
+                                                and self._llama_server_runs_on_rocm(binary)
                                                 else lambda: self._lazy_read_host_bytes(
                                                     model_path,
                                                     caps = server_caps,
@@ -55404,9 +55429,9 @@ class LlamaCppBackend:
                     _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
                 )
                 _spill_mtp_floor_share = _spill_mtp_share
-                if _ctx_others_mib and _spill_mtp_share is not None:
+                if _desktop_mib and _spill_mtp_share is not None:
                     # Other programs do not cost the drafter: an RX 9070 XT wrote half as fast without it (#23388).
-                    _spill_mtp_floor_share = _moe_resident_share_now(others_mib = _ctx_others_mib)
+                    _spill_mtp_floor_share = _moe_resident_share_now(others_mib = _desktop_mib)
                 _spill_mtp_under_floor = _spill_mtp_below_floor(
                     _spill_mtp_floor_share,
                     cached = _spill_mtp_cached,

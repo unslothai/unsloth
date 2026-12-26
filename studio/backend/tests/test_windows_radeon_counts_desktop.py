@@ -9,7 +9,10 @@ pytestmark = pytest.mark.xdist_group("windows_radeon_counts_desktop")
 
 TOTAL = 16 * 1019
 QWEN, GEMMA, DENSE = "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl", "qwen38_27b_q4kxl"
-SPILLS = (QWEN, GEMMA, "qwen4_35b_a3b_iq3xxs", "inkling2_mini_q4kxl", "qwen36_35b_a3b_q4kxl")
+# Qwen4 lends its unused K/V to the expert cache only as UD-Q4_K_XL.
+NO_LEND = "qwen4_35b_a3b_iq3xxs"
+KEEPS = (QWEN, GEMMA, "inkling2_mini_q4kxl", "qwen36_35b_a3b_q4kxl")
+SPILLS = (*KEEPS, NO_LEND)
 HELD = (0, 717, 1638, 2560)
 LOW_RAM_MIB = 18 * 1024
 
@@ -62,13 +65,42 @@ def test_a_spilling_moe_stays_inside_the_memory_that_is_left(plans, model, held)
     assert free - target + held <= total - 512
 
 
-@pytest.mark.parametrize("model", SPILLS)
+@pytest.mark.parametrize("model", KEEPS)
 @pytest.mark.parametrize("held", HELD[1:])
 def test_programs_beside_a_moe_cost_no_context_slot_or_drafter(plans, model, held):
     empty, beside = plans[_cid(model, 0)], plans[_cid(model, held)]
     assert int(_flag(beside, "-c")) >= int(_flag(empty, "-c")) >= 65536
     assert _flag(beside, "--parallel") == _flag(empty, "--parallel")
     assert _drafts(beside) == _drafts(empty)
+
+
+@pytest.mark.parametrize("held", HELD[2:])
+def test_qwen4_without_lending_gives_context_for_the_expert_cache(plans, held):
+    """On an RX 9060 XT beside 1.6 GB the long context without lending wrote 15% slower than this one."""
+    empty, beside = plans[_cid(NO_LEND, 0)], plans[_cid(NO_LEND, held)]
+    assert 65536 <= int(_flag(beside, "-c")) < int(_flag(empty, "-c"))
+    assert _flag(beside, "--parallel") == _flag(empty, "--parallel")
+    assert _drafts(beside)[0] == "draft-mtp"
+
+
+def test_the_long_context_needs_a_llama_cpp_that_grows_the_kv_in_steps(monkeypatch):
+    names = {L._KV_LEND_STEP_ENV}
+    monkeypatch.setattr(L, "_llama_lib_dir", lambda binary: "lib")
+    monkeypatch.setattr(L, "_lib_has_bytes", lambda *a: True)
+    monkeypatch.setattr(L, "_lib_reads_env", lambda lib, globs, name: name in names)
+    for name in ("LLAMA_KV_LEND", L._KV_LEND_STEP_ENV, "UNSLOTH_KV_LEND"):
+        monkeypatch.delenv(name, raising = False)
+    path, free = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 16239
+    lends = L._qwen4_rocm_lends_in_steps
+    assert lends(path, "bin", False, free)
+    assert not lends(path.replace("Q4_K_XL", "Q4_K_M"), "bin", False, free)
+    assert not lends(path, "bin", True, free)
+    assert not lends(path, "bin", False, 12 * 1024)
+    monkeypatch.setenv("UNSLOTH_KV_LEND", "off")
+    assert not lends(path, "bin", False, free)
+    monkeypatch.delenv("UNSLOTH_KV_LEND")
+    names.clear()
+    assert not lends(path, "bin", False, free)
 
 
 @pytest.mark.parametrize("model", SPILLS)
