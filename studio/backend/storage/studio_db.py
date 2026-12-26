@@ -7334,6 +7334,86 @@ def compare_and_set_app_setting(
         conn.close()
 
 
+def _decode_app_setting_object_strict(raw: str) -> dict[str, Any]:
+    """Decode an object-valued setting without treating corrupt data as absence."""
+    def reject_duplicate_keys(pairs):
+        result = {}
+        for name, value in pairs:
+            if name in result:
+                raise ValueError("Duplicate object key")
+            result[name] = value
+        return result
+
+    def reject_nonfinite(_value):
+        raise ValueError("Non-finite JSON number")
+
+    try:
+        value = json.loads(
+            raw,
+            object_pairs_hook = reject_duplicate_keys,
+            parse_constant = reject_nonfinite,
+        )
+        if not isinstance(value, dict):
+            raise ValueError("Expected an object")
+        # Python's JSON decoder can also overflow finite-looking exponent literals.
+        json.dumps(value, allow_nan = False)
+        return value
+    except (TypeError, ValueError, RecursionError):
+        # Do not include a possibly private setting's raw data in the exception.
+        raise ValueError("Invalid object setting") from None
+
+
+def get_app_setting_object_strict(key: str) -> dict[str, Any] | None:
+    """None means no row. An invalid or non-object row is an error, not None."""
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT value_json FROM app_settings WHERE key = ?", (key,)).fetchone()
+        return None if row is None else _decode_app_setting_object_strict(row["value_json"])
+    finally:
+        conn.close()
+
+
+def compare_and_set_app_setting_object_strict(
+    key: str,
+    expected: dict[str, Any] | None,
+    value: dict[str, Any],
+) -> bool:
+    """Atomically compare a strictly decoded object; None expects a missing row."""
+    if not isinstance(value, dict) or (expected is not None and not isinstance(expected, dict)):
+        raise ValueError("Expected object setting")
+    # Canonical JSON comparison preserves distinctions such as false versus 0.
+    serialized = json.dumps(value, sort_keys = True, allow_nan = False)
+    expected_json = (
+        None if expected is None else json.dumps(expected, sort_keys = True, allow_nan = False)
+    )
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT value_json FROM app_settings WHERE key = ?", (key,)).fetchone()
+        current = None if row is None else _decode_app_setting_object_strict(row["value_json"])
+        current_json = (
+            None if current is None else json.dumps(current, sort_keys = True, allow_nan = False)
+        )
+        if current_json != expected_json:
+            conn.rollback()
+            return False
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at
+            """,
+            (key, serialized, datetime.now(timezone.utc).isoformat()),
+        )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+
 def upsert_app_settings(settings: dict[str, Any], *, read_back: bool = True) -> dict[str, Any]:
     if not settings:
         return {}
