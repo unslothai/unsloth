@@ -96,7 +96,7 @@ from models.providers import (
 )
 from storage import credential_secrets, providers_db
 from hub.services.models import account_access
-from utils.log_redaction import URL_LOGIN_RE
+from utils.log_redaction import redact_url_logins
 from utils.paths.storage_roots import cache_root
 from utils.utils import safe_curated_detail, log_and_http_error
 
@@ -117,7 +117,7 @@ _KEY_CHECKED_PROVIDERS = frozenset({"openrouter", "huggingface", "vercel"})
 
 
 def _redact_url_userinfo(text: str) -> str:
-    return URL_LOGIN_RE.sub(r"\1", text)
+    return redact_url_logins(text)
 
 
 def _unreachable_detail(base_url: str) -> str:

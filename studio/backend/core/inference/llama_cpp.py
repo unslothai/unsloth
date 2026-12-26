@@ -680,7 +680,7 @@ from utils.download_capacity import download_free_bytes
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 from utils.prebuilt.runtime_libs import oneapi_lib_dirs as _oneapi_lib_dirs
 from utils.log_retention import prune_log_dir
-from utils.log_redaction import URL_LOGIN_RE
+from utils.log_redaction import redact_url_logins
 from utils.subprocess_compat import (
     windows_disable_power_throttling as _windows_disable_power_throttling,
     windows_hidden_subprocess_kwargs as _windows_hidden_subprocess_kwargs,
@@ -39895,7 +39895,7 @@ class LlamaCppBackend:
         # By shape, for credentials not present in our environment to match on.
         for pattern in LlamaCppBackend._SECRET_VALUE_RES:
             cleaned = pattern.sub("***", cleaned)
-        return URL_LOGIN_RE.sub(r"\1***@", cleaned)
+        return redact_url_logins(cleaned, "***@")
 
     @staticmethod
     def _has_startup_diagnostics(text: str) -> bool:

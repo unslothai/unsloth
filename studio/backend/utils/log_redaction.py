@@ -5,13 +5,40 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 
 REDACTED = "<redacted>"
 
 # Keep masking malformed passwords with raw ? or #, but spare host:port and IPv6 queries.
 _RAW_PASSWORD = r"""(?!\[)[^/\s:@'"?#]*:(?!\d*[?#])[^/\s@"']+"""
-_LOGIN_CHAR = r"""(?:[^/\s'"?#]|['"](?!,(?:\\*['"]|[\w.-]+=)))"""
-URL_LOGIN_RE = re.compile(rf"(://)(?:{_LOGIN_CHAR}+|{_RAW_PASSWORD})@")
+_URL_LOGIN = re.compile(
+    rf"""((?:['"][a-zA-Z][\w+.-]{{0,31}})?://)((?:[^/\s?#]+|{_RAW_PASSWORD})@)"""
+)
+_FIELD_END = re.compile(r"""["'](?=[\]}]|,(?:[\w.-]+=)?\\*["'])""")
+
+
+def _mask_login(
+    match: re.Match[str],
+    replacement: str = REDACTED + "@",
+    *,
+    password_only: bool = True,
+) -> str:
+    prefix, value = match.groups()
+    # Quotes inside a bare password are data. In a quoted URL, respect the closing delimiter.
+    end = len(value)
+    if prefix != "://":
+        end = len(value.partition(prefix[0] + ",")[0])
+    if boundary := _FIELD_END.search(value):
+        end = min(end, boundary.start())
+    at = value.rfind("@", 0, end)
+    if at < 0 or (password_only and ":" not in value[:at]):
+        return match[0]
+    return prefix + replacement + value[at + 1 :]
+
+
+def redact_url_logins(text: str, replacement: str = "") -> str:
+    return _URL_LOGIN.sub(lambda m: _mask_login(m, replacement, password_only = False), text)
+
 
 # Output must match the old lazy regex; fixing truncated cases moved a leak.
 _CSI_7BIT_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -92,7 +119,7 @@ _SECRET_KEYS = (
 # No leading \b, so OPENAI_API_KEY matches; the trailing one spares eos_token_id.
 _KEY_START = r"(?<![A-Za-z0-9])"
 
-_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+_PATTERNS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...] = (
     # No \b: an escaped " hf_..." or "Bearer%20hf_..." still carries the token.
     (re.compile(r"hf_(?:oauth_[A-Za-z0-9._~+/=-]{20,}|[A-Za-z0-9]{20,})"), "hf_" + REDACTED),
     # No \b before sk-: it fires after a hyphen and eats filenames.
@@ -113,10 +140,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"), REDACTED),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}"), REDACTED),
-    (
-        re.compile(rf"://(?:(?:(?!:){_LOGIN_CHAR})*:{_LOGIN_CHAR}*|{_RAW_PASSWORD})@"),
-        "://" + REDACTED + "@",
-    ),
+    (_URL_LOGIN, _mask_login),
     # Bare "key" is deliberately absent: in storage URLs it names the object.
     (
         re.compile(

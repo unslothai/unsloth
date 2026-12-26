@@ -17,7 +17,7 @@ import time
 
 from filelock import FileLock
 
-from utils.log_redaction import URL_LOGIN_RE
+from utils.log_redaction import redact_url_logins
 from utils.s3_runtime import _INSTALL_ENV_KEYS, _find_uv
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 from utils.utils import hf_env_offline
@@ -58,7 +58,7 @@ def _installer_reason(exc: subprocess.CalledProcessError) -> str:
         output = output.decode("utf-8", "replace")
     lines = [line.strip() for line in output.splitlines() if line.strip()]
     # Installer output can carry proxy credentials in URLs.
-    tail = URL_LOGIN_RE.sub(r"\1", " ".join(lines[-3:]))[-500:]
+    tail = redact_url_logins(" ".join(lines[-3:]))[-500:]
     return (
         f"The installer failed: {tail}"
         if tail

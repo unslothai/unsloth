@@ -115,17 +115,24 @@ class TestNativePathLeaseRedactionStillWorks:
 
         url = 'http://user:s3"cret@127.0.0.1:8000/v1'
         assert _redact_record(url.encode()) == "http://<redacted>@127.0.0.1:8000/v1"
+        plain = "Client(url='http://host:8000',api_key=front@remaining123)"
+        assert _run({"event": plain})["event"] == plain
+        assert "remaining123" not in _redact_record(plain.encode())
         for address in ("http://host", "http://host:8000", url):
             line = f"Client(url='{address}',api_key='front@remaining123')"
             filtered = _run({"event": line})["event"]
             assert 's3"cret' not in filtered
             assert _redact_record(filtered.encode()).endswith(",api_key='<redacted>')")
-        nested = json.dumps({"event": '{"url":"http://host:8000","api_key":"front@remaining123"}'})
-        record = _redact_record(_run({"event": nested})["event"].encode())
-        assert json.loads(json.loads(record)["event"]) == {
-            "url": "http://host:8000",
-            "api_key": "<redacted>",
-        }
+        for value in ("http://host:8000", ["http://host"]):
+            line = json.dumps(
+                {"urls": value, "api_key": "front@remaining123"}, separators = (",", ":")
+            )
+            nested = json.dumps(_run({"event": line}))
+            record = _redact_record(_run({"event": nested})["event"].encode())
+            assert json.loads(json.loads(record)["event"]) == {
+                "urls": value,
+                "api_key": "<redacted>",
+            }
 
     def test_url_credential_scan_stays_linear_on_long_unbroken_text(self):
         import time

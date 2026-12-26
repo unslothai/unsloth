@@ -15,7 +15,7 @@ import structlog
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from utils.log_redaction import URL_LOGIN_RE
+from utils.log_redaction import redact_url_logins
 from utils.native_path_leases import redact_native_paths
 
 logger = structlog.get_logger(__name__)
@@ -302,7 +302,7 @@ def filter_sensitive_data(logger, method_name, event_dict):
             except Exception:
                 pass
             value = _NATIVE_PATH_LEASE_RE.sub(r"\1<redacted native path lease>", value)
-            return URL_LOGIN_RE.sub(r"\1<redacted>@", value) if "://" in value else value
+            return redact_url_logins(value, "<redacted>@") if "://" in value else value
         elif isinstance(value, dict):
             return {
                 k: "<redacted native path lease>"
@@ -314,8 +314,9 @@ def filter_sensitive_data(logger, method_name, event_dict):
             return [filter_value(item) for item in value]
         elif type(value) is tuple:
             return tuple(filter_value(item) for item in value)
-        elif isinstance(value, BaseException) and URL_LOGIN_RE.search(str(value)):
-            return filter_value(str(value))
+        elif isinstance(value, BaseException) and "://" in (message := str(value)):
+            filtered = filter_value(message)
+            return filtered if filtered != message else value
         return value
 
     return {
