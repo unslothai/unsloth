@@ -69,8 +69,10 @@ from core.training.low_precision import (
     LORA_BASE_PRECISION_LOAD_KWARGS as _LORA_BASE_PRECISION_LOAD_KWARGS,
     fp8_lora_gemm_summary,
     fp8_not_applied_warning,
+    applied_base_precision,
     lora_base_precision_env,
     low_precision_module_counts,
+    write_base_precision_note,
 )
 from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
@@ -775,6 +777,7 @@ class UnslothTrainer:
         self.gguf_file = None
         self.gguf_lora_outtype = None
         self.lora_base_precision = "default"
+        self._applied_base_precision = None
         self.qat_scheme = None
         self.qat_distill = None
         self.full_finetuning_precision = "default"
@@ -1274,7 +1277,11 @@ class UnslothTrainer:
         counts = low_precision_module_counts(self.model)
         summary = ", ".join(f"{name} x{count}" for name, count in sorted(counts.items())) or "none"
         logger.info(f"{chosen}: low-precision layers {summary}")
-        fp8_warning = fp8_not_applied_warning(self.lora_base_precision, self.model, counts)
+        # On RTX 40 / 50 get_peft_model moves the FP8 base to INT8 kernels: what the load gave decides.
+        applied = getattr(self, "_applied_base_precision", None) == self.lora_base_precision
+        fp8_warning = None
+        if not applied:
+            fp8_warning = fp8_not_applied_warning(self.lora_base_precision, self.model, counts)
         if fp8_warning:
             # Core prints this only to the log; the run panel would otherwise still read FP8.
             self._record_warning(fp8_warning)
@@ -1805,6 +1812,7 @@ class UnslothTrainer:
         self._gpu_ids = list(gpu_ids) if gpu_ids else None
         self._offload_plan_shape = {k: v for k, v in (offload_plan_shape or {}).items() if v}
         self.load_in_4bit = load_in_4bit
+        self._applied_base_precision = None
         self.trust_remote_code = trust_remote_code
         # The loader installs the checkpointing implementation; a full finetune never reinstalls it.
         use_gradient_checkpointing = normalize_gradient_checkpointing(use_gradient_checkpointing)
@@ -2238,6 +2246,11 @@ class UnslothTrainer:
             raise_if_offloaded(self.model, device_map, "Unsloth training")
             if full_finetuning:
                 self._report_low_precision()
+            elif (self.lora_base_precision or "default") != "default":
+                # Before get_peft_model, which may move an FP8 base on to int8 for training.
+                self._applied_base_precision = applied_base_precision(
+                    self.lora_base_precision, low_precision_module_counts(self.model)
+                )
 
             restored_repo_id = restore_hf_cache_repo_identity(
                 self.model,
@@ -6528,6 +6541,7 @@ class UnslothTrainer:
 
             with open(config_path, "w", encoding = "utf-8") as f:
                 json.dump(config, f, indent = 2)
+            write_base_precision_note(output_dir, self._applied_base_precision)
 
         except Exception as e:
             logger.warning(f"Failed to patch adapter_config.json: {e}")
