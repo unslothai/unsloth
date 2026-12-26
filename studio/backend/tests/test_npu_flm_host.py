@@ -216,13 +216,16 @@ def test_the_ownership_check_imports_when_run_as_a_script(tmp_path):
         "p = subprocess.Popen([sys.executable, '-c', 'input()'], stdin = subprocess.PIPE)\n"
         "print('ours', m['_is_ours'](p, s.getsockname()[1]))\n"
         "p.kill()\n"
+        "print('heavy', 'core.inference.llama_cpp' in sys.modules)\n"
     )
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     done = subprocess.run(
         [sys.executable, str(script)], capture_output = True, text = True, env = env, timeout = 120
     )
     assert "ours False" in done.stdout, done.stdout + done.stderr
-    assert "Could not check" not in done.stdout
+    # That module is slow to import and large, and every NPU runtime would pay for it.
+    assert "heavy False" in done.stdout
+    assert "Could not load" not in done.stdout
 
 
 def test_the_key_is_required_except_for_live(host):

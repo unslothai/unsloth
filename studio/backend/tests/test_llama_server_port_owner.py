@@ -130,6 +130,20 @@ def test_our_own_child_listening_is_healthy(probe):
         p.wait()
 
 
+def test_a_process_that_listens_itself_needs_no_process_scan(monkeypatch):
+    def scanned(*_a, **_kw):
+        raise AssertionError("listing children or every socket reads every process on the machine")
+
+    monkeypatch.setattr(psutil.Process, "children", scanned)
+    monkeypatch.setattr(psutil, "net_connections", scanned)
+    p = subprocess.Popen([sys.executable, "-c", _CHILD_SERVER], stdout = subprocess.PIPE, text = True)
+    try:
+        assert LlamaCppBackend._health_listener_is_ours(p, int(p.stdout.readline())) is True
+    finally:
+        p.kill()
+        p.wait()
+
+
 def test_unknowable_ownership_keeps_todays_behaviour(
     probe, foreign_listener, idle_child, monkeypatch
 ):

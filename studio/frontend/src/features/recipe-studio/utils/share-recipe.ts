@@ -46,30 +46,39 @@ function isSecretName(name: string): boolean {
   return SECRET_NAME.test(plain) && !VOCABULARY_TOKEN.test(plain);
 }
 
+function looksGenerated(segment: string): boolean {
+  return (segment.match(/[a-z\d]{20,}/gi) ?? []).some(
+    (run) => /\d/.test(run) && /[a-z]/i.test(run),
+  );
+}
+
 function redactPath(url: string): string {
   return url.replace(
     /\/([\w~%=-]+)(?=[/?#]|$)/g,
     (match, segment: string, offset: number) =>
-      /(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{20,}/i.test(segment) &&
+      looksGenerated(segment) &&
       !RESOURCE_PATH.test(url.slice(0, offset))
         ? `/${PLACEHOLDER}`
         : match,
   );
 }
 
+// The part after a name is optional, so a long run of text is read once and not from every letter.
 function redactText(text: string): string {
   return text
     .replace(/\bhttps?:\/\/[^\s"']+/gi, redactPath)
     .replace(
-      /([a-z][a-z0-9+.-]*):\/\/([^\s/?#"']+)@/gi,
-      (match, scheme: string, login: string) =>
+      /([a-z][a-z0-9+.-]*)(?::\/\/([^\s/?#"']+)@)?/gi,
+      (match, scheme: string, login?: string) =>
+        login === undefined ||
         (/ssh$/i.test(scheme) && !login.includes(":")) || REFERENCE.test(login)
           ? match
           : `${scheme}://${PLACEHOLDER}@`,
     )
     .replace(
-      /([?&]?)([\w.-]+)=("[^"]*"|'[^']*'|[^\s&;#"']+)/g,
-      (match, start: string, name: string, value: string) =>
+      /([?&]?)([\w.-]+)(?:=("[^"]*"|'[^']*'|[^\s&;#"']+))?/g,
+      (match, start: string, name: string, value?: string) =>
+        value !== undefined &&
         !REFERENCE.test(value) &&
         (isSecretName(name) || (start && name === "code"))
           ? `${start}${name}=${PLACEHOLDER}`
