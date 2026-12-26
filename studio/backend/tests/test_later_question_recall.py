@@ -543,11 +543,13 @@ def test_the_passages_stay_for_the_next_question_while_there_is_room(
 
 
 @LOCAL
-@pytest.mark.parametrize("call_id", ["conv_recall_later_1", "conv_recall_first"])
+@pytest.mark.parametrize(
+    "call_id, words", [("conv_recall_later_1", 600), ("conv_recall_first", 280)]
+)
 def test_they_leave_at_the_next_question_when_the_room_is_short(
-    compacted, monkeypatch, records, path, call_id
+    compacted, monkeypatch, records, path, call_id, words
 ):
-    turn = _asked(call_id, "a long passage " * 280)
+    turn = _asked(call_id, "a long passage " * words)
 
     messages, events = path([*compacted, *turn, THANKS], monkeypatch)
 
@@ -648,18 +650,41 @@ def test_a_request_that_is_not_fitted_keeps_them(records):
 
 
 @LOCAL
+def test_a_look_up_for_a_later_question_moves_no_older_turn(compacted, monkeypatch, records, path):
+    """It came after the fit, so with or without it the text before its question is the same."""
+    compacted[-3] = {"role": "assistant", "content": "Have a good trip. " * 70}
+
+    asked = _asked("conv_recall_later_1")[0]["content"]
+
+    def before(messages):
+        return _plain(messages)[: [m["content"] for m in messages].index(asked)]
+
+    stayed = set()
+    for words in range(10, 600, 30):
+        turn = _asked("conv_recall_later_1", "a long passage " * words)
+        first, _ = path([*compacted, turn[0]], monkeypatch)
+        then, events = path([*compacted, *turn, THANKS], monkeypatch)
+        assert not any(e.get("checkpoint_started") for e in events)
+        assert before(first) == before(then)
+        stayed.add("a long passage" in str(then))
+    assert stayed == {True, False}
+
+
+@LOCAL
 def test_older_turns_do_not_fill_the_place_of_what_left(compacted, monkeypatch, records, path):
     """The text before the newest question stays as it was sent with the look-up."""
     # The last exchange before the boundary comes back whenever there is room for it.
     compacted[-3] = {"role": "assistant", "content": "Have a good trip. " * 70}
 
+    asked = _asked("conv_recall_first")[0]["content"]
+
     def before(messages):
-        return _plain(messages)[: [m["content"] for m in messages].index("Question 1?")]
+        return _plain(messages)[: [m["content"] for m in messages].index(asked)]
 
     def changed():
         out = []
         for words in range(150, 330, 10):
-            turn = _asked("conv_recall_later_1", "a long passage " * words)
+            turn = _asked("conv_recall_first", "a long passage " * words)
             first, _ = path([*compacted, *turn[:-1]], monkeypatch)
             then, events = path([*compacted, *turn, THANKS], monkeypatch)
             if not any(e.get("checkpoint_started") for e in events) and _record(events):

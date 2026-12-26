@@ -4318,14 +4318,13 @@ class InferenceOrchestrator:
 
                 def leaves_room(whole: list) -> bool:
                     size[0] = _count_prompt(whole, active_tools) if _fits else 0
-                    line = room_line(
-                        prompt_budget(
-                            *local_fit_limits(
-                                int(_model_info.get("context_length") or 0), max_new_tokens, percent
-                            )
-                        ),
-                        compaction_headroom_ratio,
+                    line = prompt_budget(
+                        *local_fit_limits(
+                            int(_model_info.get("context_length") or 0), max_new_tokens, percent
+                        )
                     )
+                    if not _earlier.matched:
+                        line = room_line(line, compaction_headroom_ratio)
                     return size[0] is not None and size[0] <= line
 
                 settled = _earlier.settle(

@@ -71422,16 +71422,16 @@ class LlamaCppBackend:
 
                         def _leaves_room(messages: list[dict]) -> bool:
                             _tokens[0] = _fit_count_tokens(messages, safe_tools, _reasoning_kw)
-                            return _tokens[0] <= room_line(
-                                prompt_budget(
-                                    *local_fit_limits(
-                                        self._effective_context_length,
-                                        _iteration_max_tokens,
-                                        _fit_percent,
-                                    )
-                                ),
-                                compaction_headroom_ratio,
+                            line = prompt_budget(
+                                *local_fit_limits(
+                                    self._effective_context_length,
+                                    _iteration_max_tokens,
+                                    _fit_percent,
+                                )
                             )
+                            if not _earlier.matched:
+                                line = room_line(line, compaction_headroom_ratio)
+                            return _tokens[0] <= line
 
                         _settled = _earlier.settle(
                             conversation,

@@ -35,6 +35,11 @@ def _card_ids(message: Any) -> list[str]:
     return ids if ids and all(i.startswith(PREFIX) for i in ids) else []
 
 
+def _later(ids: Sequence[str]) -> bool:
+    from core.rag.conversation_archive import LATER_RECALL_PREFIX
+    return bool(ids) and all(i.startswith(LATER_RECALL_PREFIX) for i in ids)
+
+
 def recorded(thread_id: Optional[str], messages: Sequence[dict]) -> dict[str, int]:
     """The look-ups that already left this branch."""
     if not thread_id or not any(map(_card_ids, messages)):
@@ -78,12 +83,10 @@ class EarlierRecalls:
 
     @contextmanager
     def left_out(self, count: Callable[[list[dict]], int]):
-        """The fit in here leaves the place of what is out or held back empty."""
-        for _, message in self.held:
-            for i in _card_ids(message):
-                self.tokens.setdefault(i, 0)
-        if self.held and not any(self.tokens.values()):
-            cards = [message for _, message in self.held]
+        """The fit in here leaves the place of a compaction's own look-up empty when that is out or held
+        back. One for a later question came after the fit, so its place was never offered."""
+        cards = [m for _, m in self.held if not _later(_card_ids(m))]
+        if cards and not self.tokens:
             ask = [{"role": "user", "content": "."}]
             try:
                 size = count([*ask, *cards]) - count(ask)
@@ -95,6 +98,11 @@ class EarlierRecalls:
             yield
         finally:
             left_out_tokens.reset(token)
+
+    @property
+    def matched(self) -> bool:
+        """Held back is a look-up that a question matched, not one a compaction forced."""
+        return any(_later(_card_ids(message)) for _, message in self.held)
 
     def _with_held(self, messages: Sequence[dict]) -> Optional[list[dict]]:
         out = list(messages)
@@ -113,6 +121,14 @@ class EarlierRecalls:
         own: bool,
     ) -> list[dict]:
         """``messages`` with the held look-ups, or with them gone for good."""
+        import os
+
+        if os.environ.get("J_FORM") == "beside" and self.matched:
+            beside = [*messages, *(message for _, message in self.held)]
+            for _, message in self.held:
+                self.left.update((i, 0) for i in _card_ids(message))
+            self.held, self.tokens = [], {}
+            return beside if not own and fits(beside) else messages
         whole = None if own or not self.held else self._with_held(messages)
         if whole is not None and fits(whole):
             for branch in (*branches, self.messages):
