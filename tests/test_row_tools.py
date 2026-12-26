@@ -309,3 +309,56 @@ def test_online_dpo_hands_over_columns():
     from unsloth._row_tools import grpo_batch_tools
     columns = {"prompt": ["a", "b"], "enable_thinking": [False, None], "other": 3}
     assert grpo_batch_tools(columns) == [("a", None, {"enable_thinking": False}), ("b", None, {})]
+
+
+def test_the_length_check_of_a_tool_loop_renders_each_rows_options():
+    from unsloth.models.rl_replacements import rl_trainer_row_tools_prompts
+    from unsloth._row_tools import grpo_chat_template
+
+    # TRL 0.26 to 0.28.
+    source = (
+        "def _tool_call_loop(self, prompt_completion_tools):\n"
+        "    return self.processing_class.apply_chat_template(\n"
+        "        prompt_completion_tools,\n"
+        "        tools=self.tools,\n"
+        "        return_dict=False,\n"
+        "        **self.chat_template_kwargs,\n"
+        "    )\n"
+    )
+
+    def render(
+        conversation,
+        tools,
+        return_dict,
+        enable_thinking = None,
+    ):
+        assert tools == ["tool"] and return_dict is False
+        return [[len(prompt), enable_thinking] for prompt in conversation]
+
+    user = [[{"role": "user", "content": text}] for text in ("a", "b", "c")]
+    options = ({"enable_thinking": False}, {}, {"enable_thinking": True})
+    rows = [{"prompt": prompt, **option} for prompt, option in zip(user, options)]
+    trainer = _trainer(render, rows, tools = ["tool"], chat_template_kwargs = {})
+    scope = {"_unsloth_grpo_chat_template": grpo_chat_template}
+    exec(rl_trainer_row_tools_prompts("_tool_call_loop", source), scope)
+    turns = [{"role": "assistant", "content": ""}, {"role": "tool", "content": "1"}]
+    # The second row called no tool.
+    unfinished = [user[0] + turns, user[2] + turns]
+    assert scope["_tool_call_loop"](trainer, unfinished) == [[3, False], [3, True]]
+
+
+def test_an_environment_may_supply_the_prompt():
+    from unsloth._row_tools import grpo_batch_tools, grpo_chat_template
+
+    rows = [{"environment": "a", "enable_thinking": False}, {"environment": "b"}]
+    assert grpo_batch_tools(rows) == [(None, None, {"enable_thinking": False}), (None, None, {})]
+    seen = []
+
+    def render(conversation, **kwargs):
+        seen.append(kwargs.get("enable_thinking"))
+        return {"input_ids": [[1]]}
+
+    prompts = [[{"role": "user", "content": "from reset"}]] * 2
+    for index in range(2):
+        grpo_chat_template(_trainer(render, rows), prompts, index)(conversation = prompts[:1])
+    assert seen == [False, None]

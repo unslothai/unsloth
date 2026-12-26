@@ -3630,6 +3630,12 @@ def rl_trainer_row_tools_prompts(function_name, function):
             flags = re.MULTILINE,
         )
     if function_name == "_tool_call_loop":
+        # TRL 0.26 to 0.28 measures and cuts overlong rows on this render, so it must match the prompt.
+        function = re.sub(
+            r"self\.processing_class\.apply_chat_template\((\s*)prompt_completion_tools,",
+            r"_unsloth_grpo_chat_template(self, prompt_completion_tools)(\1prompt_completion_tools,",
+            function,
+        )
         return function.replace(
             "self._get_tool_suffix_ids(tool_messages)",
             "_unsloth_row_tool_suffix_ids(self, tool_messages, idx_with_tool)",
@@ -4725,9 +4731,7 @@ def grpo_trainer_fix_maybe_apply_chat_template(function_name, function):
                     if type(v) is str or (k == "tools" and v):
                         _tokenizer_kwargs_[k] = v
             if _batch_chat_kwargs_ is not None and _idx_ < len(_batch_chat_kwargs_):
-                for _bk_, _bv_ in _batch_chat_kwargs_[_idx_].items():
-                    if _bk_ not in _tokenizer_kwargs_:
-                        _tokenizer_kwargs_[_bk_] = _bv_
+                _tokenizer_kwargs_.update(_batch_chat_kwargs_[_idx_])
             # TRL before 0.26 refuses a prompt that ends on a tool result; later TRL answers it like a user turn.
             if is_conversational(_example_) and _example_["prompt"][-1]["role"] == "tool":
                 _x_ = self.processing_class.apply_chat_template(

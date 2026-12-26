@@ -173,7 +173,8 @@ def grpo_batch_tools(inputs):
     if not all(isinstance(row, dict) for row in inputs):
         return None
     rows = [
-        (_spoken(row["prompt"]), row_tools(row.get("tools")), _asked_options(row)) for row in inputs
+        (_spoken(row.get("prompt")), row_tools(row.get("tools")), _asked_options(row))
+        for row in inputs
     ]
     return rows if any(tools or options for _, tools, options in rows) else None
 
@@ -274,11 +275,16 @@ def grpo_chat_template(
             options == first_options for _, options in settings
         ):
             return render(conversation = conversation, tools = tools, **{**kwargs, **first_options})
-        parts = {}
+        parts, bare = {}, []
         for prompt, (menu, options) in zip(conversation, settings):
             row = render(conversation = [prompt], tools = tools or menu, **{**kwargs, **options})
+            if not hasattr(row, "items"):  # return_dict=False
+                bare.extend(row)
+                continue
             for key, value in row.items():
                 parts.setdefault(key, []).append(value)
+        if bare:
+            return bare
         pad_token_id = getattr(tokenizer, "pad_token_id", None) or 0
         joined = {
             key: _join(key, values, pad_token_id)
