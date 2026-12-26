@@ -7803,6 +7803,7 @@ export const en = {
     skippedUpdates: "Skipped the {components} updates for now",
     vulkanFaster: "Over 10% faster",
     noRestart: "No restart needed",
+    takenBack: "{component} {version} has a fault and was taken back. Update returns to {target}.",
     downloadSize: "{size} download",
     // {change}: "<from backend> → <to backend>".
     backendChange: "{change} backend",
