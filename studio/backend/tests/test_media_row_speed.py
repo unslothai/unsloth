@@ -118,6 +118,14 @@ def test_a_pc_without_a_compiler_keeps_the_old_labels(monkeypatch, backend):
     assert speed.slow_media_rows(_target(backend)) == {}
 
 
+# In INT8 too, but not timed against the model's 16-bit row on an NVIDIA card: they keep the list's "(Slow)".
+_INT8_BUT_NOT_TIMED = {
+    "unsloth/Qwen-Image-GGUF",
+    "unsloth/FLUX.1-dev-GGUF",
+    "unsloth/FLUX.1-Kontext-dev-GGUF",
+}
+
+
 def test_every_listed_gguf_with_int8_kernels_is_asked_about():
     """A model that joins the INT8 route, or a new row of one that is on it, must not stay "(Slow)"."""
     rows = [g for g in _groups("IMAGE_CATALOG", "export const VIDEO_CATALOG") if len(g) > 1]
@@ -128,7 +136,8 @@ def test_every_listed_gguf_with_int8_kernels_is_asked_about():
         for repo in listed
         if gi8.takes(detect_family(repo), _target(), f"{repo}-Q4_K_M.gguf", repo)
     }
-    assert taken == set(speed.IMAGE_GGUF_ROWS)
+    assert taken - _INT8_BUT_NOT_TIMED == set(speed.IMAGE_GGUF_ROWS)
+    assert _INT8_BUT_NOT_TIMED <= taken
     videos = {repo for g in _groups("VIDEO_CATALOG", "export const AUDIO_CATALOG") for _, repo in g}
     assert set(speed.VIDEO_GGUF_ROWS) <= videos
 

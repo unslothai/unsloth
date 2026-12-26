@@ -54,8 +54,9 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
         "flux.2-klein",
         "qwen-image-2.1",
         "z-image",
-        # Its base is Edit 2511; of the qwen-image releases only 2512 is taken.
-        "qwen-image-edit",
+        "qwen-image",
+        "qwen-image-edit",  # its base is Edit 2511
+        "flux.1-kontext",  # flux.1 is asked by its default base here, schnell
     }
 
 
@@ -67,7 +68,7 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-9B", "m-Q4_K_M.gguf", True),
         # the download plan asks before the base is known
         ("flux.2-klein", None, "flux-2-klein-9b-Q4_K_M.gguf", True),
-        ("flux.2-klein", None, "flux-2-klein-base-9b-Q4_K_M.gguf", False),
+        ("flux.2-klein", None, "flux-2-klein-base-9b-Q4_K_M.gguf", True),
         # the KV model takes the 9B's text encoder and VAE; only its name tells it apart
         (
             "flux.2-klein",
@@ -76,10 +77,24 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
             False,
         ),
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-9b-kv", "m-Q4_K_M.gguf", False),
-        ("flux.2-klein", "/models/FLUX.2-klein-base-4B", "m-Q4_K_M.gguf", False),
-        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-base-9B", "m-Q4_K_M.gguf", False),
-        # Either name is enough to refuse.
-        ("flux.2-klein", "x/FLUX.2-klein-base-4B-ft", "flux-2-klein-4b-Q4_K_M.gguf", False),
+        ("flux.2-klein", "/models/FLUX.2-klein-base-4B", "m-Q4_K_M.gguf", True),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-base-9B", "m-Q4_K_M.gguf", True),
+        ("flux.1", "black-forest-labs/FLUX.1-schnell", "flux1-schnell-Q4_K_M.gguf", False),
+        ("flux.1", "black-forest-labs/FLUX.1-schnell", "m-Q4_K_M.gguf", False),
+        ("flux.1", "black-forest-labs/FLUX.1-dev", "flux1-schnell-Q4_K_M.gguf", False),
+        ("flux.1", None, "FLUX.1_schnell-Q4_K_M.gguf", False),
+        # the default base of a dev file whose model card cannot be read
+        ("flux.1", "black-forest-labs/FLUX.1-schnell", "flux1-dev-Q4_K_M.gguf", True),
+        ("flux.1", "unsloth/FLUX.1-schnell", "flux1-dev-Q4_K_M.gguf", True),
+        ("flux.1", "black-forest-labs/FLUX.1-schnell", "flux1-krea-dev-Q4_K_M.gguf", False),
+        ("flux.1", "black-forest-labs/FLUX.1-dev", "flux1-dev-Q4_K_M.gguf", True),
+        ("flux.1-kontext", "black-forest-labs/FLUX.1-Kontext-dev", "m-Q4_K_M.gguf", True),
+        # FLUX.1-Krea-dev is a member of flux.1; either name is enough, whatever the other one says
+        ("flux.1", "black-forest-labs/FLUX.1-Krea-dev", "m-Q4_K_M.gguf", False),
+        ("flux.1", "black-forest-labs/FLUX.1-dev", "flux1-krea-dev-Q4_K_M.gguf", False),
+        ("flux.1", None, "FLUX.1_Krea_dev-Q4_K_M.gguf", False),
+        # a parent folder does not name the model
+        ("flux.1", "/home/krea/models/FLUX.1-dev", "flux1-dev-Q4_K_M.gguf", True),
         ("qwen-image-2.1", "Qwen/Qwen-Image-2.1", "m-Q4_K_M.gguf", True),
         ("qwen-image-2.1", "Qwen/Qwen-Image-2.1-Turbo", "m-Q4_K_M.gguf", True),
     ],
@@ -100,6 +115,20 @@ def test_a_family_member_without_compared_pictures_runs_as_stored(family, base, 
 def test_klein_9b_kv_beside_the_stock_9b_base_runs_as_stored(gguf_name, repo, own_base, taken):
     fam, base = _BY_NAME["flux.2-klein"], "black-forest-labs/FLUX.2-klein-9B"
     assert gi8.takes(fam, _target(), gguf_name, base, repo, own_base) is taken
+
+
+@pytest.mark.parametrize(
+    "family, base, repo, own_base",
+    [
+        ("flux.1", "black-forest-labs/FLUX.1-dev", "QuantStack/FLUX.1-Krea-dev-GGUF", None),
+        ("flux.1", "black-forest-labs/FLUX.1-dev", "x/f", "black-forest-labs/FLUX.1-Krea-dev"),
+        ("flux.1", "black-forest-labs/FLUX.1-dev", "city96/FLUX.1-schnell-gguf", None),
+        ("qwen-image", "Qwen/Qwen-Image", "x/Qwen-Image-Flash-GGUF", None),
+    ],
+)
+def test_a_member_named_by_its_repo_alone_runs_as_stored(family, base, repo, own_base):
+    takes = lambda *names: gi8.takes(_BY_NAME[family], _target(), "m-Q4_K_M.gguf", base, *names)  # noqa: E731
+    assert takes("x/f", None) and not takes(repo, own_base)
 
 
 @pytest.mark.parametrize(
