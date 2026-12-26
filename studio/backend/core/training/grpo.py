@@ -170,7 +170,7 @@ _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
 # A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
 # A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
-# The "^2" of a unit: "36 cm^2", "9.8 m/s^2". In "3m^2" the m is a variable.
+# In "3m^2" the m is a variable.
 _UNIT_EXPONENT = _re.compile(
     r"(\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)\s*"
     r"\{[^{}^$]{0,40}(?:[A-Za-z]{2}|(?<![A-Za-z])[ms])\.?\s*\}"
