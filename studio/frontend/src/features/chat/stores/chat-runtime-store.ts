@@ -1082,6 +1082,7 @@ function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeSto
     cleared.mcpEnabledForChat = remembered?.mcpEnabledForChat ?? installationPill(checkpoint, "mcpEnabledForChat");
     cleared.deepResearchEnabled = state.permissionMode !== "full" &&
       !isPillClampedOff(state, "deepResearchEnabled") &&
+      !createImageHoldsResearch() &&
       (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled"));
   }
   return cleared;
@@ -1481,9 +1482,15 @@ function pillDefault(key: ClampedPillKey): boolean {
   return key === "toolsEnabled" || key === "codeToolsEnabled";
 }
 
+/** Create image holds the saved Deep Research choice off without changing it. */
+function createImageHoldsResearch(): boolean {
+  return useCreateImageStore.getState().enabled;
+}
+
 function pillPreference(key: ClampedPillKey): boolean {
   return (
     pillOnRecord(key) ??
+    (key === "deepResearchEnabled" && createImageHoldsResearch() ? false : undefined) ??
     loadOptionalBool(MIRRORED_SETTINGS[key].storageKey) ??
     pillDefault(key)
   );
@@ -1851,6 +1858,8 @@ function buildThreadScopedSnapshot(threadId: string): ThreadScopedSettings {
     settings.permissionMode = activeThreadScopedSettings.permissionMode;
   }
   restoreChatOwnedValues(threadId, settings);
+  // Off for as long as the chat was temporary, so saving it must not turn the default on.
+  if (temporaryChatSettings.has(threadId)) settings.deepResearchEnabled = false;
   if (threadId === threadScopedSettingsThreadId) withoutUnownedSampling(settings);
   Object.assign(settings, withSavedChatFullAccess(threadId, {}));
   if (threadId === threadScopedSettingsThreadId) {
@@ -2710,11 +2719,22 @@ export function resolveToolsEnabledOnLoad(
       live.permissionMode !== "full" &&
       !hasPinnedResearchConflict() &&
       (pillOverride("deepResearchEnabled") ??
-        remembered?.deepResearchEnabled ??
-        pillPreference("deepResearchEnabled")),
+        // A new chat's default yields to Create image; a chat's own Research does not.
+        (!createImageHoldsResearch() &&
+          (remembered?.deepResearchEnabled ?? pillPreference("deepResearchEnabled")))),
     toolsEnabled: preference("toolsEnabled"),
     codeToolsEnabled: preference("codeToolsEnabled"),
   };
+}
+
+function restoredDeepResearch(state: ChatRuntimeStore): boolean {
+  return (
+    state.permissionMode !== "full" &&
+    !isPillClampedOff(state, "deepResearchEnabled") &&
+    !createImageHoldsResearch() &&
+    !hasPinnedResearchConflict() &&
+    pillPreference("deepResearchEnabled")
+  );
 }
 
 function saveBool(key: string, value: boolean): void {
@@ -4723,7 +4743,9 @@ function getHydratedSettingsState(
     ) {
       if (
         key === "deepResearchEnabled" &&
-        (state.permissionMode === "full" || isPillClampedOff(state, "deepResearchEnabled"))
+        (state.permissionMode === "full" ||
+          isPillClampedOff(state, "deepResearchEnabled") ||
+          createImageHoldsResearch())
       ) {
         nextState.deepResearchEnabled = false;
         continue;
@@ -5548,7 +5570,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   localVideoModelReady: false,
   codeToolsEnabled: loadBool(CHAT_CODE_TOOLS_ENABLED_KEY, pillDefault("codeToolsEnabled")),
   codeToolsDeclinedUnderFullAccess: false,
-  deepResearchEnabled: !INITIAL_FULL_ACCESS && loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false),
+  deepResearchEnabled:
+    !INITIAL_FULL_ACCESS &&
+    !createImageHoldsResearch() &&
+    loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false),
   pillsUnderResearch: null,
   researchWebsitePolicy: loadResearchWebsitePolicy(),
   researchModelTimeoutSeconds: loadResearchModelTimeoutSeconds(),
@@ -6654,6 +6679,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       if (
         (nextState.deepResearchEnabled ?? state.deepResearchEnabled) &&
         (state.permissionMode === "full" ||
+          // Create image is not a chat's own setting, so it is still on after a temporary chat.
+          (threadId === null && !state.incognito && !state.deepResearchEnabled &&
+            createImageHoldsResearch()) ||
           (!chatPicksResearchOverTools() &&
             MODEL_PILL_KEYS.some(
               (key) =>
@@ -6720,12 +6748,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       ],
     })),
   setIncognito: (incognito) => {
-    if (incognito) saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
-    set(
-      incognito
-        ? { incognito, deepResearchEnabled: false }
-        : { incognito },
-    );
+    // Never saved: a launch into a temporary chat runs this before the server can answer.
+    set((state) => {
+      if (incognito) return { incognito, deepResearchEnabled: false };
+      const onDefaults =
+        state.activeThreadId === null &&
+        threadScopedSettingsThreadId === null &&
+        pendingPairingThreadId === null;
+      if (!state.incognito || !onDefaults) return { incognito };
+      return { incognito, deepResearchEnabled: restoredDeepResearch({ ...state, incognito }) };
+    });
   },
   setSettingsPanelOpen: (settingsPanelOpen) => set({ settingsPanelOpen }),
   setEditingMessageId: (id) => set({ editingMessageId: id }),
@@ -8307,6 +8339,7 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
     const value =
       remembered?.[key] ??
       (left && (key in left || !remembered) ? installationPill(checkpoint, key) : undefined);
+    if (key === "deepResearchEnabled" && value && createImageHoldsResearch()) continue;
     if (typeof value === "boolean" && ownPill(state, key) !== value) {
       patch[key] = value;
       if (remembered?.[key] !== undefined && !(key in modelPillsUnderneath)) {

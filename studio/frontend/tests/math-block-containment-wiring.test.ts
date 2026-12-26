@@ -226,7 +226,7 @@ test("every override name a comment advertises is one the code actually reads", 
     "PRECONDITION: the build flag really is read under this name",
   );
   assert.ok(
-    CONTAINMENT.includes(RUNTIME),
+    MATH_BLOCK_MODE.includes(`global: "${RUNTIME}"`),
     "PRECONDITION: the runtime flag really is read under this name",
   );
 

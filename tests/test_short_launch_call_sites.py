@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""RoPE, SwiGLU and large head attention hand launch_eager what Triton's own launch would bind. launch() falls back
-to the slow path without a word when the constexprs are not the tail of the signature, so check that here, no GPU needed."""
+"""launch() silently takes the slow path unless the constexprs end the signature."""
 
 import contextlib
 
@@ -79,7 +78,7 @@ def test_large_head_attention(calls, monkeypatch):
 
 @pytest.mark.parametrize("hip", [True, False], ids = ["rocm", "cuda"])
 def test_rope_layers_of_two_layouts_stay_on_the_short_launch(monkeypatch, hip):
-    # _rope_embedding_QK compiles strides and head counts in; they sit between its runtime arguments.
+    # _rope_embedding_QK's constexprs sit between its runtime arguments.
     own, short = [], []
     baked = ROPE._rope_embedding_QK.constexprs
 

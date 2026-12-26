@@ -4084,6 +4084,7 @@ export const vi = {
             matplotlib: "Bộ nhớ đệm phông chữ Matplotlib",
             vllm: "Bộ nhớ đệm vLLM",
             unslothCompiled: "Mô-đun đã biên dịch của Unsloth",
+            mlxDiffusion: "Mô hình hình ảnh đã chuyển đổi cho Mac",
             hfXet: "Bộ nhớ đệm truyền tải Hugging Face",
             hfAssets: "Bộ nhớ đệm tài nguyên Hugging Face",
             hfDatasets: "Bộ nhớ đệm tập dữ liệu Hugging Face",
@@ -8560,6 +8561,10 @@ export const vi = {
         "Không tìm thấy tệp sidecar DFlash phù hợp. Hãy đặt tệp dflash-*.gguf cạnh mô hình rồi nạp lại mô hình.",
       dflashNotFoundRemote:
         "Không thể tải xuống tệp sidecar DFlash, nên mô hình này đang chạy mà không có giải mã suy đoán. Hãy kiểm tra mạng hoặc quyền truy cập Hugging Face rồi nạp lại mô hình.",
+      drafterNotPublished:
+        "Kho của mô hình này không có drafter {drafter}, nên mô hình đang chạy mà không có giải mã suy đoán. Hãy chọn Tự động hoặc một phương pháp giải mã suy đoán khác.",
+      mtpNotInModel:
+        "Mô hình này không có đầu MTP lẫn drafter MTP, nên MTP không được dùng. Hãy chọn Tự động hoặc một phương pháp giải mã suy đoán khác.",
       mtpNotFoundLocal:
         "Mô hình cục bộ này hỗ trợ MTP nhưng không tìm thấy tệp mô hình nháp phù hợp. Hãy đặt tệp mtp-*.gguf cạnh mô hình hoặc trong thư mục MTP của mô hình rồi nạp lại mô hình.",
       mtpNotFoundRemote:
@@ -9116,6 +9121,7 @@ export const vi = {
       fastVerifyHint: "Tăng tốc giải mã suy đoán bằng cách kiểm tra token của mô hình nháp nhanh hơn. Câu trả lời có thể hơi khác so với giải mã thường, theo cùng một cách ở mọi lần chạy. Chỉ áp dụng khi nạp mô hình nháp; thay đổi sẽ nạp lại.",
       ggufHint: "Tạo nhanh hơn. Tự động chọn chiến lược tốt nhất cho mô hình và nền tảng, hoặc chọn một chiến lược để buộc dùng. DSpark và DFlash tải xuống tệp sidecar mô hình nháp (khoảng 11 GB và 1,5 GB) và đổi VRAM lấy tốc độ; MTP và ngram không làm thay đổi đầu ra.",
       ggufDraftTokensHint: "Số token nháp tối đa mỗi bước. Để trống để dùng mặc định (2 hoặc 3, tùy chiến lược và thiết bị).",
+      noDrafter: "Mô hình này không có drafter {drafter}.",
     },
     npu: {
       powerSaver: "Tiết kiệm điện",
