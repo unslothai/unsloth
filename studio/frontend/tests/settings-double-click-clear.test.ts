@@ -237,6 +237,8 @@ test("lists that delete without asking ignore the second half of a double click"
     ["tabs/browser-tab.tsx", "setDownloadSite(origin, null)"],
     ["tabs/browser-agent-settings.tsx", "setSiteRule(site, null)"],
     ["tabs/computer-use-tab.tsx", "onRemove(app)"],
+    ["tabs/browser-capture-settings.tsx", "setSite(origin, null)"],
+    ["components/chat-menu-order-list.tsx", "removeHeading(id)"],
   ]) {
     const source = readFileSync(settings(path), "utf8").replaceAll(/\s+/g, " ");
     const at = source.indexOf("onceOnDoubleClick(", source.indexOf(" from ") + 6);
