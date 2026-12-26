@@ -194,8 +194,8 @@ def test_compiled_peft_fp4_rounds_once_and_saves_no_16bit_weight(kind):
     base, dense = maker(base_bias = True)
     layer = _wrap_peft(base, dense)
     g = torch.Generator().manual_seed(19)
-    x = torch.randn(2, 64, K, generator = g, dtype = BF16, requires_grad = True)
-    dy = torch.randn(2, 64, N, generator = g, dtype = BF16)
+    x = torch.randn(2, 160, K, generator = g, dtype = BF16, requires_grad = True)
+    dy = torch.randn(2, 160, N, generator = g, dtype = BF16)
 
     eager_y = layer(x)
     params = [p for p in layer.parameters() if p.requires_grad]
@@ -257,30 +257,30 @@ def test_compiled_grad_enabled_matmul_lora_nvfp4_rounds_once():
 
 @pytest.mark.parametrize("kind", ["nvfp4", "mxfp4"])
 @pytest.mark.parametrize("compiled", [False, True])
-def test_up_to_64_rows_keep_the_order_of_before(first_calls, kind, compiled, monkeypatch):
+def test_up_to_256_rows_keep_the_order_of_before(first_calls, kind, compiled, monkeypatch):
     if compiled and tuple(int(v) for v in torch.__version__.split(".")[:2]) < (2, 10):
         pytest.skip("torch < 2.10 keeps PEFT's order under compile")
     base, dense = (_make_nvfp4_base if kind == "nvfp4" else _make_mxfp4_base)()
     layer = _wrap_peft(base, dense)
-    x = torch.randn(1, 65, K, generator = torch.Generator().manual_seed(3), dtype = BF16)
+    x = torch.randn(1, 257, K, generator = torch.Generator().manual_seed(3), dtype = BF16)
     with monkeypatch.context() as off:
         off.setitem(LoraLinear.forward.__globals__, "lora_first_forward", lambda *_: None)
-        before = {rows: layer(x[:, :rows]).detach() for rows in (64, 65)}
+        before = {rows: layer(x[:, :rows]).detach() for rows in (256, 257)}
     run = torch.compile(layer, backend = "aot_eager", dynamic = True) if compiled else layer
-    assert torch.equal(run(x[:, :64]).detach(), before[64])
-    assert not torch.equal(run(x).detach(), before[65])
+    assert torch.equal(run(x[:, :256]).detach(), before[256])
+    assert not torch.equal(run(x).detach(), before[257])
     if not compiled:
         assert first_calls == [False, True]
 
 
-def test_up_to_64_rows_keep_the_order_of_before_in_a_compiled_matmul_lora():
+def test_up_to_256_rows_keep_the_order_of_before_in_a_compiled_matmul_lora():
     base, dense = _make_nvfp4_base()
     packed, state = (
         base.weight_packed,
         U.NVFP4QuantState(base.weight_scale, base.weight_global_scale, (N, K), BF16),
     )
     g = torch.Generator().manual_seed(23)
-    x = torch.randn(1, 65, K, generator = g, dtype = BF16)
+    x = torch.randn(1, 257, K, generator = g, dtype = BF16)
     A = nn.Parameter(torch.randn(R, K, generator = g, dtype = BF16))
     B = nn.Parameter((torch.randn(N, R, generator = g) * 1e-5).to(BF16))
     f = torch.compile(
@@ -288,20 +288,20 @@ def test_up_to_64_rows_keep_the_order_of_before_in_a_compiled_matmul_lora():
         backend = "aot_eager",
     )
     with torch.no_grad():
-        want = {r: (x[0, :r] @ dense.t()).addmm(x[0, :r] @ A.t(), B.t()) for r in (64, 65)}
-    assert torch.equal(f(x[:, :64]).detach()[0], want[64])
-    assert not torch.equal(f(x).detach()[0], want[65])
+        want = {r: (x[0, :r] @ dense.t()).addmm(x[0, :r] @ A.t(), B.t()) for r in (256, 257)}
+    assert torch.equal(f(x[:, :256]).detach()[0], want[256])
+    assert not torch.equal(f(x).detach()[0], want[257])
 
 
 def test_the_wider_packed_nvfp4_kernel_hands_over_its_float32_sum(monkeypatch):
-    # The card's branch (65 to 256 rows), with the kernel replaced by its definition: no 16-bit weight is built.
+    # The card's branch when a user raises its row limit, with the kernel replaced by its definition: no 16-bit weight is built.
     from unsloth.kernels import nvfp4 as NV
 
     base, dense = _make_nvfp4_base()
     packed, scale, global_scale = base.weight_packed, base.weight_scale, base.weight_global_scale
     g = torch.Generator().manual_seed(5)
-    x = torch.randn(100, K, generator = g, dtype = BF16)
-    delta = torch.randn(100, N, generator = g, dtype = BF16) * 1e-4
+    x = torch.randn(300, K, generator = g, dtype = BF16)
+    delta = torch.randn(300, N, generator = g, dtype = BF16) * 1e-4
     exact = x.float() @ dense.float().t()
     asked = []
 
