@@ -57520,7 +57520,11 @@ async def diffusion_download_plan(
         resolve_model_kind,
     )
     from core.inference.diffusion_local_files import resolve_local_single_file
-    from core.inference.diffusion_engine_router import predict_engine
+    from core.inference.diffusion_engine_router import (
+        NO_ENGINE_PACKAGE_CODE,
+        NativePackageMissing,
+        predict_engine,
+    )
     from core.inference.diffusion_hub_evidence import prefetch_for_pick
     from core.inference.sd_cpp_engine import ENGINE_MLX, ENGINE_SD_CPP
     from utils.native_path_leases import redact_native_paths
@@ -57703,6 +57707,14 @@ async def diffusion_download_plan(
                 ),
             }
         return DiffusionDownloadPlanResponse(**plan)
+    except NativePackageMissing as exc:
+        # Reported, not raised: the page answers a failed plan with the load itself.
+        return DiffusionDownloadPlanResponse(
+            entries = [],
+            total_bytes = 0,
+            incompatible_reason = str(exc),
+            incompatible_code = NO_ENGINE_PACKAGE_CODE,
+        )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc)))
     except RuntimeError as exc:
