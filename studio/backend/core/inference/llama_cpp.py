@@ -2114,11 +2114,9 @@ def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> 
         (index for index, message in enumerate(messages) if message.get("role") == "user"),
         default = max(0, len(messages) - 1),
     )
-    again = max((at for at, m in enumerate(conversation) if isinstance(m, SentAgain)), default = 0)
-    if again:
-        # Saved as after the run itself: only what left before it.
-        before = reversed(conversation[:again])
-        request = source_of(next((m for m in before if not isinstance(m, SentAgain)), {}))
+    if any(isinstance(message, SentAgain) for message in conversation):
+        # Saved as after the run itself: only what left before its request, the first message that is not one of them.
+        request = source_of(next((m for m in conversation if not isinstance(m, SentAgain)), {}))
         cutoff = next((at for at, m in enumerate(messages) if m is request), cutoff)
     is_live = _live_test(conversation, messages)
     messages = messages[:cutoff]

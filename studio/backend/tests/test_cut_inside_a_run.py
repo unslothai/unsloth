@@ -415,7 +415,7 @@ def _look_ups(messages):
     return [i for i in ids if i.startswith("conv_recall_")]
 
 
-@pytest.mark.parametrize("calls", [CALLS, CALLS - 3])
+@pytest.mark.parametrize("calls", [CALLS, CALLS - 4])
 def test_the_passages_studio_looked_up_stay_once_and_in_their_place(chat, calls):
     chat = chat()
     chat.say("The allotment key hangs behind the blue watering can.")

@@ -1220,7 +1220,7 @@ class TurnRecord:
             elif message.get("tool_calls"):
                 cut, left = message["tool_calls"][-1], set()
         end = next((i for i, message in enumerate(sent) if id(message) in left), len(sent))
-        if source and start is not None and (cut.get("id") if cut else left):
+        if source and (start or end > 1) and (cut.get("id") if cut else left):
             self._request = sent[start]
             self._sent = _Sent(
                 cut, _said(source), sent[:start], sent[start + 1 : end], exchanges, over
