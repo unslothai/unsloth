@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Models the slim audio.cpp package cannot run are served by the full package in ``full/``."""
-
 from __future__ import annotations
 
 import json
@@ -18,12 +16,9 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# The slim package's adapter says so when it refuses a weight type or an operation.
 _REFUSED = re.compile(r"shared (?:llama\.cpp )?runtime", re.IGNORECASE)
-# SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV; Windows: abort(), illegal instruction, access violation, fast fail.
 _CRASHES = frozenset((-4, -6, -7, -8, -10, -11, 3, 0xC000001D, 0xC0000005, 0xC0000409))
 _STOPPED = frozenset((-9, -15))
-# Models that need the full package; the next slim release drops the file and gets a new chance.
 _MODELS_FILE = "full_models.json"
 _INSTALL_TIMEOUT_SECONDS = 1800
 _models_lock = threading.Lock()
@@ -57,7 +52,6 @@ def _models(folder: Path) -> list[str]:
 
 
 def _key(model) -> str:
-    """Per quant: only one of them may hold the refused weights."""
     return f"{model.id}:{getattr(getattr(model, 'variant', None), 'key', '')}"
 
 
@@ -78,7 +72,6 @@ def slim_failed(
     *,
     starting: bool = False,
 ) -> bool:
-    """Not for a known failure (out of memory, no GPU, broken file): the full package would share it."""
     if not is_slim(binary):
         return False
     if refused(text):
@@ -91,7 +84,6 @@ def slim_failed(
 
 
 def remember(binary: str, model) -> None:
-    """Only after the full package ran the model."""
     folder = _slim_dir(binary)
     if folder is None:
         return
@@ -104,7 +96,7 @@ def remember(binary: str, model) -> None:
                     json.dumps([*models, _key(model)]), encoding = "utf-8"
                 )
             except OSError:
-                pass  # found out again next time
+                pass
 
 
 def _installed_full(folder: Path) -> Optional[str]:
