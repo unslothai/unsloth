@@ -157,7 +157,7 @@ function parseStatus(value: unknown): LlamaUpdateStatus | null {
         : "llama.cpp";
   const whisper = nestedOffer(s.whisper);
   const audio = nestedOffer(s.audio);
-  // Top-level versions mean llama, so show nested releases for whisper/audio-only updates.
+  // Top-level versions are llama's: show nested ones for whisper/audio-only updates.
   const details =
     component === "whisper.cpp" && whisper
       ? whisper
@@ -208,7 +208,7 @@ const OFFER_SUPPRESSION_EVENT = "unsloth:llama-update-offer-suppression";
 try {
   localStorage.removeItem(OFFER_SUPPRESSION_STORAGE_KEY);
 } catch {
-  // Storage can be unavailable in restricted browser contexts.
+  // Restricted browser contexts may block storage.
 }
 
 type OfferSuppression =
@@ -322,7 +322,7 @@ function publishOfferSuppression(suppression: OfferSuppression | null): void {
     }
     retainedSuppression.persisted = true;
   } catch {
-    // Storage can be unavailable in restricted browser contexts.
+    // Restricted browser contexts may block storage.
   }
   window.dispatchEvent(
     new CustomEvent<OfferSuppression | null>(OFFER_SUPPRESSION_EVENT, {

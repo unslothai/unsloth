@@ -274,8 +274,12 @@ async function refreshContextUsage(): Promise<void> {
   world.refreshes += 1;
 }
 
+// temporary-chat-settings.test.ts checks which chats are ended.
+async function endTemporaryChat(): Promise<void> {}
+
 const auiFixture: any = {
   threads: () => ({
+    getState: () => ({ mainThreadId: world.mainThreadId ?? undefined }),
     __internal_getAssistantRuntime: () => ({
       threads: {
         // Throws for an unknown id rather than returning undefined, as assistant-ui does:
@@ -1530,6 +1534,10 @@ def test_a_full_compare_round_trip_stops_the_temporary_queue_once():
     out = _run(
         "renderSettled, world",
         """
+        world.promptQueues = {
+          "temp-chat": { temporary: true },
+          "saved-chat": { temporary: false },
+        };
         await renderSettled({ newThreadNonce: "n1" });
         await renderSettled({ newThreadNonce: "n1", backgrounded: true });
         await renderSettled({ newThreadNonce: "n1", backgrounded: true });
@@ -1537,16 +1545,19 @@ def test_a_full_compare_round_trip_stops_the_temporary_queue_once():
         await renderSettled({ newThreadNonce: "n1" });
         console.log(JSON.stringify({
           stops: world.stopEvents.length,
-          firedBy: world.stopEvents.map((event: any) => event.firedBy),
+          events: world.stopEvents,
         }));
         """,
     )
     assert out["stops"] == 1, "a pause and resume must not re-stop the queue"
-    assert out["firedBy"] == ["ThreadNewChatSwitch"]
+    event = out["events"][0]
+    assert event["firedBy"] == "ThreadNewChatSwitch"
+    assert event["detail"]["temporaryOnly"] is True
+    assert event["detail"]["threadIds"] == ["temp-chat"]
 
 
-def test_a_backgrounded_saved_thread_switch_stops_nothing_and_pays_on_resume():
-    """requestTemporaryPromptQueueStop hits every queue on the page, so a paused view defers it."""
+def test_a_backgrounded_saved_thread_switch_waits_for_resume_and_stops_no_queue():
+    """Back can still open the temporary chat, so opening a saved one keeps its queue."""
     out = _run(
         "renderSettled, seedMainThread, snapshot, switchState, world",
         """
@@ -1568,26 +1579,19 @@ def test_a_backgrounded_saved_thread_switch_stops_nothing_and_pays_on_resume():
         console.log(JSON.stringify({
           backgroundedRun,
           stops: world.stopEvents.length,
-          events: world.stopEvents,
           switchedTo: world.switchedToThread,
           activeThreadId: snapshot().activeThreadId,
           state: switchState(),
         }));
         """,
     )
-    assert (
-        out["backgroundedRun"]["stops"] == 0
-    ), "a backgrounded ThreadAutoSwitch must not reach a stop that names the visible view's queue"
-    assert out["backgroundedRun"]["switchedTo"] == [], "nor switch a thread off screen"
+    assert out["backgroundedRun"]["stops"] == 0
+    assert out["backgroundedRun"]["switchedTo"] == [], "no thread is switched off screen"
     assert (
         out["backgroundedRun"]["activeThreadId"] is None
     ), "and the second effect stays gated through syncActiveThreadId"
-    assert out["stops"] == 1, "the resume pays the stop the pause deferred, exactly once"
-    event = out["events"][0]
-    assert event["firedBy"] == "ThreadAutoSwitch"
-    assert event["detail"]["temporaryOnly"] is True
-    assert event["detail"]["threadIds"] == ["temp-chat"]
-    assert out["switchedTo"] == ["thread-a"], "and the switch the pause deferred"
+    assert out["stops"] == 0, "opening a saved chat stops no queue"
+    assert out["switchedTo"] == ["thread-a"], "the resume pays the switch the pause deferred"
     assert out["activeThreadId"] == "thread-a"
     assert out["state"] == {
         "activeNonce": None,
@@ -1621,20 +1625,18 @@ def test_a_failed_saved_thread_switch_retries_only_while_the_view_is_on_screen()
           visible,
           inCompare,
           stops: world.stopEvents.length,
-          firedBy: world.stopEvents.map((event: any) => event.firedBy),
           switchedTo: world.switchedToThread.length,
           unhandled: unhandled.length,
         }));
         """,
     )
-    assert out["visible"] == {"stops": 1, "switchedTo": 1}, "the first attempt is legitimate"
-    assert out["inCompare"] == {"stops": 1, "switchedTo": 1}, (
-        "opening compare re-runs the effect, and the pause gate is what stops it from "
-        "killing the compare pane's own incognito queue"
-    )
-    assert out["stops"] == 2, "closing compare retries, on screen, where the retry belongs"
-    assert out["firedBy"] == ["ThreadAutoSwitch", "ThreadAutoSwitch"]
-    assert out["switchedTo"] == 2
+    assert out["visible"] == {"stops": 0, "switchedTo": 1}, "the first attempt is legitimate"
+    assert out["inCompare"] == {
+        "stops": 0,
+        "switchedTo": 1,
+    }, "opening compare re-runs the effect, and the pause gate is what stops it from retrying"
+    assert out["switchedTo"] == 2, "closing compare retries, on screen, where the retry belongs"
+    assert out["stops"] == 0, "a saved-chat switch stops no queue, failed or not"
     assert out["unhandled"] == 0
 
 
@@ -1667,7 +1669,7 @@ def test_a_hundred_and_twenty_view_switches_stay_bounded():
     assert (
         out["cleared"] == passes - 1
     ), "one clear per return to the landing, and none on the first arrival"
-    assert out["stops"] == 2 * passes, "one stop per switch, not a growing number per switch"
+    assert out["stops"] == passes, "one stop per new chat, not a growing number per switch"
     assert out["listeners"] == 0, "no listener may survive a view switch"
     assert out["pending"] == 0, "no switch callback may be left waiting"
     assert out["state"] == {
@@ -1698,7 +1700,7 @@ def test_the_work_per_view_switch_does_not_grow_with_the_session(switches):
         """,
     )
     passes = switches // 2
-    assert out["stops"] == 2 * passes
+    assert out["stops"] == passes
     assert out["cleared"] == passes - 1
     assert out["switched"] == passes
 

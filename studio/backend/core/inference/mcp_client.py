@@ -50,7 +50,7 @@ MCP_TOOL_PREFIX = "mcp__"
 _WINDOWS_BATCH_ALWAYS_UNSAFE_ARGUMENT_CHARS = frozenset('%!"\r\n')
 _WINDOWS_BATCH_UNQUOTED_UNSAFE_ARGUMENT_CHARS = frozenset("&|<>^()")
 
-# Failed probes are not cached but cool off, so a down server doesn't hang every send.
+# Failed probes cool off, so a down server doesn't hang every send.
 FAILED_PROBE_COOLOFF_SECONDS = 60.0
 OAUTH_FAILED_PROBE_COOLOFF_SECONDS = 300.0
 
@@ -124,7 +124,7 @@ def validate_mcp_address(url: str) -> None:
 
 
 def _public_http_client_factory(**kwargs):
-    """Pins public destinations, redirects and OAuth discovery included; ignores proxy env vars, which could reach LAN."""
+    """Pins public destinations, redirects and OAuth discovery too; ignores proxy env vars, which could reach LAN."""
     from mcp.shared._httpx_utils import create_mcp_http_client
 
     client_type = get_type_hints(create_mcp_http_client)["return"]
@@ -226,7 +226,7 @@ class _PostTracker:
         self.installed = False
 
     def enqueue(self, slot: _PostSlot) -> None:
-        # Called on the session loop as the call starts, so the FIFO follows the order the SDK sends in.
+        # Called on the session loop as the call starts, so the FIFO follows the SDK's send order.
         if slot.key is not None:
             with self.lock:
                 self.waiting.append(slot)
@@ -564,7 +564,7 @@ _NOT_A_KEY = re.compile(r"--.*|([A-Za-z]:)?[/\\].*|[~.@].*|[a-z._:/-]+(@.*)?")
 
 
 def _address_hider(url: str):
-    """Hides key-like pieces of the address; a URL with a login or query keeps only its host."""
+    """Hides key-like address pieces; a URL with a login or query keeps only its host."""
     exe, urls, words, values = "", [url], [], []
     try:
         if is_stdio(url):
@@ -613,7 +613,7 @@ class _HideAddresses(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         text = record.getMessage()
         if record.exc_info and record.exc_info[1]:
-            # Log only: the error itself keeps its text, since the user may need a redirect's target.
+            # Log only: the error keeps its text, as the user may need a redirect's target.
             text += "\n" + logging.Formatter().formatException(record.exc_info)
             record.exc_info = None
         record.msg, record.args = _URL_IN_TEXT.sub(_host_only, text), None
@@ -1119,7 +1119,7 @@ def oauth_refresh_lock(url: str) -> threading.Lock:
 
 
 def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
-    """Parallel refreshes each rotate the token and the one saved last can be revoked (#18164)."""
+    """Parallel refreshes each rotate the token and the last saved can be revoked (#18164)."""
     flow = auth.async_auth_flow
 
     async def async_auth_flow(request):
@@ -1435,7 +1435,7 @@ def _oauth(
         if oauth_session:
             from key_value.aio.wrappers.prefix_keys import PrefixKeysWrapper
             store = PrefixKeysWrapper(store, prefix = oauth_session)
-    # A pre-registered client skips Dynamic Client Registration (Google's MCP servers have no /register).
+    # A pre-registered client skips Dynamic Client Registration (Google's MCP servers lack /register).
     auth = OAuth(
         mcp_url = url,
         token_storage = store,
@@ -1881,14 +1881,14 @@ _MAX_SESSIONS = _max_sessions_from_env()
 
 
 def _connect_window(url: str, timeout: Optional[float]) -> Optional[float]:
-    """Only stdio gets the cold-start cap, since its first run may download a package."""
+    """Only stdio gets the cold-start cap, as its first run may download a package."""
     if timeout is None or not is_stdio(url):
         return timeout
     return min(timeout, _STDIO_CONNECT_TIMEOUT)
 
 
 class _ConnectTimeout(asyncio.TimeoutError):
-    """Carries the window that expired, which may be stdio's cold-start cap, not the caller's timeout."""
+    """Carries the expired window, which may be stdio's cold-start cap, not the caller's timeout."""
 
     def __init__(self, window: Optional[float]):
         super().__init__()
@@ -2135,7 +2135,7 @@ class _McpSession:
         self._thread.start()
 
     def note_abandoned(self, slot: _PostSlot) -> None:
-        """Records a call abandoned mid-flight on HTTP; stdio has no reply socket to leak."""
+        """On stdio there is no reply socket to leak."""
         if is_stdio(self.url):
             return
         if self.posts.installed:
@@ -2366,7 +2366,7 @@ def _session_key(
 
 
 def _checkout_session(key: tuple) -> tuple[Optional[_McpSession], float]:
-    """Returns the idle gap, not stored on the session, since concurrent borrowers would overwrite it."""
+    """Returns the idle gap, not stored on the session: concurrent borrowers would overwrite it."""
     session = _mcp_sessions.get(key)
     if session is not None and session.is_connected():
         now = time.monotonic()
@@ -3570,7 +3570,7 @@ def _seeded_image_block(block: Any, mime: str) -> dict:
     return {**out, "type": "image", "mimeType": mime}
 
 
-# Below this the text is too short to hold a real image.
+# Text shorter than this cannot hold a real image.
 _INLINE_IMAGE_MIN_CHARS = 1024
 _INLINE_IMAGE_PLACEHOLDER = "<image data moved out of the text>"
 
@@ -3717,7 +3717,7 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
         parts.append(_json_text(structured))
     # After the block images: the widget hands images out positionally to the image blocks in its seed.
     for data, mime in lifted:
-        # Some servers send the same image as a block and again inside JSON text.
+        # Some servers repeat a block image inside JSON text.
         if (data, mime) in block_images:
             continue
         if len(data) > budget:
@@ -3880,7 +3880,7 @@ def _call_session_tool(
     if ephemeral:
         scope = f"request-{uuid.uuid4().hex}"
     key = _session_key(url, headers, scope, oauth)
-    # Attempt 0 may reconnect once if the cached session died before dispatch; attempt 1 is fresh.
+    # Attempt 0 may reconnect once if the cached session died before dispatch.
     for attempt in (0, 1):
         session, idle_for = _get_session(
             url, headers, scope, deadline, cancel_event, config_check, use_oauth, oauth
@@ -3966,7 +3966,7 @@ def _call_session_tool(
                     _RESTARTED.set(True)
                 return out
         except (_MCPCancelled, asyncio.TimeoutError):
-            # Keep the session so Stop doesn't destroy server state; reuse is gated on a live probe.
+            # Keep the session so Stop doesn't destroy server state; reuse needs a live probe.
             session.dirty = True
             if slot is not None:
                 _mark_sent(sys.exc_info()[1])
@@ -4003,7 +4003,7 @@ def _call_session_tool(
         finally:
             if slot is not None:
                 session.posts.settle(slot, abandoned = False)
-            # Drop the broken session from the cache before release, so no caller reuses it.
+            # Uncache the broken session before release, so no caller reuses it.
             if discard_session:
                 _drop_session(key, session)
             _release_session(session, defer_close = not ephemeral)
@@ -4342,4 +4342,4 @@ def _resource_contents(blocks: Any, uri: str) -> dict:
 
 
 class _MCPCancelled(Exception):
-    """Internal sentinel raised when cancel_event fires before the tool returns."""
+    """Raised when cancel_event fires before the tool returns."""

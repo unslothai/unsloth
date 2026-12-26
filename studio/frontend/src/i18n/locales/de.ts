@@ -3136,6 +3136,7 @@ export const de = {
         moreModels: "Weitere Modelle",
         pinMoreModels: "Weitere Modelle anheften",
         defaultTag: "Standard",
+        multilingualTag: "Mehrsprachig · Genauer",
         localModel: "Lokales Modell",
         switched: "Embedding-Modell auf {model} gesetzt",
         switchedNeedsDownload: "{model} ist noch nicht heruntergeladen",
@@ -3153,6 +3154,21 @@ export const de = {
         deviceGpu: "GPU",
         deviceLocked: "Festgelegt durch {name}.",
         deviceSaveError: "Das Embedding-Gerät konnte nicht geändert werden",
+        rerank: {
+          label: "Ergebnisse neu sortieren",
+          description:
+            "Ein zweites kleines Modell stellt die besten Treffer nach vorn, bevor der Chat sie liest.",
+          hint:
+            "Hilft am meisten, wenn die Dateien nicht auf Englisch sind oder viele Passagen fast dasselbe sagen. Kostet pro Frage etwa eine Sekunde auf der GPU und etwa 10 Sekunden auf der CPU. Es wird beim Durchsuchen von Dokumenten geladen und nach einigen Minuten Leerlauf entladen.",
+          downloadSize: "Lädt beim Einschalten {size} herunter",
+          downloading: "Wird heruntergeladen: {done} von {total}",
+          unfinished: "Der Download wurde nicht abgeschlossen.",
+          retry: "Erneut versuchen",
+          loadError:
+            "Die Einstellung zum Neusortieren konnte nicht geladen werden",
+          saveError:
+            "Die Einstellung zum Neusortieren konnte nicht gespeichert werden",
+        },
       },
       storage: {
         sectionTitle: "Speicher",
@@ -3901,6 +3917,7 @@ export const de = {
             vllm: "vLLM-Cache",
             unslothCompiled: "Kompilierte Unsloth-Module",
             mlxDiffusion: "Für den Mac konvertierte Bildmodelle",
+            unslothFp8: "In FP8 umgewandelte Modelle",
             hfXet: "Hugging Face-Übertragungs-Cache",
             hfAssets: "Hugging Face-Asset-Cache",
             hfDatasets: "Hugging Face-Datensatz-Cache",
@@ -9861,6 +9878,13 @@ export const de = {
     failed: "Die Installation wurde nicht fertig. Einzelheiten stehen im Serverprotokoll.",
     retry: "Erneut versuchen",
     notInstalled: "Die Pakete für Data Recipes sind noch nicht installiert.",
+  },
+  recipeCommand: {
+    title: "Befehl dieses Rezepts ausführen?",
+    body: "Dieses Rezept wurde importiert und startet einen lokalen MCP-Server: Der Befehl unten läuft auf dem Computer, auf dem Unsloth läuft, außerhalb der Sandbox. Führe ihn nur aus, wenn du der Herkunft des Rezepts vertraust.",
+    env: "Umgebungsvariablen: {names}",
+    run: "Ausführen",
+    refused: "Der Befehl aus dem importierten Rezept wurde nicht genehmigt.",
   },
   projectDialog: {
     removeItem: "{name} entfernen",

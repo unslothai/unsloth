@@ -3325,6 +3325,7 @@ export const cs = {
         moreModels: "Další modely",
         pinMoreModels: "Připnout další modely",
         defaultTag: "Výchozí",
+        multilingualTag: "Vícejazyčný · Přesnější",
         localModel: "Místní model",
         switched: "Embeddingový model nastaven na {model}",
         switchedNeedsDownload: "Model {model} ještě není stažený",
@@ -3344,6 +3345,19 @@ export const cs = {
         deviceGpu: "GPU",
         deviceLocked: "Nastaveno pomocí {name}.",
         deviceSaveError: "Zařízení pro embedding se nepodařilo změnit",
+        rerank: {
+          label: "Přeřadit výsledky",
+          description:
+            "Druhý malý model seřadí nejlepší shody na začátek, než je chat přečte.",
+          hint:
+            "Nejvíc pomáhá, když soubory nejsou v angličtině nebo když mnoho pasáží říká téměř totéž. Ke každé otázce přidá asi sekundu na GPU a asi 10 sekund na CPU. Načte se při hledání v dokumentech a po několika minutách nečinnosti se uvolní.",
+          downloadSize: "Po zapnutí stáhne {size}",
+          downloading: "Stahování: {done} z {total}",
+          unfinished: "Stahování se nedokončilo.",
+          retry: "Zkusit znovu",
+          loadError: "Nastavení přeřazování se nepodařilo načíst",
+          saveError: "Nastavení přeřazování se nepodařilo uložit",
+        },
       },
       storage: {
         sectionTitle: "Úložiště",
@@ -4106,6 +4120,7 @@ export const cs = {
             vllm: "Mezipaměť vLLM",
             unslothCompiled: "Zkompilované moduly Unsloth",
             mlxDiffusion: "Převedené obrazové modely pro Mac",
+            unslothFp8: "Modely převedené do FP8",
             hfXet: "Mezipaměť přenosů Hugging Face",
             hfAssets: "Mezipaměť prostředků Hugging Face",
             hfDatasets: "Mezipaměť datových sad Hugging Face",
@@ -10181,6 +10196,13 @@ export const cs = {
     failed: "Instalace se nedokončila. Podrobnosti jsou v protokolu serveru.",
     retry: "Zkusit znovu",
     notInstalled: "Balíčky pro Data Recipes ještě nejsou nainstalované.",
+  },
+  recipeCommand: {
+    title: "Spustit příkaz z tohoto receptu?",
+    body: "Tento recept je importovaný a spouští místní MCP server: příkaz níže poběží na počítači, na kterém běží Unsloth, mimo sandbox. Spusťte ho jen tehdy, když důvěřujete zdroji receptu.",
+    env: "Proměnné prostředí: {names}",
+    run: "Spustit",
+    refused: "Příkaz z importovaného receptu nebyl schválen.",
   },
   projectDialog: {
     removeItem: "Odebrat {name}",

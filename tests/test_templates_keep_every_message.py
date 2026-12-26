@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Chat templates that dropped text from training rows: DeepSeek R1 Distill, R1-0528-Qwen3, DeepScaleR and Reka cut the
-reasoning out of the last answer too, and Phi-4-reasoning wrote only its system prompt when a chat had a system turn."""
+"""Chat templates that dropped text from training rows (DeepSeek R1, Reka, Phi-4-reasoning)."""
 
 import copy
 
@@ -161,3 +160,33 @@ def test_the_repaired_template_is_saved(r1, tmp_path):
     tokenizer.save_pretrained(str(tmp_path))
     saved = PreTrainedTokenizerFast.from_pretrained(str(tmp_path)).chat_template
     assert saved == tokenizer.chat_template == _loaded(saved).chat_template
+
+
+@pytest.mark.parametrize(
+    "family, reasons",
+    [
+        ("deepseek_r1_distill", True),
+        ("deepseek_r1_distill_v2", True),
+        ("deepseekv3", True),  # DeepSeek R1
+        ("deepseekv3_v2", True),
+        ("deepseekv3_v3", False),
+        ("deepseekv3_v4", False),
+    ],
+)
+def test_assistant_only_loss_trains_on_the_reasoning_field_of_r1(family, reasons):
+    trl_utils = pytest.importorskip("trl.chat_template_utils", exc_type = ImportError)
+    if not hasattr(trl_utils, f"{family}_training_chat_template"):
+        pytest.skip(reason = f"this TRL has no training template for {family}")
+    from unsloth.models._trl_tool_templates import patch_trl_tool_chat_templates
+
+    patch_trl_tool_chat_templates()
+    tokenizer = _loaded(getattr(trl_utils, f"{family}_chat_template"))
+    training = trl_utils.get_training_chat_template(tokenizer)
+    field = {"role": "assistant", "reasoning_content": "R", "content": "A"}
+    same = {"role": "assistant", "content": THOUGHT if reasons else "A"}
+    texts = [
+        _text(tokenizer, _chat("Q", turn), chat_template = template)
+        for turn in (field, same)
+        for template in (training, tokenizer.chat_template)
+    ]
+    assert (THOUGHT in texts[0]) == reasons and set(texts) == {texts[0]}

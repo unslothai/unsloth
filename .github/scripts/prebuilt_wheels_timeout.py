@@ -39,7 +39,6 @@ def parse_duration(text: str) -> float:
 
 def kill_tree(process: subprocess.Popen) -> None:
     if os.name == "nt":
-        # /T takes every descendant, /F because nvcc ignores a polite close.
         subprocess.run(
             ["taskkill", "/T", "/F", "/PID", str(process.pid)],
             stdout = subprocess.DEVNULL,

@@ -80,7 +80,7 @@ export const PREVIEW_RUNTIME_SPECS: readonly PreviewRuntimeSpec[] = [
 const EVAL_PATTERN = /\beval\s*\(|\bnew\s+Function\b|(?<![\w$.])Function\s*\(/;
 const EVAL_ALLOWED = /(?<![\w$.])Function\((["'`])return this\1\)/g;
 const EVAL_ALLOWED_COUNT: Record<string, number> = {
-  recharts: 2,
+  recharts: 1,
 };
 
 const ENTRY = "\0preview-runtime-entry";

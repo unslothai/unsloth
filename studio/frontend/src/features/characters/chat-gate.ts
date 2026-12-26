@@ -9,7 +9,7 @@ export interface ChatGateState {
   scenes: Record<string, ChatScene | null>;
 }
 
-/** True until the index loads. */
+/** True until index loads */
 export function isCharacterChat(threadId: string | null, messagesHaveRoleplayMeta: boolean) {
   return (state: ChatGateState): boolean => {
     if (!threadId) return false;

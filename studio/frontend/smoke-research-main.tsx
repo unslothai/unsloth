@@ -66,7 +66,6 @@ function push(
 }
 
 function Harness(): ReactElement {
-  // seed() mounts the panel: the scroll hook keys on runId and never re-runs from the loading branch.
   const [panelMounted, setPanelMounted] = useState(false);
   const [report, setReport] = useState<string | null>(null);
   const [clicks, setClicks] = useState(0);

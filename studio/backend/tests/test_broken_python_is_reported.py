@@ -62,6 +62,17 @@ def test_a_file_written_by_code_is_checked_too(run, tool):
     assert [f["name"] for f in json.loads(files.partition(":")[2])] == ["a.py", "b.py"]
 
 
+def test_files_in_deep_folders_do_not_crowd_out_one_at_the_top(run):
+    folders = "app/api/v1/routes"
+    result = run(
+        "python",
+        code = f"import os; os.makedirs({folders!r})\n"
+        f"for name in 'abcd': open(f'{folders}/{{name}}.py', 'w').write('x = 1')\n"
+        f"open('main.py', 'w').write({BROKEN!r})",
+    )
+    assert SHORT.replace("a.py", "main.py") in result and f"{folders}/d.py" in result
+
+
 def test_a_traceback_is_not_said_twice(run):
     result = run(
         "python", code = f"open('a.py', 'w').write({BROKEN!r}); import runpy; runpy.run_path('a.py')"

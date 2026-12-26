@@ -18,7 +18,7 @@ export function engineUpdateInFlight(): boolean {
   return enginesUpdating.size > 0;
 }
 
-/** Recovery spawns a backend without waiting; hold the flag. */
+/** Recovery spawns a backend unawaited; hold the flag. */
 export function followDesktopUpdateScreen(
   isUpdating: boolean,
   wasUpdating: boolean,

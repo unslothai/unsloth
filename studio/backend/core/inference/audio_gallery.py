@@ -42,7 +42,7 @@ def save(
     meta: dict[str, Any],
     source_wav: Optional[Path] = None,
 ) -> dict[str, Any]:
-    """The WAV is written before the sidecar, which is the commit marker; any failure removes every artifact."""
+    """The WAV is written before its sidecar, the commit marker; any failure removes every artifact."""
     audio_id = uuid.uuid4().hex
     directory = gallery_dir()
     wav_path = directory / f"{audio_id}.wav"
@@ -549,7 +549,7 @@ def move(audio_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
         flags = gallery_flags.read(directory)
         if gallery_flags.is_archived(flags, audio_id):
             return None
-        # The whole shelf, so neighbours past the client's loaded window are known.
+        # The whole shelf: neighbours may lie past the client's loaded window.
         try:
             paths = [
                 p for p in _clip_wavs(directory) if not gallery_flags.is_archived(flags, p.stem)
@@ -605,7 +605,7 @@ def delete_group(group_id: str) -> int:
     if not group_id:
         return 0
     directory = gallery_dir()
-    # Locked and trusted like clear(): a racing archive or unreadable store never loses a clip.
+    # A racing archive or unreadable store must never lose a clip.
     with gallery_flags.exclusive(directory, require_file_lock = True):
         flags = gallery_flags.read_trusted(directory)
         try:

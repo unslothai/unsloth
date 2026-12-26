@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type * as DraftFilesHook from "../src/features/chat/hooks/use-draft-files.ts";
 import * as store from "../src/features/chat/utils/draft-files.ts";
+import { saveDraftFiles } from "../src/features/chat/utils/composer-draft.ts";
 import { draftPasteOf } from "../src/features/chat/utils/pasted-text.ts";
 import { ACCOUNT_DATABASES, DRAFT_FILES_DATABASE } from "../src/lib/account-transition.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -39,7 +40,8 @@ test("Send waits for a slow restored file until it shows in the composer", async
   const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
     "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
     react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
-    "../utils/draft-files": { ...store, draftFiles: async () => [slow, stuck, refused], draftFilesRead: () => false, keepDraftFiles: async () => {} },
+    "../utils/draft-files": { ...store, draftFiles: async () => [slow, stuck, refused], draftFilesRead: () => false },
+    "../utils/composer-draft": { saveDraftFiles: async () => {} },
     "../utils/pasted-text": { draftPasteOf },
   });
   const gate: boolean[] = [];
@@ -79,6 +81,7 @@ test("files the composer refuses when two messages are put back stay in the draf
     "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
     react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
     "../utils/draft-files": store,
+    "../utils/composer-draft": { saveDraftFiles },
     "../utils/pasted-text": { draftPasteOf },
   });
   const render = (key: string | null) => {
@@ -118,6 +121,7 @@ for (const key of ["gated chat", null]) {
       "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
       react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
       "../utils/draft-files": store,
+      "../utils/composer-draft": { saveDraftFiles },
       "../utils/pasted-text": { draftPasteOf },
     });
     const events: (boolean | "stop")[] = [];
