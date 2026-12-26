@@ -106,7 +106,7 @@ export const sv = {
     revealFolder: "Visa i mapp",
     pathCopied: "Sökvägen kopierades",
     contentsCopied: "Innehållet kopierades",
-    versionNotKept: "Det här svarets version av {name} var för stor för att sparas. Det här är den som nu finns i projektets mapp.",
+    versionNotKept: "Det här svarets version av {name} sparades inte. Det här är den som nu finns i projektets mapp.",
     openFailed: "Det gick inte att öppna {name}.",
     revealFailed: "Det gick inte att visa {name} i dess mapp.",
   },

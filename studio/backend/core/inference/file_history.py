@@ -100,6 +100,9 @@ CREATE TABLE IF NOT EXISTS trimmed_changes(
   workdir TEXT NOT NULL, rel_path TEXT NOT NULL, chat_id TEXT NOT NULL, after_kind TEXT NOT NULL,
   kind TEXT NOT NULL, ambiguous INTEGER NOT NULL, checkpoint_id INTEGER NOT NULL,
   PRIMARY KEY(workdir, rel_path, chat_id, after_kind));
+CREATE TABLE IF NOT EXISTS trimmed_writes(
+  workdir TEXT NOT NULL, rel_path TEXT NOT NULL, chat_id TEXT NOT NULL,
+  checkpoint_id INTEGER NOT NULL, blob TEXT, PRIMARY KEY(workdir, rel_path, chat_id));
 """
 
 
@@ -703,16 +706,23 @@ class FileHistory:
             wrote = self._db.execute(
                 f"SELECT c.id, fv.after_blob {versions} AND c.chat_id=? AND fv.after_kind<>'absent'"
                 " UNION ALL SELECT c.id, r.blob FROM rewrites r JOIN checkpoints c ON c.id=r.checkpoint_id"
-                " WHERE c.workdir=? AND r.rel_path=? AND c.chat_id=? ORDER BY 1 DESC LIMIT 1",
-                (workdir, rel, chat_id) * 2,
+                " WHERE c.workdir=? AND r.rel_path=? AND c.chat_id=?"
+                " UNION ALL SELECT checkpoint_id, blob FROM trimmed_writes"
+                " WHERE workdir=? AND rel_path=? AND chat_id=? ORDER BY 1 DESC LIMIT 1",
+                (workdir, rel, chat_id) * 3,
             ).fetchone()
             if wrote is None:
                 return None, False
-            if wrote[1] is not None:
+            checkpoint, blob = wrote
+            if blob is not None:
                 with contextlib.suppress(OSError):
-                    return self._get_blob(wrote[1]), False
+                    return self._get_blob(blob), False
+                now = self._load_state(workdir).get(rel)
+                return None, now is None or now.blob != blob
             changed = self._db.execute(
-                f"SELECT 1 {versions} AND c.id>? LIMIT 1", (workdir, rel, wrote[0])
+                f"SELECT 1 {versions} AND c.id>? UNION ALL SELECT 1 FROM trimmed_writes"
+                " WHERE workdir=? AND rel_path=? AND checkpoint_id>? LIMIT 1",
+                (workdir, rel, checkpoint) * 2,
             ).fetchone()
         return None, changed is not None
 
@@ -1111,6 +1121,17 @@ class FileHistory:
             " WHERE c.id=? AND 'absent' IN (fv.before_kind, fv.after_kind)",
             (checkpoint,),
         )
+        # And a side of a Compare, that it wrote the file at all.
+        for table, blob, wrote in (
+            ("file_versions", "after_blob", "v.after_kind<>'absent'"),
+            ("rewrites", "blob", "1"),
+        ):
+            self._db.execute(
+                "INSERT OR REPLACE INTO trimmed_writes"
+                f" SELECT c.workdir, v.rel_path, COALESCE(c.chat_id, ''), c.id, v.{blob}"
+                f" FROM {table} v JOIN checkpoints c ON c.id=v.checkpoint_id WHERE c.id=? AND {wrote}",
+                (checkpoint,),
+            )
         self._db.execute("DELETE FROM checkpoints WHERE id=?", (checkpoint,))
 
     def delete_chat(self, chat_id) -> None:
@@ -1128,6 +1149,7 @@ class FileHistory:
             self._db.execute("DELETE FROM chat_files WHERE chat_id=?", (chat_id,))
             self._edits = {key: blob for key, blob in self._edits.items() if key[0] != chat_id}
             self._db.execute("DELETE FROM trimmed_changes WHERE chat_id=?", (chat_id,))
+            self._db.execute("DELETE FROM trimmed_writes WHERE chat_id=?", (chat_id,))
             # A folder no other chat uses keeps no stored images either.
             for workdir in workdirs:
                 if (
@@ -1147,6 +1169,7 @@ class FileHistory:
         self._db.execute("DELETE FROM workdir_state WHERE workdir=?", (workdir,))
         self._db.execute("DELETE FROM workdirs WHERE workdir=?", (workdir,))
         self._db.execute("DELETE FROM trimmed_changes WHERE workdir=?", (workdir,))
+        self._db.execute("DELETE FROM trimmed_writes WHERE workdir=?", (workdir,))
         self._state.pop(workdir, None)
 
     def gc(self) -> int:

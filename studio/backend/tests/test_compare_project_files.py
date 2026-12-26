@@ -223,6 +223,34 @@ def test_a_version_that_was_not_kept_is_told_apart(project, monkeypatch):
         assert project.link("data.csv", side).json()["changed"] is changed
 
 
+@pytest.mark.parametrize("cap", ["CHAT_CAP_CHECKPOINTS", "GLOBAL_CAP_BYTES"])
+@pytest.mark.parametrize("too_large", [False, True])
+def test_a_version_dropped_from_the_history_is_told_apart(project, monkeypatch, cap, too_large):
+    if too_large:
+        monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 2)
+    project.add("p1")
+    project.edit("right", "page.html", "draft")
+    project.edit("left", "page.html", "left", old = "draft")
+    project.edit("left", "own.html", "own")
+    project.edit("right", "page.html", "right", old = "left")
+    monkeypatch.setattr(file_history, cap, 1)
+    for side in ("left", "right"):
+        for i in range(2):
+            project.edit(side, f"{side}-{i}.txt", str(i))
+    file_history.store().gc()
+
+    for name, side, changed in (
+        ("page.html", "left", True),
+        ("page.html", "right", False),
+        ("page.html", "another-chat", False),
+        ("own.html", "left", False),
+    ):
+        got = project.read(name, side)
+        assert got.text == ("own" if name == "own.html" else "right")
+        assert ("x-unsloth-file-changed" in got.headers) is changed
+        assert project.link(name, side).json()["changed"] is changed
+
+
 def test_a_version_a_connected_unsloth_did_not_keep_is_told_apart(project, monkeypatch):
     monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 8)
     project.add("p1")

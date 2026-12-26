@@ -109,7 +109,7 @@ export const de = {
     revealFolder: "Im Ordner anzeigen",
     pathCopied: "Pfad kopiert",
     contentsCopied: "Inhalt kopiert",
-    versionNotKept: "Die Version von {name} aus dieser Antwort war zu groß, um sie aufzubewahren. Dies ist die, die jetzt im Projektordner liegt.",
+    versionNotKept: "Die Version von {name} aus dieser Antwort wurde nicht aufbewahrt. Dies ist die, die jetzt im Projektordner liegt.",
     openFailed: "{name} konnte nicht geöffnet werden.",
     revealFailed: "{name} konnte nicht im Ordner angezeigt werden.",
   },

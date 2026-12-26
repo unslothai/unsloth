@@ -187,9 +187,9 @@ test("an exported Compare side says when a picture is not the one it drew", asyn
   const { html, pdf } = await exportedBodies([TURNS[0], { ...TURNS[1], content: drawn }], "pair");
   for (const document of [html, pdf]) {
     assert.equal(document.split(`<img src="data:image/png;base64,${PNG_BASE64}"`).length - 1, 2);
-    const note = document.indexOf("version of big_plot.png was too large to keep.");
+    const note = document.indexOf("version of big_plot.png was not kept.");
     assert.ok(note > document.indexOf('alt="big_plot.png">'));
-    assert.equal(document.split("too large to keep").length - 1, 1);
+    assert.equal(document.split("was not kept").length - 1, 1);
   }
 });
 

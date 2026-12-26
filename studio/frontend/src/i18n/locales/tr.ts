@@ -108,7 +108,7 @@ export const tr = {
     revealFolder: "Klasörde göster",
     pathCopied: "Yol kopyalandı",
     contentsCopied: "İçerik kopyalandı",
-    versionNotKept: "{name} dosyasının bu yanıttaki sürümü saklanamayacak kadar büyüktü. Bu, şu anda proje klasöründe olan sürüm.",
+    versionNotKept: "{name} dosyasının bu yanıttaki sürümü saklanmadı. Bu, şu anda proje klasöründe olan sürüm.",
     openFailed: "Açılamadı: {name}.",
     revealFailed: "Klasöründe gösterilemedi: {name}.",
   },
