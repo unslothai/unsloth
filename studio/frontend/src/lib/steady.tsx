@@ -3,8 +3,7 @@
 
 import { type FunctionComponent, memo, useInsertionEffect, useRef, useState } from "react";
 
-/** memo() that ignores new identities of the named `callbacks` and always calls the newest.
- *  Name only callbacks that events or effects call, never one whose result is drawn. */
+/** memo() ignoring new identities of named callbacks: name only event/effect ones, never one whose result is drawn. */
 export function steady<P extends object>(
   Control: FunctionComponent<P>,
   callbacks: readonly (keyof P)[],
@@ -12,7 +11,6 @@ export function steady<P extends object>(
   const Drawn = memo(Control) as unknown as FunctionComponent<P>;
   function Steady(props: P) {
     const newest = useRef(props);
-    // Insertion, not layout: a child's layout effect may already call one.
     useInsertionEffect(() => {
       newest.current = props;
     });

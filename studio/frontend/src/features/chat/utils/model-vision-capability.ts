@@ -6,7 +6,7 @@ export type ModelVisionCapability = {
   isGguf?: boolean;
 };
 
-/** GGUF catalog rows can report `isVision: false` before variant metadata; prefer the variant hint. */
+/** GGUF catalog rows can report isVision false before variant metadata; prefer the variant hint. */
 export function isKnownTextOnlySelection(
   selection: ModelVisionCapability,
   catalogModel?: ModelVisionCapability,

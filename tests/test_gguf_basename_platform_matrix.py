@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Stem and destination must match across OS and GPU cells; UNSLOTH_SIM_GPU selects the GPU cell."""
-
 from __future__ import annotations
 
 import ast
@@ -24,7 +22,6 @@ _GPU_CELL = os.environ.get("UNSLOTH_SIM_GPU", "cpu").lower()
 
 
 def _apply_gpu_cell(cell: str) -> dict:
-    """Returns a description of what the process now claims to be."""
     if cell == "cpu":
         return {"cell": "cpu", "cuda": False, "hip": None}
 
@@ -68,12 +65,11 @@ def _load_helper():
 _OS_CELLS = {
     "windows": (ntpath, r"D:\Models\Merged Models\MyModel"),
     "linux": (posixpath, "/home/u/models/MyModel"),
-    # WSL reaches a Windows drive through drvfs; it is an ordinary POSIX path.
     "wsl": (posixpath, "/mnt/d/Models/MyModel"),
     "macos": (posixpath, "/Users/u/models/MyModel"),
 }
 
-# Not real products: passing here is no claim that Unsloth supports CUDA or ROCm on macOS.
+# Not real products: passing here is no claim of CUDA or ROCm support on macOS.
 _UNREAL_CELLS = {("macos", "nvidia"), ("macos", "rocm")}
 
 
@@ -86,7 +82,6 @@ def test_stem_is_identical_in_every_cell(os_name):
 
 @pytest.mark.parametrize("os_name", sorted(_OS_CELLS))
 def test_destination_is_identical_in_every_cell(os_name):
-    """Same stem, same join result, regardless of GPU vendor."""
     flavour, base = _OS_CELLS[os_name]
     gguf_dir = (
         r"C:\Users\u\.unsloth\exports\run_gguf"
@@ -100,7 +95,6 @@ def test_destination_is_identical_in_every_cell(os_name):
 
 
 def test_the_gpu_cell_really_is_what_it_claims():
-    """Guard the harness itself: a silently-inert spoof would fake 12 green cells."""
     if "error" in _GPU_STATE:
         pytest.skip(f"torch unavailable for cell {_GPU_CELL}: {_GPU_STATE['error']}")
     if _GPU_CELL == "nvidia":
@@ -114,7 +108,6 @@ def test_the_gpu_cell_really_is_what_it_claims():
 
 
 def test_the_fix_imports_no_gpu_library():
-    """_model_basename must stay pure: no torch, no accelerator probing."""
     src = _SAVE_PY.read_text(encoding = "utf-8")
     fn = next(
         n
@@ -130,6 +123,5 @@ def test_the_fix_imports_no_gpu_library():
 
 
 def test_unreal_cells_are_declared_not_claimed():
-    """macOS x NVIDIA / macOS x ROCm do not exist; this documents that."""
     for os_name, gpu in _UNREAL_CELLS:
         assert os_name in _OS_CELLS and gpu in {"nvidia", "rocm"}

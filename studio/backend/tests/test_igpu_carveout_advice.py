@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Suggest a larger iGPU carve-out only where it helps and exists; weights inside it run 3-4x faster."""
 
 import ast
 import re
@@ -24,8 +23,6 @@ def gb(n: float) -> int:
 
 
 class TestGating:
-    """Who must never see this."""
-
     def test_a_discrete_gpu_is_never_advised(self):
         assert _advice(gb(40), gb(8), gb(64), is_igpu = False) is None
 
@@ -43,10 +40,7 @@ class TestGating:
 
 
 class TestTheMeasuredMachine:
-    """The Strix Halo host the 3-4x was measured on, at both carve-outs."""
-
     def test_the_slow_configuration_is_advised(self):
-        # 32 GiB allocation, 95.78 GiB visible, a 42.90 GiB model.
         got = _advice(gb(42.90), gb(32), gb(95.78), is_igpu = True)
         assert got is not None
         assert got["current_gb"] == 32.0
@@ -63,8 +57,6 @@ class TestTheMeasuredMachine:
 
 
 class TestGeneralisesToOtherMachines:
-    """Nothing may be pinned to 128 GB or to one vendor's menu."""
-
     def test_a_small_laptop(self):
         got = _advice(gb(8), gb(2), gb(14), is_igpu = True)
         assert got is not None
@@ -78,7 +70,6 @@ class TestGeneralisesToOtherMachines:
         assert got["machine_gb"] == 512.0
 
     def test_the_host_always_keeps_a_share(self):
-        # A fifth of the machine, or 8 GB, whichever is larger, stays with the OS.
         for machine, carve, need in ((64, 8, 40), (128, 32, 80), (256, 16, 150)):
             got = _advice(gb(need), gb(carve), gb(machine - carve), is_igpu = True)
             assert got is not None, (machine, carve, need)
@@ -96,8 +87,6 @@ class TestGeneralisesToOtherMachines:
 
 
 class TestRecordingItOnALoad:
-    """The launch-site wiring: what actually reaches the client."""
-
     @staticmethod
     def _backend(
         monkeypatch,
@@ -106,7 +95,6 @@ class TestRecordingItOnALoad:
         carve_bytes = 32 * _GB,
         total_mib = 95 * 1024,
     ):
-        # __new__: no real server, config or filesystem needed.
         backend = LlamaCppBackend.__new__(LlamaCppBackend)
         monkeypatch.setattr(
             LlamaCppBackend, "_amd_apu_wants_unified_memory", staticmethod(lambda _i = None: is_igpu)
@@ -176,8 +164,6 @@ class TestRecordingItOnALoad:
 
 
 class TestTheMessage:
-    """What the user reads."""
-
     def test_it_names_the_numbers_and_the_cost(self):
         msg = _message(_advice(gb(42.90), gb(32), gb(95.78), is_igpu = True))
         assert "43 GB" in msg and "32 GB" in msg and "48 GB" in msg
@@ -190,7 +176,7 @@ class TestTheMessage:
             assert invented not in msg
 
     def test_it_stays_short_enough_for_a_toast(self):
-        # A tall toast covers controls (#9293); bounded at the widest plausible reading.
+        # A tall toast covers controls (#9293).
         widest = _message(_advice(gb(400), gb(0.5), gb(1023.5), is_igpu = True))
         assert len(widest) <= 260, (len(widest), widest)
         assert "\n" not in widest
@@ -202,10 +188,6 @@ class TestTheMessage:
 
 
 class TestPropertiesOverEveryPlausibleMachine:
-    """Swept rather than exampled. These caught three defects the chosen examples did
-    not: a negative allocation read as truthy, a sub-1 GB allocation printing as
-    "0 GB", and the integrated-GPU probe running on loads that could never advise."""
-
     MACHINES_GB = [8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 512, 1024]
     ALLOCATIONS_GB = [0.125, 0.5, 1, 2, 4, 8, 16, 24, 32, 48, 64, 96]
     MODELS_GB = [0.5, 2, 7, 13, 20, 30, 43, 60, 80, 110, 200, 400]
@@ -260,8 +242,6 @@ class TestPropertiesOverEveryPlausibleMachine:
 
 
 class TestASmallAutomaticAllocation:
-    """An APU left on automatic reports a few hundred MB, not a round GB, as the DirectX record does."""
-
     def test_it_is_described_rather_than_rounded_to_zero(self):
         result = _advice(gb(12), gb(0.5), gb(31.5), is_igpu = True)
         assert result is not None
@@ -281,8 +261,6 @@ class TestASmallAutomaticAllocation:
 
 
 class TestTheSmallAllocationsTheLadderMustOffer:
-    """An APU on its automatic setting reports a few hundred megabytes."""
-
     def test_the_low_rungs_exist(self):
         # Firmware offers 1 and 2 GB rungs.
         assert LlamaCppBackend._igpu_carveout_ladder_gb(8) == [1, 2, 3, 4, 6, 8]
@@ -318,8 +296,6 @@ class TestTheLadderTerminates:
 
 
 class TestTheRungTheUserIsAlreadyOn:
-    """A driver reports the pool it kept, not the number in the firmware menu."""
-
     def test_a_reading_just_under_its_own_rung_is_not_advised_back_to_it(self):
         # The driver reports the 96 GB setting as 95.83 GB.
         assert _advice(gb(95.9), gb(95.83), gb(31.78), is_igpu = True) is None
@@ -328,7 +304,6 @@ class TestTheRungTheUserIsAlreadyOn:
         assert _advice(gb(42.9), gb(32), gb(95.8), is_igpu = True)["suggested_gb"] == 48
 
     def test_the_slack_is_narrower_than_the_gap_between_rungs(self):
-        # 0.5 GB of drift, against a ladder whose closest pair is 4 -> 6.
         assert _advice(gb(5), gb(4.4), gb(27.6), is_igpu = True)["suggested_gb"] == 6
 
 
@@ -415,10 +390,7 @@ class TestThePlacementItAdvisesAbout:
 
 
 class TestTheCpuOnlyReplay:
-    """A Vulkan crash replays with --gpu-layers 0 --device none."""
-
     def test_the_advice_does_not_survive_it(self, monkeypatch):
-        # Both CPU-fallback call sites reach this function, so the clear lives here.
         backend = LlamaCppBackend.__new__(LlamaCppBackend)
         backend._last_carveout_advice = {"current_gb": 32.0, "suggested_gb": 48}
         backend._last_load_warning = None
@@ -431,8 +403,6 @@ class TestTheCpuOnlyReplay:
 
 
 class TestTheResponseRechecksTheDismissal:
-    """The already-resident path returns a cached payload, not a fresh launch."""
-
     @staticmethod
     def _backend(advice):
         backend = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -440,7 +410,6 @@ class TestTheResponseRechecksTheDismissal:
         return backend
 
     def test_a_dismissed_notice_is_stripped_from_the_response(self):
-        # The already-resident path never runs the launch-time gate.
         from routes.inference import _live_carveout_advice
         from utils.igpu_carveout_notice_settings import dismiss_notice
 
@@ -518,8 +487,6 @@ class TestResidentCarveoutAdvice:
 
 
 class TestTheArchitectureGatedCpuLaunch:
-    """Every GPU unsupported by this llama.cpp build, so the child runs on the CPU."""
-
     def test_a_forced_cpu_launch_is_never_advised(self, monkeypatch):
         # Priced before the env masks devices, so the argv still reads as a full GPU offload.
         probes = []
@@ -542,8 +509,6 @@ class TestTheArchitectureGatedCpuLaunch:
 
 
 class TestEveryCallSitePricesThePlacementItRuns:
-    """Launch and crash-retry call sites must both pass the placement keyword; each was once missing."""
-
     @staticmethod
     def _calls():
         source = Path(sys.modules[LlamaCppBackend.__module__].__file__)
@@ -574,7 +539,6 @@ class TestEveryCallSitePricesThePlacementItRuns:
         assert "forced_cpu" in by_target["_survivors"]
 
     def test_the_architecture_retry_reprices_against_the_surviving_gpus(self):
-        # The respawn can land on an APU the weights outgrow, so the retry re-prices.
         by_target = {
             ast.unparse(call.args[0]): {kw.arg for kw in call.keywords} for call in self._calls()
         }
@@ -585,8 +549,6 @@ class TestEveryCallSitePricesThePlacementItRuns:
 
 
 class TestWhichAdapterTheAllocationBelongsTo:
-    """A registry record is only the integrated GPU's when nothing else could be."""
-
     @staticmethod
     def _with_records(monkeypatch, by_vendor):
         import utils.hardware.hardware as hw
@@ -663,8 +625,6 @@ class TestWhichAdapterTheAllocationBelongsTo:
 
 
 class TestTheRoutingIsDeterministic:
-    """Every routing gate over seven inputs, with host readings pinned so the table holds everywhere."""
-
     _NEED = gb(42.90)
     _HOST_MIB = 95 * 1024
     _CARVE_OUTS = (None, 64 * _GB, 32 * _GB)
@@ -673,7 +633,7 @@ class TestTheRoutingIsDeterministic:
     def _expected(
         *, carve, is_vulkan, shared_ids, unified_ids, forced_cpu, target_unknown, dismissed
     ) -> bool:
-        """The routing, written out independently of the code under test."""
+        """Deliberately written independently of the code under test."""
         if forced_cpu or target_unknown:
             return False
         if is_vulkan:
@@ -782,8 +742,6 @@ class TestTheRoutingIsDeterministic:
 
 
 class TestTheAdvisoryCannotReachTheLaunch:
-    """Read statically: tests drive only some paths, so the module is checked for every write and return."""
-
     @staticmethod
     def _module_tree():
         source = Path(sys.modules[LlamaCppBackend.__module__].__file__)
@@ -861,7 +819,7 @@ class TestTheAdvisoryCannotReachTheLaunch:
 
 
 class TestTheIndexSpaceTheAllocationIsReadIn:
-    """Vulkan launches skip the Linux HIP read: ordinals are not HIP ids, and it costs about 800 MiB."""
+    """Vulkan launches skip the Linux HIP read: Vulkan ordinals are not HIP ids."""
 
     @staticmethod
     def _readers(
@@ -870,7 +828,6 @@ class TestTheIndexSpaceTheAllocationIsReadIn:
         pool_mib = 32 * 1024,
         records = None,
     ):
-        """Record what the ROCm pool reader is asked, and stub the Windows registry."""
         asked = []
 
         def _pool(indices = None):

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The screened true peak returns the very float the whole-chunk convolution walk returns."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -12,7 +10,7 @@ from core.inference import audio_metrics as am
 
 
 def _walk(data: np.ndarray) -> float:
-    """The true peak as every output of every chunk convolved in full (the walk before the screen)."""
+    """Reference: every chunk convolved in full, with no screen."""
     phases = am._oversampler()
     length = phases.shape[1]
     after = (length - 1) // 2

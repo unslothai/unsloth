@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Guards two cache-path regressions from pinning a local snapshot and reaching the Hub from start."""
-
 import time
 
 import pytest
@@ -12,7 +10,6 @@ from routes import training as training_routes
 
 
 def test_model_preflight_short_circuits_when_the_hub_is_unreachable(monkeypatch):
-    """A dead link must not burn the 5s + 10s metadata budget per resolved address."""
     calls = []
 
     def unreachable() -> bool:
@@ -38,7 +35,6 @@ def test_model_preflight_short_circuits_when_the_hub_is_unreachable(monkeypatch)
 
 
 def test_hub_unreachable_prefers_the_memoised_verdict(monkeypatch):
-    """The guard must be cheap: a memoised verdict short-circuits both probes."""
     probes = []
 
     monkeypatch.setattr(training_routes, "hf_reachability_memo", lambda: True)
@@ -54,7 +50,6 @@ def test_hub_unreachable_prefers_the_memoised_verdict(monkeypatch):
 
 
 def test_hub_unreachable_fails_open_when_reachable(monkeypatch):
-    """An online host must be unaffected, so the normal path keeps its behaviour."""
     monkeypatch.setattr(training_routes, "hf_reachability_memo", lambda: None)
     monkeypatch.setattr(training_routes, "hf_dns_dead", lambda *a, **k: False)
     monkeypatch.setattr(training_routes, "hf_unreachable", lambda *a, **k: False)
@@ -97,7 +92,6 @@ def test_unrelated_failures_are_not_treated_as_cache_errors(error):
 
 
 def test_both_metadata_preflight_legs_consult_the_reachability_guard():
-    """Wiring check: helper tests pass even if the guard is never called, so assert both legs consult it."""
     import inspect
 
     source = inspect.getsource(training_routes)

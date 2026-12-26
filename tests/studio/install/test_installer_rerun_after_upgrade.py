@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An update must finish with the installer it installs, or new steps in that release get skipped."""
-
 from __future__ import annotations
 
 import ast
@@ -32,7 +30,7 @@ def test_a_replaced_installer_is_rerun_once(monkeypatch):
     monkeypatch.delenv(module._INSTALLER_RERUN_ENV, raising = False)
     monkeypatch.setattr(module, "_read_own_source", lambda: b"the next release")
     assert module._installer_replaced() is True
-    # The rerun carries the marker, so a second replacement cannot loop.
+    # The marker stops a second replacement from looping.
     monkeypatch.setenv(module._INSTALLER_RERUN_ENV, "1")
     assert module._installer_replaced() is False
 
@@ -62,10 +60,6 @@ def test_the_rerun_runs_the_file_on_disk_and_returns_its_exit_code(monkeypatch):
 
 
 def test_the_check_follows_the_core_step_and_the_rerun_starts_outside_the_pass_lock():
-    """Raised inside install_python_stack, caught only at the entry point.
-
-    Structural, because driving the real pass needs a venv and the network.
-    """
     source = STACK.read_text(encoding = "utf-8")
     tree = ast.parse(source)
     func = next(

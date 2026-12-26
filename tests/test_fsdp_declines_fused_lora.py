@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fused LoRA kernels cannot read FSDP shard views, so patch_peft_model must decline them."""
-
 from __future__ import annotations
 
 import ast
@@ -30,7 +28,6 @@ def _clean_env(monkeypatch):
 
 
 def test_a_plain_launch_keeps_the_fused_kernels(monkeypatch):
-    """DDP and single-GPU launches export neither variable and keep the fast path."""
     assert fsdp_will_wrap() is False
     monkeypatch.setenv("ACCELERATE_MIXED_PRECISION", "bf16")
     assert fsdp_will_wrap() is False
@@ -38,7 +35,6 @@ def test_a_plain_launch_keeps_the_fused_kernels(monkeypatch):
 
 @pytest.mark.parametrize("value", ["true", "True", "1", "yes", "ON"])
 def test_accelerate_use_fsdp_declines(monkeypatch, value):
-    """`accelerate launch` with an FSDP config exports the literal "true"."""
     monkeypatch.setenv("ACCELERATE_USE_FSDP", value)
     assert fsdp_will_wrap() is True
 
@@ -51,7 +47,6 @@ def test_a_falsy_accelerate_use_fsdp_keeps_the_fused_kernels(monkeypatch, value)
 
 @pytest.mark.parametrize("value,expected", [("1", True), ("2", True), ("0", False), ("", False)])
 def test_fsdp_version_alone_is_enough(monkeypatch, value, expected):
-    """torchrun users set it by hand; "0" is how a config says "not FSDP"."""
     monkeypatch.setenv("FSDP_VERSION", value)
     assert fsdp_will_wrap() is expected
 
@@ -64,7 +59,7 @@ def test_the_override_wins_over_every_signal(monkeypatch):
 
 
 def test_a_live_accelerator_state_is_consulted_first(monkeypatch):
-    """A caller-built Accelerator carries no env, so its live state must be read."""
+    """A caller-built Accelerator sets no env, so its live state must be read."""
     accelerate_state = pytest.importorskip("accelerate.state")
     shared = accelerate_state.AcceleratorState._shared_state
     monkeypatch.setitem(shared, "distributed_type", "DistributedType.FSDP")
@@ -72,7 +67,6 @@ def test_a_live_accelerator_state_is_consulted_first(monkeypatch):
 
 
 def test_the_fused_lora_install_is_gated_on_the_probe():
-    """The three fused installs share one `if`; splitting them must carry the gate."""
     source = _LLAMA.read_text(encoding = "utf-8")
     assert "fsdp_will_wrap" in source, "llama.py no longer probes for FSDP"
 
@@ -118,7 +112,7 @@ def _fused_model(llama):
 
 
 def test_a_trainer_side_fsdp_gets_peft_forwards_back():
-    """`SFTConfig(fsdp=...)` exports no env: the Trainer undoes the fused installs once it knows."""
+    """`SFTConfig(fsdp=...)` exports no env, so the Trainer undoes the fused installs later."""
     import torch
     from unsloth.models import llama
 
@@ -215,7 +209,6 @@ def test_declining_a_plain_module_still_restores_the_class_forward(tiled):
 
 
 def test_tile_fuse_untile_decline_leaves_a_callable_module():
-    """Decline after untile must not put the unbound class function in `forward`."""
     import torch
     from unsloth.models import llama
 
@@ -244,7 +237,6 @@ def _counting_hook():
 
 
 def test_a_kernel_behind_an_adopted_accelerate_hook_is_found_and_declined():
-    """Kernel moved into an adopted hook's `_old_forward` is still detected and declined; the hook keeps running."""
     import torch
     from unsloth.models import llama
 
@@ -254,7 +246,7 @@ def test_a_kernel_behind_an_adopted_accelerate_hook_is_found_and_declined():
     registry.install_module(mlp, "rows:2")
     llama._install_fused_lora_mlp(mlp, llama.apply_lora_mlp_swiglu)
     hooks.add_hook_to_module(mlp, count())
-    registry.install_module(mlp, "rows:2")  # Trainer revalidation
+    registry.install_module(mlp, "rows:2")
     assert mlp in llama._fused_lora_modules(mlp)
     assert llama._decline_fused_lora_for_fsdp(mlp) == 1
     assert llama._fused_lora_modules(mlp) == []
@@ -265,7 +257,6 @@ def test_a_kernel_behind_an_adopted_accelerate_hook_is_found_and_declined():
 
 
 def test_a_kernel_behind_an_accelerate_hook_after_untile_is_declined():
-    """After untile the kernel sits in the hook's `_old_forward` and is still detected and declined."""
     import torch
     from unsloth.models import llama
     from unsloth.tiling import untile_mlp

@@ -1,23 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Fallback when no frame paints; hidden pages throttle this timer too, hence the arrival cap.
 export const UNPAINTED_REOPEN_MS = 500;
 
-/** assistant-ui drops output after an abort, so this bounds what Stop can discard. */
+/** Caps output assistant-ui drops after Stop aborts. */
 export const MAX_HELD_CHARS = 256;
 
 export type StreamPublishGate = ((streamed: number) => boolean) & {
-  /** Resolves when the gate reopens while text it refused is still unpublished; null when nothing is held. */
   heldUntilReopen(): Promise<void> | null;
-  /** An unpaced publish sent the held text. */
   published(): void;
   hold(): void;
-  /** Cancels the pending frame and timer; the gate stays open. */
   dispose(): void;
 };
 
-/** One publish per frame, but publishes anyway once MAX_HELD_CHARS have arrived. */
 export function createStreamPublishGate(): StreamPublishGate {
   let open = true;
   let publishedAt = 0;
@@ -34,9 +29,8 @@ export function createStreamPublishGate(): StreamPublishGate {
     publishedAt = streamed;
     if (open) {
       open = false;
-      // Per cycle, so the loser of the previous race cannot reopen this one.
+      // Per cycle, so a previous race's loser cannot reopen this one.
       let reopened = false;
-      // Assigned before reopen closes over them, avoiding the temporal dead zone.
       const handles: {
         frame?: number;
         timer?: ReturnType<typeof setTimeout>;
@@ -101,7 +95,6 @@ export function createStreamPublishGate(): StreamPublishGate {
 
 export const TRAILING_PUBLISH: unique symbol = Symbol("trailing publish");
 
-/** Adds TRAILING_PUBLISH when the gate reopens with text held; a ready item always wins, so order holds. */
 export async function* withTrailingPublish<T>(
   source: AsyncIterable<T>,
   gate: StreamPublishGate,
@@ -137,7 +130,7 @@ export async function* withTrailingPublish<T>(
     gate.dispose();
     if (!exhausted) {
       if (pending) {
-        // return() would queue behind the in-flight read, so don't block the caller's exit on it.
+        // return() would queue behind the pending read and block exit.
         const inFlight = pending;
         void inFlight
           .then(
