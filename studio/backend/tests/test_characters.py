@@ -1110,6 +1110,28 @@ def test_assistant_chat_starts_at_the_closest_level_the_chat_model_has(client):
     assert start(["none", "minimal", "low", "medium", "high", "xhigh"]) == "xhigh"
 
 
+def test_an_assistant_that_reads_web_pages_starts_with_search_when_the_model_needs_it(client):
+    def start(assistant, **body):
+        made = client.post(
+            "/api/characters",
+            json = {"name": "Reader", "description": "Reads links.", "assistant": assistant},
+        ).json()
+        body = {"characterIds": [made["id"]], **body}
+        chat = client.post("/api/characters/chats", json = body).json()
+        settings = studio_db.get_chat_thread(chat["threadId"])["settings"]
+        temporary = client.post("/api/characters/chats", json = {**body, "temporary": True}).json()
+        assert temporary["chatSettings"] == settings
+        return settings
+
+    for assistant in ({"webFetch": True}, {"webFetch": True, "deepResearch": True}):
+        plain = start(assistant)
+        assert (plain["toolsEnabled"], plain["webFetchToolsEnabled"]) == (False, True)
+        assert start(assistant, searchOpensLinks = False) == plain
+        assert start(assistant, searchOpensLinks = True) == {**plain, "toolsEnabled": True}
+    for assistant in ({}, {"webFetch": False}, {"webFetch": True, "webSearch": False}):
+        assert start(assistant, searchOpensLinks = True) == start(assistant)
+
+
 def test_malformed_assistant_extension_reads_as_clean_settings(client):
     card = {
         **V2,
