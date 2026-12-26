@@ -9071,6 +9071,10 @@ def video_failure_detail(exc: BaseException, request_shape: Optional[dict[str, A
                 "frames or fewer steps."
             )
         text = str(exc).lower()
+        from .video_vae_multigpu import CARD_LOST_DETAIL, CARD_LOST_NEEDLES
+
+        if any(needle in text for needle in CARD_LOST_NEEDLES):
+            return f"{VIDEO_GENERATION_FAILED_MSG} {CARD_LOST_DETAIL}"
         if any(needle in text for needle in _NATIVE_CRASH_NEEDLES):
             return f"{VIDEO_GENERATION_FAILED_MSG} The renderer crashed. See Settings > Logs."
         return f"{VIDEO_GENERATION_FAILED_MSG} {_failure_reason(exc)}"

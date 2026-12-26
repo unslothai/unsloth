@@ -224,6 +224,7 @@ def _arm(pipe, monkeypatch):
     monkeypatch.setattr(pipe, "_unsloth_h3_streamers", [streamer])
     monkeypatch.setattr(split, "_cards", lambda pipe, o: (CPU, CPU))
     monkeypatch.setattr(split, "card_free_bytes", lambda card: 10**12)
+    monkeypatch.setattr(split, "card_unused_bytes", lambda card: 10**12, raising = False)
     monkeypatch.setitem(pipe.__dict__, "_unsloth_h3_split_card", 1)
     # a link this fast makes every size worth it
     monkeypatch.setitem(pipe.__dict__, "_unsloth_h3_link", (1e9, 1.0))
@@ -325,6 +326,63 @@ def test_every_render_is_priced_against_the_second_cards_free_memory(pipe, monke
     _render(pipe)
     assert pipe._unsloth_h3_last_stats["split"] == "on" and split.STATS["steps"] > before
     split.drop(pipe)
+
+
+def test_the_first_cards_free_memory_is_asked_for_too(pipe, monkeypatch):
+    """The blocks a render keeps come to the first card during the split step, beside its half of the rows."""
+    _arm(pipe, monkeypatch)
+    home, card = torch.device("cpu", 0), CPU
+    monkeypatch.setattr(split, "_cards", lambda pipe, o: (home, card))
+    free = {str(home): split.working_bytes(256), str(card): 10**12}
+    monkeypatch.setattr(split, "card_free_bytes", lambda c: free[str(c)])
+    monkeypatch.setattr(pipe._unsloth_h3_plan, "block_gb", 0.4)
+    # so that 0.4 GB blocks still price in favour of two cards
+    monkeypatch.setitem(pipe.__dict__, "_unsloth_h3_link", (1e9, 1e-3))
+    monkeypatch.setattr(
+        pipe, "_keep_for_denoise", lambda jobs: pipe.__dict__.update(_unsloth_h3_keep_armed = 3)
+    )
+    before = split.STATS["steps"]
+    _render(pipe)
+    assert pipe._unsloth_h3_last_stats["split"].startswith("cpu:0 has")
+    assert split.STATS["steps"] == before
+    free[str(home)] += 3 * 400_000_000
+    _render(pipe)
+    assert pipe._unsloth_h3_last_stats["split"] == "on" and split.STATS["steps"] > before
+    split.drop(pipe)
+
+
+def test_cached_pieces_go_back_before_the_first_split_step(pipe, monkeypatch):
+    """Else the allocator empties its cache in the middle of a step, under the copies between the cards."""
+    _arm(pipe, monkeypatch)
+    order = []
+    monkeypatch.setattr(h3i, "_empty_cache", lambda: order.append("empty"))
+    run = split.StepSplit.run
+    monkeypatch.setattr(
+        split.StepSplit, "run", lambda self, *a: order.append("step") or run(self, *a)
+    )
+    _render(pipe)
+    assert "empty" not in order[: order.index("step")]  # room without the cache: it stays
+    split.drop(pipe)
+    order.clear()
+    monkeypatch.setattr(split, "card_unused_bytes", lambda card: 0, raising = False)
+    _render(pipe)
+    assert order[:2] == ["empty", "step"] and order.count("step") == 6
+    split.drop(pipe)
+
+
+def test_a_lost_card_is_not_asked_again(monkeypatch):
+    calls, gave_up = [], []
+
+    def transformer(**_kw):
+        calls.append(1)
+        raise split.StepSplitError(
+            "AcceleratorError: CUDA error: unspecified launch failure\nSearch for `cudaErrorLaunchFailure' in"
+        )
+
+    monkeypatch.setattr(split, "_give_up", lambda pipe: gave_up.append(1))
+    with pytest.raises(RuntimeError, match = "launch failure"):
+        split.step(None, transformer)
+    assert calls == [1] and not gave_up
 
 
 def test_the_working_set_covers_the_largest_tensors_of_half_a_step():

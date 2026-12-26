@@ -276,7 +276,9 @@ def _fits_fp16(owner: Any, weight_q: Any, w_scale: Any) -> bool:
         top = 128.0 * weight_q.shape[1] * float(w_scale.abs().max())
         if not top < _FP16_MAX:
             import torch
-            rows = weight_q.abs().sum(1, dtype = torch.int64)
+
+            # in parts: the whole weight in 32 bit is 0.6 GB for a large layer
+            rows = torch.cat([w.abs().sum(1, dtype = torch.int32) for w in weight_q.split(1024)])
             top = 1.01 * float((rows * w_scale.reshape(-1)).max())
         ok = top < _FP16_MAX
         owner._rotq_fits_fp16 = ok

@@ -44,14 +44,17 @@ def working_bytes(rows: int) -> int:
     return RESERVE_BYTES + ROW_BYTES * (int(rows) + 1) // 2
 
 
+def card_unused_bytes(card: Any) -> int:
+    from .rocm_card_room import mem_get_info
+    return int(mem_get_info(card)[0])
+
+
 def card_free_bytes(card: Any) -> int:
     """Free memory of ``card`` with the allocator's own cache."""
     import torch
 
     cached = torch.cuda.memory_reserved(card) - torch.cuda.memory_allocated(card)
-    from .rocm_card_room import mem_get_info
-
-    return int(mem_get_info(card)[0]) + max(0, int(cached))
+    return card_unused_bytes(card) + max(0, int(cached))
 
 
 class StepSplitError(RuntimeError):
@@ -419,7 +422,7 @@ def _cards(pipe: Any, ordinal: int) -> tuple:
 def _refusal(
     pipe: Any, transformer: Any, jobs: Sequence[dict], home: Any, card: Any
 ) -> Optional[str]:
-    from .diffusion_minimax_h3_image import ModuleListStreamer
+    from .diffusion_minimax_h3_image import ModuleListStreamer, _empty_cache
 
     if any("text_embeds" not in j["extra"] and "output_indices" not in j["extra"] for j in jobs):
         return "the stock forward runs"
@@ -443,10 +446,20 @@ def _refusal(
     if gain > MIN_GAIN:
         return f"priced at {gain:.2f} of one card's step"
     # for every render: shells built for a small picture say nothing about a larger one
-    free = card_free_bytes(card)
-    need = working_bytes(max(j["seq"] for j in jobs)) + (SHELLS * block if split is None else 0)
-    if free < need:
-        return f"{card} has {free / 1e9:.1f} GB free, {need / 1e9:.1f} GB needed"
+    work = working_bytes(max(j["seq"] for j in jobs))
+    # the streamed blocks this render keeps come to the first card during its first step
+    kept = int(pipe.__dict__.get("_unsloth_h3_keep_armed") or 0) * block
+    fragments = False
+    for on, need in ((card, work + (SHELLS * block if split is None else 0)), (home, work + kept)):
+        free = card_free_bytes(on)
+        if free < need:
+            return f"{on} has {free / 1e9:.1f} GB free, {need / 1e9:.1f} GB needed"
+        fragments = fragments or card_unused_bytes(on) < need
+    if fragments:
+        # Cached pieces may not fit what a step asks for. The allocator then gives them back in the middle of the
+        # step, with copies between the cards under way: that has ended in "unspecified launch failure", after which
+        # the process cannot use its cards again. Give them back now, with both cards idle.
+        _empty_cache()
     if split is None:
         why = block_refusal(blocks)
         if why is not None:
@@ -485,9 +498,13 @@ def _give_up(pipe: Any) -> None:
 
 
 def step(pipe: Any, transformer: Any, **inputs: Any) -> Any:
+    from .video_vae_multigpu import sticky_cuda_error
+
     try:
         return transformer(**inputs)
     except StepSplitError as exc:
+        if sticky_cuda_error(exc):
+            raise  # the process has lost its cards: one card cannot finish the picture either
         # run this step again on one card, outside the handler: its traceback holds the failed step's tensors
         why = str(exc)
     logger.warning(

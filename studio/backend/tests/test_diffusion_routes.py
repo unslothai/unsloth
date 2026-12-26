@@ -794,6 +794,26 @@ def test_generate_oom_names_what_lowers_the_input_images_memory(
     )
 
 
+def test_a_lost_card_says_that_studio_must_be_restarted(client, monkeypatch):
+    from core.inference.video import video_failure_detail
+
+    backend = diffusion_module.get_diffusion_backend()
+    backend.loaded = True
+    # as PyTorch 2.14 words it, for this and every later call of the process
+    lost = "CUDA error: unspecified launch failure\nSearch for `cudaErrorLaunchFailure' in https://docs.nvidia.com/"
+
+    def _fail(**kwargs):
+        raise RuntimeError(lost)
+
+    monkeypatch.setattr(backend, "generate", _fail)
+    resp = client.post("/api/inference/images/generate", json = {"prompt": "p"})
+    assert resp.status_code == 500 and "Restart Studio" in resp.json()["detail"]
+    assert "Restart Studio" in video_failure_detail(RuntimeError(lost))
+    # the native renderer's own process: Studio starts a new one
+    native = "sd-server connection lost. CUDA error: unspecified launch failure"
+    assert "Restart Studio" not in video_failure_detail(RuntimeError(native))
+
+
 def test_generate_non_oom_failure_with_input_images_skips_the_status_read(client, monkeypatch):
     backend = diffusion_module.get_diffusion_backend()
     backend.loaded = True
