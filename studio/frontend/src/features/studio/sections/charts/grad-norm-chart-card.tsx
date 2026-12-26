@@ -2,17 +2,17 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  ChartContainer,
-  ChartLegend,
-  ChartLegendContent,
-  ChartTooltip,
-  ChartTooltipContent,
-} from "@/components/ui/chart";
+import { ChartContainer } from "@/components/ui/chart";
 import type { ChartConfig } from "@/components/ui/chart";
 import { useT } from "@/i18n";
-import type { ReactElement } from "react";
-import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
+import { type ReactElement, memo, useCallback, useMemo } from "react";
+import { Line, LineChart, XAxis, YAxis } from "recharts";
+import {
+  CHART_GRID,
+  CHART_LEGEND,
+  stepTickFormatter,
+  useStepTooltip,
+} from "./chart-parts";
 import type { ScaleMode } from "./types";
 import {
   CHART_SYNC_ID,
@@ -21,7 +21,6 @@ import {
   DEFAULT_Y_AXIS_WIDTH,
   formatAxisMetric,
   formatMetric,
-  formatStepTick,
   fromLog1p,
 } from "./utils";
 
@@ -31,7 +30,7 @@ interface GradNormPoint {
   displayGradNorm: number;
 }
 
-export function GradNormChartCard({
+export const GradNormChartCard = memo(function GradNormChartCard({
   data,
   domain,
   visibleStepDomain,
@@ -45,9 +44,32 @@ export function GradNormChartCard({
   scale: ScaleMode;
 }): ReactElement {
   const t = useT();
-  const gradNormConfig = {
-    displayGradNorm: { label: t("studio.charts.gradNorm"), color: "#f97316" },
-  } satisfies ChartConfig;
+  const gradNormConfig = useMemo<ChartConfig>(
+    () => ({
+      displayGradNorm: { label: t("studio.charts.gradNorm"), color: "#f97316" },
+    }),
+    [t],
+  );
+  const formatValue = useCallback(
+    (value: unknown) => {
+      const num = Number(value);
+      if (!Number.isFinite(num)) {
+        return "0";
+      }
+      const shown = scale === "log" ? fromLog1p(num) : num;
+      return formatAxisMetric(shown);
+    },
+    [scale],
+  );
+  const tooltip = useStepTooltip(
+    useCallback(
+      (_value, _name, item) => {
+        const raw = Number(item?.payload?.gradNorm);
+        return [formatMetric(raw), t("studio.charts.gradNorm")];
+      },
+      [t],
+    ),
+  );
   const showPoint = data.length <= 1 ? { r: 3, strokeWidth: 0 } : false;
 
   return (
@@ -66,7 +88,7 @@ export function GradNormChartCard({
             accessibilityLayer={true}
             margin={DEFAULT_CHART_MARGIN}
           >
-            <CartesianGrid vertical={false} strokeDasharray="3 3" />
+            {CHART_GRID}
             <XAxis
               dataKey="step"
               type="number"
@@ -79,7 +101,7 @@ export function GradNormChartCard({
               axisLine={false}
               tickMargin={8}
               fontSize={10}
-              tickFormatter={(value) => formatStepTick(Number(value))}
+              tickFormatter={stepTickFormatter}
               interval="preserveStartEnd"
             />
             <YAxis
@@ -91,30 +113,9 @@ export function GradNormChartCard({
               tickCount={5}
               fontSize={10}
               width={DEFAULT_Y_AXIS_WIDTH}
-              tickFormatter={(value) => {
-                const num = Number(value);
-                if (!Number.isFinite(num)) {
-                  return "0";
-                }
-                const shown = scale === "log" ? fromLog1p(num) : num;
-                return formatAxisMetric(shown);
-              }}
+              tickFormatter={formatValue}
             />
-            <ChartTooltip
-              content={
-                <ChartTooltipContent
-                  labelFormatter={(_value, payload) =>
-                    t("studio.charts.step", {
-                      step: payload?.[0]?.payload?.step ?? "",
-                    })
-                  }
-                  formatter={(_value, _name, item) => {
-                    const raw = Number(item?.payload?.gradNorm);
-                    return [formatMetric(raw), t("studio.charts.gradNorm")];
-                  }}
-                />
-              }
-            />
+            {tooltip}
             <Line
               type="linear"
               dataKey="displayGradNorm"
@@ -127,10 +128,10 @@ export function GradNormChartCard({
               strokeLinejoin="round"
               isAnimationActive={false}
             />
-            <ChartLegend content={<ChartLegendContent />} />
+            {CHART_LEGEND}
           </LineChart>
         </ChartContainer>
       </CardContent>
     </Card>
   );
-}
+});

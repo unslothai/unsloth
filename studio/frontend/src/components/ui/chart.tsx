@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import * as React from "react";
+import { flushSync } from "react-dom";
 import * as RechartsPrimitive from "recharts";
 
 import { roundIfSingleLine } from "@/lib/tooltip-pill";
@@ -35,6 +36,52 @@ function useChart() {
   return context;
 }
 
+/** True while any part of the element can be seen, and where that cannot be told. */
+function useCanBeSeen(ref: React.RefObject<HTMLElement | null>): boolean {
+  const [canBeSeen, setCanBeSeen] = React.useState(true);
+
+  React.useEffect(() => {
+    const element = ref.current;
+    if (!element || typeof IntersectionObserver === "undefined") return;
+
+    let inView = true;
+    const update = () => setCanBeSeen(inView && !document.hidden);
+    const observer = new IntersectionObserver((entries) => {
+      inView = entries[entries.length - 1].isIntersecting;
+      update();
+    });
+    // Paper shows every chart.
+    const showAll = () => flushSync(() => setCanBeSeen(true));
+    observer.observe(element);
+    document.addEventListener("visibilitychange", update);
+    window.addEventListener("beforeprint", showAll);
+    window.addEventListener("afterprint", update);
+
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("beforeprint", showAll);
+      window.removeEventListener("afterprint", update);
+    };
+  }, [ref]);
+
+  return canBeSeen;
+}
+
+/** Keeps the last drawing while nobody can see it, and catches up when it comes into view. */
+const DrawWhileSeen = React.memo(
+  function DrawWhileSeen({
+    children,
+  }: {
+    canBeSeen: boolean;
+    children: React.ReactNode;
+  }) {
+    return children;
+  },
+  (previous, next) =>
+    !next.canBeSeen || previous.children === next.children,
+);
+
 function ChartContainer({
   id,
   className,
@@ -54,6 +101,8 @@ function ChartContainer({
     width: number;
     height: number;
   } | null>(null);
+  const canBeSeen = useCanBeSeen(containerRef);
+  const context = React.useMemo(() => ({ config }), [config]);
 
   React.useEffect(() => {
     const element = containerRef.current;
@@ -114,7 +163,7 @@ function ChartContainer({
   }, []);
 
   return (
-    <ChartContext.Provider value={{ config }}>
+    <ChartContext.Provider value={context}>
       <div
         ref={containerRef}
         data-slot="chart"
@@ -134,7 +183,7 @@ function ChartContainer({
             minHeight={1}
             initialDimension={containerSize}
           >
-            {children}
+            <DrawWhileSeen canBeSeen={canBeSeen}>{children}</DrawWhileSeen>
           </RechartsPrimitive.ResponsiveContainer>
         ) : null}
       </div>
