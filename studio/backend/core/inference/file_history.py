@@ -635,13 +635,15 @@ class FileHistory:
         workdir = os.path.realpath(workdir)
 
         def body():
+            self._db.execute("INSERT OR IGNORE INTO chat_workdirs VALUES(?,?)", (chat_id, workdir))
             self._sync(workdir, {**_probe(workdir, rels), **snap}, set(rels), complete)
             state = self._load_state(workdir)
             written = {rel: state[rel].blob for rel in rels if rel in state}
-            self._record(chat_id, workdir, turn_id, "tool", {}, rewritten = written)
+            return self._record(chat_id, workdir, turn_id, "tool", {}, rewritten = written)
 
         with self._lock:
-            self._transaction(workdir, body)
+            if self._transaction(workdir, body) is not None:
+                self._trim_chat(chat_id)
 
     def owned_by(self, chat_id, workdir, session_id) -> dict:
         """Files this chat made or brought, not made anew since -> whether someone else may have made them."""
@@ -699,12 +701,15 @@ class FileHistory:
             "FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
             " WHERE c.workdir=? AND fv.rel_path=?"
         )
+        rewrites = (
+            "FROM rewrites r JOIN checkpoints c ON c.id=r.checkpoint_id"
+            " WHERE c.workdir=? AND r.rel_path=?"
+        )
         with self._lock:
             # Ambiguous ones count: beside another chat's server every call is, and it still wrote them.
             wrote = self._db.execute(
                 f"SELECT c.id, fv.after_blob {versions} AND c.chat_id=? AND fv.after_kind<>'absent'"
-                " UNION ALL SELECT c.id, r.blob FROM rewrites r JOIN checkpoints c ON c.id=r.checkpoint_id"
-                " WHERE c.workdir=? AND r.rel_path=? AND c.chat_id=?"
+                f" UNION ALL SELECT c.id, r.blob {rewrites} AND c.chat_id=?"
                 " UNION ALL SELECT checkpoint_id, blob FROM trimmed_writes"
                 " WHERE workdir=? AND rel_path=? AND chat_id=? ORDER BY 1 DESC LIMIT 1",
                 (workdir, rel, chat_id) * 3,
@@ -718,9 +723,10 @@ class FileHistory:
                     return self._get_blob(blob), False
                 return None, now is None or now.blob != blob
             changed = self._db.execute(
-                f"SELECT 1 {versions} AND c.id>? UNION ALL SELECT 1 FROM trimmed_writes"
+                f"SELECT 1 {versions} AND c.id>? UNION ALL SELECT 1 {rewrites} AND c.id>?"
+                " UNION ALL SELECT 1 FROM trimmed_writes"
                 " WHERE workdir=? AND rel_path=? AND checkpoint_id>? LIMIT 1",
-                (workdir, rel, checkpoint) * 2,
+                (workdir, rel, checkpoint) * 3,
             ).fetchone()
         # A write outside Unsloth is recorded only when the next call starts.
         with contextlib.suppress(OSError):

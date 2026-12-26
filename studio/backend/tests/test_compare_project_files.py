@@ -277,6 +277,20 @@ def test_a_side_keeps_the_media_it_generated(project, monkeypatch, tool, too_lar
     assert not file_history.store().rewind("left", [made], tools._history_walk).has_changes
 
 
+def test_generated_replacements_warn_before_and_after_trimming(project, monkeypatch):
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 2)
+    monkeypatch.setattr(file_history, "CHAT_CAP_CHECKPOINTS", 1)
+    folder = project.add("p1")
+    history = file_history.store()
+    for turn, side in enumerate(("left", "right", "right")):
+        name = "clip.mp4" if turn < 2 else "another.mp4"
+        (folder / name).write_bytes(side.encode())
+        history.note_written(side, folder, str(turn), [name], *tools._history_walk(folder))
+        assert project.link("clip.mp4", "left").json()["changed"] is (turn > 0)
+        assert not project.link("clip.mp4", "right").json()["changed"]
+    assert history._db.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0] == 2
+
+
 @pytest.mark.parametrize("gone", ["renamed", "deleted", "replaced"])
 def test_a_side_keeps_its_file_after_an_earlier_folder_is_gone(project, tmp_path, gone):
     folders = [tmp_path / name for name in ("shop", "shop-2")]
