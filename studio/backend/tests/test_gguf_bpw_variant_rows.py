@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The bpw modifier must be part of the key, so same-quant files at different widths stay separate."""
-
 from __future__ import annotations
 
 import pytest
@@ -27,7 +25,6 @@ from utils.models.model_config import (
     _gguf_variant_key,
 )
 
-# Live listing of byteshape/Llama-3.1-8B-Instruct-GGUF, one base quant.
 BPW_FILES = [
     ("Llama-3.1-8B-Instruct-IQ4_XS-3.57bpw.gguf", 3_587_540_000),
     ("Llama-3.1-8B-Instruct-IQ4_XS-3.94bpw.gguf", 3_958_211_616),
@@ -76,7 +73,7 @@ def test_bpw_variant_key(path, expected):
 
 
 def test_key_is_unchanged_where_there_is_no_modifier():
-    """Persisted variant identity must not churn for repos that carry no bpw modifier."""
+    """Persisted variant identity must not churn for repos without a bpw modifier."""
     for path in (
         "Wan2.2-TI2V-5B-Q4_K_M.gguf",
         "Qwen3-8B-UD-Q8_K_XL.gguf",
@@ -89,15 +86,13 @@ def test_key_is_unchanged_where_there_is_no_modifier():
 
 
 def test_a_bare_bpw_name_is_not_truncated_at_its_decimal_point():
-    """Stored names lack the .gguf suffix, so cutting at the last dot leaves IQ4_XS-3 and drops the bpw."""
+    """Stored names lack .gguf, so cutting at the last dot would drop the bpw."""
     assert quant_token_with_bpw("IQ4_XS-3.53bpw") == "IQ4_XS-3.53bpw"
     assert quant_token_with_bpw("Llama-3.1-8B-Instruct-IQ4_XS-3.57bpw") == "IQ4_XS-3.57bpw"
     assert quant_token_with_bpw("Q6_K") == "Q6_K"
 
 
 def test_an_interrupted_bpw_folder_is_labelled_like_its_row(tmp_path):
-    """An empty ``<quant>/`` folder marks a variant partial. Labelled by the bare token it
-    would mark a row that no longer exists, and the real one would read as absent."""
     from hub.utils.gguf import list_empty_gguf_variant_dirs
 
     snapshot = tmp_path / "models--acme--m" / "snapshots" / "rev"
@@ -116,9 +111,7 @@ def test_shards_of_one_bpw_variant_share_a_key_and_a_family():
 
 
 def test_loader_mirror_agrees_on_bpw_labels():
-    """``model_config._gguf_variant_token`` is a copy of ``quant_token_with_bpw``; drift
-    means a row keyed one way and loaded another. The loader's own label already carried
-    the modifier, which is the divergence this closes."""
+    """model_config._gguf_variant_token copies quant_token_with_bpw and must not drift."""
     corpus = [path for path, _ in (*BPW_FILES, *BPW_SHARDED_FILES)] + [
         "Llama-3.1-8B-Instruct-IQ3_S-2.54bpw.gguf",
         "Step-3.5-Flash-IQ3_S-3BPW.gguf",
@@ -162,8 +155,6 @@ def test_local_lister_matches_the_remote_shape(tmp_path):
 
 
 def test_a_bpw_row_reads_as_its_own_quant_and_needs_no_scope_suffix():
-    """``IQ4_XS-3.57bpw`` is the label byteshape publishes and the loader reports, so it
-    is showable as it stands. Only a key qualified by a path needs a second name."""
     variants = [
         GgufVariantInfo(filename = path, quant = gguf_variant_key(path), size_bytes = 1)
         for path, _ in BPW_FILES
@@ -196,7 +187,6 @@ def test_download_plan_keeps_every_shard_of_a_split_bpw_variant():
 
 
 def test_readiness_agrees_with_the_rows(tmp_path):
-    """A finished download must read as complete under the same key it was listed by."""
     snapshot = _materialize(tmp_path / "snap", BPW_FILES)
     variants, _ = list_local_gguf_variants(str(snapshot))
     assert {v.quant for v in variants} <= complete_snapshot_variants(str(snapshot))
@@ -227,9 +217,7 @@ def test_delete_removes_only_the_chosen_bit_width(tmp_path):
 
 
 def test_empty_folder_cleanup_takes_only_the_variants_own_folder(tmp_path):
-    """Cleanup after a delete removes the emptied ``<quant>/`` folder. A bpw key owns
-    ``IQ4_XS-3.57bpw/`` and nothing else; reducing it to its bare token would take a
-    sibling row's ``IQ4_XS/`` with it."""
+    """A bpw key owns only its own folder; its bare token would delete a sibling's IQ4_XS/."""
     from hub.services.models.deletion import _remove_empty_variant_dirs
 
     snapshot = tmp_path / "repo" / "snapshots" / "rev"
@@ -248,7 +236,6 @@ def test_empty_folder_cleanup_takes_only_the_variants_own_folder(tmp_path):
 
 
 def test_empty_folder_cleanup_still_takes_a_bare_quant_folder(tmp_path):
-    """A bare Q6_K variant must still clear the Q6_K/ folder and the <model>-Q6_K/ spelling."""
     from hub.services.models.deletion import _remove_empty_variant_dirs
 
     snapshot = tmp_path / "repo" / "snapshots" / "rev"
@@ -264,8 +251,7 @@ def test_empty_folder_cleanup_still_takes_a_bare_quant_folder(tmp_path):
 
 
 def test_a_local_subset_keys_the_same_as_the_whole_repo(tmp_path):
-    """The key is a pure function of the path, so a half-downloaded snapshot and the
-    remote listing cannot disagree and strand a finished download as incomplete."""
+    """The key depends only on the path, so partial snapshots match the remote listing."""
     whole = group_gguf_variant_files(BPW_FILES)
     for path, size in BPW_FILES:
         subset = group_gguf_variant_files([(path, size)])

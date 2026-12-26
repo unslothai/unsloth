@@ -10,8 +10,10 @@ import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import { defaultRehypePlugins } from "streamdown";
+import { cjkEmphasis } from "../../../lib/cjk-emphasis.ts";
 import { normalizeEscapedInlineMath } from "../../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../../lib/latex.ts";
+import { stripAudioPlayerTags } from "./audio-player-tag.ts";
 
 // Tags the chat renders; any other `<tag>` (`Vec<T>`, `<script>`) stays on the page as text.
 const SCHEMA_TAGS = new Set(
@@ -49,17 +51,22 @@ function removeTtsEmojis(text: string): string {
     : cleaned;
 }
 
-/** The words a markdown reply shows, for read-aloud: voices speak raw markup ("asterisk asterisk", #12547). */
+/** Voices speak raw markup, so only the shown words are read (#12547). */
 export function markdownToSpeechText(markdown: string): string {
+  const reply = stripAudioPlayerTags(markdown);
   let root: Root;
   try {
-    // Same preprocessing as the chat renderer, else "$5 and $10" parses as math and loses its "$".
-    root = fromMarkdown(preprocessLaTeX(normalizeEscapedInlineMath(markdown)), {
-      extensions: [gfm(), math({ singleDollarTextMath: true })],
+    // Matches the chat renderer's preprocessing, else "$5 and $10" parses as math.
+    root = fromMarkdown(preprocessLaTeX(normalizeEscapedInlineMath(reply)), {
+      extensions: [
+        gfm(),
+        math({ singleDollarTextMath: true }),
+        cjkEmphasis,
+      ],
       mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
     });
   } catch {
-    return removeTtsEmojis(markdown);
+    return removeTtsEmojis(reply);
   }
   const out: string[] = [];
   const notes: string[] = [];
@@ -85,7 +92,7 @@ function collectBlocks(
     case "paragraph":
       out.push(inList ? sentence(inline(node)) : inline(node).trim());
       return;
-    // Full stop = the pause the layout gives the eye; else lines run together when spoken.
+    // The full stop adds a pause, else lines run together when spoken.
     case "heading":
       out.push(sentence(inline(node)));
       return;

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Without a GPU the holiday decorations are stepped by Chromium's compositor thread, on one 15 fps grid. Stepping them
-// from the page, or redrawing a window-wide canvas for ten flakes, cost 3 to 4x an idle page (Composer gate, idle).
+// Without a GPU, decorations must step on Chromium's compositor; page-driven steps cost far more.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -15,6 +14,8 @@ const WEBKITGTK = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, 
 const steps = await import("../src/features/holiday/compositor-steps.ts");
 const clock = await import("../src/features/holiday/frame-clock.ts");
 const sprites = await import("../src/features/holiday/snow-sprites.ts");
+const { holdHoliday } = await import("../src/features/holiday/hold.ts");
+const { createEmbers } = await import("../src/features/holiday/fireside-embers.ts");
 const { createSnow, flakeAt, makeFlakes } = await import("../src/features/holiday/snow-engine.ts");
 const { resetSoftwareCompositing } = await import("../src/features/chat-background/software-compositing.ts");
 
@@ -101,6 +102,8 @@ class FakeElement {
     return [this, ...this.children.flatMap((c) => c.all())];
   }
 }
+
+const { getContext } = FakeElement.prototype;
 
 const listeners = new Map<string, Set<(e: unknown) => void>>();
 const timers = new Map<number, () => void>();
@@ -189,7 +192,6 @@ const TWINKLE = [
 const endless = (name: string, duration: number, delay = 0) =>
   new FakeAnimation(name, new FakeElement("span"), { duration, delay, iterations: Number.POSITIVE_INFINITY }, TWINKLE);
 
-/** The progress an animation shows at time `t`, as the browser computes it from start time, duration and steps(). */
 function shown(a: FakeAnimation, t: number): number {
   const n = Number(/^steps\((\d+)\)$/.exec(String(a.timing.easing))?.[1]);
   assert.ok(n > 0, `not stepped: ${a.timing.easing}`);
@@ -281,7 +283,6 @@ test("a palette, motion or mount change moves the copies with their CSS animatio
     flush();
     const [copy] = edge.target.made;
     assert.equal(copy.playState, "running");
-    // A second look changes nothing.
     classChanged();
     flush();
     assert.equal(edge.target.made.length, 1);
@@ -291,7 +292,6 @@ test("a palette, motion or mount change moves the copies with their CSS animatio
     flush();
     assert.equal(copy.playState, "idle");
     assert.equal(edge.playState, "running");
-    // Back on, then cancelled by another palette.
     edge.timing = { ...edge.timing, iterations: Number.POSITIVE_INFINITY, duration: 4000 };
     classChanged();
     flush();
@@ -390,7 +390,6 @@ test("sparse snow without a GPU is one small layer per flake moved by the compos
     time += 19_000;
     flush();
     for (const e of moved) assert.deepEqual(e.made.map((a) => a.playState), ["idle", "running"]);
-    // Hidden, nothing is rebuilt; shown again, it flies on.
     (g.document as { hidden: boolean }).hidden = true;
     flush();
     assert.equal(moved[0].made.length, 2);
@@ -403,6 +402,86 @@ test("sparse snow without a GPU is one small layer per flake moved by the compos
     assert.ok(moved.every((e) => e.made.every((a) => a.playState === "idle")));
     assert.equal(listeners.get("visibilitychange")?.size, 0);
   } finally {
+    teardown();
+  }
+});
+
+test("a decoration that starts while the window is covered gets its stepped copy at the release", () => {
+  setup(CHROME, true);
+  try {
+    const release = steps.stepDecorations();
+    holdHoliday(true);
+    const bulb = endless("holiday-twinkle", 1600);
+    page = [bulb];
+    emit("animationstart", { animationName: "holiday-twinkle" });
+    flush();
+    assert.deepEqual([bulb.playState, bulb.target.made.length], ["paused", 0]);
+    holdHoliday(false);
+    assert.equal(bulb.playState, "paused");
+    assert.deepEqual(bulb.target.made.map((a) => a.playState), ["running"]);
+    release();
+  } finally {
+    holdHoliday(false);
+    teardown();
+  }
+});
+
+test("sparse snow that starts while the window is covered is in place, still, and flies on at the release", () => {
+  setup(CHROME, true);
+  try {
+    holdHoliday(true);
+    const host = new FakeElement("div");
+    const snow = createSnow(host as unknown as HTMLElement, { color: "#7fb9e0", still: false, software: true, sparse: true });
+    resized();
+    const moved = host.all().filter((e) => e.made.length > 0);
+    assert.equal(moved.length, 16);
+    assert.ok(moved.every((e) => e.made[0].playState === "paused"));
+    assert.equal(timers.size, 0);
+    time += 60_000;
+    holdHoliday(false);
+    for (const e of moved) {
+      assert.deepEqual(e.made.map((a) => a.playState), ["idle", "running"]);
+      assert.deepEqual(e.made[1].keyframes, e.made[0].keyframes);
+    }
+    snow?.destroy();
+  } finally {
+    holdHoliday(false);
+    teardown();
+  }
+});
+
+test("embers that start or are resized while the window is covered are drawn, once", () => {
+  setup(CHROME, false);
+  try {
+    let clears = 0;
+    let dots = 0;
+    let paths = 0;
+    const ctx: object = new Proxy({}, {
+      get: (_, k) => () => {
+        if (k === "clearRect") clears++;
+        if (k === "fillRect") dots++;
+        if (k === "fill" || k === "stroke") paths++;
+        return ctx;
+      },
+      set: () => true,
+    });
+    FakeElement.prototype.getContext = () => ctx as never;
+    holdHoliday(true);
+    const embers = createEmbers(new FakeElement("div") as unknown as HTMLElement, { ambient: true });
+    assert.equal(clears, 0);
+    dots = 0; // the flame sprites
+    for (const n of [1, 2]) {
+      resized();
+      assert.equal(clears, n);
+      assert.ok(dots >= n * 12, `${dots} dots`);
+    }
+    // One filled path, and Chromium keeps a multisampled copy of the window-sized canvas.
+    assert.equal(paths, 0);
+    assert.equal(timers.size, 0);
+    embers?.destroy();
+  } finally {
+    FakeElement.prototype.getContext = getContext;
+    holdHoliday(false);
     teardown();
   }
 });

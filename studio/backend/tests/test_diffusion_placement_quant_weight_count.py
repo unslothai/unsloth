@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Placement prices a quantized denoiser's forward from its logical weights, not from ``parameters()``. CPU only."""
-
 import inspect
 
 import pytest
@@ -16,8 +14,7 @@ from core.inference import diffusion_native_quant as nq  # noqa: E402
 
 
 def _replica_need_stub(mib):
-    """Stands in for ``mg.replica_need_mib`` with its real signature: a call the real one rejects fails here too,
-    and a keyword it gains (``activations=``, #19209) is accepted instead of raising inside the placement try."""
+    """Binds the real signature, so a call the real function rejects fails here too."""
     signature = inspect.signature(mg.replica_need_mib)
 
     def stub(*args, **kwargs):
@@ -28,8 +25,6 @@ def _replica_need_stub(mib):
 
 
 class Flux2Transformer2DModel(nn.Module):
-    """A klein-shaped stand-in: big linears in blocks, a norm, a float table buffer."""
-
     def __init__(
         self,
         d = 256,
@@ -86,13 +81,12 @@ def test_dense_denoiser_reads_exactly_as_before():
 def test_buffered_quant_linears_count_their_logical_weights(build):
     dense = _dense_count(Flux2Transformer2DModel())
     model = build()
-    # parameters() alone sees only the norms, biases and the dense embedder
+    # parameters() misses the quantized weights.
     assert _dense_count(model) < 0.05 * dense
     assert mg.logical_weight_elements(model) == dense
 
 
 def test_packed_4bit_codes_count_at_their_logical_size():
-    """GGUF / bnb 4-bit pack two weights per stored element; a fused module's int8 codes count once each."""
     dense = _dense_count(Flux2Transformer2DModel())
 
     class Packed4(nn.Module):
@@ -125,7 +119,6 @@ class _Plan:
 
 
 def _price(monkeypatch, denoiser, streamed_mib, tokens):
-    """replica_layout against a layer split on two idle T4s at the Kaggle-measured rates."""
     pipe = type("Pipe", (), {"transformer": denoiser, "transformer_2": None})()
     mg.note_default_request(pipe, guided = True, steps = 20, tokens = tokens, why = "default guidance 4")
     monkeypatch.setattr(mg, "_replica_card", lambda selection, need, **k: (1, "same-model card"))
@@ -144,9 +137,8 @@ def _price(monkeypatch, denoiser, streamed_mib, tokens):
 
 
 def test_int8_denoiser_streaming_on_the_primary_is_priced_at_its_real_forward(monkeypatch):
-    """klein-base-4B INT8 on 2x T4: parameters() priced a forward at 0.03 s (wrongly favoring a split); ~0.68 s is real."""
     model = _native(nq.NATIVE_INT8, act_int8 = True, rot_group = 256)
-    # klein-base-4B's 3.88B weights x 4096 tokens, carried by this small stand-in as more tokens
+    # The count is klein-base-4B's weights; extra tokens make up for the small stand-in.
     tokens = 3_877_455_360 * 4096 // _dense_count(Flux2Transformer2DModel())
     won, lost, est = _price(monkeypatch, model, 3876, tokens)
     assert won is not None and lost is None, lost
@@ -155,7 +147,6 @@ def test_int8_denoiser_streaming_on_the_primary_is_priced_at_its_real_forward(mo
 
 
 def test_quantized_and_dense_denoisers_of_one_shape_price_alike(monkeypatch):
-    """The decision depends on the weights a forward multiplies, not on how they are stored."""
     dense = Flux2Transformer2DModel().to(torch.bfloat16)
     quant = _native(nq.NATIVE_INT8)
     tokens = 3_877_455_360 * 4096 // _dense_count(dense)

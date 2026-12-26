@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+import unsloth  # noqa: F401  (must precede transformers)
+import unsloth.models._utils as u
+
+
+class _Module(torch.nn.Module):
+    is_causal = True
+    num_key_value_groups = 2
+
+
+@pytest.fixture
+def rocm(monkeypatch):
+    def install(arch = "gfx1151", hip = "7.13.99004"):
+        monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+        monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+        monkeypatch.setattr(
+            torch.cuda, "get_device_properties", lambda index = 0: SimpleNamespace(gcnArchName = arch)
+        )
+
+    for name in (u._ROCM_SHORT_ROW_ENV_VAR, u._FLEX_LARGE_HEAD_DIM_ENV_VAR):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv(u._ROCM_WHOLE_BLOCK_ENV_VAR, "0")  # exact lengths reach flex
+    monkeypatch.setattr(u, "_flex_tuned_bwd_device_ok", lambda: False)
+    monkeypatch.setattr(u, "_flex_small_smem_device_ok", lambda: False)
+    monkeypatch.setattr(u, "_flex_call_needs_backward", lambda *a: True)
+    return install
+
+
+def _mask(kind, length):
+    from torch.nn.attention.flex_attention import create_block_mask
+
+    row = torch.arange(length)
+    padding = torch.stack((row < length, row < length // 3))
+    document = (row >= length // 2).long()
+
+    def mask_mod(b, h, q, kv):
+        mask = q >= kv
+        if kind == "padded":
+            return mask & padding[b, kv]
+        if kind == "packed":
+            return mask & (document[q] == document[kv])
+        return mask & (q - kv < 40)
+
+    return create_block_mask(mask_mod, 2, None, length, length, device = "cpu")
+
+
+def _inputs(length, head_dim = 256):
+    torch.manual_seed(0)
+    return [torch.randn(2, heads, length, head_dim) for heads in (4, 2, 2)]
+
+
+def _count_flex(monkeypatch):
+    calls = []
+
+    def flex(module, query, key, value, *args, **kwargs):
+        calls.append(query.shape[2])
+        return query, None
+
+    return u._wrap_flex_attention_forward(flex), calls
+
+
+@pytest.mark.parametrize("kind", ["padded", "packed", "sliding"])
+def test_a_short_row_gives_the_flex_output(rocm, monkeypatch, kind):
+    from torch.nn.attention.flex_attention import flex_attention
+
+    rocm()
+    wrapped, calls = _count_flex(monkeypatch)
+    q, k, v = _inputs(150)
+    mask = _mask(kind, 150)
+    out = wrapped(_Module(), q, k, v, mask, scaling = 0.05)[0].transpose(1, 2)
+    expected = flex_attention(q, k, v, block_mask = mask, scale = 0.05, enable_gqa = True)
+    # A fully masked query row is NaN on some backends.
+    rows = torch.isfinite(expected).all(-1) & (expected != 0).any(-1)
+    assert not calls and rows.float().mean() > 0.6
+    torch.testing.assert_close(out[rows], expected[rows], atol = 1e-5, rtol = 1e-4)
+
+
+def test_only_short_training_rows_leave_flex(rocm, monkeypatch):
+    rocm()
+    wrapped, calls = _count_flex(monkeypatch)
+    limit = u._ROCM_SHORT_ROW_TOKENS
+    wrapped(_Module(), *_inputs(limit - 1), _mask("sliding", limit - 1), scaling = 0.05)
+    assert calls == []
+    for length in (
+        limit + 1,
+        limit,
+        128,
+    ):  # too long, and whole blocks, which have a faster flex kernel
+        wrapped(_Module(), *_inputs(length), _mask("sliding", length), scaling = 0.05)
+    assert calls == [limit + 1, limit, 128]
+    wrapped(_Module(), *_inputs(150, 64), _mask("sliding", 150), scaling = 0.05)  # flash-sized head
+    wrapped(_Module(), *_inputs(150), _mask("sliding", 150), softcap = 30.0)
+    wrapped(_Module(), *_inputs(150), _mask("sliding", 150), kernel_options = {"num_warps": 8})
+    monkeypatch.setattr(u, "_flex_call_needs_backward", lambda *a: False)
+    wrapped(_Module(), *_inputs(150), _mask("sliding", 150), scaling = 0.05)
+    assert calls == [limit + 1, limit, 128] + [150] * 4
+
+
+def test_a_per_head_mask_stays_on_flex(rocm, monkeypatch):
+    from torch.nn.attention.flex_attention import create_block_mask
+
+    rocm()
+    wrapped, calls = _count_flex(monkeypatch)
+    mask = create_block_mask(
+        lambda b, h, q, kv: (q >= kv) & (q - kv < 40 * (h + 1)), 2, 4, 150, 150, device = "cpu"
+    )
+    wrapped(_Module(), *_inputs(150), mask, scaling = 0.05)
+    assert calls == [150]
+
+
+@pytest.mark.parametrize("case", ["nvidia", "refused card", "switched off", "flex forced"])
+def test_flex_stays_where_the_rule_does_not_apply(rocm, monkeypatch, case):
+    rocm(
+        arch = "gfx1200" if case == "refused card" else "gfx1151",
+        hip = None if case == "nvidia" else "7.13",
+    )
+    if case == "switched off":
+        monkeypatch.setenv(u._ROCM_SHORT_ROW_ENV_VAR, "0")
+    if case == "flex forced":
+        monkeypatch.setenv(u._FLEX_LARGE_HEAD_DIM_ENV_VAR, "1")
+    wrapped, calls = _count_flex(monkeypatch)
+    wrapped(_Module(), *_inputs(150), _mask("sliding", 150), scaling = 0.05)
+    assert calls == [150]

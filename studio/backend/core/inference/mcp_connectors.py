@@ -447,8 +447,7 @@ def describe_search_page(
     if not isinstance(structured, dict) or "error" in structured:
         return body
     items = structured.get(key)
-    # Drive omits the repeated files field on an empty page. Don't infer zero
-    # from an unknown envelope, an error message or a continuation token.
+    # Drive omits the files field on an empty page; do not infer zero from any other body.
     if key == "files" and not structured and body.strip() == "{}":
         items = []
     if not isinstance(items, list):
@@ -613,6 +612,22 @@ def google_rows(client_id: str, rows: list[dict]) -> list[dict]:
 def saved_google_secret(client_id: str, rows: list[dict]) -> Optional[str]:
     saved = (row.get("oauth_client_secret") for row in google_rows(client_id, rows))
     return next(filter(None, saved), None)
+
+
+def saved_client_secret(connector_id: str, client_id: str, rows: list[dict]) -> Optional[str]:
+    if is_google(connector_id):
+        return saved_google_secret(client_id, rows)
+    return next(
+        (
+            row["oauth_client_secret"]
+            for row in rows
+            if row.get("oauth_client_secret")
+            and row.get("connector_id") == connector_id
+            and row.get("oauth_client_id") == client_id
+            and connector_for_row(row)
+        ),
+        None,
+    )
 
 
 def _configured_client(entry: Connector) -> bool:
@@ -924,8 +939,6 @@ async def start_sign_in(
                     "mcp_connectors.sign_in_failed", server_id = server["id"], error = str(exc)
                 )
                 flow.needs_client = registration_refused(exc)
-                # A Google sign-in contacts three different hosts. Only the last one
-                # is the configured MCP endpoint, which the user cannot edit.
                 if is_google(server.get("connector_id")) and server_unreachable(exc):
                     if flow.loading_tools:
                         reason = (

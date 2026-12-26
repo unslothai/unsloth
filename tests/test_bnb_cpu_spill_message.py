@@ -1,30 +1,20 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Spill errors should point to offload_layers="auto", not llm_int8_enable_fp32_cpu_offload."""
 
 import inspect
 import sys
+import types
 from pathlib import Path
 
 import pytest
+import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from unsloth.models import loader_utils as lu  # noqa: E402
 from unsloth.models.loader_utils import (  # noqa: E402
     _BNB_CPU_SPILL_PREFIX,
     raise_if_bnb_cpu_spill,
@@ -145,3 +135,125 @@ def test_both_loaders_route_load_errors_through_it(path, cls):
         and h.body[-1].exc is None
     ]
     assert len(routed) == 1
+
+
+def _tiny(device = "cpu", quantized = True):
+    import transformers
+
+    config = transformers.LlamaConfig(
+        vocab_size = 32,
+        hidden_size = 8,
+        intermediate_size = 16,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+    )
+    with torch.device(device):
+        model = transformers.LlamaForCausalLM(config)
+    model.is_loaded_in_4bit = quantized
+    return model
+
+
+@pytest.fixture
+def note(monkeypatch):
+    import transformers
+
+    monkeypatch.setattr(transformers.Trainer, "__init__", transformers.Trainer.__init__)
+    monkeypatch.delenv("UNSLOTH_TP_SIZE", raising = False)  # another test file leaves it set
+    monkeypatch.setattr(lu, "DEVICE_TYPE_TORCH", "cuda")
+
+    def run(
+        model,
+        device_map = "sequential",
+        **options,
+    ):
+        lu.note_all_cpu_bnb_load(model, "org/model", device_map = device_map, **options)
+        return getattr(model, "_unsloth_all_cpu_load", None)
+
+    return run
+
+
+def test_an_all_cpu_load_says_so_and_is_not_trained(note, capsys):
+    model = _tiny()
+    message = note(model)
+    assert capsys.readouterr().out.splitlines() == [message]
+    assert message.startswith("Unsloth: org/model does not fit in GPU memory")
+    assert "all of it is on the CPU" in message and 'offload_layers = "auto"' in message
+    assert model(input_ids = torch.tensor([[1, 2]])).logits.shape == (1, 2, 32)
+    from unsloth import FastLanguageModel, FastModel
+
+    for cls in (FastLanguageModel, FastModel):
+        with pytest.raises(ValueError, match = "cannot be trained"):
+            cls.get_peft_model(model, r = 4)
+
+
+def test_a_trainer_on_a_loaded_adapter_is_stopped(note, tmp_path):
+    import peft
+    import transformers
+
+    def trainer(model, **options):
+        args = transformers.TrainingArguments(output_dir = str(tmp_path), report_to = "none")
+        args = types.SimpleNamespace(device = torch.device(options["device"])) if options else args
+        return transformers.Trainer(model = model, args = args)
+
+    config = peft.LoraConfig(r = 2, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
+    marked, free = _tiny(), _tiny()
+    assert note(marked)
+    with pytest.raises(ValueError, match = "cannot be trained"):
+        trainer(peft.get_peft_model(marked, config), device = "cuda")
+    # Training on the CPU on purpose, and every other model, reach the trainer itself.
+    built = []
+    checked = transformers.Trainer.__init__.__wrapped__
+    assert checked is not transformers.Trainer.__init__
+    for model, device in ((marked, "cpu"), (free, "cuda")):
+        try:
+            trainer(model, device = device)
+        except ValueError as error:
+            assert "cannot be trained" not in str(error)
+        except Exception:
+            pass  # the stand-in arguments go no further than transformers' own checks
+        built.append(device)
+    assert built == ["cpu", "cuda"]
+
+
+def test_a_model_from_model_init_is_stopped(note):
+    import transformers
+
+    marked, free = _tiny(), _tiny()
+    assert note(marked)
+
+    def init(model, device):
+        trainer = types.SimpleNamespace(
+            model_init = lambda: model, args = types.SimpleNamespace(device = torch.device(device))
+        )
+        return transformers.Trainer.call_model_init(trainer)
+
+    with pytest.raises(ValueError, match = "cannot be trained"):
+        init(marked, "cuda")
+    assert init(marked, "cpu") is marked
+    assert init(free, "cuda") is free
+
+
+def test_other_loads_are_not_marked(note, monkeypatch, capsys):
+    assert note(_tiny(quantized = False)) is None
+    assert note(_tiny("meta")) is None
+    assert note(_tiny(), device_map = {"": "cpu"}) is None
+    assert note(_tiny(), device_map = "cpu") is None
+    assert note(_tiny(), device_map = torch.device("cpu")) is None
+    assert note(_tiny(), max_memory = {"cpu": "8GiB"}) is None
+    assert note(_tiny(), max_memory = {0: 0, "cpu": "8GiB"}) is None
+    monkeypatch.setattr(lu, "DEVICE_TYPE_TORCH", "cpu")
+    assert note(_tiny()) is None
+    assert not capsys.readouterr().out
+
+
+def test_a_model_moved_to_the_gpu_since_may_train(note):
+    model = _tiny()
+    assert note(model)
+    lu.refuse_training_all_cpu_load(model.to("meta"))
+    lu.refuse_training_all_cpu_load(None)
+
+
+@pytest.mark.parametrize("path", ["llama", "vision"])
+def test_both_loaders_note_it(path):
+    source = (ROOT / f"unsloth/models/{path}.py").read_text(encoding = "utf-8")
+    assert source.count("        note_all_cpu_bnb_load(\n            model,") == 1

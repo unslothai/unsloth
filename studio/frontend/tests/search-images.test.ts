@@ -26,6 +26,7 @@ import {
   searchResultText,
   stripSearchImageTokens,
 } from "../src/features/chat/search-images/search-images.ts";
+import { replayTextWithoutClips } from "../src/features/chat/utils/audio-player-tag.ts";
 import { toolArgText } from "../src/components/assistant-ui/tool-arg-text.ts";
 import {
   markdownSandboxImageSrc,
@@ -431,8 +432,7 @@ test("extractListSubjects reads the lead of each listed item", () => {
     ),
     [],
   );
-  // Headings are prose structure, not a shopping list: a conceptual heading
-  // must not be treated as a photographable entity (#23118).
+  // Headings are not entities (#23118).
   assert.deepEqual(
     extractListSubjects(
       "## Honda Civic\nSporty.\n\n## Toyota Corolla\nCalm.\n\n## Choose the Civic if\nyou want fun.",
@@ -784,8 +784,9 @@ const sanitizeAssistantReplayJs = ts.transpileModule(
 
 const sanitizeAssistantReplayText = new Function(
   "stripSearchImageTokens",
+  "replayTextWithoutClips",
   sanitizeAssistantReplayJs,
-)(stripSearchImageTokens) as (text: string) => string;
+)(stripSearchImageTokens, replayTextWithoutClips) as (text: string) => string;
 
 test("a token from an earlier turn is unresolvable in the message that repeats it", () => {
   const earlier = [

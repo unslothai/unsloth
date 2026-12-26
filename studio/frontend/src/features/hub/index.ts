@@ -56,6 +56,7 @@ export {
   type CachedDatasetRepo,
   type CachedGgufRepo,
   type CachedInventoryRow,
+  type CachedCopyInfo,
   type CachedModelRepo,
   type DeviceInventoryRows,
   type DeviceInventorySource,
@@ -139,6 +140,7 @@ export {
   removeScanFolderFromStore,
   setScanFolderRecursive,
   revalidateScanFolders,
+  useScanFolderList,
   useScanFolders,
   type AddScanFolderResult,
   type ScanFoldersState,
@@ -178,6 +180,8 @@ export {
 } from "./catalog/download-card";
 export {
   DeleteImpactSummary,
+  deleteConfirmGate,
+  listedDependents,
   useDeleteImpact,
 } from "./catalog/delete-impact";
 export { HubOptionMenu, type HubOption } from "./catalog/hub-option-menu";

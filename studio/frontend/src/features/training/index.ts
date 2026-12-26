@@ -21,12 +21,14 @@ export {
 export {
   getTrainingMethodLabel,
   isGrpoSupported,
+  isTextDataset,
   isRawTextDatasetFormat,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
   trainingTakesContextLength,
 } from "./lib/training-methods";
+export { readsOwnColumns } from "./lib/fresh-dataset-check";
 export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
 export { parseRlHistory } from "./lib/training-sse-stream";
 export {

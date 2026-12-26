@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hermetic CPU tests for the pre-quantized transformer load path, with torch and accelerate stubbed."""
-
 from __future__ import annotations
 
 import contextlib
@@ -23,7 +21,6 @@ from core.inference.diffusion_prequant import (
 
 
 def _prequant_source(**overrides):
-    """A prequantized checkpoint source, with per-test overrides."""
     return PrequantSource(
         **{
             "kind": "repo",
@@ -37,7 +34,6 @@ def _prequant_source(**overrides):
 
 @pytest.fixture(autouse = True)
 def _pin_prequant_safe_globals(real_prequant_safe_globals):
-    """Apply the shared stand-in allowlist (see conftest) to every test in this module."""
     return real_prequant_safe_globals
 
 
@@ -62,7 +58,6 @@ def test_resolve_family_repo_by_scheme():
     fam = _fam(prequant_repos = (("fp8", "org/hosted-fp8"), ("int8", "org/hosted-int8")))
     src = resolve_prequant_source(fam, "int8")
     assert src.kind == "repo" and src.location == "org/hosted-int8"
-    # Order: ComfyUI twin, then model name, safetensors before the pickle, legacy name last.
     assert src.candidate_filenames == (
         "hosted-INT8-ComfyUI.safetensors",
         "hosted-INT8.safetensors",
@@ -107,7 +102,6 @@ def test_resolve_variant_base_picks_variant_repo():
 
 
 def test_resolve_variant_base_falls_back_to_default():
-    # unknown variant keeps the default entry; base_model_id validation then refuses it
     fam = _fam(
         prequant_repos = (("int8", "org/default-fp8"),),
         prequant_variant_repos = (("org/model-dev", "int8", "org/dev-fp8"),),
@@ -136,7 +130,6 @@ def test_flux1_variant_prequant_wiring():
 
 
 def test_resolve_prefers_a_family_declared_filename():
-    # a named second artifact becomes primary; the derived name stays as fallback for old builds
     fam = _fam(prequant_repos = (("int8", "unsloth/Model-FP8"),))
     fam = dataclasses.replace(fam, prequant_filenames = (("int8", "Model-INT8-ConvRot.pt"),))
     src = resolve_prequant_source(fam, "int8")
@@ -171,7 +164,6 @@ def test_resolve_nothing_configured_is_none():
 
 
 def test_local_prequant_path_ready(tmp_path, monkeypatch):
-    # a request path only counts if present and allowlisted, else the loader rebuilds dense
     import os
 
     ckpt = tmp_path / "model.pt"
@@ -186,14 +178,12 @@ def test_local_prequant_path_ready(tmp_path, monkeypatch):
 
 @pytest.fixture
 def restricted_load_available(monkeypatch):
-    """Pins restricted-load support on: resolution tests do not depend on the host's torchao."""
     monkeypatch.setattr(
         pq, "restricted_prequant_load_supported", lambda scheme = None, filename = None: True
     )
 
 
 def test_usable_source_missing_path_is_none(tmp_path, monkeypatch, restricted_load_available):
-    # an absent allowlisted path would make the loader fall back to dense after evicting
     import os
 
     monkeypatch.setattr(pq, "_allowed_prequant_roots", lambda: [os.path.realpath(str(tmp_path))])
@@ -203,7 +193,6 @@ def test_usable_source_missing_path_is_none(tmp_path, monkeypatch, restricted_lo
 
 
 def test_usable_source_disallowed_path_is_none(tmp_path, monkeypatch, restricted_load_available):
-    # paths outside UNSLOTH_ALLOW_LOCAL_PREQUANT_PATH (empty by default) are refused
     ckpt = tmp_path / "model.pt"
     ckpt.write_bytes(b"x")
     monkeypatch.setattr(pq, "_allowed_prequant_roots", lambda: [])
@@ -226,7 +215,6 @@ def test_usable_source_allowed_present_path_wins(tmp_path, monkeypatch, restrict
 def test_usable_source_rejects_an_override_baked_for_another_scheme(
     tmp_path, monkeypatch, restricted_load_available
 ):
-    """An int8 checkpoint must not read as an available fp8 pre-quant, or the dense shards are skipped."""
     import os
 
     ckpt = tmp_path / "model.pt"
@@ -240,7 +228,6 @@ def test_usable_source_rejects_an_override_baked_for_another_scheme(
 
 
 def test_an_unreadable_override_is_not_usable(tmp_path, monkeypatch, restricted_load_available):
-    # an unparsable checkpoint is rejected by the loader too, so plan dense
     import os
 
     ckpt = tmp_path / "model.pt"
@@ -252,7 +239,7 @@ def test_an_unreadable_override_is_not_usable(tmp_path, monkeypatch, restricted_
 
 
 def test_the_local_scheme_cache_survives_a_same_second_swap(tmp_path):
-    """Scheme cache must key on sub-second mtime, so a same-second swap is not read as the old scheme."""
+    """The scheme cache must key on sub-second mtime."""
     import os
 
     import torch
@@ -279,7 +266,6 @@ def test_the_local_scheme_cache_survives_a_same_second_swap(tmp_path):
 
 
 def test_usable_source_repo_unaffected_by_allowlist(monkeypatch, restricted_load_available):
-    # hosted repos are first-party and need no allowlist
     monkeypatch.setattr(pq, "_allowed_prequant_roots", lambda: [])
     fam = _fam(prequant_repos = (("fp8", "org/hosted-fp8"),))
     src = pq.usable_prequant_source(fam, "fp8")
@@ -290,8 +276,6 @@ _UINT8 = object()  # stub torch uint8, so the fingerprint's dtype view is a no-o
 
 
 class _Bytes:
-    """Enough of a tensor for the fingerprint: it views the payload as uint8 and hashes it."""
-
     dtype = _UINT8
 
     def __init__(self, payload):
@@ -318,7 +302,7 @@ class _Bytes:
 
 
 class Float8Tensor:
-    """A quantized fp8 weight; the class NAME is what the fingerprint and activation-floor checks key on."""
+    """The fingerprint and activation-floor checks key on this class NAME."""
 
     def __init__(
         self,
@@ -331,8 +315,6 @@ class Float8Tensor:
 
 
 class NVFP4Tensor:
-    """The 4-bit half of a per-layer policy checkpoint."""
-
     def __init__(self, qdata = b""):
         self.qdata = _Bytes(qdata)
         self.scale = _Bytes(b"scale")
@@ -340,8 +322,6 @@ class NVFP4Tensor:
 
 
 class _Recorder:
-    """A logger that keeps what it was told, so a refusal can be asserted to NAME the weight."""
-
     def __init__(self):
         self.lines: list = []
 
@@ -356,7 +336,6 @@ class _Recorder:
 
 
 def _fingerprinted_ckpt(payloads, *, recorded = None):
-    """A checkpoint whose state dict holds ``payloads`` and whose metadata fingerprints them."""
     from core.inference.diffusion_prequant import packed_weight_fingerprint
 
     state_dict = {fqn: Float8Tensor(data) for fqn, data in payloads.items()}
@@ -419,8 +398,6 @@ def test_the_fingerprint_mode_env_picks_how_much_is_checked(monkeypatch, tmp_pat
 
 
 class _CountedBytes(_Bytes):
-    """A payload that records the fqn whose bytes were actually read."""
-
     def __init__(self, fqn, payload, hashed):
         super().__init__(payload)
         self._fqn = fqn
@@ -444,8 +421,6 @@ def test_a_class_whose_payload_slots_all_read_none_is_not_fingerprinted():
 
 
 class Int8Tensor:
-    """torchao 0.18's int8 weight, as far as the fingerprint is concerned."""
-
     def __init__(self, qdata):
         self.qdata = _Bytes(qdata)
         self.scale = _Bytes(b"scale")
@@ -513,6 +488,29 @@ def test_sample_mode_hashes_only_the_weights_it_compares(monkeypatch, tmp_path):
     assert sorted(set(hashed)) == sorted(fqn for fqn in fqns if _fingerprint_sampled(fqn))
 
 
+def test_the_native_int8_read_checks_the_older_fingerprint():
+    torch = pytest.importorskip("torch")
+    from core.inference.diffusion_prequant import (
+        HostedInt8Parts,
+        _verify_packed_fingerprint,
+        packed_weight_fingerprint,
+    )
+
+    class Int8Tensor:
+        def __init__(self, qdata, scale, zero_point):
+            self.qdata, self.scale, self.zero_point = qdata, scale, zero_point
+
+    codes = torch.arange(32, dtype = torch.int8).reshape(4, 8)
+    scale, zero = torch.ones(4, 1), torch.zeros(4, 1, dtype = torch.int8)
+    recorded = packed_weight_fingerprint({"a.weight": Int8Tensor(codes, scale, zero)})
+    meta = {"fingerprint": recorded}
+    assert recorded["count"] == 1
+    assert _verify_packed_fingerprint({"a.weight": HostedInt8Parts(codes, scale, zero)}, meta)
+    flipped = codes.clone()
+    flipped[1, 1] ^= 1
+    assert not _verify_packed_fingerprint({"a.weight": HostedInt8Parts(flipped, scale, zero)}, meta)
+
+
 def test_a_build_that_recognises_no_quantized_weight_loads_unverified(monkeypatch, tmp_path):
     ckpt = _fingerprinted_ckpt({"blocks.0.attn1.to_q.weight": b"q0"})
     ckpt["state_dict"] = {"blocks.0.attn1.to_q.weight": object()}
@@ -538,7 +536,7 @@ class _FakeTransformer:
         return cls()
 
     @classmethod
-    def from_pretrained(cls, *a, **k):  # the dense path: must never run here
+    def from_pretrained(cls, *a, **k):
         cls.calls["from_pretrained"] = True
         raise AssertionError("from_pretrained must not be called on the prequant path")
 
@@ -609,7 +607,6 @@ def _stub_torch_accelerate(
 
 def _good_ckpt(scheme = "fp8", base = "Tongyi-MAI/Z-Image-Turbo"):
     meta = {"scheme": scheme, "base_model_id": base}
-    # fp8 checkpoints must record per-row granularity or the loader rejects them
     if scheme == "fp8":
         meta["fp8_granularity"] = "per_row"
     return {
@@ -634,14 +631,12 @@ def _load(
 ):
     _FakeTransformer.calls = {}
     _stub_torch_accelerate(monkeypatch, ckpt, load_raises = load_raises)
-    # the local-path branch is opt-in via a directory allowlist; allow tmp_path by default
     if allow_local:
         monkeypatch.setenv(pq.ALLOW_LOCAL_PREQUANT_PATH_ENV, str(tmp_path))
     else:
         monkeypatch.delenv(pq.ALLOW_LOCAL_PREQUANT_PATH_ENV, raising = False)
     path = tmp_path / ("ckpt.safetensors" if scheme == "nvfp4" else "ckpt.pt")
     if scheme == "nvfp4":
-        # nvfp4 is read from safetensors only; the stand-in container returns the fake checkpoint.
         import core.inference.prequant_safetensors as pst
         def _st_load(_path, **_kwargs):
             if load_raises:
@@ -678,7 +673,6 @@ def test_load_meta_init_and_assign(monkeypatch, tmp_path):
 
 
 def test_load_puts_transformer_in_eval_mode(monkeypatch, tmp_path):
-    # from_config builds in train mode; dropout would make inference nondeterministic
     t = _load(monkeypatch, tmp_path, _good_ckpt())
     assert t is not None
     assert t.eval_called is True
@@ -707,7 +701,6 @@ def test_load_base_mismatch_is_none(monkeypatch, tmp_path):
 
 
 def test_load_fp8_stale_per_tensor_is_rejected(monkeypatch, tmp_path):
-    # old fp8 checkpoints lack fp8_granularity (per-tensor layout) and must be rebuilt
     stale = _good_ckpt(scheme = "fp8")
     del stale["metadata"]["fp8_granularity"]
     assert _load(monkeypatch, tmp_path, stale, scheme = "fp8") is None
@@ -721,14 +714,13 @@ def test_load_int8_ignores_fp8_granularity(monkeypatch, tmp_path):
 
 
 def test_load_missing_base_metadata_is_none(monkeypatch, tmp_path):
-    # keys may match a different base and load strict from wrong weights, so refuse no-base
+    # Keys may match a different base and load strictly with wrong weights.
     ckpt = _good_ckpt()
     del ckpt["metadata"]["base_model_id"]
     assert _load(monkeypatch, tmp_path, ckpt) is None
 
 
 def test_load_fast_accum_mismatch_is_none(monkeypatch, tmp_path):
-    # fp8 fast-accum is baked into the kernels; a contradicting request goes dense
     ckpt = _good_ckpt()
     ckpt["metadata"]["fast_accum"] = True
     assert _load(monkeypatch, tmp_path, ckpt, fast_accum = False) is None
@@ -762,8 +754,7 @@ def test_load_exclude_tokens_match_ok(monkeypatch, tmp_path):
 
 
 def test_load_exclude_tokens_superset_ok(monkeypatch, tmp_path):
-    # Excluding MORE than the runtime keeps extra Linears bf16, which load as stored (assign=True) and run at any M. The
-    # hosted Wan2.2 fp8 artifacts record ['condition_embedder'] against the runtime's empty fp8 set.
+    # Excluding more than the runtime is safe: extra Linears stay bf16 and load as stored.
     from core.inference.diffusion_transformer_quant import exclude_tokens_for_scheme
 
     fp8 = _good_ckpt(scheme = "fp8")
@@ -778,7 +769,6 @@ def test_load_exclude_tokens_superset_ok(monkeypatch, tmp_path):
 
 
 def test_load_exclude_tokens_subset_is_none(monkeypatch, tmp_path):
-    # Missing one runtime token means the artifact quantised a layer the runtime keeps bf16 (the int8 crash case).
     from core.inference.diffusion_transformer_quant import exclude_tokens_for_scheme
 
     ckpt = _good_ckpt(scheme = "int8")
@@ -795,7 +785,7 @@ def test_load_exclude_tokens_not_a_list_is_none(monkeypatch, tmp_path, recorded)
 
 
 def test_load_exclude_tokens_need_the_recorded_family(monkeypatch, tmp_path):
-    # int8 exclusions are per-family: Qwen's text stream runs at M = prompt tokens, under _int_mm's 16
+    # Qwen's text stream runs at M = prompt tokens, under _int_mm's 16.
     from core.inference.diffusion_transformer_quant import exclude_tokens_for_scheme
     for family in ("qwen-image", "qwen-image-edit"):
         family_less = _good_ckpt(scheme = "int8")
@@ -812,7 +802,6 @@ def test_load_exclude_tokens_need_the_recorded_family(monkeypatch, tmp_path):
 
 
 def test_load_require_bf16_mismatch_is_none(monkeypatch, tmp_path):
-    # fp8 built without the bf16 gate quantised a different layer set than the runtime filter; reject it
     ckpt = _good_ckpt(scheme = "fp8")
     ckpt["metadata"]["require_bf16"] = False
     assert _load(monkeypatch, tmp_path, ckpt, scheme = "fp8") is None
@@ -832,7 +821,6 @@ def test_load_require_bf16_int8_true_is_none(monkeypatch, tmp_path):
 
 
 def test_load_require_bf16_nvfp4_false_ok(monkeypatch, tmp_path):
-    # nvfp4 quantises fp32 fine, so the bf16 gate stays off
     ckpt = _good_ckpt(scheme = "nvfp4")
     ckpt["metadata"]["require_bf16"] = False
     assert _load(monkeypatch, tmp_path, ckpt, scheme = "nvfp4") is not None
@@ -906,7 +894,6 @@ def test_load_component_absent_is_accepted(monkeypatch, tmp_path):
 
 
 def test_resolve_checkpoint_path_expands_user(monkeypatch, tmp_path):
-    # the allowlist gate expands ~, so the existence check must too
     import os
 
     real = tmp_path / "transformer_fp8.pt"
@@ -917,7 +904,6 @@ def test_resolve_checkpoint_path_expands_user(monkeypatch, tmp_path):
 
 
 def test_the_checkpoint_is_deserialized_under_an_allowlist(monkeypatch):
-    """Pre-quant checkpoints are pickles, so the load must run weights_only under an allowlist."""
     seen = _stub_torch_accelerate(monkeypatch, _good_ckpt())
     monkeypatch.setattr(pq, "_SAFE_GLOBALS_REGISTERED", None)
     monkeypatch.setattr(pq, "_resolve_checkpoint_path", lambda *a, **k: "/cache/x.pt")
@@ -937,10 +923,9 @@ def test_the_checkpoint_is_deserialized_under_an_allowlist(monkeypatch):
 def test_the_allowlist_names_every_constructor_the_hosted_checkpoints_use(
     monkeypatch, real_prequant_safe_globals
 ):
-    """The allowlist names exactly the constructors hosted prequant checkpoints use, from pickletools."""
+    """The allowlist entries were taken from hosted checkpoints with pickletools."""
     listed = {f"{module}.{name}" for module, name in pq._PREQUANT_SAFE_GLOBALS}
     required = {
-        # every TQ_SCHEME the builder can bake, not just the hosted ones
         "torchao.prototype.mx_formats.mx_tensor.MXTensor",
         "torchao.dtypes.affine_quantized_tensor.AffineQuantizedTensor",
         "torchao.dtypes.uintx.plain_layout.PlainAQTTensorImpl",
@@ -957,15 +942,12 @@ def test_the_allowlist_names_every_constructor_the_hosted_checkpoints_use(
         "torch.torch_version.TorchVersion",
     }
     assert required <= listed, sorted(required - listed)
-    # nvfp4 is never unpickled by Studio: its checkpoints load from safetensors only
     assert not any(
         "nvfp4" in f"{module}.{name}".lower() for module, name in pq._PREQUANT_SAFE_GLOBALS
     )
-    # nothing outside torch/torchao, so no general-purpose callable is allowed
     assert all(
         module.split(".")[0] in ("torch", "torchao") for module, _ in pq._PREQUANT_SAFE_GLOBALS
     )
-    # names missing from a given torchao release are skipped, not raised
     monkeypatch.setattr(
         pq, "_PREQUANT_SAFE_GLOBALS", (("torchao.nowhere", "Nope"), ("collections", "OrderedDict"))
     )
@@ -973,7 +955,7 @@ def test_the_allowlist_names_every_constructor_the_hosted_checkpoints_use(
 
 
 def test_the_registration_floor_needs_a_real_torchao(real_prequant_safe_globals):
-    """With real torchao, the resolver must find the allowlisted names; stubs would hide a rename."""
+    """Needs real torchao, since stubs would hide a rename."""
     pytest.importorskip("torchao")
     resolved = {name for _obj, name in real_prequant_safe_globals()}
     assert "torch.torch_version.TorchVersion" in resolved
@@ -984,7 +966,6 @@ def test_the_registration_floor_needs_a_real_torchao(real_prequant_safe_globals)
 
 
 def test_the_registration_refuses_when_nothing_resolves(monkeypatch):
-    """With torch but no torchao, the load must refuse rather than unpickle without the restriction."""
     monkeypatch.setattr(pq, "_prequant_safe_globals", list)
     monkeypatch.setattr(pq, "_SAFE_GLOBALS_REGISTERED", None)
     assert pq._register_prequant_safe_globals() is False
@@ -994,8 +975,6 @@ def test_the_registration_refuses_when_nothing_resolves(monkeypatch):
 
 
 def test_a_malicious_checkpoint_is_refused_before_it_executes():
-    """The whole point, against real torch: a checkpoint carrying a ``__reduce__`` payload must
-    fail to load rather than run. The unrestricted load this replaces executes it."""
     import os
 
     torch = pytest.importorskip("torch")
@@ -1022,7 +1001,6 @@ def test_a_malicious_checkpoint_is_refused_before_it_executes():
 
 
 def test_the_scheme_probe_does_not_execute_the_checkpoint_either(tmp_path, monkeypatch):
-    """The scheme probe must not execute the checkpoint, since planning reaches it without a load."""
     import os
 
     torch = pytest.importorskip("torch")
@@ -1048,11 +1026,10 @@ def test_the_scheme_probe_does_not_execute_the_checkpoint_either(tmp_path, monke
 
 
 class _UnknownConstructor:
-    """A constructor no allowlist entry names. Module level so it pickles by reference."""
+    """Must stay at module level so it pickles by reference."""
 
 
 def test_the_probe_and_the_loader_agree_on_what_is_readable(tmp_path, monkeypatch):
-    """The scheme probe and the loader must read the same set, or planning drops dense shards wrongly."""
     import os
 
     torch = pytest.importorskip("torch")
@@ -1088,8 +1065,6 @@ def test_the_probe_and_the_loader_agree_on_what_is_readable(tmp_path, monkeypatc
 
 
 def test_a_torch_without_safe_globals_refuses_rather_than_reopening_the_pickle(monkeypatch):
-    """No allowlist support means no load. Falling back to an unrestricted one would put the
-    sink back on exactly the installs least able to defend it."""
     torch = types.ModuleType("torch")
     torch.load = lambda *a, **k: pytest.fail("torch.load must not run without add_safe_globals")
     torch.serialization = types.SimpleNamespace()
@@ -1100,7 +1075,7 @@ def test_a_torch_without_safe_globals_refuses_rather_than_reopening_the_pickle(m
 
 
 def test_an_old_torch_registers_nothing_at_all(monkeypatch):
-    """Below torch 2.6 register nothing: a tuple left in the process-wide list breaks other loads."""
+    """Below torch 2.6, a tuple left in the process-wide allowlist breaks other loads."""
     torch = types.ModuleType("torch")
     torch.serialization = types.SimpleNamespace(
         add_safe_globals = lambda entries: pytest.fail("nothing may be registered below 2.6")
@@ -1117,7 +1092,6 @@ def test_an_old_torch_registers_nothing_at_all(monkeypatch):
 
 
 def test_a_stubbed_torchao_cannot_open_a_checkpoint(monkeypatch):
-    """A stubbed torchao cannot open a checkpoint, so the allowlist must not register its fake classes."""
     import core._torchao_stub as stub
 
     monkeypatch.setattr(pq, "_SAFE_GLOBALS_REGISTERED", None)
@@ -1132,7 +1106,6 @@ def test_a_stubbed_torchao_cannot_open_a_checkpoint(monkeypatch):
 
 
 def test_a_torchao_that_resolves_nothing_reports_no_support(monkeypatch):
-    """Registering successfully is not enough: support needs the two entries every artifact requires."""
     registered = []
     torch = types.ModuleType("torch")
     torch.__version__ = "2.9.1"
@@ -1149,7 +1122,6 @@ def test_a_torchao_that_resolves_nothing_reports_no_support(monkeypatch):
     assert pq.restricted_prequant_load_supported() is False
     assert registered == [], "and nothing is registered on the way to saying no"
 
-    # every torchao checkpoint carries the version stamp
     monkeypatch.setattr(pq, "_SAFE_GLOBALS_REGISTERED", None)
     monkeypatch.setattr(
         pq, "_prequant_safe_globals", lambda: only(["torchao.quantization.Float8Tensor"])
@@ -1167,7 +1139,6 @@ def test_a_torchao_that_resolves_nothing_reports_no_support(monkeypatch):
 
 
 def test_support_is_answered_per_scheme(monkeypatch):
-    """Support is answered per scheme, since torchao may retire int8 constructors while keeping fp8."""
     torch = types.ModuleType("torch")
     torch.__version__ = "2.9.1"
     torch.serialization = types.SimpleNamespace(add_safe_globals = lambda entries: None)
@@ -1183,7 +1154,6 @@ def test_support_is_answered_per_scheme(monkeypatch):
 
     assert pq.restricted_prequant_load_supported("fp8") is True
     assert pq.restricted_prequant_load_supported("int8") is False
-    # nvfp4 never reads a pickle, whatever the allowlist resolves
     assert pq.restricted_prequant_load_supported("nvfp4", "x-NVFP4.pt") is False
     assert pq.restricted_prequant_load_supported() is True
     assert pq.restricted_prequant_load_supported("something-else") is True
@@ -1193,14 +1163,12 @@ def test_support_is_answered_per_scheme(monkeypatch):
 
 
 def test_the_required_sets_are_a_subset_of_the_allowlist():
-    """A required name the allowlist never registers would refuse its scheme forever."""
     listed = {f"{module}.{name}" for module, name in pq._PREQUANT_SAFE_GLOBALS}
     for scheme, required in pq._SCHEME_REQUIRED_GLOBALS.items():
         assert required <= listed, (scheme, sorted(required - listed))
 
 
 def test_an_install_that_cannot_restrict_the_load_offers_no_prequant_source(monkeypatch, tmp_path):
-    """Planning must ask whether the install can restrict the load before it sizes it, not after."""
     import os
 
     fam = _fam(prequant_repos = (("int8", "org/hosted-int8"),))
@@ -1219,7 +1187,7 @@ def test_an_install_that_cannot_restrict_the_load_offers_no_prequant_source(monk
 
 
 def test_the_allowlist_is_registered_once_and_never_withdrawn(monkeypatch):
-    """The allowlist is registered once and never withdrawn, since overlapping loads share it."""
+    """The allowlist is never withdrawn, since overlapping loads share it."""
     torch = pytest.importorskip("torch")
     if not hasattr(torch.serialization, "add_safe_globals"):
         pytest.skip("torch without add_safe_globals")
@@ -1228,7 +1196,6 @@ def test_the_allowlist_is_registered_once_and_never_withdrawn(monkeypatch):
     monkeypatch.setattr(
         torch.serialization, "add_safe_globals", lambda entries: calls.append(list(entries))
     )
-    # no remove_safe_globals / safe_globals context: entries are never given back
     monkeypatch.setattr(
         torch.serialization,
         "safe_globals",
@@ -1242,7 +1209,6 @@ def test_the_allowlist_is_registered_once_and_never_withdrawn(monkeypatch):
 
 
 def test_load_local_path_refused_by_default(monkeypatch, tmp_path):
-    # torch.load must never run on a request-supplied path without the operator opt-in
     called = {"load": False}
 
     def _explode(*a, **k):
@@ -1311,12 +1277,10 @@ def test_load_repo_source_allowed_without_optin(monkeypatch, tmp_path):
         logger = None,
     )
     assert result is not None
-    # the loader pins the caller's live root so the fetch cannot split across two
     assert roots == ["/live-hub"]
 
 
 def test_load_repo_source_falls_back_to_legacy_filename(monkeypatch, tmp_path):
-    # legacy transformer_<scheme>.pt serves the download after the model-name file 404s
     _FakeTransformer.calls = {}
     _stub_torch_accelerate(monkeypatch, _good_ckpt())
     monkeypatch.delenv(pq.ALLOW_LOCAL_PREQUANT_PATH_ENV, raising = False)
@@ -1365,7 +1329,6 @@ def test_load_repo_source_falls_back_to_legacy_filename(monkeypatch, tmp_path):
 
 
 def test_load_local_path_outside_allowlist_refused(monkeypatch, tmp_path):
-    # one trusted dir is not a wildcard: outside paths are never unpickled
     called = {"load": False}
 
     def _explode(*a, **k):
@@ -1398,7 +1361,6 @@ def test_load_local_path_outside_allowlist_refused(monkeypatch, tmp_path):
 
 
 def test_load_min_features_mismatch_is_none(monkeypatch, tmp_path):
-    # a different --min-features quantises a different Linear set
     ckpt = _good_ckpt()
     ckpt["metadata"]["min_features"] = 256
     _FakeTransformer.calls = {}
@@ -1422,7 +1384,6 @@ def test_load_min_features_mismatch_is_none(monkeypatch, tmp_path):
 
 
 def test_load_base_fork_tail_matches(monkeypatch, tmp_path):
-    # a local path or fork id with the canonical base's final segment is accepted
     ckpt = _good_ckpt(base = "Tongyi-MAI/Z-Image-Turbo")
     _FakeTransformer.calls = {}
     _stub_torch_accelerate(monkeypatch, ckpt)
@@ -1444,8 +1405,6 @@ def test_load_base_fork_tail_matches(monkeypatch, tmp_path):
 
 
 class _FakeKernelPreference:
-    """Stand-in for torchao's enum: only identity and attribute access matter here."""
-
     TORCH = "KernelPreference.TORCH"
     AUTO = "KernelPreference.AUTO"
 
@@ -1469,7 +1428,7 @@ class _FakeFp8Weight:
 
 
 def test_pin_kernel_preference_rewrites_auto(monkeypatch):
-    # checkpoints serialize KernelPreference.AUTO, re-arming MSLK which has no fake impl for compile
+    # Serialized KernelPreference.AUTO re-arms MSLK, which has no fake impl for compile.
     _stub_kernel_preference(monkeypatch)
     sd = {
         "a.weight": _FakeFp8Weight(_FakeKernelPreference.AUTO),
@@ -1486,7 +1445,6 @@ def test_pin_kernel_preference_rewrites_auto(monkeypatch):
 
 
 def test_pin_kernel_preference_survives_a_frozen_weight(monkeypatch):
-    # a subclass refusing the assignment must not sink the load; it still works eagerly
     _stub_kernel_preference(monkeypatch)
 
     class _Frozen:
@@ -1509,7 +1467,6 @@ def test_pin_kernel_preference_no_torchao(monkeypatch):
 
 
 def test_prequant_checkpoint_cached_reads_only_the_cache(monkeypatch, tmp_path):
-    # memory planning calls this, so it must be a pure lookup: no Hub call, no raise
     from core.inference.diffusion_prequant import prequant_checkpoint_cached
 
     ckpt = tmp_path / "Z-Image-Turbo-FP8.pt"
@@ -1540,7 +1497,6 @@ def test_prequant_checkpoint_cached_reads_only_the_cache(monkeypatch, tmp_path):
     assert prequant_checkpoint_cached(source, cache_dir = "/models/hub", online = True) is True
     assert asked == [("unsloth/Z-Image-Turbo-FP8", "Z-Image-Turbo-FP8.pt", "/models/hub")]
 
-    # a cached name further down the chain counts, but only if the names ahead are absent online
     ckpt.unlink()
     assert prequant_checkpoint_cached(source, online = True) is False
     absent.add("Z-Image-Turbo-FP8.pt")
@@ -1583,7 +1539,6 @@ def test_a_live_root_hit_still_goes_through_the_hub_so_it_revalidates(monkeypatc
 
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download)
 
-    # still cached for the decline gate: a HEAD, not a multi-GB fetch
     assert pq.prequant_checkpoint_cached(source, cache_dir = str(live)) is True
     assert pq._resolve_checkpoint_path(source, None, str(live)) == str(ckpt)
     assert asked == [("Z-Image-Turbo-FP8.pt", str(live))]
@@ -1594,7 +1549,6 @@ def _other_root_source():
 
 
 def test_a_hit_only_in_the_other_root_is_revalidated_through_that_root(monkeypatch, tmp_path):
-    # rerun the download through the root holding the copy: one HEAD, no re-fetch, no stale pin
     default_root = tmp_path / "default-hub"
     default_root.mkdir()
     ckpt = default_root / "Z-Image-Turbo-FP8.pt"
@@ -1626,7 +1580,6 @@ def test_a_hit_only_in_the_other_root_is_revalidated_through_that_root(monkeypat
 
     assert pq.prequant_checkpoint_cached(source, cache_dir = "/models/live") is True
     assert pq._resolve_checkpoint_path(source, None, "/models/live") == str(ckpt)
-    # never pin to the empty live root: that is the multi-GB re-fetch the caller declined
     assert asked == [("Z-Image-Turbo-FP8.pt", None)]
 
 
@@ -1651,7 +1604,6 @@ def test_a_republished_checkpoint_in_the_other_root_is_picked_up(monkeypatch, tm
 
 
 def test_other_root_revalidation_never_breaks_a_load_that_works(monkeypatch, tmp_path):
-    # any other hf_hub_download error must fall back to the copy already located
     default_root = tmp_path / "default-hub"
     default_root.mkdir()
     ckpt = default_root / "Z-Image-Turbo-FP8.pt"
@@ -1697,14 +1649,12 @@ def test_an_uncached_checkpoint_downloads_into_the_live_root(monkeypatch):
             "filename": "Z-Image-Turbo-FP8.pt",
             "token": "tok",
             "cache_dir": "/live-hub",
-            # only API-initiated loads are pinned to the cache, via the caller's flag
             "local_files_only": False,
         }
     ]
 
 
 def test_prequant_checkpoint_cached_never_raises(monkeypatch):
-    # an unanswerable probe is not cached, never an exception into the planner
     from core.inference.diffusion_prequant import prequant_checkpoint_cached
 
     monkeypatch.setattr(
@@ -1718,8 +1668,6 @@ def test_prequant_checkpoint_cached_never_raises(monkeypatch):
 
 
 def test_a_cached_legacy_file_does_not_pre_empt_the_canonical_one(monkeypatch, tmp_path):
-    """fallback_filename is tried only once the canonical name is absent remotely, so a cached
-    legacy .pt cannot pin a stale file."""
     from core.inference.diffusion_prequant import _resolve_checkpoint_path
 
     legacy = tmp_path / "transformer_fp8.pt"
@@ -1750,7 +1698,6 @@ def test_a_cached_legacy_file_does_not_pre_empt_the_canonical_one(monkeypatch, t
 
 
 def test_the_legacy_name_is_still_used_once_the_canonical_one_is_absent(monkeypatch, tmp_path):
-    """A repo shipping only the legacy artifact must still load through fallback_filename."""
     from huggingface_hub.errors import EntryNotFoundError
 
     from core.inference.diffusion_prequant import _resolve_checkpoint_path
@@ -1778,8 +1725,6 @@ def test_the_legacy_name_is_still_used_once_the_canonical_one_is_absent(monkeypa
 
 
 def test_a_legacy_copy_in_the_other_root_is_reused_after_the_primary_404s(monkeypatch, tmp_path):
-    """A legacy copy in the other root is revalidated there after the primary 404s, not re-fetched
-    or returned raw."""
     from huggingface_hub.errors import EntryNotFoundError
 
     default_root = tmp_path / "default-hub"
@@ -1814,13 +1759,10 @@ def test_a_legacy_copy_in_the_other_root_is_reused_after_the_primary_404s(monkey
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download)
 
     assert pq._resolve_checkpoint_path(source, None, "/models/live") == str(legacy)
-    # legacy is revalidated through the root holding it, never re-fetched into the live one
     assert asked == [("Z-Image-Turbo-FP8.pt", "/models/live"), ("transformer_fp8.pt", None)]
 
 
 def test_a_primary_404_during_revalidation_still_reaches_the_legacy_fallback(monkeypatch, tmp_path):
-    """Other-root revalidation must not swallow the primary's 404, or an old canonical copy is
-    returned and the fallback name is never reached."""
     from huggingface_hub.errors import EntryNotFoundError
 
     default_root = tmp_path / "default-hub"
@@ -1860,9 +1802,7 @@ def test_a_primary_404_during_revalidation_still_reaches_the_legacy_fallback(mon
 
 
 def test_offline_revalidation_still_returns_the_other_root_copy(monkeypatch, tmp_path):
-    """A LOCAL cache miss is not "absent remotely": huggingface_hub raises LocalEntryNotFoundError
-    (a subclass of EntryNotFoundError on both majors) when it cannot reach the Hub, so telling it
-    apart from a real 404 is what keeps an offline load from dropping the prequant."""
+    """LocalEntryNotFoundError subclasses EntryNotFoundError but is not a real remote 404."""
     from huggingface_hub.errors import LocalEntryNotFoundError
 
     default_root = tmp_path / "default-hub"
@@ -1897,8 +1837,6 @@ def test_offline_revalidation_still_returns_the_other_root_copy(monkeypatch, tmp
 
 
 def test_with_no_fallback_name_a_404_keeps_the_other_root_copy(monkeypatch, tmp_path):
-    """Propagating the 404 only makes sense while another filename is left to try. With none, the
-    copy already located is still the best answer, so revalidation stays a bonus."""
     from huggingface_hub.errors import EntryNotFoundError
 
     default_root = tmp_path / "default-hub"
@@ -1924,9 +1862,7 @@ def test_with_no_fallback_name_a_404_keeps_the_other_root_copy(monkeypatch, tmp_
 
 
 def test_load_config_reads_the_same_cache_root_as_the_checkpoint(monkeypatch, tmp_path):
-    """load_config forwards cache_dir to hf_hub_download, so unpinned it reads huggingface_hub's
-    import-time constant. After a mid-session cache change that root may be gone or read-only, and
-    the raise is swallowed into a None return: the prequant is silently dropped."""
+    """Unpinned, load_config reads huggingface_hub's import-time cache root, which may be gone."""
     import torch
 
     from core.inference import diffusion_prequant as P
@@ -1973,9 +1909,6 @@ def test_load_config_reads_the_same_cache_root_as_the_checkpoint(monkeypatch, tm
 
 
 def test_the_config_follows_the_checkpoint_into_the_other_cache_root(monkeypatch, tmp_path):
-    """``_resolve_checkpoint_path`` can answer from huggingface_hub's import-time root while Unsloth
-    pins its live one, so a config pinned to the live root misses in exactly the cache-moved case
-    the checkpoint lookup just accepted -- silently, as the raise becomes a None return."""
     import torch
 
     from core.inference import diffusion_prequant as P
@@ -2040,7 +1973,6 @@ def test_the_config_follows_the_checkpoint_into_the_other_cache_root(monkeypatch
 
 
 def test_load_pads_the_small_m_linears_with_the_recorded_family(monkeypatch, tmp_path):
-    """Pre-quant load must pad the small-M linears using the family recorded in the checkpoint metadata."""
     from core.inference.diffusion_transformer_quant import exclude_tokens_for_scheme
 
     seen = {}
@@ -2063,8 +1995,6 @@ def test_load_pads_the_small_m_linears_with_the_recorded_family(monkeypatch, tmp
 
 
 def test_load_is_dropped_when_the_padding_cannot_be_proven(monkeypatch, tmp_path):
-    """If padding cannot be proven, drop the prequant and dense-quantise; never half-pad the model."""
-
     def _boom(
         transformer,
         scheme,
@@ -2080,7 +2010,7 @@ def test_load_is_dropped_when_the_padding_cannot_be_proven(monkeypatch, tmp_path
 
 
 def test_an_fp8_checkpoint_without_the_activation_floor_is_detected():
-    # pre-floor builds bake hp_value_lb=None (zero row -> scale 0 -> NaN); read the tensors
+    # Pre-floor builds bake hp_value_lb=None: a zero row gives scale 0, then NaN.
     floored = {"blocks.0.attn.to_q.weight": Float8Tensor(hp_value_lb = 1e-12)}
     unfloored = {"blocks.0.attn.to_q.weight": Float8Tensor(hp_value_lb = None)}
     assert pq._fp8_activation_floor_present(floored, None) is True
@@ -2090,7 +2020,7 @@ def test_an_fp8_checkpoint_without_the_activation_floor_is_detected():
 
 
 def test_an_fp8_checkpoint_without_the_floor_loads_with_the_runtime_floor(monkeypatch, tmp_path):
-    # the floor is not weight data, so a pre-floor artifact holds the exact runtime weights
+    # The floor is not weight data, so pre-floor artifacts hold the exact runtime weights.
     from core.inference.diffusion_transformer_quant import FP8_ACTIVATION_VALUE_LB
 
     ckpt = _good_ckpt(scheme = "fp8")
@@ -2218,7 +2148,7 @@ def test_a_policy_checkpoint_is_validated_end_to_end():
 
 
 def test_the_fp8_invariants_cover_the_fp8_half_of_a_policy_checkpoint():
-    # policy artifacts are declared nvfp4 but mostly Float8Tensor, so do not gate on scheme
+    # Policy artifacts are declared nvfp4 but are mostly Float8Tensor.
     logger = _Recorder()
     ckpt = {
         "format": pq.PREQUANT_FORMAT_POLICY,
@@ -2233,7 +2163,6 @@ def test_the_fp8_invariants_cover_the_fp8_half_of_a_policy_checkpoint():
     unfloored = dict(ckpt)
     unfloored["state_dict"] = dict(ckpt["state_dict"])
     unfloored["state_dict"]["layers.0.feed_forward.w1.weight"] = Float8Tensor(hp_value_lb = None)
-    # an unfloored fp8 half is restorable: the load writes the runtime floor in, so it validates
     assert pq._validate_checkpoint(unfloored, "nvfp4", base, logger) is True
     capped = Float8Tensor(hp_value_lb = None)
     capped.act_quant_kwargs.hp_value_ub = 1.0
@@ -2268,18 +2197,17 @@ def test_pinning_the_fp8_kernel_leaves_the_4_bit_weights_alone(monkeypatch):
 
 def test_nvfp4_has_no_pickle_requirements_because_it_is_never_unpickled():
     assert "nvfp4" not in pq._SCHEME_REQUIRED_GLOBALS
-    # fp8 / int8 keep their pickle requirements unchanged
     assert {"int8", "fp8", "mxfp8"} <= set(pq._SCHEME_REQUIRED_GLOBALS)
 
 
 def test_the_checkpoint_is_released_before_the_device_copy(monkeypatch, tmp_path):
-    """The CPU checkpoint must be unreferenced by the time ``.to(device)`` allocates (unified memory peak)."""
+    """The CPU checkpoint must be freed before .to(device) allocates (unified memory peak)."""
     import weakref
 
     seen: dict = {}
 
     class _StateDict(dict):
-        """A weak-referenceable state dict: plain dicts cannot be weakly referenced."""
+        """Plain dicts cannot be weakly referenced."""
 
     class _ReleaseProbe(_FakeTransformer):
         def load_state_dict(
@@ -2324,7 +2252,6 @@ def test_the_checkpoint_is_released_before_the_device_copy(monkeypatch, tmp_path
 
 
 def test_the_plan_only_commits_to_a_hosted_name_this_install_can_open(monkeypatch):
-    """The plan may commit to a hosted name only if this install can open it, not merely if it exists."""
     from core.inference.diffusion import DiffusionBackend
 
     class _Sibling:
@@ -2369,7 +2296,6 @@ def test_the_plan_only_commits_to_a_hosted_name_this_install_can_open(monkeypatc
 
 
 def test_the_runtime_resolver_applies_the_same_capability_filter_as_the_plan(monkeypatch):
-    """Plan and runtime must select the same artifact, or a second multi-GB download fails on it."""
     asked: list = []
 
     def _download(
@@ -2405,8 +2331,6 @@ def test_the_runtime_resolver_applies_the_same_capability_filter_as_the_plan(mon
 
 
 def test_a_cached_pickle_is_not_evidence_for_a_safetensors_artifact(monkeypatch):
-    """A cached legacy .pt must not count as evidence for a safetensors artifact, or planning drops
-    the dense shards and resolves neither file."""
     fam = DiffusionFamily(
         name = "probe-fam",
         pipeline_class = "ProbePipeline",
@@ -2427,7 +2351,6 @@ def test_a_cached_pickle_is_not_evidence_for_a_safetensors_artifact(monkeypatch)
             (v for k, v in cached.items() if names is None or k in names), None
         ),
     )
-    # a cached .pt is no evidence for the derived safetensors name
     cached["Probe-FP8.pt"] = "/cache/Probe-FP8.pt"
     assert pq.usable_prequant_source(fam, "fp8", base_repo = "probe/Probe") is None
     cached["Probe-FP8.safetensors"] = "/cache/Probe-FP8.safetensors"
@@ -2435,7 +2358,6 @@ def test_a_cached_pickle_is_not_evidence_for_a_safetensors_artifact(monkeypatch)
 
 
 def test_an_unreachable_hub_is_reported_as_itself_not_blamed_on_the_last_candidate(monkeypatch):
-    """An unreachable Hub must be reported as itself, not blamed on the last candidate name."""
     from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 
     asked: list = []
@@ -2472,7 +2394,6 @@ def test_an_unreachable_hub_is_reported_as_itself_not_blamed_on_the_last_candida
 
 
 def test_a_cached_name_this_install_cannot_open_is_not_a_cache_hit(monkeypatch, tmp_path):
-    """A cached file this install cannot open is not a hit, or the dense shards are dropped for nothing."""
     source = PrequantSource(
         kind = "repo",
         location = "org/hosted-fp8",
@@ -2487,7 +2408,6 @@ def test_a_cached_name_this_install_cannot_open_is_not_a_cache_hit(monkeypatch, 
     )
     assert pq.cached_checkpoint_path(source) == str(tmp_path / "st")
 
-    # the only cached name is unreadable by this install: a miss, so dense shards stay planned
     monkeypatch.setattr(
         pq,
         "restricted_prequant_load_supported",
@@ -2547,8 +2467,6 @@ def test_a_refused_prequant_repo_is_no_checkpoint_not_a_plan_failure(
 
 
 def test_a_transient_hub_error_still_fails_the_plan(monkeypatch):
-    """Only the repo-level refusal is "no checkpoint". A network error says nothing about the repo,
-    so it still propagates and the planner records it."""
     import huggingface_hub
 
     from core.inference.diffusion import DiffusionBackend
@@ -2562,8 +2480,7 @@ def test_a_transient_hub_error_still_fails_the_plan(monkeypatch):
 
 
 def _prefetch_backend(monkeypatch, *, cached, model_info):
-    """A backend whose dense-quant candidate is the hosted NVFP4 prequant, with the Hub answering
-    ``model_info``. Explicit nvfp4, so the auto-only cache gates do not decide it first."""
+    """Explicit nvfp4, so the auto-only cache gates do not decide first."""
     import types
 
     import huggingface_hub
@@ -2612,8 +2529,6 @@ _NVFP4_PREFETCH_KWARGS = {"transformer_quant": "nvfp4", "hf_token": "hf_user_tok
 
 
 def test_an_unreachable_prequant_does_not_suppress_the_dense_shards(monkeypatch):
-    """PREQUANT is chosen from the family table even when this user cannot read it, so the dense
-    shards must still be staged, not pulled ~25 GB inline."""
     from huggingface_hub import errors as hub_errors
 
     def _refuse(repo_id):
@@ -2628,8 +2543,6 @@ def test_an_unreachable_prequant_does_not_suppress_the_dense_shards(monkeypatch)
 
 
 def test_an_unreachable_prequant_is_carried_into_the_load(monkeypatch):
-    """begin_load hands these kwargs to load_pipeline, so the load sizes the scheme as the dense build
-    it will fall back to rather than as a checkpoint that will never arrive."""
     from huggingface_hub import errors as hub_errors
 
     def _refuse(repo_id):
@@ -2658,8 +2571,6 @@ def test_a_readable_prequant_is_not_marked_unreachable(monkeypatch):
 
 
 def test_local_only_treats_an_uncached_prequant_as_unreachable(monkeypatch):
-    """local_files_only forbids the loader from fetching the checkpoint, so a Hub listing that
-    names it must not keep the load sizing a packed artifact that will never arrive."""
     import types
 
     def _listing(repo_id):
@@ -2679,7 +2590,6 @@ def test_local_only_treats_an_uncached_prequant_as_unreachable(monkeypatch):
 
 
 def test_a_readable_prequant_still_drops_the_dense_shards(monkeypatch):
-    """Positive control: a repo that lists the checkpoint keeps the small download."""
     import types
 
     def _listing(repo_id):
@@ -2701,8 +2611,6 @@ def test_a_cached_prequant_drops_the_dense_shards_without_asking_the_hub(monkeyp
 
 
 def test_an_unanswerable_reachability_probe_keeps_the_prequant_verdict(monkeypatch):
-    """Offline or a Hub hiccup says nothing about access, so it must not widen a multi-GB pull."""
-
     def _offline(repo_id):
         raise ConnectionError("offline")
 
@@ -2711,8 +2619,7 @@ def test_an_unanswerable_reachability_probe_keeps_the_prequant_verdict(monkeypat
 
 
 def test_the_download_plan_probes_with_the_user_token():
-    """download_plan builds its own kwargs for the prefetch decision; without the token threaded in,
-    a user granted access to a private prequant reads as refused and stages the dense shards."""
+    """Without the token, a private prequant reads as refused and stages the dense shards."""
     import inspect
 
     from core.inference.diffusion import DiffusionBackend
@@ -2757,9 +2664,6 @@ def test_a_full_fingerprint_pass_is_remembered_per_unchanged_file(monkeypatch, t
     assert len(calls) == 5
 
 
-# ---- ComfyUI-format twins in the hosted chain ----
-
-
 def _own_names(names):
     from core.inference.diffusion_prequant import is_comfy_prequant_filename
     return tuple(n for n in names if not is_comfy_prequant_filename(n))
@@ -2798,9 +2702,7 @@ def _own_names(names):
 def test_image_families_resolve_the_comfy_twin_and_keep_every_old_name(
     monkeypatch, repo, family, scheme, env, own
 ):
-    """New builds also ask for ``<stem>-ComfyUI.safetensors``: AHEAD of the artifact for int8 (the twin holds the
-    same codes and scales), BEHIND it for fp8 (ComfyUI's per-tensor fp8 is a coarser rounding). Older builds never
-    ask for it, and the chain without it is exactly what the kill switch (and an older build) resolves."""
+    """The ComfyUI twin goes ahead of int8 (same codes), behind fp8 (coarser per-tensor rounding)."""
     from core.inference.diffusion_families import detect_family
     from core.inference.diffusion_prequant import COMFY_PREQUANT_ENV, comfy_prequant_filename
 
@@ -2815,7 +2717,6 @@ def test_image_families_resolve_the_comfy_twin_and_keep_every_old_name(
     assert old[0] == own
     if scheme == "int8":
         assert names[0] == twin
-        # every artifact gets its twin right ahead of its first container
         for name in old:
             other = comfy_prequant_filename(name)
             if other is not None and not name.endswith(".pt"):
@@ -2839,7 +2740,6 @@ def test_comfy_twin_names():
     assert (
         comfy_prequant_filename("Z-Image-Turbo-INT8.pt") == "Z-Image-Turbo-INT8-ComfyUI.safetensors"
     )
-    # the legacy names, nested paths and the twin itself have none
     assert comfy_prequant_filename("transformer_int8.pt") is None
     assert comfy_prequant_filename("text_encoders/x.safetensors") is None
     assert comfy_prequant_filename("A-FP8-ComfyUI.safetensors") is None
@@ -2859,7 +2759,6 @@ def test_comfy_twin_names():
         "A-FP8-ComfyUI.safetensors",
         "transformer_fp8.pt",
     ]
-    # a pickle-only chain still gets the twin ahead of it; a declared twin is not duplicated
     assert with_comfy_twins(["A-INT8.pt"]) == ["A-INT8-ComfyUI.safetensors", "A-INT8.pt"]
     assert with_comfy_twins(["A-INT8-ComfyUI.safetensors", "A-INT8.safetensors"]) == [
         "A-INT8-ComfyUI.safetensors",
@@ -2868,7 +2767,7 @@ def test_comfy_twin_names():
 
 
 def test_video_families_get_no_comfy_twin():
-    """Only the image denoiser loader reads the ComfyUI layout; video chains are unchanged."""
+    """Only the image denoiser loader reads the ComfyUI layout."""
     from core.inference.diffusion_prequant import is_comfy_prequant_filename
     from core.inference.video_families import _FAMILIES as VIDEO_FAMILIES
 

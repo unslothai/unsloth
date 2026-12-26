@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The compiled-cache clear acts on the directory unsloth_zoo.compiler writes to and nothing else:
-UNSLOTH_COMPILE_LOCATION when set, else unsloth_compiled_cache in the CWD. Never the shared temp dir the compiler
-falls back to past an unusable location: anyone on the machine can create or link that name."""
+"""Never clear the shared temp fallback: anyone on the machine can create or link it."""
 
 import os
 import tempfile
@@ -25,7 +23,6 @@ def _write(path: Path, text: str = "x = 1\n") -> Path:
 
 @pytest.fixture
 def launch(tmp_path, monkeypatch):
-    """A launch folder holding a same-named directory, and no source-tree candidates in play."""
     folder = tmp_path / "launch"
     folder.mkdir()
     monkeypatch.chdir(folder)
@@ -85,7 +82,6 @@ def test_without_the_variable_the_launch_folder_is_the_cache(launch):
 
     cache_cleanup.clear_unsloth_compiled_cache(preserve_patterns = ["Unsloth*Trainer.py"])
 
-    # Not ours by construction, so only what the compiler generated goes.
     assert not (cwd_cache / MODULE).exists()
     assert (cwd_cache / "notes.txt").is_file()
 
@@ -104,7 +100,7 @@ def test_a_relative_location_is_taken_against_the_cwd(tmp_path, monkeypatch, lau
 
 
 def _blocked(tmp_path, monkeypatch) -> Path:
-    """A location os.makedirs cannot create, so the compiler would write to <tempdir>/ucc instead."""
+    """os.makedirs cannot create this, so the compiler would use <tempdir>/ucc."""
     blocker = _write(tmp_path / "not_a_dir")
     monkeypatch.setenv("UNSLOTH_COMPILE_LOCATION", str(blocker / "ucc"))
     return tmp_path / "tmp" / "ucc"
@@ -114,7 +110,6 @@ def _blocked(tmp_path, monkeypatch) -> Path:
 def test_an_uncreatable_location_never_adopts_the_shared_temp_dir(
     tmp_path, monkeypatch, launch, preserve
 ):
-    """<tempdir>/<leaf> is a name every user and install on the machine shares, so nothing there is provably ours."""
     fallback = _blocked(tmp_path, monkeypatch)
     _write(fallback / cache_cleanup.CACHE_MARKER, "")
     _write(fallback / MODULE)
@@ -181,7 +176,7 @@ def test_a_creatable_location_never_reaches_the_temp_dir(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize("value", ["~/ucc", " ucc_padded "])
 def test_the_location_is_taken_verbatim_like_the_compiler(tmp_path, monkeypatch, launch, value):
-    """os.makedirs neither expands ``~`` nor strips spaces, so the compiler writes to <cwd>/~/ucc."""
+    """os.makedirs neither expands ~ nor strips spaces, so the location is verbatim."""
     home = tmp_path / "home_dir"
     _write(home / "ucc" / MODULE)
     monkeypatch.setenv("HOME", str(home))
@@ -190,6 +185,6 @@ def test_the_location_is_taken_verbatim_like_the_compiler(tmp_path, monkeypatch,
 
     dirs = cache_cleanup._configured_cache_dirs()
     assert dirs == [Path.cwd() / value]
-    # Absolute, so the Settings purge gate and its ``expanduser`` see the folder the compiler writes to.
+    # Absolute, so the Settings purge gate's expanduser sees the compiler's folder.
     assert all(d.is_absolute() for d in dirs)
     assert str(dirs[0]) in cache_cleanup._trusted_cache_paths()

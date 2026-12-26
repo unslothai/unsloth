@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Q4NX folders converted on the Export page, listed and registered with FastFlowLM as local models.
-
-FastFlowLM 1.0.12 only runs tags from its model_list.json (FLM_CONFIG_PATH overrides the file), and
-reads a tag's files from FLM_MODEL_PATH/<model_path>/<name>. A converted folder is registered by
-linking its files into such a folder next to the base model's config.json, under a tag whose entry
-is the base's with xclbin_folder naming the base's kernels. The export folder is never written to.
-"""
+"""Registers converted Q4NX folders with FastFlowLM 1.0.12, which only runs tags from its model_list.json."""
 
 from __future__ import annotations
 
@@ -35,7 +29,7 @@ VISION_FILES = ("vision_weight.q4nx", "vision_weights.q4nx")
 # A pull of a local tag must fail rather than overwrite linked files; .invalid never resolves.
 _UNREACHABLE_URL = "https://unsloth-local.invalid/q4nx"
 _MAX_DEPTH = 4
-# Where a GGUF export with Q4NX on writes the conversion, under its save folder (export.py).
+# Must match the subfolder export.py writes the conversion to.
 EXPORT_SUBFOLDER = "npu-q4nx"
 
 # (layers, hidden size, experts) -> the FastFlowLM 1.0.12 tag whose kernels and config.json run it.
@@ -105,7 +99,6 @@ class LocalQ4nx:
 
     @property
     def stamp(self) -> str:
-        """Changes when the folder is converted again, so a hidden row comes back with new weights."""
         return weights_stamp(self.folder)
 
 
@@ -118,7 +111,6 @@ def weights_stamp(folder: Path) -> str:
 
 
 def stamp_is_current(stamp: str) -> bool:
-    """Whether the weights a stamp names are still the ones in its folder."""
     folder = stamp.split("|", 1)[0]
     return bool(folder) and weights_stamp(Path(folder)) == stamp
 
@@ -135,7 +127,6 @@ _FAMILY = re.compile(r"local-[a-z0-9.-]{1,40}-[0-9a-f]{8}")
 
 
 def is_family(name: str) -> bool:
-    """A family LocalQ4nx.family generates; anything else is never matched against folders."""
     return bool(_FAMILY.fullmatch(name or ""))
 
 
@@ -178,7 +169,7 @@ def base_of(folder: Path) -> Optional[str]:
 
 
 def _own_file(path: Path) -> bool:
-    """A plain file inside the acting account: a link could hand over another account's weights."""
+    """A link could hand over another account's weights."""
     from utils.paths.storage_roots import within_account
 
     # Not is_file(): Python 3.14 reads a denied file as missing; PermissionError skips the folder.
@@ -211,7 +202,6 @@ def _describe(folder: Path, root: Path) -> LocalQ4nx:
     try:
         display = folder.relative_to(root).as_posix()
     except ValueError:
-        # Saved outside the exports root: the full path, so same-named folders stay apart.
         display = folder.as_posix()
     return LocalQ4nx(
         folder = folder,
@@ -224,7 +214,6 @@ def _describe(folder: Path, root: Path) -> LocalQ4nx:
 
 
 def find_local_models(root: Path) -> list[LocalQ4nx]:
-    """Folders under root holding a model.q4nx, without following links out of it."""
     from utils.paths.storage_roots import within_account
 
     found: list[LocalQ4nx] = []
@@ -258,16 +247,12 @@ def _is_junction(path: Path) -> bool:
 
 
 def account_local_models() -> list[LocalQ4nx]:
-    """The acting account's converted folders; another account's exports root is never read.
-
-    Also lists registered folders that hold a model.q4nx themselves: a conversion saved
-    outside the exports root, or deeper than the walk reaches, is registered there.
-    """
+    """Never reads another account's exports root."""
     from utils.paths.storage_roots import exports_root, within_account
 
     found = find_local_models(exports_root())
     seen = {os.path.normcase(str(model.folder.resolve())) for model in found}
-    # A GGUF export with Q4NX on registers its save folder; the conversion sits in npu-q4nx under it.
+    # A GGUF export registers its save folder; with Q4NX on, the conversion sits in npu-q4nx under it.
     candidates = (c for f in _registered_folders() for c in (f, f / EXPORT_SUBFOLDER))
     for folder in candidates:
         try:
@@ -295,9 +280,7 @@ def _registered_folders() -> list[Path]:
 
 
 def hidden_in_exports(folder: Path) -> bool:
-    """Inside the exports root but out of find_local_models' reach (too deep, or under a dot folder)."""
     from utils.paths.storage_roots import exports_root
-
     try:
         rel = folder.resolve().relative_to(exports_root().resolve())
     except ValueError:
@@ -306,7 +289,6 @@ def hidden_in_exports(folder: Path) -> bool:
 
 
 def find_flm_list(flm_binary: Path) -> Optional[Path]:
-    """The model_list.json FastFlowLM itself would read when FLM_CONFIG_PATH is unset."""
     for candidate in (
         flm_binary.parent / "model_list.json",
         flm_binary.parent.parent / "share" / "flm" / "model_list.json",
@@ -333,7 +315,6 @@ def _same_copy(source: Path, target: Path) -> bool:
 
 
 def link_files(model: LocalQ4nx, staged: Path) -> None:
-    """Hard links where the volume allows (no copy of the weights), else copies."""
     staged.mkdir(parents = True, exist_ok = True)
     keep = set(model.files) | {"config.json"}
     for child in staged.iterdir():
@@ -388,8 +369,7 @@ def local_entry(
             "files": ["config.json", *model.files],
             "vlm": model.vision,
             "label": labels,
-            # "size" stays the base's: engines key behaviour off it (Qwen3.5 enables tools above 0.8B).
-            # The engine finds its kernels by this folder name; the base's are the ones that fit.
+            # Keep the base's "size", as engines key behaviour off it; xclbin_folder names the base's kernels.
             "xclbin_folder": base.get("xclbin_folder") or base["name"],
         }
     )

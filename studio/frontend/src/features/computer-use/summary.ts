@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A computer call in words for its card: the user approves what they can read, not JSON. */
-
 export const COMPUTER_USE_TOOL = "computer";
 
 type Raw = Record<string, unknown>;
@@ -15,7 +13,7 @@ const num = (value: unknown): string =>
 
 const given = (value: unknown) => value !== undefined && value !== null && value !== "";
 
-// x and y first, as the server reads them, so the card names the point that is clicked.
+// x and y win over coordinate, as on the server.
 function point(raw: Raw, prefix = ""): string {
   const [x, y] = [raw[`${prefix}x`], raw[`${prefix}y`]];
   const pair = raw.coordinate ?? raw.coordinates;
@@ -25,22 +23,51 @@ function point(raw: Raw, prefix = ""): string {
   return `(${num(x)}, ${num(y)})`;
 }
 
-// The server's rule: a list holding any "a+b" is one shortcut per item, else one chord.
+function dragSaid(raw: Raw): string {
+  const pair = raw.coordinate ?? raw.coordinates;
+  if (!given(pair) || given(raw.to_x) || given(raw.to_y)) return `Drag from ${point(raw)} to ${point(raw, "to_")}`;
+  let start = "the pointer";
+  if (given(raw.x) && given(raw.y)) start = point(raw);
+  else if (given(raw.start_coordinate)) start = point({ coordinate: raw.start_coordinate });
+  return `Drag from ${start} to ${point({ coordinate: pair })}`;
+}
+
+const MODIFIER = /^([lr]?(ctrl|control|shift|alt)|(control|shift|alt|super)_[lr]|ctl|opt|option|cmd|command|super|win|windows|meta|os)$/i;
+
+// Modifiers in a click's `text` are held keys; the server ignores other text.
+function holding(raw: Raw): string {
+  const held = text(raw.text).trim();
+  const holds = given(raw.coordinate) && held !== "" && held.split("+").every((name) => MODIFIER.test(name));
+  return holds ? ` holding ${held}` : "";
+}
+
+// Server rule: a list holding any "a+b" is one shortcut per item.
 function keysText(keys: unknown): string {
   if (Array.isArray(keys)) {
     const names = keys.filter((key) => key !== null && key !== undefined && String(key) !== "").map(String);
     return names.some((name) => name.includes("+") && name !== "+") ? names.join(", then ") : names.join("+");
   }
   const written = text(keys);
-  return written === " " ? "space" : written.trim().split(/\s+/).join(", then ");
+  if (written === " ") return "space";
+  if (written.trimStart().startsWith("[")) {
+    try {
+      const listed: unknown = JSON.parse(written);
+      if (Array.isArray(listed)) return keysText(listed);
+    } catch {
+      // Shown as written.
+    }
+  }
+  const words = written.trim().split(/\s+/);
+  const isChord =
+    !written.includes("+") && words.slice(0, -1).every((word) => MODIFIER.test(word)) && !MODIFIER.test(words[words.length - 1]);
+  return words.join(isChord ? "+" : ", then ");
 }
 
 const isNumber = (value: unknown) => num(value) !== "?";
 
-// A point the card prints as written; a box or a bad value keeps the call shown as sent.
 function pointSaid(raw: Raw): boolean {
   const pair = raw.coordinate ?? raw.coordinates;
-  if (pair !== undefined && !(given(raw.x) && given(raw.y))) {
+  if (pair !== undefined && !(given(raw.x) && given(raw.y) && given(raw.to_x))) {
     return Array.isArray(pair) && pair.length === 2 && pair.every(isNumber);
   }
   return [raw.x, raw.y, raw.to_x, raw.to_y].every((value) => value === undefined || isNumber(value));
@@ -54,24 +81,25 @@ function one(raw: Raw): string {
     case "zoom":
       return "Look closer at part of the screen";
     case "click":
-    case "left_click":
       return `Click at ${point(raw)}`;
+    case "left_click":
+      return `Click at ${point(raw)}${holding(raw)}`;
     case "double_click":
-      return `Double-click at ${point(raw)}`;
+      return `Double-click at ${point(raw)}${holding(raw)}`;
     case "right_click":
-      return `Right-click at ${point(raw)}`;
+      return `Right-click at ${point(raw)}${holding(raw)}`;
     case "move":
     case "mouse_move":
       return `Move the pointer to ${point(raw)}`;
     case "drag":
     case "left_click_drag":
-      return `Drag from ${point(raw)} to ${point(raw, "to_")}`;
+      return dragSaid(raw);
     case "scroll": {
       const direction = text(raw.direction || raw.scroll_direction) || "down";
       return `Scroll ${direction}${"x" in raw || "coordinate" in raw ? ` at ${point(raw)}` : ""}`;
     }
     case "type": {
-      // The server's rule: one trailing line end is an Enter, so the card names it.
+      // Server rule: one trailing line end is Enter.
       let typed = text(raw.text ?? raw.content).replace(/\r\n?/g, "\n");
       let submit = raw.submit === true || raw.press_enter === true;
       if (typed.endsWith("\n") && !typed.slice(0, -1).includes("\n")) {
@@ -105,7 +133,7 @@ function parseCall(argsText: string | undefined): Raw | null {
 
 const WHY_CHARS = 80;
 
-/** The model's own claim, so a card waiting on Allow shows the steps instead. */
+/** The why is the model's claim; a card awaiting Allow shows steps instead. */
 export function computerCallWhy(argsText: string | undefined): string {
   const why = text(parseCall(argsText)?.why).replace(/\s+/g, " ").trim();
   return why.length > WHY_CHARS ? `${why.slice(0, WHY_CHARS - 1)}…` : why;
@@ -120,14 +148,13 @@ export function describeComputerCall(argsText: string | undefined): string[] {
   return [...first, ...rest].map(one);
 }
 
-// A call carrying any other field is not fully said by its summary.
 const SAID = new Set([
   "action", "type", "x", "y", "to_x", "to_y", "coordinate", "coordinates", "text", "submit", "keys", "key",
   "direction", "scroll_direction", "name", "why", "then", "actions", "steps", "seconds", "amount", "region",
   "display",
 ]);
 
-/** When false the card also shows the call as sent: what is approved is never less than what runs. */
+/** When false, show the raw call: approval must cover all that runs. */
 export function computerCallFullySaid(argsText: string | undefined): boolean {
   const raw = parseCall(argsText);
   if (!raw) return false;
@@ -141,7 +168,7 @@ export function computerCallFullySaid(argsText: string | undefined): boolean {
       !Array.isArray(item) &&
       Object.keys(item).every((key) => SAID.has(key)) &&
       pointSaid(item as Raw) &&
-      // An action the summary has no words for. A bare wrapper around a chain is not one.
+      !(/_click$/i.test(text((item as Raw).action)) && given((item as Raw).text) && !holding(item as Raw)) &&
       (isWrapper(item as Raw) || !one(item as Raw).startsWith("Do: ")),
   );
 }
@@ -168,7 +195,6 @@ export function computerUseAsk(value: unknown): ComputerUseAsk | undefined {
   return { risks: strings(risks), apps: strings(apps) };
 }
 
-/** null for a risky call or one opening several apps: those are answered for this time only. */
 export function alwaysAllowableApp(ask: ComputerUseAsk | undefined): string | null {
   return ask && ask.risks.length === 0 && ask.apps.length === 1 ? ask.apps[0] : null;
 }

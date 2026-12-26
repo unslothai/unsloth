@@ -14,6 +14,11 @@ import torch
 import torch.nn.functional as F
 from torch.autograd.graph import saved_tensors_hooks
 
+try:
+    from ..kernels import dequant_cache as _dequant_cache
+except ImportError:
+    _dequant_cache = types.SimpleNamespace(KEEPING = [False])
+
 
 def _causal_depthwise_conv(
     x,
@@ -126,7 +131,7 @@ def conv_self_check(device, dtype):
     if key not in _CONV_OK:
         _CONV_OK[key] = False
         try:
-            # Own hooks: a non-reentrant checkpoint's would pack the check's tensors (see _fla_ops).
+            # Own hooks: a non-reentrant checkpoint's would pack the check's tensors.
             with (
                 torch.inference_mode(False),
                 torch.enable_grad(),
@@ -166,11 +171,7 @@ def _check_inputs(make_inputs):
 
 
 def _fla_ops(make_inputs, packed = False):
-    """fla's (fwd, bwd, l2norm_fwd, l2norm_bwd) once the opaque op matched fla's own Function on
-    the first real layer's inputs, else False. Checked on real shapes and run through fla's
-    Function first, so its pinned autotune configs are the ones the stock path would pick.
-
-    fla autotunes the first layout checked, so packed goes first; dense waits."""
+    """Runs fla's Function first on real shapes, so fla pins the autotune configs the stock path would pick."""
     global _FLA
     if _FLA is None:
         _FLA = False
@@ -195,7 +196,7 @@ def _fla_ops(make_inputs, packed = False):
                 else:
                     _DENSE[0] = bool(_self_check(*inputs))
                     _FLA = fns if _DENSE[0] else False
-                    # Packed (padding-free) batches: B = 1 plus cu_seqlens, checked the same way.
+                    # Packed (padding-free) batches: B = 1 plus cu_seqlens.
                     _VARLEN[0] = bool(_FLA) and _self_check_varlen(*inputs)
         except torch.OutOfMemoryError:
             # Transient: check again on the next call instead of keeping the slow path.
@@ -237,7 +238,7 @@ def varlen_ok() -> bool:
     return _VARLEN[0]
 
 
-# inspect.signature costs ~12 us, otherwise paid on every packed fwd / bwd / recompute call.
+# inspect.signature is slow and would run on every packed fwd / bwd / recompute call.
 @functools.lru_cache(maxsize = None)
 def _takes_chunk_indices(fn):
     return "chunk_indices" in inspect.signature(fn).parameters
@@ -266,7 +267,7 @@ def _chunk_meta(q, k, v, g):
     )
 
 
-# Inductor/AOTAutograd disk caches key on the op name, not its fake: rename on every fake meta change (_v2: A per value head).
+# Inductor/AOTAutograd disk caches key on the op name: rename the op on every fake meta change.
 try:
 
     @torch.library.custom_op("unsloth::qwen3_5_gdn_chunk_v2", mutates_args = ())
@@ -287,6 +288,17 @@ try:
         torch.Tensor,
         torch.Tensor,
     ]:
+        kept = (
+            None
+            if not _dequant_cache.KEEPING[0]
+            else _dequant_cache._KEPT.take(
+                "linear_attention",
+                [tuple(v.shape)] + [tuple(shape) for shape, _ in _chunk_meta(q, k, v, g)],
+                q.dtype,
+            )
+        )
+        if kept is not None:
+            return tuple(t.read() for t in kept)
         fwd, _, l2_fwd, _ = _FLA
         q, k, v, g, beta = (t.contiguous() for t in (q, k, v, g, beta))
         with torch.cuda.device(q.device):
@@ -306,7 +318,10 @@ try:
             )
             g_cum, o, A = res[0], res[1], res[2]
         # Fake metas are contiguous; keep the real outputs the same.
-        return tuple(t.contiguous() for t in (o.to(q.dtype), qn, q_rstd, kn, k_rstd, g_cum, A))
+        out = tuple(t.contiguous() for t in (o.to(q.dtype), qn, q_rstd, kn, k_rstd, g_cum, A))
+        if _dequant_cache.KEEPING[0]:
+            _dequant_cache._KEPT.keep("linear_attention", out)
+        return out
 
     @_gdn_chunk.register_fake
     def _gdn_chunk_fake(
@@ -402,10 +417,7 @@ except Exception:
     _gdn_chunk = None
 
 
-# float32 on ROCm gfx11, where fla's float32 kernels fault: the callable the block adapter wrapped (zoo's
-# pure-torch path, behind torch.compiler.disable) runs inside an opaque op, so a compiled block keeps one
-# graph (fullgraph=True works) and packed rows' Python document loop never meets the tracer.
-# The op is registered once per process; a re-imported module must share its callables.
+# fla's float32 kernels fault on ROCm gfx11, so zoo's pure-torch path runs inside an opaque op.
 _FP32_FNS = sys.modules.setdefault(
     "unsloth._gdn_fp32_registry", types.ModuleType("unsloth._gdn_fp32_registry")
 ).__dict__.setdefault("fns", [])
@@ -444,8 +456,7 @@ def _edge_outputs():
 
 
 def _autograd_inside_op():
-    # A custom op's body runs with the autograd keys (and, in a compiled graph's runtime, several more)
-    # excluded; recording a graph needs an eager dispatch state back. Autocast stays as it was.
+    # A custom op's body excludes the autograd keys; recording a graph needs an eager dispatch state back.
     import contextlib
 
     C = torch._C
@@ -477,14 +488,11 @@ try:
         if not keep:
             with torch.no_grad():
                 return _fp32_scan(fn_id, q, k, v, g, beta, cu_seqlens).contiguous()
-        # Training: record the torch path's autograd graph once and hang it on the output, which the
-        # backward receives; it then costs what the eager call did, with no second forward.
+        # Record the autograd graph once and hang it on the output, so backward needs no second forward.
         ins = [t.detach().requires_grad_() for t in (q, k, v, g, beta)]
         with _autograd_inside_op():
             ref = _fp32_scan(fn_id, *ins, cu_seqlens)
-        # The backward's saved output may be a new tensor object over the same storage, so the graph
-        # hangs on the storage. Keeping only ref's gradient edge returns ref's own buffer: no copy, and
-        # no reference cycle. Without edge outputs (torch < 2.5) a copy breaks the cycle instead.
+        # Backward may get a new tensor object over the same storage, so the graph hangs on the storage.
         if _edge_outputs() and ref._base is None and ref.is_contiguous():
             out = ref.detach()
             handle = torch.autograd.graph.get_gradient_edge(ref)

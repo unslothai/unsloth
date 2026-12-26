@@ -36,7 +36,6 @@ export async function validateHfToken(
     retry_after_seconds?: number | null;
   };
   const status = body.status ?? "unavailable";
-  // A cached "valid" may predate revocation, so it never clears a refusal a real read saw.
   return {
     status,
     retryAfterSeconds: body.retry_after_seconds ?? null,

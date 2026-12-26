@@ -18,18 +18,16 @@ STREAM_CALL_NAME = all(
 
 STREAM_PIPE_CALLS = os.environ.get("UNSLOTH_STUDIO_STREAM_PIPE_CALLS", "1").strip() != "0"
 
-# Only streams led by literal DeepSeek output tags or Granite's pipe tag.
-# Any other angle tag, bracket signal, bare Gemma call or mask ends this shortcut.
+# Only streams led by DeepSeek output tags or Granite's pipe tag take this shortcut.
 _PIPE_TEXT = ("<｜tool▁output", "<|tool_call|>")
 _PIPE_OTHER = re.compile(r"<(?!｜tool▁output|\|tool_call\|>)|\[/?[TA]|call(?<!\wcall)|\ue000")
 
 
 def pipe_text_until(checked: int, text: str) -> int:
-    """Return the clean prefix length, or -1 to stay on the ordinary strip path."""
+    """Returns the clean prefix length, or -1 for the ordinary strip path."""
     if not checked and not text.startswith(_PIPE_TEXT):
         return 0 if any(tag.startswith(text) for tag in _PIPE_TEXT) else -1
-    # Three characters cover a split 'call'. An incomplete pipe tag keeps
-    # its own start in range and takes the normal strip until disambiguated.
+    # Three characters cover a split 'call'.
     match = _PIPE_OTHER.search(text, max(0, checked - 3))
     if match is None:
         return len(text)
@@ -48,7 +46,7 @@ _MENTION_WORD_ARGS_RE = re.compile(r"(?<=[\w-])\[ARGS\]")
 _SETTLED_OPENER_RE = re.compile(
     r"<tool_call[>|]|<\|tool_call|<function=|\[/?TOOL_CALLS\]|[\w-]\[ARGS\]|<minimax:tool_call>"
 )
-# Each ``mention_clean_fast`` check needs one of these substrings in the slice; add one here for a new check.
+# Every new ``mention_clean_fast`` check needs its trigger here.
 _MENTION_TRIGGER_CHARS = ("<", "[", "\ue000", "call")
 
 _MENTION_EXACT_LITERALS = (
@@ -89,7 +87,7 @@ def _name_can_affect_gemma_strip(name: str, enabled_tool_names) -> bool:
 
 
 def _scan_calls(pattern, text: str, pos: int, enabled_tool_names) -> tuple[bool, int, int]:
-    """``(hit, pending_start or -1, pos)``; a match ending at the buffer end may still grow a name."""
+    """A match ending at the buffer end may still grow a name."""
     m = pattern.search(text, pos)
     while m is not None:
         if m.end() == len(text):
@@ -115,7 +113,7 @@ def mention_clean_fast(
     text: str, start: int, enabled_tool_names, *, overlap: int, function_pos
 ) -> tuple[bool, int]:
     if start >= 0 and len(text) - start <= 4 * overlap:
-        # Bounded tail with no trigger char: clean, and a partial trailing ``call`` stays inside the overlap.
+        # A partial trailing ``call`` stays inside the overlap.
         tail = text[start:]
         if not any(c in tail for c in _MENTION_TRIGGER_CHARS):
             return True, max(start, len(text) - overlap)
@@ -125,7 +123,7 @@ def mention_clean_fast(
         return False, -1
     if function_pos(text, start) >= 0:
         return False, -1
-    # Any NAME[ARGS] counts, promotable or not: the full strip reads it as a call span and strips mentions inside.
+    # The full strip reads any NAME[ARGS] as a call span, promotable or not.
     if _MENTION_WORD_ARGS_RE.search(text, start) is not None:
         return False, -1
 
@@ -139,7 +137,7 @@ def mention_clean_fast(
 
 
 class MentionFloor:
-    """Lines before ``floor`` are settled (no call opener once mentions are blanked), so later spans stay put; an opener sets ``usable`` False."""
+    """Lines before ``floor`` are settled, so later spans stay put."""
 
     __slots__ = ("floor", "usable", "spans", "settled_spans", "settled_end")
 
