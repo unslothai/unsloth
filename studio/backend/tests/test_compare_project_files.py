@@ -4,10 +4,11 @@
 import os
 from pathlib import Path
 
+import httpx
 import pytest
 from auth import authentication, policy
 from auth import storage as auth_storage
-from core.inference import file_history, tools
+from core.inference import file_history, remote_unsloth, tool_tasks, tools
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from routes import inference
@@ -72,9 +73,10 @@ class Project:
         self,
         name,
         chat = None,
+        project = "p1",
     ):
         params = {
-            "session_id": "project-p1@0",
+            "session_id": f"project-{project}@0",
             "filename": name,
             **({"chat": chat} if chat else {}),
         }
@@ -153,6 +155,47 @@ def test_each_side_reads_what_it_wrote(project, workdir):
     assert project.read("notes/page.html").status_code == 404
 
 
+def test_a_side_that_wrote_the_same_text_as_the_other_keeps_it(project):
+    folder = project.add("p1")
+
+    def write(side, text):
+        project.run(side, "python", code = f"open('page.html', 'w').write({text!r})")
+
+    write("left", "draft")
+    write("right", "final")
+    write("left", "final")
+    assert project.read("page.html", "left").text == "final"
+    turn = f"turn-{project.turns}"
+    walk = tools._history_walk
+    assert not file_history.store().rewind("left", [turn], walk).has_changes
+
+    write("right", "later")
+    file_history.store().delete_chat("right")
+    file_history.close_store(file_history.store().root)
+    assert (folder / "page.html").read_text(encoding = "utf-8") == "later"
+    assert project.read("page.html", "left").text == "final"
+
+
+def test_a_side_keeps_what_it_wrote_beside_the_others_server(project, monkeypatch):
+    monkeypatch.setattr(tool_tasks, "EXPLICIT_GRACE_S", 0.5)
+    project.add("p1")
+    project.edit("left", "page.html", "left")
+    file_history.set_turn("left", "serve")
+    server = {"code": "import time; time.sleep(120)", "background": True}
+    where = {"session_id": "project-p1", "thread_id": "left", "timeout": 120}
+    tools.execute_tool("python", server, background_tasks = True, **where)
+    [task] = [task for task in tool_tasks.thread_tasks("left") if task.running()]
+    try:
+        project.run("right", "python", code = "open('page.html', 'w').write('right')")
+    finally:
+        task.stop("user")
+        assert task.done.wait(30)
+    assert project.read("page.html", "left").text == "left"
+    project.edit("left", "page.html", "left again", old = "right")
+    assert project.read("page.html", "left").text == "left again"
+    assert project.read("page.html", "right").text == "right"
+
+
 def test_a_download_gives_the_sides_own_file(project):
     project.add("p1")
     project.edit("left", "page.html", "left\n")
@@ -178,6 +221,40 @@ def test_a_version_that_was_not_kept_is_told_apart(project, monkeypatch):
         assert got.text == "right,1,2,3,4\n"
         assert ("x-unsloth-file-changed" in got.headers) is changed
         assert project.link("data.csv", side).json()["changed"] is changed
+
+
+def test_a_version_a_connected_unsloth_did_not_keep_is_told_apart(project, monkeypatch):
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 8)
+    project.add("p1")
+    project.add("here")
+    project.edit("left", "chart.png", "left,1,2,3,4")
+    project.edit("right", "chart.png", "right", old = "left")
+    asked = []
+
+    def peer(request):
+        asked.append(request.method)
+        params = {**request.url.params, "session": "project-p1@0"}
+        headers = {remote_unsloth.PEER_LOOKUP_HEADER: "1"}
+        got = project.client.request(
+            request.method, request.url.path, params = params, headers = headers
+        )
+        return httpx.Response(got.status_code, headers = got.headers, content = got.content)
+
+    http = httpx.AsyncClient(transport = httpx.MockTransport(peer))
+    monkeypatch.setattr(inference, "_external_http_client", lambda: http)
+    monkeypatch.setattr(inference, "_caller_may_use_saved_key", lambda *_: True)
+    monkeypatch.setattr(remote_unsloth, "_remote_sessions", {})
+    account = inference.current_account_id()
+    remote_unsloth.remember_session("project-here", account, "http://peer", {})
+    for side, changed in (("left", True), ("right", False)):
+        got = project.read("chart.png", side, project = "here")
+        assert got.text == "right,1,2,3,4"
+        assert ("x-unsloth-file-changed" in got.headers) is changed
+        link = project.link("chart.png", side, project = "here").json()
+        assert link["changed"] is changed
+        path = f"{FILES}/project-here@0/chart.png?chat={side}&download_token={link['token']}"
+        assert project.client.get(path).text == "right,1,2,3,4"
+    assert asked == ["GET", "HEAD", "GET"] * 2
 
 
 def test_a_side_reads_only_its_own_project(project, tmp_path, monkeypatch):

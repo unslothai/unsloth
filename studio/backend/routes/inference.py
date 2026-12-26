@@ -45299,6 +45299,11 @@ async def create_sandbox_download_link(
         plain, _ = await run_in_threadpool(split_folder_session, session_id)
         if exc.status_code != 404 or not remote_unsloth.ran_remotely(plain, current_account_id()):
             raise
+        if chat:
+            found = await remote_unsloth.fetch_remote_sandbox_file(
+                _external_http_client(), plain, filename, current_account_id(), chat, "HEAD"
+            )
+            changed = found is not None and found[1]
     target = media_link_target(_sandbox_download_id(session_id, filename, chat))
     payload = f"{target}.{int(time.time()) + _SANDBOX_DOWNLOAD_TTL}"
     return JSONResponse(
@@ -45393,9 +45398,10 @@ async def serve_sandbox_file(
                 _external_http_client(), plain, filename, current_account_id(), chat
             )
 
-        body = await (_fetch_remote() if account is None else arun_as(account, _fetch_remote()))
-        if body is None:
+        found = await (_fetch_remote() if account is None else arun_as(account, _fetch_remote()))
+        if found is None:
             raise
+        body, changed = found
         handle, size = None, len(body)
     head_only = getattr(request, "method", "GET").upper() == "HEAD"
     if head_only and handle is not None:
@@ -45418,7 +45424,7 @@ async def serve_sandbox_file(
         )
 
     if changed:
-        headers["X-Unsloth-File-Changed"] = "1"
+        headers[remote_unsloth.FILE_CHANGED_HEADER] = "1"
     headers["Content-Length"] = str(size)
     if head_only:
         return Response(status_code = 200, media_type = media_type, headers = headers)

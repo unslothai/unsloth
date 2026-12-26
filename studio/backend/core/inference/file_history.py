@@ -81,6 +81,10 @@ CREATE TABLE IF NOT EXISTS file_versions(
   PRIMARY KEY(checkpoint_id, rel_path));
 CREATE INDEX IF NOT EXISTS fv_before ON file_versions(before_blob);
 CREATE INDEX IF NOT EXISTS fv_after ON file_versions(after_blob);
+CREATE TABLE IF NOT EXISTS rewrites(
+  checkpoint_id INTEGER NOT NULL REFERENCES checkpoints(id) ON DELETE CASCADE,
+  rel_path TEXT NOT NULL, blob TEXT NOT NULL, PRIMARY KEY(checkpoint_id, rel_path));
+CREATE INDEX IF NOT EXISTS rw_blob ON rewrites(blob);
 CREATE TABLE IF NOT EXISTS workdir_state(
   workdir TEXT NOT NULL, rel_path TEXT NOT NULL, mtime_ns INTEGER, size INTEGER, digest TEXT,
   kind TEXT NOT NULL, blob TEXT, mode INTEGER, PRIMARY KEY(workdir, rel_path));
@@ -383,10 +387,12 @@ class FileHistory:
         paths: Optional[set] = None,
         complete: bool = True,
         budget: Optional[list] = None,
+        rewritten: Optional[dict] = None,
     ) -> dict:
         """Bring the known state up to ``snap``: rel -> (old, new), either side None when absent.
         ``paths`` limits the sync to those names (edit_file knows its one file); ``complete`` says
-        whether a name missing from ``snap`` is really gone (a capped walk cannot say so)."""
+        whether a name missing from ``snap`` is really gone (a capped walk cannot say so).
+        ``rewritten`` collects the files written again with the content they had."""
         state = self._load_state(workdir)
         if paths is None and complete:
             # edit_file records files no walk lists, such as .github/workflows/ci.yml.
@@ -417,6 +423,8 @@ class FileHistory:
             if same and new.kind == "untracked":
                 continue  # unreadable just now, which says nothing about a change
             if old is not None and old.kind == new.kind == "blob" and old.blob == new.blob:
+                if rewritten is not None and old.mtime_ns != new.mtime_ns:
+                    rewritten[rel] = new.blob
                 # Same content, so a known digest still holds; a probe that hashed nothing must not drop it.
                 old.mtime_ns, old.size = new.mtime_ns, new.size
                 old.mode, old.fresh = new.mode, new.fresh
@@ -458,7 +466,15 @@ class FileHistory:
             # A capped walk missed these: probe them, or a rewind works from stale state.
             missed = {rel for rel in state if rel not in snap}
             if missed:
-                changes.update(self._sync(workdir, _probe(workdir, missed), missed, budget = budget))
+                changes.update(
+                    self._sync(
+                        workdir,
+                        _probe(workdir, missed),
+                        missed,
+                        budget = budget,
+                        rewritten = rewritten,
+                    )
+                )
         return changes
 
     def _walk_sync(
@@ -482,8 +498,9 @@ class FileHistory:
         kind,
         changes,
         ambiguous = False,
+        rewritten = None,
     ) -> Optional[int]:
-        if not changes:
+        if not changes and not rewritten:
             return None
         cur = self._db.execute(
             "INSERT INTO checkpoints(chat_id, workdir, turn_id, kind, ambiguous, created_at) VALUES(?,?,?,?,?,?)",
@@ -504,6 +521,11 @@ class FileHistory:
                 )
             )
         self._db.executemany("INSERT INTO file_versions VALUES(?,?,?,?,?,?,?,?)", rows)
+        # Apart from the versions: a rewind has nothing to undo in these.
+        self._db.executemany(
+            "INSERT INTO rewrites VALUES(?,?,?)",
+            [(cur.lastrowid, rel, blob) for rel, blob in (rewritten or {}).items()],
+        )
         return cur.lastrowid
 
     def _transaction(self, workdir: str, body):
@@ -551,7 +573,8 @@ class FileHistory:
                 self._db.execute(
                     "INSERT OR IGNORE INTO chat_workdirs VALUES(?,?)", (chat_id, workdir)
                 )
-                changes = self._sync(workdir, snap, paths, complete)
+                rewritten: dict = {}
+                changes = self._sync(workdir, snap, paths, complete, rewritten = rewritten)
                 if running:
                     # Another chat's call is writing this folder right now: its writes cannot be told
                     # apart from ours, so they go to the call that started first and both are flagged.
@@ -562,7 +585,9 @@ class FileHistory:
                         call.ambiguous = True
                     # edit_file writes only the file it names: beside this chat's own server it is ours.
                     token.ambiguous = paths is None or bool(others)
-                    self._record(owner.chat_id, workdir, owner.turn_id, "tool", changes, True)
+                    self._record(
+                        owner.chat_id, workdir, owner.turn_id, "tool", changes, True, rewritten
+                    )
                 else:
                     self._record(None, workdir, None, "external", changes)
 
@@ -581,6 +606,7 @@ class FileHistory:
         if token.done:
             return None
         token.done = not still_running
+        rewritten: dict = {}
         with self._lock:
             try:
                 checkpoint = self._transaction(
@@ -590,8 +616,9 @@ class FileHistory:
                         token.workdir,
                         token.turn_id,
                         "tool",
-                        self._sync(token.workdir, snap, paths, complete),
+                        self._sync(token.workdir, snap, paths, complete, rewritten = rewritten),
                         token.ambiguous,
+                        rewritten,
                     ),
                 )
             finally:
@@ -672,10 +699,12 @@ class FileHistory:
             " WHERE c.workdir=? AND fv.rel_path=?"
         )
         with self._lock:
+            # Ambiguous ones count: beside another chat's server every call is, and it still wrote them.
             wrote = self._db.execute(
                 f"SELECT c.id, fv.after_blob {versions} AND c.chat_id=? AND fv.after_kind<>'absent'"
-                " ORDER BY c.id DESC LIMIT 1",
-                (workdir, rel, chat_id),
+                " UNION ALL SELECT c.id, r.blob FROM rewrites r JOIN checkpoints c ON c.id=r.checkpoint_id"
+                " WHERE c.workdir=? AND r.rel_path=? AND c.chat_id=? ORDER BY 1 DESC LIMIT 1",
+                (workdir, rel, chat_id) * 2,
             ).fetchone()
             if wrote is None:
                 return None, False
@@ -1149,6 +1178,7 @@ class FileHistory:
                 "SELECT hash FROM blobs b WHERE NOT EXISTS (SELECT 1 FROM workdir_state WHERE blob=b.hash)"
                 " AND NOT EXISTS (SELECT 1 FROM file_versions WHERE before_blob=b.hash)"
                 " AND NOT EXISTS (SELECT 1 FROM file_versions WHERE after_blob=b.hash)"
+                " AND NOT EXISTS (SELECT 1 FROM rewrites WHERE blob=b.hash)"
             )
         ]
         self._db.executemany("DELETE FROM blobs WHERE hash=?", [(digest,) for digest in dead])

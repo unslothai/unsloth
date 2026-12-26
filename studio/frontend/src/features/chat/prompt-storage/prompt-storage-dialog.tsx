@@ -25,6 +25,7 @@ import { authFetch } from "@/features/auth";
 import {
   SANDBOX_FILE_TOOLS,
   folderSession,
+  isLaterVersion,
   isSandboxToolResult,
   sandboxFilePath,
   sideSession,
@@ -37,6 +38,7 @@ import {
   searchTerms,
 } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
+import { translate } from "@/i18n";
 import { BookmarkIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Download01Icon,
@@ -707,13 +709,15 @@ const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
 
 async function sandboxImageMarkdown(sessionId: string, name: string): Promise<string> {
   const alt = name.replace(/[\\[\]]/g, "\\$&");
-  const blob = await authFetch(sandboxFilePath(sessionId, name))
-    .then((response) => (response.ok ? response.blob() : null))
-    .catch(() => null);
+  const textBlock = (label: string) => renderConversationBlocks([{ kind: "attachment", label }], "html");
+  const response = await authFetch(sandboxFilePath(sessionId, name)).catch(() => null);
+  const blob = response?.ok ? await response.blob().catch(() => null) : null;
   const src = blob && blob.size <= MAX_INLINE_IMAGE_BYTES ? await blobDataUrl(blob) : "";
-  return isDataImage(src)
-    ? `![${alt}](${src})`
-    : renderConversationBlocks([{ kind: "attachment", label: `[image: ${name}]` }], "html");
+  if (!isDataImage(src)) return textBlock(`[image: ${name}]`);
+  const picture = `![${alt}](${src})`;
+  return response && isLaterVersion(response)
+    ? `${picture}\n\n${textBlock(translate("linkMenu.versionNotKept", { name }))}`
+    : picture;
 }
 
 function blobDataUrl(blob: Blob): Promise<string> {
