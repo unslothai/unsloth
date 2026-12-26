@@ -20857,6 +20857,24 @@ def _guard_chat_load_against_training(
         return
     if is_gguf and _guard_gpu_memory_mode == "manual" and (diffusion_kind is False):
         return
+    selected_runtime = getattr(request, "_resolved_llama_runtime", None)
+    if is_gguf and (
+        (selected_runtime is not None and not selected_runtime.allows_stock_recovery)
+        or (selected_runtime is None and getattr(request, "llama_runtime_id", None) not in (None, "default"))
+    ):
+        # The ordinary training guard quotes per-device free space in the
+        # installed Default backend's index namespace. A foreign runtime can
+        # reorder or omit devices: an ordinal is not a physical identity.
+        # Until a selected-runtime mapping can prove the same physical pool,
+        # an automatic fit during training cannot safely use that view.
+        # Existing explicit manual placement and inactive-training behavior
+        # above remain unchanged. Never probe or substitute Default here.
+        raise HTTPException(
+            status_code = 409,
+            detail = ("The selected llama.cpp runtime's GPU memory cannot be "
+                      "verified against active training. Try again after training "
+                      "finishes, or use the existing explicit manual placement policy."),
+        )
     # Zero-layer diffusion split uses no VRAM; mirrors the loader's cpu_only.
     diffusion_ngl = (
         _diffusion_manual_ngl(_guard_gpu_memory_mode, _guard_gpu_layers) if is_gguf else None
