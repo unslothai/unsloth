@@ -61785,6 +61785,7 @@ class LlamaCppBackend:
                         if (
                             not _did_fit_retry
                             and fully_gpu_offloaded
+                            and not self._tensor_parallel  # llama.cpp has no fit for a tensor split
                             and _startup_crashed
                             and not _capability_crash
                             and not _hip_rocr_mismatch
@@ -61953,6 +61954,7 @@ class LlamaCppBackend:
                             )
                             if (
                                 _studio_chose_ctx
+                                and not self._tensor_parallel  # the layer split keeps the context
                                 and _startup_crashed
                                 and not _capability_crash
                                 and _ctx_halvings < _CTX_HALVE_MAX
@@ -63040,6 +63042,34 @@ class LlamaCppBackend:
                     kv_cache_unified = _kv_unified_from_args(cmd)
                     healthy = _spawn_and_wait(cmd, label = "-kvwrite")
 
+                # The retries below turn flash attention off, which --split-mode tensor refuses, or drop
+                # the drafter; a layer split keeps both. Not latched: the cause is unknown.
+                def _raise_tensor_crash(what: str) -> NoReturn:
+                    self._kill_process()
+                    raise RuntimeError(
+                        f"llama-server {what} with --split-mode tensor; retrying with layer split."
+                    )
+
+                if not healthy and self._tensor_parallel and not _load_cancelled():
+                    _proc_ts = self._process  # snapshot: re-reading races the teardown
+                    _ts_crash_rc = _proc_ts.poll() if _proc_ts is not None else None
+                    _ts_crash_out = "\n".join(self._stdout_lines)
+                    _ts_no_memory = self._is_gpu_memory_start_failure(_ts_crash_out)
+                    _ts_bad_projector = (
+                        launched_with_mmproj
+                        and "--mmproj" in _last_spawn_cmd
+                        and self._is_projector_incompatibility(_ts_crash_out)
+                        and not _ts_no_memory
+                    )
+                    if not _ts_bad_projector and (
+                        self._is_signal_crash(_ts_crash_rc)
+                        or self._is_abort_exit(_ts_crash_rc)
+                        or (_ts_no_memory and _ts_crash_rc)
+                    ):
+                        _raise_tensor_crash(
+                            "ran out of GPU memory" if _ts_no_memory else "crashed at startup"
+                        )
+
                 # FA kernels hard-crash on some ROCm builds; retry FA-off before dropping vision or MTP.
                 # An abort after a GPU allocation failure is out of memory, not the FA kernel:
                 # FA off only grows the compute buffer, so that crash never takes this rung.
@@ -63145,56 +63175,15 @@ class LlamaCppBackend:
                     and not _load_cancelled()
                     and not self._probe_mtp_decode()
                 ):
-                    # A first-decode hard fault is usually the FA kernel: retry
-                    # FA-off (keeps MTP) before dropping speculative decoding below.
                     _proc_snap4 = self._process  # snapshot: re-reading races the teardown
                     _probe_rc = _proc_snap4.poll() if _proc_snap4 is not None else None
-                    _fa_cmd = (
-                        self._with_flash_attn_off(
-                            _last_spawn_cmd,
-                            mla = self._target_kv_symmetry(),
-                            draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
-                        )
-                        if self._is_signal_crash(_probe_rc)
-                        else None
-                    )
+                    if self._is_signal_crash(_probe_rc) or self._is_abort_exit(_probe_rc):
+                        _raise_tensor_crash("crashed on the first MTP decode")
                     healthy = False
-                    if _fa_cmd is not None:
-                        logger.warning(
-                            "MTP first-decode hard-crashed (exit %s) with flash "
-                            "attention on; retrying with --flash-attn off.",
-                            _probe_rc,
-                        )
-                        self._kill_process()
-                        # Same reach gap: argv drops a bare --flash-attn, but an env LLAMA_ARG_FLASH_ATTN still enables it.
-                        if self._drop_env_quantized_v_cache(
-                            env,
-                            mla = self._target_kv_symmetry(),
-                            draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
-                        ):
-                            logger.info(
-                                "Dropped inherited quantized V-cache env for the "
-                                "--flash-attn off retry (requires flash attention)."
-                            )
-                        # Argv can drop only bare --flash-attn; the env var still enables it.
-                        if self._drop_env_flash_attn(env):
-                            logger.info(
-                                "Dropped inherited LLAMA_ARG_FLASH_ATTN for the "
-                                "--flash-attn off retry."
-                            )
-                        _fa_cmd = _drop_fit_load_mode_for_no_flash(_fa_cmd)
-                        _fa_cmd = _enable_managed_fit_for_no_flash(_fa_cmd)
-                        _flash_attn_known_off = True
-                        cmd = _fa_cmd
-                        healthy = (
-                            _spawn_and_wait(_fa_cmd, label = "-noflash-mtp")
-                            and self._probe_mtp_decode()
-                        )
-                    if not healthy:
-                        logger.warning(
-                            "MTP speculative decoding crashed on the first decode "
-                            "under tensor parallelism; retrying without it."
-                        )
+                    logger.warning(
+                        "MTP speculative decoding failed on the first decode "
+                        "under tensor parallelism; retrying without it."
+                    )
                 if (
                     not healthy
                     and _sidecar_fit_reserve_mib

@@ -46,6 +46,14 @@ _GDB_ABORT = (
     ]
 )
 
+_CRASH = (_GDB_ABORT, -6)
+
+
+def _last(cmd: list[str], flag: str):
+    names = {"--split-mode": ("--split-mode", "-sm"), "--flash-attn": ("--flash-attn", "-fa")}
+    at = [i for i, tok in enumerate(cmd) if tok in names.get(flag, (flag,))]
+    return cmd[at[-1] + 1] if at else None
+
 
 @pytest.fixture
 def crashing(tmp_path, monkeypatch):
@@ -66,16 +74,17 @@ def crashing(tmp_path, monkeypatch):
         if not cmd or str(cmd[0]) != "/fake/llama-server":
             return _REAL_POPEN(cmd, **kwargs)
         spawns.append([str(c) for c in cmd])
+        lines, code = _CRASH
         return type(
             "Process",
             (),
             {
                 "pid": 123,
-                "returncode": -6,
-                "stdout": iter(_GDB_ABORT),
-                "poll": lambda self: -6,
+                "returncode": code,
+                "stdout": iter(lines),
+                "poll": lambda self: code,
                 "terminate": lambda self: None,
-                "wait": lambda self, timeout = None: -6,
+                "wait": lambda self, timeout = None: code,
                 "kill": lambda self: None,
             },
         )()
@@ -84,6 +93,7 @@ def crashing(tmp_path, monkeypatch):
         extra_args = None,
         speculative_type = "off",
         dflash_draft_path = None,
+        tensor_parallel = True,
     ):
         with (
             patch.object(subprocess, "Popen", side_effect = fake_popen),
@@ -93,7 +103,7 @@ def crashing(tmp_path, monkeypatch):
                 GgufLoadIntent(
                     gguf_path = str(gguf),
                     model_identifier = "test",
-                    tensor_parallel = True,
+                    tensor_parallel = tensor_parallel,
                     speculative_type = speculative_type,
                     dflash_draft_path = dflash_draft_path,
                     extra_args = tuple(extra_args) if extra_args else None,
@@ -154,3 +164,72 @@ def test_abort_with_a_separate_drafter_is_not_latched_for_the_model(crashing, mo
     else:
         assert spawns[0][spawns[0].index("--model-draft") + 1] == str(drafter)
     assert not _latched(backend), "a drafter's abort must not keep tensor off for other loads"
+
+
+# llama.cpp refuses --fit on and --flash-attn off under --split-mode tensor, so neither retry can start.
+_REG_ABORT = [
+    "ggml_cuda_ar_pipeline_init: initialized AllReduce pipeline: 2 GPUs\n",
+    "ggml/src/ggml-backend.cpp:1082: GGML_ASSERT(reg) failed\n",
+]
+_OOM_ABORT = [
+    "ggml_backend_cuda_buffer_type_alloc_buffer: allocating 9000.00 MiB on device 0: "
+    "cudaMalloc failed: out of memory\n",
+    "llama_model_load: error loading model: unable to allocate CUDA0 buffer\n",
+]
+_MTP = ["--spec-type", "draft-mtp"]
+
+
+@pytest.mark.parametrize(
+    "source, extras",
+    [
+        ("toggle", []),
+        ("toggle", _MTP),
+        ("extras", ["--split-mode", "tensor"]),
+        ("extras", ["-sm", "tensor", *_MTP]),
+        ("env", []),
+        ("env", _MTP),
+    ],
+)
+@pytest.mark.parametrize(
+    "lines, code",
+    [(_REG_ABORT, -6), (_REG_ABORT, 0xC0000409), (_OOM_ABORT, -6)],
+    ids = ["assert-linux", "assert-windows", "out-of-memory"],
+)
+def test_a_crashed_tensor_launch_goes_straight_to_the_layer_split(
+    crashing, monkeypatch, source, extras, lines, code
+):
+    backend, load, spawns, _tmp = crashing
+    monkeypatch.setattr(sys.modules[__name__], "_CRASH", (lines, code))
+    if source == "env":
+        monkeypatch.setenv("LLAMA_ARG_SPLIT_MODE", "tensor")
+
+    message = load(extras, tensor_parallel = source == "toggle")
+
+    assert [_last(c, "--fit") for c in spawns if _last(c, "--split-mode") == "tensor"] == ["off"]
+    assert len(spawns) == 1 and _last(spawns[0], "--flash-attn") != "off"
+    assert "--split-mode tensor" in message and "layer split" in message
+    assert not _latched(backend), "an unknown crash must not keep tensor off for later loads"
+
+
+def test_a_crash_on_the_first_mtp_decode_under_tensor_goes_straight_to_the_layer_split(
+    crashing, monkeypatch
+):
+    backend, load, spawns, _tmp = crashing
+    monkeypatch.setattr(sys.modules[__name__], "_CRASH", (_REG_ABORT, -6))
+    backend._wait_for_health = lambda timeout, **_kw: True
+    backend._probe_mtp_decode = lambda *a, **kw: False
+
+    message = load(_MTP)
+
+    assert len(spawns) == 1
+    assert "--split-mode tensor" in message and "layer split" in message
+
+
+def test_a_crashed_layer_launch_keeps_its_fit_and_flash_attention_retries(crashing, monkeypatch):
+    _backend, load, spawns, _tmp = crashing
+    monkeypatch.setattr(sys.modules[__name__], "_CRASH", (_REG_ABORT, -6))
+
+    load(["--split-mode", "layer"], tensor_parallel = False)
+
+    assert "off" in [_last(c, "--flash-attn") for c in spawns]
+    assert len(spawns) > 1
