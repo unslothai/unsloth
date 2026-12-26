@@ -184,6 +184,7 @@ const contracts: Contract[] = [
   { name: "going back to the chat's own connected model keeps its choices, and so does the late reapply",
     match: [["page", /const keepsChoices =\s*meta\?\.adoptOnly === true \|\| value === currentCheckpoint;/],
       ["page", /restore: keepsChoices,/],
+      ["page", /!meta\?\.adoptOnly && value === currentCheckpoint\) \{\s*externalCapabilityPatch = withNewerChoices\(externalCapabilityPatch, store, value\);/],
       ["external", /externalCapabilityPatch = withNewerChoices\(externalCapabilityPatch, live, value\);/]] },
   { name: "latest model pick remains queued until the preflight lifecycle lease is released",
     match: [["leaseWait", /while \(lifecycleLease === null\)/], ["leaseWait", /PREFLIGHT_LEASE_RETRY_MS/]],

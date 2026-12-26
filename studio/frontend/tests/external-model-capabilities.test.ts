@@ -117,6 +117,27 @@ test("applying a pick again after the load stops keeps what the user changed mea
   assert.equal(withNewerChoices(applied, state(), checkpoint), applied);
 });
 
+test("reselecting Kimi keeps Thinking off while Search masks the chat's preference", (t) => {
+  const { providers } = useExternalProvidersStore.getState();
+  t.after(() => useExternalProvidersStore.setState({ providers }));
+  const { provider } = pick("kimi", "kimi-k2.6");
+  useExternalProvidersStore.setState({ providers: [provider] });
+  state().applyThreadScopedSettings("chat-a", { toolsEnabled: true, reasoningEnabled: true });
+  const choices = () => [state().toolsEnabled, state().reasoningEnabled];
+  assert.deepEqual(choices(), [true, false]);
+  const lease = state().beginModelLoading("loading");
+  assert.ok(lease);
+  const live = state();
+  const { checkpoint, patch } = pick("kimi", "kimi-k2.6", true);
+  const applied = withNewerChoices(patch, live, checkpoint);
+  useChatRuntimeStore.setState(applied);
+  const pending = choices();
+  state().endModelLoading(lease);
+  useChatRuntimeStore.setState(withNewerChoices(applied, state(), checkpoint));
+  assert.deepEqual(pending, [true, false]);
+  assert.deepEqual(choices(), [true, false]);
+});
+
 test("finishing a local load cannot turn on a connection's Code by default", () => {
   const outgoing = buildExternalModelId("conn", "gpt-5.2");
   browser.store.set(

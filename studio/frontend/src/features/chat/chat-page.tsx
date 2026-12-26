@@ -4687,6 +4687,9 @@ export function ChatPage({
           reasoningEffort: nextReasoningEffort,
           ...(stillOnOpenRouterFree ? {} : { lastOpenRouterChosenModel: null }),
         };
+        if (!meta?.adoptOnly && value === currentCheckpoint) {
+          externalCapabilityPatch = withNewerChoices(externalCapabilityPatch, store, value);
+        }
         useChatRuntimeStore.setState(externalCapabilityPatch);
         return;
       }
