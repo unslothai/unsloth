@@ -11,7 +11,7 @@ import {
   PinOffIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -87,6 +87,7 @@ export function GalleryItemMenu({
   }, [active, closeProject]);
 
   const overlay = variant === "overlay";
+  const byKeyboard = useRef(false);
   const row = variant === "row";
   const menu = (
     <DropdownMenu open={active && open} onOpenChange={(o) => setOpen(active && o)}>
@@ -96,6 +97,12 @@ export function GalleryItemMenu({
           variant="ghost"
           title="More"
           aria-label={`More actions for this ${noun}`}
+          onKeyDown={() => {
+            byKeyboard.current = true;
+          }}
+          onPointerDown={() => {
+            byKeyboard.current = false;
+          }}
           className={cn(
             // Circular hover, no border: focus returning on close would draw one. Keyboard focus tints instead.
             "rounded-full border-0 focus-visible:bg-muted dark:focus-visible:bg-muted/50",
@@ -113,6 +120,11 @@ export function GalleryItemMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
+        // Focus back on a tile would ring its button and hold its icons in view after the pointer has left.
+        onCloseAutoFocus={(event) => {
+          if (overlay && !byKeyboard.current) event.preventDefault();
+          byKeyboard.current = false;
+        }}
         className="unsloth-plus-menu sidebar-row-menu menu-flat-destructive w-52"
       >
         {leadingItems ? (

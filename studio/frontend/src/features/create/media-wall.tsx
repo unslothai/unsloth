@@ -428,17 +428,6 @@ const WallTile = memo(function WallTile({
               !visual && "top-2.5 right-2.5",
             )}
           >
-            {visual && action && (
-              <TileButton
-                label={action.label}
-                icon={action.icon}
-                onClick={() => action.run(item)}
-                className={cn(
-                  ON_HOVER,
-                  "pointer-coarse:hidden @max-[8rem]/tile:hidden",
-                )}
-              />
-            )}
             <span
               className={cn(
                 ON_HOVER,
@@ -462,6 +451,17 @@ const WallTile = memo(function WallTile({
                 }
               />
             </span>
+            {visual && action && (
+              <TileButton
+                label={action.label}
+                icon={action.icon}
+                onClick={() => action.run(item)}
+                className={cn(
+                  ON_HOVER,
+                  "pointer-coarse:hidden @max-[8rem]/tile:hidden",
+                )}
+              />
+            )}
             {visual && (
               <TileButton
                 label={favorite ? "Remove from favorites" : "Add to favorites"}

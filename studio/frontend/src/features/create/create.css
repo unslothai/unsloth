@@ -74,15 +74,29 @@
   );
 }
 
-/* Over pictures of any colour. */
+/* Clear glass over pictures of any colour: what is behind is lit towards the theme, so the icons stay readable. */
 .create-rail-over {
-  background-color: color-mix(in oklab, var(--card) 84%, transparent);
-  backdrop-filter: blur(22px) saturate(1.5);
-  box-shadow: 0 10px 32px -8px rgb(0 0 0 / 0.4), inset 0 0 0 1px
-    color-mix(in srgb, var(--foreground) 9%, transparent);
+  --tint: 42%;
+  background-color: color-mix(in oklab, var(--card) var(--tint), transparent);
+  transition: background-color 200ms ease-out;
+  backdrop-filter: blur(14px) saturate(1.6) brightness(1.2);
+  box-shadow: 0 8px 28px -10px rgb(0 0 0 / 0.35), inset 0 1px 0
+    rgb(255 255 255 / 0.4), inset 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+.dark .create-rail-over {
+  --tint: 20%;
+  backdrop-filter: blur(14px) saturate(1.6) brightness(0.6);
+  box-shadow: 0 8px 28px -10px rgb(0 0 0 / 0.5), inset 0 1px 0
+    rgb(255 255 255 / 0.16), inset 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+/* Words need more than icons do. */
+.create-rail-over:is(:hover, :focus-within) {
+  --tint: 62%;
 }
 .create-rail-over button[aria-pressed="false"] {
-  color: color-mix(in oklab, var(--foreground) 88%, transparent);
+  color: var(--foreground);
 }
 
 /* The fade under Chat's title, stop for stop (.chat-header-fade), but taller: the words here have pictures behind them. Shown once something has scrolled under the bar. */

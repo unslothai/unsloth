@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
@@ -128,34 +128,13 @@ export function ToolRail({
   floating = false,
   ...list
 }: ToolList & {
-  /** Over the pictures, stepping back while they scroll. */
+  /** Over the pictures, as glass. */
   floating?: boolean;
 }) {
-  const place = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const rail = place.current;
-    const pane = rail?.parentElement;
-    if (!rail || !pane || !floating) return;
-    let settle: number | undefined;
-    const onScroll = (event: Event) => {
-      if (!(event.target as Element).matches?.("[data-testid=media-wall]"))
-        return;
-      rail.dataset.scrolling = "";
-      window.clearTimeout(settle);
-      settle = window.setTimeout(() => delete rail.dataset.scrolling, 350);
-    };
-    pane.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    return () => {
-      window.clearTimeout(settle);
-      delete rail.dataset.scrolling;
-      pane.removeEventListener("scroll", onScroll, { capture: true });
-    };
-  }, [floating]);
   return (
     <div
-      ref={place}
       className={cn(
-        "group/place pointer-events-none absolute top-(--create-top) bottom-0 z-30 hidden items-center py-2 @[44rem]:tool-rail:flex",
+        "pointer-events-none absolute top-(--create-top) bottom-0 z-30 hidden items-center py-2 @[44rem]:tool-rail:flex",
         floating
           ? "left-[calc(var(--create-edge)+12px*var(--ui-space-scale,1))]"
           : "left-(--create-edge)",
@@ -169,8 +148,7 @@ export function ToolRail({
         className={cn(
           "group/rail pointer-events-auto flex max-h-full flex-col gap-0.5 overflow-y-auto rounded-[26px] p-1.5",
           SURFACE,
-          floating &&
-            "create-rail-over transition-opacity duration-200 group-data-scrolling/place:not-hover:not-focus-within:opacity-25",
+          floating && "create-rail-over",
         )}
       >
         <ToolButtons {...list} rail={true} />
