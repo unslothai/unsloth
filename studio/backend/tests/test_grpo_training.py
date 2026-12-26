@@ -831,6 +831,36 @@ def test_qa_answer_lists_and_dicts_compare_against_their_first_answer():
     assert exact_match(completions = ["Paris"], answer = [mapped[0]["answer"]]) == [1.0]
 
 
+@pytest.mark.parametrize(
+    "row, prompt, answer",
+    [
+        # Maxwell-Jia/AIME_2024 and di-zhang-fdu/AIME_1983_2024.
+        ({"ID": "I-1", "Problem": "1+1?", "Solution": "Add.", "Answer": 2}, "1+1?", "2"),
+        ({"ID": "I-1", "Problem Number": 1, "Question": "1+1?", "Answer": "2"}, "1+1?", "2"),
+        ({"question": "1+1?", "ANSWER": "2"}, "1+1?", "2"),
+        ({"Instruction": "Double", "Input": "7", "Output": "14"}, "Double\n\n7", "14"),
+        ({"Context": "Double", "Question": "7", "Answer": "14"}, "Double\n\n7", "14"),
+        ({"Problem": "1+1?", "Expected_Answer": "2"}, "1+1?", "2"),
+        # An exact name wins, and two spellings of one name do not clash.
+        ({"Question": "no", "question": "1+1?", "Answer": "2", "ANSWER": "no"}, "1+1?", "2"),
+    ],
+)
+def test_capitalized_columns_are_found_like_lowercase_ones(row, prompt, answer):
+    ds = _dataset([row])
+    info, evaluation = _prepare_harness()._prepare_grpo_dataset(ds, _grpo(), eval_dataset = ds)
+    for mapped in (info["dataset"], evaluation):
+        assert mapped[0]["prompt"] == [{"role": "user", "content": prompt}]
+        assert str(mapped[0]["answer"]) == answer
+
+
+def test_explicit_capitalized_columns_are_kept():
+    build = _grpo_module().build_prompt_dataset
+    ds = _dataset([{"Problem": "2*3", "Question": "no", "Answer": 6, "Label": 7}])
+    mapped, prompt, answer = build(ds, "Problem", "Label", rewards = GSM8K_REWARDS)
+    assert (prompt, answer) == ("Problem", "Label")
+    assert mapped[0] == {"prompt": [{"role": "user", "content": "2*3"}], "answer": "7"}
+
+
 def test_messages_drop_the_final_assistant_turn_which_becomes_the_answer():
     grpo = _grpo_module()
     ds = _dataset(

@@ -1023,6 +1023,26 @@ def _with_choices(prompt: str, value: Any, kind: str) -> str:
     return "\n".join([f"{prompt.strip()}\n", *lines])
 
 
+def _lowercase_known_columns(dataset, prompt_column, answer_column):
+    """Problem / Answer (AIME) become problem / answer, unless the run names that spelling or the
+    lowercase column exists too."""
+    known: set[str] = set()
+    for chosen, candidates in (
+        (prompt_column, (*PROMPT_COLUMN_CANDIDATES, "messages", "context")),
+        (answer_column, (*ANSWER_COLUMN_CANDIDATES, "expected_answer")),
+    ):
+        # An eval split is asked for the lowercase names its train split resolved to.
+        known.update((chosen,) if isinstance(chosen, str) and chosen else chosen or candidates)
+    known.difference_update(getattr(dataset, "column_names", None) or [])
+    renames: dict[str, str] = {}
+    for column in getattr(dataset, "column_names", None) or []:
+        name = column.lower()
+        if name in known and column not in (prompt_column, answer_column):
+            known.remove(name)
+            renames[column] = name
+    return dataset.rename_columns(renames) if renames else dataset
+
+
 def build_prompt_dataset(
     dataset,
     prompt_column: Optional[str | tuple[str, str]] = None,
@@ -1031,6 +1051,7 @@ def build_prompt_dataset(
     rewards: Iterable[dict] = (),
 ):
     rewards = list(rewards)
+    dataset = _lowercase_known_columns(dataset, prompt_column, answer_column)
     columns = list(getattr(dataset, "column_names", None) or [])
     first_row = dataset[0] if len(dataset) else None
     # The worker passes the resolved selector back in for a separate eval split.
