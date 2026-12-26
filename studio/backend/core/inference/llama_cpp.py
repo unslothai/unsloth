@@ -20813,6 +20813,14 @@ class LlamaCppBackend:
         from core.inference.template_capabilities import show_tools
 
         current = repaired or self._chat_template
+        if current:
+            from core._chat_template_repairs import repaired_prompt_template
+            complete = repaired_prompt_template(current)
+            if complete != current:
+                logger.warning(
+                    "The GGUF's chat template leaves out part of the chat; launching with a repaired copy"
+                )
+                current = repaired = complete
         return open_inkling_answer_without_thinking(current) or show_tools(current) or repaired
 
     @property
