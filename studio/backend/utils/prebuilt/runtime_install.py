@@ -11,7 +11,7 @@ and atomic activation are deliberately not exposed by this foundation.
 from __future__ import annotations
 
 import copy
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import os
@@ -20,7 +20,7 @@ import re
 import stat
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from storage import studio_db
 from utils import llama_runtime_profiles as profiles
@@ -45,7 +45,25 @@ _MAX_BYTES = 4 * 1024**2
 _ACTIONS = frozenset({"add", "update", "repair", "rollback"})
 _FIELDS = frozenset("job_id candidate_id action artifact_key artifact_digest catalog_version "
                     "expected_revision target_id expected_generation label retained_id "
-                    "binding phase sequence cancel_requested created_at review result".split())
+                    "binding phase sequence cancel_requested created_at expires_at review result recovery".split())
+
+
+_CONFIRMATION_TTL = timedelta(minutes = 15)
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _timestamp(value):
+    result = datetime.fromisoformat(value)
+    if result.utcoffset() != timedelta(0):
+        raise ValueError("Invalid runtime job timestamp")
+    return result
+
+
+def _expired(record):
+    return record["phase"] in {"confirmed", "awaiting_approval"} and _now() >= _timestamp(record["expires_at"])
 
 
 def _binding(session):
@@ -74,6 +92,9 @@ def _check_record(key, job):
         or not _text(job["created_at"], 64)
     ):
         raise ValueError("Invalid runtime install operation")
+    created, expires = _timestamp(job["created_at"]), _timestamp(job["expires_at"])
+    if expires <= created or job["recovery"] not in (None, "expired", "abandoned", "cancelled"):
+        raise ValueError("Invalid runtime job recovery data")
     review = job["review"]
     if review is not None:
         if (type(review) is not dict or set(review) != {"canonical_root", "relative_executable", "bundle_digest"}
@@ -186,12 +207,14 @@ def reserve_job(session, *, action, artifact_key, artifact_digest, catalog_versi
     profiles._check_environment_pin()
     job_id = str(uuid.uuid4())
     candidate_id = retained_id if action == "rollback" else str(uuid.uuid4())
+    now = _now()
     record = dict(job_id = job_id, candidate_id = candidate_id, action = action,
                   artifact_key = artifact_key, artifact_digest = artifact_digest,
                   catalog_version = catalog_version, expected_revision = expected_revision,
                   target_id = target_id, expected_generation = expected_generation, label = label,
                   retained_id = retained_id, binding = binding, phase = "confirmed", sequence = 0,
-                  cancel_requested = False, created_at = datetime.now(timezone.utc).isoformat(), review = None, result = None)
+                  cancel_requested = False, created_at = now.isoformat(), expires_at = (now + _CONFIRMATION_TTL).isoformat(),
+                  review = None, result = None, recovery = None)
     _check_record(job_id, record)
     stored, registry, jobs = _snapshot()
     _target(registry, record)
@@ -242,6 +265,8 @@ def advance_job(job_id, expected_sequence, phase):
     if phase == "cancelled" and not record["cancel_requested"]:
         raise ValueError("Invalid runtime install transition")
     if phase not in {"cancelled", "failed"}:
+        if _expired(record):
+            raise RuntimeError("Runtime install confirmation expired")
         _target(registry, record)
         if old == "confirmed":
             expected_phase = "verifying" if record["action"] == "rollback" else "downloading"
@@ -413,6 +438,8 @@ def _active_job(job_id, release, catalog_version, phase, sequence = None):
     record = _find(jobs, job_id)
     if record["cancel_requested"]:
         raise RuntimeError("Runtime install cancellation requested")
+    if _expired(record):
+        raise RuntimeError("Runtime install confirmation expired")
     if record["phase"] != phase or (sequence is not None and record["sequence"] != sequence):
         raise RuntimeError("Runtime install state changed; refresh and try again")
     profiles._check_environment_pin()
@@ -459,6 +486,7 @@ def prepare_candidate_review(root, job_id, release, *, catalog_version):
         stored, _, jobs, latest = _active_job(job_id, release, catalog_version, phase, record["sequence"])
         latest["review"] = _candidate_record(candidate)
         latest["phase"] = "awaiting_approval"
+        latest["expires_at"] = (_now() + _CONFIRMATION_TTL).isoformat()
         latest["sequence"] += 1
         _write(stored, jobs)
         return _public(latest)
@@ -566,3 +594,44 @@ def activate_candidate(session, root, job_id, release, *, catalog_version, expec
             except Exception:
                 pass
             raise
+
+
+def _recover_jobs(root, *, expired_only):
+    """Reconcile known records only. Never scan, delete, resume or execute files."""
+    _, _, jobs = _snapshot()
+    outcomes = {}
+    for job_id, initial in jobs["jobs"].items():
+        if initial["phase"] in _TERMINAL:
+            continue
+        if expired_only and not (_expired(initial) or initial["cancel_requested"]):
+            continue
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(worker_lock(root, job_id))
+            except RuntimeError:
+                outcomes[job_id] = "worker_active_or_unavailable"
+                continue
+            stored, _, latest_jobs = _snapshot()
+            record = _find(latest_jobs, job_id)
+            if record["phase"] in _TERMINAL:
+                outcomes[job_id] = record["phase"]
+                continue
+            expired = _expired(record)
+            if expired_only and not (expired or record["cancel_requested"]):
+                continue
+            record["phase"] = "cancelled" if record["cancel_requested"] else "failed"
+            record["recovery"] = "cancelled" if record["cancel_requested"] else ("expired" if expired else "abandoned")
+            record["sequence"] += 1
+            _write(stored, latest_jobs)
+            outcomes[job_id] = record["phase"]
+    return outcomes
+
+
+def recover_abandoned_jobs(root):
+    """Startup only: fail closed when no worker owns an uncommitted operation."""
+    return _recover_jobs(root, expired_only = False)
+
+
+def expire_waiting_jobs(root):
+    """Explicit maintenance, not a side effect of a GET or polling."""
+    return _recover_jobs(root, expired_only = True)

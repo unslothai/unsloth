@@ -315,3 +315,43 @@ def test_network_managed_root_is_rejected_before_any_creation(tmp_path, monkeypa
     with pytest.raises(ValueError, match = "local"):
         jobs.prepare_managed_root(root, [])
     assert list(root.iterdir()) == []
+
+
+def test_recovery_fails_only_abandoned_jobs_and_never_removes_files(tmp_path, registry_db, signed_owner):
+    from utils.prebuilt import runtime_install as jobs
+    studio = tmp_path / "studio"
+    studio.mkdir()
+    root = jobs.prepare_managed_root(studio, [])
+    abandoned = _reserve(artifact_key = "one", label = "One")
+    running = _reserve(artifact_key = "two", label = "Two")
+    path = root / "instances" / abandoned["candidate_id"]
+    path.mkdir(parents = True)
+    (path / "partial").write_bytes(b"isolated candidate")
+    with jobs.worker_lock(root, running["job_id"]):
+        result = jobs.recover_abandoned_jobs(root)
+        assert result[abandoned["job_id"]] == "failed"
+        assert result[running["job_id"]] == "worker_active_or_unavailable"
+        assert jobs.get_job(running["job_id"])["phase"] == "confirmed"
+    assert jobs.get_job(abandoned["job_id"])["phase"] == "failed"
+    assert (path / "partial").read_bytes() == b"isolated candidate"
+    assert studio_db.get_app_setting_object_strict(KEY) is None
+    assert _reserve(artifact_key = "one", label = "One")["job_id"] != abandoned["job_id"]
+
+
+def test_expired_confirmation_is_not_resumed_and_cancelled_job_releases_reservation(tmp_path, registry_db, signed_owner, monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    from utils.prebuilt import runtime_install as jobs
+    root = tmp_path / "studio"
+    root.mkdir()
+    dest = jobs.prepare_managed_root(root, [])
+    old = _reserve()
+    future = datetime.now(timezone.utc) + timedelta(hours = 1)
+    monkeypatch.setattr(jobs, "_now", lambda: future)
+    with pytest.raises(RuntimeError, match = "expired"):
+        jobs.advance_job(old["job_id"], 0, "downloading")
+    assert jobs.expire_waiting_jobs(dest)[old["job_id"]] == "failed"
+    new = _reserve()
+    cancelled = jobs.request_cancel("session", new["job_id"])
+    assert cancelled["cancel_requested"]
+    assert jobs.recover_abandoned_jobs(dest)[new["job_id"]] == "cancelled"
+    assert jobs.get_job(new["job_id"])["phase"] == "cancelled"
