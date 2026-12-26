@@ -4,13 +4,14 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-/** Kept out of startup api.ts. */
+/** Kept out of startup api.ts. With `sequence` only the run ordered under that id stops, else all of the account. */
 export async function cancelConnectionImageGeneration(
   signal?: AbortSignal,
+  sequence?: string,
 ): Promise<{ cancelled: boolean }> {
   const response = await authFetch(
     "/api/inference/images/generate/cancel?target=connection",
-    { method: "POST", signal },
+    { method: "POST", signal, ...(sequence && { headers: { "X-Unsloth-Run-Sequence": sequence } }) },
     { retryNetworkErrors: false },
   );
   if (!response.ok) throw new Error(await readFastApiError(response));
