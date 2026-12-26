@@ -112,11 +112,9 @@ test("an image picked during a run takes the stage from the live preview until t
 });
 
 test("the strips' spinners rest while they are scrolled out of view", () => {
-  // A spinner turning off screen redraws the window on every frame, for as long as the page is open.
   for (const text of [page, source("../src/features/video/video-page.tsx")]) {
     const strip = text.slice(text.indexOf("StripTile = memo("));
     assert.match(strip, /<SpinnerInView className="(size-full|absolute inset-0)" \/>/);
-    // The tail that stands for older items: a fixed size, so the strip never moves.
     assert.match(strip, /\{hasMore && \(\s*<SpinnerInView className="size-16 shrink-0" \/>\s*\)\}/);
   }
   const spinner = source("../src/components/ui/spinner-in-view.tsx");
