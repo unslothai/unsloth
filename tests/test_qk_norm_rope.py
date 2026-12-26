@@ -131,6 +131,30 @@ def test_matches_unfused_within_rounding(shape, packed, dtype):
         assert _err(f, r) <= 1.5 * _err(m, r) + 2 * ulp * scale
 
 
+@pytest.mark.parametrize("dtype", [BF16, torch.float32])
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("scale", [1e19, 1e20, 1e30, 5e37])
+def test_large_finite_rows_match_fp64(scale, packed, dtype):
+    # Their squares overflow fp32, which used to zero the whole row. Every other row stays small.
+    bsz, seq, head_dim = 2, 34, 64
+    case = list(_case(bsz, seq, 8, 2, head_dim, dtype, packed))
+    small = _run(fast_qk_norm_rope, *case, head_dim)
+    for i in range(2):
+        big = case[i].clone()
+        big[:, ::2] = (big[:, ::2].float().clamp(-6, 6) * scale).to(dtype)
+        assert big.isfinite().all()
+        case[i] = big
+    got = _run(fast_qk_norm_rope, *case, head_dim)
+    ref = _ref64(*case, head_dim)
+    ulp = torch.finfo(dtype).eps
+    for i, (g, r, s) in enumerate(zip(got, ref, small)):
+        seq_dim = 2 if i < 2 else 1
+        g, r, s = (t.movedim(seq_dim, 0) for t in (g, r, s))
+        assert torch.equal(g[1::2], s[1::2])
+        # The floor covers gradients that land in the fp32 subnormals at the largest scale.
+        assert _err(g[::2], r[::2]) <= 8 * ulp * r[::2].abs().max().item() + 1e-42
+
+
 def test_fused_inputs_and_grads_untouched():
     case = _case(2, 64, 16, 4, 128, CDTYPE, True)
     q_lin, k_lin, cos, sin, pos, grads, norms = case
