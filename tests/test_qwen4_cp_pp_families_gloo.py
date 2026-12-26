@@ -80,198 +80,97 @@ def _spawn_two(worker, *args):
         assert p.exitcode == 0, f"rank {r} failed with exitcode {p.exitcode}"
 
 
+_TEXT = dict(
+    vocab_size = 128,
+    hidden_size = 32,
+    num_hidden_layers = 4,
+    num_attention_heads = 4,
+    num_key_value_heads = 2,
+    head_dim = 8,
+    tie_word_embeddings = False,
+    use_cache = False,
+)
+_LINEAR = dict(
+    linear_num_key_heads = 2,
+    linear_num_value_heads = 4,
+    linear_key_head_dim = 8,
+    linear_value_head_dim = 8,
+)
+_MOE = dict(
+    moe_intermediate_size = 16,
+    shared_expert_intermediate_size = 16,
+    num_experts = 4,
+    num_experts_per_tok = 2,
+    router_aux_loss_coef = 0.1,
+)
+_QWEN4 = dict(
+    intermediate_size = 64,
+    hc_count = 2,
+    hc_lowrank = 8,
+    indexer_n_heads = 2,
+    indexer_kv_heads = 1,
+    indexer_head_dim = 8,
+    indexer_budget = 4,
+    indexer_compress_ratio = 2,
+)
+_EXPERTS = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+
+
 def _build_pp_candidate(kind):
+    """(model, LoRA target_modules, LoRA target_parameters)"""
     torch.manual_seed(0)
-    if kind == "qwen3_next_noaux":
+    aux = kind.endswith("_aux")
+    if kind.startswith("qwen3_next"):
         from transformers.models.qwen3_next import Qwen3NextConfig, Qwen3NextForCausalLM
 
-        c = Qwen3NextConfig(
-            vocab_size = 128,
-            hidden_size = 32,
-            intermediate_size = 64,
-            moe_intermediate_size = 16,
-            shared_expert_intermediate_size = 16,
-            num_hidden_layers = 4,
-            num_attention_heads = 4,
-            num_key_value_heads = 2,
-            head_dim = 8,
-            num_experts = 4,
-            num_experts_per_tok = 2,
-            output_router_logits = False,
-            router_aux_loss_coef = 0.1,
-            linear_num_key_heads = 2,
-            linear_num_value_heads = 4,
-            linear_key_head_dim = 8,
-            linear_value_head_dim = 8,
-            tie_word_embeddings = False,
-            use_cache = False,
+        m = Qwen3NextForCausalLM(
+            Qwen3NextConfig(
+                intermediate_size = 64, output_router_logits = aux, **_TEXT, **_LINEAR, **_MOE
+            )
         )
-        m = Qwen3NextForCausalLM(c)
-        has_3d = any(
-            n.endswith("mlp.experts.gate_up_proj") and isinstance(p, nn.Parameter)
-            for n, p in m.named_parameters()
-        )
-        tp = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"] if has_3d else None
-        tm = ["q_proj", "o_proj", "in_proj_qkvz", "out_proj"] + (
-            [] if has_3d else ["gate_proj", "down_proj"]
-        )
-        return m, tm, tp
-    if kind == "qwen3_next_aux":
-        from transformers.models.qwen3_next import Qwen3NextConfig, Qwen3NextForCausalLM
-
-        c = Qwen3NextConfig(
-            vocab_size = 128,
-            hidden_size = 32,
-            intermediate_size = 64,
-            moe_intermediate_size = 16,
-            shared_expert_intermediate_size = 16,
-            num_hidden_layers = 4,
-            num_attention_heads = 4,
-            num_key_value_heads = 2,
-            head_dim = 8,
-            num_experts = 4,
-            num_experts_per_tok = 2,
-            output_router_logits = True,
-            router_aux_loss_coef = 0.1,
-            linear_num_key_heads = 2,
-            linear_num_value_heads = 4,
-            linear_key_head_dim = 8,
-            linear_value_head_dim = 8,
-            tie_word_embeddings = False,
-            use_cache = False,
-        )
-        m = Qwen3NextForCausalLM(c)
-        has_3d = any(
-            n.endswith("mlp.experts.gate_up_proj") and isinstance(p, nn.Parameter)
-            for n, p in m.named_parameters()
-        )
-        tp = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"] if has_3d else None
-        tm = ["q_proj", "o_proj", "in_proj_qkvz", "out_proj"] + (
-            [] if has_3d else ["gate_proj", "down_proj"]
-        )
-        return m, tm, tp
-    if kind in ("qwen3_5_moe_noaux", "qwen3_5_moe_aux"):
+        targets = ["q_proj", "o_proj", "in_proj_qkvz", "out_proj"]
+        # transformers 5.x stacks the experts into 3-D parameters; 4.57 has one module per expert.
+        if any(n.endswith(_EXPERTS[0]) for n, _ in m.named_parameters()):
+            return m, targets, _EXPERTS
+        return m, targets + ["gate_proj", "down_proj"], None
+    if kind.startswith("qwen3_5_moe"):
         from transformers.models.qwen3_5_moe import Qwen3_5MoeForCausalLM, Qwen3_5MoeTextConfig
-        c = Qwen3_5MoeTextConfig(
-            vocab_size = 128,
-            hidden_size = 32,
-            moe_intermediate_size = 16,
-            shared_expert_intermediate_size = 16,
-            num_hidden_layers = 4,
-            num_attention_heads = 4,
-            num_key_value_heads = 2,
-            head_dim = 8,
-            num_experts = 4,
-            num_experts_per_tok = 2,
-            output_router_logits = (kind == "qwen3_5_moe_aux"),
-            router_aux_loss_coef = 0.1,
-            linear_num_key_heads = 2,
-            linear_num_value_heads = 4,
-            linear_key_head_dim = 8,
-            linear_value_head_dim = 8,
-            tie_word_embeddings = False,
-            use_cache = False,
-        )
-        return (
-            Qwen3_5MoeForCausalLM(c),
-            ["q_proj", "o_proj", "in_proj_qkv", "out_proj"],
-            ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
-        )
-    if kind == "qwen4_causal":
-        from transformers.models.qwen4 import Qwen4ForCausalLM, Qwen4TextConfig
-        c = Qwen4TextConfig(
-            vocab_size = 128,
-            hidden_size = 32,
-            intermediate_size = 64,
-            num_hidden_layers = 4,
-            num_attention_heads = 4,
-            num_key_value_heads = 2,
-            head_dim = 8,
-            linear_num_key_heads = 2,
-            linear_num_value_heads = 4,
-            linear_key_head_dim = 8,
-            linear_value_head_dim = 8,
-            hc_count = 2,
-            hc_lowrank = 8,
-            indexer_n_heads = 2,
-            indexer_kv_heads = 1,
-            indexer_head_dim = 8,
-            indexer_budget = 4,
-            indexer_compress_ratio = 2,
-            tie_word_embeddings = False,
-            use_cache = False,
-        )
-        return Qwen4ForCausalLM(c), ["q_proj", "o_proj", "in_proj_qkv", "out_proj"], None
-    if kind == "qwen4_vl":
-        from transformers.models.qwen4 import (
-            Qwen4Config,
-            Qwen4ForConditionalGeneration,
-            Qwen4TextConfig,
-            Qwen4VisionConfig,
-        )
+        c = Qwen3_5MoeTextConfig(output_router_logits = aux, **_TEXT, **_LINEAR, **_MOE)
+        return Qwen3_5MoeForCausalLM(c), ["q_proj", "o_proj", "in_proj_qkv", "out_proj"], _EXPERTS
+    if kind.startswith("qwen4"):
+        from transformers.models import qwen4
 
-        tc = Qwen4TextConfig(
-            vocab_size = 128,
-            hidden_size = 32,
-            intermediate_size = 64,
-            num_hidden_layers = 4,
-            num_attention_heads = 4,
-            num_key_value_heads = 2,
-            head_dim = 8,
-            linear_num_key_heads = 2,
-            linear_num_value_heads = 4,
-            linear_key_head_dim = 8,
-            linear_value_head_dim = 8,
-            hc_count = 2,
-            hc_lowrank = 8,
-            indexer_n_heads = 2,
-            indexer_kv_heads = 1,
-            indexer_head_dim = 8,
-            indexer_budget = 4,
-            indexer_compress_ratio = 2,
-            tie_word_embeddings = False,
-            use_cache = False,
-        )
-        vc = Qwen4VisionConfig(
-            depth = 1, hidden_size = 16, intermediate_size = 32, num_heads = 2, out_hidden_size = 32
-        )
-        cfg = Qwen4Config(text_config = tc, vision_config = vc, image_token_id = 10, video_token_id = 11)
-        return (
-            Qwen4ForConditionalGeneration(cfg),
-            ["q_proj", "o_proj", "in_proj_qkv", "out_proj"],
-            None,
-        )
+        c = qwen4.Qwen4TextConfig(**_TEXT, **_LINEAR, **_QWEN4)
+        if kind == "qwen4_vl":
+            vc = qwen4.Qwen4VisionConfig(
+                depth = 1, hidden_size = 16, intermediate_size = 32, num_heads = 2, out_hidden_size = 32
+            )
+            m = qwen4.Qwen4ForConditionalGeneration(
+                qwen4.Qwen4Config(
+                    text_config = c, vision_config = vc, image_token_id = 10, video_token_id = 11
+                )
+            )
+        else:
+            m = qwen4.Qwen4ForCausalLM(c)
+        return m, ["q_proj", "o_proj", "in_proj_qkv", "out_proj"], None
     if kind == "muse_spark_vl":
-        from transformers.models.muse_spark import (
-            MuseSparkAudioConfig,
-            MuseSparkConfig,
-            MuseSparkForConditionalGeneration,
-            MuseSparkTextConfig,
-            MuseSparkVisionConfig,
-        )
+        from transformers.models import muse_spark
 
-        st = MuseSparkTextConfig(
-            vocab_size = 128,
-            hidden_size = 32,
+        text = muse_spark.MuseSparkTextConfig(
             intermediate_size = 64,
             moe_hidden_size = 16,
             moe_intermediate_size = 16,
             num_local_experts = 4,
             num_experts_per_tok = 2,
-            num_hidden_layers = 4,
-            num_attention_heads = 4,
-            num_key_value_heads = 2,
-            head_dim = 8,
             sliding_window = 8,
             mlp_layer_types = ["dense", "sparse", "dense", "sparse"],
             bos_token_id = 1,
             eos_token_id = 2,
             pad_token_id = 0,
             output_router_logits = True,
-            tie_word_embeddings = False,
-            use_cache = False,
+            **_TEXT,
         )
-        sv = MuseSparkVisionConfig(
+        vision = muse_spark.MuseSparkVisionConfig(
             hidden_size = 16,
             intermediate_size = 32,
             num_hidden_layers = 1,
@@ -280,28 +179,26 @@ def _build_pp_candidate(kind):
             pos_emb_width = 2,
             patch_size = 2,
         )
-        sa = MuseSparkAudioConfig(
+        audio = muse_spark.MuseSparkAudioConfig(
             patch_sizes = (2,),
             hidden_sizes = (16,),
             depths = (1,),
             num_hidden_layers = 1,
             out_hidden_size = 32,
         )
-        sc = MuseSparkConfig(
-            text_config = st,
-            vision_config = sv,
-            audio_config = sa,
-            out_hidden_size = 16,
-            projector_hidden_size = 16,
-            image_token_id = 10,
-            video_token_id = 11,
-            audio_token_id = 12,
+        m = muse_spark.MuseSparkForConditionalGeneration(
+            muse_spark.MuseSparkConfig(
+                text_config = text,
+                vision_config = vision,
+                audio_config = audio,
+                out_hidden_size = 16,
+                projector_hidden_size = 16,
+                image_token_id = 10,
+                video_token_id = 11,
+                audio_token_id = 12,
+            )
         )
-        return (
-            MuseSparkForConditionalGeneration(sc),
-            ["q_proj", "o_proj", "gate_proj", "down_proj"],
-            None,
-        )
+        return m, ["q_proj", "o_proj", "gate_proj", "down_proj"], None
     raise ValueError(kind)
 
 
@@ -448,9 +345,11 @@ def _cp_qwen4_worker(rank, world, port):
         dist.destroy_process_group()
 
 
-def _torch_has_pp_schedules():
+def _spawn_pp(*kinds):
     parts = torch.__version__.split("+", 1)[0].split(".")
-    return (int(parts[0]), int(parts[1])) >= (2, 10)
+    if (int(parts[0]), int(parts[1])) < (2, 10):
+        pytest.skip("pipeline schedules need torch >= 2.10")
+    _spawn_two(_pp_parity_worker, kinds)
 
 
 class _FakePPMesh:
@@ -477,20 +376,19 @@ def test_qwen3_next_pp2_gloo_and_registry_contracts(monkeypatch):
         _, _, _, bounds, local = ppl._split_for(bm, _FakePPMesh(), "1f1b", ppn.PPConfig())
         assert len(bounds) == 2 and local == (0,)
 
-    if _torch_has_pp_schedules():
-        _spawn_two(_pp_parity_worker, ("qwen3_next_noaux", "qwen3_next_aux"))
-
     for mt in ("qwen4", "qwen4_text"):
         assert uq4.QWEN4_MODEL_TYPES.get(mt) == "Qwen4TextAttention"
+
+    _spawn_pp("qwen3_next_noaux", "qwen3_next_aux")
 
 
 def test_qwen3_5_moe_causal_pp2_gloo():
     pytest.importorskip("transformers.models.qwen3_5_moe")
-    _spawn_two(_pp_parity_worker, ("qwen3_5_moe_noaux", "qwen3_5_moe_aux"))
+    _spawn_pp("qwen3_5_moe_noaux", "qwen3_5_moe_aux")
 
 
 def test_qwen4_cp2_ulysses_and_pp2_and_muse_spark_pp2_gloo():
     pytest.importorskip("transformers.models.qwen4")
     pytest.importorskip("transformers.models.muse_spark")
     _spawn_two(_cp_qwen4_worker)
-    _spawn_two(_pp_parity_worker, ("qwen4_causal", "qwen4_vl", "muse_spark_vl"))
+    _spawn_pp("qwen4_causal", "qwen4_vl", "muse_spark_vl")
