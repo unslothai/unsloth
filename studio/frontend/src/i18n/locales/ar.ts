@@ -7655,6 +7655,7 @@ export const ar = {
     skippedUpdates: "تم تخطي تحديثات {components} مؤقتًا",
     vulkanFaster: "أسرع بأكثر من 10%",
     noRestart: "لا حاجة لإعادة التشغيل",
+    takenBack: "يحتوي {component} {version} على خلل وتم سحبه. يعيدك التحديث إلى {target}.",
     downloadSize: "تنزيل بحجم {size}",
     backendChange: "خلفية {change}",
     updating: "جارٍ تحديث {component}...",

@@ -365,7 +365,13 @@ class NativeClefAgent:
             placement = ["-ngl", "-1", "--device", self.device]
         else:
             self.device = "cpu"
-            env.update(CUDA_VISIBLE_DEVICES = "", HIP_VISIBLE_DEVICES = "-1", ROCR_VISIBLE_DEVICES = "-1")
+            from utils.hidden_cuda import hidden_cuda
+
+            env.update(
+                CUDA_VISIBLE_DEVICES = hidden_cuda(),
+                HIP_VISIBLE_DEVICES = "-1",
+                ROCR_VISIBLE_DEVICES = "-1",
+            )
             # The AMX CPU variant aborts loading Clef in graph_reserve unless weights stay unrepacked.
             placement = ["-ngl", "0", "--device", "none", "--no-repack"]
             if mmproj is not None:

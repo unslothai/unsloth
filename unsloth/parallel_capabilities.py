@@ -248,10 +248,12 @@ RULES = (
     ),
     Rule(
         "pp x trainer",
-        "pipeline parallel for DPO / GRPO / other RL trainers",
-        lambda q: q.pp > 1 and (_rl(q) or q.trainer == "other"),
-        "pipeline parallel v1 runs the Trainer / SFTTrainer causal LM loss only",
-        "drop pp (tp, cp or FSDP2 run the RL trainers' whole model per rank)",
+        "pipeline parallel for DPO / GRPO / other RL trainers with FSDP2 replicas or several stages per rank",
+        lambda q: q.pp > 1
+        and (_rl(q) or q.trainer == "other")
+        and ((q.dp > 1 and q.fsdp2) or q.pp_schedule == "interleaved1f1b"),
+        "the last stage runs the trainer's own step and the other stages serve it, one stage per rank",
+        "pp alone, with tp or with DDP replicas (UNSLOTH_FSDP2=0), pp_schedule=1f1b or gpipe",
     ),
     Rule(
         "pp x mode",
@@ -1184,6 +1186,7 @@ _MOE_PP_BLOCK_COMPILE = {
         "[1f1b|gpipe]"
     ),
 }
+_PP4_MOE = "tests/test_pp_driver_gloo.py::test_pp4_moe_with_checkpointing_matches_one_process"
 _MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
 _MOE_CP2 = "tests/test_cp_moe_trainer_gloo.py::test_cp2_moe_trainer_matches_one_process"
 _MOE_CP2_GC = (
@@ -1195,6 +1198,10 @@ _MOE_PP2_COMPILED = (
 )
 _MOE_PP2_CASES = {"lora": "lora_attention", "lora+experts": "lora_experts", "qlora": "qlora"}
 _MOE_PP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
+_PP_DRIVER_MOE = (
+    "tests/test_pp_driver_gloo.py::"
+    "test_pp2_moe_router_loss_of_preference_trainers_matches_one_process"
+)
 # Kimi-Linear (remote code): KDA + MLA layers and the hub MoE block / gate under Unsloth's shim, right padded rows,
 # fp64 against one process, the idle-expert hook and one AdamW step. HF checkpointing only (no Unsloth checkpoint run).
 _KIMI_MOE = "tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process"
@@ -1543,7 +1550,9 @@ def _moe_note(family, precision, aux, mode):
         if precision == "full":
             return "refused by the pp x mode rule (pipeline parallel trains LoRA adapters)"
     if mode == "pp" and family in _MOE_PP2_FAMILIES:
-        return f"proven over two stages only ({_MOE_PP2}); more stages have not run"
+        if precision == "qlora":
+            return f"proven over two stages only ({_MOE_PP2}); more stages have not run"
+        return f"proven over two and four stages only ({_MOE_PP2}, {_PP4_MOE})"
     if precision == "qlora":
         # Measured on one G4 (2 NCCL ranks sharing the card): qwen3_moe QLoRA under DDP equals one process over the
         # same micro-batches (bitsandbytes 4-bit expert path engaged); cp / FSDP2 x QLoRA have not run.
@@ -1578,29 +1587,68 @@ def _moe_cells():
                             "block_swap": (False,),
                             "packing": (False, True),
                         }
-                        proof = f"{_MOE_PP2}[{family}-{_MOE_PP2_CASES[precision]}]"
-                        cells.append(
-                            Cell(
-                                name + ", two stages, checkpointing",
+                        case = f"[{family}-{_MOE_PP2_CASES[precision]}]"
+                        default_run = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py"
+                        # (name, match, run, run with block compile or None, note)
+                        rows = [
+                            (
+                                "two stages, checkpointing",
                                 two,
-                                proof,
-                                proof,
-                                "eager: no compiled region",
-                                note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
+                                _MOE_PP2 + case,
+                                _MOE_PP2_COMPILED + case,
+                                default_run,
                             )
-                        )
-                        proof = f"{_MOE_PP2_COMPILED}[{family}-{_MOE_PP2_CASES[precision]}]"
-                        cells.append(
-                            Cell(
-                                name + ", two stages, checkpointing, block compile",
-                                {**two, "compile": ("block",), "packing": (False,)},
-                                proof,
-                                proof,
-                                proof,
-                                note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
-                                min_torch = BLOCK_COMPILE_TORCH,
+                        ]
+                        if precision != "qlora":
+                            four = {**two, "pp": (4,), "packing": (False,)}  # only padded rows ran
+                            rl = {"trainer": ("dpo", "grpo", "other_rl")}
+                            one_moe = "KTO and GRPO: Qwen3-MoE only (tests/test_pp_driver_gloo.py)"
+                            rows += [
+                                (
+                                    "two stages, preference and RL trainers",
+                                    {**two, **rl},
+                                    f"{_PP_DRIVER_MOE}[dpo-{family}]",
+                                    None,
+                                    one_moe,
+                                ),
+                                (
+                                    "four stages, checkpointing",
+                                    four,
+                                    f"{_PP4_MOE}[{family}-sft]",
+                                    None,
+                                    "",
+                                ),
+                                (
+                                    "four stages, preference and RL trainers",
+                                    {**four, **rl},
+                                    f"{_PP4_MOE}[{family}-dpo]",
+                                    None,
+                                    one_moe,
+                                ),
+                            ]
+                        for label, here, run, compiled, note in rows:
+                            cells.append(
+                                Cell(
+                                    f"{name}, {label}",
+                                    here,
+                                    run,
+                                    run,
+                                    "eager: no compiled region",
+                                    note = note,
+                                )
                             )
-                        )
+                            if compiled:
+                                cells.append(
+                                    Cell(
+                                        f"{name}, {label}, block compile",
+                                        {**here, "compile": ("block",), "packing": (False,)},
+                                        compiled,
+                                        compiled,
+                                        compiled,
+                                        note = note,
+                                        min_torch = BLOCK_COMPILE_TORCH,
+                                    )
+                                )
                     if (
                         mode == "cp"
                         and precision != "full"

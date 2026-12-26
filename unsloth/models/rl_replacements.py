@@ -2607,7 +2607,8 @@ def _unsloth_seq_packing_trusted_bound(model, value):
 def _unsloth_grpo_packing_leaks(self, unwrapped):
     """True when a packed document's output depends on an earlier document in its row (e.g. OPT's plain causal mask).
 
-    The 0.7 nat self-verify misses such leaks (tiny OPT: 0.004 nats, grads 15-55% off). None = could not run."""
+    The 0.7 nat self-verify misses such leaks (tiny OPT: 0.004 nats, grads 15-55% off), so a check that stops with an
+    error counts as True. None = not checked on purpose."""
     if os.environ.get("UNSLOTH_GRPO_PACKING_LEAK_PROBE", "1").lower() in (
         "0",
         "false",
@@ -2627,9 +2628,14 @@ def _unsloth_grpo_packing_leaks(self, unwrapped):
     try:
         embed = unwrapped.get_input_embeddings()
         vocab = int(embed.weight.shape[0])
-        device = embed.weight.device
-        if vocab < 8 or device.type == "meta":
+        if vocab < 8:
             return None
+        from unsloth.models._compute_device import compute_device
+
+        # An embedding offloaded to RAM is not where the model runs: with inputs on the CPU this check failed.
+        device = compute_device(embed, unwrapped)
+        if device.type == "meta":
+            raise RuntimeError("its weights are not in this process's memory")
         n1, n2 = 8, 8
         gen = torch.Generator(device = "cpu").manual_seed(3407)
         lo = min(100, vocab // 2)
@@ -2668,9 +2674,12 @@ def _unsloth_grpo_packing_leaks(self, unwrapped):
             )
         return leaks
     except Exception as e:
-        if UNSLOTH_ENABLE_LOGGING:
-            print(f"Unsloth: GRPO sequence packing leak probe could not run: {e!r}", flush = True)
-        return None
+        print(
+            f"Unsloth: GRPO does not pack rows for {type(unwrapped).__name__}: the check that packed rows do not see "
+            f"each other could not run ({type(e).__name__}: {e}).",
+            flush = True,
+        )
+        return True
     finally:
         # Restore via each module's train(), not its flag, since modules may sync state there
         # (Int4PackedLinear); parent-first recursion is undone by children's own restores.

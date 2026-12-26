@@ -2037,6 +2037,9 @@ def _fp8_linear_to_16bit(module, dtype):
             forward = module.__dict__.get("forward")
             if getattr(forward, "__name__", None) == "_float8_tensor_linear_forward":
                 del module.__dict__["forward"]
+            hooked = module.__dict__.get("_old_forward")
+            if getattr(hooked, "__name__", None) == "_float8_tensor_linear_forward":
+                module._old_forward = types.MethodType(torch.nn.Linear.forward, module)
         elif block is not None:
             dense = _blockwise_weight_dequant_any_shape(
                 module.weight, module.weight_scale_inv, [int(block[0]), int(block[1])], dtype
