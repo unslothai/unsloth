@@ -5892,8 +5892,7 @@ def _lora_module(key: str) -> str:
 
 
 def refuse_other_adapter_kinds(name: str, keys: Sequence[str]) -> None:
-    """This model merges plain LoRA factors only: a DoRA would lose its magnitudes without a word, and LoKr / LoHa
-    would fail after the released DiT (66 GB) is fetched, as the hosted one takes neither."""
+    """Plain LoRA only: a DoRA would silently lose its magnitudes; LoKr/LoHa fail after the 66 GB DiT fetch."""
     from .diffusion_lora import LoraSelectionError
     for kind, marks in (
         ("LoKr", (".lokr_",)),
@@ -5911,9 +5910,7 @@ def other_adapter_kind_refusal(
     family: Optional[str],
     hf_token: Optional[str] = None,
 ) -> Optional[str]:
-    """For the download plan, from the headers alone; None when they cannot be read (the load checks again)."""
     from .diffusion_lora import LoraSelectionError, lora_file_keys, lora_sources
-
     try:
         for source in lora_sources(loras or (), family = family, hf_token = hf_token):
             name = source[1] if isinstance(source, tuple) else str(source)

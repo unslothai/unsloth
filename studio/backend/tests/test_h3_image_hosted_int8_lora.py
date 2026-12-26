@@ -315,7 +315,6 @@ OTHER_KINDS = [(_dora, "DoRA"), (_kohya_dora, "DoRA"), (_lokr, "LoKr"), (_loha, 
 def test_an_adapter_of_another_kind_is_refused_before_the_model_is_fetched(
     tmp_path, monkeypatch, make, kind
 ):
-    """A DoRA drew without its magnitudes; a LoKr or LoHa failed after 66 GB."""
     path = make(tmp_path / "x.safetensors")
     said = f"x.safetensors is a {kind} file. Studio cannot apply {kind} to MiniMax-H3-Image."
     with pytest.raises(LoraSelectionError, match = said):
