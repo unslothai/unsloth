@@ -390,7 +390,7 @@ def connected_image_schema(model: str) -> dict:
         "function": {
             "name": GENERATE_IMAGE_TOOL_NAME,
             "description": (
-                f"Generate one image with {model} on the user's own account. Write the full prompt yourself from "
+                f"Generate one image with {model}, which the user connected. Write the full prompt yourself from "
                 "the user's request: subject, setting, style, lighting and composition."
                 + _CREATE_IMAGE_NOTE
             ),

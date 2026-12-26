@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { installLocalStorageFake, registerBundlerResolver } from "./helpers/kit.ts";
@@ -63,4 +64,10 @@ test("a provider's smallest size grows a smaller one in shape", () => {
   assert.deepEqual(fitSize(1024, 1024, limits), { width: 1024, height: 1024 });
   const wide = fitSize(640, 320, limits);
   assert.ok(wide.width * wide.height >= 655_360 && Math.abs(wide.width / wide.height - 2) < 0.05);
+});
+
+test("the price note says who charges, never whose account pays: a member draws on the owner's connection", () => {
+  const source = readFileSync(new URL("../src/features/images/lib/connected-models.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /your account/);
+  assert.match(source, /which charges for each image\./);
 });

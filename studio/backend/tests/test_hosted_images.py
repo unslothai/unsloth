@@ -225,6 +225,8 @@ def test_chat_edits_a_picture_the_user_attached(chat):
     token = chat_media_swap.attached_pictures.set((first, second))
     try:
         assert "attached-1 to attached-2" in str(generate_image_tool.connected_image_schema("m"))
+        # The connection may be the owner's, so no user is told that it is their own account.
+        assert "own account" not in str(generate_image_tool.connected_image_schema("m"))
         run({"prompt": "make it night", "edit_image": "attached-2"})
         assert calls[0][0].init_image == second and calls[0][0].workflow == "edit"
         assert "no picture named" in run({"prompt": "x", "edit_image": "attached-3"})
