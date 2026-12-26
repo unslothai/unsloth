@@ -614,6 +614,22 @@ def test_a_folder_with_the_name_of_an_earlier_wordings_file_still_gets_its_files
     assert (workdir / "notes" / "mine.md").read_text(encoding = "utf-8") == "mine\n"
 
 
+def test_rewind_keeps_the_manual_copy_when_the_project_moves_to_a_subfolder(chat, monkeypatch):
+    workdir, history = chat
+    sub = workdir / "sub"
+    sub.mkdir()
+    notes = sub / "notes.md"
+    for folder, turn, text in ((workdir, "u1", "original"), (sub, "u1b", "manual")):
+        notes.write_text(text, encoding = "utf-8")
+        token = history.begin("chat-1", str(folder), turn, _walk(str(folder))[0])
+        notes.unlink()
+        history.end(token, {})
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert notes.read_text(encoding = "utf-8") == "manual"
+    assert report["recreated"] == ["notes.md"] and not report["conflicts"]
+
+
 def test_a_walk_cut_short_by_the_folder_cap_is_not_complete(chat, monkeypatch):
     workdir, _history = chat
     for name in ("a", "b", "c"):

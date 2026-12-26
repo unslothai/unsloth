@@ -19,7 +19,7 @@ from collections import Counter, deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import PurePath, PurePosixPath
 from typing import Iterable, Optional
 
 logger = logging.getLogger(__name__)
@@ -836,8 +836,9 @@ class FileHistory:
                 ):
                     return {}, on_screen
                 left[file] = after
-        names = {(workdir, rel.casefold()) for workdir, rel in found.keys() | on_screen}
-        if any((wd, str(up)) in names for wd, rel in names for up in PurePosixPath(rel).parents):
+        targets = found.keys() | on_screen
+        names = {PurePath(wd.casefold(), rel.casefold()) for wd, rel in targets}
+        if len(names) != len(targets) or any(up in names for name in names for up in name.parents):
             return {}, on_screen
         return found, on_screen
 
