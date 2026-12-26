@@ -54,6 +54,9 @@ ROWS = {
     ),
     "thinking in the answer": ([ONE, THINKS], None, "Uone Tone Aone"),
     "thinking as a field": ([ONE, {**A_ONE, "reasoning_content": "Tone"}], None, "Uone Tone Aone"),
+    "text blocks": (
+        [{**turn, "content": [{"type": "text", "text": turn["content"]}]} for turn in (ONE, A_ONE)], None, "Uone Aone",
+    ),
 }  # fmt: skip
 
 
@@ -75,7 +78,9 @@ def _render(
 ):
     """Vision templates read the text only from content parts."""
     parts = [
-        {**m, "content": [{"type": "text", "text": m["content"]}]} if m["content"] else m
+        {**m, "content": [{"type": "text", "text": m["content"]}]}
+        if isinstance(m["content"], str) and m["content"]
+        else m
         for m in row
     ]
     best = error = None
@@ -115,6 +120,8 @@ def _losses(entry):
                 found.append("does not start with the prompt")
             if not text.split(want.split()[-1])[-1].strip():
                 found.append("ends without an end token")
+        if name == "text blocks" and "'type'" in text:
+            found.append("prints the list")
         if name.startswith("thinking") and "<think></think>" in "".join(text.split()):
             found.append("empty think block")
         if found:

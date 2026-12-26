@@ -32,6 +32,7 @@
   "chat": "stops",
   "system": "stops",
   "system, two turns": "stops",
+  "text blocks": "stops",
   "thinking as a field": "stops",
   "thinking in the answer": "stops",
   "tools": "stops",
@@ -217,6 +218,7 @@
   "chat": "loses Uone Aone",
   "system": "loses Sone Uone Aone",
   "system, two turns": "loses Sone Uone Aone Utwo Atwo",
+  "text blocks": "loses Uone Aone",
   "thinking as a field": "loses Uone Tone Aone",
   "thinking in the answer": "loses Uone Tone Aone",
   "tools": "loses Tdesc Uone Cone Rone Aone",
@@ -329,8 +331,6 @@
   "tools": "loses Tdesc Cone Rone"
  },
  "pixtral-12b-2409": {
-  "system": "stops",
-  "system, two turns": "stops",
   "thinking as a field": "loses Tone",
   "tools": "stops"
  },
@@ -346,6 +346,7 @@
   "chat": "loses Uone Aone, ends without an end token",
   "system": "loses Sone Uone Aone",
   "system, two turns": "loses Sone Uone Aone Utwo Atwo",
+  "text blocks": "loses Uone Aone",
   "thinking as a field": "loses Uone Tone Aone",
   "thinking in the answer": "loses Uone Tone Aone",
   "tools": "loses Tdesc Uone Cone Rone Aone",
