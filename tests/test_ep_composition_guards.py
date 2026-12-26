@@ -66,9 +66,10 @@ def test_launch_refuses_ep_with_a_third_axis(axis, form):
     assert environ == before
 
 
-def test_launch_composes_ep_with_tp():
+@pytest.mark.parametrize("axis", ["TP", "PP"])
+def test_launch_composes_ep_with_one_more_axis(axis):
     (pe,) = _package_modules("parallel_env")
-    var, key = "UNSLOTH_TP_SIZE", "tp=2"
+    var, key = f"UNSLOTH_{axis}_SIZE", f"{axis.lower()}=2"
     for environ in (
         {"WORLD_SIZE": "4", "UNSLOTH_EP_SIZE": "2", var: "2"},
         {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": key, "UNSLOTH_EP_SIZE": "2"},
@@ -79,6 +80,17 @@ def test_launch_composes_ep_with_tp():
         assert environ["UNSLOTH_EP_SIZE"] == "2" and environ[var] == "2", environ
     with pytest.raises(ValueError, match = f"{var}=2 asks for something else"):
         pe.apply_parallel_env({"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": "ep=2", var: "2"})
+
+
+def test_launch_refuses_ep_with_tp_and_pp():
+    (pe,) = _package_modules("parallel_env")
+    for environ in (
+        {"UNSLOTH_PARALLEL": "ep=2,tp=2,pp=2"},
+        {"UNSLOTH_EP_SIZE": "2", "UNSLOTH_TP_SIZE": "2", "UNSLOTH_PP_SIZE": "2"},
+        {"UNSLOTH_PARALLEL": "tp=2,pp=2", "UNSLOTH_EP_SIZE": "2"},
+    ):
+        with pytest.raises(ValueError, match = "cannot be combined with both"):
+            pe.apply_parallel_env({"WORLD_SIZE": "8", **environ})
 
 
 def test_launch_composes_ep_with_cp():
