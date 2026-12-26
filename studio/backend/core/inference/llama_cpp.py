@@ -51649,7 +51649,7 @@ class LlamaCppBackend:
                         if _host_ram_slots_asked is None:
                             _host_ram_slots_asked = _floor_slots_asked
 
-                    # Spent last: priced in the walk, the longer context cost the micro-batch, its reserve and the f16 cache.
+                    # Spent last: the walk already priced the longer context's micro-batch, reserve and f16 cache.
                     if (
                         0 < _one_key_ctx[0] == effective_ctx < _one_key_ctx[1]
                         and _mtp_will_engage

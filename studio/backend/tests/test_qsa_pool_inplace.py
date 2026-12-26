@@ -146,7 +146,6 @@ def test_the_price_halves_only_for_qwen4_blocks_llama_cpp_packs():
     assert _backend(True, ratios = 4)._indexer_kv_bytes_per_cell(10, 2.0) == pair / 2
     assert _backend(True, ratios = [0, 16])._indexer_kv_bytes_per_cell(10, 2.0) == pair
     assert _backend(True, arch = "nemochonk")._indexer_kv_bytes_per_cell(10, 2.0) == pair
-    # No block compression: one key per cell either way.
     assert _backend(True, ratios = [0, 0])._indexer_kv_bytes_per_cell(10, 2.0) == pair / 2
 
 
