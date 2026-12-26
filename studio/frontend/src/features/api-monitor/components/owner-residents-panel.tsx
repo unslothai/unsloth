@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
@@ -90,6 +94,7 @@ export function OwnerResidentsPanel() {
   const [models, setModels] = useState<Resident[] | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [ejectError, setEjectError] = useState<string | null>(null);
+  const [confirmEject, setConfirmEject] = useState<Resident | null>(null);
   const [ejecting, setEjecting] = useState<string | null>(null);
   const inFlight = useRef<AbortController | null>(null);
 
@@ -124,11 +129,11 @@ export function OwnerResidentsPanel() {
     };
   }, [refresh]);
 
-  async function eject(model: Resident) {
+  async function eject(model: Resident, force = false) {
     setEjectError(null);
     setEjecting(model.id);
     try {
-      await ejectOwnerChatResident(model.id);
+      await ejectOwnerChatResident(model.id, force);
       setModels((current) => current?.filter((row) => row.id !== model.id) ?? null);
       notifyModelLifecycle({ runtime: "chat", loading: false, model: null });
     } catch (error) {
@@ -142,6 +147,22 @@ export function OwnerResidentsPanel() {
   return (
     <div className="flex flex-col gap-2">
       <h2 className="text-ui-13 font-medium">Chat models across accounts</h2>
+      <AlertDialog open={confirmEject !== null} onOpenChange={(open) => { if (!open) setConfirmEject(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Force eject this model?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Ejecting {confirmEject?.model} stops requests still using this instance. Users may receive an incomplete response.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep model loaded</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { if (confirmEject) void eject(confirmEject, true); }}>
+              Force eject
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {readError || ejectError ? (
         <p role="alert" className="text-ui-12 text-muted-foreground">
           {ejectError ?? readError}
@@ -172,11 +193,11 @@ export function OwnerResidentsPanel() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={Boolean(readError || ejecting || model.active_requests)}
-                  aria-label={`Eject ${model.model}`}
-                  onClick={() => void eject(model)}
+                  disabled={Boolean(readError || ejecting)}
+                  aria-label={`${model.active_requests ? "Force eject" : "Eject"} ${model.model}`}
+                  onClick={() => model.active_requests ? setConfirmEject(model) : void eject(model)}
                 >
-                  {ejecting === model.id ? "Ejecting…" : model.active_requests ? "In use" : "Eject"}
+                  {ejecting === model.id ? "Ejecting…" : model.active_requests ? "Force eject" : "Eject"}
                 </Button>
               </div>
               <ModelUsage usage={model.usage} />

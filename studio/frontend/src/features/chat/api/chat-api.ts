@@ -664,9 +664,9 @@ export async function unloadModel(payload: UnloadModelRequest): Promise<void> {
   dismissCarveoutAdviceForModel(payload.model_path);
 }
 
-export async function ejectOwnerChatResident(residentId: string): Promise<void> {
+export async function ejectOwnerChatResident(residentId: string, force = false): Promise<void> {
   const response = await authFetch(
-    `/api/inference/owner-residents/${encodeURIComponent(residentId)}/eject`,
+    `/api/inference/owner-residents/${encodeURIComponent(residentId)}/eject${force ? "?force=true" : ""}`,
     { method: "POST" },
   );
   const result = await parseJsonOrThrow<{ ejected: boolean }>(response, "Model unload");

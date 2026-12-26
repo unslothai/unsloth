@@ -10881,12 +10881,13 @@ async def _wait_for_model_switch_idle(
     current_request_counted: bool,
     cancel_pending: bool = False,
     timeout_s: Optional[float] = None,
+    owner_force: bool = False,
 ) -> None:
     """Only post-cancel drains set timeout_s; pre-cancel waits stay unbounded."""
     from core.inference.gpu_arbiter import require_no_foreign_generations
 
     # account_scope(), not login mode: deactivation only signals its generation, not the decode.
-    account_id = account_access.account_scope()
+    account_id = None if owner_force else account_access.account_scope()
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     while True:
         if account_id is not None:
@@ -20404,10 +20405,11 @@ def _raise_or_cancel_active_generations(
     force: bool,
     action: str,
     cancel: bool = True,
+    owner_force: bool = False,
 ) -> int:
     from core.inference.gpu_arbiter import require_no_foreign_generations
 
-    scope = account_access.account_scope()
+    scope = None if owner_force else account_access.account_scope()
     if scope is not None:
         # account_scope() catches deactivated GPU use; check before any destructive cancellation.
         require_no_foreign_generations(scope)
@@ -20461,14 +20463,15 @@ async def _cancel_and_drain_for_sidecar_swap(timeout_s: Optional[float] = None) 
     await _drain(time.monotonic() + budget * 4 / 5, discount_registered = False)
 
 
-async def _drain_and_recancel_before_teardown(*, force: bool, action: str) -> None:
+async def _drain_and_recancel_before_teardown(*, force: bool, action: str, owner_force: bool = False) -> None:
     """Drains on the middleware count, not the registry, so admitted requests are caught."""
     await _wait_for_model_switch_idle(
         current_request_counted = False,
         timeout_s = _POST_CANCEL_DRAIN_TIMEOUT_S,
+        owner_force = owner_force,
     )
     if force:
-        _raise_or_cancel_active_generations(force = True, action = action)
+        _raise_or_cancel_active_generations(force = True, action = action, owner_force = owner_force)
 
 
 _UNRESOLVED_BACKEND_STATE = object()
@@ -25609,14 +25612,14 @@ async def owner_chat_residents(_subject: str = Depends(get_current_subject)):
 )
 @account_access.gpu_busy_route
 async def eject_owner_chat_resident(
-    resident_id: str, current_subject: str = Depends(get_current_subject)
+    resident_id: str, force: bool = False, current_subject: str = Depends(get_current_subject)
 ):
     return await _tunnel_safe_json(
-        _eject_idle_owner_chat_resident(resident_id, current_subject), label = "Model unload"
+        _eject_idle_owner_chat_resident(resident_id, current_subject, force = force), label = "Model unload"
     )
 
 
-async def _eject_idle_owner_chat_resident(resident_id: str, current_subject: str):
+async def _eject_idle_owner_chat_resident(resident_id: str, current_subject: str, *, force: bool = False):
     from core.inference.llama_keepwarm import (
         inference_lifecycle_gate,
         model_load_gate,
@@ -25628,6 +25631,11 @@ async def _eject_idle_owner_chat_resident(resident_id: str, current_subject: str
             if row["id"] != resident_id:
                 continue
             if slot is not None:
+                if force:
+                    deadline = time.monotonic() + _POST_CANCEL_DRAIN_TIMEOUT_S
+                    while (slot.generations or slot.refs) and time.monotonic() < deadline:
+                        _raise_or_cancel_slot_generations(slot, force = True)
+                        await asyncio.sleep(0.05)
                 # Removes the slot from routing only if nobody got a reference after the snapshot.
                 if not model_slots.claim_to_save([slot]):
                     raise HTTPException(status_code = 409, detail = "This model is in use.")
@@ -25643,10 +25651,10 @@ async def _eject_idle_owner_chat_resident(resident_id: str, current_subject: str
                     reason = "manual",
                 )
             else:
-                if other_inference_request_count(False, include_pending = False):
+                if not force and other_inference_request_count(False, include_pending = False):
                     raise HTTPException(status_code = 409, detail = "Chat inference is in use.")
                 await _unload_model_impl(
-                    UnloadRequest(model_path = identifier),
+                    UnloadRequest(model_path = identifier, force_cancel_active = force),
                     current_subject,
                     owner_eject = True,
                 )
@@ -25674,6 +25682,7 @@ async def unload_model(request: UnloadRequest, current_subject: str = Depends(ge
 async def _unload_model_impl(
     request: UnloadRequest, current_subject: str, *, owner_eject: bool = False
 ):
+    owner_force = owner_eject and request.force_cancel_active
     extra = (
         await _route_to_extra_slot(request.model_path, touch = False)
         if not owner_eject and request.cancel_load_request_id is None
@@ -25726,9 +25735,10 @@ async def _unload_model_impl(
                 if running:
                     active_generations.cancel_all(scope, elsewhere, include_external = False)
                 return UnloadResponse(status = "unloaded", model = request.model_path)
-        account_access.require_resident_control(
-            "chat", _loaded_slot_ident() if account_access.managed_account() else None
-        )
+        if not owner_force:
+            account_access.require_resident_control(
+                "chat", _loaded_slot_ident() if account_access.managed_account() else None
+            )
     # Drop the idle reload stash so /v1 can't resurrect an unloaded model.
     from core.inference.llama_keepwarm import inference_lifecycle_gate, note_model_unloaded
     from core.inference.npu_backend import MODEL_PREFIX, is_npu_model_path, peek_npu_backend
@@ -25766,10 +25776,10 @@ async def _unload_model_impl(
                 npu_model = npu.loaded_model if npu is not None else None
                 if npu_model is not None and npu_model.id == requested_id:
                     _raise_or_cancel_active_generations(
-                        force = request.force_cancel_active, action = "Unloading the model"
+                        force = request.force_cancel_active, action = "Unloading the model", owner_force = owner_force
                     )
                     await _drain_and_recancel_before_teardown(
-                        force = request.force_cancel_active, action = "Unloading the model"
+                        force = request.force_cancel_active, action = "Unloading the model", owner_force = owner_force
                     )
                     await asyncio.to_thread(npu.unload)
                     note_model_unloaded()
@@ -25856,6 +25866,7 @@ async def _unload_model_impl(
             _raise_or_cancel_active_generations(
                 force = request.force_cancel_active,
                 action = "Unloading the model",
+                owner_force = owner_force,
                 cancel = False,
             )
 
@@ -25866,6 +25877,7 @@ async def _unload_model_impl(
                 _raise_or_cancel_active_generations(
                     force = request.force_cancel_active,
                     action = "Unloading the model",
+                    owner_force = owner_force,
                     cancel = False,
                 )
             llama_backend = get_llama_cpp_backend()
@@ -25877,11 +25889,11 @@ async def _unload_model_impl(
                 _unloaded = _llama_public_model_id(llama_backend, request.model_path)
                 _unloaded_variant = getattr(llama_backend, "hf_variant", None)
                 _raise_or_cancel_active_generations(
-                    force = request.force_cancel_active, action = "Unloading the model"
+                    force = request.force_cancel_active, action = "Unloading the model", owner_force = owner_force
                 )
                 # Drain cancelled streams first, or they end as dropped connections.
                 await _drain_and_recancel_before_teardown(
-                    force = request.force_cancel_active, action = "Unloading the model"
+                    force = request.force_cancel_active, action = "Unloading the model", owner_force = owner_force
                 )
                 from core.inference.chat_swap_kv import save_chat_kv_before_unload
 
@@ -25903,10 +25915,10 @@ async def _unload_model_impl(
             evicts = _unload_evicts_standard_backend(backend, request.model_path)
             if evicts:
                 _raise_or_cancel_active_generations(
-                    force = request.force_cancel_active, action = "Unloading the model"
+                    force = request.force_cancel_active, action = "Unloading the model", owner_force = owner_force
                 )
                 await _drain_and_recancel_before_teardown(
-                    force = request.force_cancel_active, action = "Unloading the model"
+                    force = request.force_cancel_active, action = "Unloading the model", owner_force = owner_force
                 )
                 from core.inference.chat_swap_kv import save_chat_kv_before_unload
 

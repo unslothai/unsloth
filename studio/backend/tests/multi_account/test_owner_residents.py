@@ -97,3 +97,55 @@ def test_owner_inventory_requires_the_owner_ui_session(accounts):
         assert error.value.status_code == 403
     finally:
         reset_account(token)
+
+
+def test_owner_force_eject_rejects_a_replaced_resident(monkeypatch):
+    monkeypatch.setattr(inference, "_owner_chat_residents", lambda: [])
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(inference._eject_idle_owner_chat_resident("old-load", "owner", force = True))
+    assert error.value.status_code == 409
+
+
+def test_owner_force_eject_cancels_kept_slot_before_dropping(monkeypatch):
+    slot = model_slots.ExtraSlot(SimpleNamespace(), SimpleNamespace(), "alice")
+    slot.refs = 1
+    cancelled = []
+
+    def cancel_slot(target, *, force):
+        assert target is slot
+        assert force is True
+        cancelled.append(target)
+        target.refs = 0
+
+    monkeypatch.setattr(inference, "_raise_or_cancel_slot_generations", cancel_slot)
+    monkeypatch.setattr(
+        inference,
+        "_owner_chat_residents",
+        lambda: [({"id": "load", "model": "org/model", "variant": "Q4_K_M"}, slot, "org/model")],
+    )
+    monkeypatch.setattr(model_slots, "claim_to_save", lambda targets: targets == [slot])
+    monkeypatch.setattr(model_slots, "drop", lambda target, _save: False)
+    monkeypatch.setattr(inference, "release_chat_after_kept_models", lambda: None)
+    monkeypatch.setattr(inference.api_monitor, "record_lifecycle", lambda **kwargs: None)
+
+    result = asyncio.run(inference._eject_idle_owner_chat_resident("load", "owner", force = True))
+    assert result == {"ejected": True}
+    assert cancelled == [slot]
+
+
+def test_owner_force_eject_forwards_force_cancel_for_primary(monkeypatch):
+    calls = []
+
+    async def fake_unload(request, subject, *, owner_eject = False):
+        calls.append((request.model_path, request.force_cancel_active, subject, owner_eject))
+
+    monkeypatch.setattr(
+        inference, "_owner_chat_residents", lambda: [({"id": "load"}, None, "primary-model")]
+    )
+    monkeypatch.setattr(llama_keepwarm, "other_inference_request_count", lambda *a, **k: 2)
+    monkeypatch.setattr(inference, "_unload_model_impl", fake_unload)
+
+    result = asyncio.run(inference._eject_idle_owner_chat_resident("load", "owner", force = True))
+    assert result == {"ejected": True}
+    assert calls == [("primary-model", True, "owner", True)]
+
