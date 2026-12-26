@@ -2,15 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-# Remove the Colab-only "To run this, press Runtime > Run all ..." sentence, which is
-# wrong inside Docker, keeping the rest of the header cell. Two modes:
-#
-#   unsloth_nb_strip_colab.py <a.ipynb> ...              strip in place (idempotent)
-#   unsloth_nb_strip_colab.py --state <STATE> --dest <DEST>
-#       strip + rehash each notebook whose hash still matches STATE
-#
-# Safe with refresh: content_sig classifies the intro cell as boilerplate, so the
-# body digest is unchanged. Exit code is always 0.
 import argparse
 import hashlib
 import json
@@ -20,13 +11,11 @@ import sys
 
 _INTRO_PREFIX = "to run this, press"
 
-# Baked tqdm widget outputs render as a stuck "Loading widget...", and outputs are not
-# in the refresh signature, so dropping them is safe.
+# Baked tqdm widgets render stuck on "Loading widget..."; outputs are outside the refresh signature.
 _WIDGET_VIEW_MIME = "application/vnd.jupyter.widget-view+json"
 
 
 def _is_intro_line(line):
-    """Matches the Colab intro, bare or in one-line HTML comments; never an unclosed opener."""
     stripped = line.strip()
     low = stripped.lower()
     if low.startswith(_INTRO_PREFIX):
@@ -37,9 +26,7 @@ def _is_intro_line(line):
 
 
 def _stage_metadata(staged, dest):
-    """os.replace swaps the directory entry, so the staged inode's root owner would
-    become the published file's, undoing the sync script's care to leave a
-    bind-mounted notebook host-owned. Best effort."""
+    """os.replace would leave the file root-owned, so copy the old owner and mode; best effort."""
     try:
         st = os.stat(dest)
     except OSError:
@@ -82,14 +69,13 @@ def _strip_cell(cell):
 
 
 def _strip_intro(nb):
-    """Strips the Colab intro from leading markdown cells (badge and sentence may be split)."""
     cells = nb.get("cells")
     if not isinstance(cells, list):
         return False
     changed = False
     for cell in cells:
         if not isinstance(cell, dict) or cell.get("cell_type") != "markdown":
-            break  # the first code cell ends the header block
+            break
         if _strip_cell(cell):
             changed = True
     return changed
@@ -128,8 +114,7 @@ def _unlink(path):
 
 
 def _stage_clean(path):
-    """Returns (tmp, hash_before, hash_after) for a cleaned copy staged, not published, beside the
-    notebook, or None if unchanged or failed; split so migrate can record the hash first."""
+    """Staged, not published, so migrate can record the hash first."""
     try:
         before = _sha256(path)
         with open(path, "r", encoding = "utf-8") as f:
@@ -154,7 +139,6 @@ def _stage_clean(path):
 
 
 def _publish(tmp, path, before):
-    """Move the staged copy onto the notebook. False if it was not published."""
     try:
         # JupyterLab is serving the tree, so recheck before replacing.
         if _sha256(path) != before:
@@ -169,7 +153,7 @@ def _publish(tmp, path, before):
 
 
 def _write_state(state_path, lines):
-    """Returns False on failure; fsync before rename so no crash exposes unwritten content."""
+    """fsync before rename so no crash exposes unwritten content."""
     tmp = state_path + ".tmp"
     try:
         with open(tmp, "w", encoding = "utf-8") as f:
@@ -184,8 +168,7 @@ def _write_state(state_path, lines):
 
 
 def _resume(path, rec):
-    """Finishes a publish interrupted between the state and notebook renames, True if it did; else
-    that stop reads as a user edit, and only this case reproduces the record byte for byte."""
+    """Finishes a publish cut off between the state and notebook renames, which else reads as a user edit."""
     st = _stage_clean(path)
     if st is None:
         return False
@@ -197,7 +180,6 @@ def _resume(path, rec):
 
 
 def strip_notebook(path, staged = None):
-    """True if modified and written back; staged, when given, gets sha256 of the bytes written."""
     st = _stage_clean(path)
     if st is None:
         return False
@@ -218,15 +200,14 @@ def _sha256(path):
 
 
 def migrate(state_path, dest):
-    """Cleans every owned notebook, recording each in the state file before it is published, so one
-    lost state write cannot strand the set; a stop between the renames is reconciled by _resume."""
+    """Records each hash before publishing; _resume reconciles a stop between the state and notebook renames."""
     try:
         with open(state_path, "r", encoding = "utf-8") as f:
             lines = f.read().splitlines()
     except OSError:
         return 0
 
-    out = list(lines)  # malformed lines and untouched records survive verbatim
+    out = list(lines)
     changed = 0
     stopped = False
     for i, line in enumerate(lines):
@@ -241,7 +222,7 @@ def migrate(state_path, dest):
             digest = _sha256(path)
         except OSError:
             continue
-        if digest != rec:  # not ours, the user has edited it, or a publish was cut off
+        if digest != rec:
             if _resume(path, rec):
                 changed += 1
             continue
