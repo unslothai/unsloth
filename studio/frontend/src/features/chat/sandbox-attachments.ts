@@ -49,8 +49,8 @@ function isToolOnlyPlaceholder(content: readonly unknown[], name: string): boole
   return content.some((part) => (part as { text?: unknown } | null)?.text === toolOnlyPlaceholder(name));
 }
 
-export function lacksPythonCopy(attachment: { name: string; content: readonly unknown[] }): boolean {
-  return isToolOnlyPlaceholder(attachment.content, attachment.name) && !attachmentOriginal(attachment);
+export function lacksPythonCopy(attachment: { name: string; content: readonly unknown[] }, pythonEnabled: boolean, temporary: boolean): boolean {
+  return isToolOnlyPlaceholder(attachment.content, attachment.name) && (!pythonEnabled || (!temporary && !attachmentOriginal(attachment)));
 }
 
 function hasInlineText(content: readonly unknown[]): boolean {

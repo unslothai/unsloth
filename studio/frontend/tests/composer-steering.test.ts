@@ -16,6 +16,7 @@ import type { Attachment, PendingAttachment } from "@assistant-ui/react";
 import * as draftAttachments from "../src/features/chat/draft-attachment-adapter.ts";
 import { isPastedTextFile } from "../src/features/chat/utils/pasted-text.ts";
 import * as queuedAttachments from "../src/features/chat/utils/queued-text-attachments.ts";
+import { isMcpToolOnly } from "../src/features/chat/api/mcp-image.ts";
 import {
   resolveDeferredQueuedModelSettings,
   snapshotQueuedChatRunSettings,
@@ -688,13 +689,15 @@ function mountCapture(captures: Map<string, unknown>, composerIdentity: string, 
   return new Function(...Object.keys(deps), js)(...Object.values(deps))();
 }
 
-for (const upload of ["fails", "works", "waits for Tools"] as const) {
-  test(`a queued archive only python can read is never sent without its file: its upload ${upload}`, async () => {
+for (const upload of ["fails", "works", "waits for Tools", "scan without Tools", "MCP turned off"] as const) {
+  test(`a queued attachment waits for the right tools: ${upload}`, async () => {
     type Sender = {
       append: (prompt: object, automatic: boolean, onAccepted: () => void) => Promise<void>;
       recapture?: () => Promise<Sender>;
     };
-    let tools = upload !== "waits for Tools";
+    const photo = upload === "MCP turned off";
+    const name = photo ? "photo.png" : upload === "scan without Tools" ? "scan.pdf" : "data.zip";
+    let tools = upload === "fails" || upload === "works";
     const notes: string[] = [];
     const captures = new Map<string, () => Promise<Sender>>();
     const settings = { params: { checkpoint: "local" }, draftMemoryOff: [] };
@@ -706,7 +709,15 @@ for (const upload of ["fails", "works", "waits for Tools"] as const) {
       getById: () => thread,
     };
     const original = { sha256: "ab".repeat(32), sizeBytes: 3 };
-    const originals = { attachmentOriginal: (attachment: { original?: object }) => attachment.original ?? null };
+    const originals = loadWithStubs<typeof import("../src/features/chat/attachment-originals.ts")>(
+      new URL("../src/features/chat/attachment-originals.ts", import.meta.url),
+      {
+        "@/lib/audio-utils": {},
+        "@/lib/base64-bytes": {},
+        "./api/chat-api": { uploadChatAttachmentOriginal: async () => upload === "fails" ? Promise.reject(new Error("upload")) : original },
+        "./utils/project-files": { projectPlaceOf: () => undefined },
+      },
+    );
     const sandbox = loadWithStubs<typeof import("../src/features/chat/sandbox-attachments.ts")>(
       new URL("../src/features/chat/sandbox-attachments.ts", import.meta.url),
       { "./attachment-originals": originals, "./open-document-accept": {}, "./text-attachment-accept": {} },
@@ -736,15 +747,19 @@ for (const upload of ["fails", "works", "waits for Tools"] as const) {
       getAuthSessionEpoch: () => 0,
       pythonToolRunsInStudio: () => tools,
       toast: { error: (note: string) => notes.push(note) },
-      withAttachmentOriginal: async (_pending: unknown, complete: object) => (upload === "fails" || !tools ? complete : { ...complete, original }),
+      withAttachmentOriginal: originals.withAttachmentOriginal,
+      isMcpToolOnly,
+      mcpToolOnlyEnabled: async () => tools,
       lacksPythonCopy: sandbox.lacksPythonCopy,
       promptQueueCaptures: captures,
     };
     const create = new Function(...Object.keys(deps), targetFactoryJs)(...Object.values(deps)) as () => Promise<Sender>;
     const prompt = {
       prompt: "What is in it?",
-      attachments: [{ name: "data.zip", content: [{ type: "text", text: sandbox.toolOnlyPlaceholder("data.zip") }] }],
-      attachmentFiles: [new File(["PK"], "data.zip")],
+      attachments: [photo
+        ? { type: "image", name, mcpToolOnly: true, content: [{ type: "image", image: "data:image/png;base64,AA==", mcpToolOnly: true }] }
+        : { type: "document", name, content: [{ type: "text", text: sandbox.toolOnlyPlaceholder(name) }] }],
+      attachmentFiles: [new File(["data"], name)],
     };
     let accepted = false;
     let sender = await create();
@@ -754,8 +769,9 @@ for (const upload of ["fails", "works", "waits for Tools"] as const) {
       const captureAgain = new Function(...Object.keys(reopened), targetFactoryJs)(...Object.values(reopened)) as () => Promise<Sender>;
       const leave = mountCapture(captures, "chat", create);
       leave();
-      await assert.rejects(sender.append(prompt, false, () => (accepted = true)), /Turn on Tools/);
-      assert.deepEqual(notes, ["Turn on Tools with a model that runs the python tool to attach data.zip."]);
+      const reason = photo ? /MCP image settings/ : /Turn on Tools/;
+      await assert.rejects(sender.append(prompt, false, () => (accepted = true)), reason);
+      assert.match(notes[0], reason);
       assert.deepEqual([accepted, sent.length, prompt.attachmentFiles.length], [false, 0, 1]);
       assert.equal(await sender.recapture!(), null);
       mountCapture(captures, "chat", captureAgain);
@@ -769,7 +785,7 @@ for (const upload of ["fails", "works", "waits for Tools"] as const) {
       assert.equal(prompt.attachmentFiles.length, 1, "the next try uploads it again");
     } else {
       await appending;
-      assert.deepEqual(sent[0].attachments, [{ ...prompt.attachments[0], original }]);
+      assert.deepEqual(sent[0].attachments, photo ? prompt.attachments : [{ ...prompt.attachments[0], original }]);
     }
     assert.deepEqual([accepted, sent.length], upload === "fails" ? [false, 0] : [true, 1]);
   });

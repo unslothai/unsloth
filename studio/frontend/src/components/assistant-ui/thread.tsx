@@ -215,6 +215,8 @@ import {
   refreshSkillsCatalog,
   stopRecoveredRun,
   pythonToolRunsInStudio,
+  mcpToolOnlyEnabled,
+  isMcpToolOnly,
   withAttachmentOriginal,
   lacksPythonCopy,
   priorPassTiming,
@@ -4819,9 +4821,23 @@ const Composer: FC<{
           );
           const authSessionEpoch = getAuthSessionEpoch();
           const temporary = incognitoAtQueueStart || detached;
+          const refuseAttachment = (reason: string): never => {
+            toast.error(reason, { id: reason });
+            target.recapture = async () => {
+              const mounted = getQueueThreadIds().find((id) => promptQueueCaptures.has(id));
+              return mounted ? promptQueueCaptures.get(mounted)!() : null;
+            };
+            throw new Error(reason);
+          };
           const readyPrompt = await prepareQueuedPromptFiles(
             prompt,
             async (file, attachment) => {
+              if (attachment.type === "image") {
+                const toolOnly = await mcpToolOnlyEnabled({ ...chatStateAtQueueStart, ...resolvedRunSettings, activeThreadId: remoteId });
+                if (toolOnly !== isMcpToolOnly(attachment)) {
+                  refuseAttachment("Check MCP image settings before resuming this photo, or remove it and attach it again.");
+                }
+              }
               const ready = await withAttachmentOriginal(
                 { file },
                 attachment,
@@ -4829,16 +4845,10 @@ const Composer: FC<{
                 authSessionEpoch,
                 keepQueuedFilesForPython,
               );
-              if (temporary || !lacksPythonCopy(ready)) return ready;
+              if (!lacksPythonCopy(ready, keepQueuedFilesForPython, temporary)) return ready;
               // Retried, then paused: the model would be told of a file python cannot open.
               if (keepQueuedFilesForPython) throw new Error(`Could not upload ${file.name}`);
-              const refusal = `Turn on Tools with a model that runs the python tool to attach ${file.name}.`;
-              toast.error(refusal, { id: refusal });
-              target.recapture = async () => {
-                const mounted = getQueueThreadIds().find((id) => promptQueueCaptures.has(id));
-                return mounted ? promptQueueCaptures.get(mounted)!() : null;
-              };
-              throw new Error(refusal);
+              return refuseAttachment(`Turn on Tools with a model that runs the python tool to attach ${file.name}.`);
             },
           );
           prompt.attachments = readyPrompt.attachments;
