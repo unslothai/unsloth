@@ -302,6 +302,7 @@ import {
   MediaGenerationPresetControl,
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
+import { publicModelId } from "@/features/hub";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { formatBytes, formatEta } from "@/features/hub/lib/format";
 import { OnDeviceFoldersDialog } from "@/features/hub/catalog/on-device-folders-dialog";
@@ -7906,6 +7907,12 @@ export function ImagesPage({
           <CreatePanel
             kind="images"
             title={workflow === "create" ? "Image settings" : `${activeWorkflowTab.label} settings`}
+            onApi={() =>
+              useSettingsDialogStore.getState().openMediaApi({
+                kind: "images",
+                model: status?.loaded && status.repo_id ? publicModelId(status.repo_id) : null,
+              })
+            }
           >
             <div className={CREATE_PANEL_BODY}>
               {workflow === "create" && (

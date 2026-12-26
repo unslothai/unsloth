@@ -10,6 +10,7 @@ import {
   ImageIcon,
   Layers01Icon,
   Search01Icon,
+  ApiIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
@@ -45,6 +46,7 @@ import {
 } from "@/hooks/use-media-rail-width";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
+import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import type { GalleryKind } from "@/lib/gallery-flags";
 import {
@@ -137,8 +139,6 @@ function MediaSwitch({
     if (favorites && !any) setFavorites(false);
   }, [favorites, any, setFavorites]);
   const current = kind === "images" && favorites ? "favorites" : kind;
-  const open = (value: MediaRailKind | "favorites") => {
-    setFavorites(value === "favorites");
   const nav = useRef<HTMLElement>(null);
   // On a narrow phone the tabs scroll, and the open one can start out of view.
   useEffect(() => {
@@ -148,15 +148,17 @@ function MediaSwitch({
       row.scrollLeft =
         tab.offsetLeft - row.offsetLeft + tab.offsetWidth - row.clientWidth;
   }, [current, any]);
+  const open = (value: MediaRailKind | "favorites") => {
+    setFavorites(value === "favorites");
     const page = MEDIA.find((entry) => entry.value === value) ?? MEDIA[0];
     if (page.value === kind) onAgain();
     else void navigate({ to: page.to });
   };
   return (
     <nav
+      ref={nav}
       aria-label="What to make"
       className="pointer-events-auto flex min-w-0 items-center gap-1.5 overflow-x-auto @max-[44rem]/header:gap-0 [scrollbar-width:none]!"
-      ref={nav}
     >
       {any && (
         <>
@@ -702,16 +704,20 @@ const MAIN_MIN = 440;
 export function CreatePanel({
   kind,
   title,
+  onApi,
   children,
   tour,
   empty = false,
 }: {
   kind: MediaRailKind;
   title: string;
+  /** Opens the API examples for this page's model. */
+  onApi?: () => void;
   children: ReactNode;
   tour?: string;
   empty?: boolean;
 }) {
+  const t = useT();
   const open = useCreateView((s) => s.panelOpen) && !empty;
   const setOpen = useCreateView((s) => s.setPanelOpen);
   const rail = useMediaRailWidth(kind);
@@ -800,6 +806,13 @@ export function CreatePanel({
           <h2 className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 flex-1 items-center text-ui-16 font-semibold text-nav-fg dark:tracking-[0.015em]">
             <span className="truncate">{title}</span>
           </h2>
+          {onApi && (
+            <HeaderButton
+              label={t("settings.apiKeys.audioApi.useViaApi")}
+              icon={ApiIcon}
+              onClick={onApi}
+            />
+          )}
           <SettingsButton />
         </div>
         <div

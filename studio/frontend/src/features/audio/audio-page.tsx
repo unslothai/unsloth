@@ -57,7 +57,7 @@ import {
   syncKeepModelsLoaded,
   useExternalProvidersStore,
 } from "@/features/chat";
-import { useHubInventory } from "@/features/hub";
+import { publicModelId, useHubInventory } from "@/features/hub";
 import { useInventoryVersion } from "@/features/hub/stores/inventory-events";
 import { ModelSelector } from "@/features/model-picker/components/model-selector";
 import { ggufQuantLabel } from "@/features/model-picker/model-config/model-identity";
@@ -66,7 +66,7 @@ import type {
   ExternalModelOption,
   ModelOption,
 } from "@/features/model-picker/components/model-selector/types";
-import { useVoiceSettingsStore } from "@/features/settings";
+import { useSettingsDialogStore, useVoiceSettingsStore } from "@/features/settings";
 import {
   sttModelBytes,
   sttModelSize,
@@ -153,7 +153,7 @@ import {
 import { ClipMenuItems, type GenerateBlocker, TtsFooter } from "./pages/tts-workspace";
 import { TranscribeFooter, TranscribeOutput, TranscribeRail } from "./pages/transcribe-page";
 import type { SendTarget } from "./components/stem-mixer-types";
-import { AUDIO_CPP_REPO, audioCppModelFor } from "./audio-cpp-catalog";
+import { AUDIO_CPP_REPO, audioCppModelFor, isAudioCppFolderId } from "./audio-cpp-catalog";
 import { AUDIO_DEVICE_KEY } from "./audio-workspace-constants";
 import { selectionExpired } from "./audio-run-request";
 import type { AudioSourceInputHandle } from "./components/audio-source-input";
@@ -2465,7 +2465,25 @@ export function AudioPage({
             </div>
           </CreateDock>
         </div>
-        <CreatePanel kind="audio" title="Audio settings" empty={mode === "transcribe"}>
+        <CreatePanel
+          kind="audio"
+          title="Audio settings"
+          empty={mode === "transcribe"}
+          onApi={
+            connection
+              ? undefined
+              : () =>
+                  useSettingsDialogStore.getState().openAudioApi({
+                    workflow: pageWorkflow,
+                    // /v1 names a model by its public id; an audio.cpp folder id already is one.
+                    model: selectorValue
+                      ? isAudioCppFolderId(selectorValue)
+                        ? selectorValue
+                        : publicModelId(selectorValue)
+                      : null,
+                  })
+          }
+        >
           <div ref={setAdvancedSlot} className={CREATE_PANEL_BODY} />
         </CreatePanel>
       </div>

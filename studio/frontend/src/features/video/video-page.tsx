@@ -315,6 +315,8 @@ import {
   shouldApplyModelDefaults,
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
+import { publicModelId } from "@/features/hub";
+import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { formatBytes, formatEta } from "@/features/hub/lib/format";
 import { looksLikeLocalPath } from "@/features/hub/lib/local-path";
@@ -4937,6 +4939,15 @@ function VideoGenerator({
           <CreatePanel
             kind="video"
             title="Video settings"
+            onApi={
+              hosted
+                ? undefined
+                : () =>
+                    useSettingsDialogStore.getState().openMediaApi({
+                      kind: "video",
+                      model: status?.loaded && status.repo_id ? publicModelId(status.repo_id) : null,
+                    })
+            }
           >
             <div className={CREATE_PANEL_BODY}>
               <PanelGroup title="Preset">
