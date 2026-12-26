@@ -21,6 +21,7 @@ NAMES = (
     "_gc_keep_layers_env",
     "_gc_keep_max_bytes",
     "_AutoCheckpointSkip",
+    "attention_used_in_training",
     "usable_cuda_bytes",
     "_memory_fraction",
     "_size_auto_checkpoint_skip_for_trainer",
@@ -102,6 +103,7 @@ def _load():
         "_vllm_engine_loaded": _vllm_engine_loaded(),
         "is_rocm_torch": lambda torch_mod: "rocm" in str(torch.version.__version__),
         "residual_stream_width": _residual_stream_width(),
+        "_FLEX_PREFERRED_MODELS": (),
     }
     found = set()
     for n in ast.parse(src).body:
@@ -1496,12 +1498,24 @@ def test_auto_counts_every_call_of_a_looped_layer(
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize("attn, exponent", [("sdpa", 1), ("flash_attention_2", 1), ("eager", 2)])
-def test_auto_scales_eager_attention_quadratically(monkeypatch, attn, exponent):
+@pytest.mark.parametrize(
+    "model_type, attn, triton, exponent",
+    [
+        (None, "sdpa", True, 1),
+        (None, "flash_attention_2", True, 1),
+        (None, "eager", True, 2),
+        ("gpt_oss", "eager", True, 1),  # trains with flex attention
+        ("gpt_oss", "eager", False, 2),  # Triton is off, so torch.compile is, and eager runs
+    ],
+)
+def test_auto_scales_eager_attention_quadratically(monkeypatch, model_type, attn, triton, exponent):
+    monkeypatch.delenv("UNSLOTH_ENABLE_FLEX_ATTENTION", raising = False)
+    monkeypatch.setenv("UNSLOTH_COMPILE_DISABLE", "0" if triton else "1")
     ns, found = _load()
     gib = 1 << 30
     memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
     model = _FakeModel([gib // 16] * 8, memory, attn = attn)
+    model.config.model_type = model_type
     model.max_seq_length = 64
     ns["skip_checkpointing"](model, "auto")
     planner = model._unsloth_auto_skip

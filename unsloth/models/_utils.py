@@ -14244,6 +14244,8 @@ class _AutoCheckpointSkip:
         impl = getattr(text_config, "_attn_implementation", None) or getattr(
             config, "_attn_implementation", None
         )
+        # gpt-oss says "eager" and trains with flex attention, which keeps no tokens x tokens matrix.
+        impl = attention_used_in_training(getattr(text_config, "model_type", None), impl)
         if isinstance(impl, str) and any(k in impl for k in ("sdpa", "flash", "flex")):
             return 1
         return 2
