@@ -19,6 +19,8 @@ _VIDEO_CLASSES = frozenset({"AutoencoderKLLTX2Video"})
 _MARKER_DIR = "unsloth_vae_prebuild"
 # Free VRAM needed after the load before a second CUDA context opens.
 _MIN_FREE_BYTES = 6 * 1024**3
+# An image child decodes one 512 px picture. A 12 GB card that keeps part of its text encoder has about 4 GB free.
+_IMAGE_MIN_FREE_BYTES = 7 * 1024**3 // 2
 _CHILD_TIMEOUT_S = 180.0
 # Card-wide VRAM a video prebuild child holds, with margin.
 _CHILD_BYTES = 3 * 1024**3
@@ -101,7 +103,8 @@ def maybe_kick(
 
         free, total = torch.cuda.mem_get_info(job["device"])
         pending = _pending_runtime_bytes(pipe)
-        if free - user_budget_reserve_bytes(job["device"], total) - pending < _MIN_FREE_BYTES:
+        left = free - user_budget_reserve_bytes(job["device"], total) - pending
+        if left < _IMAGE_MIN_FREE_BYTES:
             if pending and logger is not None:
                 logger.info(
                     "diffusion.vae_prebuild: skipped (the streamed placement still allocates %d MiB)",

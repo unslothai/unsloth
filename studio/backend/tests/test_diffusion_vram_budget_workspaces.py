@@ -461,7 +461,7 @@ def test_vae_prebuild_child_keeps_the_reserve_free(fraction, card, monkeypatch):
     monkeypatch.setattr(P, "plan", lambda pipe: {"device": 0})
     monkeypatch.setattr(P, "_spawn", lambda job, logger: spawned.append(job) or True)
     ctx = types.SimpleNamespace(hit = False)
-    card["free"] = P._MIN_FREE_BYTES + 1 * GIB
+    card["free"] = P._IMAGE_MIN_FREE_BYTES + 1 * GIB
     assert P.maybe_kick(object(), ctx) is True
     fraction["value"] = 0.90  # 2.4 GiB kept free
     assert P.maybe_kick(object(), ctx) is False
