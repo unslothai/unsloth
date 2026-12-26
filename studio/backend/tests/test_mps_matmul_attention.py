@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The MPS matmul attention route: large unmasked half-precision inference calls the prefill kernel does not take
-(torch < 2.13, or a head dim it lacks) run as query-chunked matmul + softmax + matmul, which an M5 Max runs 4x faster
-than the MPSGraph SDPA. Everything else (masks, causal, dropout, GQA, fp32, training, compiled code, torch 2.13+
-prefill calls, small calls and every non-MPS tensor) keeps SDPA. CPU tensors stand in for MPS here."""
-
 from __future__ import annotations
 
 import pytest
@@ -19,8 +14,6 @@ F = torch.nn.functional
 
 @pytest.fixture
 def as_mps(monkeypatch):
-    """CPU tensors count as MPS without the prefill kernel; the matmul route engages from 4096 score elements and
-    takes 2 * 3 * 16 * 64 scores per chunk, so the 100-row calls below run in 7 chunks."""
     monkeypatch.setattr(G, "_is_mps", lambda t: isinstance(t, torch.Tensor))
     monkeypatch.setattr(G, "_prefill_serves", lambda *a: False)
     monkeypatch.setattr(G, "MATMUL_MIN_ELEMENTS", 4096)
@@ -71,7 +64,6 @@ def test_large_half_call_takes_the_matmul_route(as_mps, dtype, layout):
     ref = _ref(q, k, v)
     sdpa_err = _err(F.scaled_dot_product_attention(q, k, v), ref)
     err = _err(out, ref)
-    # as exact as SDPA on the same half inputs
     assert err.max() <= 2 * sdpa_err.max() + 1e-3
     assert err.mean() <= 2 * sdpa_err.mean() + 1e-4
 
@@ -80,12 +72,7 @@ def test_custom_scale_and_value_dim(as_mps):
     q, k, _ = _qkv()
     v = torch.randn(2, 3, 64, 24, generator = torch.Generator().manual_seed(3)).to(torch.bfloat16)
     out = as_mps(q, k, v, scale = 0.3)
-    assert G.stats["matmul_calls"] == 1 and out.shape == (
-        2,
-        3,
-        100,
-        24,
-    )  # value dim 24 differs from qk dim 16
+    assert G.stats["matmul_calls"] == 1 and out.shape == (2, 3, 100, 24)
     assert _err(out, _ref(q, k, v, scale = 0.3)).max() < 2e-2
 
 
@@ -97,7 +84,7 @@ def test_positional_scale_is_honoured(as_mps):
 
 
 def test_bf16_logits_are_computed_in_fp16(as_mps):
-    """Peaked attention (q std 3): bf16 logits are several times off SDPA; fp16 logits keep the route near SDPA."""
+    """bf16 logits are several times off SDPA on peaked attention, so fp16 logits are used."""
     q, k, v = _qkv(std = 3.0, sq = 128, sk = 128, d = 64)
     ref = _ref(q, k, v)
     sdpa_err = _err(F.scaled_dot_product_attention(q, k, v), ref).mean()
@@ -110,8 +97,6 @@ def test_bf16_logits_are_computed_in_fp16(as_mps):
 
 
 def test_bf16_values_past_the_fp16_range_stay_finite(as_mps):
-    """bf16 V entries above 65504 are scaled before the fp16 cast and restored after, so the output keeps SDPA's
-    finite values; V inside the range is untouched."""
     q, k, v = _qkv()
     big = v * 1e5
     ref = _ref(q, k, big)
@@ -138,7 +123,7 @@ def test_bf16_values_past_the_fp16_range_stay_finite(as_mps):
 
 @pytest.mark.parametrize("ac", [torch.bfloat16, torch.float16], ids = str)
 def test_autocast_does_not_change_the_route(as_mps, ac):
-    """Under autocast softmax would come back fp32 and the logits in autocast's dtype; the route turns it off."""
+    """Under autocast, softmax returns fp32 and logits take autocast's dtype unless it is turned off."""
     q, k, v = _qkv()
     plain = as_mps(q, k, v)
     with torch.autocast("cpu", dtype = ac):
@@ -148,7 +133,7 @@ def test_autocast_does_not_change_the_route(as_mps, ac):
 
 
 def test_short_queries_and_unknown_kwargs_keep_sdpa(as_mps, monkeypatch):
-    """sq <= 8 is MPS's fused vector kernel; a keyword the route does not know is SDPA's to handle."""
+    """sq <= 8 is MPS's fused vector kernel."""
     q, k, v = _qkv(sq = 8, sk = 4096)
     assert G.matmul_rows(q, k, v, {}) is None
     q, k, v = _qkv()
@@ -160,7 +145,6 @@ def test_short_queries_and_unknown_kwargs_keep_sdpa(as_mps, monkeypatch):
 
 
 def test_peaked_attention_stays_near_sdpa(as_mps):
-    """q std 8: logits in the tens, the softmax near one-hot. fp16 logits stay within a few times SDPA's error."""
     q, k, v = _qkv(std = 8.0, sq = 128, sk = 128, d = 64)
     ref = _ref(q, k, v)
     sdpa_err = _err(F.scaled_dot_product_attention(q, k, v), ref)
@@ -171,7 +155,6 @@ def test_peaked_attention_stays_near_sdpa(as_mps):
 
 
 def test_the_route_never_syncs(as_mps, monkeypatch):
-    """No .item() / .tolist() / bool(tensor): a host sync per call stalls the MPS queue (and every DiT block calls)."""
     q, k, v = _qkv()
 
     def boom(*a, **k):
@@ -186,7 +169,6 @@ def test_the_route_never_syncs(as_mps, monkeypatch):
 
 @pytest.mark.parametrize("shape", ["vae_single_head_512", "wide_head_512", "three_dim"])
 def test_vae_and_unknown_layouts_keep_sdpa(as_mps, shape):
-    """The VAE mid-block attention (one head of 512, no QK norm) and [B*H, S, D] calls (heads unknown) keep SDPA."""
     if shape == "vae_single_head_512":
         q, k, v = (t[:, :1] for t in _qkv(d = 512))
     elif shape == "wide_head_512":
@@ -200,13 +182,11 @@ def test_vae_and_unknown_layouts_keep_sdpa(as_mps, shape):
 def test_rows_bound_the_chunk_scores(monkeypatch):
     monkeypatch.delenv(G.MATMUL_ENV, raising = False)
     monkeypatch.setattr(G, "_compiling", lambda: False)
-    q = torch.empty(1, 30, 4224, 128, dtype = torch.bfloat16)  # Z-Image at 1024 px
+    q = torch.empty(1, 30, 4224, 128, dtype = torch.bfloat16)
     rows = G.matmul_rows(q, q, q, {})
     assert rows == G.MATMUL_SCORE_ELEMENTS // (30 * 4224)
     assert 30 * rows * 4224 * 2 <= 256 * 2**20  # 256 MiB of fp16 scores per chunk (16 GB Macs)
-    small = torch.empty(
-        1, 24, 640, 128, dtype = torch.bfloat16
-    )  # under MATMUL_MIN_ELEMENTS: SDPA keeps it
+    small = torch.empty(1, 24, 640, 128, dtype = torch.bfloat16)
     assert G.matmul_rows(small, small, small, {}) is None
 
 
@@ -237,13 +217,9 @@ def test_prefill_kernel_and_kill_switch_keep_sdpa(as_mps, monkeypatch):
     monkeypatch.setattr(G, "MPS_SCORE_ELEMENTS", 2 * 3 * 40 * 64)
     monkeypatch.setenv(G.MATMUL_ENV, "0")
     as_mps(q, k, v)
-    assert (
-        G.stats["matmul_calls"] == 0 and G.stats["chunked_calls"] == 1
-    )  # the existing split still guards it
+    assert G.stats["matmul_calls"] == 0 and G.stats["chunked_calls"] == 1
     monkeypatch.delenv(G.MATMUL_ENV)
-    monkeypatch.setattr(
-        G, "_prefill_serves", lambda *a: True
-    )  # torch 2.13+: the fused kernel is faster
+    monkeypatch.setattr(G, "_prefill_serves", lambda *a: True)
     out = as_mps(q, k, v)
     assert G.stats["matmul_calls"] == 0
     assert torch.equal(out, F.scaled_dot_product_attention(q, k, v))
@@ -257,7 +233,6 @@ def test_compiled_calls_keep_sdpa(as_mps, monkeypatch):
 
 
 def test_cuda_rocm_and_cpu_tensors_never_take_the_route(monkeypatch):
-    """Only MPS tensors are routed: CUDA, ROCm and CPU calls reach the wrapped SDPA unchanged, bit for bit."""
     monkeypatch.setattr(G, "MATMUL_MIN_ELEMENTS", 1)
     monkeypatch.setattr(G, "MPS_SCORE_ELEMENTS", 1)
     monkeypatch.delenv(G.MATMUL_ENV, raising = False)
@@ -276,7 +251,6 @@ def test_cuda_rocm_and_cpu_tensors_never_take_the_route(monkeypatch):
 
 
 def test_install_is_still_mps_image_loads_only(monkeypatch):
-    """The route lives inside the MPS guard: CUDA / ROCm / CPU image loads never install it."""
     import types
 
     from core.inference import diffusion_attention as A

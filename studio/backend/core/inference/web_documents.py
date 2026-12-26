@@ -90,10 +90,10 @@ def _read(path: Path, max_chars: int) -> str | None:
     return text[: max_chars - len(marker)].rstrip() + marker
 
 
-def _outgrown(pid: int) -> bool:
+def _outgrown(pid: int, limit: int | None = None) -> bool:
     try:
         import psutil
-        return psutil.Process(pid).memory_info().rss > _MAX_READER_BYTES
+        return psutil.Process(pid).memory_info().rss > (limit or _MAX_READER_BYTES)
     except Exception:  # noqa: BLE001
         return False
 

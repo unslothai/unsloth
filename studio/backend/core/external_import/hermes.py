@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hermes Agent: ``state.db`` in its home and in each ``profiles/<name>``. Context compression ends a
-session and continues it in a child, so one chat is a root plus its chain of continuations; subagent
-runs are children too and are skipped."""
+"""A chat is a root session plus its compression continuations; subagents are skipped."""
 
 from __future__ import annotations
 
@@ -53,8 +51,7 @@ _MEMORY_CONTEXT = re.compile(
     r"|</?\s*memory-context\s*>",
     re.IGNORECASE,
 )
-# A sent image is stored as a "[screenshot]" line paired in order with its path note (Hermes' own replay rule).
-# The TUI and desktop app write "@image:<path>", quoted when the path has spaces.
+# Images are "[screenshot]" lines paired in order with path notes.
 _IMAGE_NOTE = re.compile(
     r"\[Image attached(?P<local> at)?: (?P<ref>.+)\]"
     r"|@image:(?:`(?P<q1>[^`]+)`|\"(?P<q2>[^\"]+)\"|'(?P<q3>[^']+)'|(?P<bare>\S+))"
@@ -94,9 +91,9 @@ def _markers(row: dict) -> dict:
     return {k: config.get(k) for k in _MARKERS if config.get(k)} if isinstance(config, dict) else {}
 
 
-def _session_table(conn: sqlite3.Connection) -> dict[str, dict]:
+def _session_select(conn: sqlite3.Connection) -> str:
     if not {"sessions", "messages"} <= table_names(conn):
-        return {}
+        return ""
     wanted = (
         "id",
         "source",
@@ -113,7 +110,12 @@ def _session_table(conn: sqlite3.Connection) -> dict[str, dict]:
     )
     have = _columns(conn, "sessions")
     select = ", ".join(c if c in have else f"NULL AS {c}" for c in wanted)
-    return {str(row["id"]): dict(row) for row in conn.execute(f"SELECT {select} FROM sessions")}
+    return f"SELECT {select} FROM sessions"
+
+
+def _session_table(conn: sqlite3.Connection) -> dict[str, dict]:
+    select = _session_select(conn)
+    return {str(row["id"]): dict(row) for row in conn.execute(select)} if select else {}
 
 
 def _is_continuation(child: dict, parent: Optional[dict]) -> bool:
@@ -169,6 +171,38 @@ def _lineage(session_id: str, table: dict[str, dict]) -> list[str]:
             break
         chain.append(max(nexts, key = lambda c: (c["started_at"] or 0, str(c["id"])))["id"])
     return chain
+
+
+def _family(conn: sqlite3.Connection, session_id: str) -> dict[str, dict]:
+    """This chat's continuations and ancestors only: reading the whole table per chat is quadratic."""
+    select = _session_select(conn)
+    if not select or "parent_session_id" not in _columns(conn, "sessions"):
+        return _session_table(conn)
+    table: dict[str, dict] = {}
+
+    def load(sid: str) -> bool:
+        table.update(
+            (str(row["id"]), dict(row)) for row in conn.execute(f"{select} WHERE id = ?", (sid,))
+        )
+        return sid in table
+
+    pending = [session_id] if load(session_id) else []
+    while pending:
+        parent = table[pending.pop()]
+        if parent["end_reason"] != "compression":
+            continue
+        children = conn.execute(f"{select} WHERE parent_session_id = ?", (parent["id"],)).fetchall()
+        for child in map(dict, children):
+            if str(child["id"]) not in table and _is_continuation(child, parent):
+                table[str(child["id"])] = child
+                pending.append(str(child["id"]))
+    pending = list(table)
+    while pending:
+        row = table[pending.pop()]
+        for sid in (row["parent_session_id"], _markers(row).get("_branched_from")):
+            if sid and str(sid) not in table and load(str(sid)):
+                pending.append(str(sid))
+    return table
 
 
 def _typed_locally(chain: list[str], table: dict[str, dict]) -> bool:
@@ -363,7 +397,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         # One read snapshot for lineage, visible rows and undone rows.
         conn.execute("BEGIN")
         try:
-            table = _session_table(conn)
+            table = _family(conn, session_id)
             if session_id not in table:
                 raise OSError(f"session {session_id} is gone")
             chain = _lineage(session_id, table)

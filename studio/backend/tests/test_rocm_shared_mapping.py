@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Host weights mapped MAP_PRIVATE from a checkpoint move to a read-only MAP_SHARED view (ROCm turns copies to the
-card from private pages into anonymous memory, which an enforcing cgroup kills for); dirty pages never move."""
+"""ROCm copies turn private file pages anonymous, which an enforcing cgroup kills for."""
 
 import os
 import sys
@@ -47,7 +46,7 @@ def _prctl(*args):
 
 @pytest.fixture(autouse = True)
 def dumpable():
-    """Pin dumpable: a tool test clears PR_SET_DUMPABLE; then the per-page tests silently take the fallback."""
+    """A tool test clears PR_SET_DUMPABLE, which silently sends per-page tests to the fallback."""
     before = _prctl(_PR_GET_DUMPABLE)
     _prctl(_PR_SET_DUMPABLE, 1)
     yield
@@ -70,7 +69,7 @@ def test_safetensors_style_private_storage_moves_to_shared_view(tmp_path, forced
     net = _Net(whole[1024:].view(1023, 1024)[:, :512], whole[:1024].clone())
     assert _mapping_perms(net.weight.data_ptr())[3] == "p"
     moved, nbytes = share_mapped_weights([net])
-    assert moved == 1  # the cloned buffer is anonymous memory: not a mapping, left alone
+    assert moved == 1  # the cloned buffer is anonymous memory, so it is left alone
     perms = _mapping_perms(net.weight.data_ptr())
     assert perms.startswith("r") and perms[1] == "-" and perms[3] == "s"
     assert net.weight.stride() == (1024, 1) and net.weight.shape == (1023, 512)
@@ -84,9 +83,7 @@ def test_gguf_style_copy_on_write_memmap_moves(tmp_path, forced):
     from core.inference.rocm_shared_mapping import share_mapped_weights
 
     path, data = _checkpoint(tmp_path)
-    mapped = torch.from_numpy(
-        np.memmap(path, dtype = np.float32, mode = "c")
-    )  # Studio's GGUF reader mode
+    mapped = torch.from_numpy(np.memmap(path, dtype = np.float32, mode = "c"))
     net = _Net(mapped[:4096], mapped[4096:8192])
     moved, _ = share_mapped_weights([net])
     assert moved == 2

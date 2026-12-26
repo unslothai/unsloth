@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""In-place grouped GEMM dW accumulation vs UNSLOTH_MOE_DW_ACCUMULATE=0 and an fp64 reference."""
-
 import os
 import re
 import sys
@@ -32,9 +30,7 @@ DEV = "cuda"
 
 
 def _compile_dtype():
-    # Inductor skips (SkipFrame) any graph with bf16 inputs or outputs on a card without native bf16 (sm_75), so
-    # Dynamo then traces each nested Python frame, op bodies included, and fullgraph fails on the first one.
-    # fp16, the dtype Unsloth trains in there, compiles as one graph.
+    # Without native bf16 (sm_75), Inductor skips bf16 graphs and fullgraph fails, so use fp16.
     try:
         native = torch.cuda.is_bf16_supported(including_emulation = False)
     except TypeError:  # torch without the argument
@@ -581,9 +577,7 @@ def test_existing_gradient_survives_in_microbatch_cancellation(monkeypatch):
         _gemm(X, W, m_sizes, gather, 1, "none", _cfgs()).backward(G)
         assert gg.DW_ACCUMULATE_STATS["inplace"] == before + (inplace == "1")
         grads[inplace] = W.grad.clone()
-    # The existing gradient is added after the reduction, exactly as grad + dW: folded in before it,
-    # the 1 would be lost against the 1e8 partial sum. gfx1151's MFMA leaves the cancelled dW at -4
-    # rather than 0 (4e-8 of the partials) in both arms, so only CUDA checks the absolute value.
+    # gfx1151's MFMA leaves the cancelled dW at -4, so only CUDA checks the absolute value.
     assert torch.equal(grads["1"], grads["0"])
     if torch.version.hip is None:
         assert torch.equal(grads["1"], torch.ones_like(W))
@@ -611,13 +605,11 @@ def test_side_stream_use_keeps_the_returned_gradient_path(monkeypatch):
 
 
 def test_autotune_handles_an_empty_expert(monkeypatch):
-    """The routing cases above pass explicit configs; here the autotuner picks between two M tiles with two
-    starved experts. torch.empty is NaN-filled so a skipped expert tile shows, and a seeded grad checks autotune
-    keeps the returned gradient path (its benchmarks re-run the dW kernel)."""
+    """torch.empty is NaN-filled so a skipped expert tile shows."""
     from unsloth.kernels.moe.grouped_gemm.kernels import autotuning as at
 
     monkeypatch.setenv("UNSLOTH_MOE_DW_ACCUMULATE", "1")
-    # Two configs per kernel, not the full grid: compiling and benchmarking each is the cost. X needs no dX.
+    # Two configs per kernel, not the full grid, to limit compile cost.
     small = dict(BLOCK_M = [64, 128], BLOCK_N = [64], BLOCK_K = [64], num_warps = [4], num_stages = [2])
     kernels = {
         gg._autotuned_grouped_gemm_forward_kernel: at.get_forward_configs,

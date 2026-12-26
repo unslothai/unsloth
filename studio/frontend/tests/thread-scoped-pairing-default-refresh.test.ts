@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A model loading inside the pairing window publishes new defaults to the server; restoring
-// the pre-window sample would leave in-memory defaults stale.
+// A model loading while pairing publishes new defaults; restoring the old sample leaves them stale.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -11,7 +10,7 @@ import test from "node:test";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
-// Skip the legacy import path: it would look for settings this test never wrote.
+// Skip the legacy settings import.
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./thread-sampling-resolver.mjs", import.meta.url);
 
@@ -87,7 +86,6 @@ test("a default published inside the pairing window survives the window closing"
     temperature: STORED_TEMPERATURE,
   } as never);
 
-  // A snapshot-less chat follows the installation defaults, which now hold B's value.
   state().setActiveThreadId(SNAPSHOT_LESS_CHAT as never);
   beginThreadScopedPairing(SNAPSHOT_LESS_CHAT);
   state().applyThreadScopedSettings(SNAPSHOT_LESS_CHAT as never, null as never);

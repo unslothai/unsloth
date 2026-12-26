@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel serves a large frozen, untied input embedding from host memory instead of replicating
-it on every rank (Qwen3.8-27B 4-bit on 2x T4: 2.37 GiB per rank). Gloo CPU world 2 vs one process."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -88,7 +85,7 @@ def _case_parity(
     q = tpn._unwrap(model).model.layers[0].self_attn.q_proj.base_layer.weight
     if fault and rank == 1:
         with torch.no_grad():
-            embed.weight[:, 0] += 0.05  # one rank looks up different rows
+            embed.weight[:, 0] += 0.05
     ids = torch.randint(0, VOCAB, (2, 12), generator = torch.Generator().manual_seed(7))
     return dict(
         served = served,
@@ -184,7 +181,6 @@ def _parity_errors(res):
 
 
 def test_candidate_rules(monkeypatch):
-    """Frozen untied tables only; auto needs a CUDA weight holding the fraction; 0 turns it off."""
     model = _model()
     embed = model.get_input_embeddings()
     assert tpn._host_embedding_candidate(model, True, 0.15) is embed
@@ -198,7 +194,7 @@ def test_candidate_rules(monkeypatch):
     monkeypatch.setenv("UNSLOTH_TP_EMBED_ON_CPU", "0")
     assert tpn._host_input_embedding(model, None, 0.15) is None
     monkeypatch.setenv("UNSLOTH_TP_EMBED_ON_CPU", "auto")
-    assert tpn._host_input_embedding(model, None, 0) is None  # TPConfig(host_input_embedding = 0)
+    assert tpn._host_input_embedding(model, None, 0) is None
     assert tpn.TPConfig().host_input_embedding == 0.15
 
 
@@ -206,7 +202,7 @@ def test_tp2_host_embedding_matches_one_process():
     results = _spawn("parity")
     for rank, res in enumerate(results):
         assert res["served"], rank
-        assert res["local_q"][0] * 2 == res["full_q"][0]  # the decoder really is tensor parallel
+        assert res["local_q"][0] * 2 == res["full_q"][0]
         assert _parity_errors(res) == [], rank
 
 
@@ -233,7 +229,7 @@ def test_replica_device_skips_the_host_served_embedding(monkeypatch):
     embed = model.get_input_embeddings()
     assert next(model.parameters()) is embed.weight
     embed.to_empty(device = "cpu")
-    tpn._serve_embedding_from_host(model, embed, 0)  # CPU table: the plain CPU lookup
+    tpn._serve_embedding_from_host(model, embed, 0)
     assert embed.weight.device.type == "cpu" and embed._unsloth_fsdp2_cpu_lookup
     assert replica._device(model).type == "meta"
     assert tpn._compute_device(model).type == "meta"

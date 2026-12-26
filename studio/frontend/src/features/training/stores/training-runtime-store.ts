@@ -2,8 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
-// Clears with the session. Relative and extensioned because the test runs under
-// `node --experimental-strip-types`, which cannot resolve `@/`.
+// Relative .ts path: the test cannot resolve `@/`.
 import { AUTH_SESSION_CLEARED_EVENT } from "../../auth/session-events.ts";
 import { normalizeRunParallel } from "../lib/parallel-plan.ts";
 import { isTrainingProgressForJob } from "../lib/training-stream-scope.ts";
@@ -170,6 +169,28 @@ export function upsertRlPoint(
   return next;
 }
 
+function sameRlValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(right);
+  return (
+    keys.length === Object.keys(left).length &&
+    keys.every((key) => key in left && sameRlValue(left[key], right[key]))
+  );
+}
+
+function hasRlPoint(existing: RlMetricPoint, point: RlMetricPoint): boolean {
+  for (const key in point) {
+    const name = key as keyof RlMetricPoint;
+    if (!(key in existing && sameRlValue(existing[name], point[name]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function mergeRlHistory(
   current: RlMetricPoint[],
   incoming: RlMetricPoint[] | undefined,
@@ -181,6 +202,7 @@ export function mergeRlHistory(
   for (const point of incoming) {
     if (typeof point?.step === "number" && Number.isFinite(point.step)) {
       const existing = byStep.get(point.step);
+      if (existing && hasRlPoint(existing, point)) continue;
       byStep.set(point.step, existing ? { ...existing, ...point } : point);
       changed = true;
     }
@@ -240,15 +262,14 @@ function mergeSeries(
     }
   }
 
-  if (currentIndex < current.length) {
-    merged.push(...current.slice(currentIndex));
+  if (!added && incomingIndex === incoming.length) {
+    return current;
   }
-  if (incomingIndex < incoming.length) {
-    merged.push(...incoming.slice(incomingIndex));
-    added = true;
-  }
-
-  return added ? merged : current;
+  // concat, not push(...rest): a long run has more points than a call takes.
+  return merged.concat(
+    current.slice(currentIndex),
+    incoming.slice(incomingIndex),
+  );
 }
 
 function applyMetricHistoryFromStatus(payload: TrainingStatusResponse): {

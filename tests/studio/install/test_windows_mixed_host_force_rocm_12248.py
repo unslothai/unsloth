@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Windows parity for mixed NVIDIA + AMD hosts (#12248): install.ps1 / setup.ps1 read
-UNSLOTH_FORCE_ROCM_TORCH and treat a CUDA_VISIBLE_DEVICES that hides every NVIDIA device the
-way install.sh does, and install.ps1 prints install.sh's mixed-host notice otherwise."""
+"""Windows parity with install.sh for mixed NVIDIA + AMD hosts (#12248)."""
 
 from __future__ import annotations
 
@@ -428,8 +426,7 @@ def test_the_flag_parses_like_install_python_stack(value):
 
 
 class TestStackWindowsForce:
-    """install_python_stack.py's Windows ROCm repair used to return on any usable NVIDIA GPU, since
-    install.ps1 / setup.ps1 would have put CUDA back. Now they honour the flag, so the stack does too."""
+    """install.ps1 / setup.ps1 honour the force flag, so the stack must too."""
 
     def _run(self, force: bool):
         detect = MagicMock(return_value = None)
@@ -531,8 +528,7 @@ def test_the_amd_probe_is_silent_only_where_cuda_always_wins(beside, env, heard)
 
 
 class TestStackWindowsForcedFlavor:
-    """A forced ROCm swap must survive the rest of a direct run: the flavor invariant and setup.ps1's
-    device-pack fast path read the flag like _ensure_rocm_torch, not the NVIDIA probe alone."""
+    """A forced ROCm swap must survive the rest of a direct run."""
 
     def _patches(
         self,
