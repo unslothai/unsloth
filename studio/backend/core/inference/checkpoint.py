@@ -37,6 +37,7 @@ from core.inference.context_window import (
     has_unpriced_media,
     newest_users_group,
     prompt_budget,
+    reply_lends,
     truncate_oldest_messages,
     window_groups,
 )
@@ -1004,7 +1005,7 @@ def without_notes(messages: list[dict]) -> list[dict]:
 def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
     count_tokens = kwargs["count_tokens"]
     prompt_target = prompt_budget(kwargs["context_length"], kwargs.get("max_tokens"))
-    lent = (kwargs["context_length"] - prompt_target) // 4
+    lent = reply_lends(kwargs["context_length"], kwargs.get("max_tokens"))
     fitted = fit(messages, **kwargs)
     kept, truncation = fitted or (messages, None)
     source = messages
@@ -1248,7 +1249,7 @@ def fit_checkpoint_context(
     prompt_target = prompt_budget(context_length, max_tokens)
     # The notes may borrow this much of the reply's room, as earlier thoughts do: if they left
     # between two compactions, the server would have to read the whole prompt again.
-    lent = (context_length - prompt_target) // 4
+    lent = reply_lends(context_length, max_tokens)
     # A later step of a tool loop: its own prompt holds the notes.
     held = lent if without_notes(messages) != messages else 0
     estimate_message = estimated_once(messages, estimate_message)

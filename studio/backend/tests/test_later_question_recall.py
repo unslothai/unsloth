@@ -830,8 +830,14 @@ def test_the_notes_of_the_kept_block_take_no_room_from_the_passages(chat):
     sent = [{"role": "system", "content": "s\n\n" + render_checkpoint(["Be short."], notes = notes)}]
     cost = _count(sent) - _count(without_notes(sent))
     assert cost > 0
-    for room, recalled in ((two, True), (two - cost, True), (two - cost - 20, False)):
-        result = _step(kept = [*sent, *KEPT], recall_budget_tokens = room)
+    for room, lent, recalled in (
+        (two, 0, True),
+        (two - cost, cost, True),
+        (two - cost - 20, cost, False),
+        # A small reply limit lends less than the notes take.
+        (two - cost, cost // 4, False),
+    ):
+        result = _step(kept = [*sent, *KEPT], recall_budget_tokens = room, lent = lent)
         assert result["recalled"] == recalled
         # The block stays as it was: a change there makes the server read the prompt again.
         lines = lambda rows: rows[0]["content"].partition("\n- ")[2]

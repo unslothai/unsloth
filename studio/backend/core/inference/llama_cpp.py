@@ -76,6 +76,7 @@ from core.inference.context_window import (
     clamp_compaction_headroom_ratio,
     local_fit_limits,
     prompt_budget,
+    reply_lends,
     prompt_trigger,
     compact_completed_tool_arguments,
     compact_newest_tool_arguments,
@@ -2886,6 +2887,7 @@ def _archive_and_recall(
     turn_record: Optional[TurnRecord] = None,
     first_step: bool = False,
     stays_within: Optional[int] = None,
+    lent: int = 0,
 ) -> dict:
     """Never raises. Recall at most once per request, or blocks stack. keep_sent: budget excludes sent blocks."""
     result = {
@@ -3027,13 +3029,13 @@ def _archive_and_recall(
                         found = lookup(size) if size > 0 else None
                         if found is not None:
                             break
-                    if found is None and left > 0 and count_tokens is not None:
+                    if found is None and min(left, lent) > 0 and count_tokens is not None:
                         # The files' names and the parts in the kept block take no room from a result.
                         from core.inference.checkpoint import without_notes
                         bare = without_notes(conversation)
                         if bare != conversation:
-                            left += count_tokens(conversation) - count_tokens(bare)
-                            found = lookup(left)
+                            size = count_tokens(conversation) - count_tokens(bare)
+                            found = lookup(left + min(size, lent))
             kept = {}
             updated = conversation
             if found is not None:
@@ -70561,6 +70563,7 @@ class LlamaCppBackend:
                                 compaction_headroom_ratio,
                             )
                             - int(truncation.get("prompt_tokens_after") or 0),
+                            lent = reply_lends(self._effective_context_length, _iteration_max_tokens),
                             # A rescued refusal may evict messages; archive them without recall.
                             recall_done = _conversation_recall_done
                             or not truncation["fits"]
