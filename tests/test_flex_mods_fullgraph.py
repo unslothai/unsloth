@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""torch 2.15 fullgraph bans input mutation, aliased mask_mod returns: pytorch#185738"""
+"""torch 2.15 fullgraph bans input mutation, aliased mask returns: pytorch#185738"""
 
 import pytest
 import torch

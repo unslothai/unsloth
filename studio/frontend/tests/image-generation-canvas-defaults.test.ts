@@ -34,7 +34,7 @@ test("the single-file FP8 route gets it too", () => {
 });
 
 test("a Qwen-Image-2.1 GGUF keeps 1024", () => {
-  // base_repo still carries the family substring, so the kind must exclude GGUF.
+  // base_repo still has the family substring, so kind must exclude GGUF.
   assert.deepEqual(
     resolutionFor(QWEN21, { modelKind: "gguf", transformerQuant: "int8" }),
     DEFAULT_RESOLUTION,
@@ -127,7 +127,7 @@ test("a finished pick moves only a size the page put there", () => {
   const cpu = { width: 512, height: 512 };
   const fromPage = (width: number, height: number, fromLoad = false) => ({ width, height, fromLoad });
   const started = { ...cpu, fromLoad: true };
-  // Fresh form, and MiniMax-H3-Image's own 2048 that the pick had just filled in.
+  // Fresh form, and MiniMax-H3-Image's own 2048 filled in by the pick.
   assert.deepEqual(startSizeAfterPick(DEFAULT_RESOLUTION, fromPage(1024, 1024), cpu, DEFAULT_RESOLUTION), started);
   assert.deepEqual(
     startSizeAfterPick({ width: 2048, height: 2048 }, fromPage(2048, 2048), cpu, DEFAULT_RESOLUTION),

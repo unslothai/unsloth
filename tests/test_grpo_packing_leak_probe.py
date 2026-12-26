@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO turns packed forwards off when packed documents see each other (OPT's whole-row causal mask)."""
-
 import ast
 import os
 from pathlib import Path
@@ -26,7 +24,7 @@ FLAGS = (
 
 @pytest.fixture(autouse = True)
 def packing_module(monkeypatch):
-    # The helpers import these two files; load them alone (importing unsloth needs unsloth_zoo).
+    # Importing unsloth needs unsloth_zoo.
     import importlib.util
     import sys
     import types
@@ -57,7 +55,7 @@ def _namespace():
 
 
 def _probe_only(monkeypatch):
-    # transformers 4.x OPT is also refused statically (position_ids-blind _update_causal_mask).
+    # transformers 4.x also refuses OPT statically.
     import sys
     packing = sys.modules["unsloth.utils.packing"]
     monkeypatch.setattr(packing, "legacy_causal_mask_blocker", lambda model: None)
@@ -122,12 +120,11 @@ def _position_ids_blind(model):
 
 
 def _blind_opt_mask(monkeypatch):
-    # Transformers <= 5.18 OPT builds its causal mask without position_ids, so packed documents
-    # see each other; later releases (5.27) pass them. Drop them to keep a leaking model.
+    # OPT in transformers <= 5.18 ignores position_ids; drop them so later releases leak too.
     from transformers.models.opt import modeling_opt
 
     original = getattr(modeling_opt, "create_causal_mask", None)
-    if original is None:  # 4.x: _update_causal_mask, which never reads position_ids
+    if original is None:  # 4.x never reads them
         return
 
     def create_causal_mask(
@@ -216,7 +213,6 @@ def _tiny_hookable(model_type):
 
 @pytest.mark.parametrize("model_type", ["opt", "afmoe", "xglm", "biogpt"])
 def test_hooked_mask_keeps_packing_on(model_type):
-    # The probe must see the position_ids mask hook packed forwards run with, not the unhooked whole-row mask.
     import sys
 
     packing = sys.modules["unsloth.utils.packing"]
@@ -227,7 +223,7 @@ def test_hooked_mask_keeps_packing_on(model_type):
         )
     namespace = _namespace()
     if not _position_ids_blind(model):
-        # Later transformers (5.27) pass position_ids to this model's mask builders: nothing to hook.
+        # transformers 5.27 passes position_ids: nothing to hook.
         assert packing.install_packed_mask_position_ids(model) == 0
         assert namespace[PROBE](_trainer(), model) is False
         namespace[HELPER](_trainer(), model)
@@ -295,7 +291,7 @@ class _BlindLM(torch.nn.Module):
 
 
 def test_blind_but_hookable_model_keeps_packing_on(monkeypatch):
-    # Real decoders on 5.27 pass position_ids themselves: keep the hook-then-probe path covered.
+    # Real 5.27 decoders need no hook.
     import inspect
     import sys
 
@@ -304,7 +300,7 @@ def test_blind_but_hookable_model_keeps_packing_on(monkeypatch):
         or "cache_position" in inspect.signature(create_causal_mask).parameters
     ):
         pytest.skip(reason = "transformers 4.x mask builder signature")
-    # The hook wraps this module's global mask builder: restore it afterwards.
+    # Restores the global the hook wraps.
     monkeypatch.setitem(globals(), "create_causal_mask", create_causal_mask)
     packing = sys.modules["unsloth.utils.packing"]
     torch.manual_seed(0)
@@ -336,7 +332,7 @@ def test_packing_off_installs_no_mask_hook(monkeypatch, kind):
     import inspect
 
     if kind == "blind":
-        # OPT passes position_ids itself on 5.27; this model always needs the hook.
+        # 5.27 OPT needs no hook; this model does.
         if (
             create_causal_mask is None
             or "cache_position" in inspect.signature(create_causal_mask).parameters
@@ -424,7 +420,6 @@ def test_a_failed_check_still_stops_the_prefix_grouper_with_packing_off(monkeypa
 
 
 def test_a_blocked_model_votes_too(monkeypatch):
-    # The other ranks wait in the same all-reduce, whichever way this rank came to its answer.
     from unsloth import _packed_rows
 
     votes = []
@@ -443,8 +438,7 @@ def test_the_generated_trainer_carries_the_probe():
 
 @pytest.mark.parametrize("kind", ["opt", "llama"])
 def test_probe_restores_every_submodule_mode(kind):
-    # A training model with one block deliberately kept in eval mode (its dropout must stay off): the probe's
-    # eval() / restore must not flip that block back to training.
+    # The probe's eval() / restore must not flip a deliberately eval block to training.
     model = _tiny(kind).train()
     frozen = model.model.decoder.layers[0] if kind == "opt" else model.model.layers[0]
     frozen.eval()
@@ -454,8 +448,7 @@ def test_probe_restores_every_submodule_mode(kind):
 
 
 def test_probe_restores_int4_quant_state_training():
-    # Int4PackedLinear.train() also syncs quant_state.training: the restore must go through it, or the probe's
-    # eval() leaves the packed layer's quantization state in inference mode for the rest of training.
+    # Restore must go through Int4PackedLinear.train(), which syncs quant_state.training.
     import importlib.util
 
     path = SOURCE_PATH.parent / "compressed_tensors_int4.py"
@@ -463,13 +456,11 @@ def test_probe_restores_int4_quant_state_training():
     int4 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(int4)
     model = _tiny("llama").train()
-    layer = int4.Int4PackedLinear.__new__(int4.Int4PackedLinear)  # as the loader builds its shells
+    layer = int4.Int4PackedLinear.__new__(int4.Int4PackedLinear)
     torch.nn.Module.__init__(layer)
     qs = SimpleNamespace(training = True, _fast = None)
     layer.__dict__["_int4_quant_state"] = qs
-    model.model.layers[
-        1
-    ].int4_layer = layer  # not on the forward path: only the mode bookkeeping is under test
+    model.model.layers[1].int4_layer = layer
     frozen = model.model.layers[0]
     frozen.eval()
     before = {name: m.training for name, m in model.named_modules()}
@@ -479,8 +470,7 @@ def test_probe_restores_int4_quant_state_training():
 
 
 def test_probe_restores_a_child_shared_by_two_parents():
-    # One Dropout instance under two blocks: modules() yields it once, so restoring the later (training) block
-    # recursively must not leave the shared child, saved in eval mode, in training mode.
+    # modules() yields a shared child once: restoring a parent must not flip it.
     model = _tiny("llama").train()
     shared = torch.nn.Dropout(0.5)
     model.model.layers[0].shared_dropout = shared

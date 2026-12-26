@@ -30,7 +30,7 @@ def _wav_bytes(samples = 1600, sampling_rate = 16000):
 
 
 def _stock_audio():
-    """Unpatched Audio: `import unsloth` may have replaced the imported class's methods."""
+    """`import unsloth` may have patched the imported Audio's methods."""
     from datasets.features import audio
 
     spec = importlib.util.spec_from_file_location("datasets.features._stock_audio", audio.__file__)
@@ -443,7 +443,7 @@ def test_the_audio_trainer_paths_install_the_decoder():
 def test_a_concurrent_first_install_captures_the_original_encode_once(
     monkeypatch, broken_torchcodec
 ):
-    """Concurrent first installs must capture the original encode once, or the shim recurses."""
+    """Concurrent installs must capture the original encode once, or the shim recurses."""
     import threading
 
     from datasets.features.audio import Audio
@@ -487,7 +487,6 @@ def test_a_multi_repo_mapping_picks_the_token_of_the_source_repo():
 
 
 def test_a_chained_url_is_keyed_on_the_repo_it_actually_fetches():
-    """Streaming shards arrive as zip://inner::https://outer chains."""
     from datasets import config
 
     tokens = {"org/first": "token-first", "org/second": "token-second"}

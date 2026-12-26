@@ -38,7 +38,7 @@ def test_gguf_listing_reads_the_cache_without_asking_the_hub(monkeypatch, offlin
 
     cached = ([gguf.GgufVariantInfo("m-Q4_K_M.gguf", "Q4_K_M", 5)], False, {"Q4_K_M"})
     monkeypatch.setattr(gguf, "list_gguf_variants_from_hf_cache", lambda repo_id: cached)
-    # A failed Hub listing also falls back to the cache, so record the call rather than raise.
+    # A failed Hub listing also falls back to cache, so record, don't raise.
     monkeypatch.setattr(gguf, "_hub_model_info", hub_down)
 
     variants, _, _ = gguf.list_gguf_variants("unsloth/Demo-GGUF")

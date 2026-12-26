@@ -47,7 +47,6 @@ def test_quantized_experts_get_fp32_biases(dense_guard):
     code = _registered()[dense_guard]
     packed = _experts(_PackedParam(torch.zeros(2, 4, dtype = torch.uint8), requires_grad = False))
     assert _run(code, packed) == (torch.float32, torch.float32)
-    # Mxfp4GptOssExperts holds a triton_kernels tensor, not a Parameter.
     native = _experts(None)
     native.gate_up_proj = object()
     assert _run(code, native) == (torch.float32, torch.float32)
@@ -56,7 +55,7 @@ def test_quantized_experts_get_fp32_biases(dense_guard):
 def test_dense_experts_keep_their_bias_dtype_on_transformers_4():
     dense = _experts(torch.nn.Parameter(torch.zeros(2, 4, dtype = torch.bfloat16)))
     assert _run(_registered()[True], dense) == (torch.bfloat16, torch.bfloat16)
-    # On transformers 5.x, Unsloth's own MXFP4 forward still reads fp32 biases.
+    # Unsloth's MXFP4 forward reads fp32 biases on transformers 5.x.
     dense = _experts(torch.nn.Parameter(torch.zeros(2, 4, dtype = torch.bfloat16)))
     assert _run(_registered()[False], dense) == (torch.float32, torch.float32)
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Forks gloo ranks from a zygote; `rank_zygote.py --summary DIR` reports."""
+"""`rank_zygote.py --summary DIR` reports."""
 
 from __future__ import annotations
 
@@ -369,14 +369,14 @@ def _zygote_for(process_obj, mode):
         guess = {k: v for k, v in guess.items() if k in inputs}
     world = _world_arg(process_obj)
     if world is not None:
-        # unsloth builds TRL's trainers at import when WORLD_SIZE > 1, else when asked (models/_lazy_trainers.py).
+        # unsloth builds TRL's trainers at import when WORLD_SIZE > 1 (models/_lazy_trainers.py).
         guess["WORLD_SIZE"] = str(world)
     layout = [list(kv) for kv in sorted(guess.items())]
     if mode["pure"]:
         guess = {}
         layout = []
     elif any(os.sep in v for v in guess.values()):
-        return None  # a path the import reads, such as a per-test cache dir: no rank would share it
+        return None  # a path the import reads: no rank would share it
     # Forks alternate two zygotes, as spawned ranks differ in hash seed and set order.
     fixed = os.environ.get("PYTHONHASHSEED", "random") != "random"
     turns = json.dumps([layout, mode])
@@ -594,7 +594,7 @@ class _EnvRecorder:
         sites = []
         while f is not None and len(sites) < 2:
             name = f.f_code.co_filename
-            # A generator expression counts as the function that runs it: its own name says nothing.
+            # A generator expression counts as the function running it.
             if f.f_code.co_name != "<genexpr>" and not any(s in name for s in skip):
                 sites.append(f"{_short(name)}:{f.f_code.co_name}")
             f = f.f_back

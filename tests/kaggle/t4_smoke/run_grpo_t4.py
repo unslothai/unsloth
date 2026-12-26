@@ -57,7 +57,7 @@ _LENGTH_SCALE = 200.0
 
 
 def reward_length(completions, **kwargs) -> list[float]:
-    """A length cap saturates and zeroes reward_std; this curve never saturates."""
+    """A length cap saturates and zeroes reward_std; this never does."""
     texts = _texts(completions)
     SEEN_COMPLETIONS.append(texts)
     return [len(t) / (len(t) + _LENGTH_SCALE) for t in texts]
@@ -134,7 +134,6 @@ def build_dataset(rows: list[dict]):
 
 
 def train(args, report: dict | None = None) -> dict:
-    """Write facts to report early so a crash cannot erase them."""
     import torch
     from unsloth import FastLanguageModel
 

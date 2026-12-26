@@ -42,7 +42,7 @@ def test_the_python_tool_is_the_one_requested():
 
 
 def test_the_permission_mode_is_one_the_local_python_tool_survives():
-    """With a local python tool, ask, auto and default permission modes return 400."""
+    """With a local python tool, ask, auto and default permission modes get 400."""
     body = _body()
     assert 'permission_mode = "off"' in body
     assert 'permission_mode = "ask"' not in body

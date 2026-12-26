@@ -75,7 +75,7 @@
       if (!D.queueButton()) return false;
       return !D.promptQueue();
     },
-    // Use app-published state: "last assistant message" can be the wrong one.
+    // "Last assistant message" can be the wrong one.
     streamingMessages() {
       return qa("[data-role]").filter(
         (m) => m.querySelector('[data-status="running"], [aria-busy="true"]') !== null,
@@ -361,7 +361,7 @@
     try {
       window.sessionStorage.setItem(FOLLOW_KEY, JSON.stringify(F));
     } catch (e) {
-      // A full sessionStorage degrades to "not measured" instead of failing the page.
+      // Full sessionStorage must not fail the page.
     }
   });
   const FOLLOW_TICK_MS = 250;
@@ -374,7 +374,7 @@
   let detachedAtRun = 0;
   setInterval(() => {
     F.samples += 1;
-    // Read before the suspended early-return, or a run inside a gesture is never counted.
+    // Before the suspended return, so a run inside a gesture is counted.
     const running = D.isRunning();
     if (!running) wasRunning = false;
     else if (!wasRunning) { wasRunning = true; runSeq += 1; }
@@ -441,7 +441,7 @@
         detached_samples: F.detached_samples,
         yanked_back_samples: F.yanked_back_samples,
         yanked_after_scroll: F.yanked_back_samples > 0,
-        // null, not 1.0, when there are no mid-run samples, so it cannot read as a pass.
+        // null, not 1.0, without mid-run samples: not a pass.
         pinned_fraction: measured > 0 ? F.running_pinned / measured : null,
         pinned_fraction_reason:
           measured > 0 ? null : "no sample was taken while a reply was streaming",

@@ -157,7 +157,7 @@ def arm_of(cell_id: str) -> str:
 
 
 def rung_of(cell_id: str) -> str:
-    """A null control is its own output directory, so floors are scoped by rung."""
+    """A null control has its own output directory."""
     return cell_id.split(".", 1)[0]
 
 
@@ -206,7 +206,6 @@ def collect(
     select: Optional[set] = None,
     require_complete: bool = False,
 ) -> dict:
-    """Rung and session stay in the key, or rungs overwrite and sessions mix."""
     out: dict[tuple, dict] = collections.defaultdict(dict)
     attempted = missing = 0
     dropped_incomplete = 0
@@ -280,7 +279,7 @@ def declared_windowed(
 
 
 def _mount_measured(parity: Optional[dict]) -> bool:
-    """A 0 thread_total measured nothing; the treatment could be scored structurally."""
+    """0 total: the treatment is unmeasured."""
     if not isinstance(parity, dict) or not parity.get("parity_attempted"):
         return False
     mounted, total = parity.get("mounted_messages"), parity.get("thread_total")
@@ -302,7 +301,7 @@ def _cell_id_for(sides: dict, arm: str) -> str:
 
 
 def decide_modes(paths: list[Path]) -> dict[tuple, tuple[str, str]]:
-    """Declared windowing applies only to unmeasured pairs, e.g. when the slot was missed."""
+    """Declared mode is for unmeasured pairs, e.g. the slot was missed."""
     cells, arms = declared_windowed(paths)
     decided: dict[tuple, tuple[str, str]] = {}
     for key, sides in collect(paths)["pairs"].items():
@@ -540,7 +539,6 @@ def behaviour_report(
 def visible_unstable_set(null_paths: list[Path] | None) -> frozenset[tuple[str, str]]:
     if not null_paths:
         return frozenset()
-    # Finished cells only, or one match can reach min_observations.
     results, _got = compare_all_with(
         null_paths, P.compare_visible, "visible", require_complete = True
     )
@@ -848,7 +846,6 @@ def audit_null(
             if row["unstable"]:
                 differed.append(entry)
 
-    # An unmeasured scoped entry is undecided, not decided.
     missing = []
     if scope is not None:
         seen = set(decided) | set(undecided) | set(excused)
@@ -955,7 +952,6 @@ def unstable_set(paths: list[Path] | None) -> tuple[frozenset, dict, dict]:
     checks = P.cross_check(
         P.derive_unstable([(a, r) for a, _s, _c, r in results]), UNSTABLE_ACTIONS
     )
-    # Union: an unreachable action must not flip from unstable to stable.
     return frozenset(measured) | frozenset(UNSTABLE_ACTIONS), derived, checks
 
 
@@ -1105,7 +1101,7 @@ def report(
                 (action, shard, cell, [r.get("expect_reason", "")], r["expect_regressed"])
             )
         if r["verdict"] == P.NOT_APPLICABLE:
-            # Stay below the assertion collection: this branch `continue`s.
+            # Keep below assertion collection.
             inapplicable.append((action, shard, cell, [r.get("reason", "")]))
             continue
         if r["verdict"] == P.NOT_EXERCISED:
@@ -1116,7 +1112,7 @@ def report(
             else:
                 idle.append(entry)
             continue
-        # Collected before the structural refusal: the style probe is independent.
+        # Collect before the structural refusal.
         if r.get("style_verdict") == P.DIFFER:
             style_bad.append((action, shard, cell, [r.get("style_reason", "")]))
         if r["verdict"] == P.NOT_COMPARABLE:
@@ -1594,7 +1590,7 @@ def main(argv: list[str] | None = None) -> int:
             compared_pairs.setdefault(pattern, set()).update(windowed_compared)
             seen_pairs.setdefault(pattern, set()).update(windowed_seen)
 
-    # Audit before the structural early return, which windowed modes take.
+    # Audit before the structural early return.
     if args.audit_null:
         allow = frozenset(a.strip() for a in args.allow_undecided.split(",") if a.strip())
         scope = None

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Text-only runs keep the vision / audio weights in host RAM. No GPU here: the way out is patched, and on the way back
-a dtype stands in for the GPU (`.to(float64)`)."""
+"""No GPU: float64 dtype stands in for it on the way back."""
 
 import copy
 import importlib.util

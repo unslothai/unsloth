@@ -27,7 +27,6 @@ def test_dev_guidance_one_runs_no_negative_row(monkeypatch):
         "decide",
         lambda state, **kw: keyed.append(kw["guidance"]) or decide(state, **kw),
     )
-    # Per step: the text pass, then the STG and the modality pass.
     for guidance, text_rows, audio_cfg in ((3.0, 2, 7.0), (1.0, 1, 1.0), (0.0, 1, 1.0)):
         rows.clear()
         backend.generate(**_SHAPE, steps = 2, guidance = guidance, negative_prompt = "muffled")

@@ -23,7 +23,7 @@ def _block_around(
 
 
 def test_main_composer_has_dir_auto():
-    # The inner message input key survives the JSX conditional.
+    # The message input key survives the JSX conditional.
     block = _block_around(THREAD_TSX.read_text(encoding = "utf-8"), '"chatComposer.messageInput"')
     assert 'dir="auto"' in block, 'main composer is missing dir="auto"'
 
