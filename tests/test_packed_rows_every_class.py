@@ -402,7 +402,7 @@ def test_a_measured_class_stays_packed_when_the_check_cannot_run(
     assert all(getattr(args, name) is True for name in asked)
     assert args.padding_free is not False
     assert "mixes" not in caplog.text
-    assert "could not be checked" in caplog.text and "same device" in caplog.text
+    assert "could not run: RuntimeError" in caplog.text and "same device" in caplog.text
     assert trainer_module._dpo_padding_free_allowed(_llama())
 
 
@@ -417,7 +417,7 @@ def test_a_class_that_leaks_is_not_packed_when_the_check_cannot_run(monkeypatch,
         args = _trainer(model, **asked).args
         assert not trainer_module._dpo_padding_free_allowed(model)
     assert not args.packing and not args.padding_free
-    assert "could not be checked" in caplog.text and "same device" in caplog.text
+    assert "could not run: RuntimeError" in caplog.text and "same device" in caplog.text
     assert "UNSLOTH_PACK_UNCHECKED_ROWS=1" in caplog.text
 
 
@@ -460,7 +460,7 @@ def test_the_vision_collator_pads_when_the_check_cannot_run(monkeypatch):
 def test_a_model_given_by_name_is_not_trained_on_unchecked_packed_rows(monkeypatch):
     monkeypatch.setattr(trainer_module, "_resolve_string_model_config", lambda *a: _llama().config)
     _check_raises(monkeypatch)
-    with pytest.raises(ValueError, match = "could not be checked for packed rows"):
+    with pytest.raises(ValueError, match = "check for mixed rows could not run"):
         _trainer("tiny/model", loaded = _unlisted(_llama()), packing = True)
 
 
@@ -515,7 +515,7 @@ def test_the_switch_is_named_only_where_it_works():
 
     model = _unlisted(_llama())
     assert "UNSLOTH_PACK_UNCHECKED_ROWS" not in _unchecked_packed_rows(model, "x")
-    assert "UNSLOTH_PACK_UNCHECKED_ROWS=1" in _unchecked_packed_rows(model, RuntimeError("x"), True)
+    assert "UNSLOTH_PACK_UNCHECKED_ROWS=1" in _unchecked_packed_rows(model, "x", True)
 
 
 if __name__ == "__main__":

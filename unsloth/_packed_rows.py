@@ -191,6 +191,21 @@ def _split_before_check(model, arguments):
     split_before_forward(model, {**arguments, **(arguments.get("kwargs") or {})})
 
 
+def _check_failed(error):
+    """An error of the check is no verdict on whether the rows mix."""
+    text = " ".join(str(error).split())
+    return f"the check for mixed rows could not run: {type(error).__name__}: {text[:300]}"
+
+
+def _dpo_copies_model(arguments):
+    """Older TRL makes a missing ref_model with deepcopy(model), which fails once the model is split."""
+    return (
+        hasattr(sys.modules.get("trl.trainer.dpo_trainer"), "create_reference_model")
+        and arguments.get("ref_model") is None
+        and not getattr(arguments.get("args"), "precompute_ref_log_probs", False)
+    )
+
+
 _PACK_UNCHECKED_ENV = "UNSLOTH_PACK_UNCHECKED_ROWS"
 _MEASURED_LAYER_TYPES = frozenset({"full_attention", "sliding_attention", "chunked_attention"})
 
@@ -230,22 +245,19 @@ def _on_any_rank(failed, mixes):
 
 def _unchecked_packed_rows(
     model,
-    error,
+    why,
     asked = False,
 ):
     """None: rows may be packed anyway (warning printed here), else why not. Every rank must ask when one failed."""
-    if isinstance(error, BaseException):
-        error = f"{type(error).__name__}: {error}"
     target = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
     name = type(target).__name__
-    why = f"could not be checked for packed rows ({error})"
     if _measured_to_keep_rows_apart(model):
         logger.warning(
-            f"Unsloth: {name} {why}; they stay on, since this class keeps packed documents apart."
+            f"Unsloth: {why}. Packed rows stay on, since {name} keeps packed documents apart."
         )
         return None
     if asked and os.environ.get(_PACK_UNCHECKED_ENV, "0") == "1":
-        logger.warning(f"Unsloth: {name} {why}; packed all the same ({_PACK_UNCHECKED_ENV}=1).")
+        logger.warning(f"Unsloth: {why}. {name} is packed all the same ({_PACK_UNCHECKED_ENV}=1).")
         return None
     return f"{why}; to pack {name} unchecked, set {_PACK_UNCHECKED_ENV}=1" if asked else why
 
@@ -265,12 +277,12 @@ def _agreed_verdict(
                 model, model_config, packed_lengths = packed_lengths, autocast = False
             )
         except Exception:
-            failure = f"{type(error).__name__}: {error}"
+            failure = _check_failed(error)
     failed, mixes = _on_any_rank(failure is not None, verdict == "mixes")
     if mixes:
         return "mixes", None
     if failed:
-        return None, failure or "the check failed on another rank"
+        return None, failure or "the check for mixed rows could not run on another rank"
     return verdict, None
 
 
@@ -278,7 +290,7 @@ def _packed_rows_kept_apart(model, model_config):
     """Every rank has to call this."""
     verdict, failure = _agreed_verdict(model, model_config)
     if failure is not None:
-        logger.info(f"Unsloth: packed-row check failed ({failure}).")
+        logger.warning(f"Unsloth: text rows stay padded ({failure}).")
     return verdict in ("as_is", "text_prepended")
 
 
@@ -303,15 +315,6 @@ def _checked_packed_rows(
     return "unchecked", reason
 
 
-def _dpo_copies_model(arguments):
-    """Older TRL makes a missing ref_model with deepcopy(model), which fails once the model is split."""
-    return (
-        hasattr(sys.modules.get("trl.trainer.dpo_trainer"), "create_reference_model")
-        and arguments.get("ref_model") is None
-        and not getattr(arguments.get("args"), "precompute_ref_log_probs", False)
-    )
-
-
 def _dpo_padding_free_allowed(model, arguments = None):
     """TRL's DPO `padding_free = True` flattens a batch into one row and passes position_ids alone."""
     if model is None or isinstance(model, str):
@@ -319,13 +322,14 @@ def _dpo_padding_free_allowed(model, arguments = None):
     if arguments is not None and not _dpo_copies_model(arguments):
         _split_before_check(model, arguments)
     base = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
-    reason = "mixes tokens across packed documents"
+    reason = f"{type(base).__name__} mixes tokens across packed documents"
     # Nothing hands packed_seq_lengths to the hybrid shim or expands mRoPE position_ids on this route.
     if not _is_hybrid_linear_attention_model(base):
         verdict, why = _checked_packed_rows(
             model, getattr(base, "config", None), packed_lengths = False, asked = True
         )
-        reason = why if verdict != "text_prepended" else reason
+        if verdict not in ("mixes", "text_prepended"):
+            reason = why
     if reason is not None:
-        logger.warning(f"Unsloth: padding_free=True ignored ({type(base).__name__} {reason}).")
+        logger.warning(f"Unsloth: padding_free=True ignored ({reason}).")
     return reason is None

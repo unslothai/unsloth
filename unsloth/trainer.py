@@ -2356,8 +2356,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
         )
         requested_pack = bool(getattr(config_arg, "packing", False))
         requested_padding_free = getattr(config_arg, "padding_free", None) is True
-        packed_rows = None
-        boundary_reason = "mixes tokens across packed documents"
+        packed_rows = boundary_reason = None
         if (
             boundary_blocker is None
             and not blocked
@@ -2371,18 +2370,22 @@ def _patch_sft_trainer_auto_packing(trl_module):
             packed_rows, reason = _checked_packed_rows(
                 model, model_config, asked = requested_pack or requested_padding_free
             )
-            boundary_reason = reason or boundary_reason
+            if packed_rows == "unchecked":
+                boundary_reason = reason
             if packed_rows in ("mixes", "unchecked"):
                 boundary_blocker = (
                     f"{model_types[0] if model_types else type(model).__name__} (packed rows)"
                 )
         if boundary_blocker is not None:
+            boundary_reason = (
+                boundary_reason or f"{boundary_blocker} mixes tokens across packed documents"
+            )
             if (
                 not blocked
                 and not requested_pack
                 and (requested_padding_free or _should_auto_padding_free(config_arg))
             ):
-                print(f"Unsloth: Padding-free batching off: {boundary_blocker} {boundary_reason}.")
+                print(f"Unsloth: Padding-free batching off: {boundary_reason}.")
                 requested_padding_free = False
             blocked = True
         per_document_blocker = None
@@ -2416,6 +2419,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
             if pack_padded_ok and packed_rows is None:
                 packed_rows, reason = _checked_packed_rows(model, model_config)
                 pack_padded_ok = reason is None
+                if packed_rows == "unchecked":
+                    logger.warning(f"Unsloth: padded rows are not packed ({reason}).")
             try:
                 setattr(
                     config_arg,
@@ -2466,7 +2471,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
             elif pipeline_keeps_padding:
                 reason = "pipeline parallel trains this model with padded rows only"
             elif boundary_blocker is not None:
-                reason = f"{boundary_blocker} {boundary_reason}"
+                reason = boundary_reason
             elif forward_rejects_packing:
                 # Name the real blocker (for a string `model=`, the resolved class).
                 blocker = (
@@ -2678,11 +2683,16 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     asked = requested_pack or requested_padding_free,
                 )
                 loaded_mixes = reason is not None
-                boundary_reason = reason or boundary_reason
+                if packed_rows == "unchecked":
+                    boundary_reason = reason
         if loaded_mixes:
+            boundary_reason = (
+                boundary_reason
+                or f"{type(loaded_model).__name__} mixes tokens across packed documents"
+            )
             raise ValueError(
-                f"Unsloth: {type(getattr(self, 'model', None)).__name__} {boundary_reason}, "
-                "which could not be detected before the trainer was built because `model` was given by name. "
+                f"Unsloth: {boundary_reason}. "
+                "This could not be detected before the trainer was built because `model` was given by name. "
                 "Load it first and pass the model itself, and Unsloth will turn packing off for you, or set "
                 "`packing = False` and `padding_free = False` on the config."
             )
@@ -2728,9 +2738,9 @@ def _patch_sft_trainer_auto_packing(trl_module):
         if isinstance(collator, UnslothVisionDataCollator) and collator.padding_free:
             reason = _collator_packing_conflict(self, eval_logits_wanted, forward_rejects_packing)
             if reason is None:
-                _, reason = _checked_packed_rows(self.model, model_config, asked = True)
-                if reason is not None:
-                    reason = f"the model {reason}"
+                verdict, reason = _checked_packed_rows(self.model, model_config, asked = True)
+                if verdict == "mixes":
+                    reason = f"the model's attention {reason}"
             if reason is not None:
                 collator._padding_free = False
                 logger.warning(
