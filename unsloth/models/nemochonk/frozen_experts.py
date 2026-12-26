@@ -41,7 +41,7 @@ try:
         tl.store(DX + rows, (2.0 * dy * c * (1.0 - t * t)).to(DT), mask = rows < N)
 
     @triton.jit(do_not_specialize = ["N"])
-    def _backward_dot_kernel(X, DY, DX, DOT, N, SCALE, INV, BLOCK: tl.constexpr):
+    def _backward_dot_kernel(X, DY, DX, DOT, N, SCALE, INV, BLOCK: tl.constexpr):  # values per step
         DT: tl.constexpr = DX.dtype.element_ty
         row = tl.program_id(0).to(tl.int64)
         dot = tl.full((), 0.0, tl.float32)
