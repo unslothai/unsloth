@@ -167,6 +167,15 @@ def test_a_pc_without_the_ram_keeps_the_processor(pc):
     assert pc.load(RX5700).status()["device"] == "vulkan"
 
 
+def test_a_refusal_the_free_ram_does_not_explain_is_not_tried_again_on_every_load(pc):
+    pc.monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *_a: (0, True))
+    assert pc.load(RX5700).status()["device"] == "cpu"
+    assert pc.installed == ["vulkan", "auto"]
+    assert video_mod.h3_gguf_takes_vulkan_card(REPO, FILE, new_load = True) is False
+    pc.monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (96 << 30, 0))
+    assert video_mod.h3_gguf_takes_vulkan_card(REPO, FILE, new_load = True) is True
+
+
 def test_the_next_model_may_count_the_ram_the_clips_server_holds(pc):
     from core.inference import gpu_residency
 

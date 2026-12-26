@@ -648,7 +648,7 @@ async def load_video_model_gated(
             and device == "mps"
             and await asyncio.to_thread(forces_cpu_backend, device)
         )
-        # CPU-only torch beside a card Vulkan drives: sd.cpp renders the GGUF there, so the load claims the card.
+        # sd.cpp may render the GGUF on a Vulkan card beside CPU-only torch, so the load claims that card.
         if device == "cpu" and is_h3_native(fam, kind):
             if await asyncio.to_thread(
                 h3_gguf_takes_vulkan_card,

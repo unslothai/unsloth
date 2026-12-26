@@ -676,7 +676,7 @@ def _resident_video_cpu_release_gb() -> float:
     try:
         state = getattr(_backend, "_state", None) if _backend is not None else None
         if getattr(state, "device", None) == "vulkan":
-            # A MiniMax-H3 GGUF on the card beside CPU-only torch: its server holds the weights in RAM.
+            # MiniMax-H3 GGUF: its server holds the weights in RAM.
             from .gpu_residency import outgoing_server_host_bytes
             return outgoing_server_host_bytes() / 1e9
         if state is None or getattr(state, "device", None) != "cpu":
@@ -1724,12 +1724,12 @@ def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
         return None
 
 
-# Shared-memory GPUs with a measured MiniMax-H3 clip (Radeon 8060S: 61 s a step, its processor 226 s). The others stay
-# on the processor: the graphics unit of a desktop Ryzen has 2 cores and may well be the slower one.
+# Shared-memory GPUs measured faster than their processor; a desktop Ryzen's 2-core graphics may well be slower.
 _H3_VULKAN_SHARED_MEASURED = re.compile(r"gfx1151|80[456]0s|8065s", re.IGNORECASE)
-# The engine's own listing named another shared-memory GPU: asked once per start.
+# Set when the engine lists another shared-memory GPU.
 _h3_vulkan_card_declined = False
-# File name -> bytes a load could not find free. Without it every later load would swap the engine build twice.
+# File name -> free bytes worth another try, else every later load swaps the engine build twice. At least 4 GiB over
+# what the refused load found, as the refusal may be about GPU-mapped memory.
 _h3_vulkan_ram_short: dict[str, int] = {}
 
 
@@ -1762,10 +1762,9 @@ def h3_gguf_takes_vulkan_card(
     *,
     new_load: bool = False,
 ) -> bool:
-    """Whether a MiniMax-H3 GGUF renders on the Vulkan card beside CPU-only torch, as pictures do. The offloading build
-    holds every weight in RAM or swap while the processor reads them from disk, so a PC too small for that keeps the
-    processor. Judged on the whole RAM, so the route's card claim covers every load that takes the card. ``new_load``
-    (the route): a load that found too little free RAM is tried again once that much is free."""
+    """Whether a MiniMax-H3 GGUF renders on the Vulkan card beside CPU-only torch, as pictures do. That holds every
+    weight in RAM or swap, while the processor reads them from disk. Judged on the whole RAM, so the route's card claim
+    covers every load that takes the card. ``new_load`` (the route) retries a refused file once enough RAM is free."""
     from .diffusion_engine_router import h3_video_install_accelerator
     from .sd_cpp_backend import preferred_accelerator
 
@@ -10390,7 +10389,6 @@ class VideoBackend:
         speed_mode: Optional[str] = None,
         # Named, not swallowed by **_, or an offline load would fetch the bundle and sd-cli.
         local_files_only: bool = False,
-        # False on the second pass of a load that the Vulkan card beside CPU-only torch cannot take.
         allow_vulkan_card: bool = True,
         **_: Any,
     ) -> None:
@@ -10483,7 +10481,6 @@ class VideoBackend:
                 allow_vulkan_card = False,
             )
 
-        # CPU-only torch beside a card Vulkan drives: sd.cpp places this model, so it renders where pictures do.
         vulkan_card = allow_vulkan_card and h3_gguf_takes_vulkan_card(repo_id, filename)
         torch_accelerator = _install_accelerator_for(target.backend)
         if vulkan_card:
@@ -10773,7 +10770,7 @@ class VideoBackend:
         requested_mode = normalize_memory_mode(memory_mode) or "auto"
         policy = {
             "auto": "none" if native_device == "cpu" else "group",
-            # Nothing measured the Vulkan card beside CPU-only torch, so its weights stay in RAM.
+            # No reading of this card's free memory, so its weights stay in RAM.
             "fast": "group" if native_device == "vulkan" else "none",
             "balanced": "group",
             "low_vram": "model",
@@ -10868,6 +10865,7 @@ class VideoBackend:
                 H3_NATIVE_RENDER_RUNNING_HINT,
                 H3NativeFitInputs,
                 h3_native_compute_bytes,
+                h3_native_host_budgets,
                 h3_native_live_fit,
                 h3_native_render_flags,
                 h3_native_resident_bytes,
@@ -10933,8 +10931,10 @@ class VideoBackend:
             )
             if fit.refusal and native_device == "vulkan" and not outgoing_in_process:
                 # The processor reads the weights from disk, so this load worked before and still does.
-                _h3_vulkan_ram_short[filename] = (
-                    sum(_size(p) for p in resolved[:4]) + H3_NATIVE_HOST_OVERHEAD_BYTES
+                ram, swap = h3_native_host_budgets()
+                _h3_vulkan_ram_short[filename] = max(
+                    sum(_size(p) for p in resolved[:4]) + H3_NATIVE_HOST_OVERHEAD_BYTES,
+                    (ram or 0) + swap + (4 << 30),
                 )
                 return on_processor(fit.refusal)
             if fit.refusal and outgoing_in_process:
