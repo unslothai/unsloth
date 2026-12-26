@@ -7914,7 +7914,7 @@ def trainer_source_namespace(module_globals):
 
 
 def patch_gradient_accumulation_fix(Trainer):
-    import inspect
+    import inspect, sys
 
     # Before the early returns: a non-fla model loaded first would leave the fla patch uninstalled.
     patch_fla_autotuner_fast_path()
@@ -8032,6 +8032,17 @@ def patch_gradient_accumulation_fix(Trainer):
     if not getattr(Trainer, "_unsloth_retries_oom_step", False):
         Trainer.training_step = _retry_step_on_oom(Trainer.training_step)
         Trainer._unsloth_retries_oom_step = True
+
+    if sys.platform == "win32" and not getattr(Trainer, "_unsloth_returns_cached_memory", False):
+        _training_step_before_return = Trainer.training_step
+
+        @functools.wraps(_training_step_before_return)
+        def _unsloth_training_step_returning_memory(self, *args, **kwargs):
+            return_cached_memory()
+            return _training_step_before_return(self, *args, **kwargs)
+
+        Trainer.training_step = _unsloth_training_step_returning_memory
+        Trainer._unsloth_returns_cached_memory = True
 
     # The automatic int8 LoRA base decides at the first step: too small a micro-batch goes back to bf16.
     if not getattr(Trainer, "_unsloth_settles_int8_lora_auto", False):
@@ -8848,6 +8859,12 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
             cp_backend = env_cp_backend(),
             ep = ep,
         )
+    else:
+        from .ep_native import ep_env_size
+        if ep_env_size() > 1:  # read_layout knows pp and dp only
+            import copy
+            layout = copy.copy(layout)
+            layout.ep = ep_env_size()
     backend = getattr(training_args, "context_parallel_backend", None) or layout.cp_backend
     # The Trainer's optimizer_cls_and_kwargs overrides optim and optim_args.
     optimizer_cls = None
@@ -8913,7 +8930,16 @@ def _pipeline_parallel_env_refusals(
             "parameters the tensor parallel split replaces, so it would never update the model. Let the Trainer "
             "build the optimizer (TrainingArguments optim / learning_rate), or override create_optimizer."
         )
+    from .ep_native import ep_refuse_prebuilt_optimizer
     from .pp_env import pp_trainer_refusals
+    from .pp_native import pipeline_stage_of
+
+    if pipeline_stage_of(model) is None:
+        ep_refuse_prebuilt_optimizer(
+            model,
+            _prebuilt_optimizer(trainer, init, args, kwargs),
+            _optimizer_kwargs_hold_params(trainer, init, args, kwargs),
+        )
 
     pp_trainer_refusals(
         type(trainer),
@@ -13756,6 +13782,7 @@ def _training_reserve_bytes(
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
+from .._windows_commit import return_cached_memory, spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
 
@@ -14515,7 +14542,7 @@ class _AutoCheckpointSkip:
         optimizer += sum(_local_numel(p) * 4 for p in trainable if p.device == device)
         self.optimizers = []
         self.fsdp_params.clear()
-        usable = usable_cuda_bytes(device)
+        usable = spare_gpu_bytes(usable_cuda_bytes(device), device, cached = True)
         margin = self._card_margin(device)
         headroom = usable - activation_peak - optimizer
         # _fit_to_peak re-plans only in one process: a per-forward re-plan would need a collective each time.
@@ -14851,6 +14878,7 @@ class _AutoCheckpointSkip:
             self.peak_seen = peak
         try:
             free, total = torch.cuda.mem_get_info(device)
+            free = spare_gpu_bytes(free, device)
             other = max(0, int(total) - int(free) - int(torch.cuda.memory_reserved(device)))
         except Exception:
             return

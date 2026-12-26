@@ -378,7 +378,9 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
             env.setdefault("HSA_ENABLE_DXG_DETECTION", "1")
     existing = [p for p in env.get(var, "").split(os.pathsep) if p]
     env[var] = os.pathsep.join(_dedupe_existing_dirs([*lead, *existing, *vendored_cuda_dirs]))
-    return env
+    from core.inference.llama_cpp import keep_vulkan_kernels
+
+    return keep_vulkan_kernels(env, binary)
 
 
 def is_model_downloaded(model: Optional[str]) -> bool:

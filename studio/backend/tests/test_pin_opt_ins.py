@@ -38,7 +38,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 8,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 9,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -58,13 +58,17 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
@@ -2785,6 +2789,8 @@ def test_prompt_switches_stay_off_elsewhere(tmp_path, linux, case):
         (_but(IQ3_12, ctx = "131072", target = "1104"), ROOM),
         (IQ3_16, ROOM_16_IQ3),
         (_but(Q4_16, free = 15000), ROOM_16),
+        (_but(IQ3_16, free = 14849), ROOM_16_IQ3),
+        (_but(IQ3_16, free = 15360), ROOM_16_IQ3),
     ],
 )
 def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
@@ -2821,6 +2827,158 @@ def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
     off = env_of(launch)
     assert limits(off) == limits(env_of(launch, old)) and not {CHAIN, EXPERTS_AT} & set(off)
+
+
+def test_prompt_switches_on_windows_only_for_the_timed_16_gb_launch(tmp_path, linux, monkeypatch):
+    both = {CHAIN: "1", EXPERTS_AT: "1"}
+    iq3 = [*_from_ram("1024", IQ3_GGUF), *DFLASH]
+    timed = {"sm": 120, "free": (15754,), "link_gbps": 15.752}
+    assert _prompt_switches(tmp_path, iq3, **timed) == {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _prompt_switches(tmp_path, iq3, **timed) == both
+    for args in (
+        [*_from_ram("1024"), *DFLASH],
+        [*_from_ram("2048", IQ3_GGUF), *DFLASH],
+        [*_from_ram("1024", IQ3_GGUF), *MTP],
+        [*iq3, "--moe-cache-mib", "0"],
+        ["-m", IQ3_GGUF, *CACHE, "--ubatch-size", "1024", *DFLASH],
+    ):
+        assert _prompt_switches(tmp_path, args, **timed) == {}, args
+    for other in (
+        {"sm": 89},
+        {"sm": 121},
+        {"free": (11500,)},
+        {"free": (24100,)},
+        {"arch": "gemma4"},
+        {"backend": "rocm"},
+        {"n_gpus": 2},
+        {"link_gbps": 7.88},
+        {"link_gbps": None},
+        {"env": {"LLAMA_KV_LEND": "8192"}},
+        {"env": {CHAIN: "0"}},
+    ):
+        assert _prompt_switches(tmp_path, iq3, **{**timed, **other}) == {}, other
+    asked = []
+    timed["link_gbps"] = lambda: asked.append(1) or 31.5
+    assert _prompt_switches(tmp_path, iq3, **timed) == both and asked
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
+    assert _prompt_switches(tmp_path, iq3, **timed) == {}
+
+
+@pytest.mark.parametrize(
+    "ids, pci, caps, links, want",
+    [
+        ((0,), True, {0: 120}, {0: 15.752}, True),
+        ((0,), True, {0: 120}, {0: 7.88}, False),
+        ((0,), True, {0: 120}, {}, False),
+        ((0,), True, {0: 120, 1: 120}, {1: 31.5}, False),
+        ((1,), True, {0: 120, 1: 120}, {0: 7.88, 1: 31.5}, True),
+        ((0,), False, {0: 120}, {0: 31.5}, True),
+        ((0,), False, {0: 120, 1: 120}, {1: 31.5}, False),
+        (None, None, {0: 120}, {0: 31.5}, True),
+        ((0,), None, {}, {0: 31.5}, True),
+    ],
+)
+def test_the_link_is_the_one_of_the_launch_card(
+    tmp_path, linux, monkeypatch, ids, pci, caps, links, want
+):
+    monkeypatch.setattr(sys, "platform", "win32")
+    cls = lc.LlamaCppBackend
+    monkeypatch.setattr(cls, "_GPU_IDS_ARE_PCI_INDICES", pci)
+    monkeypatch.setattr(cls, "_nvidia_host_links", staticmethod(lambda: links))
+    monkeypatch.setattr(cls, "_cuda_compute_caps", staticmethod(lambda: caps))
+    monkeypatch.setattr(cls, "_single_cuda_gpu_sm", classmethod(lambda c, i: 120))
+    monkeypatch.setattr(cls, "_mtp_draft_gpu_backend", lambda self, b: "cuda")
+    backend = cls.__new__(cls)
+    backend._architecture = "qwen4exp"
+    backend._detected_gpu_free_mib = (15754,)
+    reads = (CHAIN, EXPERTS_AT)
+    binary = _build(tmp_path, {"libllama.so.1.1.1": reads, "llama.dll": reads})
+    cmd = [str(binary), *_from_ram("1024", IQ3_GGUF), *DFLASH]
+    out = backend._pin_opt_in_spawn_env(cmd, {}, ids) or {}
+    assert (out.get(CHAIN) == "1" == out.get(EXPERTS_AT)) is want
+
+
+LEND = "LLAMA_KV_LEND"
+LENT_24 = {
+    LEND: "8192",
+    "LLAMA_KV_LEND_KEEP": "2",
+    "LLAMA_KV_LEND_SHRINK": "1",
+    "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+    "LLAMA_KV_LEND_STEP": "8192",
+    "LLAMA_KV_LEND_REPLY_ROOM": "1024",
+    "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
+}
+Q4_24 = ("Q4_K_XL", 24126, "167168", "2048", "1344", (*DFLASH_SPEC, *LOCKED))
+KEPT_LOGS = ("KV lend: a MoE cache of ", "MoE cache kept (LLAMA_KV_LEND_KEEP)")
+
+
+def test_rtx_30_24_gb_lends_its_kv_cache_with_the_prompt_chain(tmp_path, linux, monkeypatch):
+    def build(name, *reads):
+        (at := tmp_path / name).mkdir()
+        return _build(at, {"libllama.so.1.1.1": reads})
+
+    reads = (LEND, "LLAMA_KV_LEND_REPLY_ROOM", CHAIN, EXPERTS_AT, *KEPT_LOGS)
+    new = build("new", *reads)
+
+    def switches(
+        launch = Q4_24,
+        binary = new,
+        **kw,
+    ):
+        kw = {"arch": "qwen4exp", "gpu_free_mib": [launch[1]], "cuda_sm": 86, **kw}
+        kw["env"] = dict(kw.get("env", {}))
+        env = _run(binary, _qwen4(*launch), **kw)[1]
+        return {k: env[k] for k in (*LENT_24, CHAIN, EXPERTS_AT) if k in env}
+
+    # No EXPERTS_AT: this llama.cpp does not place a cache that a growth keeps.
+    both = {**LENT_24, CHAIN: "1"}
+    for free, on in ((22528, False), (22529, True), (23851, True), (24576, True), (24577, False)):
+        assert switches(_but(Q4_24, free = free)) == (both if on else {}), free
+    assert switches(cuda_sm = 89) == {CHAIN: "1", EXPERTS_AT: "1"}
+    for nothing in (
+        *(switches(cuda_sm = sm) for sm in (75, 120, None)),
+        switches(_but(Q4_24, quant = "IQ3_XXS")),
+        switches(_but(Q4_24, ubatch = "1024")),
+        switches(_but(Q4_24, ctx = "32768")),
+        switches(_but(Q4_24, ctx = "65536")),
+        switches(_but(Q4_24, more = (*MTP, *LOCKED))),
+        switches(_but(Q4_24, more = tuple(DFLASH_SPEC))),
+        switches(backend = "rocm"),
+        switches(n_gpus = 2),
+        *(switches(binary = build(f"no{i}", *reads[:i], *reads[i + 1 :])) for i in (0, 1, 2, 4, 5)),
+    ):
+        assert nothing == {}
+    assert switches(env = {LEND: "0"}) == {LEND: "0"}
+    assert switches(env = {CHAIN: "0"}) == {**LENT_24, CHAIN: "0"}
+    monkeypatch.setenv("UNSLOTH_KV_LEND", "off")
+    assert switches() == {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("UNSLOTH_KV_LEND")
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert switches() == {}
+
+
+def test_rtx_30_24_gb_lends_only_with_the_raised_fit_target(tmp_path, linux, monkeypatch):
+    b = object.__new__(lc.LlamaCppBackend)
+    b._architecture, b._qsa_pool_inplace = "qwen4exp", True
+    b._detected_gpu_free_mib, b._detected_gpu_total_mib = (24126,), (24576,)
+    b._mtp_draft_gpu_backend = lambda binary: "cuda"
+    b._single_cuda_gpu_sm = lambda gpu: 86
+    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising = False)
+    reads = (LEND, "LLAMA_KV_LEND_REPLY_ROOM", CHAIN, lc._LM_GROW_FLOOR_ENV, *KEPT_LOGS)
+    cmd = [_build(tmp_path, {"libllama.so.1.1.1": reads}), *_qwen4(*_but(Q4_24, target = "512"))]
+
+    def launch(user_args = ()):
+        env = b._pin_opt_in_spawn_env(cmd, {}, (0,), user_args = user_args) or {}
+        argv = b._cache_fit_target_spawn_argv(cmd, env, (0,), user_args)
+        return env, argv[argv.index("--fit-target") + 1]
+
+    env, target = launch()
+    want = {**LENT_24, CHAIN: "1", lc._LM_GROW_FLOOR_ENV: "320"}
+    assert env.items() >= want.items() and target == "1344"
+    env, target = launch(("--fit-target", "512"))
+    assert not {LEND, CHAIN} & set(env) and target == "512"
 
 
 def test_a_16_gb_card_with_a_desktop_keeps_the_room_too(tmp_path, linux):
