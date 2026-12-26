@@ -269,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
         (os.environ.get(KEEP_ENV) or "").strip().lower() in ("1", "true", "yes", "on")
         or (os.environ.get("UV_LINK_MODE") or "").strip().lower() == "symlink"
         or not (cache / "CACHEDIR.TAG").is_file()
+        # Never a cache the user shares with other programs.
         or not used
         or os.path.realpath(used) != os.path.realpath(cache)
     ):
