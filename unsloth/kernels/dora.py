@@ -591,7 +591,7 @@ def _unpack_nf4(base_weight, shape, tensors, sizes, dtype):
 
 
 _ONE_PASS_NORM = os.environ.get("UNSLOTH_DORA_ONE_PASS_NORM", "1") != "0"
-_ROW_NORM = None
+_ROW_NORM = None  # dora_row_norm once imported, False where it cannot run
 
 
 def _one_pass_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dtype, packed):

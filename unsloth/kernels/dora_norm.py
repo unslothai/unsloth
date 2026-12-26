@@ -36,17 +36,17 @@ def _dora_row_norm_kernel(
     R,
     k_per_split,
     SCALING,
-    PACKED: tl.constexpr,
-    NESTED: tl.constexpr,
-    BLOCKSIZE: tl.constexpr,
-    BLOCKSIZE2: tl.constexpr,
-    WTYPE: tl.constexpr,
-    USE_MUL_RN: tl.constexpr,
-    SPLIT: tl.constexpr,
-    BLOCK_R: tl.constexpr,
-    R_TILES: tl.constexpr,
-    BLOCK_N: tl.constexpr,
-    BLOCK_K: tl.constexpr,
+    PACKED: tl.constexpr,  # NF4 bytes, else a dense 16-bit weight
+    NESTED: tl.constexpr,  # double quantized state
+    BLOCKSIZE: tl.constexpr,  # nf4 absmax block, per weight
+    BLOCKSIZE2: tl.constexpr,  # nested absmax block, per weight
+    WTYPE: tl.constexpr,  # the 16-bit dtype the weight decodes to
+    USE_MUL_RN: tl.constexpr,  # libdevice mul_rn available (CUDA)
+    SPLIT: tl.constexpr,  # K splits; > 1 writes float32 partial sums
+    BLOCK_R: tl.constexpr,  # rank columns per dot product: a whole large rank would spill registers
+    R_TILES: tl.constexpr,  # dot products that cover the rank
+    BLOCK_N: tl.constexpr,  # weight rows per program
+    BLOCK_K: tl.constexpr,  # columns per step, a multiple of BLOCKSIZE when packed
 ):
     if PACKED:
         # FSDP-QLoRA stores the packed bytes in a float tensor; read them as bytes.
@@ -121,7 +121,13 @@ def _dora_row_norm_kernel(
 
 
 @triton.jit(do_not_specialize = ["N"])
-def _sqrt_of_sum_kernel(P, OUT, N, SPLIT: tl.constexpr, BLOCK_N: tl.constexpr):
+def _sqrt_of_sum_kernel(
+    P,
+    OUT,
+    N,
+    SPLIT: tl.constexpr,  # number of partial sums, added in index order
+    BLOCK_N: tl.constexpr,  # rows per program
+):
     rn = tl.program_id(0) * BLOCK_N + tl.arange(0, BLOCK_N)
     mask = rn < N
     acc = tl.zeros((BLOCK_N,), dtype = tl.float32)
@@ -130,7 +136,7 @@ def _sqrt_of_sum_kernel(P, OUT, N, SPLIT: tl.constexpr, BLOCK_N: tl.constexpr):
     tl.store(OUT + rn, tl.sqrt(acc).to(OUT.dtype.element_ty), mask = mask)
 
 
-_FORCED = None
+_FORCED = None  # tests: a fixed _config result
 
 
 @functools.lru_cache(maxsize = None)
@@ -155,7 +161,10 @@ def dora_row_norm(
     dtype,
     nf4 = None,
 ):
-    """Row norms of weight + scaling * B @ A as dtype; None where the kernel does not apply."""
+    """Row norms of weight + scaling * B @ A as dtype; None where the kernel does not apply.
+
+    nf4 = (absmax, code, offset, absmax2, code2, blocksize, blocksize2, 16-bit dtype), the middle three None when flat.
+    """
     R, K = lora_A_weight.shape
     N = lora_B_weight.shape[0]
     if (
