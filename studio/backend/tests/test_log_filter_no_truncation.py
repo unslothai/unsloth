@@ -157,6 +157,7 @@ class TestNativePathLeaseRedactionStillWorks:
         import time
 
         start = time.perf_counter()
-        out = _run({"event": "a." * 50000 + " s3://key:secret@bucket/k"})
+        text = "http://user:pass@host" + ")" * 10000 + "@tail " + "a." * 50000
+        out = _run({"event": text + " s3://key:secret@bucket/k"})
         assert time.perf_counter() - start < 1.0
         assert out["event"].endswith(" s3://<redacted>@bucket/k")

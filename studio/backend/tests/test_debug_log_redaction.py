@@ -49,6 +49,7 @@ SECRETS = [
     ("GET http://:pa@ss77word@gpu.local/v1", "ss77word"),
     ("GET http://key88value:@gpu.local/v1", "key88value"),
     ("GET http://user:raw#secret42@host/v1", "secret42"),
+    ("GET http://user:pa'ss#word42@host/v1", "word42"),
     ("GET http://user:it's@private42@host/v1", "private42"),
     ("GET https://user:s3',cret@mirror.example/x", "s3',cret"),
     ("GET https://user:p',part=secret@host/v1", "part=secret"),

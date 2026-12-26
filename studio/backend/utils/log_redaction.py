@@ -10,7 +10,7 @@ from collections.abc import Callable
 REDACTED = "<redacted>"
 
 # Keep masking malformed passwords with raw ? or #, but spare host:port and IPv6 queries.
-_RAW_PASSWORD = r"""(?!\[)[^/\s:@'"?#]*:(?!\d*[?#])[^/\s@"']+"""
+_RAW_PASSWORD = r"(?!\[)[^/\s:@?#]*:(?!\d*[?#])[^/\s@]+"
 _URL_LOGIN = re.compile(rf"""((?:['"][\w+.-]+)?://)((?:[^/\s?#]+|{_RAW_PASSWORD})@)""")
 
 
@@ -115,7 +115,7 @@ _KEY_START = r"(?<![A-Za-z0-9])"
 # An apostrophe and comma can belong to a password (RFC 3986, 3.2.1).
 # Preserve adjacent keys so the credential rule can still mask the entire value.
 _FIELD_END = re.compile(
-    r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'",;|]+)(?::\d*)?\\*"""
+    r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'",;|)]+)(?::\d*)?\\*"""
     r"""(?:("(?=\)*[^\w)@])|'(?=\)*[,;|]['"{\[]|[\]}]))"""
     r"""|['"]?\)*(?:[,;|][\w.-]+=[^,;|@]*)*"""
     rf"""[,;|](?=(?:[\w.-]+_)?(?:{_SECRET_KEYS})[:=]))""",
