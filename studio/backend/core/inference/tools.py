@@ -934,6 +934,7 @@ _WRAPPER_VALUE_FLAGS_BY_CMD = {
     "nohup": frozenset(),
 }
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# LD_PRELOAD=x ls and PATH=. ls run attacker code before the read-only utility.
 _AUTO_UNSAFE_ENV_ASSIGN = frozenset(
     {
         "IFS",
@@ -8433,6 +8434,7 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
         return True
     if _BARE_TRUNCATING_REDIRECT_RE.search(command):
         return True
+    # The scan cannot read a script run from <(...): fail closed.
     if _PROC_SUBST_EXEC_RE.search(command):
         return True
     if _PKG_REMOVE_AT_CMD_RE.search(command):
@@ -13292,6 +13294,7 @@ def _edit_file_create(
                     "edit was being prepared; nothing was written."
                 )
             flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            # A symlink may have been planted at the leaf in the meantime.
             flags |= getattr(os, "O_NOFOLLOW", 0)
             try:
                 fd = os.open(leaf, flags, 0o666, dir_fd = dir_fd)
@@ -23839,6 +23842,7 @@ def _check_signal_escape_patterns(code: str):
                         else:
                             hosts.append(host)
 
+                # A recognised call with an unreadable host is untrusted, not absent.
                 if unreadable and specs and (node.args or node.keywords):
                     network_calls.append(
                         {
