@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from test_llama_runtime_archive import _stage
+from test_llama_runtime_profiles import registry_db, signed_owner
 from test_llama_runtime_catalog import _manifest, _parse, _release
 
 
@@ -121,3 +122,69 @@ def test_download_deadline_prevents_request(tmp_path, monkeypatch):
     monkeypatch.setattr(transport, "_MAX_SECONDS", 0)
     with pytest.raises(RuntimeError, match = "time limit"):
         transport.download_artifact(_artifact(), _stage(tmp_path), transport = httpx.MockTransport(lambda _: pytest.fail("deadline bypassed")))
+
+
+def test_full_install_staging_pipeline_with_mock_transport_and_no_registry_activation(tmp_path, monkeypatch, registry_db, signed_owner):
+    from contextlib import nullcontext
+    from utils.prebuilt import runtime_install as jobs
+    from utils.prebuilt.runtime_catalog import release_fingerprint
+    from test_llama_runtime_archive import _release_for, _valid
+    from test_llama_runtime_install import _reserve
+    source = _stage(tmp_path)
+    release, archive = _release_for(source, _valid())
+    payload = archive.read_bytes()
+    root = source.parents[1]
+    monkeypatch.setattr(jobs, "prepare_studio_managed_root", lambda: root)
+    monkeypatch.setattr(jobs.profiles, "inspect_local_bundle", lambda path: jobs.profiles.BundleCandidate(
+        str(path), release.executable, "a" * 64))
+    record = _reserve(artifact_key = release.key, artifact_digest = release_fingerprint(release, 1))
+    hits = []
+    def response(request):
+        hits.append(str(request.url))
+        return _ok(payload)
+    review = jobs.stage_install_job("session", record["job_id"], release, catalog_version = 1,
+                                    credential_guard = nullcontext, admission_guard = nullcontext,
+                                    transport = httpx.MockTransport(response))
+    assert review["phase"] == "awaiting_approval" and len(hits) == 1
+    assert jobs.profiles.read_registry()["entries"] == {}
+    assert (root / "instances" / record["candidate_id"] / "bin/llama-server.exe").read_bytes() == b"test"
+    installed = jobs.activate_candidate("session", root, record["job_id"], release, catalog_version = 1,
+        expected_sequence = review["sequence"], approved_digest = review["review"]["bundle_digest"],
+        credential_guard = nullcontext, probe = lambda _: jobs.profiles.ProbeEvidence("ready", 123))
+    assert installed["phase"] == "installed"
+
+
+def test_staging_worker_aborts_on_cancel_and_never_downloads_again(tmp_path, monkeypatch, registry_db, signed_owner):
+    from contextlib import nullcontext
+    from utils.prebuilt import runtime_install as jobs
+    from utils.prebuilt.runtime_catalog import release_fingerprint
+    from test_llama_runtime_archive import _release_for, _valid
+    from test_llama_runtime_install import _reserve
+    source = _stage(tmp_path)
+    release, archive = _release_for(source, _valid())
+    root = source.parents[1]
+    monkeypatch.setattr(jobs, "prepare_studio_managed_root", lambda: root)
+    record = _reserve(artifact_key = release.key, artifact_digest = release_fingerprint(release, 1))
+    def response(_):
+        jobs.request_cancel("session", record["job_id"])
+        return _ok(archive.read_bytes())
+    with pytest.raises(RuntimeError, match = "cancel"):
+        jobs.stage_install_job("session", record["job_id"], release, catalog_version = 1,
+                               credential_guard = nullcontext, admission_guard = nullcontext,
+                               transport = httpx.MockTransport(response))
+    assert jobs.get_job(record["job_id"])["phase"] == "cancelled"
+    assert jobs.profiles.read_registry()["entries"] == {}
+    assert not (root / "instances" / record["candidate_id"]).exists()
+
+
+def test_wrong_session_staging_never_creates_destination(monkeypatch, registry_db, signed_owner):
+    from contextlib import nullcontext
+    from utils.prebuilt import runtime_install as jobs
+    from utils.prebuilt.runtime_catalog import release_fingerprint
+    from test_llama_runtime_install import _reserve
+    release = _parse(_manifest()).distributions[0].releases[0]
+    record = _reserve(artifact_key = release.key, artifact_digest = release_fingerprint(release, 1))
+    monkeypatch.setattr(jobs, "prepare_studio_managed_root", lambda: pytest.fail("destination touched before owner-session guard"))
+    with pytest.raises(PermissionError):
+        jobs.stage_install_job("different-session", record["job_id"], release, catalog_version = 1,
+                               credential_guard = nullcontext, admission_guard = nullcontext)

@@ -20,6 +20,7 @@ import re
 import shutil
 import stat
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -450,10 +451,11 @@ def _active_job(job_id, release, catalog_version, phase, sequence = None):
     return stored, registry, jobs, record
 
 
-def _checked_candidate(root, record, release):
+def _checked_candidate(root, record, release, *, check = lambda: None):
     from utils.prebuilt.runtime_archive import verify_reviewed_bundle
     path = Path(root) / "instances" / record["candidate_id"]
-    verify_reviewed_bundle(release, path)
+    verify_reviewed_bundle(release, path, check = check)
+    check()
     candidate = profiles.inspect_local_bundle(str(path))
     if (not isinstance(candidate, profiles.BundleCandidate) or candidate.canonical_root != str(path)
         or candidate.relative_executable != release.executable or not _digest(candidate.bundle_digest)):
@@ -478,19 +480,23 @@ def _verify_retained(registry, record, candidate, release):
 def prepare_candidate_review(root, job_id, release, *, catalog_version):
     """Internal worker sets a review for exact inactive files. No probe/activation."""
     with worker_lock(root, job_id):
-        _, _, jobs = _snapshot()
-        initial = _find(jobs, job_id)
-        phase = "verifying" if initial["action"] == "rollback" else "staged"
-        _, registry, _, record = _active_job(job_id, release, catalog_version, phase)
-        candidate = _checked_candidate(root, record, release)
-        _verify_retained(registry, record, candidate, release)
-        stored, _, jobs, latest = _active_job(job_id, release, catalog_version, phase, record["sequence"])
-        latest["review"] = _candidate_record(candidate)
-        latest["phase"] = "awaiting_approval"
-        latest["expires_at"] = (_now() + _CONFIRMATION_TTL).isoformat()
-        latest["sequence"] += 1
-        _write(stored, jobs)
-        return _public(latest)
+        return _prepare_review_under_lock(root, job_id, release, catalog_version = catalog_version)
+
+
+def _prepare_review_under_lock(root, job_id, release, *, catalog_version, check = lambda: None):
+    _, _, jobs = _snapshot()
+    initial = _find(jobs, job_id)
+    phase = "verifying" if initial["action"] == "rollback" else "staged"
+    _, registry, _, record = _active_job(job_id, release, catalog_version, phase)
+    candidate = _checked_candidate(root, record, release, check = check)
+    _verify_retained(registry, record, candidate, release)
+    stored, _, jobs, latest = _active_job(job_id, release, catalog_version, phase, record["sequence"])
+    latest["review"] = _candidate_record(candidate)
+    latest["phase"] = "awaiting_approval"
+    latest["expires_at"] = (_now() + _CONFIRMATION_TTL).isoformat()
+    latest["sequence"] += 1
+    _write(stored, jobs)
+    return _public(latest)
 
 
 def _publication(registry, record, candidate, release, evidence):
@@ -710,3 +716,89 @@ def prepare_studio_managed_root():
         if instance["kind"] == "local":
             protected.append(normalized(instance["canonical_root"]))
     return prepare_managed_root(studio, protected)
+
+
+def stage_install_job(session, job_id, release, *, catalog_version, credential_guard, admission_guard, transport = None):
+    """Run the first-confirmed job to exact inactive review, never execute files.
+
+    The future owner route supplies the live credential/admission guards and
+    resolves the actual bundled release. The test seam is private. One hard
+    worker lock covers the whole operation, with short DB updates only.
+    """
+    from utils.prebuilt.runtime_archive import extract_reviewed_release, _promote_under_lock
+    from utils.prebuilt.runtime_transport import download_artifact
+
+    binding = _binding(session)
+    _, _, _, initial = _active_job(job_id, release, catalog_version, "confirmed")
+    if initial["binding"] != binding:
+        raise PermissionError("Runtime install belongs to another UI session")
+    with credential_guard(), admission_guard():
+        _active_job(job_id, release, catalog_version, "confirmed", initial["sequence"])
+    root = prepare_studio_managed_root()
+    with worker_lock(root, job_id):
+        _, _, _, record = _active_job(job_id, release, catalog_version, "confirmed")
+        if record["binding"] != binding:
+            raise PermissionError("Runtime install belongs to another UI session")
+        phase, sequence = record["phase"], record["sequence"]
+        next_check = 0.0
+
+        def checkpoint(force = False):
+            nonlocal next_check
+            now = time.monotonic()
+            if force or now >= next_check:
+                with credential_guard(), admission_guard():
+                    _active_job(job_id, release, catalog_version, phase, sequence)
+                next_check = now + 0.25
+
+        def transition(new_phase):
+            nonlocal phase, sequence
+            checkpoint(force = True)
+            updated = advance_job(job_id, sequence, new_phase)
+            phase, sequence = updated["phase"], updated["sequence"]
+
+        try:
+            checkpoint(force = True)
+            if record["action"] == "rollback":
+                transition("verifying")
+            else:
+                # Retained instances already consume disk space. Account for
+                # the complete new compressed and expanded set concurrently.
+                needed = sum(item.size_bytes + item.expanded_size_bytes for item in release.artifacts)
+                if shutil.disk_usage(root).free < needed:
+                    raise OSError("Insufficient space for complete runtime installation")
+                staging = root / "staging"
+                staging.mkdir(mode = 0o700, exist_ok = True)
+                _unredirected_directory(staging)
+                job = staging / job_id
+                job.mkdir(mode = 0o700)
+                _unredirected_directory(job)
+                (job / "archives").mkdir(mode = 0o700)
+                _unredirected_directory(job / "archives")
+                transition("downloading")
+                for artifact in release.artifacts:
+                    checkpoint(force = True)
+                    download_artifact(artifact, job, check = checkpoint, transport = transport)
+                    checkpoint(force = True)
+                transition("verifying")
+                transition("extracting")
+                extract_reviewed_release(release, job, check = checkpoint)
+                transition("staged")
+                if prepare_studio_managed_root() != root:
+                    raise RuntimeError("Managed runtime destination changed")
+                checkpoint(force = True)
+                _promote_under_lock(release, job, catalog_version = catalog_version)
+            checkpoint(force = True)
+            if prepare_studio_managed_root() != root:
+                raise RuntimeError("Managed runtime destination changed")
+            return _prepare_review_under_lock(root, job_id, release, catalog_version = catalog_version, check = checkpoint)
+        except Exception:
+            try:
+                stored, _, jobs = _snapshot()
+                latest = _find(jobs, job_id)
+                if latest["phase"] not in _TERMINAL:
+                    latest["phase"] = "cancelled" if latest["cancel_requested"] else "failed"
+                    latest["sequence"] += 1
+                    _write(stored, jobs)
+            except Exception:
+                pass
+            raise

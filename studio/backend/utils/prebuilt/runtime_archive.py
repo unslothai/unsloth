@@ -288,33 +288,39 @@ def promote_reviewed_candidate(release: catalog.Release, job_directory: Path, *,
     _staging(job)
     root = job.parent.parent
     with install.worker_lock(root, job.name):
-        def current():
-            _, _, _, record = install._active_job(job.name, release, catalog_version, "staged")
-            if record["action"] == "rollback":
-                raise RuntimeError("Runtime install is not ready for candidate promotion")
-            return record
-        record = current()
-        next_check = 0.0
+        return _promote_under_lock(release, job, catalog_version = catalog_version)
 
-        def check():
-            nonlocal next_check
-            now = time.monotonic()
-            if now >= next_check:
-                if current() != record:
-                    raise RuntimeError("Runtime install state changed during candidate verification")
-                next_check = now + 0.25
 
-        bundle = verify_reviewed_bundle(release, job / "bundle", check = check)
-        instances = root / "instances"
-        instances.mkdir(mode = 0o700, exist_ok = True)
-        install._unredirected_directory(instances)
-        candidate = instances / record["candidate_id"]
-        if current() != record:
-            raise RuntimeError("Runtime install state changed during candidate verification")
-        if candidate.exists() or candidate.is_symlink():
-            raise ValueError("Runtime candidate already exists")
-        _rename_without_replacement(bundle, candidate)
-        result = verify_reviewed_bundle(release, candidate, check = check)
-        if current() != record:
-            raise RuntimeError("Runtime install state changed during candidate verification")
-        return result
+def _promote_under_lock(release, job, *, catalog_version):
+    _staging(job)
+    root = job.parent.parent
+    def current():
+        _, _, _, record = install._active_job(job.name, release, catalog_version, "staged")
+        if record["action"] == "rollback":
+            raise RuntimeError("Runtime install is not ready for candidate promotion")
+        return record
+    record = current()
+    next_check = 0.0
+
+    def check():
+        nonlocal next_check
+        now = time.monotonic()
+        if now >= next_check:
+            if current() != record:
+                raise RuntimeError("Runtime install state changed during candidate verification")
+            next_check = now + 0.25
+
+    bundle = verify_reviewed_bundle(release, job / "bundle", check = check)
+    instances = root / "instances"
+    instances.mkdir(mode = 0o700, exist_ok = True)
+    install._unredirected_directory(instances)
+    candidate = instances / record["candidate_id"]
+    if current() != record:
+        raise RuntimeError("Runtime install state changed during candidate verification")
+    if candidate.exists() or candidate.is_symlink():
+        raise ValueError("Runtime candidate already exists")
+    _rename_without_replacement(bundle, candidate)
+    result = verify_reviewed_bundle(release, candidate, check = check)
+    if current() != record:
+        raise RuntimeError("Runtime install state changed during candidate verification")
+    return result
