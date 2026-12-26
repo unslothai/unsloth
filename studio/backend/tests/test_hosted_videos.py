@@ -922,6 +922,53 @@ def test_a_paid_clip_that_could_not_be_fetched_is_fetched_after_a_restart(studio
     assert orders(studio) == 1 and not kept(studio)
 
 
+def test_try_again_fetches_a_paid_clip_once_and_orders_nothing(studio, monkeypatch):
+    connect("openrouter")
+    real, fetches = hosted_videos.fetch, []
+
+    async def full(*_):
+        raise OSError(28, "No space left on device")
+
+    async def counted(*args):
+        fetches.append(1)
+        await real(*args)
+
+    def again(video_id):
+        return studio.client.post(f"{API}/generate/fetch-again", json = {"video_id": video_id})
+
+    monkeypatch.setattr(hosted_videos, "fetch", full)
+    given = {"seed": 7, "first_frame": frame()}
+    video_id = generate(studio, "openrouter", **given).json()["video_id"]
+    failed = ended(studio, video_id)
+    assert failed["can_fetch_again"] and "try again" in failed["error"]
+    assert again(video_id).status_code == 200
+    assert "free disk space" in ended(studio, video_id)["error"]
+
+    asked = orders(studio)
+    monkeypatch.setattr(hosted_videos, "fetch", counted)
+    # A double click, and a click on a second page.
+    assert [again(video_id).status_code for _ in range(3)] == [200] * 3
+    done = ended(studio, video_id)
+    assert done["phase"] == "completed" and not done["can_fetch_again"]
+    assert (done["video"]["conditioning"], done["video"]["seed"]) == ("i2va", 7)
+    assert again(video_id).status_code == 409
+    assert fetches == [1] and orders(studio) == asked == 1 and not kept(studio)
+
+
+def test_try_again_is_only_for_a_clip_that_was_paid_for(studio, monkeypatch):
+    connect("openrouter")
+    studio.cloud.fail = "no capacity"
+    video_id = generate(studio, "openrouter").json()["video_id"]
+    assert not ended(studio, video_id)["can_fetch_again"]
+    url = f"{API}/generate/fetch-again"
+    assert studio.client.post(url, json = {"video_id": video_id}).status_code == 409
+    assert studio.client.post(url, json = {"video_id": "unknown"}).status_code == 409
+    studio.account = ALICE
+    monkeypatch.setattr(policy, "installation_is_multi_user", lambda: True)
+    assert studio.client.post(url, json = {"video_id": video_id}).status_code == 409
+    assert orders(studio) == 1
+
+
 def test_a_clip_that_finished_before_the_stop_reached_the_provider_is_kept(studio):
     studio.cloud.finish = False
     connect("openrouter")

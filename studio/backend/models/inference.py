@@ -9058,6 +9058,11 @@ class VideoGenerateProgressResponse(BaseModel):
         None,
         description = "False when the connection's provider goes on making, and charging for, a clip it has taken",
     )
+    can_fetch_again: bool = Field(
+        False,
+        description = "The connection's provider made this clip, but it could not be fetched: "
+        "POST /video/generate/fetch-again asks for it again without a new order",
+    )
 
 
 class ConnectedVideoModel(BaseModel):

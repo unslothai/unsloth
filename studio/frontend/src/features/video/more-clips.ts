@@ -18,7 +18,7 @@ export interface MoreClip {
 export type ClipReading =
   | { kind: "keep"; clip: MoreClip }
   | { kind: "completed"; progress: VideoGenerateProgress }
-  | { kind: "failed"; error: string | null }
+  | { kind: "failed"; error: string | null; progress?: VideoGenerateProgress }
   | { kind: "gone" };
 
 // Between leaving the queue and its first progress record, a clip is in neither for a moment.
@@ -61,7 +61,7 @@ export function queueReading(clip: MoreClip, jobs: readonly VideoQueueJob[]): Cl
 export function progressReading(clip: MoreClip, progress: VideoGenerateProgress): ClipReading {
   const own = (progress.video_id ?? progress.video?.id) === clip.videoId;
   if (own && progress.phase === "completed") return { kind: "completed", progress };
-  if (own && progress.phase === "failed") return { kind: "failed", error: progress.error ?? null };
+  if (own && progress.phase === "failed") return { kind: "failed", error: progress.error ?? null, progress };
   if (own) {
     return {
       kind: "keep",

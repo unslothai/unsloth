@@ -479,7 +479,7 @@ function useVideoModels(
 
 const FAILURE_WITH_REASON_TOAST_MS = 10_000;
 
-function showVideoFailureToast(error: string | null | undefined): boolean {
+function showVideoFailureToast(error: string | null | undefined, tryAgain?: () => void): boolean {
   const failure = videoFailureToast(error);
   if (!failure) return false;
   const { title, errorType, detail } = failure;
@@ -503,8 +503,12 @@ function showVideoFailureToast(error: string | null | undefined): boolean {
           )}
         </span>
       ) : undefined,
-      duration: hasReason || title === error?.trim() ? FAILURE_WITH_REASON_TOAST_MS : undefined,
-      action: generationFailureLogsAction(title),
+      duration: tryAgain
+        ? Number.POSITIVE_INFINITY
+        : hasReason || title === error?.trim()
+          ? FAILURE_WITH_REASON_TOAST_MS
+          : undefined,
+      action: tryAgain ? { label: "Try again", onClick: tryAgain } : generationFailureLogsAction(title),
     },
     longReason ? reason : undefined,
   );
@@ -3472,7 +3476,7 @@ function VideoGenerator({
     },
     [ensureSrc, ensureThumbnail],
   );
-  const { clips: moreClips, add: addMoreClip, takeNext: takeNextClip, cancel: cancelMoreClip, cancelAll: cancelAllMoreClips } = useMoreClips({
+  const { clips: moreClips, add: addMoreClip, takeNext: takeNextClip, cancel: cancelMoreClip, cancelAll: cancelAllMoreClips, tryAgain: tryClipAgain } = useMoreClips({
     onCompleted: showNewClip,
     onFailed: showVideoFailureToast,
   });
@@ -3516,7 +3520,7 @@ function VideoGenerator({
           if (p.phase === "completed" && p.video) {
             showNewClip(p.video);
           } else if (p.phase === "failed") {
-            showVideoFailureToast(p.error);
+            showVideoFailureToast(p.error, tryClipAgain(p));
           }
           return;
         }
@@ -3544,7 +3548,7 @@ function VideoGenerator({
     const timer = setInterval(() => void pollGenerateOnce(), provider === null ? 300 : 1500);
     genPollTimer.current = timer;
     if (provider !== null) void pollGenerateOnce();
-  }, [setGenStep, endFollowed, showNewClip, stopGenPoll, storeVideoJob]);
+  }, [setGenStep, endFollowed, showNewClip, stopGenPoll, storeVideoJob, tryClipAgain]);
 
   const stopQueuePoll = useCallback(() => {
     if (queuePollTimer.current) clearInterval(queuePollTimer.current);
@@ -3710,7 +3714,7 @@ function VideoGenerator({
           }
         } else if (g.phase === "failed") {
           if (savedJob) storeVideoJob(null, savedJob);
-          showVideoFailureToast(g.error);
+          showVideoFailureToast(g.error, tryClipAgain(g));
         }
       } catch {
         // Resume is best-effort; a failed probe just leaves the idle view.
@@ -3741,7 +3745,7 @@ function VideoGenerator({
       stopQueuePoll();
       dismissLoadToast();
     };
-  }, [setGenStep, refreshStatus, dismissLoadToast, pollLoadProgress, startGenPoll, stopGenPoll, startQueuePoll, stopQueuePoll, ensureSrc, ensureThumbnail, loadToast, storeVideoJob, videoJobKey, addMoreClip]);
+  }, [setGenStep, refreshStatus, dismissLoadToast, pollLoadProgress, startGenPoll, stopGenPoll, startQueuePoll, stopQueuePoll, ensureSrc, ensureThumbnail, loadToast, storeVideoJob, videoJobKey, addMoreClip, tryClipAgain]);
 
   const loadControlsRef = useRef({
     memoryMode,

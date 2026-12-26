@@ -12,7 +12,7 @@ import json
 import os
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, BinaryIO, Callable, Optional
 
@@ -95,6 +95,7 @@ class HostedVideoJob:
             "error": self.error,
             "video_id": self.id,
             "provider": self.provider,
+            "can_fetch_again": self.held,
             "can_cancel": not self.ordering
             or self.spec is None
             or hosted_videos.can_cancel(self.spec),
@@ -359,6 +360,26 @@ def cancel(account_id: str, video_id: Optional[str] = None) -> Optional[bool]:
     return True
 
 
+def fetch_again(account_id: str, video_id: str) -> bool:
+    """Follow a paid clip again that could not be fetched, as a restart does: nothing is ordered. On the event loop."""
+    job = get(account_id, video_id)
+    if job is None or not (job.held or not job.ended):
+        return False
+    if job.held:
+        if job.folder is not None:
+            try:
+                job.lock = _claim(job.folder / _STORE / f"{job.id}.json")
+            except OSError:
+                pass
+            if job.lock is None:
+                return False
+        job.held = job.told = job.ended = False
+        job.phase, job.percent, job.error = "rendering", None, None
+        job.stop.clear()
+        job.task = asyncio.create_task(_run(job))
+    return True
+
+
 def stop_account(account_id: str, keep: bool = False) -> bool:
     """From a worker thread. True while a finished clip is being saved: ask again. ``keep``: the account may
     come back, so what its provider goes on making is left on record for then."""
@@ -426,7 +447,7 @@ def _end(
     job.held = held and time.time() - job.created_at < _HELD_S
     job.told = error == VIDEO_CANCELLED_MSG
     job.phase, job.video, job.error, job.ended = phase, video, error, True
-    job.order = Order(job.order.prompt, job.order.duration, job.order.ratio, job.order.choices)
+    job.order = replace(job.order, first_frame = None, last_frame = None)
     kept = _jobs.get(job.account_id, [])
     old = [other for other in kept if other.ended][:-_KEPT_OUTCOMES]
     kept[:] = [other for other in kept if other.leaving or other not in old]
@@ -464,7 +485,7 @@ async def _run(job: HostedVideoJob) -> None:
         _end(job, "failed", error = "Studio stopped before the clip was done.")
 
 
-_AFTER_RESTART = "Studio asks for it again when you restart it."
+_AFTER_RESTART = "Try again or restart Studio: it asks for the clip again."
 
 
 def _may_charge(job: HostedVideoJob, reason: str) -> HostedVideoError:
@@ -564,7 +585,7 @@ async def _keep(job: HostedVideoJob, report: Any) -> dict[str, Any]:
 
     full_disk = (
         f"{job.provider} made this clip, but Studio could not save it. Check the free disk space, "
-        "then restart Studio: it fetches the clip again."
+        "then try again or restart Studio: it fetches the clip again."
     )
     try:
         fd, name = tempfile.mkstemp(prefix = "unsloth-cloud-", suffix = ".mp4")
