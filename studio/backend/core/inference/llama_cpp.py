@@ -19672,6 +19672,9 @@ _WINDOWS_AMD_OTHERS_MIN_MIB = 3072
 # A second server commits about 2 GiB outside the GPU.
 _WINDOWS_AMD_COMMIT_LEFT_MIB = 3072
 _WINDOWS_AMD_IDLE_MIN_BYTES = 1024**3
+# Past this share of the shared RAM, all processes together, a starting Vulkan server aborts
+# (gfx1151 with 104671 MiB in all: 85063 ran, 88000 failed).
+_WINDOWS_AMD_SHARED_SHARE = 0.81
 
 
 def _windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
@@ -31623,12 +31626,11 @@ class LlamaCppBackend:
         held_mib = held // (1024 * 1024)
         if held_mib < _WINDOWS_AMD_OTHERS_MIN_MIB and not self._other_servers_running():
             return gpu_mem, 0
-        left_mib = max(0, total_mib - reserve_mib - held_mib)
-        own_mib = (
-            (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) // (1024 * 1024)
-            if reserve_mib
-            else 0
-        )
+        own_mib, pool_mib = 0, total_mib
+        if reserve_mib:
+            own_mib = (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) // (1024 * 1024)
+            pool_mib = own_mib + int(max(0, total_mib - own_mib) * _WINDOWS_AMD_SHARED_SHARE)
+        left_mib = max(0, pool_mib - reserve_mib - held_mib)
         if own_mib * 2 > total_mib:
             # Two models share the carve-out; past it they need RAM that Windows fills with the idle one.
             own_left_mib = max(0, own_mib - held_mib)

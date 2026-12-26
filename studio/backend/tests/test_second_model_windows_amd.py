@@ -80,9 +80,20 @@ def test_strix_halo_counts_two_idle_servers(amd_windows):
     assert _net([(0, VK_ROW, 0)]) == ([(0, left, 0)], VK_ROW - left)
 
 
-def test_a_gpu_that_mostly_shares_the_ram_counts_its_whole_pool(amd_windows):
-    amd_windows["read"], amd_windows["own"] = TWO_IDLE, 4096
-    assert _net([(0, VK_ROW, 0)])[0] == [(0, VK_TOTAL - 1024 - 50070, 0)]
+def test_a_gpu_that_mostly_shares_the_ram_stays_under_what_windows_keeps_resident(
+    amd_windows, monkeypatch
+):
+    # Strix Halo with 336 MiB of its own: 85063 MiB in all ran, 88000 aborted.
+    probe = [{"index": 0, "name": "AMD Radeon(TM) 8060S Graphics", "total_mib": 104671}]
+    monkeypatch.setattr(B, "_run_vulkan_probe", staticmethod(lambda binary = None: probe))
+    amd_windows.update(
+        own = 336,
+        commit = (116293, 225549),
+        read = {"Dedicated Usage": 170, "Shared Usage": 14763, "Total Committed": 15021},
+    )
+    rows, taken = _net([(0, 98413, 0)])
+    assert rows == [(0, 68802, 0)] and taken == 98413 - 68802
+    assert rows[0][1] + 15021 < 85063
 
 
 @pytest.mark.parametrize("growth, left", [(60000, 50104), (0, 18000 - 3072)])
