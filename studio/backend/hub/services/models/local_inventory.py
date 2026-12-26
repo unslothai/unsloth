@@ -153,6 +153,7 @@ def _has_immediate_model_weight(
     path: Path, *, probe_limit: int = _MODEL_SIGNAL_PROBE_LIMIT
 ) -> bool:
     try:
+        # Not folder_entries(): a folder that is no model can be huge.
         with os.scandir(path) as entries:
             for entry in map(ScanEntry, islice(entries, probe_limit)):
                 try:
