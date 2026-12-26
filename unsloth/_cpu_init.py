@@ -933,6 +933,7 @@ def _cpu_from_pretrained(
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _patch_cpu_rms_norms(model)
     _report_cpu_memory("load", model)
+    tokenizer = _import_without_triton("tokenizer_utils")._mark_inline_reasoning_split(tokenizer)
     return _attach_cpu_lora_gguf(model), tokenizer
 
 
