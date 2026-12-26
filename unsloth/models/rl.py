@@ -1156,6 +1156,31 @@ def _wrap_ppo_train(trainer_cls):
     trainer_cls.train = wrapped
 
 
+_RL_SCORING_METHODS = ("compute_loss", "_get_per_token_logps", "_get_per_token_logps_and_entropies")
+
+
+def _wrap_rl_scoring_overlength(trainer_cls):
+    """GRPO / RLOO score prompt + completion rows that generation can make longer than max_seq_length. The fast
+    forward cut them, so the losses, which keep the last logits_to_keep positions, scored the wrong tokens.
+    Only these forwards keep the whole row; a forward outside them (SFT on the same model) still cuts."""
+    from ..utils.packing import allow_overlength
+    for name in _RL_SCORING_METHODS:
+        original = method_to_wrap(trainer_cls, name)
+        if original is None or getattr(original, "_unsloth_rl_scoring_overlength", False):
+            continue
+
+        def scoring(original):
+            @functools.wraps(original)
+            def wrapped(self, model, *args, **kwargs):
+                with allow_overlength(model):
+                    return original(self, model, *args, **kwargs)
+
+            wrapped._unsloth_rl_scoring_overlength = True
+            return wrapped
+
+        setattr(trainer_cls, name, scoring(original))
+
+
 def _wrap_nonfinite_loss_log(trainer_cls):
     """transformers clears its running loss with `tr_loss -= tr_loss`, which keeps a NaN: clear it for real, and
     make train_loss the mean of the finite windows (NaN if the last one is not). UNSLOTH_CLEAR_NAN_LOSS=0: off."""
@@ -5114,6 +5139,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_ddp_gradient_sync(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap GRPO DDP gradient sync for {RLTrainer_name}: {e}")
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        # Before context parallelism, which keeps the scoring methods it finds here.
+        _wrap_rl_scoring_overlength(getattr(created_module, f"Unsloth{RLTrainer_name}"))
     if trainer_file in ("dpo_trainer", "grpo_trainer"):
         try:
             trainer_cls = getattr(created_module, f"Unsloth{RLTrainer_name}")

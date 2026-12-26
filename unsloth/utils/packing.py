@@ -182,6 +182,24 @@ def mark_allow_overlength(module):
         mark_allow_overlength(child)
 
 
+@contextlib.contextmanager
+def allow_overlength(module):
+    """Like ``mark_allow_overlength``, but only inside this block: each flag goes back to what it was on exit."""
+    previous = []
+    for child in module.modules():
+        if hasattr(child, "max_seq_length"):
+            previous.append((child, vars(child).get("_unsloth_allow_packed_overlength", _MISSING)))
+            child._unsloth_allow_packed_overlength = True
+    try:
+        yield
+    finally:
+        for child, value in previous:
+            if value is _MISSING:
+                del child._unsloth_allow_packed_overlength
+            else:
+                child._unsloth_allow_packed_overlength = value
+
+
 def configure_sample_packing(config):
     _ensure_trl_warning_filter()
     setattr(config, "packing", True)

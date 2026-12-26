@@ -1756,7 +1756,8 @@ def LlamaModel_fast_forward(
         and self.training
     ):
         # In inference attention_mask is (1, kv_seq_len) while inputs_embeds is (1, 1, hidden_size).
-        attention_mask = attention_mask[:, : self.max_seq_length]
+        if not allow_overlength:
+            attention_mask = attention_mask[:, : self.max_seq_length]
         # Cast so a float mask cannot promote bf16 embeddings to fp32.
         embeds_mask = attention_mask.unsqueeze(-1).to(inputs_embeds.dtype)
         inputs_embeds = _scale_inputs_embeds(inputs_embeds, embeds_mask, embeds_from_caller)
