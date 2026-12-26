@@ -209,7 +209,6 @@ _FRACTION = _re.compile(
     rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}}"
 )
 _TEX_SPACE = r"(?:\s|~|\\[,:;! ])*"
-# The whole part of a mixed number: the 3 of "3 1/2" or "3\frac{1}{2}", on the same line.
 _MIXED_WHOLE = _re.compile(
     r"(?<![\w.,/^])([+-]?)(\d{1,3}(?:,\d{3})+|\d+)(?:[^\S\n]|~|\\[,:;! ])*\Z"
 )
@@ -279,7 +278,6 @@ def _trailing_fraction(text: str, number_end: int):
         try:
             numerator, denominator = int(top.replace(",", "")), int(bottom.replace(",", ""))
             value = numerator / denominator
-            # A signed or improper fraction ("3 -1/2", "3 5/2") is not part of a mixed number.
             if not sign and top[0] not in "+-" and 0 < numerator < denominator:
                 before = _TEX_RELATION.sub(
                     lambda relation: "=" * len(relation.group()), text[: match.start()]
