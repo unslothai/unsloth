@@ -2101,10 +2101,32 @@ def _local_base(base):
 
 
 def _apply_with_local_base(base, fn, *args, **kwargs):
-    """A move takes the stand-in along at once: until the next forward it would keep the old device's memory."""
-    out = type(base)._apply(base, fn, *args, **kwargs)
+    """A move takes the stand-in and the picked head rows along at once: until the next forward they would keep the old
+    device's memory."""
+    base.__dict__.pop("_unsloth_tp_head_cache", None)
+    inner = base.__dict__.get("_unsloth_tp_own_apply")
+    if inner is None:
+        out = type(base)._apply(base, fn, *args, **kwargs)
+    else:
+        out = inner(fn, *args, **kwargs)
     _local_base(base)
     return out
+
+
+def _follow_moves(base):
+    own = base.__dict__.get(
+        "_apply"
+    )  # a routed FP8 layer keeps its codes' dtype in an `_apply` of its own
+    if getattr(own, "__func__", None) is _apply_with_local_base:
+        return
+    if own is not None:
+        base.__dict__["_unsloth_tp_own_apply"] = own
+    base.__dict__["_apply"] = types.MethodType(_apply_with_local_base, base)
+
+
+def _set_head_rows(base, rows):
+    base.__dict__["_unsloth_tp_head_rows"] = rows
+    _follow_moves(base)
 
 
 def follow_swapped_shards(layer):
@@ -2133,7 +2155,7 @@ def _set_local_base(base, name, build):
     build.unsloth_name = name
     shard = _frozen_local(base._parameters[name])
     base.__dict__[_LOCAL_BASE] = (build(base, shard), shard, build)
-    base.__dict__.setdefault("_apply", types.MethodType(_apply_with_local_base, base))
+    _follow_moves(base)
 
 
 def _local_base_operands(local):
@@ -6249,12 +6271,12 @@ def _shard_kv_replicated(region, proj, mesh, rank, tp):
             )
         elif packed:
             _shard_packed4(base, KV_REPLICATED, (out_features,), mesh, rank, tp)
-            base.__dict__["_unsloth_tp_head_rows"] = rows
+            _set_head_rows(base, rows)
         elif not gguf:
             _set_dtensor(base, "weight", weight, mesh, "replicate")
             if weight.dtype in _FP8_DTYPES:
                 _shard_fp8_scale(base, weight, KV_REPLICATED, (out_features,), mesh, rank, tp)
-                base.__dict__["_unsloth_tp_head_rows"] = rows
+                _set_head_rows(base, rows)
         if base.bias is not None:
             _set_dtensor(base, "bias", base.bias, mesh, "replicate")
         lora_A = module._modules.get("lora_A")
@@ -6276,12 +6298,12 @@ def _shard_kv_replicated(region, proj, mesh, rank, tp):
         _gguf_kv_rows(base, (head * region.head_dim, region.head_dim), mesh)
     elif packed:
         _shard_packed4(base, KV_REPLICATED, (out_features,), mesh, rank, tp)
-        base.__dict__["_unsloth_tp_head_rows"] = (head * region.head_dim, region.head_dim)
+        _set_head_rows(base, (head * region.head_dim, region.head_dim))
     else:
         _set_dtensor(base, "weight", weight, mesh, "replicate")
         if weight.dtype in _FP8_DTYPES:
             _shard_fp8_scale(base, weight, KV_REPLICATED, (out_features,), mesh, rank, tp)
-            base.__dict__["_unsloth_tp_head_rows"] = (head * region.head_dim, region.head_dim)
+            _set_head_rows(base, (head * region.head_dim, region.head_dim))
     if base.bias is not None:
         _set_dtensor(base, "bias", base.bias, mesh, "replicate")
     lora_A = module._modules.get("lora_A")

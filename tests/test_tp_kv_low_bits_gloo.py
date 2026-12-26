@@ -16,6 +16,8 @@ if multiprocessing.parent_process() is not None or getattr(
 import sys  # noqa: E402
 
 import pytest  # noqa: E402
+import types  # noqa: E402
+
 import torch  # noqa: E402
 import torch.nn as nn  # noqa: E402
 
@@ -110,6 +112,14 @@ def _case_kv(rank, world, kind, heads, kv_heads):
     before = {k: _bytes(v).clone() for k, v in ref.state_dict().items() if "base_layer" in k}
     if kind == "bnb4":
         before = {}  # tp_full_state_dict keeps 4-bit shards local; the gathered replica is compared below
+    if kind.startswith("fp8"):  # routed FP8 layers bring an `_apply` of their own
+        from unsloth.models.loader_utils import _unsloth_compressed_tensors_fp8_apply
+        for module in model.modules():
+            if (
+                getattr(module, "weight", None) is not None
+                and module.weight.dtype == torch.float8_e4m3fn
+            ):
+                module._apply = types.MethodType(_unsloth_compressed_tensors_fp8_apply, module)
     tpn.apply_tensor_parallel(
         model, init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))["tp"]
     )
@@ -123,6 +133,10 @@ def _case_kv(rank, world, kind, heads, kv_heads):
     codes = kind == "bnb4" or torch.equal(
         _bytes(first[0].data), _bytes(tpn._kv_rows(whole.data, rows))
     )
+    model._apply(lambda t: t.clone())
+    freed = (
+        "_unsloth_tp_head_cache" not in k.base_layer.__dict__
+    )  # a move leaves no picked rows behind
     generate = dict(input_ids = torch.tensor([[1, 2, 3]]), max_new_tokens = 4, do_sample = False)
     with torch.no_grad():
         # bitsandbytes repacks 4-bit weights for its CPU kernel on the first inference forward.
@@ -139,6 +153,7 @@ def _case_kv(rank, world, kind, heads, kv_heads):
         "state": [n for n, t in before.items() if not torch.equal(_bytes(state[n]), t)],
         "generate": same,
         "codes": codes,
+        "freed": freed,
     }
     if kind == "bnb4":
         gather_replica(model, "all", keep = True, what = "save")
@@ -232,7 +247,7 @@ def test_uneven_kv_heads_on_low_precision_match_one_process(kind, layout, monkey
             128 if layout == "one_head" else 3 * 128
         )  # one row block per local query head when spread
         assert res["rows"] == (want, want, want)
-        assert res["scale_kept"] and res["generate"] and res["codes"]
+        assert res["scale_kept"] and res["generate"] and res["codes"] and res["freed"]
         assert res["state"] == []
         assert res.get("merge", 0.0) == 0.0
         ref_logits, ref_grads, ref_losses, ref_norms = res["ref"]
