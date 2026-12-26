@@ -336,8 +336,11 @@ export function ResourcesTab() {
     wantsModelRows,
   );
   const detailMetrics = selectedDetailMetrics(storedDetailMetrics);
+  const cache = useCacheStorage();
   const systemInfo = useSystemInfo({
     pollMs: liveUpdates ? POLL_MS : undefined,
+    // With live updates off nothing else would read the free space again after a Clear.
+    revision: cache.measured,
   });
   const storageSectionRef = useRef<HTMLElement | null>(null);
   const modelMemoryRef = useRef<HTMLElement | null>(null);
@@ -351,7 +354,6 @@ export function ResourcesTab() {
   const [hfCacheLoaded, setHfCacheLoaded] = useState(false);
   const [cacheBrowserOpen, setCacheBrowserOpen] = useState(false);
   const [cacheSaving, setCacheSaving] = useState(false);
-  const cache = useCacheStorage();
   const displayedGpu = systemInfo.gpu?.available
     ? systemInfo.gpu
     : (systemInfo.inference_gpu ?? systemInfo.gpu);
