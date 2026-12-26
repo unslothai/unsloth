@@ -2572,7 +2572,7 @@ def _sticky_compaction_details(
     branch_states: Optional[list[_CompactionBranchState]] = None,
 ) -> tuple[int, bool, bool]:
     """Returns (messages compacted, by checkpoint, by /compact); replaying this keeps llama-server's prefix cache.
-    ``branch_states``: what the request already read of this branch, about a second in a very long chat."""
+    ``branch_states``: what the request already read of this branch, slow in a very long chat."""
     if not thread_id:
         return 0, False, False
     requested_ratio = _effective_headroom_ratio(compaction_headroom_ratio)
