@@ -4437,7 +4437,7 @@ function VideoGenerator({
       ];
   const dropPicture = (target: string, { galleryId, file }: DroppedPicture) => {
     const use = (dataUrl: string) => {
-      if (target === "describe") describe(dataUrl);
+      if (target === "describe") void ideas.offer(dataUrl);
       else if (target === "add") addStart(dataUrl);
       else if (target === "end") endOn(dataUrl);
       else startOn(dataUrl);

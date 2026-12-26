@@ -7076,7 +7076,7 @@ export function ImagesPage({
         useVideoStartHandoffStore.getState().offer({ dataUrl });
         void navigateSelf({ to: "/video" });
       } else if (target === "describe") {
-        describe(dataUrl);
+        void ideas.offer(dataUrl);
       } else {
         setWorkflow(target as WorkflowId);
         workOn(dataUrl, id);
