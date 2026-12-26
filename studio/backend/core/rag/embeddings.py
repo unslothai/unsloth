@@ -53,7 +53,7 @@ _served_by = threading.local()
 _torch_thread: threading.Thread | None = None
 _torch_thread_lock = threading.Lock()
 _torch_jobs: queue.SimpleQueue = queue.SimpleQueue()
-# When the thread's encode started or last reached a layer; inf during a load, which may take minutes.
+# Last sign of life of the torch thread; inf during a load, which may take minutes.
 _alive_at = 0.0
 
 
