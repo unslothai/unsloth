@@ -27,7 +27,6 @@ function SliderSurface(props: React.ComponentProps<"span"> & { "data-orientation
       {...slide}
       onPointerDown={(event) => {
         slide.onPointerDown(event);
-        // For a held touch Radix does this too late. It would skip a prevented React event.
         event.nativeEvent.preventDefault();
       }}
     />

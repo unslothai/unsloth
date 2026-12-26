@@ -11,7 +11,6 @@ type PointerHandlers<E extends Element> = {
   onPointerCancel?: PointerEventHandler<E>;
 };
 
-// Just past the 15 px at which desktop Chrome picks a direction, so that it has picked first.
 const TOUCH_SLOP_PX = 16;
 const SCROLL_REST_MS = 100;
 
@@ -24,7 +23,6 @@ if (typeof document !== "undefined") {
   );
 }
 
-// A touch that stops a flick arrives as a tap.
 function stoppedScroll(down: PointerEvent<Element>): boolean {
   for (let node: Node | null = down.target as Node; node; node = node.parentNode) {
     if ((scrolledAt.get(node) ?? -Infinity) > down.timeStamp - SCROLL_REST_MS) return true;
@@ -32,13 +30,11 @@ function stoppedScroll(down: PointerEvent<Element>): boolean {
   return false;
 }
 
-// A touch reaches `handlers` once it is a tap or a drag along the slider, never when it scrolls.
 export function useTouchSlide<E extends Element>(handlers: PointerHandlers<E>, vertical = false) {
   const latest = useRef(handlers);
   useLayoutEffect(() => {
     latest.current = handlers;
   });
-  // Touches held back; null once one went across the slider.
   const held = useRef(new Map<number, PointerEvent<E> | null>());
   const press = (down: PointerEvent<E>, event: PointerEvent<E>) => {
     held.current.delete(down.pointerId);
@@ -59,7 +55,6 @@ export function useTouchSlide<E extends Element>(handlers: PointerHandlers<E>, v
         const x = Math.abs(event.clientX - down.clientX);
         const y = Math.abs(event.clientY - down.clientY);
         if (Math.max(x, y) < TOUCH_SLOP_PX) return;
-        // On a tie the browser scrolls.
         if (vertical ? x >= y : y >= x) held.current.set(event.pointerId, null);
         else press(down, event);
         return;
@@ -75,7 +70,6 @@ export function useTouchSlide<E extends Element>(handlers: PointerHandlers<E>, v
     },
     onPointerCancel: (event: PointerEvent<E>) => {
       if (held.current.delete(event.pointerId)) return;
-      // A drag cut short keeps the value it reached.
       if (event.pointerType === "touch") handlers.onPointerUp?.(event);
       else handlers.onPointerCancel?.(event);
     },
