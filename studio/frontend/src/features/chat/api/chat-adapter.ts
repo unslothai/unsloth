@@ -186,7 +186,7 @@ import {
   ggufCompactionRequestFields,
   localCompactionTrigger,
 } from "../utils/auto-compaction";
-import { tokensAtMost, withLongerFiles } from "../lib/side-chat";
+import { sentTokens, withLongerFiles } from "../lib/side-chat";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
 import {
   chatAutoCompactPercent,
@@ -5039,14 +5039,6 @@ async function deepResearchRunSettings(
 // The tools' definitions and what the server adds to the system prompt.
 const SIDE_CONTEXT_RESERVE = 4_096;
 
-const sentTokens = (messages: readonly MessageWithFiles[]) =>
-  tokensAtMost(
-    JSON.stringify(
-      messages.map(({ content, attachments }) => [content, attachments]),
-      (_, value) => (typeof value === "string" && value.startsWith("data:") ? "" : value),
-    ),
-  );
-
 /** Tokens a side chat may spend on the main chat: the server drops the oldest turns first, and those are the main chat's. */
 function sideContextTokens(
   runtime: ChatRuntimeState,
@@ -5054,7 +5046,7 @@ function sideContextTokens(
     threadId: string | undefined;
     external: { provider: ExternalProviderConfig; modelId: string } | null;
     systemPrompt: string;
-    messages: readonly MessageWithFiles[];
+    messages: readonly SerializedMessage[];
     usesTools: boolean;
     mainChat: { threadId: string | null; messages: readonly MessageWithFiles[] };
   },
@@ -5082,14 +5074,15 @@ function sideContextTokens(
         percent: localAutoCompactPercent(runtime, threadId),
       });
   if (!trigger) return 0;
-  let taken = SIDE_CONTEXT_RESERVE + tokensAtMost(run.systemPrompt) + sentTokens(run.messages);
+  let taken = SIDE_CONTEXT_RESERVE + sentTokens(run.systemPrompt) + sentTokens(run.messages);
   // Tool results come in behind the main chat.
   if (run.usesTools) taken += trigger / 3;
   if (!external) {
     // Replies running at once share the context, and one that does not fit waits for the other.
     const running = Object.entries(useChatRuntimeStore.getState().runningByThreadId).filter(([, on]) => on);
     if (running.some(([id]) => id !== mainChat.threadId)) return 0;
-    if (running.length > 0) taken += sentTokens(mainChat.messages);
+    if (running.length > 0)
+      taken += sentTokens(mainChat.messages.map(({ content, attachments = [] }) => [content, attachments.map((file) => (file as { content?: unknown }).content)]));
   }
   return trigger - Math.max(trigger / 3, taken);
 }
@@ -6159,11 +6152,15 @@ export function createOpenAIStreamAdapter(
             { agentsMd: true },
           );
       if (options.side) {
-        const tokens = sideContextTokens(runtime, {
+        // This turn's clip or video goes along outside the messages.
+        const clip =
+          findLatestUserAudioBase64(survivingMessages, !queuedRunSettings && !continuation) ||
+          findLatestUserVideoBase64(survivingMessages);
+        const tokens = clip ? 0 : sideContextTokens(runtime, {
           threadId: resolvedThreadId,
           external: externalProvider && { provider: externalProvider, modelId: externalModelId },
           systemPrompt: combinedSystemPrompt,
-          messages: survivingMessages,
+          messages: outboundMessages,
           usesTools:
             supportsStudioToolsForThisTurn &&
             (toolsEnabled || codeToolsEnabled || mcpEnabledForChat || ragEnabled || projectRagEnabled),

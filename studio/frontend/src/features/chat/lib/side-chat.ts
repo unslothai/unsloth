@@ -86,6 +86,19 @@ export function tokensAtMost(text: string): number {
   return tokens;
 }
 
+// What the server keeps free for one.
+const PICTURE_TOKENS = 4_224;
+
+/** Tokens of messages, sent or saved. How long a clip or video is cannot be told, so one leaves no room. */
+export function sentTokens(value: unknown): number {
+  if (typeof value === "string") return tokensAtMost(value);
+  if (!value || typeof value !== "object") return 0;
+  const { type } = value as { type?: unknown };
+  if (type === "image" || type === "image_url") return PICTURE_TOKENS;
+  if (type === "audio" || type === "input_audio" || type === "file" || type === "video_url") return Infinity;
+  return Object.values(value).reduce<number>((sum, part) => sum + sentTokens(part), 0);
+}
+
 /** The same context with its cut files as long as `tokens` allow: whole, or all cut to the same length. */
 export function withLongerFiles(
   context: ChatMessage[],
@@ -98,7 +111,7 @@ export function withLongerFiles(
   let chars = high;
   do {
     const history = sideChatHistory(messages, undefined, chars);
-    if (tokensAtMost(history.map(({ content }) => content).join("")) <= tokens) [best, low] = [history, chars];
+    if (sentTokens(history) <= tokens) [best, low] = [history, chars];
     else high = chars;
     chars = Math.floor((low + high) / 2);
   } while (high - low > 200);

@@ -27,7 +27,7 @@ Object.assign(globalThis, {
   setTimeout: (...args: Parameters<typeof later>) => later(...args).unref(),
 });
 
-let sent: { messages: { role: string; content: string }[] }[] = [];
+let sent: { messages: { role: string; content: string | { text?: string }[] }[] }[] = [];
 const chunk = (delta: object, finish_reason: string | null) =>
   `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
 globalThis.fetch = (async (url, init) => {
@@ -70,8 +70,8 @@ const defaults = {
   settingsHydrated: true, supportsTools: true, toolsEnabled: false, codeToolsEnabled: false, autoCompactPercent: 0,
   externalContextWindows: {}, runningByThreadId: {}, loadedContextLength: 32_768,
 };
-type Question = { chat?: object[]; state?: object; checkpoint?: string; systemPrompt?: string; earlier?: object[] };
-async function ask({ chat = withFile("lease.pdf", lease), state = {}, checkpoint = "local", systemPrompt = "", earlier = [] }: Question = {}) {
+type Question = { chat?: object[]; state?: object; checkpoint?: string; systemPrompt?: string; earlier?: object[]; question?: object; carried?: object };
+async function ask({ chat = withFile("lease.pdf", lease), state = {}, checkpoint = "local", systemPrompt = "", earlier = [], question = {}, carried }: Question = {}) {
   sent = [];
   const { params } = useChatRuntimeStore.getState();
   useChatRuntimeStore.setState({ ...defaults, params: { ...params, checkpoint, systemPrompt }, ...state });
@@ -80,16 +80,16 @@ async function ask({ chat = withFile("lease.pdf", lease), state = {}, checkpoint
     modelType: "base",
     side: { context: () => sideChatHistory(messages), messages: () => messages, chat: () => "single:main" },
   }).run({
-    messages: [...earlier, say("user", "What is the late fee?")],
-    runConfig: {}, abortSignal: new AbortController().signal, unstable_threadId: "side",
+    messages: [...earlier, say("user", "What is the late fee?", question)],
+    runConfig: carried ? { custom: { unslothContinuation: carried } } : {}, abortSignal: new AbortController().signal, unstable_threadId: "side",
   });
   let reply;
   for await (const update of run) reply = update;
   assert.ok(reply);
   const request = sent[0].messages.filter(({ role }) => role !== "system");
-  const got = request.slice(0, request.length - earlier.length - 1);
-  const usual = sideChatHistory(messages);
-  return { text: got.map(({ content }) => content).join("\n"), asUsual: JSON.stringify(got) === JSON.stringify(usual) };
+  const got = request.slice(0, request.length - earlier.length - (carried ? 2 : 1));
+  const text = got.flatMap(({ content }) => (typeof content === "string" ? content : content.map((part) => part.text ?? ""))).filter(Boolean).join("\n");
+  return { text, asUsual: text === sideChatHistory(messages).map(({ content }) => content).join("\n") };
 }
 
 test("a side chat sends the whole attached file when the model has room for it", async () => {
@@ -123,6 +123,30 @@ test("a side chat sends what it always did when the context is small, unknown or
   ])
     assert.ok((await ask(question)).asUsual, JSON.stringify(question).slice(0, 200));
   assert.ok((await ask({ state: { runningByThreadId: { main: true } } })).text.includes(lease));
+});
+
+test("everything else that is sent takes its room from the files", async () => {
+  const log = "data: " + "word ".repeat(20_000);
+  const attached = (part: object) => ({ attachments: [{ id: "a", type: "document", name: "a", content: [part] }] });
+  const photos = Array.from({ length: 5 }, () => ({ type: "image", image: "data:image/png;base64,AAAA" }));
+  const sees = { models: [{ id: "local", isVision: true, hasAudioInput: true }], loadedIsMultimodal: true, loadedIsGguf: true };
+  const audio = { type: "audio", audio: { data: "AAAA", format: "wav" } };
+  const main = { runningByThreadId: { main: true } };
+  for (const [name, question] of Object.entries({
+    "a partial answer": { carried: { partial: "word ".repeat(20_000) } },
+    "a carried thought": { carried: { partial: "", reasoning: "word ".repeat(20_000) }, state: { loadedIsGguf: true } },
+    "a pasted event log": { question: { content: [{ type: "text", text: log }] } },
+    "an attached event log": { question: attached({ type: "text", text: log }) },
+    "a log in the running main chat": { chat: [say("user", log), ...withFile("lease.pdf", lease)], state: main },
+    "photos": { question: { content: photos }, state: sees },
+    "photos in the running main chat": { chat: [say("user", "See", { content: photos }), ...withFile("lease.pdf", lease)], state: main },
+    "a clip": { question: attached(audio), state: sees },
+    "a clip from before": { earlier: [say("user", "Listen", attached(audio)), say("assistant", "Rain.")], state: sees },
+    "a clip in the running main chat": { chat: [say("user", "Listen", attached(audio)), ...withFile("lease.pdf", lease)], state: main },
+  } as Record<string, Question>))
+    assert.ok((await ask(question)).asUsual, name);
+  assert.ok((await ask({ carried: { partial: "It is" } })).text.includes(lease));
+  assert.ok((await ask({ question: { content: photos.slice(0, 1) }, state: sees })).text.includes(lease));
 });
 
 test("a third of the context stays free, and another one for what tools bring in", async () => {
