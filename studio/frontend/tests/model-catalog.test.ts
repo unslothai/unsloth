@@ -22,11 +22,18 @@ const {
   reasoningFieldsAfterCatalogRefresh,
 } = await import("../src/features/chat/provider-capabilities.ts");
 const {
+  allowsManualModelIdsWithCatalog,
+  connectionCheckNeedsModel,
   isGeminiApiProviderType,
   providerModelSupportsStudioTools,
   providerModelSupportsVision,
   setProviderModelCapabilities,
 } = await import("../src/features/chat/external-providers.ts");
+
+test("QwenCloud Token Plan can use a manually entered model for its connection check", () => {
+  assert.equal(allowsManualModelIdsWithCatalog("qwencloud"), true);
+  assert.equal(connectionCheckNeedsModel("qwencloud"), true);
+});
 
 test("an OpenRouter route exposes the snapshot's effort ladder", () => {
   const caps = getExternalReasoningCapabilities("openrouter", "deepseek/deepseek-v4-pro");

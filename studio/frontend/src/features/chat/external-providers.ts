@@ -569,8 +569,8 @@ const CLOUD_PRESET_DEFAULT_BASE_URLS: Record<string, string> = {
   vertex: "https://aiplatform.googleapis.com/v1/publishers/google",
 };
 const CLOUD_PRESET_PROVIDER_TYPES = new Set(["azure", "bedrock", "vertex"]);
-// Mirrors the backend's provider_probes_with_chat.
-const CHAT_PROBED_PROVIDER_TYPES = new Set(["azure", "bedrock", "vertex", "perplexity"]);
+// Providers that can check a connection by chat.
+const CHAT_PROBED_PROVIDER_TYPES = new Set(["azure", "bedrock", "vertex", "perplexity", "qwencloud"]);
 
 export function isCloudPresetProviderType(providerType: string | null | undefined): boolean {
   return providerType != null && CLOUD_PRESET_PROVIDER_TYPES.has(providerType);
@@ -679,7 +679,11 @@ export function allowsManualModelIdsWithCatalog(
   providerType: string | null | undefined,
 ): boolean {
   if (!providerType) return false;
-  if (providerType === "openrouter" || DECISION_PROVIDER_TYPES.has(providerType)) return true;
+  if (
+    providerType === "openrouter" ||
+    providerType === "qwencloud" ||
+    DECISION_PROVIDER_TYPES.has(providerType)
+  ) return true;
   return supportsRemoteModelCatalog(providerType);
 }
 
