@@ -20517,7 +20517,10 @@ class DiffusionBackend:
         cfg_interval_end: Optional[float] = None,
         _hires_pass: Optional[HiresPass] = None,
     ) -> dict[str, Any]:
-        import torch
+        try:
+            import torch
+        except ImportError:
+            raise RuntimeError(DIFFUSION_NOT_LOADED_MSG) from None
         from contextlib import nullcontext
 
         from PIL import Image

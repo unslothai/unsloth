@@ -72,6 +72,7 @@ export interface CatalogGroup {
   artifacts: ModelArtifact[];
   /** Must match family_sd_cpp_supported (tested). */
   nativeGgufRoute?: boolean;
+  torchFreeOnly?: boolean;
   aliases?: readonly string[];
   capabilities?: Partial<ModelCapabilities>;
   requires?: string;
@@ -668,6 +669,15 @@ export const VIDEO_CATALOG: CatalogGroup[] = [
         fetchedFrom: "unsloth/Wan2.2-TI2V-5B-FP8",
       }),
     ],
+  },
+  {
+    // Its own group: as a second row of the one above, it would rename that row and hide it on CPU-only PyTorch.
+    canonicalId: "unsloth/Wan2.2-TI2V-5B-GGUF",
+    displayName: "Wan 2.2 TI2V 5B",
+    description: "Text- and image-to-video 720p",
+    scope: "video",
+    torchFreeOnly: true,
+    artifacts: [gguf("unsloth/Wan2.2-TI2V-5B-GGUF", { totalParams: 4999787712 })],
   },
   {
     canonicalId: "Wan-AI/Wan2.2-T2V-A14B",

@@ -40,17 +40,18 @@ def test_uploads_are_kept_once_and_go_with_the_last_edit(gallery):
             gallery,
             init_image = _url("red"),
             mask_image = _url("white"),
+            marks = _url("green"),
             reference_images = [_url("blue")],
         )
 
     first, second = _save(1.0, record()), _save(2.0, record())
     stored = gallery / image_sources.SOURCES_DIR
-    for slot in ("init", "mask", "references-0"):
+    for slot in ("init", "mask", "marks", "references-0"):
         assert image_gallery.source_image(first, slot).is_file()
     for slot in ("references-1", "../init"):
         assert image_gallery.source_image(first, slot) is None
     image_gallery.delete(first)
-    assert len(list(stored.iterdir())) == 3
+    assert len(list(stored.iterdir())) == 4
     image_gallery.delete(second)
     assert list(stored.iterdir()) == []
 

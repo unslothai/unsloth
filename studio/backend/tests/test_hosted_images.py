@@ -231,6 +231,14 @@ def test_chat_edits_a_picture_the_user_attached(chat):
         chat_media_swap.attached_pictures.reset(token)
 
 
+def test_a_size_written_as_zero_is_left_out(chat):
+    run, calls, _workdir = chat
+    run({"prompt": "a fox", "width": 0, "height": 1536})
+    run({"prompt": "a fox", "width": 0, "height": 0})
+    assert (calls[0][0].width, calls[0][0].height) == (1024, 1536)
+    assert "width" not in calls[1][0].model_fields_set
+
+
 def test_chat_edits_a_photo_larger_than_the_engines_take(chat):
     from core.inference import chat_media_swap
 
@@ -286,6 +294,30 @@ def test_a_model_on_this_computer_has_no_order_limit(monkeypatch, tmp_path):
     finally:
         chat_media_swap.connected_orders.reset(token)
     assert said == generate_image_tool.ERR_NOT_LOADED
+
+
+def test_the_users_own_computer_has_no_order_limit(chat, monkeypatch):
+    from core.inference import chat_media_swap, generate_image_tool
+    from storage import providers_db
+
+    run, calls, workdir = chat
+    monkeypatch.setattr(
+        providers_db, "get_provider", lambda _id: {"provider_type": "unsloth_studio"}
+    )
+    token = chat_media_swap.connected_orders.set([])
+    try:
+        assert all(run({"prompt": "a fox"}).startswith("Generated") for _ in range(12))
+    finally:
+        chat_media_swap.connected_orders.reset(token)
+
+    async def slow(_body, _request):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr("routes.inference._external_image_generation", slow)
+    late = generate_image_tool.run_generate_image(
+        {"prompt": "a fox"}, workdir = str(workdir), timeout = 1
+    )
+    assert len(calls) == 12 and late == generate_image_tool.ERR_TIMEOUT
 
 
 def test_a_paid_picture_outlives_the_tool_timeout(chat, monkeypatch):

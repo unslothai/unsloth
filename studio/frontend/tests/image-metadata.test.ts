@@ -291,7 +291,7 @@ test("the Images page wires downloads, the stamp setting and import", () => {
   );
   assert.match(
     page,
-    /onImportFromImage=\{\(\) => importFileRef\.current\?\.click\(\)\}/,
+    /onImportFromFile=\{\(\) => importFileRef\.current\?\.click\(\)\}/,
   );
   assert.match(page, /onDrop=\{onImportDrop\}/);
   const store = readSrc("features/library/settings-store.ts");

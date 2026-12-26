@@ -367,7 +367,7 @@ def _catalog_groups(scope):
             continue
         body = chunk.split("canonicalId:")[0]
         found = re.search(r'scope:\s*"(\w+)"', body)
-        if not found or found.group(1) != scope:
+        if not found or found.group(1) != scope or "torchFreeOnly: true" in body:
             continue
         arts = re.findall(r'(\w+)\(\s*"([\w.-]+/[\w.-]+)"', body[body.find("artifacts:") :])
         out.append((m.group(1), arts, "nativeGgufRoute: true" in body))

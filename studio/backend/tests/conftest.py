@@ -235,6 +235,13 @@ def _muon_stand_in_without_unsloth():
 
 
 @pytest.fixture(autouse = True)
+def _torch_counts_as_installed(monkeypatch):
+    """A --no-torch venv would otherwise route Wan / LTX GGUFs to sd.cpp and refuse dense picks."""
+    from core.inference import torch_free
+    monkeypatch.setattr(torch_free, "_torch_spec", object)
+
+
+@pytest.fixture(autouse = True)
 def _no_real_windows_commit_reading(monkeypatch):
     module = sys.modules.get("core.inference.llama_cpp")
     if module is not None and hasattr(module, "_windows_host_commit_headroom_mib"):

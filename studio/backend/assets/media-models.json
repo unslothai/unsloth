@@ -1,0 +1,222 @@
+{
+  "schemaVersion": 1,
+  "updated": "2026-12-23",
+  "groups": [
+    {
+      "canonicalId": "Wan-AI/Wan2.2-TI2V-5B",
+      "scope": "video",
+      "displayName": "Wan 2.2 TI2V 5B",
+      "description": "Text- and image-to-video 720p",
+      "artifacts": []
+    }
+  ],
+  "settings": [
+    { "scope": "image", "model": "unsloth/Z-Image-Turbo", "steps": 8, "guidance": 0 },
+    { "scope": "image", "model": "unsloth/Qwen-Image-2.1", "steps": 25, "guidance": 1 },
+    { "scope": "image", "model": "Qwen/Qwen-Image-2.1-Turbo", "steps": 8, "guidance": 1 },
+    { "scope": "image", "model": "black-forest-labs/flux-3-image-klein", "steps": 16, "guidance": 1 },
+    { "scope": "image", "model": "MiniMaxAI/MiniMax-H3-Image", "steps": 6, "guidance": 1 },
+    { "scope": "video", "model": "nvidia/Cosmos3-Edge", "steps": 20, "guidance": 6 },
+    { "scope": "video", "model": "nvidia/Cosmos3-Nano", "steps": 35, "guidance": 6 },
+    { "scope": "video", "model": "Wan-AI/Wan2.2-TI2V-5B", "steps": 20, "guidance": 5 },
+    { "scope": "video", "model": "unsloth/Wan2.2-TI2V-5B-GGUF", "steps": 20, "guidance": 5 }
+  ],
+  "starters": [
+    {
+      "id": "image-fast",
+      "scope": "image",
+      "icon": "fast",
+      "title": "Fast pictures on most computers",
+      "description": "A good picture in 8 steps, even with little graphics memory.",
+      "model": "unsloth/Z-Image-Turbo",
+      "workflow": "create",
+      "prompt": "A red fox sitting in fresh snow at sunrise, soft golden light, shallow depth of field, photograph",
+      "width": 1024,
+      "height": 1024,
+      "files": [
+        { "repoId": "unsloth/Z-Image-Turbo", "downloadBytes": 32900000000, "quantisedDownloadBytes": 14502000000 },
+        {
+          "repoId": "unsloth/Z-Image-Turbo-GGUF",
+          "companionBytes": 8386589924,
+          "variants": [
+            { "quant": "Q4_K_M", "filename": "z-image-turbo-Q4_K_M.gguf", "sizeBytes": 3850130496 },
+            { "quant": "Q2_K", "filename": "z-image-turbo-Q2_K.gguf", "sizeBytes": 2311895616 },
+            { "quant": "Q6_K", "filename": "z-image-turbo-Q6_K.gguf", "sizeBytes": 5387973696 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "image-best",
+      "scope": "image",
+      "icon": "quality",
+      "title": "Best quality",
+      "description": "Slower, with more detail and closer to what you ask for.",
+      "model": "unsloth/Qwen-Image-2.1",
+      "workflow": "create",
+      "prompt": "Portrait of an elderly watchmaker at his workbench, brass gears and tools around him, warm lamp light, fine skin detail",
+      "width": 1024,
+      "height": 1024,
+      "files": [
+        { "repoId": "unsloth/Qwen-Image-2.1", "downloadBytes": 33130000000, "quantisedDownloadBytes": 17820000000 },
+        {
+          "repoId": "unsloth/Qwen-Image-2.1-GGUF",
+          "companionBytes": 6983238480,
+          "variants": [
+            { "quant": "Q4_K_M", "filename": "qwen-image-2.1-Q4_K_M.gguf", "sizeBytes": 4199565024 },
+            { "quant": "Q2_K", "filename": "qwen-image-2.1-Q2_K.gguf", "sizeBytes": 2466137824 },
+            { "quant": "Q6_K", "filename": "qwen-image-2.1-Q6_K.gguf", "sizeBytes": 6271551200 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "image-edit",
+      "scope": "image",
+      "icon": "edit",
+      "title": "Edit a photo",
+      "description": "Add a picture and say what to change.",
+      "model": "black-forest-labs/flux-3-image-klein",
+      "workflow": "edit",
+      "needsImage": true,
+      "prompt": "Change the background to a sunny beach and keep the person exactly as they are",
+      "files": [
+        { "repoId": "black-forest-labs/flux-3-image-klein", "downloadBytes": 20310000000, "quantisedDownloadBytes": 12030000000 },
+        {
+          "repoId": "unsloth/flux-3-image-klein-GGUF",
+          "companionBytes": 4616620366,
+          "variants": [
+            { "quant": "Q4_K_M", "filename": "flux-3-image-klein-Q4_K_M.gguf", "sizeBytes": 3666908064 },
+            { "quant": "Q3_K_M", "filename": "flux-3-image-klein-Q3_K_M.gguf", "sizeBytes": 3012400032 },
+            { "quant": "Q6_K", "filename": "flux-3-image-klein-Q6_K.gguf", "sizeBytes": 4799886240 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "image-text",
+      "scope": "image",
+      "icon": "text",
+      "title": "Text inside images",
+      "description": "Signs, posters and labels with readable words, in 8 steps.",
+      "model": "Qwen/Qwen-Image-2.1-Turbo",
+      "workflow": "create",
+      "prompt": "A vintage travel poster of a mountain lake with the title \"SUMMER IN THE ALPS\" in bold cream letters across the top",
+      "width": 1024,
+      "height": 1024,
+      "files": [
+        { "repoId": "Qwen/Qwen-Image-2.1-Turbo", "downloadBytes": 32450000000, "quantisedDownloadBytes": 17150000000 },
+        {
+          "repoId": "unsloth/Qwen-Image-2.1-Turbo-GGUF",
+          "companionBytes": 6983239058,
+          "variants": [
+            { "quant": "Q4_K_M", "filename": "qwen-image-2.1-turbo-Q4_K_M.gguf", "sizeBytes": 4199565120 },
+            { "quant": "Q2_K", "filename": "qwen-image-2.1-turbo-Q2_K.gguf", "sizeBytes": 2466137920 },
+            { "quant": "Q6_K", "filename": "qwen-image-2.1-turbo-Q6_K.gguf", "sizeBytes": 6271551296 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "image-combine",
+      "scope": "image",
+      "icon": "combine",
+      "title": "Combine several pictures",
+      "description": "Put people, products or styles from up to 10 pictures into one.",
+      "model": "MiniMaxAI/MiniMax-H3-Image",
+      "workflow": "edit",
+      "needsImage": true,
+      "prompt": "Put the person from the first picture into the room from the second picture, matching the light",
+      "files": [
+        { "repoId": "MiniMaxAI/MiniMax-H3-Image", "downloadBytes": 135290000000, "quantisedDownloadBytes": 49760000000 },
+        {
+          "repoId": "unsloth/MiniMax-H3-Image-GGUF",
+          "companionBytes": 20555029696,
+          "variants": [
+            { "quant": "Q4_K_M", "filename": "minimax_h3_image_pruned-Q4_K_M.gguf", "sizeBytes": 12721119968 },
+            { "quant": "Q3_K_M", "filename": "minimax_h3_image_pruned-Q3_K_M.gguf", "sizeBytes": 10422256352 },
+            { "quant": "Q2_K", "filename": "minimax_h3_image_pruned-Q2_K.gguf", "sizeBytes": 7748879072 },
+            { "quant": "Q6_K", "filename": "minimax_h3_image_pruned-Q6_K.gguf", "sizeBytes": 16595710688 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "video-photo",
+      "scope": "video",
+      "icon": "photo",
+      "title": "Turn a photo into a video",
+      "description": "Add a start frame and describe how it should move, up to 720p.",
+      "model": "Wan-AI/Wan2.2-TI2V-5B",
+      "needsImage": true,
+      "prompt": "The camera slowly moves closer while a light wind moves the hair and leaves",
+      "width": 1280,
+      "height": 704,
+      "files": [
+        { "repoId": "Wan-AI/Wan2.2-TI2V-5B-Diffusers", "downloadBytes": 34200000000 },
+        {
+          "repoId": "unsloth/Wan2.2-TI2V-5B-GGUF",
+          "companionBytes": 14202110471,
+          "torchFreeCompanionBytes": 7452469216,
+          "variants": [
+            { "quant": "Q4_K_M", "filename": "Wan2.2-TI2V-5B-Q4_K_M.gguf", "sizeBytes": 3433116000 },
+            { "quant": "Q2_K", "filename": "Wan2.2-TI2V-5B-Q2_K.gguf", "sizeBytes": 1853862240 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "video-small",
+      "scope": "video",
+      "icon": "fast",
+      "title": "Quick clips on smaller graphics cards",
+      "description": "The smallest download, for short 480p clips.",
+      "model": "nvidia/Cosmos3-Edge",
+      "prompt": "A paper boat drifting down a rain-soaked street at dusk, reflections of shop lights in the water, slow tracking shot",
+      "width": 832,
+      "height": 480,
+      "files": [
+        { "repoId": "nvidia/Cosmos3-Edge-FP8", "downloadBytes": 6344346647 },
+        { "repoId": "nvidia/Cosmos3-Edge", "downloadBytes": 9162096451 }
+      ]
+    },
+    {
+      "id": "video-sound",
+      "scope": "video",
+      "icon": "sound",
+      "title": "Video with sound",
+      "description": "Makes the picture and matching sound together.",
+      "model": "Lightricks/LTX-2.5-Diffusers",
+      "prompt": "Ocean waves crashing against dark rocks at sunset, seagulls calling, slow aerial shot",
+      "width": 1280,
+      "height": 704,
+      "files": [
+        {
+          "repoId": "unsloth/LTX-2.5-GGUF",
+          "companionBytes": 22218334940,
+          "torchFreeCompanionBytes": 29076773396,
+          "variants": [
+            { "quant": "Q4_K_M", "filename": "distilled/ltx-2.5-22b-distilled-Q4_K_M.gguf", "sizeBytes": 13584703872 },
+            { "quant": "Q3_K_M", "filename": "distilled/ltx-2.5-22b-distilled-Q3_K_M.gguf", "sizeBytes": 11298283904 },
+            { "quant": "Q2_K", "filename": "distilled/ltx-2.5-22b-distilled-Q2_K.gguf", "sizeBytes": 8459002240 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "video-best",
+      "scope": "video",
+      "icon": "quality",
+      "title": "Sharper 720p clips",
+      "description": "More detail and steadier motion, for larger graphics cards.",
+      "model": "nvidia/Cosmos3-Nano",
+      "prompt": "A dancer turning on an empty stage, dust floating in a single beam of light, cinematic, slow motion",
+      "width": 1280,
+      "height": 720,
+      "files": [
+        { "repoId": "nvidia/Cosmos3-Nano-FP8", "downloadBytes": 21100000000 },
+        { "repoId": "nvidia/Cosmos3-Nano", "downloadBytes": 35000000000 }
+      ]
+    }
+  ]
+}

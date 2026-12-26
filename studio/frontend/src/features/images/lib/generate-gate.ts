@@ -16,6 +16,7 @@ export interface GenerateGateInput {
   loraReload: string | null;
   queueWaiting: boolean;
   canQueue: boolean;
+  computerProblem?: string | null;
 }
 
 export interface GenerateGate {
@@ -26,6 +27,8 @@ export interface GenerateGate {
 }
 
 export function generateGate(input: GenerateGateInput): GenerateGate {
+  if (input.computerProblem)
+    return { disabled: true, action: "generate", label: "Generate", notice: input.computerProblem };
   const switching = input.switching && !input.external;
   const reload = !input.external && input.loaded ? input.loraReload : null;
   const action: GenerateGate["action"] = reload

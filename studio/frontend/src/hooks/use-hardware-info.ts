@@ -26,6 +26,7 @@ export interface HardwareInfo {
     vramFreeGb: number | null;
     gpus: GpuDevice[];
     torch: string | null;
+    torchMissing: boolean;
     cuda: string | null;
     rocm: string | null;
     xpu: string | null;
@@ -56,6 +57,7 @@ const DEFAULT: HardwareInfo = {
     vramFreeGb: null,
     gpus: [],
     torch: null,
+    torchMissing: false,
     cuda: null,
     rocm: null,
     xpu: null,
@@ -122,6 +124,7 @@ async function fetchOnce(): Promise<HardwareInfo> {
                     }))
                     : [],
                 torch: data?.versions?.torch ?? null,
+                torchMissing: data?.versions?.torch === null,
                 cuda: data?.versions?.cuda ?? null,
                 rocm: data?.versions?.rocm ?? null,
                 xpu: data?.versions?.xpu ?? null,

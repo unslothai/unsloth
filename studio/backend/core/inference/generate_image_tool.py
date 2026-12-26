@@ -388,7 +388,7 @@ def connected_image_schema(model: str) -> dict:
         "function": {
             "name": GENERATE_IMAGE_TOOL_NAME,
             "description": (
-                f"Generate one image with {model} on the user's own account. Write the full prompt yourself from "
+                f"Generate one image with {model}, which the user connected. Write the full prompt yourself from "
                 "the user's request: subject, setting, style, lighting and composition."
                 + _CREATE_IMAGE_NOTE
             ),
@@ -696,6 +696,14 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     )
 
 
+def _own_computer(provider_id: str) -> bool:
+    from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
+    from storage import providers_db
+
+    row = providers_db.get_provider(provider_id)
+    return row is not None and row["provider_type"] == REMOTE_UNSLOTH_PROVIDER_TYPE
+
+
 def _run_connected(
     connected: tuple[str, str],
     arguments: dict,
@@ -715,18 +723,20 @@ def _run_connected(
     from core.inference.chat_media_swap import connected_orders
 
     provider_id, model = connected
-    ordered = connected_orders.get()
+    # The user's own computer charges nothing, and Stop reaches it.
+    paid = not _own_computer(provider_id)
+    ordered = connected_orders.get() if paid else None
 
     def side(name: str) -> int:
         value = arguments.get(name)
         value = int(value or 1024)
         return min(_CONNECTED_MAX_SIDE, max(_MIN_SIDE, round(value / 16) * 16))
 
+    sized = arguments.get("width") or arguments.get("height")
     try:
         request = DiffusionGenerateRequest(
             prompt = prompt,
-            width = side("width"),
-            height = side("height"),
+            **({"width": side("width"), "height": side("height")} if sized else {}),
             provider_id = provider_id,
             model = model,
             **_edit_fields(arguments, workdir),
@@ -749,7 +759,7 @@ def _run_connected(
         cancel_event,
         timeout,
         account,
-        late = STILL_DRAWING,
+        late = STILL_DRAWING if paid else None,
     )
     if ordered is not None:
         ordered[turn] = text.startswith("Generated")
@@ -806,7 +816,9 @@ def _result_text(response, prompt: str, workdir: str, account) -> str:
     image = response.images[0]
     saved = _save_to_workdir(image, workdir, account)
     shown = " ".join(prompt.split())[:_PROMPT_ECHO_CHARS]
-    seed = "" if image.model_kind == "connection" else f" (seed {image.seed})"
+    # A cloud model reports no seed; another computer running Unsloth does.
+    unknown = image.model_kind == "connection" and image.provider_type != "unsloth_studio"
+    seed = "" if unknown else f" (seed {image.seed})"
     text = (
         f"Generated a {image.width}x{image.height} image{seed} and saved it as "
         f"{saved['name']}. Prompt used: {shown}"

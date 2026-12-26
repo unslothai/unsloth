@@ -147,8 +147,7 @@ export interface DiffusionGenerateProgress {
   total_steps: number;
   fraction: number;
   eta_seconds: number | null;
-  // Absent (sd.cpp) means denoise.
-  phase?: "enhance" | "encode" | "denoise" | "decode" | null;
+  phase?: "waiting" | "enhance" | "encode" | "denoise" | "decode" | null;
   message?: string | null;
   preview?: string | null;
   preview_seq?: number;
@@ -391,9 +390,16 @@ export interface GalleryImage {
   hires_base_width?: number | null;
   hires_base_height?: number | null;
   snapback?: boolean | null;
-  sources?: { init?: ImageSourceRef; mask?: ImageSourceRef; references?: ImageSourceRef[] } | null;
+  sources?: {
+    init?: ImageSourceRef;
+    mask?: ImageSourceRef;
+    marks?: ImageSourceRef;
+    references?: ImageSourceRef[];
+  } | null;
   parent_id?: string | null;
   connection_options?: Record<string, string> | null;
+  provider_name?: string | null;
+  provider_type?: string | null;
   provider_id?: string | null;
   created_at: number;
   xy_grid?: {

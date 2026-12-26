@@ -89,11 +89,11 @@ test("a connected pick retires a staged local pick and skips the hidden seed", a
   const { readSrc } = await import("./helpers/kit.ts");
   const page = readSrc("features/images/images-page.tsx");
   const branch = page.slice(page.indexOf('if (meta.source === "external") {'));
-  const body = branch.slice(0, branch.indexOf("setExternalModelId(id);"));
+  const body = branch.slice(0, branch.indexOf("pickExternal(id);"));
   assert.doesNotMatch(body, /downloadOnlyPick/);
   assert.match(body, /pickGuard\.cancel\(\);/);
   assert.match(body, /beginPick\(\);/);
-  assert.match(page, /if \(seed\.trim\(\) && !external\) \{/);
+  assert.match(page, /if \(seed\.trim\(\) && !cloud\) \{/);
 });
 
 test("any local load takes the page back from a connection", async () => {

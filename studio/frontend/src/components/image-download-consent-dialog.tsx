@@ -29,6 +29,7 @@ export type ImageDownloadChoice = ImageDownloadPlan & { upgrade: boolean };
 
 export type ImageDownloadRequest = ImageDownloadPlan & {
   model: string;
+  noun?: "images" | "videos";
   getUpgrade?: () => Promise<ImageDownloadPlan>;
 };
 
@@ -48,11 +49,12 @@ function downloadSize(entries: ImageDownloadPlan["entries"]): string | null {
 
 function DownloadHeading({
   model,
+  noun = "images",
   plan,
   cached,
   offer,
   blocked,
-}: Pick<ImageDownloadRequest, "model" | "plan"> & {
+}: Pick<ImageDownloadRequest, "model" | "noun" | "plan"> & {
   cached: boolean;
   offer: boolean;
   blocked: boolean;
@@ -75,8 +77,8 @@ function DownloadHeading({
           : offer
             ? model
             : cached
-              ? `${model} is already on this device. These additional files are needed to create images.`
-              : `Unsloth needs these files to create images with ${model}.`}
+              ? `${model} is already on this device. These additional files are needed to create ${noun}.`
+              : `Unsloth needs these files to create ${noun} with ${model}.`}
       </DialogDescription>
     </DialogHeader>
   );
@@ -177,6 +179,7 @@ function DownloadSummary({
 
 export function ImageDownloadConsentDialog({
   model,
+  noun,
   plan,
   entries,
   getUpgrade,
@@ -239,6 +242,7 @@ export function ImageDownloadConsentDialog({
       >
         <DownloadHeading
           model={model}
+          noun={noun}
           plan={plan}
           cached={cached}
           offer={offer}

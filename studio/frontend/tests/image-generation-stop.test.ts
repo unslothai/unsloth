@@ -100,3 +100,15 @@ test("the second half of a double click on Generate does not press the button th
   assert.equal(isSecondClick(1000, 1600), false);
   assert.equal(isSecondClick(null, 20), false);
 });
+
+test("a stop another computer did not hear is reported, one it heard is not", () => {
+  const stopped = { stopRequested: true, onComputer: true };
+  assert.equal(
+    shouldReportGenerateError({ ...stopped, message: "Office PC: It did not confirm the stop." }),
+    true,
+  );
+  assert.equal(
+    shouldReportGenerateError({ ...stopped, message: GENERATION_CANCELLED_SENTINEL }),
+    false,
+  );
+});

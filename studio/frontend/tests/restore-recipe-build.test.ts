@@ -41,7 +41,7 @@ test("another GGUF file or build kind of the resident repo is still named", () =
 
 test("Images Restore puts back Precision and Text encoder precision, and names a different model", () => {
   const body = restoreBody("features/images/images-page.tsx", "// Like dropping an image on ComfyUI");
-  assert.match(body, /if \(via === "restore" && !viaConnection\) \{/);
+  assert.match(body, /if \(via === "restore" && image\.model_kind !== "connection"\) \{/);
   assert.match(body, /clipPrecisionSelection\(image\.transformer_quant, image\.model_kind\)/);
   assert.match(body, /setTransformerQuant\(precision\)/);
   assert.match(body, /clipTextEncoderPrecisionSelection\(image\.text_encoder_quant, image\.model_kind\)/);

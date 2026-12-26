@@ -67,12 +67,18 @@ def chat_url(base_url: str) -> str:
     return _native_server_path(base_url, "/v1/chat/completions")
 
 
-def build_handshake(*, studio_version: str, tools: bool) -> dict[str, Any]:
+def build_handshake(
+    *,
+    studio_version: str,
+    tools: bool,
+    images: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
     return {
         "object": HANDSHAKE_OBJECT,
         "protocol_version": PROTOCOL_VERSION,
         "studio_version": studio_version,
         "capabilities": {"tools": bool(tools)},
+        **({"images": images} if images is not None else {}),
     }
 
 
@@ -325,10 +331,18 @@ FILE_CHANGED_HEADER = "X-Unsloth-File-Changed"
 
 
 # follow_redirects=False: never send our Authorization header to a redirect target.
-def _peer_transport(headers: dict, json_body: Any, params: Optional[dict], timeout: Any) -> dict:
+def _peer_transport(
+    headers: dict,
+    json_body: Any,
+    params: Optional[dict],
+    timeout: Any,
+    content: Optional[bytes] = None,
+) -> dict:
     kwargs: dict = {"headers": headers, "timeout": timeout, "follow_redirects": False}
     if json_body is not None:
         kwargs["json"] = json_body
+    if content is not None:
+        kwargs["content"] = content
     if params is not None:
         kwargs["params"] = params
     return kwargs
@@ -343,8 +357,11 @@ async def _peer_request(
     json_body: Any = None,
     params: Optional[dict] = None,
     timeout: Any = _PROBE_TIMEOUT,
+    content: Optional[bytes] = None,
 ) -> httpx.Response:
-    return await http.request(method, url, **_peer_transport(headers, json_body, params, timeout))
+    return await http.request(
+        method, url, **_peer_transport(headers, json_body, params, timeout, content)
+    )
 
 
 @asynccontextmanager

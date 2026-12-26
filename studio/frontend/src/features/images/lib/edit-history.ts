@@ -12,6 +12,7 @@ export function hasVersions(image: Sourced, loaded: readonly Sourced[]): boolean
 export interface RestoreSlots {
   init: string | null;
   mask: string | null;
+  marks: string | null;
   references: string[];
 }
 
@@ -21,6 +22,7 @@ export function restorableSlots(image: Sourced): RestoreSlots | null {
   return {
     init: "init",
     mask: sources.mask ? "mask" : null,
+    marks: sources.marks ? "marks" : null,
     references: (sources.references ?? []).map((_, i) => `references-${i}`),
   };
 }

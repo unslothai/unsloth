@@ -12,6 +12,24 @@ export interface ConnectedImageChoice {
   hint?: string;
 }
 
+export interface RemoteImageModel {
+  family: string | null;
+  workflows: string[];
+  defaults: { steps: number; guidance: number; width: number; height: number };
+  conditioning: DiffusionConditioning;
+  supports_negative_prompt: boolean;
+  negative_prompt_min_guidance: number | null;
+  supports_guidance: boolean;
+  supports_inpaint_only_masked: boolean;
+  prompt_hint?: string | null;
+}
+
+export interface UnreachableComputer {
+  provider_id: string;
+  provider_name: string;
+  problem: string;
+}
+
 export interface ConnectedImageModel {
   provider_id: string;
   provider_name: string;
@@ -23,6 +41,7 @@ export interface ConnectedImageModel {
   max_inputs: number;
   choices: ConnectedImageChoice[];
   size_limits?: { multiple: number; max_side: number; max_pixels: number; min_pixels?: number } | null;
+  remote?: RemoteImageModel | null;
 }
 
 export function connectedModelId(model: Pick<ConnectedImageModel, "provider_id" | "id">): string {
@@ -53,6 +72,7 @@ export function connectionForRestore(
 
 export function connectedConditioning(model: ConnectedImageModel | null): DiffusionConditioning | null {
   if (!model) return null;
+  if (model.remote) return model.remote.conditioning;
   return {
     max_condition_images: model.max_inputs,
     multi_image_edit: model.max_inputs > 1,
@@ -96,6 +116,85 @@ export function choiceOptionLabel(option: string): string {
   return OPTION_LABELS[option] ?? option.charAt(0).toUpperCase() + option.slice(1);
 }
 
-export function billingNote(model: Pick<ConnectedImageModel, "provider_name">): string {
+export interface ImageConnections {
+  models: ConnectedImageModel[];
+  unreachable: UnreachableComputer[];
+  checking: string[] | null;
+}
+
+/** A computer still being asked keeps its last answer: without it Generate would run on this one. */
+export function keptWhileChecking(
+  before: ImageConnections,
+  next: ImageConnections,
+  checking: readonly string[],
+): ImageConnections {
+  const asked = (row: { provider_id: string }) => checking.includes(row.provider_id);
+  const models = before.models.filter(asked);
+  const unreachable = before.unreachable.filter(asked);
+  const kept = new Set([...models, ...unreachable].map((row) => row.provider_id));
+  return {
+    models: [...next.models, ...models],
+    unreachable: [...next.unreachable, ...unreachable],
+    checking: checking.filter((id) => !kept.has(id)),
+  };
+}
+
+export function pickUnconfirmed(connections: ImageConnections, picked: string | null): boolean {
+  const providerId = picked ? parseExternalModelId(picked)?.providerId : null;
+  if (!providerId || findConnectedModel(connections.models, picked) || lostComputer(connections.unreachable, picked))
+    return false;
+  return connections.checking === null || connections.checking.includes(providerId);
+}
+
+/** Never falls to a billed provider while the last computer is merely off. */
+export function connectionToOpen(
+  options: readonly { id: string; providerId: string }[],
+  unreachable: readonly UnreachableComputer[],
+  last: string | null,
+): string | null {
+  const providerId = last ? parseExternalModelId(last)?.providerId : null;
+  if (options.some((option) => option.id === last)) return last;
+  const same = options.find((option) => option.providerId === providerId);
+  if (same) return same.id;
+  if (lostComputer(unreachable, last)) return last;
+  return options[0]?.id ?? null;
+}
+
+export function lostComputer(
+  unreachable: readonly UnreachableComputer[],
+  picked: string | null,
+): UnreachableComputer | null {
+  const providerId = picked ? parseExternalModelId(picked)?.providerId : null;
+  return unreachable.find((computer) => computer.provider_id === providerId) ?? null;
+}
+
+export function replacedOnComputer(
+  models: readonly ConnectedImageModel[],
+  picked: string | null,
+): ConnectedImageModel | null {
+  const parsed = picked ? parseExternalModelId(picked) : null;
+  if (!parsed || findConnectedModel(models, picked)) return null;
+  return models.find((model) => model.remote && model.provider_id === parsed.providerId) ?? null;
+}
+
+/** A computer's model brings its settings along. Without the kept ones, as after a reload, this computer starts from its own. */
+export function recipeForPick<Recipe>(pick: {
+  computer: Recipe | undefined;
+  leavesComputer: boolean;
+  kept: Recipe | null;
+  now: Recipe;
+  local: Recipe;
+}): { apply: Recipe | null; kept: Recipe | null } {
+  const own = pick.kept ?? (pick.leavesComputer ? pick.local : null);
+  return pick.computer ? { apply: pick.computer, kept: own ?? pick.now } : { apply: own, kept: null };
+}
+
+export function runNote(model: ConnectedImageModel): string {
+  if (model.remote)
+    return `Runs on ${model.provider_name}. Your prompt and images are sent to that computer.`;
+  return `${model.note} ${billingNote(model)}`;
+}
+
+function billingNote(model: Pick<ConnectedImageModel, "provider_name">): string {
   return `Your prompt and images go to ${model.provider_name}, which bills your account for each image.`;
 }

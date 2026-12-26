@@ -72,7 +72,7 @@ test("versions link a picture to what it was edited from, in both directions", (
 test("Restore asks for every input that was kept, in order", () => {
   assert.equal(restorableSlots(image({})), null);
   assert.deepEqual(
-    restorableSlots(image({ sources: { init: { id: "a" }, mask: { key: "m" }, references: [{ key: "1" }, { key: "2" }] } })),
-    { init: "init", mask: "mask", references: ["references-0", "references-1"] },
+    restorableSlots(image({ sources: { init: { id: "a" }, mask: { key: "m" }, marks: { key: "k" }, references: [{ key: "1" }, { key: "2" }] } })),
+    { init: "init", mask: "mask", marks: "marks", references: ["references-0", "references-1"] },
   );
 });

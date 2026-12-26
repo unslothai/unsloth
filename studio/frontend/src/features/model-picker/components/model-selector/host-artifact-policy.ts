@@ -4,7 +4,13 @@
 import { normalizeDenseQuantSchemes } from "../../../../lib/dense-quant-schemes.ts";
 import type { SlowMediaRows } from "../../../../lib/slow-media-rows.ts";
 
-export type HostClass = "unknown" | "gguf-only" | "cpu-only" | "accelerated" | "dense-quant";
+export type HostClass =
+  | "unknown"
+  | "gguf-only"
+  | "cpu-only"
+  | "torch-free"
+  | "accelerated"
+  | "dense-quant";
 
 const ACCELERATED_BACKENDS = new Set(["cuda", "rocm", "xpu"]);
 
@@ -16,13 +22,17 @@ export function classifyHost({
   budgetKnown,
   denseQuantSupported,
   appleSilicon,
+  torchInstalled,
 }: {
   deviceType?: string | null;
   deviceBackend?: string | null;
   budgetKnown?: boolean;
   denseQuantSupported?: boolean;
   appleSilicon?: boolean;
+  /** Only a measured `false` counts; unset until the backend has answered. */
+  torchInstalled?: boolean;
 }): HostClass {
+  if (torchInstalled === false) return "torch-free";
   const backend = (deviceBackend ?? "").trim().toLowerCase();
   // Backend outranks the OS: deviceType may be the browser's.
   if (backend && budgetKnown && ACCELERATED_BACKENDS.has(backend)) {
@@ -37,7 +47,7 @@ export function classifyHost({
 }
 
 export function hostIsGgufOnly(host: HostClass): boolean {
-  return host === "gguf-only" || host === "cpu-only";
+  return host === "gguf-only" || host === "cpu-only" || host === "torch-free";
 }
 
 export function hostIsAccelerated(host: HostClass): boolean {
@@ -56,6 +66,7 @@ export interface OfferableGroup {
   scope: string;
   artifacts: ReadonlyArray<{ repoId: string; format: string }>;
   nativeGgufRoute?: boolean;
+  torchFreeOnly?: boolean;
 }
 
 /** Filters browse rows only; models on disk keep theirs. */
@@ -64,12 +75,14 @@ export function curatedArtifactIsOfferable(
   host: HostClass,
   group?: OfferableGroup | null,
 ): boolean {
+  if (group?.torchFreeOnly && host !== "torch-free") return false;
   if (!hostIsGgufOnly(host)) return true;
   if (UNPLACEABLE_WITHOUT_ACCELERATOR.has(repoId.trim().toLowerCase())) return false;
-  if (host !== "cpu-only" || !group || (group.scope !== "image" && group.scope !== "video")) return true;
+  if (host === "gguf-only" || !group || (group.scope !== "image" && group.scope !== "video")) return true;
   const id = repoId.trim().toLowerCase();
   const artifact = group.artifacts.find((a) => a.repoId.trim().toLowerCase() === id);
   if (!artifact || artifact.format === "gguf") return true;
+  if (host === "torch-free") return false;
   return !(group.nativeGgufRoute || group.artifacts.some((a) => a.format === "gguf"));
 }
 

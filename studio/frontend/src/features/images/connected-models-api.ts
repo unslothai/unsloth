@@ -4,38 +4,83 @@
 import { useEffect, useState } from "react";
 
 import { authFetch } from "@/features/auth";
+import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "@/features/chat/provider-types";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
-import type { ConnectedImageModel } from "./lib/connected-models";
+import { type ConnectedImageModel, type ImageConnections, keptWhileChecking } from "./lib/connected-models";
 
-const NONE: ConnectedImageModel[] = [];
-let known: ConnectedImageModel[] = NONE;
+const NONE: ImageConnections = { models: [], unreachable: [], checking: [] };
+let known: ImageConnections = { ...NONE, checking: null };
 
-export async function listConnectedImageModels(signal?: AbortSignal): Promise<ConnectedImageModel[]> {
+const COMPUTERS_POLL_MS = 15_000;
+const CHECKING_POLL_MS = 1_500;
+
+const PROVIDER_TYPES = new Set(["openai", "gemini", REMOTE_UNSLOTH_PROVIDER_TYPE]);
+
+async function listImageConnections(signal: AbortSignal): Promise<ImageConnections & { checking: string[] }> {
   const response = await authFetch("/api/inference/images/connected-models", { signal });
+  if (response.status === 404) return { ...NONE, checking: [] };
   if (!response.ok) throw new Error(`Could not list connected image models (${response.status})`);
-  return ((await response.json()) as { models?: ConnectedImageModel[] }).models ?? [];
+  const body = (await response.json()) as Partial<ImageConnections> & { checking?: string[] };
+  return {
+    models: body.models ?? [],
+    unreachable: body.unreachable ?? [],
+    checking: body.checking ?? [],
+  };
 }
 
-export function useConnectedImageModels(active = true): ConnectedImageModel[] {
+function settled(next: ImageConnections): ImageConnections {
+  return JSON.stringify(next) === JSON.stringify(known) ? known : next;
+}
+
+export function useImageConnections(active = true): ImageConnections {
   const enabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   const signature = useExternalProvidersStore((s) =>
     s.providers
-      .filter((p) => p.providerType === "openai" || p.providerType === "gemini")
+      .filter((p) => PROVIDER_TYPES.has(p.providerType))
       .map((p) => [p.id, p.name, p.baseUrl, p.hasApiKey, p.updatedAt].join("|"))
       .join("\n"),
   );
-  const [models, setModels] = useState(known);
+  const computers = useExternalProvidersStore((s) =>
+    s.providers.some((p) => p.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE),
+  );
+  const [connections, setConnections] = useState(known);
   const wanted = active && enabled && signature !== "";
   useEffect(() => {
     if (!wanted) return;
     const request = new AbortController();
-    listConnectedImageModels(request.signal)
-      .then((next) => {
-        known = next;
-        setModels(next);
-      })
-      .catch(() => undefined);
-    return () => request.abort();
-  }, [wanted, signature]);
-  return enabled && signature !== "" ? models : NONE;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let reading = false;
+    const read = async () => {
+      if (reading) return;
+      reading = true;
+      clearTimeout(timer);
+      let checking = known.checking === null;
+      try {
+        const next = await listImageConnections(request.signal);
+        checking = next.checking.length > 0;
+        known = settled(keptWhileChecking(known, next, next.checking));
+        setConnections(known);
+      } catch {
+        // Transient: asked again below.
+      }
+      reading = false;
+      if ((computers || checking) && !request.signal.aborted)
+        timer = setTimeout(readVisible, checking ? CHECKING_POLL_MS : COMPUTERS_POLL_MS);
+    };
+    const readVisible = () => {
+      if (document.visibilityState === "visible") void read();
+    };
+    void read();
+    if (computers) document.addEventListener("visibilitychange", readVisible);
+    return () => {
+      request.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", readVisible);
+    };
+  }, [wanted, signature, computers]);
+  return enabled && signature !== "" ? connections : NONE;
+}
+
+export function useConnectedImageModels(active = true): ConnectedImageModel[] {
+  return useImageConnections(active).models;
 }

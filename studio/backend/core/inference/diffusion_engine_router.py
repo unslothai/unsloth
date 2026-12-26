@@ -1225,6 +1225,16 @@ def refuse_engine_pick(
             )
 
 
+def refuse_diffusers_without_torch(
+    fam: Optional[DiffusionFamily],
+    model_kind: Optional[str],
+    engine_name: Optional[str] = None,
+) -> None:
+    from .torch_free import torch_absent, torch_required
+    if (fam is None or model_kind != "gguf" or engine_name == ENGINE_DIFFUSERS) and torch_absent():
+        raise torch_required(fam is not None and family_sd_cpp_supported(fam))
+
+
 def native_binary_installed(
     *,
     gpu_ordinal: Optional[int] = None,
