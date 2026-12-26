@@ -19412,16 +19412,22 @@ async def _validate_reasoning_budget_preflight(
     if not requested:
         return
     backend = get_llama_cpp_backend()
+    runtime = getattr(request, "_resolved_llama_runtime", None)
     try:
         await asyncio.to_thread(
             backend.validate_reasoning_budget_capabilities,
-            backend._find_llama_server_binary(),
+            runtime.executable if runtime is not None else backend._find_llama_server_binary(),
             extra_args = extra_args,
             reasoning_budget = effective_budget,
             reasoning_budget_message = effective_message,
+            **({"runtime": runtime} if runtime is not None else {}),
         )
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
+    except RuntimeError as exc:
+        if runtime is None:
+            raise
+        raise HTTPException(status_code = 409, detail = "Selected llama.cpp runtime changed or is unavailable") from exc
 
 
 async def _override_gpu_ids_still_resolve(

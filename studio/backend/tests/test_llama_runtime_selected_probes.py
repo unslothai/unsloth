@@ -78,3 +78,31 @@ def test_bounded_probe_runner_captures_only_test_python_and_enforces_limits(tmp_
         _bounded_command([sys.executable, "-B", "-c", "print('x'*100000)"], env, tmp_path, timeout = 3, limit = 1024)
     with pytest.raises(OSError, match = "time limit"):
         _bounded_command([sys.executable, "-B", "-c", "import time; time.sleep(10)"], env, tmp_path, timeout = 0.2, limit = 1024)
+
+
+def test_reasoning_budget_preflight_uses_selected_help_and_value_probe(tmp_path, registry_db, signed_owner, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from models.inference import LoadRequest
+    from core.inference.llama_cpp import LlamaCppBackend as backend
+    from routes import inference as routes
+    aid, ab = _register(tmp_path, "A")
+    bid, bb = _register(tmp_path, "B")
+    a, b = backend.resolve_selected_runtime(aid), backend.resolve_selected_runtime(bid)
+    seen = []
+    monkeypatch.setattr(backend, "_find_llama_server_binary", staticmethod(lambda: pytest.fail("Default discovery used")))
+    monkeypatch.setattr(routes, "get_llama_cpp_backend", lambda: backend.__new__(backend))
+    def fake(runtime, args):
+        seen.append((runtime.key.profile_id, tuple(args)))
+        return SimpleNamespace(returncode = 0, stdout = "--reasoning-budget N  budget\n" if runtime.key.profile_id == aid else "--threads N  threads\n", stderr = "")
+    monkeypatch.setattr(backend, "_run_selected_probe", staticmethod(fake))
+    req = LoadRequest(model_path = "org/model", reasoning_budget = 50, llama_runtime_id = aid)
+    req._resolved_llama_runtime = a
+    asyncio.run(routes._validate_reasoning_budget_preflight(SimpleNamespace(is_gguf = True), False, [], req))
+    req = LoadRequest(model_path = "org/model", reasoning_budget = 50, llama_runtime_id = bid)
+    req._resolved_llama_runtime = b
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(routes._validate_reasoning_budget_preflight(SimpleNamespace(is_gguf = True), False, [], req))
+    assert err.value.status_code == 400 and str(bb) not in str(err.value.detail)
+    assert seen == [(aid, ("--help",)), (aid, ("--reasoning-budget", "50", "--help")), (bid, ("--help",))]

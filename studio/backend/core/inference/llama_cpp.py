@@ -23655,8 +23655,14 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]],
         reasoning_budget: int,
         reasoning_budget_message: str,
+        runtime = None,
     ) -> dict[str, object]:
         """Reject configured reasoning flags before a live swap; explicit config only, since LLAMA_ARG_THINK_BUDGET* is machine-wide and no Studio control clears it."""
+        selected = runtime is not None and not runtime.allows_stock_recovery
+        if runtime is not None:
+            binary = runtime.executable
+        probe_kwargs = {"runtime": runtime} if runtime is not None else {}
+        binary_label = "Selected llama.cpp runtime" if selected else f"llama-server at {binary}"
         effective_budget = resolve_reasoning_budget(extra_args, reasoning_budget)
         effective_message = resolve_reasoning_budget_message(extra_args, reasoning_budget_message)
         needs_budget, needs_message = cls.reasoning_budget_settings_requested(
@@ -23665,14 +23671,14 @@ class LlamaCppBackend:
             reasoning_budget_message = effective_message,
         )
         if not needs_budget and not needs_message:
-            return cls.probe_server_capabilities(binary) if binary else {}
+            return cls.probe_server_capabilities(binary, **probe_kwargs) if binary else {}
         if not binary:
             raise ValueError(
                 "Reasoning budget settings require a llama-server runtime. "
                 "Install or update llama.cpp, then try again."
             )
 
-        caps = cls.probe_server_capabilities(binary)
+        caps = cls.probe_server_capabilities(binary, **probe_kwargs)
         missing = []
         if needs_budget and not caps.get("supports_reasoning_budget"):
             missing.append("--reasoning-budget")
@@ -23685,15 +23691,15 @@ class LlamaCppBackend:
                 else "does not support"
             )
             raise ValueError(
-                f"llama-server at {binary} {verdict} {', '.join(missing)}. "
+                f"{binary_label} {verdict} {', '.join(missing)}. "
                 "Update llama.cpp or clear the Reasoning Budget settings."
             )
         if needs_budget and effective_budget > 0:
             value_key = f"supports_reasoning_budget_value:{effective_budget}"
             if value_key not in caps:
-                probe_binary = cls._exec_path_for_launch(binary)
+                probe_binary = runtime.executable if runtime is not None else cls._exec_path_for_launch(binary)
                 value_cache_key = (
-                    cls._probe_cache_key(str(probe_binary), effective_budget)
+                    cls._selected_probe_cache_key(str(probe_binary), runtime, effective_budget)
                     if probe_binary
                     else None
                 )
@@ -23702,25 +23708,24 @@ class LlamaCppBackend:
                 if known is not None:
                     caps[value_key] = known
                 else:
-                    probe_env = cls._llama_server_env_for_binary(probe_binary)
-                    # llama-server parses LLAMA_ARG_* before argv, so clear stale inherited values.
-                    for name in tuple(probe_env):
-                        if name.startswith("LLAMA_ARG_"):
-                            probe_env.pop(name, None)
-                    if sys.platform == "darwin":
-                        probe_env["GGML_METAL_DEVICES"] = "0"
                     try:
-                        result = subprocess.run(
-                            [probe_binary, "--reasoning-budget", str(effective_budget), "--help"],
-                            capture_output = True,
-                            text = True,
-                            encoding = "utf-8",
-                            errors = "replace",
-                            timeout = 10,
-                            check = False,
-                            env = probe_env,
-                            **_windows_hidden_subprocess_kwargs(),
-                        )
+                        if selected:
+                            result = cls._run_selected_probe(runtime, ("--reasoning-budget", str(effective_budget), "--help"))
+                            cls._assert_selected_runtime_current(runtime)
+                        else:
+                            probe_env = cls._llama_server_env_for_binary(probe_binary)
+                            # llama-server parses LLAMA_ARG_* before argv.
+                            for name in tuple(probe_env):
+                                if name.startswith("LLAMA_ARG_"):
+                                    probe_env.pop(name, None)
+                            if sys.platform == "darwin":
+                                probe_env["GGML_METAL_DEVICES"] = "0"
+                            result = subprocess.run(
+                                [probe_binary, "--reasoning-budget", str(effective_budget), "--help"],
+                                capture_output = True, text = True, encoding = "utf-8", errors = "replace",
+                                timeout = 10, check = False, env = probe_env,
+                                **_windows_hidden_subprocess_kwargs(),
+                            )
                         caps[value_key] = result.returncode == 0
                         # Spawn errors, timeouts, signals and NTSTATUS crashes (unsigned) probe again.
                         # 126 / 127: the loader or shell could not run it, not a verdict on the value.
@@ -23735,7 +23740,7 @@ class LlamaCppBackend:
                         caps[value_key] = False
             if not caps[value_key]:
                 raise ValueError(
-                    f"llama-server at {binary} does not accept positive reasoning budgets. "
+                    f"{binary_label} does not accept positive reasoning budgets. "
                     "Update llama.cpp, use 0 or -1, or clear the Reasoning Budget setting."
                 )
         return caps
