@@ -736,7 +736,6 @@ for (const upload of ["fails", "works", "waits for Tools"] as const) {
       getAuthSessionEpoch: () => 0,
       pythonToolRunsInStudio: () => tools,
       toast: { error: (note: string) => notes.push(note) },
-      // Swallows a failed upload, as in attachment-originals.ts.
       withAttachmentOriginal: async (_pending: unknown, complete: object) => (upload === "fails" || !tools ? complete : { ...complete, original }),
       lacksPythonCopy: sandbox.lacksPythonCopy,
       promptQueueCaptures: captures,
@@ -750,7 +749,6 @@ for (const upload of ["fails", "works", "waits for Tools"] as const) {
     let accepted = false;
     let sender = await create();
     if (!tools) {
-      // The chat is left while the queue still tries, so another composer is mounted for it later.
       deps.promptQueueTargetMountedRef.current = false;
       const reopened = { ...deps, promptQueueTargetMountedRef: { current: true } };
       const captureAgain = new Function(...Object.keys(reopened), targetFactoryJs)(...Object.values(reopened)) as () => Promise<Sender>;
@@ -1733,7 +1731,6 @@ async function composerWith(type: Attachment["type"], file: File, read: () => Pr
     );
   const draft = { text: "What is this?", attachments: [] as Attachment[] };
   for await (const added of adapterOf(read).add({ file })) draft.attachments = [added];
-  // "Share composer draft" puts the same File into another chat, whose adapter never read this one.
   for await (const _added of adapterOf(async () => []).add({ file })) continue;
   const notes: string[] = [];
   const readded: File[] = [];

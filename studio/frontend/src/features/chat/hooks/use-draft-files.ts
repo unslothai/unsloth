@@ -46,7 +46,6 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     },
     [onRestoring],
   );
-  // Send waits until each file shows; one the composer refuses stays in the draft for the next visit.
   const add = useCallback(
     (files: readonly File[]) => {
       const scope = latestScope.current;

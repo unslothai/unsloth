@@ -144,7 +144,6 @@ function serializeItem(threadId: string, item: QueueItem, inline: boolean) {
   }
   if (attachmentFiles?.length) {
     itemsInFileStore.add(id);
-    // An image's content is its file again, a third larger.
     const withoutImages = JSON.stringify(attachments, (key, value) => (key === "image" ? undefined : value));
     const content = new File([withoutImages], "attachments.json", { lastModified: 0 });
     void keepDraftFiles(fileKey(id), [...attachmentFiles, content]).then(() => {

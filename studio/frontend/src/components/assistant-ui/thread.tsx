@@ -772,7 +772,6 @@ const PROMPT_QUEUE_TARGET_STATE_POLL_MS = 50;
 const PROMPT_QUEUE_MAX_DISPATCH_RETRIES = 5;
 
 const promptQueueRuns = new Map<string, PromptQueueRun>();
-/** Reads a chat's current settings, by thread id, from the composer mounted for it now. */
 const promptQueueCaptures = new Map<string, () => Promise<PromptQueueTarget | null>>();
 const promptQueueActiveRunIds = new Set<string>();
 const promptQueueDispatchingRunIds = new Set<string>();
@@ -5052,7 +5051,6 @@ const Composer: FC<{
     ],
   );
 
-  // Puts the message back where it was written, above anything typed there since.
   const captureUnsent = useCallback((
     { text: unsentText, attachments: unsentFiles }: { text: string; attachments: readonly { file?: File }[] } =
       aui.composer().getState(),
@@ -6365,7 +6363,6 @@ const Composer: FC<{
             duration: Number.POSITIVE_INFINITY,
           });
         }
-        // Reloaded before its files were read: it was never ready to send.
         const unread = saved.filter(queuedPromptUnread);
         if (unread.length > 0) {
           captureUnsent({

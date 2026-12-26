@@ -13,7 +13,6 @@ type ReadableAttachment = PendingAttachment & { read?: () => Promise<CompleteAtt
 
 const cancelledAdds = new WeakSet<File>();
 
-/** What a send makes of the file, minus the stored original: that expires unless a message uses it soon. */
 export async function readAttachment(attachment: PendingAttachment): Promise<CompleteAttachment> {
   const complete = await (attachment as ReadableAttachment).read?.();
   if (!complete?.content.length) throw new Error(attachment.name);

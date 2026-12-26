@@ -17,7 +17,6 @@ export type QueuedPrompt = {
   attachmentFiles?: File[];
   /** Files a restart could not restore. */
   lostFiles?: string[];
-  /** Fills in the files once the prompt is in the queue, which sends it only then. */
   read?: () => Promise<CompleteAttachment[]>;
   unsent?: (prompt: string, error: unknown) => void;
 };
