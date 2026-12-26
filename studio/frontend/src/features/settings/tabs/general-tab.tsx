@@ -444,7 +444,10 @@ export function GeneralTab() {
     const saved = await uploadLimit.save(() =>
       updateUploadLimitSettings(parsed),
     );
-    if (saved) setUploadLimitEdit(null);
+    if (saved) {
+      // Keep a number typed while the save was in flight.
+      setUploadLimitEdit((edit) => (edit === draftUploadLimit ? null : edit));
+    }
   };
 
   return (
