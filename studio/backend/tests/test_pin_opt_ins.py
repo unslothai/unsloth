@@ -2867,6 +2867,7 @@ def test_rtx_30_24_gb_lends_its_kv_cache_with_the_prompt_chain(tmp_path, linux, 
         switches(_but(Q4_24, quant = "IQ3_XXS")),
         switches(_but(Q4_24, ubatch = "1024")),
         switches(_but(Q4_24, ctx = "32768")),
+        switches(_but(Q4_24, ctx = "65536")),
         switches(_but(Q4_24, more = (*MTP, *LOCKED))),
         switches(_but(Q4_24, more = tuple(DFLASH_SPEC))),  # experts left on the drive
         switches(backend = "rocm"),
@@ -2883,6 +2884,28 @@ def test_rtx_30_24_gb_lends_its_kv_cache_with_the_prompt_chain(tmp_path, linux, 
     monkeypatch.delenv("UNSLOTH_KV_LEND")
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
     assert switches() == {}
+
+
+def test_rtx_30_24_gb_lends_only_with_the_raised_fit_target(tmp_path, linux, monkeypatch):
+    b = object.__new__(lc.LlamaCppBackend)
+    b._architecture, b._qsa_pool_inplace = "qwen4exp", True
+    b._detected_gpu_free_mib, b._detected_gpu_total_mib = (24126,), (24576,)
+    b._mtp_draft_gpu_backend = lambda binary: "cuda"
+    b._single_cuda_gpu_sm = lambda gpu: 86
+    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising = False)
+    reads = (LEND, "LLAMA_KV_LEND_REPLY_ROOM", CHAIN, lc._LM_GROW_FLOOR_ENV, *KEPT_LOGS)
+    cmd = [_build(tmp_path, {"libllama.so.1.1.1": reads}), *_qwen4(*_but(Q4_24, target = "512"))]
+
+    def launch(user_args = ()):
+        env = b._pin_opt_in_spawn_env(cmd, {}, (0,), user_args = user_args) or {}
+        argv = b._cache_fit_target_spawn_argv(cmd, env, (0,), user_args)
+        return env, argv[argv.index("--fit-target") + 1]
+
+    env, target = launch()
+    want = {**LENT_24, CHAIN: "1", lc._LM_GROW_FLOOR_ENV: "320"}
+    assert env.items() >= want.items() and target == "1344"
+    env, target = launch(("--fit-target", "512"))
+    assert not {LEND, CHAIN} & set(env) and target == "512"
 
 
 def test_a_16_gb_card_with_a_desktop_keeps_the_room_too(tmp_path, linux):

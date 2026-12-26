@@ -16575,6 +16575,9 @@ def _qwen4_dflash_lends_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool
         and _kv_lend_q4_k_xl_launch(cmd, env)
         and _extra_args_requests_dflash(cmd, env)
         and _qwen4_prompts_from_ram_24gb(cmd, env)
+        # Up to here Studio does not raise --fit-target.
+        and int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+        > _CARD24_DFLASH_MIN_CTX
     )
 
 
@@ -42509,7 +42512,8 @@ class LlamaCppBackend:
             rows = tuple(
                 r
                 for r in rows
-                if r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target
+                if r.when is not _qwen4_dflash_lends_24gb  # measured with the raised target only
+                and (r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target)
             )
         _set = _pin_opt_in_env(
             cmd,
