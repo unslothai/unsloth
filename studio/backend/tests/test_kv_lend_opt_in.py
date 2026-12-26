@@ -378,8 +378,7 @@ Q4KXL = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
 @pytest.mark.parametrize(
     "args", [Q16, ["-c", "65536", *CACHE], ["-c", "131072", "-np", "1", *CACHE]]
 )
-def test_qwen4_on_cuda_never_lends(tmp_path, args, free):
-    # On CUDA, Qwen4 lending slows long prompts and gains no decode speed past them.
+def test_qwen4_on_cuda_lends_on_the_measured_rtx_30_launch_only(tmp_path, args, free):
     assert _run(_build(tmp_path), [*Q4KXL, *args], arch = "qwen4exp", free = free) == ([], {})
 
 
@@ -524,11 +523,16 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (8704, 10240)),
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
     ]
+    rtx30 = rows.pop(6)
+    assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "8192"
+    assert rtx30.single_gpu and rtx30.drops == ((SHARE, "1"),)
+    assert rtx30.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
     when = {
         lc._KV_LEND_FREE_MIB_8: lc._kv_lend_keep_pinned_launch,
         lc._KV_LEND_FREE_MIB_10: lc._kv_lend_10gb_launch,
