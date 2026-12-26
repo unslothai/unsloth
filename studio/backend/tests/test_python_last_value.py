@@ -56,6 +56,9 @@ def test_the_last_value_is_shown(run, code, shown):
         ("import io\nio.StringIO().write('abc')", NOTHING),
         ("class A:\n    def __repr__(self): raise ValueError\nA()", NOTHING),
         ("print('hi')\n5", "hi\n"),
+        ("class A:\n    def __repr__(self): raise SystemExit(4)\nA()", NOTHING),
+        ("class A:\n    def __repr__(self): print('side')\nprint('hi')\nA()", "hi\n"),
+        ("import sys\nsys.stderr.write('a')\nw = sys.stdout.write\nw('b')\nw('c')\n5", "abc"),
         pytest.param(
             "import subprocess\nsubprocess.run(['echo', '1'])",
             "1\n",
@@ -125,6 +128,13 @@ def test_the_page_hears_the_value_too(run):
     heard = []
     assert run("1 + 1", output_callback = heard.append) == "2"
     assert heard == ["2"]
+
+
+def test_a_failing_listener_does_not_lose_the_value(run):
+    def fail(_text):
+        raise RuntimeError
+
+    assert run("1 + 1", output_callback = fail) == "2"
 
 
 def test_a_started_process_can_still_import_the_script(run):

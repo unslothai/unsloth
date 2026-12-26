@@ -20,6 +20,22 @@ if not getattr(sys.flags, "safe_path", False):
 main = type(sys)("__main__")
 main.__dict__.update(__file__ = path, __builtins__ = builtins, __cached__ = None)
 sys.modules["__main__"] = main
+quiet = True
+
+
+def _notice_first_write(stream):
+    def write(text):
+        global quiet
+        quiet = False
+        vars(stream).pop("write", None)
+        return stream.write(text)
+
+    stream.write = write
+
+
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None:
+        _notice_first_write(_stream)
 
 try:
     with open(path, "rb") as stream:
@@ -38,7 +54,8 @@ except BaseException as error:
     sys.exit(1)
 
 value = main.__dict__.pop(_NAME, None)
-if value is not None:
+# Studio would drop the value of a script that printed, and its repr may print or be slow.
+if quiet and value is not None:
     try:
         text = value if isinstance(value, str) else repr(value)
         more = len(text) - _LIMIT
@@ -48,5 +65,5 @@ if value is not None:
             stream.write(
                 b"\n# " + str(text).encode("utf-8", "replace").hex().encode("ascii") + b"\n"
             )
-    except Exception:  # noqa: BLE001 - a value that cannot be shown is left out
+    except BaseException:  # noqa: BLE001 - a value that cannot be shown is left out
         pass

@@ -27671,7 +27671,10 @@ def _python_exec(
         if shows_value and proc.returncode == 0 and not timed_out and not output.strip():
             output = _last_value(tmp_path, written) or output
             if output_callback is not None and output.strip():
-                output_callback(output)
+                try:
+                    output_callback(output)
+                except Exception:  # noqa: BLE001 - observer must never kill the tool
+                    logger.debug("tool output_callback raised", exc_info = True)
         if task is not None:
             _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
