@@ -326,7 +326,6 @@ def _plan(model, checkpoint_files):
                 "fmt": fmt,
                 "transposed": transposed,
                 "stacks": stacks,
-                "fused": fused,
                 "plain": set(module._parameters) == set(stacks),
             }
         )
