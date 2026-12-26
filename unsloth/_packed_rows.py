@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Which models may train on packed rows. Apart from trainer.py, which the CPU backend never loads: its trainers for
-several processes run this check too."""
+"""Which models may train on packed rows. Separate from trainer.py, which the CPU backend never loads."""
 
 import logging
 
@@ -10,9 +9,7 @@ from .utils.packing import _stateful_mixer_kind, splits_rows_per_document
 
 logger = logging.getLogger("unsloth.trainer")
 
-# mRoPE families whose text model expands 2D position_ids into the text row (transformers 5.2+),
-# so packed text rows get the per-document mask, exactly as with processing_class=processor.tokenizer.
-# qwen4_exp / qwen4_moe: their QSA indexer reads that mask, so block selection stays per document.
+# mRoPE families whose text model expands 2D position_ids into the text row (transformers 5.2+).
 _PROCESSOR_TEXT_PACKING_MROPE_MODELS = frozenset(
     {"qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_moe"}
 )
@@ -30,7 +27,7 @@ _KNOWN_MODEL_PACKAGES = ("transformers", "unsloth", "unsloth_zoo", "peft")
 def _uses_multimodal_rope(model_config) -> bool:
     """mRoPE models build a packed mask only from 4-row position_ids; 2D ids leak across docs."""
     if model_config is None:
-        return True  # unknown: assume the worst
+        return True
     try:
         stack = [model_config.to_dict()]
     except Exception:
@@ -55,7 +52,7 @@ def _uses_multimodal_rope(model_config) -> bool:
 
 
 def _config_has_stateful_mixer(config, trust_remote_code = False) -> bool:
-    # A string model= only has its config here: build it on the meta device and classify its modules.
+    # A string model= only has its config here: classify its modules on the meta device.
     if config is None or not hasattr(config, "model_type"):
         return False
     try:
@@ -75,12 +72,10 @@ def _config_has_stateful_mixer(config, trust_remote_code = False) -> bool:
 
 
 def _is_hybrid_linear_attention_model(model) -> bool:
-    """Hybrid linear-attention/state-space models with causal conv1d leak state across packed
-    sequences, so they must not be packed; detected by structural evidence, not model name."""
+    """Hybrid linear-attention models leak state across packed sequences; detected by structure, not name."""
     if model is None:
         return False
 
-    # Config-level: explicit hybrid layer schedule or linear-attn markers.
     for config in (
         getattr(model, "config", None),
         getattr(getattr(model, "config", None), "text_config", None),
@@ -95,7 +90,6 @@ def _is_hybrid_linear_attention_model(model) -> bool:
         if any(hasattr(config, marker) for marker in _HYBRID_CONFIG_MARKERS):
             return True
 
-    # Module-level: any recurrent / causal-conv mixer, whether or not the varlen shim can serve it.
     modules = getattr(model, "modules", None)
     if modules is None:
         return _config_has_stateful_mixer(
@@ -118,7 +112,7 @@ def _packed_rows_verdict(
     target = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
     mrope = _uses_multimodal_rope(model_config)
     known = type(target).__module__.split(".")[0] in _KNOWN_MODEL_PACKAGES
-    # The hybrid varlen shim wraps the outermost forward, so only a call through it is a packed training forward.
+    # The hybrid varlen shim wraps the outermost forward, so only calls through it are packed.
     hybrid = getattr(model, "_unsloth_varlen_forward_wrapped", False)
     if known and not hybrid and _is_hybrid_linear_attention_model(target):
         return None
@@ -145,7 +139,7 @@ def _packed_rows_verdict(
     # What packing itself installs for OPT-like models, whose mask builder never sees position_ids.
     _install_packed_mask_position_ids(target)
 
-    # Known classes probe the backbone (its head cannot mix rows); others run whole (their head may drop position_ids).
+    # Known classes probe the backbone (heads cannot mix rows); others run whole, as heads may drop position_ids.
     probes = [model if hybrid else target]
     if known and not hybrid:
         backbone = getattr(target, "model", None)
@@ -181,7 +175,7 @@ def _packed_rows_verdict(
 
 
 def _dpo_padding_free_allowed(model):
-    """TRL's DPO `padding_free = True` flattens a batch into one row and passes position_ids alone."""
+    """TRL's DPO padding_free flattens a batch into one row and passes position_ids alone."""
     if model is None or isinstance(model, str):
         return True
     base = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model

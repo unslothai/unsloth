@@ -1,25 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""KV cache for generation with the native DeepSeek-V4.1.
-
-A new token needs, from the tokens before it: the last ``sliding_window`` keys of every layer; the compressed keys of
-each KV source layer and the indexer keys of each layer that owns them; the token still waiting for its group at
-compress ratio 2; and the last ``engram_max_ngram_size - 1`` token ids for the n-gram hash. The residual stream, the
-indexer's picks and the candidate blocks belong to one forward and are not kept.
-
-Rows are stored left aligned, so a left-padded batch keeps one length per row. The prompt runs through the usual
-forward (`capture` keeps its state), each later token through `attend`."""
+"""KV cache for DeepSeek-V4.1 generation; rows are left aligned, so a left-padded batch keeps one length per row."""
 
 import contextlib
 import os
@@ -32,8 +14,7 @@ from .recorded_token import TokenRecorder
 
 __all__ = ["DeepseekV41Cache", "cache_enabled", "one_token_step"]
 
-# Rows are reserved for this many more tokens at a time: a call that may write 100,000 tokens does not take their memory
-# up front, and a recorded step scores no more than that many empty columns.
+# Rows reserved at a time; a recorded step also scores the empty ones.
 _COLUMNS_AT_ONCE = 2048
 
 
@@ -47,9 +28,7 @@ _EAGER = {"users": 0, "stance": None}
 
 @contextlib.contextmanager
 def one_token_step():
-    """Run the modules' torch.compile regions eagerly for one new token. One row and one token are sizes torch.compile
-    never treats as dynamic, so each would build its own set of graphs (about 25 each) for a step that is a few small
-    kernels per layer. UNSLOTH_DSV41_COMPILE_NEW_TOKENS=1 keeps them compiled."""
+    """torch.compile never treats size 1 as dynamic, so one row or one token would each build new graphs."""
     set_stance = getattr(torch.compiler, "set_stance", None)  # torch >= 2.6
     if (
         set_stance is None
@@ -80,13 +59,13 @@ def _take_rows(x, columns):
 
 
 class _Rows:
-    """[b, n, d] rows that grow; the used length of each row is kept by the cache."""
+    """[b, n, d] rows that grow; the cache keeps each row's used length."""
 
     def __init__(self, x):
         self.data = x
 
     def reserve(self, need):
-        """Room for ``need`` rows. Called before a step, so no write inside it moves the rows."""
+        """Called before a step, so no write inside it moves the rows."""
         have = self.data.shape[1]
         if need > have:
             grown = self.data.new_zeros(self.data.shape[0], need, self.data.shape[2])
@@ -141,14 +120,12 @@ class DeepseekV41Cache:
     get_max_length = get_max_cache_shape
 
     def on_device(self, device):
-        """Whether every tensor a step reads or writes is on ``device``."""
         rows = [r.data for store in (self.compressed, self.index_keys) for r in store.values()]
         states = [*self.window_kv.values(), *self.pending.values(), *rows, self.lengths]
         return all(t.device == device for t in states)
 
     def states_a_step_reads_and_writes(self):
-        """(live, copy) of what a second run of the same step would find changed: its other writes land in the same
-        rows with the same values."""
+        """(live, copy) of what a rerun of the step would find changed; its other writes repeat the same values."""
         return [(t, t.clone()) for t in self.pending.values()]
 
     def _tensors(self, fn):
@@ -181,8 +158,7 @@ class DeepseekV41Cache:
         self.recorder, self.limit = TokenRecorder(), columns
 
     def reserve(self):
-        """Room for the next tokens' rows in one go. The bound is the host's column count, so no step reads a length
-        back from the card."""
+        """Bounded by the host's column count, so no step reads a length back from the card."""
         held = {layer: rows.data.shape[1] for layer, rows in self.compressed.items()}
         full = any(self.columns // self.ratios[layer] >= n for layer, n in held.items())
         if not full and (self.recorder.asked or self.recorder.refused):
@@ -211,7 +187,7 @@ class DeepseekV41Cache:
         self.step = {}
 
     def capture(self, attn, x, shared):
-        """Keep what later tokens need of the prompt; x [b, s, hidden] is the attention input, right padded."""
+        """x [b, s, hidden] is the attention input, right padded."""
         from .modeling import _inv_freq_on, _rope_cos_sin, apply_rotary, lora_linear
 
         layer, lengths = attn.layer_idx, self.lengths.to(x.device)
@@ -237,7 +213,6 @@ class DeepseekV41Cache:
             self.index_keys[layer] = _Rows(keys)
 
     def attend(self, attn, x):
-        """The attention of one new token per row, x [b, 1, hidden]."""
         from .modeling import (
             _inv_freq_on,
             _rope_cos_sin,
@@ -281,7 +256,6 @@ class DeepseekV41Cache:
         return lora_linear(attn.o_b_proj, o.flatten(2))
 
     def _append(self, attn, x, position, inv_freq):
-        """Add the compressed key (and indexer key) of every row whose group this token completes."""
         from .modeling import _rope_cos_sin, apply_rotary
 
         layer, ratio = attn.layer_idx, attn.compress_ratio
@@ -309,7 +283,7 @@ class DeepseekV41Cache:
             self.index_keys[layer].write(group[:, 0], apply_rotary(k, cos, sin)[:, 0], done)
 
     def _select(self, attn, x, qr, position, cos, sin):
-        """[b, k] columns of the compressed keys the indexer picks for the new token, -1 for none."""
+        """[b, k] columns of the picked compressed keys, -1 for none."""
         from .modeling import apply_rotary
 
         indexer, step = attn.indexer, self.step
@@ -331,7 +305,7 @@ class DeepseekV41Cache:
         score = score.masked_fill(
             torch.arange(width, device = x.device) >= lens, float("-inf")
         ).unsqueeze(0)
-        # The batch stands where the helpers expect query rows: each row has its own number of visible groups.
+        # The batch takes the helpers' query-row axis: each row has its own number of visible groups.
         if indexer.is_candidate_source:
             step["candidates"] = select_candidate_blocks(
                 score, lens, indexer.candidate_topk_blocks, indexer.candidate_block_size

@@ -285,8 +285,7 @@ def install_accelerate_onload(model):
     hooked = 0
     for layer in layers:
         hooked += _attach(layer, _offloaded_modules(layer))
-    # Outside the layers (final norm, lm_head): onloaded for the whole forward; fused CE and decode read them directly.
-    # Embeddings are always called, so their own hooks free them before the decoder runs.
+    # Fused CE and decode read final norm and lm_head weights directly.
     embeddings = tuple(m for m in model.modules() if isinstance(m, torch.nn.Embedding))
     hooked += _attach(model, _offloaded_modules(model, skip = (*layers, *embeddings)))
     return hooked

@@ -306,8 +306,7 @@ def _smart_app_control_is_on():
 
 
 def _load_cloud_storage_on_first_use(run, module):
-    """pyarrow.fs loads its cloud storage at import, used or not. Smart App Control can refuse the parts that have a
-    library of their own (PyArrow 26 and later), with a notification for each try in each process."""
+    """Smart App Control can refuse PyArrow 26+'s cloud storage libraries."""
     files = {file.partition(".")[0] for file in os.listdir(os.path.dirname(module.__file__))}
     # A part inside arrow.dll stays: S3 can start there without its module, and then nothing would shut it down.
     parts = {

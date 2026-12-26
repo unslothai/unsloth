@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""GGUF metadata reads for transformers' loaders that return the same values, minus the per-element parsing.
-
-The gguf package's `GGUFReader` makes two numpy views per vocabulary entry and transformers decodes each one in
-Python; its own `read_gguf_metadata` slices the memory map once per string. On a 151k-entry vocabulary (tokens,
-token types, merges) that is tens of seconds on a slow CPU. Here arrays of `BULK_MIN` or more entries are read in
-one pass: numbers with `numpy.frombuffer(...).tolist()`, strings with a `struct` walk over a `memoryview`. Shorter
-arrays, scalars and anything unusual (a big-endian file, an array of arrays) take the stock code, and any error
-falls back to it so the caller sees transformers' own exception."""
+"""Bulk GGUF metadata reads with stock values; anything unusual and any error falls back to the stock code."""
 
 import builtins
 import copy
@@ -25,7 +18,7 @@ __all__ = [
 BULK_MIN = 64
 _U64 = struct.Struct("<Q")
 _STRING, _ARRAY = 8, 9
-# GGUF value type -> little-endian numpy dtype; the same widths both readers use.
+# GGUF value type -> little-endian numpy dtype
 _FIXED = {
     0: "<u1",
     1: "<i1",
@@ -47,7 +40,7 @@ def _read_strings(
     count,
     keep = True,
 ):
-    """`count` length-prefixed UTF-8 strings from `pos`: (list or None, end offset)."""
+    """Returns (list or None, end offset)."""
     unpack = _U64.unpack_from
     if not keep:
         for _ in range(count):
@@ -70,8 +63,7 @@ def _read_bulk_array(
     pos,
     keep_strings = True,
 ):
-    """An array value at `pos` (just past its value type), read whole: (element type, count, values, end), or None
-    when it is short or of a type the stock reader should handle."""
+    """Returns (element type, count, values, end), or None when the stock reader should handle the array."""
     element_type, count = struct.unpack_from("<IQ", view, pos)
     if count < BULK_MIN:
         return None
@@ -88,14 +80,10 @@ def _read_bulk_array(
     return element_type, count, array.tolist(), start + array.nbytes
 
 
-# ----------------------------------------------------------------------------------------------------------------
-# transformers >= 5.18: integrations.gguf.reader._read_metadata (read_gguf_metadata, GgufHeader.from_file)
-# ----------------------------------------------------------------------------------------------------------------
+# transformers >= 5.18: integrations.gguf.reader._read_metadata
 
 
 def fast_read_metadata(stock, reader):
-    """`reader._read_metadata` with bulk arrays; `stock` is the original."""
-
     def _read_metadata(
         blob,
         gguf_path,
@@ -142,13 +130,8 @@ def fast_read_metadata(stock, reader):
     return _read_metadata
 
 
-# ----------------------------------------------------------------------------------------------------------------
-# transformers' load_gguf_checkpoint over gguf.GGUFReader
-# ----------------------------------------------------------------------------------------------------------------
-
-
 class _Bulk:
-    """Element type of a field read whole: its one data part is already the list of values."""
+    """Marks a field read whole: its one data part is already the list of values."""
 
     def __repr__(self):
         return "BULK"
@@ -158,7 +141,7 @@ _BULK = _Bulk()
 
 
 class _BulkValues(list):
-    # ReaderField.contents() reads numeric parts with .tolist(): keep it working on a bulk field.
+    # ReaderField.contents() calls .tolist() on numeric parts.
     __slots__ = ()
 
     def tolist(self):
@@ -175,12 +158,10 @@ def _fast_reader_class():
     import numpy as np
     from gguf import GGUFValueType
 
-    # The class where it is defined: `gguf.GGUFReader` itself may be replaced (a test, a profiler).
+    # Imported where it is defined: `gguf.GGUFReader` itself may be replaced.
     from gguf.gguf_reader import GGUFReader, ReaderField
 
     class FastGGUFReader(GGUFReader):
-        """`GGUFReader` whose large array fields are read whole; scalars, strings, tensors are the stock ones."""
-
         def _build_fields(self, offs, count):
             if self.byte_order != "I" or sys.byteorder != "little":
                 return super()._build_fields(offs, count)
@@ -250,7 +231,7 @@ class _GgufWithFastReader:
 
     @staticmethod
     def get_tensor_name_map(arch, n_blocks):
-        # transformers asks for the same map once per submodule; building it goes over every name of every block.
+        # transformers asks for the same map once per submodule, and building it is slow.
         import gguf
         if _NAME_MAP[:1] != [(arch, n_blocks)]:
             _NAME_MAP[:] = (arch, n_blocks), gguf.get_tensor_name_map(arch, n_blocks)
@@ -261,7 +242,7 @@ _GGUF_VIEW = _GgufWithFastReader()
 
 
 class _NumpyWithoutSpareCopies:
-    """numpy for transformers' tensor loop, which copies every decoded tensor once more before torch takes it."""
+    """Skips the spare copy transformers makes of every decoded tensor before torch takes it."""
 
     def __getattr__(self, name):
         import numpy as np
@@ -360,9 +341,7 @@ _FAST_BUILTINS = None
 
 
 def fast_load_gguf_checkpoint(original):
-    """`original` (transformers' load_gguf_checkpoint) running over FastGGUFReader, or None when it is not the
-    function this expects. Its body and module globals are the stock ones; only what it imports from gguf and
-    `_gguf_parse_value` (bulk fields) differ."""
+    """Returns None when `original` is not the transformers function this expects."""
     global _FAST_BUILTINS
     code = getattr(original, "__code__", None)
     if (
@@ -419,7 +398,7 @@ def fast_load_gguf_checkpoint(original):
                 namespace["TENSOR_PROCESSORS"] = _Processors(namespace["TENSOR_PROCESSORS"], dtype)
         names = namespace.get("get_gguf_hf_weights_map")
         if type(names) is types.FunctionType and names.__globals__ is original.__globals__:
-            # It calls itself by name: in this namespace that is this copy, whose imports are the ones above.
+            # It calls itself by name, so the copy must resolve to itself in this namespace.
             namespace["get_gguf_hf_weights_map"] = copied = types.FunctionType(
                 names.__code__, namespace, names.__name__, names.__defaults__, names.__closure__
             )
@@ -438,17 +417,11 @@ def fast_load_gguf_checkpoint(original):
     return load_gguf_checkpoint
 
 
-# ----------------------------------------------------------------------------------------------------------------
-# Memo copies
-# ----------------------------------------------------------------------------------------------------------------
-
 _LEAVES = frozenset((str, int, float, bool, bytes, type(None)))
 
 
 def copy_parsed(value, memo = None):
-    """`copy.deepcopy` for a parsed GGUF: dicts, lists and tuples are rebuilt (shared ones stay shared), immutable
-    leaves are reused as deepcopy reuses them, and anything else goes through deepcopy. A list of leaves (a
-    vocabulary) is copied in one C call instead of one deepcopy dispatch per entry."""
+    """`copy.deepcopy` for a parsed GGUF, but a list of leaves is copied in one C call."""
     kind = type(value)
     if kind in _LEAVES:
         return value
