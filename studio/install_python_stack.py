@@ -8605,6 +8605,49 @@ def _ensure_trust_floor() -> None:
         _note("warning: could not install " + ", ".join(missing) + "; retrying on the next update")
 
 
+# Nothing else raises these in an old install. The last three fix denial of service.
+_SECURITY_FLOORS = (
+    "pillow>=13.0.0",  # GHSA-5x8w-8jj5-q52h, GHSA-8g5g-8vmr-9782
+    "brotli>=1.2.1",  # GHSA-9v8h-qqgm-4m35
+    "aiohttp>=3.14.4",
+    "starlette>=1.3.1",
+    "python-multipart>=0.0.30",
+)
+
+
+def _security_floor_specs() -> list[str]:
+    # Outside a venv (e.g. Colab) the Python may already have Pillow loaded; leave it alone.
+    if sys.version_info < (3, 10) or sys.prefix == sys.base_prefix:
+        return []
+    importlib.invalidate_caches()
+    below = []
+    for spec in _SECURITY_FLOORS:
+        name, floor = spec.split(">=")
+        if name == "pillow" and sys.version_info < (3, 11):
+            continue
+        installed = _installed_distribution_version(name)
+        if installed and _version_satisfies(installed, f">={floor}") is False:
+            below.append(spec)
+    return below
+
+
+def _ensure_security_floors() -> None:
+    for spec in _security_floor_specs():
+        if not pip_install_try(f"Raising {spec} (security)", spec):
+            _note(f"warning: could not install {spec}; retrying on the next update")
+
+
+def _retry_security_floors() -> None:
+    """For an update that skips the dependency pass."""
+    global USE_UV
+    if _uv_is_offline() or not _security_floor_specs():
+        return
+    with install_manifest.pass_lock() as uncontended:
+        if uncontended:
+            USE_UV = _bootstrap_uv()
+            _ensure_security_floors()
+
+
 def _venv_pip_is_usable() -> bool:
     """Checks pip metadata, not a spawn: floor is 23.0, or the trust-floor pip on Python 3.10 and up."""
     try:
@@ -12848,6 +12891,9 @@ def install_python_stack() -> int:
         _progress("accelerate check")
         _repair_bad_accelerate()
 
+    # 8d. After the pins above, which bring the versions that work with the raised packages.
+    _ensure_security_floors()
+
     # 9. Data-designer dependencies
     _dd_deps_ran = not _skip_step(
         SINGLE_ENV / "data-designer-deps.txt", "data designer deps", no_deps = False
@@ -13257,6 +13303,9 @@ if __name__ == "__main__":
         sys.exit(0 if _diffusers_main_needs_dependency_pass() else 1)
     if sys.argv[1:] == ["--add-missing-triton-helper"]:
         _add_missing_triton_helper()
+        sys.exit(0)
+    if sys.argv[1:] == ["--retry-security-floors"]:
+        _retry_security_floors()
         sys.exit(0)
     if any(_arg.startswith("-") for _arg in sys.argv[1:]):
         # Never let a malformed probe call fall through into a multi-gigabyte install.
