@@ -268,3 +268,14 @@ test("an unavailable server runtime is displayed without sending it back or sile
   assert.throws(() => llamaServerLoadFields(unavailable, {isGguf:true,isDiffusion:false,engine:"auto"}), /Invalid selected/);
   assert.equal(toApiOverride({...unavailable,llamaRuntimeId:"default"}).llama_runtime_id, "default");
 });
+
+test("explicit stock Default retains legacy-readable settings while named choices require v19", () => {
+  const stock = {...DEFAULT_PER_MODEL_CONFIG, customContextLength: 8192, kvCacheDtype: "f16" as const};
+  const stored = toStoredPerModelConfig({...stock, llamaRuntimeId: "default"});
+  assert.equal(stored.version, toStoredPerModelConfig(stock).version);
+  assert.equal(stored.llamaRuntimeId, "default");
+  assert.equal(normalizePerModelConfig(stored).customContextLength, 8192);
+  assert.equal(toApiOverride(normalizePerModelConfig(stored)).llama_runtime_id, "default");
+  assert.equal(toStoredPerModelConfig({...stock, llamaRuntimeId: profile}).version, 19);
+  assert.equal(toStoredPerModelConfig({...stock, llamaRuntimeId: "unavailable"}).version, 19);
+});

@@ -1332,7 +1332,11 @@ function normalize(raw: unknown): PerModelConfig {
 /** Oldest version that understands every present field, so older clients can still rewrite it.
   Only a TRUE disableVision needs v4; same for the tuning group and reasoning pair. */
 function storedSchemaVersion(normalized: PerModelConfig): number {
-  if (normalized.llamaRuntimeId !== undefined) {
+  // Explicit Default still shadows a remembered named server choice on
+  // current clients, but is semantically stock on legacy clients. Let those
+  // clients retain every other supported setting. A legacy backend cannot
+  // preserve named runtime fields; back up and remap them before downgrade.
+  if (normalized.llamaRuntimeId !== undefined && normalized.llamaRuntimeId !== "default") {
     return STORAGE_SCHEMA_VERSION;
   }
   const mode = normalized.speculativeType;
