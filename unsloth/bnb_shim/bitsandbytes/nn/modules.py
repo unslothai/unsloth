@@ -15,6 +15,7 @@ from torch import nn
 
 from .. import functional as F
 from ..autograd._functions import LAYERS, MatmulLtState, matmul, matmul_4bit
+from ..cextension import USE_PACKAGE
 from ..functional import QuantState
 
 __all__ = [
@@ -30,7 +31,7 @@ __all__ = [
 _INT8_MESSAGE = (
     "Unsloth: 8-bit LLM.int8 (load_in_8bit=True) needs the bitsandbytes package, which is not "
     "installed or could not load its native library. Use load_in_4bit=True (Unsloth runs NF4 "
-    "without bitsandbytes) or 16-bit, or install bitsandbytes."
+    f"without bitsandbytes) or 16-bit. {USE_PACKAGE}"
 )
 
 

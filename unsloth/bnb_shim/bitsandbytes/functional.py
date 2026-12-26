@@ -7,14 +7,17 @@ blockwise (de)quantization subset transformers, PEFT and Unsloth call, on Unslot
 
 import gc
 import os
+import sys
 import time
 from typing import Any, Optional
 
 import torch
 
 from . import _quantize as _Q
-
-from .cextension import lib  # noqa: F401  (stub handles: callers probe for a native library)
+from .cextension import (
+    USE_PACKAGE,
+    lib,  # noqa: F401  (stub handles: callers probe for a native library)
+)
 from .utils import pack_dict_to_tensor, unpack_tensor_to_dict
 
 __all__ = [
@@ -45,7 +48,7 @@ _TRITON_DEQUANT = os.environ.get("UNSLOTH_BNB_TRITON", "1") != "0"
 def get_ptr(A: Optional[torch.Tensor]):
     raise RuntimeError(
         "Unsloth: this is Unsloth's bitsandbytes stand-in, which has no native library to pass "
-        "pointers to. Install the bitsandbytes package for this code path."
+        f"pointers to. {USE_PACKAGE}"
     )
 
 
@@ -517,7 +520,44 @@ _CPU_DECODED_ONCE = {}
 
 def _free_ram():
     import psutil
-    return psutil.virtual_memory().available
+
+    free = psutil.virtual_memory().available
+    if sys.platform != "win32":
+        return free
+    # Windows refuses an allocation once RAM and page file are promised, also while RAM is still free.
+    import ctypes
+
+    status = (ctypes.c_uint64 * 8)()  # MEMORYSTATUSEX: 64 bytes, [4] is ullAvailPageFile
+    ctypes.cast(status, ctypes.POINTER(ctypes.c_uint32))[0] = 64
+    if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        free = min(free, status[4])
+    return free
+
+
+def _out_of_ram(error):
+    text = str(error)
+    return "not enough memory" in text or "can't allocate memory" in text
+
+
+def _with_low_ram(decode):
+    """decode(), once more without the kept weights when the RAM is used up, else one line that says what helps."""
+    try:
+        return decode()
+    except RuntimeError as error:
+        if not _out_of_ram(error):
+            raise
+    for key in list(_CPU_DENSE):
+        _forget_cpu_dense(key)
+    try:
+        return decode()
+    except RuntimeError as error:
+        if not _out_of_ram(error):
+            raise
+        raise RuntimeError(
+            "Unsloth: this computer ran out of RAM while unpacking a 4-bit weight. Close other programs, or use a "
+            "smaller model, batch or max_seq_length. The bitsandbytes package needs less RAM without a graphics card. "
+            f"{USE_PACKAGE} ({error})"
+        ) from error
 
 
 def _cpu_dense_limit():
@@ -688,6 +728,12 @@ def _dequantize_4bit_impl(
     reuse = False,
 ):
     """Dequantize to quant_state.shape (no transposed-input handling). reuse: see dequantize_4bit_blockwise."""
+    if A.device.type == "cpu" and not torch.compiler.is_compiling():
+        return _with_low_ram(lambda: _dequantize_4bit_once(A, quant_state, out, use_triton, reuse))
+    return _dequantize_4bit_once(A, quant_state, out, use_triton, reuse)
+
+
+def _dequantize_4bit_once(A, quant_state, out, use_triton, reuse):
     result = None
     try:
         if use_triton:
@@ -762,7 +808,8 @@ def int8_vectorwise_quant(A: torch.Tensor, threshold = 0.0):
     activations in 16 bit, so there is no outlier threshold."""
     if threshold:
         raise NotImplementedError(
-            "Unsloth: the bitsandbytes stand-in quantizes weights only, so it has no outlier threshold."
+            "Unsloth: the bitsandbytes stand-in quantizes weights only, so it has no outlier threshold. "
+            + USE_PACKAGE
         )
     stats = A.abs().amax(dim = 1).float()
     # Row by row as float32 would cost four bytes per weight at once.

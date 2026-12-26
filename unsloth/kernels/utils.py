@@ -211,7 +211,7 @@ except Exception:
 def _bnb_required(*args, **kwargs):
     raise RuntimeError(
         "Unsloth: 4bit QLoRA needs `bitsandbytes`, which is not installed. "
-        "16bit LoRA and full finetuning work without it."
+        "Install it with `pip install bitsandbytes`; 16bit LoRA and full finetuning work without it."
     )
 
 

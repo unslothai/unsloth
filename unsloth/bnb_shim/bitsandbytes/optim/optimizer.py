@@ -1464,7 +1464,7 @@ class Optimizer2State(Optimizer8bit):
         if optimizer_name not in self._NAMES:
             raise RuntimeError(
                 f"Unsloth: the bitsandbytes stand-in steps Adam / AdamW / AdEMAMix only, not "
-                f"`{optimizer_name}`. Install bitsandbytes for it."
+                f"`{optimizer_name}`. {F.USE_PACKAGE}"
             )
         if capturable and optimizer_name != "adam":
             raise ValueError("Unsloth: capturable=True is supported for Adam / AdamW only")
@@ -1749,7 +1749,7 @@ class Optimizer1State(Optimizer8bit):
         if optimizer_name not in self._NAMES:
             raise RuntimeError(
                 f"Unsloth: the bitsandbytes stand-in steps Lion as its one-state optimizer, not "
-                f"`{optimizer_name}`. Install bitsandbytes for it."
+                f"`{optimizer_name}`. {F.USE_PACKAGE}"
             )
         if not 0.0 <= lr:
             raise ValueError(f"Invalid learning rate: {lr}")
@@ -1890,7 +1890,7 @@ def _refuse_unsupported(
         raise ValueError(
             "Unsloth: skip_zeros needs the bitsandbytes package; the stand-in supports "
             "skip_zeros=False, percentile_clipping only for Adam / AdamW without capturable=True, and "
-            "max_unorm for those, LAMB and LARS (also as a per-parameter override)."
+            f"max_unorm for those, LAMB and LARS (also as a per-parameter override). {F.USE_PACKAGE}"
         )
 
 

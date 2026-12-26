@@ -539,7 +539,8 @@ def _real_installed():
 INT8_MESSAGE = (
     "Unsloth: 8-bit LLM.int8 (load_in_8bit=True) needs the bitsandbytes package, which is not "
     "installed or could not load its native library. Use load_in_4bit=True (Unsloth runs NF4 "
-    "without bitsandbytes) or 16-bit, or install bitsandbytes."
+    "without bitsandbytes) or 16-bit. To use the package instead: `pip install bitsandbytes`, then start Python with "
+    "UNSLOTH_BNB_SHIM=0."
 )
 
 
