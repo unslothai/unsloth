@@ -342,13 +342,12 @@ def test_a_chat_deleted_before_its_batch_is_not_embedded(conn, encoded, monkeypa
 )
 def test_a_new_message_waits_for_one_chunk_at_most(conn, monkeypatch, seconds, early, chunks):
     """Too slow for that: as without the early start."""
-    spent, batches, background = [0.0], [], []
+    spent, batches = [0.0], []
     clock = SimpleNamespace(monotonic = lambda: time.monotonic() + spent[0], sleep = time.sleep)
     real = embeddings.encode_with_identity
 
     def encode(texts, **kwargs):
         batches.append(len(texts))
-        background.append(embeddings.in_background.get())
         spent[0] += seconds
         return real(texts, **kwargs)
 
@@ -359,8 +358,7 @@ def test_a_new_message_waits_for_one_chunk_at_most(conn, monkeypatch, seconds, e
     archive.note_branch("sized", turns, early = early)
     archive._start_prewarm()
     _end_gap()
-    assert batches == [1] * chunks and all(background)
-    assert not embeddings.in_background.get()
+    assert batches == [1] * chunks
 
 
 def test_a_remote_embedder_gets_as_few_requests_as_before(conn, monkeypatch):

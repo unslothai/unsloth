@@ -573,21 +573,6 @@ def one_blas_thread():
         lib.openblas_set_num_threads(before)
 
 
-@contextlib.contextmanager
-def half_the_torch_threads():
-    """For the calling thread's pool: one short passage is about as fast, for about half the processor time."""
-    torch = sys.modules["torch"]
-    before = torch.get_num_threads()
-    if before < 4:
-        yield
-        return
-    torch.set_num_threads(before // 2)
-    try:
-        yield
-    finally:
-        torch.set_num_threads(before)
-
-
 class _TorchLoader(importlib.abc.Loader):
     __slots__ = ("_loader",)
 
