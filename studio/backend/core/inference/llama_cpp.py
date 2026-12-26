@@ -6669,21 +6669,24 @@ def _windows_sysmem_fit_margin_mib(total_mib: Optional[float], moe: bool = True)
     return _WINDOWS_SYSMEM_FIT_MARGIN_MIB
 
 
-# Cards under 15 GiB: --fit-target counts what other programs and the other loaded models hold, which
-# CUDA hides from a new process there too (RTX 5090: 30991 MiB free, alone and beside a process that
-# holds 17 GB). 0 restores the old margin, and with it the margin of an expert cache below.
+# CUDA under WDDM hides what other processes hold from a new one (RTX 5090: 30991 MiB free, alone and
+# beside 17 GB). 0 restores the old margin of cards under 15 GiB and of the expert cache below.
 _CUDA_FIT_COUNTS_OTHERS_ENV = "UNSLOTH_CUDA_FIT_COUNTS_OTHERS"
-# Such a launch changes only when less than half of llama.cpp's 1024 MiB would really stay free: a
-# desktop alone holds less than the 1.0 to 1.6 GB that CUDA hides anyway.
+# Half of llama.cpp's 1024 MiB: a desktop alone must not change the launch.
 _CUDA_FIT_OTHERS_MIN_GAP_MIB = 512
-# An expert cache fills the card down to the margin. The new process' own CUDA context comes on top:
-# nvidia-smi was read before it exists (431 MiB on an RTX 5090). With 1024 MiB in all, 95 stayed free
-# and the model loaded first wrote at half its speed; with this, 345 at a full context and its full speed.
+# An expert cache fills the card to the margin, and nvidia-smi was read before the new process' own
+# CUDA context existed (431 MiB on an RTX 5090): without this the model loaded first runs at half speed.
 _CUDA_FIT_OWN_CONTEXT_MIB = 512
 
 
 def _cuda_fit_counts_others() -> bool:
     return not _env_switch_off(_CUDA_FIT_COUNTS_OTHERS_ENV)
+
+
+def _cuda_own_context_room_mib(device_free_mib: int, pending_mib: float) -> int:
+    """The part of the own-context reserve that still leaves the floor for placement."""
+    room = device_free_mib - _LLAMA_FIT_TARGET_DEFAULT_MIB - pending_mib
+    return int(min(_CUDA_FIT_OWN_CONTEXT_MIB, max(0, room - _VRAM_FLOOR_RESERVE_MIB)))
 
 
 def _windows_cuda_fit_extra_mib(
@@ -56562,15 +56565,16 @@ class LlamaCppBackend:
                     and _windows_fit_probe is not None
                     and not _sidecar_fit_reserve_eligible_mib
                 ):
+                    _pending_mib = max(0, _fit_target_delta_mib - _windows_fit_probe[2])
                     _extra_mib = _windows_cuda_fit_extra_mib(
-                        *_windows_fit_probe,
-                        extra_args,
-                        pending_mib = max(0, _fit_target_delta_mib - _windows_fit_probe[2]),
+                        *_windows_fit_probe, extra_args, pending_mib = _pending_mib
                     )
                     if _extra_mib:
                         _fit_target_delta_mib += _extra_mib
                         if _cuda_fit_counts_others():
-                            _cuda_own_context_mib = _CUDA_FIT_OWN_CONTEXT_MIB
+                            _cuda_own_context_mib = _cuda_own_context_room_mib(
+                                _windows_fit_probe[1], _pending_mib
+                            )
                         if _fit_target_delta_by_idx:
                             _fit_target_delta_by_idx[0] += _extra_mib
                         logger.info(
@@ -63302,7 +63306,7 @@ class LlamaCppBackend:
                                 else None
                             )
                             if not self._start_llama_process(
-                                cmd,
+                                _cuda_own_context_argv(cmd, _cuda_own_context_mib),
                                 _retry_env if _textonly_env is None else _textonly_env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
                                 user_args = extra_args,
