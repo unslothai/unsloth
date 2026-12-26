@@ -749,7 +749,6 @@ class SdCppEngine:
         cancel_event: Optional[threading.Event] = None,
         build_command: Optional[Callable[..., list[str]]] = None,
     ) -> Path:
-        """``build_command`` replaces the MiniMax-H3 argv builder for another family."""
         cmd = (build_command or build_sd_cpp_video_command)(
             self._require_binary(),
             files,

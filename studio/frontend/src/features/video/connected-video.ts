@@ -14,7 +14,6 @@ export const NO_CONNECTED_SETTINGS: ConnectedVideoSettings = { duration: null, r
 
 const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
 
-/** What the last visit kept; anything unreadable falls back to the model's own defaults. */
 export function parseConnectedSettings(raw: string | null): ConnectedVideoSettings {
   try {
     const kept = JSON.parse(raw ?? "") as Partial<ConnectedVideoSettings> | null;

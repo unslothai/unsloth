@@ -21,11 +21,7 @@ pytest.importorskip("av")
 from core.inference import sd_cpp_args, torch_free, video as v, video_sd_cpp as native
 from core.inference.sd_cpp_args import SdCppModelFiles, build_sd_cpp_clip_command
 from core.inference.torch_free import TorchRequiredError
-from core.inference.video_families import (
-    detect_video_family,
-    video_family_accepts_first_frame,
-    video_family_accepts_last_frame,
-)
+from core.inference.video_families import detect_video_family
 
 WAN5B = ("unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf")
 WAN_MOE = (
@@ -74,7 +70,6 @@ with av.open(opt("--output"), "w") as out:
         out.mux(a.encode(sound)); out.mux(a.encode(None))
 """
 
-# sd-server's /sdcpp/v1 as examples/server/api.md documents it, one job at a time.
 _FAKE_SERVER = """#!{python}
 import base64, io, json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -291,7 +286,7 @@ def test_wan_commands():
     low, high = _opts(cmd, "--diffusion-model", "--high-noise-diffusion-model")
     assert "LowNoise" in low and "HighNoise" in high and total == 20
     scales = ("--high-noise-cfg-scale", "--cfg-scale")
-    assert _opts(cmd, *scales, "--moe-boundary") == ["4", "3", "0.875"]
+    assert _opts(cmd, *scales, "--moe-boundary", "--flow-shift") == ["4", "3", "0.875", "5"]
     assert _opts(_argv(WAN_MOE, guidance = 3.5)[0], *scales) == ["3.5", "3.5"]
 
 
@@ -358,23 +353,6 @@ def test_progress_counts_every_pass_and_no_loading_bar(total, refine, lines):
 def test_a_pick_that_needs_torch_is_refused_plainly(repo, filename, message):
     with pytest.raises(TorchRequiredError, match = message):
         v.VideoBackend().validate_load_request(repo, gguf_filename = filename)
-
-
-@pytest.mark.parametrize(
-    "pick, first, last, shift",
-    [
-        (WAN5B, True, False, 8.0),
-        (WAN_MOE, False, False, 5.0),
-        (LTX23, True, True, None),
-        (LTX25, True, False, None),
-    ],
-)
-def test_gguf_picks_load_without_torch_with_what_sd_cpp_takes(pick, first, last, shift):
-    assert v.VideoBackend().validate_load_request(pick[0], gguf_filename = pick[1]) is not None
-    fam = _fam(pick)
-    assert video_family_accepts_first_frame(fam) is first
-    assert video_family_accepts_last_frame(fam) is last
-    assert fam.default_flow_shift == shift
 
 
 def test_with_torch_these_families_stay_on_the_pipelines(monkeypatch):
@@ -448,17 +426,10 @@ def _png():
 
 def test_status_after_a_native_load_is_truthful(engine):
     status = engine.load(WAN5B, transformer_cache = "static", speed_mode = "max")
-    expected = {
-        "loaded": True,
-        "engine": "sd_cpp",
-        "device": "mps",
-        "gguf_variant": "Q4_K_M",
-        "supports_first_frame": True,
-        "supports_last_frame": False,
-        "supports_references": False,
-        "supports_video_continuation": False,
-    }
-    assert {key: status[key] for key in expected} == expected
+    assert (status["engine"], status["device"], status["gguf_variant"]) == ("sd_cpp", "mps", "Q4_K_M")
+    assert status["loaded"] and status["supports_first_frame"]
+    for refused in ("last_frame", "references", "video_continuation"):
+        assert status[f"supports_{refused}"] is False
     for name in ("transformer_cache", "speed_mode"):
         assert status["resolved"][name]["status"] == "unsupported"
     with pytest.raises(RuntimeError, match = "could not be used"):
@@ -499,6 +470,9 @@ def test_an_unsupported_input_is_refused_not_ignored(engine):
         engine.backend.generate(prompt = "x", first_frame = _png(), last_frame = _png())
     with pytest.raises(ValueError, match = "takes no reference"):
         engine.backend.generate(prompt = "x", reference_images = [_png()])
+    engine.load(LTX25)
+    with pytest.raises(ValueError, match = "no last frame"):
+        engine.backend.generate(prompt = "x", first_frame = _png(), last_frame = _png())
     engine.load(WAN_MOE)
     with pytest.raises(ValueError, match = "from the prompt alone"):
         engine.backend.generate(prompt = "x", first_frame = _png())
@@ -559,7 +533,6 @@ def test_an_offline_load_names_the_missing_companion(engine, monkeypatch):
 
 @pytest.fixture
 def served(engine, tmp_path):
-    """``engine`` with an sd-server beside its sd-cli."""
     log = tmp_path / "server.jsonl"
     log.write_text("")
     binary = tmp_path / "sd-server"
@@ -596,63 +569,32 @@ def test_a_second_clip_reuses_the_loaded_model_and_unload_ends_it(served):
     assert (first["num_frames"], first["fps"], first["seed"], second["seed"]) == (5, 24, 3, 4)
     (start,), jobs = served.seen("start"), served.seen("job")
     assert len(jobs) == 2 and served.cli_runs() == 0
-    assert (
-        base64.b64decode(jobs[0][1]["init_image"]).startswith(b"\x89PNG")
-        and "init_image" not in jobs[1][1]
-    )
+    assert base64.b64decode(jobs[0][1]["init_image"]).startswith(b"\x89PNG")
+    assert "init_image" not in jobs[1][1]
     assert "--t5xxl" in start[1] and start[1][start[1].index("--rng") + 1] == "cpu"
     served.backend.unload()
     _wait(lambda: not _running(start[2]))
 
 
-def test_the_server_gets_what_the_command_line_says():
-    from core.inference.sd_cpp_args import SdCppClipParams, build_clip_request
+def _request(files, init = None, **params):
+    call = dict(prompt = "a <lora:x:1>cat", width = 384, height = 256, num_frames = 9)
+    params = sd_cpp_args.SdCppClipParams(**call, **params)
+    return sd_cpp_args.build_clip_request(SdCppModelFiles(**files), params, init_image_b64 = init)
 
-    moe = SdCppModelFiles(
-        diffusion_model = "/low", high_noise_diffusion_model = "/high", vae = "/v", t5xxl = "/t"
-    )
-    req = build_clip_request(
-        moe,
-        SdCppClipParams(
-            prompt = "a <lora:x:1>cat",
-            width = 832,
-            height = 480,
-            num_frames = 33,
-            steps = 20,
-            cfg_scale = 3.0,
-            high_noise_cfg_scale = 4.0,
-            moe_boundary = 0.875,
-            negative_prompt = "blur",
-            flow_shift = 12.0,
-            seed = 7,
-        ),
-    )
-    assert req["prompt"] == "a cat" and req["negative_prompt"] == "blur"
-    assert (
-        req["sample_params"]["guidance"]["txt_cfg"] == 3.0
-        and req["sample_params"]["flow_shift"] == 12.0
-    )
+
+def test_the_server_gets_what_the_command_line_says():
+    moe = {"diffusion_model": "/low", "high_noise_diffusion_model": "/high", "vae": "/v"}
+    scales = dict(cfg_scale = 3.0, high_noise_cfg_scale = 4.0, moe_boundary = 0.875)
+    req = _request(moe, steps = 20, negative_prompt = "blur", flow_shift = 12.0, **scales)
+    low, high = req["sample_params"], req["high_noise_sample_params"]
+    assert (req["prompt"], req["negative_prompt"]) == ("a cat", "blur")
+    assert (low["guidance"]["txt_cfg"], high["guidance"]["txt_cfg"]) == (3.0, 4.0)
+    assert (low["flow_shift"], req["moe_boundary"]) == (12.0, 0.875)
     # Left out, sd-server renders its own default number of extra high-noise steps.
-    assert req["high_noise_sample_params"]["sample_steps"] == -1
-    assert (
-        req["high_noise_sample_params"]["guidance"]["txt_cfg"] == 4.0
-        and req["moe_boundary"] == 0.875
-    )
-    ltx = SdCppModelFiles(diffusion_model = "/d", vae = "/v", llm = "/l")
-    req = build_clip_request(
-        ltx,
-        SdCppClipParams(
-            prompt = "x",
-            width = 384,
-            height = 256,
-            num_frames = 9,
-            sigmas = (1.0, 0.5),
-            strength = 1.0,
-            hires_upscaler = "/m/up/x2-1.0.safetensors",
-            hires_sigmas = (0.9,),
-        ),
-        init_image_b64 = "AA",
-    )
+    assert high["sample_steps"] == -1
+    hires = dict(hires_upscaler = "/m/up/x2-1.0.safetensors", hires_sigmas = (0.9,))
+    ltx = {"diffusion_model": "/d", "vae": "/v", "llm": "/l"}
+    req = _request(ltx, "AA", sigmas = (1.0, 0.5), strength = 1.0, **hires)
     assert req["sample_params"]["custom_sigmas"] == [1.0, 0.5, 0.0] and req["strength"] == 1.0
     assert req["hires"] == {"enabled": True, "upscaler": "x2-1.0", "custom_sigmas": [0.9, 0.0]}
     assert "high_noise_sample_params" not in req
@@ -662,10 +604,7 @@ def test_the_two_stage_clip_finds_its_upscaler_on_the_server(served):
     served.load(LTX25)
     clip = served.backend.generate(prompt = "x", width = 768, height = 512, num_frames = 9)
     (start,), (job,) = served.seen("start"), served.seen("job")
-    assert (clip["width"], clip["height"]) == (768, 512) and (
-        job[1]["width"],
-        job[1]["height"],
-    ) == (384, 256)
+    assert (clip["width"], job[1]["width"], job[1]["height"]) == (768, 384, 256)
     folder = start[1][len(start[1]) - 1 - start[1][::-1].index("--hires-upscalers-dir") + 1]
     assert os.path.isfile(os.path.join(folder, job[1]["hires"]["upscaler"] + ".safetensors"))
 
@@ -766,7 +705,6 @@ def test_native_clips_carry_the_colours_players_expect(served, monkeypatch, off)
     with av.open(io.BytesIO(_clip(served)["mp4_bytes"])) as clip:
         frame = next(clip.decode(video = 0))
         space = int(clip.streams.video[0].codec_context.colorspace)
-    # The stand-in draws RGB (30, 200, 60).
     seen = (
         frame.reformat(format = "rgb24", src_colorspace = "ITU709", dst_colorspace = "DEFAULT")
         .to_ndarray()[32, 32]

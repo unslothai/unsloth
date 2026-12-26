@@ -92,7 +92,6 @@ export function MediaRail({
   if (shown !== range) setRange(shown);
   const measure = useEdgeFades(scroller, `${shown.from}-${shown.to}`);
 
-  // Thumbnails joining above must not push the ones on screen down.
   const before = useRef<{ from: number; size: number } | null>(null);
   useLayoutEffect(() => {
     const el = scroller.current;

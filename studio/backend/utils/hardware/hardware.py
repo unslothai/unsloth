@@ -2217,8 +2217,6 @@ _VIDEO_NO_TORCH_INSTALL_MESSAGE = (
 
 
 def video_capability() -> dict:
-    """An install without PyTorch is supported with ``video_native_only`` when stable-diffusion.cpp has a GPU to
-    render on: only GGUF models run there."""
     cap = _video_capability_verdict()
     applicable = cap["video_unsupported_reason"] == "no_accelerator"
     if applicable and _video_cpu_opt_in():

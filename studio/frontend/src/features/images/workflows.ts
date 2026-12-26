@@ -90,7 +90,6 @@ export function workflowTabsFor(workflows: readonly string[]): WorkflowId[] {
   return WORKFLOW_TABS.filter((tab) => workflows.includes(tab.requires ?? "txt2img")).map((tab) => tab.id);
 }
 
-/** The tabs the run target can do; null offers all, since nothing is loaded yet. A provider names no workflows. */
 export function offeredWorkflows(
   connection: { workflows: readonly string[] | null } | null,
   loaded: readonly string[] | null,

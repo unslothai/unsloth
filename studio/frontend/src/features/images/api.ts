@@ -130,7 +130,6 @@ export interface DiffusionConditioning {
   dimension_multiple: number;
   max_output_side: number;
   max_output_pixels: number;
-  // A connected provider's minimum; no local model has one.
   min_output_pixels?: number;
   reference_resolutions: number[];
   edit_output_resolution?: number | null;
@@ -148,7 +147,6 @@ export interface DiffusionGenerateProgress {
   total_steps: number;
   fraction: number;
   eta_seconds: number | null;
-  // Absent (sd.cpp) means denoise; waiting = the other computer.
   phase?: "waiting" | "enhance" | "encode" | "denoise" | "decode" | null;
   message?: string | null;
   preview?: string | null;

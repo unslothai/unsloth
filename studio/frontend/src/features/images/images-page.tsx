@@ -1487,7 +1487,6 @@ function RecipePopover({
     if (!active) setOpen(false);
   }, [active]);
   const viaConnection = isCloudRun(image);
-  // Restoring an edit opens the painter over the button this hangs from.
   const restore = (exactCaption?: boolean) => {
     setOpen(false);
     onRestore(image, exactCaption);
@@ -3048,7 +3047,6 @@ export function ImagesPage({
     }
   }, [controlTypeOptions, controlType]);
 
-  // An older version picked from the edit history can sit past the strip's loaded pages.
   const [olderVersion, setOlderVersion] = useState<GalleryImage | null>(null);
   const selected = useMemo(
     () =>
@@ -3520,7 +3518,6 @@ export function ImagesPage({
 
   // Counts source changes, so inputs still being read back never land on a source picked meanwhile.
   const sourceEpoch = useRef(0);
-  // Remounts the painter: the same picture picked again is a fresh start too.
   const [paintRound, setPaintRound] = useState(0);
   const handleInitChange = useCallback((dataUrl: string | null, galleryId?: string) => {
     sourceEpoch.current += 1;

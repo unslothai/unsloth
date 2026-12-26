@@ -16,7 +16,6 @@ export function usePendingReload({
   loading: boolean;
   build: string;
   settings: LoadSettings;
-  /** What the loaded build runs with, where the status reports it. */
   engaged?: LoadSettings;
 }): boolean {
   const [applied, setApplied] = useState<{ build: string; settings: LoadSettings } | null>(null);

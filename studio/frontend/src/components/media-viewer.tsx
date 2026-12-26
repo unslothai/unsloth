@@ -461,7 +461,6 @@ export function MediaViewer({
           event.preventDefault();
           const opener = returnFocus.current;
           returnFocus.current = null;
-          // Escape would otherwise ring a clicked opener.
           if (opener?.element.isConnected && document.activeElement === document.body)
             opener.element.focus({ preventScroll: true, focusVisible: opener.ring } as FocusOptions);
         }}

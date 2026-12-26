@@ -190,7 +190,6 @@ export interface VideoReferenceVideo {
 
 export interface VideoGenerateRequest {
   prompt: string;
-  /** Sent again with the same id, a request returns the clip it already started. */
   request_id?: string;
   generator?: string;
   connection_options?: Record<string, string>;
@@ -407,7 +406,6 @@ export async function generateVideo(
   });
 }
 
-/** `running`: the clips connections are making, beside whatever renders here. */
 export async function getVideoQueueState(
   signal?: AbortSignal,
 ): Promise<{ jobs: VideoQueueJob[]; running: VideoCloudRunning[] }> {

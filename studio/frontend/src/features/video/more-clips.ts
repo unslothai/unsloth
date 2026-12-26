@@ -10,7 +10,6 @@ export interface MoreClip {
   position: number | null;
   etaSeconds: number | null;
   missed: number;
-  /** The connection making it; null for a clip on this computer. */
   provider: string | null;
   canCancel: boolean;
   stopping?: boolean;
@@ -34,7 +33,6 @@ export function newClip(videoId: string, prompt: string | null, known: Partial<M
     position: null,
     etaSeconds: null,
     missed: 0,
-    // Until its own progress says otherwise, a provider's clip is taken to run on after a stop.
     canCancel: provider === null,
     ...known,
     provider,

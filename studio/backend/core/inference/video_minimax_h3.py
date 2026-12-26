@@ -2932,7 +2932,6 @@ class H3NativeServerSlot:
         self._signature: Optional[tuple] = None
         self.launched_flags: Optional[tuple[str, ...]] = None
         self.attempted_flags: Optional[tuple[str, ...]] = None
-        # Wan / LTX: the memory flags the live server was fitted with.
         self.render_flags: Optional[tuple[str, ...]] = None
         self._lock = threading.RLock()
         self._busy = 0
@@ -3177,7 +3176,6 @@ def transcode_video_to_mp4(
     h3: bool = False,
     bt709: bool = False,
 ) -> bytes:
-    """``bt709``: whatever the transport, write the frames as every other family's export does (``video_encode``)."""
     import av
 
     tmp = tempfile.NamedTemporaryFile(suffix = ".mp4", delete = False)

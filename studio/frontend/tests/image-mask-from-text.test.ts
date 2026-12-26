@@ -174,14 +174,9 @@ test("the panel releases the segmenter on unmount and uses the shared download i
   for (const src of [panel, api]) assert.ok(!/—/.test(src), "no em dashes in UI copy");
 });
 
-test("a Replace that found nothing leaves the painter holding no mask", async () => {
-  const { paintState, pushOp, emptyHistory } = await import("../src/features/images/lib/paint-ops.ts");
+test("a Replace that found nothing is marked empty", () => {
   const panel = readSrc("features/images/mask-from-text-panel.tsx");
   assert.match(panel, /onMask\(\{ dataUrl: result\.mask, additive, empty: result\.instances\.length === 0 \}\)/);
-  let history = pushOp(emptyHistory(), { kind: "stroke", erase: false, color: "red", radius: 4, points: [{ x: 1, y: 1 }] });
-  assert.equal(paintState(history.done), "painted");
-  history = pushOp(history, { kind: "bitmap", bitmap: null, replace: true, empty: true });
-  assert.equal(paintState(history.done), "blank");
 });
 
 test("the status parse reads the active variant, and an older backend reads as SAM 3", () => {

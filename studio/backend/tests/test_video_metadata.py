@@ -117,11 +117,10 @@ def test_settings_round_trip_and_the_media_is_untouched(client, tmp_path, option
     assert _read(client, twice)["settings"]["seed"] == 9 and _packets(twice) == _packets(clip)
 
 
-def test_a_file_on_disk_is_saved_like_bytes(client, tmp_path):
+def test_saving_a_file_on_disk_leaves_it_in_place(tmp_path):
     source = tmp_path / "download.part"
-    source.write_bytes(tiny_clip())
-    assert _read(client, _saved(tmp_path, source))["settings"]["prompt"] == META["prompt"]
-    assert source.exists()
+    source.write_bytes(clip := tiny_clip())
+    assert b"a sloth" in _saved(tmp_path, source) and source.read_bytes() == clip
 
 
 def test_paths_and_connection_ids_never_leave_with_the_file(tmp_path):

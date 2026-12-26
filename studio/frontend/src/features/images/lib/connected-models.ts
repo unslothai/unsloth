@@ -62,7 +62,6 @@ export function connectionForRestore(
   models: readonly ConnectedImageModel[],
   image: { model?: string | null; provider_id?: string | null },
   current: string | null | undefined,
-  /** A file can come from another install, whose connection ids mean nothing here. */
   fromFile = false,
 ): ConnectedImageModel | null {
   const offering = models.filter((m) => m.id === image.model);
@@ -100,7 +99,6 @@ export function connectedChoiceValues(
   );
 }
 
-/** Sent only when set away from the defaults, so a new default on the server applies. */
 export function connectionOptionsField(
   model: ConnectedImageModel | null,
   kept: Readonly<Record<string, string>>,
@@ -121,7 +119,6 @@ export function choiceOptionLabel(option: string): string {
 export interface ImageConnections {
   models: ConnectedImageModel[];
   unreachable: UnreachableComputer[];
-  /** Connections that have not answered yet; null before the first answer. */
   checking: string[] | null;
 }
 
@@ -142,7 +139,6 @@ export function keptWhileChecking(
   };
 }
 
-/** A pick not yet confirmed by its connection, as after a reload. Nothing may run elsewhere meanwhile. */
 export function pickUnconfirmed(connections: ImageConnections, picked: string | null): boolean {
   const providerId = picked ? parseExternalModelId(picked)?.providerId : null;
   if (!providerId || findConnectedModel(connections.models, picked) || lostComputer(connections.unreachable, picked))
@@ -150,8 +146,7 @@ export function pickUnconfirmed(connections: ImageConnections, picked: string | 
   return connections.checking === null || connections.checking.includes(providerId);
 }
 
-/** What "Connected" opens: the last pick, that connection's current model, or that computer even while it is off,
- *  rather than whichever billed provider comes first. */
+/** Never falls to a billed provider while the last computer is merely off. */
 export function connectionToOpen(
   options: readonly { id: string; providerId: string }[],
   unreachable: readonly UnreachableComputer[],
@@ -165,7 +160,6 @@ export function connectionToOpen(
   return options[0]?.id ?? null;
 }
 
-/** The picked computer when it cannot draw now: running here instead would be a surprise. */
 export function lostComputer(
   unreachable: readonly UnreachableComputer[],
   picked: string | null,

@@ -3553,7 +3553,6 @@ export function AppSidebar() {
       label: t("shell.navigation.video"),
       description: t("shell.navigation.videoDescription"),
       active: pathname === "/video" || pathname.startsWith("/video/"),
-      // Never greyed: a connected provider makes video on any machine, and the page says what this one lacks.
       onClick: () => {
         navigateFromRow({ to: "/video" });
         closeMobileIfOpen();

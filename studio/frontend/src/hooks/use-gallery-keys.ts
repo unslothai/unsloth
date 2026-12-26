@@ -91,7 +91,6 @@ export function useSelectAll(
       return;
     }
     void loadMore();
-    // A page that never comes must not hold the selection for good.
     const stalled = setTimeout(finish, 8_000);
     return () => clearTimeout(stalled);
   }, [selecting, on, hasMore, loaded, loadMore]);

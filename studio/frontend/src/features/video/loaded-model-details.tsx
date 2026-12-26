@@ -48,7 +48,6 @@ export function LoadedModelDetails({ status }: { status: VideoStatus }) {
         </TooltipContent>
       </Tooltip>
       <div className="flex h-full min-w-0 flex-1 flex-wrap content-start gap-x-3 overflow-hidden leading-[var(--studio-chat-control-height,34px)]">
-        {/* Takes the first line, so a first fact too wide for it wraps out of sight like the others. */}
         <span aria-hidden={true} className="-mr-3 h-full w-0" />
         {facts.map(([label, value]) => (
           <span key={label} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">

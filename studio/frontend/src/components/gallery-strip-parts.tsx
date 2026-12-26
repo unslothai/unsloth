@@ -212,7 +212,6 @@ export function StripMenu<T extends string>({
       <DropdownMenuContent
         align="start"
         side="top"
-        // Focus returned after a mouse click would draw the keyboard ring.
         onCloseAutoFocus={(event) => !byKeyboard.current && event.preventDefault()}
         className="unsloth-plus-menu sidebar-row-menu w-52"
       >

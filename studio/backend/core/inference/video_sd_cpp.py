@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan and LTX GGUF video on stable-diffusion.cpp, for installs without PyTorch."""
-
 from __future__ import annotations
 
 import base64
@@ -191,7 +189,6 @@ def native_files(fam: Any, repo_id: str, gguf_filename: Optional[str]) -> tuple[
                 return NativeFile(role, repo_id, name)
             beside = local.with_name(name)
             if not beside.is_file():
-                # A downloaded repo keeps them in HighNoise/ and LowNoise/ folders.
                 swapped = Path(moe_partner_filename(str(local)) or beside)
                 beside = swapped if swapped.is_file() else beside
             return NativeFile(role, str(beside), name)
@@ -352,12 +349,10 @@ class NativeVideoRuntime:
     distilled: bool = False
     hires_upscaler: Optional[str] = None
     device_name: Optional[str] = None
-    # H3NativeServerSlot: keeps the weights loaded between clips; None leaves one sd-cli per clip.
     server_slot: Any = None
 
 
 def _memory_flags(memory_mode: str, device: str) -> tuple[str, ...]:
-    """Auto and fast add none: sd.cpp's own auto-fit places the weights."""
     if device == "cpu" or memory_mode not in ("balanced", "low_vram"):
         return ()
     from .diffusion_memory import OFFLOAD_GROUP, OFFLOAD_MODEL
@@ -672,7 +667,6 @@ class _PreviewFile:
             data = self._path.read_bytes()
         except OSError:
             return
-        # RIFF states its own length, so a half-written file is left for the next step.
         if data[:4] != b"RIFF" or int.from_bytes(data[4:8], "little") + 8 > len(data):
             return
         self._stamp, self._seq = stamp, self._seq + 1
@@ -769,7 +763,6 @@ _SERVER_MAX_STEPS = 100
 
 
 def _server_lacks(server: Any, request: dict[str, Any]) -> Optional[str]:
-    """The first part of ``request`` this sd-server would drop without a word, or None."""
     if request["output_format"] not in server.vid_gen_output_formats():
         return "uncompressed video"
     for name in ("init_image", "end_image", "high_noise_sample_params"):
@@ -796,8 +789,7 @@ def _run_server(
     restart: Callable[[], None],
     cancel: threading.Event,
 ) -> Optional[tuple[Path, tuple[str, ...]]]:
-    """``_run_cli`` on the resident sd-server. None: use sd-cli, with the server stopped so the two never hold the
-    model at once."""
+    """None: use sd-cli, with the server stopped so the two never hold the model at once."""
     from .sd_cpp_args import build_clip_request, device_backend_flags, metal_te_cpu_rung
     from .sd_cpp_engine import SdCppCancelled
     from .sd_cpp_server import SdCppServerUnsupported
@@ -822,7 +814,6 @@ def _run_server(
     )
     slot.begin_render()
     try:
-        # A server that only fitted with tighter flags keeps them while it lives.
         flags = slot.render_flags if slot.is_alive() else None
         flags = tuple(runtime.offload_flags) if flags is None else flags
         for _attempt in range(3):

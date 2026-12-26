@@ -10,8 +10,6 @@ import type { MediaScope } from "./media-catalog";
 import type { StarterCard } from "./starter-choice";
 import { currentMediaCatalog } from "./use-media-catalog";
 
-/** Bytes each card would download, from the planner the download prompt uses: the files depend on the engine this
- *  computer runs. Null when it could not say; absent while it is asked. */
 export function useStarterSizes(scope: MediaScope, cards: readonly StarterCard[]): Readonly<Record<string, number | null>> {
   const inventory = useInventoryVersion();
   const wanted = useMemo(

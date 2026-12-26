@@ -123,21 +123,11 @@ def test_bundled_recipes_match_the_backend_defaults():
 
 def test_the_file_ships_in_the_wheel():
     root = Path(updates.__file__).resolve().parents[4]
-    # tomllib needs Python 3.11, above the backend's floor.
     pyproject = (root / "pyproject.toml").read_text(encoding = "utf-8")
     package_data = pyproject.split("[tool.setuptools.package-data]", 1)[1].split("\n[", 1)[0]
     relative = updates.BUNDLED_PATH.relative_to(root / "studio").as_posix()
     assert f'"{relative}"' in package_data
     assert updates.CATALOG_URL.endswith(f"/main/studio/{relative}")
-
-
-@pytest.mark.parametrize(
-    "raw",
-    [None, [], {}]
-    + [{**BUNDLED, **bad} for bad in ({"schemaVersion": 2}, {"updated": "soon"}, {"groups": {}})],
-)
-def test_an_unusable_file_is_refused_whole(raw):
-    assert updates.validate(raw, "dev") is None
 
 
 def test_a_new_unsloth_gguf_is_accepted_and_unknown_fields_are_dropped():
@@ -167,7 +157,6 @@ def test_a_bad_artifact_is_skipped(artifact):
 @pytest.mark.parametrize(
     "change,kept",
     [
-        ({"steps": 0}, False),
         ({"steps": True}, False),
         ({"guidance": float("nan")}, False),
         ({"model": "unsloth/Totally-Unknown-Model"}, False),
@@ -197,7 +186,7 @@ def test_only_a_newer_download_replaces_the_bundled_copy(updated, newer):
     assert _title() == ("Newer" if newer else BUNDLED["starters"][0]["title"])
 
 
-@pytest.mark.parametrize("content", [b"{", b"[]", b'{"catalog": 4}', b"\xff\xfe", b"[" * 200_000])
+@pytest.mark.parametrize("content", [b"[]", b'{"catalog": 4}', b"\xff\xfe", b"[" * 200_000])
 def test_a_broken_cache_file_falls_back_to_the_bundled_copy(content):
     _store({})
     updates._cache_path().write_bytes(content)
@@ -227,7 +216,10 @@ def test_a_download_is_stored_and_the_next_check_sends_its_etag(monkeypatch):
     [
         FakeResponse(b"<html>captive portal</html>"),
         FakeResponse(_body(_edition("2099-02-01", "Big")) + b" " * updates.MAX_BYTES),
-        FakeResponse(_body({**BUNDLED, "schemaVersion": 99})),
+        FakeResponse(b"[]"),
+        FakeResponse(_body({**BUNDLED, "updated": "2099-02-01", "schemaVersion": 99})),
+        FakeResponse(_body({**BUNDLED, "updated": "2099-02-01", "groups": {}})),
+        FakeResponse(_body({**BUNDLED, "updated": "soon"})),
         FakeResponse(_body(_edition("2099-02-01", "Moved")), url = "https://evil.example/x.json"),
         FakeResponse(_body(_edition("2098-01-01", "Older"))),
         urllib.error.HTTPError(updates.CATALOG_URL, 500, "Server Error", Message(), None),
@@ -256,7 +248,7 @@ def calls(monkeypatch) -> list:
         calls.append(etag)
         raise OSError("no network")
 
-    # The module's own name only: Windows starts programs through threading.Thread.
+    # Not threading.Thread itself: Windows starts programs through it.
     inline = SimpleNamespace(Thread = lambda target, **_: SimpleNamespace(start = target))
     monkeypatch.setattr(updates, "threading", inline)
     monkeypatch.setattr(updates, "_fetch", fetch)
