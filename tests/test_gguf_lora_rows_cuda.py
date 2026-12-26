@@ -24,7 +24,7 @@ DTYPE = torch.bfloat16 if CARD and torch.cuda.get_device_capability()[0] >= 8 el
 def _recorded_step():
     """As inside a one-token step that generate() replays as a CUDA graph."""
     state = pytest.importorskip("unsloth_zoo.decode_graph_state")
-    with state.graph_generate(), state.graph_decode_step():
+    with state.graph_generate(), state.graph_decode_step(), D._hooked_step():
         yield
 
 
@@ -202,7 +202,6 @@ def test_products_are_rounded_once(ggml_type, rows, rank, N, K):
 def test_peft_layers_take_it_plain_and_compiled(monkeypatch, compiled, ggml_type):
     monkeypatch.setattr(G, "_ENV", "32")
     G._most_rows.cache_clear()
-    assert D.install_gguf_decode()
     layer = _lora_layer(ggml_type, 512, 2048, "cuda")
     D.keep_lora_casts(torch.nn.ModuleList([layer]))
     run = torch.compile(layer) if compiled else layer
@@ -227,7 +226,6 @@ def test_a_layer_on_another_card_than_the_current_one(monkeypatch):
     G._most_rows.cache_clear()
     assert torch.cuda.current_device() == 0
     layer = _lora_layer(12, 512, 2048, "cuda:1")
-    D.install_gguf_decode()
     D.keep_lora_casts(torch.nn.ModuleList([layer]))
     before, x = G.STATS["calls"], torch.randn(4, 1, 2048, device = "cuda:1", dtype = DTYPE)
     with torch.no_grad(), _recorded_step():
@@ -318,19 +316,87 @@ def test_reordered_inputs_are_read_from_the_packed_weight(monkeypatch, ggml_type
 
 
 def test_only_recorded_steps_take_the_one_launch_route(monkeypatch):
-    """Elsewhere a call costs more Python than it saves: base layers, PEFT's layers and reordered inputs keep theirs."""
+    monkeypatch.setattr(G, "_most_rows", lambda index: 32)
+    asked = lambda: (D._base_rows(0, 12, 512, 2048), D._lora_rows(0, 12, 512, 2048, 16))  # noqa: E731
+    assert asked() == (0, 0)
+    with _recorded_step():
+        assert asked() == (32, 32)
+    assert asked() == (0, 0)
+
+
+def _python_calls(run):
+    """Every Python function `run` calls, in order, and its result."""
+    import sys
+
+    calls = []
+
+    def note(frame, event, arg):
+        if event == "call":
+            calls.append((frame.f_code.co_filename, frame.f_code.co_qualname))
+
+    sys.setprofile(note)
+    try:
+        out = run()
+    finally:
+        sys.setprofile(None)
+    return calls, out
+
+
+@pytest.mark.parametrize("fails", (False, True))
+def test_every_other_step_calls_what_it_always_called(fails):
+    """The hooks exist only while a recorded step runs, also after one that raised."""
+    from peft.tuners.lora.layer import Linear
+
     from unsloth.models import gguf_packed as P
 
-    monkeypatch.setattr(G, "_most_rows", lambda index: 32)
-    asked = lambda: (
-        D._base_rows(0, 12, 512, 2048),
-        D._lora_rows(0, 12, 512, 2048, 16),
-        P._in_recorded_step(),
-    )  # noqa: E731
-    assert asked() == (0, 0, False)
-    with _recorded_step():
-        assert asked() == (32, 32, True)
-    assert asked() == (0, 0, False)
+    ops = pytest.importorskip("unsloth_zoo.gguf_kernels.ops")
+    layer = _lora_layer(8, 96, 256, "cpu")
+    x = torch.randn(3, 1, 256, dtype = torch.float32)
+    forward = Linear.forward
+    with torch.no_grad():
+        layer(x)
+        calls, out = _python_calls(lambda: layer(x))
+        with contextlib.suppress(ZeroDivisionError):
+            with _recorded_step(), D._hooked_step():  # two generate() calls at once
+                assert Linear.forward is not forward and P.IN_RECORDED_STEP[0]
+                if fails:
+                    raise ZeroDivisionError
+        again, same = _python_calls(lambda: layer(x))
+    assert Linear.forward is forward and not P.IN_RECORDED_STEP[0]
+    assert getattr(ops, "ONE_LAUNCH", [None])[0] is None
+    assert again == calls and torch.equal(out, same)
+    assert not any("gguf_generic_decode" in path for path, _ in calls)
+
+
+@pytest.mark.parametrize("lora", (False, True))
+def test_a_compiled_layer_has_a_version_of_its_own_for_recorded_steps(lora):
+    """Dynamo does not see that a class got another forward."""
+    layer = _lora_layer(8, 96, 256, "cpu")
+    if not lora:
+        layer = layer.base_layer
+    graphs = []
+
+    def backend(graph, inputs):
+        graphs.append(graph)
+        return graph
+
+    run = torch.compile(layer, backend = backend)
+    x = torch.randn(3, 1, 256, dtype = torch.float32)
+    with torch.no_grad():
+        for hooked, count in ((False, 1), (True, 2), (False, 2), (True, 2)):
+            with _recorded_step() if hooked else contextlib.nullcontext():
+                run(x)
+            assert len(graphs) == count
+
+
+def test_a_model_without_packed_layers_gets_no_hook(monkeypatch):
+    monkeypatch.setattr(D, "_available", lambda: True)
+    plain, packed = torch.nn.ModuleList([torch.nn.Linear(4, 4)]), _lora_layer(8, 96, 256, "cpu")
+    for model, hooked in ((plain, False), (packed, True)):
+        D.prepare(model)
+        with D.recorded_step(model):
+            assert D._HOOKED[0] is hooked
+    assert not D._HOOKED[0]
 
 
 def test_training_keeps_one_route_for_reordered_inputs():
