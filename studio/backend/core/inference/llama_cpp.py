@@ -6772,6 +6772,7 @@ def _windows_cuda_fit_extra_mib(
     extra_args: Optional[Iterable[str]],
     pending_mib: float = 0,
 ) -> float:
+    """Additional --fit-target MiB for a single CUDA card under WDDM (Windows, WSL2)."""
     min_gap_mib = 0
     if total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB or _is_wsl():
         if not _cuda_fit_counts_others():
