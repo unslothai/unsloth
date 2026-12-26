@@ -236,8 +236,8 @@ _QUERY_FALLBACK: contextvars.ContextVar = contextvars.ContextVar(
 )
 _OUT_KIND = {"torch.float16": 0, "torch.bfloat16": 1, "torch.float32": 2}
 _KINDS: dict = {}  # torch dtype -> _OUT_KIND, filled on first use (torch is imported lazily)
-# Card verdicts and long / mid race floors persist per card + toolchain + these sources; sink decisions stay per
-# load. UNSLOTH_DIFFUSION_PROBE_CACHE=0 turns it off.
+# Card verdicts and long / mid race floors persist per card + toolchain + the code of PERSIST_ROOTS within these
+# files; sink decisions stay per load. UNSLOTH_DIFFUSION_PROBE_CACHE=0 turns it off.
 PERSIST_SOURCES = (
     "diffusion_int8_attention.py",
     "diffusion_int8_attention_cuda.py",
@@ -246,6 +246,11 @@ PERSIST_SOURCES = (
     "diffusion_qwenimage21_attn.py",
     "diffusion_race_timing.py",
 )
+# The check, the race and what they race against; kernels, configs and the timing rule are reached from here.
+PERSIST_ROOTS: dict = {
+    "diffusion_int8_attention.py": ("verdict", "_sdpa_incumbent"),
+    "diffusion_int8_attention_dispatch.py": ("_race_wins", "_incumbent_call", "original_dispatch"),
+}
 _PERSISTED: list = [None]
 WARM_TOKENS = 128
 
@@ -274,7 +279,13 @@ def _library_versions() -> dict:
 def persisted() -> Any:
     if _PERSISTED[0] is None:
         from .diffusion_probe_cache import Namespace
-        _PERSISTED[0] = Namespace("int8_attention", PERSIST_SOURCES, extra = _library_versions)
+        _PERSISTED[0] = Namespace(
+            "int8_attention",
+            PERSIST_SOURCES,
+            extra = _library_versions,
+            quant_sources = False,
+            roots = PERSIST_ROOTS,
+        )
     return _PERSISTED[0]
 
 
