@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { getHfEndpoint } from "@/lib/hf-endpoint";
+import { getHfEndpoint, getHubSource } from "@/lib/hf-endpoint";
 import { fetchHub } from "@/lib/hub-fetch";
 
 const NETWORK_STATUS_EVENT = "unsloth-network-status";
@@ -26,6 +26,7 @@ export type HubFailureKind =
   | "browser-offline"
   | "network-opaque"
   | "auth-rejected"
+  | "rate-limited"
   | "unknown";
 
 export interface HubFailure {
@@ -313,6 +314,33 @@ export function hubAuthFailure(
     message: `${hostLabel(origin)} refused the saved Hugging Face token. It may have expired or been revoked. Update or clear it in Settings, then try again.`,
     origin,
     status: 401,
+    retryable: true,
+  };
+}
+
+const HUB_RATE_LIMITED_RE = /\bstatus 429\b|\bHTTP 429\b|rate.?limit|too many requests/i;
+
+/** What an answered request was refused for: the SDK keeps only its text. */
+export function hubResponseFailure(
+  error: { message?: string | null },
+  origin: string | null = defaultHubOrigin(),
+): HubFailure | null {
+  const auth = hubAuthFailure(error, origin);
+  if (auth) {
+    return auth;
+  }
+  if (
+    getHubSource() === "modelscope" ||
+    !HUB_RATE_LIMITED_RE.test(error.message ?? "")
+  ) {
+    return null;
+  }
+  return {
+    kind: "rate-limited",
+    message:
+      "Hugging Face is limiting requests from this network. Wait a moment, then try again.",
+    origin,
+    status: 429,
     retryable: true,
   };
 }

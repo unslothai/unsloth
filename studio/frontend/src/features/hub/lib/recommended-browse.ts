@@ -18,6 +18,7 @@ export function matchesRecommendedBrowse(
   browsing = true,
   runsMlx = false,
   loadsCpuCheckpoints = false,
+  needsLikes = true,
 ): boolean {
   const runnable = runsRecommendedFormat(
     result,
@@ -27,8 +28,9 @@ export function matchesRecommendedBrowse(
   );
   return (
     (!browsing ||
-      ((resolveOwnerProviderLogo(ownerOf(result.id), repoOf(result.id)) !==
-        null ||
+      (((!needsLikes && result.isGguf) ||
+        resolveOwnerProviderLogo(ownerOf(result.id), repoOf(result.id)) !==
+          null ||
         recommendedLikes(result.likes) >= MIN_ICONLESS_MODEL_LIKES) &&
         hasRecommendedCheckpointLikes(result))) &&
     runnable

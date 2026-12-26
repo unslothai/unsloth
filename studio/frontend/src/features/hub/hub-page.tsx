@@ -93,7 +93,7 @@ import {
   hasModelSearchFilters,
   type ModelSearchFilters,
 } from "./lib/model-search-filters";
-import { npuLinkNeedsFormat } from "./lib/format-filters";
+import { npuLinkNeedsFormat, sortNeedsLikes } from "./lib/format-filters";
 import { ModelsToolbar } from "./catalog/models-toolbar";
 import { NpuCatalogList } from "./catalog/npu-catalog-list";
 import { NpuModelDetail } from "./catalog/npu-model-detail";
@@ -207,6 +207,7 @@ function matchesDiscoverFormat(
   quantFormats: readonly string[],
   runsMlx: boolean,
   loadsCpuCheckpoints: boolean,
+  needsLikes: boolean,
 ): boolean {
   if (format !== "recommended") {
     return matchesFormat(detectResultFormat(result), format);
@@ -218,6 +219,7 @@ function matchesDiscoverFormat(
     browsing,
     runsMlx,
     loadsCpuCheckpoints,
+    needsLikes,
   );
 }
 
@@ -1068,6 +1070,8 @@ export function ModelsPage() {
     isFeedMode && liveListChannel ? liveListChannel.sort : sortBy;
   const effectiveSort: HfSortKey =
     isDatasetMode && requestedSort === "fresh" ? "createdAt" : requestedSort;
+  // The feed and channel lists stay curated whatever their sort.
+  const needsLikes = mode !== "search" || sortNeedsLikes(effectiveSort);
   const effectiveDirection: HfSortDirection = isFeedMode ? "desc" : direction;
   const effectiveDiscoverFormat: ModelFormatFilter = deferredFormatFilter;
   const checkpointQuantFormats = gpu.checkpointQuantFormats;
@@ -1111,6 +1115,7 @@ export function ModelsPage() {
         quantFormats,
         servesMlx,
         loadsCpuCheckpoints,
+        needsLikes,
       );
   }, [
     effectiveDiscoverFormat,
@@ -1118,6 +1123,7 @@ export function ModelsPage() {
     quantFormatsKey,
     servesMlx,
     loadsCpuCheckpoints,
+    needsLikes,
   ]);
 
   const {
@@ -1294,6 +1300,7 @@ export function ModelsPage() {
           isDiffusionRow(row) ? diffusionQuantFormats : checkpointQuantFormats,
           servesMlx,
           loadsCpuCheckpoints,
+          needsLikes,
         ) &&
         (deferredCapabilityFilters.length === 0 ||
           deferredCapabilityFilters.some(
@@ -1320,6 +1327,7 @@ export function ModelsPage() {
     linkedAudioTask,
     activeChannel,
     fitOnDeviceOnly,
+    needsLikes,
   ]);
 
   const listRows = filteredDiscoverRows;

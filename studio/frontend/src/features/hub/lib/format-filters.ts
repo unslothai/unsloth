@@ -216,6 +216,11 @@ export function matchesRecommendedDiffusion(
 
 export const MIN_UNSLOTH_CHECKPOINT_LIKES = 10;
 
+/** A fresh upload has no likes yet, so under a date sort the likes floor would hide it. */
+export function sortNeedsLikes(sort: string): boolean {
+  return sort !== "createdAt" && sort !== "lastModified";
+}
+
 const MODELSCOPE_LIKES_WEIGHT = 8;
 
 export function recommendedLikes(likes: number | undefined): number {

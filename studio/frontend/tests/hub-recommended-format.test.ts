@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test from "node:test";
 
 import {
@@ -12,8 +13,14 @@ import {
   loadsOnTorchCpu,
   matchesRecommendedDiffusion,
   runsRecommendedFormat,
+  sortNeedsLikes,
 } from "../src/features/hub/lib/format-filters.ts";
 import { readSrcAsync } from "./helpers/kit.ts";
+
+register("./bundler-resolver.mjs", import.meta.url);
+const { matchesRecommendedBrowse } = await import(
+  "../src/features/hub/lib/recommended-browse.ts"
+);
 
 const gguf = { id: "unsloth/Qwen3.6-27B-GGUF", isGguf: true };
 const fp8 = { id: "unsloth/Qwen3.6-27B-FP8", isGguf: false };
@@ -133,6 +140,30 @@ test("image and video models skip the likes rules and list full-precision checkp
   );
 });
 
+test("Newest and Recently updated list every publisher's new GGUF under Recommended", async () => {
+  const browse = (row: { id: string; isGguf: boolean }, sort: string) =>
+    matchesRecommendedBrowse(
+      { ...row, downloads: 0, likes: 0 },
+      [],
+      true,
+      false,
+      true,
+      sortNeedsLikes(sort),
+    );
+  const fresh = { id: "someone/Fresh-4B-GGUF", isGguf: true };
+  for (const sort of ["createdAt", "lastModified"]) {
+    assert.equal(browse(fresh, sort), true, sort);
+    assert.equal(browse({ id: "someone/Fresh-4B", isGguf: false }, sort), false, sort);
+  }
+  for (const sort of ["fresh", "trendingScore", "downloads", "likes"]) {
+    assert.equal(browse(fresh, sort), false, sort);
+  }
+  assert.match(
+    await readSrcAsync("features/hub/hub-page.tsx"),
+    /const needsLikes = mode !== "search" \|\| sortNeedsLikes\(effectiveSort\);/,
+  );
+});
+
 test("the GGUF filter stays a plain format match", () => {
   assert.equal(matchesFormat("gguf", "gguf"), true);
   assert.equal(matchesFormat("safetensors", "gguf"), false);
@@ -143,16 +174,16 @@ test("the likes threshold only curates Recommended, and Recommended is the defau
   const page = await readSrcAsync("features/hub/hub-page.tsx");
   assert.match(
     page,
-    /if \(format !== "recommended"\) \{\s*return matchesFormat\(detectResultFormat\(result\), format\);\s*\}\s*if \(diffusion\) return matchesRecommendedDiffusion\(result, quantFormats\);\s*return matchesRecommendedBrowse\(\s*result,\s*quantFormats,\s*browsing,\s*runsMlx,\s*loadsCpuCheckpoints,?\s*\);/,
+    /if \(format !== "recommended"\) \{\s*return matchesFormat\(detectResultFormat\(result\), format\);\s*\}\s*if \(diffusion\) return matchesRecommendedDiffusion\(result, quantFormats\);\s*return matchesRecommendedBrowse\(\s*result,\s*quantFormats,\s*browsing,\s*runsMlx,\s*loadsCpuCheckpoints,\s*needsLikes,?\s*\);/,
   );
   assert.match(
     await readSrcAsync("features/hub/lib/recommended-browse.ts"),
-    /\(!browsing \|\|\s*\(\(resolveOwnerProviderLogo/,
+    /\(!browsing \|\|\s*\(\(\(!needsLikes && result\.isGguf\) \|\|\s*resolveOwnerProviderLogo/,
   );
   // The search's skip test follows the formats' contents: a system poll's new array must not restart it.
   assert.match(
     page,
-    /const quantFormatsKey = checkpointQuantFormats\.join\(","\);[\s\S]{0,600}\[\s*effectiveDiscoverFormat,\s*searchBrowsing,\s*quantFormatsKey,\s*servesMlx,\s*loadsCpuCheckpoints,?\s*\]/,
+    /const quantFormatsKey = checkpointQuantFormats\.join\(","\);[\s\S]{0,600}\[\s*effectiveDiscoverFormat,\s*searchBrowsing,\s*quantFormatsKey,\s*servesMlx,\s*loadsCpuCheckpoints,\s*needsLikes,?\s*\]/,
   );
   assert.match(
     page,
