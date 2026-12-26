@@ -34,7 +34,7 @@ function dragSaid(raw: Raw): string {
 
 const MODIFIER = /^([lr]?(ctrl|control|shift|alt)|(control|shift|alt|super)_[lr]|ctl|opt|option|cmd|command|super|win|windows|meta|os)$/i;
 
-// Modifiers in a click's `text` are held keys; server ignores other text.
+// Modifiers in a click's `text` are held keys; other text is ignored.
 function holding(raw: Raw): string {
   const held = text(raw.text).trim();
   const holds = given(raw.coordinate) && held !== "" && held.split("+").every((name) => MODIFIER.test(name));
@@ -154,7 +154,7 @@ const SAID = new Set([
   "display",
 ]);
 
-/** When false, show the raw call: approval must cover all that runs. */
+/** If false, show the raw call: approval must cover all that runs. */
 export function computerCallFullySaid(argsText: string | undefined): boolean {
   const raw = parseCall(argsText);
   if (!raw) return false;

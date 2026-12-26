@@ -5,7 +5,7 @@
 export const MEMORY_REFUSAL_HEADER = "X-Unsloth-Refusal";
 export const MEMORY_REFUSAL_KIND = "memory-estimate";
 
-/** Backend quotes this label in its refusal text; keep both identical. */
+/** Backend quotes this */
 export const ALLOW_OVERSIZED_LABEL = "Allow oversized generations";
 export const ALLOW_OVERSIZED_HINT =
   "Run a generation even when the memory check estimates it will not fit this GPU. Applies to the next generation, no reload needed. Sizes that fit with tiled VAE decoding already run without this. An oversized run can stop with an out-of-memory error, or on Windows spill into system RAM and slow the whole computer.";

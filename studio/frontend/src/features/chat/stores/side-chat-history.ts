@@ -31,7 +31,7 @@ type State = {
 
 const MAX_PER_CHAT = 10;
 const MAX_SESSIONS = 200;
-// localStorage only: about 5 million characters for the whole app.
+// localStorage only: about 5M characters for the whole app.
 const MAX_SAVED_CHARS = 1_000_000;
 const MAX_TOTAL_CHARS = 2_000_000;
 
@@ -163,7 +163,7 @@ const isWhole = ({ repo }: SideChatSession) =>
     ({ message }) => typeof message === "string",
   );
 
-// Photos overflow localStorage: messages in the database are stored as ids.
+// Photos overflow localStorage: store saved messages as ids.
 function withoutSaved(session: SideChatSession): SideChatSession {
   const repo = session.repo as Repo | undefined;
   const there = inDatabase.get(session.id)?.repo as Repo | undefined;
@@ -174,7 +174,7 @@ function withoutSaved(session: SideChatSession): SideChatSession {
   const messages = repo.messages.map((item) => {
     const { id } = item.message as Message;
     const saved = known.get(id);
-    // Compare content: a side chat opened from storage has new message objects.
+    // Loaded side chats have new message objects.
     const same =
       saved !== undefined &&
       (saved === item.message ||
@@ -365,7 +365,7 @@ async function save(): Promise<void> {
     if (entry && entry.session.repo === undefined)
       entry.session = { ...entry.session, repo: await readRepo(id) };
   }
-  // Only now: Undo may have been clicked during the reads.
+  // Only now: Undo may be clicked during the reads.
   const gone = deletedSideChats();
   try {
     if (gone.length > 0) await remove(gone);
@@ -385,7 +385,7 @@ async function save(): Promise<void> {
       if (saved) changed.push(id);
       else receiveSaved(await readSaved([id]), [id]);
     } catch {
-      // Storage full: these last this page; next save retries.
+      // Next save retries.
     }
   }
   if (changed.length > 0) channel?.postMessage(changed);
@@ -393,7 +393,7 @@ async function save(): Promise<void> {
 }
 
 async function load(): Promise<void> {
-  // Count turns, not one timeout: a busy page hears the database late.
+  // Not one timeout: a busy page hears the database late.
   let turns = OPEN_DATABASE_TURNS;
   const late = setInterval(() => {
     if (--turns === 0) void receiveLocal(false);
@@ -408,7 +408,7 @@ async function load(): Promise<void> {
     );
     connected = true;
   } catch {
-    // No database: side chats stay in localStorage.
+    // No database: use localStorage.
   }
   await receiveLocal(connected);
   clearInterval(late);
@@ -468,7 +468,7 @@ globalThis.addEventListener?.("pageshow", () => {
 });
 
 useSideChatHistory.subscribe((state, previous) => {
-  // Safari unmounts the page it leaves, which would release its tabs.
+  // Safari unmounts the page it leaves: keep its tabs.
   if (state.open === previous.open || leaving) return;
   try {
     globalThis.sessionStorage?.setItem(OPEN_KEY, JSON.stringify(state.open));

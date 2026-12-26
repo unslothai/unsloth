@@ -256,7 +256,6 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     scope: "image",
     aliases: ["unsloth/flux-3-image-klein-FP8"],
     pinToTop: true,
-    // Its GGUF row sits right under the Fast FP8 one, above Qwen-Image 2.1's rows.
     pinRowsTogether: true,
     artifacts: [
       bf16Pipeline("black-forest-labs/flux-3-image-klein", 18.92, {
@@ -478,7 +477,7 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     artifacts: [bf16Mirror("Alpha-VLLM/Lumina-Image-2.0", 11, { totalParams: 2609769152 })],
   },
   {
-    // bf16 only: the QuantStack GGUF was unpublished and has no vetted replacement.
+    // bf16 only: the QuantStack GGUF was unpublished.
     canonicalId: "hunyuanvideo-community/HunyuanImage-2.1-Diffusers",
     displayName: "HunyuanImage 2.1",
     description: "Text-to-image",
@@ -1351,7 +1350,7 @@ export interface DeviceBudget {
   /** Absent is unknown: streamed tiers aren't offered. */
   quantisedStreaming?: boolean;
   mediaCapabilitiesPending?: boolean;
-  /** Backend extra tiers by lowercase repo id; they only widen a row's own rule. */
+  /** By lowercase repo id; only widen a row's own rule. */
   extraOffloadFitTiers?: Readonly<Record<string, readonly OffloadFitTier[]>>;
 }
 
@@ -1415,7 +1414,7 @@ export function ggufFitIsComfortable(fit: GgufFitClass): boolean {
   return fit === "fits" || fit === "ram";
 }
 
-/** Image GGUF quants for CPU-only hosts and Macs, chosen for speed within ~0.05 LPIPS of BF16. */
+/** For CPU-only hosts and Macs: chosen for speed within ~0.05 LPIPS of BF16. */
 export const HOST_IMAGE_QUANT_LADDER: readonly string[] = ["Q6_K"];
 /** Q6_K is too lossy for these repos; lowercase keys. */
 export const HOST_IMAGE_QUANT_LADDER_BY_REPO: Readonly<Record<string, readonly string[]>> = {
@@ -1433,7 +1432,7 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
   variants: readonly T[],
   fitOf: (sizeBytes: number) => GgufFitClass,
   repoId?: string | null,
-  /** Memory of the card that draws through Vulkan; 0 when unread, undefined when none does. */
+  /** 0 when unread, undefined when no card draws through Vulkan. */
   vulkanCardGb?: number,
 ): T | null {
   const ladder =
@@ -1563,7 +1562,7 @@ function autoQuantTextEncoderSavingGb(artifact: ModelArtifact): number {
   return te ? Math.max(0, te.denseGb - te.quantisedGb) : 0;
 }
 
-/** Pre-quantised transformer and companions, with text encoder at auto-load size. */
+/** Transformer and companions, text encoder at auto-load size. */
 function residentSizeGb(
   group: CatalogGroup,
   artifact: ModelArtifact,

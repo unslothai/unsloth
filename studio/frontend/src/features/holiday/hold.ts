@@ -11,7 +11,6 @@ export function holidayHeld(): boolean {
   return heldAt !== undefined;
 }
 
-/** `now` (a performance.now() value) without the time spent held. */
 export function holidayTime(now: number = performance.now()): number {
   return Math.min(now, heldAt ?? now) - lost;
 }

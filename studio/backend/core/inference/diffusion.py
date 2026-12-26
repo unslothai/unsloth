@@ -650,6 +650,7 @@ from .diffusion_denoiser_prequant import (
     PIPELINE_SEED_DECLINED,
     denoiser_prequant_cached,
     denoiser_prequant_source,
+    hosted_int8_takes_lora_files,
     hosted_int8_takes_loras,
     pipeline_seed_supported,
     prequant_artifact_label,
@@ -9220,6 +9221,7 @@ class DiffusionBackend:
                 fast_accum = kwargs.get("transformer_quant_fast_accum"),
                 text_encoder_quant = te_quant_planned if te_prequant_files else None,
                 local_files_only = local_files_only,
+                hf_token = kwargs.get("hf_token"),
             )
             if local_files_only and pipeline_planned not in (None, PIPELINE_SEED_DECLINED):
                 # Offline: without cached released shards, suppressing the seed would leave nothing to assemble.
@@ -10185,6 +10187,7 @@ class DiffusionBackend:
                     fast_accum = kwargs.get("transformer_quant_fast_accum"),
                     text_encoder_quant = te_quant_planned,
                     local_files_only = bool(kwargs.get("local_files_only")),
+                    hf_token = kwargs.get("hf_token"),
                 )
                 if seeded not in (None, PIPELINE_SEED_DECLINED):
                     supplied.add("transformer")
@@ -10272,6 +10275,7 @@ class DiffusionBackend:
         fast_accum: Optional[bool] = None,
         text_encoder_quant: Optional[str] = None,
         local_files_only: bool = False,
+        hf_token: Optional[str] = None,
     ) -> Optional[str]:
         """None keeps the bf16 weights; PIPELINE_SEED_DECLINED marks an artifact-sized plan that would still offload."""
         try:
@@ -10306,7 +10310,7 @@ class DiffusionBackend:
                     if balanced:
                         return None
                     # ROCm seeds no torchao checkpoint; an explicit int8 RDNA pick still reads the hosted int8 file.
-                    return self._rocm_hosted_int8_seed(
+                    seed = self._rocm_hosted_int8_seed(
                         fam,
                         target,
                         raw = None if auto else raw,
@@ -10321,6 +10325,15 @@ class DiffusionBackend:
                         local_files_only = local_files_only,
                         text_encoder_quant = text_encoder_quant,
                     )
+                    if (
+                        seed == TQ_INT8
+                        and lora
+                        and not hosted_int8_takes_lora_files(
+                            fam, loras, hf_token, logger, local_files_only = local_files_only
+                        )
+                    ):
+                        return None
+                    return seed
                 uncompiled_auto = False
                 if (
                     _pipeline_quant_uncompilable_reason(
@@ -10427,6 +10440,9 @@ class DiffusionBackend:
                     scheme != TQ_INT8
                     or native_quant_scheme(target, scheme, family = getattr(fam, "name", None))
                     is not None
+                    or not hosted_int8_takes_lora_files(
+                        fam, loras, hf_token, logger, local_files_only = local_files_only
+                    )
                 ):
                     return None
                 # Under auto, an offloading rung yields to the next resident one; an explicit scheme is never swapped.
@@ -11452,11 +11468,16 @@ class DiffusionBackend:
                 repo_id = repo_id,
                 fast_accum = load_kwargs.get("transformer_quant_fast_accum"),
                 text_encoder_quant = te_quant_planned if te_files else None,
+                hf_token = hf_token,
             )
             if allow_device_probe
             else None
         )
         if h3_image:
+            from .diffusion_minimax_h3_image import other_adapter_kind_refusal
+            incompatible = incompatible or other_adapter_kind_refusal(
+                load_kwargs.get("loras"), getattr(fam, "name", None), hf_token
+            )
             pipeline_planned = self._h3_image_plan_with_loras(
                 fam, pipeline_planned, load_kwargs.get("loras"), hf_token
             )
@@ -17093,6 +17114,9 @@ class DiffusionBackend:
                 hf_token = hf_token,
                 cancel = cancel_event,
             )
+            from .diffusion_lora import lora_file_keys
+            for _name, path, _weight in baked:
+                h3i.refuse_other_adapter_kinds(Path(path).name, lora_file_keys(path))
         h3_te_bf16_auto = bool(te_bf16_auto) and te_quant_is_auto(text_encoder_quant_requested)
         te_scheme = h3i.h3_image_te_scheme(
             "none" if h3_te_bf16_auto else text_encoder_quant_requested
@@ -18659,6 +18683,7 @@ class DiffusionBackend:
                 repo_id = kwargs["repo_id"],
                 fast_accum = kwargs.get("transformer_quant_fast_accum"),
                 text_encoder_quant = None,
+                hf_token = kwargs.get("hf_token"),
             )
             with diffusion_device_scope(gpu_ordinal):
                 target = self._target_for_ordinal(fam, gpu_ordinal)

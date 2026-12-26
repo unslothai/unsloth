@@ -18,14 +18,16 @@ import type { ProviderCompactionContentPart } from "../types/api";
 import { type PriorPassTiming, readPriorPassTiming } from "./continued-timing.ts";
 import { providerCompactionPart } from "./provider-compaction.ts";
 
-/** Resuming a response that stopped early (`length`, `cancelled`, `interrupted`): the conversation is re-sent
- *  with the partial as the final assistant turn plus `continue_final_message`, so the prompt ends mid-sentence
- *  and the new text is appended to the partial. */
+/**
+ * Resuming a response that stopped early: re-sent with the partial as the final assistant turn
+ * plus `continue_final_message`, so new text is appended to the partial.
+ */
 
-/** Why a turn ended before the model was done. `context_window` is a `length` cut the same
- *  request can never fit into, hence its own reason. `empty` is a clean finish that produced
- *  nothing, which is a failure to report rather than an answer. `quote_cut` flags a
- *  possible mid-quote stop. `repeating` was ended by Studio: the model wrote the same text over and over. */
+/**
+ * `context_window`: a `length` cut the same request can never fit into. `empty`: a clean finish
+ * that produced nothing, reported as a failure. `quote_cut`: possible mid-quote stop. `repeating`:
+ * Studio ended a turn that repeated the same text.
+ */
 export type IncompleteReason =
   | "length"
   | "cancelled"
@@ -103,7 +105,7 @@ export function readIncompleteInfo(metadata: unknown): IncompleteInfo | null {
   return null;
 }
 
-/** `length` maps to a non-error status: the Continue bar already covers it. */
+/** Non-error `length`: the Continue bar already covers it. */
 const STATUS_REASON: Record<
   IncompleteReason,
   "cancelled" | "length" | "error"

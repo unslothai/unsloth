@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""With the vision tower in RAM, text keeps decode graphs and LoRA folding; later runs work. "meta"
-fakes RAM, CPU the GPU, so reading or moving a tower weight raises.
-"""
+"""RAM is "meta", GPU is CPU: reading a tower weight raises."""
 
 import os
 import sys
@@ -31,7 +29,7 @@ from transformers import AutoModelForImageTextToText, Trainer
 def small(monkeypatch):
     monkeypatch.setattr(MT, "_MIN_BYTES", 0)
     monkeypatch.setattr(MT, "_movable", lambda param: type(param) is torch.nn.Parameter)
-    # RAM towers wrap these process-wide: restore them for other test files.
+    # RAM towers wrap these process-wide.
     for owner, names in {
         Trainer: ["_move_model_to_device"],
         Accelerator: ["prepare_model"],
