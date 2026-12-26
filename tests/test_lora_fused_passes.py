@@ -266,7 +266,7 @@ def test_fused_eligibility_is_one_rule(monkeypatch):
     assert not ok(u8, [None, None, torch.float16], torch.bfloat16)
     assert not ok(dense(torch.float8_e4m3fn), torch.ones(1), torch.bfloat16)
     # The forwards ask with fp8: a product with one scale per row is summed with the LoRA term in float32.
-    fp8, per_row = dense(torch.float8_e4m3fn), torch.ones(8, 1)
+    fp8, per_row = dense(torch.float8_e4m3fn), torch.ones(4, 1)
     assert ok(fp8, per_row, torch.bfloat16, fp8 = True)
     assert not ok(fp8, per_row, torch.float32, fp8 = True)
     assert not ok(fp8, torch.ones(1), torch.bfloat16, fp8 = True)
