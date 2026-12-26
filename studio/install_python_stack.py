@@ -2304,21 +2304,6 @@ def _torch_requires_rocm_sdk() -> bool:
     return False
 
 
-def _detect_bnb_rocm_dll_ver() -> str | None:
-    import importlib.util
-
-    spec = importlib.util.find_spec("bitsandbytes")
-    if spec is None or not spec.submodule_search_locations:
-        return None
-    all_vers: list[str] = []
-    for pkg_dir in spec.submodule_search_locations:
-        for dll in glob.glob(os.path.join(pkg_dir, "libbitsandbytes_rocm*.dll")):
-            m = re.search(r"libbitsandbytes_rocm(\d+)\.dll", os.path.basename(dll))
-            if m:
-                all_vers.append(m.group(1))
-    return max(all_vers, key = lambda v: int(v)) if all_vers else None
-
-
 # Lets _ensure_rocm_torch drop a fresh generic bnb on gfx906 but keep a source build.
 _GFX906_BNB_ABSENT_BEFORE_BASE = False
 
@@ -2340,71 +2325,6 @@ def _bitsandbytes_installed() -> bool:
         )
     except Exception:
         return False
-
-
-_BNB_ROCM_SITECUSTOMIZE_BEGIN = "# BEGIN Unsloth BNB_ROCM_VERSION"
-_BNB_ROCM_SITECUSTOMIZE_END = "# END Unsloth BNB_ROCM_VERSION"
-_BNB_ROCM_VERSION_SOURCE_ENV = "UNSLOTH_BNB_ROCM_VERSION_SOURCE"
-_BNB_ROCM_VERSION_SOURCE_SITECUSTOMIZE = "sitecustomize"
-_BNB_ROCM_VERSION_SOURCE_DETECTED = "detected"
-
-
-def _persist_bnb_rocm_version(version: str) -> bool:
-    version = str(version).strip()
-    if not version:
-        return False
-
-    site_packages = sysconfig.get_path("purelib")
-    if not site_packages:
-        return False
-
-    sitecustomize_path = Path(site_packages) / "sitecustomize.py"
-    block = (
-        f"{_BNB_ROCM_SITECUSTOMIZE_BEGIN}\n"
-        "import os as _unsloth_os\n"
-        "_unsloth_existing_bnb_rocm = _unsloth_os.environ.get('BNB_ROCM_VERSION')\n"
-        f"_unsloth_os.environ.setdefault('BNB_ROCM_VERSION', {version!r})\n"
-        "if _unsloth_existing_bnb_rocm is None and "
-        f"_unsloth_os.environ.get('BNB_ROCM_VERSION') == {version!r}:\n"
-        "    _unsloth_os.environ.setdefault("
-        f"{_BNB_ROCM_VERSION_SOURCE_ENV!r}, "
-        f"{_BNB_ROCM_VERSION_SOURCE_SITECUSTOMIZE!r})\n"
-        "del _unsloth_existing_bnb_rocm\n"
-        f"{_BNB_ROCM_SITECUSTOMIZE_END}\n"
-    )
-
-    try:
-        sitecustomize_path.parent.mkdir(parents = True, exist_ok = True)
-        existing = (
-            sitecustomize_path.read_text(encoding = "utf-8") if sitecustomize_path.exists() else ""
-        )
-        # Strip all managed regions, even END-less ones from an interrupted write.
-        pattern = re.compile(
-            rf"{re.escape(_BNB_ROCM_SITECUSTOMIZE_BEGIN)}.*?"
-            rf"(?:{re.escape(_BNB_ROCM_SITECUSTOMIZE_END)}\n?|\Z)",
-            re.DOTALL,
-        )
-        remainder = pattern.sub("", existing)
-        separator = "" if not remainder or remainder.endswith("\n") else "\n"
-        updated = f"{remainder}{separator}{block}"
-        tmp_path = sitecustomize_path.with_name(
-            f"{sitecustomize_path.name}.unsloth-tmp{os.getpid()}"
-        )
-        try:
-            tmp_path.write_text(updated, encoding = "utf-8")
-            if sitecustomize_path.exists():
-                shutil.copymode(sitecustomize_path, tmp_path)
-            os.replace(tmp_path, sitecustomize_path)
-        finally:
-            tmp_path.unlink(missing_ok = True)
-    except (OSError, UnicodeDecodeError) as exc:
-        _safe_print(
-            f"   Warning: could not persist BNB_ROCM_VERSION={version} "
-            f"to {sitecustomize_path}: {exc}"
-        )
-        return False
-
-    return True
 
 
 def _rocm_torch_request_from_env() -> "bool | None":
@@ -3134,38 +3054,6 @@ def _first_set_visible_mask() -> "str | None":
 
 
 _rocm_windows_torch_installed: bool = False
-
-
-def _install_bnb_windows_rocm() -> bool:
-    if _bnb_rocm_install_is_current():
-        _safe_print(_dim("   bitsandbytes (AMD Windows) is already current -- keeping it"))
-    elif pip_install_try(
-        "bitsandbytes (AMD Windows)",
-        "--force-reinstall",
-        "--no-cache-dir",
-        "--no-deps",
-        _BNB_ROCM_PYPI_FALLBACK,
-        constrain = False,
-    ):
-        _record_bnb_rocm_provenance()
-    else:
-        return False
-    _env_ver = os.environ.get("BNB_ROCM_VERSION")
-    _env_is_persisted_default = (
-        os.environ.get(_BNB_ROCM_VERSION_SOURCE_ENV) == _BNB_ROCM_VERSION_SOURCE_SITECUSTOMIZE
-    )
-    _persist_detected_version = False
-    if _env_ver and not _env_is_persisted_default:
-        _ver = _env_ver
-    else:
-        _ver = _detect_bnb_rocm_dll_ver() or "72"
-        os.environ["BNB_ROCM_VERSION"] = _ver
-        os.environ[_BNB_ROCM_VERSION_SOURCE_ENV] = _BNB_ROCM_VERSION_SOURCE_DETECTED
-        _persist_detected_version = True
-    if _persist_detected_version:
-        _persist_bnb_rocm_version(_ver)
-    # Venv Scripts stays off PATH: its hipInfo.exe is unsigned and children would inherit it.
-    return True
 
 
 def _nvidia_smi_candidates() -> "list[str]":
@@ -4930,7 +4818,6 @@ def _ensure_rocm_torch() -> "bool | None":
                 )
         if _torch_ok:
             _rocm_windows_torch_installed = True
-            _install_bnb_windows_rocm()
             return
     if IS_MACOS:
         return
@@ -5023,12 +4910,8 @@ def _ensure_rocm_torch() -> "bool | None":
                     "later to retry ROCm."
                 )
                 return
+        # No bitsandbytes on Windows: unsloth/bnb_shim takes its place.
         _rocm_windows_torch_installed = True
-        if not _install_bnb_windows_rocm():
-            _safe_print(
-                "   Warning: AMD Windows bitsandbytes install failed; "
-                "ROCm torch is installed but bitsandbytes may need manual install"
-            )
         return
 
     if platform.machine().lower() not in {"x86_64", "amd64"}:
@@ -11167,7 +11050,7 @@ def install_python_stack() -> int:
     _hnsw_prebuilt_step()
 
     # 12. Patch metadata for single-env compatibility
-    _finalize_ran = _dd_ran or _patch_metadata_is_pending()
+    _finalize_ran = _dd_ran or _full_deps_requested() or _patch_metadata_is_pending()
     _progress("finalizing" if _finalize_ran else "finalizing (satisfied, skipped)")
     _record_step("patch-metadata", "ran" if _finalize_ran else "skipped")
     if _finalize_ran:

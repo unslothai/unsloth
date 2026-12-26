@@ -8,11 +8,14 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+import socket
+import subprocess
 import sys
 import textwrap
 import threading
 import zipfile
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -42,7 +45,7 @@ CATALOG = {
 # A stand-in for `flm serve`: answers /v1/models, echoes the model a chat named, then streams.
 FAKE_SERVE = textwrap.dedent(
     """
-    import json, sys
+    import json, socket, sys
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     args = sys.argv[1:]
     if "fail" in args[1]:
@@ -58,8 +61,13 @@ FAKE_SERVE = textwrap.dedent(
             body = ("data: " + json.dumps({"model": req["model"], "args": args}) + "\\n\\ndata: [DONE]\\n\\n").encode()
             self.send_response(200); self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    class Server(ThreadingHTTPServer):
+        def server_bind(self):
+            if "--share" in args and hasattr(socket, "SO_REUSEPORT"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            super().server_bind()
     print("serving", flush = True)
-    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+    Server(("127.0.0.1", port), H).serve_forever()
     """
 )
 
@@ -133,6 +141,91 @@ def test_flm_output_is_tagged_process_so_studio_drops_prompts_outside_a_load(cap
         ("Info", "Process"),
         ("Info", "FlmHost"),
     ]
+
+
+def test_a_load_never_adopts_another_process_on_flms_port(host, monkeypatch):
+    client, _, serving = host
+
+    class Squatter(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    squatter = ThreadingHTTPServer(("127.0.0.1", 0), Squatter)
+    threading.Thread(target = squatter.serve_forever, daemon = True).start()
+    monkeypatch.setattr(fh, "_free_port", lambda: squatter.server_port)
+    try:
+        reply = client.post("/v1/load", json = {"model_name": "qwen3-0.6b-FLM"})
+    finally:
+        squatter.shutdown()
+        squatter.server_close()
+    assert reply.status_code == 500, reply.text
+    assert "failed to start" in reply.text
+    assert serving.port is None
+
+
+def test_a_load_refuses_a_port_flm_shares_with_another_process(host, monkeypatch):
+    """Windows shares it through SO_REUSEADDR, which flm serve sets; SO_REUSEPORT does the same here."""
+    client, _, serving = host
+    monkeypatch.setattr(fh, "_PORTS_CAN_BE_SHARED", True)
+
+    class Squatter(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    class SharingServer(ThreadingHTTPServer):
+        def server_bind(self):
+            if hasattr(socket, "SO_REUSEPORT"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            super().server_bind()
+
+    squatter = SharingServer(("127.0.0.1", 0), Squatter)
+    threading.Thread(target = squatter.serve_forever, daemon = True).start()
+    monkeypatch.setattr(fh, "_free_port", lambda: squatter.server_port)
+    try:
+        reply = client.post(
+            "/v1/load", json = {"model_name": "qwen3-0.6b-FLM", "flm_args": "--share"}
+        )
+    finally:
+        squatter.shutdown()
+        squatter.server_close()
+    assert reply.status_code == 500, reply.text
+    assert f"process {os.getpid()} also listens" in reply.text
+    assert serving.port is None
+
+
+def test_the_ownership_check_imports_when_run_as_a_script(tmp_path):
+    """Studio starts flm_host.py by path, so only core/inference is importable at first."""
+    script = tmp_path / "probe.py"
+    script.write_text(
+        "import runpy, socket, subprocess, sys\n"
+        f"sys.path[0] = {str(Path(fh.__file__).parent)!r}\n"
+        f"m = runpy.run_path({fh.__file__!r}, run_name = 'probe')\n"
+        "s = socket.create_server(('127.0.0.1', 0))\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'input()'], stdin = subprocess.PIPE)\n"
+        "print('ours', m['_is_ours'](p, s.getsockname()[1]))\n"
+        "p.kill()\n"
+        "print('heavy', 'core.inference.llama_cpp' in sys.modules)\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    done = subprocess.run(
+        [sys.executable, str(script)], capture_output = True, text = True, env = env, timeout = 120
+    )
+    assert "ours False" in done.stdout, done.stdout + done.stderr
+    # That module is slow to import and large, and every NPU runtime would pay for it.
+    assert "heavy False" in done.stdout
+    assert "Could not load" not in done.stdout
 
 
 def test_the_key_is_required_except_for_live(host):
@@ -445,6 +538,82 @@ def test_lemonade_server_runs_a_py_stand_in_on_studios_python(tmp_path, monkeypa
     with pytest.raises(FileNotFoundError):
         server.start(timeout = 5)
     assert seen[0][:3] == [sys.executable, str(host), str(tmp_path / "c")]
+
+
+def _lemonade_on_flm_host(tmp_path):
+    """What Studio runs on Windows. Neither a start nor a health check runs flm itself."""
+    from core.inference.lemonade_server import LemonadeServer
+
+    npu = tmp_path / "cache" / "bin" / "flm" / "npu"
+    npu.mkdir(parents = True)
+    (npu / ("flm.exe" if sys.platform == "win32" else "flm")).write_text("")
+    return LemonadeServer(
+        Path(fh.__file__),
+        cache_dir = tmp_path / "cache",
+        config_dir = tmp_path / "config",
+        flm_model_dir = tmp_path / "flm",
+    )
+
+
+def test_a_start_on_flm_host_accepts_its_own_listener(tmp_path):
+    """A venv's python.exe on Windows starts a child, and that child is the listener."""
+    server = _lemonade_on_flm_host(tmp_path)
+    try:
+        server.start(timeout = 60)
+        assert server.request("GET", "/v1/health").json()["status"] == "ok"
+        assert httpx.get(f"{server.base_url}/v1/health", trust_env = False).status_code == 401
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "0.0.0.0"])
+def test_a_start_on_flm_host_leaves_a_taken_port(tmp_path, monkeypatch, address):
+    """On Windows the bind fails with 10048, or with 10013 under an exclusive wildcard listener."""
+    seen = []
+
+    class Squatter(BaseHTTPRequestHandler):
+        def parse_request(self):
+            seen.append(self.raw_requestline)
+            return super().parse_request()
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    class Holder(ThreadingHTTPServer):
+        allow_reuse_address = False
+
+        def server_bind(self):
+            if address == "0.0.0.0" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
+    holder = Holder((address, 0), Squatter)
+    threading.Thread(target = holder.serve_forever, daemon = True).start()
+    server = _lemonade_on_flm_host(tmp_path)
+    free_port, handed = server._find_free_port, []
+
+    def next_port():
+        handed.append(free_port() if handed else holder.server_port)
+        return handed[-1]
+
+    monkeypatch.setattr(server, "_find_free_port", next_port)
+    try:
+        server.start(timeout = 60)
+        assert len(handed) == 2 and server.port == handed[1] != holder.server_port
+        assert server.request("GET", "/v1/health").json()["status"] == "ok"
+        assert seen == []
+    finally:
+        server.close()
+        holder.shutdown()
+        holder.server_close()
 
 
 def test_the_output_relay_keeps_draining_when_printing_fails(monkeypatch):
