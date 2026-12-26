@@ -7,11 +7,12 @@ the fixture."""
 
 import os
 import sys
+import types
 
 import pytest
 
 _GONE = object()
-_CHANGES = {}  # path of a test file: [(put, name, value outside, value inside)]
+_CHANGES = {}  # path of a test file: [(index into _places(), name, value inside)]
 
 
 def _places():
@@ -30,9 +31,7 @@ def _places():
 
     def item(module, name):
         def put(key, value):
-            mapping = getattr(
-                module, name
-            )  # looked up again: importing unsloth replaces os.environ
+            mapping = getattr(module, name)  # importing unsloth replaces os.environ
             if value is _GONE:
                 mapping.pop(key, None)
             else:
@@ -75,14 +74,31 @@ def _ask_again():
             check.cache_clear()
 
 
+def _of_a_library(value):
+    """A submodule that got imported, or a patch by torch or unsloth: applied once per process, so it has to stay."""
+    if isinstance(value, types.ModuleType):
+        return value.__spec__ is not None
+    module = getattr(value, "__module__", None) or ""
+    return module.split(".")[0] in ("torch", "unsloth", "unsloth_zoo")
+
+
 def _difference(before, after):
     changes = []
-    for (old, _), (new, put) in zip(before, after):
+    for index, ((old, _), (new, _)) in enumerate(zip(before, after)):
         for key in old.keys() | new.keys():
             was, now = old.get(key, _GONE), new.get(key, _GONE)
-            if was is not now and (not isinstance(now, str) or was != now):
-                changes.append((put, key, was, now))
+            if was is now or (isinstance(now, str) and was == now) or _of_a_library(now):
+                continue
+            changes.append((index, key, now))
     return changes
+
+
+def _put_back(changes, outside):
+    for index, key, _ in changes:
+        values, put = outside[index]
+        put(key, values.get(key, _GONE))
+    if changes:
+        _ask_again()
 
 
 @pytest.hookimpl(hookwrapper = True)
@@ -97,10 +113,7 @@ def pytest_make_collect_report(collector):
     before, known = list(_places()), "torch._dynamo.config" in sys.modules
     yield
     changes = _CHANGES[str(collector.path)] = _difference(before, list(_places()))
-    for put, key, outside, _ in changes:
-        put(key, outside)
-    if changes:
-        _ask_again()
+    _put_back(changes, before)
     _compiler_as_outside(known)
 
 
@@ -108,13 +121,11 @@ def pytest_make_collect_report(collector):
 def _what_the_file_changed_while_loading(request):
     changes = _CHANGES.get(str(request.path), ())
     known = "torch._dynamo.config" in sys.modules
-    for put, key, _, inside in changes:
-        put(key, inside)
+    outside = list(_places()) if changes else ()
+    for index, key, inside in changes:
+        outside[index][1](key, inside)
     if changes:
         _ask_again()
     yield
-    for put, key, outside, _ in changes:
-        put(key, outside)
-    if changes:
-        _ask_again()
+    _put_back(changes, outside)
     _compiler_as_outside(known)
