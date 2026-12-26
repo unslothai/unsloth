@@ -42,7 +42,6 @@ export type ExternalReasoningCapabilities = {
   fallbackEffort?: ReasoningEffortLevel | null;
 };
 
-/** A fresh load starts at the model family's own effort default when the model offers it. */
 export function reasoningEffortOnLoad(
   previous: ExternalReasoningCapabilities["reasoningEffortLevels"][number],
   effortLevels: ExternalReasoningCapabilities["reasoningEffortLevels"],
@@ -109,7 +108,7 @@ function hasNoOffSwitch(state: ReasoningState): boolean {
   return state.reasoningStyle === "reasoning_effort" && !state.supportsReasoningOff;
 }
 
-/** With no off switch, saved "off" is ignored: sending no level means the launch line's, not the picker's. */
+/** With no off switch, a saved "off" is ignored. */
 export function reasoningIsOn(state: ReasoningState): boolean {
   return state.reasoningEnabled || hasNoOffSwitch(state);
 }
@@ -306,7 +305,6 @@ export function externalMaxOutputTokensAtWindow(
 ): number {
   const override = normalizeProviderMaxOutputTokens(connectionMaxOutputTokens);
   const documented = _documentedMaxOutputTokens(providerType, modelId);
-  // Hosted APIs may cap output below the window.
   const window =
     providerType != null && SERVER_WINDOW_BOUNDED_PROVIDERS.has(providerType)
       ? (servedWindow ?? resolveModelCatalogEntry(providerType, modelId)?.contextLength)
@@ -360,7 +358,6 @@ export function externalRequestMaxTokens(
   );
 }
 
-/** Guesses are unsafe as a budget: null unless published or overridden. */
 export function getGroundedExternalMaxOutputTokens(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
@@ -429,7 +426,7 @@ function _documentedMaxOutputTokens(
   return null;
 }
 
-/** Only lowers and persists; no provider means unknown, not the fallback cap. */
+/** Only lowers, and the result is persisted; no provider means unknown, not the fallback cap. */
 export function resolveExternalMaxTokensClamp(input: {
   settingsHydrated: boolean;
   hasActiveExternalProvider: boolean;
@@ -500,7 +497,7 @@ export function providerSupportsBuiltinWebFetch(
   return providerType === "anthropic";
 }
 
-/** Opus 5 / 4.8 only: Opus 4.7 errors on `speed`; 4.6 accepts it but runs at standard speed. */
+/** Opus 4.7 errors on `speed`; 4.6 accepts it but runs at standard speed. */
 const ANTHROPIC_FAST_MODE_MODEL_PREFIXES = [
   "claude-opus-5",
   "claude-opus-4-8",
@@ -711,7 +708,6 @@ function geminiImageModelAllowsGoogleSearch(modelId: string): boolean {
   );
 }
 
-/** Kimi thinking needs >= 16000. */
 const EXTERNAL_MIN_OUTPUT_TOKENS_BY_PROVIDER: Record<string, number> = {
   kimi: 16000,
 };
@@ -1264,7 +1260,7 @@ export function effectiveExternalReasoningProviderType(
 
 const OLLAMA_EFFORT_LEVELS = ["low", "medium", "high", "max"] as const;
 
-// Ollama errors on thinking requests for models lacking the "thinking" capability (#9649).
+// Ollama errors on thinking requests for models without that capability (#9649).
 function resolveProviderReasoning(
   normalizedProvider: string,
   modelId: string,
@@ -1443,7 +1439,6 @@ export function getExternalReasoningCapabilities(
   if (normalizedProvider === "openrouter" && !normalizedModel.startsWith("openrouter/")) {
     const catalog = catalogCapabilities(normalizedProvider, normalizedModel);
     if (catalog) return catalog;
-    // A saved dated slug can miss the live catalog, keyed by short id.
     if (OPENROUTER_MISTRAL_5.test(normalizedModel)) {
       return {
         supportsReasoning: true,
