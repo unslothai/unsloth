@@ -837,8 +837,7 @@ def fit_old_thoughts_first(
     cut_ones_too: bool = False,
     **kwargs,
 ):
-    """Fit as if earlier thoughts were absent; the oldest thoughts that still do not fit are left out.
-    ``thoughts_off`` in the truncation: the prompt fits only when it is sent without the switch."""
+    """``thoughts_off`` in the truncation: the prompt fits only without the switch."""
     count_tokens = kwargs["count_tokens"]
     window = kwargs["context_length"]
     target = prompt_budget(window, kwargs.get("max_tokens"))
@@ -930,8 +929,7 @@ def fit_old_thoughts_first(
         line = target + (window - target) // 4
         if truncation and not held:
             tags = _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in fitted)
-            # Nor are thoughts inside the text, or a running turn's before a notice or a continued answer:
-            # templates hide thoughts up to the last user message or the last answer without a call.
+            # Templates hide thoughts up to this border.
             border = max(
                 (
                     i

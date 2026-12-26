@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 """Adapted from HuggingFace Transformers modeling_attn_mask_utils.py (Copyright 2023 The HuggingFace Team, Apache License 2.0)."""
+# Local copy because transformers will drop the module: https://github.com/unslothai/unsloth/issues/6860
 
 from __future__ import annotations
 

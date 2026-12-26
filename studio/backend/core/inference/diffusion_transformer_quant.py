@@ -2512,6 +2512,13 @@ def _child_probe_entry(device: str, schemes: tuple[str, ...], out: Any) -> None:
     except Exception:  # noqa: BLE001
         pass
     _select_probe_card(device)
+    try:
+        import torch
+
+        from utils.rocm_blas_env import protect_torch_matmuls
+        protect_torch_matmuls(torch)
+    except Exception:  # noqa: BLE001 - the probes answer for a torch that does not load
+        pass
     table: dict[str, Optional[bool]] = {}
     for scheme in schemes:
         try:
