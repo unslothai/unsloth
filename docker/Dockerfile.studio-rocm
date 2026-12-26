@@ -83,11 +83,13 @@ ARG UNSLOTH_NOTEBOOKS_REF=main
 # carries an sshd program this image has no binary for.
 # UV_CACHE_DIR lives in the app dir: install.sh defaults it to
 # $UNSLOTH_STUDIO_HOME/cache/uv, which would fill a volume on the home with wheels.
+# UNSLOTH_DATA_RECIPES_PREFETCH=1 builds the Data Recipes packages in: a container may run offline.
 ENV UNSLOTH_STUDIO_HOME=/opt/unsloth-studio \
     UNSLOTH_STUDIO_APP=/opt/unsloth-studio-app \
     UNSLOTH_STUDIO_DOCUMENTS_HOME=/opt/unsloth-studio/documents \
     UNSLOTH_STUDIO_SKILLS_HOME=/opt/unsloth-studio/skills \
     UV_CACHE_DIR=/opt/unsloth-studio-app/uv-cache \
+    UNSLOTH_DATA_RECIPES_PREFETCH=1 \
     JUPYTER_PORT=8888 \
     UNSLOTH_STUDIO_PORT=8000 \
     UNSLOTH_ENABLE_SSHD=false \

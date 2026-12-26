@@ -13549,49 +13549,6 @@ def image_activation_verdict(
     return ImageActivationVerdict(ACTIVATION_REFUSE, message = message, **numbers)
 
 
-def image_activation_shortfall_message(
-    *,
-    device_memory: DeviceMemory,
-    width: Optional[int],
-    height: Optional[int],
-    batch_size: int = 1,
-    family: Optional[str] = None,
-    base_overhead_mib: int = DEFAULT_BASE_OVERHEAD_MIB,
-    source_driven: bool = False,
-    condition_pixels: int = 0,
-    vae_tile_side: Optional[int] = None,
-    vae_sliced: bool = False,
-    quadratic_attention: bool = False,
-    allow_oversized: bool = False,
-    calibrated_placement: bool = False,
-    controlnet: bool = False,
-    controlnet_mib: Optional[int] = None,
-    measured_activation: Optional["CalibratedImageActivation"] = None,
-    persistent_mib: int = 0,
-    conditioned_denoise_mib: Optional[int] = None,
-) -> Optional[str]:
-    return image_activation_verdict(
-        device_memory = device_memory,
-        width = width,
-        height = height,
-        batch_size = batch_size,
-        family = family,
-        base_overhead_mib = base_overhead_mib,
-        source_driven = source_driven,
-        condition_pixels = condition_pixels,
-        vae_tile_side = vae_tile_side,
-        vae_sliced = vae_sliced,
-        quadratic_attention = quadratic_attention,
-        allow_oversized = allow_oversized,
-        calibrated_placement = calibrated_placement,
-        controlnet = controlnet,
-        controlnet_mib = controlnet_mib,
-        measured_activation = measured_activation,
-        persistent_mib = persistent_mib,
-        conditioned_denoise_mib = conditioned_denoise_mib,
-    ).message
-
-
 def raise_on_image_activation_shortfall(
     *,
     device_memory: DeviceMemory,

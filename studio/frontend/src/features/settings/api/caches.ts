@@ -18,6 +18,7 @@ export const CACHE_KEYS = [
   "matplotlib",
   "vllm",
   "unsloth_compiled",
+  "mlx_diffusion",
   "hf_xet",
   "hf_assets",
   "hf_datasets",
