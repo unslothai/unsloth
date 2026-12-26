@@ -84,12 +84,15 @@ def apply(output: Any, reference: Any) -> Any:
     import numpy as np
     from PIL import Image
 
-    if output.mode != "RGB" or not _same_shape(output.size, reference.size):
+    picture = output
+    if output.mode == "RGBA" and output.getextrema()[3] == (255, 255):
+        picture = output.convert("RGB")
+    if picture.mode != "RGB" or not _same_shape(output.size, reference.size):
         return output
     reference = reference.convert("RGB")
     if reference.size != output.size:
         reference = reference.resize(output.size, Image.LANCZOS)
-    out = np.asarray(output, np.float32)
+    out = np.asarray(picture, np.float32)
     ref = np.asarray(reference, np.float32)
     changed = _blurred(np.abs(out - ref).mean(-1), BLUR) >= CHANGE_THRESHOLD
     if changed.all() or not changed.any():

@@ -157,6 +157,8 @@ def test_snapback_restores_only_what_barely_changed(monkeypatch):
         assert out.getpixel(spot) == source.getpixel(spot)
     r, g, b = out.getpixel((110, 110))
     assert r > 200 and g < 70 and b < 70
+    # Some providers send an alpha channel with nothing transparent in it.
+    assert image_snapback.apply(edited.convert("RGBA"), source).tobytes() == out.tobytes()
     everything = Image.new("RGB", (512, 512), (250, 240, 10))
     for untouched in (everything, Image.new("RGB", (512, 256)), source.convert("RGBA")):
         assert image_snapback.apply(untouched, source) is untouched
