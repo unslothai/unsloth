@@ -154,7 +154,7 @@ _H3_VIDEO = (
     (5376, 7168, False),
     (7168, 5376, False),
 )
-# (N, K, rows) a table does not decide: two RTX 4060 Ti disagreed (12 on one, Triton on the other), so the card races it
+# (N, K, rows) a table leaves to the card: one RTX 4060 Ti chose a CUTLASS tile there, another one the Triton kernel
 _LEFT_OPEN = {"geforce_rtx_4060_ti_16g_572b34b08e.json": {(5376, 7168, 16384)}}
 
 

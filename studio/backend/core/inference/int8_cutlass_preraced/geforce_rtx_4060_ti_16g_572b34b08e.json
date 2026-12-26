@@ -12,19 +12,19 @@
  "library": "1.0.2",
  "race": {
   "(28672, 5376, 'torch.float32', 'torch.bfloat16', False)": {
-   "16384": 5,
+   "16384": 12,
    "4096": 10,
-   "512": 6
+   "512": 3
   },
   "(5376, 14336, 'torch.float32', 'torch.bfloat16', False)": {
-   "16384": 5,
+   "16384": 12,
    "4096": 5,
    "512": 3
   },
   "(5376, 5120, 'torch.float32', 'torch.bfloat16', True)": {
    "16384": 5,
    "4096": 0,
-   "512": 6
+   "512": 2
   },
   "(5376, 7168, 'torch.float32', 'torch.bfloat16', False)": {
    "16384": "unseen",
@@ -40,6 +40,6 @@
  "race_code": "9b5ac5a50c6ba015be40",
  "rows": {},
  "source": {
-  "note": "Vast RTX 4060 Ti (165 W, driver 595.84), 2026-12-25: MiniMax-H3 video layer sizes raced with random weights, scripts/r18v_kit/kern.py; (5376, 7168) at 16384 rows left open: two cards of this model disagreed"
+  "note": "Two Vast RTX 4060 Ti (165 W, driver 595.84), 2026-12-25: MiniMax-H3 video layer sizes raced with random weights (scripts/r18v_kit/kern.py) and in a Studio load; where they chose differently: the choice timed within 0.8% of the fastest on the first and fastest on the second, for (5376, 5120) and (7168, 5376) at 4096 rows that of the first, (5376, 7168) at 16384 rows left open"
  }
 }
