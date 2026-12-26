@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_DIFFUSION_MPS_FP16=1 opt-in: Z-Image fp16 on MPS; plain fp16 NaNs, so overflow sites are
-power-of-two scaled, clamped and rescaled in bf16; patched per instance, never class-level"""
+"""UNSLOTH_DIFFUSION_MPS_FP16=1 opt-in: plain fp16 Z-Image NaNs on MPS, so overflow sites are scaled."""
 
 from __future__ import annotations
 

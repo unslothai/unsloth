@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2 / LTX-2.5 video-only LoRA training drops the audio stream: CPU only, bitwise against the full model."""
-
 from __future__ import annotations
 
 import inspect
@@ -15,7 +13,7 @@ from core.training import diffusion_dit_trainer as dit
 diffusers = pytest.importorskip("diffusers")
 LTX2 = getattr(diffusers, "LTX2VideoTransformer3DModel", None)
 
-# The LTX-2.5 transformer config (unsloth/LTX-2.5-FP8 transformer/config.json) shrunk to a few MB.
+# The unsloth/LTX-2.5-FP8 transformer config, shrunk.
 _CONF = {
     "activation_fn": "gelu-approximate",
     "attention_bias": True,
@@ -67,7 +65,7 @@ def _model(drop: bool):
     g = torch.Generator().manual_seed(1)
     with torch.no_grad():
         for p in m.parameters():
-            # nonzero everywhere: a zero-initialised gate or table would hide a leak of the audio stream
+            # Nonzero everywhere, since a zero-initialised gate or table would hide an audio leak.
             p.copy_(torch.randn(p.shape, generator = g) * 0.05)
     dropped = dit._ltx2_drop_audio_stream(m) if drop else 0
     m.requires_grad_(False)
@@ -125,7 +123,7 @@ def test_dropping_the_audio_stream_is_bitwise_on_video_pred_and_lora_grads(gradi
     assert ga.keys() == gb.keys() and len(ga) == 8 * _CONF["num_layers"] * 2
     assert all(ga[k].abs().sum() > 0 for k in ga)
     assert all(torch.equal(ga[k], gb[k]) for k in ga)
-    # the placeholder audio noise is still drawn, so the RNG stream after a step is unchanged
+    # The placeholder audio noise is still drawn, so the RNG stream is unchanged.
     assert torch.equal(ra, rb)
 
 
@@ -135,7 +133,6 @@ def test_every_block_loses_its_audio_and_cross_modal_weights():
     for block in lean.transformer_blocks:
         for name in names:
             assert not list(getattr(block, name).parameters())
-        # the video stream is untouched
         assert list(block.attn1.parameters()) and list(block.ff.parameters())
     assert not [
         n

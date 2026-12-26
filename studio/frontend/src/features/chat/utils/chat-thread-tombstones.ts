@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Reads accept both the legacy plain-string format and {id, deletedAt}. */
+/** Reads accept both legacy plain strings and {id, deletedAt}. */
 
 interface Tombstone {
   id: string;
@@ -89,13 +89,12 @@ export function markChatThreadDeleted(threadId: string): void {
   for (const listener of deletedListeners) listener([threadId], []);
 }
 
-/** `listener(threadIds, pairIds)` when chats are deleted, so state kept per chat elsewhere can go too. */
 export function onChatThreadsDeleted(listener: (threadIds: string[], pairIds: string[]) => void): () => void {
   deletedListeners.add(listener);
   return () => deletedListeners.delete(listener);
 }
 
-/** `quiet` hides the rows without telling listeners: a delete that can still fail and roll back. */
+/** `quiet` skips listeners, for a delete that can still fail and roll back. */
 export function markChatThreadsDeleted(threadIds: Iterable<string>, { quiet = false } = {}): void {
   const now = nowMs();
   const ids = [...threadIds];

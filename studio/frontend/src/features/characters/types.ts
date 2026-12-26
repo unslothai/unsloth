@@ -6,7 +6,7 @@ import type { ThinkingLevel } from "@/features/chat/thinking-levels";
 export type LorebookPosition = "before_char" | "after_char" | "at_depth";
 export type LorebookLogic = "and_any" | "not_all" | "not_any" | "and_all";
 
-// CCv2 character_book shape, kept snake_case as stored in cards.
+// CCv2 character_book shape, snake_case as stored.
 export interface LorebookEntry {
   id: string | number;
   keys: string[];
@@ -17,10 +17,10 @@ export interface LorebookEntry {
   constant: boolean;
   selective: boolean;
   case_sensitive: boolean;
-  /** V3: every key is a regex even without /slashes/. */
+  /** V3: keys are regexes even without /slashes/. */
   use_regex?: boolean;
   insertion_order: number;
-  /** CCv2: over the token budget, lower priority goes first. */
+  /** Over budget, lower priority goes first. */
   priority?: number;
   position: LorebookPosition;
   depth: number;
@@ -45,10 +45,8 @@ export interface DepthPrompt {
   role: "system" | "user" | "assistant";
 }
 
-/** Read-aloud voice per engine in Settings → Voice; an unset field uses that setting. */
 export interface CharacterVoice {
   engine?: "system" | "studio" | "custom";
-  /** A speech model of this install, loaded only when this character is first read aloud. */
   studioModel?: string;
   studioModelVariant?: string;
   studioVoiceId?: string;
@@ -86,7 +84,6 @@ export interface AssistantSettings {
 
 export interface CharacterModel {
   id: string;
-  /** A local GGUF's quant; unset matches any loaded quant of the repo. */
   variant?: string;
 }
 
@@ -98,7 +95,7 @@ export interface Character {
   scenario: string;
   firstMes: string;
   alternateGreetings: string[];
-  /** V3 greetings used only in a group; sent on a single read, not in the list. */
+  /** Absent from list responses. */
   groupOnlyGreetings?: string[];
   mesExample: string;
   systemPrompt: string;
@@ -153,12 +150,11 @@ export interface Persona {
 
 export type ReplyOrder = "natural" | "list" | "manual";
 
-/** How a character chat is laid out: the plain chat, the speaker's picture beside it, or a visual novel scene. */
 export type ChatView = "chat" | "stage" | "novel";
 
 export interface SceneSettings {
   scenario?: string;
-  /** Fields merge one by one on the server, so either can be missing. */
+  /** Server merges by field; either may be missing. */
   authorsNote?: { text?: string; depth?: number };
   replyOrder?: ReplyOrder;
   allowSelfReplies?: boolean;
@@ -188,7 +184,6 @@ export interface CharacterChatSummary {
   messageCount: number;
 }
 
-/** What a character chat message carries in `metadata.custom.roleplay`. */
 export type RoleplayMessageMeta =
   | { kind: "opening" }
   | { kind: "turn"; speakerId: string }
@@ -214,7 +209,6 @@ export interface AssistantTemplate {
   instructions: string;
 }
 
-/** A persona as a chat uses it: a stored persona, or the account's own name when there is none. */
 export interface ResolvedPersona {
   id: string | null;
   name: string;

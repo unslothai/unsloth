@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Unsloth's bitsandbytes stand-in, imported as `bitsandbytes` only when the real package is not
-installed or cannot load its native library (see unsloth/bnb_shim/__init__.py).
-
-It implements the 4-bit subset transformers, PEFT, accelerate and Unsloth use (Params4bit,
-Linear4bit, QuantState, quantize_4bit / dequantize_4bit, blockwise 8-bit quantization of the
-double-quant absmax) on Unsloth's Triton kernels, byte compatible with bitsandbytes checkpoints.
-LLM.int8 refuses."""
+"""Triton kernels used when the bitsandbytes package is missing or broken"""
 
 import torch
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The banner with the API key appears only after the model loads, so wait for it, not 30 polls."""
+"""The API key banner appears only after the model loads, so wait for it."""
 
 from __future__ import annotations
 
@@ -23,8 +23,7 @@ pytestmark = pytest.mark.skipif(
     reason = "the script needs bash, setsid and jq, as on the Linux runner",
 )
 
-# Healthy at once; banner BANNER_AFTER sleeps after the first health answer, or exit that
-# many sleeps after it without a banner when negative.
+# Banner comes BANNER_AFTER sleeps after the first healthy reply; negative exits without it.
 STANDIN_UNSLOTH = textwrap.dedent(
     f"""\
     #!{sys.executable}
@@ -84,7 +83,7 @@ STANDIN_UNSLOTH = textwrap.dedent(
     """
 )
 
-# Counts a call and returns: the script's `sleep 1` becomes one poll.
+# Each call counts the script's `sleep 1` as one poll.
 STANDIN_SLEEP = '#!/bin/sh\nprintf x >> "$SLEEP_COUNTER"\nexec /bin/sleep 0.01\n'
 
 
@@ -134,7 +133,7 @@ def _serve(
             timeout = 60,
         )
     finally:
-        # The script leaves the server running for later CI steps.
+        # The script leaves the server running.
         subprocess.run(["pkill", "-f", f"{bin_dir}/unsloth run "], capture_output = True)
     polls = len(counter.read_text()) if counter.exists() else 0
     healthy_at = tmp_path / "healthy_at"

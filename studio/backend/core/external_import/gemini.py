@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gemini CLI: ``<home>/.gemini/tmp/<project>/chats/session-*.jsonl`` (legacy ``.json``). A JSONL file is
-replayed in order: repeated ids replace, ``$rewindTo`` truncates, ``$set`` merges."""
-
 from __future__ import annotations
 
 import json
@@ -50,8 +47,7 @@ def _project_folders(home: Path) -> dict[str, str]:
 
 
 def _replay(path: Path) -> tuple[dict, list[dict], int, set[str]]:
-    """(meta, messages, rewrites, ids no rewrite touched): rewinds, removals and content patches
-    rewrite the tail, so a re-import replays everything past the untouched prefix."""
+    """Returns (meta, messages, rewrite count, ids no rewrite touched)."""
     if path.suffix == ".json":
         data = json.loads(path.read_text(encoding = "utf-8"))
         data = data if isinstance(data, dict) else {}

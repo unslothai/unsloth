@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""SDXL LoRA: the noisy latents and the v-target are computed in fp32, then cast (diffusers #15300)."""
+"""SDXL noisy latents and v-target are computed in fp32, then cast (diffusers #15300)."""
 
 from __future__ import annotations
 
@@ -56,7 +56,6 @@ def test_noise_and_velocity_match_fp64_at_ends_and_middle(dtype):
 
 
 def test_stock_bf16_scheduler_drops_the_noise_at_t0():
-    """Documents the defect the helper avoids: the scheduler in bf16 returns the clean latents at t=0."""
     scheduler = diffusers.DDPMScheduler(**SDXL_SCHEDULER)
     latents = torch.randn(1, 4, 8, 8).bfloat16()
     noise = torch.randn(1, 4, 8, 8).bfloat16()

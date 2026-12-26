@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for the System32 working-directory guards: elevated PowerShell starts in System32, so
-install.ps1 must leave C:\\Windows before spending minutes on PyTorch (it used to fail there only after the
-download, then roll back), and the CLI guard must name the folder and how to get out of it."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -27,7 +23,7 @@ CLI_INIT = REPO_ROOT / "unsloth_cli" / "__init__.py"
 
 
 def _load_guard_module():
-    """Load the guard by path: importing the package would drag in typer and every command."""
+    """Loaded by path: importing the package would drag in typer and every command."""
     path = REPO_ROOT / "unsloth_cli" / "_system_dir_guard.py"
     spec = importlib.util.spec_from_file_location("unsloth_cli_system_dir_guard", path)
     module = importlib.util.module_from_spec(spec)
@@ -43,7 +39,6 @@ def _install_ps1() -> str:
 
 
 def test_install_ps1_leaves_system_directory_before_installing():
-    """The guard must fire before winget/Python/uv/venv/PyTorch, not after the download."""
     src = _install_ps1()
     guard_idx = src.index("$InSystemDir = Test-UnderSystemRoot $CurrentDir")
     for marker in (
@@ -59,7 +54,6 @@ def test_install_ps1_leaves_system_directory_before_installing():
 
 
 def test_install_ps1_guard_covers_the_whole_windows_directory():
-    """%SystemRoot%, not just System32: SysWOW64 and WinSxS are equally unusable."""
     src = _install_ps1()
     idx = src.index("$SystemRootDir = if ($env:SystemRoot)")
     block = src[idx : idx + 2500]
@@ -87,7 +81,6 @@ def test_install_ps1_guard_relocates_and_keeps_relative_llama_cpp_dir():
 
 
 def test_install_ps1_guard_rejects_candidates_inside_the_windows_directory():
-    """SYSTEM's profile is C:\\Windows\\System32\\config\\systemprofile: relocating there fixes nothing."""
     src = _install_ps1()
     idx = src.index("$SafeDirCandidates = @(")
     block = src[idx : idx + 700]
@@ -97,7 +90,6 @@ def test_install_ps1_guard_rejects_candidates_inside_the_windows_directory():
 
 
 def test_install_ps1_guard_failure_message_is_actionable():
-    """With nowhere safe to go, say where the user is, why, and what to type."""
     src = _install_ps1()
     idx = src.index("[ERROR] Unsloth cannot be installed from $CurrentDir.")
     block = src[idx : src.index("\n        }\n", idx)]
@@ -113,7 +105,6 @@ def test_install_ps1_guard_failure_message_is_actionable():
 
 
 def _extract_helper() -> str:
-    """install.ps1's Test-UnderSystemRoot, verbatim, so the tests cannot drift from it."""
     src = _install_ps1()
     start = src.index("    function Test-UnderSystemRoot {")
     return src[start : src.index("\n    }\n", start) + len("\n    }\n")]
@@ -144,7 +135,6 @@ def test_install_ps1_under_system_root(path: str, expected: str):
         f"{_extract_helper()}"
         f"\"RESULT=$(Test-UnderSystemRoot '{path}')\"\n"
     )
-    # run_pwsh: a startup abort would read as the containment check answering wrongly.
     result = run_pwsh(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output = True,
@@ -189,7 +179,6 @@ def _run_relocation_block(
     with_llama_cpp_dir: str = "",
     studio_home: Path | None = None,
 ) -> subprocess.CompletedProcess:
-    """Run the relocation body on the host's own filesystem (no '\\' concatenation in it)."""
     script = (
         _PS_STUBS
         + f"$SystemRootDir = '{system_root}'\n"
@@ -203,7 +192,7 @@ def _run_relocation_block(
         + '\nWrite-Host "CWD:$((Get-Location).ProviderPath)"\n'
         + 'Write-Host "LLAMA:$WithLlamaCppDir"\n'
     )
-    # Repoint every home var, HOMEDRIVE/HOMEPATH too: PowerShell builds $HOME from that pair.
+    # PowerShell builds $HOME from HOMEDRIVE/HOMEPATH, so repoint those too.
     env = dict(os.environ)
     drive, tail = os.path.splitdrive(str(home_env))
     env.update(
@@ -217,7 +206,6 @@ def _run_relocation_block(
             "HOMEPATH": tail,
         }
     )
-    # run_pwsh: a pwsh killed by a signal is neither relocated nor Exit-InstallFailure.
     return run_pwsh(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output = True,
@@ -264,7 +252,6 @@ def test_relocation_block_leaves_a_fully_qualified_llama_cpp_dir_alone(tmp_path)
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
 def test_relocation_block_refuses_a_studio_home_under_the_system_root(tmp_path):
-    """$StudioHome stays under System32 when the CWD moves, so refuse instead of installing."""
     system_root = tmp_path / "Windows"
     current_dir = system_root / "System32"
     current_dir.mkdir(parents = True)
@@ -280,7 +267,6 @@ def test_relocation_block_refuses_a_studio_home_under_the_system_root(tmp_path):
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
 def test_relocation_block_allows_a_studio_home_beside_the_system_root(tmp_path):
-    """UNSLOTH_STUDIO_HOME=C:\\WindowsStudio is a supported absolute override, not a descendant."""
     system_root = tmp_path / "Windows"
     current_dir = system_root / "System32"
     current_dir.mkdir(parents = True)
@@ -300,7 +286,6 @@ def test_relocation_block_allows_a_studio_home_beside_the_system_root(tmp_path):
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
 def test_relocation_block_fails_fast_when_every_candidate_is_a_system_directory(tmp_path):
-    """A SYSTEM account's profile lives under System32, so nothing qualifies: fail before any install work."""
     system_root = tmp_path / "Windows"
     current_dir = system_root / "System32"
     current_dir.mkdir(parents = True)
@@ -314,13 +299,11 @@ def test_relocation_block_fails_fast_when_every_candidate_is_a_system_directory(
 
 
 def _expand_windows_user(value: str, environ: dict[str, str]) -> str:
-    """The real ntpath.expanduser, against the fake environment."""
     with mock.patch.dict(os.environ, environ, clear = True):
         return ntpath.expanduser(value)
 
 
 def _expand_windows_vars(value: str, environ: dict[str, str]) -> str:
-    """Use the real ntpath.expandvars; a reimplementation would test itself rather than the guard."""
     with mock.patch.dict(os.environ, environ, clear = True):
         return ntpath.expandvars(value)
 
@@ -343,7 +326,6 @@ def _guard_outcome(
     pass_syspath: bool = True,
     chdir_lands_in: str | None = None,
 ) -> tuple[str | None, str | None, list[str]]:
-    """Run the guard with ntpath semantics; returns (message, colour, chdir calls)."""
     real_windows_dirs = {
         ntpath.normcase(ntpath.join(directory, "System32")) for directory in windows_dirs
     }
@@ -353,7 +335,7 @@ def _guard_outcome(
     if environ_extra:
         environ.update(environ_extra)
 
-    # expanduser pinned: the real one reads the host's HOME; on Windows "~" is USERPROFILE.
+    # expanduser is pinned because the real one reads the host's HOME.
     fake_path = types.SimpleNamespace(
         normcase = ntpath.normcase,
         normpath = ntpath.normpath,
@@ -364,7 +346,7 @@ def _guard_outcome(
     )
 
     def _abspath(value):
-        """Windows keeps a current directory per drive; only it can resolve these."""
+        """Windows keeps a current directory per drive."""
         drive, tail = ntpath.splitdrive(value)
         base = (drive_cwd or {}).get(drive.upper())
         if base is None:
@@ -378,7 +360,6 @@ def _guard_outcome(
         chdir_calls.append(target)
         if chdir_error is not None:
             raise chdir_error
-        # A junction or in-tree profile: the call succeeds but cwd ends up elsewhere.
         current["cwd"] = (
             chdir_lands_in if chdir_lands_in is not None and target == _RELOCATED else target
         )
@@ -424,7 +405,6 @@ def _run_cli_guard(
     userprofile: str = r"C:\Users\me",
     public: str | None = None,
 ) -> tuple[str | None, int | None]:
-    """(message, exit code) for a hand-typed command, which is never relocated."""
     message, colour, _ = _guard_outcome(cwd, argv, userprofile, public)
     return message, 1 if colour == "red" else None
 
@@ -462,7 +442,6 @@ def test_cli_guard_message_names_the_folder_and_the_fix():
 
 
 def _cd_line(message: str, shell: str) -> str:
-    """The pasteable `cd ...` out of the recovery block, minus its `(shell)` label."""
     line = next(line for line in message.splitlines() if line.strip().endswith(f"({shell})"))
     return line.strip()[: -len(f"({shell})")].strip()
 
@@ -471,19 +450,17 @@ def _cd_line(message: str, shell: str) -> str:
     "profile_name",
     [
         "me",
-        "Jane Doe",  # space: `cd C:\Users\Jane Doe` binds 'Doe' as a second argument
+        "Jane Doe",  # space: unquoted, `cd` binds 'Doe' as a second argument
         "O'Brien",  # apostrophe: single quotes must be escaped by doubling
     ],
 )
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
 def test_cli_guard_cd_line_actually_runs_in_powershell(profile_name: str, tmp_path):
-    """The advertised cd line must quote the profile path: Set-Location takes one -Path."""
     profile = tmp_path / profile_name
     profile.mkdir()
     message, _ = _run_cli_guard(r"C:\Windows\System32", userprofile = str(profile))
     assert message is not None
     command = _cd_line(message, "PowerShell")
-    # run_pwsh: a startup crash must not be blamed on the advertised recovery command.
     result = run_pwsh(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", f"{command}; (Get-Location).Path"],
         capture_output = True,
@@ -496,8 +473,6 @@ def test_cli_guard_cd_line_actually_runs_in_powershell(profile_name: str, tmp_pa
 
 @pytest.mark.parametrize("profile_name", ["me", "Jane Doe", "O'Brien"])
 def test_cli_guard_cd_lines_are_quoted(profile_name: str):
-    """Both shells get a quoted path: cmd's double quotes cannot be broken out of (" is not
-    legal in a Windows path) and PowerShell's are verbatim, with '' escaping an apostrophe."""
     profile = "C:\\Users\\" + profile_name
     message, _ = _run_cli_guard(r"C:\Windows\System32", userprofile = profile)
     assert message is not None
@@ -506,7 +481,6 @@ def test_cli_guard_cd_lines_are_quoted(profile_name: str):
 
 
 def test_cli_guard_skips_a_system_account_home():
-    """SYSTEM's USERPROFILE is under System32, so the cd would land back in the guard."""
     message, code = _run_cli_guard(
         r"C:\Windows\System32",
         userprofile = r"C:\Windows\System32\config\systemprofile",
@@ -540,7 +514,7 @@ def test_cli_guard_message_repeats_the_actual_command():
     ), "the retry line must reproduce the invoked command, re-quoting arguments with spaces"
 
 
-# HKCU Run values carry no cwd, so Desktop and its CLI children start in System32; move out.
+# HKCU Run values carry no cwd, so Desktop and its CLI children start in System32.
 _RELOCATED = r"C:\Users\me\.unsloth"
 
 
@@ -564,7 +538,7 @@ def test_cli_guard_relocates_a_desktop_managed_command(argv: list[str]):
 
 
 def test_cli_guard_lands_where_the_desktop_puts_its_children():
-    """process.rs pins ~/.unsloth; if the halves disagree, cwd-relative ./models scans differ."""
+    """process.rs pins ~/.unsloth; the guard must match it."""
     _, _, chdir_calls = _guard_outcome(
         r"C:\Windows\System32", argv = ["unsloth", "studio", "--api-only"]
     )
@@ -572,7 +546,6 @@ def test_cli_guard_lands_where_the_desktop_puts_its_children():
 
 
 def test_cli_guard_relocates_when_the_desktop_marks_the_child():
-    """Newer desktop builds set the marker for command shapes the argv rules miss."""
     message, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         argv = ["unsloth", "studio", "desktop-handshake", "--json"],
@@ -592,7 +565,6 @@ def test_cli_guard_relocates_when_the_desktop_marks_the_child():
     ],
 )
 def test_cli_guard_marker_does_not_authorise_a_command_carrying_a_path(rest: list[str]):
-    """The marker is inherited downstream, so it must not authorise commands that take a path."""
     _, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         argv = ["unsloth", "studio", *rest],
@@ -608,14 +580,13 @@ def test_cli_guard_marker_does_not_authorise_a_command_carrying_a_path(rest: lis
         ["unsloth", "export", "--output", "out"],
         ["unsloth", "studio", "setup"],
         ["unsloth", "start", "claude"],
-        # `studio run` takes --api-only and user paths, so it is not the desktop's backend launch.
+        # `studio run` takes user paths, so --api-only does not make it the desktop backend.
         ["unsloth", "studio", "run", "--model", "./local.gguf", "--api-only"],
         ["unsloth", "studio", "run", "--api-only"],
         ["unsloth", "run", "--api-only"],
     ],
 )
 def test_cli_guard_still_refuses_commands_that_take_relative_paths(argv: list[str]):
-    """Relocating these would silently resolve the user's own relative paths elsewhere."""
     message, colour, chdir_calls = _guard_outcome(r"C:\Windows\System32", argv = argv)
     assert colour == "red"
     assert chdir_calls == [], "a user command must never be moved out from under its paths"
@@ -643,7 +614,6 @@ def test_cli_guard_fails_closed_when_the_chdir_fails():
 
 
 def test_cli_guard_fails_closed_when_the_work_dir_cannot_be_created():
-    """Unsloth has to write under the home anyway, and the Rust half stops here too."""
     _, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         argv = ["unsloth", "studio", "--api-only"],
@@ -654,7 +624,6 @@ def test_cli_guard_fails_closed_when_the_work_dir_cannot_be_created():
 
 
 def test_cli_guard_never_relocates_into_the_public_profile():
-    """SYSTEM or service profiles must not send caches or outputs to a folder others can write."""
     _, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         argv = ["unsloth", "studio", "--api-only"],
@@ -666,7 +635,6 @@ def test_cli_guard_never_relocates_into_the_public_profile():
 
 
 def test_cli_guard_still_suggests_the_public_profile_to_a_person():
-    """It is a fine folder to type by hand, just not one to be moved into silently."""
     message, colour, _ = _guard_outcome(
         r"C:\Windows\System32",
         argv = ["unsloth", "train"],
@@ -680,7 +648,6 @@ def test_cli_guard_still_suggests_the_public_profile_to_a_person():
 
 @pytest.mark.parametrize("home", [".", r"..\Users\me", r"C:Users\me"])
 def test_cli_guard_rejects_a_home_that_is_not_rooted(home: str):
-    """A relative home resolves against the folder being escaped."""
     _, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         argv = ["unsloth", "studio", "--api-only"],
@@ -691,7 +658,6 @@ def test_cli_guard_rejects_a_home_that_is_not_rooted(home: str):
 
 
 def test_cli_guard_sees_through_an_extended_length_path():
-    r"""\\?\C:\Windows\System32 is the same folder spelled the long way."""
     _, colour, _ = _guard_outcome(r"\\?\C:\Windows\System32", argv = ["unsloth", "train"])
     assert colour == "red"
 
@@ -710,7 +676,6 @@ def test_cli_guard_only_relocates_the_exact_desktop_argv(argv: list[str]):
 
 
 def test_cli_guard_marker_does_not_cover_path_taking_commands():
-    """The marker is inherited by all backend children, so it only authorises studio commands."""
     _, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         argv = ["unsloth", "train", "--dataset", ".\\data.json"],
@@ -730,13 +695,11 @@ def test_cli_guard_fails_closed_when_every_home_is_a_system_directory():
     assert colour == "red"
     assert chdir_calls == []
     assert message is not None
-    # Read in the desktop's logs, so it must not tell the reader to cd or say "Run as administrator".
+    # This message is read in the desktop's logs, so it must not give shell advice.
     assert "Run as administrator" not in message
 
 
 def test_cli_guard_reports_a_deleted_working_directory_for_what_it_is():
-    """getcwd() itself raises if the launch directory was removed; that used to be an
-    uncaught traceback, and it must not be described as a Windows system folder."""
     message, colour, chdir_calls = _guard_outcome(
         None,
         argv = ["unsloth", "studio", "--api-only"],
@@ -761,7 +724,6 @@ def test_cli_guard_finds_the_real_windows_folder_past_a_shadowed_windir():
 
 
 def test_cli_guard_ignores_a_windir_that_holds_no_system32():
-    """A WINDIR without System32 must not turn the user's project folders into system folders."""
     message, colour, _ = _guard_outcome(
         r"C:\Users\me\projects\llm",
         argv = ["unsloth", "train"],
@@ -772,7 +734,6 @@ def test_cli_guard_ignores_a_windir_that_holds_no_system32():
 
 
 def test_cli_guard_keeps_working_when_nothing_looks_like_windows():
-    """Without a System32 candidate, fall back to SystemRoot rather than the settable value."""
     _, colour, _ = _guard_outcome(
         r"E:\Windows\System32",
         argv = ["unsloth", "train"],
@@ -783,7 +744,6 @@ def test_cli_guard_keeps_working_when_nothing_looks_like_windows():
 
 
 def test_cli_guard_pins_a_relative_studio_home_before_moving():
-    """Path.resolve() anchors relative values to the cwd, so pin them before the move."""
     environ_out: dict[str, str] = {}
     _, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
@@ -812,7 +772,6 @@ def test_cli_guard_pins_every_relative_path_override(name: str):
 
 
 def test_cli_guard_does_not_recreate_a_profile_that_is_not_mounted():
-    """A profile not yet mounted has a writable parent: makedirs would create an empty shadow."""
     _, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         argv = ["unsloth", "studio", "--api-only"],
@@ -822,7 +781,6 @@ def test_cli_guard_does_not_recreate_a_profile_that_is_not_mounted():
 
 
 def test_cli_guard_never_relocates_into_the_public_profile_from_userprofile():
-    """The public profile is world-writable, so it is no place for caches, scans or outputs."""
     public = r"C:\Users\Public"
     _, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
@@ -835,7 +793,6 @@ def test_cli_guard_never_relocates_into_the_public_profile_from_userprofile():
 
 @pytest.mark.parametrize("public", [r"C:\Users\Public", r"c:\users\public\\"])
 def test_safe_user_dir_rejects_the_public_profile_from_either_candidate(public: str):
-    """Refusal follows the folder, not its variable, so ~ resolving there is refused as well."""
     environ = {"USERPROFILE": r"C:\Windows\System32\config\systemprofile", "PUBLIC": public}
     chosen = _system_dir_guard.safe_user_dir(
         environ,
@@ -859,8 +816,6 @@ def test_safe_user_dir_rejects_the_public_profile_from_either_candidate(public: 
 
 
 def test_cli_guard_pins_the_local_checkout_update_reads():
-    """`studio update` relocates, and commands/studio.py resolves a relative
-    STUDIO_LOCAL_REPO against the working directory, so it has to be pinned."""
     environ_out: dict[str, str] = {}
     _, colour, _ = _guard_outcome(
         r"C:\Windows\System32",
@@ -890,13 +845,11 @@ def test_cli_guard_pins_the_local_checkout_update_reads():
     ],
 )
 def test_only_a_value_naming_one_folder_counts_as_fully_qualified(value: str, qualified: bool):
-    """isabs() flipped at Python 3.13 for a leading separator, so it cannot decide the folder."""
+    """isabs() changed in Python 3.13 for a leading separator."""
     assert _system_dir_guard._is_fully_qualified(value, ntpath) is qualified
 
 
 def test_cli_guard_resolves_a_root_relative_override_through_the_os():
-    r"""A single leading separator takes the drive of the current directory, so
-    moving to a profile on another drive would move the folder with it."""
     environ_out: dict[str, str] = {}
     _, colour, _ = _guard_outcome(
         r"C:\Windows\System32",
@@ -910,7 +863,6 @@ def test_cli_guard_resolves_a_root_relative_override_through_the_os():
 
 
 def test_cli_guard_anchors_each_entry_of_a_path_list():
-    """One relative entry decides what the whole allowlist authorises."""
     environ_out: dict[str, str] = {}
     _, colour, _ = _guard_outcome(
         r"C:\Windows\System32",
@@ -929,8 +881,6 @@ def test_cli_guard_anchors_each_entry_of_a_path_list():
     [r"\\?\UNC\server\profiles\me", r"\\?\unc\server\profiles\me"],
 )
 def test_cli_guard_accepts_an_extended_unc_profile_in_either_case(profile: str):
-    r"""The object manager is case-insensitive, so reading \\?\unc\ as a relative
-    name would reject a profile Windows itself resolves."""
     chosen = _system_dir_guard.safe_user_dir(
         {"USERPROFILE": profile},
         [r"C:\Windows"],
@@ -942,7 +892,6 @@ def test_cli_guard_accepts_an_extended_unc_profile_in_either_case(profile: str):
 
 
 def test_cli_guard_resolves_a_drive_relative_override_through_the_os():
-    """D:cache means drive D's current directory, so Windows must resolve it before the move."""
     environ_out: dict[str, str] = {}
     _, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
@@ -956,7 +905,6 @@ def test_cli_guard_resolves_a_drive_relative_override_through_the_os():
 
 
 def test_cli_guard_refuses_to_move_when_a_drive_relative_override_cannot_be_resolved():
-    """Moving anyway would silently retarget a drive-relative override; fail closed instead."""
     _, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         argv = ["unsloth", "studio", "--api-only"],
@@ -967,9 +915,6 @@ def test_cli_guard_refuses_to_move_when_a_drive_relative_override_cannot_be_reso
 
 
 def test_cli_guard_pins_every_storage_root_override_studio_reads():
-    """storage_roots.py owns the Unsloth folders, and each of its overrides is a
-    plain user-supplied path, so a relative one must be pinned before the move.
-    Reading them from the module keeps the guard honest as roots are added."""
     storage_roots = REPO_ROOT / "studio" / "backend" / "utils" / "paths" / "storage_roots.py"
     source = storage_roots.read_text(encoding = "utf-8")
     overrides = set(re.findall(r'environ\.get\(\s*"(UNSLOTH_[A-Z_]*(?:HOME|PATH|DIR))"', source))
@@ -982,7 +927,6 @@ def test_cli_guard_pins_every_storage_root_override_studio_reads():
 
 @pytest.mark.parametrize("value", [r"C:\elsewhere\custom", r"\\server\share\c"])
 def test_cli_guard_leaves_an_already_anchored_override_alone(value: str):
-    """An absolute or UNC value does not depend on the working directory."""
     environ_out: dict[str, str] = {}
     _guard_outcome(
         r"C:\Windows\System32",
@@ -994,7 +938,6 @@ def test_cli_guard_leaves_an_already_anchored_override_alone(value: str):
 
 
 def test_cli_guard_does_not_touch_overrides_when_it_refuses():
-    """No move, nothing to pin: the command runs where the caller left it."""
     environ_out: dict[str, str] = {}
     _, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
@@ -1018,8 +961,7 @@ def test_cli_guard_does_nothing_off_windows():
 
 
 def test_cli_guard_runs_before_the_command_modules_are_imported():
-    """unsloth_cli.commands.studio resolves STUDIO_HOME at import time, so a chdir in
-    the callback would come too late for a relative UNSLOTH_STUDIO_HOME."""
+    """studio resolves STUDIO_HOME at import time, so a chdir in the callback is too late."""
     source = CLI_INIT.read_text(encoding = "utf-8")
     guard_call = source.index("_check_working_directory(_sys.argv[1:]")
     first_command_import = source.index("from unsloth_cli.commands.")
@@ -1028,17 +970,13 @@ def test_cli_guard_runs_before_the_command_modules_are_imported():
 
 
 def test_cli_callback_exits_only_on_a_fatal_outcome():
-    """The callback must key the exit on the guard's own fatal flag, not on the colour."""
     source = CLI_INIT.read_text(encoding = "utf-8")
     assert "_message, _colour, _fatal = _guard" in source
     assert "if _fatal:\n        raise typer.Exit(code = 1)" in source
 
 
 def test_cli_guard_leaves_values_the_working_directory_does_not_resolve():
-    r"""Two readers in the tree take these as something other than a path, so
-    anchoring one would change its meaning instead of preserving it: MLX_HOSTFILE
-    holds either a filename or the host list itself, and a bare on/off token is
-    ignored by the pre-quant allowlist precisely so there is no "allow all" mode."""
+    r"""MLX_HOSTFILE may hold the host list itself, and on/off tokens are not paths."""
     environ_out: dict[str, str] = {}
     values = {
         "MLX_HOSTFILE": '[{"ssh": "node0"}]',
@@ -1056,10 +994,7 @@ def test_cli_guard_leaves_values_the_working_directory_does_not_resolve():
 
 
 def test_cli_guard_expands_a_cache_override_before_deciding():
-    r"""huggingface_hub expands %LOCALAPPDATA% in HF_HOME and Unsloth's own
-    hf_cache_settings does not, so leaving the value as written sends the two
-    readers to different folders once the process moves. Expanding here settles
-    it; a variable this machine does not set stays literal and is anchored."""
+    r"""huggingface_hub expands %VAR% in HF_HOME but hf_cache_settings does not."""
     environ_out: dict[str, str] = {}
     _message, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
@@ -1077,9 +1012,6 @@ def test_cli_guard_expands_a_cache_override_before_deciding():
 
 
 def test_cli_guard_refuses_a_path_attached_to_its_own_option():
-    r"""`--frontend=.\dist` carries a path inside the option token, so a marked
-    grandchild running it must be refused rather than moved: relocating would
-    silently rebase that path under the profile."""
     _message, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         ["unsloth", "studio", r"--frontend=.\dist"],
@@ -1089,9 +1021,7 @@ def test_cli_guard_refuses_a_path_attached_to_its_own_option():
 
 
 def test_cli_guard_refuses_a_root_relative_system_profile():
-    r"""SYSTEM's profile spelled without a drive still names SYSTEM's profile, and
-    it compares equal to no drive-qualified Windows root, so a rooted-only test
-    would send the caller back into the folder it is leaving."""
+    r"""A drive-less SYSTEM profile equals no drive-qualified Windows root."""
     _message, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         ["unsloth", "studio", "--api-only"],
@@ -1101,15 +1031,13 @@ def test_cli_guard_refuses_a_root_relative_system_profile():
 
 
 def test_cli_guard_anchors_relative_import_roots_before_it_moves():
-    r"""PYTHONPATH entries reach sys.path as written and are resolved on every
-    import, so a move would let whatever sits in ~/.unsloth shadow them."""
     environ_out: dict[str, str] = {}
     syspath = [
         r"C:\Python\Lib",
         "lib",
         "",
         r".\plugins",
-        # setuptools' editable path-hook sentinel: accepted by exact string, names no directory.
+        # setuptools' editable path-hook sentinel names no directory.
         "__editable__.unsloth-2026.8.15.finder.__path_hook__",
         "modules.zip",
     ]
@@ -1126,7 +1054,7 @@ def test_cli_guard_anchors_relative_import_roots_before_it_moves():
     assert syspath == [
         r"C:\Python\Lib",
         r"C:\Windows\System32\lib",
-        # An empty entry means the working directory, which is about to change.
+        # An empty entry means the working directory.
         r"C:\Windows\System32",
         # join, not normpath: the same spelling the environment pinning uses.
         r"C:\Windows\System32\.\plugins",
@@ -1136,11 +1064,6 @@ def test_cli_guard_anchors_relative_import_roots_before_it_moves():
 
 
 def test_cli_guard_writes_back_only_an_expansion_the_reader_agrees_with():
-    r"""Every reader expands once, so the guard expands once and writes the result
-    back only when expanding it again would change nothing. When one pass still
-    names one folder the value is left alone; when it does not, the folder depends
-    on where the process is standing, so the move is refused rather than taken
-    with the value silently following it."""
     environ_out: dict[str, str] = {}
     _message, colour, _chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
@@ -1148,7 +1071,7 @@ def test_cli_guard_writes_back_only_an_expansion_the_reader_agrees_with():
         environ_extra = {
             "LOCALAPPDATA": r"C:\Users\me\AppData\Local",
             "HF_HUB_CACHE": r"%LOCALAPPDATA%\hub",
-            # A second-pass reference that already names a drive means the same folder from anywhere.
+            # A second-pass reference already naming a drive means the same folder from anywhere.
             "HF_ASSETS_CACHE": r"C:\cache\%UNSET%\assets",
         },
         environ_out = environ_out,
@@ -1159,10 +1082,6 @@ def test_cli_guard_writes_back_only_an_expansion_the_reader_agrees_with():
 
 
 def test_cli_guard_refuses_to_move_under_an_expansion_that_stays_relative():
-    r"""A nested reference, an escaped %%NAME%% and a self-reference all leave one
-    pass holding another reference, and the reader resolves what it gets against
-    the working directory. Moving would take the value with it, so each of these
-    refuses instead, naming the setting that could not be preserved."""
     for name, value, extra in (
         ("HF_ASSETS_CACHE", r"%NESTED%\assets", {"NESTED": r"%USERPROFILE%\AppData\Local"}),
         ("XDG_CACHE_HOME", r"%%USERPROFILE%%\xdg", {}),
@@ -1182,9 +1101,6 @@ def test_cli_guard_refuses_to_move_under_an_expansion_that_stays_relative():
 
 
 def test_cli_guard_refuses_a_value_that_would_not_fit_in_the_environment():
-    r"""A scalar that was already near the 32767-character limit crosses it once
-    it names its folder in full, and a variable Windows will not accept is a
-    failure to report here rather than in the next process."""
     # Lower the limit instead: Windows will not store 32767 characters in os.environ.
     with mock.patch.object(_system_dir_guard, "_WINDOWS_ENV_VALUE_LIMIT", 64):
         message, colour, chdir_calls = _guard_outcome(
@@ -1198,9 +1114,6 @@ def test_cli_guard_refuses_a_value_that_would_not_fit_in_the_environment():
 
 
 def test_cli_guard_refuses_a_list_that_would_not_fit_in_the_environment():
-    r"""Windows caps a variable at 32767 characters, and a list of relative
-    entries can cross that once each names its folder in full. Reporting it here
-    names the setting; discovering it when the next process starts does not."""
     entries = ";".join(["entry"] * 3)
     with mock.patch.object(_system_dir_guard, "_WINDOWS_ENV_VALUE_LIMIT", 64):
         message, colour, chdir_calls = _guard_outcome(
@@ -1214,15 +1127,12 @@ def test_cli_guard_refuses_a_list_that_would_not_fit_in_the_environment():
 
 
 def test_cli_guard_never_refuses_an_update_over_the_local_checkout_setting():
-    r"""A stale STUDIO_LOCAL_REPO on a drive that is gone must not stop the one
-    update form that relocates: the bare update drops the value before anything
-    reads it, so refusing over it would defeat the fallback this guard exists
-    for. Every other setting still refuses, because something does read those."""
+    r"""The bare update drops STUDIO_LOCAL_REPO before reading it, so it must not refuse."""
     environ_out: dict[str, str] = {}
     _message, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         ["unsloth", "studio", "update"],
-        # Z: has no current directory, so this cannot be resolved at all.
+        # Z: has no current directory, so this cannot be resolved.
         environ_extra = {"STUDIO_LOCAL_REPO": "Z:checkout"},
         environ_out = environ_out,
     )
@@ -1239,9 +1149,6 @@ def test_cli_guard_never_refuses_an_update_over_the_local_checkout_setting():
 
 
 def test_cli_guard_refuses_a_path_attached_to_a_short_option():
-    r"""Click reads `-f.\dist` as a value the same way it reads
-    `--frontend=.\dist`, so a marked invocation carrying one is refused rather
-    than rebased under the new folder."""
     for argv in (
         ["unsloth", "studio", "-f.\\dist"],
         ["unsloth", "studio", "--frontend=.\\dist"],
@@ -1263,17 +1170,13 @@ def test_cli_guard_refuses_a_path_attached_to_a_short_option():
 
 
 def test_cli_guard_goes_back_when_the_move_lands_somewhere_still_refused():
-    r"""chdir can succeed into a folder the guard still refuses, through a
-    junction or a profile that is itself inside the Windows tree. The process
-    has to end up where it started, or the values written for the move would
-    name folders under a directory nobody chose."""
     environ_out: dict[str, str] = {}
     message, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         ["unsloth", "studio", "--api-only"],
         environ_extra = {"HF_HOME": "cache"},
         environ_out = environ_out,
-        # A junction under the profile: the move succeeds but stays inside the refused folder.
+        # A junction: the move succeeds but lands inside the refused folder.
         chdir_lands_in = r"C:\Windows\System32\config\systemprofile",
     )
     assert colour == "red"
@@ -1283,7 +1186,6 @@ def test_cli_guard_goes_back_when_the_move_lands_somewhere_still_refused():
 
 
 def test_cli_guard_restores_the_real_sys_path_when_the_move_fails():
-    """Snapshot sys.path before pinning, so a failed chdir cannot leave unagreed import roots."""
     import sys
 
     before = list(sys.path)
@@ -1304,10 +1206,6 @@ def test_cli_guard_restores_the_real_sys_path_when_the_move_fails():
 
 
 def test_cli_guard_pins_the_model_paths_llama_server_reads_for_itself():
-    r"""llama-server resolves LLAMA_ARG_MODEL, LLAMA_ARG_MMPROJ and the draft
-    spellings against its own working directory, and Unsloth reads them back when
-    it sizes a launch, so a relative one has to move with the process. The URL
-    spelling names no local file and is left alone."""
     environ_out: dict[str, str] = {}
     _message, colour, _chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
@@ -1330,8 +1228,7 @@ def test_cli_guard_pins_the_model_paths_llama_server_reads_for_itself():
 
 
 def test_cli_guard_leaves_a_bracketed_directory_alone_only_where_it_is_json():
-    r"""A folder really called "[llama]" is legal, so the inline-JSON exemption is
-    scoped to the one variable whose reader accepts JSON."""
+    r"""Only the reader of MLX_HOSTFILE accepts JSON; "[llama]" is a legal folder name."""
     environ_out: dict[str, str] = {}
     _message, colour, _chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
@@ -1351,9 +1248,6 @@ def test_cli_guard_leaves_a_bracketed_directory_alone_only_where_it_is_json():
 
 @pytest.mark.skipif(importlib.util.find_spec("typer") is None, reason = "typer is not installed")
 def test_cli_guard_reads_the_invocation_not_the_hosts_argv():
-    """A host that imports the app and calls it never touches sys.argv, so the
-    callback has to classify the arguments Click was given: `studio --api-only`
-    from a host whose own argv says `train --dataset .\\d.json`, and the reverse."""
     from typer.testing import CliRunner
 
     import unsloth_cli
@@ -1372,9 +1266,6 @@ def test_cli_guard_reads_the_invocation_not_the_hosts_argv():
 
 
 def test_cli_guard_pins_the_token_path_and_the_special_pythonpath_entries():
-    r"""HF_TOKEN_PATH is where huggingface_hub reads the credential file, and
-    PYTHONPATH has two spellings that follow the process: an empty component means
-    the working directory, and `~` is never expanded there."""
     environ_out: dict[str, str] = {}
     _message, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
@@ -1388,16 +1279,12 @@ def test_cli_guard_pins_the_token_path_and_the_special_pythonpath_entries():
     assert (colour, chdir_calls) == ("yellow", [_RELOCATED])
     assert environ_out["HF_TOKEN_PATH"] == r"C:\Windows\System32\secrets\token"
     assert environ_out["PYTHONPATH"] == (
-        # `~` is the literal relative folder Python reads there, not the profile.
+        # `~` is a literal relative folder in PYTHONPATH, not the profile.
         r"C:\Windows\System32;C:\Windows\System32\~\plugins;C:\shared\lib"
     )
 
 
 def test_cli_guard_says_which_setting_stopped_the_move():
-    r"""A value that cannot be pinned is a different failure from a missing
-    profile: an oversized PYTHONPATH (Windows caps a variable at 32767 chars) or
-    a drive with no current directory of its own. Blaming the user folder for it
-    sends the reader looking in the wrong place."""
     _message, colour, chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
         ["unsloth", "studio", "--api-only"],
@@ -1411,9 +1298,7 @@ def test_cli_guard_says_which_setting_stopped_the_move():
 
 
 def test_cli_guard_expands_a_hyphenated_name_the_way_ntpath_does():
-    r"""ntpath counts the hyphen as part of a $ name, so $CACHE-ROOT is one
-    variable and not $CACHE followed by -ROOT. The desktop twin has to agree, or
-    the two layers send the same install to two different folders."""
+    r"""ntpath counts the hyphen in a $ name; the desktop twin must agree."""
     environ_out: dict[str, str] = {}
     _message, colour, _chdir_calls = _guard_outcome(
         r"C:\Windows\System32",
@@ -1430,8 +1315,6 @@ def test_cli_guard_expands_a_hyphenated_name_the_way_ntpath_does():
 
 
 def test_cli_guard_puts_back_what_it_pinned_when_the_move_fails():
-    r"""Inside a host process the environment and sys.path are the caller's, so a
-    chdir that fails must not leave them rewritten as though it had moved."""
     environ_out: dict[str, str] = {}
     syspath = ["lib", r"C:\Python\Lib"]
     _message, colour, chdir_calls = _guard_outcome(
@@ -1450,8 +1333,6 @@ def test_cli_guard_puts_back_what_it_pinned_when_the_move_fails():
 
 
 def test_cli_guard_will_not_relocate_once_the_commands_are_imported():
-    r"""A host that imports the app has already resolved STUDIO_HOME, so a move
-    from the callback would leave that cached root in the folder being left."""
     outcome = _system_dir_guard.check_working_directory(
         ["studio", "--api-only"],
         {"WINDIR": r"C:\Windows", "USERPROFILE": r"C:\Users\me"},
@@ -1470,8 +1351,6 @@ def test_cli_guard_will_not_relocate_once_the_commands_are_imported():
 
 
 def test_cli_guard_treats_the_jaccl_device_file_like_the_host_file():
-    r"""MLX_IBV_DEVICES is read exactly like MLX_HOSTFILE (`_json_rank_count_from_env`):
-    either inline JSON or a filename, so it is pinned and the JSON left alone."""
     environ_out: dict[str, str] = {}
     _message, colour, _chdir_calls = _guard_outcome(
         r"C:\Windows\System32",

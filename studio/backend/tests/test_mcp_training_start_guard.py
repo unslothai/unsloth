@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MCP start_training sets via_api_key, so an agent cannot unload the chat model under a live stream."""
-
 import asyncio
 import importlib.util
 import threading
@@ -46,7 +44,6 @@ def _arm(
     inflight = 0,
     video = False,
 ):
-    """Point the route at a fresh backend and a controllable inference count."""
     backend = TrainingBackend()
     monkeypatch.setattr(route, "get_training_backend", lambda: backend)
     monkeypatch.setattr(
@@ -78,7 +75,6 @@ def test_live_chat_stream_refuses_the_mcp_start(monkeypatch):
 
 
 def test_background_video_generation_also_refuses_the_mcp_start(monkeypatch):
-    """Wider than the PR title: a background clip blocks MCP training too."""
     route = _load_training_route("training_route_guard_video_test")
     _arm(monkeypatch, route, inflight = 0, video = True)
 
@@ -89,7 +85,6 @@ def test_background_video_generation_also_refuses_the_mcp_start(monkeypatch):
 
 
 def test_idle_backend_lets_the_mcp_start_through_the_guard(monkeypatch):
-    """No inference in flight: the 409 must not fire (the regression question)."""
     route = _load_training_route("training_route_guard_idle_test")
     _arm(monkeypatch, route, inflight = 0)
 
@@ -125,7 +120,6 @@ def test_stream_finishing_then_retrying_starts(monkeypatch):
 
 
 def test_the_mcp_call_does_not_count_itself():
-    """/mcp is not an inference path, so the MCP request is never tracked."""
     assert keepwarm._is_inference_path("/mcp") is False
     assert keepwarm._is_inference_path("/mcp/") is False
 
@@ -137,8 +131,6 @@ def test_idle_but_warm_model_counts_as_zero(monkeypatch):
 
 
 def test_a_completed_request_is_reaped_by_the_middleware_finally():
-    """A stream that ends (or raises) must not leave the count positive forever."""
-
     async def drive(explode):
         async def app(scope, receive, send):
             await send({"type": "http.response.start", "status": 200})
@@ -213,7 +205,6 @@ def test_a_guard_409_does_not_poison_the_supplied_start_request_id(monkeypatch):
 
 
 def test_a_fresh_start_request_id_recovers(monkeypatch):
-    """The workaround: a new id per attempt is not poisoned."""
     route = _load_training_route("training_route_guard_fresh_id_test")
     counter = {"n": 1}
     backend = TrainingBackend()
@@ -235,7 +226,6 @@ def test_a_fresh_start_request_id_recovers(monkeypatch):
 
 
 def test_a_resolved_start_request_id_still_replays_under_the_guard(monkeypatch):
-    """An accepted start's retry replays its result while the inference guard is active, not a 409."""
     route = _load_training_route("training_route_guard_replay_test")
     backend = _arm(monkeypatch, route, inflight = 1)
 
@@ -278,7 +268,7 @@ def test_a_cancelled_start_request_id_replays_and_keeps_its_tombstone(monkeypatc
 
 
 def test_an_unknown_start_request_id_is_still_refused_without_a_record(monkeypatch):
-    """The replay lookup must not resurrect the poisoning bug this PR exists to fix."""
+    """The replay lookup must not record unknown ids, which would poison them."""
     route = _load_training_route("training_route_guard_replay_fresh_test")
     backend = _arm(monkeypatch, route, inflight = 1)
 
@@ -291,8 +281,6 @@ def test_an_unknown_start_request_id_is_still_refused_without_a_record(monkeypat
 
 
 def test_the_mcp_tool_surfaces_the_409_as_a_tool_error_not_a_dict(monkeypatch):
-    """The MCP tool forwards to the real training route under the agent's API key, so the
-    route's own guard refuses it, and the agent sees the 409 detail as a tool error."""
     import routes.training as training_routes
 
     from .mcp_harness import route_studio, run_tool
@@ -314,7 +302,6 @@ def test_the_mcp_tool_surfaces_the_409_as_a_tool_error_not_a_dict(monkeypatch):
         monkeypatch, studio, "start_training", {"config": _config(hf_dataset = "a/b")}
     )
 
-    # An isError result with the route's detail, not a raised HTTPException or a status dict.
     assert result["isError"] is True
     assert "inference request is in progress" in result["content"][0]["text"]
     assert "(HTTP 409)" in result["content"][0]["text"]
@@ -336,7 +323,6 @@ def test_two_concurrent_mcp_starts_during_a_stream_both_refuse(monkeypatch):
 
 
 def test_guard_path_uses_no_platform_specific_apis():
-    """The guard is pure Python: threading + a counter, no fork/signal/posix."""
     source = (_BACKEND_ROOT / "routes" / "training.py").read_text(encoding = "utf-8")
     guard = source[source.index("if via_api_key is True:") :][:800]
     for banned in ("os.fork", "signal.", "SIGKILL", "winreg", "msvcrt"):

@@ -96,8 +96,6 @@ def test_the_dead_attempts_frames_are_not_the_retrys_frames():
 
 
 def test_two_windows_of_the_same_attempt_are_still_pooled():
-    """The control: filtering by attempt must not turn into filtering out real windows."""
-
     cell_id = "r10K.base.rep0"
     records = [
         _cell(cell_id, "base", completed = True, session = NOW),
@@ -156,7 +154,7 @@ def test_a_resumed_cell_scores_as_if_the_crash_had_not_happened(tmp_path):
 
 
 def test_a_failed_repetition_still_makes_the_rung_incomplete(tmp_path):
-    """The control: reps are independent observations and one of them failing is the answer."""
+    """Reps are independent observations, so one failing is the answer."""
 
     rows = _finished(NOW, rep = 0) + _died(NOW, rep = 1)
     ladder = score_payload(_payload(tmp_path / "c", rows), [10_000])
@@ -166,8 +164,6 @@ def test_a_failed_repetition_still_makes_the_rung_incomplete(tmp_path):
 
 
 def test_a_cell_that_was_never_re_run_keeps_its_failure(tmp_path):
-    """The other control: a crash with no retry behind it is still a crash."""
-
     ladder = score_payload(_payload(tmp_path / "d", _died(OLD)), [10_000])
     assert ladder.rungs[0].complete is False
     assert "TimeoutError" in (ladder.rungs[0].incomplete_reason or "")

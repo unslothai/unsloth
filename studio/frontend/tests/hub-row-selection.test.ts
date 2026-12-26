@@ -43,7 +43,6 @@ for (const row of ["catalog-row", "hub-result-row"]) {
 }
 
 test("the picker reads one fit per variant, companions included", () => {
-  // Fit must judge the full footprint (getVariantFit), not the bare checkpoint size.
   assert.doesNotMatch(PICKERS, /getGgufFit\(v\.size_bytes\)/);
   const at = PICKERS.indexOf("const getVariantFit = useCallback(");
   assert.notEqual(at, -1, "getVariantFit is missing");
@@ -51,7 +50,6 @@ test("the picker reads one fit per variant, companions included", () => {
     PICKERS.slice(at, at + 400),
     /ggufVariantFitSizeBytes\(variant\)|classifyGgufFitWithLookupTables\(getGgufFit, variant\)|classifyVariantFitOnCard\(getGgufFit, variant, cardGb\)/,
   );
-  // The row reads it once; the shared order (variant-order.ts) takes the same function.
   assert.equal(PICKERS.match(/getVariantFit\(v\)/g)?.length, 1);
   assert.match(
     PICKERS,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Frozen lookup tables under tensor parallelism on 2 gloo ranks, every UNSLOTH_FROZEN_TABLE mode."""
-
 import multiprocessing
 import os
 

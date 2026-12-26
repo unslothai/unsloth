@@ -188,10 +188,7 @@ async function requestPasswordChange(
   return (await response.json()) as Record<string, unknown>;
 }
 
-/**
- * The forced first-login flow at /change-password bounces non-forced users, so Settings needs
- * its own entry. ``initial`` sets the first desktop password, where none is known.
- */
+/** `initial` sets the first desktop password. */
 export function ChangePasswordDialog({
   initial = false,
   forAccountCreation = false,
