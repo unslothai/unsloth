@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``HIPBLASLT_TENSILE_LIBPATH`` files only fit the build they came with, so engines with their own hipBLASLt must not get PyTorch's."""
+"""HIPBLASLT_TENSILE_LIBPATH files only fit their own build."""
 
 from __future__ import annotations
 
@@ -15,8 +15,7 @@ def strip_torch_blas_env(env: MutableMapping[str, str]) -> None:
     env.pop(HIPBLASLT_LIBPATH_ENV, None)
 
 
-# hipBLASLt before rocm-libraries#16097 may return wrong RX 9000 16-bit products (rocm-libraries#17314).
-# The waits it added only date the build (57 in this file, 0 before); they are not a proven cure.
+# hipBLASLt before rocm-libraries#16097 may botch RX 9000 16-bit math; its waits date a build, not prove a fix.
 _RX9000_ARCHS = ("gfx1200", "gfx1201")
 _S_WAIT_ALU = b"\x88\xbf"
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pre-tokenized text datasets: rows that already hold ``input_ids`` (optionally ``attention_mask`` and ``labels``). They train as-is, without a chat template; user ``labels`` are the objective, so response masking applies only to rows without them. Only datasets no other format matched are claimed, so every dataset that trained before keeps its route."""
-
 from __future__ import annotations
 
 PRETOKENIZED_FORMAT = "pretokenized"
@@ -14,12 +12,12 @@ _TOKEN_COLUMNS = (
     "completion_mask",
     "assistant_masks",
 )
-# Fallback masks TRL applies to labels; a missing or wrong-length one fails mid-training.
+# TRL applies these to labels; a missing or wrong-length one fails mid-training.
 _MASK_COLUMNS = ("completion_mask", "assistant_masks")
 
 
 def _collator_masks_user_labels() -> bool:
-    """TRL < 1.7's collator applies the masks on top of a row's own labels; 1.7+ uses the labels as they are."""
+    """TRL < 1.7's collator applies the masks on top of a row's own labels."""
     try:
         import trl
         from packaging.version import Version
@@ -33,14 +31,7 @@ def _checked_masks(
     completion_only_loss = None,
     mlx = False,
 ) -> tuple:
-    """Masks the trainer will apply, the only ones checked and truncated.
-
-    TRL applies `assistant_masks` on presence but `completion_mask` only under
-    `completion_only_loss`, which, left unset, it resolves from the dataset shape (prompt plus
-    completion columns). Beside user labels the masks are applied only by TRL < 1.7's collator.
-    zoo's MLX reader applies `assistant_masks` on presence, labels or not, and `completion_mask`
-    only for an explicit `completion_only_loss=True`.
-    """
+    """TRL applies completion_mask only under completion_only_loss; MLX only when explicitly True."""
     if mlx:
         return tuple(
             c
@@ -102,7 +93,7 @@ def is_pretokenized_dataset(dataset) -> bool:
 
 
 def _column_names(dataset) -> list[str]:
-    """Columns the trainer's rows expose: a map-style ``set_format(columns = ...)`` hides the rest."""
+    """A map-style set_format(columns=...) hides the other columns from the trainer."""
     names = getattr(dataset, "column_names", None)
     if names:
         fmt = getattr(dataset, "format", None)
@@ -117,7 +108,7 @@ def _column_names(dataset) -> list[str]:
 
 
 def resolve_completion_only_loss(train_dataset, completion_only_loss = None) -> bool:
-    """TRL resolves an unset `completion_only_loss` once, from the train split's first row, for every split."""
+    """TRL resolves an unset completion_only_loss from the train split's first row, for every split."""
     if completion_only_loss is not None:
         return completion_only_loss
     names = _column_names(train_dataset)
@@ -171,12 +162,11 @@ def _raise_null_values(column, row_index):
     )
 
 
-# Whole-column check temporaries cost about half the dataset's size in host RAM, so check slices of this many tokens.
+# Checking whole columns at once costs much host RAM, so check in token slices.
 _CHECK_BATCH_TOKENS = 1 << 22
 
 
 def _row_batches(lengths, batch_tokens):
-    """[start, stop) row ranges holding at most `batch_tokens` tokens each (a longer row goes alone)."""
     import numpy as np
 
     ends = np.cumsum(lengths.fill_null(0).to_numpy(), dtype = np.int64)
@@ -196,7 +186,6 @@ def _check_arrow_table(
     masks = (),
     labels = True,
 ) -> tuple[bool, bool]:
-    """Returns (needs_truncation, needs_trimming)."""
     import pyarrow.compute as pc
 
     lengths = pc.list_value_length(table.column("input_ids"))
@@ -209,14 +198,14 @@ def _check_arrow_table(
 
 
 def _check_arrow_rows(table, row_offset, vocab_size, masks, labels) -> bool:
-    """Checks one slice of the table; returns whether its attention_mask holds zeros."""
+    """Returns whether attention_mask holds zeros."""
     import pyarrow as pa
     import pyarrow.compute as pc
 
     ids = table.column("input_ids")
     lengths = pc.list_value_length(ids)
     for name in masks:
-        # An all-null or scalar column has no list kernel: reject it with the same error.
+        # An all-null or scalar column has no list kernel.
         kind = table.column(name).type
         if not (
             pa.types.is_list(kind)
@@ -225,7 +214,7 @@ def _check_arrow_rows(table, row_offset, vocab_size, masks, labels) -> bool:
         ):
             raise _mask_error(name)
         same = pc.equal(lengths, pc.list_value_length(table.column(name)))
-        # A row without the mask compares as null: that row fails too.
+        # A row without the mask compares as null and must fail too.
         if pc.all(same, skip_nulls = False).as_py() is not True:
             raise _mask_error(name)
     others = [c for c in ("attention_mask", "token_type_ids") if c in table.column_names]
@@ -240,7 +229,7 @@ def _check_arrow_rows(table, row_offset, vocab_size, masks, labels) -> bool:
                 column,
                 row_offset + pc.filter(pc.list_parent_indices(values), holes)[0].as_py(),
             )
-    # Trimming slices every token column at the mask's boundaries, so each must line up with input_ids.
+    # Trimming slices every token column at the mask's bounds, so lengths must match.
     for column in others:
         if not pc.all(pc.equal(lengths, pc.list_value_length(table.column(column)))).as_py():
             raise _mask_error(column)
@@ -249,15 +238,15 @@ def _check_arrow_rows(table, row_offset, vocab_size, masks, labels) -> bool:
         mask = table.column("attention_mask").combine_chunks()
         flat_mask = pc.list_flatten(mask)
         if pa.types.is_boolean(flat_mask.type):
-            # Arrow has no bool-vs-int comparison kernel; True/False are exactly 1/0, so compare them as integers.
+            # Arrow has no bool-vs-int comparison kernel.
             flat_mask = pc.cast(flat_mask, pa.int8())
-        # Exact membership, not a range: a float mask such as [0.5, 1.0] sits inside [0, 1] yet is neither value.
+        # Exact membership, not a range: float masks like [0.5, 1.0] must be rejected.
         bad = pc.and_(pc.not_equal(flat_mask, 0), pc.not_equal(flat_mask, 1))
         if pc.any(bad).as_py():
             _raise_bad_mask_values(
                 row_offset + pc.filter(pc.list_parent_indices(mask), bad)[0].as_py()
             )
-        # Only a mask with zeros changes what trains (TRL rebuilds all-one masks); an all-ones mask is left as is.
+        # Only a mask with zeros changes what trains, since TRL rebuilds all-one masks.
         needs_trimming = pc.min_max(flat_mask).as_py()["min"] == 0
     if vocab_size:
         flat = pc.list_flatten(ids)
@@ -276,11 +265,9 @@ def _trim_row(
     values,
     masks = (),
 ):
-    """Drops the leading/trailing attention_mask==0 positions of one row from every token column. TRL's collators
-    rebuild the mask as all ones (padding-free ones drop it), so trimming is the only way a pad stays unattended."""
+    """TRL collators rebuild the mask as all ones, so only trimming keeps pads unattended."""
     width = len(values[columns.index("input_ids")])
     for column, value in zip(columns, values):
-        # A mask the trainer applies must be present; a scalar (None, int, numpy 0-d) has no len().
         if value is None and column not in masks:
             continue
         try:
@@ -313,7 +300,6 @@ def _trim_row(
 
 
 def _restore_format(out, fmt):
-    # The whole format: the column selection too, so hidden columns stay hidden.
     return out.with_format(
         fmt["type"],
         columns = fmt["columns"],
@@ -330,22 +316,21 @@ def prepare_pretokenized_dataset(
     completion_only_loss = None,
     mlx = False,
 ):
-    """Unsloth's SFT preparation passes tokenized rows through untouched: an over-long row would reach the model whole and an id past the embedding table is a device-side assert mid-run. Rows whose attention_mask zeros are leading/trailing padding lose those positions (the trainer would attend and train on them); zeros between attended tokens are refused. A falsy max_seq_length skips truncation. Idempotent."""
+    """Unsloth passes tokenized rows through unchecked; a bad id is a device-side assert mid-run."""
     names = _column_names(dataset)
     if not mlx:
         completion_only_loss = resolve_completion_only_loss(dataset, completion_only_loss)
-    # Masks checked even when set_format hides them: TRL 0.22-0.26 and 1.7+ see every column.
+    # Check masks even if set_format hides them: TRL 0.22-0.26 and 1.7+ see every column.
     masks = _checked_masks(
         getattr(dataset, "column_names", None) or names, completion_only_loss, mlx = mlx
     )
-    # A mask the trainer will not apply is left as it is (it may not even be a list).
+    # A mask the trainer will not apply is left as is; it may not even be a list.
     columns = [c for c in _TOKEN_COLUMNS if (c in names and c not in _MASK_COLUMNS) or c in masks]
     table = getattr(dataset, "data", None)
 
     if table is None or not hasattr(table, "column"):
-        # Streaming: nothing to scan up front, so rows are checked, trimmed and truncated as they are read.
+
         def _prepare(batch, indices):
-            # A formatted stream (numpy, torch) hands over arrays: work on plain lists.
             out = {
                 c: [v.tolist() if hasattr(v, "tolist") else v for v in batch[c]] for c in columns
             }
@@ -374,7 +359,7 @@ def prepare_pretokenized_dataset(
 
         return dataset.map(_prepare, batched = True, with_indices = True)
 
-    # Covers the whole backing table, rows a select() hid included: a bad id there is still a bad dataset.
+    # Checks the whole backing table on purpose, including rows hidden by select().
     needs_truncation, needs_trimming = _check_arrow_table(
         table, max_seq_length, vocab_size, masks, labels = "labels" in names
     )
@@ -404,7 +389,6 @@ def prepare_pretokenized_dataset(
     import pyarrow.compute as pc
 
     def _truncate_arrow(batch):
-        # Arrow slices in C: 46x faster than slicing Python lists on 52M tokens.
         for c in columns:
             batch = batch.set_column(
                 batch.column_names.index(c), c, pc.list_slice(batch.column(c), 0, max_seq_length)
