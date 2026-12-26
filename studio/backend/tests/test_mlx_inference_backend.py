@@ -3751,6 +3751,13 @@ class _FakeLRUPromptCache:
         import copy
         self.entries.setdefault(key, {})[tuple(tokens)] = copy.deepcopy(prompt_cache)
 
+    @property
+    def nbytes(self):
+        return sum(e.nbytes for held in self.entries.values() for c in held.values() for e in c)
+
+    def trim_to(self, *, n_bytes):
+        assert self.nbytes <= n_bytes
+
 
 class _FakeCacheEntry:
     def __init__(
@@ -5002,6 +5009,7 @@ def test_mlx_batch_releases_an_over_budget_cache_while_another_row_decodes(monke
                 cached = 0,
                 reason = "stop",
                 failure = None,
+                boundaries = None,
             )
             for handle in banked
         }
@@ -5086,6 +5094,9 @@ def test_mlx_prompt_cache_only_stores_verifiable_prefix_coverage(monkeypatch):
     for unsafe in (wrapped, slid):
         history.insert("key", list(range(30)), [unsafe])
     assert "key" not in history._lru.entries
+    assert [len(ids) for _key, ids in history._snapshots._entries] == [30]
+    assert history.fetch(object(), "key", list(range(30)))[1] == list(range(30))
+    assert history.fetch(object(), "key", list(range(31)))[1] == [30]
 
     history.insert("key", list(range(30)), [plain])
     assert tuple(range(30)) in history._lru.entries["key"]
@@ -5151,7 +5162,8 @@ def test_mlx_prompt_cache_covers_hybrid_recurrent_layouts(monkeypatch):
     assert "recurrent" not in history._lru.entries
 
     history.insert("hybrid", list(range(40)), hybrid)
-    assert tuple(range(30)) in history._lru.entries["hybrid"]
+    assert "hybrid" not in history._lru.entries
+    assert history.fetch(object(), "hybrid", list(range(40)))[1] == list(range(30, 40))
 
 
 def test_mlx_prompt_cache_resume_restores_the_newest_entries_under_the_same_load(tmp_path):
