@@ -98,6 +98,24 @@ def test_documents_that_mix_or_positions_that_go_on_are_still_refused(rounding, 
     assert _honored(rounding = rounding, **fault) is False
 
 
+@pytest.mark.parametrize("documents", ["apart", "mixed"])
+def test_the_layers_are_asked_while_the_check_of_the_compiled_blocks_waits(monkeypatch, documents):
+    """On a card Unsloth compiles the blocks: that check keeps its hooks on them during the layer check."""
+    import contextlib
+    import sys
+    from types import SimpleNamespace
+
+    block_compile = SimpleNamespace(
+        graphs_quiet = lambda stock = False: contextlib.nullcontext(),
+        compiled_block_kinds = lambda model: [model.layers[0]],
+    )
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", block_compile)
+    model = _Toy(rounding = 0.001, positions = "read", documents = documents)
+    honored = rl._packing_honored(model, packed_lengths = True)
+    assert honored is (documents == "apart")
+    assert not any(layer._forward_hooks for layer in model.layers)
+
+
 @pytest.mark.parametrize(
     "name", ["GPT2", "OpenAIGPT", "BigBird", "RemBert", "XLM", "Bloom", "Llama"]
 )

@@ -6626,6 +6626,8 @@ def _packing_honored(
             # Rounding depends on the row's shape and can send tokens to other experts, more with every layer
             # (Gemma 4 26B copies in bf16: 0.2 to 0.6 of the control). Layer by layer it cannot add up.
             compiled_check = check
+            if check is not None:
+                check.row = None  # its hooks stay on the layers for the compiled row below
             try:
                 check = _LayerCheck(backbone, second)
                 three_rows()
