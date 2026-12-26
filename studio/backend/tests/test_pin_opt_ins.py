@@ -3320,6 +3320,7 @@ def test_qwen4_pictures_share_the_text_buffer_with_the_whole_model_on_rtx50(
         {"n_gpus": 2},
         {"backend": "rocm"},
         {"env": {name: "0"}},
+        {"env": {"LLAMA_ARG_MMPROJ_OFFLOAD": "0"}},
     ):
         assert not on(**other), other
     monkeypatch.setenv("UNSLOTH_SHARE_ENCODER_BUFFERS", "0")

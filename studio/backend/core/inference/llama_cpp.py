@@ -17048,7 +17048,7 @@ def _qwen4_whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bo
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
         and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
         and _last_flag_value(cmd, frozenset({"--mmproj", "-mm"})) is not None
-        and "--no-mmproj-offload" not in cmd
+        and _resolved_mmproj_offload(cmd, env) is not False
         and not _moe_cache_on(cmd, env)
     )
 
