@@ -84,7 +84,7 @@ try:
         model = model, processing_class = tok, train_dataset = Dataset.from_list(rows), **kwargs,
         args = trl.SFTConfig(
             output_dir = str(out / "run"), use_cpu = True, bf16 = False, fp16 = False, max_steps = 2, max_length = 64,
-            packing = True, per_device_train_batch_size = 1, dataset_num_proc = 1, report_to = "none",
+            packing = True, per_device_train_batch_size = int(os.environ["ROWS"]), dataset_num_proc = 1, report_to = "none",
             logging_steps = 1, save_strategy = "no", disable_tqdm = True, gradient_checkpointing = False,
         ),
     )
@@ -109,6 +109,8 @@ def _run(
     kind,
     own = "nothing",
     *more,
+    world = 2,
+    rows = 1,
 ):
     from spawned_exit import rank_command
     from tests._rendezvous_port import free_port
@@ -123,14 +125,15 @@ def _run(
         UNSLOTH_IS_PRESENT = "1",
         UNSLOTH_DISABLE_STATISTICS = "1",
         HF_HUB_OFFLINE = "1",
-        WORLD_SIZE = "2",
-        LOCAL_WORLD_SIZE = "2",
+        WORLD_SIZE = str(world),
+        LOCAL_WORLD_SIZE = str(world),
+        ROWS = str(rows),
         MASTER_ADDR = "127.0.0.1",
         MASTER_PORT = str(free_port()),
         OMP_NUM_THREADS = "1",
-        **{f"UNSLOTH_{kind.upper()}_SIZE": "2"},
+        **({f"UNSLOTH_{kind.upper()}_SIZE": "2"} if world > 1 else {}),
     )
-    logs = [open(tmp_path / f"{rank}.log", "w+") for rank in range(2)]
+    logs = [open(tmp_path / f"{rank}.log", "w+") for rank in range(world)]
     procs = [
         subprocess.Popen(
             rank_command(str(script), str(tmp_path), str(_ROOT), kind, own, *more),
@@ -139,7 +142,7 @@ def _run(
             stderr = subprocess.STDOUT,
             cwd = tmp_path,
         )
-        for rank in range(2)
+        for rank in range(world)
     ]
     try:
         codes = [p.wait(timeout = 600) for p in procs]
@@ -152,8 +155,8 @@ def _run(
         log.seek(0)
         text += log.read()[-4000:]
         log.close()
-    assert codes == [0, 0], text
-    return [json.loads((tmp_path / f"{rank}.json").read_text()) for rank in range(2)], text
+    assert codes == [0] * world, text
+    return [json.loads((tmp_path / f"{rank}.json").read_text()) for rank in range(world)], text
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
@@ -166,6 +169,11 @@ def test_full_finetuning_keeps_packing(tmp_path, kind):
         assert result["packing"] is True and result["longest"] > 40, (result, text)
         assert result["moved"] == result["parameters"] and len(result["losses"]) == 2, result
     assert "mixes tokens" not in text
+    # Under expert parallel each rank also reads its own rows: one process takes both.
+    (tmp_path / "one").mkdir()
+    (one,), text = _run(tmp_path / "one", kind, world = 1, rows = 2 if kind == "ep" else 1)
+    assert not one["sharded"] and one["packing"] is True, (one, text)
+    assert results[0]["losses"] == pytest.approx(one["losses"], rel = 1e-4)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
