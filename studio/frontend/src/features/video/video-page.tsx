@@ -158,7 +158,7 @@ import {
 import { LoadedModelDetails } from "./loaded-model-details";
 import { NativeVideoNotice } from "./native-video-notice";
 import { useConnectedVideoModels } from "./use-connected-video-models";
-import { ConnectedVideoChips, ConnectedVideoFields, VideoRunOn } from "./video-run-on";
+import { CloudVideoPicker, ConnectedVideoChips, ConnectedVideoFields, VideoRunOn, askForCloudVideo } from "./video-run-on";
 import { type MoreClip, runSeeds } from "./more-clips";
 import { useMoreClips } from "./use-more-clips";
 import { galleryVideoFrame } from "./video-frame-api";
@@ -1119,7 +1119,6 @@ export function VideoPage({
   const fullInstall = useFullInstallBringsVideo();
   const [fullInstallOpen, setFullInstallOpen] = useState(false);
   const connectedModels = useConnectedVideoModels(active);
-  const [cloudOnly, setCloudOnly] = useState(false);
   const offerFullInstall =
     fullInstall !== null &&
     hardware.videoUnsupportedReason === "pytorch_not_installed";
@@ -1138,12 +1137,6 @@ export function VideoPage({
     });
   }, [active]);
 
-  useEffect(() => {
-    if (active && hardware.loaded && hardware.videoSupported === false) {
-      onInitialReady?.();
-    }
-  }, [active, hardware.loaded, hardware.videoSupported, onInitialReady]);
-
   if (!hardware.loaded) {
     return (
       <VideoGate>
@@ -1157,43 +1150,39 @@ export function VideoPage({
     ? "Video generation was left out of this install (Chat only). Upgrade to the full install to add it."
     : (hardware.videoUnsupportedMessage ?? "Video generation is not supported on this machine.");
 
-  // Only an explicit false hides the generator; older backends send null.
-  if (hardware.videoSupported === false && !cloudOnly && connectedModels.length === 0) {
-    return (
-      <VideoGate>
-        <HugeiconsIcon
-          icon={FlimSlateIcon}
-          className="size-7 shrink-0 text-muted-foreground/70"
-        />
-        <p className="max-w-sm text-balance">
-          {refusal}
-        </p>
-        {offerFullInstall && fullInstall && (
-          <>
-            <Button size="sm" onClick={() => setFullInstallOpen(true)}>
-              Upgrade to full install
-            </Button>
-            <FullInstallDialog
-              open={fullInstallOpen}
-              onOpenChange={setFullInstallOpen}
-              onConfirm={() => void fullInstall.repairInstall()}
-            />
-          </>
-        )}
-        <Button size="sm" variant="ghost" onClick={() => setCloudOnly(true)}>
-          Use a cloud model instead
-        </Button>
-      </VideoGate>
-    );
-  }
-
+  // Only an explicit false means unsupported; older backends send null. The page stays, for the clips
+  // there already are and for a cloud model.
+  const refused = hardware.videoSupported === false;
   return (
     <VideoGenerator
       active={active}
-      notice={hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={fullInstall} />}
+      notice={
+        refused ? (
+          <div
+            role="status"
+            className="create-rise create-notice mx-auto flex w-fit max-w-full items-center gap-2 rounded-3xl bg-white px-4 py-2 text-ui-13 shadow-[var(--composer-shadow)] dark:bg-card"
+          >
+            <span className="min-w-0 text-balance">{refusal} You can still use a cloud model.</span>
+            {offerFullInstall && (
+              <>
+                <Button size="sm" variant="ghost" className="shrink-0" onClick={() => setFullInstallOpen(true)}>
+                  Upgrade to full install
+                </Button>
+                <FullInstallDialog
+                  open={fullInstallOpen}
+                  onOpenChange={setFullInstallOpen}
+                  onConfirm={() => void fullInstall.repairInstall()}
+                />
+              </>
+            )}
+          </div>
+        ) : (
+          hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={fullInstall} />
+        )
+      }
       onInitialReady={onInitialReady}
       connectedModels={connectedModels}
-      localRefusal={hardware.videoSupported === false ? refusal : null}
+      localRefusal={refused ? refusal : null}
       cpuExperimental={hardware.videoCpuExperimental}
       nativeOnly={hardware.videoNativeOnly}
     />
@@ -4016,7 +4005,9 @@ function VideoGenerator({
         {modelKnown
           ? "Enter a prompt and hit Generate."
           : localRefusal !== null
-            ? "Pick a connected video model to start"
+            ? connectedModels.length > 0
+              ? "Select a cloud model to start"
+              : "Add a cloud provider, such as Google Gemini or OpenRouter, to make videos."
             : "Select a video model to load"}
       </p>
     </div>
@@ -4188,17 +4179,17 @@ function VideoGenerator({
 
   const needsModel =
     !hosted &&
-    localRefusal === null &&
-    busy === null &&
-    status !== null &&
-    (!status.loaded || (Boolean(heldStart) && !supportsFirstFrame && modelKnown));
+    (localRefusal !== null ||
+      (busy === null &&
+        status !== null &&
+        (!status.loaded || (Boolean(heldStart) && !supportsFirstFrame && modelKnown))));
   const modelPicker = (
     <ComposerModel choosing={needsModel}>
       {busy === "loading" && closedLoad && (
         <LoadInlineStatus p={closedLoad} />
       )}
       {localRefusal !== null ? (
-        hosted && <span className="truncate px-3 text-ui-13 font-medium">{hosted.label}</span>
+        <CloudVideoPicker models={connectedModels} hosted={hosted} onPick={setGenerator} />
       ) : (
         <ModelSelector
           triggerDataTour="video-model"
@@ -4448,7 +4439,8 @@ function VideoGenerator({
   const generateNow = () => {
     if (ideas.writing) return;
     if (needsModel && prompt.trim()) {
-      setSelectorOpen(true);
+      if (localRefusal !== null) askForCloudVideo(connectedModels);
+      else setSelectorOpen(true);
       return;
     }
     if (recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate) return;

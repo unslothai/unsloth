@@ -5,6 +5,7 @@ import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactNode } from "react";
 
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -21,8 +22,11 @@ import {
   PanelRow,
   PanelSelect,
   RatioGlyph,
+  COMPOSER_MODEL,
+  COMPOSER_MODEL_CHOOSE,
 } from "@/features/create";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
+import { toast } from "@/lib/toast";
 import type { ConnectedVideoModel } from "./api";
 import {
   type ConnectedVideoSettings,
@@ -44,6 +48,119 @@ function byProvider(
   return [...groups.values()];
 }
 
+const openConnections = () =>
+  useSettingsDialogStore.getState().openDialog("connections");
+
+export function askForCloudVideo(models: readonly ConnectedVideoModel[]) {
+  if (models.length === 0) openConnections();
+  else toast.info("Select a cloud model first");
+}
+
+/** Without `onLocal` only connected models are offered, for a computer that cannot make video itself. */
+function VideoRunOnSelect({
+  models,
+  hosted,
+  onPick,
+  onLocal,
+  placeholder,
+  className,
+  iconClassName,
+}: {
+  models: readonly ConnectedVideoModel[];
+  hosted: ConnectedVideoModel | null;
+  onPick: (id: string) => void;
+  onLocal?: () => void;
+  placeholder?: string;
+  className?: string;
+  iconClassName?: string;
+}) {
+  return (
+    <Select
+      value={hosted ? connectedVideoId(hosted) : onLocal ? LOCAL : ""}
+      onValueChange={(id) => {
+        if (id === LOCAL) onLocal?.();
+        else if (id === "add") openConnections();
+        else if (id) onPick(id);
+      }}
+    >
+      <SelectTrigger
+        aria-label="Where to run"
+        className={className}
+        iconClassName={iconClassName}
+      >
+        <SelectValue placeholder={placeholder} />
+      </SelectTrigger>
+      <SelectContent align="end" className="create-menu">
+        {onLocal && (
+          <SelectGroup>
+            <SelectItem value={LOCAL}>This computer</SelectItem>
+          </SelectGroup>
+        )}
+        {byProvider(models).map((rows) => (
+          <SelectGroup key={rows[0].provider_id}>
+            <SelectLabel>{rows[0].provider_name}</SelectLabel>
+            {rows.map((model) => (
+              <SelectItem
+                key={connectedVideoId(model)}
+                value={connectedVideoId(model)}
+                textValue={model.label}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <ApiProviderLogo
+                    providerType={model.provider_type}
+                    providerId={model.provider_id}
+                    className="size-3.5"
+                  />
+                  <span className="truncate">{model.label}</span>
+                </span>
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        ))}
+        <SelectGroup>
+          <SelectItem value="add">Add a provider…</SelectItem>
+        </SelectGroup>
+      </SelectContent>
+    </Select>
+  );
+}
+
+/** The prompt bar's model button on a computer that cannot make video itself. */
+export function CloudVideoPicker({
+  models,
+  hosted,
+  onPick,
+}: {
+  models: readonly ConnectedVideoModel[];
+  hosted: ConnectedVideoModel | null;
+  onPick: (id: string) => void;
+}) {
+  if (models.length === 0)
+    return (
+      <Button
+        type="button"
+        variant="dark"
+        className="h-9 rounded-full px-3.5 text-ui-13"
+        onClick={openConnections}
+      >
+        Add a provider
+      </Button>
+    );
+  return (
+    <VideoRunOnSelect
+      models={models}
+      hosted={hosted}
+      onPick={onPick}
+      placeholder="Select model"
+      className={
+        hosted
+          ? `${COMPOSER_MODEL} !border-0 !bg-transparent !text-ui-13`
+          : `${COMPOSER_MODEL_CHOOSE} !text-ui-13 data-[placeholder]:!text-background`
+      }
+    />
+  );
+}
+
 export function VideoRunOn({
   models,
   hosted,
@@ -57,56 +174,19 @@ export function VideoRunOn({
   onPick: (id: string) => void;
   onLocal: () => void;
 }) {
-  const openConnections = () =>
-    useSettingsDialogStore.getState().openDialog("connections");
-
   return (
     <div data-testid="video-run-on" className="grid gap-1.5">
       <PanelRow
         label="Run on"
         hint="This computer uses the video model you load above. Or pick a video model of a provider you added, such as Google Gemini or OpenRouter."
       >
-        <Select
-          value={hosted ? connectedVideoId(hosted) : LOCAL}
-          onValueChange={(id) => {
-            if (id === LOCAL) onLocal();
-            else if (id === "add") openConnections();
-            else onPick(id);
-          }}
-        >
-          <SelectTrigger aria-label="Where to run" className={PANEL_SELECT}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent align="end" className="create-menu">
-            <SelectGroup>
-              <SelectItem value={LOCAL}>This computer</SelectItem>
-            </SelectGroup>
-            {byProvider(models).map((rows) => (
-              <SelectGroup key={rows[0].provider_id}>
-                <SelectLabel>{rows[0].provider_name}</SelectLabel>
-                {rows.map((model) => (
-                  <SelectItem
-                    key={connectedVideoId(model)}
-                    value={connectedVideoId(model)}
-                    textValue={model.label}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <ApiProviderLogo
-                        providerType={model.provider_type}
-                        providerId={model.provider_id}
-                        className="size-3.5"
-                      />
-                      <span className="truncate">{model.label}</span>
-                    </span>
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            ))}
-            <SelectGroup>
-              <SelectItem value="add">Add a provider…</SelectItem>
-            </SelectGroup>
-          </SelectContent>
-        </Select>
+        <VideoRunOnSelect
+          models={models}
+          hosted={hosted}
+          onPick={onPick}
+          onLocal={onLocal}
+          className={PANEL_SELECT}
+        />
       </PanelRow>
       {hosted ? (
         <p className="text-ui-12 leading-snug text-muted-foreground">
