@@ -48,3 +48,9 @@ export function blurPixels(
 		if (alpha > 0 && alpha < 1) for (let c = i; c < i + 3; c++) pixels[c] /= alpha;
 	}
 }
+
+/** Every pixel see-through: the engine lost the picture, or there is nothing to blur. */
+export function isEmptyPicture(pixels: Uint8ClampedArray): boolean {
+	for (let i = 3; i < pixels.length; i += 4) if (pixels[i] !== 0) return false;
+	return true;
+}
