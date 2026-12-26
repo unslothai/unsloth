@@ -10247,8 +10247,12 @@ def _memory_watchdog(
 
 
 def _cap_tool_memory(proc, pgid, sandboxed: bool) -> None:
-    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere."""
-    if not sandboxed or sys.platform == "linux":
+    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere.
+    On Linux it only notes the kernel's count for _killed_note."""
+    if sys.platform == "linux":
+        proc._unsloth_oom_kills = _oom_kills()
+        return
+    if not sandboxed:
         return
     limit_bytes = sandbox_memory_limit.memory_limit_bytes()
     if limit_bytes is None:
@@ -10308,8 +10312,30 @@ def _record_task_end(task, proc, timed_out: bool, output: str, sandboxed: bool) 
     if timed_out and task.stopped_by is None:
         task.stopped_by = "ceiling"
     task.note = (
-        _memory_exceeded_note(proc) + _file_size_exceeded_note(proc, output, sandboxed)
+        ("" if task.stopped_by or task.proc_cancel.is_set() else _killed_note(proc))
+        + _memory_exceeded_note(proc)
+        + _file_size_exceeded_note(proc, output, sandboxed)
     ).strip()
+
+
+def _oom_kills() -> "int | None":
+    """How many programs the Linux kernel has killed for memory since boot, in every container; None if unknown."""
+    try:
+        with open("/proc/vmstat", encoding = "ascii") as counters:
+            return next(
+                (int(line.split()[1]) for line in counters if line.startswith("oom_kill ")), None
+            )
+    except (OSError, ValueError):
+        return None
+
+
+def _killed_note(proc) -> str:
+    """Says why a program ended with SIGKILL (-9, or 137 from a shell). The code alone is no sign: `kill -9`, `timeout
+    -s KILL` and the sandbox CPU limit leave the same one, but only a kill for memory raises the kernel's count."""
+    before = getattr(proc, "_unsloth_oom_kills", None)
+    if before is None or proc.returncode not in (-9, 137) or (_oom_kills() or 0) <= before:
+        return ""
+    return "[The program was killed, most often because it used too much memory.]\n"
 
 
 def _memory_exceeded_note(proc) -> str:
@@ -17914,7 +17940,7 @@ _USER_AGENTS = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
 )
 _STUDIO_USER_AGENT = "UnslothStudio/1.0 (https://github.com/unslothai/unsloth)"
-# Wikimedia's User-Agent policy refuses programs that send a browser's name.
+# Wikimedia refuses programs that send a browser's name: https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy
 _WIKIMEDIA_DOMAINS = (
     "wikipedia.org",
     "wikimedia.org",
@@ -26329,6 +26355,39 @@ def _python_source_encoding(code: str) -> "str | None":
     return declared
 
 
+_LAST_VALUE_RUNNER = os.path.join(_SANDBOX_SITE_DIR, "_unsloth_last_value.py")
+# These return None or a character count, which is not a result.
+_CALLS_WITHOUT_A_VALUE = frozenset({"print", "write", "writelines", "write_text", "write_bytes"})
+_LAST_VALUE_MAX_BYTES = 12_000_000
+
+
+def _ends_with_a_value(code: str) -> bool:
+    try:
+        tree, _ = _parse_python(code)
+    except (ValueError, RecursionError, MemoryError):
+        return False
+    body = tree.body if tree else []
+    if not body or not isinstance(body[-1], ast.Expr):
+        return False
+    called = body[-1].value.func if isinstance(body[-1].value, ast.Call) else None
+    return getattr(called, "attr", getattr(called, "id", None)) not in _CALLS_WITHOUT_A_VALUE
+
+
+def _last_value(path: str, written: os.stat_result) -> str:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
+            now = os.fstat(stream.fileno())
+            if (now.st_dev, now.st_ino) != (written.st_dev, written.st_ino):
+                return ""
+            stream.seek(written.st_size)
+            left = stream.read(_LAST_VALUE_MAX_BYTES).decode("ascii")
+        # Hex, not a literal: the script can write here, and parsing its source could exhaust this process.
+        return bytes.fromhex(left.strip().rpartition("# ")[2]).decode("utf-8")
+    except (OSError, ValueError):
+        return ""
+
+
 def _python_exec(
     code: str,
     cancel_event = None,
@@ -26409,6 +26468,10 @@ def _python_exec(
         _scratch_name = os.path.basename(tmp_path)
         with os.fdopen(fd, "w", encoding = source_encoding) as f:
             f.write(code)
+            f.flush()
+            written = os.fstat(f.fileno())
+        shows_value = _ends_with_a_value(code)
+        runner = (_LAST_VALUE_RUNNER,) if shows_value else ()
 
         # Managed accounts keep their outer boundary (some confinement objects are placeholders).
         use_launch_planner = confinement is None or not confinement.confines
@@ -26446,7 +26509,7 @@ def _python_exec(
         if use_launch_planner:
             prepared = _prepare_tool_launch(
                 os_sandbox.ToolLaunchPlan(
-                    argv = (sys.executable, "-u", tmp_path),
+                    argv = (sys.executable, "-u", *runner, tmp_path),
                     workdir = workdir,
                     env = safe_env,
                     preexec_fn = base_preexec,
@@ -26470,7 +26533,8 @@ def _python_exec(
             popen_kwargs.update(cwd = workdir, env = safe_env)
             if sys.platform != "win32":
                 popen_kwargs["preexec_fn"] = base_preexec
-            argv = _apply_confinement(confinement, popen_kwargs, [sys.executable, "-u", tmp_path])
+            argv = [sys.executable, "-u", *runner, tmp_path]
+            argv = _apply_confinement(confinement, popen_kwargs, argv)
             proc = subprocess.Popen(argv, **popen_kwargs)
 
         # Capture the group before any watcher can reap the leader.
@@ -26491,6 +26555,13 @@ def _python_exec(
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
+        if shows_value and proc.returncode == 0 and not timed_out and not output.strip():
+            output = _last_value(tmp_path, written) or output
+            if output_callback is not None and output.strip():
+                try:
+                    output_callback(output)
+                except Exception:  # noqa: BLE001 - observer must never kill the tool
+                    logger.debug("tool output_callback raised", exc_info = True)
         if task is not None:
             _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
@@ -26516,7 +26587,8 @@ def _python_exec(
             )
 
         result = (
-            _memory_exceeded_note(proc)
+            _killed_note(proc)
+            + _memory_exceeded_note(proc)
             + _file_size_exceeded_note(proc, output, not disable_sandbox)
             + (output or "")
         )
@@ -26850,7 +26922,8 @@ def _bash_exec(
             )
 
         result = (
-            _memory_exceeded_note(proc)
+            _killed_note(proc)
+            + _memory_exceeded_note(proc)
             + _file_size_exceeded_note(proc, output, not disable_sandbox)
             + (output or "")
         )

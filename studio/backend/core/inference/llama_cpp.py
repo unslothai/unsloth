@@ -91,6 +91,7 @@ from core.inference.context_window import (
     counted_without_thoughts,
     source_of,
     estimate_message_tokens_with_priced_images,
+    estimate_message_tokens_without_unpriced_media,
     _reply_floor,
     estimate_messages_tokens_conservative,
     estimate_messages_tokens_dense,
@@ -2864,6 +2865,63 @@ def _recall_top_k(budget_tokens: int) -> int:
     return max(0, min(cap, fits))
 
 
+class _LastCount:
+    """A ``count_tokens`` that keeps its last answer: the whole prompt's, after a fit that dropped nothing."""
+
+    def __init__(self, count: Callable[[list[dict]], int]):
+        self._count = count
+        self.tokens = 0
+
+    def __call__(self, messages: list[dict]) -> int:
+        self.tokens = self._count(messages)
+        return self.tokens
+
+
+def _next_step(messages: list[dict], prompt_tokens: int) -> int:
+    """About what one more message adds, with the reply before it: the largest of the last three."""
+    steps = [0]
+    for message in messages:
+        steps[-1] += estimate_message_tokens_without_unpriced_media(message)
+        if message.get("role") == "user":
+            steps.append(0)
+    # The last one is the reply under way; the first message says nothing about the next.
+    return prompt_tokens * max(steps[1:][-4:]) // sum(steps)
+
+
+def _note_before_compaction(
+    thread_id: Optional[str],
+    messages: list[dict],
+    prompt_tokens: int,
+    *,
+    context_length: int,
+    max_tokens: Optional[int],
+    compaction_percent: Optional[int] = None,
+    turn_record: Optional[TurnRecord] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> None:
+    if not thread_id:
+        return
+    window, reply = local_fit_limits(context_length, max_tokens, compaction_percent)
+    line = prompt_budget(window, reply)
+    if prompt_tokens <= line * 2 // 3:
+        return
+    try:
+        # A chat that never compacts should not pay for it.
+        if prompt_tokens + _next_step(messages, prompt_tokens) <= line:
+            return
+        from core.rag import conversation_archive
+
+        if not conversation_archive.can_archive(thread_id):
+            return
+        if turn_record is not None:
+            messages = turn_record.originals(messages)
+        conversation_archive.note_branch(
+            thread_id, [source_of(message) for message in messages], cancel_check, early = True
+        )
+    except Exception:  # noqa: BLE001 -- a cache warm-up must never cost a chat
+        logger.debug("early archive note failed", exc_info = True)
+
+
 def _archive_and_recall(
     conversation: list[dict],
     before: list[dict],
@@ -4269,6 +4327,24 @@ if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
 
 
 _SLOT_RESUME_STRICT_FLAGS = frozenset({"--override-kv", "--kv-unified-per-slot"})
+
+
+_SLOT_CAP_LINE_RE = re.compile(
+    r"load_model: (?:capping per-slot context|the slot context) \((\d+)\) "
+    r"(?:to --kv-unified-per-slot|exceeds the training context of the model) \((\d+)\)"
+)
+
+
+def _shared_kv_context(lines: list[str], window: int) -> int:
+    """Cells of a K/V that all slots share. /props has only the ``window`` of one slot, which
+    --kv-unified-per-slot or the training length can cap; llama-server logs the size before each cap."""
+    total = capped = window
+    for line in lines:
+        if match := _SLOT_CAP_LINE_RE.search(line):
+            before, after = int(match[1]), int(match[2])
+            total = total if before == capped else before
+            capped = after
+    return max(total, window) if capped == window else window
 
 
 def _slot_rope_regime(lines: list[str]) -> Optional[bool]:
@@ -6675,6 +6751,8 @@ _CUDA_FIT_COUNTS_OTHERS_ENV = "UNSLOTH_CUDA_FIT_COUNTS_OTHERS"
 _CUDA_FIT_OTHERS_MIN_GAP_MIB = 512
 # Reserve a new CUDA context (431 MiB) that nvidia-smi misses, or the model loaded first runs at half speed.
 _CUDA_FIT_OWN_CONTEXT_MIB = 512
+# WSL2 at a full context: a 640 MiB reserve left 229 to 297 MiB free (RTX 5090); 704 left 299.
+_CUDA_FIT_OWN_CONTEXT_WSL_MIB = 704
 
 
 def _cuda_fit_counts_others() -> bool:
@@ -6683,7 +6761,8 @@ def _cuda_fit_counts_others() -> bool:
 
 def _cuda_own_context_room_mib(device_free_mib: int, pending_mib: float) -> int:
     room = device_free_mib - _LLAMA_FIT_TARGET_DEFAULT_MIB - pending_mib
-    return int(min(_CUDA_FIT_OWN_CONTEXT_MIB, max(0, room - _VRAM_FLOOR_RESERVE_MIB)))
+    own = _CUDA_FIT_OWN_CONTEXT_WSL_MIB if _is_wsl() else _CUDA_FIT_OWN_CONTEXT_MIB
+    return int(min(own, max(0, room - _VRAM_FLOOR_RESERVE_MIB)))
 
 
 def _windows_cuda_fit_extra_mib(
@@ -6693,9 +6772,9 @@ def _windows_cuda_fit_extra_mib(
     extra_args: Optional[Iterable[str]],
     pending_mib: float = 0,
 ) -> float:
-    """Additional --fit-target MiB for a single Windows CUDA card under WDDM."""
+    """Additional --fit-target MiB for a single CUDA card under WDDM (Windows, WSL2)."""
     min_gap_mib = 0
-    if total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB:
+    if total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB or _is_wsl():
         if not _cuda_fit_counts_others():
             return 0.0
         min_gap_mib = _CUDA_FIT_OTHERS_MIN_GAP_MIB
@@ -16683,8 +16762,8 @@ _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
 _HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
-# Archs that passed on Strix Halo under Windows; Qwen4 and Qwen3.6 have no valid run there yet.
-_HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe"})
+# Archs that passed on Strix Halo under Windows.
+_HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe", "qwen35moe", "qwen4exp"})
 
 
 def _hip_prompt_kernels_on() -> bool:
@@ -32546,7 +32625,15 @@ class LlamaCppBackend:
             self._last_fit_spill_bytes = None
             if not fits(0):
                 priced = self._last_fit_spill_bytes is not None
-                return 0 if cpu_build and priced else unfit
+                if cpu_build and priced:
+                    return 0
+                others = self._other_sized_cache_mib()
+                if others and avail is not None:
+                    # It pages only once the prompt caches of the other loaded models are full: no cache here.
+                    pools[0]["avail_mib"] = avail + others
+                    if fits(0):
+                        return 0
+                return unfit
             low, high = 0, _LLAMA_CACHE_RAM_DEFAULT_MIB - 1
             while low < high:
                 mid = (low + high + 1) // 2
@@ -46153,6 +46240,17 @@ class LlamaCppBackend:
                             _windows_fit_probe = self._lone_cuda_fit_probe(
                                 _single_gpu_row, _raised_by_idx.get(0, 0.0)
                             )
+                    elif (
+                        gpus
+                        and gpu_memory_mode == "auto"
+                        and _is_wsl()
+                        and not is_vulkan_backend
+                        and server_caps.get("supports_fit_target")
+                        and int(gpus[0][0]) not in _integrated_gpus
+                    ):
+                        _windows_fit_probe = self._lone_cuda_fit_probe(
+                            _single_gpu_row, _fit_target_delta_mib
+                        )
 
                     # Each card keeps its own margin plus the headroom a mid-session OOM earned.
                     _oom_headroom_mib = self._gpu_oom_headroom_mib(intent)
@@ -55862,6 +55960,8 @@ class LlamaCppBackend:
                                     self._fit_derived_load_mode(
                                         **{
                                             **_fit_load_mode_kwargs,
+                                            # Not the RAM that the other loaded models' prompt caches may still take.
+                                            "avail_mib": self._host_ram_budget_mib(),
                                             "host_only_bytes": _fit_load_mode_kwargs[
                                                 "host_only_bytes"
                                             ]
@@ -56819,7 +56919,7 @@ class LlamaCppBackend:
                         if _fit_target_delta_by_idx:
                             _fit_target_delta_by_idx[0] += _extra_mib
                         logger.info(
-                            "Windows CUDA: raising --fit-target by %.0f MiB to account for "
+                            "CUDA under WDDM: raising --fit-target by %.0f MiB to account for "
                             "VRAM in use outside llama.cpp.",
                             _extra_mib,
                         )
@@ -67926,8 +68026,11 @@ class LlamaCppBackend:
         actual_n_ctx = self._query_server_n_ctx()
         if not actual_n_ctx or actual_n_ctx <= 0:
             return
-        slots = 1 if self._kv_cache_unified else self.effective_parallel_slots
-        self._kv_cache_context_total = actual_n_ctx * slots
+        self._kv_cache_context_total = (
+            _shared_kv_context(self._stdout_lines, actual_n_ctx)
+            if self._kv_cache_unified
+            else actual_n_ctx * self.effective_parallel_slots
+        )
         effective_n_ctx = self._effective_context_length
         if not effective_n_ctx:
             # Same ceiling as the raise below, or a missing seed advertises past the request.
@@ -69438,6 +69541,7 @@ class LlamaCppBackend:
             try:
                 _before_fit = openai_messages
 
+                @_LastCount
                 def _count_fitted(fitted):
                     return self._count_prompt(
                         fitted, None, _reasoning_kw, continue_final_message, cancel_event
@@ -69488,6 +69592,16 @@ class LlamaCppBackend:
                     preserve_thinking = False
                     _reasoning_kw = {**(_reasoning_kw or {}), "preserve_thinking": False}
                     payload["chat_template_kwargs"] = _reasoning_kw
+                if truncation is None:
+                    _note_before_compaction(
+                        thread_id,
+                        _before_fit,
+                        _count_fitted.tokens,
+                        context_length = self._effective_context_length,
+                        max_tokens = payload["max_tokens"],
+                        compaction_percent = compaction_percent,
+                        cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
+                    )
                 if truncation and _needs_archive(truncation):
                     _recalled = _archive_and_recall(
                         openai_messages,
@@ -71473,15 +71587,16 @@ class LlamaCppBackend:
                             "Compaction: the last part of a cut thought goes, its notes stay"
                         )
                         conversation = _short
+                    _count_round = _LastCount(
+                        lambda fitted: _fit_count_tokens(fitted, safe_tools, _reasoning_kw)
+                    )
                     conversation, truncation = _fit_with_document(
                         conversation,
                         continue_final_message = continue_final_message and not _open_reply,
                         on_compacting = _compaction_reporter(perf_callback),
                         context_length = self._effective_context_length,
                         max_tokens = _iteration_max_tokens,
-                        count_tokens = lambda fitted: _fit_count_tokens(
-                            fitted, safe_tools, _reasoning_kw
-                        ),
+                        count_tokens = _count_round,
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _round_anchors,
                         recalled_message_ids = _epoch_recall_ids,
@@ -71634,6 +71749,17 @@ class LlamaCppBackend:
                         ) - sum(self._estimate_countable_message(m) for m in conversation)
                     if truncation and truncation.get("continuation_trimmed"):
                         _full_reply = _before_fit[-1]
+                    if truncation is None:
+                        _note_before_compaction(
+                            thread_id,
+                            _before_fit,
+                            _count_round.tokens,
+                            context_length = self._effective_context_length,
+                            max_tokens = _iteration_max_tokens,
+                            compaction_percent = _fit_percent,
+                            turn_record = _turn_record,
+                            cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
+                        )
                     if truncation and _needs_archive(truncation):
                         _extend_live_branch(_before_fit)
                         _projected = {
@@ -75079,6 +75205,7 @@ class LlamaCppBackend:
         _final_preflight_context_length = None
         _final_preflight_succeeded = False
 
+        @_LastCount
         def _count_final(fitted):
             return self._count_prompt(
                 fitted, _final_tools, _reasoning_kw, cancel_event = cancel_event
@@ -75118,6 +75245,17 @@ class LlamaCppBackend:
                     conversation, truncation = _fit_with_document(_before_final_fit, **final_fit)
                 _sticky_boundary_applied = True
                 _release_recalled(conversation, truncation)
+                if truncation is None:
+                    _note_before_compaction(
+                        thread_id,
+                        _before_final_fit,
+                        _count_final.tokens,
+                        context_length = self._effective_context_length,
+                        max_tokens = _final_max_tokens,
+                        compaction_percent = compaction_percent,
+                        turn_record = _turn_record,
+                        cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
+                    )
                 if truncation:
                     _recalled = _archive_and_recall(
                         conversation,
