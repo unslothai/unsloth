@@ -67,7 +67,6 @@ def _rows(n, side_by_side):
 @pytest.mark.parametrize("source", [TRL_0_23, TRL_1_9], ids = ["trl-0.23", "trl-1.9"])
 @pytest.mark.parametrize("batch_size", [2, 8])
 def test_kl_pairs_are_not_the_training_rows(source, batch_size):
-    # Studio's rows and trl-lib/kto-mix-14k: both answers of a prompt side by side.
     rows = _rows(256, side_by_side = True)
     train, evaluation = _run(source, rows, rows, batch_size)
     own = 0
