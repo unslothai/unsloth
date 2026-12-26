@@ -450,3 +450,24 @@ def test_when_it_does_not_apply(monkeypatch):
     for off in ("0", "off", "false"):
         monkeypatch.setenv(SWITCH, off)
         assert not applies(n_ctx = 4096)
+
+
+def test_the_same_request_again_keeps_the_running_server(tmp_path):
+    # Auto's plan starts from four slots, or from an open K/V type. The user asked for neither.
+    H.needs_fork()
+    slots = "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|one_slot"
+    f16 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r64|own_f16"
+    profiles = {
+        "one_slot": {**AUTO, "n_parallel": 1, "server_runs": 1},
+        "own_f16": {**AUTO, "kv": "f16", "server_runs": 1},
+    }
+    on, off = H.plan_variants(
+        tmp_path,
+        [([slots, f16], {}, RELEASE), ([slots, f16], {SWITCH: "0"}, RELEASE)],
+        profiles,
+    )
+    for cell in (slots, f16):
+        assert on[cell][2] != off[cell][2], "Auto's plan was not taken"
+        assert on[cell][0]["started"]["reused"], cell
+    # Studio shows the type set by hand, not Auto's open one.
+    assert on[f16][0]["started"]["cache_type_kv"] == "f16"
